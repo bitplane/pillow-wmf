@@ -6,6 +6,7 @@ from functools import cached_property
 from math import floor
 
 from .bitmap import DIBLayout
+from .blit import BlitAxis
 from .constants import (
     ALTERNATE,
     BLACKONWHITE,
@@ -72,6 +73,19 @@ class RasterPainter:
         """
         coverage = getattr(bitmap, "coverage", None)
         table = (operation >> 16) & 255
+        if (
+            table == 0xCC
+            and coverage is None
+            and mask is None
+            and transparent is None
+            and pad_bounds is None
+            and isinstance(horizontal, BlitAxis)
+            and abs(horizontal.step) == 1
+            and isinstance(vertical, BlitAxis)
+            and abs(vertical.step) == 1
+        ):
+            self._copy_source(bitmap, horizontal, vertical)
+            return
         # EngStretchBltROP downgrades HALFTONE for ternary operations. Keep
         # this per-transfer; the saved DC stretch mode must remain unchanged.
         if mode is None:
@@ -133,6 +147,19 @@ class RasterPainter:
                 pattern = self.brush_color_at(x, y, self.state.brush, opaque=True) if needs_pattern else (0, 0, 0)
                 if pattern is not None:
                     pixels[x, y] = rop3(op, pattern, source, pixels[x, y])
+
+    def _copy_source(self, bitmap, horizontal, vertical):
+        left, right = horizontal.visible(bitmap.width, self._width)
+        top, bottom = vertical.visible(bitmap.height, self._height)
+        read = bitmap.pixel
+        for y in range(top, bottom):
+            sy = vertical.source + (y - vertical.destination) * vertical.step
+            for start, end in self.state.clip.spans(y, left, right):
+                sx = horizontal.source + (start - horizontal.destination) * horizontal.step
+                for x in range(start, end):
+                    r, g, b = read(sx, sy)
+                    self._pixels[x, y] = r & 255, g & 255, b & 255
+                    sx += horizontal.step
 
     def alpha_blt(self, bitmap, alpha, horizontal, vertical, constant, blend):
         """Composite a stretched source; ``alpha`` is per-pixel or None for ``constant`` only.

@@ -15,6 +15,16 @@ class BlitAxis:
     def samples(self, coordinate, mode):
         return (self.source + (coordinate - self.destination) * self.step,)
 
+    def visible(self, source_limit: int, destination_limit: int) -> tuple[int, int]:
+        """Destination interval with in-bounds single samples, for a unit step in either direction."""
+        if self.step == 1:
+            first = self.destination - self.source
+        else:
+            first = self.destination + self.source + 1 - source_limit
+        return max(0, self.destination, first), min(
+            destination_limit, self.destination + self.length, first + source_limit
+        )
+
     @classmethod
     def unscaled(cls, destination: int, extent: int, source: int, source_extent: int, limit: int, *, anchor_pixel=True):
         if abs(extent) != abs(source_extent):
