@@ -28,7 +28,8 @@ from __future__ import annotations
 
 import bisect
 import math
-from functools import cache
+from collections.abc import Callable
+from functools import cache, lru_cache
 
 from .bitmap import RGBBitmap
 
@@ -349,9 +350,12 @@ def _rescale(rgb):
     return [div(v - offset, high - offset) for v in rgb]
 
 
-@cache
-def colour_map(colorfulness: int, tint: int, illuminant: int) -> bytes:
-    """The 32**3 mapped colours as RGB bytes, red index fastest."""
+type ColourLookup = Callable[[int], bytes]
+
+
+@lru_cache(maxsize=8)
+def colour_lookup(colorfulness: int, tint: int, illuminant: int) -> ColourLookup:
+    """Share visited RGB nodes across transfers with the same adjustment."""
     white = ILLUMINANTS[(illuminant or DEFAULT_ILLUMINANT) - 1]
     source, u_source, v_source = _space(white)
     device, u_device, v_device = _space(SRGB[3], inverse=True)
@@ -363,40 +367,53 @@ def colour_map(colorfulness: int, tint: int, illuminant: int) -> bytes:
     channels = [
         [tuple(mul(source[row][channel], div(i, 31)) for row in range(3)) for i in range(32)] for channel in range(3)
     ]
-    result = bytearray()
-    for b in range(32):
-        for g in range(32):
-            for r in range(32):
-                x, y, z = (channels[0][r][k] + channels[1][g][k] + channels[2][b][k] for k in range(3))
-                denominator = x + (z + y * 5) * 3
-                u, v = div(x * 4, denominator), div(y * 9, denominator)
-                lightness = mul(y, 9_033_000) if y < 8857 else mul(cube_root(y), 1_160_000) - 160_000
-                scale = lightness * 13
-                us, vs = mul(scale, u - u_source), mul(scale, v - v_source)
-                du = dot(list(zip(first, (us, vs), strict=True))[:terms], scale)
-                dv = dot(list(zip(second, (vs, us), strict=True))[:terms], scale)
-                v_new = v_device + dv
-                q = 0x7FF89EC0 if v_new < 0 else div(y * 9, v_new)
-                if q < 0:
-                    q = 0x7FF89EC0
-                u_new = u_device + du
-                x_new = 0 if u_new < 0 else div_int(mul(q, u_new), 4)
-                z_new = div_int(q - 15 * y - x_new, 3)
-                rgb = _rescale([dot(zip(row, (x_new, y, z_new), strict=True)) for row in device])
-                result += bytes(mul(c, 255) for c in rgb)
-    return bytes(result)
+
+    @cache
+    def entry(index: int) -> bytes:
+        r, g, b = index & 31, (index >> 5) & 31, index >> 10
+        x, y, z = (channels[0][r][k] + channels[1][g][k] + channels[2][b][k] for k in range(3))
+        denominator = x + (z + y * 5) * 3
+        u, v = div(x * 4, denominator), div(y * 9, denominator)
+        lightness = mul(y, 9_033_000) if y < 8857 else mul(cube_root(y), 1_160_000) - 160_000
+        scale = lightness * 13
+        us, vs = mul(scale, u - u_source), mul(scale, v - v_source)
+        du = dot(list(zip(first, (us, vs), strict=True))[:terms], scale)
+        dv = dot(list(zip(second, (vs, us), strict=True))[:terms], scale)
+        v_new = v_device + dv
+        q = 0x7FF89EC0 if v_new < 0 else div(y * 9, v_new)
+        if q < 0:
+            q = 0x7FF89EC0
+        u_new = u_device + du
+        x_new = 0 if u_new < 0 else div_int(mul(q, u_new), 4)
+        z_new = div_int(q - 15 * y - x_new, 3)
+        rgb = _rescale([dot(zip(row, (x_new, y, z_new), strict=True)) for row in device])
+        return bytes(mul(c, 255) for c in rgb)
+
+    return entry
+
+
+def colour_map(colorfulness: int, tint: int, illuminant: int) -> bytes:
+    """Materialize the 32**3 mapped colours as RGB bytes, red index fastest."""
+    entry = colour_lookup(colorfulness, tint, illuminant)
+    return b"".join(map(entry, range(32**3)))
+
+
+def _entry_reader(table: bytes | ColourLookup) -> ColourLookup:
+    if isinstance(table, bytes):
+        return lambda index: table[3 * index : 3 * index + 3]
+    return table
 
 
 INDEX = tuple(256 + round(v * 7935 / 255) for v in range(256))
 
 
-def _map_row(pixels: bytes, table: bytes, dither: bytes, column: int) -> bytes:
+def _map_row(pixels: bytes, lookup: ColourLookup, dither: bytes, column: int) -> bytes:
     result = bytearray(len(pixels))
     for x in range(len(pixels) // 3):
         d = dither[(x + column) % DITHER_WIDTH]
         r, g, b = ((INDEX[c] - d) >> 8 for c in pixels[x * 3 : x * 3 + 3])
-        entry = (r + 32 * g + 1024 * b) * 3
-        result[x * 3 : x * 3 + 3] = table[entry : entry + 3]
+        entry = r + 32 * g + 1024 * b
+        result[x * 3 : x * 3 + 3] = lookup(entry)
     return bytes(result)
 
 
@@ -416,8 +433,9 @@ class MappedBitmap:
 
     virtual_rows = True
 
-    def __init__(self, bitmap: RGBBitmap, table: bytes, column: int, row: int, step: int = 1):
-        self.bitmap, self.table, self.column, self.row_offset, self.step = bitmap, table, column, row, step
+    def __init__(self, bitmap: RGBBitmap, table: bytes | ColourLookup, column: int, row: int, step: int = 1):
+        self.bitmap, self.lookup = bitmap, _entry_reader(table)
+        self.column, self.row_offset, self.step = column, row, step
         self.width, self.height = bitmap.width, bitmap.height
         self.rows: dict[int, bytes] = {}
 
@@ -427,7 +445,7 @@ class MappedBitmap:
             source = max(0, min(self.height - 1, y))
             pixels = self.bitmap.pixels[source * self.width * 3 : (source + 1) * self.width * 3]
             cached = self.rows[y] = _map_row(
-                pixels, self.table, _dither_row(self.row_offset + self.step * y), self.column
+                pixels, self.lookup, _dither_row(self.row_offset + self.step * y), self.column
             )
         return cached
 
@@ -446,8 +464,10 @@ class MappedView:
     row ``row + y_step * y``; ``phase_x`` shifts the dither column.
     """
 
-    def __init__(self, view, table: bytes, column: int, row: int, x_step: int, y_step: int, phase_x: int):
-        self.view, self.table = view, table
+    def __init__(
+        self, view, table: bytes | ColourLookup, column: int, row: int, x_step: int, y_step: int, phase_x: int
+    ):
+        self.view, self.lookup = view, _entry_reader(table)
         self.column, self.row, self.x_step, self.y_step, self.phase_x = column, row, x_step, y_step, phase_x
         self.width, self.height, self.valid = view.width, view.height, view.valid
 
@@ -455,5 +475,5 @@ class MappedView:
         dither = _dither_row(self.row + self.y_step * y)
         d = dither[(self.column + self.x_step * x + self.phase_x) % DITHER_WIDTH]
         r, g, b = ((INDEX[c] - d) >> 8 for c in self.view.pixel(x, y))
-        entry = (r + 32 * g + 1024 * b) * 3
-        return tuple(self.table[entry : entry + 3])
+        entry = r + 32 * g + 1024 * b
+        return tuple(self.lookup(entry))

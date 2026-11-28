@@ -8,7 +8,7 @@ from .bitmap16 import read_bitmap16
 from .blit import BlitAxis, StretchAxis
 from .clip import ClipRegion, RegionMask
 from .color_adjustment import AdjustedBitmap, ColorAdjustment
-from .color_engine import MappedBitmap, MappedView
+from .color_engine import MappedBitmap, MappedView, colour_lookup
 from .constants import HALFTONE
 from .halftone import (
     HalftoneExpansion,
@@ -252,7 +252,8 @@ class TransferPreparation:
             return bitmap, None
         x0, y0 = min(r[0] for r in visible), min(r[1] for r in visible)
         x1, y1 = max(r[2] for r in visible), max(r[3] for r in visible)
-        table = self.color_adjustment.colour_map
+        adjustment = self.color_adjustment
+        table = colour_lookup(adjustment.colorfulness, adjustment.tint, adjustment.illuminant)
         mode = halftone_bitmap(bitmap, hx.source, hy.source, abs(sw), abs(sh), width, height, content=content)
         replicate = mode is HalftoneMode.REPLICATE or mode is HalftoneMode.NOOP
         if not replicate and not isinstance(mode, HalftoneExpansion):
