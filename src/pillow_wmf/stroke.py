@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from math import ceil, floor, hypot
+from math import floor, hypot
 
 from .gdi_math import circle_control
 from .geometry import Point, Polygon, StrokeSegment, charge_geometry_points, flatten_cubic
@@ -305,14 +305,14 @@ def line_outline(start: Point, end: Point, width: int, scale_x, scale_y) -> Poly
     )
 
 
-def _inside_diamond(x, y, dx: int, dy: int) -> bool:
-    """Legacy GIQ membership relative to a pixel center, in sixteenths."""
+def _inside_diamond(x: int, y: int, dx: int, dy: int, radius: int = 8) -> bool:
+    """Legacy GIQ membership, with offsets and diamond radius in the same units."""
     distance = abs(x) + abs(y)
-    return distance < 8 or (
-        distance == 8
+    return distance < radius or (
+        distance == radius
         and (
-            (x == 0 and y == 8)
-            or (y == 0 and x == (-8 if dx == dy else 8))
+            (x == 0 and y == radius)
+            or (y == 0 and x == (-radius if dx == dy else radius))
             or (y > 0 and (dx == dy and x < 0 or dx == -dy and x > 0))
         )
     )
@@ -327,25 +327,37 @@ def _cosmetic_pixel(start: Point, end: Point, value: int):
     major, minor = (1, 0) if transpose else (0, 1)
     delta = end[major] - start[major]
     numerator = start[minor] * delta + (value * 16 - start[major]) * (end[minor] - start[minor])
-    other = ceil(Fraction(numerator, delta * 16) - Fraction(1, 2))
+    # Nearest minor pixel, with half ties rounded down: ceil(numerator / (16 * delta) - 1/2).
+    other = -((8 * delta - numerator) // (16 * delta))
     x, y = (other, value) if transpose else (value, other)
-    enter, leave = None, None
-    # Transform the diamond into an axis-aligned square with u=x+y, v=x-y.
-    for origin, change, center in (
-        (start[0] + start[1], dx + dy, (x + y) * 16),
-        (start[0] - start[1], dx - dy, (x - y) * 16),
-    ):
+    offset_x, offset_y = start[0] - x * 16, start[1] - y * 16
+    if _inside_diamond(offset_x + dx, offset_y + dy, dx, dy):
+        return None
+
+    # In u=x+y and v=x-y the diamond is a square. Express both axes' entry
+    # and exit times over one positive denominator so comparisons stay exact.
+    du, dv = dx + dy, dx - dy
+    u_den, v_den = abs(du) or 1, abs(dv) or 1
+    denominator = u_den * v_den
+    enter, leave = 0, None
+    for origin, change, scale in ((offset_x + offset_y, du, v_den), (offset_x - offset_y, dv, u_den)):
         if not change:
-            if not center - 8 <= origin <= center + 8:
+            if abs(origin) > 8:
                 return None
             continue
-        lower, upper = sorted((Fraction(center - 8 - origin, change), Fraction(center + 8 - origin, change)))
-        enter = lower if enter is None else max(enter, lower)
+        if change < 0:
+            origin = -origin
+        lower, upper = (-8 - origin) * scale, (8 - origin) * scale
+        enter = max(enter, lower)
         leave = upper if leave is None else min(leave, upper)
-    if enter <= leave and 0 <= leave <= 1 and not _inside_diamond(end[0] - x * 16, end[1] - y * 16, dx, dy):
-        middle = (max(enter, 0) + leave) / 2
-        if _inside_diamond(start[0] + middle * dx - x * 16, start[1] + middle * dy - y * 16, dx, dy):
-            return x, y
+    # A nonzero segment crosses at least one axis. Its exit must be on the segment.
+    if enter > leave or leave > denominator:
+        return None
+    # Test the midpoint at time (enter + leave) / (2 * denominator).
+    midpoint = enter + leave
+    scale = 2 * denominator
+    if _inside_diamond(offset_x * scale + dx * midpoint, offset_y * scale + dy * midpoint, dx, dy, 8 * scale):
+        return x, y
     return None
 
 

@@ -167,8 +167,9 @@ class RunExpansionAxis:
         # Unlike the general builder, clipping does not alter run weights;
         # the consumer clips the run interval and extends its endpoint samples.
         self.source, self.destination = source, destination
+        self.weights = _instance_cache(self, type(self)._weights)
 
-    def weights(self, index):
+    def _weights(self, index):
         source = ((2 * index + 1) * self.source - 1) // (2 * self.destination)
         start = (2 * source * self.destination + self.source) // (2 * self.source)
         end = (2 * (source + 1) * self.destination + self.source) // (2 * self.source)
