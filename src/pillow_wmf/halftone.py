@@ -7,6 +7,7 @@ import weakref
 from dataclasses import dataclass
 from enum import Enum, auto
 from functools import lru_cache, partial
+from itertools import repeat
 
 from .gdi import UnsupportedOperation
 from .halftone_power import FD6, round_ratio, tent_power
@@ -239,22 +240,52 @@ class HalftoneExpansion:
     def pixel(self, x, y):
         if not (0 <= x < self.width and 0 <= y < self.height):
             raise IndexError("Bitmap pixel outside bounds")
-        if not self.valid or not (self.left <= x < self.right and self.top <= y < self.bottom):
-            return (0, 0, 0)
-        if not self.y_axis:
-            return self.horizontal(x, y)
+        return next(self.row_pixels(range(x, x + 1), y))
+
+    def row_pixels(self, columns: range, y: int):
+        """Yield a visible span in source order or mirrored order, with in-bounds coordinates."""
+        if not self.valid or not self.top <= y < self.bottom:
+            yield from repeat((0, 0, 0), len(columns))
+            return
         if self.fast:
-            # The fast implementation materializes vertical results as bytes
-            # first; general two-axis enlargement materializes horizontal ones.
-            value = weighted(
-                (self.vertical(max(self.source_left, min(self.source_right - 1, sx)), y), weight)
-                for sx, weight in self.x_axis.weights(x)
+            yield from self._fast_row(columns, y)
+            return
+
+        # The general builder rounds horizontal results before the vertical pass.
+        weights = self._fetch(self.y_axis, self.y_window, y) if self.y_axis else ()
+        for x in columns:
+            if not self.left <= x < self.right:
+                yield (0, 0, 0)
+            elif not self.y_axis:
+                yield self.horizontal(x, y)
+            else:
+                red = green = blue = SCALE // 2
+                for sy, weight in weights:
+                    r, g, b = self.horizontal(x, sy)
+                    red += r * weight
+                    green += g * weight
+                    blue += b * weight
+                yield red >> 13, green >> 13, blue >> 13
+
+    def _fast_row(self, columns, y):
+        # Each replication run shares three vertically filtered RGB samples.
+        # Only their horizontal weights change as the run is traversed.
+        previous = None
+        for x in columns:
+            if not self.left <= x < self.right:
+                yield (0, 0, 0)
+                continue
+            (left, wl), (center, wc), (right, wr) = self.x_axis.weights(x)
+            if center != previous:
+                rl, gl, bl = self.vertical(max(self.source_left, min(self.source_right - 1, left)), y)
+                rc, gc, bc = self.vertical(max(self.source_left, min(self.source_right - 1, center)), y)
+                rr, gr, br = self.vertical(max(self.source_left, min(self.source_right - 1, right)), y)
+                previous = center
+            yield (
+                (rl * wl + rc * wc + rr * wr + SCALE // 2) >> 13,
+                (gl * wl + gc * wc + gr * wr + SCALE // 2) >> 13,
+                (bl * wl + bc * wc + br * wr + SCALE // 2) >> 13,
             )
-        else:
-            value = weighted(
-                (self.horizontal(x, sy), weight) for sy, weight in self._fetch(self.y_axis, self.y_window, y)
-            )
-        return tuple((v + SCALE // 2) >> 13 for v in value)
 
 
 def area_weights(source_length, destination_length, index):

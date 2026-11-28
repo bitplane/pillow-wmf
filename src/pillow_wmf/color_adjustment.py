@@ -124,3 +124,8 @@ class AdjustedBitmap:
 
     def pixel(self, x, y):
         return self.adjustment.apply(self.bitmap.pixel(x, y))
+
+    def row_pixels(self, columns: range, y: int):
+        row = getattr(self.bitmap, "row_pixels", None)
+        colors = row(columns, y) if row is not None else (self.bitmap.pixel(x, y) for x in columns)
+        return map(self.adjustment.apply, colors)

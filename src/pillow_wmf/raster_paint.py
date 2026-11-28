@@ -152,10 +152,16 @@ class RasterPainter:
         left, right = horizontal.visible(bitmap.width, self._width)
         top, bottom = vertical.visible(bitmap.height, self._height)
         read = bitmap.pixel
+        read_row = getattr(bitmap, "row_pixels", None)
         for y in range(top, bottom):
             sy = vertical.source + (y - vertical.destination) * vertical.step
             for start, end in self.state.clip.spans(y, left, right):
                 sx = horizontal.source + (start - horizontal.destination) * horizontal.step
+                if read_row is not None:
+                    columns = range(sx, sx + (end - start) * horizontal.step, horizontal.step)
+                    for x, color in zip(range(start, end), read_row(columns, sy), strict=True):
+                        self._pixels[x, y] = color
+                    continue
                 for x in range(start, end):
                     r, g, b = read(sx, sy)
                     self._pixels[x, y] = r & 255, g & 255, b & 255
