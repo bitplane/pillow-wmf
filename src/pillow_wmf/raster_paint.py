@@ -1,9 +1,7 @@
 """Pixel painting against a surface and explicitly supplied drawing state."""
 
 from dataclasses import dataclass, replace
-from fractions import Fraction
 from functools import cached_property
-from math import floor
 
 from .bitmap import DIBLayout
 from .blit import BlitAxis
@@ -48,8 +46,8 @@ def _nudged_index(numerator, det, step):
     """Floor of ``numerator / det`` at x + epsilon, where ``step`` is the
     numerator's change per device pixel along x: an exact boundary falls to
     the lower index only when the coordinate decreases along device x."""
-    value = Fraction(numerator, det)
-    return floor(value) - (value.denominator == 1 and (step > 0) != (det > 0) and step != 0)
+    index, remainder = divmod(numerator, det)
+    return index - (remainder == 0 and step * det < 0)
 
 
 @dataclass
@@ -409,16 +407,13 @@ class RasterPainter:
         left, top, width, height = rectangle
         brush = self.state.brush
 
-        def index(numerator, step):
-            return _nudged_index(numerator, det, step)
-
         for y, start, end in self._parallelogram_spans(corners):
             for x in range(start, end):
                 if not self.state.clip.contains(x, y):
                     continue
                 dx, dy = 16 * x - x0, 16 * y - y0
-                u = index((dx * by - dy * bx) * width, by)
-                v = index((ax * dy - ay * dx) * height, -ay)
+                u = _nudged_index((dx * by - dy * bx) * width, det, by)
+                v = _nudged_index((ax * dy - ay * dx) * height, det, -ay)
                 u, v = min(width - 1, max(0, u)), min(height - 1, max(0, v))
                 sample = source.pixel(left + u, top + v)
                 if blend is not None:
