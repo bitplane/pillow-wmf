@@ -104,30 +104,37 @@ class RasterPainter:
         # Sample selection depends on one axis only; resolve each column once.
         columns = range(max(0, left), min(self._width, right))
         # Mask positions extrapolate past the source bitmap; sources are padded.
-        mask_horizontal = replace(horizontal, limit=1 << 30) if hasattr(horizontal, "limit") else horizontal
-        mask_vertical = replace(vertical, limit=1 << 30) if hasattr(vertical, "limit") else vertical
-        raw_columns = [tuple(mask_horizontal.samples(x, mode)) for x in columns]
+        if mask is not None:
+            mask_horizontal = replace(horizontal, limit=1 << 30) if hasattr(horizontal, "limit") else horizontal
+            mask_vertical = replace(vertical, limit=1 << 30) if hasattr(vertical, "limit") else vertical
+            raw_columns = [tuple(mask_horizontal.samples(x, mode)) for x in columns]
         column_samples = [tuple(sx for sx in horizontal.samples(x, mode) if 0 <= sx < width) for x in columns]
         for y in range(max(0, top), min(self._height, bottom)):
-            raw_rows = tuple(mask_vertical.samples(y, mode))
+            if mask is not None:
+                raw_rows = tuple(mask_vertical.samples(y, mode))
             row_samples = tuple(sy for sy in vertical.samples(y, mode) if 0 <= sy < height)
             in_rows = source_top <= y < source_bottom
-            for x, xs, raw_xs in zip(columns, column_samples, raw_columns, strict=True):
+            for x, xs in zip(columns, column_samples, strict=True):
                 if not clip.contains(x, y):
                     continue
-                samples = (
-                    bitmap.pixel(sx, sy)
-                    for sy in row_samples
-                    for sx in xs
-                    if coverage is None or coverage[sy * width + sx]
-                )
                 op, op_table = operation, table
                 # The mask covers the transfer rectangle; outside it, its bits are 0.
-                if mask is not None and not (raw_rows and raw_xs and mask[0](raw_xs[0], raw_rows[0])):
-                    op = mask[1]
-                    op_table = (op >> 16) & 255
-                source = next(samples, None)
-                if source is not None:
+                if mask is not None:
+                    raw_xs = raw_columns[x - columns.start]
+                    if not (raw_rows and raw_xs and mask[0](raw_xs[0], raw_rows[0])):
+                        op = mask[1]
+                        op_table = (op >> 16) & 255
+                if len(xs) == 1 and len(row_samples) == 1:
+                    sx, sy = xs[0], row_samples[0]
+                    source = bitmap.pixel(sx, sy) if coverage is None or coverage[sy * width + sx] else None
+                else:
+                    samples = (
+                        bitmap.pixel(sx, sy)
+                        for sy in row_samples
+                        for sx in xs
+                        if coverage is None or coverage[sy * width + sx]
+                    )
+                    source = next(samples, None)
                     for sample in samples:
                         source = tuple(reduce(a, b) for a, b in zip(source, sample, strict=True))
                 in_source = source is not None and in_rows and source_left <= x < source_right
