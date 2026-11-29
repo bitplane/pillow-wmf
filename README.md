@@ -19,6 +19,8 @@ Omit the `load()` call to use the default size. An EMF is fitted to the
 requested size through its picture frame, as `PlayEnhMetaFile` does, and by
 default is drawn at the frame's size in its reference-device pixels. EMF+
 (GDI+) drawing is not rendered; files with a GDI fallback draw that instead.
+A WMF that carries an intact embedded EMF, as `GetWinMetaFileBits` writes
+it, renders that EMF instead of its records, as `SetWinMetaFileBits` would.
 Records that cannot yet be drawn exactly raise rather than produce partial art.
 
 ## License

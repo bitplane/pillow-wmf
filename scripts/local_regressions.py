@@ -13,6 +13,9 @@ text-em-height
 text-layout-and-clip
 text-cell-height
 escape-rgb-device
+embedded-emf-multiple-chunks
+embedded-emf-drawing-then-comments
+embedded-emf-native
 text-glyph-explicit
 text-pdy-overlap
 text-pdy-quarter-decorated

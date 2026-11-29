@@ -25,7 +25,7 @@ import struct
 from ctypes import wintypes
 from pathlib import Path
 
-from embedded_emf_cases import CASES, SIZE, embedded, emf
+from embedded_emf_cases import SIZE, cases, emf
 from PIL import Image
 from windows_wmf_render import bind, module_versions, reference_surface
 
@@ -117,9 +117,9 @@ def main():
             f"red={counts['red']} blue={counts['blue']} other={counts['other']} blue_box={box}"
         )
 
-    for name, source in CASES.items():
+    for name, recorder, embedded in cases():
         for api in ("wmf", "set-win"):
-            render(name, source, api, embedded(name))
+            render(name, recorder.to_bytes(), api, embedded)
 
     picture = emf()
     with reference_surface(SIZE, SIZE) as (_, reference, _bits):
@@ -146,7 +146,7 @@ def main():
     print(f"native records={index + 1} comments={tuple(comments)} words_sum={total:#06x} checksum_word={checksum}")
     print(f"native wmf={native.hex()}")
     for api in ("wmf", "set-win"):
-        render("native", native, api, picture)
+        render("native-converted", native, api, picture)
 
 
 if __name__ == "__main__":

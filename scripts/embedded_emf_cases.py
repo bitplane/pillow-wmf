@@ -1,9 +1,10 @@
 """WMFs carrying an enhanced metafile in META_ESCAPE_ENHANCED_METAFILE comments.
 
 The outer WMF fills a red square; the embedded EMF fills a blue ellipse on a
-64x64 reference-pixel frame. Playing either representation, or both, is
+64x64 reference-pixel frame, so playing either representation, or both, is
 visible in the pixels. Variants damage the comment sequence, its checksum or
-its position relative to drawing.
+its position relative to drawing. ``native`` reproduces what GetWinMetaFileBits
+writes for the embedded EMF with an MM_ANISOTROPIC reference DC.
 """
 
 import struct
@@ -17,6 +18,7 @@ CHUNK = 8192
 MFCOMMENT = 0x000F
 WMFC = 0x43464D57
 RED, BLUE = 0x0000FF, 0xFF0000
+LONG = 20000  # Comment padding that spreads the EMF over three chunks.
 
 
 def emf(padding=0):
@@ -50,49 +52,65 @@ def red_square(dc):
     dc.rectangle(4, 4, 28, 28)
 
 
-def wmf(steps, checksum=0):
-    """Record ``steps``, then make the WMF words sum to ``checksum``.
+def native_records(dc):
+    """The records GetWinMetaFileBits converts the embedded EMF to."""
+    dc.set_map_mode(8)
+    dc.set_window_origin(0, 0)
+    dc.set_window_extent(64, 64)
+    dc.select_object(dc.create_brush(0, BLUE, 0))
+    dc.ellipse(8, 8, 57, 57)
 
-    GetWinMetaFileBits stores in the first comment's Checksum field the value
-    that makes the 16-bit sum of every WORD of the metafile zero.
-    """
+
+def _record(steps):
     dc = Recorder()
     for step in steps:
         if isinstance(step, bytes):
             dc.escape(MFCOMMENT, step)
         else:
             step(dc)
-    data = bytearray(dc.to_bytes())
-    marker = struct.pack("<I", WMFC)
-    position = data.find(marker)
-    if position >= 0:
-        struct.pack_into("<H", data, position + 12, 0)
-        total = sum(struct.unpack(f"<{len(data) // 2}H", data)) & 0xFFFF
-        struct.pack_into("<H", data, position + 12, (checksum - total) & 0xFFFF)
-    return bytes(data)
+    return dc
 
 
-def _cases():
-    single, multiple = emf(), emf(20000)
-    one, many = chunks(single), chunks(multiple)
+def wmf(steps, checksum=0):
+    """Record ``steps`` with the first comment's Checksum making the words sum to ``checksum``.
+
+    GetWinMetaFileBits stores the value that makes the 16-bit sum of every
+    WORD of the metafile zero.
+    """
+    steps = list(steps)
+    data = _record(steps).to_bytes()
+    first = next((i for i, step in enumerate(steps) if isinstance(step, bytes) and step[:4] == b"WMFC"), None)
+    if first is None:
+        return _record(steps)
+    total = sum(struct.unpack(f"<{len(data) // 2}H", data)) & 0xFFFF
+    payload = bytearray(steps[first])
+    struct.pack_into("<H", payload, 12, (checksum - total) & 0xFFFF)
+    steps[first] = bytes(payload)
+    return _record(steps)
+
+
+def cases():
+    """(name, Recorder, embedded EMF) for every case."""
+    short, long = emf(), emf(LONG)
+    one, many = chunks(short), chunks(long)
     gap = lambda dc: dc.set_background_mode(1)  # noqa: E731
-    return {
-        "comments-then-drawing": wmf([*one, red_square]),
-        "drawing-then-comments": wmf([red_square, *one]),
-        "comments-only": wmf(one),
-        "multiple-chunks": wmf([*many, red_square]),
-        "bad-checksum": wmf([*one, red_square], checksum=1),
-        "missing-chunk": wmf([*chunks(multiple, count=len(many))[:-1], red_square]),
-        "interrupted-chunks": wmf([many[0], gap, *many[1:], red_square]),
-        "short-total": wmf([*chunks(single, total=len(single) + 4), red_square]),
-        "not-an-emf": wmf([*chunks(b"\0" * len(single)), red_square]),
-    }
+    yield "comments-then-drawing", wmf([*one, red_square]), short
+    yield "drawing-then-comments", wmf([red_square, *one]), short
+    yield "comments-only", wmf(one), short
+    yield "multiple-chunks", wmf([*many, red_square]), long
+    yield "bad-checksum", wmf([*one, red_square], checksum=1), short
+    yield "missing-chunk", wmf([*chunks(long, count=len(many))[:-1], red_square]), long
+    yield "interrupted-chunks", wmf([many[0], gap, *many[1:], red_square]), long
+    yield "short-total", wmf([*chunks(short, total=len(short) + 4), red_square]), short
+    yield "not-an-emf", wmf([*chunks(b"\0" * len(short)), red_square]), b"\0" * len(short)
+    yield "native", wmf([*one, native_records]), short
 
 
-CASES = _cases()
-EMBEDDED = {"multiple-chunks": emf(20000), "missing-chunk": emf(20000), "interrupted-chunks": emf(20000)}
+# Compatibility fixtures: replacement across chunks, a fallback, and GDI's own layout.
+FIXTURES = {"multiple-chunks", "drawing-then-comments", "native"}
 
 
-def embedded(name):
-    """The EMF a case embeds."""
-    return EMBEDDED.get(name, emf())
+def fixtures():
+    for name, recorder, _ in cases():
+        if name in FIXTURES:
+            yield f"embedded-emf-{name}", recorder

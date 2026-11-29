@@ -2,8 +2,11 @@
 
 import struct
 
+from ..emf import Metafile as EnhancedMetafile
+from ..emf import loader as emf_loader
 from ..placement import Placement as Placement
-from .binary import FormatError, Limits, Reader
+from .binary import FormatError, Limits, Reader, ResourceLimitError
+from .embedded import enhanced_metafile
 from .file import Header, Metafile
 from .player import play
 
@@ -51,14 +54,42 @@ def read(data: bytes, limits: Limits | None = None) -> Metafile:
     return Metafile.from_bytes(data, limits=limits)
 
 
-def play_into(context, data: bytes, area: Placement | None) -> None:
-    """Render completely into a fresh context, mapping any placement onto it.
+def picture(data: bytes, limits: Limits | None = None) -> tuple[Metafile, EnhancedMetafile | None]:
+    """Read the WMF and the embedded EMF that replaces its records, if any.
 
-    Records can override the initial mapping. Unsupported drawing raises
-    rather than leaving partial art.
+    An intact GetWinMetaFileBits wrapper (see ``embedded``) whose data reads
+    as an EMF is the picture, as SetWinMetaFileBits returns it; otherwise the
+    WMF records are. Choosing before drawing means a damaged wrapper falls
+    back to the records without partial art from either representation.
     """
+    limits = limits if limits is not None else Limits()
+    metafile = read(data, limits)
+    source = data[PLACEABLE_SIZE:] if data.startswith(PLACEABLE_KEY) else data
+    embedded = enhanced_metafile(source, metafile)
+    if embedded is None or not emf_loader.accepts(embedded[: emf_loader.HEADER_BYTES]):
+        return metafile, None
+    try:
+        return metafile, emf_loader.read(embedded, limits)
+    except ResourceLimitError:
+        raise
+    except FormatError:
+        return metafile, None
+
+
+def play_into(context, data: bytes, area: Placement | None, limits: Limits | None = None) -> None:
+    """Render completely into a fresh context.
+
+    An embedded EMF chosen by ``picture`` is fitted to the whole context, as
+    EMF loading does. Otherwise the records play with any placement mapped
+    onto the context; records can override that initial mapping. Unsupported
+    drawing raises rather than leaving partial art.
+    """
+    metafile, enhanced = picture(data, limits)
+    if enhanced is not None:
+        emf_loader.fit(enhanced, context, limits)
+        return
     if area is not None:
         left, top, right, bottom = area.bounds
         context.mapping.window_origin = (left, top)
         context.mapping.window_extent = (right - left, bottom - top)
-    play(read(data), context, strict=True)
+    play(metafile, context, strict=True, limits=limits)
