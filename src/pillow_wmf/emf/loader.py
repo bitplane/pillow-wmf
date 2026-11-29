@@ -41,9 +41,14 @@ def read(data: bytes, limits: Limits | None = None) -> Metafile:
     return Metafile.from_bytes(data, limits=limits, stop_at_invalid_size=True)
 
 
-def play_into(context, data: bytes, area: Placement | None) -> None:
+def play_into(context, data: bytes, area: Placement | None, limits: Limits | None = None) -> None:
     """Render completely, fitting the picture frame to the whole context.
 
     Unsupported drawing raises rather than leaving partial art.
     """
-    play(read(data), context, strict=True, rect=(0, 0, context.surface.width, context.surface.height))
+    fit(read(data, limits), context, limits)
+
+
+def fit(metafile: Metafile, context, limits: Limits | None = None) -> None:
+    """Play completely into a fresh context, its frame fitted to the whole surface."""
+    play(metafile, context, strict=True, limits=limits, rect=(0, 0, context.surface.width, context.surface.height))

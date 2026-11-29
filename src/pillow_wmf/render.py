@@ -4,14 +4,12 @@ from PIL import Image
 
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .emf import loader as emf_loader
-from .emf import play as play_emf
 from .geometry import DEFAULT_MAX_GEOMETRY_POINTS
 from .raster import RasterContext
 from .system_fonts import SystemFontCollection
 from .text import FontCollection
 from .wmf import Limits
-from .wmf.loader import read
-from .wmf.player import play
+from .wmf import loader as wmf_loader
 
 
 def render(
@@ -29,13 +27,14 @@ def render(
     Size is the output canvas in pixels. WMF playback uses the file's mapping
     calls; neither placeable bounds nor drawing bounds implicitly fit the
     image. EMF playback fits the picture frame to the whole canvas, as
-    PlayEnhMetaFile does with that rectangle.
+    PlayEnhMetaFile does with that rectangle. A WMF that carries an intact
+    embedded EMF, as GetWinMetaFileBits writes it, renders that EMF instead
+    of its records, as SetWinMetaFileBits would return it.
     Fonts are supplied explicitly. For partial rendering with diagnostics, use
     ``play(metafile, context, strict=False)`` and inspect its omissions instead.
     """
     limits = limits if limits is not None else Limits()
-    emf = emf_loader.accepts(data[: emf_loader.HEADER_BYTES])
-    metafile = emf_loader.read(data, limits) if emf else read(data, limits)
+    loader = emf_loader if emf_loader.accepts(data[: emf_loader.HEADER_BYTES]) else wmf_loader
     context = RasterContext(
         *size,
         background=background,
@@ -46,10 +45,7 @@ def render(
         max_saved_states=limits.max_saved_states,
         trace_calls=False,
     )
-    if emf:
-        play_emf(metafile, context, strict=True, limits=limits, rect=(0, 0, *size))
-    else:
-        play(metafile, context, strict=True, limits=limits)
+    loader.play_into(context, data, None, limits)
     if isinstance(fonts, SystemFontCollection):
         context.image.info["wmf_font_substitutions"] = tuple(fonts.substitutions)
     return context.image

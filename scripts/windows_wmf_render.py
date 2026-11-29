@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import struct
 from contextlib import contextmanager
 from ctypes import wintypes
 
@@ -109,11 +110,27 @@ def reference_surface(width: int, height: int):
             delete_dc(dc)
 
 
-def render_wmf(source: bytes, width: int, height: int) -> Image.Image:
-    """Render WMF bytes; records may change the initial 1:1 mapping.
+def leading_comment_data(source: bytes) -> bytes:
+    """Concatenated data of the WMFC comments that begin a WMF, unvalidated."""
+    position, pieces = 18, []
+    while position + 10 <= len(source):
+        words, function, escape, count = struct.unpack_from("<IHHH", source, position)
+        data = source[position + 10 : position + 10 + count]
+        if function != 0x0626 or escape != 0x000F or data[:4] != b"WMFC" or len(data) < 34 or words < 3:
+            break
+        pieces.append(data[34 : 34 + struct.unpack_from("<I", data, 22)[0]])
+        position += words * 2
+    return b"".join(pieces)
 
-    The optional 22-byte placeable wrapper is not passed to SetMetaFileBitsEx.
-    As in local playback, its suggested bounds do not override the DC profile.
+
+def render_wmf(source: bytes, width: int, height: int) -> Image.Image:
+    """Render WMF bytes as SetWinMetaFileBits chooses the picture.
+
+    When SetWinMetaFileBits returns exactly the EMF embedded in the leading
+    WMFC comments, GDI considers the wrapper intact: that EMF is rendered as
+    ``render_emf`` does. Otherwise PlayMetaFile plays the records, which may
+    change the initial 1:1 mapping. The optional 22-byte placeable wrapper is
+    not passed to GDI; its suggested bounds do not override the DC profile.
     """
     if source.startswith(bytes.fromhex("d7cdc69a")):
         if len(source) < 22:
@@ -121,6 +138,8 @@ def render_wmf(source: bytes, width: int, height: int) -> Image.Image:
         source = source[22:]
     if not source:
         raise ValueError("Expected nonempty WMF bytes")
+    if embedded := native_embedded_emf(source):
+        return render_emf(embedded, width, height)
     with reference_surface(width, height) as (gdi, dc, bits):
         ptr = ctypes.c_void_p
         set_bits = bind(gdi, "SetMetaFileBitsEx", ptr, wintypes.UINT, ptr)
@@ -136,6 +155,27 @@ def render_wmf(source: bytes, width: int, height: int) -> Image.Image:
             return Image.frombytes("RGB", (width, height), pixels, "raw", "BGRX")
         finally:
             delete_meta(metafile)
+
+
+def native_embedded_emf(source: bytes) -> bytes | None:
+    """The embedded EMF, when SetWinMetaFileBits returns it unchanged."""
+    candidate = leading_comment_data(source)
+    if not candidate:
+        return None
+    with reference_surface(1, 1) as (gdi, dc, _bits):
+        ptr = ctypes.c_void_p
+        set_win = bind(gdi, "SetWinMetaFileBits", ptr, wintypes.UINT, ptr, ptr, ptr)
+        get_bits = bind(gdi, "GetEnhMetaFileBits", wintypes.UINT, ptr, wintypes.UINT, ptr)
+        delete_meta = bind(gdi, "DeleteEnhMetaFile", wintypes.BOOL, ptr)
+        source_buffer = ctypes.create_string_buffer(source)
+        metafile = check(set_win(len(source), source_buffer, dc, None), "SetWinMetaFileBits")
+        try:
+            size = get_bits(metafile, 0, None)
+            buffer = ctypes.create_string_buffer(size)
+            get_bits(metafile, size, buffer)
+        finally:
+            delete_meta(metafile)
+    return candidate if buffer.raw == candidate else None
 
 
 def render_emf(source: bytes, width: int, height: int) -> Image.Image:

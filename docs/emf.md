@@ -660,6 +660,32 @@ so the outer clip becomes its meta region and the outer attributes and
 objects do not reach it; the outer transform is set again after.
 Nesting stops after eight levels.
 
+### EMFs embedded in WMFs
+
+`GetWinMetaFileBits` writes the source EMF into `META_ESCAPE_ENHANCED_METAFILE`
+comments (`WMFC` identifier, comment type 1, at most 8,192 data bytes each)
+ahead of the converted WMF records. `SetWinMetaFileBits` returns that EMF
+unchanged only when the wrapper is intact: the comments are the first records
+and directly consecutive; each repeats the record count and total size and
+has a remaining byte count matching the bytes still to come; the chunks add
+up to the total; the bytes read as an EMF; and the 16-bit sum of every WORD of
+the WMF, after any placeable header, is zero. The first comment's checksum
+field is chosen to make that sum zero, so it detects records changed after
+conversion (MS-WMF describes the checksum differently). Otherwise it converts
+the WMF records. `PlayMetaFile` always plays the records and ignores the
+comments.
+
+`render()` and Pillow loading choose a WMF's picture the same way before
+drawing: an intact wrapper renders the embedded EMF once, fitted to the whole
+canvas as an EMF file is; anything else plays the WMF records with the usual
+WMF mapping. Unsupported drawing in a chosen EMF raises; it does not fall back
+to the records. `pillow_wmf.play()` keeps literal WMF record semantics, so
+tracing and re-recording see the original records. The WMF reference renderer
+(`scripts/windows_wmf_render.py`) asks `SetWinMetaFileBits` which picture it
+chooses. The cases and native observations are in
+[`scripts/embedded_emf_cases.py`](../scripts/embedded_emf_cases.py) and
+[`test/unit/wmf/test_embedded_emf.py`](../test/unit/wmf/test_embedded_emf.py).
+
 ## Rotated and sheared transforms
 
 A world transform that mixes the axes needs an identity page mapping, as EMF

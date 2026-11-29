@@ -148,6 +148,7 @@ PROBES = {
     "degenerate-shapes": Probe("probe-windows-degenerate-shapes.py", output="degenerate-shapes"),
     "current-position": Probe("probe-windows-current-position.py", output="current-position"),
     "corpus-boundaries": Probe("probe-windows-corpus-boundaries.py", output="corpus-boundaries"),
+    "embedded-emf": Probe("probe-windows-embedded-emf.py", output="embedded-emf"),
 }
 
 
