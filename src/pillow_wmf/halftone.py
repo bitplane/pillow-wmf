@@ -9,6 +9,7 @@ from enum import Enum, auto
 from functools import lru_cache, partial
 from itertools import repeat
 
+from .bitmap import RGBBitmap
 from .gdi import UnsupportedOperation
 from .halftone_power import FD6, round_ratio, tent_power
 from .halftone_scan import ExpansionSamples, ExpansionWindow, ReductionScanReader, has_source
@@ -209,9 +210,36 @@ class HalftoneExpansion:
             self.left, self.right = self.source_left, self.source_right
         if not self.y_axis:
             self.top, self.bottom = self.source_top, self.source_bottom
-        self.sharp = _instance_cache(self, type(self)._sharp)
+        sharpen = type(self)._sharp
+        if (
+            self.fast
+            and isinstance(bitmap, HalftoneReduction)
+            and not bitmap.shrink_x
+            and not bitmap.shrink_y
+            and type(bitmap.bitmap) is RGBBitmap
+        ):
+            sharpen = type(self)._sharp_rgb
+        self.sharp = _instance_cache(self, sharpen)
         self.horizontal = _instance_cache(self, type(self)._horizontal)
         self.vertical = _instance_cache(self, type(self)._vertical)
+
+    def _sharp_rgb(self, x, y):
+        """Apply the two-axis Laplacian directly inside an unreduced RGB source rectangle."""
+        if not (self.source_left < x < self.source_right - 1 and self.source_top < y < self.source_bottom - 1):
+            return self._sharp(x, y)
+        source = self.bitmap
+        pixels = source.bitmap.pixels
+        stride = 3 * source.bitmap.width
+        offset = (source.y + y) * stride + 3 * (source.x + x)
+        return tuple(
+            max(
+                0,
+                min(
+                    255, (12 * pixels[i] - pixels[i - 3] - pixels[i + 3] - pixels[i - stride] - pixels[i + stride]) >> 3
+                ),
+            )
+            for i in range(offset, offset + 3)
+        )
 
     def _sharp(self, x, y):
         stencil = self.samples.stencil(x, y, self.x_axis is not None, self.y_axis is not None)
