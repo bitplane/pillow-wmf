@@ -282,7 +282,7 @@ class ClipRegion:
             return False
         if self.mask is not None:
             return self.mask.contains(x, y)
-        return not self.excluded.contains(x, y)
+        return not self.excluded.bands or not self.excluded.contains(x, y)
 
     def spans(self, y: int, start: int, end: int):
         """Visible half-open runs of ``[start, end)`` on one scan line."""
