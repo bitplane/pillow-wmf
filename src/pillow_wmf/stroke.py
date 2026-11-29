@@ -377,7 +377,7 @@ def cosmetic_span(start: Point, end: Point) -> range:
     return range(first, last + 1) if end[major] >= start[major] else range(last, first - 1, -1)
 
 
-def cosmetic_line(start: Point, end: Point, width: int, height: int):
+def cosmetic_line(start: Point, end: Point, width: int, height: int, *, span: range | None = None):
     """GIQ coverage for a 28.4 segment, including fractional curve vertices.
 
     Choose the closest minor-coordinate pixel at each major grid intersection
@@ -386,14 +386,25 @@ def cosmetic_line(start: Point, end: Point, width: int, height: int):
     rules (including slope +/-1 edges), not a blanket start/end convention.
     Bounds restrict grid enumeration without changing the original line.
     """
-    dx, dy = end[0] - start[0], end[1] - start[1]
-    if dx == dy == 0:
+    span = cosmetic_span(start, end) if span is None else span
+    if not span:
         return
-    transpose = abs(dy) > abs(dx)
-    major = 1 if transpose else 0
-    a, b = start[major], end[major]
-    extent = height if transpose else width
-    for value in range(max(0, min(a, b) // 16 - 1), min(extent, max(a, b) // 16 + 2)):
-        pixel = _cosmetic_pixel(start, end, value)
-        if pixel is not None and 0 <= pixel[0] < width and 0 <= pixel[1] < height:
-            yield pixel
+    major = int(abs(end[1] - start[1]) > abs(end[0] - start[0]))
+    minor = 1 - major
+    major_extent, minor_extent = (height, width) if major else (width, height)
+    first = max(0, min(span[0], span[-1]))
+    stop = min(major_extent, max(span[0], span[-1]) + 1)
+
+    # The span settles both endpoint diamonds. Every interior grid crossing
+    # owns the nearest minor pixel. Keep the denominator positive so adding
+    # half a pixel minus one numerator unit rounds exact ties down.
+    major_delta = abs(end[major] - start[major])
+    minor_delta = span.step * (end[minor] - start[minor])
+    denominator = 16 * major_delta
+    numerator = (start[minor] + 8) * major_delta - 1 + (16 * first - start[major]) * minor_delta
+    increment = 16 * minor_delta
+    for value in range(first, stop):
+        other = numerator // denominator
+        if 0 <= other < minor_extent:
+            yield (other, value) if major else (value, other)
+        numerator += increment

@@ -531,7 +531,7 @@ class RasterPainter:
                 major = 1 if abs(end[1] - start[1]) > abs(end[0] - start[0]) else 0
                 if not span:
                     continue
-                for pixel in cosmetic_line(start, end, self._width, self._height):
+                for pixel in cosmetic_line(start, end, self._width, self._height, span=span):
                     phase = position + span.step * (pixel[major] - span.start)
                     if self._cosmetic_mark(phase):
                         yield pixel, True
