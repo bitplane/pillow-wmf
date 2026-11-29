@@ -30,6 +30,7 @@ import bisect
 import math
 from collections.abc import Callable
 from functools import cache, lru_cache
+from struct import iter_unpack
 
 from .bitmap import RGBBitmap
 
@@ -407,13 +408,19 @@ def _entry_reader(table: bytes | ColourLookup) -> ColourLookup:
 INDEX = tuple(256 + round(v * 7935 / 255) for v in range(256))
 
 
+def _colour_index(rgb, threshold):
+    red, green, blue = rgb
+    r = (INDEX[red] - threshold) >> 8
+    g = (INDEX[green] - threshold) >> 8
+    b = (INDEX[blue] - threshold) >> 8
+    return r + 32 * g + 1024 * b
+
+
 def _map_row(pixels: bytes, lookup: ColourLookup, dither: bytes, column: int) -> bytes:
-    result = bytearray(len(pixels))
-    for x in range(len(pixels) // 3):
-        d = dither[(x + column) % DITHER_WIDTH]
-        r, g, b = ((INDEX[c] - d) >> 8 for c in pixels[x * 3 : x * 3 + 3])
-        entry = r + 32 * g + 1024 * b
-        result[x * 3 : x * 3 + 3] = lookup(entry)
+    result = bytearray()
+    for x, rgb in enumerate(iter_unpack("3B", pixels)):
+        threshold = dither[(x + column) % DITHER_WIDTH]
+        result.extend(lookup(_colour_index(rgb, threshold)))
     return bytes(result)
 
 
@@ -474,6 +481,4 @@ class MappedView:
     def pixel(self, x: int, y: int) -> tuple[int, int, int]:
         dither = _dither_row(self.row + self.y_step * y)
         d = dither[(self.column + self.x_step * x + self.phase_x) % DITHER_WIDTH]
-        r, g, b = ((INDEX[c] - d) >> 8 for c in self.view.pixel(x, y))
-        entry = r + 32 * g + 1024 * b
-        return tuple(self.lookup(entry))
+        return tuple(self.lookup(_colour_index(self.view.pixel(x, y), d)))
