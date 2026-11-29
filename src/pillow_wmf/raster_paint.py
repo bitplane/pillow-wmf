@@ -244,9 +244,14 @@ class RasterPainter:
 
     def text_contour(self, contour, color, rectangle, options):
         polygon = [(int(x * 16), int(y * 16)) for x, y in contour]
-        for x, y in self.contour_pixels((polygon,)):
-            if not options & ETO_CLIPPED or rectangle[0] <= x < rectangle[2] and rectangle[1] <= y < rectangle[3]:
-                self.pixel(x, y, color, operation=13)
+        for y, start, end in self.contour_spans((polygon,)):
+            if options & ETO_CLIPPED:
+                if not rectangle[1] <= y < rectangle[3]:
+                    continue
+                start, end = max(start, rectangle[0]), min(end, rectangle[2])
+                if start >= end:
+                    continue
+            self.span(y, start, end, color, operation=R2_COPYPEN)
 
     def text(self, layout, rectangle, options):
         def fill(bounds):
