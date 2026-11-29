@@ -185,6 +185,7 @@ EXPECTED = {
     "degenerate-shapes": ("scripts/probe-windows-degenerate-shapes.py", "degenerate-shapes", True, True),
     "current-position": ("scripts/probe-windows-current-position.py", "current-position", True, True),
     "corpus-boundaries": ("scripts/probe-windows-corpus-boundaries.py", "corpus-boundaries", True, True),
+    "embedded-emf": ("scripts/probe-windows-embedded-emf.py", "embedded-emf", True, True),
 }
 
 

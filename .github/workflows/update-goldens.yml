@@ -97,6 +97,7 @@ on:
           - degenerate-shapes
           - current-position
           - corpus-boundaries
+          - embedded-emf
   push:
     branches: [master]
     paths:
