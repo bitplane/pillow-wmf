@@ -302,25 +302,21 @@ def coverage_spans(polygons: tuple[Polygon, ...], left: int, top: int, right: in
     every pixel left of the integer cutoff ``ceil(t / (16 * |dy|))``.
     Runs are ordered by row, then column, and adjacent runs are merged.
     """
-    if left >= right:
+    if left >= right or top >= bottom:
         return
+    first_sample, last_sample = 16 * top, 16 * (bottom - 1)
     edges = []
     for polygon in polygons:
         for (x1, y1), (x2, y2) in zip(polygon, polygon[1:] + polygon[:1], strict=False):
-            if y1 != y2:
-                # ``(y1 > py) != (y2 > py)`` holds for min <= py < max.
-                direction = 1 if y2 > y1 else -1
-                rise = (y2 - y1) * direction
-                edges.append(
-                    (
-                        min(y1, y2),
-                        max(y1, y2),
-                        x1 * rise - y1 * (x2 - x1) * direction,
-                        (x2 - x1) * direction,
-                        16 * rise,
-                        direction,
-                    )
-                )
+            if y1 == y2:
+                continue
+            low, high = (y1, y2) if y1 < y2 else (y2, y1)
+            if high <= first_sample or low > last_sample:
+                continue
+            direction = 1 if y2 > y1 else -1
+            rise = high - low
+            run = (x2 - x1) * direction
+            edges.append((low, high, x1 * rise - y1 * run, run, 16 * rise, direction))
     edges.sort(key=lambda edge: edge[0])
     active = []
     pending = 0
