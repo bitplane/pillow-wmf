@@ -46,14 +46,19 @@ def enhanced_metafile(source: bytes, metafile: Metafile) -> bytes | None:
         if not _comment(record):
             return None
         *_, chunk_count, size, left, chunk_total = HEADER.unpack_from(record.data)
-        data = record.data[HEADER.size : HEADER.size + size]
+        data = memoryview(record.data)[HEADER.size : HEADER.size + size]
         if (chunk_count, chunk_total) != (count, total) or size > MAX_CHUNK or len(data) != size:
             return None
         remaining -= size
         if remaining < 0 or left != remaining:
             return None
         pieces.append(data)
-    if remaining or sum(struct.unpack_from(f"<{len(source) // 2}H", source)) & 0xFFFF:
+    if remaining:
+        return None
+    # Sum the low and high bytes of complete little-endian words separately.
+    # The strided views avoid allocating a Python integer for every word.
+    words = memoryview(source)[: len(source) // 2 * 2]
+    if (sum(words[::2]) + (sum(words[1::2]) << 8)) & 0xFFFF:
         return None
     return b"".join(pieces)
 
