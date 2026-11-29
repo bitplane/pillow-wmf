@@ -155,9 +155,6 @@ class TransformedFont:
         # The italic shear is added exactly to the driver's 16.16 world matrix.
         world = self._device_matrix() if self.oblique else None
 
-        def device(point):
-            return _device_rule(a, b, c, d, *point, exact_x=exact_x, world=world)
-
         # A mirroring transform reverses the outline's orientation.
         closed = Fraction(a) * Fraction(d) - Fraction(b) * Fraction(c) < 0
         if self.embolden:
@@ -216,7 +213,12 @@ class TransformedFont:
             )
             contours = [contour for contour in flat if contour is not None]
         else:
-            contours = [[device(point) for point in contour] for contour in _contours(outline)]
+            contours = []
+            device = None
+            for contour in _contours(outline):
+                if device is None:
+                    device = _device_mapper(a, b, c, d, exact_x=exact_x, world=world)
+                contours.append([device(u, v) for u, v in contour])
         # The rasterizer's default scan control keeps dropout control to 32
         # pixels per em and below.
         _, eb, _, ed = self._device_matrix()
@@ -587,8 +589,8 @@ def _q16(value) -> Fraction:
     return Fraction(_round_half_away(Fraction(value) * 65536), 65536)
 
 
-def _device_rule(a, b, c, d, u, v, *, exact_x=False, world=None):
-    """A notional point (u, v) as 26.6 device coordinates, as the scaler maps it.
+def _device_mapper(a, b, c, d, *, exact_x=False, world=None):
+    """Prepare the scaler's mapping from notional points to 26.6 device coordinates.
 
     A rotating or shearing matrix is applied in two stages: each axis first
     scales by the larger component of its matrix column, held in 16.16 per
@@ -602,20 +604,23 @@ def _device_rule(a, b, c, d, u, v, *, exact_x=False, world=None):
     if b or c:
         sx = _q16(max(abs(Fraction(a)), abs(Fraction(c))))
         sy = _q16(max(abs(Fraction(b)), abs(Fraction(d))))
-        x, y = _round_half_away(64 * sx * u), _round_half_away(64 * sy * v)
-        ma, mb, mc, md = (_q16(m) for m in (a, b, c, d))
+        ma, mb, mc, md = (_q16(m) for m in (world if world is not None else (a, b, c, d)))
         if world is not None:
-            ma, mb, mc, md = (_q16(m) for m in world)
             mb, md = mb + OBLIQUE * ma, md + OBLIQUE * mc
         qa, qb, qc, qd = (_round_half_away(m / scale * 65536) for m, scale in ((ma, sx), (mb, sy), (mc, sx), (md, sy)))
-        return (
-            ((x * qa + 0x8000) >> 16) + ((y * qb + 0x8000) >> 16),
-            ((x * qc + 0x8000) >> 16) + ((y * qd + 0x8000) >> 16),
-        )
-    if exact_x:
-        return _round_half_away(64 * a * u), _round_half_away(64 * d * v)
-    sign = 1 if a >= 0 else -1
-    return sign * _round_half_away(64 * _q16(abs(Fraction(a))) * u), _round_half_away(64 * d * v)
+        scale_x, scale_y = 64 * sx, 64 * sy
+
+        def transform(u, v):
+            x, y = _round_half_away(scale_x * u), _round_half_away(scale_y * v)
+            return (
+                ((x * qa + 0x8000) >> 16) + ((y * qb + 0x8000) >> 16),
+                ((x * qc + 0x8000) >> 16) + ((y * qd + 0x8000) >> 16),
+            )
+
+        return transform
+    scale_x = 64 * (a if exact_x else _q16(a))
+    scale_y = 64 * d
+    return lambda u, v: (_round_half_away(scale_x * u), _round_half_away(scale_y * v))
 
 
 def _column(font, column):
