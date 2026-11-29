@@ -1,5 +1,7 @@
 """Boolean raster operations for RGB pattern, source and destination pixels."""
 
+from .constants import R2_NOT, R2_XORPEN
+
 type RGB = tuple[int, int, int]
 
 
@@ -31,6 +33,13 @@ def rop2(mode: int, source: RGB, destination: RGB) -> RGB:
     """
     if not 1 <= mode <= 16:
         raise ValueError("ROP2 mode must be between 1 and 16")
+    if mode == R2_XORPEN:
+        r, g, b = source
+        dr, dg, db = destination
+        return (r ^ dr) & 255, (g ^ dg) & 255, (b ^ db) & 255
+    if mode == R2_NOT:
+        r, g, b = destination
+        return ~r & 255, ~g & 255, ~b & 255
     table = mode - 1
     channels = []
     for p, d in zip(source, destination, strict=True):
