@@ -114,44 +114,45 @@ class RasterPainter:
                 raw_rows = tuple(mask_vertical.samples(y, mode))
             row_samples = tuple(sy for sy in vertical.samples(y, mode) if 0 <= sy < height)
             in_rows = source_top <= y < source_bottom
-            for x, xs in zip(columns, column_samples, strict=True):
-                if not clip.contains(x, y):
-                    continue
-                op, op_table = operation, table
-                # The mask covers the transfer rectangle; outside it, its bits are 0.
-                if mask is not None:
-                    raw_xs = raw_columns[x - columns.start]
-                    if not (raw_rows and raw_xs and mask[0](raw_xs[0], raw_rows[0])):
-                        op = mask[1]
-                        op_table = (op >> 16) & 255
-                if len(xs) == 1 and len(row_samples) == 1:
-                    sx, sy = xs[0], row_samples[0]
-                    source = bitmap.pixel(sx, sy) if coverage is None or coverage[sy * width + sx] else None
-                else:
-                    samples = (
-                        bitmap.pixel(sx, sy)
-                        for sy in row_samples
-                        for sx in xs
-                        if coverage is None or coverage[sy * width + sx]
-                    )
-                    source = next(samples, None)
-                    for sample in samples:
-                        source = tuple(reduce(a, b) for a, b in zip(source, sample, strict=True))
-                in_source = source is not None and in_rows and source_left <= x < source_right
-                if not in_source and pad_bounds is None:
-                    continue
-                source = source if in_source else (0, 0, 0)
-                if transparent is not None and tuple(channel & 255 for channel in source) == transparent:
-                    continue
-                if op_table == 0xCC:
-                    # SRCCOPY's truth table selects the source in every channel.
-                    pixels[x, y] = tuple(channel & 255 for channel in source)
-                    continue
-                if op_table == 0xAA:
-                    continue  # The destination is unchanged.
-                pattern = self.brush_color_at(x, y, self.state.brush, opaque=True) if needs_pattern else (0, 0, 0)
-                if pattern is not None:
-                    pixels[x, y] = rop3(op, pattern, source, pixels[x, y])
+            for start, end in clip.spans(y, columns.start, columns.stop):
+                for x in range(start, end):
+                    xs = column_samples[x - columns.start]
+                    op, op_table = operation, table
+                    # The mask covers the transfer rectangle; outside it, its bits are 0.
+                    if mask is not None:
+                        raw_xs = raw_columns[x - columns.start]
+                        if not (raw_rows and raw_xs and mask[0](raw_xs[0], raw_rows[0])):
+                            op = mask[1]
+                            op_table = (op >> 16) & 255
+                    if len(xs) == 1 and len(row_samples) == 1:
+                        sx, sy = xs[0], row_samples[0]
+                        source = bitmap.pixel(sx, sy) if coverage is None or coverage[sy * width + sx] else None
+                    else:
+                        samples = (
+                            bitmap.pixel(sx, sy)
+                            for sy in row_samples
+                            for sx in xs
+                            if coverage is None or coverage[sy * width + sx]
+                        )
+                        source = next(samples, None)
+                        for sample in samples:
+                            source = tuple(reduce(a, b) for a, b in zip(source, sample, strict=True))
+                    in_source = source is not None and in_rows and source_left <= x < source_right
+                    if not in_source and pad_bounds is None:
+                        continue
+                    source = source if in_source else (0, 0, 0)
+                    if transparent is not None and tuple(channel & 255 for channel in source) == transparent:
+                        continue
+                    if op_table == 0xCC:
+                        # SRCCOPY's truth table selects the source in every channel.
+                        r, g, b = source
+                        pixels[x, y] = r & 255, g & 255, b & 255
+                        continue
+                    if op_table == 0xAA:
+                        continue  # The destination is unchanged.
+                    pattern = self.brush_color_at(x, y, self.state.brush, opaque=True) if needs_pattern else (0, 0, 0)
+                    if pattern is not None:
+                        pixels[x, y] = rop3(op, pattern, source, pixels[x, y])
 
     def _copy_source(self, bitmap, horizontal, vertical):
         left, right = horizontal.visible(bitmap.width, self._width)
