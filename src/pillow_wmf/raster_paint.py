@@ -307,6 +307,27 @@ class RasterPainter:
         for left, right in self.state.clip.spans(y, start, end):
             self.surface.fill_span(y, left, right, color)
 
+    def hairline_rectangle(self, left, top, right, bottom):
+        """Copy a solid one-pixel frame and optional fill inside half-open device bounds."""
+        bounds = max(left, 0), max(top, 0), min(right, self._width), min(bottom, self._height)
+        if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
+            return
+        fill = self._solid_color(self.state.brush)
+        pen = self.state.palette.colorref(self.state.pen.color)
+        paste = self.surface.image.paste
+        for x0, y0, x1, y1 in self.state.clip.within(bounds).rectangles():
+            if fill is not None:
+                paste(fill, (x0, y0, x1, y1))
+            # A clipped piece has an outline only where it touches an original edge.
+            if x0 == left:
+                paste(pen, (x0, y0, x0 + 1, y1))
+            if x1 == right:
+                paste(pen, (x1 - 1, y0, x1, y1))
+            if y0 == top:
+                paste(pen, (x0, y0, x1, y0 + 1))
+            if y1 == bottom:
+                paste(pen, (x0, y1 - 1, x1, y1))
+
     def fill_box(self, left: int, top: int, right: int, bottom: int, brush: Brush | None) -> None:
         """Brush a half-open device rectangle with the current ROP2."""
         solid = self._solid_color(brush)

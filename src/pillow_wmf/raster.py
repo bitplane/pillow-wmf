@@ -41,6 +41,7 @@ from .constants import (
     PS_SOLID,
     PS_USERSTYLE,
     R2_BLACK,
+    R2_COPYPEN,
     R2_NOP,
     R2_NOT,
     R2_WHITE,
@@ -1897,6 +1898,18 @@ class RasterContext(ExecutionContext[DrawingState]):
             elif covered:
                 for x, y in painter.contour_pixels((path.vertices,)):
                     painter.pen_pixel(x, y)
+            elif (
+                name == "rectangle"
+                and corners is None
+                and pen.cosmetic
+                and self._state.pen.style == PS_SOLID
+                and not self._state.pen.pattern
+                and self._state.rop2 == R2_COPYPEN
+                and self._state.brush.style in (BS_NULL, BS_SOLID)
+                and right - left > 1
+                and bottom - top > 1
+            ):
+                painter.hairline_rectangle(left, top, right, bottom)
             elif name == "arc":
                 painter.stroke_path(path)
             else:
