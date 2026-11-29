@@ -258,8 +258,14 @@ class HalftoneExpansion:
         return tuple((v + SCALE // 2) >> 13 for v in value)
 
     def _vertical(self, x, y):
-        value = weighted((self.sharp(x, sy), weight) for sy, weight in self.y_axis.weights(y))
-        return tuple((v + SCALE // 2) >> 13 for v in value)
+        red = green = blue = SCALE // 2
+        for sy, weight in self.y_axis.weights(y):
+            if weight:
+                r, g, b = self.sharp(x, sy)
+                red += r * weight
+                green += g * weight
+                blue += b * weight
+        return red >> 13, green >> 13, blue >> 13
 
     def _fetch(self, axis, window, index):
         weights = axis.weights(index)
