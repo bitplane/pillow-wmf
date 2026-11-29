@@ -1,7 +1,7 @@
 """Pixel painting against a surface and explicitly supplied drawing state."""
 
 from dataclasses import dataclass, replace
-from functools import cached_property
+from functools import cached_property, lru_cache
 
 from .bitmap import DIBLayout
 from .blit import BlitAxis
@@ -213,12 +213,15 @@ class RasterPainter:
         # Pattern-independent functions do not need a brush, including a null
         # brush or transparent hatch gaps. A solid brush is one colour.
         constant = (0, 0, 0) if operation in (1, 6, 11, 16) else self._solid_color(self.state.brush)
-        for py in range(max(0, top), min(self._height, bottom)):
-            if constant:
+        rows = range(max(0, top), min(self._height, bottom))
+        if constant is not None:
+            for py in rows:
                 self.span(py, left, right, constant, operation=operation)
-                continue
+            return
+        sample = self._brush_sampler(self.state.brush, opaque=True)
+        for py in rows:
             for px in range(max(0, left), min(self._width, right)):
-                paint = self.brush_color_at(px, py, self.state.brush, opaque=True)
+                paint = sample(px, py)
                 if paint is not None:
                     self.pixel(px, py, paint, operation=operation)
 
@@ -726,6 +729,8 @@ class RasterPainter:
             # repeated pixels). Wide combined paths exclude stroke coverage.
             stroke_pixels = set()
         solid = self._solid_color(brush)
+        if fill_spans and solid is None:
+            sample = self._brush_sampler(brush)
         for y, start, end in fill_spans:
             if solid:
                 # A constant colour paints the runs between reserved stroke pixels.
@@ -738,7 +743,7 @@ class RasterPainter:
                 continue
             for x in range(start, end):
                 if (x, y) not in stroke_pixels:
-                    color = self.brush_color_at(x, y, brush)
+                    color = sample(x, y)
                     if color is not None:
                         self.pixel(x, y, color)
         if pen.cosmetic:
@@ -753,6 +758,18 @@ class RasterPainter:
         if brush is not None and brush.style == BS_SOLID:
             return self.state.palette.colorref(brush.color)
         return None
+
+    def _brush_sampler(self, brush, *, opaque=False):
+        """Reuse sampled tile colours within one fill, including transparent hatch gaps."""
+        pattern = brush.pattern
+        width, height = (pattern.width, pattern.height) if pattern is not None else (8, 8)
+
+        @lru_cache(maxsize=256)
+        def sample(px, py):
+            return self.brush_color_at(px, py, brush, opaque=opaque)
+
+        # Device coordinates repeat at the tile period even with a nonzero origin.
+        return lambda x, y: sample(x % width, y % height)
 
     def brush_color_at(
         self, x: int, y: int, brush: Brush | None, *, opaque: bool = False
