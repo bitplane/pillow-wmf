@@ -7,6 +7,7 @@ import pytest
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.objects import EncodedText
+from pillow_wmf.text_transform import scan_outline
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -68,3 +69,14 @@ def test_grayscale_coverage_is_composited_not_thresholded():
     dc.text_out(10, 10, b"A")
     pixels = set(dc.image.get_flattened_data())
     assert any(0 < r < 255 and r == g == b for r, g, b in pixels)
+
+
+def test_monochrome_centres_on_an_internal_outline_follow_edge_ownership():
+    # Both boxes have the same winding. Interior winding stays nonzero even
+    # on the inner box, whose horizontal edges and vertices hit pixel centres.
+    outer = [(0, 0), (320, 0), (320, 320), (0, 320)]
+    inner = [(96, 96), (224, 96), (224, 224), (96, 224)]
+    filled = {(x, y) for x in range(5) for y in range(5)}
+    inner_edge = {(x, y) for x in range(1, 4) for y in range(1, 4) if (x, y) != (2, 2)}
+    assert scan_outline([outer, inner], closed=True, dropout=False) == filled
+    assert scan_outline([outer, inner], closed=False, dropout=False) == filled - inner_edge

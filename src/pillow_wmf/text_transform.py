@@ -828,13 +828,6 @@ def _contours(outline):
             yield contour
 
 
-def _on_segment(p, q, x, y):
-    (x0, y0), (x1, y1) = p, q
-    if (x1 - x0) * (y - y0) != (y1 - y0) * (x - x0):
-        return False
-    return min(x0, x1) <= x <= max(x0, x1) and min(y0, y1) <= y <= max(y0, y1)
-
-
 def _crossings(segments, value, axis):
     """Where segments cross the line ``axis == value``, with their winding directions."""
     other = 1 - axis
@@ -881,16 +874,28 @@ def scan_outline(contours, *, closed, dropout=True):
     columns = range(min(xs) // 64 - 1, max(xs) // 64 + 2)
     rows = range(min(ys) // 64 - 1, max(ys) // 64 + 2)
     covered = set()
+    # Exact edge centres are owned according to orientation, even on an edge
+    # inside another contour. Record them independently of the winding spans.
+    mark_edge = covered.add if closed else covered.discard
     for row in rows:
-        centre_y = 64 * row + 32
-        crossings = _crossings(segments, centre_y, 1)
-        for column in columns:
-            centre_x = 64 * column + 32
-            if any(_on_segment(p, q, centre_x, centre_y) for p, q in segments):
-                if closed:
-                    covered.add((column, row))
-            elif sum(direction for position, direction in crossings if position < centre_x):
-                covered.add((column, row))
+        crossings = _crossings(segments, 64 * row + 32, 1)
+        for start, end in _spans(crossings):
+            first = (start - 32) // 64 + 1
+            stop = -((32 - end) // 64)
+            covered.update((column, row) for column in range(first, stop))
+        for position, _ in crossings:
+            column, remainder = divmod(position - 32, 64)
+            if remainder == 0:
+                mark_edge((column, row))
+
+    # Crossings use half-open edges and skip horizontals. Include every
+    # centre-aligned vertex and the full width of each horizontal edge.
+    for (x, y), (next_x, next_y) in segments:
+        row, remainder = divmod(y - 32, 64)
+        if remainder == 0:
+            left, right = sorted((x, next_x)) if y == next_y else (x, x)
+            for column in range(-((32 - left) // 64), (right - 32) // 64 + 1):
+                mark_edge((column, row))
     if not dropout:
         return covered
     # Dropout pixels stay inside the glyph bitmap, whose pixels have centres
