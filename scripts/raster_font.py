@@ -16,6 +16,18 @@ RESOLUTION = 96
 FIRST, LAST, DEFAULT = 0x20, 0x7F, 0x7F
 # Cell height, ascent and internal leading of each strike.
 STRIKES = ((11, 9, 2), (14, 11, 2), (19, 15, 3))
+# Two probe-only faces with a strike at every cell height from 8 to 32: one
+# without internal leading, one with a quarter of the cell, and different
+# descents, so per-strike metrics can be told apart.
+LADDER_FAMILIES = ("Pillow WMF Raster Ladder", "Pillow WMF Raster Ladder Lead")
+LADDER_HEIGHTS = range(8, 33)
+
+
+def ladder_strikes(family):
+    """Cell height, ascent and internal leading of each strike of a ladder face."""
+    if family == LADDER_FAMILIES[0]:
+        return tuple((height, height - max(1, height // 5), 0) for height in LADDER_HEIGHTS)
+    return tuple((height, height - max(1, height // 8), height // 4) for height in LADDER_HEIGHTS)
 
 
 def glyph_rows(width, height, pixels):
@@ -235,6 +247,18 @@ def font_bytes():
             fnt_bytes(strike_glyphs(height, ascent, leading), ascent=ascent, internal_leading=leading)
             for height, ascent, leading in STRIKES
         ]
+    )
+
+
+def ladder_bytes():
+    """Both ladder faces in one font module."""
+    return fon_bytes(
+        [
+            fnt_bytes(strike_glyphs(height, ascent, leading), face=family, ascent=ascent, internal_leading=leading)
+            for family in LADDER_FAMILIES
+            for height, ascent, leading in ladder_strikes(family)
+        ],
+        module=LADDER_FAMILIES[0],
     )
 
 

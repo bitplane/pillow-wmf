@@ -5,9 +5,10 @@ selected face, TEXTMETRIC, character widths, a text extent and the drawn
 pixels. A face other than the controlled one is reported, not hidden: some
 cases deliberately ask for TrueType or another charset.
 
-The drawn text holds only characters the raster face draws itself: Unicode
-output of control characters such as DEL is shaped with a system fallback
-face. One case draws DEL through ANSI output instead.
+The drawn text holds only characters the raster face draws itself: control
+characters such as DEL are drawn with a system fallback face, through ANSI
+output as well as Unicode. Two generated faces with a strike at every cell
+height from 8 to 32 pixels show per-strike metrics.
 """
 
 import argparse
@@ -16,7 +17,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from PIL import Image
-from raster_font import FAMILY, FONT_PATH
+from raster_font import FAMILY, FONT_PATH, LADDER_FAMILIES, LADDER_HEIGHTS, ladder_bytes
 from windows_wmf_render import bind, check, private_fonts, reference_surface
 
 SIZE = (640, 240)
@@ -84,70 +85,25 @@ class XForm(ctypes.Structure):
 
 def cases():
     """Name -> (LOGFONT fields, surface setup)."""
-    result = {"height-14": ({"height": 14}, None)}
-    for weight in (450, 500, 550, 599):
-        result[f"weight-{weight}"] = ({"height": 14, "weight": weight}, None)
-    # The default height, alone, mapped, with a width and simulated bold.
-    result["default"] = ({}, None)
-    result["default-zoom-2"] = ({}, ("zoom", (2, 1)))
-    result["default-width-12"] = ({"width": 12}, None)
-    result["default-bold"] = ({"weight": 700}, None)
-    # Scale factors past five.
-    for factor in range(6, 11):
-        result[f"height-{19 * factor}"] = ({"height": 19 * factor}, None)
-        result[f"width-{6 * factor}"] = ({"height": 14, "width": 6 * factor}, None)
-    result["height-minus-90"] = ({"height": -90}, None)
-    # Decoration rules across strikes and styles.
-    for height in (19, 38):
-        result[f"decorated-{height}"] = ({"height": height, "underline": 1, "strikeout": 1}, None)
-    for height in (11, 28):
-        result[f"decorated-bold-{height}"] = (
-            {"height": height, "weight": 700, "underline": 1, "strikeout": 1},
-            None,
-        )
-    for height in (14, 28, 57):
-        result[f"decorated-italic-{height}"] = (
-            {"height": height, "italic": 1, "underline": 1, "strikeout": 1},
-            None,
-        )
-    for height in (19, 42):
-        result[f"decorated-bold-italic-{height}"] = (
-            {"height": height, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1},
-            None,
-        )
-    # Bold italic glyph placement under independent horizontal and vertical factors.
-    for height, width in ((14, 12), (14, 18), (28, 6), (42, 0), (42, 6)):
-        result[f"bold-italic-{height}-width-{width}"] = (
-            {"height": height, "width": width, "weight": 700, "italic": 1},
-            None,
-        )
-    # Reflected and rotated mappings.
-    for name, matrix in (
-        ("rotate-90", (0, -1, 1, 0)),
-        ("rotate-180", (-1, 0, 0, -1)),
-        ("rotate-270", (0, 1, -1, 0)),
-        ("mirror-x", (-1, 0, 0, 1)),
-        ("mirror-y", (1, 0, 0, -1)),
-        ("shear", (1, 0, 0.5, 1)),
-        ("rotate-30", (0.8660254, -0.5, 0.5, 0.8660254)),
-    ):
-        result[f"advanced-{name}"] = ({"height": 14}, ("world", matrix))
-        if name in ("rotate-90", "rotate-180"):
-            result[f"advanced-{name}-styled"] = (
-                {"height": 14, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1},
-                ("world", matrix),
-            )
-    for name, signs in (("flip-x", (-1, 1)), ("flip-y", (1, -1)), ("flip-xy", (-1, -1))):
-        result[name] = ({"height": 14}, ("flip", signs))
-        result[f"{name}-styled"] = (
-            {"height": 14, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1},
-            ("flip", signs),
-        )
-    result["escapement-900-zoom-2"] = ({"height": 14, "escapement": 900, "orientation": 900}, ("zoom", (2, 1)))
-    # ANSI output reaches the font's own DEL glyph.
-    result["ansi"] = ({"height": 14}, ("ansi", None))
-    # Explicit advances, and alignment with italic overhang.
     styled = {"height": 14, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1}
+    result = {"height-14": ({"height": 14}, None)}
+    # The simulated-bold threshold lies between 550 and 599.
+    for weight in (551, 560, 575, 590):
+        result[f"weight-{weight}"] = ({"height": 14, "weight": weight}, None)
+    # Per-strike decoration positions and the default height, on faces with a
+    # strike at every cell height.
+    for index, family in enumerate(LADDER_FAMILIES):
+        for height in LADDER_HEIGHTS:
+            result[f"ladder-{index}-decorated-{height}"] = (
+                {"face": family, "height": height, "underline": 1, "strikeout": 1},
+                None,
+            )
+        result[f"ladder-{index}-default"] = ({"face": family}, None)
+        result[f"ladder-{index}-default-zoom-2"] = ({"face": family}, ("zoom", (2, 1)))
+    # Scaled quarter turns, and a reflected page under GM_ADVANCED.
+    result["advanced-rotate-90-zoom-2"] = (styled, ("world", (0, -2, 2, 0)))
+    result["advanced-flip-y"] = ({"height": 14}, ("advanced-flip", (1, -1)))
+    # Explicit advances, and alignment with italic overhang.
     result["advances"] = ({"height": 14}, ("advances", (12, 3, 9, 1, 8, 2)))
     result["advances-styled"] = (styled, ("advances", (12, 3, 9, 1, 8, 2)))
     for alignment, label in ((2, "right"), (6, "center"), (24, "baseline"), (8, "bottom")):
@@ -165,7 +121,9 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    with private_fonts([FONT_PATH]):
+    ladder = args.output / "ladder.fon"
+    ladder.write_bytes(ladder_bytes())
+    with private_fonts([FONT_PATH, ladder]):
         with reference_surface(*SIZE) as (gdi, dc, _):
             enumerate_strikes(gdi, dc)
         for name, (fields, setup) in cases().items():
@@ -245,8 +203,10 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         transform = XForm(m11, m12, m21, m22, x - (m11 * x + m21 * y), y - (m12 * x + m22 * y))
         check(world(dc, ctypes.byref(transform)), "SetWorldTransform")
         origin = CENTRE
-    elif kind == "flip":
-        # Reflected compatible-mode mappings about the device centre.
+    elif kind in ("flip", "advanced-flip"):
+        # Reflected page mappings about the device centre.
+        if kind == "advanced-flip":
+            check(graphics_mode(dc, 2), "SetGraphicsMode")
         sx, sy = value
         check(set_window(dc, SIZE[0], SIZE[1], None), "SetWindowExtEx")
         check(set_viewport(dc, sx * SIZE[0], sy * SIZE[1], None), "SetViewportExtEx")
@@ -256,8 +216,8 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         set_text_align(dc, value)
         origin = CENTRE
     request = LogFont(weight=400, face=FAMILY)
-    for field, value in fields.items():
-        setattr(request, field, value)
+    for field, setting in fields.items():
+        setattr(request, field, setting)
     font = check(create_font(ctypes.byref(request)), "CreateFontIndirectW")
     previous = check(select(dc, font), "SelectObject")
     try:
@@ -284,7 +244,7 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         image.save(output / f"{name}.png")
         dark = image.convert("L").point(lambda v: 255 if v < 128 else 0)
         background = image.convert("L").point(lambda v: 255 if v < 250 else 0)
-        substituted = "" if selected.value == FAMILY else " SUBSTITUTED"
+        substituted = "" if selected.value == fields.get("face", FAMILY) else " SUBSTITUTED"
         print(
             f"{name}: face={selected.value!r}{substituted} {metric.describe()}"
             f" widths={dict(zip((f'{c:02X}' for c in CHARACTERS), widths, strict=True))}"
