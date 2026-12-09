@@ -16,18 +16,25 @@ RESOLUTION = 96
 FIRST, LAST, DEFAULT = 0x20, 0x7F, 0x7F
 # Cell height, ascent and internal leading of each strike.
 STRIKES = ((11, 9, 2), (14, 11, 2), (19, 15, 3))
-# Two probe-only faces with a strike at every cell height from 8 to 32: one
-# without internal leading, one with a quarter of the cell, and different
-# descents, so per-strike metrics can be told apart.
+# Probe-only faces: two with a strike at every cell height from 8 to 32, one
+# without internal leading and one with a quarter of the cell and a different
+# descent, so per-strike metrics can be told apart; taller strikes; and a
+# light face with the controlled font's strikes.
 LADDER_FAMILIES = ("Pillow WMF Raster Ladder", "Pillow WMF Raster Ladder Lead")
-LADDER_HEIGHTS = range(8, 33)
+TALL_FAMILY, LIGHT_FAMILY = "Pillow WMF Raster Tall", "Pillow WMF Raster Light"
+LADDER_HEIGHTS, TALL_HEIGHTS = range(8, 33), range(33, 65)
+LIGHT_WEIGHT = 300
 
 
 def ladder_strikes(family):
-    """Cell height, ascent and internal leading of each strike of a ladder face."""
+    """Cell height, ascent and internal leading of each strike of a probe face."""
     if family == LADDER_FAMILIES[0]:
         return tuple((height, height - max(1, height // 5), 0) for height in LADDER_HEIGHTS)
-    return tuple((height, height - max(1, height // 8), height // 4) for height in LADDER_HEIGHTS)
+    if family == LADDER_FAMILIES[1]:
+        return tuple((height, height - max(1, height // 8), height // 4) for height in LADDER_HEIGHTS)
+    if family == TALL_FAMILY:
+        return tuple((height, height - height // 6, height // 5) for height in TALL_HEIGHTS)
+    return STRIKES
 
 
 def glyph_rows(width, height, pixels):
@@ -161,7 +168,7 @@ def fon_bytes(fonts, *, module=FAMILY):
         RESOLUTION,
         RESOLUTION,
         names[0],
-        b",".join(b"%d" % p for p in points),
+        b",".join(b"%d" % p for p in dict.fromkeys(points)),
     )
     stub = bytearray(64)
     stub[0:2] = b"MZ"
@@ -251,11 +258,17 @@ def font_bytes():
 
 
 def ladder_bytes():
-    """Both ladder faces in one font module."""
+    """Every probe-only face in one font module."""
     return fon_bytes(
         [
-            fnt_bytes(strike_glyphs(height, ascent, leading), face=family, ascent=ascent, internal_leading=leading)
-            for family in LADDER_FAMILIES
+            fnt_bytes(
+                strike_glyphs(height, ascent, leading),
+                face=family,
+                ascent=ascent,
+                internal_leading=leading,
+                weight=LIGHT_WEIGHT if family == LIGHT_FAMILY else 400,
+            )
+            for family in (*LADDER_FAMILIES, TALL_FAMILY, LIGHT_FAMILY)
             for height, ascent, leading in ladder_strikes(family)
         ],
         module=LADDER_FAMILIES[0],

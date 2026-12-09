@@ -7,8 +7,8 @@ cases deliberately ask for TrueType or another charset.
 
 The drawn text holds only characters the raster face draws itself: control
 characters such as DEL are drawn with a system fallback face, through ANSI
-output as well as Unicode. Two generated faces with a strike at every cell
-height from 8 to 32 pixels show per-strike metrics.
+output as well as Unicode. Generated faces (``raster_font.ladder_bytes``)
+show per-strike metrics and weight simulation.
 """
 
 import argparse
@@ -17,14 +17,13 @@ from ctypes import wintypes
 from pathlib import Path
 
 from PIL import Image
-from raster_font import FAMILY, FONT_PATH, LADDER_FAMILIES, LADDER_HEIGHTS, ladder_bytes
+from raster_font import FAMILY, FONT_PATH, LIGHT_FAMILY, TALL_FAMILY, TALL_HEIGHTS, ladder_bytes
 from windows_wmf_render import bind, check, private_fonts, reference_surface
 
 SIZE = (640, 240)
 ORIGIN = (16, 24)
 CENTRE = (320, 120)
 TEXT = "AB| \xc0B"
-ANSI_TEXT = b"AB\x7f| \xc0B"
 CHARACTERS = (0x1F, 0x20, 0x41, 0x42, 0x7C, 0x7F, 0xC0)
 BYTE = ctypes.c_ubyte
 
@@ -84,30 +83,44 @@ class XForm(ctypes.Structure):
 
 
 def cases():
-    """Name -> (LOGFONT fields, surface setup)."""
+    """Name -> (LOGFONT fields, setup steps of (kind, value))."""
     styled = {"height": 14, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1}
-    result = {"height-14": ({"height": 14}, None)}
-    # The simulated-bold threshold lies between 550 and 599.
-    for weight in (551, 560, 575, 590):
-        result[f"weight-{weight}"] = ({"height": 14, "weight": weight}, None)
-    # Per-strike decoration positions and the default height, on faces with a
-    # strike at every cell height.
-    for index, family in enumerate(LADDER_FAMILIES):
-        for height in LADDER_HEIGHTS:
-            result[f"ladder-{index}-decorated-{height}"] = (
-                {"face": family, "height": height, "underline": 1, "strikeout": 1},
-                None,
-            )
-        result[f"ladder-{index}-default"] = ({"face": family}, None)
-        result[f"ladder-{index}-default-zoom-2"] = ({"face": family}, ("zoom", (2, 1)))
-    # Scaled quarter turns, and a reflected page under GM_ADVANCED.
-    result["advanced-rotate-90-zoom-2"] = (styled, ("world", (0, -2, 2, 0)))
-    result["advanced-flip-y"] = ({"height": 14}, ("advanced-flip", (1, -1)))
-    # Explicit advances, and alignment with italic overhang.
-    result["advances"] = ({"height": 14}, ("advances", (12, 3, 9, 1, 8, 2)))
-    result["advances-styled"] = (styled, ("advances", (12, 3, 9, 1, 8, 2)))
-    for alignment, label in ((2, "right"), (6, "center"), (24, "baseline"), (8, "bottom")):
-        result[f"align-{label}-italic"] = ({"height": 14, "italic": 1}, ("align", alignment))
+    advances = ("advances", (12, 3, 9, 1, 8, 2))
+    result = {"height-14": ({"height": 14}, ())}
+    # Heights where a height scaled past five times competes with a smaller
+    # even scale 6 to 17 pixels lower.
+    for height in (66, 84, 88, 112, -54, -72, -96):
+        result[f"height-{height}" if height > 0 else f"height-minus-{-height}"] = ({"height": height}, ())
+    # Rule thickness on strikes taller than 32 pixels.
+    for height in TALL_HEIGHTS:
+        result[f"tall-decorated-{height}"] = (
+            {"face": TALL_FAMILY, "height": height, "underline": 1, "strikeout": 1},
+            (),
+        )
+    # Whether the bold threshold is absolute or relative to a 300 weight face.
+    for weight in (450, 451, 500, 550, 551):
+        result[f"light-weight-{weight}"] = ({"face": LIGHT_FAMILY, "height": 14, "weight": weight}, ())
+    # Simulated bold on a 24 pixel glyph with ink in its last column.
+    result["bold-14-width-24"] = ({"height": 14, "width": 24, "weight": 700}, ())
+    result["bold-italic-14-width-24"] = ({"height": 14, "width": 24, "weight": 700, "italic": 1}, ())
+    # Turned and reflected cells and rules.
+    result["advanced-rotate-270-styled"] = (styled, (("world", (0, 1, -1, 0)),))
+    result["advanced-rotate-90-italic"] = ({"height": 14, "italic": 1}, (("world", (0, -1, 1, 0)),))
+    result["advanced-rotate-180-bold"] = ({"height": 14, "weight": 700}, (("world", (-1, 0, 0, -1)),))
+    result["flip-x-italic"] = ({"height": 14, "italic": 1}, (("flip", (-1, 1)),))
+    result["flip-y-decorated-italic"] = (
+        {"height": 14, "italic": 1, "underline": 1, "strikeout": 1},
+        (("flip", (1, -1)),),
+    )
+    result["flip-y-align-right-italic"] = ({"height": 14, "italic": 1}, (("flip", (1, -1)), ("align", 2)))
+    result["flip-x-align-center-styled"] = (styled, (("flip", (-1, 1)), ("align", 6)))
+    result["flip-xy-align-baseline"] = ({"height": 14}, (("flip", (-1, -1)), ("align", 24)))
+    result["flip-y-advances-styled"] = (styled, (("flip", (1, -1)), advances))
+    # Advances rounded through logical units, or not.
+    result["zoom-2-height-7"] = ({"height": 7}, (("zoom", (2, 1)),))
+    result["default-zoom-3-2"] = ({}, (("zoom", (3, 2)),))
+    result["advanced-scale-3-2"] = ({"height": 14}, (("world", (1.5, 0, 0, 1.5)),))
+    result["default-advanced-scale-2"] = ({}, (("world", (2, 0, 0, 2)),))
     return result
 
 
@@ -185,36 +198,36 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         wintypes.UINT,
         ctypes.POINTER(integer),
     )
-    text_out_a = bind(gdi, "TextOutA", wintypes.BOOL, ptr, integer, integer, ctypes.c_char_p, integer)
     set_viewport_origin = bind(gdi, "SetViewportOrgEx", wintypes.BOOL, ptr, integer, integer, ptr)
     set_text_align = bind(gdi, "SetTextAlign", wintypes.UINT, ptr, wintypes.UINT)
     origin = ORIGIN
-    kind, value = setup or (None, None)
-    if kind == "zoom":
-        # Logical units are scaled about the origin; the text origin stays put on the device.
-        numerator, denominator = value
-        check(set_window(dc, SIZE[0] * denominator, SIZE[1] * denominator, None), "SetWindowExtEx")
-        check(set_viewport(dc, SIZE[0] * numerator, SIZE[1] * numerator, None), "SetViewportExtEx")
-        origin = tuple(v * denominator // numerator for v in ORIGIN)
-    elif kind == "world":
-        check(graphics_mode(dc, 2), "SetGraphicsMode")
-        m11, m12, m21, m22 = value
-        x, y = CENTRE
-        transform = XForm(m11, m12, m21, m22, x - (m11 * x + m21 * y), y - (m12 * x + m22 * y))
-        check(world(dc, ctypes.byref(transform)), "SetWorldTransform")
-        origin = CENTRE
-    elif kind in ("flip", "advanced-flip"):
-        # Reflected page mappings about the device centre.
-        if kind == "advanced-flip":
+    advances = None
+    for kind, value in setup:
+        if kind == "zoom":
+            # Logical units are scaled about the origin; the text origin stays put on the device.
+            numerator, denominator = value
+            check(set_window(dc, SIZE[0] * denominator, SIZE[1] * denominator, None), "SetWindowExtEx")
+            check(set_viewport(dc, SIZE[0] * numerator, SIZE[1] * numerator, None), "SetViewportExtEx")
+            origin = tuple(v * denominator // numerator for v in ORIGIN)
+        elif kind == "world":
             check(graphics_mode(dc, 2), "SetGraphicsMode")
-        sx, sy = value
-        check(set_window(dc, SIZE[0], SIZE[1], None), "SetWindowExtEx")
-        check(set_viewport(dc, sx * SIZE[0], sy * SIZE[1], None), "SetViewportExtEx")
-        check(set_viewport_origin(dc, SIZE[0] if sx < 0 else 0, SIZE[1] if sy < 0 else 0, None), "SetViewportOrgEx")
-        origin = CENTRE
-    elif kind == "align":
-        set_text_align(dc, value)
-        origin = CENTRE
+            m11, m12, m21, m22 = value
+            x, y = CENTRE
+            transform = XForm(m11, m12, m21, m22, x - (m11 * x + m21 * y), y - (m12 * x + m22 * y))
+            check(world(dc, ctypes.byref(transform)), "SetWorldTransform")
+            origin = CENTRE
+        elif kind == "flip":
+            # A reflected compatible-mode page about the device centre.
+            sx, sy = value
+            check(set_window(dc, SIZE[0], SIZE[1], None), "SetWindowExtEx")
+            check(set_viewport(dc, sx * SIZE[0], sy * SIZE[1], None), "SetViewportExtEx")
+            check(set_viewport_origin(dc, SIZE[0] if sx < 0 else 0, SIZE[1] if sy < 0 else 0, None), "SetViewportOrgEx")
+            origin = CENTRE
+        elif kind == "align":
+            set_text_align(dc, value)
+            origin = CENTRE
+        elif kind == "advances":
+            advances = value
     request = LogFont(weight=400, face=FAMILY)
     for field, setting in fields.items():
         setattr(request, field, setting)
@@ -233,11 +246,9 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         size = wintypes.SIZE()
         check(extent(dc, "AB|", 3, ctypes.byref(size)), "GetTextExtentPoint32W")
         set_bk_color(dc, 0xC0C0C0)
-        if kind == "ansi":
-            check(text_out_a(dc, *origin, ANSI_TEXT, len(ANSI_TEXT)), "TextOutA")
-        elif kind == "advances":
-            advances = (integer * len(TEXT))(*value)
-            check(ext_text_out(dc, *origin, 0, None, TEXT, len(TEXT), advances), "ExtTextOutW")
+        if advances:
+            spacing = (integer * len(TEXT))(*advances)
+            check(ext_text_out(dc, *origin, 0, None, TEXT, len(TEXT), spacing), "ExtTextOutW")
         else:
             check(text_out(dc, *origin, TEXT, len(TEXT)), "TextOutW")
         image = capture(bits, *SIZE)
