@@ -1,0 +1,228 @@
+"""Realizing and drawing Windows raster fonts against native GDI.
+
+``raster_fonts.json`` holds what native GDI drew with ``test/fonts/raster.fon``
+(strikes with 11, 14 and 19 pixel cells; see ``scripts/raster_font.py``) on
+an MM_ANISOTROPIC 320x112 DIB with a white background, black text and an
+opaque 0xC0C0C0 text background. Each case names the LOGFONT fields set on
+top of weight 400 and the face, and an optional ``zoom`` (viewport over
+window extent) or GM_ADVANCED ``world`` transform about (160, 56). The text
+starts at (16, 24), or at (120, 56) under a world transform; a zoom maps
+the origin back to device (16, 24).
+
+The native run continued past ``"AB| "`` with characters that are not
+evidence about the raster font, so each image is the ``columns`` left of
+that run's final column: the opaque ``cell`` rectangle, black ``ink`` runs
+``[y, x0, x1]`` and, elsewhere, white. ``masked`` runs hold pixels another
+face drew there.
+"""
+
+import json
+import pickle
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation
+from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.wmf.objects import Font
+
+ROOT = Path(__file__).resolve().parents[2]
+NATIVE = json.loads(Path(__file__).with_name("raster_fonts.json").read_text())
+FAMILY = b"Pillow WMF Raster"
+SIZE = 320, 112
+
+
+@pytest.fixture(scope="module")
+def raster():
+    (face,) = BitmapFontFace.from_path(ROOT / "test/fonts/raster.fon")
+    return face
+
+
+def draw(raster, font, setup=None, text=b"AB| ", fonts=None):
+    dc = RasterContext(*SIZE, fonts=fonts or FontCollection([raster]))
+    dc.set_map_mode(8)
+    dc.set_background_color(0xC0C0C0)
+    origin = 16, 24
+    if setup and setup[0] == "zoom":
+        numerator, denominator = setup[1]
+        dc.set_window_extent(SIZE[0] * denominator, SIZE[1] * denominator)
+        dc.set_viewport_extent(SIZE[0] * numerator, SIZE[1] * numerator)
+        origin = tuple(value * denominator // numerator for value in origin)
+    elif setup:
+        m11, m12, m21, m22 = setup[1]
+        x, y = 160, 56
+        dc.set_graphics_mode(2)
+        dc.set_world_transform(m11, m12, m21, m22, x - (m11 * x + m21 * y), y - (m12 * x + m22 * y))
+        origin = x - 40, y
+    dc.select_object(dc.create_font(Font(**{"weight": 400, "face_name": FAMILY, **font})))
+    dc.text_out(*origin, text)
+    return dc.image.convert("RGB")
+
+
+@pytest.mark.parametrize("name", sorted(NATIVE["cases"]))
+def test_drawn_run_matches_native(raster, name):
+    case = NATIVE["cases"][name]
+    native = NATIVE["images"][case["image"]]
+    image = draw(raster, case["font"], case.get("setup"))
+    left, top, right, bottom = native["cell"]
+    ink = {(x, y) for y, x0, x1 in native["ink"] for x in range(x0, x1)}
+    masked = {(x, y) for y, x0, x1 in native.get("masked", ()) for x in range(x0, x1)}
+    differences = [
+        (x, y)
+        for y in range(SIZE[1])
+        for x in range(native["columns"])
+        if (x, y) not in masked
+        and image.getpixel((x, y))
+        != ((0, 0, 0) if (x, y) in ink else (192, 192, 192) if left <= x < right and top <= y < bottom else (255,) * 3)
+    ]
+    assert not differences
+
+
+def test_module_groups_strikes_into_one_face(raster):
+    assert raster.family == "Pillow WMF Raster"
+    assert (raster.weight, raster.italic, raster.charset, raster.symbol) == (400, False, 0, False)
+    assert [font.pixel_height for font in raster.strikes] == [11, 14, 19]
+    assert raster.codepages == 1  # Windows-1252
+    copy = pickle.loads(pickle.dumps(raster))
+    assert copy.realize(Font(height=14), (1, 1)).ascent == 11
+
+
+@pytest.mark.parametrize(
+    "height,cell,factor",
+    [
+        (1, 11, 1),
+        (13, 11, 1),
+        (14, 14, 1),
+        (18, 14, 1),
+        (21, 19, 1),
+        (22, 11, 2),
+        (27, 11, 2),
+        (28, 14, 2),
+        (33, 11, 3),
+        (38, 19, 2),
+        (42, 14, 3),
+        (95, 19, 5),
+        # Character heights: the cell less internal leading.
+        (-8, 11, 1),
+        (-12, 14, 1),
+        (-16, 19, 1),
+        (-18, 11, 2),
+        (-24, 14, 2),
+        (-48, 19, 3),
+    ],
+)
+def test_strike_is_the_largest_whole_multiple_not_above_the_request(raster, height, cell, factor):
+    font, scale = raster.select(height)
+    assert (font.pixel_height, scale) == (cell, factor)
+
+
+def test_metrics_scale_with_the_strike(raster):
+    realized = raster.realize(Font(height=28, weight=700, italic=1, underline=1, strikeout=1), (1, 1))
+    assert (realized.ascent, realized.descent) == (22, 6)
+    assert realized.decorations == ((-2, 2, 0, 1), (6, 2, 1, 1))
+    glyph = realized.glyph("A", 10000)
+    # Twice the 10 pixel A, one pixel of bold and the 13 pixel italic overhang
+    # plus the bold-italic pixel of a doubled width.
+    assert glyph.advance == 21
+    assert glyph.size == (21 + 14, 28)
+    assert glyph.bearing == (0, -22)
+
+
+def test_characters_outside_the_font_draw_the_default_character(raster):
+    realized = raster.realize(Font(height=14), (1, 1))
+    assert realized.glyph("À", 10000) == realized.glyph("\x7f", 10000)
+    assert realized.glyph("À", 10000) != realized.glyph("B", 10000)
+    strict = raster.realize(Font(height=14), (1, 1), missing_glyph="error")
+    with pytest.raises(UnsupportedOperation, match="Missing glyph"):
+        strict.glyph("À", 10000)
+
+
+@pytest.mark.parametrize(
+    "font,setup,match",
+    [
+        ({"height": 0}, None, "Default raster font height"),
+        ({"height": 114}, None, "more than 5 times"),
+        ({"height": 14, "width": 33}, None, "more than 5 times"),
+        ({"height": 14}, ("world", (0, -1, 1, 0)), "rotated or reflected"),
+        ({"height": 14}, ("world", (1, 0, 0, -1)), "rotated or reflected"),
+    ],
+)
+def test_unvalidated_realizations_are_refused(raster, font, setup, match):
+    with pytest.raises(UnsupportedOperation, match=match):
+        draw(raster, font, setup)
+
+
+def test_glyph_indices_and_font_links_are_refused(raster, face):
+    realized = raster.realize(Font(height=14), (1, 1))
+    with pytest.raises(UnsupportedOperation, match="Glyph indices"):
+        realized.glyph_index(1, 10000)
+    linked = FontCollection([raster, face], fallbacks={"Pillow WMF Raster": ["Pillow WMF Test"]})
+    with pytest.raises(UnsupportedOperation, match="Font linking from a raster face"):
+        draw(raster, {"height": 14}, fonts=linked)
+    reverse = FontCollection([raster, face], fallbacks={"Pillow WMF Test": ["Pillow WMF Raster"]})
+    request = Font(height=14, face_name=b"Pillow WMF Test")
+    with pytest.raises(UnsupportedOperation, match="raster face cannot be a Unicode fallback"):
+        reverse.realize(request, face, (1, 1))
+
+
+@pytest.mark.parametrize(
+    "fields,substitute",
+    [
+        # OUT_TT_ONLY_PRECIS and OUT_PS_ONLY_PRECIS refuse raster faces.
+        ({"out_precision": 7}, "Arial"),
+        ({"out_precision": 10}, "System"),
+        # Charsets the face lacks take the mapper's usual substitutes.
+        ({"charset": 2}, "Wingdings"),
+        ({"charset": 128}, "MS PGothic"),
+        ({"charset": 204}, "Arial"),
+        ({"charset": 255}, "Arial"),
+    ],
+)
+def test_mapper_substitutes_for_raster_faces(raster, face, fields, substitute):
+    request = Font(height=14, weight=400, face_name=FAMILY, **fields)
+    with pytest.raises(UnsupportedOperation, match=f"substitutes {substitute!r}"):
+        FontCollection([raster]).resolve(request)
+    fonts = FontCollection([raster, face], aliases={substitute: "Pillow WMF Test"})
+    if fields.get("charset") in (2, 128, 204, 255):
+        face.codepages |= 1 << 30 | 1 << 2 | 1 << 17
+    assert fonts.resolve(request) is face
+
+
+@pytest.mark.parametrize("fields", [{}, {"charset": 1}, {"out_precision": 4}, {"out_precision": 6}, {"quality": 3}])
+def test_other_requests_keep_the_raster_face(raster, fields):
+    request = Font(height=14, weight=400, face_name=FAMILY, **fields)
+    assert FontCollection([raster]).resolve(request) is raster
+
+
+def test_symbol_and_oem_strikes_decode_through_their_charset(load_script):
+    script = load_script("raster_font.py")
+    glyphs = script["strike_glyphs"](11, 9, 2)
+    for charset, codepages in ((2, 0), (255, 1 << 30)):
+        fnt = script["fnt_bytes"](glyphs, face="Charset", ascent=9, internal_leading=2, charset=charset)
+        (face,) = BitmapFontFace.from_bytes(fnt)
+        assert (face.charset, face.symbol, face.codepages) == (charset, charset == 2, codepages)
+        if charset == 2:
+            realized = face.realize(Font(height=11), (1, 1))
+            assert realized.cmap[0xF041] == 0x41 - 0x20 + 1
+            assert realized.break_character == 0xF020
+        else:
+            with pytest.raises(UnsupportedOperation, match="OEM code page"):
+                face.realize(Font(height=11), (1, 1))
+            realized = face.realize(Font(height=11), (1, 1), codepage=437)
+            assert realized.cmap[ord("A")] == 0x41 - 0x20 + 1
+
+
+def test_mixed_strikes_are_not_one_face(load_script):
+    script = load_script("raster_font.py")
+    glyphs = script["strike_glyphs"](11, 9, 2)
+    regular = script["fnt_bytes"](glyphs, face="Mixed", ascent=9, internal_leading=2)
+    fonts = [BitmapFontFace.from_bytes(regular)[0].strikes[0]]
+    with pytest.raises(ValueError, match="share"):
+        BitmapFontFace([*fonts, replace(fonts[0], weight=700, pixel_height=12)])
+    with pytest.raises(UnsupportedOperation, match="one cell height"):
+        BitmapFontFace([*fonts, fonts[0]])
+    with pytest.raises(UnsupportedOperation, match="charset 128"):
+        BitmapFontFace([replace(fonts[0], charset=128)])
+    with pytest.raises(UnsupportedOperation, match="Vector font glyphs"):
+        BitmapFontFace([replace(fonts[0], type=1, glyphs=None)])

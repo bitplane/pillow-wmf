@@ -5,6 +5,7 @@ from fractions import Fraction
 from itertools import groupby
 from threading import Lock
 
+from .bitmap_font import BitmapFontFace as BitmapFontFace
 from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
 from .font import FontFace as FontFace
@@ -39,9 +40,16 @@ NATIVE_SUBSTITUTES = {
     222: "Leelawadee UI",
 }
 
+# OUT_TT_ONLY_PRECIS and OUT_PS_ONLY_PRECIS requests never realize a raster
+# face: the mapper substitutes these faces.
+RASTER_PRECISION_SUBSTITUTES = {7: "Arial", 10: "System"}
+
 
 class FontCollection:
     """Supplied faces and explicit aliases; never discover faces.
+
+    Faces are outline ``FontFace`` objects or Windows raster faces,
+    ``BitmapFontFace.from_path`` loading every face of a ``.fon`` module.
 
     A face that lacks the requested charset gives way to the face Windows
     substitutes (``NATIVE_SUBSTITUTES``, else Arial) when it is supplied, as
@@ -101,6 +109,20 @@ class FontCollection:
                 raise ValueError(f"Invalid default font: {error}") from error
 
     def realize(self, request, face, scale, *, advanced=False, aspect=1):
+        if isinstance(face, BitmapFontFace):
+            if self.fallbacks.get(face.family.casefold()):
+                raise UnsupportedOperation("Font linking from a raster face")
+            codepage = None if face.symbol else self._encoding_for(face.charset)[0]
+            return FontRun(
+                face.realize(
+                    request,
+                    scale,
+                    missing_glyph=self.missing_glyph,
+                    advanced=advanced,
+                    aspect=aspect,
+                    codepage=codepage,
+                )
+            )
         primary = face.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
         fallback_faces = []
         for family in self.fallbacks.get(face.family.casefold(), ()):
@@ -110,6 +132,8 @@ class FontCollection:
                 raise UnsupportedOperation(f"Fallback font unavailable: {family!r}")
             if fallback.symbol:
                 raise UnsupportedOperation("A symbol face cannot be a Unicode fallback")
+            if isinstance(fallback, BitmapFontFace):
+                raise UnsupportedOperation("A raster face cannot be a Unicode fallback")
             fallback_faces.append(fallback)
         linked = tuple(
             f.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
@@ -171,6 +195,14 @@ class FontCollection:
             face = self._symbol_face
         if face is None:
             raise UnsupportedOperation(f"Font face unavailable: {family!r}, weight={key[1]}, italic={key[2]}")
+        if isinstance(face, BitmapFontFace) and request.out_precision in RASTER_PRECISION_SUBSTITUTES:
+            # Outline-only precisions refuse raster faces.
+            substitute = RASTER_PRECISION_SUBSTITUTES[request.out_precision]
+            face = self._select_face((self.aliases.get(substitute.casefold(), substitute.casefold()), *key[1:]))
+            if face is None:
+                raise UnsupportedOperation(
+                    f"Font face unavailable: {family!r} is a raster face; Windows substitutes {substitute!r}"
+                )
         charset = self._charset(request)
         if self._covers(face, charset):
             return face
@@ -321,6 +353,10 @@ class FontRun:
     @property
     def background_cell(self):
         return self.primary.background_cell
+
+    @property
+    def background_covers_ink(self):
+        return self.primary.background_covers_ink
 
     def glyph(self, character, max_pixels):
         return self.shape(character, max_pixels)[0]

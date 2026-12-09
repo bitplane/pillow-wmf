@@ -18,7 +18,7 @@ from .raster import RasterContext
 from .recording import RecordingContext
 from .render import render
 from .system_fonts import FontSubstitution, SystemFontCollection
-from .text import FontCollection, FontFace
+from .text import BitmapFontFace, FontCollection, FontFace
 from .trace import TraceContext
 from .wmf import FormatError, Limits, Metafile, PlaceableHeader
 from .wmf.objects import Font
@@ -39,6 +39,7 @@ __all__ = [
     "PaletteUpdate",
     "RegionGeometry",
     "UnicodeText",
+    "BitmapFontFace",
     "FontCollection",
     "FontFace",
     "FontSubstitution",

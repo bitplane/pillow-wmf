@@ -9,6 +9,7 @@ from fractions import Fraction
 from .binary import FormatError, ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, read_dib
 from .bitmap16 import read_bitmap16
+from .bitmap_font import BitmapFontFace
 from .blit import StretchAxis
 from .clip import RegionMask, region_outlines
 from .color_adjustment import ColorAdjustment
@@ -1990,6 +1991,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             return TextLayout(), rectangle
         request = self._state.text_state.font or self.fonts.default_font
         face = self.fonts.resolve(request)
+        if isinstance(face, BitmapFontFace):
+            # Raster text is never rotated by escapement or orientation.
+            request = replace(request, escapement=0, orientation=0)
         if sx * sy < 0:
             request = replace(request, escapement=-request.escapement)
         # Mapper flags constrain physical-font selection, not drawing with an
@@ -2032,6 +2036,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             decoded = self.fonts.decode_run(request, face, data) if glyph_indices is None else None
         characters = decoded.text if decoded is not None else None
         if self._general_text(request):
+            if isinstance(face, BitmapFontFace):
+                raise UnsupportedOperation("Raster font under a rotated or reflected world transform")
             layout = self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
             )

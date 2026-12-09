@@ -184,11 +184,13 @@ def layout_text(
         background_width = ceil((Fraction(total, 65536) // scale) * scale)
     # An opaque run must also cover protruding ink on either side, even with
     # negative spacing or a final explicit advance smaller than the black box.
+    covers_ink = getattr(font, "background_covers_ink", True)
     right = max(
         [origin_x + background_width]
         + [
             ceil(origin_x + offset + glyph.bearing[0] + glyph.size[0])
             for glyph, offset in zip(glyphs, mapped_offsets[:-1], strict=True)
+            if covers_ink
         ]
     )
     # With explicit advances the cell also widens left to the first pixel
@@ -198,7 +200,7 @@ def layout_text(
         + [
             origin_x + rounded(offset) + floor(glyph.ink_left - Fraction(1, 2)) + 1
             for glyph, offset in zip(glyphs, mapped_offsets[:-1], strict=True)
-            if advances and glyph.size[0]
+            if advances and glyph.size[0] and covers_ink
         ]
     )
     top, bottom = baseline - font.ascent, baseline + font.descent
@@ -243,17 +245,19 @@ def layout_text(
         if vertical_advances
         else ((origin_x, baseline, width),)
     )
+    # A decoration is (offset above the baseline, thickness), optionally
+    # followed by a shift right and a trim from the right end of each span.
     decorations = tuple(
         tuple(
             project(px, py)
             for px, py in (
-                (span_x, span_y - offset),
-                (span_x + span_width, span_y - offset),
-                (span_x + span_width, span_y - offset + thickness),
-                (span_x, span_y - offset + thickness),
+                (span_x + shift, span_y - offset),
+                (span_x + shift + span_width - trim, span_y - offset),
+                (span_x + shift + span_width - trim, span_y - offset + thickness),
+                (span_x + shift, span_y - offset + thickness),
             )
         )
-        for offset, thickness in font.decorations
+        for offset, thickness, shift, trim in ((*decoration, 0, 0)[:4] for decoration in font.decorations)
         for span_x, span_y, span_width in decoration_spans
     )
     extents = () if advances else tuple(rounded(offset / scale) for offset in mapped_offsets[1:])
