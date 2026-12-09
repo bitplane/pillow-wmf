@@ -4,6 +4,10 @@ Each case creates one LOGFONT on the shared reference surface and records the
 selected face, TEXTMETRIC, character widths, a text extent and the drawn
 pixels. A face other than the controlled one is reported, not hidden: some
 cases deliberately ask for TrueType or another charset.
+
+The drawn text holds only characters the raster face draws itself: Unicode
+output of control characters such as DEL is shaped with a system fallback
+face. One case draws DEL through ANSI output instead.
 """
 
 import argparse
@@ -15,9 +19,11 @@ from PIL import Image
 from raster_font import FAMILY, FONT_PATH
 from windows_wmf_render import bind, check, private_fonts, reference_surface
 
-SIZE = (320, 112)
+SIZE = (640, 240)
 ORIGIN = (16, 24)
-TEXT = "AB| \x7f\xc0B"
+CENTRE = (320, 120)
+TEXT = "AB| \xc0B"
+ANSI_TEXT = b"AB\x7f| \xc0B"
 CHARACTERS = (0x1F, 0x20, 0x41, 0x42, 0x7C, 0x7F, 0xC0)
 BYTE = ctypes.c_ubyte
 
@@ -78,70 +84,74 @@ class XForm(ctypes.Structure):
 
 def cases():
     """Name -> (LOGFONT fields, surface setup)."""
-    result = {}
-    for height in (
-        0,
-        1,
-        5,
-        8,
-        9,
-        10,
-        11,
-        12,
-        13,
-        14,
-        15,
-        17,
-        18,
-        19,
-        20,
-        21,
-        22,
-        25,
-        27,
-        28,
-        29,
-        33,
-        38,
-        42,
-        57,
-        76,
-        95,
-    ):
-        result[f"height-{height}"] = ({"height": height}, None)
-    for height in (-6, -7, -8, -9, -10, -11, -12, -13, -16, -17, -18, -24, -32, -48):
-        result[f"height-minus-{-height}"] = ({"height": height}, None)
-    for width in (1, 2, 3, 4, 5, 6, 8, 9, 12, 13, 20):
-        result[f"width-{width}"] = ({"height": 14, "width": width}, None)
-    result["width-6-height-28"] = ({"height": 28, "width": 6}, None)
-    for height in (11, 14, 28):
-        for weight in (100, 400, 600, 700, 900):
-            for italic in (0, 1):
-                result[f"style-{height}-{weight}-{'italic' if italic else 'roman'}"] = (
-                    {"height": height, "weight": weight, "italic": italic},
-                    None,
-                )
-        result[f"underline-{height}"] = ({"height": height, "underline": 1}, None)
-        result[f"strikeout-{height}"] = ({"height": height, "strikeout": 1}, None)
-        result[f"decorated-bold-italic-{height}"] = (
-            {"height": height, "underline": 1, "strikeout": 1, "weight": 700, "italic": 1},
+    result = {"height-14": ({"height": 14}, None)}
+    for weight in (450, 500, 550, 599):
+        result[f"weight-{weight}"] = ({"height": 14, "weight": weight}, None)
+    # The default height, alone, mapped, with a width and simulated bold.
+    result["default"] = ({}, None)
+    result["default-zoom-2"] = ({}, ("zoom", (2, 1)))
+    result["default-width-12"] = ({"width": 12}, None)
+    result["default-bold"] = ({"weight": 700}, None)
+    # Scale factors past five.
+    for factor in range(6, 11):
+        result[f"height-{19 * factor}"] = ({"height": 19 * factor}, None)
+        result[f"width-{6 * factor}"] = ({"height": 14, "width": 6 * factor}, None)
+    result["height-minus-90"] = ({"height": -90}, None)
+    # Decoration rules across strikes and styles.
+    for height in (19, 38):
+        result[f"decorated-{height}"] = ({"height": height, "underline": 1, "strikeout": 1}, None)
+    for height in (11, 28):
+        result[f"decorated-bold-{height}"] = (
+            {"height": height, "weight": 700, "underline": 1, "strikeout": 1},
             None,
         )
-    for escapement in (450, 900, 1800, 2700):
-        result[f"escapement-{escapement}"] = ({"height": 14, "escapement": escapement, "orientation": escapement}, None)
-    for precision in (1, 2, 3, 4, 5, 6, 7, 8, 10):
-        result[f"precision-{precision}"] = ({"height": 14, "out_precision": precision}, None)
-    for charset in (1, 2, 128, 204, 255):
-        result[f"charset-{charset}"] = ({"height": 14, "charset": charset}, None)
-    for quality in (2, 3, 4, 5, 6):
-        result[f"quality-{quality}"] = ({"height": 14, "quality": quality}, None)
-    result["pitch-fixed"] = ({"height": 14, "pitch_and_family": 1}, None)
-    result["zoom-2"] = ({"height": 14}, ("zoom", (2, 1)))
-    result["zoom-3-2"] = ({"height": 14}, ("zoom", (3, 2)))
-    result["advanced-scale-2"] = ({"height": 14}, ("world", (2, 0, 0, 2)))
-    result["advanced-stretch-x"] = ({"height": 14}, ("world", (2, 0, 0, 1)))
-    result["advanced-rotate-90"] = ({"height": 14}, ("world", (0, -1, 1, 0)))
-    result["advanced-mirror-y"] = ({"height": 14}, ("world", (1, 0, 0, -1)))
+    for height in (14, 28, 57):
+        result[f"decorated-italic-{height}"] = (
+            {"height": height, "italic": 1, "underline": 1, "strikeout": 1},
+            None,
+        )
+    for height in (19, 42):
+        result[f"decorated-bold-italic-{height}"] = (
+            {"height": height, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1},
+            None,
+        )
+    # Bold italic glyph placement under independent horizontal and vertical factors.
+    for height, width in ((14, 12), (14, 18), (28, 6), (42, 0), (42, 6)):
+        result[f"bold-italic-{height}-width-{width}"] = (
+            {"height": height, "width": width, "weight": 700, "italic": 1},
+            None,
+        )
+    # Reflected and rotated mappings.
+    for name, matrix in (
+        ("rotate-90", (0, -1, 1, 0)),
+        ("rotate-180", (-1, 0, 0, -1)),
+        ("rotate-270", (0, 1, -1, 0)),
+        ("mirror-x", (-1, 0, 0, 1)),
+        ("mirror-y", (1, 0, 0, -1)),
+        ("shear", (1, 0, 0.5, 1)),
+        ("rotate-30", (0.8660254, -0.5, 0.5, 0.8660254)),
+    ):
+        result[f"advanced-{name}"] = ({"height": 14}, ("world", matrix))
+        if name in ("rotate-90", "rotate-180"):
+            result[f"advanced-{name}-styled"] = (
+                {"height": 14, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1},
+                ("world", matrix),
+            )
+    for name, signs in (("flip-x", (-1, 1)), ("flip-y", (1, -1)), ("flip-xy", (-1, -1))):
+        result[name] = ({"height": 14}, ("flip", signs))
+        result[f"{name}-styled"] = (
+            {"height": 14, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1},
+            ("flip", signs),
+        )
+    result["escapement-900-zoom-2"] = ({"height": 14, "escapement": 900, "orientation": 900}, ("zoom", (2, 1)))
+    # ANSI output reaches the font's own DEL glyph.
+    result["ansi"] = ({"height": 14}, ("ansi", None))
+    # Explicit advances, and alignment with italic overhang.
+    styled = {"height": 14, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1}
+    result["advances"] = ({"height": 14}, ("advances", (12, 3, 9, 1, 8, 2)))
+    result["advances-styled"] = (styled, ("advances", (12, 3, 9, 1, 8, 2)))
+    for alignment, label in ((2, "right"), (6, "center"), (24, "baseline"), (8, "bottom")):
+        result[f"align-{label}-italic"] = ({"height": 14, "italic": 1}, ("align", alignment))
     return result
 
 
@@ -204,20 +214,47 @@ def measure(gdi, dc, bits, name, fields, setup, output):
     set_window = bind(gdi, "SetWindowExtEx", wintypes.BOOL, ptr, integer, integer, ptr)
     graphics_mode = bind(gdi, "SetGraphicsMode", integer, ptr, integer)
     world = bind(gdi, "SetWorldTransform", wintypes.BOOL, ptr, ctypes.POINTER(XForm))
+    ext_text_out = bind(
+        gdi,
+        "ExtTextOutW",
+        wintypes.BOOL,
+        ptr,
+        integer,
+        integer,
+        wintypes.UINT,
+        ptr,
+        ctypes.c_wchar_p,
+        wintypes.UINT,
+        ctypes.POINTER(integer),
+    )
+    text_out_a = bind(gdi, "TextOutA", wintypes.BOOL, ptr, integer, integer, ctypes.c_char_p, integer)
+    set_viewport_origin = bind(gdi, "SetViewportOrgEx", wintypes.BOOL, ptr, integer, integer, ptr)
+    set_text_align = bind(gdi, "SetTextAlign", wintypes.UINT, ptr, wintypes.UINT)
     origin = ORIGIN
-    if setup and setup[0] == "zoom":
+    kind, value = setup or (None, None)
+    if kind == "zoom":
         # Logical units are scaled about the origin; the text origin stays put on the device.
-        numerator, denominator = setup[1]
+        numerator, denominator = value
         check(set_window(dc, SIZE[0] * denominator, SIZE[1] * denominator, None), "SetWindowExtEx")
         check(set_viewport(dc, SIZE[0] * numerator, SIZE[1] * numerator, None), "SetViewportExtEx")
         origin = tuple(v * denominator // numerator for v in ORIGIN)
-    elif setup and setup[0] == "world":
+    elif kind == "world":
         check(graphics_mode(dc, 2), "SetGraphicsMode")
-        m11, m12, m21, m22 = setup[1]
-        x, y = 160, 56
+        m11, m12, m21, m22 = value
+        x, y = CENTRE
         transform = XForm(m11, m12, m21, m22, x - (m11 * x + m21 * y), y - (m12 * x + m22 * y))
         check(world(dc, ctypes.byref(transform)), "SetWorldTransform")
-        origin = (x - 40, y)
+        origin = CENTRE
+    elif kind == "flip":
+        # Reflected compatible-mode mappings about the device centre.
+        sx, sy = value
+        check(set_window(dc, SIZE[0], SIZE[1], None), "SetWindowExtEx")
+        check(set_viewport(dc, sx * SIZE[0], sy * SIZE[1], None), "SetViewportExtEx")
+        check(set_viewport_origin(dc, SIZE[0] if sx < 0 else 0, SIZE[1] if sy < 0 else 0, None), "SetViewportOrgEx")
+        origin = CENTRE
+    elif kind == "align":
+        set_text_align(dc, value)
+        origin = CENTRE
     request = LogFont(weight=400, face=FAMILY)
     for field, value in fields.items():
         setattr(request, field, value)
@@ -236,7 +273,13 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         size = wintypes.SIZE()
         check(extent(dc, "AB|", 3, ctypes.byref(size)), "GetTextExtentPoint32W")
         set_bk_color(dc, 0xC0C0C0)
-        check(text_out(dc, *origin, TEXT, len(TEXT)), "TextOutW")
+        if kind == "ansi":
+            check(text_out_a(dc, *origin, ANSI_TEXT, len(ANSI_TEXT)), "TextOutA")
+        elif kind == "advances":
+            advances = (integer * len(TEXT))(*value)
+            check(ext_text_out(dc, *origin, 0, None, TEXT, len(TEXT), advances), "ExtTextOutW")
+        else:
+            check(text_out(dc, *origin, TEXT, len(TEXT)), "TextOutW")
         image = capture(bits, *SIZE)
         image.save(output / f"{name}.png")
         dark = image.convert("L").point(lambda v: 255 if v < 128 else 0)
