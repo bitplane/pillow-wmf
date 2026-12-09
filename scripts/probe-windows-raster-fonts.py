@@ -1,8 +1,8 @@
 """Measure native selection, metrics and drawing of the controlled raster font.
 
 Each case creates one LOGFONT on the shared reference surface and records the
-selected face, TEXTMETRIC, character widths, a text extent and the drawn
-pixels. A face other than the controlled one is reported, not hidden: some
+selected face, TEXTMETRIC, character widths, a text extent, the logical
+extent of each prefix of the drawn text and the drawn pixels. A face other than the controlled one is reported, not hidden: some
 cases deliberately ask for TrueType or another charset.
 
 The drawn text holds only characters the raster face draws itself: control
@@ -17,13 +17,17 @@ from ctypes import wintypes
 from pathlib import Path
 
 from PIL import Image
-from raster_font import FAMILY, FONT_PATH, LIGHT_FAMILY, TALL_FAMILY, TALL_HEIGHTS, ladder_bytes
+from raster_font import FAMILY, FONT_PATH, LADDER_FAMILIES, TALL_FAMILY, ladder_bytes
 from windows_wmf_render import bind, check, private_fonts, reference_surface
 
 SIZE = (640, 240)
 ORIGIN = (16, 24)
 CENTRE = (320, 120)
 TEXT = "AB| \xc0B"
+# Heights chosen so that, together, they split the open penalty bounds most finely.
+PENALTY_LADDER = (-239, -231, -223, -216, -215, -209, -207, -199, -195, -191, -185, -179, -173)
+PENALTY_LEAD = (-159, -153, -131)
+PENALTY_TALL = (-383, -375, -367, -363, -359, -356, -351, -349, -343, -293, -287, -286, 329, 392, 399)
 CHARACTERS = (0x1F, 0x20, 0x41, 0x42, 0x7C, 0x7F, 0xC0)
 BYTE = ctypes.c_ubyte
 
@@ -86,41 +90,55 @@ def cases():
     """Name -> (LOGFONT fields, setup steps of (kind, value))."""
     styled = {"height": 14, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1}
     advances = ("advances", (12, 3, 9, 1, 8, 2))
+    repeat = ("text", "AAAAABBBBB|||||     AB")
     result = {"height-14": ({"height": 14}, ())}
-    # Heights where a height scaled past five times competes with a smaller
-    # even scale 6 to 17 pixels lower.
-    for height in (66, 84, 88, 112, -54, -72, -96):
-        result[f"height-{height}" if height > 0 else f"height-minus-{-height}"] = ({"height": height}, ())
-    # Rule thickness on strikes taller than 32 pixels.
-    for height in TALL_HEIGHTS:
-        result[f"tall-decorated-{height}"] = (
-            {"face": TALL_FAMILY, "height": height, "underline": 1, "strikeout": 1},
-            (),
-        )
-    # Whether the bold threshold is absolute or relative to a 300 weight face.
-    for weight in (450, 451, 500, 550, 551):
-        result[f"light-weight-{weight}"] = ({"face": LIGHT_FAMILY, "height": 14, "weight": weight}, ())
-    # Simulated bold on a 24 pixel glyph with ink in its last column.
-    result["bold-14-width-24"] = ({"height": 14, "width": 24, "weight": 700}, ())
-    result["bold-italic-14-width-24"] = ({"height": 14, "width": 24, "weight": 700, "italic": 1}, ())
-    # Turned and reflected cells and rules.
-    result["advanced-rotate-270-styled"] = (styled, (("world", (0, 1, -1, 0)),))
-    result["advanced-rotate-90-italic"] = ({"height": 14, "italic": 1}, (("world", (0, -1, 1, 0)),))
-    result["advanced-rotate-180-bold"] = ({"height": 14, "weight": 700}, (("world", (-1, 0, 0, -1)),))
-    result["flip-x-italic"] = ({"height": 14, "italic": 1}, (("flip", (-1, 1)),))
-    result["flip-y-decorated-italic"] = (
-        {"height": 14, "italic": 1, "underline": 1, "strikeout": 1},
-        (("flip", (1, -1)),),
-    )
-    result["flip-y-align-right-italic"] = ({"height": 14, "italic": 1}, (("flip", (1, -1)), ("align", 2)))
-    result["flip-x-align-center-styled"] = (styled, (("flip", (-1, 1)), ("align", 6)))
-    result["flip-xy-align-baseline"] = ({"height": 14}, (("flip", (-1, -1)), ("align", 24)))
-    result["flip-y-advances-styled"] = (styled, (("flip", (1, -1)), advances))
-    # Advances rounded through logical units, or not.
-    result["zoom-2-height-7"] = ({"height": 7}, (("zoom", (2, 1)),))
-    result["default-zoom-3-2"] = ({}, (("zoom", (3, 2)),))
-    result["advanced-scale-3-2"] = ({"height": 14}, (("world", (1.5, 0, 0, 1.5)),))
-    result["default-advanced-scale-2"] = ({}, (("world", (2, 0, 0, 2)),))
+    # Heights whose strike choice depends on where the penalties for scaling
+    # six, seven and eight times lie within the bounds the earlier runs left.
+    for face, key, heights in (
+        (FAMILY, "raster", (-112, -120, -127)),
+        (LADDER_FAMILIES[0], "ladder", PENALTY_LADDER),
+        (LADDER_FAMILIES[1], "lead", PENALTY_LEAD),
+        (TALL_FAMILY, "tall", PENALTY_TALL),
+    ):
+        for height in heights:
+            sign = "" if height > 0 else "minus-"
+            result[f"penalty-{key}-{sign}{abs(height)}"] = ({"face": face, "height": height}, ())
+    # Explicit heights under fractional GM_COMPATIBLE scales, with integral
+    # scales for comparison; repeated glyphs show how advances accumulate.
+    for (numerator, denominator), height in (
+        ((3, 2), 14),
+        ((3, 2), 7),
+        ((3, 2), -12),
+        ((4, 3), 14),
+        ((5, 4), 16),
+        ((2, 3), 21),
+        ((5, 2), 6),
+        ((7, 4), 8),
+        ((1, 2), 28),
+        ((2, 1), 7),
+        ((3, 1), 5),
+    ):
+        zoom = ("zoom", (numerator, denominator))
+        name = f"zoom-{numerator}-{denominator}-height-{height}".replace("--", "-minus-")
+        result[name] = ({"height": height}, (zoom,))
+        result[f"{name}-repeat"] = ({"height": height}, (zoom, repeat))
+    result["zoom-3-2-height-14-width-6"] = ({"height": 14, "width": 6}, (("zoom", (3, 2)), repeat))
+    result["zoom-3-2-height-14-styled"] = (styled, (("zoom", (3, 2)),))
+    result["zoom-3-2-height-14-advances"] = ({"height": 14}, (("zoom", (3, 2)), advances))
+    # Centred and right-aligned runs of even and odd widths on a horizontally
+    # reflected page.
+    flip = ("flip", (-1, 1))
+    for align, label in ((6, "center"), (2, "right")):
+        for text in ("AB", "AB|"):
+            result[f"flip-x-align-{label}-{text.replace('|', 'bar')}"] = (
+                {"height": 14},
+                (flip, ("align", align), ("text", text)),
+            )
+        result[f"flip-x-align-{label}-italic"] = ({"height": 14, "italic": 1}, (flip, ("align", align)))
+        result[f"flip-x-align-{label}-bold"] = ({"height": 14, "weight": 700}, (flip, ("align", align)))
+        result[f"flip-x-align-{label}-styled"] = (styled, (flip, ("align", align)))
+        result[f"flip-xy-align-{label}"] = ({"height": 14}, (("flip", (-1, -1)), ("align", align)))
+        result[f"align-{label}-italic"] = ({"height": 14, "italic": 1}, (("align", align),))
     return result
 
 
@@ -179,6 +197,18 @@ def measure(gdi, dc, bits, name, fields, setup, output):
     extent = bind(
         gdi, "GetTextExtentPoint32W", wintypes.BOOL, ptr, ctypes.c_wchar_p, integer, ctypes.POINTER(wintypes.SIZE)
     )
+    extent_ex = bind(
+        gdi,
+        "GetTextExtentExPointW",
+        wintypes.BOOL,
+        ptr,
+        ctypes.c_wchar_p,
+        integer,
+        integer,
+        ptr,
+        ctypes.POINTER(integer),
+        ctypes.POINTER(wintypes.SIZE),
+    )
     text_out = bind(gdi, "TextOutW", wintypes.BOOL, ptr, integer, integer, ctypes.c_wchar_p, integer)
     set_bk_color = bind(gdi, "SetBkColor", wintypes.DWORD, ptr, wintypes.DWORD)
     set_viewport = bind(gdi, "SetViewportExtEx", wintypes.BOOL, ptr, integer, integer, ptr)
@@ -202,6 +232,7 @@ def measure(gdi, dc, bits, name, fields, setup, output):
     set_text_align = bind(gdi, "SetTextAlign", wintypes.UINT, ptr, wintypes.UINT)
     origin = ORIGIN
     advances = None
+    text = TEXT
     for kind, value in setup:
         if kind == "zoom":
             # Logical units are scaled about the origin; the text origin stays put on the device.
@@ -228,6 +259,8 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             origin = CENTRE
         elif kind == "advances":
             advances = value
+        elif kind == "text":
+            text = value
     request = LogFont(weight=400, face=FAMILY)
     for field, setting in fields.items():
         setattr(request, field, setting)
@@ -245,12 +278,16 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             widths.append(width.value)
         size = wintypes.SIZE()
         check(extent(dc, "AB|", 3, ctypes.byref(size)), "GetTextExtentPoint32W")
+        # Logical extents of each prefix of the drawn text.
+        partial = (integer * len(text))()
+        whole = wintypes.SIZE()
+        check(extent_ex(dc, text, len(text), 0, None, partial, ctypes.byref(whole)), "GetTextExtentExPointW")
         set_bk_color(dc, 0xC0C0C0)
         if advances:
-            spacing = (integer * len(TEXT))(*advances)
-            check(ext_text_out(dc, *origin, 0, None, TEXT, len(TEXT), spacing), "ExtTextOutW")
+            spacing = (integer * len(text))(*advances)
+            check(ext_text_out(dc, *origin, 0, None, text, len(text), spacing), "ExtTextOutW")
         else:
-            check(text_out(dc, *origin, TEXT, len(TEXT)), "TextOutW")
+            check(text_out(dc, *origin, text, len(text)), "TextOutW")
         image = capture(bits, *SIZE)
         image.save(output / f"{name}.png")
         dark = image.convert("L").point(lambda v: 255 if v < 128 else 0)
@@ -259,7 +296,8 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         print(
             f"{name}: face={selected.value!r}{substituted} {metric.describe()}"
             f" widths={dict(zip((f'{c:02X}' for c in CHARACTERS), widths, strict=True))}"
-            f" extent={(size.cx, size.cy)} ink={dark.getbbox()} cells={background.getbbox()}",
+            f" extent={(size.cx, size.cy)} text={text!r} partial={list(partial)}"
+            f" ink={dark.getbbox()} cells={background.getbbox()}",
             flush=True,
         )
     finally:
