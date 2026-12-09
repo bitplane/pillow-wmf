@@ -43,6 +43,7 @@ NATIVE_SUBSTITUTES = {
 # OUT_TT_ONLY_PRECIS and OUT_PS_ONLY_PRECIS requests never realize a raster
 # face: the mapper substitutes these faces.
 RASTER_PRECISION_SUBSTITUTES = {7: "Arial", 10: "System"}
+FF_SWISS = 0x20
 
 
 class FontCollection:
@@ -165,7 +166,8 @@ class FontCollection:
         """Prepare a run; controlled fonts never depend on host discovery."""
         return self.realize(request, face, scale, advanced=advanced, aspect=aspect)
 
-    def resolve(self, request):
+    def resolve(self, request, *, outline=False):
+        """The face drawing ``request``; ``outline`` when the transform rules out a raster face."""
         request = self.default_font if request is None else request
         if request is None:
             raise UnsupportedOperation("Default font resolution")
@@ -195,9 +197,11 @@ class FontCollection:
             face = self._symbol_face
         if face is None:
             raise UnsupportedOperation(f"Font face unavailable: {family!r}, weight={key[1]}, italic={key[2]}")
-        if isinstance(face, BitmapFontFace) and request.out_precision in RASTER_PRECISION_SUBSTITUTES:
-            # Outline-only precisions refuse raster faces.
-            substitute = RASTER_PRECISION_SUBSTITUTES[request.out_precision]
+        if isinstance(face, BitmapFontFace) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
+            # Outline-only precisions and transforms refuse raster faces.
+            substitute = "Arial" if outline else RASTER_PRECISION_SUBSTITUTES[request.out_precision]
+            if substitute == "Arial" and face.family_bits != FF_SWISS:
+                raise UnsupportedOperation("Outline substitute for a raster face outside the Swiss family")
             face = self._select_face((self.aliases.get(substitute.casefold(), substitute.casefold()), *key[1:]))
             if face is None:
                 raise UnsupportedOperation(
@@ -355,8 +359,8 @@ class FontRun:
         return self.primary.background_cell
 
     @property
-    def background_covers_ink(self):
-        return self.primary.background_covers_ink
+    def background_overhang(self):
+        return self.primary.background_overhang
 
     def glyph(self, character, max_pixels):
         return self.shape(character, max_pixels)[0]

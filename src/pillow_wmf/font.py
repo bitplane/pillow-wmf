@@ -101,8 +101,9 @@ class RasterFont:
     synthetic_italic: bool = False
     decorations: tuple[tuple[int, int], ...] = ()
     background_cell: tuple[int, int] = (0, 0)
-    # An opaque run widens to cover ink protruding from its advance cells.
-    background_covers_ink: bool = True
+    # An opaque run widens to cover ink protruding from its advance cells;
+    # a raster font instead extends it by a fixed overhang in pixels.
+    background_overhang: int | None = None
     # The horizontal pixels per design unit as the scaler quantizes it, 16.16.
     advance_fixed: Fraction = Fraction(1)
     # Monochrome glyphs of an unhinted face are drawn by the TrueType scan

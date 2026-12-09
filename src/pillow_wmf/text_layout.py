@@ -111,6 +111,10 @@ def layout_text(
     vertical_offsets = [0]
     mapped_offsets = [0]
     total = 0
+    # Raster fonts advance by whole device pixels, not rounded through
+    # logical units, and pad an opaque run by a fixed overhang.
+    overhang = getattr(font, "background_overhang", None)
+    raster = overhang is not None
     break_count, break_extra = justification
     # Spacing accumulates before pixel placement. Preserve fractional remainders
     # instead of distributing rounded per-character additions.
@@ -129,11 +133,11 @@ def layout_text(
             # The accumulated device advance uses nearest-even ties before
             # conversion to logical coordinates, whose rounding is distinct.
             device_offset = round(Fraction(total, 65536))
-            mapped_offsets.append(rounded(device_offset / scale) * scale)
+            mapped_offsets.append(device_offset if raster else rounded(device_offset / scale) * scale)
         offsets.append(rounded(mapped_offsets[-1]))
     if advances and not vertical_advances and glyph_indices is None:
         offsets = _horizontal_script_offsets(characters, glyphs, mapped_offsets)
-    run_width = total * scale if advances else rounded((total // 65536) / scale) * scale
+    run_width = total * scale if advances else total // 65536 if raster else rounded((total // 65536) / scale) * scale
     if escapement % 900 and not advances:
         run_width = Fraction(total, 65536)
     if device_run and not advances and horizontal != 2:
@@ -177,6 +181,8 @@ def layout_text(
         positioned.append((gx + glyph.bearing[0], gy + glyph.bearing[1], glyph))
     if advances:
         background_width = ceil(total * scale)
+    elif raster:
+        background_width = total // 65536
     elif measured:
         # A recording DC bounds the run by its rounded logical extent.
         background_width = ceil(rounded(Fraction(total, 65536) / scale) * scale)
@@ -184,15 +190,18 @@ def layout_text(
         background_width = ceil((Fraction(total, 65536) // scale) * scale)
     # An opaque run must also cover protruding ink on either side, even with
     # negative spacing or a final explicit advance smaller than the black box.
-    covers_ink = getattr(font, "background_covers_ink", True)
+    # A raster font's run instead reaches past the furthest advance cell by
+    # the font's fixed overhang.
+    covers_ink = not raster
     right = max(
         [origin_x + background_width]
         + [
             ceil(origin_x + offset + glyph.bearing[0] + glyph.size[0])
-            for glyph, offset in zip(glyphs, mapped_offsets[:-1], strict=True)
             if covers_ink
+            else ceil(origin_x + offset + glyph.advance)
+            for glyph, offset in zip(glyphs, mapped_offsets[:-1], strict=True)
         ]
-    )
+    ) + (overhang or 0)
     # With explicit advances the cell also widens left to the first pixel
     # whose centre protruding ink strictly covers, from the glyph's pixel origin.
     left = min(

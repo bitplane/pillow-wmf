@@ -60,9 +60,17 @@ def draw(raster, font, setup=None, text=b"AB| ", fonts=None):
     return dc.image.convert("RGB")
 
 
+# Native runs this renderer refuses, kept as evidence for the rule still open.
+REFUSED = {"zoom-3-2": "fractional compatible scale"}
+
+
 @pytest.mark.parametrize("name", sorted(NATIVE["cases"]))
 def test_drawn_run_matches_native(raster, name):
     case = NATIVE["cases"][name]
+    if name in REFUSED:
+        with pytest.raises(UnsupportedOperation, match=REFUSED[name]):
+            draw(raster, case["font"], case.get("setup"))
+        return
     native = NATIVE["images"][case["image"]]
     image = draw(raster, case["font"], case.get("setup"))
     left, top, right, bottom = native["cell"]
@@ -103,6 +111,15 @@ def test_module_groups_strikes_into_one_face(raster):
         (38, 19, 2),
         (42, 14, 3),
         (95, 19, 5),
+        # Past five the height costs a penalty for the width that stops scaling.
+        (66, 11, 6),
+        (84, 14, 6),
+        (88, 14, 6),
+        (112, 14, 8),
+        (114, 19, 6),
+        (133, 19, 7),
+        (171, 19, 8),
+        (190, 19, 8),
         # Character heights: the cell less internal leading.
         (-8, 11, 1),
         (-12, 14, 1),
@@ -110,6 +127,10 @@ def test_module_groups_strikes_into_one_face(raster):
         (-18, 11, 2),
         (-24, 14, 2),
         (-48, 19, 3),
+        (-54, 19, 3),
+        (-72, 14, 6),
+        (-90, 19, 5),
+        (-96, 19, 6),
     ],
 )
 def test_strike_is_the_largest_whole_multiple_not_above_the_request(raster, height, cell, factor):
@@ -120,7 +141,7 @@ def test_strike_is_the_largest_whole_multiple_not_above_the_request(raster, heig
 def test_metrics_scale_with_the_strike(raster):
     realized = raster.realize(Font(height=28, weight=700, italic=1, underline=1, strikeout=1), (1, 1))
     assert (realized.ascent, realized.descent) == (22, 6)
-    assert realized.decorations == ((-2, 2, 0, 1), (6, 2, 1, 1))
+    assert realized.decorations == ((-2, 2), (6, 2, 1))
     glyph = realized.glyph("A", 10000)
     # Twice the 10 pixel A, one pixel of bold and the 13 pixel italic overhang
     # plus the bold-italic pixel of a doubled width.
@@ -131,7 +152,8 @@ def test_metrics_scale_with_the_strike(raster):
 
 def test_characters_outside_the_font_draw_the_default_character(raster):
     realized = raster.realize(Font(height=14), (1, 1))
-    assert realized.glyph("À", 10000) == realized.glyph("\x7f", 10000)
+    # The test font draws its default box for every code it leaves undefined.
+    assert realized.glyph("À", 10000) == realized.glyph("~", 10000)
     assert realized.glyph("À", 10000) != realized.glyph("B", 10000)
     strict = raster.realize(Font(height=14), (1, 1), missing_glyph="error")
     with pytest.raises(UnsupportedOperation, match="Missing glyph"):
@@ -141,16 +163,22 @@ def test_characters_outside_the_font_draw_the_default_character(raster):
 @pytest.mark.parametrize(
     "font,setup,match",
     [
-        ({"height": 0}, None, "Default raster font height"),
-        ({"height": 114}, None, "more than 5 times"),
-        ({"height": 14, "width": 33}, None, "more than 5 times"),
-        ({"height": 14}, ("world", (0, -1, 1, 0)), "rotated or reflected"),
-        ({"height": 14}, ("world", (1, 0, 0, -1)), "rotated or reflected"),
+        # 17x7 against 16x6 (of the 19 pixel cell): the native runs leave the penalties open.
+        ({"height": -120}, None, "uneven and even"),
+        ({"height": 114, "width": 6}, None, "more than five times with a requested width"),
+        ({"height": 14}, ("zoom", (3, 2)), "fractional compatible scale"),
+        ({"height": 14, "escapement": 900}, ("world", (0, -2, 1, 0)), "non-uniform"),
     ],
 )
 def test_unvalidated_realizations_are_refused(raster, font, setup, match):
     with pytest.raises(UnsupportedOperation, match=match):
         draw(raster, font, setup)
+
+
+def test_control_characters_are_refused(raster):
+    for text in (b"A\x7f", b"\x01"):
+        with pytest.raises(UnsupportedOperation, match="Control characters"):
+            draw(raster, {"height": 14}, text=text)
 
 
 def test_glyph_indices_and_font_links_are_refused(raster, face):

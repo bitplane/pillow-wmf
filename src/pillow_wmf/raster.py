@@ -9,7 +9,7 @@ from fractions import Fraction
 from .binary import FormatError, ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, read_dib
 from .bitmap16 import read_bitmap16
-from .bitmap_font import BitmapFontFace
+from .bitmap_font import BitmapFontFace, quarter_turns, transformed_run
 from .blit import StretchAxis
 from .clip import RegionMask, region_outlines
 from .color_adjustment import ColorAdjustment
@@ -1991,9 +1991,28 @@ class RasterContext(ExecutionContext[DrawingState]):
             return TextLayout(), rectangle
         request = self._state.text_state.font or self.fonts.default_font
         face = self.fonts.resolve(request)
+        # Quarter turns of a raster run, zero for a reflected compatible page;
+        # None draws it as mapped.
+        turns = None
+        if isinstance(face, BitmapFontFace):
+            if self.mapping.graphics_mode == GM_ADVANCED:
+                turns = quarter_turns(*self._linear_transform())
+                if turns is None:
+                    # GDI realizes an outline face where a raster one cannot follow.
+                    face = self.fonts.resolve(request, outline=True)
+                elif not turns:
+                    turns = None
+            elif sx < 0 or sy < 0:
+                turns = 0
+                if sx < 0 and self._state.text_state.alignment & 6:
+                    # Native centring rounds the other way; right alignment is unobserved.
+                    raise UnsupportedOperation("Aligned raster text under a horizontally reflected page")
         if isinstance(face, BitmapFontFace):
             # Raster text is never rotated by escapement or orientation.
             request = replace(request, escapement=0, orientation=0)
+            text_state = self._state.text_state
+            if text_state.character_extra or text_state.justification[0]:
+                raise UnsupportedOperation("Raster font with character or justification spacing")
         if sx * sy < 0:
             request = replace(request, escapement=-request.escapement)
         # Mapper flags constrain physical-font selection, not drawing with an
@@ -2035,22 +2054,26 @@ class RasterContext(ExecutionContext[DrawingState]):
         else:
             decoded = self.fonts.decode_run(request, face, data) if glyph_indices is None else None
         characters = decoded.text if decoded is not None else None
+        if turns:
+            if alignment & (1 | 6 | 24) or advances or vertical_advances:
+                raise UnsupportedOperation("Aligned, updating or spaced raster text under a turned transform")
+            layout = self._turned_raster_text(request, face, data, decoded, origin, turns)
+            return layout, rectangle
         if self._general_text(request):
-            if isinstance(face, BitmapFontFace):
-                raise UnsupportedOperation("Raster font under a rotated or reflected world transform")
             layout = self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
             )
             return layout, rectangle
+        font = self.fonts.layout_font(
+            request,
+            face,
+            (abs(sx), abs(sy)),
+            characters=characters,
+            advanced=self.mapping.graphics_mode == GM_ADVANCED,
+            aspect=self._font_aspect(),
+        )
         layout = layout_text(
-            self.fonts.layout_font(
-                request,
-                face,
-                (abs(sx), abs(sy)),
-                characters=characters,
-                advanced=self.mapping.graphics_mode == GM_ADVANCED,
-                aspect=self._font_aspect(),
-            ),
+            font,
             data,
             *origin,
             alignment,
@@ -2072,6 +2095,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             device_run=self.mapping.graphics_mode == GM_ADVANCED and self._font_xform is None and abs(sx) != abs(sy),
             measured=self._measuring,
         )
+        if turns == 0:
+            # A reflected page draws raster text upright, but its cell as a turned run's.
+            layout = transformed_run(layout, font.primary.bold, 0, *origin)
         if layout.position is not None:
             layout = replace(
                 layout,
@@ -2082,6 +2108,29 @@ class RasterContext(ExecutionContext[DrawingState]):
                 ),
             )
         return layout, rectangle
+
+    def _turned_raster_text(self, request, face, data, decoded, origin, turns):
+        """Lay a raster run out upright at its device scale, then turn it about its reference point."""
+        m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
+        scale = (abs(m11 or m12), abs(m21 or m22))
+        characters = decoded.text if decoded is not None else None
+        font = self.fonts.layout_font(
+            request, face, scale, characters=characters, advanced=True, aspect=self._font_aspect()
+        )
+        layout = layout_text(
+            font,
+            data,
+            *origin,
+            0,
+            (),
+            opaque=self._state.background_mode == OPAQUE,
+            max_pixels=self.max_bitmap_pixels,
+            scale=scale[0],
+            characters=characters,
+            byte_lengths=decoded.byte_lengths if decoded is not None else (),
+            byte_indexed_advances=decoded.byte_indexed_advances if decoded is not None else True,
+        )
+        return transformed_run(layout, font.primary.bold, turns, *origin)
 
     def _linear_transform(self):
         """The world-to-device linear part (m11, m12, m21, m22), page scaling included."""
