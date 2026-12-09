@@ -35,6 +35,7 @@ on:
           - text-layout
           - text-styles
           - text-decorations
+          - raster-fonts
           - text-quality
           - wingdings
           - wingdings-visual

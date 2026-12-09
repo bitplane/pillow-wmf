@@ -1,0 +1,265 @@
+"""Windows bitmap font resources: ``.fnt`` fonts and the NE ``.fon`` modules holding them.
+
+The FNT layout is the Windows 3.0 font file format. Versions 2.0 and 3.0
+raster fonts decode to row-major glyph bitmaps. Version 1.0 fonts (the vector
+faces and the oldest raster ones), and version 3.0 colour or ABC-spaced fonts,
+parse their header but refuse glyph decoding.
+
+A ``.fon`` file is a 16-bit NE module whose ``RT_FONT`` resources are FNT
+fonts; a bare ``.fnt`` file is a single font.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from struct import calcsize, unpack_from
+
+from .binary import FormatError
+from .gdi import UnsupportedOperation
+
+FNT_V1, FNT_V2, FNT_V3 = 0x100, 0x200, 0x300
+TYPE_VECTOR = 0x0001
+# Version 3.0 dfFlags: only monochrome glyphs with plain advances decode.
+DFF_FIXED, DFF_PROPORTIONAL, DFF_1COLOR = 0x01, 0x02, 0x10
+DFF_SUPPORTED = DFF_FIXED | DFF_PROPORTIONAL | DFF_1COLOR
+RT_FONT = 0x8008
+MAX_FONT_RESOURCES = 256
+
+# dfVersion through dfReserved (118 bytes); version 1.0 ends before dfReserved.
+HEADER = "<HI60sHHHHHHHBBBHBHHBHHBBBBHIIIIB"
+HEADER_FIELDS = (
+    "version",
+    "size",
+    "copyright",
+    "type",
+    "points",
+    "vertical_resolution",
+    "horizontal_resolution",
+    "ascent",
+    "internal_leading",
+    "external_leading",
+    "italic",
+    "underline",
+    "strikeout",
+    "weight",
+    "charset",
+    "pixel_width",
+    "pixel_height",
+    "pitch_and_family",
+    "average_width",
+    "maximum_width",
+    "first_char",
+    "last_char",
+    "default_char",
+    "break_char",
+    "width_bytes",
+    "device_offset",
+    "face_offset",
+    "bits_pointer",
+    "bits_offset",
+    "reserved",
+)
+V1_TABLE, V2_TABLE, V3_TABLE = calcsize(HEADER) - 1, calcsize(HEADER), 148
+
+
+@dataclass(frozen=True)
+class BitmapGlyph:
+    """One cell-high glyph: ``rows`` holds ``height`` MSB-first rows of ``stride`` bytes."""
+
+    width: int
+    height: int
+    rows: bytes
+
+    @property
+    def stride(self) -> int:
+        return (self.width + 7) // 8
+
+    def pixel(self, x: int, y: int) -> bool:
+        return bool(self.rows[y * self.stride + x // 8] & (0x80 >> (x % 8)))
+
+
+@dataclass(frozen=True)
+class FntFont:
+    """One font resource. Byte codes ``first_char``..``last_char`` index ``glyphs``.
+
+    ``default_char`` and ``break_char`` are relative to ``first_char``, as stored.
+    """
+
+    version: int
+    type: int
+    points: int
+    vertical_resolution: int
+    horizontal_resolution: int
+    ascent: int
+    internal_leading: int
+    external_leading: int
+    italic: bool
+    underline: bool
+    strikeout: bool
+    weight: int
+    charset: int
+    pixel_width: int
+    pixel_height: int
+    pitch_and_family: int
+    average_width: int
+    maximum_width: int
+    first_char: int
+    last_char: int
+    default_char: int
+    break_char: int
+    face: bytes
+    device: bytes
+    copyright: bytes
+    flags: int = 0
+    glyphs: tuple[BitmapGlyph, ...] | None = None
+
+    @property
+    def vector(self) -> bool:
+        return bool(self.type & TYPE_VECTOR)
+
+    def glyph(self, code: int) -> BitmapGlyph:
+        """The glyph for a byte code; codes outside the font draw the default character."""
+        if self.glyphs is None:
+            raise UnsupportedOperation(self._undecoded_reason())
+        if not self.first_char <= code <= self.last_char:
+            code = self.first_char + self.default_char
+            if not self.first_char <= code <= self.last_char:
+                raise FormatError("Default character outside the font")
+        return self.glyphs[code - self.first_char]
+
+    def _undecoded_reason(self) -> str:
+        if self.vector:
+            return "Vector font glyphs"
+        if self.version == FNT_V1:
+            return "Version 1.0 raster font glyphs"
+        return f"Version 3.0 font flags 0x{self.flags:08X}"
+
+
+def _string(data: bytes, offset: int) -> bytes:
+    if not offset:
+        return b""
+    if offset >= len(data):
+        raise FormatError("Font string outside the resource")
+    end = data.find(b"\0", offset)
+    return data[offset:] if end < 0 else data[offset:end]
+
+
+def read_fnt(data: bytes) -> FntFont:
+    """Parse one FNT resource; raster glyphs of versions 2.0 and 3.0 are decoded."""
+    data = bytes(data)
+    if len(data) < 2:
+        raise FormatError("Truncated font header")
+    (version,) = unpack_from("<H", data)
+    if version not in (FNT_V1, FNT_V2, FNT_V3):
+        raise FormatError(f"Unknown font version 0x{version:04X}")
+    if len(data) < (V1_TABLE if version == FNT_V1 else V3_TABLE if version == FNT_V3 else V2_TABLE):
+        raise FormatError("Truncated font header")
+    padded = data if len(data) >= V2_TABLE else data + b"\0"
+    header = dict(zip(HEADER_FIELDS, unpack_from(HEADER, padded), strict=True))
+    if 0 < header["size"] < len(data):
+        data = data[: header["size"]]  # A module pads each resource to its alignment.
+    height = header["pixel_height"]
+    first, last = header["first_char"], header["last_char"]
+    if height <= 0 or last < first:
+        raise FormatError("Invalid font cell or character range")
+    flags = unpack_from("<I", data, V2_TABLE)[0] if version == FNT_V3 else 0
+    font = FntFont(
+        version=version,
+        type=header["type"],
+        points=header["points"],
+        vertical_resolution=header["vertical_resolution"],
+        horizontal_resolution=header["horizontal_resolution"],
+        ascent=header["ascent"],
+        internal_leading=header["internal_leading"],
+        external_leading=header["external_leading"],
+        italic=bool(header["italic"]),
+        underline=bool(header["underline"]),
+        strikeout=bool(header["strikeout"]),
+        weight=header["weight"],
+        charset=header["charset"],
+        pixel_width=header["pixel_width"],
+        pixel_height=height,
+        pitch_and_family=header["pitch_and_family"],
+        average_width=header["average_width"],
+        maximum_width=header["maximum_width"],
+        first_char=first,
+        last_char=last,
+        default_char=header["default_char"],
+        break_char=header["break_char"],
+        face=_string(data, header["face_offset"]),
+        device=_string(data, header["device_offset"]),
+        copyright=header["copyright"].split(b"\0", 1)[0],
+        flags=flags,
+    )
+    if font.vector or version == FNT_V1 or flags & ~DFF_SUPPORTED:
+        return font
+    entry, table = ("<HI", V3_TABLE) if version == FNT_V3 else ("<HH", V2_TABLE)
+    count = last - first + 1
+    size = calcsize(entry)
+    if table + count * size > len(data):
+        raise FormatError("Truncated character table")
+    glyphs = []
+    for index in range(count):
+        width, offset = unpack_from(entry, data, table + index * size)
+        columns = (width + 7) // 8
+        if offset + columns * height > len(data):
+            raise FormatError("Glyph bits outside the resource")
+        # Glyph bits are column-major strips eight pixels wide.
+        rows = bytearray(columns * height)
+        for column in range(columns):
+            start = offset + column * height
+            rows[column::columns] = data[start : start + height]
+        glyphs.append(BitmapGlyph(width, height, bytes(rows)))
+    return replace(font, glyphs=tuple(glyphs))
+
+
+def read_fon(data: bytes) -> tuple[FntFont, ...]:
+    """Every font resource of an NE font module, in resource-table order."""
+    data = bytes(data)
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise FormatError("Not an MZ module")
+    (ne,) = unpack_from("<I", data, 0x3C)
+    signature = data[ne : ne + 2]
+    if signature == b"PE":
+        raise UnsupportedOperation("PE font modules")
+    if signature != b"NE" or ne + 0x40 > len(data):
+        raise FormatError("Not an NE module")
+    resources = ne + unpack_from("<H", data, ne + 0x24)[0]
+    if resources + 2 > len(data):
+        raise FormatError("Resource table outside the module")
+    (shift,) = unpack_from("<H", data, resources)
+    if shift > 15:
+        raise FormatError("Invalid resource alignment")
+    position = resources + 2
+    fonts = []
+    while True:
+        if position + 2 > len(data):
+            raise FormatError("Unterminated resource table")
+        (kind,) = unpack_from("<H", data, position)
+        if not kind:
+            break
+        if position + 8 > len(data):
+            raise FormatError("Truncated resource type")
+        (count,) = unpack_from("<H", data, position + 2)
+        position += 8
+        if position + count * 12 > len(data):
+            raise FormatError("Truncated resource entries")
+        for index in range(count):
+            offset, length = unpack_from("<HH", data, position + index * 12)
+            if kind != RT_FONT:
+                continue
+            if len(fonts) >= MAX_FONT_RESOURCES:
+                raise FormatError("Too many font resources")
+            start, end = offset << shift, (offset + length) << shift
+            if not start or start >= len(data):
+                raise FormatError("Font resource outside the module")
+            fonts.append(read_fnt(data[start : min(end, len(data))]))
+        position += count * 12
+    if not fonts:
+        raise FormatError("Module has no font resources")
+    return tuple(fonts)
+
+
+def read_fonts(data: bytes) -> tuple[FntFont, ...]:
+    """The fonts of a ``.fon`` module or a bare ``.fnt`` file."""
+    return read_fon(data) if bytes(data[:2]) == b"MZ" else (read_fnt(data),)

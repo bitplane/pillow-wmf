@@ -89,6 +89,12 @@ EXPECTED = {
         True,
         True,
     ),
+    "raster-fonts": (
+        "scripts/probe-windows-raster-fonts.py --output raster-fonts",
+        "raster-fonts",
+        True,
+        True,
+    ),
     "wingdings": ("scripts/probe-windows-wingdings.py --output wingdings-probe", "wingdings-probe", True, True),
     "wingdings-visual": (
         "scripts/probe-windows-wingdings.py --output wingdings-probe --visual",

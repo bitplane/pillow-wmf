@@ -42,3 +42,12 @@ unhinted CFF charstrings and adds a cubic-arc ring (C), thin strokes (D), a
 hairline frame (E) and a narrow wedge (F), so PostScript-outline faces can be
 tested beside the TrueType face. Regenerate it with
 `.venv/bin/python scripts/cff_font.py`.
+
+`raster.fon` (face "Pillow WMF Raster") is a Windows NE font module with three
+version 2.0 bitmap strikes: cells of 11, 14 and 19 pixels at 96 dpi with
+ascents 9, 11 and 15 and internal leading 2, 2 and 3. Its glyphs are original
+test geometry, dedicated to the public domain under CC0 1.0. Each strike draws
+A (a stem, a baseline foot and a detached top-right pixel), B (a top bar and a
+stem descending to the cell bottom) and `|` (a bar the full cell height) at
+sizes that identify the strike. Other codes from 0x20 to 0x7F draw the default
+character, a box. Regenerate it with `.venv/bin/python scripts/raster_font.py`.
