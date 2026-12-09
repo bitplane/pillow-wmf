@@ -4,18 +4,18 @@ A raster face is the set of FNT strikes sharing one family, weight, slant and
 charset. GDI realizes it as follows:
 
 * **Strike and scale.** Each strike offers its cell at every whole multiple
-  up to eight. A positive height takes the largest offered cell not above the
-  request (in device pixels); a negative height compares character heights
-  (cell less internal leading) the same way. A request below every strike
-  takes the smallest strike unscaled. The default (zero) height is a 16 pixel
-  device cell, whatever the mapping.
+  up to eight. A positive height compares cells with the request (in device
+  pixels); a negative height compares character heights (cell less internal
+  leading). The mapper takes the least cost: the pixels an offer falls short,
+  or four plus the pixels it overshoots, plus a penalty for a multiple past
+  five, then the smaller multiple, then the smaller strike. The default
+  (zero) height is a 16 pixel device cell, whatever the mapping.
 * **Width.** The vertical factor also scales glyphs horizontally, up to five
   times, unless a width is requested: then the horizontal factor is that
   width over the strike's average width, rounded half up, from one to five.
-  A factor past five adds a penalty for the width that stops scaling to the
-  height difference the mapper minimises; native choices bound the
-  penalties (``UNEVEN_PENALTIES``), and a choice they leave open is refused,
-  as is such a factor with a requested width. Scaling replicates each pixel.
+  Native choices bound the penalties for multiples of six, seven and eight
+  (``UNEVEN_PENALTIES``); a choice they leave open is refused, as is a
+  multiple past five with a requested width. Scaling replicates each pixel.
 * **Bold.** A weight more than 150 above the face's ORs each glyph with a
   copy one device pixel to the right and widens every advance by one pixel.
 * **Italic.** Device row ``y`` of a cell ``h`` pixels high shifts right by
@@ -32,20 +32,20 @@ charset. GDI realizes it as follows:
   row; the strikeout starts a third of the character height above it,
   rounded up. Italic shifts the strikeout right by half its unscaled
   distance above the baseline.
-* **Advances.** A run advances by whole device pixels, not rounded through
-  logical units. An explicit height under a fractional GM_COMPATIBLE scale
-  rounds them some other way and is refused.
+* **Advances.** A run advances by whole device pixels, whatever the
+  mapping; GDI reports extents as those positions converted to logical units.
 * **Orientation.** Escapement and orientation do not rotate raster text. A
   GM_ADVANCED scale changes the realized height without stretching glyphs; a
   quarter turn turns the run about its reference point (``transformed_run``),
   and any other transform realizes an outline substitute. A reflected
-  GM_COMPATIBLE page draws the run upright; aligned runs on a horizontally
-  reflected page are refused.
+  GM_COMPATIBLE page draws the run upright; centred on a horizontally
+  reflected page, an odd-width run puts its extra pixel left of the reference
+  point instead of right.
 
 Byte codes are glyph codes: text reaches them through the font's charset
 code page, and characters outside the font draw its default character.
-Control characters are drawn with a system fallback face, so they are
-refused, as are glyph indices, metafile font transforms, character and
+Control characters are drawn with a system fallback face, which also moves
+the run's other glyphs under a fractional scale, so they are refused, as are glyph indices, metafile font transforms, character and
 justification spacing, and other combinations native GDI has not been
 observed drawing.
 """
@@ -66,19 +66,33 @@ from .winfnt import FntFont, read_fonts
 
 # GDI scales a strike's height at most eight times and its width at most five.
 MAX_VERTICAL_SCALE, MAX_HORIZONTAL_SCALE = 8, 5
-# A height scaled six, seven or eight times, past the width limit, costs the
-# mapper (f6, f7, f8) pixels of height difference. Native choices bound these
-# to 6 < f6 <= 8, 4 < f7 <= f6 + 19 and f6 + 4 < f8 <= 17: the vertices.
-UNEVEN_PENALTIES = (
-    (6, 4, 10),
-    (6, 4, 17),
-    (6, 25, 10),
-    (6, 25, 17),
-    (8, 4, 12),
-    (8, 4, 17),
-    (8, 27, 12),
-    (8, 27, 17),
+# Costs the mapper adds, in pixels of height difference, for a multiple of
+# six, seven or eight, past the width limit. Native choices bound them to
+# 6 <= f6 < 7, f6 + 3 <= f7 < f6 + 4 and f6 + 5 <= f8 < f6 + 6; against
+# whole-pixel differences, these points behave as every point of that region.
+UNEVEN_PENALTIES = tuple(
+    tuple(Fraction(value) for value in point.split())
+    for point in (
+        "13/2 19/2 23/2",
+        "6 9 11",
+        "25/4 37/4 95/8",
+        "6 9 23/2",
+        "25/4 79/8 95/8",
+        "6 19/2 23/2",
+        "25/4 75/8 47/4",
+        "6 37/4 95/8",
+        "27/4 39/4 97/8",
+        "13/2 19/2 12",
+        "13/2 39/4 49/4",
+        "25/4 79/8 12",
+        "27/4 81/8 97/8",
+        "13/2 10 12",
+        "27/4 83/8 25/2",
+        "27/4 10 97/8",
+    )
 )
+# An offer taller than the request costs this much more than its overshoot.
+OVERSHOOT = 4
 # The cell height of the default (zero) request, in device pixels.
 DEFAULT_HEIGHT = 16
 # A face simulates bold for weights more than this above its own.
@@ -141,45 +155,40 @@ class BitmapFontFace:
     def select(self, height, *, width=False):
         """The strike and vertical factor for a nonzero device-pixel height.
 
-        Every strike offers its cell at factors one to eight not above the
-        request; the mapper takes the least height difference plus, past five,
-        the penalty for a width that stops scaling. A choice the bounded
-        penalties leave open is refused, as is a factor past five with a
-        requested ``width``.
+        Every strike offers its cell at factors one to eight. The mapper takes
+        the least shortfall, or overshoot plus ``OVERSHOOT``, plus past five
+        the penalty for a width that stops scaling; ties go to the smaller
+        factor, then the smaller strike. A choice the bounded penalties leave
+        open is refused, as is a factor past five with a requested ``width``.
         """
         target = abs(height)
 
         def size(font):
             return font.pixel_height if height > 0 else font.pixel_height - font.internal_leading
 
-        candidates = [
-            (font, factor)
-            for font in self.strikes
+        strikes = sorted(self.strikes, key=lambda font: font.pixel_height)
+        offers = [
+            (target - size(font) * factor, factor, index)
+            for index, font in enumerate(strikes)
             for factor in range(1, MAX_VERTICAL_SCALE + 1)
-            if size(font) * factor <= target
         ]
-        if not candidates:
-            return min(self.strikes, key=lambda font: (size(font), font.pixel_height)), 1
-        centre = [Fraction(sum(column), len(UNEVEN_PENALTIES)) for column in zip(*UNEVEN_PENALTIES, strict=True)]
         choices = set()
-        for vertex in UNEVEN_PENALTIES:
-            # A point just inside the open bounds near each vertex.
-            penalties = [value + (middle - value) / 1000 for value, middle in zip(vertex, centre, strict=True)]
+        for penalties in UNEVEN_PENALTIES:
             choices.add(
                 min(
-                    candidates,
-                    key=lambda candidate: (
-                        target
-                        - size(candidate[0]) * candidate[1]
-                        + (penalties[candidate[1] - 6] if candidate[1] > 5 else 0),
-                        -size(candidate[0]) * candidate[1],
-                        candidate[1],
+                    offers,
+                    key=lambda offer: (
+                        (offer[0] if offer[0] >= 0 else OVERSHOOT - offer[0])
+                        + (penalties[offer[1] - 6] if offer[1] > MAX_HORIZONTAL_SCALE else 0),
+                        offer[1],
+                        offer[2],
                     ),
-                )
+                )[1:]
             )
         if len(choices) > 1:
             raise UnsupportedOperation("Raster strike choice between uneven and even scaling")
-        ((font, factor),) = choices
+        ((factor, index),) = choices
+        font = strikes[index]
         if factor > MAX_HORIZONTAL_SCALE and width:
             raise UnsupportedOperation("Raster height scaled more than five times with a requested width")
         return font, factor
@@ -191,9 +200,6 @@ class BitmapFontFace:
         if aspect != 1:
             raise UnsupportedOperation("Raster font under a metafile font transform")
         sx, sy = (Fraction(value) for value in scale)
-        if request.height and not advanced and 1 not in (sx.numerator, sx.denominator):
-            # Such a run places glyphs through logical units, by a rule not yet settled.
-            raise UnsupportedOperation("Raster font of an explicit height under a fractional compatible scale")
         if request.height:
             height = rounded(abs(request.height) * sy) * (1 if request.height > 0 else -1)
             if not height:

@@ -2004,9 +2004,6 @@ class RasterContext(ExecutionContext[DrawingState]):
                     turns = None
             elif sx < 0 or sy < 0:
                 turns = 0
-                if sx < 0 and self._state.text_state.alignment & 6:
-                    # Native centring rounds the other way; right alignment is unobserved.
-                    raise UnsupportedOperation("Aligned raster text under a horizontally reflected page")
         if isinstance(face, BitmapFontFace):
             # Raster text is never rotated by escapement or orientation.
             request = replace(request, escapement=0, orientation=0)
@@ -2091,6 +2088,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             vertical_advances=vertical_advances,
             vertical_scale=abs(sy),
             mirrored_layout=self.mapping.rtl,
+            # An upright raster run on a horizontally reflected page.
+            reflected=turns == 0 and sx < 0,
             precise_origin=precise_origin,
             device_run=self.mapping.graphics_mode == GM_ADVANCED and self._font_xform is None and abs(sx) != abs(sy),
             measured=self._measuring,

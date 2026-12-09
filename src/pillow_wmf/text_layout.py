@@ -67,6 +67,7 @@ def layout_text(
     vertical_advances=(),
     vertical_scale=1,
     mirrored_layout=False,
+    reflected=False,
     precise_origin=None,
     byte_lengths=(),
     byte_indexed_advances=True,
@@ -146,8 +147,9 @@ def layout_text(
         run_width = Fraction(total // 65536)
     width = rounded(run_width)
     # Monochrome GDI places cached glyphs at integer origins. Centering an
-    # odd-width run chooses the lower coordinate, not a fractional mask phase.
-    center_offset = floor(run_width / 2 + Fraction(1, 2)) if not mirrored_layout else width // 2
+    # odd-width run chooses the lower coordinate, not a fractional mask phase,
+    # unless the layout or a ``reflected`` page runs right to left.
+    center_offset = width // 2 if mirrored_layout or reflected else floor(run_width / 2 + Fraction(1, 2))
     origin_x = x - (width if horizontal == 2 else center_offset if horizontal == 6 else 0)
     if horizontal == 2 and precise_origin is not None and not (device_run and not advances):
         # Subtract the advance before rounding the aligned reference point.

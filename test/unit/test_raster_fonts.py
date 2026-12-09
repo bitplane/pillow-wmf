@@ -13,7 +13,9 @@ The native run continued past ``"AB| "`` with characters that are not
 evidence about the raster font, so each image is the ``columns`` left of
 that run's final column: the opaque ``cell`` rectangle, black ``ink`` runs
 ``[y, x0, x1]`` and, elsewhere, white. ``masked`` runs hold pixels another
-face drew there.
+face drew there. A character drawn by a fallback face also moves the run's
+other glyphs under a fractional scale, so these cases use whole scales;
+``raster_font_layout.json`` holds runs without one.
 """
 
 import json
@@ -60,17 +62,9 @@ def draw(raster, font, setup=None, text=b"AB| ", fonts=None):
     return dc.image.convert("RGB")
 
 
-# Native runs this renderer refuses, kept as evidence for the rule still open.
-REFUSED = {"zoom-3-2": "fractional compatible scale"}
-
-
 @pytest.mark.parametrize("name", sorted(NATIVE["cases"]))
 def test_drawn_run_matches_native(raster, name):
     case = NATIVE["cases"][name]
-    if name in REFUSED:
-        with pytest.raises(UnsupportedOperation, match=REFUSED[name]):
-            draw(raster, case["font"], case.get("setup"))
-        return
     native = NATIVE["images"][case["image"]]
     image = draw(raster, case["font"], case.get("setup"))
     left, top, right, bottom = native["cell"]
@@ -131,9 +125,12 @@ def test_module_groups_strikes_into_one_face(raster):
         (-72, 14, 6),
         (-90, 19, 5),
         (-96, 19, 6),
+        (-112, 19, 7),
+        (-120, 19, 7),
+        (-127, 19, 8),
     ],
 )
-def test_strike_is_the_largest_whole_multiple_not_above_the_request(raster, height, cell, factor):
+def test_strike_choice_matches_native(raster, height, cell, factor):
     font, scale = raster.select(height)
     assert (font.pixel_height, scale) == (cell, factor)
 
@@ -163,16 +160,29 @@ def test_characters_outside_the_font_draw_the_default_character(raster):
 @pytest.mark.parametrize(
     "font,setup,match",
     [
-        # 17x7 against 16x6 (of the 19 pixel cell): the native runs leave the penalties open.
-        ({"height": -120}, None, "uneven and even"),
         ({"height": 114, "width": 6}, None, "more than five times with a requested width"),
-        ({"height": 14}, ("zoom", (3, 2)), "fractional compatible scale"),
         ({"height": 14, "escapement": 900}, ("world", (0, -2, 1, 0)), "non-uniform"),
     ],
 )
 def test_unvalidated_realizations_are_refused(raster, font, setup, match):
     with pytest.raises(UnsupportedOperation, match=match):
         draw(raster, font, setup)
+
+
+def test_strike_choice_left_open_by_the_penalty_bounds_is_refused(load_script):
+    # 8x7 falls 2 pixels short of 58 and 22x3 overshoots by 8: which costs
+    # less depends on the penalty for seven times, which native runs bound only
+    # to between 9 and 11 pixels.
+    script = load_script("raster_font.py")
+    strikes = [
+        script["fnt_bytes"](script["strike_glyphs"](height, height, 0), face="Open", ascent=height, internal_leading=0)
+        for height in (8, 22)
+    ]
+    (face,) = BitmapFontFace.from_bytes(script["fon_bytes"](strikes, module="Open"))
+    assert [font.pixel_height for font in face.strikes] == [8, 22]
+    assert face.select(57) == (face.strikes[0], 7)
+    with pytest.raises(UnsupportedOperation, match="uneven and even"):
+        face.select(58)
 
 
 def test_control_characters_are_refused(raster):

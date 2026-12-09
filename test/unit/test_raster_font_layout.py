@@ -18,6 +18,7 @@ and ``setup`` steps applied in order:
   signs, the latter under GM_ADVANCED.
 - ``align``: SetTextAlign flags.
 - ``advances``: ExtTextOutW with these advances.
+- ``text``: draw this text instead.
 
 Without a world transform, flip or alignment the run starts at (16, 24);
 otherwise at (320, 120). ``image`` names an entry of ``images``: the opaque
@@ -52,8 +53,6 @@ REFUSED = {
     "advanced-mirror-y": OUTLINE,
     "advanced-rotate-30": OUTLINE,
     "advanced-shear": OUTLINE,
-    # Native centring rounds the other way under an x reflection.
-    "flip-x-align-center-styled": "horizontally reflected page",
 }
 
 
@@ -83,7 +82,7 @@ def draw(fonts, fields, setup):
     dc = RasterContext(width, height, fonts=fonts)
     dc.set_map_mode(8)
     dc.set_background_color(0xC0C0C0)
-    origin, advances = ORIGIN, None
+    origin, advances, text = ORIGIN, None, TEXT
     for kind, value in setup:
         if kind == "zoom":
             numerator, denominator = value
@@ -107,6 +106,8 @@ def draw(fonts, fields, setup):
         elif kind == "align":
             dc.set_text_alignment(value)
             origin = CENTRE
+        elif kind == "text":
+            text = value
         else:
             assert kind == "advances"
             advances = tuple(value)
@@ -114,9 +115,9 @@ def draw(fonts, fields, setup):
     request["face_name"] = request.pop("face").encode()
     dc.select_object(dc.create_font(Font(**request)))
     if advances:
-        dc.ext_text_out(*origin, UnicodeText(TEXT), advances=advances)
+        dc.ext_text_out(*origin, UnicodeText(text), advances=advances)
     else:
-        dc.text_out(*origin, UnicodeText(TEXT))
+        dc.text_out(*origin, UnicodeText(text))
     return dc.image.convert("RGB")
 
 
