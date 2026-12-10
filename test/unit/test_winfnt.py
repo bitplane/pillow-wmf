@@ -181,7 +181,10 @@ def test_vector_fonts_decode_to_strokes(load_script):
         (font,) = read_fonts(data)
         assert font.vector
         for code in range(script["FIRST"], script["LAST"] + 1):
-            width, strokes = script["glyph"](code, wide=changes.get("wide", True), inside=changes.get("inside", False))
+            width, strokes = script["glyph"](
+                code,
+                **{key: changes[key] for key in ("wide", "inside", "zero_length", "special") if key in changes},
+            )
             glyph = font.glyph(code)
             assert glyph.strokes == strokes
             if changes.get("fixed") or changes.get("widths") == "equal":

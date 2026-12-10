@@ -60,15 +60,21 @@ GLYPHS = {
 CROSS = (14, (((3, 22), (11, 30)), ((11, 22), (3, 30))))
 
 
+# The zero-length stroke of \xc0.
+ZERO_LENGTH = ((4, 30), (4, 30))
 # The lines of \xc0 that leave its cell, ended at its edges.
 INSIDE = {((2, 2), (-3, 12)): ((2, 2), (0, 12)), ((26, 2), (32, 12)): ((26, 2), (28, 12))}
 
 
-def glyph(code, *, wide=True, inside=False):
-    """``wide`` keeps ``W``; ``inside`` keeps every point within the glyph's cell."""
-    if code == 0x57 and not wide:
+def glyph(code, *, wide=True, inside=False, zero_length=True, special=True):
+    """``wide`` keeps ``W``; ``inside`` keeps every point within the glyph's cell;
+    ``zero_length`` keeps the zero-length stroke of \\xc0; without ``special``
+    \\xc0 is a cross."""
+    if code == 0x57 and not wide or code == 0xC0 and not special:
         return CROSS
     width, strokes = GLYPHS.get(code, CROSS)
+    if not zero_length:
+        strokes = tuple(stroke for stroke in strokes if stroke != ZERO_LENGTH)
     if inside:
         strokes = tuple(INSIDE.get(stroke, stroke) for stroke in strokes)
     return width, strokes
@@ -108,6 +114,8 @@ def vector_fnt_bytes(
     empty=bytes((PEN_UP, 0, 0)),
     wide=True,
     inside=False,
+    zero_length=True,
+    special=True,
     widths=None,
     sentinel=0,
     average=None,
@@ -128,7 +136,7 @@ def vector_fnt_bytes(
     font's defaults; ``terminator`` ends each glyph's data.
     """
     codes = range(FIRST, LAST + 1)
-    glyphs = [glyph(code, wide=wide, inside=inside) for code in codes]
+    glyphs = [glyph(code, wide=wide, inside=inside, zero_length=zero_length, special=special) for code in codes]
     data, offsets = b"", []
     for code, (_, strokes) in zip(codes, glyphs, strict=True):
         offsets.append(len(data))
@@ -209,6 +217,8 @@ VARIANTS = {
     "Pillow WMF Vector Average": {"average": 36},
     "Pillow WMF Vector Modern": {"pitch_and_family": 0x31},
     "Pillow WMF Vector Ended": {"terminator": bytes((PEN_UP,))},
+    "Pillow WMF Vector Nonzero": {"zero_length": False, "empty": b""},
+    "Pillow WMF Vector Plain": {"special": False, "empty": b""},
     "Pillow WMF Vector OEM": {"charset": 255},
     "Pillow WMF Vector Fixed": {"fixed": True},
 }

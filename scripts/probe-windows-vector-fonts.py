@@ -51,6 +51,7 @@ ETO_OPAQUE, ETO_CLIPPED, TA_UPDATECP = 2, 4, 1
 MAX_PATH_POINTS = 160
 # Proportional faces first: the first that loads draws the cases.
 PREFERENCE = (
+    "Pillow WMF Vector Nonzero",
     FAMILY,
     "Pillow WMF Vector Covering",
     "Pillow WMF Vector Sentinel",
@@ -316,13 +317,29 @@ def proportional_experiments(directory):
     our_widths = [(offset, width) for (offset, _), (_, width) in zip(entries, ours[1], strict=True)]
     widened = {**mixed, "maximum_width": ours[0]["maximum_width"], "average_width": ours[0]["average_width"]}
     steps["header-widths"] = (widened, our_widths, data)
-    steps["header-widths-data"] = (widened, ours[1], ours[2])
+    steps["header-widths-data"] = (widened, ours[1], ours[3])
     steps["their-header-our-data"] = (
         {**header, "maximum_width": ours[0]["maximum_width"], "pixel_height": ours[0]["pixel_height"]},
         ours[1],
-        ours[2],
+        ours[3],
     )
-    steps["ours-reassembled"] = (ours[0], ours[1], ours[2])
+    steps["ours-reassembled"] = (ours[0], ours[1], ours[3])
+    # Windows' glyph data with ours for one code at a time.
+    first = header["first_char"]
+
+    def glyph_data(font, code):
+        (start, _), (end, _) = font[1][code - first], font[1][code - first + 1]
+        return font[3][start:end]
+
+    for code in (0x41, 0x42, 0x43, 0x57, 0x5A, 0x7C, 0x7F, 0xC0, 0x21):
+        pieces = [
+            glyph_data(ours if index == code else theirs, index) for index in range(first, header["last_char"] + 1)
+        ]
+        offsets = [0]
+        for piece in pieces:
+            offsets.append(offsets[-1] + len(piece))
+        table = [(offset, width) for offset, (_, width) in zip(offsets, entries, strict=True)]
+        steps[f"glyph-{code:02x}"] = (dict(header), table, b"".join(pieces))
     for label, (fields, table, glyphs) in steps.items():
         face = b"PWV " + label.encode()[:27]
         path = directory / f"step-{label}.fon"
