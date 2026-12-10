@@ -245,7 +245,7 @@ def cases():
     # Runs of each width, whose partial extents give each glyph's advance
     # along an escapement that differs from the orientation to a small
     # fraction of a pixel.
-    runs = ("text", b"".join(code * 16 for code in (b"|", b"a", b"Z", b"B", b"A", b"W")))
+    runs = ("text", b"".join(code * 16 for code in (b"|", b"a", b"Z", b"B", b"A", b"W", b" ")))
     for turn in range(50, 900, 50):
         add(f"runs-orientation-{turn}", {"height": 400, "orientation": turn}, centre, runs)
         add(f"advanced-runs-orientation-{turn}", {"height": 400, "orientation": turn}, centre, runs, ("advanced", 0))
@@ -256,6 +256,21 @@ def cases():
         fields = {"height": 1600, "orientation": turn}
         add(f"runs-height-1600-orientation-{turn}", fields, centre, runs)
         add(f"advanced-runs-height-1600-orientation-{turn}", fields, centre, runs, ("advanced", 0))
+    for height in (40, 100):
+        for turn in (150, 300, 450, 600, 750, 850):
+            fields = {"height": height, "orientation": turn}
+            add(f"runs-height-{height}-orientation-{turn}", fields, centre, runs)
+            add(f"advanced-runs-height-{height}-orientation-{turn}", fields, centre, runs, ("advanced", 0))
+        for escapement, orientation in ((300, 0), (450, 0), (300, 750)):
+            fields = {"height": height, "escapement": escapement, "orientation": orientation}
+            add(f"runs-height-{height}-escapement-{escapement}-orientation-{orientation}", fields, centre, runs)
+            add(
+                f"advanced-runs-height-{height}-escapement-{escapement}-orientation-{orientation}",
+                fields,
+                centre,
+                runs,
+                ("advanced", 0),
+            )
     for escapement, orientation in ((300, 750), (600, 1050), (1500, 1950), (450, 0), (1000, 1150)):
         fields = {"height": 400, "escapement": escapement, "orientation": orientation}
         add(f"runs-escapement-{escapement}-orientation-{orientation}", fields, centre, runs)
