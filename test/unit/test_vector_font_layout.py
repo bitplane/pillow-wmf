@@ -69,9 +69,9 @@ WHITE, GREY = (255, 255, 255), (192, 192, 192)
 # Where a scaled horizontal offset lands exactly on a 28.4 boundary, GDI
 # sometimes places it 1/16 pixel left; that precision is not modelled.
 UNMODELLED = {"zoom-5-4", "height-9", "fixed/zoom-5-4", "fixed/height-9"}
-# A turned GM_ADVANCED run under a scaling transform: GDI realizes the face
-# at the device scale, and the box and some ink differ by a fraction of a pixel.
-SCALED = {"world-scale-2-1-escapement-300", "advanced-zoom-3-2-escapement-300", "advanced-aniso-2-1-escapement-300"}
+# A turned GM_ADVANCED run under a stretching transform: GDI realizes the
+# face at the device scale, and the box and some ink differ by a fraction of a pixel.
+SCALED = {"world-scale-2-1-escapement-300", "advanced-aniso-2-1-escapement-300"}
 
 
 def refusal(case):
@@ -107,7 +107,8 @@ def refusal(case):
     if slanted and (font.get("underline") or font.get("strikeout")):
         kinds = {kind for kind, _ in setup}
         stretched = any(abs(value[1]) != abs(value[2]) for kind, value in setup if kind == "page")
-        if font.get("width") or {"world", "advanced", "aniso"} & kinds or stretched:
+        scaled = world[0] == world[3] > 0 and not world[1] and not world[2]
+        if font.get("width") or "aniso" in kinds or stretched or not scaled:
             return "along a slanted baseline, stretched"
         alignment = next((value for kind, value in setup if kind == "align"), 0)
         if {"extra", "justify", "advances"} & kinds or alignment & 6:
@@ -417,7 +418,8 @@ def test_realized_metrics(fonts):
         face.realize(Font(height=40, escapement=900, weight=700, strikeout=1, face_name=b""), (1, 1))
     slanted = Font(height=40, escapement=300, orientation=300, underline=1, face_name=b"")
     assert face.realize(slanted, (1, 1)).rules == (-2,)
-    for scale, advanced in (((2, 1), False), ((1, 1), (1.0, 0.0, 0.0, 1.0))):
+    assert face.realize(slanted, (1, 1), advanced=(0.5, 0.0, 0.0, 0.5)).rules == (-2,)
+    for scale, advanced in (((2, 1), False), ((1, 1), (1.0, 0.0, 0.0, 2.0)), ((1, 1), (0.8, 0.6, -0.6, 0.8))):
         with pytest.raises(UnsupportedOperation, match="slanted baseline"):
             face.realize(slanted, scale, advanced=advanced)
     ruled = face.realize(Font(height=40, escapement=900, orientation=900, underline=1, face_name=b""), (1, 1))

@@ -227,12 +227,22 @@ def layout_text(
     )
     plain = not advances and not extra and not justification[1] and horizontal == 0
     slanted_box = None
-    if slanted and placement is None and plain:
+    # Under GM_ADVANCED a transform that only scales keeps the same layout,
+    # in logical units mapped to the device by that scale.
+    scaled = (
+        bool(placement)
+        and bool(transform)
+        and not transform[1]
+        and not transform[2]
+        and transform[0] == transform[3] > 0
+    )
+    if slanted and (placement is None or scaled) and plain:
         # Each glyph lies at its 28.4 origin rounded half up to a whole pixel.
         widths = strike.design_widths(characters, glyph_indices)
-        origins, slanted_box = strike.slanted_layout(widths, escapement, alignment)
+        device = Fraction(transform[0]) if scaled else 1
+        origins, slanted_box = strike.slanted_layout(widths, escapement, alignment, device)
         # Both are offsets from the reference point's 28.4 device position.
-        start_x, start_y = precise_origin or (x, y)
+        start_x, start_y = reference if scaled else precise_origin or (x, y)
         positioned = [
             (
                 floor(start_x + Fraction(dx + 8, 16)) + glyph.bearing[0],
@@ -364,9 +374,11 @@ def layout_text(
                 "Vector underline or strikeout along a slanted baseline with spacing, advances or TA_RIGHT or TA_CENTER"
             )
         start_x, start_y = project(origin_x, y)
+        # Under GM_ADVANCED the transform only scales: pixels per logical unit.
+        device = transform[0] if placement is not None else 1
         rules = []
         for (sx, sy), (ax, ay), (tx, ty) in strike.slanted_rules(
-            strike.design_widths(characters, glyph_indices), escapement, baseline - y
+            strike.design_widths(characters, glyph_indices), escapement, (baseline - y) * device, device
         ):
             px, py = start_x * 16 + sx, start_y * 16 + sy
             corners = ((px, py), (px + ax, py + ay), (px + ax + tx, py + ay + ty), (px + tx, py + ty))
