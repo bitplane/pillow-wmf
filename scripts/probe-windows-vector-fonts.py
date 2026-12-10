@@ -308,6 +308,60 @@ def cases():
         add(f"{name}-update", fields, fine, precise, ("update", 0))
         for align in (2, 6):
             add(f"{name}-align-{align}", fields, fine, precise, ("align", align))
+    # A reference point moved by 1/16 pixel steps shows where the background
+    # box and the current position round; ``once`` draws a TA_UPDATECP run
+    # a single time.
+    a = ("text", b"A")
+    for turn in (300, 450):
+        fields = {"height": 6400, "orientation": turn}
+        for step in range(1, 16):
+            add(f"fine-a-orientation-{turn}-nudge-x-{step}", fields, fine, a, ("nudge", (step, 0)))
+            if turn == 300:
+                add(f"fine-a-orientation-{turn}-nudge-y-{step}", fields, fine, a, ("nudge", (0, step)))
+                for axis, nudge in (("x", (step, 0)), ("y", (0, step))):
+                    add(
+                        f"fine-a-orientation-{turn}-nudge-{axis}-{step}-once",
+                        fields,
+                        fine,
+                        a,
+                        ("nudge", nudge),
+                        ("once", 0),
+                    )
+    for label, text in (("a", b"A"), ("bar", b"|"), ("w", b"W")):
+        for turn in (300, 450, 750, 1050, 3150):
+            name = f"fine-{label}-orientation-{turn if turn < 1800 else f'-{3600 - turn}'}-once"
+            add(name, {"height": 6400, "orientation": turn}, fine, ("text", text), ("once", 0))
+    apart = (
+        ("orientation-300", {"orientation": 300}),
+        ("escapement-300-orientation-750", {"escapement": 300, "orientation": 750}),
+    )
+    for label, turn in apart:
+        fields = {"height": 6400, **turn}
+        add(f"fine-{label}-once", fields, fine, precise, ("once", 0))
+        # The state still refused for such runs.
+        for style, value in (("bold", {"weight": 700}), ("italic", {"italic": 1}), ("underline", {"underline": 1})):
+            add(f"fine-{style}-{label}", {**fields, **value}, fine, precise)
+        add(f"fine-strikeout-{label}", {**fields, "strikeout": 1}, fine, precise)
+        add(f"fine-width-{label}", {**fields, "width": 1600}, fine, precise)
+        add(f"fine-extra-{label}", fields, fine, precise, ("extra", 80))
+        add(f"fine-justify-{label}", fields, fine, ("text", b"A| AA |Z"), ("justify", (160, 2)))
+        advances = [3200, 1600, 3200, 3200, 1600, 1600, 2400]
+        add(f"fine-advances-{label}", fields, fine, precise, ("advances", advances))
+        add(f"fine-advanced-{label}", fields, fine, precise, ("advanced", 0))
+        for page, scale in (
+            ("aniso-2-1", (2, 1)),
+            ("aniso-1-2", (1, 2)),
+            ("flip-x", (-1, 1)),
+            ("flip-y", (1, -1)),
+            ("flip-xy", (-1, -1)),
+        ):
+            add(f"fine-{page}-{label}", fields, ("page", (16, *scale)), precise)
+        for world, matrix in (
+            ("turn-30", (0.8660254, 0.5, -0.5, 0.8660254)),
+            ("scale-2-1", (2, 0, 0, 1)),
+            ("mirror-x", (-1, 0, 0, 1)),
+        ):
+            add(f"world-{world}-{label}", {**turn, "height": 400}, ("world", matrix), precise)
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
@@ -586,7 +640,7 @@ def measure(gdi, dc, bits, name, fields, setup, output):
     abort_path = api("AbortPath", wintypes.BOOL, ptr)
     get_path = api("GetPath", integer, ptr, ptr, ptr, integer)
     origin, advances, codes, indices = ORIGIN, None, TEXT, None
-    alignment, update, options, rectangle = 0, False, 0, None
+    alignment, update, options, rectangle, draws = 0, False, 0, None, 2
     spacing, objects = [], []
     for kind, value in setup:
         if kind == "zoom":
@@ -620,6 +674,19 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             check(set_window(dc, SIZE[0] * value, SIZE[1] * value, None), "SetWindowExtEx")
             check(set_viewport(dc, SIZE[0], SIZE[1], None), "SetViewportExtEx")
             origin = (CENTRE[0] * value, CENTRE[1] * value)
+        elif kind == "page":
+            # A window ``n`` times the viewport, which scales or reflects each
+            # axis, with the device centre as the reference point.
+            n, sx, sy = value
+            check(set_window(dc, SIZE[0] * n, SIZE[1] * n, None), "SetWindowExtEx")
+            check(set_viewport(dc, SIZE[0] * sx, SIZE[1] * sy, None), "SetViewportExtEx")
+            corner = (SIZE[0] if sx < 0 else 0, SIZE[1] if sy < 0 else 0)
+            check(set_viewport_origin(dc, *corner, None), "SetViewportOrgEx")
+            origin = tuple((c - o) * n // k for c, o, k in zip(CENTRE, corner, (sx, sy), strict=True))
+        elif kind == "nudge":
+            origin = (origin[0] + value[0], origin[1] + value[1])
+        elif kind == "once":
+            update, draws = True, 1
         elif kind == "align":
             alignment = value
         elif kind == "update":
@@ -689,7 +756,7 @@ def measure(gdi, dc, bits, name, fields, setup, output):
 
         def draw():
             ok = True
-            for _ in range(2 if update else 1):
+            for _ in range(draws if update else 1):
                 ok = ext_text_out(
                     dc, *origin, options, ctypes.byref(rectangle) if rectangle else None, drawn, len(drawn), spaced
                 )
