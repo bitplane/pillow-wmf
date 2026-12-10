@@ -388,3 +388,97 @@ def test_rankings_are_reused_for_equivalent_requests(installed):
     italic = fonts._ranked(request(italic=1))
     assert italic is not plain and italic[0].italic and not plain[0].italic
     assert fonts._ranked(request("Other", weight=700))[0].family == "Other"
+
+
+@pytest.fixture
+def raster_module(tmp_path, load_script):
+    script = load_script("raster_font.py")
+
+    def make(face, *, weight=400, family_bits=0x20, name=None):
+        strikes = [
+            script["fnt_bytes"](
+                script["strike_glyphs"](height, ascent, leading),
+                face=face,
+                weight=weight,
+                ascent=ascent,
+                internal_leading=leading,
+                pitch_and_family=family_bits | 1,  # FNT: the low bit marks variable pitch.
+            )
+            for height, ascent, leading in script["STRIKES"]
+        ]
+        path = tmp_path / (name or f"{face}.fon")
+        path.write_bytes(script["fon_bytes"](strikes, module=face))
+        return path
+
+    return make
+
+
+def test_raster_modules_are_discovered_and_drawn(monkeypatch, raster_module, installed):
+    from pillow_wmf import system_fonts
+    from pillow_wmf.bitmap_font import BitmapFontFace
+
+    raster = raster_module("Pillow WMF Raster")
+    monkeypatch.setattr(system_fonts, "font_paths", lambda: [raster, installed("Liberation Sans")])
+    collection = SystemFontCollection()
+    (entry,) = [entry for entry in collection.inventory if entry.raster]
+    assert (entry.family, entry.category, 0x41 in entry.coverage, 0xC0 in entry.coverage) == (
+        "Pillow WMF Raster",
+        "sans",
+        True,
+        False,
+    )
+    face = collection.resolve(request("Pillow WMF Raster"))
+    assert isinstance(face, BitmapFontFace)
+    assert not collection.substitutions
+    # Drawn exactly as the same face in a controlled collection.
+    controlled = FontCollection(BitmapFontFace.from_path(raster))
+    recorder = Recorder()
+    recorder.select_object(recorder.create_font(request("Pillow WMF Raster")))
+    recorder.text_out(4, 4, b"AB|B")
+    data = recorder.to_bytes()
+    image = render(data, (80, 40), fonts=collection)
+    assert image.getextrema() != ((255, 255), (255, 255), (255, 255))
+    assert image.tobytes() == render(data, (80, 40), fonts=controlled).tobytes()
+
+
+def test_raster_faces_stand_in_for_no_other_family(raster_module, installed):
+    collection = SystemFontCollection(paths=[raster_module("Arial Raster"), installed("Liberation Sans")])
+    assert collection.resolve(request("Unknown")).family == "Liberation Sans"
+    only_raster = SystemFontCollection(paths=[raster_module("Arial Raster")])
+    with pytest.raises(UnsupportedOperation, match="No usable installed font"):
+        only_raster.resolve(request("Unknown"))
+
+
+def test_outline_only_requests_take_an_outline_substitute(raster_module, installed):
+    collection = SystemFontCollection(paths=[raster_module("Sans Raster"), installed("Liberation Sans")])
+    face = collection.resolve(request("Sans Raster", out_precision=7))
+    assert face.family == "Liberation Sans"
+    assert collection.substitutions[-1].reason == "raster face; Windows substitutes 'Arial'"
+    assert collection.resolve(request("Sans Raster"), outline=True).family == "Liberation Sans"
+    roman = SystemFontCollection(paths=[raster_module("Roman Raster", family_bits=0x10), installed("Liberation Sans")])
+    with pytest.raises(UnsupportedOperation, match="outside the Swiss family"):
+        roman.resolve(request("Roman Raster"), outline=True)
+
+
+def test_installed_system_face_is_the_default_font(raster_module, installed):
+    from pillow_wmf.text import DEFAULT_FONT
+
+    sans = installed("Liberation Sans")
+    assert SystemFontCollection(paths=[sans]).default_font.face_name == "Arial"
+    system = SystemFontCollection(paths=[raster_module("System", weight=700), sans])
+    assert system.default_font == DEFAULT_FONT
+    assert system.resolve(None).family == "System"
+    configured = request("Liberation Sans")
+    assert (
+        SystemFontCollection(paths=[raster_module("System", weight=700), sans], default_font=configured)
+        .resolve(None)
+        .family
+        == "Liberation Sans"
+    )
+
+
+def test_undrawable_raster_modules_are_ignored(tmp_path, installed):
+    broken = tmp_path / "broken.fon"
+    broken.write_bytes(b"MZ" + bytes(62))
+    collection = SystemFontCollection(paths=[broken, installed("Liberation Sans")])
+    assert [entry.family for entry in collection.inventory] == ["Liberation Sans"]

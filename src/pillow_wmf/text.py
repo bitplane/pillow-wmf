@@ -40,6 +40,28 @@ NATIVE_SUBSTITUTES = {
     222: "Leelawadee UI",
 }
 
+
+@dataclass(frozen=True)
+class StockFont(FontRequest):
+    """A stock font: GDI realizes it at its height in device pixels, whatever the mapping."""
+
+
+# The stock fonts' logical fonts on a 96 DPI display. Most name raster faces
+# at PROOF_QUALITY; text with them is font-limited like any face the
+# collection lacks. DEFAULT_GUI_FONT is an ordinary logical font.
+STOCK_FONTS = {
+    10: StockFont(height=12, width=8, weight=400, charset=255, quality=2, pitch_and_family=0x31, face_name="Terminal"),
+    11: StockFont(height=12, width=9, weight=400, quality=2, pitch_and_family=0x01, face_name="Courier"),
+    12: StockFont(height=12, width=9, weight=400, quality=2, pitch_and_family=0x02, face_name="MS Sans Serif"),
+    13: StockFont(height=16, width=7, weight=700, quality=2, pitch_and_family=0x22, face_name="System"),
+    14: StockFont(height=16, width=7, weight=700, quality=2, pitch_and_family=0x22, face_name="System"),
+    16: StockFont(height=15, width=8, weight=400, quality=2, pitch_and_family=0x31, face_name="Fixedsys"),
+    17: FontRequest(height=-11, weight=400, face_name="MS Shell Dlg"),
+}
+# A DC starts with the System font.
+DEFAULT_FONT = STOCK_FONTS[13]
+
+
 # OUT_TT_ONLY_PRECIS and OUT_PS_ONLY_PRECIS requests never realize a raster
 # face: the mapper substitutes these faces.
 RASTER_PRECISION_SUBSTITUTES = {7: "Arial", 10: "System"}

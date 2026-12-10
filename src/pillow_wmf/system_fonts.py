@@ -12,11 +12,16 @@ from pathlib import Path
 
 from fontTools.ttLib import TTCollection, TTFont, TTLibError
 
+from .binary import FormatError
+from .bitmap_font import BitmapFontFace
 from .font import FontFace
 from .gdi import UnsupportedOperation
 from .objects import FontRequest
-from .text import FontCollection, FontRun
-from .text_encoding import TEXT_CHARSETS, decode_codepage
+from .text import DEFAULT_FONT, FF_SWISS, RASTER_PRECISION_SUBSTITUTES, FontCollection, FontRun
+from .text_encoding import SINGLE_BYTE_CHARSETS, TEXT_CHARSETS, decode_codepage, decode_single_byte
+
+# Windows raster font modules and bare raster fonts.
+RASTER_SUFFIXES = {".fon", ".fnt"}
 
 
 def font_paths():
@@ -39,7 +44,9 @@ def font_paths():
     else:
         roots = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".fonts"]
         roots.append(Path(os.environ.get("XDG_DATA_HOME", home / ".local/share")) / "fonts")
-    return sorted({p for root in roots for p in root.rglob("*") if p.suffix.lower() in {".ttf", ".ttc", ".otf"}})
+    return sorted(
+        {p for root in roots for p in root.rglob("*") if p.suffix.lower() in {".ttf", ".ttc", ".otf", *RASTER_SUFFIXES}}
+    )
 
 
 @dataclass(frozen=True)
@@ -109,10 +116,36 @@ class InstalledFace:
     symbol: bool
     category: str
     coverage: Coverage
+    raster: bool = False
+
+
+def _raster_faces(path):
+    """Installed entries for each face of a raster font module."""
+    for index, face in enumerate(BitmapFontFace.from_path(path)):
+        strike = face.strikes[0]
+        category = "sans"
+        if not strike.pitch_and_family & 1:
+            category = "mono"
+        elif face.family_bits == 0x10:
+            category = "serif"
+        # Coverage only ranks fallbacks; OEM faces count with code page 437.
+        codepage = SINGLE_BYTE_CHARSETS.get(face.charset, (437,))[0]
+        codes = range(strike.first_char, strike.last_char + 1)
+        if face.symbol:
+            coverage = Coverage(0xF000 | code for code in codes)
+        else:
+            coverage = Coverage(ord(decode_single_byte(bytes((code,)), codepage)) for code in codes)
+        yield InstalledFace(path, index, face.family, face.weight, face.italic, face.symbol, category, coverage, True)
 
 
 def catalogue(paths):
     for path in sorted(set(map(Path, paths))):
+        if path.suffix.lower() in RASTER_SUFFIXES:
+            try:
+                yield from tuple(_raster_faces(path))
+            except (OSError, FormatError, UnsupportedOperation):
+                continue  # Vector and other undrawable modules.
+            continue
         try:
             count = 1
             if path.suffix.lower() == ".ttc":
@@ -173,12 +206,21 @@ GENERICS = {
 }
 
 
+# The stand-in for the System stock font when no System face is installed.
+ARIAL_DEFAULT = FontRequest(height=-16, face_name="Arial")
+
+
 class SystemFontCollection(FontCollection):
     """Best-effort installed fonts; construct one collection per rendering job.
 
     Discovery is lazy. Pass paths to use a bounded application font inventory
-    instead of the host. Unsupported outline formats are ignored. Missing glyphs
-    use .notdef after installed Unicode fallbacks have been exhausted.
+    instead of the host. Outline faces and Windows raster modules (``.fon``,
+    ``.fnt``) are catalogued; unsupported formats are ignored. A raster face
+    is chosen only by its own name and substitutes for no other family; under
+    outline-only precisions or transforms it gives way to an outline face, as
+    in Windows' mapper. Text before any font is selected uses System when a
+    raster System face is installed, else Arial. Missing glyphs use .notdef
+    after installed Unicode fallbacks have been exhausted.
     Immutable catalogues are shared across jobs, including host discovery.
     Call clear_cache() after installing, removing or replacing fonts, then
     construct a new collection. Existing jobs retain their inventory snapshot.
@@ -194,13 +236,26 @@ class SystemFontCollection(FontCollection):
             symbol_fallback=True,
             missing_glyph="notdef",
         )
-        self.default_font = default_font or FontRequest(height=-16, face_name="Arial")
-        if hasattr(self.default_font, "to_gdi"):
-            self.default_font = self.default_font.to_gdi("create_font")
+        if hasattr(default_font, "to_gdi"):
+            default_font = default_font.to_gdi("create_font")
+        self._default_font = default_font
         self._paths = None if paths is None else tuple(paths)
         self._loaded = {}
         self._rankings = {}
         self.substitutions: list[FontSubstitution] = []
+
+    @property
+    def default_font(self):
+        """The configured default; else the System stock font when a System face is installed, else Arial."""
+        if self._default_font is not None:
+            return self._default_font
+        if any(entry.raster and entry.family.casefold() == "system" for entry in self.inventory):
+            return DEFAULT_FONT
+        return ARIAL_DEFAULT
+
+    @default_font.setter
+    def default_font(self, value):
+        self._default_font = value
 
     @cached_property
     def inventory(self):
@@ -255,8 +310,11 @@ class SystemFontCollection(FontCollection):
     def _load(self, entry):
         if entry not in self._loaded:
             try:
-                self._loaded[entry] = FontFace.from_path(entry.path, index=entry.index)
-            except (OSError, TTLibError, KeyError, ValueError, UnsupportedOperation):
+                if entry.raster:
+                    self._loaded[entry] = BitmapFontFace.from_path(entry.path)[entry.index]
+                else:
+                    self._loaded[entry] = FontFace.from_path(entry.path, index=entry.index)
+            except (OSError, TTLibError, KeyError, ValueError, UnsupportedOperation, FormatError, IndexError):
                 self._loaded[entry] = None
         return self._loaded[entry]
 
@@ -265,12 +323,21 @@ class SystemFontCollection(FontCollection):
         if record not in self.substitutions:
             self.substitutions.append(record)
 
-    def resolve(self, request):
+    def resolve(self, request, *, outline=False):
         request = request or self.default_font
         effective = self._selection_request(request)
         face = self._resolve(effective)
         if effective != request:
             self._report_charset(request, effective, face)
+        if isinstance(face, BitmapFontFace) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
+            # Outline-only precisions and transforms refuse raster faces, as
+            # in Windows' mapper; the substitute is chosen among outline faces.
+            substitute = "Arial" if outline else RASTER_PRECISION_SUBSTITUTES[request.out_precision]
+            if substitute == "Arial" and face.family_bits != FF_SWISS:
+                raise UnsupportedOperation("Outline substitute for a raster face outside the Swiss family")
+            replacement = replace(effective, face_name=substitute, out_precision=0)
+            face = self._resolve(replacement, raster=substitute != "Arial")
+            self._report(request, face, f"raster face; Windows substitutes {substitute!r}")
         return face
 
     def _report_charset(self, request, effective, face):
@@ -300,10 +367,13 @@ class SystemFontCollection(FontCollection):
             return replace(request, face_name=b"")
         return request
 
-    def _resolve(self, request):
+    def _resolve(self, request, raster=True):
         name = self._name(request).casefold()
         charset = self._charset(request)
         for entry in self._ranked(request):
+            # A raster face stands in for no other family.
+            if entry.raster and (not raster or entry.family.casefold() != name):
+                continue
             # Symbol encodings have font-specific byte meanings, not ordinary
             # Unicode coverage. Only an exact family or a bundled fallback works.
             if entry.symbol and charset not in (1, 2):
@@ -360,6 +430,9 @@ class SystemFontCollection(FontCollection):
         return decode_codepage(data, codepage)
 
     def layout_font(self, request, face, scale, *, characters=None, advanced=False, aspect=1):
+        if isinstance(face, BitmapFontFace):
+            # Raster faces neither link to nor stand in for other faces.
+            return self.realize(request, face, scale, advanced=advanced, aspect=aspect)
         if characters is None:
             # Glyph indices address whichever face was realized, as natively,
             # even when it substitutes for the requested one.
@@ -370,7 +443,7 @@ class SystemFontCollection(FontCollection):
             for entry in self._ranked(request):
                 if not missing:
                     break
-                if entry.symbol or not entry.coverage.intersects(missing):
+                if entry.symbol or entry.raster or not entry.coverage.intersects(missing):
                     continue
                 fallback = self._load(entry)
                 if fallback is None or fallback is face:
