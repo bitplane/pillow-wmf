@@ -220,12 +220,14 @@ Text records play through the font collection's faces:
   Roman and Script; `VectorFontFace`) follow the rules documented in
   [`vector_font.py`](../src/pillow_wmf/vector_font.py): text under any
   mapping in GM_COMPATIBLE or GM_ADVANCED, turned by an escapement equal to
-  its orientation, with simulated bold, italic, underline and strikeout.
-  Orientation that differs from the escapement, rules along a slanted
-  baseline, escapement under a transform that turns the baseline and
-  outline-only precisions are refused. `test_vector_font_layout.py`
-  compares whole native surfaces drawn with the controlled faces of
-  [`vector_font.py`](../scripts/vector_font.py).
+  its orientation, with simulated bold, italic, underline and strikeout,
+  and transparent runs whose glyphs turn by an orientation apart from the
+  escapement. Such runs with an opaque background or other state listed
+  there, rules along a slanted baseline, escapement under a transform that
+  turns the baseline and outline-only precisions are refused.
+  `test_vector_font_layout.py` compares whole native surfaces drawn with
+  the controlled faces of [`vector_font.py`](../scripts/vector_font.py),
+  and the ink of turned-apart runs drawn again transparently.
 - A face whose OS/2 code pages lack the requested charset gives way, as in
   Windows' mapper, to Wingdings (SYMBOL_CHARSET), MS PGothic (128), Gulim
   (129), Nirmala UI Semilight (130), SimSun (134), PMingLiU (136), Leelawadee

@@ -73,6 +73,31 @@ realizes a vector face as follows:
   floors to 28.4. A run whose escapement is a right angle or zero instead
   places each corner through the placement matrix, each term rounded to
   28.4.
+* **Orientation apart from the escapement.** Each glyph turns by the
+  orientation while the run advances along the escapement. A design length
+  along the turned glyph scales by the scale vector's single-precision
+  length through GDI's table sine and cosine, truncated to 28.4; at 0 and 180
+  degrees it is the plain scaled length, a GM_COMPATIBLE width rounded to
+  whole pixels. Every glyph takes a slot along the escapement where an
+  ellipse through its cell meets that direction: its semi-axes are half the
+  turned width, across, and the turned ascent or descent each plus the
+  external leading, along the glyph's up and down. The radius forward and
+  the radius back, each computed in single precision from the correctly
+  rounded sine and cosine of the angle between orientation and escapement
+  and rounded to 28.4, make up the slot; the glyph's centre lies one back
+  radius into it: the radius toward the glyph's top where its top points
+  back along the run, otherwise toward its bottom.
+  A glyph's cell origin is the reference point plus three terms in 28.4: its
+  centre's distance along the escapement through the escapement's single
+  sine and cosine, rounded; the turned ascent through the orientation's,
+  rounded (minus the turned descent for TA_BOTTOM, nothing for
+  TA_BASELINE); and minus the glyph's advance vector (its scaled width
+  through the orientation's table sine and cosine, each truncated) halved
+  toward minus infinity. The glyph draws at that point rounded to a whole
+  pixel, its strokes through the orientation's table sine and cosine as
+  turned strokes are. TA_RIGHT and TA_CENTER first move the reference point
+  back along the escapement by the sum of the slots, or half of it, each axis
+  rounded half up.
 * **Turned styles.** Italic shears before turning and is not held within the
   cell horizontally. Bold's second strike lies along the baseline in
   GM_COMPATIBLE and one device pixel right under GM_ADVANCED. A turned run's
@@ -80,8 +105,13 @@ realizes a vector face as follows:
   through the placement, where the baseline runs along a device axis.
 
 Refused: control characters, which GDI draws with a system fallback face;
-an orientation that differs from the escapement, where GDI lays vector text
-out differently; underline and strikeout along a slanted baseline, which GDI
+for an orientation apart from the escapement, the opaque background (a
+parallelogram along the orientation, a quarter pixel longer at each end
+than the glyph cells, whose 28.4 rounding is not modelled), the current
+position (which moves in half pixels), explicit advances, spacing, styles,
+a requested width, anisotropic or reflected pages, transforms, right-to-left
+layout and metafile recording; underline and strikeout along a slanted
+baseline, which GDI
 draws as thin lines; a turned GM_COMPATIBLE run under a world transform; and
 a GM_ADVANCED run turned other than by right angles under a transform that
 turns the baseline, which GDI draws clipped and unturned. Under a transform
@@ -95,7 +125,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from fractions import Fraction
-from math import ceil, floor
+from math import ceil, cos, floor, radians, sin, sqrt
 
 from .binary import ResourceLimitError
 from .bitmap_font import BOLD_SIMULATION, DEFAULT_HEIGHT, BitmapFontFace
@@ -167,16 +197,29 @@ class VectorFontFace(BitmapFontFace):
         italic = bool(request.italic) and not self.italic
         decorated = bool(request.underline), bool(request.strikeout)
         escapement = request.escapement % 3600
-        if (escapement - request.orientation) % 3600:
-            raise UnsupportedOperation("Vector text whose orientation differs from its escapement")
-        matrix = _placement(escapement, advanced)
+        orientation = request.orientation % 3600
+        oriented = None
+        if escapement != orientation:
+            if advanced and tuple(advanced) != (1, 0, 0, 1):
+                raise UnsupportedOperation("Vector text turned apart from its escapement under a transform")
+            if not advanced and sx != sy:
+                raise UnsupportedOperation("Vector text turned apart from its escapement on an anisotropic page")
+            if request.width:
+                raise UnsupportedOperation("Vector text of a requested width turned apart from its escapement")
+            if bold or italic or any(decorated):
+                raise UnsupportedOperation("Styled vector text turned apart from its escapement")
+            oriented = (escapement, orientation, bool(advanced))
+            matrix = _orientation_matrix(orientation)
+            advanced = None
+        else:
+            matrix = _placement(escapement, advanced)
         if matrix is not None and any(decorated) and matrix[0] and matrix[1]:
             raise UnsupportedOperation("Vector underline or strikeout along a slanted baseline")
         if codepage is None:
             codepage = SINGLE_BYTE_CHARSETS.get(self.charset, (None,))[0]
             if codepage is None and not self.symbol:
                 raise UnsupportedOperation("Vector OEM font without an OEM code page")
-        key = (vertical, horizontal, advance_scale, bold, italic, decorated, matrix, codepage, missing_glyph)
+        key = (vertical, horizontal, advance_scale, bold, italic, decorated, matrix, oriented, codepage, missing_glyph)
         realized = self._sizes.get(key)
         if realized is None:
             if len(self._sizes) >= 32:
@@ -194,8 +237,9 @@ class VectorFontFace(BitmapFontFace):
                 symbol=self.symbol,
                 missing_glyph=missing_glyph,
                 matrix=matrix,
-                fractional=bool(advanced) or bool(escapement % 1800),
+                fractional=bool(advanced) or bool(escapement % 1800) or oriented is not None,
                 transform=advanced or None,
+                oriented=oriented,
             )
         return realized
 
@@ -228,6 +272,9 @@ class VectorStrike:
     matrix: tuple | None = None
     fractional: bool = False
     transform: tuple | None = None
+    # (escapement, orientation, GM_ADVANCED) of a run whose glyphs turn
+    # apart from the direction it advances in.
+    oriented: tuple | None = None
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
     @classmethod
@@ -248,6 +295,7 @@ class VectorStrike:
         matrix=None,
         fractional=False,
         transform=None,
+        oriented=None,
     ):
         cmap = {}
         for code in range(font.first_char, font.last_char + 1):
@@ -286,6 +334,7 @@ class VectorStrike:
             matrix,
             fractional,
             transform,
+            oriented,
         )
 
     @property
@@ -367,6 +416,86 @@ class VectorStrike:
         if glyph.size[0] * glyph.size[1] > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         return glyph
+
+    def design_widths(self, characters=None, indices=None):
+        """The design widths of a run's glyphs, given by characters or glyph indices."""
+        font = self.font
+        if indices is None:
+            slots = [self.cmap.get(ord(character), 0) for character in characters]
+        else:
+            slots = [
+                index - font.first_char + 1 if font.first_char <= index <= font.last_char else 0 for index in indices
+            ]
+        return tuple(
+            font.glyph(font.first_char + slot - 1 if slot else font.first_char + font.default_char).width
+            for slot in slots
+        )
+
+    def oriented_origins(self, widths, alignment=0):
+        """Lay out a run whose glyphs turn apart from the direction it advances in.
+
+        Returns each glyph's cell origin on its baseline, in 28.4 device
+        units from the reference point under the SetTextAlign ``alignment``,
+        and the run's 28.4 length along the escapement.
+        """
+        escapement, orientation, advanced = self.oriented
+        font = self.font
+        sy, sx = float(self.vertical), float(self.horizontal)
+        sine, cosine = _table_sincos(orientation)
+        upright = not orientation % 1800
+
+        def turned(design, scale, whole=False):
+            # A design length along the turned glyph, in 28.4: the scale
+            # through the turned axis's single-precision length, truncated.
+            if upright:
+                length = design * scale
+                return floor(length + 0.5) * 16 if whole else int(length * 16)
+            across, along = scale * cosine, scale * sine
+            norm = float32(sqrt(float32(float32(across * across) + float32(along * along))))
+            return int(float32(design * norm) * 16)
+
+        ascent = turned(font.ascent, sy)
+        leading = turned(font.external_leading, sy)
+        descent = turned(font.pixel_height - font.ascent, sy)
+        up, down = (ascent + leading) / 16, (descent + leading) / 16
+        turn = (orientation - escapement) % 3600
+        across, along = (abs(value) for value in _single_sincos(turn))
+
+        def radius(half, height):
+            # The cell's ellipse radius along the escapement, rounded to 28.4.
+            norm = float32(sqrt(float32(float32(float32(height * along) ** 2) + float32(float32(half * across) ** 2))))
+            return floor(float32(float32(half * height) / norm) * 16 + 0.5)
+
+        escape_sine, escape_cosine = _single_sincos(escapement)
+        turn_sine, turn_cosine = _single_sincos(orientation)
+        vertical = 24 if alignment & 24 == 24 else alignment & 8
+        lift = {0: ascent, 8: -descent, 24: 0}[vertical]
+        shift_x, shift_y = floor(lift * turn_sine + 0.5), floor(lift * turn_cosine + 0.5)
+        pen, origins = 0, []
+        for width in widths:
+            cell = turned(width, sx, not advanced)
+            ahead, behind = radius(cell / 32, up), radius(cell / 32, down)
+            centre = pen + (ahead if turn < 1800 else behind)
+            if not orientation % 900:
+                vector = {0: (cell, 0), 900: (0, -cell), 1800: (-cell, 0), 2700: (0, cell)}[orientation]
+            else:
+                extent = width * sx * 16
+                vector = int(extent * cosine), int(-extent * sine)
+            origins.append(
+                (
+                    floor(centre * escape_cosine + 0.5) + shift_x - (vector[0] >> 1),
+                    -floor(centre * escape_sine + 0.5) + shift_y - (vector[1] >> 1),
+                )
+            )
+            pen += ahead + behind
+        horizontal = 6 if alignment & 6 == 6 else alignment & 2
+        if horizontal:
+            # The reference point moves back along the escapement by the
+            # run's length, or half of it, each axis rounded half up.
+            back = pen if horizontal == 2 else pen / 2
+            dx, dy = floor(-back * escape_cosine + 0.5), floor(back * escape_sine + 0.5)
+            origins = [(x + dx, y + dy) for x, y in origins]
+        return tuple(origins), pen
 
     def advance(self, width):
         """A design width in device pixels: whole, or in 28.4 off the horizontal axis."""
@@ -481,6 +610,29 @@ def _placement(escapement, transform):
         m11 * sine + m21 * cosine,
         m12 * sine + m22 * cosine,
     )
+
+
+def _single_sincos(turn):
+    """Sine and cosine of tenths of a degree, rounded to single precision; exact at right angles."""
+    turn %= 3600
+    if not turn % 900:
+        return ((0, 1), (1, 0), (0, -1), (-1, 0))[turn // 900]
+    angle = radians(turn / 10)
+    return float32(sin(angle)), float32(cos(angle))
+
+
+def _table_sincos(turn):
+    """GDI's table sine and cosine of tenths of a degree; exact at right angles."""
+    turn %= 3600
+    if not turn % 900:
+        return ((0, 1), (1, 0), (0, -1), (-1, 0))[turn // 900]
+    return sincos_degrees(((turn + 1800) % 3600 - 1800) / 10)
+
+
+def _orientation_matrix(orientation):
+    """Glyph offsets (x right, y down) to device offsets, turned by the orientation's table sine and cosine."""
+    sine, cosine = _table_sincos(orientation)
+    return cosine, -sine, sine, cosine
 
 
 def _line_pixels(start, end):

@@ -1987,9 +1987,10 @@ class RasterContext(ExecutionContext[DrawingState]):
             if m11 and m12:
                 # GDI draws such a run clipped and unturned.
                 raise UnsupportedOperation("Vector text turned by its escapement under a rotating transform")
+        oriented = vector and (request.escapement - request.orientation) % 3600
         if vector and self.mapping.graphics_mode != GM_ADVANCED:
-            if (request.escapement - request.orientation) % 3600:
-                raise UnsupportedOperation("Vector text whose orientation differs from its escapement")
+            if oriented and (sx < 0 or sy < 0):
+                raise UnsupportedOperation("Vector text turned apart from its escapement on a reflected page")
             if request.escapement % 3600 and self.mapping.world[:4] != IDENTITY_TRANSFORM[:4]:
                 raise UnsupportedOperation("Rotated vector text on a transformed page")
             if sx * sy < 0:
@@ -2051,6 +2052,13 @@ class RasterContext(ExecutionContext[DrawingState]):
         else:
             decoded = self.fonts.decode_run(request, face, data) if glyph_indices is None else None
         characters = decoded.text if decoded is not None else None
+        if oriented:
+            if self.mapping.rtl:
+                raise UnsupportedOperation("Right-to-left vector text turned apart from its escapement")
+            layout = self._oriented_vector_text(
+                request, face, characters, glyph_indices, fixed_origin, alignment, advances or vertical_advances
+            )
+            return layout, rectangle
         if turns:
             if vertical_advances:
                 raise UnsupportedOperation("Paired advances with raster text under a turned transform")
@@ -2159,6 +2167,47 @@ class RasterContext(ExecutionContext[DrawingState]):
             # A reflected page draws raster text upright, but its cell as a turned run's.
             layout = transformed_run(layout, font.primary.bold, 0, *origin)
         return layout
+
+    def _oriented_vector_text(self, request, face, characters, glyph_indices, fixed_origin, alignment, advances):
+        """Lay out a vector run whose glyphs turn by the orientation as it advances along the escapement.
+
+        Each glyph sits at a whole pixel: its 28.4 cell origin from the
+        reference point's 28.4 device position, rounded.
+        """
+        text_state = self._state.text_state
+        if self._measuring:
+            raise UnsupportedOperation("Recording vector text turned apart from its escapement")
+        if self._state.background_mode == OPAQUE:
+            raise UnsupportedOperation("Opaque vector text turned apart from its escapement")
+        if alignment & TA_UPDATECP:
+            raise UnsupportedOperation("Vector text turned apart from its escapement updating the current position")
+        if advances:
+            raise UnsupportedOperation("Explicit advances for vector text turned apart from its escapement")
+        if text_state.character_extra or text_state.justification[1]:
+            raise UnsupportedOperation("Spaced vector text turned apart from its escapement")
+        sx, sy = self.mapping.linear_scale
+        transform = self._linear_transform() if self.mapping.graphics_mode == GM_ADVANCED else None
+        font = self.fonts.layout_font(
+            request,
+            face,
+            (1, 1) if isinstance(request, StockFont) else (abs(sx), abs(sy)),
+            characters=characters,
+            advanced=transform or False,
+            aspect=self._font_aspect(),
+        )
+        strike = font.primary
+        limit = self.max_bitmap_pixels
+        if glyph_indices is None:
+            glyphs = strike.shape(characters, limit)
+        else:
+            glyphs = tuple(strike.glyph_index(index, limit) for index in glyph_indices)
+        origins, _ = strike.oriented_origins(strike.design_widths(characters, glyph_indices), alignment)
+        x, y = fixed_origin
+        placed = []
+        for glyph, (dx, dy) in zip(glyphs, origins, strict=True):
+            left, top = (x + dx + 8) >> 4, (y + dy + 8) >> 4
+            placed.append((left + glyph.bearing[0], top + glyph.bearing[1], glyph))
+        return TextLayout(tuple(placed))
 
     def _turned_raster_text(self, request, face, data, decoded, glyph_indices, origin, turns, alignment, advances):
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""

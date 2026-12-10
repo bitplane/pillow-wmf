@@ -18,6 +18,8 @@ background. A case names its face, the LOGFONT fields set on top of weight
   transform about (320, 120).
 - ``flip [sx, sy]``: viewport extents of the given signs.
 - ``centre``: draw at (320, 120) instead of (16, 24).
+- ``fine n``: a window ``n`` times the viewport, drawing at the device
+  centre, so that native path points read back in 28.4 device units.
 - ``align``: SetTextAlign flags; ``update``: TA_UPDATECP from MoveToEx to
   the origin, drawing the run twice.
 - ``advances``: ExtTextOutW with these advances; ``glyphs``: with
@@ -32,7 +34,9 @@ background. A case names its face, the LOGFONT fields set on top of weight
 
 ``image`` names an entry of ``images``: the opaque ``cell`` rectangle, or
 ``grey`` runs ``[y, x0, x1]`` where it is not one, and runs of each ``ink``
-colour; elsewhere white. Runs this renderer refuses have no image.
+colour; elsewhere white. Runs this renderer refuses have no image, except
+some whose glyphs turn apart from their escapement: their image holds only
+the ink, which this renderer draws over a transparent background.
 """
 
 import hashlib
@@ -70,7 +74,10 @@ def refusal(case):
     font, setup = case["font"], case["setup"]
     escapement = font.get("escapement", 0)
     if (escapement - font.get("orientation", 0)) % 3600:
-        return "orientation differs from its escapement"
+        if not any(kind == "transparent" for kind, _ in setup):
+            return "Opaque vector text turned apart from its escapement"
+        if any(kind == "update" for kind, _ in setup):
+            return "turned apart from its escapement updating the current position"
     if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
         return "Control characters"
     world = next((value for kind, value in setup if kind == "world"), (1, 0, 0, 1))
@@ -135,6 +142,10 @@ def draw(fonts, case):
             origin = CENTRE
         elif kind == "centre":
             origin = CENTRE
+        elif kind == "fine":
+            dc.set_window_extent(width * value, height * value)
+            dc.set_viewport_extent(width, height)
+            origin = (CENTRE[0] * value, CENTRE[1] * value)
         elif kind == "align":
             alignment = value
         elif kind == "update":
@@ -212,12 +223,27 @@ def test_drawn_surface_matches_native(fonts, name):
     case = NATIVE["cases"][name]
     reason = refusal(case)
     if reason:
-        assert case["image"] is None
+        # Only runs drawn again transparently keep their (ink) image.
+        assert case["image"] is None or reason.startswith("Opaque vector text turned apart")
         with pytest.raises(UnsupportedOperation, match=reason):
             draw(fonts, case)
         return
     native = expected(NATIVE["images"][case["image"]])
     pixels = draw(fonts, case).load()
+    differences = [(x, y) for y in range(SIZE[1]) for x in range(SIZE[0]) if pixels[x, y] != native.get((x, y), WHITE)]
+    assert not differences
+
+
+@pytest.mark.parametrize(
+    "name", sorted(name for name, case in NATIVE["cases"].items() if case["image"] and refusal(case))
+)
+def test_turned_apart_ink_matches_native(fonts, name):
+    """Glyphs turned apart from their escapement, drawn transparently: the native ink, exactly."""
+    case = NATIVE["cases"][name]
+    image = NATIVE["images"][case["image"]]
+    assert image["cell"] is None and "grey" not in image
+    native = expected(image)
+    pixels = draw(fonts, {**case, "setup": [*case["setup"], ["transparent", 0]]}).load()
     differences = [(x, y) for y in range(SIZE[1]) for x in range(SIZE[0]) if pixels[x, y] != native.get((x, y), WHITE)]
     assert not differences
 
@@ -258,8 +284,12 @@ def test_realized_metrics(fonts):
     assert (logical.horizontal, logical.placement, logical.fractional_advances) == (1, (2.0, 0.0, 0.0, 1.0), True)
     turned = face.realize(Font(height=40, escapement=900, orientation=900, face_name=b""), (1, 1))
     assert (turned.matrix, turned.placement, turned.advance(26)) == ((0, -1, 1, 0), None, Fraction(277, 16))
-    with pytest.raises(UnsupportedOperation, match="orientation differs"):
-        face.realize(Font(height=40, escapement=900, face_name=b""), (1, 1))
+    apart = face.realize(Font(height=40, escapement=900, face_name=b""), (1, 1))
+    assert (apart.oriented, apart.matrix, apart.placement) == ((900, 0, False), (1, 0, 0, 1), None)
+    with pytest.raises(UnsupportedOperation, match="Styled vector text turned apart"):
+        face.realize(Font(height=40, escapement=900, weight=700, face_name=b""), (1, 1))
+    with pytest.raises(UnsupportedOperation, match="under a transform"):
+        face.realize(Font(height=40, escapement=900, face_name=b""), (1, 1), advanced=(2.0, 0.0, 0.0, 1.0))
     with pytest.raises(UnsupportedOperation, match="slanted baseline"):
         face.realize(Font(height=40, escapement=300, orientation=300, underline=1, face_name=b""), (1, 1))
     ruled = face.realize(Font(height=40, escapement=900, orientation=900, underline=1, face_name=b""), (1, 1))
