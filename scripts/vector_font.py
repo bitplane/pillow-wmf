@@ -10,10 +10,15 @@ native GDI scales, rounds and draws strokes:
 - ``B``: a closed box and a diagonal across it.
 - ``|``: a vertical line through the whole cell.
 - ``C``: an open polyline and a shallow line.
-- ``Z``: drawn without an initial pen-up, so from the cell's origin.
+- ``W``: the widest glyph, so the font's maximum width.
+- ``Z``: drawn from the cell's origin (without an initial pen-up when
+  ``implicit_start``).
 - ``\\xc0``: a zero-length stroke, one-unit strokes, a steep line, and lines
   leaving the cell to the left and past the advance.
 - the default character (DEL): a box; any other code: a small cross.
+
+Windows' own vector fonts start every glyph with a pen-up and keep every
+point within the font's maximum width and cell height.
 """
 
 from struct import pack
@@ -23,7 +28,7 @@ from raster_font import fon_bytes
 FAMILY = "Pillow WMF Vector"
 HEIGHT, ASCENT, LEADING, EXTERNAL_LEADING = 40, 32, 8, 2
 FIRST, LAST, DEFAULT, BREAK = 0x20, 0xFF, 0x7F, 0x20
-FIXED_WIDTH = 24
+FIXED_WIDTH = 36
 # Windows' own vector fonts record an aspect, not a resolution, and name no
 # point sizes in their module description.
 RESOLUTION = (2, 3)
@@ -36,6 +41,7 @@ GLYPHS = {
     0x41: (26, (((2, 32), (13, 4), (24, 32)), ((7, 20), (19, 20)))),
     0x42: (24, (((3, 8), (20, 8), (20, 32), (3, 32), (3, 8)), ((3, 8), (20, 32)))),
     0x43: (24, (((21, 10), (5, 10), (5, 30), (21, 30)), ((5, 20), (21, 23)))),
+    0x57: (36, (((2, 8), (9, 32), (18, 16), (27, 32), (34, 8)),)),
     0x5A: (20, (((0, 0), (18, 12), (18, 24)), ((2, 30), (16, 30)))),
     0x7C: (10, (((5, 0), (5, 40)),)),
     0x7F: (20, (((2, 8), (17, 8), (17, 32), (2, 32), (2, 8)),)),
@@ -54,8 +60,18 @@ GLYPHS = {
 CROSS = (14, (((3, 22), (11, 30)), ((11, 22), (3, 30))))
 
 
-def glyph(code):
-    return GLYPHS.get(code, CROSS)
+# The lines of \xc0 that leave its cell, ended at its edges.
+INSIDE = {((2, 2), (-3, 12)): ((2, 2), (0, 12)), ((26, 2), (32, 12)): ((26, 2), (28, 12))}
+
+
+def glyph(code, *, wide=True, inside=False):
+    """``wide`` keeps ``W``; ``inside`` keeps every point within the glyph's cell."""
+    if code == 0x57 and not wide:
+        return CROSS
+    width, strokes = GLYPHS.get(code, CROSS)
+    if inside:
+        strokes = tuple(INSIDE.get(stroke, stroke) for stroke in strokes)
+    return width, strokes
 
 
 def encode(strokes, *, implicit_start=False):
@@ -88,8 +104,10 @@ def vector_fnt_bytes(
     charset=0,
     resolution=RESOLUTION,
     face_first=True,
-    implicit_start=True,
-    empty=b"",
+    implicit_start=False,
+    empty=bytes((PEN_UP, 0, 0)),
+    wide=True,
+    inside=False,
 ):
     """A vector FNT resource holding ``GLYPHS``; fixed-pitch faces advance ``FIXED_WIDTH``.
 
@@ -97,10 +115,11 @@ def vector_fnt_bytes(
     follows the character table and the glyph data starts at the next even
     offset, ending the resource. Otherwise the face name follows the data.
     ``implicit_start`` draws ``Z`` from the origin without a pen-up, and
-    ``empty`` is the data of a glyph without strokes.
+    ``empty`` is the data of a glyph without strokes. ``wide`` and
+    ``inside`` choose the glyphs (``glyph``).
     """
     codes = range(FIRST, LAST + 1)
-    glyphs = [glyph(code) for code in codes]
+    glyphs = [glyph(code, wide=wide, inside=inside) for code in codes]
     data, offsets = b"", []
     for code, (_, strokes) in zip(codes, glyphs, strict=True):
         offsets.append(len(data))
@@ -162,19 +181,18 @@ def vector_fnt_bytes(
     return header + table + data + name
 
 
-# Probe variants: face name -> what differs from Windows' own vector fonts.
+# Probe variants: face name -> what differs from the default face.
 VARIANTS = {
-    "Pillow WMF Vector OEM": {"charset": 255},
     FAMILY: {},
+    "Pillow WMF Vector Inside": {"inside": True},
+    "Pillow WMF Vector Narrow": {"wide": False},
+    "Pillow WMF Vector Implicit": {"implicit_start": True},
+    "Pillow WMF Vector Empty": {"empty": b""},
+    "Pillow WMF Vector OEM": {"charset": 255},
     "Pillow WMF Vector Square": {"resolution": (96, 96)},
-    "Pillow WMF Vector Desc": {"description": b"FONTRES 100,96,96 : Pillow WMF Vector Desc 24"},
     "Pillow WMF Vector Late": {"face_first": False},
     "Pillow WMF Vector Two": {"version": 0x200},
     "Pillow WMF Vector Fixed": {"fixed": True},
-    # Every glyph of Windows' own vector fonts starts with a pen-up.
-    "Pillow WMF Vector Pen": {"implicit_start": False, "empty": bytes((PEN_UP, 0, 0))},
-    "Pillow WMF Vector Space": {"empty": bytes((PEN_UP, 0, 0))},
-    "Pillow WMF Vector Start": {"implicit_start": False},
 }
 
 

@@ -176,14 +176,15 @@ def test_malformed_modules_are_rejected(raster, change, message):
 
 def test_vector_fonts_decode_to_strokes(load_script):
     script = load_script("vector_font.py")
-    for name, data in script["vector_modules"]().items():
+    variants = script["VARIANTS"].values()
+    for data, changes in zip(script["vector_modules"]().values(), variants, strict=True):
         (font,) = read_fonts(data)
         assert font.vector
         for code in range(script["FIRST"], script["LAST"] + 1):
-            width, strokes = script["glyph"](code)
+            width, strokes = script["glyph"](code, wide=changes.get("wide", True), inside=changes.get("inside", False))
             glyph = font.glyph(code)
             assert glyph.strokes == strokes
-            assert glyph.width == (script["FIXED_WIDTH"] if "fixed" in name else width)
+            assert glyph.width == (script["FIXED_WIDTH"] if changes.get("fixed") else width)
         # Codes outside the font draw the default character.
         assert font.glyph(0x10) == font.glyph(0x7F)
 
