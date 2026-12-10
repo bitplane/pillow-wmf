@@ -21,7 +21,7 @@ import os
 import tempfile
 from ctypes import wintypes
 from pathlib import Path
-from struct import pack, unpack_from
+from struct import unpack_from
 
 from raster_font import fon_bytes
 from vector_font import FAMILY, VARIANTS, vector_fnt_bytes, vector_modules
@@ -194,41 +194,8 @@ def describe_system_fonts():
 TRANSPLANT_FAMILY = "Pillow WMF Vector Transplant"
 
 
-def resource_entries(data):
-    """(type, offset, length, flags, id) of each resource of an NE module."""
-    ne = int.from_bytes(data[0x3C:0x40], "little")
-    position = ne + int.from_bytes(data[ne + 0x24 : ne + 0x26], "little")
-    shift = int.from_bytes(data[position : position + 2], "little")
-    position += 2
-    entries = []
-    while kind := int.from_bytes(data[position : position + 2], "little"):
-        count = int.from_bytes(data[position + 2 : position + 4], "little")
-        for index in range(count):
-            offset, length, flags, ident = unpack_from("<HHHH", data, position + 8 + 12 * index)
-            entries.append((kind, offset << shift, length << shift, flags, ident))
-        position += 8 + 12 * count
-    return entries
-
-
-def transplant(module, font):
-    """``module`` with its one font resource, and its FONTDIR entry, replaced by ``font``."""
-    data = bytearray(module)
-    entries = {kind: entry for kind, *entry in resource_entries(module)}
-    offset, length, _, ident = entries[0x8008]
-    if len(font) > length:
-        raise ValueError("Font larger than the resource slot")
-    data[offset : offset + length] = font.ljust(length, b"\0")
-    face = font[int.from_bytes(font[105:109], "little") :].split(b"\0", 1)[0]
-    fontdir = pack("<HH", 1, ident & 0x7FFF) + font[:109] + bytes(4) + b"\0" + face + b"\0"
-    offset, length, _, _ = entries[0x8007]
-    if len(fontdir) > length:
-        raise ValueError("Font directory larger than the resource slot")
-    data[offset : offset + length] = fontdir.ljust(length, b"\0")
-    return bytes(data)
-
-
 def load_experiments(directory):
-    """Log how many fonts native GDI loads from containers mixing Windows' and ours.
+    """Log how many fonts native GDI loads from modules mixing Windows' fonts and ours.
 
     The modules are built here from Windows' own files and removed after;
     they are not saved with the observations.
@@ -239,23 +206,37 @@ def load_experiments(directory):
     real = (Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts/modern.fon").read_bytes()
     real_font = fon_resources(real)[0]
     ours = vector_fnt_bytes(face=TRANSPLANT_FAMILY)
+    if len(ours) < 118:
+        raise ValueError("Short font")
     experiments = {
         "copy-private": (real, 0x10),
-        "ours-public": (vector_modules()["pillow-wmf-vector.fon"], 0),
-        "their-container-our-font": (transplant(real, ours), 0x10),
         "our-container-their-font": (fon_bytes([real_font[: int.from_bytes(real_font[2:6], "little")]]), 0x10),
     }
-    loaded = []
+    # Our font with Windows' header values, together and one field at a time.
+    fields = {
+        "copyright": (6, 60),
+        "points": (68, 2),
+        "resolution": (70, 4),
+        "ascent-leading": (74, 6),
+        "weight": (83, 2),
+        "charset": (85, 1),
+        "pixel-height": (88, 2),
+        "pitch-family": (90, 1),
+        "default-char": (97, 1),
+    }
+    for label, spans in (("all", tuple(fields.values())), *((name, (span,)) for name, span in fields.items())):
+        font = bytearray(ours)
+        for start, length in spans:
+            font[start : start + length] = real_font[start : start + length]
+        experiments[f"their-header-{label}"] = (fon_bytes([bytes(font)], module=TRANSPLANT_FAMILY), 0x10)
     for label, (data, flags) in experiments.items():
         path = directory / f"{label}.fon"
         path.write_bytes(data)
         count = add(str(path), flags, None)
         print(f"experiment {label}: fonts={count} error={ctypes.get_last_error() if not count else 0}", flush=True)
-        if count and label == "their-container-our-font":
-            loaded.append((path, flags))
-        elif count:
+        if count:
             remove(str(path), flags, None)
-    return loaded, lambda: [remove(str(path), flags, None) for path, flags in loaded]
+    return [], lambda: None
 
 
 def main():

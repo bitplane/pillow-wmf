@@ -88,19 +88,23 @@ def vector_fnt_bytes(
     charset=0,
     resolution=RESOLUTION,
     face_first=True,
+    implicit_start=True,
+    empty=b"",
 ):
     """A vector FNT resource holding ``GLYPHS``; fixed-pitch faces advance ``FIXED_WIDTH``.
 
     Laid out as Windows' own vector fonts are (``face_first``): the face name
     follows the character table and the glyph data starts at the next even
     offset, ending the resource. Otherwise the face name follows the data.
+    ``implicit_start`` draws ``Z`` from the origin without a pen-up, and
+    ``empty`` is the data of a glyph without strokes.
     """
     codes = range(FIRST, LAST + 1)
     glyphs = [glyph(code) for code in codes]
     data, offsets = b"", []
     for code, (_, strokes) in zip(codes, glyphs, strict=True):
         offsets.append(len(data))
-        data += encode(strokes, implicit_start=code == 0x5A)
+        data += encode(strokes, implicit_start=implicit_start and code == 0x5A) if strokes else empty
     offsets.append(len(data))
     widths = [FIXED_WIDTH] * len(glyphs) if fixed else [width for width, _ in glyphs]
     if fixed:
@@ -167,6 +171,10 @@ VARIANTS = {
     "Pillow WMF Vector Late": {"face_first": False},
     "Pillow WMF Vector Two": {"version": 0x200},
     "Pillow WMF Vector Fixed": {"fixed": True},
+    # Every glyph of Windows' own vector fonts starts with a pen-up.
+    "Pillow WMF Vector Pen": {"implicit_start": False, "empty": bytes((PEN_UP, 0, 0))},
+    "Pillow WMF Vector Space": {"empty": bytes((PEN_UP, 0, 0))},
+    "Pillow WMF Vector Start": {"implicit_start": False},
 }
 
 
