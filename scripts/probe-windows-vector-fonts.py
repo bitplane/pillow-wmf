@@ -331,15 +331,27 @@ def proportional_experiments(directory):
         (start, _), (end, _) = font[1][code - first], font[1][code - first + 1]
         return font[3][start:end]
 
-    for code in (0x41, 0x42, 0x43, 0x57, 0x5A, 0x7C, 0x7F, 0xC0, 0x21):
-        pieces = [
-            glyph_data(ours if index == code else theirs, index) for index in range(first, header["last_char"] + 1)
-        ]
+    last = header["last_char"]
+    # Our glyph data for codes in each range, Windows' elsewhere.
+    ranges = {"specials": (0x41, 0x42, 0x43, 0x57, 0x5A, 0x7C, 0x7F, 0xC0)}
+    for size in (0x70, 0x38, 0x1C):
+        for start in range(first, last + 1, size):
+            ranges[f"codes-{start:02x}-{min(start + size, last + 1) - 1:02x}"] = range(start, start + size)
+    ranges["all-cross"] = ()
+    for label, codes in ranges.items():
+        pieces = []
+        for index in range(first, last + 1):
+            if label == "all-cross":
+                pieces.append(glyph_data(ours, 0x21))
+            else:
+                pieces.append(glyph_data(ours if index in codes else theirs, index))
         offsets = [0]
         for piece in pieces:
             offsets.append(offsets[-1] + len(piece))
         table = [(offset, width) for offset, (_, width) in zip(offsets, entries, strict=True)]
-        steps[f"glyph-{code:02x}"] = (dict(header), table, b"".join(pieces))
+        steps[label] = (dict(header), table, b"".join(pieces))
+    for label in [label for label in steps if label == "renamed" or label.startswith("field-")]:
+        del steps[label]
     for label, (fields, table, glyphs) in steps.items():
         face = b"PWV " + label.encode()[:27]
         path = directory / f"step-{label}.fon"
