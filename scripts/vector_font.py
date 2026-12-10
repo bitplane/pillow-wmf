@@ -21,12 +21,13 @@ from struct import pack
 from raster_font import fon_bytes
 
 FAMILY = "Pillow WMF Vector"
-TWO_FAMILY = "Pillow WMF Vector Two"
-FIXED_FAMILY = "Pillow WMF Vector Fixed"
-HEIGHT, ASCENT, LEADING = 40, 32, 8
+HEIGHT, ASCENT, LEADING, EXTERNAL_LEADING = 40, 32, 8, 2
 FIRST, LAST, DEFAULT, BREAK = 0x20, 0xFF, 0x7F, 0x20
 FIXED_WIDTH = 24
-RESOLUTION = 96
+# Windows' own vector fonts record an aspect, not a resolution, and name no
+# point sizes in their module description.
+RESOLUTION = (2, 3)
+DESCRIPTION = b"FONTRES CONTINUOUSSCALING : %s (All res)"
 PEN_UP = 0x80
 
 # Byte code -> (advance, polylines of absolute cell points).
@@ -77,8 +78,23 @@ def encode(strokes, *, implicit_start=False):
     return bytes(data)
 
 
-def vector_fnt_bytes(*, face=FAMILY, version=0x100, fixed=False, weight=400, italic=False, charset=0):
-    """A vector FNT resource holding ``GLYPHS``; fixed-pitch faces advance ``FIXED_WIDTH``."""
+def vector_fnt_bytes(
+    *,
+    face=FAMILY,
+    version=0x100,
+    fixed=False,
+    weight=400,
+    italic=False,
+    charset=0,
+    resolution=RESOLUTION,
+    face_first=True,
+):
+    """A vector FNT resource holding ``GLYPHS``; fixed-pitch faces advance ``FIXED_WIDTH``.
+
+    Laid out as Windows' own vector fonts are (``face_first``): the face name
+    follows the character table and the glyph data starts at the next even
+    offset, ending the resource. Otherwise the face name follows the data.
+    """
     codes = range(FIRST, LAST + 1)
     glyphs = [glyph(code) for code in codes]
     data, offsets = b"", []
@@ -92,10 +108,17 @@ def vector_fnt_bytes(*, face=FAMILY, version=0x100, fixed=False, weight=400, ita
     else:
         table = b"".join(pack("<HH", offset, width) for offset, width in zip(offsets, (*widths, 0), strict=True))
     header_size = 117 if version == 0x100 else 118
-    bits = header_size + len(table)
-    face_offset = bits + len(data)
-    size = face_offset + len(face) + 1
-    points = (HEIGHT - LEADING) * 72 // RESOLUTION
+    name = face.encode("latin-1") + b"\0"
+    if face_first:
+        face_offset = header_size + len(table)
+        bits = (face_offset + len(name) + 1) & ~1
+        size = bits + len(data)
+    else:
+        bits = header_size + len(table)
+        face_offset = bits + len(data)
+        size = face_offset + len(name)
+    vertical, horizontal = resolution
+    points = (HEIGHT - LEADING) * 72 // 96
     header = pack(
         "<HI60sHHHHHHHBBBHBHHBHHBBBBHIIII",
         version,
@@ -103,11 +126,11 @@ def vector_fnt_bytes(*, face=FAMILY, version=0x100, fixed=False, weight=400, ita
         b"CC0 1.0 test geometry",
         1,  # Vector.
         points,
-        RESOLUTION,
-        RESOLUTION,
+        vertical,
+        horizontal,
         ASCENT,
         LEADING,
-        0,
+        EXTERNAL_LEADING,
         italic,
         0,
         0,
@@ -130,13 +153,29 @@ def vector_fnt_bytes(*, face=FAMILY, version=0x100, fixed=False, weight=400, ita
     )
     if version != 0x100:
         header += b"\0"
-    return header + table + data + face.encode("latin-1") + b"\0"
+    if face_first:
+        return (header + table + name).ljust(bits, b"\0") + data
+    return header + table + data + name
+
+
+# Probe variants: face name -> what differs from Windows' own vector fonts.
+VARIANTS = {
+    "Pillow WMF Vector OEM": {"charset": 255},
+    FAMILY: {},
+    "Pillow WMF Vector Square": {"resolution": (96, 96)},
+    "Pillow WMF Vector Desc": {"description": b"FONTRES 100,96,96 : Pillow WMF Vector Desc 24"},
+    "Pillow WMF Vector Late": {"face_first": False},
+    "Pillow WMF Vector Two": {"version": 0x200},
+    "Pillow WMF Vector Fixed": {"fixed": True},
+}
 
 
 def vector_modules():
-    """Module file name -> bytes; native GDI is asked to load each separately."""
-    return {
-        "vector.fon": fon_bytes([vector_fnt_bytes()], module=FAMILY),
-        "vector2.fon": fon_bytes([vector_fnt_bytes(face=TWO_FAMILY, version=0x200)], module=TWO_FAMILY),
-        "vectorfixed.fon": fon_bytes([vector_fnt_bytes(face=FIXED_FAMILY, fixed=True)], module=FIXED_FAMILY),
-    }
+    """Module file name -> bytes, one face each; native GDI is asked to load each separately."""
+    modules = {}
+    for face, changes in VARIANTS.items():
+        changes = dict(changes)
+        description = changes.pop("description", DESCRIPTION % face.encode())
+        font = vector_fnt_bytes(face=face, **changes)
+        modules[face.lower().replace(" ", "-") + ".fon"] = fon_bytes([font], module=face, description=description)
+    return modules

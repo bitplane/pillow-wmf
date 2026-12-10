@@ -247,15 +247,18 @@ def fnt_v1_bytes(glyphs, *, face, ascent, internal_leading, pitch_and_family=0x2
     return header + table + bytes(bitmap) + face.encode("latin-1") + b"\0"
 
 
-def fon_bytes(fonts, *, module=FAMILY):
-    """An NE font module holding FNT resources, laid out as Windows' font tools do."""
+def fon_bytes(fonts, *, module=FAMILY, description=None):
+    """An NE font module holding FNT resources, laid out as Windows' font tools do.
+
+    ``description`` replaces the module description raster modules carry.
+    """
     names = []
     for font in fonts:
         face_offset = int.from_bytes(font[105:109], "little")
         names.append(font[face_offset : font.index(b"\0", face_offset)])
     points = [int.from_bytes(font[68:70], "little") for font in fonts]
     resident = module.encode("latin-1").replace(b" ", b"")[:8].upper()
-    description = b"FONTRES 100,%d,%d : %s %s" % (
+    description = description or b"FONTRES 100,%d,%d : %s %s" % (
         RESOLUTION,
         RESOLUTION,
         names[0],

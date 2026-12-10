@@ -1,9 +1,10 @@
 """Measure native selection, metrics and drawing of controlled vector fonts.
 
 The controlled faces of ``vector_font.py`` are loaded one module at a time
-and their results logged. Cases draw with the first of the version 1.0 and
-2.0 faces that loads (the log names it), or with the face a case names, and
-record the selected face, TEXTMETRIC, character widths, logical extents of
+and their results logged. Cases draw with the first face of ``VARIANTS``
+preferring ANSI that loads (the log names it), and a few with every loaded
+face; text is given as byte codes, decoded through the face's charset. Each
+case records the selected face, TEXTMETRIC, character widths, logical extents of
 each prefix, the drawn pixels and the points of the path the same call adds
 to a path bracket.
 
@@ -21,7 +22,7 @@ from ctypes import wintypes
 from pathlib import Path
 from struct import unpack_from
 
-from vector_font import FAMILY, FIXED_FAMILY, TWO_FAMILY, vector_modules
+from vector_font import FAMILY, VARIANTS, vector_modules
 from windows_wmf_render import bind, check, reference_surface
 
 from pillow_wmf.winfnt import HEADER, HEADER_FIELDS, fon_resources, read_fnt
@@ -41,12 +42,13 @@ capture, optional_fonts, enumerate_strikes = (
 SIZE = (640, 240)
 ORIGIN = (16, 24)
 CENTRE = (320, 120)
-TEXT = "AB|C \xc0Z"
+TEXT = b"AB|C \xc0Z"
 CHARACTERS = (0x01, 0x20, 0x41, 0x42, 0x43, 0x5A, 0x7C, 0x7F, 0xC0, 0xFF)
 SYSTEM_FACES = ("Modern", "Roman", "Script")
 ETO_OPAQUE, ETO_CLIPPED, TA_UPDATECP = 2, 4, 1
 MAX_PATH_POINTS = 160
 PRIMARY = None  # Replaced by the first controlled face that loads.
+LOADED = ()
 
 
 def cases():
@@ -110,15 +112,16 @@ def cases():
     add("extra-3", {}, ("extra", 3))
     add("extra-minus-3", {}, ("extra", -3))
     add("extra-3-zoom-3-2", {}, ("extra", 3), ("zoom", (3, 2)))
-    add("justify-12-2", {}, ("justify", (12, 2)), ("text", "A B C"))
+    add("justify-12-2", {}, ("justify", (12, 2)), ("text", b"A B C"))
     add("advances", {}, ("advances", (30, 10, 12, 5, 9, 40, 20)))
     add("clipped", {}, ("clip", (30, 30, 90, 60)))
     add("opaque-rect", {}, ("opaque", (10, 10, 200, 80)))
-    add("text-control", {}, ("text", "\x01A\x7f\xff"))
+    add("text-control", {}, ("text", b"\x01A\x7f\xff"))
     add("glyph-indices", {}, ("glyphs", (0x41, 0x42, 0x10, 0x7F, 0xC0, 0x120)))
     add("height-57-centre", {"height": 57}, centre)
-    for face, key in ((FIXED_FAMILY, "fixed"), (TWO_FAMILY, "two")):
-        for height in (40, 57):
+    for face in LOADED:
+        key = face.removeprefix("Pillow WMF Vector").strip().lower() or "ansi"
+        for height in (0, 40, 57):
             add(f"{key}-height-{height}", {"face": face, "height": height})
         add(f"{key}-width-13", {"face": face, "width": 13})
     for face in SYSTEM_FACES:
@@ -146,6 +149,16 @@ def describe_system_fonts():
         table = int.from_bytes(data[ne + 0x2C : ne + 0x30], "little")
         description = data[table + 1 : table + 1 + data[table]] if table < len(data) else b""
         print(f"system {name}: resources={len(resources)} description={description!a}", flush=True)
+        header = unpack_from("<2sBBHHIHHHHIIHHHHHHHHIHHHBBHHHH", data, ne)
+        print(f"system {name}: ne={header[1:]} length={len(data)}", flush=True)
+        position = ne + header[16]
+        shift = int.from_bytes(data[position : position + 2], "little")
+        position += 2
+        while kind := int.from_bytes(data[position : position + 2], "little"):
+            count = int.from_bytes(data[position + 2 : position + 4], "little")
+            entries = [unpack_from("<HHHH", data, position + 8 + 12 * i) for i in range(count)]
+            print(f"system {name}: shift={shift} type=0x{kind:04X} entries={entries}", flush=True)
+            position += 8 + 12 * count
         for index, resource in enumerate(resources):
             padded = resource if len(resource) >= 118 else resource + bytes(118 - len(resource))
             header = dict(zip(HEADER_FIELDS, unpack_from(HEADER, padded), strict=True))
@@ -177,7 +190,7 @@ def describe_system_fonts():
 
 
 def main():
-    global PRIMARY
+    global PRIMARY, LOADED
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -190,10 +203,12 @@ def main():
         modules.append(path)
     with optional_fonts(modules) as fonts:
         loaded = {Path(path).name for path in fonts.loaded}
-        PRIMARY = FAMILY if "vector.fon" in loaded else TWO_FAMILY
-        print(f"primary face={PRIMARY!a}", flush=True)
+        LOADED = tuple(face for face, name in zip(VARIANTS, vector_modules(), strict=True) if name in loaded)
+        preferred = sorted(LOADED, key=lambda face: (VARIANTS[face].get("charset", 0) != 0, face != FAMILY))
+        PRIMARY = preferred[0] if preferred else FAMILY
+        print(f"primary face={PRIMARY!a} loaded={LOADED!a}", flush=True)
         with reference_surface(*SIZE) as (gdi, dc, _):
-            for family in (FAMILY, TWO_FAMILY, FIXED_FAMILY, *SYSTEM_FACES):
+            for family in (*VARIANTS, *SYSTEM_FACES):
                 enumerate_strikes(gdi, dc, family)
         for name, (fields, setup) in cases().items():
             with reference_surface(*SIZE) as (gdi, dc, bits):
@@ -256,7 +271,7 @@ def measure(gdi, dc, bits, name, fields, setup, output):
     end_path = api("EndPath", wintypes.BOOL, ptr)
     abort_path = api("AbortPath", wintypes.BOOL, ptr)
     get_path = api("GetPath", integer, ptr, ptr, ptr, integer)
-    origin, advances, text, indices = ORIGIN, None, TEXT, None
+    origin, advances, codes, indices = ORIGIN, None, TEXT, None
     alignment, update, options, rectangle = 0, False, 0, None
     spacing, objects = [], []
     for kind, value in setup:
@@ -294,7 +309,7 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         elif kind == "advances":
             advances = value
         elif kind == "text":
-            text = value
+            codes = value
         elif kind == "glyphs":
             indices = value
         elif kind == "transparent":
@@ -319,6 +334,8 @@ def measure(gdi, dc, bits, name, fields, setup, output):
     request = LogFont(weight=400, face=PRIMARY)
     for field, setting in fields.items():
         setattr(request, field, setting)
+    oem = VARIANTS.get(request.face, {}).get("charset") == 255 or request.face in SYSTEM_FACES
+    text = codes.decode("cp437" if oem else "cp1252", "replace")
     font = check(create_font(ctypes.byref(request)), "CreateFontIndirectW")
     previous = check(select(dc, font), "SelectObject")
     try:
@@ -353,14 +370,15 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         spaced = (integer * len(drawn))(*advances) if advances else None
 
         def draw():
+            ok = True
             for _ in range(2 if update else 1):
                 ok = ext_text_out(
                     dc, *origin, options, ctypes.byref(rectangle) if rectangle else None, drawn, len(drawn), spaced
                 )
-                check(ok, "ExtTextOutW")
+            return ok
 
         set_bk_color(dc, 0xC0C0C0)
-        draw()
+        check(draw(), "ExtTextOutW")
         position = ""
         if update:
             point = wintypes.POINT()
@@ -376,10 +394,10 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         path = ""
         if not update:
             check(begin_path(dc), "BeginPath")
-            draw()
+            drew = draw()
             check(end_path(dc), "EndPath")
-            count = get_path(dc, None, None, 0)
-            if count > 0:
+            count = get_path(dc, None, None, 0) if drew else f"failed-{ctypes.get_last_error()}"
+            if isinstance(count, int) and count > 0:
                 points = (wintypes.POINT * count)()
                 types = (ctypes.c_ubyte * count)()
                 get_path(dc, points, types, count)
