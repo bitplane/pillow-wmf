@@ -294,6 +294,20 @@ def cases():
     add("fine-orientation-300-update", {"height": 6400, "orientation": 300}, fine, precise, ("update", 0))
     for turn in (300, 600):
         add(f"fine-runs-orientation-{turn}", {"height": 6400, "orientation": turn}, fine, runs)
+    # Single glyphs and pairs, whose boxes and current positions separate
+    # each glyph's contribution.
+    for label, text in (("a", b"A"), ("bar", b"|"), ("w", b"W"), ("a-bar", b"A|"), ("bar-w", b"|W")):
+        for turn in (300, 450, 750, 1050, 3150):
+            fields = {"height": 6400, "orientation": turn}
+            name = f"fine-{label}-orientation-{turn if turn < 1800 else f'-{3600 - turn}'}"
+            add(name, fields, fine, ("text", text))
+            add(f"{name}-update", fields, fine, ("text", text), ("update", 0))
+    for escapement, orientation in ((300, 750), (2000, 1700)):
+        fields = {"height": 6400, "escapement": escapement, "orientation": orientation}
+        name = f"fine-escapement-{escapement}-orientation-{orientation}"
+        add(f"{name}-update", fields, fine, precise, ("update", 0))
+        for align in (2, 6):
+            add(f"{name}-align-{align}", fields, fine, precise, ("align", align))
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
