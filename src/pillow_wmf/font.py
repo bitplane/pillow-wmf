@@ -45,6 +45,9 @@ class Glyph:
     background_ink_span: tuple[int, int] = (0, 0)
     # The exact left edge of the black box, in pixels from the origin.
     ink_left: Fraction = Fraction(0)
+    # How far an opaque run's background must reach past this glyph's
+    # advance; None measures the mask.
+    overflow: int | None = None
 
 
 GLYPH_CACHE_BYTES = 4 << 20

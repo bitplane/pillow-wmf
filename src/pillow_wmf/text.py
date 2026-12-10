@@ -392,6 +392,11 @@ class FontRun:
         return getattr(self.primary, "placement", None)
 
     @property
+    def transform(self):
+        """A GM_ADVANCED vector run's world-to-device ``(m11, m12, m21, m22)``; None for other fonts."""
+        return getattr(self.primary, "transform", None)
+
+    @property
     def fractional_advances(self):
         """Whether glyphs advance by fractional 28.4 widths: a turned vector run."""
         return getattr(self.primary, "fractional_advances", False)

@@ -37,6 +37,7 @@ colour; elsewhere white. Runs this renderer refuses have no image.
 
 import hashlib
 import json
+import math
 import runpy
 import sys
 from fractions import Fraction
@@ -59,19 +60,28 @@ WHITE, GREY = (255, 255, 255), (192, 192, 192)
 # Where a scaled horizontal offset lands exactly on a 28.4 boundary, GDI
 # sometimes places it 1/16 pixel left; that precision is not modelled.
 UNMODELLED = {"zoom-5-4", "height-9", "fixed/zoom-5-4", "fixed/height-9"}
+# A turned GM_ADVANCED run under a scaling transform: GDI realizes the face
+# at the device scale, and the box and some ink differ by a fraction of a pixel.
+SCALED = {"world-scale-2-1-escapement-300", "advanced-zoom-3-2-escapement-300", "advanced-aniso-2-1-escapement-300"}
 
 
 def refusal(case):
     """The refusal this renderer gives a native run, or None."""
-    font, kinds = case["font"], {kind for kind, _ in case["setup"]}
-    if (font.get("escapement", 0) - font.get("orientation", 0)) % 3600:
+    font, setup = case["font"], case["setup"]
+    escapement = font.get("escapement", 0)
+    if (escapement - font.get("orientation", 0)) % 3600:
         return "orientation differs from its escapement"
-    if (kinds & {"world", "advanced"} or font.get("escapement")) and (font.get("underline") or font.get("strikeout")):
-        return "underline or strikeout"
-    if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in case["setup"]):
+    if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
         return "Control characters"
-    if font.get("weight", 400) > 550 and abs(font.get("height", 40)) > 80:
-        return "taller than 80 pixels"
+    world = next((value for kind, value in setup if kind == "world"), (1, 0, 0, 1))
+    if escapement % 900 and world[0] and world[1]:
+        return "under a rotating transform"
+    # The baseline's device direction: the escapement's turn, then the world transform.
+    sine, cosine = math.sin(math.radians(escapement / 10)), math.cos(math.radians(escapement / 10))
+    baseline = (cosine * world[0] - sine * world[2], cosine * world[1] - sine * world[3])
+    slanted = all(abs(term) > 1e-9 for term in baseline)
+    if slanted and (font.get("underline") or font.get("strikeout")):
+        return "along a slanted baseline"
     return None
 
 
@@ -192,6 +202,8 @@ def expected(native):
     [
         pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="28.4 boundary precision"))
         if name in UNMODELLED
+        else pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="device-scale realization"))
+        if name in SCALED
         else name
         for name in sorted(NATIVE["cases"])
     ],
@@ -233,11 +245,12 @@ def test_realized_metrics(fonts):
     strike = face.realize(Font(height=40, face_name=b""), (1, 1))
     assert strike.ascent + strike.descent == 40
     bold = face.realize(Font(height=40, weight=700, face_name=b""), (1, 1))
-    assert (bold.overhang, bold.bold_overflow) == (1, True)
+    assert (bold.overhang, bold.bold_overflow, bold.bold_shift) == (1, True, 16)
+    # Above that, bold's second strike is one design unit right: 1.6 pixels, truncated to 28.4.
+    tall = face.realize(Font(height=96, weight=700, face_name=b""), (1, 1))
+    assert (tall.bold_shift, tall.overhang) == (25, 2)
     italic = face.realize(Font(height=40, italic=1, face_name=b""), (1, 1))
     assert italic.overhang == 19
-    with pytest.raises(UnsupportedOperation, match="taller than 80 pixels"):
-        face.realize(Font(height=81, weight=700, face_name=b""), (1, 1))
     with pytest.raises(ValueError, match="world-to-device transform"):
         face.realize(Font(height=40, face_name=b""), (1, 1), advanced=True)
     # GM_ADVANCED lays the run out in logical units, without the font's aspect.
@@ -247,5 +260,7 @@ def test_realized_metrics(fonts):
     assert (turned.matrix, turned.placement, turned.advance(26)) == ((0, -1, 1, 0), None, Fraction(277, 16))
     with pytest.raises(UnsupportedOperation, match="orientation differs"):
         face.realize(Font(height=40, escapement=900, face_name=b""), (1, 1))
-    with pytest.raises(UnsupportedOperation, match="underline or strikeout"):
+    with pytest.raises(UnsupportedOperation, match="slanted baseline"):
         face.realize(Font(height=40, escapement=300, orientation=300, underline=1, face_name=b""), (1, 1))
+    ruled = face.realize(Font(height=40, escapement=900, orientation=900, underline=1, face_name=b""), (1, 1))
+    assert ruled.decorations == ((-2, 1),)

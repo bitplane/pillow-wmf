@@ -26,8 +26,11 @@ realizes a vector face as follows:
   scaled bottom of the design cell. Strokes are cosmetic lines in the text
   colour; the pen, brush and mix mode do not apply.
 * **Bold.** A weight more than 150 above the face's draws every stroke again
-  one pixel to the right, which may reach one pixel further right in the
-  cell. Advances are unchanged.
+  one design unit to the right: the horizontal scale truncated to 28.4, or
+  exactly one pixel where that rounds to one pixel. The second strike is
+  rasterized on its own and may reach that far right in the cell.
+  TEXTMETRIC's overhang is the offset rounded to whole pixels. Advances are
+  unchanged.
 * **Italic.** Each point moves right by half its distance in design units
   above the bottom of the cell, rounded down to a whole unit, before
   scaling; such points are not held within the cell horizontally. Advances
@@ -35,14 +38,14 @@ realizes a vector face as follows:
 * **Background.** An opaque run covers the scaled design cell, widened to
   whole pixels above and below the baseline, across the run's advances. It
   reaches further right for italic by half the cell height in design
-  units, scaled, truncated, plus one pixel; bold adds two more pixels to
-  that. Upright bold reaches one pixel further, or as far as any glyph's
-  ink passes its own advance if that is more.
+  units, scaled, truncated, plus one pixel; bold adds its overhang and one
+  more pixel to that. Upright bold reaches one pixel further, or one pixel
+  past where any glyph's first strike passes its own advance if that is
+  more.
 * **Decorations.** Underline and strikeout are rules one pixel thick, two
   for bold, across the run's advances. The underline starts two design units
   below the baseline and the strikeout a third of the character height
   above it, each scaled and rounded half up.
-
 * **Turned text.** An escapement equal to the orientation turns the run.
   The placement matrix maps layout offsets (x along the baseline, y down) to
   device offsets: exact at right angles, otherwise through GDI's
@@ -55,25 +58,37 @@ realizes a vector face as follows:
 * **GM_ADVANCED.** The run is laid out in logical units: the requested
   height over the design height scales both axes, without the font's
   aspect, and advances stay in 28.4. The placement matrix is the escapement's
-  turn followed by the world and page transform.
+  turn followed by the world and page transform, about the reference point's
+  exact 28.4 device position. Off the right angles a glyph origin's offset
+  turns in logical units through the escapement's 16.16 sine and cosine,
+  truncates to 28.4, and then maps through the world and page transform.
+* **Reflected pages.** A GM_COMPATIBLE run on a page reflected in one axis
+  is drawn unreflected, its escapement and orientation negated; reflected
+  in both, it is drawn as on an unreflected page.
 * **Turned backgrounds.** At right angles the opaque box also covers its
   far edge along the run. At other angles each corner is the reference point
   plus the turned offset to the baseline, the turned offset across it and
-  the turned offset along it, each truncated toward zero in 28.4. Under
-  GM_ADVANCED each matrix term of a corner's offset is rounded to 28.4.
+  the turned offset along it, each truncated toward zero in 28.4; under
+  GM_ADVANCED their sum maps through the world and page transform and
+  floors to 28.4. A run whose escapement is a right angle or zero instead
+  places each corner through the placement matrix, each term rounded to
+  28.4.
 * **Turned styles.** Italic shears before turning and is not held within the
-  cell horizontally; bold's second strike is still one device pixel to the
-  right. A turned run's background does not extend for bold ink.
+  cell horizontally. Bold's second strike lies along the baseline in
+  GM_COMPATIBLE and one device pixel right under GM_ADVANCED. A turned run's
+  background does not extend for bold ink. Rules are drawn as upright ones,
+  through the placement, where the baseline runs along a device axis.
 
 Refused: control characters, which GDI draws with a system fallback face;
 an orientation that differs from the escapement, where GDI lays vector text
-out differently; underline and strikeout on turned or transformed runs; a
-turned GM_COMPATIBLE run on a reflected page or with a world transform; a
-GM_ADVANCED run turned other than by right angles under a world or page
-transform; and simulated bold above 80 pixels, where GDI's offset between
-the strikes grows. Where a scaled horizontal offset falls exactly on a 28.4
-boundary GDI sometimes places it 1/16 pixel left; that precision is not
-modelled.
+out differently; underline and strikeout along a slanted baseline, which GDI
+draws as thin lines; a turned GM_COMPATIBLE run under a world transform; and
+a GM_ADVANCED run turned other than by right angles under a transform that
+turns the baseline, which GDI draws clipped and unturned. Under a transform
+that scales, a turned GM_ADVANCED run's box and a few ink pixels can differ
+by a fraction of a pixel. Where a scaled horizontal offset falls exactly on
+a 28.4 boundary GDI sometimes places it 1/16 pixel left; that precision is
+not modelled.
 """
 
 from __future__ import annotations
@@ -94,8 +109,6 @@ from .text_encoding import SINGLE_BYTE_CHARSETS, decode_single_byte
 
 # The underline's top, in design units below the baseline.
 UNDERLINE_DEPTH = 2
-# The tallest cell, in device pixels, whose bold strikes are one pixel apart.
-MAX_BOLD_HEIGHT = 80
 
 
 class VectorFontFace(BitmapFontFace):
@@ -151,16 +164,14 @@ class VectorFontFace(BitmapFontFace):
             single = float32(across) * font.vertical_resolution / font.horizontal_resolution
             advance_scale = Fraction(float32(single))
         bold = request.weight - self.weight > BOLD_SIMULATION
-        if bold and rounded(font.pixel_height * vertical) > MAX_BOLD_HEIGHT:
-            raise UnsupportedOperation("Simulated bold vector text taller than 80 pixels")
         italic = bool(request.italic) and not self.italic
         decorated = bool(request.underline), bool(request.strikeout)
         escapement = request.escapement % 3600
         if (escapement - request.orientation) % 3600:
             raise UnsupportedOperation("Vector text whose orientation differs from its escapement")
         matrix = _placement(escapement, advanced)
-        if matrix is not None and any(decorated):
-            raise UnsupportedOperation("Turned or transformed vector underline or strikeout")
+        if matrix is not None and any(decorated) and matrix[0] and matrix[1]:
+            raise UnsupportedOperation("Vector underline or strikeout along a slanted baseline")
         if codepage is None:
             codepage = SINGLE_BYTE_CHARSETS.get(self.charset, (None,))[0]
             if codepage is None and not self.symbol:
@@ -184,7 +195,7 @@ class VectorFontFace(BitmapFontFace):
                 missing_glyph=missing_glyph,
                 matrix=matrix,
                 fractional=bool(advanced) or bool(escapement % 1800),
-                transformed=bool(advanced),
+                transform=advanced or None,
             )
         return realized
 
@@ -216,7 +227,7 @@ class VectorStrike:
     italic: bool = False
     matrix: tuple | None = None
     fractional: bool = False
-    transformed: bool = False
+    transform: tuple | None = None
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
     @classmethod
@@ -236,7 +247,7 @@ class VectorStrike:
         missing_glyph,
         matrix=None,
         fractional=False,
-        transformed=False,
+        transform=None,
     ):
         cmap = {}
         for code in range(font.first_char, font.last_char + 1):
@@ -274,7 +285,7 @@ class VectorStrike:
             italic,
             matrix,
             fractional,
-            transformed,
+            transform,
         )
 
     @property
@@ -287,16 +298,33 @@ class VectorStrike:
         return (self.ascent + self.descent - 1) // 2 if self.italic else 0
 
     @property
+    def bold_shift(self):
+        """How far right simulated bold draws its second strike, in 28.4.
+
+        One design unit, scaled and truncated; a whole pixel where that rounds
+        to one pixel.
+        """
+        if not self.bold:
+            return 0
+        unit = int(self.horizontal * 16)
+        return 16 if (unit + 8) >> 4 <= 1 else unit
+
+    @property
+    def bold_offset(self):
+        """The second strike's offset in whole pixels, rounded."""
+        return (self.bold_shift + 8) >> 4
+
+    @property
     def overhang(self):
-        """TEXTMETRIC's overhang: the italic overhang, plus one pixel for bold."""
-        return self.italic_overhang + int(self.bold)
+        """TEXTMETRIC's overhang: the italic overhang, plus the bold offset."""
+        return self.italic_overhang + self.bold_offset
 
     @property
     def background_overhang(self):
         """How far an opaque run reaches past its advance cells, and past its end."""
         if not self.italic:
             return 0, int(self.bold)
-        return 0, int(self.font.pixel_height // 2 * self.advance_scale) + 1 + 2 * int(self.bold)
+        return 0, int(self.font.pixel_height // 2 * self.advance_scale) + 1 + (self.bold_offset + 1) * int(self.bold)
 
     @property
     def fractional_advances(self):
@@ -306,7 +334,7 @@ class VectorStrike:
     @property
     def placement(self):
         """GM_ADVANCED's ``(m11, m12, m21, m22)`` from logical layout offsets to device offsets, else None."""
-        return self.matrix if self.transformed else None
+        return self.matrix if self.transform is not None else None
 
     @property
     def bold_overflow(self):
@@ -350,7 +378,7 @@ class VectorStrike:
         font = self.font
         if self.matrix is not None:
             return self._turned_strokes(source)
-        right = (self.advance(source.width) - 1 + int(self.bold)) * 16
+        right = (self.advance(source.width) - 1 + self.bold_offset) * 16
         bottom = int((font.pixel_height - font.ascent) * self.vertical * 16) - 16
 
         def place(x, y):
@@ -379,7 +407,7 @@ class VectorStrike:
             above = int(font.ascent * self.vertical * 16)
             below = int((font.pixel_height - font.ascent) * self.vertical * 16)
             corners = [(u * m11 + v * m21, u * m12 + v * m22) for u in (0, width) for v in (-above, below)]
-            right = int(max(x for x, _ in corners)) - 16 + 16 * int(self.bold)
+            right = int(max(x for x, _ in corners)) - 16 + 16 * self.bold_offset
             bottom = int(max(y for _, y in corners)) - 16
 
         def place(x, y):
@@ -396,11 +424,21 @@ class VectorStrike:
     def _render(self, source, max_pixels):
         advance = self.advance(source.width)
         pixels = set()
+        shift = self.bold_shift
+        strikes = (0, shift) if shift else (0,)
         for stroke in self.strokes(source):
             for start, end in zip(stroke, stroke[1:], strict=False):
                 pixels.update(_line_pixels(start, end))
-        if self.bold:
-            pixels |= {(x + 1, y) for x, y in pixels}
+        # Bold's background reaches one pixel past its first strike's ink.
+        overflow = max(x for x, _ in pixels) + 2 - advance if shift and pixels else None
+        for offset in strikes[1:]:
+            across, down = offset, 0
+            if self.matrix is not None and self.transform is None:
+                # A turned GM_COMPATIBLE run draws its second strike along the baseline.
+                across, down = int(offset * self.matrix[0]), int(offset * self.matrix[1])
+            for stroke in self.strokes(source):
+                for start, end in zip(stroke, stroke[1:], strict=False):
+                    pixels.update(_line_pixels((start[0] + across, start[1] + down), (end[0] + across, end[1] + down)))
         if not pixels:
             return Glyph((0, 0), (0, 0), b"", advance, ink_span=(0, advance), background_ink_span=(0, advance))
         left = min(x for x, _ in pixels)
@@ -419,6 +457,7 @@ class VectorStrike:
             advance,
             ink_span=(0, advance),
             background_ink_span=(0, advance),
+            overflow=overflow,
         )
 
 

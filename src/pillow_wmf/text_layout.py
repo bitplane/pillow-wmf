@@ -69,6 +69,7 @@ def layout_text(
     mirrored_layout=False,
     extra_pixel_after=False,
     precise_origin=None,
+    reference=None,
     byte_lengths=(),
     byte_indexed_advances=True,
     device_run=False,
@@ -87,13 +88,25 @@ def layout_text(
     # A GM_ADVANCED vector run is laid out in logical units and placed
     # through its world-to-device matrix.
     placement = getattr(font, "placement", None)
+    # A transformed run's reference point keeps its 28.4 device position.
+    reference = reference or (x, y)
+    transform = getattr(font, "transform", None)
 
     def project(px, py, *, snap=True):
         if placement is not None:
             m11, m12, m21, m22 = placement
             dx, dy = float(px - x), float(py - y)
+            if escapement % 900:
+                # Turned in logical units and truncated to 28.4, then transformed.
+                dx, dy = (
+                    int(float32(float32(dx * cosine) + float32(dy * sine)) * 16) / 16,
+                    int(float32(float32(dy * cosine) - float32(dx * sine)) * 16) / 16,
+                )
+                m11, m12, m21, m22 = transform
             dx, dy = dx * m11 + dy * m21, dx * m12 + dy * m22
-            return (x + rounded(dx), y + rounded(dy)) if snap else (x + dx, y + dy)
+            if snap:
+                return rounded(reference[0] + dx), rounded(reference[1] + dy)
+            return reference[0] + dx, reference[1] + dy
         if not escapement % 3600:
             return px, py
         dx, dy = float32(px - x), float32(py - y)
@@ -236,9 +249,14 @@ def layout_text(
     )
     if getattr(font, "bold_overflow", False):
         # A simulated bold vector run reaches past its end by as much as any
-        # of its glyphs' ink reaches past that glyph's advance.
+        # of its glyphs reaches past that glyph's advance.
         overflow = max(
-            (glyph.bearing[0] + glyph.size[0] - glyph.advance for glyph in glyphs if glyph.size[0]), default=0
+            (
+                glyph.bearing[0] + glyph.size[0] - glyph.advance if glyph.overflow is None else glyph.overflow
+                for glyph in glyphs
+                if glyph.size[0]
+            ),
+            default=0,
         )
         right = max(right, origin_x + background_width + overflow)
     # With explicit advances the cell also widens left to the first pixel
@@ -270,8 +288,8 @@ def layout_text(
         if not precise_box:
             return project(px, py)
         if escapement % 900:
-            return _escaped_corner(px, py, x, y, baseline, escapement)
-        return _fixed_corner(px, py, x, y, placement)
+            return _escaped_corner(px, py, x, y, baseline, escapement, transform, reference)
+        return _fixed_corner(px, py, x, y, placement, reference)
 
     background = (
         tuple(
@@ -333,36 +351,42 @@ def layout_text(
     return TextLayout(tuple(positioned), background, position, decorations, extents=extents)
 
 
-def _fixed_corner(px, py, x, y, placement):
+def _fixed_corner(px, py, x, y, placement, reference=None):
     """A point placed about the reference point through ``placement``, each term rounded to 28.4."""
     m11, m12, m21, m22 = placement
+    rx, ry = reference or (x, y)
 
     def contribution(distance, coefficient):
         return fixed(float32(float32(distance) * coefficient))
 
     return (
-        Fraction(x * 16 + contribution(px - x, m11) + contribution(py - y, m21), 16),
-        Fraction(y * 16 + contribution(px - x, m12) + contribution(py - y, m22), 16),
+        Fraction(rx * 16 + contribution(px - x, m11) + contribution(py - y, m21), 16),
+        Fraction(ry * 16 + contribution(px - x, m12) + contribution(py - y, m22), 16),
     )
 
 
-def _escaped_corner(px, py, x, y, baseline, escapement):
-    """A corner of a turned vector run's box: the turned baseline origin, then its offsets.
+def _escaped_corner(px, py, x, y, baseline, escapement, transform=None, reference=None):
+    """A corner of a turned vector run's box.
 
     The baseline's offset from the reference point, the corner's offset
-    across the baseline and its offset along it each turn separately and
-    truncate toward zero in 28.4.
+    across the baseline and its offset along it each turn in logical units
+    and truncate toward zero in 28.4. A GM_ADVANCED run maps their sum
+    through its world-to-device transform and floors it to 28.4.
     """
     sine, cosine = text_rotation(escapement)
+    rx, ry = reference or (x, y)
+    m11, m12, m21, m22 = transform or (1, 0, 0, 1)
 
     def turned(dx, dy):
         dx, dy = float(dx), float(dy)
         return int((dx * cosine + dy * sine) * 16), int((dy * cosine - dx * sine) * 16)
 
     offsets = (turned(0, baseline - y), turned(0, py - baseline), turned(px - x, 0))
+    u = sum(dx for dx, _ in offsets)
+    v = sum(dy for _, dy in offsets)
     return (
-        Fraction(x * 16 + sum(dx for dx, _ in offsets), 16),
-        Fraction(y * 16 + sum(dy for _, dy in offsets), 16),
+        Fraction(rx * 16 + floor(u * m11 + v * m21), 16),
+        Fraction(ry * 16 + floor(u * m12 + v * m22), 16),
     )
 
 
