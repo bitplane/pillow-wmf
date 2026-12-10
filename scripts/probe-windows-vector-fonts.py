@@ -18,11 +18,13 @@ import ctypes
 import importlib.util
 import math
 import os
+import tempfile
 from ctypes import wintypes
 from pathlib import Path
-from struct import unpack_from
+from struct import pack, unpack_from
 
-from vector_font import FAMILY, VARIANTS, vector_modules
+from raster_font import fon_bytes
+from vector_font import FAMILY, VARIANTS, vector_fnt_bytes, vector_modules
 from windows_wmf_render import bind, check, reference_surface
 
 from pillow_wmf.winfnt import HEADER, HEADER_FIELDS, fon_resources, read_fnt
@@ -161,6 +163,9 @@ def cases():
     for face in SYSTEM_FACES:
         for height in (0, 40, -32):
             add(f"system-{face.lower()}-height-{height}", {"face": face, "height": height, "charset": 255})
+        for height in (40, 57, 120):
+            decorated = {"face": face, "height": height, "charset": 255, "underline": 1, "strikeout": 1}
+            add(f"system-{face.lower()}-decorated-{height}", decorated)
     return result
 
 
@@ -252,6 +257,82 @@ def describe_system_fonts():
             )
 
 
+def split_fnt(font):
+    """A proportional version 1.0 vector FNT as (header fields, table entries, face, glyph data)."""
+    header = dict(zip(HEADER_FIELDS, unpack_from(HEADER, font + b"\0"), strict=True))
+    count = header["last_char"] - header["first_char"] + 2
+    entries = [unpack_from("<HH", font, 117 + 4 * index) for index in range(count)]
+    face = font[header["face_offset"] :].split(b"\0", 1)[0]
+    data = font[header["bits_offset"] : header["bits_offset"] + entries[-1][0]]
+    return header, entries, face, data
+
+
+def assemble(header, entries, face, data):
+    """A version 1.0 FNT laid out as Windows' vector fonts are."""
+    header = dict(header)
+    table = b"".join(pack("<HH", *entry) for entry in entries)
+    header["face_offset"] = 117 + len(table)
+    header["bits_offset"] = (header["face_offset"] + len(face) + 2) & ~1
+    header["size"] = header["bits_offset"] + len(data)
+    fields = pack(HEADER, *(header[field] for field in HEADER_FIELDS))[:117]
+    return (fields + table + face + b"\0").ljust(header["bits_offset"], b"\0") + data
+
+
+STEP_FIELDS = (
+    "copyright",
+    "points",
+    "vertical_resolution",
+    "horizontal_resolution",
+    "ascent",
+    "internal_leading",
+    "external_leading",
+    "charset",
+    "pixel_height",
+    "pitch_and_family",
+    "default_char",
+    "break_char",
+)
+
+
+def proportional_experiments(directory):
+    """Log which steps from Windows' Modern towards our proportional font native GDI still loads.
+
+    The fonts are assembled on the runner from Windows' file and removed
+    after; they are not saved with the observations.
+    """
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    add = bind(gdi, "AddFontResourceExW", ctypes.c_int, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
+    remove = bind(gdi, "RemoveFontResourceExW", wintypes.BOOL, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
+    real = (Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts/modern.fon").read_bytes()
+    theirs = split_fnt(fon_resources(real)[0][: int.from_bytes(fon_resources(real)[0][2:6], "little")])
+    ours = split_fnt(vector_fnt_bytes(empty=b""))
+    header, entries, _, data = theirs
+    steps = {"renamed": (dict(header), entries, data)}
+    mixed = dict(header)
+    for field in STEP_FIELDS:
+        steps[f"field-{field}"] = ({**header, field: ours[0][field]}, entries, data)
+        mixed[field] = ours[0][field]
+    steps["header"] = (mixed, entries, data)
+    our_widths = [(offset, width) for (offset, _), (_, width) in zip(entries, ours[1], strict=True)]
+    widened = {**mixed, "maximum_width": ours[0]["maximum_width"], "average_width": ours[0]["average_width"]}
+    steps["header-widths"] = (widened, our_widths, data)
+    steps["header-widths-data"] = (widened, ours[1], ours[2])
+    steps["their-header-our-data"] = (
+        {**header, "maximum_width": ours[0]["maximum_width"], "pixel_height": ours[0]["pixel_height"]},
+        ours[1],
+        ours[2],
+    )
+    steps["ours-reassembled"] = (ours[0], ours[1], ours[2])
+    for label, (fields, table, glyphs) in steps.items():
+        face = b"PWV " + label.encode()[:27]
+        path = directory / f"step-{label}.fon"
+        path.write_bytes(fon_bytes([assemble(fields, table, face, glyphs)], module="PWV Step"))
+        count = add(str(path), 0x10, None)
+        print(f"step {label}: fonts={count}", flush=True)
+        if count:
+            remove(str(path), 0x10, None)
+
+
 def main():
     global PRIMARY, LOADED
     parser = argparse.ArgumentParser(description=__doc__)
@@ -259,6 +340,8 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     describe_system_fonts()
+    with tempfile.TemporaryDirectory() as scratch:
+        proportional_experiments(Path(scratch))
     modules = []
     for name, data in vector_modules().items():
         path = args.output / name
@@ -464,7 +547,9 @@ def measure(gdi, dc, bits, name, fields, setup, output):
                 points = (wintypes.POINT * count)()
                 types = (ctypes.c_ubyte * count)()
                 get_path(dc, points, types, count)
-                shown = [(p.x, p.y, t) for p, t in zip(points, types, strict=True)][: 0 if system else MAX_PATH_POINTS]
+                shown = [(p.x, p.y, t) for p, t in zip(points, types, strict=True)]
+                # Of Windows' faces only the decoration rules, which end the path.
+                shown = shown[-8:] if system else shown[:MAX_PATH_POINTS]
                 path = f" path={count}:{shown}"
             else:
                 path = f" path={count}"
