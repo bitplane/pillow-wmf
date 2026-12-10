@@ -405,6 +405,31 @@ def cases():
             for page, scale in (("flip-x", (-1, 1)), ("flip-xy", (-1, -1))):
                 fields = {"height": 6400, "orientation": turn}
                 add(f"fine-{page}-{label}-orientation-{turn}", fields, ("page", (16, *scale)), ("text", text))
+    # Rules along a slanted baseline and the box behind them, read back to
+    # 28.4 on the fine page at sizes from 40 pixels, in the default text.
+    for height in (640, 960, 1280, 1600):
+        for escapement in (300, 450, 3300):
+            fields = {"height": height, "escapement": escapement, "orientation": escapement, "underline": 1}
+            add(f"fine-underline-escapement-{escapement}-height-{height}", fields, fine)
+    slanted = {"height": 640, "escapement": 300, "orientation": 300}
+    add("fine-strikeout-escapement-300-height-640", {**slanted, "strikeout": 1}, fine)
+    add("fine-styled-escapement-300-height-640", {**slanted, "weight": 700, "underline": 1}, fine)
+    add("fine-underline-escapement-300-height-640-precise", {**slanted, "underline": 1}, fine, precise)
+    add("fine-bold-escapement-450-height-640", {**slanted, "escapement": 450, "orientation": 450, "weight": 700}, fine)
+    for face in LOADED:
+        if "Fixed" in face:
+            add("fine-fixed-underline-escapement-300-height-640", {**slanted, "face": face, "underline": 1}, fine)
+    # Slanted opaque runs on the screen at sizes other than 40 pixels.
+    for height in (60, 80, 100, 160):
+        for escapement in (300, 450):
+            fields = {"height": height, "escapement": escapement, "orientation": escapement}
+            add(f"escapement-{escapement}-height-{height}", fields, centre)
+    # Rules along a slanted baseline under GM_ADVANCED.
+    for height in (40, 100):
+        for escapement in (300, 450):
+            fields = {"height": height, "escapement": escapement, "orientation": escapement, "underline": 1}
+            add(f"advanced-underline-escapement-{escapement}-height-{height}", fields, centre, ("advanced", 0))
+    add("fine-advanced-underline-escapement-300-height-640", {**slanted, "underline": 1}, fine, ("advanced", 0))
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
