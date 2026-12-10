@@ -362,6 +362,49 @@ def cases():
             ("mirror-x", (-1, 0, 0, 1)),
         ):
             add(f"world-{world}-{label}", {**turn, "height": 400}, ("world", matrix), precise)
+    # Single glyphs across heights and angles: each box corner is a step
+    # function of both, whose steps place its rounding.
+    for label, text, turn, heights in (
+        ("a", b"A", 300, range(6400, 6464)),
+        ("a", b"A", 450, range(6400, 6464)),
+        ("bar", b"|", 750, range(6400, 6432)),
+    ):
+        for height in heights:
+            add(
+                f"fine-{label}-orientation-{turn}-height-{height}",
+                {"height": height, "orientation": turn},
+                fine,
+                ("text", text),
+            )
+    for turn in range(50, 1800, 50):
+        add(f"fine-a-sweep-orientation-{turn}", {"height": 6400, "orientation": turn}, fine, a)
+    for label, turn in apart:
+        fields = {"height": 6400, **turn}
+        # The current position moved from a run's end or centre.
+        for align in (2, 6):
+            add(f"fine-{label}-align-{align}-update", fields, fine, precise, ("align", align), ("update", 0))
+            add(f"fine-{label}-align-{align}-once", fields, fine, precise, ("align", align), ("once", 0))
+        # Right-to-left layout.
+        add(f"rtl-{label}", {**turn, "height": 100}, ("rtl", 1), centre, precise)
+        add(f"fine-rtl-{label}", fields, ("rtl", 1), fine, precise)
+        # More anisotropic pages, whose path points separate the scales.
+        for page, scale in (("aniso-3-2", (3, 2)), ("aniso-2-3", (2, 3)), ("aniso-3-1", (3, 1))):
+            add(f"fine-{page}-{label}", fields, ("page", (16, *scale)), precise)
+        # Rules drawn where the pixels show them.
+        for rule in ("underline", "strikeout"):
+            add(f"{rule}-height-100-{label}", {**turn, "height": 100, rule: 1}, centre, precise)
+        # GM_ADVANCED on an isotropic page.
+        add(f"advanced-zoom-3-2-{label}", {**turn, "height": 100}, ("zoom", (3, 2)), ("advanced", 0), centre, precise)
+    for rule in ("underline", "strikeout"):
+        fields = {"height": 100, "escapement": 300, "orientation": 300, rule: 1}
+        add(f"{rule}-height-100-escapement-300", fields, centre, precise)
+        add(f"fine-{rule}-escapement-300", {**fields, "height": 6400}, fine, precise)
+    # Single glyphs on pages reflected across.
+    for label, text in (("a", b"A"), ("bar", b"|")):
+        for turn in (300, 450, 750):
+            for page, scale in (("flip-x", (-1, 1)), ("flip-xy", (-1, -1))):
+                fields = {"height": 6400, "orientation": turn}
+                add(f"fine-{page}-{label}-orientation-{turn}", fields, ("page", (16, *scale)), ("text", text))
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
@@ -629,6 +672,7 @@ def measure(gdi, dc, bits, name, fields, setup, output):
     set_window = api("SetWindowExtEx", wintypes.BOOL, ptr, integer, integer, ptr)
     set_viewport_origin = api("SetViewportOrgEx", wintypes.BOOL, ptr, integer, integer, ptr)
     graphics_mode = api("SetGraphicsMode", integer, ptr, integer)
+    set_layout = api("SetLayout", wintypes.DWORD, ptr, wintypes.DWORD)
     world = api("SetWorldTransform", wintypes.BOOL, ptr, ctypes.POINTER(XForm))
     set_text_align = api("SetTextAlign", wintypes.UINT, ptr, wintypes.UINT)
     character_extra = api("SetTextCharacterExtra", integer, ptr, integer)
@@ -685,6 +729,8 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             origin = tuple((c - o) * n // k for c, o, k in zip(CENTRE, corner, (sx, sy), strict=True))
         elif kind == "nudge":
             origin = (origin[0] + value[0], origin[1] + value[1])
+        elif kind == "rtl":
+            check(set_layout(dc, value) != 0xFFFFFFFF, "SetLayout")
         elif kind == "once":
             update, draws = True, 1
         elif kind == "align":
