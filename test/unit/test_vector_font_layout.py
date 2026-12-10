@@ -78,19 +78,14 @@ def refusal(case):
     font, setup = case["font"], case["setup"]
     escapement = font.get("escapement", 0)
     if (escapement - font.get("orientation", 0)) % 3600:
-        styled = {"weight", "italic", "underline", "strikeout", "width"} & set(font)
         kinds = {kind for kind, _ in setup}
-        if (
-            styled
-            or {"page", "world", "aniso", "flip", "zoom", "advances", "extra", "justify"} & kinds
-            or {
-                "advanced",
-                "fine",
-            }
-            <= kinds
-        ):
+        pages = [value for kind, value in setup if kind == "page"]
+        stretched = any(x < 0 or x != abs(y) for _, x, y in pages)
+        if {"underline", "strikeout"} & set(font) or {"world", "aniso", "flip"} & kinds or stretched:
             # Refused for this state, whatever the background.
             return "turned (apart from|by) its escapement"
+        if {"advanced", "fine"} <= kinds:
+            return "turned apart from its escapement"
         if not any(kind == "transparent" for kind, _ in setup):
             return "Opaque vector text turned apart from its escapement"
         updating = any(kind in ("update", "once") for kind, _ in setup)
@@ -329,8 +324,10 @@ def test_realized_metrics(fonts):
     assert (turned.matrix, turned.placement, turned.advance(26)) == ((0, -1, 1, 0), None, Fraction(277, 16))
     apart = face.realize(Font(height=40, escapement=900, face_name=b""), (1, 1))
     assert (apart.oriented, apart.matrix, apart.placement) == ((900, 0, False), (1, 0, 0, 1), None)
-    with pytest.raises(UnsupportedOperation, match="Styled vector text turned apart"):
-        face.realize(Font(height=40, escapement=900, weight=700, face_name=b""), (1, 1))
+    with pytest.raises(UnsupportedOperation, match="Underlined or struck-out vector text turned apart"):
+        face.realize(Font(height=40, escapement=900, underline=1, face_name=b""), (1, 1))
+    with pytest.raises(UnsupportedOperation, match="turned apart from its escapement on an anisotropic page"):
+        face.realize(Font(height=40, escapement=900, face_name=b""), (2, 1))
     with pytest.raises(UnsupportedOperation, match="under a transform"):
         face.realize(Font(height=40, escapement=900, face_name=b""), (1, 1), advanced=(2.0, 0.0, 0.0, 1.0))
     with pytest.raises(UnsupportedOperation, match="slanted baseline"):

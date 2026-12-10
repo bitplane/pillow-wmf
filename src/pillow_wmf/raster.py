@@ -1989,10 +1989,10 @@ class RasterContext(ExecutionContext[DrawingState]):
                 raise UnsupportedOperation("Vector text turned by its escapement under a rotating transform")
         oriented = vector and (request.escapement - request.orientation) % 3600
         if vector and self.mapping.graphics_mode != GM_ADVANCED:
-            if oriented and (sx < 0 or sy < 0):
-                raise UnsupportedOperation("Vector text turned apart from its escapement on a reflected page")
             if request.escapement % 3600 and self.mapping.world[:4] != IDENTITY_TRANSFORM[:4]:
                 raise UnsupportedOperation("Rotated vector text on a transformed page")
+            if oriented and sx < 0:
+                raise UnsupportedOperation("Vector text turned apart from its escapement on a page reflected across")
             if sx * sy < 0:
                 # A reflected page draws the run unreflected, turned the other way.
                 request = replace(request, escapement=-request.escapement, orientation=-request.orientation)
@@ -2055,8 +2055,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         if oriented:
             if self.mapping.rtl:
                 raise UnsupportedOperation("Right-to-left vector text turned apart from its escapement")
+            if vertical_advances:
+                raise UnsupportedOperation("Paired advances for vector text turned apart from its escapement")
             layout = self._oriented_vector_text(
-                request, face, characters, glyph_indices, fixed_origin, alignment, advances or vertical_advances
+                request, face, characters, glyph_indices, fixed_origin, alignment, advances
             )
             return layout, rectangle
         if turns:
@@ -2186,10 +2188,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             raise UnsupportedOperation(
                 "Vector text turned apart from its escapement updating the current position from its end or centre"
             )
-        if advances:
-            raise UnsupportedOperation("Explicit advances for vector text turned apart from its escapement")
-        if text_state.character_extra or text_state.justification[1]:
-            raise UnsupportedOperation("Spaced vector text turned apart from its escapement")
         sx, sy = self.mapping.linear_scale
         transform = self._linear_transform() if self.mapping.graphics_mode == GM_ADVANCED else None
         font = self.fonts.layout_font(
@@ -2206,7 +2204,28 @@ class RasterContext(ExecutionContext[DrawingState]):
             glyphs = strike.shape(characters, limit)
         else:
             glyphs = tuple(strike.glyph_index(index, limit) for index in glyph_indices)
-        origins, advance = strike.oriented_origins(strike.design_widths(characters, glyph_indices), alignment)
+        # Spacing scales to device units as for upright text: explicit
+        # advances and character extra through the logical scale, break extra
+        # in 16.16 with each break's share truncated.
+        scale, extra = abs(Fraction(sx)), text_state.character_extra
+        count = len(glyphs)
+        if advances and len(advances) != count:
+            raise InvalidOperation("Text advance count must match the byte count")
+        steps = spacing = None
+        if advances:
+            steps = [(value + extra) * scale * 16 for value in advances]
+        else:
+            break_count, break_extra = text_state.justification
+            step = int(Fraction(break_extra * scale * 65536, break_count)) if break_count > 0 else 0
+            spacing = []
+            for index in range(count):
+                added = int(extra * scale * 65536)
+                if glyph_indices is None and ord(characters[index]) == font.break_character:
+                    added += step
+                spacing.append(Fraction(added, 4096))
+        origins, advance = strike.oriented_origins(
+            strike.design_widths(characters, glyph_indices), alignment, spacing=spacing, steps=steps
+        )
         x, y = fixed_origin
         placed = []
         for glyph, (dx, dy) in zip(glyphs, origins, strict=True):

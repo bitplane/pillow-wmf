@@ -97,7 +97,16 @@ realizes a vector face as follows:
   pixel, its strokes through the orientation's table sine and cosine as
   turned strokes are. TA_RIGHT and TA_CENTER first move the reference point
   back along the escapement by the sum of the slots, or half of it, each axis
-  rounded half up.
+  rounded half up. Character extra and justification's break extra, scaled
+  as for upright text, lengthen the slot they follow; explicit advances
+  replace the slots, each glyph still one back radius into its own. A
+  requested width scales the glyphs across as it does upright text. Bold's
+  second strike lies along the turned baseline by one design unit's advance
+  vector, from its exact scaled length. A page reflected vertically draws the
+  run unreflected, escapement and orientation negated. TA_UPDATECP moves the
+  28.4 current position by the run's length along the escapement, each axis
+  rounded half up, and the next run starts there; the logical current
+  position is the device pixel it lies in.
 * **Turned styles.** Italic shears before turning and is not held within the
   cell horizontally. Bold's second strike lies along the baseline in
   GM_COMPATIBLE and one device pixel right under GM_ADVANCED. A turned run's
@@ -108,10 +117,11 @@ Refused: control characters, which GDI draws with a system fallback face;
 for an orientation apart from the escapement, the opaque background (a
 parallelogram along the orientation, a quarter pixel longer at each end
 than the glyph cells, whose 28.4 rounding is not modelled), the current
-position (which moves in half pixels), explicit advances, spacing, styles,
-a requested width, anisotropic or reflected pages, transforms, right-to-left
-layout and metafile recording; underline and strikeout along a slanted
-baseline, which GDI
+position updated from the run's end or centre, underline and strikeout
+(drawn as a parallelogram per glyph), anisotropic pages and pages reflected
+horizontally (GDI turns the run, then maps it through the page), transforms,
+right-to-left layout and metafile recording; underline and strikeout along a
+slanted baseline, which GDI
 draws as thin lines; a turned GM_COMPATIBLE run under a world transform; and
 a GM_ADVANCED run turned other than by right angles under a transform that
 turns the baseline, which GDI draws clipped and unturned. Under a transform
@@ -203,11 +213,10 @@ class VectorFontFace(BitmapFontFace):
             if advanced and tuple(advanced) != (1, 0, 0, 1):
                 raise UnsupportedOperation("Vector text turned apart from its escapement under a transform")
             if not advanced and sx != sy:
+                # GDI stretches the turned run through the page.
                 raise UnsupportedOperation("Vector text turned apart from its escapement on an anisotropic page")
-            if request.width:
-                raise UnsupportedOperation("Vector text of a requested width turned apart from its escapement")
-            if bold or italic or any(decorated):
-                raise UnsupportedOperation("Styled vector text turned apart from its escapement")
+            if any(decorated):
+                raise UnsupportedOperation("Underlined or struck-out vector text turned apart from its escapement")
             oriented = (escapement, orientation, bool(advanced))
             matrix = _orientation_matrix(orientation)
             advanced = None
@@ -431,10 +440,11 @@ class VectorStrike:
             for slot in slots
         )
 
-    def oriented_origins(self, widths, alignment=0):
+    def oriented_origins(self, widths, alignment=0, *, spacing=None, steps=None):
         """Lay out a run whose glyphs turn apart from the direction it advances in.
 
-        Returns each glyph's cell origin on its baseline, in 28.4 device
+        ``spacing`` adds 28.4 lengths along the escapement after each glyph;
+        ``steps`` replaces each glyph's slot as the pen's 28.4 step. Returns each glyph's cell origin on its baseline, in 28.4 device
         units from the reference point under the SetTextAlign ``alignment``,
         and the run's advance: its 28.4 length along the escapement as a
         device vector, each axis rounded half up.
@@ -473,7 +483,7 @@ class VectorStrike:
         lift = {0: ascent, 8: -descent, 24: 0}[vertical]
         shift_x, shift_y = floor(lift * turn_sine + 0.5), floor(lift * turn_cosine + 0.5)
         pen, origins = 0, []
-        for width in widths:
+        for index, width in enumerate(widths):
             cell = turned(width, sx, not advanced)
             ahead, behind = radius(cell / 32, up), radius(cell / 32, down)
             centre = pen + (ahead if turn < 1800 else behind)
@@ -488,7 +498,10 @@ class VectorStrike:
                     -floor(centre * escape_sine + 0.5) + shift_y - (vector[1] >> 1),
                 )
             )
-            pen += ahead + behind
+            if steps is not None:
+                pen += steps[index]
+            else:
+                pen += ahead + behind + (spacing[index] if spacing is not None else 0)
         horizontal = 6 if alignment & 6 == 6 else alignment & 2
         if horizontal:
             # The reference point moves back along the escapement by the
@@ -563,7 +576,12 @@ class VectorStrike:
         overflow = max(x for x, _ in pixels) + 2 - advance if shift and pixels else None
         for offset in strikes[1:]:
             across, down = offset, 0
-            if self.matrix is not None and self.transform is None:
+            if self.oriented is not None:
+                # Along the turned baseline: a design unit's advance vector,
+                # from its exact scaled length.
+                unit = float(self.horizontal * 16) if offset != 16 else 16
+                across, down = int(unit * self.matrix[0]), int(unit * self.matrix[1])
+            elif self.matrix is not None and self.transform is None:
                 # A turned GM_COMPATIBLE run draws its second strike along the baseline.
                 across, down = int(offset * self.matrix[0]), int(offset * self.matrix[1])
             for stroke in self.strokes(source):
