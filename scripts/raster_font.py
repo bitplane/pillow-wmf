@@ -34,6 +34,10 @@ V1_FAMILY, V1_FIXED_FAMILY = "Pillow WMF Raster V1", "Pillow WMF Raster V1 Fixed
 ABC_FAMILY, COLOUR_FAMILY = "Pillow WMF Raster ABC", "Pillow WMF Raster Colour"
 EGA_FAMILY, LARGE_FAMILY = "Pillow WMF Raster EGA", "Pillow WMF Raster Large"
 MIXED_FAMILY, BREAK_FAMILY = "Pillow WMF Raster Mixed", "Pillow WMF Raster Break"
+# Strikes digitized for non-square pixels: 96x48 (CGA) and 72x96 (wide),
+# and faces mixing a square 14 pixel strike with a non-square 19 pixel one.
+CGA_FAMILY, WIDE_FAMILY = "Pillow WMF Raster CGA", "Pillow WMF Raster Wide"
+MIXED_CGA_FAMILY, MIXED_WIDE_FAMILY = "Pillow WMF Raster Mixed CGA", "Pillow WMF Raster Mixed Wide"
 FIXED_PITCH_FAMILY = 0x30  # FF_MODERN with the variable-pitch bit clear.
 DFF_ABCPROPORTIONAL, DFF_16COLOR = 0x08, 0x20
 
@@ -427,6 +431,31 @@ def variant_modules():
         "v1fixed.fon": v1(V1_FIXED_FAMILY, fixed_glyphs, FIXED_PITCH_FAMILY),
         "abc.fon": fon_bytes(strikes(ABC_FAMILY, version=0x300, flags=0x10 | DFF_ABCPROPORTIONAL), module=ABC_FAMILY),
         "colour.fon": fon_bytes(strikes(COLOUR_FAMILY, version=0x300, flags=DFF_16COLOR | 0x02), module=COLOUR_FAMILY),
+        "aspect.fon": fon_bytes(
+            strikes(CGA_FAMILY, resolution=48, horizontal_resolution=96)
+            + strikes(WIDE_FAMILY, resolution=96, horizontal_resolution=72)
+            + [
+                fnt_bytes(strike_glyphs(14, 11, 2), face=MIXED_CGA_FAMILY, ascent=11, internal_leading=2),
+                fnt_bytes(
+                    strike_glyphs(19, 15, 3),
+                    face=MIXED_CGA_FAMILY,
+                    ascent=15,
+                    internal_leading=3,
+                    resolution=48,
+                    horizontal_resolution=96,
+                ),
+                fnt_bytes(strike_glyphs(14, 11, 2), face=MIXED_WIDE_FAMILY, ascent=11, internal_leading=2),
+                fnt_bytes(
+                    strike_glyphs(19, 15, 3),
+                    face=MIXED_WIDE_FAMILY,
+                    ascent=15,
+                    internal_leading=3,
+                    resolution=96,
+                    horizontal_resolution=72,
+                ),
+            ],
+            module=CGA_FAMILY,
+        ),
     }
 
 
@@ -444,11 +473,12 @@ METAFILE_SIZE, METAFILE_ORIGIN = (640, 240), (16, 24)
 METAFILE_TEXT = "AB| \xc0B"
 
 
-def emf_text_bytes(font=None, *, scales=RECORDED_SCALES, mode=1, stock=None):
+def emf_text_bytes(font=None, *, scales=RECORDED_SCALES, mode=1, stock=None, zoom=1):
     """An EMF drawing the probe text at (16, 24) on a 640x240 frame.
 
     ``font`` holds LOGFONT fields for the controlled face; ``stock`` selects
-    a stock object instead; neither leaves the playback DC's font.
+    a stock object instead; neither leaves the playback DC's font. A
+    ``zoom`` frame is that many times smaller, so playback enlarges it.
     """
     from pillow_wmf.emf import Metafile, fixed, text, variable
     from pillow_wmf.emf.objects import LogFont
@@ -457,7 +487,7 @@ def emf_text_bytes(font=None, *, scales=RECORDED_SCALES, mode=1, stock=None):
 
     (pixels_x, pixels_y), (mm_x, mm_y) = REFERENCE_DEVICE.pixels, REFERENCE_DEVICE.millimetres
     width, height = METAFILE_SIZE
-    frame = (0, 0, round(width * mm_x * 100 / pixels_x), round(height * mm_y * 100 / pixels_y))
+    frame = (0, 0, round(width * mm_x * 100 / pixels_x / zoom), round(height * mm_y * 100 / pixels_y / zoom))
     records = [fixed.SetBkColor(0xC0C0C0)]
     if font is not None:
         fields = {"weight": 400, **font}
@@ -473,7 +503,8 @@ def emf_text_bytes(font=None, *, scales=RECORDED_SCALES, mode=1, stock=None):
     records += [
         text.ExtTextOutW((0, 0, -1, -1), mode, *scales, x, y, len(data) // 2, start, 0, (0, 0, -1, -1), 0, blob)
     ]
-    return Metafile.build(records, frame=frame, bounds=(0, 0, width - 1, height - 1)).to_bytes()
+    bounds = (0, 0, width // zoom - 1, height // zoom - 1)
+    return Metafile.build(records, frame=frame, bounds=bounds).to_bytes()
 
 
 def wmf_text_bytes():
@@ -508,6 +539,12 @@ def metafile_cases():
         "emf-nofont": emf_text_bytes(),
         "emf-stock-13": emf_text_bytes(stock=13),
         "emf-stock-17": emf_text_bytes(stock=17),
+    }
+    cases |= {
+        "emf-zoom-2": emf_text_bytes({"height": 14}, zoom=2),
+        "emf-zoom-2-stock-13": emf_text_bytes(stock=13, zoom=2),
+        "emf-zoom-2-nofont": emf_text_bytes(zoom=2),
+        "emf-zoom-2-stock-17": emf_text_bytes(stock=17, zoom=2),
     }
     result = {name: ("emf", data) for name, data in cases.items()}
     result["wmf-nofont"] = ("wmf", wmf_text_bytes())

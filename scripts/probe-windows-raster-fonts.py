@@ -21,16 +21,20 @@ from PIL import Image
 from raster_font import (
     ABC_FAMILY,
     BREAK_FAMILY,
+    CGA_FAMILY,
     COLOUR_FAMILY,
     EGA_FAMILY,
     FAMILY,
     FIXED_FAMILY,
     FONT_PATH,
     LARGE_FAMILY,
+    MIXED_CGA_FAMILY,
     MIXED_FAMILY,
+    MIXED_WIDE_FAMILY,
     V1_FAMILY,
     V1_FIXED_FAMILY,
     V3_FAMILY,
+    WIDE_FAMILY,
     metafile_cases,
     variant_modules,
 )
@@ -53,6 +57,10 @@ FAMILIES = (
     LARGE_FAMILY,
     MIXED_FAMILY,
     BREAK_FAMILY,
+    CGA_FAMILY,
+    WIDE_FAMILY,
+    MIXED_CGA_FAMILY,
+    MIXED_WIDE_FAMILY,
 )
 STOCK_FONTS = (10, 11, 12, 13, 14, 16, 17)
 CHARACTERS = (0x1F, 0x20, 0x41, 0x42, 0x7C, 0x7F, 0xC0)
@@ -118,121 +126,66 @@ class XForm(ctypes.Structure):
 def cases():
     """Name -> (LOGFONT fields, setup steps of (kind, value))."""
     styled = {"height": 14, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1}
-    zoom = ("zoom", (3, 2))
-    repeat = ("text", "AAAAABBBBB|||||     AB")
     justified = ("text", JUSTIFIED)
     result = {}
 
     def add(name, fields, *setup):
         result[name.replace("--", "-minus-")] = ({"height": 14, **fields}, setup)
 
-    # Faces in other forms: fixed pitch, FNT versions and flags, resolutions.
-    fixed = {"face": FIXED_FAMILY}
-    for height in (11, 14, 19, -12, 40):
-        add(f"fixed-height-{height}", {**fixed, "height": height})
-    for width in (6, 14, 30):
-        add(f"fixed-width-{width}", {**fixed, "width": width})
-    add("fixed-styled", {**styled, **fixed})
-    add("fixed-bold", {**fixed, "weight": 700})
-    add("fixed-italic", {**fixed, "italic": 1})
-    add("fixed-zoom-3-2", fixed, zoom, repeat)
-    add("fixed-advances", fixed, ("advances", (12, 3, 9, 1, 8, 2)))
-    add("fixed-align-center", fixed, ("align", 6))
-    add("fixed-extra-2", fixed, ("extra", 2))
-    add("fixed-justify-7-3", fixed, ("justify", (7, 3)), justified)
-    for face, key in ((V3_FAMILY, "v3"), (V1_FAMILY, "v1")):
-        add(f"{key}-height-14", {"face": face})
-        add(f"{key}-height-40", {"face": face, "height": 40})
-        add(f"{key}-styled", {**styled, "face": face})
-    add("v1-fixed-height-14", {"face": V1_FIXED_FAMILY})
-    add("abc-height-14", {"face": ABC_FAMILY})
-    add("colour-height-14", {"face": COLOUR_FAMILY})
+    # Request qualities: PROOF_QUALITY (2) disables raster scaling.
+    for quality in (1, 3, 4, 5, 6):
+        add(f"quality-{quality}-height-40", {"quality": quality, "height": 40})
+    for height in (8, 16, 17, 18, 22, 25, 30, 40, -12, -16):
+        add(f"quality-2-height-{height}", {"quality": 2, "height": height})
+    add("quality-2-width-12", {"quality": 2, "width": 12})
+    add("quality-2-styled-30", {**styled, "quality": 2, "height": 30})
+    add("quality-2-zoom-2-1", {"quality": 2}, ("zoom", (2, 1)))
+    # Stock fonts and the default font under transforms and spacing.
+    for key, step in (("stock-13", ("stock", 13)), ("nofont", ("nofont", 0)), ("stock-17", ("stock", 17))):
+        add(f"{key}-turn-a", {}, ("world", (0, 1, -1, 0)), step)
+        add(f"{key}-world-2", {}, ("world", (2, 0, 0, 2)), step)
+        add(f"{key}-flip-x", {}, ("flip", (-1, 1)), step)
+        add(f"{key}-zoom-1-2", {}, ("zoom", (1, 2)), step)
+    add("stock-13-world-0-2-minus1-0", {}, ("world", (0, 2, -1, 0)), ("stock", 13))
+    add("stock-13-zoom-2-1-extra-2", {}, ("zoom", (2, 1)), ("stock", 13), ("extra", 2))
+    add("stock-13-zoom-2-1-advances", {}, ("zoom", (2, 1)), ("stock", 13), ("advances", (12, 3, 9, 1, 8, 2)))
+    add("stock-13-zoom-2-1-align-center", {}, ("zoom", (2, 1)), ("stock", 13), ("align", 6))
+    add("stock-10-zoom-3-2", {}, ("zoom", (3, 2)), ("stock", 10))
+    # Negative character extra against narrow advances (| is 3, space 4).
+    for extra in (-2, -4, -5, -6, -9, -10, -11):
+        add(f"extra-{extra}", {}, ("extra", extra))
+    add("extra-minus-4-bold", {"weight": 700}, ("extra", -4))
+    add("extra-minus-5-bold", {"weight": 700}, ("extra", -5))
+    add("extra-minus-3-zoom-3-2", {}, ("zoom", (3, 2)), ("extra", -3))
+    add("extra-minus-2-zoom-3-2", {}, ("zoom", (3, 2)), ("extra", -2))
+    add("extra-minus-3-italic", {"italic": 1}, ("extra", -3))
+    add("extra-minus-4-justify-6-3", {}, ("extra", -4), ("justify", (6, 3)), justified)
+    # Strikes for non-square pixels, alone and beside a square strike.
     for face, key, heights in (
-        (EGA_FAMILY, "ega", (11, 14, 19, -12, 28)),
-        (LARGE_FAMILY, "large", (11, 14, 19, -12, 28)),
-        (MIXED_FAMILY, "mixed", (11, 14, 15, 16, 19, 28, -10, -12)),
+        (EGA_FAMILY, "ega", (21, 35, 42, 56, 70, 84)),
+        (CGA_FAMILY, "cga", (14, 28, 42, 56, 84, -12)),
+        (WIDE_FAMILY, "wide", (14, 28, 42, 56)),
+        (MIXED_FAMILY, "mixed", (17, 18, 20, 21, 22, 23, 24, 25, 26, 27, -15, -16, -17)),
+        (MIXED_CGA_FAMILY, "mixed-cga", (19, 20, 22, 24, 26, 30, 36, 38)),
+        (MIXED_WIDE_FAMILY, "mixed-wide", (19, 20, 22, 24, 26, 30, 36, 38)),
     ):
         for height in heights:
             add(f"{key}-height-{height}", {"face": face, "height": height})
-    add("ega-width-8", {"face": EGA_FAMILY, "width": 8})
-    add("ega-zoom-3-2", {"face": EGA_FAMILY}, zoom)
-    add("break-justify-6-2", {"face": BREAK_FAMILY}, ("justify", (6, 2)), ("text", "A|B |B"))
-    add("break-justify-6-1", {"face": BREAK_FAMILY}, ("justify", (6, 1)))
-    # Character extra and justification.
-    for extra in (2, -1, -3):
-        add(f"extra-{extra}", {}, ("extra", extra))
-    add("extra-2-bold", {"weight": 700}, ("extra", 2))
-    add("extra-2-italic", {"italic": 1}, ("extra", 2))
-    add("extra-2-styled", styled, ("extra", 2))
-    add("extra-2-height-40", {"height": 40}, ("extra", 2))
-    for extra, ratio in ((2, (3, 2)), (1, (3, 2)), (3, (2, 3)), (2, (2, 1))):
-        add(f"extra-{extra}-zoom-{ratio[0]}-{ratio[1]}", {}, ("zoom", ratio), ("extra", extra))
-    add("extra-2-advances", {}, ("advances", (12, 3, 9, 1, 8, 2)), ("extra", 2))
-    add("extra-2-align-center", {}, ("align", 6), ("extra", 2))
-    add("extra-2-align-right", {}, ("align", 2), ("extra", 2))
-    add("extra-2-flip-x-center", {}, ("flip", (-1, 1)), ("align", 6), ("extra", 2))
-    add("extra-2-world-2", {}, ("world", (2, 0, 0, 2)), ("extra", 2))
-    for extra, count in ((7, 3), (2, 3), (8, 2), (7, 1), (-4, 3)):
-        add(f"justify-{extra}-{count}", {}, ("justify", (extra, count)), justified)
-    for (extra, count), ratio in (((7, 3), (3, 2)), ((5, 3), (3, 2)), ((7, 3), (2, 3))):
-        add(
-            f"justify-{extra}-{count}-zoom-{ratio[0]}-{ratio[1]}",
-            {},
-            ("zoom", ratio),
-            ("justify", (extra, count)),
-            justified,
-        )
-    add("justify-7-3-bold", {"weight": 700}, ("justify", (7, 3)), justified)
-    add("justify-7-3-align-center", {}, ("align", 6), ("justify", (7, 3)), justified)
-    add("justify-7-3-align-right", {}, ("align", 2), ("justify", (7, 3)), justified)
-    add("justify-5-3-extra-1", {}, ("justify", (5, 3)), ("extra", 1), justified)
-    add("justify-7-3-advances", {}, ("justify", (7, 3)), justified, ("advances", (5, 6, 7, 8, 9, 10, 11)))
-    add("justify-7-3-one-break", {}, ("justify", (7, 3)))
-    add("justify-7-3-world-2", {}, ("world", (2, 0, 0, 2)), ("justify", (7, 3)), justified)
-    # Glyph indices.
-    codes, offsets = (0x41, 0x42, 0x7C, 0x20, 0x41), (0x21, 0x22, 0x5C, 0x00, 0x21)
-    add("glyphs-codes", {}, ("glyphs", codes))
-    add("glyphs-offsets", {}, ("glyphs", offsets))
-    add("glyphs-high", {}, ("glyphs", (0x5F, 0x60, 0x61, 0x100, 0xFFFF)))
-    add("glyphs-low", {}, ("glyphs", (0, 1, 2, 3)))
-    add("glyphs-codes-advances", {}, ("glyphs", codes), ("advances", (12, 3, 9, 1, 8)))
-    add("glyphs-codes-zoom-3-2", {}, zoom, ("glyphs", codes))
-    add("glyphs-offsets-bold-italic", {"weight": 700, "italic": 1}, ("glyphs", offsets))
-    # Aligned, updating and spaced runs under quarter and half turns.
-    for label, matrix in (("turn-a", (0, 1, -1, 0)), ("turn-b", (0, -1, 1, 0)), ("turn-half", (-1, 0, 0, -1))):
+    for face, key in ((EGA_FAMILY, "ega"), (CGA_FAMILY, "cga"), (WIDE_FAMILY, "wide")):
+        for width in (6, 9, 12, 18):
+            add(f"{key}-width-{width}", {"face": face, "width": width})
+        add(f"{key}-styled-28", {**styled, "face": face, "height": 28})
+        add(f"{key}-zoom-2-1", {"face": face}, ("zoom", (2, 1)))
+    # Aligned, updating and spaced runs turned with a non-uniform scale.
+    for matrix in ((0, 2, -1, 0), (0, 1, -2, 0), (-2, 0, 0, -1), (0, -1, 3, 0)):
+        label = "scaled-" + "-".join(str(v).replace("-", "minus") for v in matrix)
         world = ("world", matrix)
-        for align, key in ((6, "center"), (2, "right"), (8, "bottom"), (24, "baseline"), (30, "center-baseline")):
-            add(f"{label}-align-{key}", {}, world, ("align", align))
+        add(f"{label}-align-center", {}, world, ("align", 6))
+        add(f"{label}-align-right", {}, world, ("align", 2))
         add(f"{label}-advances", {}, world, ("advances", (12, 3, 9, 1, 8, 2)))
         add(f"{label}-update", {}, world, ("update", 0))
-        add(f"{label}-update-right", {}, world, ("align", 2), ("update", 0))
         add(f"{label}-extra-2", {}, world, ("extra", 2))
         add(f"{label}-justify-7-3", {}, world, ("justify", (7, 3)), justified)
-        add(f"{label}-styled-align-right", styled, world, ("align", 2))
-    add("update", {}, ("update", 0))
-    add("update-zoom-3-2", {}, zoom, ("update", 0))
-    add("update-right", {}, ("align", 2), ("update", 0))
-    add("update-advances", {}, ("advances", (12, 3, 9, 1, 8, 2)), ("update", 0))
-    # Turns with a non-uniform scale, and an upright one for comparison.
-    for matrix in (
-        (0, 2, -1, 0),
-        (0, 1, -2, 0),
-        (0, -2, 1, 0),
-        (-2, 0, 0, -1),
-        (-1, 0, 0, -3),
-        (0, 3, -2, 0),
-        (2, 0, 0, 1),
-    ):
-        add("scaled-" + "-".join(str(v).replace("-", "minus") for v in matrix), {}, ("world", matrix))
-    add("scaled-0-2-minus1-0-styled", styled, ("world", (0, 2, -1, 0)))
-    # Stock fonts as selected, and as fonts created from their LOGFONTs.
-    for index in STOCK_FONTS:
-        add(f"stock-{index}", {}, ("stock", index))
-        add(f"stock-{index}-copy", {}, ("copy", index))
-        add(f"stock-{index}-zoom-2-1", {}, ("zoom", (2, 1)), ("stock", index))
-        add(f"stock-{index}-copy-zoom-2-1", {}, ("zoom", (2, 1)), ("copy", index))
-    add("nofont", {}, ("nofont", 0))
-    add("nofont-zoom-2-1", {}, ("zoom", (2, 1)), ("nofont", 0))
     return result
 
 
