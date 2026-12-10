@@ -216,6 +216,14 @@ Text records play through the font collection's faces:
 - Windows raster faces (`.fon` modules, `BitmapFontFace`) follow the rules
   documented in [`bitmap_font.py`](../src/pillow_wmf/bitmap_font.py). A
   record's font transform does not change their realization.
+- Windows vector faces (stroke fonts in `.fon` modules, such as Modern,
+  Roman and Script; `VectorFontFace`) follow the rules documented in
+  [`vector_font.py`](../src/pillow_wmf/vector_font.py): upright text in
+  GM_COMPATIBLE under any mapping, with simulated bold, italic, underline
+  and strikeout. Rotated runs, GM_ADVANCED and outline-only precisions are
+  refused. `test_vector_font_layout.py` compares whole native surfaces drawn
+  with the controlled faces of
+  [`vector_font.py`](../scripts/vector_font.py).
 - A face whose OS/2 code pages lack the requested charset gives way, as in
   Windows' mapper, to Wingdings (SYMBOL_CHARSET), MS PGothic (128), Gulim
   (129), Nirmala UI Semilight (130), SimSun (134), PMingLiU (136), Leelawadee

@@ -144,7 +144,7 @@ def catalogue(paths):
             try:
                 yield from tuple(_raster_faces(path))
             except (OSError, FormatError, UnsupportedOperation):
-                continue  # Vector and other undrawable modules.
+                continue  # Undrawable modules.
             continue
         try:
             count = 1
@@ -214,11 +214,11 @@ class SystemFontCollection(FontCollection):
     """Best-effort installed fonts; construct one collection per rendering job.
 
     Discovery is lazy. Pass paths to use a bounded application font inventory
-    instead of the host. Outline faces and Windows raster modules (``.fon``,
-    ``.fnt``) are catalogued; unsupported formats are ignored. A raster face
+    instead of the host. Outline faces and Windows raster and vector modules
+    (``.fon``, ``.fnt``) are catalogued; unsupported formats are ignored. A raster face
     is chosen only by its own name and substitutes for no other family; under
     outline-only precisions or transforms it gives way to an outline face, as
-    in Windows' mapper. Text before any font is selected uses System when a
+    in Windows' mapper; a vector face refuses them. Text before any font is selected uses System when a
     raster System face is installed, else Arial. Missing glyphs use .notdef
     after installed Unicode fallbacks have been exhausted.
     Immutable catalogues are shared across jobs, including host discovery.
@@ -329,6 +329,8 @@ class SystemFontCollection(FontCollection):
         face = self._resolve(effective)
         if effective != request:
             self._report_charset(request, effective, face)
+        if getattr(face, "vector", False) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
+            raise UnsupportedOperation("Outline-only precision or transform with a vector face")
         if isinstance(face, BitmapFontFace) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
             # Outline-only precisions and transforms refuse raster faces, as
             # in Windows' mapper; the substitute is chosen among outline faces.

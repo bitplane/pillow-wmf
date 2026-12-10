@@ -1981,6 +1981,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         # Quarter turns of a raster run, zero for a reflected compatible page;
         # None draws it as mapped.
         turns = None
+        if getattr(face, "vector", False):
+            if self.mapping.graphics_mode == GM_ADVANCED:
+                raise UnsupportedOperation("Vector text in GM_ADVANCED")
+            if request.escapement % 3600 or request.orientation % 3600:
+                raise UnsupportedOperation("Rotated vector text")
         if isinstance(face, BitmapFontFace):
             if self.mapping.graphics_mode == GM_ADVANCED:
                 turns = quarter_turns(*self._linear_transform())

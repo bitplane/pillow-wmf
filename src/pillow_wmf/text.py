@@ -223,6 +223,8 @@ class FontCollection:
             face = self._symbol_face
         if face is None:
             raise UnsupportedOperation(f"Font face unavailable: {family!r}, weight={key[1]}, italic={key[2]}")
+        if getattr(face, "vector", False) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
+            raise UnsupportedOperation("Outline-only precision or transform with a vector face")
         if isinstance(face, BitmapFontFace) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
             # Outline-only precisions and transforms refuse raster faces.
             substitute = "Arial" if outline else RASTER_PRECISION_SUBSTITUTES[request.out_precision]
@@ -383,6 +385,16 @@ class FontRun:
     @property
     def background_cell(self):
         return self.primary.background_cell
+
+    @property
+    def bold_overflow(self):
+        """Whether an opaque run reaches past its end by its glyphs' ink overflow: simulated bold vector text."""
+        return getattr(self.primary, "bold_overflow", False)
+
+    @property
+    def opaque_cell(self):
+        """A vector font's opaque cell above and below the baseline; None uses its metrics."""
+        return getattr(self.primary, "opaque_cell", None)
 
     @property
     def background_overhang(self):

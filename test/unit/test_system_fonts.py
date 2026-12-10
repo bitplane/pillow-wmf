@@ -482,3 +482,26 @@ def test_undrawable_raster_modules_are_ignored(tmp_path, installed):
     broken.write_bytes(b"MZ" + bytes(62))
     collection = SystemFontCollection(paths=[broken, installed("Liberation Sans")])
     assert [entry.family for entry in collection.inventory] == ["Liberation Sans"]
+
+
+def test_vector_modules_are_discovered_and_drawn(tmp_path, load_script, installed):
+    from pillow_wmf.bitmap_font import BitmapFontFace
+    from pillow_wmf.vector_font import VectorFontFace
+
+    vector = tmp_path / "vector.fon"
+    vector.write_bytes(load_script("vector_font.py")["vector_modules"]()["pillow-wmf-vector-padded.fon"])
+    collection = SystemFontCollection(paths=[vector, installed("Liberation Sans")])
+    (entry,) = [entry for entry in collection.inventory if entry.raster]
+    family = entry.family
+    assert isinstance(collection.resolve(request(family)), VectorFontFace)
+    controlled = FontCollection(BitmapFontFace.from_path(vector))
+    recorder = Recorder()
+    recorder.select_object(recorder.create_font(request(family)))
+    recorder.text_out(4, 4, b"AB|B")
+    data = recorder.to_bytes()
+    image = render(data, (120, 60), fonts=collection)
+    assert image.getextrema() != ((255, 255), (255, 255), (255, 255))
+    assert image.tobytes() == render(data, (120, 60), fonts=controlled).tobytes()
+    # Windows' outline-only substitution for raster faces is not modelled for vector faces.
+    with pytest.raises(UnsupportedOperation, match="vector face"):
+        collection.resolve(request(family, out_precision=7))

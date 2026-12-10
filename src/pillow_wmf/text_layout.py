@@ -221,6 +221,13 @@ def layout_text(
         )
         + run_overhang
     )
+    if getattr(font, "bold_overflow", False):
+        # A simulated bold vector run reaches past its end by as much as any
+        # of its glyphs' ink reaches past that glyph's advance.
+        overflow = max(
+            (glyph.bearing[0] + glyph.size[0] - glyph.advance for glyph in glyphs if glyph.size[0]), default=0
+        )
+        right = max(right, origin_x + background_width + overflow)
     # With explicit advances the cell also widens left to the first pixel
     # whose centre protruding ink strictly covers, from the glyph's pixel origin.
     left = min(
@@ -231,7 +238,10 @@ def layout_text(
             if advances and glyph.size[0] and covers_ink
         ]
     )
-    top, bottom = baseline - font.ascent, baseline + font.descent
+    cell = getattr(font, "opaque_cell", None)
+    top, bottom = (
+        (baseline - font.ascent, baseline + font.descent) if cell is None else (baseline - cell[0], baseline + cell[1])
+    )
     if vertical_advances:
         # PDY uses the positioned glyph bounds rather than one horizontal
         # cell strip. Horizontal bounds include the run origin and final

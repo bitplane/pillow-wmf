@@ -1,0 +1,241 @@
+"""Whole-surface vector-font runs against native GDI.
+
+``vector_font_layout.json`` holds what native GDI drew with the controlled
+vector faces of ``scripts/vector_font.py``: a proportional face (Padded),
+the same glyphs with data padded only after the last (Tail), and a fixed-pitch
+face (Fixed). ``modules_sha256`` pins the module bytes the native runs loaded.
+Cases named ``fixed/...`` were drawn with the fixed face as the default.
+
+Each run draws ``"AB|C \\xc0Z"`` with TextOutW on a 640x240 MM_ANISOTROPIC
+DIB with a white background, black text and an opaque 0xC0C0C0 text
+background. A case names its face, the LOGFONT fields set on top of weight
+400 and height 40, and ``setup`` steps applied in order:
+
+- ``zoom [n, d]``: viewport over window extent; the origin maps back to
+  device (16, 24).
+- ``aniso [x, y]``: viewport extents scaled by these factors.
+- ``world [m11, m12, m21, m22]`` and ``advanced``: GM_ADVANCED, with a
+  transform about (320, 120).
+- ``flip [sx, sy]``: viewport extents of the given signs.
+- ``centre``: draw at (320, 120) instead of (16, 24).
+- ``align``: SetTextAlign flags; ``update``: TA_UPDATECP from MoveToEx to
+  the origin, drawing the run twice.
+- ``advances``: ExtTextOutW with these advances; ``glyphs``: with
+  ETO_GLYPH_INDEX and these indices; ``text``: draw these bytes instead.
+- ``extra`` and ``justify [extra, count]``: SetTextCharacterExtra and
+  SetTextJustification after selecting the font.
+- ``transparent``, ``colour``, ``rop2``, ``pen [style, width, colour]`` and
+  ``brush [hatch, colour]``: background mode, text colour, mix mode and
+  selected objects.
+- ``clip`` and ``opaque``: ExtTextOutW with ETO_CLIPPED or ETO_OPAQUE and
+  this rectangle.
+
+``image`` names an entry of ``images``: the opaque ``cell`` rectangle, or
+``grey`` runs ``[y, x0, x1]`` where it is not one, and runs of each ``ink``
+colour; elsewhere white. Runs this renderer refuses have no image.
+"""
+
+import hashlib
+import json
+import runpy
+import sys
+from pathlib import Path
+
+import pytest
+
+from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation
+from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.objects import GlyphIndices, UnicodeText
+from pillow_wmf.vector_font import VectorFontFace
+from pillow_wmf.wmf.objects import Font
+
+ROOT = Path(__file__).resolve().parents[2]
+NATIVE = json.loads(Path(__file__).with_name("vector_font_layout.json").read_text())
+SIZE = 640, 240
+ORIGIN, CENTRE = (16, 24), (320, 120)
+TEXT = b"AB|C \xc0Z"
+WHITE, GREY = (255, 255, 255), (192, 192, 192)
+# Where a scaled horizontal offset lands exactly on a 28.4 boundary, GDI
+# sometimes places it 1/16 pixel left; that precision is not modelled.
+UNMODELLED = {"zoom-5-4", "height-9", "fixed/zoom-5-4", "fixed/height-9"}
+
+
+def refusal(case):
+    """The refusal this renderer gives a native run, or None."""
+    font, kinds = case["font"], {kind for kind, _ in case["setup"]}
+    if kinds & {"world", "advanced"}:
+        return "Vector text in GM_ADVANCED"
+    if font.get("escapement") or font.get("orientation"):
+        return "Rotated vector text"
+    if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in case["setup"]):
+        return "Control characters"
+    if font.get("weight", 400) > 550 and abs(font.get("height", 40)) > 80:
+        return "taller than 80 pixels"
+    return None
+
+
+@pytest.fixture(scope="module")
+def fonts():
+    scripts = str(ROOT / "scripts")
+    sys.path.insert(0, scripts)
+    try:
+        modules = runpy.run_path(str(ROOT / "scripts/vector_font.py"))["vector_modules"]()
+    finally:
+        sys.path.remove(scripts)
+    faces = ()
+    for name, digest in NATIVE["modules_sha256"].items():
+        assert hashlib.sha256(modules[name]).hexdigest() == digest
+        faces += BitmapFontFace.from_bytes(modules[name])
+    assert all(isinstance(face, VectorFontFace) for face in faces)
+    return FontCollection(faces)
+
+
+def draw(fonts, case):
+    width, height = SIZE
+    dc = RasterContext(width, height, fonts=fonts)
+    dc.set_map_mode(8)
+    dc.set_background_color(0xC0C0C0)
+    origin, advances, text, alignment, update = ORIGIN, (), UnicodeText(TEXT.decode("cp1252")), 0, False
+    spacing, options, rectangle = [], 0, None
+    for kind, value in case["setup"]:
+        if kind == "zoom":
+            numerator, denominator = value
+            dc.set_window_extent(width * denominator, height * denominator)
+            dc.set_viewport_extent(width * numerator, height * numerator)
+            origin = tuple(v * denominator // numerator for v in ORIGIN)
+        elif kind == "aniso":
+            ax, ay = value
+            dc.set_window_extent(width, height)
+            dc.set_viewport_extent(width * ax, height * ay)
+            origin = (ORIGIN[0] // ax, ORIGIN[1] // ay)
+        elif kind == "world":
+            m11, m12, m21, m22 = value
+            x, y = CENTRE
+            dc.set_graphics_mode(2)
+            dc.set_world_transform(m11, m12, m21, m22, x - (m11 * x + m21 * y), y - (m12 * x + m22 * y))
+            origin = CENTRE
+        elif kind == "advanced":
+            dc.set_graphics_mode(2)
+        elif kind == "flip":
+            sx, sy = value
+            dc.set_window_extent(width, height)
+            dc.set_viewport_extent(sx * width, sy * height)
+            dc.set_viewport_origin(width if sx < 0 else 0, height if sy < 0 else 0)
+            origin = CENTRE
+        elif kind == "centre":
+            origin = CENTRE
+        elif kind == "align":
+            alignment = value
+        elif kind == "update":
+            update = True
+        elif kind == "advances":
+            advances = tuple(value)
+        elif kind == "glyphs":
+            text = GlyphIndices(tuple(value))
+        elif kind == "text":
+            text = UnicodeText(value.encode("latin-1").decode("cp1252"))
+        elif kind == "transparent":
+            dc.set_background_mode(1)
+        elif kind == "colour":
+            dc.set_text_color(value)
+        elif kind == "rop2":
+            dc.set_rop2(value)
+        elif kind == "pen":
+            dc.select_object(dc.create_pen(*value))
+        elif kind == "brush":
+            hatch, colour = value
+            dc.select_object(dc.create_brush(2, colour, hatch))
+        elif kind in ("clip", "opaque"):
+            options |= 4 if kind == "clip" else 2
+            rectangle = tuple(value)
+        else:
+            assert kind in ("extra", "justify"), kind
+            spacing.append((kind, value))
+    request = {"weight": 400, "height": 40, **case["font"], "face_name": case["face"].encode()}
+    dc.select_object(dc.create_font(Font(**request)))
+    for kind, value in spacing:
+        if kind == "extra":
+            dc.set_text_character_extra(value)
+        else:
+            extra, count = value
+            dc.set_text_justification(count, extra)
+    if alignment or update:
+        dc.set_text_alignment(alignment | update)
+    if update:
+        dc.move_to(*origin)
+    for _ in range(2 if update else 1):
+        if advances or options or isinstance(text, GlyphIndices):
+            dc.ext_text_out(*origin, text, options=options, rectangle=rectangle, advances=advances)
+        else:
+            dc.text_out(*origin, text)
+    return dc.image.convert("RGB")
+
+
+def expected(native):
+    """The native surface as a pixel lookup."""
+    pixels = {}
+    if native["cell"] is not None:
+        left, top, right, bottom = native["cell"]
+        pixels.update(((x, y), GREY) for y in range(top, bottom) for x in range(left, right))
+    for y, x0, x1 in native.get("grey", ()):
+        pixels.update(((x, y), GREY) for x in range(x0, x1))
+    for colour, runs in native["ink"].items():
+        rgb = tuple(bytes.fromhex(colour))
+        for y, x0, x1 in runs:
+            pixels.update(((x, y), rgb) for x in range(x0, x1))
+    return pixels
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="28.4 boundary precision"))
+        if name in UNMODELLED
+        else name
+        for name in sorted(NATIVE["cases"])
+    ],
+)
+def test_drawn_surface_matches_native(fonts, name):
+    case = NATIVE["cases"][name]
+    reason = refusal(case)
+    if reason:
+        assert case["image"] is None
+        with pytest.raises(UnsupportedOperation, match=reason):
+            draw(fonts, case)
+        return
+    native = expected(NATIVE["images"][case["image"]])
+    pixels = draw(fonts, case).load()
+    differences = [(x, y) for y in range(SIZE[1]) for x in range(SIZE[0]) if pixels[x, y] != native.get((x, y), WHITE)]
+    assert not differences
+
+
+@pytest.fixture(scope="module")
+def script():
+    scripts = str(ROOT / "scripts")
+    sys.path.insert(0, scripts)
+    try:
+        return runpy.run_path(str(ROOT / "scripts/vector_font.py"))
+    finally:
+        sys.path.remove(scripts)
+
+
+def test_a_module_may_hold_one_vector_font_per_face(script):
+    fonts = [script["vector_fnt_bytes"](), script["vector_fnt_bytes"](fixed=True)]
+    with pytest.raises(UnsupportedOperation, match="Several vector fonts of one face"):
+        BitmapFontFace.from_bytes(script["fon_bytes"](fonts))
+    (face, italic) = BitmapFontFace.from_bytes(script["fon_bytes"]([fonts[0], script["vector_fnt_bytes"](italic=True)]))
+    assert isinstance(face, VectorFontFace) and isinstance(italic, VectorFontFace) and italic.italic
+
+
+def test_realized_metrics(fonts):
+    face = fonts.resolve(Font(height=40, face_name=b"Pillow WMF Vector Padded"))
+    strike = face.realize(Font(height=40, face_name=b""), (1, 1))
+    assert strike.ascent + strike.descent == 40
+    bold = face.realize(Font(height=40, weight=700, face_name=b""), (1, 1))
+    assert (bold.overhang, bold.bold_overflow) == (1, True)
+    italic = face.realize(Font(height=40, italic=1, face_name=b""), (1, 1))
+    assert italic.overhang == 19
+    with pytest.raises(UnsupportedOperation, match="taller than 80 pixels"):
+        face.realize(Font(height=81, weight=700, face_name=b""), (1, 1))
+    with pytest.raises(UnsupportedOperation, match="GM_ADVANCED"):
+        face.realize(Font(height=40, face_name=b""), (1, 1), advanced=True)

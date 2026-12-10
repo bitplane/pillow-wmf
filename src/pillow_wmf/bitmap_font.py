@@ -124,6 +124,8 @@ OEM_COVERAGE_BIT = 30
 class BitmapFontFace:
     """The strikes of one raster face; a ``FontCollection`` face like ``FontFace``."""
 
+    vector = False
+
     def __init__(self, fonts):
         fonts = tuple(fonts)
         if not fonts:
@@ -132,8 +134,8 @@ class BitmapFontFace:
         for font in fonts:
             if font.glyphs is None:
                 raise UnsupportedOperation(font._undecoded_reason())
-            if font.vector:
-                raise UnsupportedOperation("Vector font glyphs")
+            if font.vector != self.vector:
+                raise ValueError("A raster face's strikes are all raster, or one vector font")
             if (font.face, font.weight, font.italic, font.charset) != (
                 first.face,
                 first.weight,
@@ -144,7 +146,9 @@ class BitmapFontFace:
         # GDI loads these faces, but how it chooses among their strikes is
         # not modelled: realizing them is refused.
         self.refusal = None
-        if any(font.vertical_resolution != font.horizontal_resolution for font in fonts):
+        if self.vector:
+            pass
+        elif any(font.vertical_resolution != font.horizontal_resolution for font in fonts):
             self.refusal = "Raster strikes digitized for non-square pixels"
         elif len({font.vertical_resolution for font in fonts}) > 1:
             self.refusal = "Raster strikes of several resolutions"
@@ -169,11 +173,21 @@ class BitmapFontFace:
 
     @classmethod
     def from_bytes(cls, data):
-        """Every raster face of a ``.fon`` module or ``.fnt`` file, in resource order."""
+        """Every raster and vector face of a ``.fon`` module or ``.fnt`` file, in resource order."""
+        from .vector_font import VectorFontFace
+
         groups = {}
         for font in read_fonts(data):
-            groups.setdefault((font.face, font.weight, font.italic, font.charset), []).append(font)
-        return tuple(cls(strikes) for strikes in groups.values())
+            groups.setdefault((font.face, font.weight, font.italic, font.charset, font.vector), []).append(font)
+        faces = []
+        for (*_, vector), fonts in groups.items():
+            if not vector:
+                faces.append(cls(fonts))
+            elif len(fonts) > 1:
+                raise UnsupportedOperation("Several vector fonts of one face")
+            else:
+                faces.append(VectorFontFace(fonts[0]))
+        return tuple(faces)
 
     @classmethod
     def from_path(cls, path):
