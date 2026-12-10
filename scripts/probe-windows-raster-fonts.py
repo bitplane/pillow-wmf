@@ -423,7 +423,7 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         handle = check(stock_object(stock if stock is not None else copy), "GetStockObject")
         request = LogFont()
         check(get_object(handle, ctypes.sizeof(request), ctypes.byref(request)), "GetObjectW")
-        logfont = " logfont=" + " ".join(f"{field}={getattr(request, field)!r}" for field, _ in LogFont._fields_)
+        logfont = " logfont=" + " ".join(f"{field}={getattr(request, field)!a}" for field, _ in LogFont._fields_)
         if stock is not None:
             check(select(dc, handle), "SelectObject")
         else:
@@ -491,9 +491,9 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         expected = None if stock is not None or copy is not None or no_font else fields.get("face", FAMILY)
         substituted = "" if expected in (None, selected.value) else " SUBSTITUTED"
         print(
-            f"{name}: face={selected.value!r}{substituted} {metric.describe()}"
+            f"{name}: face={selected.value!a}{substituted} {metric.describe()}"
             f" widths={dict(zip((f'{c:02X}' for c in CHARACTERS), widths, strict=True))}"
-            f" indices={mapped}:{list(glyphs)} extent={(size.cx, size.cy)} text={drawn!r}"
+            f" indices={mapped}:{list(glyphs)} extent={(size.cx, size.cy)} text={drawn!a}"
             f" partial={list(partial)}{indexed}{position}{logfont}"
             f" ink={dark.getbbox()} cells={background.getbbox()}",
             flush=True,
