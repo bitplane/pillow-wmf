@@ -275,6 +275,25 @@ def cases():
         fields = {"height": 400, "escapement": escapement, "orientation": orientation}
         add(f"runs-escapement-{escapement}-orientation-{orientation}", fields, centre, runs)
         add(f"advanced-runs-escapement-{escapement}-orientation-{orientation}", fields, centre, runs, ("advanced", 0))
+    # A GM_COMPATIBLE page 16 logical units to the pixel lays text out in
+    # device units as above, but its path points and current position read
+    # back in logical units: the exact 28.4 device coordinates.
+    fine = ("fine", 16)
+    for turn in (150, 300, 450, 750, 1050, 1500, 3150, 2850):
+        fields = {"height": 6400, "orientation": turn}
+        add(f"fine-orientation-{turn if turn < 1800 else f'-{3600 - turn}'}", fields, fine, precise)
+    for escapement, orientation in ((300, 750), (2000, 1700), (600, 1050)):
+        fields = {"height": 6400, "escapement": escapement, "orientation": orientation}
+        add(f"fine-escapement-{escapement}-orientation-{orientation}", fields, fine, precise)
+    add("fine-height-40-orientation-450", {"height": 640, "orientation": 450}, fine, precise)
+    add("fine-height-100-orientation-300", {"height": 1600, "orientation": 300}, fine, precise)
+    for align in (2, 6, 8, 24):
+        add(
+            f"fine-orientation-450-align-{align}", {"height": 6400, "orientation": 450}, fine, precise, ("align", align)
+        )
+    add("fine-orientation-300-update", {"height": 6400, "orientation": 300}, fine, precise, ("update", 0))
+    for turn in (300, 600):
+        add(f"fine-runs-orientation-{turn}", {"height": 6400, "orientation": turn}, fine, runs)
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
@@ -583,6 +602,10 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             origin = CENTRE
         elif kind == "centre":
             origin = CENTRE
+        elif kind == "fine":
+            check(set_window(dc, SIZE[0] * value, SIZE[1] * value, None), "SetWindowExtEx")
+            check(set_viewport(dc, SIZE[0], SIZE[1], None), "SetViewportExtEx")
+            origin = (CENTRE[0] * value, CENTRE[1] * value)
         elif kind == "align":
             alignment = value
         elif kind == "update":
