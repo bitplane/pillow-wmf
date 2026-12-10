@@ -310,6 +310,33 @@ def test_a_module_may_hold_one_vector_font_per_face(script):
     assert isinstance(face, VectorFontFace) and isinstance(italic, VectorFontFace) and italic.italic
 
 
+def _ink(glyph):
+    width, height = glyph.size
+    left, top = glyph.bearing
+    return {(left + x, top + y) for y in range(height) for x in range(width) if glyph.pixels[y * width + x]}
+
+
+def test_slanted_strokes_turn_through_the_table_trig(fonts):
+    # Native GetPath of an "A" turned 30 degrees at 400 pixels on a page 16
+    # logical units to the pixel: its stroke points from the first, in 28.4.
+    # Accurate trig misses several of them by 1/16 pixel.
+    face = fonts.resolve(Font(height=6400, face_name=b"Pillow WMF Vector Padded"))
+    strike = face.realize(Font(height=6400, escapement=300, orientation=300, face_name=b""), (1 / 16, 1 / 16))
+    points = [point for stroke in strike.strokes(strike.font.glyph(ord("A"))) for point in stroke][:5]
+    offsets = [(x - points[0][0], y - points[0][1]) for x, y in points[1:]]
+    assert offsets == [(-1223, -4465), (2032, -1173), (-497, -1929), (611, -2569)]
+
+
+def test_slanted_bold_strikes_one_pixel_right(fonts):
+    # Off the right angles GDI's second strike lies one device pixel right,
+    # not along the baseline.
+    face = fonts.resolve(Font(height=40, face_name=b"Pillow WMF Vector Padded"))
+    plain = face.realize(Font(height=40, escapement=450, orientation=450, face_name=b""), (1, 1))
+    bold = face.realize(Font(height=40, weight=700, escapement=450, orientation=450, face_name=b""), (1, 1))
+    ink = _ink(plain.glyph("A", 1 << 20))
+    assert _ink(bold.glyph("A", 1 << 20)) == ink | {(x + 1, y) for x, y in ink}
+
+
 def test_realized_metrics(fonts):
     face = fonts.resolve(Font(height=40, face_name=b"Pillow WMF Vector Padded"))
     strike = face.realize(Font(height=40, face_name=b""), (1, 1))

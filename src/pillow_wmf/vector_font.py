@@ -48,11 +48,12 @@ realizes a vector face as follows:
   above it, each scaled and rounded half up.
 * **Turned text.** An escapement equal to the orientation turns the run.
   The placement matrix maps layout offsets (x along the baseline, y down) to
-  device offsets: exact at right angles, otherwise through GDI's
-  single-precision sine and cosine. Away from 0 and 180 degrees the pen
-  advances by each glyph's scaled width truncated to 28.4, not by whole
-  pixels; each glyph origin is the reference point plus the turned pen
-  position, rounded to a whole pixel. Each stroke coordinate sums its
+  device offsets: exact at right angles, otherwise through GDI's table sine
+  and cosine (single-precision ones under GM_ADVANCED). Away from 0 and 180
+  degrees the pen advances by each glyph's scaled width truncated to 28.4,
+  not by whole pixels; each glyph origin is the reference point plus the pen
+  position turned through the escapement's 16.16 sine and cosine, rounded
+  to a whole pixel. Each stroke coordinate sums its
   matrix terms, each truncated toward zero in 28.4. Only a matrix that keeps
   the axes holds points within the placed cell, as upright text does.
 * **GM_ADVANCED.** The run is laid out in logical units: the requested
@@ -119,7 +120,7 @@ realizes a vector face as follows:
   up.
 * **Turned styles.** Italic shears before turning and is not held within the
   cell horizontally. Bold's second strike lies along the baseline in
-  GM_COMPATIBLE and one device pixel right under GM_ADVANCED. A turned run's
+  GM_COMPATIBLE at right angles, and otherwise one device pixel right. A turned run's
   background does not extend for bold ink. Rules are drawn as upright ones,
   through the placement, where the baseline runs along a device axis.
 
@@ -247,6 +248,10 @@ class VectorFontFace(BitmapFontFace):
                 )
                 oriented = (*oriented, tuple(advanced))
             advanced = None
+        elif escapement % 900 and not advanced:
+            # A run turned off the axes draws its strokes through GDI's table
+            # sine and cosine, as glyphs turned apart from it do.
+            matrix = _orientation_matrix(escapement)
         else:
             matrix = _placement(escapement, advanced)
         if oriented is None and matrix is not None and any(decorated) and matrix[0] and matrix[1]:
@@ -648,8 +653,10 @@ class VectorStrike:
                 # from its exact scaled length.
                 unit = float(self.horizontal * 16) if offset != 16 else 16
                 across, down = int(unit * self.matrix[0]), int(unit * self.matrix[1])
-            elif self.matrix is not None and self.transform is None:
-                # A turned GM_COMPATIBLE run draws its second strike along the baseline.
+            elif self.matrix is not None and self.transform is None and not (self.matrix[0] and self.matrix[1]):
+                # A GM_COMPATIBLE run turned by right angles draws its second
+                # strike along the baseline; at other angles it lies one
+                # device pixel right, as for upright text.
                 across, down = int(offset * self.matrix[0]), int(offset * self.matrix[1])
             for stroke in self.strokes(source):
                 for start, end in zip(stroke, stroke[1:], strict=False):
