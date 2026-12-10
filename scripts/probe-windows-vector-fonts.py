@@ -430,6 +430,36 @@ def cases():
             fields = {"height": height, "escapement": escapement, "orientation": escapement, "underline": 1}
             add(f"advanced-underline-escapement-{escapement}-height-{height}", fields, centre, ("advanced", 0))
     add("fine-advanced-underline-escapement-300-height-640", {**slanted, "underline": 1}, fine, ("advanced", 0))
+    # Slanted runs with the reference point moved by 1/16 pixel steps: where
+    # each glyph's pixel changes gives its origin's 28.4 fraction. TA_BASELINE
+    # leaves out the lift to the baseline.
+    sweeps = [
+        ("450-height-1600", {"height": 1600, "escapement": 450, "orientation": 450}, ()),
+        ("450-height-1600-baseline", {"height": 1600, "escapement": 450, "orientation": 450}, (("align", 24),)),
+        ("300-height-2560", {"height": 2560, "escapement": 300, "orientation": 300}, ()),
+        ("450-height-2560", {"height": 2560, "escapement": 450, "orientation": 450}, ()),
+        ("300-height-2560-baseline", {"height": 2560, "escapement": 300, "orientation": 300}, (("align", 24),)),
+    ]
+    for face in LOADED:
+        if "Fixed" in face:
+            sweeps.append(
+                ("fixed-450-height-640", {"height": 640, "escapement": 450, "orientation": 450, "face": face}, ())
+            )
+    for label, fields, extra in sweeps:
+        add(f"fine-sweep-{label}", fields, fine, *extra)
+        for step in range(1, 16):
+            for axis, nudge in (("x", (step, 0)), ("y", (0, step))):
+                add(f"fine-sweep-{label}-{axis}-{step}", fields, fine, *extra, ("nudge", nudge))
+    # The slanted box's ascent and descent parts apart, and its height across sizes.
+    for height in (640, 960, 1280, 1600):
+        for escapement in (300, 450):
+            fields = {"height": height, "escapement": escapement, "orientation": escapement}
+            for align in (8, 24):
+                add(f"fine-box-escapement-{escapement}-height-{height}-align-{align}", fields, fine, ("align", align))
+    for height in range(704, 1600, 64):
+        for escapement in (300, 450):
+            fields = {"height": height, "escapement": escapement, "orientation": escapement}
+            add(f"fine-box-escapement-{escapement}-height-{height}", fields, fine)
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
