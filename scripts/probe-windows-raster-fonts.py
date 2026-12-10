@@ -1,14 +1,15 @@
-"""Measure native selection, metrics and drawing of the controlled raster font.
+"""Measure native selection, metrics and drawing of controlled raster fonts.
 
-Each case creates one LOGFONT on the shared reference surface and records the
-selected face, TEXTMETRIC, character widths, a text extent, the logical
-extent of each prefix of the drawn text and the drawn pixels. A face other than the controlled one is reported, not hidden: some
-cases deliberately ask for TrueType or another charset.
+Each case creates one LOGFONT on the shared reference surface (or selects a
+stock font, or none) and records the selected face, TEXTMETRIC, character
+widths, glyph indices, a text extent, the logical extent of each prefix of
+the drawn text and the drawn pixels. A face other than the requested one is
+reported, not hidden. Font modules native GDI may refuse are loaded one by
+one and their results logged. Metafile cases play generated EMFs and WMFs.
 
 The drawn text holds only characters the raster face draws itself: control
 characters such as DEL are drawn with a system fallback face, through ANSI
-output as well as Unicode. Generated faces (``raster_font.ladder_bytes``)
-show per-strike metrics and weight simulation.
+output as well as Unicode.
 """
 
 import argparse
@@ -17,18 +18,46 @@ from ctypes import wintypes
 from pathlib import Path
 
 from PIL import Image
-from raster_font import FAMILY, FONT_PATH, LADDER_FAMILIES, TALL_FAMILY, ladder_bytes
-from windows_wmf_render import bind, check, private_fonts, reference_surface
+from raster_font import (
+    ABC_FAMILY,
+    BREAK_FAMILY,
+    COLOUR_FAMILY,
+    EGA_FAMILY,
+    FAMILY,
+    FIXED_FAMILY,
+    FONT_PATH,
+    LARGE_FAMILY,
+    MIXED_FAMILY,
+    V1_FAMILY,
+    V1_FIXED_FAMILY,
+    V3_FAMILY,
+    metafile_cases,
+    variant_modules,
+)
+from windows_wmf_render import bind, check, private_fonts, reference_surface, render_emf, render_wmf
 
 SIZE = (640, 240)
 ORIGIN = (16, 24)
 CENTRE = (320, 120)
 TEXT = "AB| \xc0B"
-# Heights chosen so that, together, they split the open penalty bounds most finely.
-PENALTY_LADDER = (-239, -231, -223, -216, -215, -209, -207, -199, -195, -191, -185, -179, -173)
-PENALTY_LEAD = (-159, -153, -131)
-PENALTY_TALL = (-383, -375, -367, -363, -359, -356, -351, -349, -343, -293, -287, -286, 329, 392, 399)
+JUSTIFIED = "A B | B"
+FAMILIES = (
+    FAMILY,
+    FIXED_FAMILY,
+    V3_FAMILY,
+    V1_FAMILY,
+    V1_FIXED_FAMILY,
+    ABC_FAMILY,
+    COLOUR_FAMILY,
+    EGA_FAMILY,
+    LARGE_FAMILY,
+    MIXED_FAMILY,
+    BREAK_FAMILY,
+)
+STOCK_FONTS = (10, 11, 12, 13, 14, 16, 17)
 CHARACTERS = (0x1F, 0x20, 0x41, 0x42, 0x7C, 0x7F, 0xC0)
+INDEXED = "AB|\x7f\xc0 \x01"
+ETO_GLYPH_INDEX, TA_UPDATECP = 0x10, 1
 BYTE = ctypes.c_ubyte
 
 
@@ -89,56 +118,121 @@ class XForm(ctypes.Structure):
 def cases():
     """Name -> (LOGFONT fields, setup steps of (kind, value))."""
     styled = {"height": 14, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1}
-    advances = ("advances", (12, 3, 9, 1, 8, 2))
+    zoom = ("zoom", (3, 2))
     repeat = ("text", "AAAAABBBBB|||||     AB")
-    result = {"height-14": ({"height": 14}, ())}
-    # Heights whose strike choice depends on where the penalties for scaling
-    # six, seven and eight times lie within the bounds the earlier runs left.
+    justified = ("text", JUSTIFIED)
+    result = {}
+
+    def add(name, fields, *setup):
+        result[name.replace("--", "-minus-")] = ({"height": 14, **fields}, setup)
+
+    # Faces in other forms: fixed pitch, FNT versions and flags, resolutions.
+    fixed = {"face": FIXED_FAMILY}
+    for height in (11, 14, 19, -12, 40):
+        add(f"fixed-height-{height}", {**fixed, "height": height})
+    for width in (6, 14, 30):
+        add(f"fixed-width-{width}", {**fixed, "width": width})
+    add("fixed-styled", {**styled, **fixed})
+    add("fixed-bold", {**fixed, "weight": 700})
+    add("fixed-italic", {**fixed, "italic": 1})
+    add("fixed-zoom-3-2", fixed, zoom, repeat)
+    add("fixed-advances", fixed, ("advances", (12, 3, 9, 1, 8, 2)))
+    add("fixed-align-center", fixed, ("align", 6))
+    add("fixed-extra-2", fixed, ("extra", 2))
+    add("fixed-justify-7-3", fixed, ("justify", (7, 3)), justified)
+    for face, key in ((V3_FAMILY, "v3"), (V1_FAMILY, "v1")):
+        add(f"{key}-height-14", {"face": face})
+        add(f"{key}-height-40", {"face": face, "height": 40})
+        add(f"{key}-styled", {**styled, "face": face})
+    add("v1-fixed-height-14", {"face": V1_FIXED_FAMILY})
+    add("abc-height-14", {"face": ABC_FAMILY})
+    add("colour-height-14", {"face": COLOUR_FAMILY})
     for face, key, heights in (
-        (FAMILY, "raster", (-112, -120, -127)),
-        (LADDER_FAMILIES[0], "ladder", PENALTY_LADDER),
-        (LADDER_FAMILIES[1], "lead", PENALTY_LEAD),
-        (TALL_FAMILY, "tall", PENALTY_TALL),
+        (EGA_FAMILY, "ega", (11, 14, 19, -12, 28)),
+        (LARGE_FAMILY, "large", (11, 14, 19, -12, 28)),
+        (MIXED_FAMILY, "mixed", (11, 14, 15, 16, 19, 28, -10, -12)),
     ):
         for height in heights:
-            sign = "" if height > 0 else "minus-"
-            result[f"penalty-{key}-{sign}{abs(height)}"] = ({"face": face, "height": height}, ())
-    # Explicit heights under fractional GM_COMPATIBLE scales, with integral
-    # scales for comparison; repeated glyphs show how advances accumulate.
-    for (numerator, denominator), height in (
-        ((3, 2), 14),
-        ((3, 2), 7),
-        ((3, 2), -12),
-        ((4, 3), 14),
-        ((5, 4), 16),
-        ((2, 3), 21),
-        ((5, 2), 6),
-        ((7, 4), 8),
-        ((1, 2), 28),
-        ((2, 1), 7),
-        ((3, 1), 5),
+            add(f"{key}-height-{height}", {"face": face, "height": height})
+    add("ega-width-8", {"face": EGA_FAMILY, "width": 8})
+    add("ega-zoom-3-2", {"face": EGA_FAMILY}, zoom)
+    add("break-justify-6-2", {"face": BREAK_FAMILY}, ("justify", (6, 2)), ("text", "A|B |B"))
+    add("break-justify-6-1", {"face": BREAK_FAMILY}, ("justify", (6, 1)))
+    # Character extra and justification.
+    for extra in (2, -1, -3):
+        add(f"extra-{extra}", {}, ("extra", extra))
+    add("extra-2-bold", {"weight": 700}, ("extra", 2))
+    add("extra-2-italic", {"italic": 1}, ("extra", 2))
+    add("extra-2-styled", styled, ("extra", 2))
+    add("extra-2-height-40", {"height": 40}, ("extra", 2))
+    for extra, ratio in ((2, (3, 2)), (1, (3, 2)), (3, (2, 3)), (2, (2, 1))):
+        add(f"extra-{extra}-zoom-{ratio[0]}-{ratio[1]}", {}, ("zoom", ratio), ("extra", extra))
+    add("extra-2-advances", {}, ("advances", (12, 3, 9, 1, 8, 2)), ("extra", 2))
+    add("extra-2-align-center", {}, ("align", 6), ("extra", 2))
+    add("extra-2-align-right", {}, ("align", 2), ("extra", 2))
+    add("extra-2-flip-x-center", {}, ("flip", (-1, 1)), ("align", 6), ("extra", 2))
+    add("extra-2-world-2", {}, ("world", (2, 0, 0, 2)), ("extra", 2))
+    for extra, count in ((7, 3), (2, 3), (8, 2), (7, 1), (-4, 3)):
+        add(f"justify-{extra}-{count}", {}, ("justify", (extra, count)), justified)
+    for (extra, count), ratio in (((7, 3), (3, 2)), ((5, 3), (3, 2)), ((7, 3), (2, 3))):
+        add(
+            f"justify-{extra}-{count}-zoom-{ratio[0]}-{ratio[1]}",
+            {},
+            ("zoom", ratio),
+            ("justify", (extra, count)),
+            justified,
+        )
+    add("justify-7-3-bold", {"weight": 700}, ("justify", (7, 3)), justified)
+    add("justify-7-3-align-center", {}, ("align", 6), ("justify", (7, 3)), justified)
+    add("justify-7-3-align-right", {}, ("align", 2), ("justify", (7, 3)), justified)
+    add("justify-5-3-extra-1", {}, ("justify", (5, 3)), ("extra", 1), justified)
+    add("justify-7-3-advances", {}, ("justify", (7, 3)), justified, ("advances", (5, 6, 7, 8, 9, 10, 11)))
+    add("justify-7-3-one-break", {}, ("justify", (7, 3)))
+    add("justify-7-3-world-2", {}, ("world", (2, 0, 0, 2)), ("justify", (7, 3)), justified)
+    # Glyph indices.
+    codes, offsets = (0x41, 0x42, 0x7C, 0x20, 0x41), (0x21, 0x22, 0x5C, 0x00, 0x21)
+    add("glyphs-codes", {}, ("glyphs", codes))
+    add("glyphs-offsets", {}, ("glyphs", offsets))
+    add("glyphs-high", {}, ("glyphs", (0x5F, 0x60, 0x61, 0x100, 0xFFFF)))
+    add("glyphs-low", {}, ("glyphs", (0, 1, 2, 3)))
+    add("glyphs-codes-advances", {}, ("glyphs", codes), ("advances", (12, 3, 9, 1, 8)))
+    add("glyphs-codes-zoom-3-2", {}, zoom, ("glyphs", codes))
+    add("glyphs-offsets-bold-italic", {"weight": 700, "italic": 1}, ("glyphs", offsets))
+    # Aligned, updating and spaced runs under quarter and half turns.
+    for label, matrix in (("turn-a", (0, 1, -1, 0)), ("turn-b", (0, -1, 1, 0)), ("turn-half", (-1, 0, 0, -1))):
+        world = ("world", matrix)
+        for align, key in ((6, "center"), (2, "right"), (8, "bottom"), (24, "baseline"), (30, "center-baseline")):
+            add(f"{label}-align-{key}", {}, world, ("align", align))
+        add(f"{label}-advances", {}, world, ("advances", (12, 3, 9, 1, 8, 2)))
+        add(f"{label}-update", {}, world, ("update", 0))
+        add(f"{label}-update-right", {}, world, ("align", 2), ("update", 0))
+        add(f"{label}-extra-2", {}, world, ("extra", 2))
+        add(f"{label}-justify-7-3", {}, world, ("justify", (7, 3)), justified)
+        add(f"{label}-styled-align-right", styled, world, ("align", 2))
+    add("update", {}, ("update", 0))
+    add("update-zoom-3-2", {}, zoom, ("update", 0))
+    add("update-right", {}, ("align", 2), ("update", 0))
+    add("update-advances", {}, ("advances", (12, 3, 9, 1, 8, 2)), ("update", 0))
+    # Turns with a non-uniform scale, and an upright one for comparison.
+    for matrix in (
+        (0, 2, -1, 0),
+        (0, 1, -2, 0),
+        (0, -2, 1, 0),
+        (-2, 0, 0, -1),
+        (-1, 0, 0, -3),
+        (0, 3, -2, 0),
+        (2, 0, 0, 1),
     ):
-        zoom = ("zoom", (numerator, denominator))
-        name = f"zoom-{numerator}-{denominator}-height-{height}".replace("--", "-minus-")
-        result[name] = ({"height": height}, (zoom,))
-        result[f"{name}-repeat"] = ({"height": height}, (zoom, repeat))
-    result["zoom-3-2-height-14-width-6"] = ({"height": 14, "width": 6}, (("zoom", (3, 2)), repeat))
-    result["zoom-3-2-height-14-styled"] = (styled, (("zoom", (3, 2)),))
-    result["zoom-3-2-height-14-advances"] = ({"height": 14}, (("zoom", (3, 2)), advances))
-    # Centred and right-aligned runs of even and odd widths on a horizontally
-    # reflected page.
-    flip = ("flip", (-1, 1))
-    for align, label in ((6, "center"), (2, "right")):
-        for text in ("AB", "AB|"):
-            result[f"flip-x-align-{label}-{text.replace('|', 'bar')}"] = (
-                {"height": 14},
-                (flip, ("align", align), ("text", text)),
-            )
-        result[f"flip-x-align-{label}-italic"] = ({"height": 14, "italic": 1}, (flip, ("align", align)))
-        result[f"flip-x-align-{label}-bold"] = ({"height": 14, "weight": 700}, (flip, ("align", align)))
-        result[f"flip-x-align-{label}-styled"] = (styled, (flip, ("align", align)))
-        result[f"flip-xy-align-{label}"] = ({"height": 14}, (("flip", (-1, -1)), ("align", align)))
-        result[f"align-{label}-italic"] = ({"height": 14, "italic": 1}, (("align", align),))
+        add("scaled-" + "-".join(str(v).replace("-", "minus") for v in matrix), {}, ("world", matrix))
+    add("scaled-0-2-minus1-0-styled", styled, ("world", (0, 2, -1, 0)))
+    # Stock fonts as selected, and as fonts created from their LOGFONTs.
+    for index in STOCK_FONTS:
+        add(f"stock-{index}", {}, ("stock", index))
+        add(f"stock-{index}-copy", {}, ("copy", index))
+        add(f"stock-{index}-zoom-2-1", {}, ("zoom", (2, 1)), ("stock", index))
+        add(f"stock-{index}-copy-zoom-2-1", {}, ("zoom", (2, 1)), ("copy", index))
+    add("nofont", {}, ("nofont", 0))
+    add("nofont-zoom-2-1", {}, ("zoom", (2, 1)), ("nofont", 0))
     return result
 
 
@@ -152,17 +246,53 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    ladder = args.output / "ladder.fon"
-    ladder.write_bytes(ladder_bytes())
-    with private_fonts([FONT_PATH, ladder]):
+    modules = []
+    for name, data in variant_modules().items():
+        path = args.output / name
+        path.write_bytes(data)
+        modules.append(path)
+    with private_fonts([FONT_PATH]), optional_fonts(modules):
         with reference_surface(*SIZE) as (gdi, dc, _):
-            enumerate_strikes(gdi, dc)
+            for family in FAMILIES:
+                enumerate_strikes(gdi, dc, family)
         for name, (fields, setup) in cases().items():
             with reference_surface(*SIZE) as (gdi, dc, bits):
                 measure(gdi, dc, bits, name, fields, setup, args.output)
+        for name, (kind, data) in metafile_cases().items():
+            image = (render_emf if kind == "emf" else render_wmf)(data, *SIZE)
+            image.save(args.output / f"{name}.png")
+            dark = image.convert("L").point(lambda v: 255 if v < 128 else 0)
+            background = image.convert("L").point(lambda v: 255 if v < 250 else 0)
+            print(f"{name}: {kind} ink={dark.getbbox()} cells={background.getbbox()}", flush=True)
 
 
-def enumerate_strikes(gdi, dc):
+class optional_fonts:
+    """Add font modules privately, logging each result instead of failing."""
+
+    def __init__(self, paths):
+        self.paths = paths
+        gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+        self.add = bind(gdi, "AddFontResourceExW", ctypes.c_int, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
+        self.remove = bind(
+            gdi, "RemoveFontResourceExW", wintypes.BOOL, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p
+        )
+        self.loaded = []
+
+    def __enter__(self):
+        for path in self.paths:
+            path = str(path.resolve())
+            count = self.add(path, 0x10, None)  # FR_PRIVATE
+            print(f"module {Path(path).name}: fonts={count} error={ctypes.get_last_error() if not count else 0}")
+            if count:
+                self.loaded.append(path)
+        return self
+
+    def __exit__(self, *exc):
+        for path in reversed(self.loaded):
+            self.remove(path, 0x10, None)
+
+
+def enumerate_strikes(gdi, dc, family):
     ptr = ctypes.c_void_p
     callback_type = ctypes.WINFUNCTYPE(
         ctypes.c_int, ctypes.POINTER(LogFont), ctypes.POINTER(TextMetric), wintypes.DWORD, ctypes.c_ssize_t
@@ -181,7 +311,7 @@ def enumerate_strikes(gdi, dc):
         )
         return 1
 
-    request = LogFont(charset=1, face=FAMILY)
+    request = LogFont(charset=1, face=family)
     enum(dc, ctypes.byref(request), callback, None, 0)
 
 
@@ -191,12 +321,16 @@ def measure(gdi, dc, bits, name, fields, setup, output):
     create_font = bind(gdi, "CreateFontIndirectW", ptr, ctypes.POINTER(LogFont))
     select = bind(gdi, "SelectObject", ptr, ptr, ptr)
     delete_object = bind(gdi, "DeleteObject", wintypes.BOOL, ptr)
+    stock_object = bind(gdi, "GetStockObject", ptr, integer)
+    get_object = bind(gdi, "GetObjectW", integer, ptr, integer, ptr)
     face = bind(gdi, "GetTextFaceW", integer, ptr, integer, ctypes.c_wchar_p)
     metrics = bind(gdi, "GetTextMetricsW", wintypes.BOOL, ptr, ctypes.POINTER(TextMetric))
     char_width = bind(gdi, "GetCharWidth32W", wintypes.BOOL, ptr, wintypes.UINT, wintypes.UINT, ctypes.POINTER(integer))
+    glyph_indices = bind(gdi, "GetGlyphIndicesW", wintypes.DWORD, ptr, ctypes.c_wchar_p, integer, ptr, wintypes.DWORD)
     extent = bind(
         gdi, "GetTextExtentPoint32W", wintypes.BOOL, ptr, ctypes.c_wchar_p, integer, ctypes.POINTER(wintypes.SIZE)
     )
+    extent_i = bind(gdi, "GetTextExtentPointI", wintypes.BOOL, ptr, ptr, integer, ctypes.POINTER(wintypes.SIZE))
     extent_ex = bind(
         gdi,
         "GetTextExtentExPointW",
@@ -230,9 +364,19 @@ def measure(gdi, dc, bits, name, fields, setup, output):
     )
     set_viewport_origin = bind(gdi, "SetViewportOrgEx", wintypes.BOOL, ptr, integer, integer, ptr)
     set_text_align = bind(gdi, "SetTextAlign", wintypes.UINT, ptr, wintypes.UINT)
+    character_extra = bind(gdi, "SetTextCharacterExtra", integer, ptr, integer)
+    justification = bind(gdi, "SetTextJustification", wintypes.BOOL, ptr, integer, integer)
+    move_to = bind(gdi, "MoveToEx", wintypes.BOOL, ptr, integer, integer, ptr)
+    current_position = bind(gdi, "GetCurrentPositionEx", wintypes.BOOL, ptr, ctypes.POINTER(wintypes.POINT))
     origin = ORIGIN
     advances = None
     text = TEXT
+    indices = None
+    alignment = 0
+    update = False
+    stock = copy = None
+    no_font = False
+    spacing = []
     for kind, value in setup:
         if kind == "zoom":
             # Logical units are scaled about the origin; the text origin stays put on the device.
@@ -255,18 +399,52 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             check(set_viewport_origin(dc, SIZE[0] if sx < 0 else 0, SIZE[1] if sy < 0 else 0, None), "SetViewportOrgEx")
             origin = CENTRE
         elif kind == "align":
-            set_text_align(dc, value)
+            alignment = value
             origin = CENTRE
         elif kind == "advances":
             advances = value
         elif kind == "text":
             text = value
-    request = LogFont(weight=400, face=FAMILY)
-    for field, setting in fields.items():
-        setattr(request, field, setting)
-    font = check(create_font(ctypes.byref(request)), "CreateFontIndirectW")
-    previous = check(select(dc, font), "SelectObject")
+        elif kind == "glyphs":
+            indices = value
+        elif kind == "update":
+            update = True
+        elif kind == "stock":
+            stock = value
+        elif kind == "copy":
+            copy = value
+        elif kind == "nofont":
+            no_font = True
+        else:
+            spacing.append((kind, value))
+    font = None
+    logfont = ""
+    if stock is not None or copy is not None:
+        handle = check(stock_object(stock if stock is not None else copy), "GetStockObject")
+        request = LogFont()
+        check(get_object(handle, ctypes.sizeof(request), ctypes.byref(request)), "GetObjectW")
+        logfont = " logfont=" + " ".join(f"{field}={getattr(request, field)!r}" for field, _ in LogFont._fields_)
+        if stock is not None:
+            check(select(dc, handle), "SelectObject")
+        else:
+            font = check(create_font(ctypes.byref(request)), "CreateFontIndirectW")
+    elif not no_font:
+        request = LogFont(weight=400, face=FAMILY)
+        for field, setting in fields.items():
+            setattr(request, field, setting)
+        font = check(create_font(ctypes.byref(request)), "CreateFontIndirectW")
+    previous = check(select(dc, font), "SelectObject") if font else None
     try:
+        # Spacing applies to the selected font's DC state, as metafiles record it.
+        for kind, value in spacing:
+            if kind == "extra":
+                character_extra(dc, value)
+            else:
+                check(justification(dc, *value), "SetTextJustification")
+        if alignment or update:
+            set_text_align(dc, alignment | (TA_UPDATECP if update else 0))
+        if update:
+            check(move_to(dc, *origin, None), "MoveToEx")
         selected = ctypes.create_unicode_buffer(64)
         check(face(dc, len(selected), selected), "GetTextFaceW")
         metric = TextMetric()
@@ -276,33 +454,55 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             width = integer()
             check(char_width(dc, code, code, ctypes.byref(width)), "GetCharWidth32W")
             widths.append(width.value)
+        glyphs = (wintypes.WORD * len(INDEXED))()
+        mapped = glyph_indices(dc, INDEXED, len(INDEXED), glyphs, 0)
         size = wintypes.SIZE()
         check(extent(dc, "AB|", 3, ctypes.byref(size)), "GetTextExtentPoint32W")
         # Logical extents of each prefix of the drawn text.
         partial = (integer * len(text))()
         whole = wintypes.SIZE()
         check(extent_ex(dc, text, len(text), 0, None, partial, ctypes.byref(whole)), "GetTextExtentExPointW")
+        drawn = text
+        options = 0
+        indexed = ""
+        if indices is not None:
+            drawn = "".join(map(chr, indices))
+            options = ETO_GLYPH_INDEX
+            words = (wintypes.WORD * len(indices))(*indices)
+            indexed_size = wintypes.SIZE()
+            ok = extent_i(dc, words, len(indices), ctypes.byref(indexed_size))
+            indexed = f" extent_i={(ok, indexed_size.cx, indexed_size.cy)}"
         set_bk_color(dc, 0xC0C0C0)
-        if advances:
-            spacing = (integer * len(text))(*advances)
-            check(ext_text_out(dc, *origin, 0, None, text, len(text), spacing), "ExtTextOutW")
-        else:
-            check(text_out(dc, *origin, text, len(text)), "TextOutW")
+        for _ in range(2 if update else 1):
+            if advances or options:
+                spaced = (integer * len(drawn))(*advances) if advances else None
+                check(ext_text_out(dc, *origin, options, None, drawn, len(drawn), spaced), "ExtTextOutW")
+            else:
+                check(text_out(dc, *origin, drawn, len(drawn)), "TextOutW")
+        position = ""
+        if update:
+            point = wintypes.POINT()
+            check(current_position(dc, ctypes.byref(point)), "GetCurrentPositionEx")
+            position = f" position={(point.x, point.y)}"
         image = capture(bits, *SIZE)
         image.save(output / f"{name}.png")
         dark = image.convert("L").point(lambda v: 255 if v < 128 else 0)
         background = image.convert("L").point(lambda v: 255 if v < 250 else 0)
-        substituted = "" if selected.value == fields.get("face", FAMILY) else " SUBSTITUTED"
+        expected = None if stock is not None or copy is not None or no_font else fields.get("face", FAMILY)
+        substituted = "" if expected in (None, selected.value) else " SUBSTITUTED"
         print(
             f"{name}: face={selected.value!r}{substituted} {metric.describe()}"
             f" widths={dict(zip((f'{c:02X}' for c in CHARACTERS), widths, strict=True))}"
-            f" extent={(size.cx, size.cy)} text={text!r} partial={list(partial)}"
+            f" indices={mapped}:{list(glyphs)} extent={(size.cx, size.cy)} text={drawn!r}"
+            f" partial={list(partial)}{indexed}{position}{logfont}"
             f" ink={dark.getbbox()} cells={background.getbbox()}",
             flush=True,
         )
     finally:
-        select(dc, previous)
-        delete_object(font)
+        if previous:
+            select(dc, previous)
+        if font:
+            delete_object(font)
 
 
 if __name__ == "__main__":

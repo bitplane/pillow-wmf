@@ -24,6 +24,18 @@ LADDER_FAMILIES = ("Pillow WMF Raster Ladder", "Pillow WMF Raster Ladder Lead")
 TALL_FAMILY, LIGHT_FAMILY = "Pillow WMF Raster Tall", "Pillow WMF Raster Light"
 LADDER_HEIGHTS, TALL_HEIGHTS = range(8, 33), range(33, 65)
 LIGHT_WEIGHT = 300
+# Probe-only faces with the controlled strikes in other forms: fixed pitch,
+# version 3.0 and 1.0 resources, ABC-spaced and colour version 3.0 flags,
+# other device resolutions, two strikes of one cell height, and another
+# break character.
+FIXED_FAMILY = "Pillow WMF Raster Fixed"
+V3_FAMILY = "Pillow WMF Raster V3"
+V1_FAMILY, V1_FIXED_FAMILY = "Pillow WMF Raster V1", "Pillow WMF Raster V1 Fixed"
+ABC_FAMILY, COLOUR_FAMILY = "Pillow WMF Raster ABC", "Pillow WMF Raster Colour"
+EGA_FAMILY, LARGE_FAMILY = "Pillow WMF Raster EGA", "Pillow WMF Raster Large"
+MIXED_FAMILY, BREAK_FAMILY = "Pillow WMF Raster Mixed", "Pillow WMF Raster Break"
+FIXED_PITCH_FAMILY = 0x30  # FF_MODERN with the variable-pitch bit clear.
+DFF_ABCPROPORTIONAL, DFF_16COLOR = 0x08, 0x20
 
 
 def ladder_strikes(family):
@@ -65,6 +77,13 @@ def strike_glyphs(height, ascent, leading):
     return {code: glyphs.get(code, default) for code in range(FIRST, LAST + 1)}
 
 
+def fixed_glyphs(height, ascent, leading):
+    """The strike's glyphs padded or cut to one width, that of ``A``."""
+    glyphs = strike_glyphs(height, ascent, leading)
+    width = len(glyphs[ord("A")][0])
+    return {code: [row[:width].ljust(width, ".") for row in rows] for code, rows in glyphs.items()}
+
+
 def fnt_bytes(
     glyphs,
     *,
@@ -84,10 +103,17 @@ def fnt_bytes(
     default=DEFAULT,
     break_char=0x20,
     resolution=RESOLUTION,
+    horizontal_resolution=None,
     copyright=b"CC0 1.0 test geometry",
     flags=None,
 ):
-    """A version 2.0 or 3.0 FNT resource from byte code -> '#'/'.' rows."""
+    """A version 2.0 or 3.0 FNT resource from byte code -> '#'/'.' rows.
+
+    ``resolution`` is the vertical one, and the horizontal one unless given.
+    Version 3.0 entries carry ABC spaces (none before or after the glyph)
+    when ``flags`` asks for ABC spacing.
+    """
+    horizontal_resolution = resolution if horizontal_resolution is None else horizontal_resolution
     rows = [glyphs[code] for code in range(first, last + 1)]
     height = len(rows[0])
     widths = [len(glyph[0]) if glyph else 0 for glyph in rows]
@@ -96,8 +122,9 @@ def fnt_bytes(
     absolute_space = (height + 3) // 4
     # Characters, the absolute space and a sentinel, as Windows' tools write them.
     table_entries = len(rows) + 2
+    abc = version == 0x300 and flags is not None and flags & 0x0C
     table = 148 if version == 0x300 else 118
-    entry = 6 if version == 0x300 else 4
+    entry = 18 if abc else 6 if version == 0x300 else 4
     bits = table + table_entries * entry
     columns = [(width + 7) // 8 for width in (*widths, absolute_space)]
     face_offset = bits + sum(columns) * height
@@ -112,7 +139,7 @@ def fnt_bytes(
         0,
         points,
         resolution,
-        resolution,
+        horizontal_resolution,
         ascent,
         internal_leading,
         external_leading,
@@ -146,7 +173,10 @@ def fnt_bytes(
         offset += count * height
     offsets.append(offset)
     layout = "<HI" if version == 0x300 else "<HH"
-    entries = b"".join(pack(layout, width, at) for width, at in zip((*widths, absolute_space, 0), offsets, strict=True))
+    entries = b"".join(
+        pack(layout, width, at) + (pack("<iii", 0, width << 16, 0) if abc else b"")
+        for width, at in zip((*widths, absolute_space, 0), offsets, strict=True)
+    )
     data = bytearray()
     for glyph, width in zip((*rows, ["." * absolute_space] * height), (*widths, absolute_space), strict=True):
         for column in range((width + 7) // 8):
@@ -154,6 +184,63 @@ def fnt_bytes(
                 strip = row[column * 8 : column * 8 + 8].ljust(8, ".")
                 data.append(int(strip.replace("#", "1").replace(".", "0"), 2))
     return header + entries + bytes(data) + face.encode("latin-1") + b"\0"
+
+
+def fnt_v1_bytes(glyphs, *, face, ascent, internal_leading, pitch_and_family=0x21):
+    """A version 1.0 raster FNT resource: one row-major bitmap of every glyph.
+
+    A proportional font's table holds the bit offset of each glyph in a row,
+    with a final empty glyph and the end of the row.
+    """
+    rows = [glyphs[code] for code in range(FIRST, LAST + 1)]
+    height = len(rows[0])
+    widths = [len(glyph[0]) for glyph in rows]
+    fixed = not pitch_and_family & 1
+    offsets = [0]
+    for width in (*widths, 0):
+        offsets.append(offsets[-1] + width)
+    width_bytes = (offsets[-1] + 15) // 16 * 2
+    table = b"" if fixed else pack(f"<{len(offsets)}H", *offsets)
+    bits = 117 + len(table)
+    face_offset = bits + width_bytes * height
+    points = ((height - internal_leading) * 72 + RESOLUTION // 2) // RESOLUTION
+    header = pack(
+        "<HI60sHHHHHHHBBBHBHHBHHBBBBHIIII",
+        0x100,
+        face_offset + len(face) + 1,
+        b"CC0 1.0 test geometry",
+        0,
+        points,
+        RESOLUTION,
+        RESOLUTION,
+        ascent,
+        internal_leading,
+        0,
+        0,
+        0,
+        0,
+        400,
+        0,
+        widths[0] if fixed else 0,
+        height,
+        pitch_and_family,
+        round(sum(widths) / len(widths)),
+        max(widths),
+        FIRST,
+        LAST,
+        DEFAULT - FIRST,
+        0x20 - FIRST,
+        width_bytes,
+        0,
+        face_offset,
+        0,
+        bits,
+    )
+    bitmap = bytearray()
+    for y in range(height):
+        line = "".join(glyph[y] for glyph in rows).ljust(width_bytes * 8, ".")
+        bitmap += bytes(int(line[i : i + 8].replace("#", "1").replace(".", "0"), 2) for i in range(0, len(line), 8))
+    return header + table + bytes(bitmap) + face.encode("latin-1") + b"\0"
 
 
 def fon_bytes(fonts, *, module=FAMILY):
@@ -275,9 +362,153 @@ def ladder_bytes():
     )
 
 
+def variant_modules():
+    """Probe-only font modules by file name; formats native GDI may refuse stand alone."""
+
+    def strikes(family, glyphs=strike_glyphs, **options):
+        return [
+            fnt_bytes(glyphs(height, ascent, leading), face=family, ascent=ascent, internal_leading=leading, **options)
+            for height, ascent, leading in STRIKES
+        ]
+
+    def v1(family, glyphs, pitch_and_family):
+        return fon_bytes(
+            [
+                fnt_v1_bytes(
+                    glyphs(height, ascent, leading),
+                    face=family,
+                    ascent=ascent,
+                    internal_leading=leading,
+                    pitch_and_family=pitch_and_family,
+                )
+                for height, ascent, leading in STRIKES
+            ],
+            module=family,
+        )
+
+    mixed = [
+        fnt_bytes(strike_glyphs(14, 11, 2), face=MIXED_FAMILY, ascent=11, internal_leading=2),
+        fnt_bytes(
+            strike_glyphs(14, 12, 4),
+            face=MIXED_FAMILY,
+            ascent=12,
+            internal_leading=4,
+            resolution=72,
+            horizontal_resolution=96,
+        ),
+        fnt_bytes(
+            strike_glyphs(19, 15, 3),
+            face=MIXED_FAMILY,
+            ascent=15,
+            internal_leading=3,
+            resolution=72,
+            horizontal_resolution=96,
+        ),
+        fnt_bytes(
+            strike_glyphs(11, 9, 2),
+            face=MIXED_FAMILY,
+            ascent=9,
+            internal_leading=2,
+            resolution=120,
+            horizontal_resolution=120,
+        ),
+    ]
+    return {
+        "variants.fon": fon_bytes(
+            strikes(FIXED_FAMILY, fixed_glyphs, pitch_and_family=FIXED_PITCH_FAMILY)
+            + strikes(V3_FAMILY, version=0x300)
+            + strikes(EGA_FAMILY, resolution=72, horizontal_resolution=96)
+            + strikes(LARGE_FAMILY, resolution=120, horizontal_resolution=120)
+            + strikes(BREAK_FAMILY, break_char=ord("|")),
+            module=FIXED_FAMILY,
+        ),
+        "mixed.fon": fon_bytes(mixed, module=MIXED_FAMILY),
+        "v1.fon": v1(V1_FAMILY, strike_glyphs, 0x21),
+        "v1fixed.fon": v1(V1_FIXED_FAMILY, fixed_glyphs, FIXED_PITCH_FAMILY),
+        "abc.fon": fon_bytes(strikes(ABC_FAMILY, version=0x300, flags=0x10 | DFF_ABCPROPORTIONAL), module=ABC_FAMILY),
+        "colour.fon": fon_bytes(strikes(COLOUR_FAMILY, version=0x300, flags=DFF_16COLOR | 0x02), module=COLOUR_FAMILY),
+    }
+
+
 def main():
     FONT_PATH.write_bytes(font_bytes())
 
 
 if __name__ == "__main__":
     main()
+
+
+# Scales a GM_COMPATIBLE EMF text record carries, and the playback canvas.
+RECORDED_SCALES = (100 * 271 / 1024, 100 * 203 / 768)
+METAFILE_SIZE, METAFILE_ORIGIN = (640, 240), (16, 24)
+METAFILE_TEXT = "AB| \xc0B"
+
+
+def emf_text_bytes(font=None, *, scales=RECORDED_SCALES, mode=1, stock=None):
+    """An EMF drawing the probe text at (16, 24) on a 640x240 frame.
+
+    ``font`` holds LOGFONT fields for the controlled face; ``stock`` selects
+    a stock object instead; neither leaves the playback DC's font.
+    """
+    from pillow_wmf.emf import Metafile, fixed, text, variable
+    from pillow_wmf.emf.objects import LogFont
+    from pillow_wmf.emf.recorder import FONT_EXTENSION
+    from pillow_wmf.mapping import REFERENCE_DEVICE
+
+    (pixels_x, pixels_y), (mm_x, mm_y) = REFERENCE_DEVICE.pixels, REFERENCE_DEVICE.millimetres
+    width, height = METAFILE_SIZE
+    frame = (0, 0, round(width * mm_x * 100 / pixels_x), round(height * mm_y * 100 / pixels_y))
+    records = [fixed.SetBkColor(0xC0C0C0)]
+    if font is not None:
+        fields = {"weight": 400, **font}
+        face = fields.pop("face", FAMILY).encode("utf-16-le").ljust(64, b"\0")
+        records += [variable.ExtCreateFontIndirectW(1, LogFont(**fields, face_name=face), FONT_EXTENSION)]
+        records += [fixed.SelectObject(1)]
+    elif stock is not None:
+        records += [fixed.SelectObject(0x80000000 | stock)]
+    data = METAFILE_TEXT.encode("utf-16-le")
+    start = 8 + 52 + 16
+    blob = data + bytes(-len(data) % 4)
+    x, y = METAFILE_ORIGIN
+    records += [
+        text.ExtTextOutW((0, 0, -1, -1), mode, *scales, x, y, len(data) // 2, start, 0, (0, 0, -1, -1), 0, blob)
+    ]
+    return Metafile.build(records, frame=frame, bounds=(0, 0, width - 1, height - 1)).to_bytes()
+
+
+def wmf_text_bytes():
+    """A WMF drawing the probe text at (16, 24) with the playback DC's font."""
+    from pillow_wmf import Recorder
+
+    recorder = Recorder()
+    recorder.set_background_color(0xC0C0C0)
+    recorder.text_out(*METAFILE_ORIGIN, METAFILE_TEXT.encode("cp1252"))
+    return recorder.to_bytes()
+
+
+def metafile_cases():
+    """Name -> (kind, bytes) of the EMF and WMF probe cases."""
+    ex, ey = RECORDED_SCALES
+    even = (ex, ex)
+    cases = {
+        "emf-scales-even": emf_text_bytes({"height": 14}, scales=even),
+        "emf-scales-recorded": emf_text_bytes({"height": 14}),
+        "emf-scales-zero": emf_text_bytes({"height": 14}, scales=(0.0, 0.0)),
+        "emf-scales-tall": emf_text_bytes({"height": 14}, scales=(ex, 2 * ex)),
+        "emf-scales-wide": emf_text_bytes({"height": 14}, scales=(2 * ex, ex)),
+        "emf-scales-three-halves": emf_text_bytes({"height": 14}, scales=(ex, 1.5 * ex)),
+        "emf-scales-two-thirds": emf_text_bytes({"height": 14}, scales=(1.5 * ex, ex)),
+        "emf-scales-tall-width-6": emf_text_bytes({"height": 14, "width": 6}, scales=(ex, 2 * ex)),
+        "emf-scales-wide-width-6": emf_text_bytes({"height": 14, "width": 6}, scales=(2 * ex, ex)),
+        "emf-scales-recorded-width-6": emf_text_bytes({"height": 14, "width": 6}),
+        "emf-scales-tall-styled": emf_text_bytes(
+            {"height": 14, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1}, scales=(ex, 2 * ex)
+        ),
+        "emf-scales-tall-advanced": emf_text_bytes({"height": 14}, scales=(ex, 2 * ex), mode=2),
+        "emf-nofont": emf_text_bytes(),
+        "emf-stock-13": emf_text_bytes(stock=13),
+        "emf-stock-17": emf_text_bytes(stock=17),
+    }
+    result = {name: ("emf", data) for name, data in cases.items()}
+    result["wmf-nofont"] = ("wmf", wmf_text_bytes())
+    return result
