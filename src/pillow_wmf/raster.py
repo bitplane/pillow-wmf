@@ -134,17 +134,25 @@ class ParallelogramTransfer:
     blend: object = None
 
 
-# The stock fonts' logical fonts on a 96 DPI display. Most name raster
-# faces; text with them is font-limited like any face the collection lacks.
+@dataclass(frozen=True)
+class StockFont(FontRequest):
+    """A stock font: GDI realizes it at its height in device pixels, whatever the mapping."""
+
+
+# The stock fonts' logical fonts on a 96 DPI display. Most name raster faces
+# at PROOF_QUALITY; text with them is font-limited like any face the
+# collection lacks. DEFAULT_GUI_FONT is an ordinary logical font.
 STOCK_FONTS = {
-    10: FontRequest(height=12, width=8, weight=400, charset=255, pitch_and_family=0x31, face_name="Terminal"),
-    11: FontRequest(height=12, width=9, weight=400, pitch_and_family=0x31, face_name="Courier"),
-    12: FontRequest(height=12, width=9, weight=400, pitch_and_family=0x22, face_name="MS Sans Serif"),
-    13: FontRequest(height=16, width=7, weight=700, pitch_and_family=0x22, face_name="System"),
-    14: FontRequest(height=16, width=7, weight=700, pitch_and_family=0x22, face_name="System"),
-    16: FontRequest(height=15, width=8, weight=400, pitch_and_family=0x31, face_name="Fixedsys"),
+    10: StockFont(height=12, width=8, weight=400, charset=255, quality=2, pitch_and_family=0x31, face_name="Terminal"),
+    11: StockFont(height=12, width=9, weight=400, quality=2, pitch_and_family=0x01, face_name="Courier"),
+    12: StockFont(height=12, width=9, weight=400, quality=2, pitch_and_family=0x02, face_name="MS Sans Serif"),
+    13: StockFont(height=16, width=7, weight=700, quality=2, pitch_and_family=0x22, face_name="System"),
+    14: StockFont(height=16, width=7, weight=700, quality=2, pitch_and_family=0x22, face_name="System"),
+    16: StockFont(height=15, width=8, weight=400, quality=2, pitch_and_family=0x31, face_name="Fixedsys"),
     17: FontRequest(height=-11, weight=400, face_name="MS Shell Dlg"),
 }
+# A DC starts with the System font.
+DEFAULT_FONT = STOCK_FONTS[13]
 
 
 # A preparation for a call that fails natively without effect.
@@ -1989,7 +1997,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                 rectangle = rectangle[0] + 1, rectangle[1], rectangle[2] + 1, rectangle[3]
         if not args["text"]:
             return TextLayout(), rectangle
-        request = self._state.text_state.font or self.fonts.default_font
+        request = self._current_font()
         face = self.fonts.resolve(request)
         # Quarter turns of a raster run, zero for a reflected compatible page;
         # None draws it as mapped.
@@ -2007,9 +2015,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         if isinstance(face, BitmapFontFace):
             # Raster text is never rotated by escapement or orientation.
             request = replace(request, escapement=0, orientation=0)
-            text_state = self._state.text_state
-            if text_state.character_extra or text_state.justification[0]:
-                raise UnsupportedOperation("Raster font with character or justification spacing")
         if sx * sy < 0:
             request = replace(request, escapement=-request.escapement)
         # Mapper flags constrain physical-font selection, not drawing with an
@@ -2052,19 +2057,62 @@ class RasterContext(ExecutionContext[DrawingState]):
             decoded = self.fonts.decode_run(request, face, data) if glyph_indices is None else None
         characters = decoded.text if decoded is not None else None
         if turns:
-            if alignment & (1 | 6 | 24) or advances or vertical_advances:
-                raise UnsupportedOperation("Aligned, updating or spaced raster text under a turned transform")
-            layout = self._turned_raster_text(request, face, data, decoded, origin, turns)
-            return layout, rectangle
-        if self._general_text(request):
+            if vertical_advances:
+                raise UnsupportedOperation("Paired advances with raster text under a turned transform")
+            layout = self._turned_raster_text(
+                request, face, data, decoded, glyph_indices, origin, turns, alignment, advances
+            )
+        elif self._general_text(request):
             layout = self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
             )
             return layout, rectangle
+        else:
+            layout = self._upright_text(
+                request,
+                face,
+                data,
+                decoded,
+                glyph_indices,
+                origin,
+                alignment,
+                advances,
+                vertical_advances,
+                turns,
+                precise_origin,
+            )
+        if layout.position is not None:
+            layout = replace(
+                layout,
+                position=self.mapping.advance_logical_position(self._state.position, origin, layout.position),
+                fixed_position=tuple(
+                    start + math.floor((end - pixel) * 16)
+                    for start, end, pixel in zip(fixed_origin, layout.position, origin, strict=True)
+                ),
+            )
+        return layout, rectangle
+
+    def _upright_text(
+        self,
+        request,
+        face,
+        data,
+        decoded,
+        glyph_indices,
+        origin,
+        alignment,
+        advances,
+        vertical_advances,
+        turns,
+        precise_origin,
+    ):
+        """Lay out a run as mapped: no turn, or upright on a reflected page (``turns`` zero)."""
+        sx, sy = self.mapping.linear_scale
+        characters = decoded.text if decoded is not None else None
         font = self.fonts.layout_font(
             request,
             face,
-            (abs(sx), abs(sy)),
+            (1, 1) if isinstance(request, StockFont) else (abs(sx), abs(sy)),
             characters=characters,
             advanced=self.mapping.graphics_mode == GM_ADVANCED,
             aspect=self._font_aspect(),
@@ -2088,8 +2136,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             vertical_advances=vertical_advances,
             vertical_scale=abs(sy),
             mirrored_layout=self.mapping.rtl,
-            # An upright raster run on a horizontally reflected page.
-            reflected=turns == 0 and sx < 0,
+            # An upright raster run on a horizontally reflected page centres
+            # an odd width with its extra pixel after the reference point.
+            extra_pixel_after=turns == 0 and sx < 0,
             precise_origin=precise_origin,
             device_run=self.mapping.graphics_mode == GM_ADVANCED and self._font_xform is None and abs(sx) != abs(sy),
             measured=self._measuring,
@@ -2097,39 +2146,44 @@ class RasterContext(ExecutionContext[DrawingState]):
         if turns == 0:
             # A reflected page draws raster text upright, but its cell as a turned run's.
             layout = transformed_run(layout, font.primary.bold, 0, *origin)
-        if layout.position is not None:
-            layout = replace(
-                layout,
-                position=self.mapping.advance_logical_position(self._state.position, origin, layout.position),
-                fixed_position=tuple(
-                    start + math.floor((end - pixel) * 16)
-                    for start, end, pixel in zip(fixed_origin, layout.position, origin, strict=True)
-                ),
-            )
-        return layout, rectangle
+        return layout
 
-    def _turned_raster_text(self, request, face, data, decoded, origin, turns):
+    def _turned_raster_text(self, request, face, data, decoded, glyph_indices, origin, turns, alignment, advances):
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""
         m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
         scale = (abs(m11 or m12), abs(m21 or m22))
         characters = decoded.text if decoded is not None else None
         font = self.fonts.layout_font(
-            request, face, scale, characters=characters, advanced=True, aspect=self._font_aspect()
+            request,
+            face,
+            (1, 1) if isinstance(request, StockFont) else scale,
+            characters=characters,
+            advanced=True,
+            aspect=self._font_aspect(),
         )
         layout = layout_text(
             font,
             data,
             *origin,
-            0,
-            (),
+            alignment,
+            advances,
             opaque=self._state.background_mode == OPAQUE,
             max_pixels=self.max_bitmap_pixels,
             scale=scale[0],
+            extra=self._state.text_state.character_extra,
+            justification=self._state.text_state.justification,
             characters=characters,
             byte_lengths=decoded.byte_lengths if decoded is not None else (),
             byte_indexed_advances=decoded.byte_indexed_advances if decoded is not None else True,
+            glyph_indices=glyph_indices,
+            # So does a run turned to read down the device.
+            extra_pixel_after=turns == 3,
         )
         return transformed_run(layout, font.primary.bold, turns, *origin)
+
+    def _current_font(self):
+        """The selected font; a collection's configured default, or System, stands in for none."""
+        return self._state.text_state.font or self.fonts.default_font or DEFAULT_FONT
 
     def _linear_transform(self):
         """The world-to-device linear part (m11, m12, m21, m22), page scaling included."""
@@ -2370,7 +2424,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             self._measuring = False
         text = args["text"]
         if isinstance(text, EncodedText):
-            request = self._state.text_state.font or self.fonts.default_font
+            request = self._current_font()
             characters = self.fonts.decode_run(request, self.fonts.resolve(request), text.data).text
         elif isinstance(text, UnicodeText):
             characters = text.text
@@ -2382,7 +2436,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if layout.background:
             xs = [x for x, _ in layout.background]
             ys = [y for _, y in layout.background]
-            if layout.glyphs and self._general_text(self._state.text_state.font or self.fonts.default_font):
+            if layout.glyphs and self._general_text(self._current_font()):
                 # A parallelogram counts its 28.4 bounds widened by two pixels.
                 box = (
                     math.floor(min(xs)) - 2,

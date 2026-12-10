@@ -43,7 +43,8 @@ def test_configured_default_is_equivalent_to_explicit_font_selection():
         render(implicit.to_bytes(), (60, 40), fonts=fonts).tobytes()
         == render(explicit.to_bytes(), (60, 40), fonts=fonts).tobytes()
     )
-    with pytest.raises(UnsupportedOperation, match="Default font"):
+    # With no font selected or configured, GDI draws with the System stock font.
+    with pytest.raises(UnsupportedOperation, match="unavailable: .system."):
         render(implicit.to_bytes(), (60, 40), fonts=FontCollection([face]))
     with pytest.raises(ValueError, match="Invalid default font"):
         FontCollection(default_font=request)

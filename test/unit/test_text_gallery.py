@@ -41,7 +41,7 @@ def test_corpus_text_filter_keeps_blocked_separate(tmp_path):
     output = tmp_path / "gallery"
     pairs = TOOLS["corpus_pairs"](source, refs)
     assert TOOLS["gallery"](source, output, pairs=pairs, text_only=True) == (0, 0, 1)
-    assert "Default font resolution" in (output / "index.html").read_text()
+    assert "Font face unavailable" in (output / "index.html").read_text()
 
 
 def test_gallery_uses_supplied_font_policy(tmp_path):

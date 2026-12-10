@@ -19,9 +19,9 @@ Playback follows `PlayEnhMetaFile` on the reference oracle:
   background, black text, no character extra, `OPAQUE`, `ALTERNATE`,
   `R2_COPYPEN`, `BLACKONWHITE`, text alignment 0, mapper flags 0, brush
   origin (0, 0), miter limit 10, no justification, counter-clockwise arcs
-  and the current position at (0, 0). Native playback also selects the
-  device default font; that waits for the text work. Colour adjustment is
-  not reset.
+  and the current position at (0, 0). Text before any font is selected
+  draws with the System stock font, as natively. Colour adjustment is not
+  reset.
 - Native playback reads the clip box, in the metafile's logical units, once
   before the first record, and widens it on each axis by one unit, or by one
   more than the whole number of reference-display pixels per metafile
@@ -205,9 +205,17 @@ Text records play through the font collection's faces:
   vertical scale including the italic shear, leaving the cross terms
   whole. Horizontal monochrome text of an unhinted face takes the same
   TrueType scan rules and emboldening.
-- Stock fonts select their logical fonts (mostly raster faces, so
-  font-limited). Charset 254 decodes UTF-8 with any face (a symbol face maps
-  the Latin-1 range to its F0xx glyphs).
+- Stock fonts select their logical fonts. Those of stock objects 10 to 16
+  name raster faces (Terminal, Courier, MS Sans Serif, System, Fixedsys) at
+  PROOF_QUALITY and are realized at their height in device pixels whatever
+  the mapping or scaling world transform; a quarter turn still turns them.
+  DEFAULT_GUI_FONT is an ordinary logical font. The faces are Windows'
+  own, so their text is font-limited unless they are supplied. Charset 254
+  decodes UTF-8 with any face (a symbol face maps the Latin-1 range to its
+  F0xx glyphs).
+- Windows raster faces (`.fon` modules, `BitmapFontFace`) follow the rules
+  documented in [`bitmap_font.py`](../src/pillow_wmf/bitmap_font.py). A
+  record's font transform does not change their realization.
 - A face whose OS/2 code pages lack the requested charset gives way, as in
   Windows' mapper, to Wingdings (SYMBOL_CHARSET), MS PGothic (128), Gulim
   (129), Nirmala UI Semilight (130), SimSun (134), PMingLiU (136), Leelawadee
@@ -280,7 +288,7 @@ the codec and reference columns against the code and fixtures.
 | `RESTOREDC` | typed | full | yes | Absolute levels are ignored natively. |
 | `SETWORLDTRANSFORM` | typed | partial | yes | Rotations and shears cover all drawing, text included; see below. |
 | `MODIFYWORLDTRANSFORM` | typed | partial | yes | As SETWORLDTRANSFORM. |
-| `SELECTOBJECT` | typed | partial | yes | Stock brushes, pens and palette; stock fonts need the font work. |
+| `SELECTOBJECT` | typed | full | yes | Stock brushes, pens, palette and fonts. |
 | `CREATEPEN` | typed | full | yes |  |
 | `CREATEBRUSHINDIRECT` | typed | full | yes | Solid, null and hatched brushes. |
 | `DELETEOBJECT` | typed | full | yes |  |

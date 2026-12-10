@@ -67,7 +67,7 @@ def layout_text(
     vertical_advances=(),
     vertical_scale=1,
     mirrored_layout=False,
-    reflected=False,
+    extra_pixel_after=False,
     precise_origin=None,
     byte_lengths=(),
     byte_indexed_advances=True,
@@ -128,17 +128,27 @@ def layout_text(
             total += advances[index] + extra
             mapped_offsets.append(total * scale)
         else:
-            total += glyph.advance * 65536 + int(extra * scale * 65536)
+            spacing = int(extra * scale * 65536)
+            if raster and glyph.advance * 65536 + spacing <= 0:
+                # Character extra never takes a raster advance to zero or below.
+                spacing = 0
+            total += glyph.advance * 65536 + spacing
             if glyph_indices is None and ord(characters[index]) == font.break_character:
                 total += break_step
-            # The accumulated device advance uses nearest-even ties before
-            # conversion to logical coordinates, whose rounding is distinct.
-            device_offset = round(Fraction(total, 65536))
-            mapped_offsets.append(device_offset if raster else rounded(device_offset / scale) * scale)
+            if raster:
+                # A raster run places glyphs at the spaced position rounded half up.
+                mapped_offsets.append((total + 32768) >> 16)
+            else:
+                # The accumulated device advance uses nearest-even ties before
+                # conversion to logical coordinates, whose rounding is distinct.
+                device_offset = round(Fraction(total, 65536))
+                mapped_offsets.append(rounded(device_offset / scale) * scale)
         offsets.append(rounded(mapped_offsets[-1]))
     if advances and not vertical_advances and glyph_indices is None:
         offsets = _horizontal_script_offsets(characters, glyphs, mapped_offsets)
-    run_width = total * scale if advances else total // 65536 if raster else rounded((total // 65536) / scale) * scale
+    run_width = (
+        total * scale if advances else -(-total // 65536) if raster else rounded((total // 65536) / scale) * scale
+    )
     if escapement % 900 and not advances:
         run_width = Fraction(total, 65536)
     if device_run and not advances and horizontal != 2:
@@ -147,9 +157,10 @@ def layout_text(
         run_width = Fraction(total // 65536)
     width = rounded(run_width)
     # Monochrome GDI places cached glyphs at integer origins. Centering an
-    # odd-width run chooses the lower coordinate, not a fractional mask phase,
-    # unless the layout or a ``reflected`` page runs right to left.
-    center_offset = width // 2 if mirrored_layout or reflected else floor(run_width / 2 + Fraction(1, 2))
+    # odd-width run puts the extra pixel before the reference point, not a
+    # fractional mask phase, unless the layout runs right to left or
+    # ``extra_pixel_after`` says the device puts it after.
+    center_offset = width // 2 if mirrored_layout or extra_pixel_after else floor(run_width / 2 + Fraction(1, 2))
     origin_x = x - (width if horizontal == 2 else center_offset if horizontal == 6 else 0)
     if horizontal == 2 and precise_origin is not None and not (device_run and not advances):
         # Subtract the advance before rounding the aligned reference point.
@@ -184,7 +195,9 @@ def layout_text(
     if advances:
         background_width = ceil(total * scale)
     elif raster:
-        background_width = total // 65536
+        # Spacing a raster run in 16.16 fixed point leaves a fraction that the
+        # opaque cell rounds up.
+        background_width = -(-total // 65536)
     elif measured:
         # A recording DC bounds the run by its rounded logical extent.
         background_width = ceil(rounded(Fraction(total, 65536) / scale) * scale)
@@ -192,18 +205,22 @@ def layout_text(
         background_width = ceil((Fraction(total, 65536) // scale) * scale)
     # An opaque run must also cover protruding ink on either side, even with
     # negative spacing or a final explicit advance smaller than the black box.
-    # A raster font's run instead reaches past the furthest advance cell by
-    # the font's fixed overhang.
+    # A raster font's run instead reaches past its end, and past each advance
+    # cell, by the font's fixed overhangs.
     covers_ink = not raster
-    right = max(
-        [origin_x + background_width]
-        + [
-            ceil(origin_x + offset + glyph.bearing[0] + glyph.size[0])
-            if covers_ink
-            else ceil(origin_x + offset + glyph.advance)
-            for glyph, offset in zip(glyphs, mapped_offsets[:-1], strict=True)
-        ]
-    ) + (overhang or 0)
+    cell_overhang, run_overhang = overhang if raster else (0, 0)
+    right = (
+        max(
+            [origin_x + background_width]
+            + [
+                ceil(origin_x + offset + glyph.bearing[0] + glyph.size[0])
+                if covers_ink
+                else ceil(origin_x + offset + glyph.advance) + cell_overhang
+                for glyph, offset in zip(glyphs, mapped_offsets[:-1], strict=True)
+            ]
+        )
+        + run_overhang
+    )
     # With explicit advances the cell also widens left to the first pixel
     # whose centre protruding ink strictly covers, from the glyph's pixel origin.
     left = min(

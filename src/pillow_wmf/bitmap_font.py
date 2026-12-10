@@ -9,13 +9,21 @@ charset. GDI realizes it as follows:
   leading). The mapper takes the least cost: the pixels an offer falls short,
   or four plus the pixels it overshoots, plus a penalty for a multiple past
   five, then the smaller multiple, then the smaller strike. The default
-  (zero) height is a 16 pixel device cell, whatever the mapping.
+  (zero) height is a 16 pixel device cell, whatever the mapping. At
+  PROOF_QUALITY only the strikes themselves are offered, unscaled in either
+  direction; other qualities scale.
 * **Width.** The vertical factor also scales glyphs horizontally, up to five
   times, unless a width is requested: then the horizontal factor is that
   width over the strike's average width, rounded half up, from one to five.
   Native choices bound the penalties for multiples of six, seven and eight
   (``UNEVEN_PENALTIES``); a choice they leave open is refused, as is a
   multiple past five with a requested width. Scaling replicates each pixel.
+* **Resolution.** Strikes of one square resolution are chosen alike whatever
+  it is. GDI weighs a strike digitized for non-square pixels by the aspect it
+  realizes (its horizontal factor is the vertical one times its vertical
+  over horizontal resolution, rounded down), and the strikes of faces mixing
+  resolutions; neither choice is modelled, so such faces are refused, as are
+  two strikes of one cell height.
 * **Bold.** A weight more than 150 above the face's ORs each glyph with a
   copy one device pixel to the right and widens every advance by one pixel.
 * **Italic.** Device row ``y`` of a cell ``h`` pixels high shifts right by
@@ -23,9 +31,9 @@ charset. GDI realizes it as follows:
   scaled strike shift one pixel further. Emboldening a slanted row stops at
   the last byte the row covers, so the pixel bold adds past a glyph is lost
   where it starts a byte.
-* **Background.** An opaque run spans its advance cells, or explicit advances
-  and the furthest advance cell, plus TEXTMETRIC's overhang: the italic
-  overhang ``(h - 1) // 2`` and one pixel for bold.
+* **Background.** An opaque run spans its advances, or the furthest advance
+  cell plus the italic overhang ``(h - 1) // 2`` if that reaches further,
+  plus one pixel for bold. Spaced runs round their 16.16 end up.
 * **Decorations.** Rules are a twelfth of the strike's cell thick, at least
   one pixel, and scale with the strike. The underline starts half its
   thickness plus one row below the baseline, no lower than the cell's last
@@ -34,20 +42,29 @@ charset. GDI realizes it as follows:
   distance above the baseline.
 * **Advances.** A run advances by whole device pixels, whatever the
   mapping; GDI reports extents as those positions converted to logical units.
+  Character extra and justification, scaled to device units, accumulate in
+  16.16 fixed point (each break's share truncated) and each glyph starts at
+  its position rounded half up. Character extra that would leave an advance
+  at zero or below is not added to it.
 * **Orientation.** Escapement and orientation do not rotate raster text. A
   GM_ADVANCED scale changes the realized height without stretching glyphs; a
-  quarter turn turns the run about its reference point (``transformed_run``),
-  and any other transform realizes an outline substitute. A reflected
-  GM_COMPATIBLE page draws the run upright; centred on a horizontally
-  reflected page, an odd-width run puts its extra pixel left of the reference
-  point instead of right.
+  quarter turn, with any scale, lays the run out upright (aligned, spaced or
+  updating the current position alike) and turns it about its reference
+  point (``transformed_run``); any other transform realizes an outline
+  substitute. A reflected GM_COMPATIBLE page draws the run upright. A centred
+  odd-width run puts its extra pixel before the reference point, except on a
+  horizontally reflected page or turned to read down the device.
+* **Metafiles.** A text record's font transform does not change the
+  realization.
 
 Byte codes are glyph codes: text reaches them through the font's charset
-code page, and characters outside the font draw its default character.
-Control characters are drawn with a system fallback face, which also moves
-the run's other glyphs under a fractional scale, so they are refused, as are glyph indices, metafile font transforms, character and
-justification spacing, and other combinations native GDI has not been
-observed drawing.
+code page, glyph indices name them directly, and codes outside the font draw
+its default character. Control characters are drawn with a system fallback
+face, which also moves the run's other glyphs under a fractional scale, so
+they are refused, as are paired (ETO_PDY) advances under a quarter turn.
+Windows loads no font from version 1.0 or colour version
+3.0 resources; ABC-spaced version 3.0 fonts load natively but are refused
+here.
 """
 
 from __future__ import annotations
@@ -95,6 +112,8 @@ UNEVEN_PENALTIES = tuple(
 OVERSHOOT = 4
 # The cell height of the default (zero) request, in device pixels.
 DEFAULT_HEIGHT = 16
+# A request quality that disables raster scaling.
+PROOF_QUALITY = 2
 # A face simulates bold for weights more than this above its own.
 BOLD_SIMULATION = 150
 # Charsets whose bytes the environment's OEM code page decodes.
@@ -120,9 +139,15 @@ class BitmapFontFace:
                 first.charset,
             ):
                 raise ValueError("Raster strikes of one face share its name, weight, slant and charset")
-        heights = [font.pixel_height for font in fonts]
-        if len(set(heights)) != len(heights):
-            raise UnsupportedOperation("Several raster strikes of one cell height")
+        # GDI loads these faces, but how it chooses among their strikes is
+        # not modelled: realizing them is refused.
+        self.refusal = None
+        if any(font.vertical_resolution != font.horizontal_resolution for font in fonts):
+            self.refusal = "Raster strikes digitized for non-square pixels"
+        elif len({font.vertical_resolution for font in fonts}) > 1:
+            self.refusal = "Raster strikes of several resolutions"
+        elif len({font.pixel_height for font in fonts}) != len(fonts):
+            self.refusal = "Several raster strikes of one cell height"
         if first.charset not in SINGLE_BYTE_CHARSETS and first.charset not in (OEM_CHARSET, SYMBOL_CHARSET):
             raise UnsupportedOperation(f"Raster font charset {first.charset}")
         self.strikes = tuple(sorted(fonts, key=lambda font: font.pixel_height))
@@ -152,7 +177,7 @@ class BitmapFontFace:
     def from_path(cls, path):
         return cls.from_bytes(Path(path).read_bytes())
 
-    def select(self, height, *, width=False):
+    def select(self, height, *, width=False, scaling=True):
         """The strike and vertical factor for a nonzero device-pixel height.
 
         Every strike offers its cell at factors one to eight. The mapper takes
@@ -160,7 +185,10 @@ class BitmapFontFace:
         the penalty for a width that stops scaling; ties go to the smaller
         factor, then the smaller strike. A choice the bounded penalties leave
         open is refused, as is a factor past five with a requested ``width``.
+        Without ``scaling`` (PROOF_QUALITY) only whole strikes are offered.
         """
+        if self.refusal:
+            raise UnsupportedOperation(self.refusal)
         target = abs(height)
 
         def size(font):
@@ -170,7 +198,7 @@ class BitmapFontFace:
         offers = [
             (target - size(font) * factor, factor, index)
             for index, font in enumerate(strikes)
-            for factor in range(1, MAX_VERTICAL_SCALE + 1)
+            for factor in range(1, (MAX_VERTICAL_SCALE if scaling else 1) + 1)
         ]
         choices = set()
         for penalties in UNEVEN_PENALTIES:
@@ -197,8 +225,8 @@ class BitmapFontFace:
         """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's)."""
         if missing_glyph not in ("error", "notdef"):
             raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
-        if aspect != 1:
-            raise UnsupportedOperation("Raster font under a metafile font transform")
+        # A metafile text record's font transform (``aspect``) does not
+        # change a raster realization.
         sx, sy = (Fraction(value) for value in scale)
         if request.height:
             height = rounded(abs(request.height) * sy) * (1 if request.height > 0 else -1)
@@ -207,9 +235,10 @@ class BitmapFontFace:
         else:
             # The default height is a device cell height, whatever the mapping.
             height = DEFAULT_HEIGHT
-        font, vertical = self.select(height, width=bool(request.width))
+        scaling = request.quality != PROOF_QUALITY
+        font, vertical = self.select(height, width=bool(request.width), scaling=scaling)
         horizontal = vertical
-        if request.width:
+        if request.width and scaling:
             if font.average_width <= 0:
                 raise UnsupportedOperation("Raster font has no usable average width")
             horizontal = max(1, floor(abs(request.width) * sx / font.average_width + Fraction(1, 2)))
@@ -359,8 +388,12 @@ class BitmapRaster:
 
     @property
     def background_overhang(self):
-        """TEXTMETRIC's overhang: an opaque run extends this far past its advances."""
-        return self.overhang
+        """How far an opaque run reaches past its advance cells, and past its end.
+
+        The italic overhang extends each advance cell; bold's pixel extends
+        the whole run, character extra included.
+        """
+        return self.italic_overhang, int(self.bold)
 
     def shape(self, characters, max_pixels, *, raw=False):
         return tuple(self.glyph(character, max_pixels) for character in characters)
@@ -374,7 +407,9 @@ class BitmapRaster:
         return self._glyph(index, max_pixels)
 
     def glyph_index(self, index, max_pixels):
-        raise UnsupportedOperation("Glyph indices with a raster font")
+        """A raster glyph index is a byte code; one outside the font draws its default character."""
+        font = self.font
+        return self._glyph(index - font.first_char + 1 if font.first_char <= index <= font.last_char else 0, max_pixels)
 
     def _glyph(self, index, max_pixels):
         font = self.font
@@ -436,8 +471,6 @@ def quarter_turns(m11, m12, m21, m22):
         turns = 1 if m21 > 0 else 3
     else:
         return None
-    if turns and abs(m11 + m12) != abs(m21 + m22):
-        raise UnsupportedOperation("Raster font under a rotated non-uniform scale")
     return turns
 
 
@@ -500,4 +533,11 @@ def transformed_run(layout, bold, turns, x, y):
             box[1] += 1
             box[3] += 1
         decorations.append(_box(*box))
-    return replace(layout, glyphs=tuple(glyphs), background=background, decorations=tuple(decorations))
+    position = layout.position
+    if position is not None:
+        position = tuple(
+            start + offset for start, offset in zip((x, y), _turn(turns, position[0] - x, position[1] - y), strict=True)
+        )
+    return replace(
+        layout, glyphs=tuple(glyphs), background=background, decorations=tuple(decorations), position=position
+    )

@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation
+from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation, render
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.wmf.objects import Font
 
@@ -161,7 +161,6 @@ def test_characters_outside_the_font_draw_the_default_character(raster):
     "font,setup,match",
     [
         ({"height": 114, "width": 6}, None, "more than five times with a requested width"),
-        ({"height": 14, "escapement": 900}, ("world", (0, -2, 1, 0)), "non-uniform"),
     ],
 )
 def test_unvalidated_realizations_are_refused(raster, font, setup, match):
@@ -191,10 +190,15 @@ def test_control_characters_are_refused(raster):
             draw(raster, {"height": 14}, text=text)
 
 
-def test_glyph_indices_and_font_links_are_refused(raster, face):
+def test_glyph_indices_are_byte_codes(raster):
     realized = raster.realize(Font(height=14), (1, 1))
-    with pytest.raises(UnsupportedOperation, match="Glyph indices"):
-        realized.glyph_index(1, 10000)
+    assert realized.glyph_index(0x41, 10000) is realized.glyph("A", 10000)
+    # Indices outside the font's codes draw its default character.
+    for index in (0, 0x1F, 0x80, 0xFFFF):
+        assert realized.glyph_index(index, 10000) is realized.glyph("\xc0", 10000)
+
+
+def test_font_links_are_refused(raster, face):
     linked = FontCollection([raster, face], fallbacks={"Pillow WMF Raster": ["Pillow WMF Test"]})
     with pytest.raises(UnsupportedOperation, match="Font linking from a raster face"):
         draw(raster, {"height": 14}, fonts=linked)
@@ -258,9 +262,71 @@ def test_mixed_strikes_are_not_one_face(load_script):
     fonts = [BitmapFontFace.from_bytes(regular)[0].strikes[0]]
     with pytest.raises(ValueError, match="share"):
         BitmapFontFace([*fonts, replace(fonts[0], weight=700, pixel_height=12)])
-    with pytest.raises(UnsupportedOperation, match="one cell height"):
-        BitmapFontFace([*fonts, fonts[0]])
+    # GDI loads these faces; choosing among their strikes is refused.
+    for strikes, match in (
+        ([*fonts, fonts[0]], "one cell height"),
+        ([replace(fonts[0], vertical_resolution=72)], "non-square pixels"),
+        (
+            [*fonts, replace(fonts[0], pixel_height=14, vertical_resolution=120, horizontal_resolution=120)],
+            "several resolutions",
+        ),
+    ):
+        with pytest.raises(UnsupportedOperation, match=match):
+            BitmapFontFace(strikes).select(11)
     with pytest.raises(UnsupportedOperation, match="charset 128"):
         BitmapFontFace([replace(fonts[0], charset=128)])
     with pytest.raises(UnsupportedOperation, match="Vector font glyphs"):
         BitmapFontFace([replace(fonts[0], type=1, glyphs=None)])
+
+
+def test_stock_fonts_and_no_font_keep_their_device_size(load_script):
+    # Native GDI draws text with no font selected exactly as the System stock
+    # font, and stock fonts 10-16 at their LOGFONT size in device pixels under
+    # any mapping or scaling world transform, in metafile playback too; a
+    # quarter turn still turns them. A font created from the same LOGFONT
+    # scales. Observed with Windows' own System font, whose bytes cannot be
+    # shipped; a controlled face takes its name here.
+    script = load_script("raster_font.py")
+    strikes = [
+        script["fnt_bytes"](
+            script["strike_glyphs"](height, ascent, leading),
+            face="System",
+            weight=700,
+            ascent=ascent,
+            internal_leading=leading,
+        )
+        for height, ascent, leading in script["STRIKES"]
+    ]
+    (system,) = BitmapFontFace.from_bytes(script["fon_bytes"](strikes, module="System"))
+    fonts = FontCollection([system])
+
+    def ink(setup, font):
+        dc = RasterContext(*SIZE, fonts=fonts)
+        dc.set_map_mode(8)
+        if setup and setup[0] == "zoom":
+            numerator, denominator = setup[1]
+            dc.set_window_extent(SIZE[0] * denominator, SIZE[1] * denominator)
+            dc.set_viewport_extent(SIZE[0] * numerator, SIZE[1] * numerator)
+        elif setup:
+            dc.set_graphics_mode(2)
+            dc.set_world_transform(*setup[1], 100, 0)
+        if font == "stock":
+            dc.select_object(dc.get_stock_object(13))
+        elif font == "copy":
+            dc.select_object(dc.create_font(Font(height=16, width=7, weight=700, quality=2, face_name=b"System")))
+        dc.text_out(4, 4, b"AB|B")
+        image = dc.image.convert("L")
+        box = image.point(lambda value: 255 if value < 128 else 0).getbbox()
+        return image.crop(box).tobytes(), (box[2] - box[0], box[3] - box[1])
+
+    upright = ink(None, "none")
+    assert ink(None, "stock") == upright
+    for setup in (("zoom", (2, 1)), ("zoom", (1, 2)), ("world", (2, 0, 0, 2))):
+        assert ink(setup, "stock") == ink(setup, "none") == upright
+    assert ink(("zoom", (2, 1)), "copy")[1] != upright[1]
+    turned = ink(("world", (0, 1, -1, 0)), "stock")[1]
+    assert turned == upright[1][::-1]
+    for name in ("emf-zoom-2-stock-13", "emf-zoom-2-nofont"):
+        image = render(script["metafile_cases"]()[name][1], (640, 240), fonts=fonts).convert("L")
+        box = image.point(lambda value: 255 if value < 128 else 0).getbbox()
+        assert box[3] - box[1] == upright[1][1]

@@ -58,6 +58,10 @@ class FontCollection:
 
     A character the selected face lacks draws its glyph 0 (``.notdef``), as
     native GDI does; ``missing_glyph="error"`` refuses such text instead.
+
+    Text drawn before any font is selected uses ``default_font``; without
+    one it uses the System stock font, as a native DC does, which needs a
+    face named System.
     """
 
     def __init__(
