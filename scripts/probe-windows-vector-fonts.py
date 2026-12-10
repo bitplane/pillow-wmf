@@ -475,6 +475,17 @@ def cases():
             add(f"fine-ruled-{label}-{page}", ruled, ("page", (16, *scale)))
         add(f"ruled-{label}-align-2", {**ruled, "height": 40}, centre, ("align", 2))
         add(f"ruled-{label}-extra", {**ruled, "height": 40}, centre, ("extra", 3))
+    # Slanted boxes on anisotropic pages whose logical units stay finer than
+    # 1/16 device pixel on both axes, so GetPath reports exact 28.4 corners.
+    for escapement in (300, 450, 600, 3300):
+        for ax, ay in ((2, 1), (1, 2)):
+            for height in (1280, 2560):
+                fields = {"height": height, "escapement": escapement, "orientation": escapement}
+                name = f"fine-stretch-escapement-{escapement}-page-{ax}-{ay}-height-{height}"
+                add(name, fields, ("page", (32, ax, ay)))
+                if height == 1280:
+                    for align in (8, 24):
+                        add(f"{name}-align-{align}", fields, ("page", (32, ax, ay)), ("align", align))
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
