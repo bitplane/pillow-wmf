@@ -72,27 +72,6 @@ UNMODELLED = {"zoom-5-4", "height-9", "fixed/zoom-5-4", "fixed/height-9"}
 # A turned GM_ADVANCED run under a scaling transform: GDI realizes the face
 # at the device scale, and the box and some ink differ by a fraction of a pixel.
 SCALED = {"world-scale-2-1-escapement-300", "advanced-zoom-3-2-escapement-300", "advanced-aniso-2-1-escapement-300"}
-# A slanted run's opaque box away from 40 pixels: its ink is exact, but GDI's
-# 28.4 box corners there are not modelled.
-SLANTED_BOX = {
-    "escapement-300-height-60",
-    "escapement-450-height-80",
-    "escapement-300-height-100",
-    "escapement-300-height-160",
-    "escapement-450-height-160",
-    "underline-height-100-escapement-300",
-    "strikeout-height-100-escapement-300",
-    "fine-underline-escapement-300-height-960",
-    "fine-underline-escapement-3300-height-960",
-    "fine-underline-escapement-450-height-1280",
-    "fine-underline-escapement-300-height-1600",
-    "fine-underline-escapement-3300-height-1600",
-    "fine-underline-escapement-300-height-640-precise",
-}
-# At 45 degrees and 100 pixels GDI places the third glyph a pixel right of
-# the modelled origin, whose exact position lies 0.03 pixels short of the
-# boundary.
-SLANTED_ORIGIN = {"escapement-450-height-100", "fine-underline-escapement-450-height-1600"}
 
 
 def refusal(case):
@@ -277,10 +256,6 @@ def expected(native):
         if name in UNMODELLED
         else pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="device-scale realization"))
         if name in SCALED
-        else pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="slanted box corners"))
-        if name in SLANTED_BOX
-        else pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="slanted glyph origin"))
-        if name in SLANTED_ORIGIN
         else name
         for name in sorted(NATIVE["cases"])
     ],
@@ -383,14 +358,31 @@ def test_slanted_rules_are_one_parallelogram(fonts):
         assert strike.slanted_rules(strike.design_widths(TEXT.decode("cp1252")), escapement, strike.ascent) == (rule,)
 
 
-def test_slanted_origins_follow_the_exact_pen(fonts):
-    # Each advance is 271.53 28.4 units along each axis; rounding each to
-    # 28.4 would place the last two glyphs a pixel right of GDI's.
-    face = fonts.resolve(Font(height=40, face_name=b"Pillow WMF Vector Fixed"))
-    strike = face.realize(Font(height=40, escapement=450, orientation=450, face_name=b""), (1, 1))
-    origins = strike.slanted_origins(strike.design_widths(TEXT.decode("cp1252")), 450, strike.ascent)
-    placed = [(math.floor(320 + dx / 16 + 0.5), math.floor(120 + dy / 16 + 0.5)) for dx, dy in origins]
-    assert placed == [(343, 143), (360, 126), (377, 109), (394, 92), (410, 75), (427, 58), (444, 41)]
+def test_slanted_layout_matches_native_28_4(fonts):
+    # A 1/16 pixel page at 160 pixels and 45 degrees: the turned ascent is
+    # 2047 (TEXTMETRIC's logical ascent), its lift 1447. Each origin lies in
+    # the 28.4 window a native sweep of the reference point pins it to, and
+    # the box corners are GetPath's.
+    face = fonts.resolve(Font(height=2560, face_name=b"Pillow WMF Vector Padded"))
+    strike = face.realize(Font(height=2560, escapement=450, orientation=450, face_name=b""), (Fraction(1, 16),) * 2)
+    assert strike.slanted_metrics(450) == (2047, 511)
+    widths = strike.design_widths(TEXT.decode("cp1252"))
+    origins, box = strike.slanted_layout(widths, 450, 0)
+    windows = [(1447, 1447), (2231, 663), (2955, -61), (3257, -363), None, (4343, -1449), (5188, -2294)]
+    for origin, window in zip(origins, windows, strict=True):
+        assert window is None or origin == window
+    # TA_BASELINE leaves the lift out.
+    strike = face.realize(Font(height=2560, escapement=300, orientation=300, face_name=b""), (Fraction(1, 16),) * 2)
+    origins = strike.slanted_layout(widths, 300, 24)[0]
+    windows = [(0, 0), (960, -555), (1847, -1066), (2216, -1280), None, (3546, -2047), (4581, -2645)]
+    for origin, window in zip(origins, windows, strict=True):
+        assert window is None or origin == window
+    face = fonts.resolve(Font(height=1600, face_name=b"Pillow WMF Vector Padded"))
+    strike = face.realize(Font(height=1600, escapement=300, orientation=300, face_name=b""), (Fraction(1, 16),) * 2)
+    widths = strike.design_widths(TEXT.decode("cp1252"))
+    assert strike.slanted_layout(widths, 300, 0)[1] == ((0, 0), (3325, -1920), (4125, -536), (800, 1384))
+    assert strike.slanted_layout(widths, 300, 24)[1][0] == (-640, -1108)
+    assert strike.slanted_layout(widths, 300, 8)[1][3] == (0, 0)
 
 
 def test_realized_metrics(fonts):

@@ -228,8 +228,7 @@ Text records play through the font collection's faces:
   out right to left are refused, as are rules along a slanted baseline
   that is spaced, aligned right or centre, stretched or under GM_ADVANCED,
   escapement under a transform that turns the baseline and outline-only
-  precisions. A slanted run's opaque box is exact only at 40 pixels; away
-  from it the box corners can differ by a pixel.
+  precisions.
   `test_vector_font_layout.py` compares whole native surfaces drawn with
   the controlled faces of [`vector_font.py`](../scripts/vector_font.py),
   and the ink of turned-apart runs drawn again transparently.

@@ -221,18 +221,27 @@ def layout_text(
     strike = getattr(font, "primary", None)
     slanted = (
         escapement % 900
-        and hasattr(strike, "slanted_origins")
+        and hasattr(strike, "slanted_layout")
         and getattr(strike, "oriented", None) is None
         and not vertical_advances
     )
     plain = not advances and not extra and not justification[1] and horizontal == 0
+    slanted_box = None
     if slanted and placement is None and plain:
-        # Each glyph lies at its exact origin rounded half up to a whole pixel.
+        # Each glyph lies at its 28.4 origin rounded half up to a whole pixel.
         widths = strike.design_widths(characters, glyph_indices)
+        origins, slanted_box = strike.slanted_layout(widths, escapement, alignment)
+        # Both are offsets from the reference point's 28.4 device position.
+        start_x, start_y = precise_origin or (x, y)
         positioned = [
-            (floor(x + dx / 16 + 0.5) + glyph.bearing[0], floor(y + dy / 16 + 0.5) + glyph.bearing[1], glyph)
-            for glyph, (dx, dy) in zip(glyphs, strike.slanted_origins(widths, escapement, baseline - y), strict=True)
+            (
+                floor(start_x + Fraction(dx + 8, 16)) + glyph.bearing[0],
+                floor(start_y + Fraction(dy + 8, 16)) + glyph.bearing[1],
+                glyph,
+            )
+            for glyph, (dx, dy) in zip(glyphs, origins, strict=True)
         ]
+        slanted_box = tuple((start_x + Fraction(dx, 16), start_y + Fraction(dy, 16)) for dx, dy in slanted_box)
     if advances:
         background_width = ceil(total * scale)
     elif raster:
@@ -319,6 +328,8 @@ def layout_text(
         if opaque
         else None
     )
+    if background and slanted_box is not None:
+        background = slanted_box
     run_axis = _vector_run_axis(escapement, placement) if background and cell is not None else None
     if run_axis is not None:
         # A vector run turned or reflected by right angles also covers the

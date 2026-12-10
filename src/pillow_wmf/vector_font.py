@@ -54,10 +54,15 @@ realizes a vector face as follows:
   not by whole pixels; each glyph origin is the reference point plus the pen
   position turned through the escapement's 16.16 sine and cosine, rounded
   to a whole pixel. Off the right angles a left-aligned GM_COMPATIBLE run
-  without spacing instead places each glyph at the reference point plus
-  the lift to the baseline, 0.9995 of the ascent (or descent), and the
-  exact sum of the preceding scaled widths, both turned through the 16.16
-  sine and cosine, rounded half up to a whole pixel. Each stroke coordinate sums its
+  without spacing instead works in 28.4 from the reference point's exact
+  device position. Its ascent and descent are the design lengths times the
+  single-precision length of the table-turned scale vector, truncated (as
+  TEXTMETRIC reports them on a 1/16 pixel page). The lift to the baseline
+  turns through the single sine and cosine, the exact sum of the preceding
+  scaled widths through the table ones, each axis rounded half away from
+  zero; each glyph lies at their sum rounded half up to a whole pixel. The
+  opaque box spans the turned ascent and descent across the run and the
+  pen's rounded length along it. Each stroke coordinate sums its
   matrix terms, each truncated toward zero in 28.4. Only a matrix that keeps
   the axes holds points within the placed cell, as upright text does.
 * **GM_ADVANCED.** The run is laid out in logical units: the requested
@@ -150,9 +155,7 @@ turned GM_COMPATIBLE run under a world transform; and a GM_ADVANCED run
 whose glyphs turn with the baseline other than by right angles under a
 transform that turns it, which GDI draws clipped and unturned. Under a transform
 that scales, a turned GM_ADVANCED run's box and a few ink pixels can differ
-by a fraction of a pixel. A slanted run's opaque box is exact at 40 pixels
-but its corners can be a pixel off at other heights, and at 45 degrees and
-100 pixels a glyph can lie a pixel left of GDI's. Where a scaled horizontal offset falls exactly on
+by a fraction of a pixel. Where a scaled horizontal offset falls exactly on
 a 28.4 boundary GDI sometimes places it 1/16 pixel left; that precision is
 not modelled.
 """
@@ -161,7 +164,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from fractions import Fraction
-from math import ceil, cos, floor, radians, sin, sqrt
+from math import ceil, cos, floor, hypot, radians, sin, sqrt
 
 from .binary import ResourceLimitError
 from .bitmap_font import BOLD_SIMULATION, DEFAULT_HEIGHT, BitmapFontFace
@@ -172,15 +175,9 @@ from .mapping import rounded
 from .numeric import float32
 from .stroke import cosmetic_line
 from .text_encoding import SINGLE_BYTE_CHARSETS, decode_single_byte
-from .text_math import text_rotation
 
 # The underline's top, in design units below the baseline.
 UNDERLINE_DEPTH = 2
-# A slanted run's glyphs sit this fraction of the ascent (or descent) from
-# the reference point. Native output across heights from 40 to 400 pixels
-# and both vector faces bounds it between 0.9993 and 0.9996; its exact
-# source is not known.
-LIFT_SCALE = 0.9995
 
 
 class VectorFontFace(BitmapFontFace):
@@ -524,23 +521,62 @@ class VectorStrike:
         norm = float32(sqrt(float32(float32(across * across) + float32(along * along))))
         return int(float32(design * norm) * 16)
 
-    def slanted_origins(self, widths, escapement, lift):
-        """Glyph cell origins of a GM_COMPATIBLE run turned with its glyphs off the axes.
+    def slanted_metrics(self, escapement):
+        """The ascent and descent of a run turned with its glyphs off the axes, in 28.4.
 
-        ``lift`` is the baseline's distance below the reference point in
-        pixels. Returns each origin's exact offset from the reference point
-        in 28.4 device units: the lift, a little short (``LIFT_SCALE``), and
-        the sum of the preceding glyphs' exact scaled widths, turned through
-        the escapement's 16.16 sine and cosine.
+        Each is the design length times the single-precision length of the
+        vertical scale vector through GDI's table sine and cosine, truncated:
+        what TEXTMETRIC reports in logical units on a 1/16 pixel page.
         """
-        sine, cosine = (float(value) for value in text_rotation(escapement))
-        lift = float(lift) * LIFT_SCALE * 16
+        font = self.font
+        norm = _scale_norm(float(self.vertical), escapement)
+        return tuple(int(float32(design * norm) * 16) for design in (font.ascent, font.pixel_height - font.ascent))
+
+    def slanted_layout(self, widths, escapement, alignment):
+        """Glyph origins and the box of a GM_COMPATIBLE run turned off the axes.
+
+        Returns each glyph's cell origin and the box's four corners, as 28.4
+        offsets from the reference point under the SetTextAlign ``alignment``.
+        The baseline lies the turned ascent below the reference point for
+        TA_TOP (the turned descent above it for TA_BOTTOM), through the
+        escapement's single sine and cosine, each axis rounded half away from
+        zero. Each origin adds the pen, the exact sum of the preceding scaled
+        widths, through the table sine and cosine, rounded the same way. The
+        box runs the run's extent, the length of the pen's end vector rounded
+        to a whole 28.4 unit, plus the whole pixels an upright opaque run
+        reaches past its end for bold or italic, along the escapement, and
+        across it the turned ascent and descent, each rounded on its own.
+        """
+        ascent, descent = self.slanted_metrics(escapement)
+        sine, cosine = _single_sincos(escapement)
+        table_sine, table_cosine = _table_sincos(escapement)
+
+        def across(length):
+            return _round_away(length * sine), _round_away(length * cosine)
+
+        def along(length, sine, cosine):
+            return _round_away(length * cosine), _round_away(-length * sine)
+
+        up, down = across(ascent), across(descent)
+        vertical = 24 if alignment & 24 == 24 else alignment & 8
+        lift = {0: up, 8: (-down[0], -down[1]), 24: (0, 0)}[vertical]
         scale = float(self.horizontal) * 16
         origins, pen = [], 0.0
         for width in widths:
-            origins.append((lift * sine + pen * cosine, lift * cosine - pen * sine))
+            dx, dy = along(pen, table_sine, table_cosine)
+            origins.append((lift[0] + dx, lift[1] + dy))
             pen += width * scale
-        return tuple(origins)
+        end = along(pen, table_sine, table_cosine)
+        run = along(_round_away(hypot(*end)) + self.background_overhang[1] * 16, sine, cosine)
+        top = {0: (0, 0), 8: (-up[0] - down[0], -up[1] - down[1]), 24: (-up[0], -up[1])}[vertical]
+        height = up[0] + down[0], up[1] + down[1]
+        box = (
+            top,
+            (top[0] + run[0], top[1] + run[1]),
+            (top[0] + run[0] + height[0], top[1] + run[1] + height[1]),
+            (top[0] + height[0], top[1] + height[1]),
+        )
+        return tuple(origins), box
 
     def slanted_rules(self, widths, escapement, lift):
         """Underline and strikeout of a run turned with its glyphs off the axes.
@@ -789,6 +825,18 @@ def _placement(escapement, transform):
         m11 * sine + m21 * cosine,
         m12 * sine + m22 * cosine,
     )
+
+
+def _round_away(value):
+    """Round half away from zero to an integer."""
+    return int(floor(abs(value) + 0.5)) * (1 if value >= 0 else -1)
+
+
+def _scale_norm(scale, escapement):
+    """The single-precision length of a scale vector through GDI's table sine and cosine."""
+    sine, cosine = _table_sincos(escapement)
+    across, along = float32(scale * cosine), float32(scale * sine)
+    return float32(sqrt(float32(float32(across * across) + float32(along * along))))
 
 
 def _single_sincos(turn):
