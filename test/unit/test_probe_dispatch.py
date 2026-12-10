@@ -95,6 +95,12 @@ EXPECTED = {
         True,
         True,
     ),
+    "vector-fonts": (
+        "scripts/probe-windows-vector-fonts.py --output vector-fonts",
+        "vector-fonts",
+        True,
+        True,
+    ),
     "wingdings": ("scripts/probe-windows-wingdings.py --output wingdings-probe", "wingdings-probe", True, True),
     "wingdings-visual": (
         "scripts/probe-windows-wingdings.py --output wingdings-probe --visual",

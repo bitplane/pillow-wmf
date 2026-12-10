@@ -8,7 +8,7 @@ import pytest
 
 from pillow_wmf.binary import FormatError
 from pillow_wmf.gdi import UnsupportedOperation
-from pillow_wmf.winfnt import read_fnt, read_fon, read_fonts
+from pillow_wmf.winfnt import decode_strokes, read_fnt, read_fon, read_fonts
 
 FONT = Path(__file__).resolve().parents[1] / "fonts/raster.fon"
 
@@ -104,10 +104,7 @@ def test_resource_padding_does_not_extend_the_font(raster):
 
 @pytest.mark.parametrize(
     ("change", "reason"),
-    (
-        (lambda d: pack("<H", 0x100) + d[2:66] + pack("<H", 1) + d[68:], "Vector font glyphs"),
-        (lambda d: pack("<H", 0x100) + d[2:], "Version 1.0 raster font glyphs"),
-    ),
+    ((lambda d: pack("<H", 0x100) + d[2:], "Version 1.0 raster font glyphs"),),
 )
 def test_undecoded_fonts_keep_their_header(raster, change, reason):
     font = read_fnt(change(strike(raster)))
@@ -175,3 +172,25 @@ def test_malformed_modules_are_rejected(raster, change, message):
     assert data[128:130] == pack("<H", 4) and data[150:152] == pack("<H", 0x8008)
     with pytest.raises(FormatError, match=message):
         read_fon(change(data))
+
+
+def test_vector_fonts_decode_to_strokes(load_script):
+    script = load_script("vector_font.py")
+    for name, data in script["vector_modules"]().items():
+        (font,) = read_fonts(data)
+        assert font.vector
+        for code in range(script["FIRST"], script["LAST"] + 1):
+            width, strokes = script["glyph"](code)
+            glyph = font.glyph(code)
+            assert glyph.strokes == strokes
+            assert glyph.width == (script["FIXED_WIDTH"] if "fixed" in name else width)
+        # Codes outside the font draw the default character.
+        assert font.glyph(0x10) == font.glyph(0x7F)
+
+
+def test_vector_moves_start_at_the_origin_and_pen_up_starts_a_stroke():
+    # A line from the origin, a pen-up move, a line, and a stroke of one point.
+    data = bytes([3, 4, 0x80, 1, 1, 0xFF, 0x02, 0x80, 5, 5])
+    assert decode_strokes(data) == (((0, 0), (3, 4)), ((4, 5), (3, 7)))
+    with pytest.raises(FormatError, match="Truncated vector glyph"):
+        decode_strokes(bytes([1]))

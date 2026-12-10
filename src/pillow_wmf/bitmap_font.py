@@ -132,6 +132,8 @@ class BitmapFontFace:
         for font in fonts:
             if font.glyphs is None:
                 raise UnsupportedOperation(font._undecoded_reason())
+            if font.vector:
+                raise UnsupportedOperation("Vector font glyphs")
             if (font.face, font.weight, font.italic, font.charset) != (
                 first.face,
                 first.weight,

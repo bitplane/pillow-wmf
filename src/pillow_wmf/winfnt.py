@@ -1,9 +1,13 @@
-"""Windows bitmap font resources: ``.fnt`` fonts and the NE ``.fon`` modules holding them.
+"""Windows font resources: ``.fnt`` fonts and the NE ``.fon`` modules holding them.
 
 The FNT layout is the Windows 3.0 font file format. Versions 2.0 and 3.0
-raster fonts decode to row-major glyph bitmaps. Version 1.0 fonts (the vector
-faces and the oldest raster ones), and version 3.0 colour or ABC-spaced fonts,
-parse their header but refuse glyph decoding.
+raster fonts decode to row-major glyph bitmaps. Vector fonts decode to
+strokes: each glyph is a run of signed byte pairs, each a move from the
+previous point (starting at the cell's top left, y down), drawn unless the
+byte 0x80 precedes it; the character table holds each glyph's data offset
+(from the glyph data) and, unless the font is fixed pitch, its width. Version
+1.0 raster fonts, and version 3.0 colour or ABC-spaced fonts, parse their
+header but refuse glyph decoding.
 
 A ``.fon`` file is a 16-bit NE module whose ``RT_FONT`` resources are FNT
 fonts; a bare ``.fnt`` file is a single font.
@@ -79,6 +83,43 @@ class BitmapGlyph:
 
 
 @dataclass(frozen=True)
+class VectorGlyph:
+    """A vector glyph: its advance and polylines of cell points (x right, y down from the top)."""
+
+    width: int
+    strokes: tuple[tuple[tuple[int, int], ...], ...]
+
+
+PEN_UP = -128
+
+
+def decode_strokes(data: bytes) -> tuple[tuple[tuple[int, int], ...], ...]:
+    """Polylines from relative moves; a pen-up byte makes the next move start a new polyline."""
+    x = y = 0
+    strokes, current, pen_up = [], [(0, 0)], False
+    values = [value - 256 if value > 127 else value for value in data]
+    index = 0
+    while index < len(values):
+        if values[index] == PEN_UP:
+            pen_up = True
+            index += 1
+            continue
+        if index + 1 >= len(values):
+            raise FormatError("Truncated vector glyph")
+        x, y = x + values[index], y + values[index + 1]
+        index += 2
+        if pen_up:
+            if len(current) > 1:
+                strokes.append(tuple(current))
+            current, pen_up = [(x, y)], False
+        else:
+            current.append((x, y))
+    if len(current) > 1:
+        strokes.append(tuple(current))
+    return tuple(strokes)
+
+
+@dataclass(frozen=True)
 class FntFont:
     """One font resource. Byte codes ``first_char``..``last_char`` index ``glyphs``.
 
@@ -111,13 +152,13 @@ class FntFont:
     device: bytes
     copyright: bytes
     flags: int = 0
-    glyphs: tuple[BitmapGlyph, ...] | None = None
+    glyphs: tuple[BitmapGlyph, ...] | tuple[VectorGlyph, ...] | None = None
 
     @property
     def vector(self) -> bool:
         return bool(self.type & TYPE_VECTOR)
 
-    def glyph(self, code: int) -> BitmapGlyph:
+    def glyph(self, code: int) -> BitmapGlyph | VectorGlyph:
         """The glyph for a byte code; codes outside the font draw the default character."""
         if self.glyphs is None:
             raise UnsupportedOperation(self._undecoded_reason())
@@ -191,7 +232,9 @@ def read_fnt(data: bytes) -> FntFont:
         copyright=header["copyright"].split(b"\0", 1)[0],
         flags=flags,
     )
-    if font.vector or version == FNT_V1 or flags & ~DFF_SUPPORTED:
+    if font.vector:
+        return replace(font, glyphs=_vector_glyphs(data, header, version))
+    if version == FNT_V1 or flags & ~DFF_SUPPORTED:
         return font
     entry, table = ("<HI", V3_TABLE) if version == FNT_V3 else ("<HH", V2_TABLE)
     count = last - first + 1
@@ -213,8 +256,28 @@ def read_fnt(data: bytes) -> FntFont:
     return replace(font, glyphs=tuple(glyphs))
 
 
-def read_fon(data: bytes) -> tuple[FntFont, ...]:
-    """Every font resource of an NE font module, in resource-table order."""
+def _vector_glyphs(data, header, version):
+    first, last = header["first_char"], header["last_char"]
+    fixed = header["pixel_width"]
+    table = V1_TABLE if version == FNT_V1 else V3_TABLE if version == FNT_V3 else V2_TABLE
+    # One entry past the last character ends its data.
+    entry = "<H" if fixed else "<HH"
+    size = calcsize(entry)
+    count = last - first + 2
+    if table + count * size > len(data):
+        raise FormatError("Truncated character table")
+    entries = [unpack_from(entry, data, table + index * size) for index in range(count)]
+    base = header["bits_offset"]
+    glyphs = []
+    for (offset, *width), (end, *_) in zip(entries, entries[1:], strict=False):
+        if not offset <= end or base + end > len(data):
+            raise FormatError("Vector glyph outside the resource")
+        glyphs.append(VectorGlyph(width[0] if width else fixed, decode_strokes(data[base + offset : base + end])))
+    return tuple(glyphs)
+
+
+def fon_resources(data: bytes) -> tuple[bytes, ...]:
+    """The raw RT_FONT resources of an NE font module, in resource-table order."""
     data = bytes(data)
     if len(data) < 0x40 or data[:2] != b"MZ":
         raise FormatError("Not an MZ module")
@@ -253,11 +316,16 @@ def read_fon(data: bytes) -> tuple[FntFont, ...]:
             start, end = offset << shift, (offset + length) << shift
             if not start or start >= len(data):
                 raise FormatError("Font resource outside the module")
-            fonts.append(read_fnt(data[start : min(end, len(data))]))
+            fonts.append(data[start : min(end, len(data))])
         position += count * 12
     if not fonts:
         raise FormatError("Module has no font resources")
     return tuple(fonts)
+
+
+def read_fon(data: bytes) -> tuple[FntFont, ...]:
+    """Every font resource of an NE font module, in resource-table order."""
+    return tuple(read_fnt(font) for font in fon_resources(data))
 
 
 def read_fonts(data: bytes) -> tuple[FntFont, ...]:
