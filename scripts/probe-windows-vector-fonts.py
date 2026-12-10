@@ -460,6 +460,21 @@ def cases():
         for escapement in (300, 450):
             fields = {"height": height, "escapement": escapement, "orientation": escapement}
             add(f"fine-box-escapement-{escapement}-height-{height}", fields, fine)
+    # Rules along a slanted baseline with alignment, spacing or stretching.
+    for escapement in (300, 450):
+        ruled = {"height": 640, "escapement": escapement, "orientation": escapement, "underline": 1, "strikeout": 1}
+        label = f"escapement-{escapement}"
+        for align in (2, 6, 8, 24, 26):
+            add(f"fine-ruled-{label}-align-{align}", ruled, fine, ("align", align))
+        add(f"fine-ruled-{label}-extra", ruled, fine, ("extra", 80))
+        add(f"fine-ruled-{label}-extra-minus", ruled, fine, ("extra", -48))
+        add(f"fine-ruled-{label}-justify", ruled, fine, ("text", b"A| AA |Z"), ("justify", (160, 2)))
+        add(f"fine-ruled-{label}-advances", ruled, fine, ("advances", [320, 160, 320, 320, 160, 160, 240]))
+        add(f"fine-ruled-{label}-width", {**ruled, "width": 200}, fine)
+        for page, scale in (("aniso-2-1", (2, 1)), ("aniso-1-2", (1, 2))):
+            add(f"fine-ruled-{label}-{page}", ruled, ("page", (16, *scale)))
+        add(f"ruled-{label}-align-2", {**ruled, "height": 40}, centre, ("align", 2))
+        add(f"ruled-{label}-extra", {**ruled, "height": 40}, centre, ("extra", 3))
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
