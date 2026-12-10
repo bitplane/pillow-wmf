@@ -211,6 +211,37 @@ def cases():
         add(f"advanced-escapement-{escapement}-orientation-{orientation}", fields, centre, ("advanced", 0))
     add("italic-escapement-0-orientation-900", {"italic": 1, "orientation": 900}, centre)
     add("bold-escapement-0-orientation-900", {"weight": 700, "orientation": 900}, centre)
+    # Large glyphs, whose path points place each glyph to a fraction of its size.
+    precise = ("text", b"A|AA||Z")
+    for turn in (150, 300, 450, 600, 750, 850, 900, 1050, 1200, 1500):
+        for sign, label in ((1, ""), (-1, "minus-")):
+            fields = {"height": 400, "orientation": sign * turn % 3600}
+            add(f"precise-orientation-{label}{turn}", fields, centre, precise)
+            add(f"advanced-precise-orientation-{label}{turn}", fields, centre, precise, ("advanced", 0))
+    for escapement, orientation in ((300, 750), (2000, 1700)):
+        fields = {"height": 400, "escapement": escapement, "orientation": orientation}
+        add(f"precise-escapement-{escapement}-orientation-{orientation}", fields, centre, precise)
+        add(
+            f"advanced-precise-escapement-{escapement}-orientation-{orientation}",
+            fields,
+            centre,
+            precise,
+            ("advanced", 0),
+        )
+    for turn, label in ((450, "450"), (3150, "minus-450")):
+        for align in (8, 24):
+            add(
+                f"precise-orientation-{label}-align-{align}",
+                {"height": 400, "orientation": turn},
+                centre,
+                precise,
+                ("align", align),
+            )
+    for height in (40, 200):
+        for turn, label in ((450, "450"), (3150, "minus-450"), (900, "900"), (2700, "minus-900")):
+            add(
+                f"precise-height-{height}-orientation-{label}", {"height": height, "orientation": turn}, centre, precise
+            )
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
