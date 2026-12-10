@@ -184,7 +184,11 @@ def test_vector_fonts_decode_to_strokes(load_script):
             width, strokes = script["glyph"](code, wide=changes.get("wide", True), inside=changes.get("inside", False))
             glyph = font.glyph(code)
             assert glyph.strokes == strokes
-            assert glyph.width == (script["FIXED_WIDTH"] if changes.get("fixed") else width)
+            if changes.get("fixed") or changes.get("widths") == "equal":
+                width = script["FIXED_WIDTH"]
+            elif changes.get("widths") == "covering":
+                width = max(width, 1 + max((x for stroke in strokes for x, _ in stroke), default=0))
+            assert glyph.width == width
         # Codes outside the font draw the default character.
         assert font.glyph(0x10) == font.glyph(0x7F)
 
