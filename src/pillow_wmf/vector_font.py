@@ -106,7 +106,17 @@ realizes a vector face as follows:
   run unreflected, escapement and orientation negated. TA_UPDATECP moves the
   28.4 current position by the run's length along the escapement, each axis
   rounded half up, and the next run starts there; the logical current
-  position is the device pixel it lies in.
+  position is the device pixel it lies in. TA_RIGHT moves it back to the
+  run's start instead, and TA_CENTER leaves it. Under GM_ADVANCED the run is
+  laid out in logical units, and on an anisotropic page at the smaller
+  axis's scale; each glyph's offset from the reference point then maps
+  through the transform or the remaining stretch, rounded half up, and its
+  strokes through the orientation followed by the same mapping. Underline
+  and strikeout are a parallelogram per glyph from its pixel origin: the
+  rule's height above the baseline and its thickness, the font's vertical
+  scale, turn by the orientation's single sine and cosine and round to whole
+  pixels; its length is the glyph's advance vector, each axis rounded half
+  up.
 * **Turned styles.** Italic shears before turning and is not held within the
   cell horizontally. Bold's second strike lies along the baseline in
   GM_COMPATIBLE and one device pixel right under GM_ADVANCED. A turned run's
@@ -116,15 +126,15 @@ realizes a vector face as follows:
 Refused: control characters, which GDI draws with a system fallback face;
 for an orientation apart from the escapement, the opaque background (a
 parallelogram along the orientation, a quarter pixel longer at each end
-than the glyph cells, whose 28.4 rounding is not modelled), the current
-position updated from the run's end or centre, underline and strikeout
-(drawn as a parallelogram per glyph), anisotropic pages and pages reflected
-horizontally (GDI turns the run, then maps it through the page), transforms,
-right-to-left layout and metafile recording; underline and strikeout along a
-slanted baseline, which GDI
-draws as thin lines; a turned GM_COMPATIBLE run under a world transform; and
-a GM_ADVANCED run turned other than by right angles under a transform that
-turns the baseline, which GDI draws clipped and unturned. Under a transform
+than the glyph cells, whose 28.4 rounding is not modelled) and so metafile
+recording, which measures it; pages reflected horizontally and right-to-left
+layout, where GDI places each glyph a fraction of a pixel off the
+unreflected run's mirror image; and underline and strikeout when bold,
+stretched or transformed. Also refused: underline and strikeout along a
+slanted baseline, which GDI draws as one parallelogram along the run; a
+turned GM_COMPATIBLE run under a world transform; and a GM_ADVANCED run
+whose glyphs turn with the baseline other than by right angles under a
+transform that turns it, which GDI draws clipped and unturned. Under a transform
 that scales, a turned GM_ADVANCED run's box and a few ink pixels can differ
 by a fraction of a pixel. Where a scaled horizontal offset falls exactly on
 a 28.4 boundary GDI sometimes places it 1/16 pixel left; that precision is
@@ -173,6 +183,13 @@ class VectorFontFace(BitmapFontFace):
             raise ValueError("GM_ADVANCED vector text needs its world-to-device transform")
         font = self.font
         sx, sy = (Fraction(value) for value in scale) if not advanced else (Fraction(1), Fraction(1))
+        stretch = None
+        if not advanced and sx != sy and (request.escapement - request.orientation) % 3600:
+            # Glyphs turned apart from the escapement are laid out at the
+            # smaller axis's scale, then stretched through the page.
+            least = min(sx, sy)
+            stretch = (sx / least, 0, 0, sy / least)
+            sx = sy = least
         character = font.pixel_height - font.internal_leading
 
         def height_scale(axis):
@@ -210,19 +227,29 @@ class VectorFontFace(BitmapFontFace):
         orientation = request.orientation % 3600
         oriented = None
         if escapement != orientation:
-            if advanced and tuple(advanced) != (1, 0, 0, 1):
-                raise UnsupportedOperation("Vector text turned apart from its escapement under a transform")
-            if not advanced and sx != sy:
-                # GDI stretches the turned run through the page.
-                raise UnsupportedOperation("Vector text turned apart from its escapement on an anisotropic page")
-            if any(decorated):
-                raise UnsupportedOperation("Underlined or struck-out vector text turned apart from its escapement")
+            if any(decorated) and (bold or stretch is not None or (advanced and tuple(advanced) != (1, 0, 0, 1))):
+                raise UnsupportedOperation(
+                    "Underlined or struck-out vector text turned apart from its escapement, bold or transformed"
+                )
             oriented = (escapement, orientation, bool(advanced))
             matrix = _orientation_matrix(orientation)
+            if stretch is not None:
+                advanced = stretch
+            if advanced and tuple(advanced) != (1, 0, 0, 1):
+                # Laid out in logical units, then mapped to the device.
+                m11, m12, m21, m22 = (float(value) for value in advanced)
+                c11, c12, c21, c22 = matrix
+                matrix = (
+                    c11 * m11 + c12 * m21,
+                    c11 * m12 + c12 * m22,
+                    c21 * m11 + c22 * m21,
+                    c21 * m12 + c22 * m22,
+                )
+                oriented = (*oriented, tuple(advanced))
             advanced = None
         else:
             matrix = _placement(escapement, advanced)
-        if matrix is not None and any(decorated) and matrix[0] and matrix[1]:
+        if oriented is None and matrix is not None and any(decorated) and matrix[0] and matrix[1]:
             raise UnsupportedOperation("Vector underline or strikeout along a slanted baseline")
         if codepage is None:
             codepage = SINGLE_BYTE_CHARSETS.get(self.charset, (None,))[0]
@@ -282,8 +309,11 @@ class VectorStrike:
     fractional: bool = False
     transform: tuple | None = None
     # (escapement, orientation, GM_ADVANCED) of a run whose glyphs turn
-    # apart from the direction it advances in.
+    # apart from the direction it advances in, then the transform or page
+    # stretch its layout maps through, if any.
     oriented: tuple | None = None
+    # Each rule's height above the baseline in pixels, underline first.
+    rules: tuple = ()
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
     @classmethod
@@ -315,11 +345,13 @@ class VectorStrike:
             0xF000 | break_code if symbol else ord(decode_single_byte(bytes((break_code & 0xFF,)), codepage))
         )
         thickness = 1 + int(bold)
-        decorations = []
+        decorations, rules = [], []
         if underline:
+            rules.append(-UNDERLINE_DEPTH * vertical)
             decorations.append((-floor(UNDERLINE_DEPTH * vertical + Fraction(1, 2)), thickness))
         if strikeout:
             above = Fraction(font.ascent - font.internal_leading, 3) * vertical
+            rules.append(above)
             decorations.append((floor(above + Fraction(1, 2)), thickness))
         height = rounded(font.pixel_height * vertical)
         ascent = floor(font.ascent * vertical + Fraction(1, 2))
@@ -344,6 +376,7 @@ class VectorStrike:
             fractional,
             transform,
             oriented,
+            tuple(rules),
         )
 
     @property
@@ -440,6 +473,46 @@ class VectorStrike:
             for slot in slots
         )
 
+    def _turned(self, design, scale, whole=False):
+        """A design length along a glyph turned apart from the escapement, in 28.4.
+
+        The scale through the turned axis's single-precision length (from
+        GDI's table sine and cosine), truncated; at 0 and 180 degrees the
+        plain scaled length, ``whole`` rounding it to whole pixels.
+        """
+        orientation = self.oriented[1]
+        if not orientation % 1800:
+            length = design * scale
+            return floor(length + 0.5) * 16 if whole else int(length * 16)
+        sine, cosine = _table_sincos(orientation)
+        across, along = scale * cosine, scale * sine
+        norm = float32(sqrt(float32(float32(across * across) + float32(along * along))))
+        return int(float32(design * norm) * 16)
+
+    def oriented_rules(self, widths):
+        """Underline and strikeout of a run turned apart from its escapement.
+
+        For each glyph, a 28.4 parallelogram per rule as ``(start, along,
+        across)`` from the glyph's pixel origin: the rule's offset from the
+        baseline and its thickness turn by the orientation and round to
+        whole pixels; its length is the glyph's turned width, each axis
+        rounded half up.
+        """
+        sine, cosine = _single_sincos(self.oriented[1])
+
+        def whole(value):
+            return floor(value + Fraction(1, 2)) * 16
+
+        # The rule is as thick as the font's vertical scale.
+        across = whole(self.vertical * sine), whole(self.vertical * cosine)
+        starts = tuple((-whole(offset * sine), -whole(offset * cosine)) for offset in self.rules)
+        rules = []
+        for width in widths:
+            cell = self._turned(width, float(self.horizontal), not self.oriented[2])
+            along = floor(cell * cosine + 0.5), -floor(cell * sine + 0.5)
+            rules.append(tuple((start, along, across) for start in starts))
+        return rules
+
     def oriented_origins(self, widths, alignment=0, *, spacing=None, steps=None):
         """Lay out a run whose glyphs turn apart from the direction it advances in.
 
@@ -447,23 +520,14 @@ class VectorStrike:
         ``steps`` replaces each glyph's slot as the pen's 28.4 step. Returns each glyph's cell origin on its baseline, in 28.4 device
         units from the reference point under the SetTextAlign ``alignment``,
         and the run's advance: its 28.4 length along the escapement as a
-        device vector, each axis rounded half up.
+        device vector, each axis rounded half up; under TA_RIGHT, the move
+        back to the run's start, and under TA_CENTER none.
         """
-        escapement, orientation, advanced = self.oriented
+        escapement, orientation, advanced = self.oriented[:3]
         font = self.font
         sy, sx = float(self.vertical), float(self.horizontal)
         sine, cosine = _table_sincos(orientation)
-        upright = not orientation % 1800
-
-        def turned(design, scale, whole=False):
-            # A design length along the turned glyph, in 28.4: the scale
-            # through the turned axis's single-precision length, truncated.
-            if upright:
-                length = design * scale
-                return floor(length + 0.5) * 16 if whole else int(length * 16)
-            across, along = scale * cosine, scale * sine
-            norm = float32(sqrt(float32(float32(across * across) + float32(along * along))))
-            return int(float32(design * norm) * 16)
+        turned = self._turned
 
         ascent = turned(font.ascent, sy)
         leading = turned(font.external_leading, sy)
@@ -502,6 +566,7 @@ class VectorStrike:
                 pen += steps[index]
             else:
                 pen += ahead + behind + (spacing[index] if spacing is not None else 0)
+        advance = floor(pen * escape_cosine + 0.5), -floor(pen * escape_sine + 0.5)
         horizontal = 6 if alignment & 6 == 6 else alignment & 2
         if horizontal:
             # The reference point moves back along the escapement by the
@@ -509,7 +574,9 @@ class VectorStrike:
             back = pen if horizontal == 2 else pen / 2
             dx, dy = floor(-back * escape_cosine + 0.5), floor(back * escape_sine + 0.5)
             origins = [(x + dx, y + dy) for x, y in origins]
-        return tuple(origins), (floor(pen * escape_cosine + 0.5), -floor(pen * escape_sine + 0.5))
+            # TA_RIGHT leaves the current position where the run starts.
+            advance = (dx, dy) if horizontal == 2 else (0, 0)
+        return tuple(origins), advance
 
     def advance(self, width):
         """A design width in device pixels: whole, or in 28.4 off the horizontal axis."""

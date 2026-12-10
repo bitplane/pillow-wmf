@@ -1982,7 +1982,12 @@ class RasterContext(ExecutionContext[DrawingState]):
         # None draws it as mapped.
         turns = None
         vector = getattr(face, "vector", False)
-        if vector and self.mapping.graphics_mode == GM_ADVANCED and request.escapement % 900:
+        if (
+            vector
+            and self.mapping.graphics_mode == GM_ADVANCED
+            and request.escapement % 900
+            and not ((request.escapement - request.orientation) % 3600)
+        ):
             m11, m12, _, _ = self._linear_transform()
             if m11 and m12:
                 # GDI draws such a run clipped and unturned.
@@ -2183,11 +2188,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             raise UnsupportedOperation("Recording vector text turned apart from its escapement")
         if self._state.background_mode == OPAQUE:
             raise UnsupportedOperation("Opaque vector text turned apart from its escapement")
-        update = alignment & TA_UPDATECP
-        if update and alignment & 6:
-            raise UnsupportedOperation(
-                "Vector text turned apart from its escapement updating the current position from its end or centre"
-            )
+        # A centred run leaves the current position where it is.
+        update = alignment & TA_UPDATECP and alignment & 6 != 6
         sx, sy = self.mapping.linear_scale
         transform = self._linear_transform() if self.mapping.graphics_mode == GM_ADVANCED else None
         font = self.fonts.layout_font(
@@ -2204,10 +2206,12 @@ class RasterContext(ExecutionContext[DrawingState]):
             glyphs = strike.shape(characters, limit)
         else:
             glyphs = tuple(strike.glyph_index(index, limit) for index in glyph_indices)
-        # Spacing scales to device units as for upright text: explicit
-        # advances and character extra through the logical scale, break extra
-        # in 16.16 with each break's share truncated.
-        scale, extra = abs(Fraction(sx)), text_state.character_extra
+        # Spacing scales as for upright text, explicit advances and character
+        # extra through the layout's scale (logical units under GM_ADVANCED,
+        # otherwise the smaller axis's scale) and break extra in 16.16 with
+        # each break's share truncated.
+        scale = 1 if transform else min(abs(Fraction(sx)), abs(Fraction(sy)))
+        extra = text_state.character_extra
         count = len(glyphs)
         if advances and len(advances) != count:
             raise InvalidOperation("Text advance count must match the byte count")
@@ -2226,16 +2230,33 @@ class RasterContext(ExecutionContext[DrawingState]):
         origins, advance = strike.oriented_origins(
             strike.design_widths(characters, glyph_indices), alignment, spacing=spacing, steps=steps
         )
+        if len(strike.oriented) > 3:
+            # Laid out in logical units (or at the smaller axis's scale on an
+            # anisotropic page): each offset maps to the device, rounded half up.
+            m11, m12, m21, m22 = (float(value) for value in strike.oriented[3])
+
+            def mapped(dx, dy):
+                return math.floor(dx * m11 + dy * m21 + 0.5), math.floor(dx * m12 + dy * m22 + 0.5)
+
+            origins = [mapped(dx, dy) for dx, dy in origins]
+            advance = mapped(*advance)
         x, y = fixed_origin
-        placed = []
-        for glyph, (dx, dy) in zip(glyphs, origins, strict=True):
+        placed, decorations = [], []
+        rules = strike.oriented_rules(strike.design_widths(characters, glyph_indices)) if strike.rules else ()
+        for index, (glyph, (dx, dy)) in enumerate(zip(glyphs, origins, strict=True)):
             left, top = (x + dx + 8) >> 4, (y + dy + 8) >> 4
             placed.append((left + glyph.bearing[0], top + glyph.bearing[1], glyph))
+            # Each glyph carries its own rules from its pixel origin.
+            for (rx, ry), (ax, ay), (tx, ty) in rules[index] if rules else ():
+                px, py = left * 16 + rx, top * 16 + ry
+                corners = ((px, py), (px + ax, py + ay), (px + ax + tx, py + ay + ty), (px + tx, py + ty))
+                decorations.append(tuple((Fraction(cx, 16), Fraction(cy, 16)) for cx, cy in corners))
+        decorations = tuple(decorations)
         if not update:
-            return TextLayout(tuple(placed))
+            return TextLayout(tuple(placed), decorations=decorations)
         end = x + advance[0], y + advance[1]
         position = self.mapping.logical_from_fixed(*(value >> 4 << 4 for value in end))
-        return TextLayout(tuple(placed), position=position, fixed_position=end)
+        return TextLayout(tuple(placed), decorations=decorations, position=position, fixed_position=end)
 
     def _turned_raster_text(self, request, face, data, decoded, glyph_indices, origin, turns, alignment, advances):
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""

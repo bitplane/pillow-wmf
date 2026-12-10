@@ -23,6 +23,7 @@ background. A case names its face, the LOGFONT fields set on top of weight
 - ``page [n, x, y]``: as ``fine``, with viewport extents scaled or
   reflected by ``x`` and ``y``.
 - ``nudge [dx, dy]``: move the reference point by logical units.
+- ``rtl``: SetLayout with these flags.
 - ``align``: SetTextAlign flags; ``update``: TA_UPDATECP from MoveToEx to
   the origin, drawing the run twice; ``once``: the same, drawing it once.
 - ``advances``: ExtTextOutW with these advances; ``glyphs``: with
@@ -77,22 +78,25 @@ def refusal(case):
     """The refusal this renderer gives a native run, or None."""
     font, setup = case["font"], case["setup"]
     escapement = font.get("escapement", 0)
-    if (escapement - font.get("orientation", 0)) % 3600:
+    oriented = (escapement - font.get("orientation", 0)) % 3600
+    if oriented:
         kinds = {kind for kind, _ in setup}
-        pages = [value for kind, value in setup if kind == "page"]
-        stretched = any(x < 0 or x != abs(y) for _, x, y in pages)
-        if {"underline", "strikeout"} & set(font) or {"world", "aniso", "flip"} & kinds or stretched:
+        reflected = any(value[0] < 0 for kind, value in setup if kind == "flip") or any(
+            value[1] < 0 for kind, value in setup if kind == "page"
+        )
+        world = next((value for kind, value in setup if kind == "world"), (1, 0, 0, 1))
+        stretched = any(abs(value[1]) != abs(value[2]) for kind, value in setup if kind == "page")
+        transformed = "aniso" in kinds or stretched or tuple(world) != (1, 0, 0, 1) or {"advanced", "fine"} <= kinds
+        ruled = font.get("underline") or font.get("strikeout")
+        if reflected or "rtl" in kinds or (ruled and (transformed or font.get("weight", 400) >= 600)):
             # Refused for this state, whatever the background.
-            return "turned (apart from|by) its escapement"
-        if {"advanced", "fine"} <= kinds:
             return "turned apart from its escapement"
         if not any(kind == "transparent" for kind, _ in setup):
             return "Opaque vector text turned apart from its escapement"
-        updating = any(kind in ("update", "once") for kind, _ in setup)
-        if updating and any(kind == "align" and value & 6 for kind, value in setup):
-            return "turned apart from its escapement updating the current position from its end"
     if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
         return "Control characters"
+    if oriented:
+        return None
     world = next((value for kind, value in setup if kind == "world"), (1, 0, 0, 1))
     if escapement % 900 and world[0] and world[1]:
         return "under a rotating transform"
@@ -173,6 +177,8 @@ def play(fonts, case):
             origin = tuple((c - o) * n // k for c, o, k in zip(CENTRE, corner, (px, py), strict=True))
         elif kind == "nudge":
             origin = (origin[0] + value[0], origin[1] + value[1])
+        elif kind == "rtl":
+            dc.set_layout(value)
         elif kind == "once":
             update, draws = True, 1
         elif kind == "align":
@@ -324,12 +330,16 @@ def test_realized_metrics(fonts):
     assert (turned.matrix, turned.placement, turned.advance(26)) == ((0, -1, 1, 0), None, Fraction(277, 16))
     apart = face.realize(Font(height=40, escapement=900, face_name=b""), (1, 1))
     assert (apart.oriented, apart.matrix, apart.placement) == ((900, 0, False), (1, 0, 0, 1), None)
+    # Each rule's height above the baseline, in pixels: the underline two design units below it.
+    underlined = face.realize(Font(height=40, escapement=900, underline=1, strikeout=1, face_name=b""), (1, 1))
+    assert underlined.rules == (-2, 8)
+    # On an anisotropic page the run is laid out at the smaller axis's scale, then stretched.
+    stretched = face.realize(Font(height=40, escapement=900, face_name=b""), (2, 1))
+    assert (stretched.vertical, stretched.oriented[3]) == (1, (2, 0, 0, 1))
     with pytest.raises(UnsupportedOperation, match="Underlined or struck-out vector text turned apart"):
-        face.realize(Font(height=40, escapement=900, underline=1, face_name=b""), (1, 1))
-    with pytest.raises(UnsupportedOperation, match="turned apart from its escapement on an anisotropic page"):
-        face.realize(Font(height=40, escapement=900, face_name=b""), (2, 1))
-    with pytest.raises(UnsupportedOperation, match="under a transform"):
-        face.realize(Font(height=40, escapement=900, face_name=b""), (1, 1), advanced=(2.0, 0.0, 0.0, 1.0))
+        face.realize(Font(height=40, escapement=900, underline=1, face_name=b""), (2, 1))
+    with pytest.raises(UnsupportedOperation, match="Underlined or struck-out vector text turned apart"):
+        face.realize(Font(height=40, escapement=900, weight=700, strikeout=1, face_name=b""), (1, 1))
     with pytest.raises(UnsupportedOperation, match="slanted baseline"):
         face.realize(Font(height=40, escapement=300, orientation=300, underline=1, face_name=b""), (1, 1))
     ruled = face.realize(Font(height=40, escapement=900, orientation=900, underline=1, face_name=b""), (1, 1))
