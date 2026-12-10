@@ -20,8 +20,11 @@ background. A case names its face, the LOGFONT fields set on top of weight
 - ``centre``: draw at (320, 120) instead of (16, 24).
 - ``fine n``: a window ``n`` times the viewport, drawing at the device
   centre, so that native path points read back in 28.4 device units.
+- ``page [n, x, y]``: as ``fine``, with viewport extents scaled or
+  reflected by ``x`` and ``y``.
+- ``nudge [dx, dy]``: move the reference point by logical units.
 - ``align``: SetTextAlign flags; ``update``: TA_UPDATECP from MoveToEx to
-  the origin, drawing the run twice.
+  the origin, drawing the run twice; ``once``: the same, drawing it once.
 - ``advances``: ExtTextOutW with these advances; ``glyphs``: with
   ETO_GLYPH_INDEX and these indices; ``text``: draw these bytes instead.
 - ``extra`` and ``justify [extra, count]``: SetTextCharacterExtra and
@@ -37,6 +40,7 @@ background. A case names its face, the LOGFONT fields set on top of weight
 colour; elsewhere white. Runs this renderer refuses have no image, except
 some whose glyphs turn apart from their escapement: their image holds only
 the ink, which this renderer draws over a transparent background.
+``position`` is the logical current position a TA_UPDATECP run left.
 """
 
 import hashlib
@@ -74,10 +78,24 @@ def refusal(case):
     font, setup = case["font"], case["setup"]
     escapement = font.get("escapement", 0)
     if (escapement - font.get("orientation", 0)) % 3600:
+        styled = {"weight", "italic", "underline", "strikeout", "width"} & set(font)
+        kinds = {kind for kind, _ in setup}
+        if (
+            styled
+            or {"page", "world", "aniso", "flip", "zoom", "advances", "extra", "justify"} & kinds
+            or {
+                "advanced",
+                "fine",
+            }
+            <= kinds
+        ):
+            # Refused for this state, whatever the background.
+            return "turned (apart from|by) its escapement"
         if not any(kind == "transparent" for kind, _ in setup):
             return "Opaque vector text turned apart from its escapement"
-        if any(kind == "update" for kind, _ in setup):
-            return "turned apart from its escapement updating the current position"
+        updating = any(kind in ("update", "once") for kind, _ in setup)
+        if updating and any(kind == "align" and value & 6 for kind, value in setup):
+            return "turned apart from its escapement updating the current position from its end"
     if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
         return "Control characters"
     world = next((value for kind, value in setup if kind == "world"), (1, 0, 0, 1))
@@ -109,11 +127,16 @@ def fonts():
 
 
 def draw(fonts, case):
+    return play(fonts, case).image.convert("RGB")
+
+
+def play(fonts, case):
+    """The context after drawing a case."""
     width, height = SIZE
     dc = RasterContext(width, height, fonts=fonts)
     dc.set_map_mode(8)
     dc.set_background_color(0xC0C0C0)
-    origin, advances, text, alignment, update = ORIGIN, (), UnicodeText(TEXT.decode("cp1252")), 0, False
+    origin, advances, text, alignment, update, draws = ORIGIN, (), UnicodeText(TEXT.decode("cp1252")), 0, False, 2
     spacing, options, rectangle = [], 0, None
     for kind, value in case["setup"]:
         if kind == "zoom":
@@ -146,6 +169,17 @@ def draw(fonts, case):
             dc.set_window_extent(width * value, height * value)
             dc.set_viewport_extent(width, height)
             origin = (CENTRE[0] * value, CENTRE[1] * value)
+        elif kind == "page":
+            n, px, py = value
+            dc.set_window_extent(width * n, height * n)
+            dc.set_viewport_extent(width * px, height * py)
+            corner = (width if px < 0 else 0, height if py < 0 else 0)
+            dc.set_viewport_origin(*corner)
+            origin = tuple((c - o) * n // k for c, o, k in zip(CENTRE, corner, (px, py), strict=True))
+        elif kind == "nudge":
+            origin = (origin[0] + value[0], origin[1] + value[1])
+        elif kind == "once":
+            update, draws = True, 1
         elif kind == "align":
             alignment = value
         elif kind == "update":
@@ -185,12 +219,12 @@ def draw(fonts, case):
         dc.set_text_alignment(alignment | update)
     if update:
         dc.move_to(*origin)
-    for _ in range(2 if update else 1):
+    for _ in range(draws if update else 1):
         if advances or options or isinstance(text, GlyphIndices):
             dc.ext_text_out(*origin, text, options=options, rectangle=rectangle, advances=advances)
         else:
             dc.text_out(*origin, text)
-    return dc.image.convert("RGB")
+    return dc
 
 
 def expected(native):
@@ -246,6 +280,15 @@ def test_turned_apart_ink_matches_native(fonts, name):
     pixels = draw(fonts, {**case, "setup": [*case["setup"], ["transparent", 0]]}).load()
     differences = [(x, y) for y in range(SIZE[1]) for x in range(SIZE[0]) if pixels[x, y] != native.get((x, y), WHITE)]
     assert not differences
+
+
+@pytest.mark.parametrize("name", sorted(name for name, case in NATIVE["cases"].items() if "position" in case))
+def test_current_position_matches_native(fonts, name):
+    """TA_UPDATECP runs leave the native logical current position."""
+    case = NATIVE["cases"][name]
+    if refusal(case):
+        case = {**case, "setup": [*case["setup"], ["transparent", 0]]}
+    assert play(fonts, case)._state.position == tuple(case["position"])
 
 
 @pytest.fixture(scope="module")

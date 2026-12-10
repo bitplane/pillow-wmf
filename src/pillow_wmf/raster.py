@@ -2172,15 +2172,20 @@ class RasterContext(ExecutionContext[DrawingState]):
         """Lay out a vector run whose glyphs turn by the orientation as it advances along the escapement.
 
         Each glyph sits at a whole pixel: its 28.4 cell origin from the
-        reference point's 28.4 device position, rounded.
+        reference point's 28.4 device position, rounded. TA_UPDATECP moves
+        the 28.4 position by the run's advance; the logical current position
+        is the device pixel it lies in.
         """
         text_state = self._state.text_state
         if self._measuring:
             raise UnsupportedOperation("Recording vector text turned apart from its escapement")
         if self._state.background_mode == OPAQUE:
             raise UnsupportedOperation("Opaque vector text turned apart from its escapement")
-        if alignment & TA_UPDATECP:
-            raise UnsupportedOperation("Vector text turned apart from its escapement updating the current position")
+        update = alignment & TA_UPDATECP
+        if update and alignment & 6:
+            raise UnsupportedOperation(
+                "Vector text turned apart from its escapement updating the current position from its end or centre"
+            )
         if advances:
             raise UnsupportedOperation("Explicit advances for vector text turned apart from its escapement")
         if text_state.character_extra or text_state.justification[1]:
@@ -2201,13 +2206,17 @@ class RasterContext(ExecutionContext[DrawingState]):
             glyphs = strike.shape(characters, limit)
         else:
             glyphs = tuple(strike.glyph_index(index, limit) for index in glyph_indices)
-        origins, _ = strike.oriented_origins(strike.design_widths(characters, glyph_indices), alignment)
+        origins, advance = strike.oriented_origins(strike.design_widths(characters, glyph_indices), alignment)
         x, y = fixed_origin
         placed = []
         for glyph, (dx, dy) in zip(glyphs, origins, strict=True):
             left, top = (x + dx + 8) >> 4, (y + dy + 8) >> 4
             placed.append((left + glyph.bearing[0], top + glyph.bearing[1], glyph))
-        return TextLayout(tuple(placed))
+        if not update:
+            return TextLayout(tuple(placed))
+        end = x + advance[0], y + advance[1]
+        position = self.mapping.logical_from_fixed(*(value >> 4 << 4 for value in end))
+        return TextLayout(tuple(placed), position=position, fixed_position=end)
 
     def _turned_raster_text(self, request, face, data, decoded, glyph_indices, origin, turns, alignment, advances):
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""

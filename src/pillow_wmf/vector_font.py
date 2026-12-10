@@ -436,7 +436,8 @@ class VectorStrike:
 
         Returns each glyph's cell origin on its baseline, in 28.4 device
         units from the reference point under the SetTextAlign ``alignment``,
-        and the run's 28.4 length along the escapement.
+        and the run's advance: its 28.4 length along the escapement as a
+        device vector, each axis rounded half up.
         """
         escapement, orientation, advanced = self.oriented
         font = self.font
@@ -495,7 +496,7 @@ class VectorStrike:
             back = pen if horizontal == 2 else pen / 2
             dx, dy = floor(-back * escape_cosine + 0.5), floor(back * escape_sine + 0.5)
             origins = [(x + dx, y + dy) for x, y in origins]
-        return tuple(origins), pen
+        return tuple(origins), (floor(pen * escape_cosine + 0.5), -floor(pen * escape_sine + 0.5))
 
     def advance(self, width):
         """A design width in device pixels: whole, or in 28.4 off the horizontal axis."""
