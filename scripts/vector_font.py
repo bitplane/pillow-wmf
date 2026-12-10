@@ -121,6 +121,9 @@ def vector_fnt_bytes(
     average=None,
     pitch_and_family=None,
     terminator=b"",
+    unique=False,
+    padding=b"",
+    tail=b"",
 ):
     """A vector FNT resource holding ``GLYPHS``; fixed-pitch faces advance ``FIXED_WIDTH``.
 
@@ -133,14 +136,24 @@ def vector_fnt_bytes(
     glyph ``FIXED_WIDTH``; "covering": at least one past each glyph's
     rightmost point), ``sentinel`` (the width of the entry ending the
     table), ``average`` and ``pitch_and_family`` override a proportional
-    font's defaults; ``terminator`` ends each glyph's data.
+    font's defaults; ``terminator`` ends each glyph's data. ``unique``
+    moves each cross by its code so no two glyphs share data; ``padding``
+    follows each glyph's data and ``tail`` the last glyph's.
     """
     codes = range(FIRST, LAST + 1)
     glyphs = [glyph(code, wide=wide, inside=inside, zero_length=zero_length, special=special) for code in codes]
+    if unique:
+        glyphs = [
+            (width, (((3, 2 + code // 8 % 28), (11 + code % 8, 30)), *strokes[1:]))
+            if (width, strokes) == CROSS
+            else (width, strokes)
+            for code, (width, strokes) in zip(codes, glyphs, strict=True)
+        ]
     data, offsets = b"", []
     for code, (_, strokes) in zip(codes, glyphs, strict=True):
         offsets.append(len(data))
         data += (encode(strokes, implicit_start=implicit_start and code == 0x5A) if strokes else empty) + terminator
+        data += padding + (tail if code == LAST else b"")
     offsets.append(len(data))
     if fixed or widths == "equal":
         advances = [FIXED_WIDTH] * len(glyphs)
@@ -218,6 +231,9 @@ VARIANTS = {
     "Pillow WMF Vector Modern": {"pitch_and_family": 0x31},
     "Pillow WMF Vector Ended": {"terminator": bytes((PEN_UP,))},
     "Pillow WMF Vector Nonzero": {"zero_length": False, "empty": b""},
+    "Pillow WMF Vector Unique": {"unique": True, "empty": b""},
+    "Pillow WMF Vector Padded": {"padding": bytes((PEN_UP, 0, 0)) * 3, "empty": b""},
+    "Pillow WMF Vector Tail": {"tail": bytes((PEN_UP, 0, 0)) * 1300, "empty": b""},
     "Pillow WMF Vector Plain": {"special": False, "empty": b""},
     "Pillow WMF Vector OEM": {"charset": 255},
     "Pillow WMF Vector Fixed": {"fixed": True},

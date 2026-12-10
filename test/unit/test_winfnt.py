@@ -180,6 +180,8 @@ def test_vector_fonts_decode_to_strokes(load_script):
     for data, changes in zip(script["vector_modules"]().values(), variants, strict=True):
         (font,) = read_fonts(data)
         assert font.vector
+        if changes.get("unique"):
+            continue
         for code in range(script["FIRST"], script["LAST"] + 1):
             width, strokes = script["glyph"](
                 code,

@@ -51,6 +51,9 @@ ETO_OPAQUE, ETO_CLIPPED, TA_UPDATECP = 2, 4, 1
 MAX_PATH_POINTS = 160
 # Proportional faces first: the first that loads draws the cases.
 PREFERENCE = (
+    "Pillow WMF Vector Unique",
+    "Pillow WMF Vector Padded",
+    "Pillow WMF Vector Tail",
     "Pillow WMF Vector Nonzero",
     FAMILY,
     "Pillow WMF Vector Covering",
@@ -331,25 +334,6 @@ def proportional_experiments(directory):
         (start, _), (end, _) = font[1][code - first], font[1][code - first + 1]
         return font[3][start:end]
 
-    last = header["last_char"]
-    # Our glyph data for codes in each range, Windows' elsewhere.
-    ranges = {"specials": (0x41, 0x42, 0x43, 0x57, 0x5A, 0x7C, 0x7F, 0xC0)}
-    for size in (0x70, 0x38, 0x1C):
-        for start in range(first, last + 1, size):
-            ranges[f"codes-{start:02x}-{min(start + size, last + 1) - 1:02x}"] = range(start, start + size)
-    ranges["all-cross"] = ()
-    for label, codes in ranges.items():
-        pieces = []
-        for index in range(first, last + 1):
-            if label == "all-cross":
-                pieces.append(glyph_data(ours, 0x21))
-            else:
-                pieces.append(glyph_data(ours if index in codes else theirs, index))
-        offsets = [0]
-        for piece in pieces:
-            offsets.append(offsets[-1] + len(piece))
-        table = [(offset, width) for offset, (_, width) in zip(offsets, entries, strict=True)]
-        steps[label] = (dict(header), table, b"".join(pieces))
     for label in [label for label in steps if label == "renamed" or label.startswith("field-")]:
         del steps[label]
     for label, (fields, table, glyphs) in steps.items():
