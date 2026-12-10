@@ -104,12 +104,19 @@ def refusal(case):
     sine, cosine = math.sin(math.radians(escapement / 10)), math.cos(math.radians(escapement / 10))
     baseline = (cosine * world[0] - sine * world[2], cosine * world[1] - sine * world[3])
     slanted = all(abs(term) > 1e-9 for term in baseline)
+    kinds = {kind for kind, _ in setup}
+    stretched = "aniso" in kinds or any(abs(value[1]) != abs(value[2]) for kind, value in setup if kind == "page")
+    if (
+        escapement % 900
+        and stretched
+        and not {"advanced", "world"} & kinds
+        and not any(kind == "transparent" for kind, _ in setup)
+    ):
+        return "Opaque vector text turned off the axes on an anisotropic page"
     if slanted and (font.get("underline") or font.get("strikeout")):
-        kinds = {kind for kind, _ in setup}
-        stretched = any(abs(value[1]) != abs(value[2]) for kind, value in setup if kind == "page")
         scaled = world[0] == world[3] > 0 and not world[1] and not world[2]
-        if font.get("width") or "aniso" in kinds or stretched or not scaled:
-            return "along a slanted baseline, stretched"
+        if {"advanced", "world"} & kinds and (font.get("width") or stretched or not scaled):
+            return "along a slanted baseline under a GM_ADVANCED transform"
     return None
 
 
@@ -263,7 +270,7 @@ def test_drawn_surface_matches_native(fonts, name):
     reason = refusal(case)
     if reason:
         # Only runs drawn again transparently keep their (ink) image.
-        assert case["image"] is None or reason.startswith("Opaque vector text turned apart")
+        assert case["image"] is None or reason.startswith("Opaque vector text")
         with pytest.raises(UnsupportedOperation, match=reason):
             draw(fonts, case)
         return
@@ -277,7 +284,7 @@ def test_drawn_surface_matches_native(fonts, name):
     "name", sorted(name for name, case in NATIVE["cases"].items() if case["image"] and refusal(case))
 )
 def test_turned_apart_ink_matches_native(fonts, name):
-    """Glyphs turned apart from their escapement, drawn transparently: the native ink, exactly."""
+    """Runs refused only for their opaque box, drawn transparently: the native ink, exactly."""
     case = NATIVE["cases"][name]
     image = NATIVE["images"][case["image"]]
     assert image["cell"] is None and "grey" not in image
@@ -420,7 +427,9 @@ def test_realized_metrics(fonts):
     slanted = Font(height=40, escapement=300, orientation=300, underline=1, face_name=b"")
     assert face.realize(slanted, (1, 1)).rules == (-2,)
     assert face.realize(slanted, (1, 1), advanced=(0.5, 0.0, 0.0, 0.5)).rules == (-2,)
-    for scale, advanced in (((2, 1), False), ((1, 1), (1.0, 0.0, 0.0, 2.0)), ((1, 1), (0.8, 0.6, -0.6, 0.8))):
+    # On an anisotropic page the run is laid out at the smaller axis's scale.
+    assert face.realize(slanted, (2, 1)).slant == (2, 1)
+    for scale, advanced in (((1, 1), (1.0, 0.0, 0.0, 2.0)), ((1, 1), (0.8, 0.6, -0.6, 0.8))):
         with pytest.raises(UnsupportedOperation, match="slanted baseline"):
             face.realize(slanted, scale, advanced=advanced)
     ruled = face.realize(Font(height=40, escapement=900, orientation=900, underline=1, face_name=b""), (1, 1))

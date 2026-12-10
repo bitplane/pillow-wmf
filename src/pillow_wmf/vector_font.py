@@ -53,9 +53,9 @@ realizes a vector face as follows:
   degrees the pen advances by each glyph's scaled width truncated to 28.4,
   not by whole pixels; each glyph origin is the reference point plus the pen
   position turned through the escapement's 16.16 sine and cosine, rounded
-  to a whole pixel. Off the right angles a GM_COMPATIBLE run on an
-  isotropic page instead works in 28.4 from the reference point's exact
-  device position. Its ascent and descent are the design lengths times the
+  to a whole pixel. Off the right angles a GM_COMPATIBLE run instead works
+  in 28.4 from the reference point's exact device position, keeping a
+  requested width unrounded. Its ascent and descent are the design lengths times the
   single-precision length of the table-turned scale vector, truncated (as
   TEXTMETRIC reports them on a 1/16 pixel page). The lift to the baseline
   turns through the single sine and cosine, the pen through the table
@@ -66,7 +66,10 @@ realizes a vector face as follows:
   cell's end if further, rounded to a whole 28.4 length; TA_RIGHT and
   TA_CENTER move the run back along the escapement by it or by half of it.
   The opaque box spans the turned ascent and descent across the run and
-  the extent along it. Each stroke coordinate sums its
+  the extent along it. On an anisotropic page the run is laid out so at
+  the smaller axis's scale, with unturned ascent and descent, and its
+  origins and strokes stretch through the page; its rules' whole-pixel
+  terms round after the stretch. Each stroke coordinate sums its
   matrix terms, each truncated toward zero in 28.4. Only a matrix that keeps
   the axes holds points within the placed cell, as upright text does.
 * **GM_ADVANCED.** The run is laid out in logical units: the requested
@@ -151,6 +154,8 @@ realizes a vector face as follows:
   single-precision sine and cosine and rounded half up to 28.4.
 
 Refused: control characters, which GDI draws with a system fallback face;
+the opaque box of a slanted run on an anisotropic page, which rounds in
+device space in a way not modelled;
 for an orientation apart from the escapement, the opaque background (a
 parallelogram along the orientation, a quarter pixel longer at each end
 than the glyph cells, whose 28.4 rounding is not modelled) and so metafile
@@ -158,8 +163,8 @@ recording, which measures it; pages reflected horizontally and right-to-left
 layout, where GDI places each glyph a fraction of a pixel off the
 unreflected run's mirror image; and underline and strikeout when bold,
 stretched or transformed. Also refused: underline and strikeout along a
-slanted baseline when stretched, on an anisotropic page or under a
-GM_ADVANCED transform that does more than scale; a turned GM_COMPATIBLE run under a world transform; and a GM_ADVANCED run
+slanted baseline under a GM_ADVANCED transform that does more than scale
+or with a requested width; a turned GM_COMPATIBLE run under a world transform; and a GM_ADVANCED run
 whose glyphs turn with the baseline other than by right angles under a
 transform that turns it, which GDI draws clipped and unturned. Under a transform
 that stretches, a turned GM_ADVANCED run's box and a few ink pixels can
@@ -210,7 +215,18 @@ class VectorFontFace(BitmapFontFace):
             raise ValueError("GM_ADVANCED vector text needs its world-to-device transform")
         font = self.font
         sx, sy = (Fraction(value) for value in scale) if not advanced else (Fraction(1), Fraction(1))
-        stretch = None
+        stretch = slant = None
+        if (
+            not advanced
+            and sx != sy
+            and request.escapement % 900
+            and not (request.escapement - request.orientation) % 3600
+        ):
+            # A slanted run is laid out at the smaller axis's scale, then
+            # stretched through the page.
+            least = min(sx, sy)
+            slant = (sx / least, sy / least)
+            sx = sy = least
         if not advanced and sx != sy and (request.escapement - request.orientation) % 3600:
             # Glyphs turned apart from the escapement are laid out at the
             # smaller axis's scale, then stretched through the page.
@@ -237,7 +253,11 @@ class VectorFontFace(BitmapFontFace):
         if request.width:
             if font.average_width <= 0:
                 raise UnsupportedOperation("Vector font has no usable average width")
-            horizontal = Fraction(rounded(abs(request.width) * sx), font.average_width)
+            if request.escapement % 900 and (request.escapement - request.orientation) % 3600 == 0:
+                # A slanted run keeps the requested width unrounded.
+                horizontal = Fraction(abs(request.width) * sx) / font.average_width
+            else:
+                horizontal = Fraction(rounded(abs(request.width) * sx), font.average_width)
             advance_scale = horizontal
         elif advanced:
             horizontal = advance_scale = vertical
@@ -278,6 +298,9 @@ class VectorFontFace(BitmapFontFace):
             # A run turned off the axes draws its strokes through GDI's table
             # sine and cosine, as glyphs turned apart from it do.
             matrix = _orientation_matrix(escapement)
+            if slant is not None:
+                c11, c12, c21, c22 = matrix
+                matrix = (c11 * float(slant[0]), c12 * float(slant[1]), c21 * float(slant[0]), c22 * float(slant[1]))
         else:
             matrix = _placement(escapement, advanced)
             if escapement % 900 and advanced and _isotropic(advanced):
@@ -290,17 +313,30 @@ class VectorFontFace(BitmapFontFace):
             and any(decorated)
             and matrix[0]
             and matrix[1]
-            and (request.width or sx != sy or (advanced and not _isotropic(advanced)))
+            and advanced
+            and (request.width or not _isotropic(advanced))
         ):
             raise UnsupportedOperation(
-                "Vector underline or strikeout along a slanted baseline, stretched, on an anisotropic page"
-                " or under a GM_ADVANCED transform other than a scale"
+                "Vector underline or strikeout along a slanted baseline under a GM_ADVANCED transform"
+                " other than a scale or with a width"
             )
         if codepage is None:
             codepage = SINGLE_BYTE_CHARSETS.get(self.charset, (None,))[0]
             if codepage is None and not self.symbol:
                 raise UnsupportedOperation("Vector OEM font without an OEM code page")
-        key = (vertical, horizontal, advance_scale, bold, italic, decorated, matrix, oriented, codepage, missing_glyph)
+        key = (
+            vertical,
+            horizontal,
+            advance_scale,
+            bold,
+            italic,
+            decorated,
+            matrix,
+            oriented,
+            slant,
+            codepage,
+            missing_glyph,
+        )
         realized = self._sizes.get(key)
         if realized is None:
             if len(self._sizes) >= 32:
@@ -321,6 +357,7 @@ class VectorFontFace(BitmapFontFace):
                 fractional=bool(advanced) or bool(escapement % 1800) or oriented is not None,
                 transform=advanced or None,
                 oriented=oriented,
+                slant=slant,
             )
         return realized
 
@@ -359,6 +396,9 @@ class VectorStrike:
     oriented: tuple | None = None
     # Each rule's height above the baseline in pixels, underline first.
     rules: tuple = ()
+    # The page stretch ``(x, y)`` a slanted run laid out at the smaller
+    # axis's scale maps through, if any.
+    slant: tuple | None = None
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
     @classmethod
@@ -380,6 +420,7 @@ class VectorStrike:
         fractional=False,
         transform=None,
         oriented=None,
+        slant=None,
     ):
         cmap = {}
         for code in range(font.first_char, font.last_char + 1):
@@ -422,6 +463,7 @@ class VectorStrike:
             transform,
             oriented,
             tuple(rules),
+            slant,
         )
 
     @property
@@ -541,7 +583,7 @@ class VectorStrike:
         the pixels per logical unit.
         """
         font = self.font
-        norm = _scale_norm(float(self.vertical * device), escapement)
+        norm = 1 if self.slant is not None else _scale_norm(float(self.vertical * device), escapement)
         return tuple(int(float32(design * norm) * 16) for design in (font.ascent, font.pixel_height - font.ascent))
 
     def slanted_layout(self, widths, escapement, alignment, device=1, *, spacing=None, steps=None):
@@ -619,8 +661,9 @@ class VectorStrike:
         def whole(value):
             return floor(value + 0.5) * 16
 
+        kx, ky = (float(value) for value in self.slant) if self.slant is not None else (1.0, 1.0)
         thickness = float(self.vertical * device * (1 + int(self.bold)))
-        across = whole(thickness * sine), whole(thickness * cosine)
+        across = whole(thickness * sine * kx), whole(thickness * cosine * ky)
         if steps is not None:
             length = sum(steps)
         else:
@@ -628,10 +671,10 @@ class VectorStrike:
         if spacing is not None:
             length += sum(spacing)
         run_sine, run_cosine = _single_sincos(escapement)
-        along = floor(length * run_cosine + 0.5), -floor(length * run_sine + 0.5)
+        along = floor(length * run_cosine * kx + 0.5), -floor(length * run_sine * ky + 0.5)
         return tuple(
             (
-                (whole(-float(height * device) * sine), whole(-float(height * device) * cosine)),
+                (whole(-float(height * device) * sine * kx), whole(-float(height * device) * cosine * ky)),
                 along,
                 across,
             )

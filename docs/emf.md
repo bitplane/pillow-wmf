@@ -225,9 +225,9 @@ Text records play through the font collection's faces:
   escapement: spaced, bold, italic, underlined or struck out, updating the
   current position, on anisotropic pages or under world transforms. Such
   runs with an opaque background, on pages reflected horizontally or laid
-  out right to left are refused, as are rules along a slanted baseline
-  that is stretched or under a GM_ADVANCED transform that does more than
-  scale,
+  out right to left are refused, as are the opaque box of a slanted run on
+  an anisotropic page, rules along a slanted baseline under a GM_ADVANCED
+  transform that does more than scale or with a requested width,
   escapement under a transform that turns the baseline and outline-only
   precisions.
   `test_vector_font_layout.py` compares whole native surfaces drawn with
