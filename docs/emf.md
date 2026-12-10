@@ -226,8 +226,8 @@ Text records play through the font collection's faces:
   current position, on anisotropic pages or under world transforms. Such
   runs with an opaque background, on pages reflected horizontally or laid
   out right to left are refused, as are rules along a slanted baseline
-  that is spaced, aligned right or centre, stretched or under a GM_ADVANCED
-  transform that does more than scale,
+  that is stretched or under a GM_ADVANCED transform that does more than
+  scale,
   escapement under a transform that turns the baseline and outline-only
   precisions.
   `test_vector_font_layout.py` compares whole native surfaces drawn with

@@ -53,16 +53,20 @@ realizes a vector face as follows:
   degrees the pen advances by each glyph's scaled width truncated to 28.4,
   not by whole pixels; each glyph origin is the reference point plus the pen
   position turned through the escapement's 16.16 sine and cosine, rounded
-  to a whole pixel. Off the right angles a left-aligned GM_COMPATIBLE run
-  without spacing instead works in 28.4 from the reference point's exact
+  to a whole pixel. Off the right angles a GM_COMPATIBLE run on an
+  isotropic page instead works in 28.4 from the reference point's exact
   device position. Its ascent and descent are the design lengths times the
   single-precision length of the table-turned scale vector, truncated (as
   TEXTMETRIC reports them on a 1/16 pixel page). The lift to the baseline
-  turns through the single sine and cosine, the exact sum of the preceding
-  scaled widths through the table ones, each axis rounded half away from
-  zero; each glyph lies at their sum rounded half up to a whole pixel. The
-  opaque box spans the turned ascent and descent across the run and the
-  pen's rounded length along it. Each stroke coordinate sums its
+  turns through the single sine and cosine, the pen through the table
+  ones, each axis rounded half away from zero; each glyph lies at their sum
+  rounded half up to a whole pixel. The pen is the exact sum of the
+  preceding scaled widths (or explicit advances) and the 16.16 character
+  and break extra. The run's extent is the pen's end, or the last glyph
+  cell's end if further, rounded to a whole 28.4 length; TA_RIGHT and
+  TA_CENTER move the run back along the escapement by it or by half of it.
+  The opaque box spans the turned ascent and descent across the run and
+  the extent along it. Each stroke coordinate sums its
   matrix terms, each truncated toward zero in 28.4. Only a matrix that keeps
   the axes holds points within the placed cell, as upright text does.
 * **GM_ADVANCED.** The run is laid out in logical units: the requested
@@ -74,9 +78,9 @@ realizes a vector face as follows:
   truncates to 28.4, and then maps through the world and page transform.
   A transform that only scales, equally and unreflected, instead keeps the
   GM_COMPATIBLE layout of a slanted run in device units: its strokes turn
-  through the table sine and cosine, and a left-aligned run without
-  spacing places its glyphs, box and rules as GM_COMPATIBLE does, its
-  logical scale times the transform's.
+  through the table sine and cosine, and the run places its glyphs, box
+  and rules as GM_COMPATIBLE does, its logical scale times the
+  transform's.
 * **Reflected pages.** A GM_COMPATIBLE run on a page reflected in one axis
   is drawn unreflected, its escapement and orientation negated; reflected
   in both, it is drawn as on an unreflected page.
@@ -138,13 +142,13 @@ realizes a vector face as follows:
   background does not extend for bold ink. Rules are drawn as upright ones,
   through the placement, where the baseline runs along a device axis.
   Along a slanted baseline each rule is one parallelogram along the run
-  from the reference point's pixel: the lift to the baseline and the rule's
-  height above it each turn through GDI's table sine and cosine and round
-  half up to whole pixels, as does its thickness (the vertical scale, twice
-  it for bold); its length is the sum of the design widths times the scale
-  vector's single-precision length through the table sine and cosine,
-  turned through the single-precision sine and cosine and rounded half up
-  to 28.4.
+  from the first glyph's pixel origin: the rule's height above the
+  baseline turns through GDI's table sine and cosine and rounds half up to
+  whole pixels, as does its thickness (the vertical scale, twice it for
+  bold); its length is the sum of the design widths times the scale
+  vector's single-precision length through the table sine and cosine (or
+  the explicit advances), plus the spacing, turned through the
+  single-precision sine and cosine and rounded half up to 28.4.
 
 Refused: control characters, which GDI draws with a system fallback face;
 for an orientation apart from the escapement, the opaque background (a
@@ -154,9 +158,8 @@ recording, which measures it; pages reflected horizontally and right-to-left
 layout, where GDI places each glyph a fraction of a pixel off the
 unreflected run's mirror image; and underline and strikeout when bold,
 stretched or transformed. Also refused: underline and strikeout along a
-slanted baseline when spaced, aligned right or centre, stretched, on an
-anisotropic page or under a GM_ADVANCED transform that does more than
-scale; a turned GM_COMPATIBLE run under a world transform; and a GM_ADVANCED run
+slanted baseline when stretched, on an anisotropic page or under a
+GM_ADVANCED transform that does more than scale; a turned GM_COMPATIBLE run under a world transform; and a GM_ADVANCED run
 whose glyphs turn with the baseline other than by right angles under a
 transform that turns it, which GDI draws clipped and unturned. Under a transform
 that stretches, a turned GM_ADVANCED run's box and a few ink pixels can
@@ -526,10 +529,7 @@ class VectorStrike:
         if not orientation % 1800:
             length = design * scale
             return floor(length + 0.5) * 16 if whole else int(length * 16)
-        sine, cosine = _table_sincos(orientation)
-        across, along = scale * cosine, scale * sine
-        norm = float32(sqrt(float32(float32(across * across) + float32(along * along))))
-        return int(float32(design * norm) * 16)
+        return int(float32(design * _scale_norm(scale, orientation)) * 16)
 
     def slanted_metrics(self, escapement, device=1):
         """The ascent and descent of a run turned with its glyphs off the axes, in 28.4.
@@ -544,7 +544,7 @@ class VectorStrike:
         norm = _scale_norm(float(self.vertical * device), escapement)
         return tuple(int(float32(design * norm) * 16) for design in (font.ascent, font.pixel_height - font.ascent))
 
-    def slanted_layout(self, widths, escapement, alignment, device=1):
+    def slanted_layout(self, widths, escapement, alignment, device=1, *, spacing=None, steps=None):
         """Glyph origins and the box of a GM_COMPATIBLE run turned off the axes.
 
         Returns each glyph's cell origin and the box's four corners, as 28.4
@@ -554,10 +554,13 @@ class VectorStrike:
         escapement's single sine and cosine, each axis rounded half away from
         zero. Each origin adds the pen, the exact sum of the preceding scaled
         widths, through the table sine and cosine, rounded the same way. The
-        box runs the run's extent, the length of the pen's end vector rounded
-        to a whole 28.4 unit, plus the whole pixels an upright opaque run
-        reaches past its end for bold or italic, along the escapement, and
-        across it the turned ascent and descent, each rounded on its own.
+        run's extent is the length of the pen's end vector, rounded to a
+        whole 28.4 unit; TA_RIGHT moves everything back along the escapement
+        by it, and TA_CENTER by half of it, through the single sine and
+        cosine, each axis rounded half away from zero. The box runs the
+        extent, plus the whole pixels an upright opaque run reaches past its
+        end for bold or italic, along the escapement, and across it the
+        turned ascent and descent, each rounded on its own.
         """
         ascent, descent = self.slanted_metrics(escapement, device)
         sine, cosine = _single_sincos(escapement)
@@ -573,14 +576,20 @@ class VectorStrike:
         vertical = 24 if alignment & 24 == 24 else alignment & 8
         lift = {0: up, 8: (-down[0], -down[1]), 24: (0, 0)}[vertical]
         scale = float(self.horizontal * device) * 16
-        origins, pen = [], 0.0
-        for width in widths:
-            dx, dy = along(pen, table_sine, table_cosine)
-            origins.append((lift[0] + dx, lift[1] + dy))
-            pen += width * scale
-        end = along(pen, table_sine, table_cosine)
-        run = along(_round_away(hypot(*end)) + self.background_overhang[1] * 16, sine, cosine)
+        pens, pen, reach = [], 0.0, 0.0
+        for index, width in enumerate(widths):
+            pens.append(along(pen, table_sine, table_cosine))
+            pen += steps[index] if steps is not None else width * scale
+            reach = max(reach, pen)
+            if spacing is not None:
+                pen += spacing[index]
+        extent = _round_away(hypot(*along(max(pen, reach), table_sine, table_cosine)))
+        horizontal = 6 if alignment & 6 == 6 else alignment & 2
+        back_x, back_y = along(-{0: 0, 2: extent, 6: extent / 2}[horizontal], sine, cosine)
+        origins = tuple((back_x + lift[0] + dx, back_y + lift[1] + dy) for dx, dy in pens)
+        run = along(extent + self.background_overhang[1] * 16, sine, cosine)
         top = {0: (0, 0), 8: (-up[0] - down[0], -up[1] - down[1]), 24: (-up[0], -up[1])}[vertical]
+        top = top[0] + back_x, top[1] + back_y
         height = up[0] + down[0], up[1] + down[1]
         box = (
             top,
@@ -588,22 +597,22 @@ class VectorStrike:
             (top[0] + run[0] + height[0], top[1] + run[1] + height[1]),
             (top[0] + height[0], top[1] + height[1]),
         )
-        return tuple(origins), box
+        return origins, box
 
-    def slanted_rules(self, widths, escapement, lift, device=1):
+    def slanted_rules(self, widths, escapement, device=1, *, spacing=None, steps=None):
         """Underline and strikeout of a run turned with its glyphs off the axes.
 
-        One 28.4 parallelogram per rule as ``(start, along, across)`` from the
-        reference point's pixel, ``lift`` being the baseline's distance below
-        it in pixels. The lift and the rule's height above the baseline each
-        turn through GDI's table sine and cosine and round half up to whole
-        pixels; so does the thickness, the font's vertical scale (twice it
-        for bold). The rule runs the design widths' sum scaled by the scale
-        vector's single-precision length through the table sine and cosine,
-        then turned through the single-precision sine and cosine, each axis
-        rounded half up to 28.4. Under GM_ADVANCED the strike's logical
-        lengths first scale by ``device``, the pixels per logical unit, so
-        the rule is built in device pixels as under GM_COMPATIBLE.
+        One 28.4 parallelogram per rule as ``(start, along, across)``, its
+        start from the first glyph's pixel origin on the baseline: the rule's
+        height above the baseline turned through GDI's table sine and cosine
+        and rounded half up to whole pixels, as is its thickness (the
+        vertical scale, twice it for bold). The rule runs the design widths'
+        sum scaled by the scale vector's single-precision length through the
+        table sine and cosine, then turned through the single-precision sine
+        and cosine, each axis rounded half up to 28.4. Under GM_ADVANCED the
+        strike's logical lengths first scale by ``device``, the pixels per
+        logical unit, so the rule is built in device pixels as under
+        GM_COMPATIBLE.
         """
         sine, cosine = _table_sincos(escapement)
 
@@ -612,18 +621,17 @@ class VectorStrike:
 
         thickness = float(self.vertical * device * (1 + int(self.bold)))
         across = whole(thickness * sine), whole(thickness * cosine)
-        scale = float(self.horizontal * device)
-        norm = float32(sqrt(float32(float32(scale * cosine) ** 2) + float32(float32(scale * sine) ** 2)))
-        length = float(float32(sum(widths) * norm)) * 16
+        if steps is not None:
+            length = sum(steps)
+        else:
+            length = float(float32(sum(widths) * _scale_norm(float(self.horizontal * device), escapement))) * 16
+        if spacing is not None:
+            length += sum(spacing)
         run_sine, run_cosine = _single_sincos(escapement)
         along = floor(length * run_cosine + 0.5), -floor(length * run_sine + 0.5)
-        lift = float(lift)
         return tuple(
             (
-                (
-                    whole(lift * sine) + whole(-float(height * device) * sine),
-                    whole(lift * cosine) + whole(-float(height * device) * cosine),
-                ),
+                (whole(-float(height * device) * sine), whole(-float(height * device) * cosine)),
                 along,
                 across,
             )

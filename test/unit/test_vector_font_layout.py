@@ -110,9 +110,6 @@ def refusal(case):
         scaled = world[0] == world[3] > 0 and not world[1] and not world[2]
         if font.get("width") or "aniso" in kinds or stretched or not scaled:
             return "along a slanted baseline, stretched"
-        alignment = next((value for kind, value in setup if kind == "align"), 0)
-        if {"extra", "justify", "advances"} & kinds or alignment & 6:
-            return "along a slanted baseline with spacing"
     return None
 
 
@@ -346,7 +343,8 @@ def test_slanted_bold_strikes_one_pixel_right(fonts):
 
 def test_slanted_rules_are_one_parallelogram(fonts):
     # Native 28.4 rule paths on a 1/16 page: (start from the reference
-    # point, along the run, across it) for the default text.
+    # point, along the run, across it) for the default text. A rule starts
+    # from the first glyph's pixel origin.
     face = fonts.resolve(Font(height=640, face_name=b"Pillow WMF Vector Padded"))
     for height, escapement, rule in (
         (640, 300, ((272, 480), (1330, -768), (0, 16))),
@@ -356,7 +354,10 @@ def test_slanted_rules_are_one_parallelogram(fonts):
     ):
         request = Font(height=height, escapement=escapement, orientation=escapement, underline=1, face_name=b"")
         strike = face.realize(request, (Fraction(1, 16),) * 2)
-        assert strike.slanted_rules(strike.design_widths(TEXT.decode("cp1252")), escapement, strike.ascent) == (rule,)
+        widths = strike.design_widths(TEXT.decode("cp1252"))
+        first = [(value + 8) // 16 * 16 for value in strike.slanted_layout(widths, escapement, 0)[0][0]]
+        (((start_x, start_y), along, across),) = strike.slanted_rules(widths, escapement)
+        assert ((first[0] + start_x, first[1] + start_y), along, across) == rule
 
 
 def test_slanted_layout_matches_native_28_4(fonts):

@@ -6,7 +6,7 @@ from math import ceil, floor
 
 from .dbcs import collapse_advances
 from .font import Glyph
-from .gdi import InvalidOperation, UnsupportedOperation
+from .gdi import InvalidOperation
 from .mapping import fixed, rounded
 from .numeric import float32
 from .text_encoding import decode_single_byte
@@ -225,8 +225,9 @@ def layout_text(
         and getattr(strike, "oriented", None) is None
         and not vertical_advances
     )
-    plain = not advances and not extra and not justification[1] and horizontal == 0
     slanted_box = None
+    spacing = steps = None
+    pixels = []
     # Under GM_ADVANCED a transform that only scales keeps the same layout,
     # in logical units mapped to the device by that scale.
     scaled = (
@@ -236,20 +237,31 @@ def layout_text(
         and not transform[2]
         and transform[0] == transform[3] > 0
     )
-    if slanted and (placement is None or scaled) and plain:
+    if slanted and (placement is None or scaled):
         # Each glyph lies at its 28.4 origin rounded half up to a whole pixel.
         widths = strike.design_widths(characters, glyph_indices)
         device = Fraction(transform[0]) if scaled else 1
-        origins, slanted_box = strike.slanted_layout(widths, escapement, alignment, device)
+        # The pen's 28.4 steps: explicit advances, or extra after each width.
+        if advances:
+            steps = [float((advance + extra) * scale * device * 16) for advance in advances]
+        elif extra or break_step:
+            breaks = (
+                [ord(character) == font.break_character for character in characters]
+                if glyph_indices is None
+                else [False] * len(glyphs)
+            )
+            spacing = [
+                float((int(extra * scale * 65536) + break_step * is_break) * device) / 4096 for is_break in breaks
+            ]
+        origins, slanted_box = strike.slanted_layout(
+            widths, escapement, alignment, device, spacing=spacing, steps=steps
+        )
         # Both are offsets from the reference point's 28.4 device position.
         start_x, start_y = reference if scaled else precise_origin or (x, y)
+        pixels = [(floor(start_x + Fraction(dx + 8, 16)), floor(start_y + Fraction(dy + 8, 16))) for dx, dy in origins]
         positioned = [
-            (
-                floor(start_x + Fraction(dx + 8, 16)) + glyph.bearing[0],
-                floor(start_y + Fraction(dy + 8, 16)) + glyph.bearing[1],
-                glyph,
-            )
-            for glyph, (dx, dy) in zip(glyphs, origins, strict=True)
+            (px + glyph.bearing[0], py + glyph.bearing[1], glyph)
+            for glyph, (px, py) in zip(glyphs, pixels, strict=True)
         ]
         slanted_box = tuple((start_x + Fraction(dx, 16), start_y + Fraction(dy, 16)) for dx, dy in slanted_box)
     if advances:
@@ -369,18 +381,14 @@ def layout_text(
         else ((origin_x, baseline, width),)
     )
     if slanted and strike.rules:
-        if not plain:
-            raise UnsupportedOperation(
-                "Vector underline or strikeout along a slanted baseline with spacing, advances or TA_RIGHT or TA_CENTER"
-            )
-        start_x, start_y = project(origin_x, y)
-        # Under GM_ADVANCED the transform only scales: pixels per logical unit.
+        # Each rule starts from the first glyph's pixel origin on the baseline.
+        first_x, first_y = pixels[0] if pixels else project(origin_x, baseline)
         device = transform[0] if placement is not None else 1
         rules = []
         for (sx, sy), (ax, ay), (tx, ty) in strike.slanted_rules(
-            strike.design_widths(characters, glyph_indices), escapement, (baseline - y) * device, device
+            strike.design_widths(characters, glyph_indices), escapement, device, spacing=spacing, steps=steps
         ):
-            px, py = start_x * 16 + sx, start_y * 16 + sy
+            px, py = first_x * 16 + sx, first_y * 16 + sy
             corners = ((px, py), (px + ax, py + ay), (px + ax + tx, py + ay + ty), (px + tx, py + ty))
             rules.append(tuple((Fraction(cx, 16), Fraction(cy, 16)) for cx, cy in corners))
         extents = () if advances else tuple(rounded(offset / scale) for offset in mapped_offsets[1:])
