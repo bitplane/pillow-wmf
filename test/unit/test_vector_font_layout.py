@@ -72,6 +72,27 @@ UNMODELLED = {"zoom-5-4", "height-9", "fixed/zoom-5-4", "fixed/height-9"}
 # A turned GM_ADVANCED run under a scaling transform: GDI realizes the face
 # at the device scale, and the box and some ink differ by a fraction of a pixel.
 SCALED = {"world-scale-2-1-escapement-300", "advanced-zoom-3-2-escapement-300", "advanced-aniso-2-1-escapement-300"}
+# A slanted run's opaque box away from 40 pixels: its ink is exact, but GDI's
+# 28.4 box corners there are not modelled.
+SLANTED_BOX = {
+    "escapement-300-height-60",
+    "escapement-450-height-80",
+    "escapement-300-height-100",
+    "escapement-300-height-160",
+    "escapement-450-height-160",
+    "underline-height-100-escapement-300",
+    "strikeout-height-100-escapement-300",
+    "fine-underline-escapement-300-height-960",
+    "fine-underline-escapement-3300-height-960",
+    "fine-underline-escapement-450-height-1280",
+    "fine-underline-escapement-300-height-1600",
+    "fine-underline-escapement-3300-height-1600",
+    "fine-underline-escapement-300-height-640-precise",
+}
+# At 45 degrees and 100 pixels GDI places the third glyph a pixel right of
+# the modelled origin, whose exact position lies 0.03 pixels short of the
+# boundary.
+SLANTED_ORIGIN = {"escapement-450-height-100", "fine-underline-escapement-450-height-1600"}
 
 
 def refusal(case):
@@ -105,7 +126,13 @@ def refusal(case):
     baseline = (cosine * world[0] - sine * world[2], cosine * world[1] - sine * world[3])
     slanted = all(abs(term) > 1e-9 for term in baseline)
     if slanted and (font.get("underline") or font.get("strikeout")):
-        return "along a slanted baseline"
+        kinds = {kind for kind, _ in setup}
+        stretched = any(abs(value[1]) != abs(value[2]) for kind, value in setup if kind == "page")
+        if font.get("width") or {"world", "advanced", "aniso"} & kinds or stretched:
+            return "along a slanted baseline, stretched"
+        alignment = next((value for kind, value in setup if kind == "align"), 0)
+        if {"extra", "justify", "advances"} & kinds or alignment & 6:
+            return "along a slanted baseline with spacing"
     return None
 
 
@@ -250,6 +277,10 @@ def expected(native):
         if name in UNMODELLED
         else pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="device-scale realization"))
         if name in SCALED
+        else pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="slanted box corners"))
+        if name in SLANTED_BOX
+        else pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="slanted glyph origin"))
+        if name in SLANTED_ORIGIN
         else name
         for name in sorted(NATIVE["cases"])
     ],
@@ -337,6 +368,31 @@ def test_slanted_bold_strikes_one_pixel_right(fonts):
     assert _ink(bold.glyph("A", 1 << 20)) == ink | {(x + 1, y) for x, y in ink}
 
 
+def test_slanted_rules_are_one_parallelogram(fonts):
+    # Native 28.4 rule paths on a 1/16 page: (start from the reference
+    # point, along the run, across it) for the default text.
+    face = fonts.resolve(Font(height=640, face_name=b"Pillow WMF Vector Padded"))
+    for height, escapement, rule in (
+        (640, 300, ((272, 480), (1330, -768), (0, 16))),
+        (640, 450, ((384, 384), (1086, -1086), (16, 16))),
+        (640, 3300, ((-272, 480), (1330, 768), (0, 16))),
+        (1600, 300, ((672, 1168), (3325, -1919), (16, 32))),
+    ):
+        request = Font(height=height, escapement=escapement, orientation=escapement, underline=1, face_name=b"")
+        strike = face.realize(request, (Fraction(1, 16),) * 2)
+        assert strike.slanted_rules(strike.design_widths(TEXT.decode("cp1252")), escapement, strike.ascent) == (rule,)
+
+
+def test_slanted_origins_follow_the_exact_pen(fonts):
+    # Each advance is 271.53 28.4 units along each axis; rounding each to
+    # 28.4 would place the last two glyphs a pixel right of GDI's.
+    face = fonts.resolve(Font(height=40, face_name=b"Pillow WMF Vector Fixed"))
+    strike = face.realize(Font(height=40, escapement=450, orientation=450, face_name=b""), (1, 1))
+    origins = strike.slanted_origins(strike.design_widths(TEXT.decode("cp1252")), 450, strike.ascent)
+    placed = [(math.floor(320 + dx / 16 + 0.5), math.floor(120 + dy / 16 + 0.5)) for dx, dy in origins]
+    assert placed == [(343, 143), (360, 126), (377, 109), (394, 92), (410, 75), (427, 58), (444, 41)]
+
+
 def test_realized_metrics(fonts):
     face = fonts.resolve(Font(height=40, face_name=b"Pillow WMF Vector Padded"))
     strike = face.realize(Font(height=40, face_name=b""), (1, 1))
@@ -367,7 +423,10 @@ def test_realized_metrics(fonts):
         face.realize(Font(height=40, escapement=900, underline=1, face_name=b""), (2, 1))
     with pytest.raises(UnsupportedOperation, match="Underlined or struck-out vector text turned apart"):
         face.realize(Font(height=40, escapement=900, weight=700, strikeout=1, face_name=b""), (1, 1))
-    with pytest.raises(UnsupportedOperation, match="slanted baseline"):
-        face.realize(Font(height=40, escapement=300, orientation=300, underline=1, face_name=b""), (1, 1))
+    slanted = Font(height=40, escapement=300, orientation=300, underline=1, face_name=b"")
+    assert face.realize(slanted, (1, 1)).rules == (-2,)
+    for scale, advanced in (((2, 1), False), ((1, 1), (1.0, 0.0, 0.0, 1.0))):
+        with pytest.raises(UnsupportedOperation, match="slanted baseline"):
+            face.realize(slanted, scale, advanced=advanced)
     ruled = face.realize(Font(height=40, escapement=900, orientation=900, underline=1, face_name=b""), (1, 1))
     assert ruled.decorations == ((-2, 1),)

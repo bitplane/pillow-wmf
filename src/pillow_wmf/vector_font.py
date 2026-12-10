@@ -53,7 +53,11 @@ realizes a vector face as follows:
   degrees the pen advances by each glyph's scaled width truncated to 28.4,
   not by whole pixels; each glyph origin is the reference point plus the pen
   position turned through the escapement's 16.16 sine and cosine, rounded
-  to a whole pixel. Each stroke coordinate sums its
+  to a whole pixel. Off the right angles a left-aligned GM_COMPATIBLE run
+  without spacing instead places each glyph at the reference point plus
+  the lift to the baseline, 0.9995 of the ascent (or descent), and the
+  exact sum of the preceding scaled widths, both turned through the 16.16
+  sine and cosine, rounded half up to a whole pixel. Each stroke coordinate sums its
   matrix terms, each truncated toward zero in 28.4. Only a matrix that keeps
   the axes holds points within the placed cell, as upright text does.
 * **GM_ADVANCED.** The run is laid out in logical units: the requested
@@ -123,6 +127,14 @@ realizes a vector face as follows:
   GM_COMPATIBLE at right angles, and otherwise one device pixel right. A turned run's
   background does not extend for bold ink. Rules are drawn as upright ones,
   through the placement, where the baseline runs along a device axis.
+  Along a slanted baseline each rule is one parallelogram along the run
+  from the reference point's pixel: the lift to the baseline and the rule's
+  height above it each turn through GDI's table sine and cosine and round
+  half up to whole pixels, as does its thickness (the vertical scale, twice
+  it for bold); its length is the sum of the design widths times the scale
+  vector's single-precision length through the table sine and cosine,
+  turned through the single-precision sine and cosine and rounded half up
+  to 28.4.
 
 Refused: control characters, which GDI draws with a system fallback face;
 for an orientation apart from the escapement, the opaque background (a
@@ -132,12 +144,15 @@ recording, which measures it; pages reflected horizontally and right-to-left
 layout, where GDI places each glyph a fraction of a pixel off the
 unreflected run's mirror image; and underline and strikeout when bold,
 stretched or transformed. Also refused: underline and strikeout along a
-slanted baseline, which GDI draws as one parallelogram along the run; a
+slanted baseline when spaced, aligned right or centre, stretched, on an
+anisotropic page or under GM_ADVANCED; a
 turned GM_COMPATIBLE run under a world transform; and a GM_ADVANCED run
 whose glyphs turn with the baseline other than by right angles under a
 transform that turns it, which GDI draws clipped and unturned. Under a transform
 that scales, a turned GM_ADVANCED run's box and a few ink pixels can differ
-by a fraction of a pixel. Where a scaled horizontal offset falls exactly on
+by a fraction of a pixel. A slanted run's opaque box is exact at 40 pixels
+but its corners can be a pixel off at other heights, and at 45 degrees and
+100 pixels a glyph can lie a pixel left of GDI's. Where a scaled horizontal offset falls exactly on
 a 28.4 boundary GDI sometimes places it 1/16 pixel left; that precision is
 not modelled.
 """
@@ -157,9 +172,15 @@ from .mapping import rounded
 from .numeric import float32
 from .stroke import cosmetic_line
 from .text_encoding import SINGLE_BYTE_CHARSETS, decode_single_byte
+from .text_math import text_rotation
 
 # The underline's top, in design units below the baseline.
 UNDERLINE_DEPTH = 2
+# A slanted run's glyphs sit this fraction of the ascent (or descent) from
+# the reference point. Native output across heights from 40 to 400 pixels
+# and both vector faces bounds it between 0.9993 and 0.9996; its exact
+# source is not known.
+LIFT_SCALE = 0.9995
 
 
 class VectorFontFace(BitmapFontFace):
@@ -254,8 +275,17 @@ class VectorFontFace(BitmapFontFace):
             matrix = _orientation_matrix(escapement)
         else:
             matrix = _placement(escapement, advanced)
-        if oriented is None and matrix is not None and any(decorated) and matrix[0] and matrix[1]:
-            raise UnsupportedOperation("Vector underline or strikeout along a slanted baseline")
+        if (
+            oriented is None
+            and matrix is not None
+            and any(decorated)
+            and matrix[0]
+            and matrix[1]
+            and (request.width or advanced or sx != sy)
+        ):
+            raise UnsupportedOperation(
+                "Vector underline or strikeout along a slanted baseline, stretched, on an anisotropic page or under GM_ADVANCED"
+            )
         if codepage is None:
             codepage = SINGLE_BYTE_CHARSETS.get(self.charset, (None,))[0]
             if codepage is None and not self.symbol:
@@ -493,6 +523,62 @@ class VectorStrike:
         across, along = scale * cosine, scale * sine
         norm = float32(sqrt(float32(float32(across * across) + float32(along * along))))
         return int(float32(design * norm) * 16)
+
+    def slanted_origins(self, widths, escapement, lift):
+        """Glyph cell origins of a GM_COMPATIBLE run turned with its glyphs off the axes.
+
+        ``lift`` is the baseline's distance below the reference point in
+        pixels. Returns each origin's exact offset from the reference point
+        in 28.4 device units: the lift, a little short (``LIFT_SCALE``), and
+        the sum of the preceding glyphs' exact scaled widths, turned through
+        the escapement's 16.16 sine and cosine.
+        """
+        sine, cosine = (float(value) for value in text_rotation(escapement))
+        lift = float(lift) * LIFT_SCALE * 16
+        scale = float(self.horizontal) * 16
+        origins, pen = [], 0.0
+        for width in widths:
+            origins.append((lift * sine + pen * cosine, lift * cosine - pen * sine))
+            pen += width * scale
+        return tuple(origins)
+
+    def slanted_rules(self, widths, escapement, lift):
+        """Underline and strikeout of a run turned with its glyphs off the axes.
+
+        One 28.4 parallelogram per rule as ``(start, along, across)`` from the
+        reference point's pixel, ``lift`` being the baseline's distance below
+        it in pixels. The lift and the rule's height above the baseline each
+        turn through GDI's table sine and cosine and round half up to whole
+        pixels; so does the thickness, the font's vertical scale (twice it
+        for bold). The rule runs the design widths' sum scaled by the scale
+        vector's single-precision length through the table sine and cosine,
+        then turned through the single-precision sine and cosine, each axis
+        rounded half up to 28.4.
+        """
+        sine, cosine = _table_sincos(escapement)
+
+        def whole(value):
+            return floor(value + 0.5) * 16
+
+        thickness = float(self.vertical * (1 + int(self.bold)))
+        across = whole(thickness * sine), whole(thickness * cosine)
+        scale = float(self.horizontal)
+        norm = float32(sqrt(float32(float32(scale * cosine) ** 2) + float32(float32(scale * sine) ** 2)))
+        length = float(float32(sum(widths) * norm)) * 16
+        run_sine, run_cosine = _single_sincos(escapement)
+        along = floor(length * run_cosine + 0.5), -floor(length * run_sine + 0.5)
+        lift = float(lift)
+        return tuple(
+            (
+                (
+                    whole(lift * sine) + whole(-float(height) * sine),
+                    whole(lift * cosine) + whole(-float(height) * cosine),
+                ),
+                along,
+                across,
+            )
+            for height in self.rules
+        )
 
     def oriented_rules(self, widths):
         """Underline and strikeout of a run turned apart from its escapement.

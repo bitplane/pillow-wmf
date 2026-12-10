@@ -6,7 +6,7 @@ from math import ceil, floor
 
 from .dbcs import collapse_advances
 from .font import Glyph
-from .gdi import InvalidOperation
+from .gdi import InvalidOperation, UnsupportedOperation
 from .mapping import fixed, rounded
 from .numeric import float32
 from .text_encoding import decode_single_byte
@@ -218,6 +218,21 @@ def layout_text(
     for glyph, offset, dy in zip(glyphs, offsets[:-1], vertical_offsets[:-1], strict=True):
         gx, gy = project(origin_x + offset, baseline + rounded(dy))
         positioned.append((gx + glyph.bearing[0], gy + glyph.bearing[1], glyph))
+    strike = getattr(font, "primary", None)
+    slanted = (
+        escapement % 900
+        and hasattr(strike, "slanted_origins")
+        and getattr(strike, "oriented", None) is None
+        and not vertical_advances
+    )
+    plain = not advances and not extra and not justification[1] and horizontal == 0
+    if slanted and placement is None and plain:
+        # Each glyph lies at its exact origin rounded half up to a whole pixel.
+        widths = strike.design_widths(characters, glyph_indices)
+        positioned = [
+            (floor(x + dx / 16 + 0.5) + glyph.bearing[0], floor(y + dy / 16 + 0.5) + glyph.bearing[1], glyph)
+            for glyph, (dx, dy) in zip(glyphs, strike.slanted_origins(widths, escapement, baseline - y), strict=True)
+        ]
     if advances:
         background_width = ceil(total * scale)
     elif raster:
@@ -332,6 +347,21 @@ def layout_text(
         if vertical_advances
         else ((origin_x, baseline, width),)
     )
+    if slanted and strike.rules:
+        if not plain:
+            raise UnsupportedOperation(
+                "Vector underline or strikeout along a slanted baseline with spacing, advances or TA_RIGHT or TA_CENTER"
+            )
+        start_x, start_y = project(origin_x, y)
+        rules = []
+        for (sx, sy), (ax, ay), (tx, ty) in strike.slanted_rules(
+            strike.design_widths(characters, glyph_indices), escapement, baseline - y
+        ):
+            px, py = start_x * 16 + sx, start_y * 16 + sy
+            corners = ((px, py), (px + ax, py + ay), (px + ax + tx, py + ay + ty), (px + tx, py + ty))
+            rules.append(tuple((Fraction(cx, 16), Fraction(cy, 16)) for cx, cy in corners))
+        extents = () if advances else tuple(rounded(offset / scale) for offset in mapped_offsets[1:])
+        return TextLayout(tuple(positioned), background, position, tuple(rules), extents=extents)
     # A decoration is (offset above the baseline, thickness), optionally
     # followed by a shift right and a trim from the right end of each span.
     decorations = tuple(
