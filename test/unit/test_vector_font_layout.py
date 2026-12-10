@@ -39,6 +39,7 @@ import hashlib
 import json
 import runpy
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -63,10 +64,10 @@ UNMODELLED = {"zoom-5-4", "height-9", "fixed/zoom-5-4", "fixed/height-9"}
 def refusal(case):
     """The refusal this renderer gives a native run, or None."""
     font, kinds = case["font"], {kind for kind, _ in case["setup"]}
-    if kinds & {"world", "advanced"}:
-        return "Vector text in GM_ADVANCED"
-    if font.get("escapement") or font.get("orientation"):
-        return "Rotated vector text"
+    if (font.get("escapement", 0) - font.get("orientation", 0)) % 3600:
+        return "orientation differs from its escapement"
+    if (kinds & {"world", "advanced"} or font.get("escapement")) and (font.get("underline") or font.get("strikeout")):
+        return "underline or strikeout"
     if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in case["setup"]):
         return "Control characters"
     if font.get("weight", 400) > 550 and abs(font.get("height", 40)) > 80:
@@ -237,5 +238,14 @@ def test_realized_metrics(fonts):
     assert italic.overhang == 19
     with pytest.raises(UnsupportedOperation, match="taller than 80 pixels"):
         face.realize(Font(height=81, weight=700, face_name=b""), (1, 1))
-    with pytest.raises(UnsupportedOperation, match="GM_ADVANCED"):
+    with pytest.raises(ValueError, match="world-to-device transform"):
         face.realize(Font(height=40, face_name=b""), (1, 1), advanced=True)
+    # GM_ADVANCED lays the run out in logical units, without the font's aspect.
+    logical = face.realize(Font(height=40, face_name=b""), (1, 1), advanced=(2.0, 0.0, 0.0, 1.0))
+    assert (logical.horizontal, logical.placement, logical.fractional_advances) == (1, (2.0, 0.0, 0.0, 1.0), True)
+    turned = face.realize(Font(height=40, escapement=900, orientation=900, face_name=b""), (1, 1))
+    assert (turned.matrix, turned.placement, turned.advance(26)) == ((0, -1, 1, 0), None, Fraction(277, 16))
+    with pytest.raises(UnsupportedOperation, match="orientation differs"):
+        face.realize(Font(height=40, escapement=900, face_name=b""), (1, 1))
+    with pytest.raises(UnsupportedOperation, match="underline or strikeout"):
+        face.realize(Font(height=40, escapement=300, orientation=300, underline=1, face_name=b""), (1, 1))

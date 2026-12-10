@@ -43,11 +43,37 @@ realizes a vector face as follows:
   below the baseline and the strikeout a third of the character height
   above it, each scaled and rounded half up.
 
-Control characters are drawn with a system fallback face and are refused,
-as are rotation (escapement or orientation), GM_ADVANCED and simulated bold
-above 80 pixels, where GDI's offset between the strikes grows. Where a
-scaled horizontal offset falls exactly on a 28.4 boundary GDI sometimes
-places it 1/16 pixel left; that precision is not modelled.
+* **Turned text.** An escapement equal to the orientation turns the run.
+  The placement matrix maps layout offsets (x along the baseline, y down) to
+  device offsets: exact at right angles, otherwise through GDI's
+  single-precision sine and cosine. Away from 0 and 180 degrees the pen
+  advances by each glyph's scaled width truncated to 28.4, not by whole
+  pixels; each glyph origin is the reference point plus the turned pen
+  position, rounded to a whole pixel. Each stroke coordinate sums its
+  matrix terms, each truncated toward zero in 28.4. Only a matrix that keeps
+  the axes holds points within the placed cell, as upright text does.
+* **GM_ADVANCED.** The run is laid out in logical units: the requested
+  height over the design height scales both axes, without the font's
+  aspect, and advances stay in 28.4. The placement matrix is the escapement's
+  turn followed by the world and page transform.
+* **Turned backgrounds.** At right angles the opaque box also covers its
+  far edge along the run. At other angles each corner is the reference point
+  plus the turned offset to the baseline, the turned offset across it and
+  the turned offset along it, each truncated toward zero in 28.4. Under
+  GM_ADVANCED each matrix term of a corner's offset is rounded to 28.4.
+* **Turned styles.** Italic shears before turning and is not held within the
+  cell horizontally; bold's second strike is still one device pixel to the
+  right. A turned run's background does not extend for bold ink.
+
+Refused: control characters, which GDI draws with a system fallback face;
+an orientation that differs from the escapement, where GDI lays vector text
+out differently; underline and strikeout on turned or transformed runs; a
+turned GM_COMPATIBLE run on a reflected page or with a world transform; a
+GM_ADVANCED run turned other than by right angles under a world or page
+transform; and simulated bold above 80 pixels, where GDI's offset between
+the strikes grows. Where a scaled horizontal offset falls exactly on a 28.4
+boundary GDI sometimes places it 1/16 pixel left; that precision is not
+modelled.
 """
 
 from __future__ import annotations
@@ -60,6 +86,7 @@ from .binary import ResourceLimitError
 from .bitmap_font import BOLD_SIMULATION, DEFAULT_HEIGHT, BitmapFontFace
 from .font import Glyph, GlyphCache
 from .gdi import UnsupportedOperation
+from .gdi_math import sincos_degrees
 from .mapping import rounded
 from .numeric import float32
 from .stroke import cosmetic_line
@@ -81,13 +108,18 @@ class VectorFontFace(BitmapFontFace):
         self.font = font
 
     def realize(self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1, codepage=None):
-        """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's)."""
+        """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's).
+
+        Under GM_ADVANCED, ``advanced`` is the world-to-device linear transform
+        ``(m11, m12, m21, m22)``: the strike is laid out in logical units and
+        placed through it.
+        """
         if missing_glyph not in ("error", "notdef"):
             raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
-        if advanced:
-            raise UnsupportedOperation("Vector text in GM_ADVANCED")
+        if advanced is True:
+            raise ValueError("GM_ADVANCED vector text needs its world-to-device transform")
         font = self.font
-        sx, sy = (Fraction(value) for value in scale)
+        sx, sy = (Fraction(value) for value in scale) if not advanced else (Fraction(1), Fraction(1))
         character = font.pixel_height - font.internal_leading
 
         def height_scale(axis):
@@ -99,11 +131,19 @@ class VectorFontFace(BitmapFontFace):
             return Fraction(DEFAULT_HEIGHT, character)
 
         vertical = height_scale(sy)
+        if advanced:
+            # Logical units, with no correction for the font's aspect.
+            vertical = Fraction(
+                request.height or DEFAULT_HEIGHT, font.pixel_height if request.height > 0 else character
+            )
+            vertical = abs(vertical)
         if request.width:
             if font.average_width <= 0:
                 raise UnsupportedOperation("Vector font has no usable average width")
             horizontal = Fraction(rounded(abs(request.width) * sx), font.average_width)
             advance_scale = horizontal
+        elif advanced:
+            horizontal = advance_scale = vertical
         else:
             across = height_scale(sx)
             horizontal = across * Fraction(font.vertical_resolution, font.horizontal_resolution)
@@ -115,11 +155,17 @@ class VectorFontFace(BitmapFontFace):
             raise UnsupportedOperation("Simulated bold vector text taller than 80 pixels")
         italic = bool(request.italic) and not self.italic
         decorated = bool(request.underline), bool(request.strikeout)
+        escapement = request.escapement % 3600
+        if (escapement - request.orientation) % 3600:
+            raise UnsupportedOperation("Vector text whose orientation differs from its escapement")
+        matrix = _placement(escapement, advanced)
+        if matrix is not None and any(decorated):
+            raise UnsupportedOperation("Turned or transformed vector underline or strikeout")
         if codepage is None:
             codepage = SINGLE_BYTE_CHARSETS.get(self.charset, (None,))[0]
             if codepage is None and not self.symbol:
                 raise UnsupportedOperation("Vector OEM font without an OEM code page")
-        key = (vertical, horizontal, advance_scale, bold, italic, decorated, codepage, missing_glyph)
+        key = (vertical, horizontal, advance_scale, bold, italic, decorated, matrix, codepage, missing_glyph)
         realized = self._sizes.get(key)
         if realized is None:
             if len(self._sizes) >= 32:
@@ -136,6 +182,9 @@ class VectorFontFace(BitmapFontFace):
                 codepage=codepage,
                 symbol=self.symbol,
                 missing_glyph=missing_glyph,
+                matrix=matrix,
+                fractional=bool(advanced) or bool(escapement % 1800),
+                transformed=bool(advanced),
             )
         return realized
 
@@ -165,6 +214,9 @@ class VectorStrike:
     decorations: tuple[tuple[int, int], ...] = ()
     bold: bool = False
     italic: bool = False
+    matrix: tuple | None = None
+    fractional: bool = False
+    transformed: bool = False
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
     @classmethod
@@ -182,6 +234,9 @@ class VectorStrike:
         codepage,
         symbol,
         missing_glyph,
+        matrix=None,
+        fractional=False,
+        transformed=False,
     ):
         cmap = {}
         for code in range(font.first_char, font.last_char + 1):
@@ -217,6 +272,9 @@ class VectorStrike:
             tuple(decorations),
             bold,
             italic,
+            matrix,
+            fractional,
+            transformed,
         )
 
     @property
@@ -241,9 +299,19 @@ class VectorStrike:
         return 0, int(self.font.pixel_height // 2 * self.advance_scale) + 1 + 2 * int(self.bold)
 
     @property
+    def fractional_advances(self):
+        """Whether glyphs advance by their 28.4 widths: a run off the horizontal axis, or under GM_ADVANCED."""
+        return self.fractional
+
+    @property
+    def placement(self):
+        """GM_ADVANCED's ``(m11, m12, m21, m22)`` from logical layout offsets to device offsets, else None."""
+        return self.matrix if self.transformed else None
+
+    @property
     def bold_overflow(self):
-        """Whether an opaque run reaches past its end by its glyphs' ink overflow."""
-        return self.bold
+        """Whether an opaque run reaches past its end by its glyphs' ink overflow: upright bold."""
+        return self.bold and self.matrix is None
 
     def shape(self, characters, max_pixels, *, raw=False):
         return tuple(self.glyph(character, max_pixels) for character in characters)
@@ -273,12 +341,15 @@ class VectorStrike:
         return glyph
 
     def advance(self, width):
-        """A design width in whole device pixels."""
-        return (int(width * self.advance_scale * 16) + 8) >> 4
+        """A design width in device pixels: whole, or in 28.4 off the horizontal axis."""
+        scaled = int(width * self.advance_scale * 16)
+        return Fraction(scaled, 16) if self.fractional_advances else (scaled + 8) >> 4
 
     def strokes(self, source):
         """The glyph's strokes in 28.4 device units from its cell origin on the baseline."""
         font = self.font
+        if self.matrix is not None:
+            return self._turned_strokes(source)
         right = (self.advance(source.width) - 1 + int(self.bold)) * 16
         bottom = int((font.pixel_height - font.ascent) * self.vertical * 16) - 16
 
@@ -288,6 +359,37 @@ class VectorStrike:
             else:
                 horizontal = min(int(x * self.horizontal * 16), right)
             return horizontal, min(int((y - font.ascent) * self.vertical * 16), bottom)
+
+        return tuple(tuple(place(x, y) for x, y in stroke) for stroke in source.strokes)
+
+    def _turned_strokes(self, source):
+        """Strokes through the placement matrix.
+
+        Each coordinate sums its matrix terms, each truncated toward zero in
+        28.4. Only a matrix that keeps the axes (a scale, reflection or
+        quarter turn) holds points within the placed cell as upright text
+        does: no further right or lower than one pixel inside the box
+        bounding the placed cell, whose width is the glyph's advance.
+        """
+        font = self.font
+        m11, m12, m21, m22 = self.matrix
+        right = bottom = None
+        if not (m12 or m21) or not (m11 or m22):
+            width = self.advance(source.width) * 16
+            above = int(font.ascent * self.vertical * 16)
+            below = int((font.pixel_height - font.ascent) * self.vertical * 16)
+            corners = [(u * m11 + v * m21, u * m12 + v * m22) for u in (0, width) for v in (-above, below)]
+            right = int(max(x for x, _ in corners)) - 16 + 16 * int(self.bold)
+            bottom = int(max(y for _, y in corners)) - 16
+
+        def place(x, y):
+            if self.italic:
+                x = x + (font.pixel_height - y) // 2
+            u, v = float(x * self.horizontal * 16), float((y - font.ascent) * self.vertical * 16)
+            dx, dy = int(u * m11) + int(v * m21), int(u * m12) + int(v * m22)
+            if right is None:
+                return dx, dy
+            return (dx if self.italic else min(dx, right)), min(dy, bottom)
 
         return tuple(tuple(place(x, y) for x, y in stroke) for stroke in source.strokes)
 
@@ -318,6 +420,28 @@ class VectorStrike:
             ink_span=(0, advance),
             background_ink_span=(0, advance),
         )
+
+
+def _placement(escapement, transform):
+    """Layout offsets (x right, y down) to device offsets: the escapement's turn, then ``transform``.
+
+    None for upright GM_COMPATIBLE text. Right angles turn exactly; other
+    angles use GDI's single-precision sine and cosine.
+    """
+    quarter, remainder = divmod(escapement, 900)
+    if remainder:
+        sine, cosine = sincos_degrees(((escapement + 1800) % 3600 - 1800) / 10, accurate=True)
+    else:
+        sine, cosine = ((0, 1), (1, 0), (0, -1), (-1, 0))[quarter]
+    if not transform:
+        return None if not escapement else (cosine, -sine, sine, cosine)
+    m11, m12, m21, m22 = (float(value) for value in transform)
+    return (
+        m11 * cosine - m21 * sine,
+        m12 * cosine - m22 * sine,
+        m11 * sine + m21 * cosine,
+        m12 * sine + m22 * cosine,
+    )
 
 
 def _line_pixels(start, end):

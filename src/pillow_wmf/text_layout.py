@@ -84,8 +84,16 @@ def layout_text(
         advances = collapse_advances(advances, byte_lengths, byte_indexed=byte_indexed_advances)
         vertical_advances = collapse_advances(vertical_advances, byte_lengths, byte_indexed=byte_indexed_advances)
     sine, cosine = text_rotation(escapement)
+    # A GM_ADVANCED vector run is laid out in logical units and placed
+    # through its world-to-device matrix.
+    placement = getattr(font, "placement", None)
 
     def project(px, py, *, snap=True):
+        if placement is not None:
+            m11, m12, m21, m22 = placement
+            dx, dy = float(px - x), float(py - y)
+            dx, dy = dx * m11 + dy * m21, dx * m12 + dy * m22
+            return (x + rounded(dx), y + rounded(dy)) if snap else (x + dx, y + dy)
         if not escapement % 3600:
             return px, py
         dx, dy = float32(px - x), float32(py - y)
@@ -135,7 +143,10 @@ def layout_text(
             total += glyph.advance * 65536 + spacing
             if glyph_indices is None and ord(characters[index]) == font.break_character:
                 total += break_step
-            if raster:
+            if getattr(font, "fractional_advances", False):
+                # A turned vector run places glyphs at their 28.4 pen positions.
+                mapped_offsets.append(Fraction(total, 65536))
+            elif raster:
                 # A raster run places glyphs at the spaced position rounded half up.
                 mapped_offsets.append((total + 32768) >> 16)
             else:
@@ -143,7 +154,9 @@ def layout_text(
                 # conversion to logical coordinates, whose rounding is distinct.
                 device_offset = round(Fraction(total, 65536))
                 mapped_offsets.append(rounded(device_offset / scale) * scale)
-        offsets.append(rounded(mapped_offsets[-1]))
+        offsets.append(
+            mapped_offsets[-1] if getattr(font, "fractional_advances", False) else rounded(mapped_offsets[-1])
+        )
     if advances and not vertical_advances and glyph_indices is None:
         offsets = _horizontal_script_offsets(characters, glyphs, mapped_offsets)
     run_width = (
@@ -250,9 +263,19 @@ def layout_text(
         right += 1
         top += min(map(rounded, vertical_offsets[:-1]), default=0)
         bottom += max(map(rounded, vertical_offsets[:-1]), default=0)
+    # A turned or transformed vector run's opaque box keeps 28.4 corners.
+    precise_box = cell is not None and (bool(escapement % 900) or placement is not None)
+
+    def corner(px, py):
+        if not precise_box:
+            return project(px, py)
+        if escapement % 900:
+            return _escaped_corner(px, py, x, y, baseline, escapement)
+        return _fixed_corner(px, py, x, y, placement)
+
     background = (
         tuple(
-            project(px, py)
+            corner(px, py)
             for px, py in (
                 (left, top),
                 (right, top),
@@ -263,6 +286,14 @@ def layout_text(
         if opaque
         else None
     )
+    run_axis = _vector_run_axis(escapement, placement) if background and cell is not None else None
+    if run_axis is not None:
+        # A vector run turned or reflected by right angles also covers the
+        # far edge of its box along the run: its bottom, or its right edge
+        # reading leftward.
+        xs, ys = [px for px, _ in background], [py for _, py in background]
+        left, top, right, bottom = min(xs), min(ys), max(xs) + (run_axis == 0), max(ys) + (run_axis == 1)
+        background = ((left, top), (right, top), (right, bottom), (left, bottom))
     if opaque and vertical_advances and escapement % 3600:
         background = paired_background(
             glyphs,
@@ -300,6 +331,55 @@ def layout_text(
     )
     extents = () if advances else tuple(rounded(offset / scale) for offset in mapped_offsets[1:])
     return TextLayout(tuple(positioned), background, position, decorations, extents=extents)
+
+
+def _fixed_corner(px, py, x, y, placement):
+    """A point placed about the reference point through ``placement``, each term rounded to 28.4."""
+    m11, m12, m21, m22 = placement
+
+    def contribution(distance, coefficient):
+        return fixed(float32(float32(distance) * coefficient))
+
+    return (
+        Fraction(x * 16 + contribution(px - x, m11) + contribution(py - y, m21), 16),
+        Fraction(y * 16 + contribution(px - x, m12) + contribution(py - y, m22), 16),
+    )
+
+
+def _escaped_corner(px, py, x, y, baseline, escapement):
+    """A corner of a turned vector run's box: the turned baseline origin, then its offsets.
+
+    The baseline's offset from the reference point, the corner's offset
+    across the baseline and its offset along it each turn separately and
+    truncate toward zero in 28.4.
+    """
+    sine, cosine = text_rotation(escapement)
+
+    def turned(dx, dy):
+        dx, dy = float(dx), float(dy)
+        return int((dx * cosine + dy * sine) * 16), int((dy * cosine - dx * sine) * 16)
+
+    offsets = (turned(0, baseline - y), turned(0, py - baseline), turned(px - x, 0))
+    return (
+        Fraction(x * 16 + sum(dx for dx, _ in offsets), 16),
+        Fraction(y * 16 + sum(dy for _, dy in offsets), 16),
+    )
+
+
+def _vector_run_axis(escapement, placement):
+    """The device axis (0 for x, 1 for y) a right-angled vector run's box widens along, or None."""
+    if placement is None:
+        if not escapement % 3600 or escapement % 900:
+            return None
+        return 1 if escapement % 1800 else 0
+    m11, m12, m21, m22 = placement
+    if m11 > 0 and not m12:
+        return None
+    if not m12 and not m21:
+        return 0
+    if not m11 and not m22:
+        return 1
+    return None
 
 
 def paired_background(glyphs, offsets, vertical_offsets, origin_x, baseline, cell, x, y, escapement):

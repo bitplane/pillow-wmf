@@ -387,6 +387,16 @@ class FontRun:
         return self.primary.background_cell
 
     @property
+    def placement(self):
+        """A GM_ADVANCED vector run's logical-to-device matrix; None for other fonts."""
+        return getattr(self.primary, "placement", None)
+
+    @property
+    def fractional_advances(self):
+        """Whether glyphs advance by fractional 28.4 widths: a turned vector run."""
+        return getattr(self.primary, "fractional_advances", False)
+
+    @property
     def bold_overflow(self):
         """Whether an opaque run reaches past its end by its glyphs' ink overflow: simulated bold vector text."""
         return getattr(self.primary, "bold_overflow", False)

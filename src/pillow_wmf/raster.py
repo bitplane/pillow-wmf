@@ -1981,12 +1981,22 @@ class RasterContext(ExecutionContext[DrawingState]):
         # Quarter turns of a raster run, zero for a reflected compatible page;
         # None draws it as mapped.
         turns = None
-        if getattr(face, "vector", False):
-            if self.mapping.graphics_mode == GM_ADVANCED:
-                raise UnsupportedOperation("Vector text in GM_ADVANCED")
-            if request.escapement % 3600 or request.orientation % 3600:
-                raise UnsupportedOperation("Rotated vector text")
-        if isinstance(face, BitmapFontFace):
+        vector = getattr(face, "vector", False)
+        if (
+            vector
+            and self.mapping.graphics_mode == GM_ADVANCED
+            and request.escapement % 900
+            and tuple(self._linear_transform()) != (1, 0, 0, 1)
+        ):
+            raise UnsupportedOperation("Vector text turned by its escapement under a world or page transform")
+        if vector and self.mapping.graphics_mode != GM_ADVANCED:
+            if (request.escapement - request.orientation) % 3600:
+                raise UnsupportedOperation("Vector text whose orientation differs from its escapement")
+            if request.escapement % 3600 and (sx < 0 or sy < 0 or self.mapping.world[:4] != IDENTITY_TRANSFORM[:4]):
+                raise UnsupportedOperation("Rotated vector text on a reflected or transformed page")
+            if sx < 0 or sy < 0:
+                turns = 0
+        if isinstance(face, BitmapFontFace) and not face.vector:
             if self.mapping.graphics_mode == GM_ADVANCED:
                 turns = quarter_turns(*self._linear_transform())
                 if turns is None:
@@ -1996,10 +2006,10 @@ class RasterContext(ExecutionContext[DrawingState]):
                     turns = None
             elif sx < 0 or sy < 0:
                 turns = 0
-        if isinstance(face, BitmapFontFace):
+        if isinstance(face, BitmapFontFace) and not face.vector:
             # Raster text is never rotated by escapement or orientation.
             request = replace(request, escapement=0, orientation=0)
-        if sx * sy < 0:
+        if sx * sy < 0 and not (vector and self.mapping.graphics_mode == GM_ADVANCED):
             request = replace(request, escapement=-request.escapement)
         # Mapper flags constrain physical-font selection, not drawing with an
         # already explicitly supplied TrueType face. Retain them in DC state.
@@ -2046,7 +2056,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             layout = self._turned_raster_text(
                 request, face, data, decoded, glyph_indices, origin, turns, alignment, advances
             )
-        elif self._general_text(request):
+        elif not vector and self._general_text(request):
             layout = self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
             )
@@ -2093,12 +2103,22 @@ class RasterContext(ExecutionContext[DrawingState]):
         """Lay out a run as mapped: no turn, or upright on a reflected page (``turns`` zero)."""
         sx, sy = self.mapping.linear_scale
         characters = decoded.text if decoded is not None else None
+        # A GM_ADVANCED vector run is laid out in logical units and placed
+        # through the world-to-device transform.
+        transform = (
+            self._linear_transform()
+            if getattr(face, "vector", False) and self.mapping.graphics_mode == GM_ADVANCED
+            else None
+        )
+        if transform is not None:
+            sx = sy = 1
+            precise_origin = None
         font = self.fonts.layout_font(
             request,
             face,
             (1, 1) if isinstance(request, StockFont) else (abs(sx), abs(sy)),
             characters=characters,
-            advanced=self.mapping.graphics_mode == GM_ADVANCED,
+            advanced=transform or self.mapping.graphics_mode == GM_ADVANCED,
             aspect=self._font_aspect(),
         )
         layout = layout_text(
@@ -2124,7 +2144,12 @@ class RasterContext(ExecutionContext[DrawingState]):
             # an odd width with its extra pixel after the reference point.
             extra_pixel_after=turns == 0 and sx < 0,
             precise_origin=precise_origin,
-            device_run=self.mapping.graphics_mode == GM_ADVANCED and self._font_xform is None and abs(sx) != abs(sy),
+            device_run=(
+                self.mapping.graphics_mode == GM_ADVANCED
+                and transform is None
+                and self._font_xform is None
+                and abs(sx) != abs(sy)
+            ),
             measured=self._measuring,
         )
         if turns == 0:

@@ -218,10 +218,11 @@ Text records play through the font collection's faces:
   record's font transform does not change their realization.
 - Windows vector faces (stroke fonts in `.fon` modules, such as Modern,
   Roman and Script; `VectorFontFace`) follow the rules documented in
-  [`vector_font.py`](../src/pillow_wmf/vector_font.py): upright text in
-  GM_COMPATIBLE under any mapping, with simulated bold, italic, underline
-  and strikeout. Rotated runs, GM_ADVANCED and outline-only precisions are
-  refused. `test_vector_font_layout.py` compares whole native surfaces drawn
+  [`vector_font.py`](../src/pillow_wmf/vector_font.py): text under any
+  mapping in GM_COMPATIBLE or GM_ADVANCED, turned by an escapement equal to
+  its orientation, with simulated bold, italic, underline and strikeout.
+  Orientation that differs from the escapement, rules on turned or
+  transformed runs and outline-only precisions are refused. `test_vector_font_layout.py` compares whole native surfaces drawn
   with the controlled faces of
   [`vector_font.py`](../scripts/vector_font.py).
 - A face whose OS/2 code pages lack the requested charset gives way, as in
