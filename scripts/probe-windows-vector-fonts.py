@@ -54,6 +54,7 @@ PREFERENCE = (
     "Pillow WMF Vector Sentinel",
     "Pillow WMF Vector Average",
     "Pillow WMF Vector Modern",
+    "Pillow WMF Vector Ended",
     "Pillow WMF Vector Equal",
     "Pillow WMF Vector Fixed",
 )
@@ -204,6 +205,7 @@ def describe_system_fonts():
                 continue
             glyphs = font.glyphs or ()
             points = [point for glyph in glyphs for stroke in glyph.strokes for point in stroke]
+            base = header["bits_offset"]
             entries = [
                 unpack_from("<HH", resource, (117 if header["version"] == 0x100 else 118) + 4 * code)
                 for code in range(font.last_char - font.first_char + 2)
@@ -213,13 +215,27 @@ def describe_system_fonts():
                 for code, g in enumerate(glyphs)
                 if g.strokes and max(p[0] for s in g.strokes for p in s) >= g.width
             ]
+            starts = [base + offset for offset, _ in entries]
+            pieces = [resource[a:b] for a, b in zip(starts, starts[1:], strict=False)]
+            pen_ups = [piece.count(b"\x80") for piece in pieces]
+            print(
+                f"system {name}[{index}]: odd_offsets={sum(o % 2 for o, _ in entries)}/{len(entries)}"
+                f" odd_lengths={sum(len(p) % 2 for p in pieces)} empty={sum(not p for p in pieces)}"
+                f" lengths={min(map(len, pieces))}..{max(map(len, pieces))}"
+                f" ends_pen_up={sum(p[-1:] == b'\x80' for p in pieces)}"
+                f" double_pen_up={sum(b'\x80\x80' in p for p in pieces)}"
+                f" pen_ups={min(pen_ups)}..{max(pen_ups)}"
+                f" moves_per_stroke_min={min((len(s) for g in glyphs for s in g.strokes), default=0)}"
+                f" between_face_and_bits={resource[header['face_offset'] : base].split(b'\0', 1)[1]!a}"
+                f" after_data={resource[header['size'] :][:4]!a}",
+                flush=True,
+            )
             print(
                 f"system {name}[{index}]: sentinel={entries[-1]}"
                 f" mean_width={sum(g.width for g in glyphs) / len(glyphs):.3f} at_or_past_width={beyond}",
                 flush=True,
             )
             first_moves = []
-            base = header["bits_offset"]
             table = 117 if header["version"] == 0x100 else 118
             step = 2 if header["pixel_width"] else 4
             for code in range(font.last_char - font.first_char + 1):

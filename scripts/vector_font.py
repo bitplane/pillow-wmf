@@ -112,6 +112,7 @@ def vector_fnt_bytes(
     sentinel=0,
     average=None,
     pitch_and_family=None,
+    terminator=b"",
 ):
     """A vector FNT resource holding ``GLYPHS``; fixed-pitch faces advance ``FIXED_WIDTH``.
 
@@ -124,14 +125,14 @@ def vector_fnt_bytes(
     glyph ``FIXED_WIDTH``; "covering": at least one past each glyph's
     rightmost point), ``sentinel`` (the width of the entry ending the
     table), ``average`` and ``pitch_and_family`` override a proportional
-    font's defaults.
+    font's defaults; ``terminator`` ends each glyph's data.
     """
     codes = range(FIRST, LAST + 1)
     glyphs = [glyph(code, wide=wide, inside=inside) for code in codes]
     data, offsets = b"", []
     for code, (_, strokes) in zip(codes, glyphs, strict=True):
         offsets.append(len(data))
-        data += encode(strokes, implicit_start=implicit_start and code == 0x5A) if strokes else empty
+        data += (encode(strokes, implicit_start=implicit_start and code == 0x5A) if strokes else empty) + terminator
     offsets.append(len(data))
     if fixed or widths == "equal":
         advances = [FIXED_WIDTH] * len(glyphs)
@@ -207,6 +208,7 @@ VARIANTS = {
     "Pillow WMF Vector Sentinel": {"sentinel": 36},
     "Pillow WMF Vector Average": {"average": 36},
     "Pillow WMF Vector Modern": {"pitch_and_family": 0x31},
+    "Pillow WMF Vector Ended": {"terminator": bytes((PEN_UP,))},
     "Pillow WMF Vector OEM": {"charset": 255},
     "Pillow WMF Vector Fixed": {"fixed": True},
 }
