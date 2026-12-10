@@ -108,6 +108,10 @@ def vector_fnt_bytes(
     empty=bytes((PEN_UP, 0, 0)),
     wide=True,
     inside=False,
+    widths=None,
+    sentinel=0,
+    average=None,
+    pitch_and_family=None,
 ):
     """A vector FNT resource holding ``GLYPHS``; fixed-pitch faces advance ``FIXED_WIDTH``.
 
@@ -116,7 +120,11 @@ def vector_fnt_bytes(
     offset, ending the resource. Otherwise the face name follows the data.
     ``implicit_start`` draws ``Z`` from the origin without a pen-up, and
     ``empty`` is the data of a glyph without strokes. ``wide`` and
-    ``inside`` choose the glyphs (``glyph``).
+    ``inside`` choose the glyphs (``glyph``). ``widths`` ("equal": every
+    glyph ``FIXED_WIDTH``; "covering": at least one past each glyph's
+    rightmost point), ``sentinel`` (the width of the entry ending the
+    table), ``average`` and ``pitch_and_family`` override a proportional
+    font's defaults.
     """
     codes = range(FIRST, LAST + 1)
     glyphs = [glyph(code, wide=wide, inside=inside) for code in codes]
@@ -125,11 +133,20 @@ def vector_fnt_bytes(
         offsets.append(len(data))
         data += encode(strokes, implicit_start=implicit_start and code == 0x5A) if strokes else empty
     offsets.append(len(data))
-    widths = [FIXED_WIDTH] * len(glyphs) if fixed else [width for width, _ in glyphs]
+    if fixed or widths == "equal":
+        advances = [FIXED_WIDTH] * len(glyphs)
+    elif widths == "covering":
+        advances = [
+            max(width, 1 + max((x for stroke in strokes for x, _ in stroke), default=0)) for width, strokes in glyphs
+        ]
+    else:
+        advances = [width for width, _ in glyphs]
     if fixed:
         table = pack(f"<{len(offsets)}H", *offsets)
     else:
-        table = b"".join(pack("<HH", offset, width) for offset, width in zip(offsets, (*widths, 0), strict=True))
+        table = b"".join(
+            pack("<HH", offset, width) for offset, width in zip(offsets, (*advances, sentinel), strict=True)
+        )
     header_size = 117 if version == 0x100 else 118
     name = face.encode("latin-1") + b"\0"
     if face_first:
@@ -161,9 +178,10 @@ def vector_fnt_bytes(
         charset,
         FIXED_WIDTH if fixed else 0,
         HEIGHT,
-        0x30 if fixed else 0x21,  # FF_MODERN fixed, or FF_SWISS with the variable-pitch bit.
-        round(sum(widths) / len(widths)),
-        max(widths),
+        # FF_MODERN fixed, or FF_SWISS with the variable-pitch bit.
+        pitch_and_family if pitch_and_family is not None else 0x30 if fixed else 0x21,
+        average if average is not None else round(sum(advances) / len(advances)),
+        max(advances),
         FIRST,
         LAST,
         DEFAULT - FIRST,
@@ -184,14 +202,12 @@ def vector_fnt_bytes(
 # Probe variants: face name -> what differs from the default face.
 VARIANTS = {
     FAMILY: {},
-    "Pillow WMF Vector Inside": {"inside": True},
-    "Pillow WMF Vector Narrow": {"wide": False},
-    "Pillow WMF Vector Implicit": {"implicit_start": True},
-    "Pillow WMF Vector Empty": {"empty": b""},
+    "Pillow WMF Vector Equal": {"widths": "equal"},
+    "Pillow WMF Vector Covering": {"widths": "covering"},
+    "Pillow WMF Vector Sentinel": {"sentinel": 36},
+    "Pillow WMF Vector Average": {"average": 36},
+    "Pillow WMF Vector Modern": {"pitch_and_family": 0x31},
     "Pillow WMF Vector OEM": {"charset": 255},
-    "Pillow WMF Vector Square": {"resolution": (96, 96)},
-    "Pillow WMF Vector Late": {"face_first": False},
-    "Pillow WMF Vector Two": {"version": 0x200},
     "Pillow WMF Vector Fixed": {"fixed": True},
 }
 

@@ -18,13 +18,11 @@ import ctypes
 import importlib.util
 import math
 import os
-import tempfile
 from ctypes import wintypes
 from pathlib import Path
 from struct import unpack_from
 
-from raster_font import fon_bytes
-from vector_font import FAMILY, VARIANTS, vector_fnt_bytes, vector_modules
+from vector_font import FAMILY, VARIANTS, vector_modules
 from windows_wmf_render import bind, check, reference_surface
 
 from pillow_wmf.winfnt import HEADER, HEADER_FIELDS, fon_resources, read_fnt
@@ -49,6 +47,16 @@ CHARACTERS = (0x01, 0x20, 0x41, 0x42, 0x43, 0x5A, 0x7C, 0x7F, 0xC0, 0xFF)
 SYSTEM_FACES = ("Modern", "Roman", "Script")
 ETO_OPAQUE, ETO_CLIPPED, TA_UPDATECP = 2, 4, 1
 MAX_PATH_POINTS = 160
+# Proportional faces first: the first that loads draws the cases.
+PREFERENCE = (
+    FAMILY,
+    "Pillow WMF Vector Covering",
+    "Pillow WMF Vector Sentinel",
+    "Pillow WMF Vector Average",
+    "Pillow WMF Vector Modern",
+    "Pillow WMF Vector Equal",
+    "Pillow WMF Vector Fixed",
+)
 PRIMARY = None  # Replaced by the first controlled face that loads.
 LOADED = ()
 
@@ -121,6 +129,29 @@ def cases():
     add("text-control", {}, ("text", b"\x01A\x7f\xff"))
     add("glyph-indices", {}, ("glyphs", (0x41, 0x42, 0x10, 0x7F, 0xC0, 0x120)))
     add("height-57-centre", {"height": 57}, centre)
+    for height in (2, 3, 5, 9, 11, 13):
+        add(f"height-{height}", {"height": height})
+    for height in (20, 57, 120):
+        add(f"italic-height-{height}", {"italic": 1, "height": height})
+        add(f"bold-italic-height-{height}", {"italic": 1, "weight": 700, "height": height})
+    for height in (20, 57, 80, 120, 7):
+        add(f"underline-height-{height}", {"underline": 1, "height": height})
+        add(f"strikeout-height-{height}", {"strikeout": 1, "height": height})
+    add("underline-bold-italic", {"underline": 1, "strikeout": 1, "weight": 700, "italic": 1})
+    for escapement, orientation in ((0, 900), (900, 0), (450, 900), (300, 0), (0, 450)):
+        fields = {"escapement": escapement, "orientation": orientation}
+        add(f"compatible-escapement-{escapement}-orientation-{orientation}", fields, centre)
+        add(f"advanced-escapement-{escapement}-orientation-{orientation}", fields, centre, ("advanced", 0))
+    add("italic-escapement-300", {"italic": 1, "escapement": 300, "orientation": 300}, centre)
+    add("underline-escapement-300", {"underline": 1, "escapement": 300, "orientation": 300}, centre)
+    add("aniso-2-1-bold", {"weight": 700}, ("aniso", (2, 1)))
+    add("aniso-2-1-italic", {"italic": 1}, ("aniso", (2, 1)))
+    add("aniso-2-1-underline", {"underline": 1}, ("aniso", (2, 1)))
+    add("zoom-3-2-italic", {"italic": 1}, ("zoom", (3, 2)))
+    add("flip-minus-1-1-align-6", {}, ("flip", (-1, 1)), ("align", 6))
+    add("flip-1-minus-1-align-24", {}, ("flip", (1, -1)), ("align", 24))
+    add("world-scale-2-1-italic", {"italic": 1}, ("world", (2, 0, 0, 1)))
+    add("world-rotate-30-bold", {"weight": 700}, ("world", (cosine, sine, -sine, cosine)))
     for face in LOADED:
         key = face.removeprefix("Pillow WMF Vector").strip().lower() or "ansi"
         for height in (0, 40, 57):
@@ -128,7 +159,7 @@ def cases():
         add(f"{key}-width-13", {"face": face, "width": 13})
     for face in SYSTEM_FACES:
         for height in (0, 40, -32):
-            add(f"system-{face.lower()}-height-{height}", {"face": face, "height": height})
+            add(f"system-{face.lower()}-height-{height}", {"face": face, "height": height, "charset": 255})
     return result
 
 
@@ -173,6 +204,20 @@ def describe_system_fonts():
                 continue
             glyphs = font.glyphs or ()
             points = [point for glyph in glyphs for stroke in glyph.strokes for point in stroke]
+            entries = [
+                unpack_from("<HH", resource, (117 if header["version"] == 0x100 else 118) + 4 * code)
+                for code in range(font.last_char - font.first_char + 2)
+            ]
+            beyond = [
+                (font.first_char + code, max(p[0] for s in g.strokes for p in s) - g.width)
+                for code, g in enumerate(glyphs)
+                if g.strokes and max(p[0] for s in g.strokes for p in s) >= g.width
+            ]
+            print(
+                f"system {name}[{index}]: sentinel={entries[-1]}"
+                f" mean_width={sum(g.width for g in glyphs) / len(glyphs):.3f} at_or_past_width={beyond}",
+                flush=True,
+            )
             first_moves = []
             base = header["bits_offset"]
             table = 117 if header["version"] == 0x100 else 118
@@ -191,54 +236,6 @@ def describe_system_fonts():
             )
 
 
-TRANSPLANT_FAMILY = "Pillow WMF Vector Transplant"
-
-
-def load_experiments(directory):
-    """Log how many fonts native GDI loads from modules mixing Windows' fonts and ours.
-
-    The modules are built here from Windows' own files and removed after;
-    they are not saved with the observations.
-    """
-    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
-    add = bind(gdi, "AddFontResourceExW", ctypes.c_int, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
-    remove = bind(gdi, "RemoveFontResourceExW", wintypes.BOOL, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
-    real = (Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts/modern.fon").read_bytes()
-    real_font = fon_resources(real)[0]
-    ours = vector_fnt_bytes(face=TRANSPLANT_FAMILY)
-    if len(ours) < 118:
-        raise ValueError("Short font")
-    experiments = {
-        "copy-private": (real, 0x10),
-        "our-container-their-font": (fon_bytes([real_font[: int.from_bytes(real_font[2:6], "little")]]), 0x10),
-    }
-    # Our font with Windows' header values, together and one field at a time.
-    fields = {
-        "copyright": (6, 60),
-        "points": (68, 2),
-        "resolution": (70, 4),
-        "ascent-leading": (74, 6),
-        "weight": (83, 2),
-        "charset": (85, 1),
-        "pixel-height": (88, 2),
-        "pitch-family": (90, 1),
-        "default-char": (97, 1),
-    }
-    for label, spans in (("all", tuple(fields.values())), *((name, (span,)) for name, span in fields.items())):
-        font = bytearray(ours)
-        for start, length in spans:
-            font[start : start + length] = real_font[start : start + length]
-        experiments[f"their-header-{label}"] = (fon_bytes([bytes(font)], module=TRANSPLANT_FAMILY), 0x10)
-    for label, (data, flags) in experiments.items():
-        path = directory / f"{label}.fon"
-        path.write_bytes(data)
-        count = add(str(path), flags, None)
-        print(f"experiment {label}: fonts={count} error={ctypes.get_last_error() if not count else 0}", flush=True)
-        if count:
-            remove(str(path), flags, None)
-    return [], lambda: None
-
-
 def main():
     global PRIMARY, LOADED
     parser = argparse.ArgumentParser(description=__doc__)
@@ -251,26 +248,18 @@ def main():
         path = args.output / name
         path.write_bytes(data)
         modules.append(path)
-    scratch = tempfile.TemporaryDirectory()
-    transplanted, release = load_experiments(Path(scratch.name))
     with optional_fonts(modules) as fonts:
         loaded = {Path(path).name for path in fonts.loaded}
         LOADED = tuple(face for face, name in zip(VARIANTS, vector_modules(), strict=True) if name in loaded)
-        if transplanted:
-            LOADED += (TRANSPLANT_FAMILY,)
-        preferred = sorted(LOADED, key=lambda face: (VARIANTS.get(face, {}).get("charset", 0) != 0, face != FAMILY))
+        preferred = [face for face in PREFERENCE if face in LOADED]
         PRIMARY = preferred[0] if preferred else FAMILY
         print(f"primary face={PRIMARY!a} loaded={LOADED!a}", flush=True)
         with reference_surface(*SIZE) as (gdi, dc, _):
-            for family in (*VARIANTS, TRANSPLANT_FAMILY, *SYSTEM_FACES):
+            for family in (*VARIANTS, *SYSTEM_FACES):
                 enumerate_strikes(gdi, dc, family)
-        try:
-            for name, (fields, setup) in cases().items():
-                with reference_surface(*SIZE) as (gdi, dc, bits):
-                    measure(gdi, dc, bits, name, fields, setup, args.output)
-        finally:
-            release()
-            scratch.cleanup()
+        for name, (fields, setup) in cases().items():
+            with reference_surface(*SIZE) as (gdi, dc, bits):
+                measure(gdi, dc, bits, name, fields, setup, args.output)
 
 
 def measure(gdi, dc, bits, name, fields, setup, output):
