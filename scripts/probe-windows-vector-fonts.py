@@ -159,6 +159,64 @@ def cases():
     add("flip-1-minus-1-align-24", {}, ("flip", (1, -1)), ("align", 24))
     add("world-scale-2-1-italic", {"italic": 1}, ("world", (2, 0, 0, 1)))
     add("world-rotate-30-bold", {"weight": 700}, ("world", (cosine, sine, -sine, cosine)))
+    # Rules on turned and transformed runs.
+    for escapement in (900, 450, 1800, 2700, 3300):
+        turned = {"escapement": escapement, "orientation": escapement}
+        add(f"underline-escapement-{escapement}", {**turned, "underline": 1}, centre)
+        add(f"strikeout-escapement-{escapement}", {**turned, "strikeout": 1}, centre)
+    add("strikeout-escapement-300", {"strikeout": 1, "escapement": 300, "orientation": 300}, centre)
+    add("bold-underline-escapement-450", {"weight": 700, "underline": 1, "escapement": 450, "orientation": 450}, centre)
+    add(
+        "advanced-underline-escapement-300",
+        {"underline": 1, "escapement": 300, "orientation": 300},
+        centre,
+        ("advanced", 0),
+    )
+    for label, matrix in (
+        ("rotate-30", (cosine, sine, -sine, cosine)),
+        ("scale-2-1", (2, 0, 0, 1)),
+        ("shear", (1, 0, 0.5, 1)),
+        ("mirror-x", (-1, 0, 0, 1)),
+        ("turn-b", (0, -1, 1, 0)),
+    ):
+        add(f"world-{label}-underline-strikeout", {"underline": 1, "strikeout": 1}, ("world", matrix))
+        # GM_ADVANCED escapement that is not a right angle, under a transform.
+        add(f"world-{label}-escapement-300", {"escapement": 300, "orientation": 300}, ("world", matrix))
+    add("world-scale-2-1-escapement-900", {"escapement": 900, "orientation": 900}, ("world", (2, 0, 0, 1)))
+    for ratio in ((3, 2), (5, 4)):
+        add(
+            f"advanced-zoom-{ratio[0]}-{ratio[1]}-escapement-300",
+            {"escapement": 300, "orientation": 300},
+            ("zoom", ratio),
+            ("advanced", 0),
+        )
+    add(
+        "advanced-aniso-2-1-escapement-300", {"escapement": 300, "orientation": 300}, ("aniso", (2, 1)), ("advanced", 0)
+    )
+    # Turned GM_COMPATIBLE runs on reflected pages.
+    for sign in ((-1, 1), (1, -1), (-1, -1)):
+        for escapement in (300, 900):
+            fields = {"escapement": escapement, "orientation": escapement}
+            add(f"flip-{sign[0]}-{sign[1]}-escapement-{escapement}", fields, ("flip", sign))
+        add(
+            f"advanced-flip-{sign[0]}-{sign[1]}-escapement-300",
+            {"escapement": 300, "orientation": 300},
+            ("flip", sign),
+            ("advanced", 0),
+        )
+    # Orientation unlike escapement.
+    for escapement, orientation in ((0, 300), (300, 900), (1800, 0), (2700, 900), (0, 1800), (900, 2700)):
+        fields = {"escapement": escapement, "orientation": orientation}
+        add(f"compatible-escapement-{escapement}-orientation-{orientation}", fields, centre)
+        add(f"advanced-escapement-{escapement}-orientation-{orientation}", fields, centre, ("advanced", 0))
+    add("italic-escapement-0-orientation-900", {"italic": 1, "orientation": 900}, centre)
+    add("bold-escapement-0-orientation-900", {"weight": 700, "orientation": 900}, centre)
+    # Simulated bold above 80 pixels, where the strikes move apart.
+    for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
+        add(f"bold-height-{height}", {"weight": 700, "height": height})
+    for weight in (600, 900):
+        add(f"weight-{weight}-height-160", {"weight": weight, "height": 160})
+    add("bold-height-160-escapement-900", {"weight": 700, "height": 160, "escapement": 900, "orientation": 900}, centre)
     for face in LOADED:
         key = face.removeprefix("Pillow WMF Vector").strip().lower() or "ansi"
         for height in (0, 40, 57):
