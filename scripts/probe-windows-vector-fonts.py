@@ -242,6 +242,24 @@ def cases():
             add(
                 f"precise-height-{height}-orientation-{label}", {"height": height, "orientation": turn}, centre, precise
             )
+    # Runs of each width, whose partial extents give each glyph's advance
+    # along an escapement that differs from the orientation to a small
+    # fraction of a pixel.
+    runs = ("text", b"".join(code * 16 for code in (b"|", b"a", b"Z", b"B", b"A", b"W")))
+    for turn in range(50, 900, 50):
+        add(f"runs-orientation-{turn}", {"height": 400, "orientation": turn}, centre, runs)
+        add(f"advanced-runs-orientation-{turn}", {"height": 400, "orientation": turn}, centre, runs, ("advanced", 0))
+    for turn in (870, 890):
+        add(f"runs-orientation-{turn}", {"height": 400, "orientation": turn}, centre, runs)
+        add(f"advanced-runs-orientation-{turn}", {"height": 400, "orientation": turn}, centre, runs, ("advanced", 0))
+    for turn in (150, 450, 750, 850):
+        fields = {"height": 1600, "orientation": turn}
+        add(f"runs-height-1600-orientation-{turn}", fields, centre, runs)
+        add(f"advanced-runs-height-1600-orientation-{turn}", fields, centre, runs, ("advanced", 0))
+    for escapement, orientation in ((300, 750), (600, 1050), (1500, 1950), (450, 0), (1000, 1150)):
+        fields = {"height": 400, "escapement": escapement, "orientation": orientation}
+        add(f"runs-escapement-{escapement}-orientation-{orientation}", fields, centre, runs)
+        add(f"advanced-runs-escapement-{escapement}-orientation-{orientation}", fields, centre, runs, ("advanced", 0))
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
