@@ -18,11 +18,13 @@ import ctypes
 import importlib.util
 import math
 import os
+import tempfile
 from ctypes import wintypes
 from pathlib import Path
-from struct import unpack_from
+from struct import pack, unpack_from
 
-from vector_font import FAMILY, VARIANTS, vector_modules
+from raster_font import fon_bytes
+from vector_font import FAMILY, VARIANTS, vector_fnt_bytes, vector_modules
 from windows_wmf_render import bind, check, reference_surface
 
 from pillow_wmf.winfnt import HEADER, HEADER_FIELDS, fon_resources, read_fnt
@@ -189,6 +191,73 @@ def describe_system_fonts():
             )
 
 
+TRANSPLANT_FAMILY = "Pillow WMF Vector Transplant"
+
+
+def resource_entries(data):
+    """(type, offset, length, flags, id) of each resource of an NE module."""
+    ne = int.from_bytes(data[0x3C:0x40], "little")
+    position = ne + int.from_bytes(data[ne + 0x24 : ne + 0x26], "little")
+    shift = int.from_bytes(data[position : position + 2], "little")
+    position += 2
+    entries = []
+    while kind := int.from_bytes(data[position : position + 2], "little"):
+        count = int.from_bytes(data[position + 2 : position + 4], "little")
+        for index in range(count):
+            offset, length, flags, ident = unpack_from("<HHHH", data, position + 8 + 12 * index)
+            entries.append((kind, offset << shift, length << shift, flags, ident))
+        position += 8 + 12 * count
+    return entries
+
+
+def transplant(module, font):
+    """``module`` with its one font resource, and its FONTDIR entry, replaced by ``font``."""
+    data = bytearray(module)
+    entries = {kind: entry for kind, *entry in resource_entries(module)}
+    offset, length, _, ident = entries[0x8008]
+    if len(font) > length:
+        raise ValueError("Font larger than the resource slot")
+    data[offset : offset + length] = font.ljust(length, b"\0")
+    face = font[int.from_bytes(font[105:109], "little") :].split(b"\0", 1)[0]
+    fontdir = pack("<HH", 1, ident & 0x7FFF) + font[:109] + bytes(4) + b"\0" + face + b"\0"
+    offset, length, _, _ = entries[0x8007]
+    if len(fontdir) > length:
+        raise ValueError("Font directory larger than the resource slot")
+    data[offset : offset + length] = fontdir.ljust(length, b"\0")
+    return bytes(data)
+
+
+def load_experiments(directory):
+    """Log how many fonts native GDI loads from containers mixing Windows' and ours.
+
+    The modules are built here from Windows' own files and removed after;
+    they are not saved with the observations.
+    """
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    add = bind(gdi, "AddFontResourceExW", ctypes.c_int, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
+    remove = bind(gdi, "RemoveFontResourceExW", wintypes.BOOL, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
+    real = (Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts/modern.fon").read_bytes()
+    real_font = fon_resources(real)[0]
+    ours = vector_fnt_bytes(face=TRANSPLANT_FAMILY)
+    experiments = {
+        "copy-private": (real, 0x10),
+        "ours-public": (vector_modules()["pillow-wmf-vector.fon"], 0),
+        "their-container-our-font": (transplant(real, ours), 0x10),
+        "our-container-their-font": (fon_bytes([real_font[: int.from_bytes(real_font[2:6], "little")]]), 0x10),
+    }
+    loaded = []
+    for label, (data, flags) in experiments.items():
+        path = directory / f"{label}.fon"
+        path.write_bytes(data)
+        count = add(str(path), flags, None)
+        print(f"experiment {label}: fonts={count} error={ctypes.get_last_error() if not count else 0}", flush=True)
+        if count and label == "their-container-our-font":
+            loaded.append((path, flags))
+        elif count:
+            remove(str(path), flags, None)
+    return loaded, lambda: [remove(str(path), flags, None) for path, flags in loaded]
+
+
 def main():
     global PRIMARY, LOADED
     parser = argparse.ArgumentParser(description=__doc__)
@@ -201,18 +270,26 @@ def main():
         path = args.output / name
         path.write_bytes(data)
         modules.append(path)
+    scratch = tempfile.TemporaryDirectory()
+    transplanted, release = load_experiments(Path(scratch.name))
     with optional_fonts(modules) as fonts:
         loaded = {Path(path).name for path in fonts.loaded}
         LOADED = tuple(face for face, name in zip(VARIANTS, vector_modules(), strict=True) if name in loaded)
-        preferred = sorted(LOADED, key=lambda face: (VARIANTS[face].get("charset", 0) != 0, face != FAMILY))
+        if transplanted:
+            LOADED += (TRANSPLANT_FAMILY,)
+        preferred = sorted(LOADED, key=lambda face: (VARIANTS.get(face, {}).get("charset", 0) != 0, face != FAMILY))
         PRIMARY = preferred[0] if preferred else FAMILY
         print(f"primary face={PRIMARY!a} loaded={LOADED!a}", flush=True)
         with reference_surface(*SIZE) as (gdi, dc, _):
-            for family in (*VARIANTS, *SYSTEM_FACES):
+            for family in (*VARIANTS, TRANSPLANT_FAMILY, *SYSTEM_FACES):
                 enumerate_strikes(gdi, dc, family)
-        for name, (fields, setup) in cases().items():
-            with reference_surface(*SIZE) as (gdi, dc, bits):
-                measure(gdi, dc, bits, name, fields, setup, args.output)
+        try:
+            for name, (fields, setup) in cases().items():
+                with reference_surface(*SIZE) as (gdi, dc, bits):
+                    measure(gdi, dc, bits, name, fields, setup, args.output)
+        finally:
+            release()
+            scratch.cleanup()
 
 
 def measure(gdi, dc, bits, name, fields, setup, output):
