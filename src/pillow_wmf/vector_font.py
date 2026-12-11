@@ -199,13 +199,9 @@ realizes a vector face as follows:
   their mapped lengths turn the logical spacing and explicit and paired
   advances into device 28.4, each rounded half away from zero. Underline
   and strikeout are a parallelogram per glyph from its pixel origin: the
-  rule's height above the baseline and its thickness, the font's vertical
-  scale (twice it for bold), turn by the orientation's table sine and
-  cosine and round to whole pixels; its length is the glyph's advance
-  vector plus bold's whole-pixel offset, each axis rounded half up. Where
-  the run maps through a turn, each term first maps to the device: the
-  advance vector's length through the mapped table sine and cosine,
-  truncated to 28.4, splits along the mapped baseline.
+  driver's rule offset and thickness, whole-pixel vectors as for slanted
+  runs, and along the glyph baseline's unit vector its advance plus the
+  bold and italic overhang, each axis rounded half away from zero.
 * **Turned styles.** Italic shears before turning and is not held within the
   cell horizontally. Under a GM_ADVANCED transform that does more than
   scale, an opaque bold run reaches its whole-pixel offset past its end. A GM_COMPATIBLE turned run's
@@ -224,13 +220,11 @@ realizes a vector face as follows:
   the same way and rounded half up to 28.4.
 
 Refused: control characters, which GDI draws with a system fallback face;
-for an orientation apart from the escapement, metafile recording; pages
-reflected horizontally and right-to-left layout, where GDI places each glyph a fraction of a pixel off the
-unreflected run's mirror image; and underline and strikeout on an
-anisotropic page or under a GM_ADVANCED transform that stretches, shears
-or reflects. Also refused: paired advances along a slanted baseline with
-rules or on an anisotropic page; a turned GM_COMPATIBLE run under a
-world transform.
+for an orientation apart from the escapement, metafile recording, pages
+reflected horizontally and right-to-left layout, where GDI places each
+glyph a fraction of a pixel off the unreflected run's mirror image. Also
+refused: paired advances along a slanted baseline with rules or on an
+anisotropic page; a turned GM_COMPATIBLE run under a world transform.
 """
 
 from __future__ import annotations
@@ -343,10 +337,6 @@ class VectorFontFace(BitmapFontFace):
         orientation = request.orientation % 3600
         oriented = None
         if escapement != orientation:
-            if any(decorated) and (stretch is not None or (advanced and similarity(advanced) is None)):
-                raise UnsupportedOperation(
-                    "Underlined or struck-out vector text turned apart from its escapement, stretched or transformed"
-                )
             oriented = (escapement, orientation, bool(advanced))
             matrix = _orientation_matrix(orientation)
             similar = similarity(advanced) if advanced else None
@@ -990,48 +980,26 @@ class VectorStrike:
         """Underline and strikeout of a run turned apart from its escapement.
 
         For each glyph, a 28.4 parallelogram per rule as ``(start, along,
-        across)`` from the glyph's pixel origin: the rule's offset from the
-        baseline and its thickness (the vertical scale, twice it for bold)
-        turn by the orientation and round to whole pixels; its length is the
-        glyph's turned width plus bold's whole-pixel offset, each axis rounded
-        half up. A run laid out in logical units, or at the smaller axis's
-        scale, maps each term to the device before rounding.
+        across)`` from the glyph's pixel origin: the driver's whole-pixel
+        rule offset and thickness (see ``driver_rules``), and along the
+        glyph baseline's unit vector its advance plus the bold and italic
+        overhang, each axis rounded half away from zero.
         """
-        sine, cosine = _single_sincos(self.oriented[1])
-        m11, m12, m21, m22 = (
-            (float(value) for value in self.oriented[3]) if len(self.oriented) > 3 else (1.0, 0.0, 0.0, 1.0)
-        )
-        ahead = m11 * cosine - m21 * sine, m12 * cosine - m22 * sine
-        # Offsets and thickness across the baseline turn through the table sine and cosine.
-        table_sine, table_cosine = _table_sincos(self.oriented[1])
-        down = m11 * table_sine + m21 * table_cosine, m12 * table_sine + m22 * table_cosine
-
-        def whole(value):
-            return floor(value + 0.5) * 16
-
-        thickness = float(self.vertical * (1 + int(self.bold)))
-        across = whole(thickness * down[0]), whole(thickness * down[1])
-        starts = tuple((-whole(float(offset) * down[0]), -whole(float(offset) * down[1])) for offset in self.rules)
-        mapped = len(self.oriented) > 3
-        if mapped:
-            # The turned width's device length, through the mapped table
-            # sine and cosine, splits along the mapped baseline's unit vector.
-            scale = float(self.horizontal)
-            x = float32(scale * (m11 * table_cosine - m21 * table_sine))
-            y = float32(scale * (m12 * table_cosine - m22 * table_sine))
-            norm = efloat_sqrt(float32(float32(x * x) + float32(y * y)))
-            length = hypot(*ahead)
-            ahead = ahead[0] / length, ahead[1] / length
-        rules = []
+        (bx, by), _, (base_norm, _) = self._driver_units()
+        base = float32(bx / base_norm), float32(by / base_norm)
+        font = self.font
+        bold = 0
+        if self.bold:
+            bold = (int(base_norm) + 8) & ~15
+            bold = 16 if bold < 24 else bold
+        italic = (8 - int(float32(float32((font.pixel_height + 1) * base_norm) * -0.5))) & ~15 if self.italic else 0
+        rules = self.driver_rules()
+        placed = []
         for width in widths:
-            if mapped:
-                cell = int(float32(width * norm) * 16)
-            else:
-                cell = self._turned(width, float(self.horizontal), not self.oriented[2])
-            cell += self.bold_offset * 16
-            along = floor(cell * ahead[0] + 0.5), -floor(-cell * ahead[1] + 0.5)
-            rules.append(tuple((start, along, across) for start in starts))
-        return rules
+            reach = self._driver_advance(width) + bold + italic
+            along = _round_away(float32(reach * base[0])), _round_away(float32(reach * base[1]))
+            placed.append(tuple((offset, along, thickness) for offset, thickness in rules))
+        return placed
 
     def oriented_origins(self, widths, alignment=0, *, spacing=None, steps=None, rises=None, frame=None):
         """Lay out a run whose glyphs turn apart from the direction it advances in.

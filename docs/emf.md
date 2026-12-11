@@ -225,10 +225,9 @@ Text records play through the font collection's faces:
   spaced, with paired advances, bold, italic, underlined or struck out,
   opaque, updating the current position, on anisotropic pages or under
   world transforms. Such runs recorded into a metafile, on pages
-  reflected horizontally or laid out right to left, and their rules on
-  anisotropic pages or under a transform that stretches, shears or
-  reflects are refused, as are paired advances along a slanted baseline
-  with rules or on an anisotropic page.
+  reflected horizontally or laid out right to left are refused, as are
+  paired advances along a slanted baseline with rules or on an
+  anisotropic page.
   Outline-only precisions give way to the same substitutes as for raster
   faces.
   `test_vector_font_layout.py` compares whole native surfaces drawn with

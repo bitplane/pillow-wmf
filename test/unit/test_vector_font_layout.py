@@ -77,13 +77,7 @@ def refusal(case):
         reflected = any(value[0] < 0 for kind, value in setup if kind == "flip") or any(
             value[1] < 0 for kind, value in setup if kind == "page"
         )
-        world = next((value for kind, value in setup if kind == "world"), (1, 0, 0, 1))
-        stretched = any(abs(value[1]) != abs(value[2]) for kind, value in setup if kind == "page")
-        # Rules are drawn under a transform that scales equally, perhaps turning.
-        similar = world[0] == world[3] and world[1] == -world[2] and (world[1] or world[0] > 0)
-        transformed = "aniso" in kinds or stretched or not similar
-        ruled = font.get("underline") or font.get("strikeout")
-        if reflected or "rtl" in kinds or (ruled and transformed):
+        if reflected or "rtl" in kinds:
             # Refused for this state, whatever the background.
             return "turned apart from its escapement"
     if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
@@ -382,12 +376,9 @@ def test_realized_metrics(fonts):
     # On an anisotropic page the run is laid out at the smaller axis's scale, then stretched.
     stretched = face.realize(Font(height=40, escapement=900, face_name=b""), (2, 1))
     assert (stretched.vertical, stretched.oriented[3]) == (1, (2, 0, 0, 1))
-    with pytest.raises(UnsupportedOperation, match="Underlined or struck-out vector text turned apart"):
-        face.realize(Font(height=40, escapement=900, underline=1, face_name=b""), (2, 1))
+    assert face.realize(Font(height=40, escapement=900, underline=1, face_name=b""), (2, 1)).rules == (-2,)
     bold = face.realize(Font(height=40, escapement=900, weight=700, strikeout=1, face_name=b""), (1, 1))
     assert bold.rules == (8,)
-    with pytest.raises(UnsupportedOperation, match="Underlined or struck-out vector text turned apart"):
-        face.realize(Font(height=40, escapement=900, underline=1, face_name=b""), (1, 1), advanced=(1.0, 0.5, 0.0, 1.0))
     slanted = Font(height=40, escapement=300, orientation=300, underline=1, face_name=b"")
     assert face.realize(slanted, (1, 1)).rules == (-2,)
     assert face.realize(slanted, (1, 1), advanced=(0.5, 0.0, 0.0, 0.5)).rules == (-2,)
