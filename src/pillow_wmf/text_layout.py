@@ -6,7 +6,7 @@ from math import ceil, floor
 
 from .dbcs import collapse_advances
 from .font import Glyph
-from .gdi import InvalidOperation
+from .gdi import InvalidOperation, UnsupportedOperation
 from .mapping import fixed, rounded
 from .numeric import float32
 from .text_encoding import decode_single_byte
@@ -242,6 +242,8 @@ def layout_text(
         and all(cosine * transform[index] - sine * transform[index + 2] for index in (0, 1))
     )
     laid_out = slanted and (placement is None or scaled)
+    if laid_out and vertical_advances and (strike.slant is not None or strike.rules):
+        raise UnsupportedOperation("Paired advances for slanted vector text on a stretched page or with rules")
     if laid_out or (turned_baseline and strike.rules):
         device = Fraction(transform[0]) if scaled else 1
         # The pen's 28.4 steps: explicit advances, or extra after each width.
@@ -271,6 +273,15 @@ def layout_text(
             for glyph, (px, py) in zip(glyphs, pixels, strict=True)
         ]
         slanted_box = tuple((start_x + Fraction(dx, 16), start_y + Fraction(dy, 16)) for dx, dy in slanted_box)
+        if rises is not None and position is not None:
+            # The current position moves by the run's turned end, or back to its start.
+            pen, rise = sum(steps), sum(rises)
+            end = (
+                strike.paired_vector(-pen, -rise, escapement)
+                if horizontal == 2
+                else strike.paired_vector(pen, rise, escapement)
+            )
+            position = x + Fraction(end[0], 16), y + Fraction(end[1], 16)
     if advances:
         background_width = ceil(total * scale)
     elif raster:
@@ -368,21 +379,27 @@ def layout_text(
         left, top, right, bottom = min(xs), min(ys), max(xs) + (run_axis == 0), max(ys) + (run_axis == 1)
         background = ((left, top), (right, top), (right, bottom), (left, bottom))
     if opaque and vertical_advances and escapement % 3600:
-        paired_cell = font.background_cell
+        paired_cell, paired_x, shift = font.background_cell, origin_x, (0, 0)
         if laid_out:
-            # A slanted vector run's cell is its turned 28.4 ascent and descent.
+            # A slanted vector run's cell is its turned 28.4 ascent and
+            # descent, and alignment moves its box with the glyphs: back by
+            # the run's turned end, or half of it.
             paired_cell = tuple(Fraction(value, 16) for value in strike.slanted_metrics(escapement, device))
+            paired_x = x
+            if horizontal:
+                shift = strike.paired_vector(-sum(steps), -sum(rises), escapement, 1 if horizontal == 2 else 0.5)
         background = paired_background(
             glyphs,
             mapped_offsets[:-1],
             vertical_offsets[:-1],
-            origin_x,
+            paired_x,
             baseline,
             paired_cell,
             x,
             y,
             escapement,
         )
+        background = tuple((cx + Fraction(shift[0], 16), cy + Fraction(shift[1], 16)) for cx, cy in background)
     decoration_spans = (
         tuple(
             (origin_x + dx + glyph.ink_span[0], baseline + rounded(dy), glyph.ink_span[1] - glyph.ink_span[0])

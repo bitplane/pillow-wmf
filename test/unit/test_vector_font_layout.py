@@ -108,9 +108,19 @@ def refusal(case):
         return "Control characters"
     if oriented:
         return None
+    kinds = {kind for kind, _ in setup}
     world = next((value for kind, value in setup if kind == "world"), (1, 0, 0, 1))
     if escapement % 900 and world[0] and world[1]:
         return "under a rotating transform"
+    if escapement % 900 and "pdy" in kinds:
+        # A slanted run laid out on the device: GM_COMPATIBLE or an equal scale.
+        laid_out = world[0] == world[3] > 0 and not world[1] and not world[2]
+        compatible = not kinds & {"world", "advanced"}
+        stretched = compatible and (
+            "aniso" in kinds or any(abs(value[1]) != abs(value[2]) for kind, value in setup if kind == "page")
+        )
+        if laid_out and (stretched or font.get("underline") or font.get("strikeout")):
+            return "Paired advances for slanted vector text"
     return None
 
 

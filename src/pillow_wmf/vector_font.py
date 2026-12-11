@@ -77,7 +77,11 @@ realizes a vector face as follows:
   (ETO_PDY) advances turn each glyph's summed x and y advance together
   through the escapement's single sine and cosine, each axis rounded half
   away from zero, and the opaque box bounds the glyphs' cells, lifted by
-  their y advances, in the turned 28.4 ascent and descent. Each stroke coordinate sums its
+  their y advances, in the turned 28.4 ascent and descent. TA_RIGHT and
+  TA_CENTER move the glyphs and the box back by the run's turned end, or
+  half of it, and TA_UPDATECP moves the current position by it; the
+  logical current position is the device pixel the 28.4 one lies in. Such
+  runs on an anisotropic page or with rules are refused. Each stroke coordinate sums its
   matrix terms, each truncated toward zero in 28.4. Only a matrix that keeps
   the axes holds points within the placed cell, as upright text does.
 * **GM_ADVANCED.** The run is laid out in logical units: the requested
@@ -138,8 +142,9 @@ realizes a vector face as follows:
   requested width scales the glyphs across as it does upright text. Paired
   (ETO_PDY) advances lift each glyph along its own vertical (the
   orientation's single sine and cosine) by the sum of the preceding y
-  advances, added to the centre's distance before rounding; TA_RIGHT also
-  moves the reference point back down by the whole lift. A glyph turned by
+  advances, each axis rounded half up on its own; TA_RIGHT and TA_CENTER
+  also move the reference point back down by the whole lift or half of it,
+  and TA_UPDATECP moves the current position by it too. A glyph turned by
   right angles draws no ink above or left of its turned cell. Bold's
   second strike lies along the turned baseline by one design unit's advance
   vector, from its exact scaled length; where that unit is a pixel or less,
@@ -701,14 +706,7 @@ class VectorStrike:
             if rises is None:
                 pens.append(turn(pen))
             else:
-                # Paired advances turn the pen and the rise above the
-                # baseline together through the single sine and cosine.
-                pens.append(
-                    (
-                        _round_away((pen * cosine - rise * sine) * kx),
-                        _round_away((-pen * sine - rise * cosine) * ky),
-                    )
-                )
+                pens.append(self.paired_vector(pen, rise, escapement))
                 rise += rises[index]
             pen += steps[index] if steps is not None else width * scale
             reach = max(reach, pen)
@@ -717,6 +715,9 @@ class VectorStrike:
         extent = _round_away(hypot(*turn(max(pen, reach))))
         horizontal = 6 if alignment & 6 == 6 else alignment & 2
         back_x, back_y = along(-{0: 0, 2: extent, 6: extent / 2}[horizontal])
+        if rises is not None and horizontal:
+            # Paired advances move back by the turned end of the run.
+            back_x, back_y = self.paired_vector(-pen, -rise, escapement, 1 if horizontal == 2 else 0.5)
         origins = tuple((back_x + lift[0] + dx, back_y + lift[1] + dy) for dx, dy in pens)
         run = along(extent + self.background_overhang[1] * 16)
         top = {0: (0, 0), 8: (-up[0] - down[0], -up[1] - down[1]), 24: (-up[0], -up[1])}[vertical]
@@ -729,6 +730,19 @@ class VectorStrike:
             (top[0] + height[0], top[1] + height[1]),
         )
         return origins, box
+
+    def paired_vector(self, pen, rise, escapement, part=1):
+        """A 28.4 pen position along a slanted baseline, ``rise`` above it, as a device offset.
+
+        Paired advances turn the pen and the rise together through the
+        escapement's single sine and cosine, each axis rounded half away from
+        zero; ``part`` takes a share of it first.
+        """
+        sine, cosine = _single_sincos(escapement)
+        return (
+            _round_away((pen * cosine - rise * sine) * part),
+            _round_away((-pen * sine - rise * cosine) * part),
+        )
 
     def slanted_rules(self, widths, escapement, device=1, matrix=None, *, spacing=None, steps=None):
         """Underline and strikeout of a run whose baseline is slanted on the device.
@@ -865,9 +879,9 @@ class VectorStrike:
                 extent = width * sx * 16
                 vector = int(extent * cosine), int(-extent * sine)
             # Paired advances lift each glyph above the baseline along its
-            # own vertical, rounded with the pen.
-            ox = floor(centre * escape_cosine - rise * turn_sine + 0.5)
-            oy = -floor(centre * escape_sine + rise * turn_cosine + 0.5)
+            # own vertical, each axis rounded half up on its own.
+            ox = floor(centre * escape_cosine + 0.5) - floor(rise * turn_sine + 0.5)
+            oy = -floor(centre * escape_sine + 0.5) - floor(rise * turn_cosine + 0.5)
             origins.append((ox + shift_x - (vector[0] >> 1), oy + shift_y - (vector[1] >> 1)))
             if rises is not None:
                 rise += rises[index]
@@ -875,7 +889,11 @@ class VectorStrike:
                 pen += steps[index]
             else:
                 pen += ahead + behind + (spacing[index] if spacing is not None else 0)
-        advance = floor(pen * escape_cosine + 0.5), -floor(pen * escape_sine + 0.5)
+        # Paired advances carry the run's whole lift too.
+        advance = (
+            floor(pen * escape_cosine + 0.5) - floor(rise * turn_sine + 0.5),
+            -floor(pen * escape_sine + 0.5) - floor(rise * turn_cosine + 0.5),
+        )
         horizontal = 6 if alignment & 6 == 6 else alignment & 2
         if horizontal:
             # The reference point moves back along the escapement by the
@@ -883,8 +901,8 @@ class VectorStrike:
             back = pen if horizontal == 2 else pen / 2
             # Paired advances move it back down by the run's whole lift.
             drop = rise if horizontal == 2 else rise / 2
-            dx = floor(-back * escape_cosine + drop * turn_sine + 0.5)
-            dy = floor(back * escape_sine + drop * turn_cosine + 0.5)
+            dx = floor(-back * escape_cosine + 0.5) + floor(drop * turn_sine + 0.5)
+            dy = floor(back * escape_sine + 0.5) + floor(drop * turn_cosine + 0.5)
             origins = [(x + dx, y + dy) for x, y in origins]
             # TA_RIGHT leaves the current position where the run starts.
             advance = (dx, dy) if horizontal == 2 else (0, 0)

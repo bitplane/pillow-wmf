@@ -2099,6 +2099,13 @@ class RasterContext(ExecutionContext[DrawingState]):
                     for start, end, pixel in zip(fixed_origin, layout.position, origin, strict=True)
                 ),
             )
+            if vector and request.escapement % 900:
+                # A slanted vector run's logical current position is the device
+                # pixel its 28.4 position lies in.
+                layout = replace(
+                    layout,
+                    position=self.mapping.logical_from_fixed(*(value >> 4 << 4 for value in layout.fixed_position)),
+                )
         return layout, rectangle
 
     def _upright_text(
