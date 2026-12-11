@@ -541,6 +541,50 @@ def cases():
         ("world", (0.8660254 / 16, 0.5 / 16, -0.5 / 16, 0.8660254 / 16)),
         ("transparent", 0),
     )
+    # Rules along a baseline a 1/16 world transform turns, with spacing,
+    # explicit advances, alignment and bold.
+    turn = (0.8660254 / 16, 0.5 / 16, -0.5 / 16, 0.8660254 / 16)
+    stretch = (2 / 16, 0, 0, 1 / 16)
+    for label, matrix in (("rotate-30", turn), ("stretch-2-1-escapement-300", stretch)):
+        fields = {**ruled, **({"escapement": 300, "orientation": 300} if "escapement" in label else {})}
+        add(f"fine-world-{label}-ruled-extra", fields, ("world", matrix), ("extra", 80))
+        add(
+            f"fine-world-{label}-ruled-justify", fields, ("world", matrix), ("text", b"A| AA |Z"), ("justify", (160, 2))
+        )
+        add(
+            f"fine-world-{label}-ruled-advances",
+            fields,
+            ("world", matrix),
+            ("advances", [320, 160, 320, 320, 160, 160, 240]),
+        )
+        add(f"fine-world-{label}-ruled-bold", {**fields, "weight": 700}, ("world", matrix))
+        for align in (2, 6):
+            add(f"fine-world-{label}-ruled-align-{align}", fields, ("world", matrix), ("align", align))
+    # Rules of runs turned apart from the escapement, small enough to show:
+    # plain, bold, stretched by a width, under GM_ADVANCED, on stretched
+    # pages, and under 1/16 world transforms with and without rules.
+    for turn_apart in (300, 450):
+        apart = {**ruled, "orientation": turn_apart}
+        add(f"fine-ruled-visible-orientation-{turn_apart}", apart, fine, ("transparent", 0))
+        add(f"fine-ruled-visible-orientation-{turn_apart}-bold", {**apart, "weight": 700}, fine, ("transparent", 0))
+        add(f"fine-ruled-visible-orientation-{turn_apart}-width", {**apart, "width": 160}, fine, ("transparent", 0))
+        add(f"fine-ruled-visible-orientation-{turn_apart}-advanced", apart, fine, ("advanced", 0), ("transparent", 0))
+        for ax, ay in ((2, 1), (1, 2)):
+            for height in (640, 800, 1120):
+                add(
+                    f"fine-ruled-visible-orientation-{turn_apart}-page-{ax}-{ay}-height-{height}",
+                    {**apart, "height": height},
+                    ("page", (32, ax, ay)),
+                    ("transparent", 0),
+                )
+        for label, matrix in (("rotate-30", turn), ("stretch-2-1", stretch)):
+            add(
+                f"fine-world-{label}-orientation-{turn_apart}",
+                {"height": 640, "orientation": turn_apart},
+                ("world", matrix),
+                ("transparent", 0),
+            )
+            add(f"fine-world-{label}-orientation-{turn_apart}-ruled", apart, ("world", matrix), ("transparent", 0))
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
