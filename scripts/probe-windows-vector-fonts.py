@@ -384,8 +384,10 @@ def cases():
         for align in (2, 6):
             add(f"fine-{label}-align-{align}-update", fields, fine, precise, ("align", align), ("update", 0))
             add(f"fine-{label}-align-{align}-once", fields, fine, precise, ("align", align), ("once", 0))
-        # Right-to-left layout.
+        # Right-to-left layout, and the right and centre alignment it takes.
         add(f"rtl-{label}", {**turn, "height": 100}, ("rtl", 1), centre, precise)
+        for align in (2, 6):
+            add(f"align-{align}-{label}", {**turn, "height": 100}, centre, precise, ("align", align))
         add(f"fine-rtl-{label}", fields, ("rtl", 1), fine, precise)
         # More anisotropic pages, whose path points separate the scales.
         for page, scale in (("aniso-3-2", (3, 2)), ("aniso-2-3", (2, 3)), ("aniso-3-1", (3, 1))):
