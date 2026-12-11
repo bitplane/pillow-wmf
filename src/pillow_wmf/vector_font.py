@@ -187,21 +187,17 @@ realizes a vector face as follows:
   angles the box instead fills whole pixels about the start's nearest
   pixel corner, outward to cover each extent and one pixel further at the
   far end along the baseline, and glyph ink outside it is not drawn.
-  A run mapped after layout (below) takes the same slots from the
-  correctly rounded sine and cosine of the angle between orientation and
-  escapement, with the turned ascent and descent each plus the external
-  leading as the cell's height, and rounds each placement half up. A page
-  reflected vertically draws the run unreflected, escapement and
+  A page reflected vertically draws the run unreflected, escapement and
   orientation negated. TA_UPDATECP moves the 28.4 current position by the
   run's end vector, and the next run starts there; the logical current
   position is the device pixel it lies in. TA_RIGHT moves it back to the
   run's start instead, and TA_CENTER leaves it. Under a GM_ADVANCED
-  transform that scales equally, perhaps turning, the run is laid out at
-  the device scale, and on an anisotropic page at the smaller axis's
-  scale; under any other GM_ADVANCED transform it is laid out in logical
-  units. Each glyph's offset from the reference point then maps through
-  the remaining turn, stretch or transform, rounded half up, and its
-  strokes through the orientation followed by the same mapping. Underline
+  transform, or on an anisotropic page (realized at the smaller axis's
+  scale), the driver's matrix carries the transform or page stretch too,
+  and the layout above runs on the device: the escapement's and the glyph
+  vertical's table vectors map through it before they are normalized, and
+  their mapped lengths turn the logical spacing and explicit and paired
+  advances into device 28.4, each rounded half away from zero. Underline
   and strikeout are a parallelogram per glyph from its pixel origin: the
   rule's height above the baseline and its thickness, the font's vertical
   scale (twice it for bold), turn by the orientation's table sine and
@@ -228,22 +224,20 @@ realizes a vector face as follows:
   the same way and rounded half up to 28.4.
 
 Refused: control characters, which GDI draws with a system fallback face;
-for an orientation apart from the escapement, metafile recording, and the
-opaque background of a run mapped after layout; pages reflected
-horizontally and right-to-left layout, where GDI places each glyph a fraction of a pixel off the
+for an orientation apart from the escapement, metafile recording; pages
+reflected horizontally and right-to-left layout, where GDI places each glyph a fraction of a pixel off the
 unreflected run's mirror image; and underline and strikeout on an
 anisotropic page or under a GM_ADVANCED transform that stretches, shears
 or reflects. Also refused: paired advances along a slanted baseline with
 rules or on an anisotropic page; a turned GM_COMPATIBLE run under a
-world transform. Under a transform that stretches, a turned GM_ADVANCED
-run's box and a few ink pixels can differ by a fraction of a pixel.
+world transform.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from fractions import Fraction
-from math import ceil, cos, floor, hypot, radians, sin, sqrt
+from math import ceil, cos, floor, hypot, radians, sin
 
 from .binary import ResourceLimitError
 from .bitmap_font import BOLD_SIMULATION, DEFAULT_HEIGHT, BitmapFontFace
@@ -1042,80 +1036,17 @@ class VectorStrike:
     def oriented_origins(self, widths, alignment=0, *, spacing=None, steps=None, rises=None, frame=None):
         """Lay out a run whose glyphs turn apart from the direction it advances in.
 
-        ``spacing`` adds 28.4 lengths along the escapement after each glyph;
-        ``steps`` replaces each glyph's slot as the pen's 28.4 step. Returns each glyph's cell origin on its baseline, in 28.4 device
-        units from the reference point under the SetTextAlign ``alignment``,
-        and the run's advance: its 28.4 length along the escapement as a
-        device vector, each axis rounded half up; under TA_RIGHT, the move
-        back to the run's start, and under TA_CENTER none. Laid out on the
-        device, a ``frame`` list receives the run's 28.4 start from the
-        reference point and each glyph's centre (its 28.4 distance along the
-        escapement) and lift, for ``oriented_box``.
+        ``spacing`` adds logical 28.4 lengths along the escapement after each
+        glyph; ``steps`` (explicit advances) and ``rises`` (paired y advances)
+        are logical 28.4 lengths too. Returns each glyph's cell origin on its
+        baseline, in 28.4 device units from the reference point under the
+        SetTextAlign ``alignment``, and the run's advance: its end vector;
+        under TA_RIGHT, the move back to the run's start, and under
+        TA_CENTER none. A ``frame`` list receives the run's 28.4 start from
+        the reference point and each glyph's centre (its 28.4 distance along
+        the escapement) and lift, for ``oriented_box``.
         """
-        if len(self.oriented) == 3:
-            return self._driver_oriented(widths, alignment, spacing, steps, rises, frame)
-        escapement, orientation, advanced = self.oriented[:3]
-        font = self.font
-        sy, sx = float(self.vertical), float(self.horizontal)
-        sine, cosine = _table_sincos(orientation)
-        turned = self._turned
-
-        ascent = turned(font.ascent, sy)
-        leading = turned(font.external_leading, sy)
-        descent = turned(font.pixel_height - font.ascent, sy)
-        up, down = (ascent + leading) / 16, (descent + leading) / 16
-        turn = (orientation - escapement) % 3600
-        across, along = (abs(value) for value in _single_sincos(turn))
-
-        def radius(half, height):
-            # The cell's ellipse radius along the escapement, rounded to 28.4.
-            norm = float32(sqrt(float32(float32(float32(height * along) ** 2) + float32(float32(half * across) ** 2))))
-            return floor(float32(float32(half * height) / norm) * 16 + 0.5)
-
-        escape_sine, escape_cosine = _single_sincos(escapement)
-        turn_sine, turn_cosine = _single_sincos(orientation)
-        vertical = 24 if alignment & 24 == 24 else alignment & 8
-        lift = {0: ascent, 8: -descent, 24: 0}[vertical]
-        shift_x, shift_y = floor(lift * turn_sine + 0.5), floor(lift * turn_cosine + 0.5)
-        pen, rise, origins = 0, 0, []
-        for index, width in enumerate(widths):
-            cell = turned(width, sx, not advanced)
-            ahead, behind = radius(cell / 32, up), radius(cell / 32, down)
-            centre = pen + (ahead if turn < 1800 else behind)
-            if not orientation % 900:
-                vector = {0: (cell, 0), 900: (0, -cell), 1800: (-cell, 0), 2700: (0, cell)}[orientation]
-            else:
-                extent = width * sx * 16
-                vector = int(extent * cosine), int(-extent * sine)
-            # Paired advances lift each glyph above the baseline along its
-            # own vertical, each axis rounded half up on its own.
-            ox = floor(centre * escape_cosine + 0.5) - floor(rise * turn_sine + 0.5)
-            oy = -floor(centre * escape_sine + 0.5) - floor(rise * turn_cosine + 0.5)
-            origins.append((ox + shift_x - (vector[0] >> 1), oy + shift_y - (vector[1] >> 1)))
-            if rises is not None:
-                rise += rises[index]
-            if steps is not None:
-                pen += steps[index]
-            else:
-                pen += ahead + behind + (spacing[index] if spacing is not None else 0)
-        # Paired advances carry the run's whole lift too.
-        advance = (
-            floor(pen * escape_cosine + 0.5) - floor(rise * turn_sine + 0.5),
-            -floor(pen * escape_sine + 0.5) - floor(rise * turn_cosine + 0.5),
-        )
-        horizontal = 6 if alignment & 6 == 6 else alignment & 2
-        if horizontal:
-            # The reference point moves back along the escapement by the
-            # run's length, or half of it, each axis rounded half up.
-            back = pen if horizontal == 2 else pen / 2
-            # Paired advances move it back down by the run's whole lift.
-            drop = rise if horizontal == 2 else rise / 2
-            dx = floor(-back * escape_cosine + 0.5) + floor(drop * turn_sine + 0.5)
-            dy = floor(back * escape_sine + 0.5) + floor(drop * turn_cosine + 0.5)
-            origins = [(x + dx, y + dy) for x, y in origins]
-            # TA_RIGHT leaves the current position where the run starts.
-            advance = (dx, dy) if horizontal == 2 else (0, 0)
-        return tuple(origins), advance
+        return self._driver_oriented(widths, alignment, spacing, steps, rises, frame)
 
     def _driver_frame(self):
         """The glyph baseline's and vertical's unit vectors, the escapement's split between them, and the ascent and descent."""
@@ -1124,10 +1055,20 @@ class VectorStrike:
         (bx, by), (sx, sy), _ = self._driver_units()
         base = float32(bx / base_norm), float32(by / base_norm)
         side = float32(sx / side_norm), float32(sy / side_norm)
-        # The escapement's table sine and cosine, normalized.
-        sine, cosine = _table_sincos(self.oriented[0])
-        length = efloat_sqrt(float32(float32(float32(cosine) ** 2) + float32(float32(sine) ** 2)))
-        escape = float32(cosine / length), float32(-sine / length)
+        # The escapement's table sine and cosine, mapped, normalized; and
+        # likewise the glyph vertical's. Their lengths measure a logical
+        # unit along each.
+        mapping = tuple(float(value) for value in self.oriented[3]) if len(self.oriented) > 3 else (1.0, 0.0, 0.0, 1.0)
+
+        def unit(turn, up=False):
+            sine, cosine = _table_sincos(turn)
+            x, y = (float32(-sine), float32(-cosine)) if up else (float32(cosine), float32(-sine))
+            x, y = float32(x * mapping[0] + y * mapping[2]), float32(x * mapping[1] + y * mapping[3])
+            length = efloat_sqrt(float32(float32(x * x) + float32(y * y)))
+            return (float32(x / length), float32(y / length)), length
+
+        escape, self_length = unit(self.oriented[0])
+        _, rise_length = unit(self.oriented[1], up=True)
 
         def cross(u, v):
             return float32(float32(u[0] * v[1]) - float32(u[1] * v[0]))
@@ -1137,7 +1078,7 @@ class VectorStrike:
         across = float32(cross(escape, base) / determinant)
         ascent = int(float32(font.ascent * side_norm))
         descent = -int(float32((font.pixel_height - font.ascent) * side_norm))
-        return base, side, escape, along, across, ascent, descent
+        return base, side, escape, along, across, ascent, descent, self_length, rise_length
 
     def _driver_advance(self, width):
         """A design width's 28.4 advance along the glyph baseline: whole pixels along the x axis."""
@@ -1159,7 +1100,13 @@ class VectorStrike:
         rounded to 28.4, each axis of that lift rounded half away from zero.
         """
         (bx, by), _, (base_norm, _) = self._driver_units()
-        base, side, escape, along, across, ascent, descent = self._driver_frame()
+        base, side, escape, along, across, ascent, descent, unit, rise_unit = self._driver_frame()
+        unit, rise_unit = float32(unit * 16), float32(rise_unit * 16)
+
+        def logical(length, scale):
+            # A 28.4 logical length along the escapement or vertical, in device 28.4.
+            return _round_away(float32(float32(length / 16) * scale))
+
         axis = not by and not base[1] and not side[0]
         pad = int(ascent / 16)
 
@@ -1210,12 +1157,12 @@ class VectorStrike:
             origins.append((start[0] + px + lx - int(vx / 2), start[1] + py + ly - int(vy / 2)))
             if steps is not None:
                 total += steps[index]
-                pen = _round_away(total)
+                pen = logical(total, unit)
             else:
-                pen += ahead + (int(spacing[index]) if spacing is not None else 0)
+                pen += ahead + (logical(spacing[index], unit) if spacing is not None else 0)
             if rises is not None:
                 risen += rises[index]
-                rise = _round_away(risen)
+                rise = logical(risen, rise_unit)
         end = project(pen)
         end = end[0] + lifted(rise)[0], end[1] + lifted(rise)[1]
         advance = end
@@ -1247,7 +1194,7 @@ class VectorStrike:
         """
         font = self.font
         _, _, (base_norm, _) = self._driver_units()
-        base, side, _, along, across, ascent, descent = self._driver_frame()
+        base, side, _, along, across, ascent, descent, _, _ = self._driver_frame()
         bold = 0
         if self.bold:
             bold = (int(base_norm) + 8) & ~15
@@ -1342,10 +1289,10 @@ class VectorStrike:
             width = self.advance(source.width) * 16
             above = int(font.ascent * self.vertical * 16)
             below = int((font.pixel_height - font.ascent) * self.vertical * 16)
-            if self.oriented is not None and len(self.oriented) == 3:
+            if self.oriented is not None:
                 # The driver's cell: its 28.4 advance, ascent and descent.
                 width = self._driver_advance(source.width)
-                *_, above, below = self._driver_frame()
+                above, below = self._driver_frame()[5:7]
                 below = -below
             corners = [(u * m11 + v * m21, u * m12 + v * m22) for u in (0, width) for v in (-above, below)]
             # Bold reaches past the cell along the glyph baseline.

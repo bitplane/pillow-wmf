@@ -2252,25 +2252,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         origins, advance = strike.oriented_origins(
             widths, alignment, spacing=spacing, steps=steps, rises=rises, frame=frame
         )
-        if opaque and len(strike.oriented) > 3:
-            raise UnsupportedOperation("Opaque vector text turned apart from its escapement under a transform")
-        box = None
-        if len(strike.oriented) == 3:
-            (dx, dy), centres = frame
-            box = strike.oriented_box(widths, centres, (fixed_origin[0] + dx, fixed_origin[1] + dy))
+        (dx, dy), centres = frame
+        box = strike.oriented_box(widths, centres, (fixed_origin[0] + dx, fixed_origin[1] + dy))
         background = box if opaque else None
         # Glyphs turned by right angles draw only within the run's whole-pixel box.
-        clip = box[0] + box[2] if box and all(isinstance(value, int) for corner in box for value in corner) else None
-        if len(strike.oriented) > 3:
-            # Laid out in logical units (or at the smaller axis's scale on an
-            # anisotropic page): each offset maps to the device, rounded half up.
-            m11, m12, m21, m22 = (float(value) for value in strike.oriented[3])
-
-            def mapped(dx, dy):
-                return math.floor(dx * m11 + dy * m21 + 0.5), math.floor(dx * m12 + dy * m22 + 0.5)
-
-            origins = [mapped(dx, dy) for dx, dy in origins]
-            advance = mapped(*advance)
+        clip = box[0] + box[2] if all(isinstance(value, int) for corner in box for value in corner) else None
         x, y = fixed_origin
         placed, decorations = [], []
         rules = strike.oriented_rules(strike.design_widths(characters, glyph_indices)) if strike.rules else ()

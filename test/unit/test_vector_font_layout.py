@@ -65,11 +65,6 @@ SIZE = 640, 240
 ORIGIN, CENTRE = (16, 24), (320, 120)
 TEXT = b"AB|C \xc0Z"
 WHITE, GREY = (255, 255, 255), (192, 192, 192)
-# A turned GM_ADVANCED run under a stretching transform, or its aligned box
-# under a turning one: the box and some ink differ by a fraction of a pixel.
-SCALED = {
-    "fine-world-stretch-2-1-orientation-300",
-}
 
 
 def refusal(case):
@@ -91,9 +86,6 @@ def refusal(case):
         if reflected or "rtl" in kinds or (ruled and transformed):
             # Refused for this state, whatever the background.
             return "turned apart from its escapement"
-        scaled = not world[1] and not world[2] and world[0] == world[3] > 0
-        if not any(kind == "transparent" for kind, _ in setup) and ("aniso" in kinds or stretched or not scaled):
-            return "Opaque vector text turned apart from its escapement"
     if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
         return "Control characters"
     if oriented:
@@ -249,40 +241,17 @@ def expected(native):
     return pixels
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="GM_ADVANCED box and ink precision"))
-        if name in SCALED
-        else name
-        for name in sorted(NATIVE["cases"])
-    ],
-)
+@pytest.mark.parametrize("name", sorted(NATIVE["cases"]))
 def test_drawn_surface_matches_native(fonts, name):
     case = NATIVE["cases"][name]
     reason = refusal(case)
     if reason:
-        # Only runs drawn again transparently keep their (ink) image.
-        assert case["image"] is None or reason.startswith("Opaque vector text")
+        assert case["image"] is None
         with pytest.raises(UnsupportedOperation, match=reason):
             draw(fonts, case)
         return
     native = expected(NATIVE["images"][case["image"]])
     pixels = draw(fonts, case).load()
-    differences = [(x, y) for y in range(SIZE[1]) for x in range(SIZE[0]) if pixels[x, y] != native.get((x, y), WHITE)]
-    assert not differences
-
-
-@pytest.mark.parametrize(
-    "name", sorted(name for name, case in NATIVE["cases"].items() if case["image"] and refusal(case))
-)
-def test_turned_apart_ink_matches_native(fonts, name):
-    """Runs refused only for their opaque box, drawn transparently: the native ink, exactly."""
-    case = NATIVE["cases"][name]
-    image = NATIVE["images"][case["image"]]
-    assert image["cell"] is None and "grey" not in image
-    native = expected(image)
-    pixels = draw(fonts, {**case, "setup": [*case["setup"], ["transparent", 0]]}).load()
     differences = [(x, y) for y in range(SIZE[1]) for x in range(SIZE[0]) if pixels[x, y] != native.get((x, y), WHITE)]
     assert not differences
 
