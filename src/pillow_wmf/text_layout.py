@@ -317,21 +317,25 @@ def layout_text(
     if laid_out:
         # Each glyph lies at its 28.4 origin rounded half up to a whole pixel.
         widths = strike.design_widths(characters, glyph_indices)
-        rises = [float(value * scale * device * 16) for value in vertical_advances] if vertical_advances else None
-        origins, slanted_box = strike.slanted_layout(
-            widths, escapement, alignment, device, spacing=spacing, steps=steps, rises=rises
-        )
-        paired = rises is not None and placement is None
-        if paired:
-            # Laid out at the smaller axis's scale, then mapped through the
-            # page stretch: the steps are at the x axis's.
+        centres = None
+        if vertical_advances:
+            # GDI places paired advances as it places glyphs turned apart
+            # from the run, laid out at the smaller axis's scale and mapped
+            # through the page stretch: the steps are at the x axis's.
             least = float(strike.slant[0]) if strike.slant is not None else 1
+            frame = []
             origins, paired_end = strike.paired_origins(
                 widths,
                 escapement,
                 alignment,
                 steps=[step / least for step in steps],
-                rises=[rise / least for rise in rises],
+                rises=[float(value * scale * device * 16) / least for value in vertical_advances],
+                frame=frame,
+            )
+            (drop_x, drop_y), centres = frame
+        else:
+            origins, slanted_box = strike.slanted_layout(
+                widths, escapement, alignment, device, spacing=spacing, steps=steps
             )
         # Both are offsets from the reference point's 28.4 device position.
         start_x, start_y = reference if scaled else precise_origin or (x, y)
@@ -340,19 +344,16 @@ def layout_text(
             (px + glyph.bearing[0], py + glyph.bearing[1], glyph)
             for glyph, (px, py) in zip(glyphs, pixels, strict=True)
         ]
-        slanted_box = tuple((start_x + Fraction(dx, 16), start_y + Fraction(dy, 16)) for dx, dy in slanted_box)
-        if rises is not None and position is not None:
-            # The current position moves by the run's turned end, or back to its start.
-            pen, rise = sum(steps), sum(rises)
-            if paired:
-                end = paired_end
-            else:
-                end = (
-                    strike.paired_vector(-pen, -rise, escapement)
-                    if horizontal == 2
-                    else strike.paired_vector(pen, rise, escapement)
-                )
-            position = x + Fraction(end[0], 16), y + Fraction(end[1], 16)
+        if centres is None:
+            slanted_box = tuple((start_x + Fraction(dx, 16), start_y + Fraction(dy, 16)) for dx, dy in slanted_box)
+        else:
+            # The box bounds the glyphs' cells, each lifted by its rise.
+            slanted_box = strike.oriented_box(
+                widths, centres, (start_x * 16 + drop_x, start_y * 16 + drop_y), escapement
+            )
+            if position is not None:
+                # The current position moves by the run's end, or back to its start.
+                position = x + Fraction(paired_end[0], 16), y + Fraction(paired_end[1], 16)
     if advances:
         background_width = ceil(total * scale)
     elif raster:
@@ -457,28 +458,18 @@ def layout_text(
             (Fraction(driver_start[0] + dx, 16), Fraction(driver_start[1] + dy, 16))
             for dx, dy in strike.driver_box(driver_widths, driver_total, [space[0] for space in driver_spacing])
         )
-    if opaque and vertical_advances and escapement % 3600:
-        paired_cell, paired_x, shift = font.background_cell, origin_x, (0, 0)
-        if laid_out:
-            # A slanted vector run's cell is its turned 28.4 ascent and
-            # descent, and alignment moves its box with the glyphs: back by
-            # the run's turned end, or half of it.
-            paired_cell = tuple(Fraction(value, 16) for value in strike.slanted_metrics(escapement, device))
-            paired_x = x
-            if horizontal:
-                shift = strike.paired_vector(-sum(steps), -sum(rises), escapement, 1 if horizontal == 2 else 0.5)
+    if opaque and vertical_advances and escapement % 3600 and not laid_out:
         background = paired_background(
             glyphs,
             mapped_offsets[:-1],
             vertical_offsets[:-1],
-            paired_x,
+            origin_x,
             baseline,
-            paired_cell,
+            font.background_cell,
             x,
             y,
             escapement,
         )
-        background = tuple((cx + Fraction(shift[0], 16), cy + Fraction(shift[1], 16)) for cx, cy in background)
     decoration_spans = (
         tuple(
             (origin_x + dx + glyph.ink_span[0], baseline + rounded(dy), glyph.ink_span[1] - glyph.ink_span[0])
