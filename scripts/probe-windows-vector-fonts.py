@@ -585,6 +585,27 @@ def cases():
                 ("transparent", 0),
             )
             add(f"fine-world-{label}-orientation-{turn_apart}-ruled", apart, ("world", matrix), ("transparent", 0))
+    # Output precisions: the face GDI selects for each.
+    for precision in range(11):
+        add(f"precision-{precision}", {"out_precision": precision})
+    # Paired advances (ETO_PDY) for runs turned apart from the escapement.
+    pairs = [(320, -48), (240, 32), (160, 0), (320, 64), (160, -32), (320, 0), (240, 16)]
+    for label, turn_fields in (
+        ("orientation-300", {"orientation": 300}),
+        ("orientation-900", {"orientation": 900}),
+        ("escapement-300-orientation-750", {"escapement": 300, "orientation": 750}),
+    ):
+        add(f"fine-pdy-{label}", {"height": 640, **turn_fields}, fine, ("transparent", 0), ("pdy", pairs))
+        add(
+            f"fine-pdy-{label}-align-2",
+            {"height": 640, **turn_fields},
+            fine,
+            ("transparent", 0),
+            ("pdy", pairs),
+            ("align", 2),
+        )
+    add("fine-pdy-escapement-300", {"height": 640, "escapement": 300, "orientation": 300}, fine, ("pdy", pairs))
+    add("fine-pdy-plain", {"height": 640}, fine, ("pdy", pairs))
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
@@ -919,6 +940,10 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             update = True
         elif kind == "advances":
             advances = value
+        elif kind == "pdy":
+            # ETO_PDY: each glyph's advance as an (x, y) pair.
+            advances = [step for pair in value for step in pair]
+            options |= 0x2000
         elif kind == "text":
             codes = value
         elif kind == "glyphs":
@@ -999,7 +1024,8 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         expected = fields.get("face", PRIMARY)
         substituted = "" if expected == selected.value else " SUBSTITUTED"
         system = expected in SYSTEM_FACES
-        if not system:
+        # Never keep a picture of a Windows face the run fell back to.
+        if not system and not substituted:
             image.save(output / f"{name}.png")
         # The path the same call adds to a bracket, in logical coordinates.
         path = ""
