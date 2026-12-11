@@ -400,6 +400,31 @@ def cases():
     for rule in ("underline", "strikeout"):
         fields = {"height": 100, "escapement": 300, "orientation": 300, rule: 1}
         add(f"{rule}-height-100-escapement-300", fields, centre, precise)
+    # The same calls recorded into an enhanced metafile: the text record's
+    # bounds and advances, the header's bounds and the current position.
+    record = ("record", 0)
+    for label, turn in (*apart, ("escapement-300", {"escapement": 300, "orientation": 300})):
+        add(f"record-{label}", {**turn, "height": 100}, record, centre, precise)
+        add(f"record-transparent-{label}", {**turn, "height": 100}, record, centre, precise, ("transparent", 0))
+        add(f"record-fine-{label}", {**turn, "height": 6400}, record, fine, precise)
+        for align in (2, 6, 24):
+            add(f"record-align-{align}-{label}", {**turn, "height": 100}, record, centre, precise, ("align", align))
+        add(f"record-once-{label}", {**turn, "height": 100}, record, centre, precise, ("once", 0))
+        add(f"record-extra-{label}", {**turn, "height": 100}, record, centre, precise, ("extra", 3))
+        steps = ((40, -6), (30, 4), (20, 0), (40, 8), (20, -4), (40, 0), (30, 2))
+        add(f"record-pdy-{label}", {**turn, "height": 100}, record, centre, precise, ("pdy", steps))
+        add(
+            f"record-advances-{label}",
+            {**turn, "height": 100},
+            record,
+            centre,
+            precise,
+            ("advances", (40, 30, 20, 40, 20, 40, 30)),
+        )
+        add(f"record-aniso-{label}", {**turn, "height": 100}, record, ("aniso", (2, 1)), precise)
+        add(f"record-bold-italic-{label}", {**turn, "height": 100, "weight": 700, "italic": 1}, record, centre, precise)
+    for turn in (900, 1800, 2700):
+        add(f"record-orientation-{turn}", {"height": 100, "orientation": turn}, record, centre, precise)
         add(f"fine-{rule}-escapement-300", {**fields, "height": 6400}, fine, precise)
     # Single glyphs on pages reflected across.
     for label, text in (("a", b"A"), ("bar", b"|")):
@@ -957,6 +982,14 @@ def measure(gdi, dc, bits, name, fields, setup, output):
     end_path = api("EndPath", wintypes.BOOL, ptr)
     abort_path = api("AbortPath", wintypes.BOOL, ptr)
     get_path = api("GetPath", integer, ptr, ptr, ptr, integer)
+    create_emf = api("CreateEnhMetaFileW", ptr, ptr, ctypes.c_wchar_p, ptr, ctypes.c_wchar_p)
+    close_emf = api("CloseEnhMetaFile", ptr, ptr)
+    emf_bits = api("GetEnhMetaFileBits", wintypes.UINT, ptr, wintypes.UINT, ptr)
+    delete_emf = api("DeleteEnhMetaFile", wintypes.BOOL, ptr)
+    recording = any(kind == "record" for kind, _ in setup)
+    if recording:
+        # The same calls on a metafile DC that refers to the probe's surface.
+        dc = check(create_emf(dc, None, None, None), "CreateEnhMetaFileW")
     origin, advances, codes, indices = ORIGIN, None, TEXT, None
     alignment, update, options, rectangle, draws = 0, False, 0, None, 2
     spacing, objects = [], []
@@ -1007,6 +1040,8 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             check(set_layout(dc, value) != 0xFFFFFFFF, "SetLayout")
         elif kind == "once":
             update, draws = True, 1
+        elif kind == "record":
+            pass
         elif kind == "align":
             alignment = value
         elif kind == "update":
@@ -1093,6 +1128,17 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             point = wintypes.POINT()
             check(current_position(dc, ctypes.byref(point)), "GetCurrentPositionEx")
             position = f" position={(point.x, point.y)}"
+        if recording:
+            select(dc, previous)
+            emf = check(close_emf(dc), "CloseEnhMetaFile")
+            try:
+                size = emf_bits(emf, 0, None)
+                data = (ctypes.c_ubyte * size)()
+                emf_bits(emf, size, data)
+            finally:
+                delete_emf(emf)
+            print(f"{name}: face={selected.value!a} {describe_recording(bytes(data))}{position}", flush=True)
+            return
         image = capture(bits, *SIZE)
         expected = fields.get("face", PRIMARY)
         substituted = "" if expected == selected.value else " SUBSTITUTED"
@@ -1128,10 +1174,28 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             flush=True,
         )
     finally:
-        select(dc, previous)
+        if not recording:
+            select(dc, previous)
         delete_object(font)
         for handle in objects:
             delete_object(handle)
+
+
+def describe_recording(data):
+    """The header's bounds, then each text record's bounds, reference, options and advances."""
+    header = unpack_from("<4i", data, 8)
+    texts, offset = [], 0
+    while offset < len(data):
+        kind, size = unpack_from("<II", data, offset)
+        if kind == 84:  # EMR_EXTTEXTOUTW
+            bounds = unpack_from("<4i", data, offset + 8)
+            x, y, count, _, flags = unpack_from("<2i3I", data, offset + 36)
+            dx_offset = unpack_from("<I", data, offset + 72)[0]
+            pairs = 2 if flags & 0x2000 else 1
+            dx = list(unpack_from(f"<{count * pairs}i", data, offset + dx_offset)) if dx_offset else []
+            texts.append(f"{list(bounds)}@{(x, y)}/{flags:#x}:{dx}")
+        offset += size
+    return f"header={list(header)} records={texts}"
 
 
 if __name__ == "__main__":
