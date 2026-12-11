@@ -6,7 +6,7 @@ from math import ceil, floor
 
 from .dbcs import collapse_advances
 from .font import Glyph
-from .gdi import InvalidOperation, UnsupportedOperation
+from .gdi import InvalidOperation
 from .mapping import fixed, rounded
 from .numeric import float32
 from .text_encoding import decode_single_byte
@@ -300,8 +300,6 @@ def layout_text(
         and all(cosine * transform[index] - sine * transform[index + 2] for index in (0, 1))
     )
     laid_out = slanted and (placement is None or scaled)
-    if laid_out and vertical_advances and (strike.slant is not None or strike.rules):
-        raise UnsupportedOperation("Paired advances for slanted vector text on a stretched page or with rules")
     if laid_out or (turned_baseline and strike.rules):
         device = Fraction(transform[0]) if scaled else 1
         # The pen's 28.4 steps: explicit advances, or extra after each width.
@@ -323,6 +321,18 @@ def layout_text(
         origins, slanted_box = strike.slanted_layout(
             widths, escapement, alignment, device, spacing=spacing, steps=steps, rises=rises
         )
+        paired = rises is not None and placement is None
+        if paired:
+            # Laid out at the smaller axis's scale, then mapped through the
+            # page stretch: the steps are at the x axis's.
+            least = float(strike.slant[0]) if strike.slant is not None else 1
+            origins, paired_end = strike.paired_origins(
+                widths,
+                escapement,
+                alignment,
+                steps=[step / least for step in steps],
+                rises=[rise / least for rise in rises],
+            )
         # Both are offsets from the reference point's 28.4 device position.
         start_x, start_y = reference if scaled else precise_origin or (x, y)
         pixels = [(floor(start_x + Fraction(dx + 8, 16)), floor(start_y + Fraction(dy + 8, 16))) for dx, dy in origins]
@@ -334,11 +344,14 @@ def layout_text(
         if rises is not None and position is not None:
             # The current position moves by the run's turned end, or back to its start.
             pen, rise = sum(steps), sum(rises)
-            end = (
-                strike.paired_vector(-pen, -rise, escapement)
-                if horizontal == 2
-                else strike.paired_vector(pen, rise, escapement)
-            )
+            if paired:
+                end = paired_end
+            else:
+                end = (
+                    strike.paired_vector(-pen, -rise, escapement)
+                    if horizontal == 2
+                    else strike.paired_vector(pen, rise, escapement)
+                )
             position = x + Fraction(end[0], 16), y + Fraction(end[1], 16)
     if advances:
         background_width = ceil(total * scale)
@@ -487,6 +500,16 @@ def layout_text(
             rules.append(tuple((Fraction(cx, 16), Fraction(cy, 16)) for cx, cy in corners))
         extents = () if advances else tuple(rounded(offset / scale) for offset in mapped_offsets[1:])
         return TextLayout(tuple(positioned), background, position, tuple(rules), extents=extents)
+    if laid_out and vertical_advances and strike.rules:
+        # Paired advances draw each glyph's rules from its pixel origin.
+        rules = []
+        widths = strike.design_widths(characters, glyph_indices)
+        for (px, py), glyph_rules in zip(pixels, strike.oriented_rules(widths), strict=True):
+            for (ox, oy), (ax, ay), (tx, ty) in glyph_rules:
+                cx, cy = px * 16 + ox, py * 16 + oy
+                corners = ((cx, cy), (cx + ax, cy + ay), (cx + ax + tx, cy + ay + ty), (cx + tx, cy + ty))
+                rules.append(tuple((Fraction(x, 16), Fraction(y, 16)) for x, y in corners))
+        return TextLayout(tuple(positioned), background, position, tuple(rules))
     if (slanted or turned_baseline) and strike.rules:
         # Each rule starts from the first glyph's pixel origin on the baseline,
         # built in device pixels through the logical-to-device matrix.

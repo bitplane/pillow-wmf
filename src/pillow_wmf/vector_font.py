@@ -82,14 +82,17 @@ realizes a vector face as follows:
   truncated to 28.4. Each length splits onto the axes through the unit
   vector of the stretched baseline or vertical, rounded half away from
   zero. Its rules' whole-pixel terms round after the stretch. Paired
-  (ETO_PDY) advances turn each glyph's summed x and y advance together
-  through the escapement's single sine and cosine, each axis rounded half
-  away from zero, and the opaque box bounds the glyphs' cells, lifted by
-  their y advances, in the turned 28.4 ascent and descent. TA_RIGHT and
-  TA_CENTER move the glyphs and the box back by the run's turned end, or
-  half of it, and TA_UPDATECP moves the current position by it; the
-  logical current position is the device pixel the 28.4 one lies in. Such
-  runs on an anisotropic page or with rules are refused. Each stroke coordinate sums its
+  (ETO_PDY) advances place the glyphs as GDI places glyphs turned apart
+  from the run (below), with the glyph baseline along the escapement and
+  the lengths mapped through any page stretch; each glyph draws its own
+  rules from its pixel origin, as there. Under a GM_ADVANCED scale they
+  instead turn each glyph's summed x and y advance together through the
+  escapement's single sine and cosine, each axis rounded half away from
+  zero. The opaque box is the run's, as without paired advances: their y
+  advances do not lift it. TA_RIGHT and TA_CENTER move the glyphs back by
+  the run's turned end, or half of it, and TA_UPDATECP moves the current
+  position by it; the logical current position is the device pixel the
+  28.4 one lies in. Each stroke coordinate sums its
   matrix terms, each truncated toward zero in 28.4. Only a matrix that keeps
   the axes holds points within the placed cell, as upright text does.
 * **GM_ADVANCED.** The run is laid out in logical units: the requested
@@ -225,9 +228,7 @@ realizes a vector face as follows:
 Refused: control characters, which GDI draws with a system fallback face;
 for an orientation apart from the escapement, metafile recording and
 right-to-left layout, whose opaque box GDI fills a pixel off at some
-edges. Also
-refused: paired advances along a slanted baseline with rules or on an
-anisotropic page; a turned GM_COMPATIBLE run under a world transform.
+edges. Also refused: a turned GM_COMPATIBLE run under a world transform.
 """
 
 from __future__ import annotations
@@ -922,6 +923,19 @@ class VectorStrike:
         )
         return origins, box
 
+    def paired_origins(self, widths, escapement, alignment, *, steps, rises):
+        """Glyph origins of a run turned with its glyphs, placed by paired advances, and its advance.
+
+        GDI places paired advances as it places glyphs turned apart from
+        the run (see ``oriented_origins``), with the glyph baseline along
+        the escapement: each origin is the pen through the escapement's
+        table unit vector, rounded half away from zero, less half the
+        glyph's advance vector, plus the summed rise along the vertical.
+        On an anisotropic page both lengths map through the page stretch.
+        Both are 28.4 offsets from the reference point.
+        """
+        return self._driver_oriented(widths, alignment, None, steps, rises, None, escapement)
+
     def paired_vector(self, pen, rise, escapement, part=1):
         """A 28.4 pen position along a slanted baseline, ``rise`` above it, as a device offset.
 
@@ -1019,7 +1033,22 @@ class VectorStrike:
         """
         return self._driver_oriented(widths, alignment, spacing, steps, rises, frame)
 
-    def _driver_frame(self):
+    def _turns(self, escapement=None):
+        """The escapement and orientation a run is laid out along, and the transform or stretch that maps them.
+
+        A run turned with its glyphs gives its ``escapement``; its layout
+        maps through the page stretch.
+        """
+        if escapement is None:
+            escapement, orientation = self.oriented[:2]
+            mapping = self.oriented[3] if len(self.oriented) > 3 else (1, 0, 0, 1)
+        else:
+            orientation = escapement
+            kx, ky = self._stretch()
+            mapping = (kx, 0, 0, ky)
+        return escapement, orientation, tuple(float(value) for value in mapping)
+
+    def _driver_frame(self, escapement=None):
         """The glyph baseline's and vertical's unit vectors, the escapement's split between them, and the ascent and descent."""
         font = self.font
         _, _, (base_norm, side_norm) = self._driver_units()
@@ -1029,7 +1058,7 @@ class VectorStrike:
         # The escapement's table sine and cosine, mapped, normalized; and
         # likewise the glyph vertical's. Their lengths measure a logical
         # unit along each.
-        mapping = tuple(float(value) for value in self.oriented[3]) if len(self.oriented) > 3 else (1.0, 0.0, 0.0, 1.0)
+        escapement, orientation, mapping = self._turns(escapement)
 
         def unit(turn, up=False):
             sine, cosine = _table_sincos(turn)
@@ -1038,8 +1067,8 @@ class VectorStrike:
             length = efloat_sqrt(float32(float32(x * x) + float32(y * y)))
             return (float32(x / length), float32(y / length)), length
 
-        escape, self_length = unit(self.oriented[0])
-        _, rise_length = unit(self.oriented[1], up=True)
+        escape, self_length = unit(escapement)
+        _, rise_length = unit(orientation, up=True)
 
         def cross(u, v):
             return float32(float32(u[0] * v[1]) - float32(u[1] * v[0]))
@@ -1057,7 +1086,7 @@ class VectorStrike:
         advance = int(float32(width * base_norm))
         return (advance + 8) & ~15 if not by and not sx else advance
 
-    def _driver_oriented(self, widths, alignment, spacing, steps, rises, frame):
+    def _driver_oriented(self, widths, alignment, spacing, steps, rises, frame, escapement=None):
         """GDI's layout of a run turned apart from its glyphs: see ``oriented_origins``.
 
         Each glyph's cell spans its advance along its own baseline, and its
@@ -1071,7 +1100,7 @@ class VectorStrike:
         rounded to 28.4, each axis of that lift rounded half away from zero.
         """
         (bx, by), _, (base_norm, _) = self._driver_units()
-        base, side, escape, along, across, ascent, descent, unit, rise_unit = self._driver_frame()
+        base, side, escape, along, across, ascent, descent, unit, rise_unit = self._driver_frame(escapement)
         unit, rise_unit = float32(unit * 16), float32(rise_unit * 16)
 
         def logical(length, scale):
