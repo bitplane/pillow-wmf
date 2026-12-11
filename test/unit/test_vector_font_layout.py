@@ -71,8 +71,6 @@ UNMODELLED = {"zoom-5-4", "height-9", "fixed/zoom-5-4", "fixed/height-9"}
 # A turned GM_ADVANCED run under a stretching transform, or its aligned box
 # under a turning one: the box and some ink differ by a fraction of a pixel.
 SCALED = {
-    "fine-world-stretch-2-1-escapement-300-ruled-extra",
-    "fine-world-stretch-2-1-escapement-300-ruled-justify",
     "fine-world-stretch-2-1-orientation-300",
 }
 

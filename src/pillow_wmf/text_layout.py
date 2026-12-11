@@ -236,8 +236,6 @@ def layout_text(
         and (escapement % 900 or (transform is not None and (transform[1] or transform[2])))
         and not advances
         and not vertical_advances
-        and not extra
-        and not justification[1]
         and getattr(strike, "matrix", None) is not None
         and strike.matrix[0]
         and strike.matrix[1]
@@ -249,7 +247,19 @@ def layout_text(
         # sum of the font driver's 32.32 advance vectors rounded half up;
         # alignment moves every glyph back by the rounded sum (half of it
         # toward zero for TA_CENTER), and each position rounds to a pixel.
-        driver_steps = [strike.driver_advance(width) for width in strike.design_widths(characters, glyph_indices)]
+        driver_widths = strike.design_widths(characters, glyph_indices)
+        breaks = (
+            [ord(character) == font.break_character for character in characters]
+            if glyph_indices is None
+            else [False] * len(driver_widths)
+        )
+        driver_spacing = strike.driver_spacing(driver_widths, breaks, extra, justification, transform)
+        driver_steps = [
+            (dx + space[1][0], dy + space[1][1])
+            for (dx, dy), space in zip(
+                (strike.driver_advance(width) for width in driver_widths), driver_spacing, strict=True
+            )
+        ]
         drop = strike.driver_drop(vertical)
         driver_start = [int(reference[0] * 16) - drop[0], int(reference[1] * 16) - drop[1]]
         driver_total = [floor(sum(step[axis] for step in driver_steps) + 0.5) for axis in (0, 1)]
@@ -432,7 +442,7 @@ def layout_text(
         # the descent.
         background = tuple(
             (Fraction(driver_start[0] + dx, 16), Fraction(driver_start[1] + dy, 16))
-            for dx, dy in strike.driver_box(strike.design_widths(characters, glyph_indices), driver_total)
+            for dx, dy in strike.driver_box(driver_widths, driver_total, [space[0] for space in driver_spacing])
         )
     if opaque and vertical_advances and escapement % 3600:
         paired_cell, paired_x, shift = font.background_cell, origin_x, (0, 0)

@@ -113,7 +113,12 @@ realizes a vector face as follows:
   truncated to 28.4, turned by that image's unit vector and rounded half
   away from zero, each glyph lies at the half-up rounded sum of the
   preceding glyphs' advance vectors, each design width times the image of
-  a design unit along x in single precision. TA_RIGHT moves every glyph
+  a design unit along x in single precision. Character extra, rounded
+  half away from zero in 28.4 along the baseline (a logical unit measured
+  there through the inverse transform), follows each glyph whose advance
+  it leaves positive, and the break extra, rounded so and divided toward
+  zero, follows each break, both along the baseline's unit vector.
+  TA_RIGHT moves every glyph
   back by the rounded sum of all of them, TA_CENTER by half of it toward
   zero, and each position then rounds half up to a pixel. Its opaque box
   is a 28.4 parallelogram from the aligned start: along the baseline's
@@ -620,7 +625,41 @@ class VectorStrike:
         lengths = tuple(efloat_sqrt(float32(float32(x * x) + float32(y * y))) for x, y in (base, side))
         return base, side, lengths
 
-    def driver_box(self, widths, total):
+    def driver_spacing(self, widths, breaks, extra, justification, transform):
+        """Each glyph's character and break extra after it: a 28.4 length and its 32.32 vector.
+
+        GDI measures a logical unit along the baseline in 28.4 through the
+        inverse transform in single precision, rounds the character extra
+        half away from zero, and adds it after each glyph whose advance it
+        leaves positive; the break extra, rounded so, is divided among the
+        breaks toward zero. Each lies along the baseline's unit vector.
+        """
+        break_count, break_extra = justification
+        if not extra and not (break_extra and break_count):
+            return [(0, (0.0, 0.0))] * len(widths)
+        (bx, by), _, (base_norm, _) = self._driver_units()
+        unit = float32(bx / base_norm), float32(by / base_norm)
+        m11, m12, m21, m22 = (float(value) for value in transform)
+        determinant = m11 * m22 - m12 * m21
+        lx = float32(float32(m22 / determinant) * unit[0] + float32(-m21 / determinant) * unit[1])
+        ly = float32(float32(-m12 / determinant) * unit[0] + float32(m11 / determinant) * unit[1])
+        length = float32(efloat_sqrt(float32(float32(lx * lx) + float32(ly * ly))) * 0.0625)
+        scale = float32(1 / length)
+        quad = tuple(int(axis * 2**32) / 2**32 for axis in unit)
+        each = _round_away(float32(extra * scale)) if extra else 0
+        per_break = 0
+        if break_extra and break_count:
+            share = _round_away(float32(break_extra * scale))
+            per_break = int(share / break_count)
+        spacing = []
+        for width, is_break in zip(widths, breaks, strict=True):
+            step = each if int(float32(width * base_norm)) + each > 0 else 0
+            if is_break:
+                step += per_break
+            spacing.append((step, (quad[0] * step, quad[1] * step)))
+        return spacing
+
+    def driver_box(self, widths, total, spacing=None):
         """The opaque box's corners as 28.4 offsets from the run's start.
 
         Along the unit baseline from zero to the run's rounded length plus
@@ -637,10 +676,11 @@ class VectorStrike:
             bold = (int(base_norm) + 8) & ~15
             bold = 16 if bold < 24 else bold
         italic = (8 - int(float32(float32((font.pixel_height + 1) * base_norm) * -0.5))) & ~15 if self.italic else 0
-        steps = [int(float32(width * base_norm)) for width in widths]
+        spacing = spacing or [0] * len(widths)
+        steps = [int(float32(width * base_norm)) + space for width, space in zip(widths, spacing, strict=True)]
         pen, low, high = 0, 0, 0
-        for step in steps:
-            low, high = min(low, pen), max(high, pen + step + bold + italic)
+        for step, space in zip(steps, spacing, strict=True):
+            low, high = min(low, pen), max(high, pen + step - space + bold + italic)
             pen += step
         low = min(low, pen)
         length = efloat_sqrt(
