@@ -229,8 +229,40 @@ def layout_text(
         start = precise_origin[0]
         offsets = [rounded(start + mapped) - rounded(start) for mapped in mapped_offsets]
     positioned = []
-    for glyph, offset, dy in zip(glyphs, offsets[:-1], vertical_offsets[:-1], strict=True):
-        gx, gy = project(origin_x + offset, baseline + rounded(dy))
+    driver_steps = None
+    strike = getattr(font, "primary", None)
+    if (
+        placement is not None
+        and (escapement % 900 or (transform is not None and (transform[1] or transform[2])))
+        and not advances
+        and not vertical_advances
+        and not extra
+        and not justification[1]
+        and getattr(strike, "matrix", None) is not None
+        and getattr(strike, "oriented", None) is None
+        and hasattr(strike, "driver_advance")
+    ):
+        # Without explicit advances GDI places each glyph in 28.4 from the
+        # reference point, less the font's ascent or descent vector, by the
+        # sum of the font driver's 32.32 advance vectors rounded half up;
+        # alignment moves every glyph back by the rounded sum (half of it
+        # toward zero for TA_CENTER), and each position rounds to a pixel.
+        driver_steps = [strike.driver_advance(width) for width in strike.design_widths(characters, glyph_indices)]
+        drop = strike.driver_drop(vertical)
+        driver_start = [int(reference[0] * 16) - drop[0], int(reference[1] * 16) - drop[1]]
+        driver_total = [floor(sum(step[axis] for step in driver_steps) + 0.5) for axis in (0, 1)]
+        if horizontal:
+            for axis in (0, 1):
+                driver_start[axis] -= driver_total[axis] if horizontal == 2 else int(driver_total[axis] / 2)
+        sum_x = sum_y = 0.0
+    for index, (glyph, offset, dy) in enumerate(zip(glyphs, offsets[:-1], vertical_offsets[:-1], strict=True)):
+        if driver_steps is None:
+            gx, gy = project(origin_x + offset, baseline + rounded(dy))
+        else:
+            gx = (driver_start[0] + floor(sum_x + 0.5) + 8) >> 4
+            gy = (driver_start[1] + floor(sum_y + 0.5) + 8) >> 4
+            sum_x += driver_steps[index][0]
+            sum_y += driver_steps[index][1]
         positioned.append((gx + glyph.bearing[0], gy + glyph.bearing[1], glyph))
     strike = getattr(font, "primary", None)
     slanted = escapement % 900 and hasattr(strike, "slanted_layout") and getattr(strike, "oriented", None) is None

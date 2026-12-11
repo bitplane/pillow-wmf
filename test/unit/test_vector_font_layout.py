@@ -78,7 +78,6 @@ SCALED = {
     "fine-world-turn-200-escapement-700-align-6",
     "fine-world-turn-200-escapement-700-plain",
     "fine-world-turn-450-escapement-1200-align-6",
-    "fine-world-turn-450-escapement-1200-italic",
     "fine-world-turn-450-escapement-1200-plain",
     "fine-world-turn-450-escapement-300-align-6",
     "fine-world-turn-450-escapement-300-plain",
@@ -122,8 +121,6 @@ def refusal(case):
     world = next((value for kind, value in setup if kind == "world"), (1, 0, 0, 1))
     if escapement % 900 and world[0] and world[1] and (font.get("underline") or font.get("strikeout")):
         return "under a rotating transform"
-    if escapement % 3600 and world[0] and world[1] and font.get("weight", 400) > 550:
-        return "Bold vector text turned by its escapement under a rotating transform"
     if escapement % 900 and "pdy" in kinds:
         # A slanted run laid out on the device: GM_COMPATIBLE or an equal scale.
         laid_out = world[0] == world[3] > 0 and not world[1] and not world[2]

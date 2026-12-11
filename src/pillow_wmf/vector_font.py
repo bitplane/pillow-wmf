@@ -26,11 +26,16 @@ realizes a vector face as follows:
   scaled bottom of the design cell. Strokes are cosmetic lines in the text
   colour; the pen, brush and mix mode do not apply.
 * **Bold.** A weight more than 150 above the face's draws every stroke again
-  one design unit to the right: the horizontal scale truncated to 28.4, or
-  exactly one pixel where that rounds to one pixel. The second strike is
-  rasterized on its own and may reach that far right in the cell.
-  TEXTMETRIC's overhang is the offset rounded to whole pixels. Advances are
-  unchanged.
+  one design unit along the font's x axis: the font transform maps the
+  unit to the device in single precision, and the second strike lies at
+  that vector, each axis truncated to 28.4. Where the vector's length
+  rounds to a pixel or less, the strike lies one whole pixel along its
+  direction instead: each axis of the unit vector floored to 28.4 and
+  rounded half up, a diagonal keeping only its x. Upright, that is the
+  horizontal scale truncated to 28.4, or exactly one pixel right. The
+  second strike is rasterized on its own and may reach that far right in
+  the cell. TEXTMETRIC's overhang is the offset rounded to whole pixels.
+  Advances are unchanged.
 * **Italic.** Each point moves right by half its distance in design units
   above the bottom of the cell, rounded down to a whole unit, before
   scaling; such points are not held within the cell horizontally. Advances
@@ -100,7 +105,17 @@ realizes a vector face as follows:
   single precision. Its logical ascent and descent are each design length
   times the single-precision length of the turned vertical mapped to the
   device, truncated to 28.4 there and mapped back, rounded half up; they
-  place the baseline and bound the opaque box. Under such a transform
+  place the baseline and bound the opaque box. Without explicit advances,
+  a run off the right angles or under a transform that turns places its
+  glyphs as GDI's text engine does: from the 28.4 reference point less the
+  font's ascent (TA_TOP) or descent (TA_BOTTOM) vector, the driver's
+  height measured along the transform's image of a design unit up and
+  truncated to 28.4, turned by that image's unit vector and rounded half
+  away from zero, each glyph lies at the half-up rounded sum of the
+  preceding glyphs' advance vectors, each design width times the image of
+  a design unit along x in single precision. TA_RIGHT moves every glyph
+  back by the rounded sum of all of them, TA_CENTER by half of it toward
+  zero, and each position then rounds half up to a pixel. Otherwise
   TA_CENTER moves the run back by half its length mapped to the device,
   truncated toward zero to 28.4, and each glyph's offset maps from the
   run's start.
@@ -148,10 +163,7 @@ realizes a vector face as follows:
   advances, each axis rounded half up on its own; TA_RIGHT and TA_CENTER
   also move the reference point back down by the whole lift or half of it,
   and TA_UPDATECP moves the current position by it too. A glyph turned by
-  right angles draws no ink above or left of its turned cell. Bold's
-  second strike lies along the turned baseline by one design unit's advance
-  vector, from its exact scaled length; where that unit is a pixel or less,
-  one device pixel right. A page reflected vertically draws the
+  right angles draws no ink above or left of its turned cell. A page reflected vertically draws the
   run unreflected, escapement and orientation negated. TA_UPDATECP moves the
   28.4 current position by the run's length along the escapement, each axis
   rounded half up, and the next run starts there; the logical current
@@ -172,12 +184,8 @@ realizes a vector face as follows:
   advance vector's length through the mapped table sine and cosine,
   truncated to 28.4, splits along the mapped baseline.
 * **Turned styles.** Italic shears before turning and is not held within the
-  cell horizontally. Bold's second strike lies along the baseline in
-  GM_COMPATIBLE at right angles, and otherwise one device pixel right, the
-  design unit measured on the device. Under a GM_ADVANCED transform that
-  does more than scale, a run turned by its escapement draws it a design
-  unit's logical advance along the turned baseline, and an opaque bold run
-  reaches its whole-pixel offset past its end. A GM_COMPATIBLE turned run's
+  cell horizontally. Under a GM_ADVANCED transform that does more than
+  scale, an opaque bold run reaches its whole-pixel offset past its end. A GM_COMPATIBLE turned run's
   background does not extend for bold ink. Rules are drawn as upright ones,
   through the placement, where the baseline runs along a device axis.
   Along a baseline slanted on the device, whether by the escapement or a
@@ -204,9 +212,7 @@ or reflects. Also refused: paired advances along a slanted baseline with
 rules or on an anisotropic page; a turned GM_COMPATIBLE run under a
 world transform; underline and strikeout of a GM_ADVANCED run whose
 glyphs turn with the baseline other than by right angles under a
-transform that turns it; and simulated bold of a GM_ADVANCED run turned
-by its escapement under a transform that turns it, where GDI moves some
-glyphs a pixel and steps the second strike with the angle. Under a transform that stretches, a turned
+transform that turns it. Under a transform that stretches, a turned
 GM_ADVANCED run's box and a few ink pixels, and under one that turns, its
 box, can differ by a fraction of a pixel. Where a scaled horizontal offset falls exactly on
 a 28.4 boundary GDI sometimes places it 1/16 pixel left; that precision is
@@ -313,10 +319,6 @@ class VectorFontFace(BitmapFontFace):
         escapement = request.escapement % 3600
         orientation = request.orientation % 3600
         oriented = None
-        if bold and advanced and escapement == orientation and escapement and advanced[0] and advanced[1]:
-            # GDI moves some glyphs a pixel and steps the second strike by the
-            # turned angle; neither is modelled.
-            raise UnsupportedOperation("Bold vector text turned by its escapement under a rotating transform")
         if escapement != orientation:
             if any(decorated) and (stretch is not None or (advanced and similarity(advanced) is None)):
                 raise UnsupportedOperation(
@@ -545,6 +547,63 @@ class VectorStrike:
             return 0
         unit = int(self.horizontal * self._device_x() * 16)
         return 16 if (unit + 8) >> 4 <= 1 else unit
+
+    @property
+    def bold_step(self):
+        """The second strike's device offset in 28.4.
+
+        The font transform maps a design unit along x to the device in
+        single precision. Where its length rounds to a pixel or less, the
+        strike lies a whole pixel along that vector's direction, each axis
+        of the unit vector floored to 28.4 and rounded half up, and a
+        diagonal step keeps only its x. Otherwise the strike is the mapped
+        unit, each axis truncated toward zero.
+        """
+        if self.matrix is None:
+            m11, m12 = float(self._device_x()), 0.0
+        else:
+            m11, m12 = float(self.matrix[0]), float(self.matrix[1])
+        unit = float(self.horizontal * 16)
+        vx, vy = float32(unit * m11), float32(unit * m12)
+        norm = efloat_sqrt(float32(float32(vx * vx) + float32(vy * vy)))
+        if (int(norm) + 8) & ~15 >= 24:
+            return int(vx), int(vy)
+        x = (floor(float32(float32(vx / norm) * 16)) + 8) >> 4
+        y = (floor(float32(float32(vy / norm) * 16)) + 8) >> 4
+        return 16 * x, 16 * y * (abs(x) != abs(y))
+
+    def driver_advance(self, width):
+        """A glyph's advance vector as the font driver reports it, in 28.4.
+
+        The design width times the transform's image of a design unit along
+        x, in single precision.
+        """
+        unit = float(self.horizontal * 16)
+        return (
+            float32(width * float32(unit * float(self.matrix[0]))),
+            float32(width * float32(unit * float(self.matrix[1]))),
+        )
+
+    def driver_drop(self, vertical):
+        """The 28.4 vector GDI subtracts from the reference point for TA_TOP (0) or TA_BOTTOM (8).
+
+        The driver measures the ascent or descent along the transform's
+        image of a design unit up, in single precision, truncated to 28.4;
+        GDI turns it by that image's unit vector, rounding half away from
+        zero.
+        """
+        if vertical == 24:
+            return 0, 0
+        unit = float(self.vertical * 16)
+        sx, sy = float32(-unit * float(self.matrix[2])), float32(-unit * float(self.matrix[3]))
+        norm = efloat_sqrt(float32(float32(sx * sx) + float32(sy * sy)))
+        font = self.font
+        length = (
+            int(float32(font.ascent * norm))
+            if vertical == 0
+            else -int(float32((font.pixel_height - font.ascent) * norm))
+        )
+        return tuple(_round_away(float32(length * float32(axis / norm))) for axis in (sx, sy))
 
     @property
     def bold_offset(self):
@@ -1001,30 +1060,8 @@ class VectorStrike:
             overflow = advance + floor(self.bold_offset / self._device_x() + Fraction(1, 2)) - advance
         else:
             overflow = max(x for x, _ in pixels) + 2 - advance if shift and pixels else None
-        for offset in strikes[1:]:
-            across, down = offset, 0
-            if self.oriented is not None and offset != 16:
-                # Along the turned baseline: a design unit's advance vector,
-                # from its exact scaled length. A unit of a pixel or less
-                # lies one device pixel right, as for upright text.
-                unit = float(self.horizontal * 16)
-                across, down = int(unit * self.matrix[0]), int(unit * self.matrix[1])
-            elif self.matrix is not None and self.transform is None and not (self.matrix[0] and self.matrix[1]):
-                # A GM_COMPATIBLE run turned by right angles draws its second
-                # strike along the baseline; at other angles it lies one
-                # device pixel right, as for upright text.
-                across, down = int(offset * self.matrix[0]), int(offset * self.matrix[1])
-            if (
-                self.oriented is None
-                and self.transform is not None
-                and not _isotropic(self.transform)
-                and tuple(self.matrix) != tuple(float(value) for value in self.transform)
-            ):
-                # Under a GM_ADVANCED transform that does more than scale, a
-                # run turned by its escapement steps a design unit's logical
-                # advance along its turned baseline.
-                unit = float(self.horizontal * 16)
-                across, down = int(unit * self.matrix[0]), int(unit * self.matrix[1])
+        for _ in strikes[1:]:
+            across, down = self.bold_step
             for stroke in self.strokes(source):
                 for start, end in zip(stroke, stroke[1:], strict=False):
                     pixels.update(_line_pixels((start[0] + across, start[1] + down), (end[0] + across, end[1] + down)))
