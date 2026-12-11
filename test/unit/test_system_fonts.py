@@ -502,6 +502,9 @@ def test_vector_modules_are_discovered_and_drawn(tmp_path, load_script, installe
     image = render(data, (120, 60), fonts=collection)
     assert image.getextrema() != ((255, 255), (255, 255), (255, 255))
     assert image.tobytes() == render(data, (120, 60), fonts=controlled).tobytes()
-    # Windows' outline-only substitution for raster faces is not modelled for vector faces.
-    with pytest.raises(UnsupportedOperation, match="vector face"):
-        collection.resolve(request(family, out_precision=7))
+    # An outline-only precision substitutes for a vector face as for a raster one.
+    assert collection.resolve(request(family, out_precision=7)).family == "Liberation Sans"
+    assert collection.substitutions[-1].reason == "vector face; Windows substitutes 'Arial'"
+    # Other precisions keep the vector face.
+    for precision in (0, 1, 2, 3, 4, 5, 6, 8, 9):
+        assert isinstance(collection.resolve(request(family, out_precision=precision)), VectorFontFace)

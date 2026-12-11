@@ -218,7 +218,7 @@ class SystemFontCollection(FontCollection):
     (``.fon``, ``.fnt``) are catalogued; unsupported formats are ignored. A raster face
     is chosen only by its own name and substitutes for no other family; under
     outline-only precisions or transforms it gives way to an outline face, as
-    in Windows' mapper; a vector face refuses them. Text before any font is selected uses System when a
+    in Windows' mapper; a vector face gives way only for those precisions. Text before any font is selected uses System when a
     raster System face is installed, else Arial. Missing glyphs use .notdef
     after installed Unicode fallbacks have been exhausted.
     Immutable catalogues are shared across jobs, including host discovery.
@@ -329,17 +329,16 @@ class SystemFontCollection(FontCollection):
         face = self._resolve(effective)
         if effective != request:
             self._report_charset(request, effective, face)
-        if getattr(face, "vector", False) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
-            raise UnsupportedOperation("Outline-only precision or transform with a vector face")
         if isinstance(face, BitmapFontFace) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
-            # Outline-only precisions and transforms refuse raster faces, as
+            # Outline-only precisions refuse raster and vector faces, transforms raster ones, as
             # in Windows' mapper; the substitute is chosen among outline faces.
             substitute = "Arial" if outline else RASTER_PRECISION_SUBSTITUTES[request.out_precision]
             if substitute == "Arial" and face.family_bits != FF_SWISS:
                 raise UnsupportedOperation("Outline substitute for a raster face outside the Swiss family")
+            kind = "vector" if face.vector else "raster"
             replacement = replace(effective, face_name=substitute, out_precision=0)
             face = self._resolve(replacement, raster=substitute != "Arial")
-            self._report(request, face, f"raster face; Windows substitutes {substitute!r}")
+            self._report(request, face, f"{kind} face; Windows substitutes {substitute!r}")
         return face
 
     def _report_charset(self, request, effective, face):

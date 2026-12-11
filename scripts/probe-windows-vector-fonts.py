@@ -1003,7 +1003,7 @@ def measure(gdi, dc, bits, name, fields, setup, output):
         drawn = "".join(map(chr, indices)) if indices is not None else text
         if indices is not None:
             options |= 0x10  # ETO_GLYPH_INDEX
-        spaced = (integer * len(drawn))(*advances) if advances else None
+        spaced = (integer * len(advances))(*advances) if advances else None
 
         def draw():
             ok = True

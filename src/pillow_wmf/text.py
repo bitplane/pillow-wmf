@@ -223,10 +223,8 @@ class FontCollection:
             face = self._symbol_face
         if face is None:
             raise UnsupportedOperation(f"Font face unavailable: {family!r}, weight={key[1]}, italic={key[2]}")
-        if getattr(face, "vector", False) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
-            raise UnsupportedOperation("Outline-only precision or transform with a vector face")
         if isinstance(face, BitmapFontFace) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
-            # Outline-only precisions and transforms refuse raster faces.
+            # Outline-only precisions refuse raster and vector faces, transforms raster ones.
             substitute = "Arial" if outline else RASTER_PRECISION_SUBSTITUTES[request.out_precision]
             if substitute == "Arial" and face.family_bits != FF_SWISS:
                 raise UnsupportedOperation("Outline substitute for a raster face outside the Swiss family")
