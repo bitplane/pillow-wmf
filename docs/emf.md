@@ -221,19 +221,19 @@ Text records play through the font collection's faces:
   [`vector_font.py`](../src/pillow_wmf/vector_font.py): text under any
   mapping in GM_COMPATIBLE or GM_ADVANCED, turned by an escapement equal to
   its orientation, with simulated bold, italic, underline and strikeout,
-  and transparent runs whose glyphs turn by an orientation apart from the
-  escapement: spaced, with paired advances, bold, italic, underlined or
-  struck out, updating the current position, on anisotropic pages or under
-  world transforms. Such runs with an opaque background, on pages
-  reflected horizontally or laid out right to left, and their rules on
-  anisotropic pages or under a transform that stretches, shears or
-  reflects are refused, as are paired advances along a slanted baseline
-  with rules or on an anisotropic page.
+  and runs whose glyphs turn by an orientation apart from the escapement:
+  spaced, with paired advances, bold, italic, underlined or struck out,
+  opaque, updating the current position, on anisotropic pages or under
+  world transforms. Such runs recorded into a metafile, opaque under a
+  transform or page stretch, on pages reflected horizontally or laid out
+  right to left, and their rules on anisotropic pages or under a
+  transform that stretches, shears or reflects are refused, as are paired
+  advances along a slanted baseline with rules or on an anisotropic page.
   Outline-only precisions give way to the same substitutes as for raster
   faces.
   `test_vector_font_layout.py` compares whole native surfaces drawn with
   the controlled faces of [`vector_font.py`](../scripts/vector_font.py),
-  and the ink of turned-apart runs drawn again transparently.
+  and the ink of refused opaque turned-apart runs drawn again transparently.
 - A face whose OS/2 code pages lack the requested charset gives way, as in
   Windows' mapper, to Wingdings (SYMBOL_CHARSET), MS PGothic (128), Gulim
   (129), Nirmala UI Semilight (130), SimSun (134), PMingLiU (136), Leelawadee

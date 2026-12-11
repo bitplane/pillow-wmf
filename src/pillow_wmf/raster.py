@@ -183,6 +183,24 @@ class _PaddedSource:
         return (0, 0, 0)
 
 
+def _clipped(x, y, glyph, clip):
+    """A glyph placed at (x, y), its mask cropped to the pixel rectangle ``clip`` if any."""
+    if clip is None or not glyph.pixels:
+        return x, y, glyph
+    width, height = glyph.size
+    left, top = max(clip[0] - x, 0), max(clip[1] - y, 0)
+    right, bottom = min(clip[2] - x, width), min(clip[3] - y, height)
+    if (left, top, right, bottom) == (0, 0, width, height):
+        return x, y, glyph
+    if right <= left or bottom <= top:
+        return x, y, replace(glyph, size=(0, 0), pixels=b"")
+    channels = glyph.channels
+    rows = (
+        glyph.pixels[(row * width + left) * channels : (row * width + right) * channels] for row in range(top, bottom)
+    )
+    return x + left, y + top, replace(glyph, size=(right - left, bottom - top), pixels=b"".join(rows))
+
+
 def _oriented(corners, rectangle):
     """A source rectangle with positive extents and the corners rebound to match.
 
@@ -2184,8 +2202,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         text_state = self._state.text_state
         if self._measuring:
             raise UnsupportedOperation("Recording vector text turned apart from its escapement")
-        if self._state.background_mode == OPAQUE:
-            raise UnsupportedOperation("Opaque vector text turned apart from its escapement")
+        opaque = self._state.background_mode == OPAQUE
         # A centred run leaves the current position where it is.
         update = alignment & TA_UPDATECP and alignment & 6 != 6
         sx, sy = self.mapping.linear_scale
@@ -2230,9 +2247,20 @@ class RasterContext(ExecutionContext[DrawingState]):
                     added += step
                 spacing.append(Fraction(added, 4096))
         rises = [value * scale * 16 for value in vertical_advances] if vertical_advances else None
+        widths = strike.design_widths(characters, glyph_indices)
+        frame = []
         origins, advance = strike.oriented_origins(
-            strike.design_widths(characters, glyph_indices), alignment, spacing=spacing, steps=steps, rises=rises
+            widths, alignment, spacing=spacing, steps=steps, rises=rises, frame=frame
         )
+        if opaque and len(strike.oriented) > 3:
+            raise UnsupportedOperation("Opaque vector text turned apart from its escapement under a transform")
+        box = None
+        if len(strike.oriented) == 3:
+            (dx, dy), centres = frame
+            box = strike.oriented_box(widths, centres, (fixed_origin[0] + dx, fixed_origin[1] + dy))
+        background = box if opaque else None
+        # Glyphs turned by right angles draw only within the run's whole-pixel box.
+        clip = box[0] + box[2] if box and all(isinstance(value, int) for corner in box for value in corner) else None
         if len(strike.oriented) > 3:
             # Laid out in logical units (or at the smaller axis's scale on an
             # anisotropic page): each offset maps to the device, rounded half up.
@@ -2248,7 +2276,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         rules = strike.oriented_rules(strike.design_widths(characters, glyph_indices)) if strike.rules else ()
         for index, (glyph, (dx, dy)) in enumerate(zip(glyphs, origins, strict=True)):
             left, top = (x + dx + 8) >> 4, (y + dy + 8) >> 4
-            placed.append((left + glyph.bearing[0], top + glyph.bearing[1], glyph))
+            placed.append(_clipped(left + glyph.bearing[0], top + glyph.bearing[1], glyph, clip))
             # Each glyph carries its own rules from its pixel origin.
             for (rx, ry), (ax, ay), (tx, ty) in rules[index] if rules else ():
                 px, py = left * 16 + rx, top * 16 + ry
@@ -2256,10 +2284,10 @@ class RasterContext(ExecutionContext[DrawingState]):
                 decorations.append(tuple((Fraction(cx, 16), Fraction(cy, 16)) for cx, cy in corners))
         decorations = tuple(decorations)
         if not update:
-            return TextLayout(tuple(placed), decorations=decorations)
+            return TextLayout(tuple(placed), background, decorations=decorations)
         end = x + advance[0], y + advance[1]
         position = self.mapping.logical_from_fixed(*(value >> 4 << 4 for value in end))
-        return TextLayout(tuple(placed), decorations=decorations, position=position, fixed_position=end)
+        return TextLayout(tuple(placed), background, decorations=decorations, position=position, fixed_position=end)
 
     def _turned_raster_text(self, request, face, data, decoded, glyph_indices, origin, turns, alignment, advances):
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""

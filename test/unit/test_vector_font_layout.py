@@ -91,7 +91,8 @@ def refusal(case):
         if reflected or "rtl" in kinds or (ruled and transformed):
             # Refused for this state, whatever the background.
             return "turned apart from its escapement"
-        if not any(kind == "transparent" for kind, _ in setup):
+        scaled = not world[1] and not world[2] and world[0] == world[3] > 0
+        if not any(kind == "transparent" for kind, _ in setup) and ("aniso" in kinds or stretched or not scaled):
             return "Opaque vector text turned apart from its escapement"
     if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
         return "Control characters"
