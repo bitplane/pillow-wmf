@@ -226,7 +226,7 @@ Text records play through the font collection's faces:
   current position, on anisotropic pages or under world transforms. Such
   runs with an opaque background, on pages reflected horizontally or laid
   out right to left, and their rules on anisotropic pages or under a
-  transform other than an equal scale are refused, as are escapement
+  transform that stretches, shears or reflects are refused, as are escapement
   under a transform that turns the baseline and outline-only precisions.
   `test_vector_font_layout.py` compares whole native surfaces drawn with
   the controlled faces of [`vector_font.py`](../scripts/vector_font.py),

@@ -93,6 +93,7 @@ from .text_transform import (
 from .transfer import SourceTransfer as SourceTransfer
 from .transfer import TransferAction as TransferAction
 from .transfer import TransferPreparation, accepts_dib
+from .vector_font import similarity
 from .world import modified as modified_world
 
 
@@ -2211,6 +2212,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         # otherwise the smaller axis's scale) and break extra in 16.16 with
         # each break's share truncated.
         scale = 1 if transform else min(abs(Fraction(sx)), abs(Fraction(sy)))
+        similar = similarity(transform) if transform else None
+        if similar is not None:
+            # A run laid out at the device scale spaces by it too.
+            scale = similar[0]
         extra = text_state.character_extra
         count = len(glyphs)
         if advances and len(advances) != count:

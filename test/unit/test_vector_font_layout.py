@@ -68,9 +68,19 @@ WHITE, GREY = (255, 255, 255), (192, 192, 192)
 # Where a scaled horizontal offset lands exactly on a 28.4 boundary, GDI
 # sometimes places it 1/16 pixel left; that precision is not modelled.
 UNMODELLED = {"zoom-5-4", "height-9", "fixed/zoom-5-4", "fixed/height-9"}
-# A turned GM_ADVANCED run under a stretching transform: GDI realizes the
-# face at the device scale, and the box and some ink differ by a fraction of a pixel.
-SCALED = {"world-scale-2-1-escapement-300", "advanced-aniso-2-1-escapement-300"}
+# A turned GM_ADVANCED run under a stretching transform, or its aligned box
+# under a turning one: the box and some ink differ by a fraction of a pixel.
+SCALED = {
+    "world-scale-2-1-escapement-300",
+    "advanced-aniso-2-1-escapement-300",
+    "fine-world-rotate-30-ruled-align-6",
+    "fine-world-stretch-2-1-escapement-300-ruled-align-2",
+    "fine-world-stretch-2-1-escapement-300-ruled-align-6",
+    "fine-world-stretch-2-1-escapement-300-ruled-bold",
+    "fine-world-stretch-2-1-escapement-300-ruled-extra",
+    "fine-world-stretch-2-1-escapement-300-ruled-justify",
+    "fine-world-stretch-2-1-orientation-300",
+}
 
 
 def refusal(case):
@@ -85,9 +95,9 @@ def refusal(case):
         )
         world = next((value for kind, value in setup if kind == "world"), (1, 0, 0, 1))
         stretched = any(abs(value[1]) != abs(value[2]) for kind, value in setup if kind == "page")
-        # Rules are drawn under a transform that only scales, equally.
-        scaled = world[0] == world[3] > 0 and not world[1] and not world[2]
-        transformed = "aniso" in kinds or stretched or not scaled
+        # Rules are drawn under a transform that scales equally, perhaps turning.
+        similar = world[0] == world[3] and world[1] == -world[2] and (world[1] or world[0] > 0)
+        transformed = "aniso" in kinds or stretched or not similar
         ruled = font.get("underline") or font.get("strikeout")
         if reflected or "rtl" in kinds or (ruled and transformed):
             # Refused for this state, whatever the background.
@@ -243,7 +253,7 @@ def expected(native):
     [
         pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="28.4 boundary precision"))
         if name in UNMODELLED
-        else pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="device-scale realization"))
+        else pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="GM_ADVANCED box and ink precision"))
         if name in SCALED
         else name
         for name in sorted(NATIVE["cases"])

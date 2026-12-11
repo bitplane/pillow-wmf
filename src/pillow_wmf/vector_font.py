@@ -133,27 +133,34 @@ realizes a vector face as follows:
   replace the slots, each glyph still one back radius into its own. A
   requested width scales the glyphs across as it does upright text. Bold's
   second strike lies along the turned baseline by one design unit's advance
-  vector, from its exact scaled length. A page reflected vertically draws the
+  vector, from its exact scaled length; where that unit is a pixel or less,
+  one device pixel right. A page reflected vertically draws the
   run unreflected, escapement and orientation negated. TA_UPDATECP moves the
   28.4 current position by the run's length along the escapement, each axis
   rounded half up, and the next run starts there; the logical current
   position is the device pixel it lies in. TA_RIGHT moves it back to the
-  run's start instead, and TA_CENTER leaves it. Under GM_ADVANCED the run is
-  laid out in logical units, and on an anisotropic page at the smaller
-  axis's scale; each glyph's offset from the reference point then maps
-  through the transform or the remaining stretch, rounded half up, and its
+  run's start instead, and TA_CENTER leaves it. Under a GM_ADVANCED
+  transform that scales equally, perhaps turning, the run is laid out at
+  the device scale, and on an anisotropic page at the smaller axis's
+  scale; under any other GM_ADVANCED transform it is laid out in logical
+  units. Each glyph's offset from the reference point then maps through
+  the remaining turn, stretch or transform, rounded half up, and its
   strokes through the orientation followed by the same mapping. Underline
   and strikeout are a parallelogram per glyph from its pixel origin: the
   rule's height above the baseline and its thickness, the font's vertical
-  scale (twice it for bold), turn by the orientation's single sine and
+  scale (twice it for bold), turn by the orientation's table sine and
   cosine and round to whole pixels; its length is the glyph's advance
-  vector plus bold's whole-pixel offset, each axis rounded half up. Under a
-  GM_ADVANCED scale each term first maps to the device: the advance
-  vector's length through the mapped table sine and cosine, truncated to
-  28.4, splits along the mapped baseline.
+  vector plus bold's whole-pixel offset, each axis rounded half up. Where
+  the run maps through a turn, each term first maps to the device: the
+  advance vector's length through the mapped table sine and cosine,
+  truncated to 28.4, splits along the mapped baseline.
 * **Turned styles.** Italic shears before turning and is not held within the
   cell horizontally. Bold's second strike lies along the baseline in
-  GM_COMPATIBLE at right angles, and otherwise one device pixel right. A turned run's
+  GM_COMPATIBLE at right angles, and otherwise one device pixel right, the
+  design unit measured on the device. Under a GM_ADVANCED transform that
+  does more than scale, a run turned by its escapement draws it a design
+  unit's logical advance along the turned baseline, and an opaque bold run
+  reaches its whole-pixel offset past its end. A GM_COMPATIBLE turned run's
   background does not extend for bold ink. Rules are drawn as upright ones,
   through the placement, where the baseline runs along a device axis.
   Along a baseline slanted on the device, whether by the escapement or a
@@ -180,8 +187,9 @@ scale. Also refused: a turned GM_COMPATIBLE run under a
 world transform; and a GM_ADVANCED run
 whose glyphs turn with the baseline other than by right angles under a
 transform that turns it, which GDI draws clipped and unturned. Under a transform
-that stretches, a turned GM_ADVANCED run's box and a few ink pixels can
-differ by a fraction of a pixel. Where a scaled horizontal offset falls exactly on
+that stretches, a turned GM_ADVANCED run's box and a few ink pixels, and
+under one that turns, an aligned run's box, can differ by a fraction of a
+pixel. Where a scaled horizontal offset falls exactly on
 a 28.4 boundary GDI sometimes places it 1/16 pixel left; that precision is
 not modelled.
 """
@@ -198,7 +206,7 @@ from .font import Glyph, GlyphCache
 from .gdi import UnsupportedOperation
 from .gdi_math import sincos_degrees
 from .mapping import rounded
-from .numeric import float32
+from .numeric import efloat_sqrt, float32
 from .stroke import cosmetic_line
 from .text_encoding import SINGLE_BYTE_CHARSETS, decode_single_byte
 
@@ -287,12 +295,20 @@ class VectorFontFace(BitmapFontFace):
         orientation = request.orientation % 3600
         oriented = None
         if escapement != orientation:
-            if any(decorated) and (stretch is not None or (advanced and not _isotropic(advanced))):
+            if any(decorated) and (stretch is not None or (advanced and similarity(advanced) is None)):
                 raise UnsupportedOperation(
                     "Underlined or struck-out vector text turned apart from its escapement, stretched or transformed"
                 )
             oriented = (escapement, orientation, bool(advanced))
             matrix = _orientation_matrix(orientation)
+            similar = similarity(advanced) if advanced else None
+            if similar is not None:
+                # Under a GM_ADVANCED transform that scales equally, perhaps
+                # turning too, the run is laid out at the device scale and
+                # only turned by the transform.
+                k, turn = similar
+                vertical, horizontal, advance_scale = vertical * k, horizontal * k, advance_scale * k
+                advanced = turn
             if stretch is not None:
                 advanced = stretch
             if advanced and tuple(advanced) != (1, 0, 0, 1):
@@ -499,11 +515,12 @@ class VectorStrike:
         """How far right simulated bold draws its second strike, in 28.4.
 
         One design unit, scaled and truncated; a whole pixel where that rounds
-        to one pixel.
+        to one pixel. Under a GM_ADVANCED transform the unit is measured on
+        the device, along its x axis.
         """
         if not self.bold:
             return 0
-        unit = int(self.horizontal * 16)
+        unit = int(self.horizontal * self._device_x() * 16)
         return 16 if (unit + 8) >> 4 <= 1 else unit
 
     @property
@@ -535,8 +552,12 @@ class VectorStrike:
 
     @property
     def bold_overflow(self):
-        """Whether an opaque run reaches past its end by its glyphs' ink overflow: upright bold."""
-        return self.bold and self.matrix is None
+        """Whether an opaque run reaches past its end by its glyphs' overflow.
+
+        Upright bold, and bold under a GM_ADVANCED transform, whose run
+        reaches past its end by the bold offset in device pixels.
+        """
+        return self.bold and (self.matrix is None or self._device_x() != 1)
 
     def shape(self, characters, max_pixels, *, raw=False):
         return tuple(self.glyph(character, max_pixels) for character in characters)
@@ -606,6 +627,12 @@ class VectorStrike:
         font = self.font
         norm = _scale_norm(float(self.vertical * device), escapement, self._stretch())
         return tuple(int(float32(design * norm) * 16) for design in (font.ascent, font.pixel_height - font.ascent))
+
+    def _device_x(self):
+        """Device pixels per logical unit along the logical x axis: 1 without a transform."""
+        if self.transform is None or self.oriented is not None:
+            return 1
+        return Fraction(hypot(float(self.transform[0]), float(self.transform[1])))
 
     def _stretch(self):
         return tuple(float(value) for value in self.slant) if self.slant is not None else (1.0, 1.0)
@@ -742,8 +769,10 @@ class VectorStrike:
         m11, m12, m21, m22 = (
             (float(value) for value in self.oriented[3]) if len(self.oriented) > 3 else (1.0, 0.0, 0.0, 1.0)
         )
-        down = m11 * sine + m21 * cosine, m12 * sine + m22 * cosine
         ahead = m11 * cosine - m21 * sine, m12 * cosine - m22 * sine
+        # Offsets and thickness across the baseline turn through the table sine and cosine.
+        table_sine, table_cosine = _table_sincos(self.oriented[1])
+        down = m11 * table_sine + m21 * table_cosine, m12 * table_sine + m22 * table_cosine
 
         def whole(value):
             return floor(value + 0.5) * 16
@@ -755,11 +784,10 @@ class VectorStrike:
         if mapped:
             # The turned width's device length, through the mapped table
             # sine and cosine, splits along the mapped baseline's unit vector.
-            table_sine, table_cosine = _table_sincos(self.oriented[1])
             scale = float(self.horizontal)
             x = float32(scale * (m11 * table_cosine - m21 * table_sine))
             y = float32(scale * (m12 * table_cosine - m22 * table_sine))
-            norm = float32(sqrt(float32(float32(x * x) + float32(y * y))))
+            norm = efloat_sqrt(float32(float32(x * x) + float32(y * y)))
             length = hypot(*ahead)
             ahead = ahead[0] / length, ahead[1] / length
         rules = []
@@ -899,20 +927,36 @@ class VectorStrike:
         for stroke in self.strokes(source):
             for start, end in zip(stroke, stroke[1:], strict=False):
                 pixels.update(_line_pixels(start, end))
-        # Bold's background reaches one pixel past its first strike's ink.
-        overflow = max(x for x, _ in pixels) + 2 - advance if shift and pixels else None
+        # Bold's background reaches one pixel past its first strike's ink;
+        # under a GM_ADVANCED transform, its offset past the advance.
+        if self._device_x() != 1 and shift:
+            overflow = advance + floor(self.bold_offset / self._device_x() + Fraction(1, 2)) - advance
+        else:
+            overflow = max(x for x, _ in pixels) + 2 - advance if shift and pixels else None
         for offset in strikes[1:]:
             across, down = offset, 0
-            if self.oriented is not None:
+            if self.oriented is not None and offset != 16:
                 # Along the turned baseline: a design unit's advance vector,
-                # from its exact scaled length.
-                unit = float(self.horizontal * 16) if offset != 16 else 16
+                # from its exact scaled length. A unit of a pixel or less
+                # lies one device pixel right, as for upright text.
+                unit = float(self.horizontal * 16)
                 across, down = int(unit * self.matrix[0]), int(unit * self.matrix[1])
             elif self.matrix is not None and self.transform is None and not (self.matrix[0] and self.matrix[1]):
                 # A GM_COMPATIBLE run turned by right angles draws its second
                 # strike along the baseline; at other angles it lies one
                 # device pixel right, as for upright text.
                 across, down = int(offset * self.matrix[0]), int(offset * self.matrix[1])
+            if (
+                self.oriented is None
+                and self.transform is not None
+                and not _isotropic(self.transform)
+                and tuple(self.matrix) != tuple(float(value) for value in self.transform)
+            ):
+                # Under a GM_ADVANCED transform that does more than scale, a
+                # run turned by its escapement steps a design unit's logical
+                # advance along its turned baseline.
+                unit = float(self.horizontal * 16)
+                across, down = int(unit * self.matrix[0]), int(unit * self.matrix[1])
             for stroke in self.strokes(source):
                 for start, end in zip(stroke, stroke[1:], strict=False):
                     pixels.update(_line_pixels((start[0] + across, start[1] + down), (end[0] + across, end[1] + down)))
@@ -970,11 +1014,22 @@ def _transformed_metrics(font, vertical, escapement, transform):
     sine, cosine = _table_sincos(escapement)
     m11, m12, m21, m22 = (float32(value) for value in transform)
     x, y = float32(m11 * sine + m21 * cosine), float32(m12 * sine + m22 * cosine)
-    norm = float32(sqrt(float32(float32(x * x) + float32(y * y))))
+    norm = efloat_sqrt(float32(float32(x * x) + float32(y * y)))
     return tuple(
         floor(int(float32(float(design * vertical) * norm) * 16) / 16 / norm + 0.5)
         for design in (font.ascent, font.pixel_height - font.ascent)
     )
+
+
+def similarity(transform):
+    """A transform that scales equally, unreflected, perhaps turning: its scale and unit turn, or None."""
+    m11, m12, m21, m22 = (float(value) for value in transform)
+    if m11 != m22 or m12 != -m21 or not (m11 or m12):
+        return None
+    if not m12:
+        return (Fraction(m11), (1, 0, 0, 1)) if m11 > 0 else None
+    scale = hypot(m11, m12)
+    return Fraction(scale), (m11 / scale, m12 / scale, m21 / scale, m22 / scale)
 
 
 def _isotropic(transform):
@@ -995,7 +1050,7 @@ def _scale_norm(scale, escapement, stretch=(1, 1)):
     """
     sine, cosine = _table_sincos(escapement)
     across, along = float32(scale * cosine * stretch[1]), float32(scale * sine * stretch[0])
-    return float32(sqrt(float32(float32(across * across) + float32(along * along))))
+    return efloat_sqrt(float32(float32(across * across) + float32(along * along)))
 
 
 def _single_sincos(turn):
