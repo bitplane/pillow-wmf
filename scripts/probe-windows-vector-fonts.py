@@ -530,6 +530,18 @@ def cases():
                 world,
                 ("transparent", 0),
             )
+    # Bold under turning worlds: which device pixel the second strike takes.
+    for turn in (200, -300):
+        c, s = math.cos(math.radians(turn / 10)) / 16, math.sin(math.radians(turn / 10)) / 16
+        for net in range(300, 951, 50):
+            escapement = net + turn if turn > 0 else net + turn
+            label = f"turn-{turn}".replace("turn--", "turn-minus-")
+            add(
+                f"fine-world-{label}-bold-net-{net}",
+                {"height": 640, "weight": 700, "escapement": escapement, "orientation": escapement},
+                ("world", (c, s, -s, c)),
+                ("transparent", 0),
+            )
     for label, matrix in (("stretch-2-1", (2 / 16, 0, 0, 1 / 16)), ("shear", (1 / 16, 0, 0.5 / 16, 1 / 16))):
         add(
             f"fine-world-{label}-escapement-300-ruled",
