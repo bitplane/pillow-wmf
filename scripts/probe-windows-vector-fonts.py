@@ -486,6 +486,61 @@ def cases():
                 if height == 1280:
                     for align in (8, 24):
                         add(f"{name}-align-{align}", fields, ("page", (32, ax, ay)), ("align", align))
+    # The ascent and descent parts of those boxes apart (TA_BASELINE) across
+    # heights, to place GDI's internal turned metrics.
+    for escapement in (300, 450):
+        for ax, ay in ((2, 1), (1, 2)):
+            for height in range(1312, 1632, 32):
+                fields = {"height": height, "escapement": escapement, "orientation": escapement}
+                name = f"fine-stretch-escapement-{escapement}-page-{ax}-{ay}-height-{height}-align-24"
+                add(name, fields, ("page", (32, ax, ay)), ("align", 24))
+    # Rules under GM_ADVANCED transforms that turn or stretch the baseline,
+    # and on runs turned apart from their escapement when bold or
+    # transformed. A world transform scaled by 1/16 keeps GetPath's logical
+    # points fine enough to recover exact 28.4 device points.
+    ruled = {"height": 640, "underline": 1, "strikeout": 1}
+    for label, turn in (("rotate-30", 300), ("rotate-45", 450)):
+        c, s = math.cos(math.radians(turn / 10)) / 16, math.sin(math.radians(turn / 10)) / 16
+        add(f"fine-world-{label}-ruled", ruled, ("world", (c, s, -s, c)))
+        add(
+            f"fine-world-{label}-escapement-300-ruled",
+            {**ruled, "escapement": 300, "orientation": 300},
+            ("world", (c, s, -s, c)),
+        )
+        add(
+            f"fine-world-{label}-escapement-300",
+            {"height": 640, "escapement": 300, "orientation": 300},
+            ("world", (c, s, -s, c)),
+        )
+    for label, matrix in (("stretch-2-1", (2 / 16, 0, 0, 1 / 16)), ("shear", (1 / 16, 0, 0.5 / 16, 1 / 16))):
+        add(
+            f"fine-world-{label}-escapement-300-ruled",
+            {**ruled, "escapement": 300, "orientation": 300},
+            ("world", matrix),
+        )
+    add(
+        "fine-advanced-width-escapement-300-ruled",
+        {**ruled, "escapement": 300, "orientation": 300, "width": 200},
+        fine,
+        ("advanced", 0),
+    )
+    apart = {**ruled, "height": 6400, "orientation": 300}
+    add("fine-ruled-orientation-300-bold", {**apart, "weight": 700}, fine, ("transparent", 0))
+    add("fine-ruled-orientation-300-width", {**apart, "width": 1600}, fine, ("transparent", 0))
+    add("fine-ruled-orientation-300-aniso-2-1", apart, ("page", (16, 2, 1)), ("transparent", 0))
+    add("fine-ruled-orientation-300-advanced", apart, fine, ("advanced", 0), ("transparent", 0))
+    add(
+        "fine-ruled-orientation-300-world-stretch-2-1",
+        {**apart, "height": 640},
+        ("world", (2 / 16, 0, 0, 1 / 16)),
+        ("transparent", 0),
+    )
+    add(
+        "fine-ruled-orientation-300-world-rotate-30",
+        {**apart, "height": 640},
+        ("world", (0.8660254 / 16, 0.5 / 16, -0.5 / 16, 0.8660254 / 16)),
+        ("transparent", 0),
+    )
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})
