@@ -2006,8 +2006,15 @@ class RasterContext(ExecutionContext[DrawingState]):
             if request.escapement % 3600 and self.mapping.world[:4] != IDENTITY_TRANSFORM[:4]:
                 raise UnsupportedOperation("Rotated vector text on a transformed page")
             if oriented and sx < 0:
-                raise UnsupportedOperation("Vector text turned apart from its escapement on a page reflected across")
-            if sx * sy < 0:
+                # The glyphs stay upright on the device, but the run advances
+                # along the escapement as the page maps it: reflected across,
+                # or turned half round where both axes reflect.
+                escapement, orientation = request.escapement, request.orientation
+                if sy < 0:
+                    request = replace(request, escapement=(1800 + escapement) % 3600)
+                else:
+                    request = replace(request, escapement=(1800 - escapement) % 3600, orientation=-orientation % 3600)
+            elif sx * sy < 0:
                 # A reflected page draws the run unreflected, turned the other way.
                 request = replace(request, escapement=-request.escapement, orientation=-request.orientation)
             if (sx < 0 or sy < 0) and not request.escapement % 3600:

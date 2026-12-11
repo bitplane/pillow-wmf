@@ -72,14 +72,8 @@ def refusal(case):
     font, setup = case["font"], case["setup"]
     escapement = font.get("escapement", 0)
     oriented = (escapement - font.get("orientation", 0)) % 3600
-    if oriented:
-        kinds = {kind for kind, _ in setup}
-        reflected = any(value[0] < 0 for kind, value in setup if kind == "flip") or any(
-            value[1] < 0 for kind, value in setup if kind == "page"
-        )
-        if reflected or "rtl" in kinds:
-            # Refused for this state, whatever the background.
-            return "turned apart from its escapement"
+    if oriented and any(kind == "rtl" for kind, _ in setup):
+        return "Right-to-left vector text turned apart from its escapement"
     if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
         return "Control characters"
     if oriented:

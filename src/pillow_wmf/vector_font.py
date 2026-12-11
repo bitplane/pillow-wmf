@@ -187,8 +187,11 @@ realizes a vector face as follows:
   angles the box instead fills whole pixels about the start's nearest
   pixel corner, outward to cover each extent and one pixel further at the
   far end along the baseline, and glyph ink outside it is not drawn.
-  A page reflected vertically draws the run unreflected, escapement and
-  orientation negated. TA_UPDATECP moves the 28.4 current position by the
+  The glyphs stay upright on a reflected page while the run advances
+  along the escapement as the page maps it: reflected vertically, the
+  escapement and orientation negate; reflected across, the escapement
+  reflects across (1800 less it) and the orientation negates; reflected
+  both ways, the escapement turns half round. TA_UPDATECP moves the 28.4 current position by the
   run's end vector, and the next run starts there; the logical current
   position is the device pixel it lies in. TA_RIGHT moves it back to the
   run's start instead, and TA_CENTER leaves it. Under a GM_ADVANCED
@@ -220,9 +223,9 @@ realizes a vector face as follows:
   the same way and rounded half up to 28.4.
 
 Refused: control characters, which GDI draws with a system fallback face;
-for an orientation apart from the escapement, metafile recording, pages
-reflected horizontally and right-to-left layout, where GDI places each
-glyph a fraction of a pixel off the unreflected run's mirror image. Also
+for an orientation apart from the escapement, metafile recording and
+right-to-left layout, whose opaque box GDI fills a pixel off at some
+edges. Also
 refused: paired advances along a slanted baseline with rules or on an
 anisotropic page; a turned GM_COMPATIBLE run under a world transform.
 """
