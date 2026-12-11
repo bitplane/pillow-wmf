@@ -100,7 +100,10 @@ realizes a vector face as follows:
   single precision. Its logical ascent and descent are each design length
   times the single-precision length of the turned vertical mapped to the
   device, truncated to 28.4 there and mapped back, rounded half up; they
-  place the baseline and bound the opaque box.
+  place the baseline and bound the opaque box. Under such a transform
+  TA_CENTER moves the run back by half its length mapped to the device,
+  truncated toward zero to 28.4, and each glyph's offset maps from the
+  run's start.
 * **Reflected pages.** A GM_COMPATIBLE run on a page reflected in one axis
   is drawn unreflected, its escapement and orientation negated; reflected
   in both, it is drawn as on an unreflected page.
@@ -199,9 +202,11 @@ unreflected run's mirror image; and underline and strikeout on an
 anisotropic page or under a GM_ADVANCED transform that stretches, shears
 or reflects. Also refused: paired advances along a slanted baseline with
 rules or on an anisotropic page; a turned GM_COMPATIBLE run under a
-world transform; and underline and strikeout of a GM_ADVANCED run whose
+world transform; underline and strikeout of a GM_ADVANCED run whose
 glyphs turn with the baseline other than by right angles under a
-transform that turns it. Under a transform that stretches, a turned
+transform that turns it; and simulated bold of a GM_ADVANCED run turned
+by its escapement under a transform that turns it, where GDI moves some
+glyphs a pixel and steps the second strike with the angle. Under a transform that stretches, a turned
 GM_ADVANCED run's box and a few ink pixels, and under one that turns, its
 box, can differ by a fraction of a pixel. Where a scaled horizontal offset falls exactly on
 a 28.4 boundary GDI sometimes places it 1/16 pixel left; that precision is
@@ -308,6 +313,10 @@ class VectorFontFace(BitmapFontFace):
         escapement = request.escapement % 3600
         orientation = request.orientation % 3600
         oriented = None
+        if bold and advanced and escapement == orientation and escapement and advanced[0] and advanced[1]:
+            # GDI moves some glyphs a pixel and steps the second strike by the
+            # turned angle; neither is modelled.
+            raise UnsupportedOperation("Bold vector text turned by its escapement under a rotating transform")
         if escapement != orientation:
             if any(decorated) and (stretch is not None or (advanced and similarity(advanced) is None)):
                 raise UnsupportedOperation(

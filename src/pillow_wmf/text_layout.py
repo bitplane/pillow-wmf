@@ -96,6 +96,10 @@ def layout_text(
         if placement is not None:
             m11, m12, m21, m22 = placement
             dx, dy = float(px - x), float(py - y)
+            start = aligned_start
+            if start is not None:
+                # From the aligned run's start, which lies the device move back from the reference point.
+                dx = float(px - start[0])
             if escapement % 900:
                 # Turned in logical units and truncated to 28.4, then transformed.
                 dx, dy = (
@@ -104,6 +108,8 @@ def layout_text(
                 )
                 m11, m12, m21, m22 = transform
             dx, dy = dx * m11 + dy * m21, dx * m12 + dy * m22
+            if start is not None:
+                dx, dy = dx + start[1][0], dy + start[1][1]
             if snap:
                 return rounded(reference[0] + dx), rounded(reference[1] + dy)
             return reference[0] + dx, reference[1] + dy
@@ -115,6 +121,8 @@ def layout_text(
             float32(float32(dy * cosine) - float32(dx * sine)),
         )
         return (x + rounded(dx), y + rounded(dy)) if snap else (x + dx, y + dy)
+
+    aligned_start = None
 
     # GDI reads TA_CENTER, then TA_RIGHT; TA_BASELINE, then TA_BOTTOM; other bits are ignored.
     horizontal = 6 if alignment & 6 == 6 else alignment & 2
@@ -195,6 +203,12 @@ def layout_text(
         # Half the 28.4 advance, toward zero, before rounding the reference point.
         origin_x = rounded(precise_origin[0] - Fraction(int(run_width * 16) // 2, 16))
     baseline = y + (font.ascent if vertical == 0 else -font.descent if vertical == 8 else 0)
+    if placement is not None and escapement % 900 and horizontal == 6:
+        # A turned run under a transform moves back along its device baseline
+        # by the mapped run length (or half of it), truncated to 28.4.
+        back_x, back_y = project(origin_x, y, snap=False)
+        back = (int((back_x - reference[0]) * 16) / 16, int((back_y - reference[1]) * 16) / 16)
+        aligned_start = (origin_x, back)
     run_height = vertical_offsets[-1]
     if mirrored_layout:
         # Mirroring the run's reference edge translates both components of
