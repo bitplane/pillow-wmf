@@ -93,7 +93,7 @@ from .text_transform import (
 from .transfer import SourceTransfer as SourceTransfer
 from .transfer import TransferAction as TransferAction
 from .transfer import TransferPreparation, accepts_dib
-from .vector_font import similarity
+from .vector_font import _round_away, similarity
 from .world import modified as modified_world
 
 
@@ -2207,8 +2207,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         is the device pixel it lies in.
         """
         text_state = self._state.text_state
-        if self._measuring:
-            raise UnsupportedOperation("Recording vector text turned apart from its escapement")
         opaque = self._state.background_mode == OPAQUE
         # A centred run leaves the current position where it is.
         update = alignment & TA_UPDATECP and alignment & 6 != 6
@@ -2259,7 +2257,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         origins, advance = strike.oriented_origins(
             widths, alignment, spacing=spacing, steps=steps, rises=rises, frame=frame
         )
-        (dx, dy), centres = frame
+        (dx, dy), centres, pens, unit = frame
+        # GetTextExtentExPoint, and so a metafile, reports each glyph's pen
+        # along the escapement in logical units.
+        inverse = float32(1 / float32(unit * float(scale)))
+        extents = tuple(_round_away(float32(pen * inverse)) for pen in pens)
         box = strike.oriented_box(widths, centres, (fixed_origin[0] + dx, fixed_origin[1] + dy))
         background = box if opaque else None
         # Glyphs turned by right angles draw only within the run's whole-pixel box.
@@ -2277,10 +2279,12 @@ class RasterContext(ExecutionContext[DrawingState]):
                 decorations.append(tuple((Fraction(cx, 16), Fraction(cy, 16)) for cx, cy in corners))
         decorations = tuple(decorations)
         if not update:
-            return TextLayout(tuple(placed), background, decorations=decorations)
+            return TextLayout(tuple(placed), background, decorations=decorations, extents=extents)
         end = x + advance[0], y + advance[1]
         position = self.mapping.logical_from_fixed(*(value >> 4 << 4 for value in end))
-        return TextLayout(tuple(placed), background, decorations=decorations, position=position, fixed_position=end)
+        return TextLayout(
+            tuple(placed), background, decorations=decorations, position=position, fixed_position=end, extents=extents
+        )
 
     def _turned_raster_text(self, request, face, data, decoded, glyph_indices, origin, turns, alignment, advances):
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""
@@ -2570,7 +2574,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         if layout.background:
             xs = [x for x, _ in layout.background]
             ys = [y for _, y in layout.background]
-            if layout.glyphs and self._general_text(self._current_font()):
+            request = self._current_font()
+            vector = getattr(self.fonts.resolve(request), "vector", False)
+            parallelogram = len(set(xs)) > 2 or len(set(ys)) > 2
+            if layout.glyphs and (self._general_text(request) or (vector and parallelogram)):
                 # A parallelogram counts its 28.4 bounds widened by two pixels.
                 box = (
                     math.floor(min(xs)) - 2,

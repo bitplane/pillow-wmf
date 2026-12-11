@@ -224,8 +224,8 @@ Text records play through the font collection's faces:
   and runs whose glyphs turn by an orientation apart from the escapement:
   spaced, with paired advances, bold, italic, underlined or struck out,
   opaque, updating the current position, on anisotropic pages or under
-  world transforms. Such runs recorded into a metafile or laid out right
-  to left are refused.
+  world transforms, drawn or recorded into a metafile. Such runs laid out
+  right to left are refused.
   Outline-only precisions give way to the same substitutes as for raster
   faces.
   `test_vector_font_layout.py` compares whole native surfaces drawn with

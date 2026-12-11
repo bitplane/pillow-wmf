@@ -42,11 +42,18 @@ colour; elsewhere white. Runs this renderer refuses have no image, except
 some whose glyphs turn apart from their escapement: their image holds only
 the ink, which this renderer draws over a transparent background.
 ``position`` is the logical current position a TA_UPDATECP run left.
+
+``recordings`` holds runs drawn instead into an enhanced metafile on an
+MM_ANISOTROPIC reference DC of the same mapping, with ``setup`` steps as
+above (``record`` marks such a case): the header's ``bounds`` and each
+EMR_EXTTEXTOUTW record's bounds, reference point, options and advances,
+and the current position.
 """
 
 import hashlib
 import json
 import runpy
+import struct
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -55,6 +62,7 @@ import pytest
 
 from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation
 from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import GlyphIndices, UnicodeText
 from pillow_wmf.vector_font import VectorFontFace
 from pillow_wmf.wmf.objects import Font
@@ -101,10 +109,10 @@ def draw(fonts, case):
     return play(fonts, case).image.convert("RGB")
 
 
-def play(fonts, case):
-    """The context after drawing a case."""
+def play(fonts, case, dc=None):
+    """The context after drawing a case: a raster surface unless ``dc`` is given."""
     width, height = SIZE
-    dc = RasterContext(width, height, fonts=fonts)
+    dc = RasterContext(width, height, fonts=fonts) if dc is None else dc
     dc.set_map_mode(8)
     dc.set_background_color(0xC0C0C0)
     origin, advances, text, alignment, update, draws = ORIGIN, (), UnicodeText(TEXT.decode("cp1252")), 0, False, 2
@@ -153,6 +161,8 @@ def play(fonts, case):
             dc.set_layout(value)
         elif kind == "once":
             update, draws = True, 1
+        elif kind == "record":
+            pass
         elif kind == "align":
             alignment = value
         elif kind == "update":
@@ -240,6 +250,48 @@ def test_current_position_matches_native(fonts, name):
     if refusal(case):
         case = {**case, "setup": [*case["setup"], ["transparent", 0]]}
     assert play(fonts, case)._state.position == tuple(case["position"])
+
+
+def recorded(data):
+    """The header's bounds, and each text record's bounds, reference, options and advances."""
+    header, texts, offset = list(struct.unpack_from("<4i", data, 8)), [], 0
+    while offset < len(data):
+        kind, size = struct.unpack_from("<II", data, offset)
+        if kind == 84:  # EMR_EXTTEXTOUTW
+            bounds = list(struct.unpack_from("<4i", data, offset + 8))
+            x, y, count, _, flags = struct.unpack_from("<2i3I", data, offset + 36)
+            dx_offset = struct.unpack_from("<I", data, offset + 72)[0]
+            pairs = 2 if flags & 0x2000 else 1
+            dx = list(struct.unpack_from(f"<{count * pairs}i", data, offset + dx_offset)) if dx_offset else []
+            texts.append([bounds, [x, y], flags, dx])
+        offset += size
+    return header, texts
+
+
+# GDI reports the fifth prefix of this run one logical unit shorter than the
+# driver pen converts to (13070/16 at 1.000268 units a pixel lies at 13073.501);
+# the neighbouring prefixes and the drawn glyphs agree with the model.
+UNEXPLAINED_RECORDINGS = {"record-fine-escapement-300-orientation-750"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="one prefix extent a unit short"))
+        if name in UNEXPLAINED_RECORDINGS
+        else name
+        for name in sorted(NATIVE["recordings"])
+    ],
+)
+def test_recording_matches_native(fonts, name):
+    """A metafile DC records the run's bounds, advances and current position as native GDI does."""
+    case = NATIVE["recordings"][name]
+    recorder = play(fonts, case, Recorder(fonts=fonts))
+    header, records = recorded(recorder.to_bytes())
+    assert records == case["records"]
+    assert header == case["header"]
+    if "position" in case:
+        assert recorder._state.position == tuple(case["position"])
 
 
 @pytest.fixture(scope="module")

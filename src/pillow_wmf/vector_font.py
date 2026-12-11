@@ -225,10 +225,17 @@ realizes a vector face as follows:
   spacing, turned through the single-precision sine and cosine, mapped
   the same way and rounded half up to 28.4.
 
+A metafile records a turned or slanted run's advances as the differences
+of GetTextExtentExPoint's prefix extents: the font driver's 28.4 pen after
+each glyph, with any spacing, times the single-precision reciprocal of
+sixteen times a logical unit's device length along the escapement,
+rounded half away from zero. Its bounds are the opaque box's, widened by
+two pixels as for any parallelogram.
+
 Refused: control characters, which GDI draws with a system fallback face;
-for an orientation apart from the escapement, metafile recording and
-right-to-left layout, whose opaque box GDI fills a pixel off at some
-edges. Also refused: a turned GM_COMPATIBLE run under a world transform.
+for an orientation apart from the escapement, right-to-left layout, whose
+opaque box GDI fills a pixel off at some edges. Also refused: a turned
+GM_COMPATIBLE run under a world transform.
 """
 
 from __future__ import annotations
@@ -626,6 +633,17 @@ class VectorStrike:
 
         return tuple((pixels(-position), pixels(1 + int(self.bold))) for position in self.rule_positions)
 
+    def _driver_overhang(self):
+        """The driver's 28.4 bold and italic overhang past a glyph's advance (GLYPHDATA's fxAB less fxD)."""
+        _, _, (base_norm, _) = self._driver_units()
+        bold = 0
+        if self.bold:
+            bold = (int(base_norm) + 8) & ~15
+            bold = 16 if bold < 24 else bold
+        if not self.italic:
+            return bold, 0
+        return bold, (8 - int(float32(float32((self.font.pixel_height + 1) * base_norm) * -0.5))) & ~15
+
     def _driver_units(self):
         """The images of a design unit along x and up, with their single-precision lengths."""
         across, up = float(self.horizontal * 16), float(self.vertical * 16)
@@ -680,11 +698,7 @@ class VectorStrike:
         base_unit = float32(bx / base_norm), float32(by / base_norm)
         side_unit = float32(sx / side_norm), float32(sy / side_norm)
         font = self.font
-        bold = 0
-        if self.bold:
-            bold = (int(base_norm) + 8) & ~15
-            bold = 16 if bold < 24 else bold
-        italic = (8 - int(float32(float32((font.pixel_height + 1) * base_norm) * -0.5))) & ~15 if self.italic else 0
+        bold, italic = self._driver_overhang()
         spacing = spacing or [0] * len(widths)
         steps = [int(float32(width * base_norm)) + space for width, space in zip(widths, spacing, strict=True)]
         pen, low, high = 0, 0, 0
@@ -858,13 +872,13 @@ class VectorStrike:
         and cosine) or vertical (table sine and cosine), rounded half away
         from zero. Each origin adds the pen, the exact sum of the preceding scaled
         widths, through the table sine and cosine, rounded the same way. The
-        run's extent is the length of the pen's end vector, rounded to a
-        whole 28.4 unit; TA_RIGHT moves everything back along the escapement
-        by it, and TA_CENTER by half of it, through the single sine and
-        cosine, each axis rounded half away from zero. The box runs the
-        extent, plus the whole pixels an upright opaque run reaches past its
-        end for bold or italic, along the escapement, and across it the
-        turned ascent and descent, each rounded on its own.
+        run's extent is the length of the pen's end vector, or of the
+        furthest glyph cell's end if further, rounded to a whole 28.4 unit;
+        TA_RIGHT moves everything back along the escapement by it, and
+        TA_CENTER by half of it, through the single sine and cosine, each
+        axis rounded half away from zero. The box runs the extent, plus the
+        font driver's 28.4 bold and italic overhang, along the escapement,
+        and across it the turned ascent and descent, each rounded on its own.
         """
         ascent, descent = self.slanted_metrics(escapement, device)
         sine, cosine = _single_sincos(escapement)
@@ -896,15 +910,16 @@ class VectorStrike:
         pens, pen, reach = [], 0.0, 0.0
         for index, width in enumerate(widths):
             pens.append(turn(pen))
+            # The box reaches the end of each glyph's own cell.
+            reach = max(reach, pen + width * scale)
             pen += steps[index] if steps is not None else width * scale
-            reach = max(reach, pen)
             if spacing is not None:
                 pen += spacing[index]
         extent = _round_away(hypot(*turn(max(pen, reach))))
         horizontal = 6 if alignment & 6 == 6 else alignment & 2
         back_x, back_y = along(-{0: 0, 2: extent, 6: extent / 2}[horizontal])
         origins = tuple((back_x + lift[0] + dx, back_y + lift[1] + dy) for dx, dy in pens)
-        run = along(extent + self.background_overhang[1] * 16)
+        run = along(extent + sum(self._driver_overhang()))
         top = {0: (0, 0), 8: (-up[0] - down[0], -up[1] - down[1]), 24: (-up[0], -up[1])}[vertical]
         top = top[0] + back_x, top[1] + back_y
         height = up[0] + down[0], up[1] + down[1]
@@ -915,6 +930,23 @@ class VectorStrike:
             (top[0] + height[0], top[1] + height[1]),
         )
         return origins, box
+
+    def driver_extents(self, widths, escapement, least=1, spacing=None):
+        """The logical extent of each prefix of a run turned with its glyphs, as GetTextExtentExPoint reports it.
+
+        GDI sums the font driver's 28.4 advances and any spacing, and
+        converts each sum to logical units by a logical unit's device length
+        along the glyph baseline (see ``_driver_frame``), in single
+        precision, rounded half away from zero. ``least`` is the layout's
+        device pixels per logical unit.
+        """
+        length = self._driver_frame(escapement)[7]
+        inverse = float32(1 / float32(float32(length * 16) * float(least)))
+        pen, extents = 0, []
+        for index, width in enumerate(widths):
+            pen += self._driver_advance(width) + (_round_away(spacing[index]) if spacing is not None else 0)
+            extents.append(_round_away(float32(pen * inverse)))
+        return tuple(extents)
 
     def paired_origins(self, widths, escapement, alignment, *, steps, rises, frame=None):
         """Glyph origins of a run turned with its glyphs, placed by paired advances, and its advance.
@@ -982,12 +1014,7 @@ class VectorStrike:
         """
         (bx, by), _, (base_norm, _) = self._driver_units()
         base = float32(bx / base_norm), float32(by / base_norm)
-        font = self.font
-        bold = 0
-        if self.bold:
-            bold = (int(base_norm) + 8) & ~15
-            bold = 16 if bold < 24 else bold
-        italic = (8 - int(float32(float32((font.pixel_height + 1) * base_norm) * -0.5))) & ~15 if self.italic else 0
+        bold, italic = self._driver_overhang()
         rules = self.driver_rules()
         placed = []
         for width in widths:
@@ -1146,7 +1173,7 @@ class VectorStrike:
         def lifted(rise):
             return _round_away(float32(rise * side[0])), _round_away(float32(rise * side[1]))
 
-        pen, total, rise, risen, origins, centres = 0, 0, 0, 0, [], []
+        pen, total, rise, risen, origins, centres, pens = 0, 0, 0, 0, [], [], []
         for index, width in enumerate(widths):
             (vx, vy), behind, ahead = extent(width)
             pen += behind
@@ -1161,6 +1188,7 @@ class VectorStrike:
             if rises is not None:
                 risen += rises[index]
                 rise = logical(risen, rise_unit)
+            pens.append(pen)
         end = project(pen)
         end = end[0] + lifted(rise)[0], end[1] + lifted(rise)[1]
         advance = end
@@ -1171,7 +1199,7 @@ class VectorStrike:
             start = start[0] - back[0], start[1] - back[1]
             advance = (-back[0], -back[1]) if horizontal == 2 else (0, 0)
         if frame is not None:
-            frame.extend((start, tuple(centres)))
+            frame.extend((start, tuple(centres), tuple(pens), unit))
         return tuple(origins), advance
 
     def oriented_box(self, widths, centres, start, escapement=None):
@@ -1190,14 +1218,9 @@ class VectorStrike:
         outward to cover each extent, and one pixel further at the far end
         along the glyph baseline.
         """
-        font = self.font
         _, _, (base_norm, _) = self._driver_units()
         base, side, _, along, across, ascent, descent, _, _ = self._driver_frame(escapement)
-        bold = 0
-        if self.bold:
-            bold = (int(base_norm) + 8) & ~15
-            bold = 16 if bold < 24 else bold
-        italic = (8 - int(float32(float32((font.pixel_height + 1) * base_norm) * -0.5))) & ~15 if self.italic else 0
+        bold, italic = self._driver_overhang()
         low = high = top = bottom = None
         right_angle = (not base[0] and not side[1]) or (not base[1] and not side[0])
         for width, (centre, rise) in zip(widths, centres, strict=True):

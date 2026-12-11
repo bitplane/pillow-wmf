@@ -314,6 +314,16 @@ def layout_text(
             spacing = [
                 float((int(extra * scale * 65536) + break_step * is_break) * device) / 4096 for is_break in breaks
             ]
+
+    def measured_extents():
+        if laid_out and not vertical_advances:
+            # A slanted run reports the driver's summed advances.
+            least = Fraction(scale) / Fraction(strike.slant[0]) if strike.slant is not None else Fraction(scale)
+            return strike.driver_extents(
+                strike.design_widths(characters, glyph_indices), escapement, least * device, spacing
+            )
+        return tuple(rounded(offset / scale) for offset in mapped_offsets[1:])
+
     if laid_out:
         # Each glyph lies at its 28.4 origin rounded half up to a whole pixel.
         widths = strike.design_widths(characters, glyph_indices)
@@ -332,7 +342,7 @@ def layout_text(
                 rises=[float(value * scale * device * 16) / least for value in vertical_advances],
                 frame=frame,
             )
-            (drop_x, drop_y), centres = frame
+            (drop_x, drop_y), centres, _, _ = frame
         else:
             origins, slanted_box = strike.slanted_layout(
                 widths, escapement, alignment, device, spacing=spacing, steps=steps
@@ -489,7 +499,7 @@ def layout_text(
             ax, ay = driver_total
             corners = ((px, py), (px + ax, py + ay), (px + ax + tx, py + ay + ty), (px + tx, py + ty))
             rules.append(tuple((Fraction(cx, 16), Fraction(cy, 16)) for cx, cy in corners))
-        extents = () if advances else tuple(rounded(offset / scale) for offset in mapped_offsets[1:])
+        extents = () if advances else measured_extents()
         return TextLayout(tuple(positioned), background, position, tuple(rules), extents=extents)
     if laid_out and vertical_advances and strike.rules:
         # Paired advances draw each glyph's rules from its pixel origin.
@@ -520,7 +530,7 @@ def layout_text(
             px, py = first_x * 16 + sx, first_y * 16 + sy
             corners = ((px, py), (px + ax, py + ay), (px + ax + tx, py + ay + ty), (px + tx, py + ty))
             rules.append(tuple((Fraction(cx, 16), Fraction(cy, 16)) for cx, cy in corners))
-        extents = () if advances else tuple(rounded(offset / scale) for offset in mapped_offsets[1:])
+        extents = () if advances else measured_extents()
         return TextLayout(tuple(positioned), background, position, tuple(rules), extents=extents)
     # A decoration is (offset above the baseline, thickness), optionally
     # followed by a shift right and a trim from the right end of each span.
@@ -537,7 +547,7 @@ def layout_text(
         for offset, thickness, shift, trim in ((*decoration, 0, 0)[:4] for decoration in font.decorations)
         for span_x, span_y, span_width in decoration_spans
     )
-    extents = () if advances else tuple(rounded(offset / scale) for offset in mapped_offsets[1:])
+    extents = () if advances else measured_extents()
     return TextLayout(tuple(positioned), background, position, decorations, extents=extents)
 
 
