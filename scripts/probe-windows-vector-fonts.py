@@ -990,6 +990,10 @@ def measure(gdi, dc, bits, name, fields, setup, output):
     if recording:
         # The same calls on a metafile DC that refers to the probe's surface.
         dc = check(create_emf(dc, None, None, None), "CreateEnhMetaFileW")
+        set_map_mode = api("SetMapMode", integer, ptr, integer)
+        check(set_map_mode(dc, 8), "SetMapMode")  # MM_ANISOTROPIC, as the surface.
+        check(set_window(dc, *SIZE, None), "SetWindowExtEx")
+        check(set_viewport(dc, *SIZE, None), "SetViewportExtEx")
     origin, advances, codes, indices = ORIGIN, None, TEXT, None
     alignment, update, options, rectangle, draws = 0, False, 0, None, 2
     spacing, objects = [], []
