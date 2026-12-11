@@ -145,9 +145,12 @@ realizes a vector face as follows:
   strokes through the orientation followed by the same mapping. Underline
   and strikeout are a parallelogram per glyph from its pixel origin: the
   rule's height above the baseline and its thickness, the font's vertical
-  scale, turn by the orientation's single sine and cosine and round to whole
-  pixels; its length is the glyph's advance vector, each axis rounded half
-  up.
+  scale (twice it for bold), turn by the orientation's single sine and
+  cosine and round to whole pixels; its length is the glyph's advance
+  vector plus bold's whole-pixel offset, each axis rounded half up. Under a
+  GM_ADVANCED scale each term first maps to the device: the advance
+  vector's length through the mapped table sine and cosine, truncated to
+  28.4, splits along the mapped baseline.
 * **Turned styles.** Italic shears before turning and is not held within the
   cell horizontally. Bold's second strike lies along the baseline in
   GM_COMPATIBLE at right angles, and otherwise one device pixel right. A turned run's
@@ -171,8 +174,9 @@ parallelogram along the orientation, a quarter pixel longer at each end
 than the glyph cells, whose 28.4 rounding is not modelled) and so metafile
 recording, which measures it; pages reflected horizontally and right-to-left
 layout, where GDI places each glyph a fraction of a pixel off the
-unreflected run's mirror image; and underline and strikeout when bold,
-stretched or transformed. Also refused: a turned GM_COMPATIBLE run under a
+unreflected run's mirror image; and underline and strikeout on an
+anisotropic page or under a GM_ADVANCED transform other than an equal
+scale. Also refused: a turned GM_COMPATIBLE run under a
 world transform; and a GM_ADVANCED run
 whose glyphs turn with the baseline other than by right angles under a
 transform that turns it, which GDI draws clipped and unturned. Under a transform
@@ -283,9 +287,9 @@ class VectorFontFace(BitmapFontFace):
         orientation = request.orientation % 3600
         oriented = None
         if escapement != orientation:
-            if any(decorated) and (bold or stretch is not None or (advanced and tuple(advanced) != (1, 0, 0, 1))):
+            if any(decorated) and (stretch is not None or (advanced and not _isotropic(advanced))):
                 raise UnsupportedOperation(
-                    "Underlined or struck-out vector text turned apart from its escapement, bold or transformed"
+                    "Underlined or struck-out vector text turned apart from its escapement, stretched or transformed"
                 )
             oriented = (escapement, orientation, bool(advanced))
             matrix = _orientation_matrix(orientation)
@@ -728,22 +732,44 @@ class VectorStrike:
 
         For each glyph, a 28.4 parallelogram per rule as ``(start, along,
         across)`` from the glyph's pixel origin: the rule's offset from the
-        baseline and its thickness turn by the orientation and round to
-        whole pixels; its length is the glyph's turned width, each axis
-        rounded half up.
+        baseline and its thickness (the vertical scale, twice it for bold)
+        turn by the orientation and round to whole pixels; its length is the
+        glyph's turned width plus bold's whole-pixel offset, each axis rounded
+        half up. A run laid out in logical units, or at the smaller axis's
+        scale, maps each term to the device before rounding.
         """
         sine, cosine = _single_sincos(self.oriented[1])
+        m11, m12, m21, m22 = (
+            (float(value) for value in self.oriented[3]) if len(self.oriented) > 3 else (1.0, 0.0, 0.0, 1.0)
+        )
+        down = m11 * sine + m21 * cosine, m12 * sine + m22 * cosine
+        ahead = m11 * cosine - m21 * sine, m12 * cosine - m22 * sine
 
         def whole(value):
-            return floor(value + Fraction(1, 2)) * 16
+            return floor(value + 0.5) * 16
 
-        # The rule is as thick as the font's vertical scale.
-        across = whole(self.vertical * sine), whole(self.vertical * cosine)
-        starts = tuple((-whole(offset * sine), -whole(offset * cosine)) for offset in self.rules)
+        thickness = float(self.vertical * (1 + int(self.bold)))
+        across = whole(thickness * down[0]), whole(thickness * down[1])
+        starts = tuple((-whole(float(offset) * down[0]), -whole(float(offset) * down[1])) for offset in self.rules)
+        mapped = len(self.oriented) > 3
+        if mapped:
+            # The turned width's device length, through the mapped table
+            # sine and cosine, splits along the mapped baseline's unit vector.
+            table_sine, table_cosine = _table_sincos(self.oriented[1])
+            scale = float(self.horizontal)
+            x = float32(scale * (m11 * table_cosine - m21 * table_sine))
+            y = float32(scale * (m12 * table_cosine - m22 * table_sine))
+            norm = float32(sqrt(float32(float32(x * x) + float32(y * y))))
+            length = hypot(*ahead)
+            ahead = ahead[0] / length, ahead[1] / length
         rules = []
         for width in widths:
-            cell = self._turned(width, float(self.horizontal), not self.oriented[2])
-            along = floor(cell * cosine + 0.5), -floor(cell * sine + 0.5)
+            if mapped:
+                cell = int(float32(width * norm) * 16)
+            else:
+                cell = self._turned(width, float(self.horizontal), not self.oriented[2])
+            cell += self.bold_offset * 16
+            along = floor(cell * ahead[0] + 0.5), -floor(-cell * ahead[1] + 0.5)
             rules.append(tuple((start, along, across) for start in starts))
         return rules
 

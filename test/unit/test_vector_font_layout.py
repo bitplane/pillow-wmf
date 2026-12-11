@@ -85,9 +85,11 @@ def refusal(case):
         )
         world = next((value for kind, value in setup if kind == "world"), (1, 0, 0, 1))
         stretched = any(abs(value[1]) != abs(value[2]) for kind, value in setup if kind == "page")
-        transformed = "aniso" in kinds or stretched or tuple(world) != (1, 0, 0, 1) or {"advanced", "fine"} <= kinds
+        # Rules are drawn under a transform that only scales, equally.
+        scaled = world[0] == world[3] > 0 and not world[1] and not world[2]
+        transformed = "aniso" in kinds or stretched or not scaled
         ruled = font.get("underline") or font.get("strikeout")
-        if reflected or "rtl" in kinds or (ruled and (transformed or font.get("weight", 400) >= 600)):
+        if reflected or "rtl" in kinds or (ruled and transformed):
             # Refused for this state, whatever the background.
             return "turned apart from its escapement"
         if not any(kind == "transparent" for kind, _ in setup):
@@ -404,8 +406,10 @@ def test_realized_metrics(fonts):
     assert (stretched.vertical, stretched.oriented[3]) == (1, (2, 0, 0, 1))
     with pytest.raises(UnsupportedOperation, match="Underlined or struck-out vector text turned apart"):
         face.realize(Font(height=40, escapement=900, underline=1, face_name=b""), (2, 1))
+    bold = face.realize(Font(height=40, escapement=900, weight=700, strikeout=1, face_name=b""), (1, 1))
+    assert bold.rules == (8,)
     with pytest.raises(UnsupportedOperation, match="Underlined or struck-out vector text turned apart"):
-        face.realize(Font(height=40, escapement=900, weight=700, strikeout=1, face_name=b""), (1, 1))
+        face.realize(Font(height=40, escapement=900, underline=1, face_name=b""), (1, 1), advanced=(1.0, 0.5, 0.0, 1.0))
     slanted = Font(height=40, escapement=300, orientation=300, underline=1, face_name=b"")
     assert face.realize(slanted, (1, 1)).rules == (-2,)
     assert face.realize(slanted, (1, 1), advanced=(0.5, 0.0, 0.0, 0.5)).rules == (-2,)
