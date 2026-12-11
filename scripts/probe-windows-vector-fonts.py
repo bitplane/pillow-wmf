@@ -606,6 +606,47 @@ def cases():
         )
     add("fine-pdy-escapement-300", {"height": 640, "escapement": 300, "orientation": 300}, fine, ("pdy", pairs))
     add("fine-pdy-plain", {"height": 640}, fine, ("pdy", pairs))
+    # Their alignment, current position, rules, stretched pages and scales.
+    for label, turn_fields in (
+        ("orientation-300", {"orientation": 300}),
+        ("escapement-300-orientation-750", {"escapement": 300, "orientation": 750}),
+        ("escapement-300", {"escapement": 300, "orientation": 300}),
+    ):
+        fields = {"height": 640, **turn_fields}
+        add(f"fine-pdy-{label}-align-6", fields, fine, ("transparent", 0), ("pdy", pairs), ("align", 6))
+        add(f"fine-pdy-{label}-align-24", fields, fine, ("transparent", 0), ("pdy", pairs), ("align", 24))
+        add(f"fine-pdy-{label}-update", fields, fine, ("transparent", 0), ("pdy", pairs), ("update", 0))
+        add(
+            f"fine-pdy-{label}-update-align-2",
+            fields,
+            fine,
+            ("transparent", 0),
+            ("pdy", pairs),
+            ("update", 0),
+            ("align", 2),
+        )
+        add(
+            f"fine-pdy-{label}-ruled",
+            {**fields, "underline": 1, "strikeout": 1},
+            fine,
+            ("transparent", 0),
+            ("pdy", pairs),
+        )
+        add(f"fine-pdy-{label}-opaque-align-2", fields, fine, ("pdy", pairs), ("align", 2))
+        add(
+            f"pdy-{label}-page-2-1",
+            {"height": 40, **turn_fields},
+            ("page", (1, 2, 1)),
+            ("transparent", 0),
+            ("pdy", [(dx // 16, dy // 16) for dx, dy in pairs]),
+        )
+        add(
+            f"pdy-{label}-advanced-1-5",
+            {"height": 40, **turn_fields},
+            ("world", (1.5, 0.0, 0.0, 1.5)),
+            ("transparent", 0),
+            ("pdy", [(dx // 16, dy // 16) for dx, dy in pairs]),
+        )
     # Simulated bold above 80 pixels, where the strikes move apart.
     for height in (81, 88, 96, 100, 112, 120, 140, 160, 200, -81, -100):
         add(f"bold-height-{height}", {"weight": 700, "height": height})

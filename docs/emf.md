@@ -222,8 +222,9 @@ Text records play through the font collection's faces:
   mapping in GM_COMPATIBLE or GM_ADVANCED, turned by an escapement equal to
   its orientation, with simulated bold, italic, underline and strikeout,
   and transparent runs whose glyphs turn by an orientation apart from the
-  escapement: spaced, bold, italic, underlined or struck out, updating the
-  current position, on anisotropic pages or under world transforms. Such
+  escapement: spaced, with paired advances, bold, italic, underlined or
+  struck out, updating the current position, on anisotropic pages or under
+  world transforms. Such
   runs with an opaque background, on pages reflected horizontally or laid
   out right to left, and their rules on anisotropic pages or under a
   transform that stretches, shears or reflects are refused, as is escapement

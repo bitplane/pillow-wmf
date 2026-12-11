@@ -73,7 +73,11 @@ realizes a vector face as follows:
   single-precision length of the page-stretched turned vertical,
   truncated to 28.4. Each length splits onto the axes through the unit
   vector of the stretched baseline or vertical, rounded half away from
-  zero. Its rules' whole-pixel terms round after the stretch. Each stroke coordinate sums its
+  zero. Its rules' whole-pixel terms round after the stretch. Paired
+  (ETO_PDY) advances turn each glyph's summed x and y advance together
+  through the escapement's single sine and cosine, each axis rounded half
+  away from zero, and the opaque box bounds the glyphs' cells, lifted by
+  their y advances, in the turned 28.4 ascent and descent. Each stroke coordinate sums its
   matrix terms, each truncated toward zero in 28.4. Only a matrix that keeps
   the axes holds points within the placed cell, as upright text does.
 * **GM_ADVANCED.** The run is laid out in logical units: the requested
@@ -131,7 +135,12 @@ realizes a vector face as follows:
   rounded half up. Character extra and justification's break extra, scaled
   as for upright text, lengthen the slot they follow; explicit advances
   replace the slots, each glyph still one back radius into its own. A
-  requested width scales the glyphs across as it does upright text. Bold's
+  requested width scales the glyphs across as it does upright text. Paired
+  (ETO_PDY) advances lift each glyph along its own vertical (the
+  orientation's single sine and cosine) by the sum of the preceding y
+  advances, added to the centre's distance before rounding; TA_RIGHT also
+  moves the reference point back down by the whole lift. A glyph turned by
+  right angles draws no ink above or left of its turned cell. Bold's
   second strike lies along the turned baseline by one design unit's advance
   vector, from its exact scaled length; where that unit is a pixel or less,
   one device pixel right. A page reflected vertically draws the
@@ -637,7 +646,7 @@ class VectorStrike:
     def _stretch(self):
         return tuple(float(value) for value in self.slant) if self.slant is not None else (1.0, 1.0)
 
-    def slanted_layout(self, widths, escapement, alignment, device=1, *, spacing=None, steps=None):
+    def slanted_layout(self, widths, escapement, alignment, device=1, *, spacing=None, steps=None, rises=None):
         """Glyph origins and the box of a GM_COMPATIBLE run turned off the axes.
 
         Returns each glyph's cell origin and the box's four corners, as 28.4
@@ -687,9 +696,20 @@ class VectorStrike:
         vertical = 24 if alignment & 24 == 24 else alignment & 8
         lift = {0: up, 8: (-down[0], -down[1]), 24: (0, 0)}[vertical]
         scale = float(self.horizontal * device) * 16
-        pens, pen, reach = [], 0.0, 0.0
+        pens, pen, reach, rise = [], 0.0, 0.0, 0.0
         for index, width in enumerate(widths):
-            pens.append(turn(pen))
+            if rises is None:
+                pens.append(turn(pen))
+            else:
+                # Paired advances turn the pen and the rise above the
+                # baseline together through the single sine and cosine.
+                pens.append(
+                    (
+                        _round_away((pen * cosine - rise * sine) * kx),
+                        _round_away((-pen * sine - rise * cosine) * ky),
+                    )
+                )
+                rise += rises[index]
             pen += steps[index] if steps is not None else width * scale
             reach = max(reach, pen)
             if spacing is not None:
@@ -801,7 +821,7 @@ class VectorStrike:
             rules.append(tuple((start, along, across) for start in starts))
         return rules
 
-    def oriented_origins(self, widths, alignment=0, *, spacing=None, steps=None):
+    def oriented_origins(self, widths, alignment=0, *, spacing=None, steps=None, rises=None):
         """Lay out a run whose glyphs turn apart from the direction it advances in.
 
         ``spacing`` adds 28.4 lengths along the escapement after each glyph;
@@ -834,7 +854,7 @@ class VectorStrike:
         vertical = 24 if alignment & 24 == 24 else alignment & 8
         lift = {0: ascent, 8: -descent, 24: 0}[vertical]
         shift_x, shift_y = floor(lift * turn_sine + 0.5), floor(lift * turn_cosine + 0.5)
-        pen, origins = 0, []
+        pen, rise, origins = 0, 0, []
         for index, width in enumerate(widths):
             cell = turned(width, sx, not advanced)
             ahead, behind = radius(cell / 32, up), radius(cell / 32, down)
@@ -844,12 +864,13 @@ class VectorStrike:
             else:
                 extent = width * sx * 16
                 vector = int(extent * cosine), int(-extent * sine)
-            origins.append(
-                (
-                    floor(centre * escape_cosine + 0.5) + shift_x - (vector[0] >> 1),
-                    -floor(centre * escape_sine + 0.5) + shift_y - (vector[1] >> 1),
-                )
-            )
+            # Paired advances lift each glyph above the baseline along its
+            # own vertical, rounded with the pen.
+            ox = floor(centre * escape_cosine - rise * turn_sine + 0.5)
+            oy = -floor(centre * escape_sine + rise * turn_cosine + 0.5)
+            origins.append((ox + shift_x - (vector[0] >> 1), oy + shift_y - (vector[1] >> 1)))
+            if rises is not None:
+                rise += rises[index]
             if steps is not None:
                 pen += steps[index]
             else:
@@ -860,7 +881,10 @@ class VectorStrike:
             # The reference point moves back along the escapement by the
             # run's length, or half of it, each axis rounded half up.
             back = pen if horizontal == 2 else pen / 2
-            dx, dy = floor(-back * escape_cosine + 0.5), floor(back * escape_sine + 0.5)
+            # Paired advances move it back down by the run's whole lift.
+            drop = rise if horizontal == 2 else rise / 2
+            dx = floor(-back * escape_cosine + drop * turn_sine + 0.5)
+            dy = floor(back * escape_sine + drop * turn_cosine + 0.5)
             origins = [(x + dx, y + dy) for x, y in origins]
             # TA_RIGHT leaves the current position where the run starts.
             advance = (dx, dy) if horizontal == 2 else (0, 0)
@@ -919,6 +943,23 @@ class VectorStrike:
 
         return tuple(tuple(place(x, y) for x, y in stroke) for stroke in source.strokes)
 
+    def _cell_corner(self, source):
+        """The top-left pixel a glyph turned apart by right angles draws from, or None.
+
+        GDI clips such a glyph's ink above and left of its turned cell.
+        """
+        if self.matrix is None or self.oriented is None:
+            return None
+        m11, m12, m21, m22 = self.matrix
+        if (m12 or m21) and (m11 or m22):
+            return None
+        font = self.font
+        width = self.advance(source.width) * 16
+        above = int(font.ascent * self.vertical * 16)
+        below = int((font.pixel_height - font.ascent) * self.vertical * 16)
+        corners = [(u * m11 + v * m21, u * m12 + v * m22) for u in (0, width) for v in (-above, below)]
+        return floor(min(x for x, _ in corners) / 16), floor(min(y for _, y in corners) / 16)
+
     def _render(self, source, max_pixels):
         advance = self.advance(source.width)
         pixels = set()
@@ -960,6 +1001,10 @@ class VectorStrike:
             for stroke in self.strokes(source):
                 for start, end in zip(stroke, stroke[1:], strict=False):
                     pixels.update(_line_pixels((start[0] + across, start[1] + down), (end[0] + across, end[1] + down)))
+        floor_corner = self._cell_corner(source)
+        if floor_corner is not None:
+            low_x, low_y = floor_corner
+            pixels = {(x, y) for x, y in pixels if x >= low_x and y >= low_y}
         if not pixels:
             return Glyph((0, 0), (0, 0), b"", advance, ink_span=(0, advance), background_ink_span=(0, advance))
         left = min(x for x, _ in pixels)

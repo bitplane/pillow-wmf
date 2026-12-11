@@ -219,12 +219,7 @@ def layout_text(
         gx, gy = project(origin_x + offset, baseline + rounded(dy))
         positioned.append((gx + glyph.bearing[0], gy + glyph.bearing[1], glyph))
     strike = getattr(font, "primary", None)
-    slanted = (
-        escapement % 900
-        and hasattr(strike, "slanted_layout")
-        and getattr(strike, "oriented", None) is None
-        and not vertical_advances
-    )
+    slanted = escapement % 900 and hasattr(strike, "slanted_layout") and getattr(strike, "oriented", None) is None
     slanted_box = None
     spacing = steps = None
     pixels = []
@@ -264,8 +259,9 @@ def layout_text(
     if laid_out:
         # Each glyph lies at its 28.4 origin rounded half up to a whole pixel.
         widths = strike.design_widths(characters, glyph_indices)
+        rises = [float(value * scale * device * 16) for value in vertical_advances] if vertical_advances else None
         origins, slanted_box = strike.slanted_layout(
-            widths, escapement, alignment, device, spacing=spacing, steps=steps
+            widths, escapement, alignment, device, spacing=spacing, steps=steps, rises=rises
         )
         # Both are offsets from the reference point's 28.4 device position.
         start_x, start_y = reference if scaled else precise_origin or (x, y)
@@ -372,13 +368,17 @@ def layout_text(
         left, top, right, bottom = min(xs), min(ys), max(xs) + (run_axis == 0), max(ys) + (run_axis == 1)
         background = ((left, top), (right, top), (right, bottom), (left, bottom))
     if opaque and vertical_advances and escapement % 3600:
+        paired_cell = font.background_cell
+        if laid_out:
+            # A slanted vector run's cell is its turned 28.4 ascent and descent.
+            paired_cell = tuple(Fraction(value, 16) for value in strike.slanted_metrics(escapement, device))
         background = paired_background(
             glyphs,
             mapped_offsets[:-1],
             vertical_offsets[:-1],
             origin_x,
             baseline,
-            font.background_cell,
+            paired_cell,
             x,
             y,
             escapement,

@@ -2061,10 +2061,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         if oriented:
             if self.mapping.rtl:
                 raise UnsupportedOperation("Right-to-left vector text turned apart from its escapement")
-            if vertical_advances:
-                raise UnsupportedOperation("Paired advances for vector text turned apart from its escapement")
             layout = self._oriented_vector_text(
-                request, face, characters, glyph_indices, fixed_origin, alignment, advances
+                request, face, characters, glyph_indices, fixed_origin, alignment, advances, vertical_advances
             )
             return layout, rectangle
         if turns:
@@ -2176,7 +2174,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             layout = transformed_run(layout, font.primary.bold, 0, *origin)
         return layout
 
-    def _oriented_vector_text(self, request, face, characters, glyph_indices, fixed_origin, alignment, advances):
+    def _oriented_vector_text(
+        self, request, face, characters, glyph_indices, fixed_origin, alignment, advances, vertical_advances=()
+    ):
         """Lay out a vector run whose glyphs turn by the orientation as it advances along the escapement.
 
         Each glyph sits at a whole pixel: its 28.4 cell origin from the
@@ -2232,8 +2232,9 @@ class RasterContext(ExecutionContext[DrawingState]):
                 if glyph_indices is None and ord(characters[index]) == font.break_character:
                     added += step
                 spacing.append(Fraction(added, 4096))
+        rises = [value * scale * 16 for value in vertical_advances] if vertical_advances else None
         origins, advance = strike.oriented_origins(
-            strike.design_widths(characters, glyph_indices), alignment, spacing=spacing, steps=steps
+            strike.design_widths(characters, glyph_indices), alignment, spacing=spacing, steps=steps, rises=rises
         )
         if len(strike.oriented) > 3:
             # Laid out in logical units (or at the smaller axis's scale on an
