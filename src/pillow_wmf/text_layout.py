@@ -237,9 +237,17 @@ def layout_text(
         and not transform[2]
         and transform[0] == transform[3] > 0
     )
-    if slanted and (placement is None or scaled):
-        # Each glyph lies at its 28.4 origin rounded half up to a whole pixel.
-        widths = strike.design_widths(characters, glyph_indices)
+    # Under GM_ADVANCED a transform may slant the baseline on the device.
+    turned_baseline = (
+        placement is not None
+        and transform is not None
+        and not vertical_advances
+        and hasattr(strike, "slanted_rules")
+        and getattr(strike, "oriented", None) is None
+        and all(cosine * transform[index] - sine * transform[index + 2] for index in (0, 1))
+    )
+    laid_out = slanted and (placement is None or scaled)
+    if laid_out or (turned_baseline and strike.rules):
         device = Fraction(transform[0]) if scaled else 1
         # The pen's 28.4 steps: explicit advances, or extra after each width.
         if advances:
@@ -253,6 +261,9 @@ def layout_text(
             spacing = [
                 float((int(extra * scale * 65536) + break_step * is_break) * device) / 4096 for is_break in breaks
             ]
+    if laid_out:
+        # Each glyph lies at its 28.4 origin rounded half up to a whole pixel.
+        widths = strike.design_widths(characters, glyph_indices)
         origins, slanted_box = strike.slanted_layout(
             widths, escapement, alignment, device, spacing=spacing, steps=steps
         )
@@ -380,13 +391,21 @@ def layout_text(
         if vertical_advances
         else ((origin_x, baseline, width),)
     )
-    if slanted and strike.rules:
-        # Each rule starts from the first glyph's pixel origin on the baseline.
+    if (slanted or turned_baseline) and strike.rules:
+        # Each rule starts from the first glyph's pixel origin on the baseline,
+        # built in device pixels through the logical-to-device matrix.
         first_x, first_y = pixels[0] if pixels else project(origin_x, baseline)
-        device = transform[0] if placement is not None else 1
+        device, matrix = 1, None
+        if placement is not None:
+            device, matrix = (transform[0], None) if scaled else (1, transform)
         rules = []
         for (sx, sy), (ax, ay), (tx, ty) in strike.slanted_rules(
-            strike.design_widths(characters, glyph_indices), escapement, device, spacing=spacing, steps=steps
+            strike.design_widths(characters, glyph_indices),
+            escapement,
+            device,
+            matrix,
+            spacing=spacing,
+            steps=steps,
         ):
             px, py = first_x * 16 + sx, first_y * 16 + sy
             corners = ((px, py), (px + ax, py + ay), (px + ax + tx, py + ay + ty), (px + tx, py + ty))

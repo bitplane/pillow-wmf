@@ -46,7 +46,6 @@ the ink, which this renderer draws over a transparent background.
 
 import hashlib
 import json
-import math
 import runpy
 import sys
 from fractions import Fraction
@@ -100,16 +99,6 @@ def refusal(case):
     world = next((value for kind, value in setup if kind == "world"), (1, 0, 0, 1))
     if escapement % 900 and world[0] and world[1]:
         return "under a rotating transform"
-    # The baseline's device direction: the escapement's turn, then the world transform.
-    sine, cosine = math.sin(math.radians(escapement / 10)), math.cos(math.radians(escapement / 10))
-    baseline = (cosine * world[0] - sine * world[2], cosine * world[1] - sine * world[3])
-    slanted = all(abs(term) > 1e-9 for term in baseline)
-    kinds = {kind for kind, _ in setup}
-    stretched = "aniso" in kinds or any(abs(value[1]) != abs(value[2]) for kind, value in setup if kind == "page")
-    if slanted and (font.get("underline") or font.get("strikeout")):
-        scaled = world[0] == world[3] > 0 and not world[1] and not world[2]
-        if {"advanced", "world"} & kinds and (font.get("width") or stretched or not scaled):
-            return "along a slanted baseline under a GM_ADVANCED transform"
     return None
 
 
@@ -422,8 +411,5 @@ def test_realized_metrics(fonts):
     assert face.realize(slanted, (1, 1), advanced=(0.5, 0.0, 0.0, 0.5)).rules == (-2,)
     # On an anisotropic page the run is laid out at the smaller axis's scale.
     assert face.realize(slanted, (2, 1)).slant == (2, 1)
-    for scale, advanced in (((1, 1), (1.0, 0.0, 0.0, 2.0)), ((1, 1), (0.8, 0.6, -0.6, 0.8))):
-        with pytest.raises(UnsupportedOperation, match="slanted baseline"):
-            face.realize(slanted, scale, advanced=advanced)
     ruled = face.realize(Font(height=40, escapement=900, orientation=900, underline=1, face_name=b""), (1, 1))
     assert ruled.decorations == ((-2, 1),)

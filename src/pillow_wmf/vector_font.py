@@ -87,7 +87,12 @@ realizes a vector face as follows:
   GM_COMPATIBLE layout of a slanted run in device units: its strokes turn
   through the table sine and cosine, and the run places its glyphs, box
   and rules as GM_COMPATIBLE does, its logical scale times the
-  transform's.
+  transform's. Any other transform turns the strokes of a run off the
+  right angles through the table sine and cosine composed with it in
+  single precision. Its logical ascent and descent are each design length
+  times the single-precision length of the turned vertical mapped to the
+  device, truncated to 28.4 there and mapped back, rounded half up; they
+  place the baseline and bound the opaque box.
 * **Reflected pages.** A GM_COMPATIBLE run on a page reflected in one axis
   is drawn unreflected, its escapement and orientation negated; reflected
   in both, it is drawn as on an unreflected page.
@@ -148,14 +153,17 @@ realizes a vector face as follows:
   GM_COMPATIBLE at right angles, and otherwise one device pixel right. A turned run's
   background does not extend for bold ink. Rules are drawn as upright ones,
   through the placement, where the baseline runs along a device axis.
-  Along a slanted baseline each rule is one parallelogram along the run
-  from the first glyph's pixel origin: the rule's height above the
-  baseline turns through GDI's table sine and cosine and rounds half up to
-  whole pixels, as does its thickness (the vertical scale, twice it for
-  bold); its length is the sum of the design widths times the scale
-  vector's single-precision length through the table sine and cosine (or
-  the explicit advances), plus the spacing, turned through the
-  single-precision sine and cosine and rounded half up to 28.4.
+  Along a baseline slanted on the device, whether by the escapement or a
+  GM_ADVANCED transform, each rule is one parallelogram along the run from
+  the first glyph's pixel origin, built in device pixels: the rule's
+  height above the baseline, along the downward normal turned through
+  GDI's table sine and cosine and mapped by the page stretch or the
+  logical-to-device transform, rounds half up to whole pixels, as does its
+  thickness (the vertical scale, twice it for bold); its length is the sum
+  of the design widths times the scale vector's single-precision length
+  through the table sine and cosine (or the explicit advances), plus the
+  spacing, turned through the single-precision sine and cosine, mapped
+  the same way and rounded half up to 28.4.
 
 Refused: control characters, which GDI draws with a system fallback face;
 for an orientation apart from the escapement, the opaque background (a
@@ -164,9 +172,8 @@ than the glyph cells, whose 28.4 rounding is not modelled) and so metafile
 recording, which measures it; pages reflected horizontally and right-to-left
 layout, where GDI places each glyph a fraction of a pixel off the
 unreflected run's mirror image; and underline and strikeout when bold,
-stretched or transformed. Also refused: underline and strikeout along a
-slanted baseline under a GM_ADVANCED transform that does more than scale
-or with a requested width; a turned GM_COMPATIBLE run under a world transform; and a GM_ADVANCED run
+stretched or transformed. Also refused: a turned GM_COMPATIBLE run under a
+world transform; and a GM_ADVANCED run
 whose glyphs turn with the baseline other than by right angles under a
 transform that turns it, which GDI draws clipped and unturned. Under a transform
 that stretches, a turned GM_ADVANCED run's box and a few ink pixels can
@@ -309,23 +316,24 @@ class VectorFontFace(BitmapFontFace):
                 # Under a transform that only scales, strokes turn through the
                 # table sine and cosine as under GM_COMPATIBLE.
                 matrix = tuple(value * float(advanced[0]) for value in _orientation_matrix(escapement))
-        if (
-            oriented is None
-            and matrix is not None
-            and any(decorated)
-            and matrix[0]
-            and matrix[1]
-            and advanced
-            and (request.width or not _isotropic(advanced))
-        ):
-            raise UnsupportedOperation(
-                "Vector underline or strikeout along a slanted baseline under a GM_ADVANCED transform"
-                " other than a scale or with a width"
-            )
+            elif escapement % 900 and advanced:
+                # Otherwise the table turn composes with the transform in
+                # single precision.
+                c11, c12, c21, c22 = _orientation_matrix(escapement)
+                m11, m12, m21, m22 = (float32(value) for value in advanced)
+                matrix = (
+                    float32(c11 * m11 + c12 * m21),
+                    float32(c11 * m12 + c12 * m22),
+                    float32(c21 * m11 + c22 * m21),
+                    float32(c21 * m12 + c22 * m22),
+                )
         if codepage is None:
             codepage = SINGLE_BYTE_CHARSETS.get(self.charset, (None,))[0]
             if codepage is None and not self.symbol:
                 raise UnsupportedOperation("Vector OEM font without an OEM code page")
+        metrics = None
+        if advanced and oriented is None and not _isotropic(advanced):
+            metrics = _transformed_metrics(font, vertical, escapement, advanced)
         key = (
             vertical,
             horizontal,
@@ -360,6 +368,7 @@ class VectorFontFace(BitmapFontFace):
                 transform=advanced or None,
                 oriented=oriented,
                 slant=slant,
+                metrics=metrics,
             )
         return realized
 
@@ -423,6 +432,7 @@ class VectorStrike:
         transform=None,
         oriented=None,
         slant=None,
+        metrics=None,
     ):
         cmap = {}
         for code in range(font.first_char, font.last_char + 1):
@@ -443,6 +453,9 @@ class VectorStrike:
             decorations.append((floor(above + Fraction(1, 2)), thickness))
         height = rounded(font.pixel_height * vertical)
         ascent = floor(font.ascent * vertical + Fraction(1, 2))
+        if metrics is not None:
+            ascent, descent = metrics
+            height = ascent + descent
         above = font.ascent * vertical
         below = (font.pixel_height - font.ascent) * vertical
         return cls(
@@ -452,7 +465,7 @@ class VectorStrike:
             advance_scale,
             ascent,
             height - ascent,
-            (ceil(above), ceil(below)),
+            (ceil(above), ceil(below)) if metrics is None else metrics,
             cmap,
             break_character,
             symbol,
@@ -666,8 +679,8 @@ class VectorStrike:
         )
         return origins, box
 
-    def slanted_rules(self, widths, escapement, device=1, *, spacing=None, steps=None):
-        """Underline and strikeout of a run turned with its glyphs off the axes.
+    def slanted_rules(self, widths, escapement, device=1, matrix=None, *, spacing=None, steps=None):
+        """Underline and strikeout of a run whose baseline is slanted on the device.
 
         One 28.4 parallelogram per rule as ``(start, along, across)``, its
         start from the first glyph's pixel origin on the baseline: the rule's
@@ -679,32 +692,36 @@ class VectorStrike:
         and cosine, each axis rounded half up to 28.4. Under GM_ADVANCED the
         strike's logical lengths first scale by ``device``, the pixels per
         logical unit, so the rule is built in device pixels as under
-        GM_COMPATIBLE.
+        GM_COMPATIBLE. ``matrix`` maps the turned logical offsets to device
+        pixels: by default the page's stretch on an anisotropic GM_COMPATIBLE
+        page, and under GM_ADVANCED the world-to-device transform.
         """
         sine, cosine = _table_sincos(escapement)
+        run_sine, run_cosine = _single_sincos(escapement)
+        if matrix is None:
+            kx, ky = self._stretch()
+            matrix = (kx, 0.0, 0.0, ky)
+        m11, m12, m21, m22 = (float(value) for value in matrix)
 
         def whole(value):
             return floor(value + 0.5) * 16
 
-        kx, ky = (float(value) for value in self.slant) if self.slant is not None else (1.0, 1.0)
+        def down(length):
+            # A length along the baseline's downward normal, in whole device pixels.
+            return whole(length * (sine * m11 + cosine * m21)), whole(length * (sine * m12 + cosine * m22))
+
         thickness = float(self.vertical * device * (1 + int(self.bold)))
-        across = whole(thickness * sine * kx), whole(thickness * cosine * ky)
         if steps is not None:
             length = sum(steps)
         else:
             length = float(float32(sum(widths) * _scale_norm(float(self.horizontal * device), escapement))) * 16
         if spacing is not None:
             length += sum(spacing)
-        run_sine, run_cosine = _single_sincos(escapement)
-        along = floor(length * run_cosine * kx + 0.5), -floor(length * run_sine * ky + 0.5)
-        return tuple(
-            (
-                (whole(-float(height * device) * sine * kx), whole(-float(height * device) * cosine * ky)),
-                along,
-                across,
-            )
-            for height in self.rules
+        along = (
+            floor(length * (run_cosine * m11 - run_sine * m21) + 0.5),
+            -floor(length * (run_sine * m22 - run_cosine * m12) + 0.5),
         )
+        return tuple((down(-float(height * device)), along, down(thickness)) for height in self.rules)
 
     def oriented_rules(self, widths):
         """Underline and strikeout of a run turned apart from its escapement.
@@ -914,6 +931,23 @@ def _placement(escapement, transform):
         m12 * cosine - m22 * sine,
         m11 * sine + m21 * cosine,
         m12 * sine + m22 * cosine,
+    )
+
+
+def _transformed_metrics(font, vertical, escapement, transform):
+    """The logical ascent and descent of a run under a GM_ADVANCED transform that does more than scale.
+
+    Each design length scales by the single-precision length of the turned
+    vertical mapped to the device (through GDI's table sine and cosine),
+    truncates to 28.4 there and maps back to logical units, rounded half up.
+    """
+    sine, cosine = _table_sincos(escapement)
+    m11, m12, m21, m22 = (float32(value) for value in transform)
+    x, y = float32(m11 * sine + m21 * cosine), float32(m12 * sine + m22 * cosine)
+    norm = float32(sqrt(float32(float32(x * x) + float32(y * y))))
+    return tuple(
+        floor(int(float32(float(design * vertical) * norm) * 16) / 16 / norm + 0.5)
+        for design in (font.ascent, font.pixel_height - font.ascent)
     )
 
 
