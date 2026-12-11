@@ -196,14 +196,14 @@ than the glyph cells, whose 28.4 rounding is not modelled) and so metafile
 recording, which measures it; pages reflected horizontally and right-to-left
 layout, where GDI places each glyph a fraction of a pixel off the
 unreflected run's mirror image; and underline and strikeout on an
-anisotropic page or under a GM_ADVANCED transform other than an equal
-scale. Also refused: a turned GM_COMPATIBLE run under a
-world transform; and a GM_ADVANCED run
-whose glyphs turn with the baseline other than by right angles under a
-transform that turns it, which GDI draws clipped and unturned. Under a transform
-that stretches, a turned GM_ADVANCED run's box and a few ink pixels, and
-under one that turns, an aligned run's box, can differ by a fraction of a
-pixel. Where a scaled horizontal offset falls exactly on
+anisotropic page or under a GM_ADVANCED transform that stretches, shears
+or reflects. Also refused: paired advances along a slanted baseline with
+rules or on an anisotropic page; a turned GM_COMPATIBLE run under a
+world transform; and underline and strikeout of a GM_ADVANCED run whose
+glyphs turn with the baseline other than by right angles under a
+transform that turns it. Under a transform that stretches, a turned
+GM_ADVANCED run's box and a few ink pixels, and under one that turns, its
+box, can differ by a fraction of a pixel. Where a scaled horizontal offset falls exactly on
 a 28.4 boundary GDI sometimes places it 1/16 pixel left; that precision is
 not modelled.
 """

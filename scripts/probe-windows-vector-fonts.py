@@ -512,6 +512,24 @@ def cases():
             {"height": 640, "escapement": 300, "orientation": 300},
             ("world", (c, s, -s, c)),
         )
+    # Escapement under turning worlds that do not cancel it: styles,
+    # alignment, rules at several heights and turns.
+    for turn, escapement in ((450, 300), (-300, 300), (200, 700), (450, 1200)):
+        c, s = math.cos(math.radians(turn / 10)) / 16, math.sin(math.radians(turn / 10)) / 16
+        name = f"fine-world-turn-{turn}-escapement-{escapement}".replace("turn--", "turn-minus-")
+        fields = {"height": 640, "escapement": escapement, "orientation": escapement}
+        world = ("world", (c, s, -s, c))
+        add(f"{name}-plain", fields, world)
+        add(f"{name}-bold", {**fields, "weight": 700}, world, ("transparent", 0))
+        add(f"{name}-italic", {**fields, "italic": 1}, world, ("transparent", 0))
+        add(f"{name}-align-6", fields, world, ("align", 6))
+        for height in (640, 800, 1120):
+            add(
+                f"{name}-ruled-{height}",
+                {**fields, "height": height, "underline": 1, "strikeout": 1},
+                world,
+                ("transparent", 0),
+            )
     for label, matrix in (("stretch-2-1", (2 / 16, 0, 0, 1 / 16)), ("shear", (1 / 16, 0, 0.5 / 16, 1 / 16))):
         add(
             f"fine-world-{label}-escapement-300-ruled",

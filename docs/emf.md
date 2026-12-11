@@ -224,13 +224,14 @@ Text records play through the font collection's faces:
   and transparent runs whose glyphs turn by an orientation apart from the
   escapement: spaced, with paired advances, bold, italic, underlined or
   struck out, updating the current position, on anisotropic pages or under
-  world transforms. Such
-  runs with an opaque background, on pages reflected horizontally or laid
-  out right to left, and their rules on anisotropic pages or under a
-  transform that stretches, shears or reflects are refused, as are escapement
-  under a transform that turns the baseline and paired advances along a
-  slanted baseline with rules or on an anisotropic page. Outline-only precisions give
-  way to the same substitutes as for raster faces.
+  world transforms. Such runs with an opaque background, on pages
+  reflected horizontally or laid out right to left, and their rules on
+  anisotropic pages or under a transform that stretches, shears or
+  reflects are refused, as are the rules of runs turned by their
+  escapement under a transform that turns the baseline and paired
+  advances along a slanted baseline with rules or on an anisotropic page.
+  Outline-only precisions give way to the same substitutes as for raster
+  faces.
   `test_vector_font_layout.py` compares whole native surfaces drawn with
   the controlled faces of [`vector_font.py`](../scripts/vector_font.py),
   and the ink of turned-apart runs drawn again transparently.
