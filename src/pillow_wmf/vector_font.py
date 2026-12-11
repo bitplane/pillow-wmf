@@ -20,8 +20,11 @@ realizes a vector face as follows:
   from the vertical one in single precision, so an exact half on the design
   grid can round down.
 * **Strokes.** Each point is placed in 28.4 device units from the glyph's
-  cell origin on the baseline: the scaled design offset truncated toward
-  zero. A point is held within the glyph's cell: no further right than the
+  cell origin on the baseline: the design offset times the font
+  transform's scale times 16, in single precision, truncated toward zero.
+  The x scale applies the font's aspect in single precision, and a page
+  scale divides out of it and multiplies back in, so it can lie a unit in
+  the last place below the exact scale. A point is held within the glyph's cell: no further right than the
   start of its last pixel column, and no lower than one pixel above the
   scaled bottom of the design cell. Strokes are cosmetic lines in the text
   colour; the pen, brush and mix mode do not apply.
@@ -228,9 +231,7 @@ anisotropic page or under a GM_ADVANCED transform that stretches, shears
 or reflects. Also refused: paired advances along a slanted baseline with
 rules or on an anisotropic page; a turned GM_COMPATIBLE run under a
 world transform. Under a transform that stretches, a turned GM_ADVANCED
-run's box and a few ink pixels can differ by a fraction of a pixel. Where a scaled horizontal offset falls exactly on
-a 28.4 boundary GDI sometimes places it 1/16 pixel left; that precision is
-not modelled.
+run's box and a few ink pixels can differ by a fraction of a pixel.
 """
 
 from __future__ import annotations
@@ -321,12 +322,19 @@ class VectorFontFace(BitmapFontFace):
             advance_scale = horizontal
         elif advanced:
             horizontal = advance_scale = vertical
-        else:
+        stroke_scale = None
+        if not request.width and not advanced:
             across = height_scale(sx)
             horizontal = across * Fraction(font.vertical_resolution, font.horizontal_resolution)
             # Single precision, then one double-precision scaling by the aspect.
             single = float32(across) * font.vertical_resolution / font.horizontal_resolution
             advance_scale = Fraction(float32(single))
+            # The font transform's x scale: the aspect applied in single precision.
+            # A page scale divides out of it and multiplies back in.
+            stroke_scale = float32(float32(float32(across) * font.vertical_resolution) / font.horizontal_resolution)
+            if sx != 1:
+                page = float32(float(sx))
+                stroke_scale = float32(float32(stroke_scale / page) * page)
         bold = request.weight - self.weight > BOLD_SIMULATION
         italic = bool(request.italic) and not self.italic
         decorated = bool(request.underline), bool(request.strikeout)
@@ -423,6 +431,7 @@ class VectorFontFace(BitmapFontFace):
                 symbol=self.symbol,
                 missing_glyph=missing_glyph,
                 matrix=matrix,
+                stroke_scale=stroke_scale,
                 fractional=bool(advanced) or bool(escapement % 1800) or oriented is not None,
                 transform=advanced or None,
                 oriented=oriented,
@@ -472,6 +481,9 @@ class VectorStrike:
     # Each rule's position above the baseline in design units, as the font
     # driver reports it, underline first.
     rule_positions: tuple = ()
+    # The font transform's single-precision x scale, where it differs from
+    # the horizontal scale's.
+    stroke_scale: float | None = None
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
     @classmethod
@@ -495,6 +507,7 @@ class VectorStrike:
         oriented=None,
         slant=None,
         metrics=None,
+        stroke_scale=None,
     ):
         cmap = {}
         for code in range(font.first_char, font.last_char + 1):
@@ -542,6 +555,7 @@ class VectorStrike:
             tuple(rules),
             slant,
             _rule_positions(font, underline, strikeout),
+            stroke_scale,
         )
 
     @property
@@ -1105,11 +1119,15 @@ class VectorStrike:
         bottom = int((font.pixel_height - font.ascent) * self.vertical * 16) - 16
 
         def place(x, y):
+            # The driver scales in single precision, by the matrix entry
+            # times 16, and truncates.
+            scale = self.stroke_scale if self.stroke_scale is not None else float32(self.horizontal)
+            across, down = float32(scale * 16), float32(float32(self.vertical) * 16)
             if self.italic:
-                horizontal = int((x + (font.pixel_height - y) // 2) * self.horizontal * 16)
+                horizontal = int(float32((x + (font.pixel_height - y) // 2) * across))
             else:
-                horizontal = min(int(x * self.horizontal * 16), right)
-            return horizontal, min(int((y - font.ascent) * self.vertical * 16), bottom)
+                horizontal = min(int(float32(x * across)), right)
+            return horizontal, min(int(float32((y - font.ascent) * down)), bottom)
 
         return tuple(tuple(place(x, y) for x, y in stroke) for stroke in source.strokes)
 

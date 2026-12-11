@@ -65,9 +65,6 @@ SIZE = 640, 240
 ORIGIN, CENTRE = (16, 24), (320, 120)
 TEXT = b"AB|C \xc0Z"
 WHITE, GREY = (255, 255, 255), (192, 192, 192)
-# Where a scaled horizontal offset lands exactly on a 28.4 boundary, GDI
-# sometimes places it 1/16 pixel left; that precision is not modelled.
-UNMODELLED = {"zoom-5-4", "height-9", "fixed/zoom-5-4", "fixed/height-9"}
 # A turned GM_ADVANCED run under a stretching transform, or its aligned box
 # under a turning one: the box and some ink differ by a fraction of a pixel.
 SCALED = {
@@ -254,9 +251,7 @@ def expected(native):
 @pytest.mark.parametrize(
     "name",
     [
-        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="28.4 boundary precision"))
-        if name in UNMODELLED
-        else pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="GM_ADVANCED box and ink precision"))
+        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="GM_ADVANCED box and ink precision"))
         if name in SCALED
         else name
         for name in sorted(NATIVE["cases"])
