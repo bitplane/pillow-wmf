@@ -239,10 +239,12 @@ def layout_text(
         and not extra
         and not justification[1]
         and getattr(strike, "matrix", None) is not None
+        and strike.matrix[0]
+        and strike.matrix[1]
         and getattr(strike, "oriented", None) is None
         and hasattr(strike, "driver_advance")
     ):
-        # Without explicit advances GDI places each glyph in 28.4 from the
+        # Off the axes, without explicit advances, GDI places each glyph in 28.4 from the
         # reference point, less the font's ascent or descent vector, by the
         # sum of the font driver's 32.32 advance vectors rounded half up;
         # alignment moves every glyph back by the rounded sum (half of it
@@ -424,6 +426,14 @@ def layout_text(
         xs, ys = [px for px, _ in background], [py for _, py in background]
         left, top, right, bottom = min(xs), min(ys), max(xs) + (run_axis == 0), max(ys) + (run_axis == 1)
         background = ((left, top), (right, top), (right, bottom), (left, bottom))
+    if background and driver_steps is not None:
+        # A 28.4 parallelogram from the run's start: along the baseline to
+        # its rounded length plus the overhang, across from the ascent to
+        # the descent.
+        background = tuple(
+            (Fraction(driver_start[0] + dx, 16), Fraction(driver_start[1] + dy, 16))
+            for dx, dy in strike.driver_box(strike.design_widths(characters, glyph_indices), driver_total)
+        )
     if opaque and vertical_advances and escapement % 3600:
         paired_cell, paired_x, shift = font.background_cell, origin_x, (0, 0)
         if laid_out:
@@ -454,6 +464,19 @@ def layout_text(
         if vertical_advances
         else ((origin_x, baseline, width),)
     )
+    if driver_steps is not None and strike.rules:
+        # One parallelogram per rule from the run's start rounded to a pixel,
+        # offset by the driver's whole-pixel rule vector, along the rounded
+        # sum of the advances and across its thickness vector.
+        corner = [(value + 8) & ~15 for value in driver_start]
+        rules = []
+        for (ox, oy), (tx, ty) in strike.driver_rules():
+            px, py = corner[0] + ox, corner[1] + oy
+            ax, ay = driver_total
+            corners = ((px, py), (px + ax, py + ay), (px + ax + tx, py + ay + ty), (px + tx, py + ty))
+            rules.append(tuple((Fraction(cx, 16), Fraction(cy, 16)) for cx, cy in corners))
+        extents = () if advances else tuple(rounded(offset / scale) for offset in mapped_offsets[1:])
+        return TextLayout(tuple(positioned), background, position, tuple(rules), extents=extents)
     if (slanted or turned_baseline) and strike.rules:
         # Each rule starts from the first glyph's pixel origin on the baseline,
         # built in device pixels through the logical-to-device matrix.

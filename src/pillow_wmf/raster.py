@@ -1983,15 +1983,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         # None draws it as mapped.
         turns = None
         vector = getattr(face, "vector", False)
-        if (
-            vector
-            and self.mapping.graphics_mode == GM_ADVANCED
-            and request.escapement % 900
-            and not ((request.escapement - request.orientation) % 3600)
-        ):
-            m11, m12, _, _ = self._linear_transform()
-            if m11 and m12 and (request.underline or request.strikeout):
-                raise UnsupportedOperation("Ruled vector text turned by its escapement under a rotating transform")
         oriented = vector and (request.escapement - request.orientation) % 3600
         if vector and self.mapping.graphics_mode != GM_ADVANCED:
             if request.escapement % 3600 and self.mapping.world[:4] != IDENTITY_TRANSFORM[:4]:

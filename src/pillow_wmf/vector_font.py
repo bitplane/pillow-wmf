@@ -106,8 +106,8 @@ realizes a vector face as follows:
   times the single-precision length of the turned vertical mapped to the
   device, truncated to 28.4 there and mapped back, rounded half up; they
   place the baseline and bound the opaque box. Without explicit advances,
-  a run off the right angles or under a transform that turns places its
-  glyphs as GDI's text engine does: from the 28.4 reference point less the
+  a run whose font transform lies off the axes places its glyphs as GDI's
+  text engine does: from the 28.4 reference point less the
   font's ascent (TA_TOP) or descent (TA_BOTTOM) vector, the driver's
   height measured along the transform's image of a design unit up and
   truncated to 28.4, turned by that image's unit vector and rounded half
@@ -115,7 +115,19 @@ realizes a vector face as follows:
   preceding glyphs' advance vectors, each design width times the image of
   a design unit along x in single precision. TA_RIGHT moves every glyph
   back by the rounded sum of all of them, TA_CENTER by half of it toward
-  zero, and each position then rounds half up to a pixel. Otherwise
+  zero, and each position then rounds half up to a pixel. Its opaque box
+  is a 28.4 parallelogram from the aligned start: along the baseline's
+  unit vector from zero to the run's rounded length (the rounded sum's
+  single-precision length) plus the bold and italic overhang past the last
+  advance, and along the vertical's unit vector from the driver's ascent
+  to its descent, each term rounded half away from zero. Each rule is one
+  parallelogram from the aligned start rounded to a pixel, offset by the
+  driver's rule position and spanning its thickness (one design unit, two
+  for bold), each mapped through the image of a design unit down and
+  rounded half up to whole pixels, along the rounded sum. The driver puts
+  the underline at max(-(s // 2) - 1, (s + 1) // 2 - descent) design units
+  above the baseline, s the pixel height over 12 (at least 1), and the
+  strikeout at (ascent - internal leading + 2) // 3. Otherwise
   TA_CENTER moves the run back by half its length mapped to the device,
   truncated toward zero to 28.4, and each glyph's offset maps from the
   run's start.
@@ -210,11 +222,8 @@ unreflected run's mirror image; and underline and strikeout on an
 anisotropic page or under a GM_ADVANCED transform that stretches, shears
 or reflects. Also refused: paired advances along a slanted baseline with
 rules or on an anisotropic page; a turned GM_COMPATIBLE run under a
-world transform; underline and strikeout of a GM_ADVANCED run whose
-glyphs turn with the baseline other than by right angles under a
-transform that turns it. Under a transform that stretches, a turned
-GM_ADVANCED run's box and a few ink pixels, and under one that turns, its
-box, can differ by a fraction of a pixel. Where a scaled horizontal offset falls exactly on
+world transform. Under a transform that stretches, a turned GM_ADVANCED
+run's box and a few ink pixels can differ by a fraction of a pixel. Where a scaled horizontal offset falls exactly on
 a 28.4 boundary GDI sometimes places it 1/16 pixel left; that precision is
 not modelled.
 """
@@ -455,6 +464,9 @@ class VectorStrike:
     # The page stretch ``(x, y)`` a slanted run laid out at the smaller
     # axis's scale maps through, if any.
     slant: tuple | None = None
+    # Each rule's position above the baseline in design units, as the font
+    # driver reports it, underline first.
+    rule_positions: tuple = ()
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
     @classmethod
@@ -524,6 +536,7 @@ class VectorStrike:
             oriented,
             tuple(rules),
             slant,
+            _rule_positions(font, underline, strikeout),
         )
 
     @property
@@ -583,6 +596,68 @@ class VectorStrike:
             float32(width * float32(unit * float(self.matrix[0]))),
             float32(width * float32(unit * float(self.matrix[1]))),
         )
+
+    def driver_rules(self):
+        """Each rule's offset from the baseline and thickness as whole-pixel 28.4 vectors.
+
+        The driver maps the rule's position, and its thickness of one design
+        unit (two for bold), through the image of a design unit down, each
+        axis truncated to 28.4 and rounded half up to a pixel.
+        """
+        unit = float(self.vertical * 16)
+        down = float32(unit * float(self.matrix[2])), float32(unit * float(self.matrix[3]))
+
+        def pixels(length):
+            return tuple(16 * (((int(float32(length * axis)) >> 3) + 1) >> 1) for axis in down)
+
+        return tuple((pixels(-position), pixels(1 + int(self.bold))) for position in self.rule_positions)
+
+    def _driver_units(self):
+        """The images of a design unit along x and up, with their single-precision lengths."""
+        across, up = float(self.horizontal * 16), float(self.vertical * 16)
+        base = float32(across * float(self.matrix[0])), float32(across * float(self.matrix[1]))
+        side = float32(-up * float(self.matrix[2])), float32(-up * float(self.matrix[3]))
+        lengths = tuple(efloat_sqrt(float32(float32(x * x) + float32(y * y))) for x, y in (base, side))
+        return base, side, lengths
+
+    def driver_box(self, widths, total):
+        """The opaque box's corners as 28.4 offsets from the run's start.
+
+        Along the unit baseline from zero to the run's rounded length plus
+        the bold and italic overhang past its last advance; across the unit
+        vertical from the driver's 28.4 ascent to its descent. Each term
+        rounds half away from zero.
+        """
+        (bx, by), (sx, sy), (base_norm, side_norm) = self._driver_units()
+        base_unit = float32(bx / base_norm), float32(by / base_norm)
+        side_unit = float32(sx / side_norm), float32(sy / side_norm)
+        font = self.font
+        bold = 0
+        if self.bold:
+            bold = (int(base_norm) + 8) & ~15
+            bold = 16 if bold < 24 else bold
+        italic = (8 - int(float32(float32((font.pixel_height + 1) * base_norm) * -0.5))) & ~15 if self.italic else 0
+        steps = [int(float32(width * base_norm)) for width in widths]
+        pen, low, high = 0, 0, 0
+        for step in steps:
+            low, high = min(low, pen), max(high, pen + step + bold + italic)
+            pen += step
+        low = min(low, pen)
+        length = efloat_sqrt(
+            float32(float32(float32(total[1] * 0.0625) ** 2) + float32(float32(total[0] * 0.0625) ** 2))
+        )
+        right = _round_away(float32(length * 16)) + max(high - pen, 0)
+        ascent = int(float32(font.ascent * side_norm))
+        descent = -int(float32((font.pixel_height - font.ascent) * side_norm))
+
+        def turned(length, unit):
+            return _round_away(float32(length * unit[0])), _round_away(float32(length * unit[1]))
+
+        corners = []
+        for height, along in ((ascent, low), (ascent, right), (descent, right), (descent, low)):
+            (hx, hy), (ax, ay) = turned(height, side_unit), turned(along, base_unit)
+            corners.append((hx + ax, hy + ay))
+        return tuple(corners)
 
     def driver_drop(self, vertical):
         """The 28.4 vector GDI subtracts from the reference point for TA_TOP (0) or TA_BOTTOM (8).
@@ -1145,6 +1220,18 @@ def _isotropic(transform):
     """Whether a world-and-page transform only scales, equally and unreflected."""
     m11, m12, m21, m22 = transform
     return not m12 and not m21 and m11 == m22 and m11 > 0
+
+
+def _rule_positions(font, underline, strikeout):
+    """The driver's underline and strikeout positions above the baseline, in design units."""
+    size = font.pixel_height // 12 if font.pixel_height > 12 else 1
+    descent = font.pixel_height - font.ascent
+    positions = []
+    if underline:
+        positions.append(max(-(size // 2) - 1, (size + 1) // 2 - descent))
+    if strikeout:
+        positions.append((font.ascent - font.internal_leading + 2) // 3)
+    return tuple(positions)
 
 
 def _round_away(value):
