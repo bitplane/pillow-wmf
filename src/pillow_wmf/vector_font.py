@@ -67,9 +67,13 @@ realizes a vector face as follows:
   TA_CENTER move the run back along the escapement by it or by half of it.
   The opaque box spans the turned ascent and descent across the run and
   the extent along it. On an anisotropic page the run is laid out so at
-  the smaller axis's scale, with unturned ascent and descent, and its
-  origins and strokes stretch through the page; its rules' whole-pixel
-  terms round after the stretch. Each stroke coordinate sums its
+  the smaller axis's scale, and its pen and strokes stretch through the
+  page before rounding. The extent is the length of the stretched pen's
+  end; the ascent and descent are the design lengths times the
+  single-precision length of the page-stretched turned vertical,
+  truncated to 28.4. Each length splits onto the axes through the unit
+  vector of the stretched baseline or vertical, rounded half away from
+  zero. Its rules' whole-pixel terms round after the stretch. Each stroke coordinate sums its
   matrix terms, each truncated toward zero in 28.4. Only a matrix that keeps
   the axes holds points within the placed cell, as upright text does.
 * **GM_ADVANCED.** The run is laid out in logical units: the requested
@@ -154,8 +158,6 @@ realizes a vector face as follows:
   single-precision sine and cosine and rounded half up to 28.4.
 
 Refused: control characters, which GDI draws with a system fallback face;
-the opaque box of a slanted run on an anisotropic page, which rounds in
-device space in a way not modelled;
 for an orientation apart from the escapement, the opaque background (a
 parallelogram along the orientation, a quarter pixel longer at each end
 than the glyph cells, whose 28.4 rounding is not modelled) and so metafile
@@ -578,13 +580,18 @@ class VectorStrike:
 
         Each is the design length times the single-precision length of the
         vertical scale vector through GDI's table sine and cosine, truncated:
-        what TEXTMETRIC reports in logical units on a 1/16 pixel page. Under
+        what TEXTMETRIC reports in logical units on a 1/16 pixel page. On an
+        anisotropic page the vector is first stretched by the page, so the
+        lengths lie along the turned vertical in device space. Under
         GM_ADVANCED the strike's logical scale first scales by ``device``,
         the pixels per logical unit.
         """
         font = self.font
-        norm = 1 if self.slant is not None else _scale_norm(float(self.vertical * device), escapement)
+        norm = _scale_norm(float(self.vertical * device), escapement, self._stretch())
         return tuple(int(float32(design * norm) * 16) for design in (font.ascent, font.pixel_height - font.ascent))
+
+    def _stretch(self):
+        return tuple(float(value) for value in self.slant) if self.slant is not None else (1.0, 1.0)
 
     def slanted_layout(self, widths, escapement, alignment, device=1, *, spacing=None, steps=None):
         """Glyph origins and the box of a GM_COMPATIBLE run turned off the axes.
@@ -594,7 +601,12 @@ class VectorStrike:
         The baseline lies the turned ascent below the reference point for
         TA_TOP (the turned descent above it for TA_BOTTOM), through the
         escapement's single sine and cosine, each axis rounded half away from
-        zero. Each origin adds the pen, the exact sum of the preceding scaled
+        zero. On an anisotropic page the run is laid out at the smaller scale,
+        the pen stretched by the page before rounding, and the extent, ascent
+        and descent measured in device space; each splits onto the axes
+        through the unit vector of the page-stretched baseline (single sine
+        and cosine) or vertical (table sine and cosine), rounded half away
+        from zero. Each origin adds the pen, the exact sum of the preceding scaled
         widths, through the table sine and cosine, rounded the same way. The
         run's extent is the length of the pen's end vector, rounded to a
         whole 28.4 unit; TA_RIGHT moves everything back along the escapement
@@ -607,12 +619,25 @@ class VectorStrike:
         ascent, descent = self.slanted_metrics(escapement, device)
         sine, cosine = _single_sincos(escapement)
         table_sine, table_cosine = _table_sincos(escapement)
+        kx, ky = self._stretch()
+        if self.slant is None:
+            across_unit, along_unit = (sine, cosine), (cosine, -sine)
+        else:
+            # Lengths split onto the axes through the unit vectors of the
+            # page-stretched vertical and baseline.
+            norm = hypot(table_sine * kx, table_cosine * ky)
+            across_unit = table_sine * kx / norm, table_cosine * ky / norm
+            norm = hypot(cosine * kx, sine * ky)
+            along_unit = cosine * kx / norm, -sine * ky / norm
 
         def across(length):
-            return _round_away(length * sine), _round_away(length * cosine)
+            return _round_away(length * across_unit[0]), _round_away(length * across_unit[1])
 
-        def along(length, sine, cosine):
-            return _round_away(length * cosine), _round_away(-length * sine)
+        def along(length):
+            return _round_away(length * along_unit[0]), _round_away(length * along_unit[1])
+
+        def turn(pen):
+            return _round_away(pen * table_cosine * kx), _round_away(-pen * table_sine * ky)
 
         up, down = across(ascent), across(descent)
         vertical = 24 if alignment & 24 == 24 else alignment & 8
@@ -620,16 +645,16 @@ class VectorStrike:
         scale = float(self.horizontal * device) * 16
         pens, pen, reach = [], 0.0, 0.0
         for index, width in enumerate(widths):
-            pens.append(along(pen, table_sine, table_cosine))
+            pens.append(turn(pen))
             pen += steps[index] if steps is not None else width * scale
             reach = max(reach, pen)
             if spacing is not None:
                 pen += spacing[index]
-        extent = _round_away(hypot(*along(max(pen, reach), table_sine, table_cosine)))
+        extent = _round_away(hypot(*turn(max(pen, reach))))
         horizontal = 6 if alignment & 6 == 6 else alignment & 2
-        back_x, back_y = along(-{0: 0, 2: extent, 6: extent / 2}[horizontal], sine, cosine)
+        back_x, back_y = along(-{0: 0, 2: extent, 6: extent / 2}[horizontal])
         origins = tuple((back_x + lift[0] + dx, back_y + lift[1] + dy) for dx, dy in pens)
-        run = along(extent + self.background_overhang[1] * 16, sine, cosine)
+        run = along(extent + self.background_overhang[1] * 16)
         top = {0: (0, 0), 8: (-up[0] - down[0], -up[1] - down[1]), 24: (-up[0], -up[1])}[vertical]
         top = top[0] + back_x, top[1] + back_y
         height = up[0] + down[0], up[1] + down[1]
@@ -903,10 +928,13 @@ def _round_away(value):
     return int(floor(abs(value) + 0.5)) * (1 if value >= 0 else -1)
 
 
-def _scale_norm(scale, escapement):
-    """The single-precision length of a scale vector through GDI's table sine and cosine."""
+def _scale_norm(scale, escapement, stretch=(1, 1)):
+    """The single-precision length of a scale vector through GDI's table sine and cosine.
+
+    ``stretch`` scales the vector's x and y on an anisotropic page.
+    """
     sine, cosine = _table_sincos(escapement)
-    across, along = float32(scale * cosine), float32(scale * sine)
+    across, along = float32(scale * cosine * stretch[1]), float32(scale * sine * stretch[0])
     return float32(sqrt(float32(float32(across * across) + float32(along * along))))
 
 

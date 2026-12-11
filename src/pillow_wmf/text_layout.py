@@ -6,7 +6,7 @@ from math import ceil, floor
 
 from .dbcs import collapse_advances
 from .font import Glyph
-from .gdi import InvalidOperation, UnsupportedOperation
+from .gdi import InvalidOperation
 from .mapping import fixed, rounded
 from .numeric import float32
 from .text_encoding import decode_single_byte
@@ -256,14 +256,6 @@ def layout_text(
         origins, slanted_box = strike.slanted_layout(
             widths, escapement, alignment, device, spacing=spacing, steps=steps
         )
-        slant = getattr(strike, "slant", None)
-        if slant is not None:
-            if opaque:
-                # Its stretched box rounds in device space in a way not modelled.
-                raise UnsupportedOperation("Opaque vector text turned off the axes on an anisotropic page")
-            # Laid out at the smaller axis's scale, then stretched through the page.
-            origins = [(dx * slant[0], dy * slant[1]) for dx, dy in origins]
-            slanted_box = [(dx * slant[0], dy * slant[1]) for dx, dy in slanted_box]
         # Both are offsets from the reference point's 28.4 device position.
         start_x, start_y = reference if scaled else precise_origin or (x, y)
         pixels = [(floor(start_x + Fraction(dx + 8, 16)), floor(start_y + Fraction(dy + 8, 16))) for dx, dy in origins]

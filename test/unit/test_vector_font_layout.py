@@ -106,13 +106,6 @@ def refusal(case):
     slanted = all(abs(term) > 1e-9 for term in baseline)
     kinds = {kind for kind, _ in setup}
     stretched = "aniso" in kinds or any(abs(value[1]) != abs(value[2]) for kind, value in setup if kind == "page")
-    if (
-        escapement % 900
-        and stretched
-        and not {"advanced", "world"} & kinds
-        and not any(kind == "transparent" for kind, _ in setup)
-    ):
-        return "Opaque vector text turned off the axes on an anisotropic page"
     if slanted and (font.get("underline") or font.get("strikeout")):
         scaled = world[0] == world[3] > 0 and not world[1] and not world[2]
         if {"advanced", "world"} & kinds and (font.get("width") or stretched or not scaled):
