@@ -821,6 +821,9 @@ class Recorder(TraceContext):
         shadow = RasterContext(1, 1, trace_calls=False, fonts=self.fonts)
         shadow.mapping = deepcopy(state.mapping)
         shadow.mapping.graphics_mode = state.graphics_mode
+        if state.layout & 1:
+            # Text records the box it covers on the mirrored reference device.
+            shadow.mapping.set_layout(state.layout & 9)
         if state.font is not None and state.font.request is not None:
             shadow.select_object(shadow.create_font(state.font.request))
         shadow.set_text_alignment(state.text_alignment)
@@ -885,13 +888,6 @@ class Recorder(TraceContext):
                 self._draw(state, bounds)
             return
         shadow = self._text_shadow(state)
-        if state.layout & 1:
-            request = shadow._current_font()
-            face = shadow.fonts.resolve(request)
-            if getattr(face, "vector", False) and (request.escapement - request.orientation) % 3600:
-                # GDI records such a run through the language pack, with
-                # bounds unlike the run's box.
-                raise UnsupportedOperation("Recording right-to-left vector text turned apart from its escapement")
         units, measured, box, position, fixed_position = shadow.measure_text(a)
         if isinstance(content, EncodedText) and advances:
             advances = shadow_advances = advances  # noqa: F841 - byte-indexed advances map per character below.

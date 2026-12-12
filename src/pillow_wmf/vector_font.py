@@ -290,11 +290,14 @@ in the glyphs' frame, without bold). Under TA_UPDATECP the run starts
 at the logical current position and leaves it moved by the end vector
 (back for TA_RIGHT, not at all for TA_CENTER).
 
+A recording DC on a right-to-left layout reports a run's box as it lies
+on the reference device mirrored about that device's width.
+
 Refused: control characters and other complex characters, which GDI
 draws with a system fallback face or shapes; recording a run turned
-apart from its escapement on a right-to-left DC, whose bounds GDI
-reports unlike its box; and, for a run drawn in parts, a transform or an
-anisotropic page. Reordered runs with explicit advances are refused in
+apart from its escapement that the language pack draws on a
+right-to-left DC, whose bounds GDI reports unlike its box; and, for a
+run drawn in parts, a transform or an anisotropic page. Reordered runs with explicit advances are refused in
 faces other than vector ones.
 """
 

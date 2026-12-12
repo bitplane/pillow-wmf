@@ -2100,6 +2100,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             decoded = self.fonts.decode_run(request, face, data) if glyph_indices is None else None
         characters = decoded.text if decoded is not None else None
         language_pack, reversed_reading = self._language_pack(options, characters)
+        if oriented and language_pack and self._measuring and self.mapping.rtl:
+            # GDI reports bounds unlike the run's box for such a run.
+            raise UnsupportedOperation("Recording right-to-left vector text the language pack draws turned")
         if oriented:
             for character in characters or ():
                 flag = language_flags(character)
