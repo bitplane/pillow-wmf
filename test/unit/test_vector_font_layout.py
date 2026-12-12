@@ -81,11 +81,7 @@ WHITE, GREY = (255, 255, 255), (192, 192, 192)
 
 def refusal(case):
     """The refusal this renderer gives a native run, or None."""
-    font, setup = case["font"], case["setup"]
-    oriented = (font.get("escapement", 0) - font.get("orientation", 0)) % 3600
-    kinds = {kind for kind, _ in setup}
-    if oriented and {"rtl", "record"} <= kinds and not kinds & {"extra", "glyphs"}:
-        return "Recording right-to-left vector text the language pack draws turned"
+    setup = case["setup"]
     if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
         return "Control characters"
     return None

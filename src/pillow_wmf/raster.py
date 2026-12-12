@@ -6,6 +6,7 @@ import math
 import unicodedata
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from itertools import accumulate
 
 from .bidi import right_to_left_runs
 from .binary import FormatError, ResourceLimitError
@@ -321,6 +322,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._default_palette: LogicalPalette | None = self._state.palette
         self._font_xform = None
         self._measuring = False  # Set while a recording DC measures text.
+        self._measured_background = OPAQUE  # The background mode of the text it measures.
 
     @property
     def image(self):
@@ -2028,6 +2030,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         # None draws it as mapped.
         turns = None
         vector = getattr(face, "vector", False)
+        unreflected = request
         oriented = vector and (request.escapement - request.orientation) % 3600
         if vector and self._vector_transform() == (None, False):
             if oriented and sx < 0:
@@ -2100,9 +2103,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             decoded = self.fonts.decode_run(request, face, data) if glyph_indices is None else None
         characters = decoded.text if decoded is not None else None
         language_pack, reversed_reading = self._language_pack(options, characters)
-        if oriented and language_pack and self._measuring and self.mapping.rtl:
-            # GDI reports bounds unlike the run's box for such a run.
-            raise UnsupportedOperation("Recording right-to-left vector text the language pack draws turned")
         if oriented:
             for character in characters or ():
                 flag = language_flags(character)
@@ -2112,6 +2112,19 @@ class RasterContext(ExecutionContext[DrawingState]):
                         "Complex-script characters in vector text turned apart from its escapement"
                     )
             explicit = bool(advances)
+            if language_pack and self._measuring:
+                layout = self._recorded_language_pack_text(
+                    request,
+                    unreflected,
+                    face,
+                    characters,
+                    reversed_reading,
+                    logical_origin,
+                    fixed_origin,
+                    alignment,
+                    advances,
+                )
+                return layout, rectangle
             if language_pack and not advances:
                 # The language pack measures the run as GetTextExtentExPoint
                 # does (break extra included) and draws it with the
@@ -2121,8 +2134,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 )
                 advances = tuple(b - a for a, b in zip((0, *measured.extents), measured.extents, strict=False))
         runs = None
-        reordered = False
-        if reversed_reading:
+        # A recording DC records the run in its logical order.
+        if reversed_reading and not self._measuring:
             runs = right_to_left_runs(characters)
             order = [index for _, run in runs for index in run]
             if order != sorted(order):
@@ -2134,25 +2147,26 @@ class RasterContext(ExecutionContext[DrawingState]):
                 advances = tuple(advances[index] for index in order) if advances else advances
                 position = {logical: visual for visual, logical in enumerate(order)}
                 runs = [(backward, [position[index] for index in run]) for backward, run in runs]
-                reordered = True
         if oriented and language_pack and runs is not None and len(runs) > 1:
             layout = self._multi_part_vector_text(
                 request, face, characters, runs, logical_origin, fixed_origin, alignment, advances, explicit
             )
             return layout, rectangle
-        if reordered and (advances and not oriented or oriented and language_pack):
-            # A lone part, drawn in one call under the run's own alignment,
-            # or an upright run whose parts line up along its baseline.
+        backward = runs is not None and any(reverse for reverse, _ in runs)
+        if backward and (advances and not oriented or oriented and language_pack):
+            # Glyphs read right to left in a lone part, drawn in one call
+            # under the run's own alignment, or in an upright run whose parts
+            # line up along its baseline.
             if not vector:
                 raise UnsupportedOperation("Right-to-left reading with explicit advances")
             font_widths = self._vector_character_widths(request, face, characters)
             if oriented and not explicit:
                 advances = tuple(font_widths)
-            backward = [False] * len(characters)
+            leftward = [False] * len(characters)
             for reverse, run in runs:
                 for index in run:
-                    backward[index] = reverse
-            lead, steps = _reading_steps(advances, font_widths, backward)
+                    leftward[index] = reverse
+            lead, steps = _reading_steps(advances, font_widths, leftward)
             advances = tuple(steps)
             if lead:
                 characters = " " + characters
@@ -2384,6 +2398,87 @@ class RasterContext(ExecutionContext[DrawingState]):
             size=size,
         )
 
+    def _language_pack_width(self, request, face, characters, runs, advances, explicit, vertical):
+        """The width W of a turned run the language pack draws, and each glyph's advance.
+
+        Explicit advances fit each part to them, and W is their sum.
+        Otherwise the language pack advances glyphs that read right to left
+        by their character widths, others by the measured advances, and W
+        sums the right-to-left parts' advances and, for each other part,
+        the width GetTextExtentExPoint reports for it alone.
+        """
+        widths = list(advances) or [0] * len(characters)
+        if explicit:
+            return sum(advances), widths
+        font_widths = self._vector_character_widths(request, face, characters)
+        total = 0
+        for backward, run in runs:
+            if backward:
+                for index in run:
+                    widths[index] = font_widths[index]
+                total += sum(font_widths[index] for index in run)
+            else:
+                alone = self._oriented_vector_text(
+                    request,
+                    face,
+                    "".join(characters[index] for index in run),
+                    None,
+                    self.mapping.fixed_point(0, 0),
+                    vertical,
+                    (),
+                )
+                total += alone.size[0]
+        return total, widths
+
+    def _recorded_language_pack_text(
+        self, request, unreflected, face, characters, reversed_reading, origin, fixed_origin, alignment, advances
+    ):
+        """What a recording DC reports for a turned run the language pack draws.
+
+        The metafile DC accumulates bounds only from the language pack's
+        space of the run's width W: its cell at the reference point. On a
+        mirrored DC the cell is laid out as on an unmirrored one, back from
+        the reference point by the end vector of W and one pixel along x,
+        and its box reflected across the reference device; the advances
+        recorded there are the language pack's, glyphs read right to left
+        taking their character widths.
+        """
+        sx, sy = self.mapping.linear_scale
+        if self._vector_transform() != (None, False) or abs(sx) != abs(sy):
+            raise UnsupportedOperation("Vector text in parts on a transformed or anisotropic page")
+        # A mirrored DC holds TA_LEFT as TA_RIGHT.
+        horizontal = alignment & 6 ^ (2 if self.mapping.rtl else 0)
+        if horizontal or alignment & TA_UPDATECP or self._measured_background != OPAQUE:
+            raise UnsupportedOperation(
+                "Recording turned vector text the language pack draws aligned, transparent or moving the position"
+            )
+        layout = self._oriented_vector_text(request, face, characters, None, fixed_origin, alignment, advances)
+        runs = right_to_left_runs(characters) if reversed_reading else [(False, list(range(len(characters))))]
+        vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
+        explicit = bool(advances)
+        measured = advances or tuple(b - a for a, b in zip((0, *layout.extents), layout.extents, strict=False))
+        total, widths = self._language_pack_width(request, face, characters, runs, measured, explicit, vertical)
+        if self.mapping.rtl and not explicit:
+            # GetTextExtentExPoint measures through the language pack on a
+            # mirrored DC: glyphs read right to left by their character widths.
+            layout = replace(layout, extents=tuple(accumulate(widths)))
+        if not self.mapping.rtl:
+            space = self._oriented_vector_text(request, face, " ", None, fixed_origin, vertical, (total,))
+            return replace(layout, background=space.background)
+        mapping = self.mapping
+        self.mapping = replace(mapping, layout=0)
+        try:
+            end = self._oriented_vector_text(
+                unreflected, face, " ", None, (0, 0), vertical | TA_UPDATECP, (total,)
+            ).fixed_position
+            x, y = self.mapping.fixed_point(*origin)
+            start = (x - end[0] + 16, y - end[1])
+            space = self._oriented_vector_text(unreflected, face, " ", None, start, vertical, (total,))
+        finally:
+            self.mapping = mapping
+        width = mapping.surface_width
+        return replace(layout, background=tuple((width - x, y) for x, y in space.background))
+
     def _multi_part_vector_text(
         self, request, face, characters, runs, origin, fixed_origin, alignment, advances, explicit
     ):
@@ -2401,33 +2496,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         sx, sy = self.mapping.linear_scale
         if self._vector_transform() != (None, False) or abs(sx) != abs(sy):
             raise UnsupportedOperation("Vector text in parts on a transformed or anisotropic page")
-        # Explicit advances fit each part to them, and W is their sum.
-        # Otherwise the language pack advances glyphs that read right to
-        # left by their character widths, others by the measured advances,
-        # and W sums the right-to-left parts' advances and, for each other
-        # part, the width GetTextExtentExPoint reports for it alone.
-        widths = list(advances)
         vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
-        font_widths = None if explicit else self._vector_character_widths(request, face, characters)
-        total = sum(advances) if explicit else 0
-        for backward, run in runs:
-            if explicit:
-                continue
-            if backward:
-                for index in run:
-                    widths[index] = font_widths[index]
-                total += sum(font_widths[index] for index in run)
-            else:
-                alone = self._oriented_vector_text(
-                    request,
-                    face,
-                    "".join(characters[index] for index in run),
-                    None,
-                    self.mapping.fixed_point(0, 0),
-                    vertical,
-                    (),
-                )
-                total += alone.size[0]
+        total, widths = self._language_pack_width(request, face, characters, runs, advances, explicit, vertical)
         if total <= 0:
             raise UnsupportedOperation("Vector text in parts without a positive width")
         measured = self._oriented_vector_text(
@@ -2787,6 +2857,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         mode = self._state.background_mode
         self._state.background_mode = OPAQUE  # The covered box is the opaque cell.
         self._measuring = True
+        self._measured_background = mode
         try:
             layout, _ = self._prepare_text(args)
         finally:
