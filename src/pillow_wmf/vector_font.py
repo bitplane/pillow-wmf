@@ -272,10 +272,11 @@ Where mirroring and reading order differ, the language pack lays the run
 out as a right-to-left paragraph (``bidi.right_to_left_runs``):
 trailing and enclosed neutrals take the paragraph's direction and the
 run is reordered. A turned run that splits into several levels is drawn
-in parts. The language pack measures the run's end vector as the
-current position a space of the run's width W leaves from the logical
-origin, floored, and draws each part transparently from the start by
-MulDiv(offset, end, W). Without explicit advances, glyphs read right to
+in parts. The language pack draws a space of the run's width W under
+the run's alignment, which paints the background and carries the rules,
+measures the run's end vector as the current position that space leaves
+from the logical origin, floored, and draws each part transparently
+from the start by MulDiv(offset, end, W). Without explicit advances, glyphs read right to
 left advance by their character widths and others by the measured
 advances; W sums those right-to-left advances and, for each other part,
 the width GetTextExtentExPoint reports for it alone (the span of its
@@ -289,7 +290,7 @@ Refused: control characters and other complex characters, which GDI
 draws with a system fallback face or shapes; recording a run turned
 apart from its escapement on a right-to-left DC, whose bounds GDI
 reports unlike its box; and, for a run drawn in parts, a transform, an
-anisotropic page, rules, and TA_UPDATECP on a mirrored DC. A reordered
+anisotropic page, and TA_UPDATECP on a mirrored DC. A reordered
 run with explicit advances is refused unless it is drawn in parts.
 """
 

@@ -2355,8 +2355,9 @@ class RasterContext(ExecutionContext[DrawingState]):
     ):
         """Lay out a turned vector run that the language pack draws in parts, one per bidirectional level.
 
-        The language pack paints the background as a space whose advance
-        is the run's total width W, under the run's alignment. It measures
+        The language pack draws a space whose advance is the run's total
+        width W, under the run's alignment: it paints the background and
+        carries the run's rules. It measures
         the run's end vector as the current position that space leaves from
         the logical origin, then draws each part transparently from the
         start by MulDiv(offset, end, W), where offset is the advance of the
@@ -2368,8 +2369,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             raise UnsupportedOperation("Vector text in parts on a transformed or anisotropic page")
         if alignment & TA_UPDATECP and self.mapping.rtl:
             raise UnsupportedOperation("Vector text in parts moving the current position on a mirrored DC")
-        if request.underline or request.strikeout:
-            raise UnsupportedOperation("Ruled vector text in parts")
         # Explicit advances fit each part to them, and W is their sum.
         # Otherwise the language pack advances glyphs that read right to
         # left by their character widths, others by the measured advances,
@@ -2409,11 +2408,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             start_x, start_y = start_x - end_x, start_y - end_y
         elif alignment & 6 == 6:
             start_x, start_y = start_x - int(end_x / 2), start_y - int(end_y / 2)
-        background = None
-        if self._state.background_mode == OPAQUE:
-            background = self._oriented_vector_text(
-                request, face, " ", None, fixed_origin, alignment, (total,)
-            ).background
+        # The space under the run carries its background and its rules.
+        space = self._oriented_vector_text(request, face, " ", None, fixed_origin, alignment, (total,))
+        background, decorations = space.background, space.decorations
         mode, self._state.background_mode = self._state.background_mode, TRANSPARENT
         glyphs, offset = [], 0
         try:
@@ -2441,6 +2438,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                     tuple(steps),
                 )
                 glyphs += part.glyphs
+                decorations += part.decorations
                 offset += sum(widths[index] for index in run)
         finally:
             self._state.background_mode = mode
@@ -2450,7 +2448,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             # the run from where the run starts; a centred run leaves it.
             sign = {0: 1, 2: -1}.get(alignment & 6, 0)
             position = (origin[0] + sign * end_x, origin[1] + sign * end_y)
-        return TextLayout(tuple(glyphs), background, position=position)
+        return TextLayout(tuple(glyphs), background, position=position, decorations=decorations)
 
     def _vector_character_widths(self, request, face, characters):
         """Each character's logical width, as GetCharWidth reports it: the upright advance over the page scale."""
