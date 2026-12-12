@@ -2073,16 +2073,19 @@ class RasterContext(ExecutionContext[DrawingState]):
         characters = decoded.text if decoded is not None else None
         if oriented:
             if self.mapping.rtl:
-                text_state = self._state.text_state
-                if advances or text_state.character_extra or text_state.justification[1]:
-                    raise UnsupportedOperation("Right-to-left vector text turned apart from its escapement, spaced")
-                # A mirrored DC draws text through the language pack, which
-                # measures the run as GetTextExtentExPoint does and draws it
-                # with the differences of those extents as explicit advances.
-                measured = self._oriented_vector_text(
-                    request, face, characters, glyph_indices, fixed_origin, alignment, advances
-                )
-                advances = tuple(b - a for a, b in zip((0, *measured.extents), measured.extents, strict=False))
+                if self._state.text_state.character_extra:
+                    raise UnsupportedOperation(
+                        "Right-to-left vector text turned apart from its escapement, with character extra"
+                    )
+                if not advances:
+                    # A mirrored DC draws text through the language pack,
+                    # which measures the run as GetTextExtentExPoint does
+                    # (break extra included) and draws it with the
+                    # differences of those extents as explicit advances.
+                    measured = self._oriented_vector_text(
+                        request, face, characters, glyph_indices, fixed_origin, alignment, advances
+                    )
+                    advances = tuple(b - a for a, b in zip((0, *measured.extents), measured.extents, strict=False))
             layout = self._oriented_vector_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, vertical_advances
             )

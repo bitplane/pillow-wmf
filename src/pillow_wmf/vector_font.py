@@ -256,15 +256,17 @@ counts as one even where its box lies square on the device.
 
 On a right-to-left (mirrored) DC, GDI draws a run turned apart from its
 escapement through the language pack: it measures the run as
-GetTextExtentExPoint does, and draws it on the mirrored page with the
-differences of those prefix extents as explicit advances. The rounding of
-those whole logical advances moves glyphs and box edges by fractions of a
-pixel from where the run's own pen would put them.
+GetTextExtentExPoint does, break extra included, and draws it on the
+mirrored page with the differences of those prefix extents as explicit
+advances (explicit advances given to the call pass through). The
+rounding of those whole logical advances moves glyphs and box edges by
+fractions of a pixel from where the run's own pen would put them.
 
-Refused: control characters, which GDI draws with a system fallback face;
-on a right-to-left DC, a run turned apart from its escapement with
-explicit advances, character extra or break extra, whose treatment by the
-language pack is unverified.
+Refused: control characters, which GDI draws with a system fallback face.
+On a right-to-left DC, a run turned apart from its escapement with
+character extra, which GDI places a fraction of a pixel off the measured
+advances; and recording such a run, whose bounds GDI reports unlike its
+box.
 """
 
 from __future__ import annotations

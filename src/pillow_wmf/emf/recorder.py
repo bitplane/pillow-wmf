@@ -370,6 +370,8 @@ class _State:
     justification: tuple[int, int] = (0, 0)
     # (logical position, 28.4 device position) after current-position text.
     text_position: tuple | None = None
+    # The DC layout (SetLayout); the recorder does not mirror its mapping.
+    layout: int = 0
     saved: list = field(default_factory=list)
 
 
@@ -598,6 +600,8 @@ class Recorder(TraceContext):
                 state.background_mode = a["mode"]
             elif name == "set_text_alignment":
                 state.text_alignment = a["alignment"]
+            elif name == "set_layout":
+                state.layout = a["layout"]
             if name == "save_dc":
                 state.saved.append({key: deepcopy(getattr(state, key)) for key in _SAVED})
             elif name == "restore_dc":
@@ -881,6 +885,13 @@ class Recorder(TraceContext):
                 self._draw(state, bounds)
             return
         shadow = self._text_shadow(state)
+        if state.layout & 1:
+            request = shadow._current_font()
+            face = shadow.fonts.resolve(request)
+            if getattr(face, "vector", False) and (request.escapement - request.orientation) % 3600:
+                # GDI records such a run through the language pack, with
+                # bounds unlike the run's box.
+                raise UnsupportedOperation("Recording right-to-left vector text turned apart from its escapement")
         units, measured, box, position, fixed_position = shadow.measure_text(a)
         if isinstance(content, EncodedText) and advances:
             advances = shadow_advances = advances  # noqa: F841 - byte-indexed advances map per character below.
@@ -1913,6 +1924,7 @@ _SAVED = (
     "character_extra",
     "justification",
     "text_position",
+    "layout",
 )
 
 _SIMPLE = {

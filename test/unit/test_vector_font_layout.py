@@ -81,7 +81,13 @@ WHITE, GREY = (255, 255, 255), (192, 192, 192)
 
 def refusal(case):
     """The refusal this renderer gives a native run, or None."""
-    setup = case["setup"]
+    font, setup = case["font"], case["setup"]
+    oriented = (font.get("escapement", 0) - font.get("orientation", 0)) % 3600
+    kinds = {kind for kind, _ in setup}
+    if oriented and {"rtl", "record"} <= kinds:
+        return "Recording right-to-left vector text turned apart from its escapement"
+    if oriented and {"rtl", "extra"} <= kinds:
+        return "Right-to-left vector text turned apart from its escapement, with character extra"
     if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
         return "Control characters"
     return None
@@ -286,6 +292,11 @@ UNEXPLAINED_RECORDINGS = {"record-fine-escapement-300-orientation-750"}
 def test_recording_matches_native(fonts, name):
     """A metafile DC records the run's bounds, advances and current position as native GDI does."""
     case = NATIVE["recordings"][name]
+    reason = refusal(case)
+    if reason:
+        with pytest.raises(UnsupportedOperation, match=reason):
+            play(fonts, case, Recorder(fonts=fonts))
+        return
     recorder = play(fonts, case, Recorder(fonts=fonts))
     header, records = recorded(recorder.to_bytes())
     assert records == case["records"]
@@ -320,18 +331,6 @@ def test_a_module_may_hold_one_vector_font_per_face(script):
         BitmapFontFace.from_bytes(script["fon_bytes"](fonts))
     (face, italic) = BitmapFontFace.from_bytes(script["fon_bytes"]([fonts[0], script["vector_fnt_bytes"](italic=True)]))
     assert isinstance(face, VectorFontFace) and isinstance(italic, VectorFontFace) and italic.italic
-
-
-@pytest.mark.parametrize("spacing", [("extra", 2), ("justify", (20, 1)), ("advances", (40,) * 7)])
-def test_spaced_right_to_left_runs_turned_apart_are_refused(fonts, spacing):
-    """The language pack's treatment of spacing on a mirrored DC is unverified."""
-    case = {
-        "face": "Pillow WMF Vector Padded",
-        "font": {"height": 100, "orientation": 300},
-        "setup": [["rtl", 1], ["centre", 0], ["text", "A|AA||Z"], list(spacing)],
-    }
-    with pytest.raises(UnsupportedOperation, match="turned apart from its escapement, spaced"):
-        draw(fonts, case)
 
 
 def _ink(glyph):
