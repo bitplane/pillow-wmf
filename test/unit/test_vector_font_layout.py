@@ -178,6 +178,8 @@ def play(fonts, case, dc=None):
         elif kind == "pdy":
             advances = tuple(step for pair in value for step in pair)
             options |= 0x2000
+        elif kind == "options":
+            options |= value
         elif kind == "glyphs":
             text = GlyphIndices(tuple(value))
         elif kind == "text":

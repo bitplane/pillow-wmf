@@ -450,7 +450,23 @@ def cases():
         add(f"rtl-update-{label}", *rtl, precise, ("update", 0))
         add(f"record-rtl-{label}", {**turn, "height": 100}, record, ("rtl", 1), centre, precise)
         add(f"record-rtl-extra-{label}", {**turn, "height": 100}, record, ("rtl", 1), centre, precise, ("extra", 5))
+        # GDI sends a run to the language pack only when a character needs
+        # it: neutrals when the DC's mirroring and the reading order differ,
+        # complex characters always; never with character extra or glyphs.
+        add(f"rtl-letters-{label}", *rtl, ("text", b"AZBACZA"))
+        add(f"rtl-reading-{label}", *rtl, precise, ("options", 0x80))
+        add(f"rtl-glyphs-{label}", *rtl, ("glyphs", (0x41, 0x7C, 0x41, 0x41, 0x7C, 0x7C, 0x5A)))
+        add(f"reading-{label}", {**turn, "height": 100}, centre, precise, ("options", 0x80))
+        add(f"reading-align-{label}", {**turn, "height": 100}, centre, precise, ("align", 0x100))
+        add(f"reading-trailing-{label}", {**turn, "height": 100}, centre, ("text", b"A| Z |"), ("options", 0x80))
         add(f"fine-{rule}-escapement-300", {**fields, "height": 6400}, fine, precise)
+    # Reading order on upright runs: trailing neutrals take the paragraph's
+    # direction when the language pack lays the run out.
+    trailing = ("text", b"A| Z |")
+    add("reading-trailing", {"height": 100}, centre, trailing, ("options", 0x80))
+    add("reading-align-trailing", {"height": 100}, centre, trailing, ("align", 0x100))
+    add("rtl-reading-trailing", {"height": 100}, ("rtl", 1), centre, trailing, ("options", 0x80))
+    add("rtl-trailing", {"height": 100}, ("rtl", 1), centre, trailing)
     # Single glyphs on pages reflected across.
     for label, text in (("a", b"A"), ("bar", b"|")):
         for turn in (300, 450, 750):
@@ -1095,6 +1111,8 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             # ETO_PDY: each glyph's advance as an (x, y) pair.
             advances = [step for pair in value for step in pair]
             options |= 0x2000
+        elif kind == "options":
+            options |= value
         elif kind == "text":
             codes = value
         elif kind == "glyphs":
