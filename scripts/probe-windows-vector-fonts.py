@@ -425,6 +425,22 @@ def cases():
         add(f"record-bold-italic-{label}", {**turn, "height": 100, "weight": 700, "italic": 1}, record, centre, precise)
     for turn in (900, 1800, 2700):
         add(f"record-orientation-{turn}", {"height": 100, "orientation": turn}, record, centre, precise)
+    # GM_COMPATIBLE requested after a world transform on the metafile DC.
+    cosine, sine = math.cos(math.radians(30)), math.sin(math.radians(30))
+    worlds = (("rotate-30", (cosine, sine, -sine, cosine)), ("scale-2-1", (2, 0, 0, 1)), ("shear", (1, 0, 0.5, 1)))
+    turns = (*apart, ("escapement-300", {"escapement": 300, "orientation": 300}), ("upright", {}))
+    for world, matrix in worlds:
+        for label, turn in turns:
+            fields = {**turn, "height": 100}
+            add(f"record-compatible-{world}-{label}", fields, record, ("world", matrix), ("compatible", 0), precise)
+    # Right-to-left layout is a page reflected across: the same runs on such
+    # a page at pixel scale, and RTL with the glyph size and page scale apart.
+    for label, turn in apart:
+        add(f"page-flip-x-{label}", {**turn, "height": 100}, ("page", (1, -1, 1)), precise)
+        add(f"page-flip-x-align-2-{label}", {**turn, "height": 100}, ("page", (1, -1, 1)), precise, ("align", 2))
+        add(f"rtl-align-2-{label}", {**turn, "height": 100}, ("rtl", 1), centre, precise, ("align", 2))
+        add(f"rtl-height-400-{label}", {**turn, "height": 400}, ("rtl", 1), centre, precise)
+        add(f"fine-rtl-height-1600-{label}", {**turn, "height": 1600}, ("rtl", 1), fine, precise)
         add(f"fine-{rule}-escapement-300", {**fields, "height": 6400}, fine, precise)
     # Single glyphs on pages reflected across.
     for label, text in (("a", b"A"), ("bar", b"|")):
@@ -982,21 +998,32 @@ def measure(gdi, dc, bits, name, fields, setup, output):
     end_path = api("EndPath", wintypes.BOOL, ptr)
     abort_path = api("AbortPath", wintypes.BOOL, ptr)
     get_path = api("GetPath", integer, ptr, ptr, ptr, integer)
-    create_emf = api("CreateEnhMetaFileW", ptr, ptr, ctypes.c_wchar_p, ptr, ctypes.c_wchar_p)
+    create_emf = api("CreateEnhMetaFileW", ptr, ptr, ctypes.c_wchar_p, ctypes.POINTER(wintypes.RECT), ctypes.c_wchar_p)
+    play_emf = api("PlayEnhMetaFile", wintypes.BOOL, ptr, ptr, ctypes.POINTER(wintypes.RECT))
     close_emf = api("CloseEnhMetaFile", ptr, ptr)
     emf_bits = api("GetEnhMetaFileBits", wintypes.UINT, ptr, wintypes.UINT, ptr)
     delete_emf = api("DeleteEnhMetaFile", wintypes.BOOL, ptr)
     recording = any(kind == "record" for kind, _ in setup)
+    surface = dc
     if recording:
-        # The same calls on a metafile DC that refers to the probe's surface.
-        dc = check(create_emf(dc, None, None, None), "CreateEnhMetaFileW")
+        # The same calls on a metafile DC that refers to the probe's surface,
+        # its picture frame the surface itself, so that playing it back onto
+        # the whole surface maps it one to one.
+        caps = api("GetDeviceCaps", integer, ptr, integer)
+        frame = wintypes.RECT(
+            0,
+            0,
+            round(SIZE[0] * caps(dc, 4) * 100 / caps(dc, 8)),  # HORZSIZE, HORZRES
+            round(SIZE[1] * caps(dc, 6) * 100 / caps(dc, 10)),  # VERTSIZE, VERTRES
+        )
+        dc = check(create_emf(dc, None, ctypes.byref(frame), None), "CreateEnhMetaFileW")
         set_map_mode = api("SetMapMode", integer, ptr, integer)
         check(set_map_mode(dc, 8), "SetMapMode")  # MM_ANISOTROPIC, as the surface.
         check(set_window(dc, *SIZE, None), "SetWindowExtEx")
         check(set_viewport(dc, *SIZE, None), "SetViewportExtEx")
     origin, advances, codes, indices = ORIGIN, None, TEXT, None
     alignment, update, options, rectangle, draws = 0, False, 0, None, 2
-    spacing, objects = [], []
+    spacing, objects, notes = [], [], ""
     for kind, value in setup:
         if kind == "zoom":
             numerator, denominator = value
@@ -1017,6 +1044,9 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             origin = CENTRE
         elif kind == "advanced":
             check(graphics_mode(dc, 2), "SetGraphicsMode")
+        elif kind == "compatible":
+            # Whether GM_COMPATIBLE is accepted with the world transform set.
+            notes += f" compatible={graphics_mode(dc, 1)}"
         elif kind == "flip":
             sx, sy = value
             check(set_window(dc, SIZE[0], SIZE[1], None), "SetWindowExtEx")
@@ -1139,9 +1169,17 @@ def measure(gdi, dc, bits, name, fields, setup, output):
                 size = emf_bits(emf, 0, None)
                 data = (ctypes.c_ubyte * size)()
                 emf_bits(emf, size, data)
+                # The metafile, and what PlayEnhMetaFile draws of it.
+                played = play_emf(surface, emf, ctypes.byref(wintypes.RECT(0, 0, *SIZE)))
+                check(api("GdiFlush", wintypes.BOOL)(), "GdiFlush")
             finally:
                 delete_emf(emf)
-            print(f"{name}: face={selected.value!a} {describe_recording(bytes(data))}{position}", flush=True)
+            notes += f" played={played}"
+            expected = fields.get("face", PRIMARY)
+            if expected == selected.value and expected not in SYSTEM_FACES:
+                (output / f"{name}.emf").write_bytes(bytes(data))
+                capture(bits, *SIZE).save(output / f"{name}.png")
+            print(f"{name}: face={selected.value!a} {describe_recording(bytes(data))}{position}{notes}", flush=True)
             return
         image = capture(bits, *SIZE)
         expected = fields.get("face", PRIMARY)
