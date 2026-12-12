@@ -193,6 +193,23 @@ def _mul_div(number, numerator, denominator):
     return _round_away(Fraction(number * numerator, denominator))
 
 
+def _reading_steps(advances, widths, backward):
+    """Steps placing each glyph read right to left at the far end of its cell, and the lead before the first.
+
+    The language pack gives each glyph its advance; a glyph read right to
+    left draws its own width short of its cell's far end. Uniscribe passes
+    those placements to ExtTextOut as advances between the glyphs; where
+    the first glyph moves, it draws the font's blank glyph first with the
+    lead as its advance. The steps keep the advances' total.
+    """
+    pens, pen = [], 0
+    for advance, width, reverse in zip(advances, widths, backward, strict=True):
+        pens.append(pen + (advance - width if reverse else 0))
+        pen += advance
+    steps = [after - here for here, after in zip(pens, (*pens[1:], pen), strict=True)]
+    return pens[0], steps
+
+
 def _clipped(x, y, glyph, clip):
     """A glyph placed at (x, y), its mask cropped to the pixel rectangle ``clip`` if any."""
     if clip is None or not glyph.pixels:
@@ -2115,17 +2132,31 @@ class RasterContext(ExecutionContext[DrawingState]):
                 position = {logical: visual for visual, logical in enumerate(order)}
                 runs = [(backward, [position[index] for index in run]) for backward, run in runs]
                 reordered = True
-        parts = oriented and language_pack and runs is not None and len(runs) > 1
-        if reordered and advances and not parts and (not oriented or explicit):
-            # The language pack draws a glyph read right to left at the far
-            # end of its cell; that is modelled only for turned runs in parts.
-            raise UnsupportedOperation("Right-to-left reading with explicit advances")
+        if oriented and language_pack and runs is not None and len(runs) > 1:
+            layout = self._multi_part_vector_text(
+                request, face, characters, runs, logical_origin, fixed_origin, alignment, advances, explicit
+            )
+            return layout, rectangle
+        if reordered and (advances and not oriented or oriented and language_pack):
+            # A lone part, drawn in one call under the run's own alignment,
+            # or an upright run whose parts line up along its baseline.
+            if not vector:
+                raise UnsupportedOperation("Right-to-left reading with explicit advances")
+            font_widths = self._vector_character_widths(request, face, characters)
+            if oriented and not explicit:
+                advances = tuple(font_widths)
+            backward = [False] * len(characters)
+            for reverse, run in runs:
+                for index in run:
+                    backward[index] = reverse
+            lead, steps = _reading_steps(advances, font_widths, backward)
+            advances = tuple(steps)
+            if lead:
+                characters = " " + characters
+                decoded = replace(decoded, text=characters, byte_lengths=(1, *decoded.byte_lengths))
+                data = b" " + data
+                advances = (lead, *advances)
         if oriented:
-            if parts:
-                layout = self._multi_part_vector_text(
-                    request, face, characters, runs, logical_origin, fixed_origin, alignment, advances, explicit
-                )
-                return layout, rectangle
             layout = self._oriented_vector_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, vertical_advances
             )
@@ -2367,8 +2398,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         sx, sy = self.mapping.linear_scale
         if self._vector_transform() != (None, False) or abs(sx) != abs(sy):
             raise UnsupportedOperation("Vector text in parts on a transformed or anisotropic page")
-        if alignment & TA_UPDATECP and self.mapping.rtl:
-            raise UnsupportedOperation("Vector text in parts moving the current position on a mirrored DC")
         # Explicit advances fit each part to them, and W is their sum.
         # Otherwise the language pack advances glyphs that read right to
         # left by their character widths, others by the measured advances,
@@ -2417,25 +2446,16 @@ class RasterContext(ExecutionContext[DrawingState]):
             if explicit:
                 font_widths = self._vector_character_widths(request, face, characters)
             for backward, run in runs:
+                text = "".join(characters[index] for index in run)
                 steps = [widths[index] for index in run]
-                lead = 0
                 if backward and explicit:
-                    # A glyph read right to left draws at the far end of its cell.
-                    shifts = [widths[index] - font_widths[index] for index in run]
-                    lead = shifts[0]
-                    steps = [
-                        step - here + after for step, here, after in zip(steps, shifts, (*shifts[1:], 0), strict=True)
-                    ]
-                x = start_x + _mul_div(offset + lead, end_x, total)
-                y = start_y + _mul_div(offset + lead, end_y, total)
+                    lead, steps = _reading_steps(steps, [font_widths[index] for index in run], [True] * len(run))
+                    if lead:
+                        text, steps = " " + text, [lead, *steps]
+                x = start_x + _mul_div(offset, end_x, total)
+                y = start_y + _mul_div(offset, end_y, total)
                 part = self._oriented_vector_text(
-                    request,
-                    face,
-                    "".join(characters[index] for index in run),
-                    None,
-                    self.mapping.fixed_point(x, y),
-                    vertical,
-                    tuple(steps),
+                    request, face, text, None, self.mapping.fixed_point(x, y), vertical, tuple(steps)
                 )
                 glyphs += part.glyphs
                 decorations += part.decorations

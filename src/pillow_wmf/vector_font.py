@@ -271,27 +271,31 @@ put them. Any other run draws as on a left-to-right DC, mirrored.
 Where mirroring and reading order differ, the language pack lays the run
 out as a right-to-left paragraph (``bidi.right_to_left_runs``):
 trailing and enclosed neutrals take the paragraph's direction and the
-run is reordered. A turned run that splits into several levels is drawn
-in parts. The language pack draws a space of the run's width W under
-the run's alignment, which paints the background and carries the rules,
-measures the run's end vector as the current position that space leaves
-from the logical origin, floored, and draws each part transparently
-from the start by MulDiv(offset, end, W). Without explicit advances, glyphs read right to
-left advance by their character widths and others by the measured
-advances; W sums those right-to-left advances and, for each other part,
-the width GetTextExtentExPoint reports for it alone (the span of its
-cells in the glyphs' frame, without bold). Explicit advances refit
-every part, W is their sum, and a glyph read right to left draws at the
-far end of its cell. Under TA_UPDATECP the run starts at the logical
-current position and leaves it moved by the end vector (back for
-TA_RIGHT, not at all for TA_CENTER).
+run is reordered. Glyphs read right to left advance by their character
+widths, others by the measured advances; explicit advances replace both,
+and then a glyph read right to left draws its own width short of its
+cell's far end, a lead before a part's first glyph drawn as the font's
+blank glyph. A turned run reordered into one part is drawn in one call
+under the run's alignment and background mode.
+
+A turned run that splits into several levels is drawn in parts. The
+language pack draws a space of the run's width W under the run's
+alignment, which paints the background and carries the rules, measures
+the run's end vector as the current position that space leaves from the
+logical origin, floored, and draws each part transparently from the
+start by MulDiv(offset, end, W). W sums the parts' explicit advances,
+or else the right-to-left parts' advances and, for each other part, the
+width GetTextExtentExPoint reports for it alone (the span of its cells
+in the glyphs' frame, without bold). Under TA_UPDATECP the run starts
+at the logical current position and leaves it moved by the end vector
+(back for TA_RIGHT, not at all for TA_CENTER).
 
 Refused: control characters and other complex characters, which GDI
 draws with a system fallback face or shapes; recording a run turned
 apart from its escapement on a right-to-left DC, whose bounds GDI
-reports unlike its box; and, for a run drawn in parts, a transform, an
-anisotropic page, and TA_UPDATECP on a mirrored DC. A reordered
-run with explicit advances is refused unless it is drawn in parts.
+reports unlike its box; and, for a run drawn in parts, a transform or an
+anisotropic page. Reordered runs with explicit advances are refused in
+faces other than vector ones.
 """
 
 from __future__ import annotations
