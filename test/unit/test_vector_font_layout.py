@@ -64,6 +64,7 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation
+from pillow_wmf.bidi import right_to_left_runs
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import GlyphIndices, UnicodeText
@@ -86,11 +87,27 @@ def refusal(case):
     kinds = {kind for kind, _ in setup}
     if oriented and {"rtl", "record"} <= kinds:
         return "Recording right-to-left vector text turned apart from its escapement"
-    if oriented and {"rtl", "extra"} <= kinds:
-        return "Right-to-left vector text turned apart from its escapement, with character extra"
     if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
         return "Control characters"
+    if oriented and (font.get("underline") or font.get("strikeout")) and _in_parts(setup):
+        return "Ruled vector text in parts"
     return None
+
+
+def _in_parts(setup):
+    """Whether the language pack draws a run in parts, one per bidirectional level."""
+    text, reading, mirrored = TEXT.decode("cp1252"), False, False
+    for kind, value in setup:
+        if kind == "text":
+            text = value.decode("cp1252") if isinstance(value, bytes) else value
+        reading |= (kind == "options" and bool(value & 0x80)) or (kind == "align" and bool(value & 0x100))
+        mirrored |= kind == "rtl"
+    if reading == mirrored or any(kind in ("glyphs", "extra") for kind, _ in setup):
+        return False
+    try:
+        return len(right_to_left_runs(text)) > 1
+    except UnsupportedOperation:
+        return False
 
 
 @pytest.fixture(scope="module")

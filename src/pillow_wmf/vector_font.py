@@ -254,19 +254,43 @@ advances do. Its bounds are the opaque box's, widened by two pixels as
 for any parallelogram; a run under a turning or shearing transform
 counts as one even where its box lies square on the device.
 
-On a right-to-left (mirrored) DC, GDI draws a run turned apart from its
-escapement through the language pack: it measures the run as
-GetTextExtentExPoint does, break extra included, and draws it on the
-mirrored page with the differences of those prefix extents as explicit
-advances (explicit advances given to the call pass through). The
-rounding of those whole logical advances moves glyphs and box edges by
-fractions of a pixel from where the run's own pen would put them.
+GDI sends a run to the language pack unless it carries glyph indices,
+ETO_IGNORELANGUAGE or ETO_PDY, or the DC has character extra, and only
+when a character needs it: always for complex characters, for ASCII
+digits under ETO_NUMERICSLOCAL, and for neutrals (punctuation, spaces,
+symbols) when the DC's mirroring differs from the reading order
+(ETO_RTLREADING or TA_RTLREADING). ``text_encoding.language_flags``
+classifies each character. A run turned apart from its escapement that
+the language pack takes is measured as GetTextExtentExPoint does, break
+extra included, and drawn with the differences of those prefix extents
+as explicit advances (explicit advances given to the call pass
+through). The rounding of those whole logical advances moves glyphs and
+box edges by fractions of a pixel from where the run's own pen would
+put them. Any other run draws as on a left-to-right DC, mirrored.
 
-Refused: control characters, which GDI draws with a system fallback face.
-On a right-to-left DC, a run turned apart from its escapement with
-character extra, which GDI places a fraction of a pixel off the measured
-advances; and recording such a run, whose bounds GDI reports unlike its
-box.
+Where mirroring and reading order differ, the language pack lays the run
+out as a right-to-left paragraph (``bidi.right_to_left_runs``):
+trailing and enclosed neutrals take the paragraph's direction and the
+run is reordered. A turned run that splits into several levels is drawn
+in parts. The language pack measures the run's end vector as the
+current position a space of the run's width W leaves from the logical
+origin, floored, and draws each part transparently from the start by
+MulDiv(offset, end, W). Without explicit advances, glyphs read right to
+left advance by their character widths and others by the measured
+advances; W sums those right-to-left advances and, for each other part,
+the width GetTextExtentExPoint reports for it alone (the span of its
+cells in the glyphs' frame, without bold). Explicit advances refit
+every part, W is their sum, and a glyph read right to left draws at the
+far end of its cell. Under TA_UPDATECP the run starts at the logical
+current position and leaves it moved by the end vector (back for
+TA_RIGHT, not at all for TA_CENTER).
+
+Refused: control characters and other complex characters, which GDI
+draws with a system fallback face or shapes; recording a run turned
+apart from its escapement on a right-to-left DC, whose bounds GDI
+reports unlike its box; and, for a run drawn in parts, a transform, an
+anisotropic page, rules, and TA_UPDATECP on a mirrored DC. A reordered
+run with explicit advances is refused unless it is drawn in parts.
 """
 
 from __future__ import annotations
@@ -1303,6 +1327,30 @@ class VectorStrike:
             frame.extend((start, tuple(centres), tuple(pens), unit))
         return tuple(origins), advance
 
+    def oriented_cells(self, widths, centres, escapement=None, *, bold=True):
+        """Bound the cells of a run turned apart from its glyphs, in its glyphs' 28.4 frame.
+
+        Returns the least and greatest reach along the glyph baseline and
+        the greatest and least height across it. The opaque box spans
+        them; GetTextExtentExPoint reports their spans, without the bold
+        overhang, as the run's size.
+        """
+        include_bold = bold
+        base, side, _, along, across, ascent, descent, _, _ = self._driver_frame(escapement)
+        bold, italic = self._driver_overhang()
+        low = high = top = bottom = None
+        right_angle = (not base[0] and not side[1]) or (not base[1] and not side[0])
+        for width, (centre, rise) in zip(widths, centres, strict=True):
+            cell = self._driver_advance(width)
+            origin = _round_away(float32(centre * along)) - int(cell / 2)
+            lift = _round_away(float32(centre * across)) + rise
+            low = origin - 4 if low is None else min(low, origin - 4)
+            reach = origin + cell + 4 + italic + (0 if right_angle or not include_bold else bold)
+            high = reach if high is None else max(high, reach)
+            top = lift if top is None else max(top, lift)
+            bottom = lift if bottom is None else min(bottom, lift)
+        return low, high, top + ascent, bottom + descent
+
     def oriented_box(self, widths, centres, start, escapement=None):
         """The opaque box of a run turned apart from its glyphs, from its 28.4 start: pixel corners.
 
@@ -1319,21 +1367,8 @@ class VectorStrike:
         outward to cover each extent, and one pixel further at the far end
         along the glyph baseline.
         """
-        _, _, (base_norm, _) = self._driver_units()
-        base, side, _, along, across, ascent, descent, _, _ = self._driver_frame(escapement)
-        bold, italic = self._driver_overhang()
-        low = high = top = bottom = None
-        right_angle = (not base[0] and not side[1]) or (not base[1] and not side[0])
-        for width, (centre, rise) in zip(widths, centres, strict=True):
-            cell = self._driver_advance(width)
-            origin = _round_away(float32(centre * along)) - int(cell / 2)
-            lift = _round_away(float32(centre * across)) + rise
-            low = origin - 4 if low is None else min(low, origin - 4)
-            reach = origin + cell + 4 + italic + (0 if right_angle else bold)
-            high = reach if high is None else max(high, reach)
-            top = lift if top is None else max(top, lift)
-            bottom = lift if bottom is None else min(bottom, lift)
-        top, bottom = top + ascent, bottom + descent
+        base, side, *_ = self._driver_frame(escapement)
+        low, high, top, bottom = self.oriented_cells(widths, centres, escapement)
 
         if not base[0] and not side[1]:
             # Turned by a right angle: whole pixels about the start's pixel.

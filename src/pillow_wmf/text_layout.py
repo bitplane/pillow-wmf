@@ -24,6 +24,9 @@ class TextLayout:
     # Logical partial extents of the run, as GetTextExtentExPoint reports
     # them; empty when explicit advances place the glyphs.
     extents: tuple[int, ...] = ()
+    # The run's logical size as GetTextExtentExPoint reports it, where it
+    # differs from the last partial extent.
+    size: tuple[int, int] | None = None
 
 
 def _horizontal_script_offsets(characters, glyphs, offsets):

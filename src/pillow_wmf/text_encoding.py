@@ -1,5 +1,7 @@
 """Windows text code pages and source-byte spans."""
 
+import unicodedata
+
 from .dbcs import LEAD_RANGES, DecodedText, decode_dbcs
 from .environment_codepages import CODECS, decode_environment
 from .gdi import UnsupportedOperation
@@ -100,3 +102,49 @@ def decode_codepage(data, codepage):
     if codepage in LEAD_RANGES:
         return decode_dbcs(data, codepage)
     return DecodedText.single_byte(decode_single_byte(data, codepage))
+
+
+# The script flags GDI tests before it hands a run to the language pack:
+# complex (always tested), an ASCII digit (tested with ETO_NUMERICSLOCAL) and
+# a neutral (tested when the DC's mirroring and the reading order differ).
+COMPLEX, DIGIT, NEUTRAL = 1, 2, 4
+# Symbols outside Latin-1 that GDI treats as complex though Unicode calls them
+# neutral: those the East Asian character sets share.
+_COMPLEX_SYMBOLS = frozenset("ˆ˜΄΅·―†‡⁄∞∩≡■─│┌┐└┘├┤┬┴┼")
+_code_page_characters = None
+
+
+def language_flags(character):
+    """GDI's script flags for a character, or None outside its single-byte code pages.
+
+    Latin-1 follows the Unicode bidirectional class: strong left-to-right
+    letters and European digits other than ASCII are plain, ASCII digits are
+    digits, other neutrals and separators are neutral, and the remaining
+    classes (controls, right-to-left and combining characters) are complex.
+    Beyond Latin-1, a few blocks differ: Thai and format characters are
+    complex, as are the symbols the East Asian character sets share; Arabic
+    presentation forms are plain and private-use characters neutral.
+    """
+    global _code_page_characters
+    codepoint = ord(character)
+    if codepoint >= 0x100:
+        if _code_page_characters is None:
+            every = bytes(range(256))
+            pages = [page for page, _ in SINGLE_BYTE_CHARSETS.values()] + list(CODECS)
+            _code_page_characters = frozenset("".join(decode_single_byte(every, page) for page in pages))
+        if character not in _code_page_characters:
+            return None
+        if 0x0E00 <= codepoint < 0x0E80 or character in _COMPLEX_SYMBOLS or unicodedata.category(character) == "Cf":
+            return COMPLEX
+        if 0xFE70 <= codepoint < 0xFEFF:
+            return 0
+        if 0xE000 <= codepoint < 0xF900:
+            return NEUTRAL
+    kind = unicodedata.bidirectional(character)
+    if kind == "L" or (kind == "EN" and not "0" <= character <= "9") or character == "₫":
+        return 0
+    if "0" <= character <= "9":
+        return DIGIT
+    if kind in ("ON", "WS", "CS", "ES", "ET") or character == "\xad":
+        return NEUTRAL
+    return COMPLEX

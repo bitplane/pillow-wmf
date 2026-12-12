@@ -7,6 +7,7 @@ import pytest
 from pillow_wmf import FontCollection, FontFace, RasterContext, SystemFontCollection, UnsupportedOperation
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.text import FontRun, decode_single_byte, layout_text
+from pillow_wmf.text_encoding import language_flags
 from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
@@ -365,3 +366,23 @@ def test_paired_advances_do_not_blank_control_glyphs(control_fonts):
         control_fonts, b"\x81\x8d", 0, 30, 24, (9, 11), vertical_advances=(2, 3), opaque=False, max_pixels=10000
     )
     assert tuple(glyph for _, _, glyph in layout.glyphs) == raw
+
+
+@pytest.mark.parametrize(
+    ("character", "flags"),
+    [
+        ("A", 0),  # strong left to right
+        ("1", 2),  # ASCII digit: tested under ETO_NUMERICSLOCAL
+        ("²", 0),  # other European digits are plain
+        (" ", 4),  # neutrals: tested when mirroring and reading order differ
+        ("|", 4),
+        ("­", 4),
+        ("א", 1),  # Hebrew and Arabic letters are complex
+        ("ا", 1),
+        ("ก", 1),  # Thai
+        ("─", 1),  # box drawing shared with East Asian code pages
+        ("一", None),  # beyond every single-byte code page
+    ],
+)
+def test_language_pack_character_classes(character, flags):
+    assert language_flags(character) == flags
