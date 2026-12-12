@@ -441,6 +441,15 @@ def cases():
         add(f"rtl-align-2-{label}", {**turn, "height": 100}, ("rtl", 1), centre, precise, ("align", 2))
         add(f"rtl-height-400-{label}", {**turn, "height": 400}, ("rtl", 1), centre, precise)
         add(f"fine-rtl-height-1600-{label}", {**turn, "height": 1600}, ("rtl", 1), fine, precise)
+        # Spacing and the current position on a mirrored DC.
+        rtl = ({**turn, "height": 100}, ("rtl", 1), centre)
+        add(f"rtl-extra-{label}", *rtl, precise, ("extra", 5))
+        add(f"rtl-extra-minus-3-{label}", *rtl, precise, ("extra", -3))
+        add(f"rtl-justify-{label}", *rtl, ("text", b"A| AA |Z"), ("justify", (10, 2)))
+        add(f"rtl-advances-{label}", *rtl, precise, ("advances", (40, 25, 50, 45, 20, 30, 35)))
+        add(f"rtl-update-{label}", *rtl, precise, ("update", 0))
+        add(f"record-rtl-{label}", {**turn, "height": 100}, record, ("rtl", 1), centre, precise)
+        add(f"record-rtl-extra-{label}", {**turn, "height": 100}, record, ("rtl", 1), centre, precise, ("extra", 5))
         add(f"fine-{rule}-escapement-300", {**fields, "height": 6400}, fine, precise)
     # Single glyphs on pages reflected across.
     for label, text in (("a", b"A"), ("bar", b"|")):
