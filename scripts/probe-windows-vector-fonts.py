@@ -472,6 +472,13 @@ def cases():
         add(f"reading-trailing-underline-{label}", {**parts[0], "underline": 1}, *parts[1:], trailing)
         add(f"reading-trailing-update-{label}", *parts, trailing, ("update", 0))
         add(f"rtl-trailing-{label}", {**turn, "height": 100}, ("rtl", 1), centre, trailing)
+        # Explicit advances in a part of several glyphs read right to left,
+        # and in a run of neutrals reordered whole.
+        tail, tail_advances = ("text", b"AZ |||"), ("advances", (40, 35, 30, 25, 20, 15))
+        add(f"reading-tail-advances-{label}", *parts, tail, tail_advances)
+        add(f"reading-neutrals-advances-{label}", *parts, ("text", b"| |"), ("advances", (30, 25, 40)))
+        add(f"reading-trailing-strikeout-{label}", {**parts[0], "strikeout": 1}, *parts[1:], trailing)
+        add(f"rtl-trailing-update-{label}", {**turn, "height": 100}, ("rtl", 1), centre, trailing, ("update", 0))
         add(f"fine-{rule}-escapement-300", {**fields, "height": 6400}, fine, precise)
     # Reading order on upright runs: trailing neutrals take the paragraph's
     # direction when the language pack lays the run out.
@@ -483,6 +490,11 @@ def cases():
     add("reading-runs", {"height": 100}, centre, ("text", b"|A |Z |"), ("options", 0x80))
     add("fine-reading-trailing", {"height": 6400}, fine, trailing, ("options", 0x80))
     add("reading-trailing-align-2", {"height": 100}, centre, trailing, ("options", 0x80), ("align", 2))
+    reading = ({"height": 100}, centre, ("options", 0x80))
+    add("reading-trailing-advances", *reading, trailing, ("advances", (40, 25, 50, 45, 20, 30)))
+    add("reading-tail-advances", *reading, ("text", b"AZ |||"), ("advances", (40, 35, 30, 25, 20, 15)))
+    add("reading-neutrals", *reading, ("text", b"| |"))
+    add("reading-neutrals-advances", *reading, ("text", b"| |"), ("advances", (30, 25, 40)))
     # Single glyphs on pages reflected across.
     for label, text in (("a", b"A"), ("bar", b"|")):
         for turn in (300, 450, 750):
