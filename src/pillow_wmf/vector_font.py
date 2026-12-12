@@ -285,10 +285,14 @@ the run's end vector as the current position that space leaves from the
 logical origin, floored, and draws each part transparently from the
 start by MulDiv(offset, end, W). W sums the parts' explicit advances,
 or else the right-to-left parts' advances and, for each other part, the
-width GetTextExtentExPoint reports for it alone (the span of its cells
-in the glyphs' frame, without bold). Under TA_UPDATECP the run starts
-at the logical current position and leaves it moved by the end vector
-(back for TA_RIGHT, not at all for TA_CENTER).
+width GetTextExtentExPoint reports for it alone: the span of its cells
+in the glyphs' frame, without bold, over a logical unit's device length
+along the glyph baseline, so that neither a world transform nor a
+stretched page changes it. Character widths are GetCharWidth's, in
+logical units of the font as GM_ADVANCED realizes it where text lays
+out so. Under TA_UPDATECP the run starts at the logical current
+position and leaves it where the space, drawn from there, leaves it:
+the device pixel its 28.4 position lies in (unmoved for TA_CENTER).
 
 A recording DC on a right-to-left layout reports a run's box as it lies
 on the reference device mirrored about that device's width. For a run
@@ -299,14 +303,11 @@ holds, whatever the background mode, laid out as the DC draws it (on a
 mirrored DC, with the angles reflected). On a mirrored DC the recorded
 advances are the language pack's, glyphs read right to left taking
 their character widths. Under TA_UPDATECP the language pack leaves the
-current position where that space, drawn from the reference point,
-leaves it. A lone glyph read right to left draws at the far end of its
+current position as when drawing. A lone glyph read right to left draws at the far end of its
 cell whether or not the run reorders.
 
 Refused: control characters and other complex characters, which GDI
-draws with a system fallback face or shapes; and, for a run drawn in
-parts or recorded through the language pack, a transform or an
-anisotropic page. Reordered runs with explicit advances are refused in
+draws with a system fallback face or shapes. Reordered runs with explicit advances are refused in
 faces other than vector ones.
 """
 
@@ -1367,6 +1368,14 @@ class VectorStrike:
             top = lift if top is None else max(top, lift)
             bottom = lift if bottom is None else min(bottom, lift)
         return low, high, top + ascent, bottom + descent
+
+    def oriented_units(self, escapement=None):
+        """A logical unit's device length along the glyph baseline and along its vertical, at the strike's scale."""
+        (bx, by), (sx, sy), (base_norm, side_norm) = self._driver_units()
+        *_, mapping = self._turns(escapement)
+        base = float32(bx / base_norm), float32(by / base_norm)
+        side = float32(sx / side_norm), float32(sy / side_norm)
+        return _layout_length(mapping, base), _layout_length(mapping, side)
 
     def oriented_box(self, widths, centres, start, escapement=None):
         """The opaque box of a run turned apart from its glyphs, from its 28.4 start: pixel corners.

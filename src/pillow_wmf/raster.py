@@ -2360,11 +2360,13 @@ class RasterContext(ExecutionContext[DrawingState]):
         inverse = float32(1 / float32(unit * float(scale)))
         extents = tuple(_round_away(float32(pen * inverse)) for pen in pens)
         box = strike.oriented_box(widths, centres, (fixed_origin[0] + dx, fixed_origin[1] + dy))
-        # GetTextExtentExPoint reports the cells' spans, scaled to logical units.
+        # GetTextExtentExPoint reports the cells' spans in logical units:
+        # over a logical unit's device length along the glyph baseline and
+        # along its vertical, whatever transform or stretch maps the run.
         low, high, top, bottom = strike.oriented_cells(widths, centres, bold=False)
         size = tuple(
-            _round_away(float32(float32(span) * float32(1 / (16 * abs(float(axis))))))
-            for span, axis in ((high - low, sx), (top - bottom, sy))
+            _round_away(float32(float32(span) * float32(1 / (16 * float(scale) * float(unit)))))
+            for span, unit in zip((high - low, top - bottom), strike.oriented_units(), strict=True)
         )
         background = box if opaque else None
         # Glyphs turned by right angles draw only within the run's whole-pixel box.
@@ -2440,9 +2442,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         character widths. TA_UPDATECP moves the current position as the
         language pack does when drawing.
         """
-        sx, sy = self.mapping.linear_scale
-        if self._vector_transform() != (None, False) or abs(sx) != abs(sy):
-            raise UnsupportedOperation("Vector text in parts on a transformed or anisotropic page")
         held = alignment & ~(TA_UPDATECP | TA_RTLREADING)
         layout = self._oriented_vector_text(request, face, characters, None, fixed_origin, held, advances)
         runs = right_to_left_runs(characters) if reversed_reading else [(False, list(range(len(characters))))]
@@ -2490,9 +2489,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         parts before it, in logical units. ``explicit`` says whether the
         advances were given to the call rather than measured.
         """
-        sx, sy = self.mapping.linear_scale
-        if self._vector_transform() != (None, False) or abs(sx) != abs(sy):
-            raise UnsupportedOperation("Vector text in parts on a transformed or anisotropic page")
         vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
         total, widths = self._language_pack_width(request, face, characters, runs, advances, explicit, vertical)
         if total <= 0:
@@ -2534,11 +2530,19 @@ class RasterContext(ExecutionContext[DrawingState]):
         return TextLayout(tuple(glyphs), background, position=position, decorations=decorations)
 
     def _vector_character_widths(self, request, face, characters):
-        """Each character's logical width, as GetCharWidth reports it: the upright advance over the page scale."""
-        sx, sy = self.mapping.linear_scale
+        """Each character's logical width, as GetCharWidth reports it: the upright advance over the page scale.
+
+        GM_ADVANCED realizes the font in logical units, whatever the world
+        transform.
+        """
         upright = replace(request, escapement=0, orientation=0)
-        strike = self.fonts.layout_font(upright, face, (abs(sx), abs(sy)), characters=characters).primary
-        scale = abs(Fraction(sx))
+        if self._compatible_text():
+            sx, sy = self.mapping.linear_scale
+            strike = self.fonts.layout_font(upright, face, (abs(sx), abs(sy)), characters=characters).primary
+            scale = abs(Fraction(sx))
+        else:
+            strike = self.fonts.layout_font(upright, face, (1, 1), characters=characters, advanced=(1, 0, 0, 1)).primary
+            scale = 1
         return [rounded(Fraction(strike.advance(width)) / scale) for width in strike.design_widths(characters)]
 
     def _turned_raster_text(self, request, face, data, decoded, glyph_indices, origin, turns, alignment, advances):

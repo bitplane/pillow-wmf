@@ -4,9 +4,10 @@ PlayEnhMetaFile leaves the DC in MM_TEXT and GM_ADVANCED. It keeps the
 metafile's own page state (mapping mode, window and viewport), layout and
 world transform itself, and after each change sets the DC's world transform to
 
-    world, then page, then right-to-left mirror, then frame fit
+    world, then page, then frame fit
 
-as one float32 matrix. The frame fit maps the header's picture frame, in
+as one float32 matrix. A right-to-left layout mirrors the page about the
+reference device's width through the window origin, as a DC does. The frame fit maps the header's picture frame, in
 0.01 mm, onto the target rectangle. Physical mapping modes take their
 extents from the header's millimetre size, not from a display's DPI.
 """
@@ -173,28 +174,32 @@ class PlaybackTransform:
         # An embedded metafile's rectangle is in its parent's logical units.
         self.fit = frame_fit(header, rect, parent or IDENTITY_TRANSFORM)
         device = ReferenceDevice(tuple(header.device), tuple(header.millimetres), dpi=None)
-        self.page = MetafilePage(mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), device=device)
+        # Playback realizes a right-to-left layout in the hidden DC's page,
+        # mirrored about the metafile's reference device width as a DC
+        # mirrors its window origin; the target's own layout is unchanged.
+        self.page = MetafilePage(
+            mode=MM_TEXT,
+            window_extent=(1, 1),
+            viewport_extent=(1, 1),
+            device=device,
+            surface_width=header.device[0],
+        )
         self.world: Transform = IDENTITY_TRANSFORM
-        # Playback realizes a right-to-left layout as a mirror about the
-        # metafile's reference device width; the DC's own layout is unchanged.
-        self.mirror: Transform = IDENTITY_TRANSFORM
-        self._width = header.device[0]
         self.device: Transform = self.fit
-        self._saved: list[tuple[MetafilePage, Transform, Transform, Transform]] = []
+        self._saved: list[tuple[MetafilePage, Transform, Transform]] = []
 
     def matrix(self) -> Transform | None:
         """The hidden DC's world-to-device transform times the fit; None when that overflows."""
-        page = multiply(multiply(self.world, self.page.matrix(), checked=False), self.mirror, checked=False)
-        return multiply(page, self.fit)
+        return multiply(multiply(self.world, self.page.matrix(), checked=False), self.fit)
 
     def save(self) -> None:
-        self._saved.append((copy(self.page), self.world, self.mirror, self.device))
+        self._saved.append((copy(self.page), self.world, self.device))
 
     def restore(self, level: int) -> None:
         """Restore a relative level the file reached; others leave the state unchanged."""
         if level >= 0 or -level > len(self._saved):
             return
-        self.page, self.world, self.mirror, self.device = self._saved[level]
+        self.page, self.world, self.device = self._saved[level]
         del self._saved[level:]
 
     def apply(self, record) -> None:
@@ -215,8 +220,7 @@ class PlaybackTransform:
         if isinstance(record, fixed.SetLayout):
             if record.layout & ~9:  # Other layout bits fail natively.
                 return False
-            rtl = record.layout & 1
-            self.mirror = (-1.0, 0.0, 0.0, 1.0, float32(self._width - 1), 0.0) if rtl else IDENTITY_TRANSFORM
+            page.set_layout(record.layout & 9)
             return True
         if isinstance(record, fixed.SetMapMode):
             page.set_mode(record.mode)
