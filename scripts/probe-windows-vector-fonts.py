@@ -493,6 +493,26 @@ def cases():
                 ("options", 0x80),
                 *extras,
             )
+        # Runs the language pack draws, and their recordings, on an
+        # anisotropic page, under GM_ADVANCED and under world transforms:
+        # the whole run, drawn in parts, and a lone glyph.
+        pages = (
+            ("aniso-2-1", (("aniso", (2, 1)),)),
+            ("advanced", (("advanced", 0), centre)),
+            ("advanced-zoom-3-2", (("zoom", (3, 2)), ("advanced", 0))),
+            *((f"world-{world}", (("world", matrix),)) for world, matrix in worlds),
+        )
+        for page, steps in pages:
+            for mode, reading in (("reading", (("options", 0x80),)), ("rtl", (("rtl", 1),))):
+                for text, run in (("run", precise), ("bar", ("text", b"|"))):
+                    fields = {**turn, "height": 100}
+                    name = f"lpk-{mode}-{page}-{text}-{label}"
+                    if mode == "rtl":
+                        add(name, fields, *reading, *steps, run)
+                        add(f"record-{name}", fields, record, *reading, *steps, run)
+                    else:
+                        add(name, fields, *steps, run, *reading)
+                        add(f"record-{name}", fields, record, *steps, run, *reading)
         # GDI sends a run to the language pack only when a character needs
         # it: neutrals when the DC's mirroring and the reading order differ,
         # complex characters always; never with character extra or glyphs.
