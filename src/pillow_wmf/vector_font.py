@@ -294,18 +294,19 @@ A recording DC on a right-to-left layout reports a run's box as it lies
 on the reference device mirrored about that device's width. For a run
 turned apart from its escapement that the language pack draws, the
 metafile DC accumulates bounds only from the language pack's space of
-width W: its cell at the reference point, or on a mirrored DC the cell
-laid out as on an unmirrored one, back from the reference point by the
-end vector of W and one pixel along x, its box then reflected. On a
-mirrored DC the recorded advances are the language pack's, glyphs read
-right to left taking their character widths. A lone glyph read right to
-left draws at the far end of its cell whether or not the run reorders.
+width W: its cell at the reference point under the alignment the DC
+holds, whatever the background mode, laid out as the DC draws it (on a
+mirrored DC, with the angles reflected). On a mirrored DC the recorded
+advances are the language pack's, glyphs read right to left taking
+their character widths. Under TA_UPDATECP the language pack leaves the
+current position where that space, drawn from the reference point,
+leaves it. A lone glyph read right to left draws at the far end of its
+cell whether or not the run reorders.
 
 Refused: control characters and other complex characters, which GDI
-draws with a system fallback face or shapes; for a run drawn in parts, a
-transform or an anisotropic page; and recording a turned run the
-language pack draws other than left-aligned on an opaque background
-without TA_UPDATECP. Reordered runs with explicit advances are refused in
+draws with a system fallback face or shapes; and, for a run drawn in
+parts or recorded through the language pack, a transform or an
+anisotropic page. Reordered runs with explicit advances are refused in
 faces other than vector ones.
 """
 

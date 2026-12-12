@@ -322,7 +322,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._default_palette: LogicalPalette | None = self._state.palette
         self._font_xform = None
         self._measuring = False  # Set while a recording DC measures text.
-        self._measured_background = OPAQUE  # The background mode of the text it measures.
 
     @property
     def image(self):
@@ -2030,7 +2029,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         # None draws it as mapped.
         turns = None
         vector = getattr(face, "vector", False)
-        unreflected = request
         oriented = vector and (request.escapement - request.orientation) % 3600
         if vector and self._vector_transform() == (None, False):
             if oriented and sx < 0:
@@ -2115,7 +2113,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             if language_pack and self._measuring:
                 layout = self._recorded_language_pack_text(
                     request,
-                    unreflected,
                     face,
                     characters,
                     reversed_reading,
@@ -2431,28 +2428,23 @@ class RasterContext(ExecutionContext[DrawingState]):
         return total, widths
 
     def _recorded_language_pack_text(
-        self, request, unreflected, face, characters, reversed_reading, origin, fixed_origin, alignment, advances
+        self, request, face, characters, reversed_reading, origin, fixed_origin, alignment, advances
     ):
         """What a recording DC reports for a turned run the language pack draws.
 
         The metafile DC accumulates bounds only from the language pack's
-        space of the run's width W: its cell at the reference point. On a
-        mirrored DC the cell is laid out as on an unmirrored one, back from
-        the reference point by the end vector of W and one pixel along x,
-        and its box reflected across the reference device; the advances
-        recorded there are the language pack's, glyphs read right to left
-        taking their character widths.
+        space of the run's width W: its cell at the reference point under
+        the alignment the DC holds (TA_LEFT as TA_RIGHT on a mirrored DC),
+        whatever the background mode. On a mirrored DC the advances recorded
+        are the language pack's, glyphs read right to left taking their
+        character widths. TA_UPDATECP moves the current position as the
+        language pack does when drawing.
         """
         sx, sy = self.mapping.linear_scale
         if self._vector_transform() != (None, False) or abs(sx) != abs(sy):
             raise UnsupportedOperation("Vector text in parts on a transformed or anisotropic page")
-        # A mirrored DC holds TA_LEFT as TA_RIGHT.
-        horizontal = alignment & 6 ^ (2 if self.mapping.rtl else 0)
-        if horizontal or alignment & TA_UPDATECP or self._measured_background != OPAQUE:
-            raise UnsupportedOperation(
-                "Recording turned vector text the language pack draws aligned, transparent or moving the position"
-            )
-        layout = self._oriented_vector_text(request, face, characters, None, fixed_origin, alignment, advances)
+        held = alignment & ~(TA_UPDATECP | TA_RTLREADING)
+        layout = self._oriented_vector_text(request, face, characters, None, fixed_origin, held, advances)
         runs = right_to_left_runs(characters) if reversed_reading else [(False, list(range(len(characters))))]
         vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
         explicit = bool(advances)
@@ -2462,22 +2454,27 @@ class RasterContext(ExecutionContext[DrawingState]):
             # GetTextExtentExPoint measures through the language pack on a
             # mirrored DC: glyphs read right to left by their character widths.
             layout = replace(layout, extents=tuple(accumulate(widths)))
-        if not self.mapping.rtl:
-            space = self._oriented_vector_text(request, face, " ", None, fixed_origin, vertical, (total,))
-            return replace(layout, background=space.background)
-        mapping = self.mapping
-        self.mapping = replace(mapping, layout=0)
-        try:
-            end = self._oriented_vector_text(
-                unreflected, face, " ", None, (0, 0), vertical | TA_UPDATECP, (total,)
-            ).fixed_position
-            x, y = self.mapping.fixed_point(*origin)
-            start = (x - end[0] + 16, y - end[1])
-            space = self._oriented_vector_text(unreflected, face, " ", None, start, vertical, (total,))
-        finally:
-            self.mapping = mapping
-        width = mapping.surface_width
-        return replace(layout, background=tuple((width - x, y) for x, y in space.background))
+        position = None
+        if alignment & TA_UPDATECP:
+            position = self._language_pack_position(request, face, origin, alignment, total)
+        space = self._oriented_vector_text(request, face, " ", None, fixed_origin, held, (total,))
+        return replace(layout, background=space.background, position=position, fixed_position=None)
+
+    def _language_pack_position(self, request, face, origin, alignment, total):
+        """The logical current position the language pack's space of width W leaves; a centred run leaves it."""
+        if alignment & 6 == 6:
+            return origin
+        return self._oriented_vector_text(
+            request, face, " ", None, self.mapping.fixed_point(*origin), alignment & ~TA_RTLREADING, (total,)
+        ).position
+
+    def _language_pack_end(self, request, face, total, vertical):
+        """The logical end vector of the language pack's space of width W, as GetCurrentPositionEx reports it."""
+        measured = self._oriented_vector_text(
+            request, face, " ", None, self.mapping.fixed_point(0, 0), vertical | TA_UPDATECP, (total,)
+        )
+        # GetCurrentPositionEx floors the exact logical point of the 28.4 position.
+        return tuple(math.floor(value) for value in self.mapping.logical_from_fixed(*measured.fixed_position))
 
     def _multi_part_vector_text(
         self, request, face, characters, runs, origin, fixed_origin, alignment, advances, explicit
@@ -2500,11 +2497,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         total, widths = self._language_pack_width(request, face, characters, runs, advances, explicit, vertical)
         if total <= 0:
             raise UnsupportedOperation("Vector text in parts without a positive width")
-        measured = self._oriented_vector_text(
-            request, face, " ", None, self.mapping.fixed_point(0, 0), vertical | TA_UPDATECP, (total,)
-        )
-        # GetCurrentPositionEx floors the exact logical point of the 28.4 position.
-        end_x, end_y = (math.floor(value) for value in self.mapping.logical_from_fixed(*measured.fixed_position))
+        end_x, end_y = self._language_pack_end(request, face, total, vertical)
         start_x, start_y = origin
         if alignment & 6 == 2:
             start_x, start_y = start_x - end_x, start_y - end_y
@@ -2537,10 +2530,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             self._state.background_mode = mode
         position = None
         if alignment & TA_UPDATECP:
-            # The language pack moves the logical current position across
-            # the run from where the run starts; a centred run leaves it.
-            sign = {0: 1, 2: -1}.get(alignment & 6, 0)
-            position = (origin[0] + sign * end_x, origin[1] + sign * end_y)
+            position = self._language_pack_position(request, face, origin, alignment, total)
         return TextLayout(tuple(glyphs), background, position=position, decorations=decorations)
 
     def _vector_character_widths(self, request, face, characters):
@@ -2857,7 +2847,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         mode = self._state.background_mode
         self._state.background_mode = OPAQUE  # The covered box is the opaque cell.
         self._measuring = True
-        self._measured_background = mode
         try:
             layout, _ = self._prepare_text(args)
         finally:
