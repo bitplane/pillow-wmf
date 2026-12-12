@@ -450,6 +450,26 @@ def cases():
         add(f"rtl-update-{label}", *rtl, precise, ("update", 0))
         add(f"record-rtl-{label}", {**turn, "height": 100}, record, ("rtl", 1), centre, precise)
         add(f"record-rtl-extra-{label}", {**turn, "height": 100}, record, ("rtl", 1), centre, precise, ("extra", 5))
+        # The bounds GDI records for runs the language pack draws: single
+        # glyphs and a pair, a moved reference point, letters alone (which
+        # skip the language pack), and the language pack on an unmirrored DC.
+        recorded = ({**turn, "height": 100}, record, ("rtl", 1), centre)
+        add(f"record-rtl-bar-{label}", *recorded, ("text", b"|"))
+        add(f"record-rtl-a-{label}", *recorded, ("text", b"A"))
+        add(f"record-rtl-pair-{label}", *recorded, ("text", b"A|"))
+        add(f"record-rtl-bar-nudge-{label}", *recorded, ("text", b"|"), ("nudge", (40, 20)))
+        add(f"record-rtl-letters-{label}", *recorded, ("text", b"AZBACZA"))
+        add(f"record-reading-{label}", {**turn, "height": 100}, record, centre, precise, ("options", 0x80))
+        add(f"record-reading-bar-{label}", {**turn, "height": 100}, record, centre, ("text", b"|"), ("options", 0x80))
+        trailing_text = ("text", b"A| Z |")
+        add(
+            f"record-reading-trailing-{label}",
+            {**turn, "height": 100},
+            record,
+            centre,
+            trailing_text,
+            ("options", 0x80),
+        )
         # GDI sends a run to the language pack only when a character needs
         # it: neutrals when the DC's mirroring and the reading order differ,
         # complex characters always; never with character extra or glyphs.
@@ -491,6 +511,9 @@ def cases():
     add("fine-reading-trailing", {"height": 6400}, fine, trailing, ("options", 0x80))
     add("reading-trailing-align-2", {"height": 100}, centre, trailing, ("options", 0x80), ("align", 2))
     reading = ({"height": 100}, centre, ("options", 0x80))
+    # Upright runs the language pack draws, recorded.
+    add("record-rtl-upright", {"height": 100}, ("record", 0), ("rtl", 1), centre, ("text", b"A|AA||Z"))
+    add("record-reading-trailing-upright", {"height": 100}, ("record", 0), *reading[1:], trailing)
     add("reading-trailing-advances", *reading, trailing, ("advances", (40, 25, 50, 45, 20, 30)))
     add("reading-tail-advances", *reading, ("text", b"AZ |||"), ("advances", (40, 35, 30, 25, 20, 15)))
     add("reading-neutrals", *reading, ("text", b"| |"))
@@ -1279,11 +1302,12 @@ def measure(gdi, dc, bits, name, fields, setup, output):
 
 
 def describe_recording(data):
-    """The header's bounds, then each text record's bounds, reference, options and advances."""
+    """The header's bounds, each text record's bounds, reference, options and advances, and every record type."""
     header = unpack_from("<4i", data, 8)
-    texts, offset = [], 0
+    texts, kinds, offset = [], [], 0
     while offset < len(data):
         kind, size = unpack_from("<II", data, offset)
+        kinds.append(kind)
         if kind == 84:  # EMR_EXTTEXTOUTW
             bounds = unpack_from("<4i", data, offset + 8)
             x, y, count, _, flags = unpack_from("<2i3I", data, offset + 36)
@@ -1292,7 +1316,7 @@ def describe_recording(data):
             dx = list(unpack_from(f"<{count * pairs}i", data, offset + dx_offset)) if dx_offset else []
             texts.append(f"{list(bounds)}@{(x, y)}/{flags:#x}:{dx}")
         offset += size
-    return f"header={list(header)} records={texts}"
+    return f"header={list(header)} records={texts} kinds={kinds}"
 
 
 if __name__ == "__main__":
