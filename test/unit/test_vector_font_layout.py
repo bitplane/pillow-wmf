@@ -47,7 +47,10 @@ the ink, which this renderer draws over a transparent background.
 MM_ANISOTROPIC reference DC of the same mapping, with ``setup`` steps as
 above (``record`` marks such a case): the header's ``bounds`` and each
 EMR_EXTTEXTOUTW record's bounds, reference point, options and advances,
-and the current position.
+and the current position. A recording made with a picture frame equal to
+the surface also holds the native metafile (``emf``, hex) and ``played``,
+the image entry of what PlayEnhMetaFile draws of it onto the whole surface.
+``compatible`` requests GM_COMPATIBLE where a world transform is set.
 """
 
 import hashlib
@@ -64,6 +67,7 @@ from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import GlyphIndices, UnicodeText
+from pillow_wmf.render import render
 from pillow_wmf.vector_font import VectorFontFace
 from pillow_wmf.wmf.objects import Font
 
@@ -163,6 +167,8 @@ def play(fonts, case, dc=None):
             update, draws = True, 1
         elif kind == "record":
             pass
+        elif kind == "compatible":
+            dc.set_graphics_mode(1)
         elif kind == "align":
             alignment = value
         elif kind == "update":
@@ -292,6 +298,16 @@ def test_recording_matches_native(fonts, name):
     assert header == case["header"]
     if "position" in case:
         assert recorder._state.position == tuple(case["position"])
+
+
+@pytest.mark.parametrize("name", sorted(name for name, case in NATIVE["recordings"].items() if "emf" in case))
+def test_playback_matches_native(fonts, name):
+    """The native metafile played back one to one draws as PlayEnhMetaFile does."""
+    case = NATIVE["recordings"][name]
+    native = expected(NATIVE["images"][case["played"]])
+    pixels = render(bytes.fromhex(case["emf"]), SIZE, fonts=fonts).load()
+    differences = [(x, y) for y in range(SIZE[1]) for x in range(SIZE[0]) if pixels[x, y] != native.get((x, y), WHITE)]
+    assert not differences
 
 
 @pytest.fixture(scope="module")

@@ -69,8 +69,7 @@ realizes a vector face as follows:
   turns through the single sine and cosine, the pen through the table
   ones, each axis rounded half away from zero; each glyph lies at their sum
   rounded half up to a whole pixel. The pen is the exact sum of the
-  preceding scaled widths (or explicit advances) and the 16.16 character
-  and break extra. The run's extent is the pen's end, or the last glyph
+  preceding scaled widths and the 16.16 character and break extra. The run's extent is the pen's end, or the last glyph
   cell's end if further, rounded to a whole 28.4 length; TA_RIGHT and
   TA_CENTER move the run back along the escapement by it or by half of it.
   The opaque box spans the turned ascent and descent across the run and
@@ -86,9 +85,27 @@ realizes a vector face as follows:
   from it (below), with the glyph baseline along the escapement: the
   glyph origins and per-glyph rules, the opaque box bounding the glyph
   cells lifted by their rises, alignment and the current position.
-  Each stroke coordinate sums its
+  Explicit advances place the run as GDI's text engine places them
+  (below). Each stroke coordinate sums its
   matrix terms, each truncated toward zero in 28.4. Only a matrix that keeps
   the axes holds points within the placed cell, as upright text does.
+* **Explicit advances.** A run turned with its glyphs off the right
+  angles, or under a transform that turns or shears it, is placed by the
+  logical sums of its advances: each glyph's pen is the sum of those
+  before it times a logical unit's 28.4 device length along the glyph
+  baseline, in single precision and rounded half away from zero. That
+  length is the layout scale times the baseline's own scale on a page,
+  and under a transform the inverse of the baseline's unit vector's
+  logical length through the inverse transform. The glyph lies that far
+  along the baseline's unit vector from the start, each axis rounded half
+  away from zero, then rounds half up to a pixel. The start is the
+  reference point less the ascent or descent vector; TA_RIGHT moves it
+  back by the run's end vector, TA_CENTER by half of it, each axis
+  truncated. The opaque box spans, along the baseline, from the least pen
+  to the furthest glyph cell end (pen, advance and the bold and italic
+  overhang) or the run's end, and across it from the ascent to the
+  descent; each corner sums its two terms along the unit vectors, each
+  rounded half away from zero.
 * **GM_ADVANCED.** The run is laid out in logical units: the requested
   height over the design height scales both axes, without the font's
   aspect, and advances stay in 28.4. The placement matrix is the escapement's
@@ -105,7 +122,9 @@ realizes a vector face as follows:
   single precision. Its logical ascent and descent are each design length
   times the single-precision length of the turned vertical mapped to the
   device, truncated to 28.4 there and mapped back, rounded half up; they
-  place the baseline and bound the opaque box. Without explicit advances,
+  place the baseline and bound the opaque box. A GM_COMPATIBLE run under
+  a world transform that turns or shears is laid out as under GM_ADVANCED,
+  but keeping the font's aspect. Without explicit advances,
   a run whose font transform lies off the axes places its glyphs as GDI's
   text engine does: from the 28.4 reference point less the
   font's ascent (TA_TOP) or descent (TA_BOTTOM) vector, the driver's
@@ -229,13 +248,15 @@ A metafile records a turned or slanted run's advances as the differences
 of GetTextExtentExPoint's prefix extents: the font driver's 28.4 pen after
 each glyph, with any spacing, times the single-precision reciprocal of
 sixteen times a logical unit's device length along the escapement,
-rounded half away from zero. Its bounds are the opaque box's, widened by
-two pixels as for any parallelogram.
+rounded half away from zero; under a world transform the conversion
+uses a logical unit's length along the device baseline, as explicit
+advances do. Its bounds are the opaque box's, widened by two pixels as
+for any parallelogram; a run under a turning or shearing transform
+counts as one even where its box lies square on the device.
 
 Refused: control characters, which GDI draws with a system fallback face;
 for an orientation apart from the escapement, right-to-left layout, whose
-opaque box GDI fills a pixel off at some edges. Also refused: a turned
-GM_COMPATIBLE run under a world transform.
+opaque box GDI fills a pixel off at some edges.
 """
 
 from __future__ import annotations
@@ -258,6 +279,22 @@ from .text_encoding import SINGLE_BYTE_CHARSETS, decode_single_byte
 UNDERLINE_DEPTH = 2
 
 
+def _layout_length(mapping, vector):
+    """A logical unit's device length along a device unit vector, under a linear ``mapping``.
+
+    The scale itself on a page that scales both axes equally; otherwise the
+    inverse of the vector's logical length, through the inverse mapping in
+    single precision.
+    """
+    m11, m12, m21, m22 = mapping
+    if not m12 and not m21 and abs(m11) == abs(m22):
+        return float32(abs(m11))
+    determinant = m11 * m22 - m12 * m21
+    x = float32(float32(float32(m22 / determinant) * vector[0]) + float32(float32(-m21 / determinant) * vector[1]))
+    y = float32(float32(float32(-m12 / determinant) * vector[0]) + float32(float32(m11 / determinant) * vector[1]))
+    return float32(1 / float32(efloat_sqrt(float32(float32(x * x) + float32(y * y))) * 0.0625)) / 16
+
+
 class VectorFontFace(BitmapFontFace):
     """One vector font; a ``FontCollection`` face like ``BitmapFontFace``."""
 
@@ -267,12 +304,15 @@ class VectorFontFace(BitmapFontFace):
         super().__init__((font,))
         self.font = font
 
-    def realize(self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1, codepage=None):
+    def realize(
+        self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1, codepage=None, compatible=False
+    ):
         """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's).
 
         Under GM_ADVANCED, ``advanced`` is the world-to-device linear transform
         ``(m11, m12, m21, m22)``: the strike is laid out in logical units and
-        placed through it.
+        placed through it. ``compatible`` lays a GM_COMPATIBLE run out through
+        a turning or shearing transform the same way, keeping the font's aspect.
         """
         if missing_glyph not in ("error", "notdef"):
             raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
@@ -328,6 +368,9 @@ class VectorFontFace(BitmapFontFace):
             advance_scale = horizontal
         elif advanced:
             horizontal = advance_scale = vertical
+            if compatible:
+                # GM_COMPATIBLE keeps the font's aspect through a world transform.
+                horizontal = advance_scale = vertical * Fraction(font.vertical_resolution, font.horizontal_resolution)
         stroke_scale = None
         if not request.width and not advanced:
             across = height_scale(sx)
@@ -857,7 +900,7 @@ class VectorStrike:
     def _stretch(self):
         return tuple(float(value) for value in self.slant) if self.slant is not None else (1.0, 1.0)
 
-    def slanted_layout(self, widths, escapement, alignment, device=1, *, spacing=None, steps=None):
+    def slanted_layout(self, widths, escapement, alignment, device=1, *, spacing=None, steps=None, placed=None):
         """Glyph origins and the box of a GM_COMPATIBLE run turned off the axes.
 
         Returns each glyph's cell origin and the box's four corners, as 28.4
@@ -879,6 +922,9 @@ class VectorStrike:
         axis rounded half away from zero. The box runs the extent, plus the
         font driver's 28.4 bold and italic overhang, along the escapement,
         and across it the turned ascent and descent, each rounded on its own.
+
+        ``placed`` instead gives explicit advances as ``(advances, unit)``:
+        see ``placed_layout``.
         """
         ascent, descent = self.slanted_metrics(escapement, device)
         sine, cosine = _single_sincos(escapement)
@@ -906,6 +952,8 @@ class VectorStrike:
         up, down = across(ascent), across(descent)
         vertical = 24 if alignment & 24 == 24 else alignment & 8
         lift = {0: up, 8: (-down[0], -down[1]), 24: (0, 0)}[vertical]
+        if placed is not None:
+            return self.placed_layout(widths, placed, alignment, escapement, lift)
         scale = float(self.horizontal * device) * 16
         pens, pen, reach = [], 0.0, 0.0
         for index, width in enumerate(widths):
@@ -931,17 +979,72 @@ class VectorStrike:
         )
         return origins, box
 
-    def driver_extents(self, widths, escapement, least=1, spacing=None):
+    def baseline_unit(self, transform):
+        """The 28.4 device length of a logical unit along the glyph baseline, under a linear ``transform``."""
+        (bx, by), _, (base_norm, _) = self._driver_units()
+        base = float32(bx / base_norm), float32(by / base_norm)
+        return float32(_layout_length(tuple(float(value) for value in transform), base) * 16)
+
+    def placed_layout(self, widths, placed, alignment, escapement, lift):
+        """GDI's layout of a run placed by explicit advances: 28.4 origins and box corners from the reference point.
+
+        ``placed`` holds the logical advances and ``unit``, the 28.4 device
+        length of a logical unit along the glyph baseline; ``lift`` is the
+        28.4 offset from the reference point to the run's start before
+        alignment. Each glyph's pen
+        is the logical sum of the advances before it times ``unit`` in single
+        precision, rounded half away from zero, and the glyph lies that far
+        along the baseline's unit vector, each axis rounded the same way.
+        The run's end vector moves the run back by itself for TA_RIGHT, or
+        by its half, each axis truncated, for TA_CENTER. Along the baseline
+        the box spans the glyphs' cells, each its advance plus the bold and
+        italic overhang from its pen, and the run's end; across it, the
+        ascent to the descent. Each corner sums its two terms along the
+        unit vectors, each rounded half away from zero.
+        """
+        advances, unit = placed
+        base, side, _, _, _, ascent, descent, _, _ = self._driver_frame(escapement)
+        bold, italic = self._driver_overhang()
+        unit = float32(unit)
+
+        def turned(length, vector):
+            return _round_away(float32(length * vector[0])), _round_away(float32(length * vector[1]))
+
+        pens, total = [], 0
+        for advance in [0, *advances]:
+            total += advance
+            pens.append(_round_away(float32(float32(total) * unit)))
+        end = turned(pens[-1], base)
+        horizontal = 6 if alignment & 6 == 6 else alignment & 2
+        shift = {0: (0, 0), 2: end, 6: (int(end[0] / 2), int(end[1] / 2))}[horizontal]
+        start = lift[0] - shift[0], lift[1] - shift[1]
+        origins = []
+        for pen in pens[:-1]:
+            x, y = turned(pen, base)
+            origins.append((start[0] + x, start[1] + y))
+        low = min(pens[:-1])
+        high = max(
+            pens[-1], *(pen + self._driver_advance(w) + bold + italic for pen, w in zip(pens, widths, strict=False))
+        )
+        corners = []
+        for height, distance in ((ascent, low), (ascent, high), (descent, high), (descent, low)):
+            (hx, hy), (ax, ay) = turned(height, side), turned(distance, base)
+            corners.append((start[0] + hx + ax, start[1] + hy + ay))
+        return tuple(origins), tuple(corners)
+
+    def driver_extents(self, widths, escapement, least=1, spacing=None, unit=None):
         """The logical extent of each prefix of a run turned with its glyphs, as GetTextExtentExPoint reports it.
 
         GDI sums the font driver's 28.4 advances and any spacing, and
         converts each sum to logical units by a logical unit's device length
         along the glyph baseline (see ``_driver_frame``), in single
         precision, rounded half away from zero. ``least`` is the layout's
-        device pixels per logical unit.
+        device pixels per logical unit; under a world transform ``unit`` is
+        instead that 28.4 length (see ``baseline_unit``).
         """
-        length = self._driver_frame(escapement)[7]
-        inverse = float32(1 / float32(float32(length * 16) * float(least)))
+        if unit is None:
+            unit = float32(float32(self._driver_frame(escapement)[7] * 16) * float(least))
+        inverse = float32(1 / unit)
         pen, extents = 0, []
         for index, width in enumerate(widths):
             pen += self._driver_advance(width) + (_round_away(spacing[index]) if spacing is not None else 0)
@@ -1066,19 +1169,7 @@ class VectorStrike:
         m11, m12, m21, m22 = mapping
 
         def layout_length(vector):
-            # A logical unit's device length along one of the glyph's own
-            # unit vectors: the scale itself on a page that scales both axes
-            # equally, otherwise the inverse of the vector's logical length.
-            if not m12 and not m21 and abs(m11) == abs(m22):
-                return float32(abs(m11))
-            determinant = m11 * m22 - m12 * m21
-            x = float32(
-                float32(float32(m22 / determinant) * vector[0]) + float32(float32(-m21 / determinant) * vector[1])
-            )
-            y = float32(
-                float32(float32(-m12 / determinant) * vector[0]) + float32(float32(m11 / determinant) * vector[1])
-            )
-            return float32(1 / float32(efloat_sqrt(float32(float32(x * x) + float32(y * y))) * 0.0625)) / 16
+            return _layout_length(mapping, vector)
 
         rise_length = layout_length(side)
         if (escapement - orientation) % 1800 == 0:

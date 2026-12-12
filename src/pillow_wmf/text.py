@@ -135,7 +135,8 @@ class FontCollection:
             except UnsupportedOperation as error:
                 raise ValueError(f"Invalid default font: {error}") from error
 
-    def realize(self, request, face, scale, *, advanced=False, aspect=1):
+    def realize(self, request, face, scale, *, advanced=False, aspect=1, compatible=False):
+        """Realize ``face``; ``compatible`` keeps a vector face's GM_COMPATIBLE aspect under a world transform."""
         if isinstance(face, BitmapFontFace):
             if self.fallbacks.get(face.family.casefold()):
                 raise UnsupportedOperation("Font linking from a raster face")
@@ -148,6 +149,7 @@ class FontCollection:
                     advanced=advanced,
                     aspect=aspect,
                     codepage=codepage,
+                    **({"compatible": True} if compatible else {}),
                 )
             )
         primary = face.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
@@ -188,9 +190,9 @@ class FontCollection:
             control_fallback = FontRun(raw, raw_links)
         return FontRun(primary, linked, control_fallback)
 
-    def layout_font(self, request, face, scale, *, characters=None, advanced=False, aspect=1):
+    def layout_font(self, request, face, scale, *, characters=None, advanced=False, aspect=1, compatible=False):
         """Prepare a run; controlled fonts never depend on host discovery."""
-        return self.realize(request, face, scale, advanced=advanced, aspect=aspect)
+        return self.realize(request, face, scale, advanced=advanced, aspect=aspect, compatible=compatible)
 
     def resolve(self, request, *, outline=False):
         """The face drawing ``request``; ``outline`` when the transform rules out a raster face."""

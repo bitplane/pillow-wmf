@@ -231,6 +231,15 @@ def layout_text(
     positioned = []
     driver_steps = None
     strike = getattr(font, "primary", None)
+    # Under a transform that turns or shears the run, or slants it off a
+    # uniform scale, GDI lays a vector run out by its font driver's units.
+    driver_run = (
+        placement is not None
+        and transform is not None
+        and (transform[1] or transform[2] or (escapement % 900 and not (transform[0] == transform[3] > 0)))
+        and hasattr(strike, "baseline_unit")
+        and getattr(strike, "oriented", None) is None
+    )
     if (
         placement is not None
         and (escapement % 900 or (transform is not None and (transform[1] or transform[2])))
@@ -267,8 +276,25 @@ def layout_text(
             for axis in (0, 1):
                 driver_start[axis] -= driver_total[axis] if horizontal == 2 else int(driver_total[axis] / 2)
         sum_x = sum_y = 0.0
+    placed_box = placed_origins = None
+    if driver_run and advances and not vertical_advances:
+        # With explicit advances GDI places each glyph by the logical sum of
+        # those before it along the device baseline: see ``placed_layout``.
+        drop = strike.driver_drop(vertical)
+        placed_start = int(reference[0] * 16), int(reference[1] * 16)
+        unit = strike.baseline_unit(transform)
+        placed_origins, placed_box = strike.placed_layout(
+            strike.design_widths(characters, glyph_indices),
+            ([advance + extra for advance in advances], unit),
+            alignment,
+            escapement,
+            (-drop[0], -drop[1]),
+        )
     for index, (glyph, offset, dy) in enumerate(zip(glyphs, offsets[:-1], vertical_offsets[:-1], strict=True)):
-        if driver_steps is None:
+        if placed_origins is not None:
+            gx = (placed_start[0] + placed_origins[index][0] + 8) >> 4
+            gy = (placed_start[1] + placed_origins[index][1] + 8) >> 4
+        elif driver_steps is None:
             gx, gy = project(origin_x + offset, baseline + rounded(dy))
         else:
             gx = (driver_start[0] + floor(sum_x + 0.5) + 8) >> 4
@@ -316,6 +342,19 @@ def layout_text(
             ]
 
     def measured_extents():
+        if driver_run and not vertical_advances:
+            # Under a turning or shearing transform the driver's sums
+            # convert by a logical unit's length along the device baseline.
+            widths = strike.design_widths(characters, glyph_indices)
+            breaks = (
+                [ord(character) == font.break_character for character in characters]
+                if glyph_indices is None
+                else [False] * len(widths)
+            )
+            spaces = strike.driver_spacing(widths, breaks, extra, justification, transform)
+            return strike.driver_extents(
+                widths, escapement, spacing=[space[0] for space in spaces], unit=strike.baseline_unit(transform)
+            )
         if laid_out and not vertical_advances:
             # A slanted run reports the driver's summed advances.
             least = Fraction(scale) / Fraction(strike.slant[0]) if strike.slant is not None else Fraction(scale)
@@ -344,8 +383,14 @@ def layout_text(
             )
             (drop_x, drop_y), centres, _, _ = frame
         else:
+            placed = None
+            if advances:
+                # GDI places explicit advances by their logical sums.
+                least = Fraction(scale) / Fraction(strike.slant[0]) if strike.slant is not None else Fraction(scale)
+                unit = float32(float32(strike._driver_frame(escapement)[7] * 16) * float(least * device))
+                placed = ([advance + extra for advance in advances], unit)
             origins, slanted_box = strike.slanted_layout(
-                widths, escapement, alignment, device, spacing=spacing, steps=steps
+                widths, escapement, alignment, device, spacing=spacing, steps=steps, placed=placed
             )
         # Both are offsets from the reference point's 28.4 device position.
         start_x, start_y = reference if scaled else precise_origin or (x, y)
@@ -452,6 +497,10 @@ def layout_text(
     )
     if background and slanted_box is not None:
         background = slanted_box
+    if background and placed_box is not None:
+        background = tuple(
+            (Fraction(placed_start[0] + dx, 16), Fraction(placed_start[1] + dy, 16)) for dx, dy in placed_box
+        )
     run_axis = _vector_run_axis(escapement, placement) if background and cell is not None else None
     if run_axis is not None:
         # A vector run turned or reflected by right angles also covers the

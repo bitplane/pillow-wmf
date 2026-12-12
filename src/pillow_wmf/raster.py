@@ -2002,9 +2002,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         turns = None
         vector = getattr(face, "vector", False)
         oriented = vector and (request.escapement - request.orientation) % 3600
-        if vector and self.mapping.graphics_mode != GM_ADVANCED:
-            if request.escapement % 3600 and self.mapping.world[:4] != IDENTITY_TRANSFORM[:4]:
-                raise UnsupportedOperation("Rotated vector text on a transformed page")
+        if vector and self._vector_transform() == (None, False):
             if oriented and sx < 0:
                 # The glyphs stay upright on the device, but the run advances
                 # along the escapement as the page maps it: reflected across,
@@ -2142,11 +2140,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         characters = decoded.text if decoded is not None else None
         # A GM_ADVANCED vector run is laid out in logical units and placed
         # through the world-to-device transform.
-        transform = (
-            self._linear_transform()
-            if getattr(face, "vector", False) and self.mapping.graphics_mode == GM_ADVANCED
-            else None
-        )
+        transform, compatible = self._vector_transform() if getattr(face, "vector", False) else (None, False)
         reference = None
         if transform is not None:
             sx = sy = 1
@@ -2156,8 +2150,13 @@ class RasterContext(ExecutionContext[DrawingState]):
             face,
             (1, 1) if isinstance(request, StockFont) else (abs(sx), abs(sy)),
             characters=characters,
-            advanced=transform or self.mapping.graphics_mode == GM_ADVANCED,
+            advanced=transform
+            or (
+                self.mapping.graphics_mode == GM_ADVANCED
+                and not (getattr(face, "vector", False) and self._compatible_text())
+            ),
             aspect=self._font_aspect(),
+            compatible=compatible,
         )
         layout = layout_text(
             font,
@@ -2211,7 +2210,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         # A centred run leaves the current position where it is.
         update = alignment & TA_UPDATECP and alignment & 6 != 6
         sx, sy = self.mapping.linear_scale
-        transform = self._linear_transform() if self.mapping.graphics_mode == GM_ADVANCED else None
+        transform, compatible = self._vector_transform()
         font = self.fonts.layout_font(
             request,
             face,
@@ -2219,6 +2218,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             characters=characters,
             advanced=transform or False,
             aspect=self._font_aspect(),
+            compatible=compatible,
         )
         strike = font.primary
         limit = self.max_bitmap_pixels
@@ -2329,6 +2329,23 @@ class RasterContext(ExecutionContext[DrawingState]):
             return self.mapping.device_world[:4]
         (sx, _), (sy, _) = self.mapping._transform()
         return (sx, 0.0, 0.0, sy)
+
+    def _compatible_text(self):
+        """Whether text lays out as in GM_COMPATIBLE: in that mode, or from a compatible metafile record."""
+        return self.mapping.graphics_mode != GM_ADVANCED or self._font_xform is not None
+
+    def _vector_transform(self):
+        """The transform a vector run is laid out through, if any, and whether it keeps GM_COMPATIBLE's aspect.
+
+        GM_ADVANCED lays the run out in logical units through the world
+        transform. GM_COMPATIBLE does too when the page turns or shears,
+        keeping the font's aspect; otherwise it lays out at the device scale.
+        """
+        if not self._compatible_text():
+            return self._linear_transform(), False
+        if self.mapping.rotated:
+            return self._linear_transform(), True
+        return None, False
 
     def _general_text(self, request):
         """GM_ADVANCED text whose font transform is not a positive scale takes general placement.
@@ -2576,7 +2593,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             ys = [y for _, y in layout.background]
             request = self._current_font()
             vector = getattr(self.fonts.resolve(request), "vector", False)
-            parallelogram = len(set(xs)) > 2 or len(set(ys)) > 2
+            # A vector run under a turning or shearing transform counts as
+            # a parallelogram even where its box lies square on the device.
+            parallelogram = len(set(xs)) > 2 or len(set(ys)) > 2 or self.mapping.rotated
             if layout.glyphs and (self._general_text(request) or (vector and parallelogram)):
                 # A parallelogram counts its 28.4 bounds widened by two pixels.
                 box = (

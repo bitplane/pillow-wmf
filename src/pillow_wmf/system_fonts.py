@@ -430,10 +430,10 @@ class SystemFontCollection(FontCollection):
         # a substitute's OS/2 charset flags must not reinterpret the input.
         return decode_codepage(data, codepage)
 
-    def layout_font(self, request, face, scale, *, characters=None, advanced=False, aspect=1):
+    def layout_font(self, request, face, scale, *, characters=None, advanced=False, aspect=1, compatible=False):
         if isinstance(face, BitmapFontFace):
             # Raster faces neither link to nor stand in for other faces.
-            return self.realize(request, face, scale, advanced=advanced, aspect=aspect)
+            return self.realize(request, face, scale, advanced=advanced, aspect=aspect, compatible=compatible)
         if characters is None:
             # Glyph indices address whichever face was realized, as natively,
             # even when it substitutes for the requested one.
