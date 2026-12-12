@@ -470,6 +470,29 @@ def cases():
             trailing_text,
             ("options", 0x80),
         )
+        # The same runs recorded aligned, transparent or moving the current
+        # position: the whole run, a lone glyph and RTL reading unmirrored.
+        variants = (
+            ("align-2", (("align", 2),)),
+            ("align-6", (("align", 6),)),
+            ("align-24", (("align", 24),)),
+            ("transparent", (("transparent", 0),)),
+            ("once", (("once", 0),)),
+            ("align-2-once", (("align", 2), ("once", 0))),
+            ("align-6-once", (("align", 6), ("once", 0))),
+        )
+        for name, extras in variants:
+            add(f"record-rtl-{name}-{label}", *recorded, precise, *extras)
+            add(f"record-rtl-bar-{name}-{label}", *recorded, ("text", b"|"), *extras)
+            add(
+                f"record-reading-{name}-{label}",
+                {**turn, "height": 100},
+                record,
+                centre,
+                precise,
+                ("options", 0x80),
+                *extras,
+            )
         # GDI sends a run to the language pack only when a character needs
         # it: neutrals when the DC's mirroring and the reading order differ,
         # complex characters always; never with character extra or glyphs.
