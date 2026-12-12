@@ -459,6 +459,19 @@ def cases():
         add(f"reading-{label}", {**turn, "height": 100}, centre, precise, ("options", 0x80))
         add(f"reading-align-{label}", {**turn, "height": 100}, centre, precise, ("align", 0x100))
         add(f"reading-trailing-{label}", {**turn, "height": 100}, centre, ("text", b"A| Z |"), ("options", 0x80))
+        # Runs the language pack draws in parts, one per bidirectional level.
+        parts = ({**turn, "height": 100}, centre, ("options", 0x80))
+        trailing = ("text", b"A| Z |")
+        add(f"reading-trailing-height-400-{label}", {**turn, "height": 400}, centre, trailing, ("options", 0x80))
+        add(f"fine-reading-trailing-{label}", {**turn, "height": 6400}, fine, trailing, ("options", 0x80))
+        for align in (2, 6):
+            add(f"reading-trailing-align-{align}-{label}", *parts, trailing, ("align", align))
+        add(f"reading-runs-{label}", *parts, ("text", b"|A |Z |"))
+        add(f"reading-trailing-advances-{label}", *parts, trailing, ("advances", (40, 25, 50, 45, 20, 30)))
+        add(f"reading-trailing-opaque-{label}", *parts, trailing, ("opaque", (300, 100, 420, 200)))
+        add(f"reading-trailing-underline-{label}", {**parts[0], "underline": 1}, *parts[1:], trailing)
+        add(f"reading-trailing-update-{label}", *parts, trailing, ("update", 0))
+        add(f"rtl-trailing-{label}", {**turn, "height": 100}, ("rtl", 1), centre, trailing)
         add(f"fine-{rule}-escapement-300", {**fields, "height": 6400}, fine, precise)
     # Reading order on upright runs: trailing neutrals take the paragraph's
     # direction when the language pack lays the run out.
@@ -467,6 +480,9 @@ def cases():
     add("reading-align-trailing", {"height": 100}, centre, trailing, ("align", 0x100))
     add("rtl-reading-trailing", {"height": 100}, ("rtl", 1), centre, trailing, ("options", 0x80))
     add("rtl-trailing", {"height": 100}, ("rtl", 1), centre, trailing)
+    add("reading-runs", {"height": 100}, centre, ("text", b"|A |Z |"), ("options", 0x80))
+    add("fine-reading-trailing", {"height": 6400}, fine, trailing, ("options", 0x80))
+    add("reading-trailing-align-2", {"height": 100}, centre, trailing, ("options", 0x80), ("align", 2))
     # Single glyphs on pages reflected across.
     for label, text in (("a", b"A"), ("bar", b"|")):
         for turn in (300, 450, 750):
