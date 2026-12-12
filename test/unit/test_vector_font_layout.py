@@ -81,15 +81,9 @@ WHITE, GREY = (255, 255, 255), (192, 192, 192)
 
 def refusal(case):
     """The refusal this renderer gives a native run, or None."""
-    font, setup = case["font"], case["setup"]
-    escapement = font.get("escapement", 0)
-    oriented = (escapement - font.get("orientation", 0)) % 3600
-    if oriented and any(kind == "rtl" for kind, _ in setup):
-        return "Right-to-left vector text turned apart from its escapement"
+    setup = case["setup"]
     if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
         return "Control characters"
-    if oriented:
-        return None
     return None
 
 
@@ -326,6 +320,18 @@ def test_a_module_may_hold_one_vector_font_per_face(script):
         BitmapFontFace.from_bytes(script["fon_bytes"](fonts))
     (face, italic) = BitmapFontFace.from_bytes(script["fon_bytes"]([fonts[0], script["vector_fnt_bytes"](italic=True)]))
     assert isinstance(face, VectorFontFace) and isinstance(italic, VectorFontFace) and italic.italic
+
+
+@pytest.mark.parametrize("spacing", [("extra", 2), ("justify", (20, 1)), ("advances", (40,) * 7)])
+def test_spaced_right_to_left_runs_turned_apart_are_refused(fonts, spacing):
+    """The language pack's treatment of spacing on a mirrored DC is unverified."""
+    case = {
+        "face": "Pillow WMF Vector Padded",
+        "font": {"height": 100, "orientation": 300},
+        "setup": [["rtl", 1], ["centre", 0], ["text", "A|AA||Z"], list(spacing)],
+    }
+    with pytest.raises(UnsupportedOperation, match="turned apart from its escapement, spaced"):
+        draw(fonts, case)
 
 
 def _ink(glyph):

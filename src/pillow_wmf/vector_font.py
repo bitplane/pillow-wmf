@@ -254,9 +254,17 @@ advances do. Its bounds are the opaque box's, widened by two pixels as
 for any parallelogram; a run under a turning or shearing transform
 counts as one even where its box lies square on the device.
 
+On a right-to-left (mirrored) DC, GDI draws a run turned apart from its
+escapement through the language pack: it measures the run as
+GetTextExtentExPoint does, and draws it on the mirrored page with the
+differences of those prefix extents as explicit advances. The rounding of
+those whole logical advances moves glyphs and box edges by fractions of a
+pixel from where the run's own pen would put them.
+
 Refused: control characters, which GDI draws with a system fallback face;
-for an orientation apart from the escapement, right-to-left layout, whose
-opaque box GDI fills a pixel off at some edges.
+on a right-to-left DC, a run turned apart from its escapement with
+explicit advances, character extra or break extra, whose treatment by the
+language pack is unverified.
 """
 
 from __future__ import annotations
