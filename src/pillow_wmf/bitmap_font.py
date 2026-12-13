@@ -56,6 +56,13 @@ charset. GDI realizes it as follows:
   horizontally reflected page or turned to read down the device.
 * **Metafiles.** A text record's font transform does not change the
   realization.
+* **Right to left.** A run the language pack draws in parts takes
+  Uniscribe's advances. Uniscribe caches each glyph's logical width: its
+  advance without bold's pixel over the page scale, rounded half up, plus
+  that pixel's logical width truncated. Along each part, in reading order,
+  the running total of those widths maps to whole device pixels and back to
+  logical units, rounded half up; the advances are the differences. On a
+  page scaled by two thirds two 3 pixel bars advance 5 and 6 logical units.
 
 Byte codes are glyph codes: text reaches them through the font's charset
 code page, glyph indices name them directly, and codes outside the font draw

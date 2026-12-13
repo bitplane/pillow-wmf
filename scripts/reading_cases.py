@@ -219,6 +219,8 @@ def raster_cases():
         ("reading-raster-scaled-bold-natural", natural, 0x80, 24, 2, 700),
         ("reading-raster-scaled-lone", LONE, 0x80, 24, 2, 400),
         ("reading-raster-fifths-natural", natural, 0x80, 24, 3, 400),
+        ("reading-raster-scaled-natural-centre", natural, 0x80, 30, 2, 400),
+        ("reading-raster-fifths-natural-right", natural, 0x80, 26, 3, 400),
     ):
         r = _recorder(height=14, family=RASTER_FAMILY, weight=weight)
         x = 100 if alignment & 6 == 2 else 64 if alignment & 6 == 6 else 20

@@ -2161,13 +2161,20 @@ class RasterContext(ExecutionContext[DrawingState]):
         backward = runs is not None and any(reverse for reverse, _ in runs)
         transformed = bool(turns) or self.mapping.rotated or (not vector and self._general_text(request))
         upright_parts = runs is not None and len(runs) > 1 and not oriented and not transformed
+        raster_face = isinstance(face, BitmapFontFace) and not getattr(face, "vector", False)
+        if backward and raster_face and not advances and not upright_parts and not transformed:
+            # Uniscribe places a raster run read right to left by its own advances.
+            advances = tuple(self._raster_reading_widths(request, face, characters, runs))
         if backward and not upright_parts and (advances and not oriented or oriented and language_pack):
             # Glyphs read right to left in a lone part, drawn in one call
             # under the run's own alignment, or in a vector run whose parts
             # line up along its baseline.
             if transformed and not vector:
                 raise UnsupportedOperation("Right-to-left reading with explicit advances under a transform")
-            font_widths = self._character_widths(request, face, characters)
+            if raster_face:
+                font_widths = self._raster_reading_widths(request, face, characters, runs)
+            else:
+                font_widths = self._character_widths(request, face, characters)
             if oriented and not explicit:
                 advances = tuple(font_widths)
             leftward = [False] * len(characters)
@@ -2190,14 +2197,19 @@ class RasterContext(ExecutionContext[DrawingState]):
             # Right alignment starts the run the end before the reference
             # point and leaves the current position there; centring starts
             # half of it, truncated, before and leaves the position.
-            if isinstance(face, BitmapFontFace) and not getattr(face, "vector", False):
+            if raster_face:
                 widths = self._raster_reading_widths(request, face, characters, runs)
             else:
                 widths = self._character_widths(request, face, characters)
             cells = advances or tuple(widths)
             total = sum(cells)
             sx = abs(Fraction(self.mapping.linear_scale[0]))
-            end = math.floor(Fraction(math.floor(total * sx * 16), 16) / sx)
+            if raster_face and not advances:
+                # Uniscribe passes a raster run's own advances without a
+                # requested width, so its parts lie at their offsets.
+                end = total
+            else:
+                end = math.floor(Fraction(math.floor(total * sx * 16), 16) / sx)
             pens, offset = [], 0
             for reverse, run in runs:
                 shift, pen = _mul_div(offset, end, total) if total else 0, 0
