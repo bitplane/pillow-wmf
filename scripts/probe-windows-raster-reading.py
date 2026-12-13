@@ -1,0 +1,210 @@
+"""Measure how the language pack places right-to-left runs in the controlled raster face.
+
+On a DC whose page scales the raster face's strike, print for each row the
+widths GDI reports (GetCharWidth32W and the prefix extents of
+GetTextExtentExPointW) and the advances, glyph offsets and levels Uniscribe
+gives the run: item by item through ScriptItemize, ScriptShape and
+ScriptPlace, and as a whole through ScriptStringAnalyse, as the language pack
+analyses it. Every value is in the DC's logical units.
+"""
+
+import argparse
+import ctypes
+from ctypes import wintypes
+from pathlib import Path
+
+from raster_font import FAMILY, FONT_PATH
+from windows_wmf_render import bind, check, private_fonts, reference_surface
+
+ROWS = ("AB||", "|AB|", "A| |", "|", " ", "A", "B", "||", "| |")
+# Window over viewport extents, and the font's weight.
+SETUPS = (((128, 128), 400), ((192, 128), 400), ((128, 192), 400), ((192, 128), 700))
+SSA_GLYPHS, SSA_FALLBACK, SSA_RTL = 0x80, 0x20, 0x100
+
+
+class LogFont(ctypes.Structure):
+    _fields_ = (
+        [(name, wintypes.LONG) for name in ("height", "width", "escapement", "orientation", "weight")]
+        + [
+            (name, ctypes.c_ubyte)
+            for name in ("italic", "underline", "strikeout", "charset", "out", "clip", "quality", "pitch")
+        ]
+        + [("face", ctypes.c_wchar * 32)]
+    )
+
+
+class ScriptItem(ctypes.Structure):
+    _fields_ = (("position", ctypes.c_int), ("analysis", ctypes.c_ushort), ("state", ctypes.c_ushort))
+
+
+class GlyphOffset(ctypes.Structure):
+    _fields_ = (("du", ctypes.c_long), ("dv", ctypes.c_long))
+
+
+class ABC(ctypes.Structure):
+    _fields_ = (("a", ctypes.c_int), ("b", ctypes.c_uint), ("c", ctypes.c_int))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.parse_args().output.mkdir(parents=True, exist_ok=True)
+    usp = ctypes.WinDLL("usp10", use_last_error=True)
+    ptr, integer = ctypes.c_void_p, ctypes.c_int
+    hresult = ctypes.c_long
+    itemize = bind(usp, "ScriptItemize", hresult, ctypes.c_wchar_p, integer, integer, ptr, ptr, ptr, ptr)
+    shape = bind(usp, "ScriptShape", hresult, ptr, ptr, ctypes.c_wchar_p, integer, integer, ptr, ptr, ptr, ptr, ptr)
+    place = bind(usp, "ScriptPlace", hresult, ptr, ptr, ptr, integer, ptr, ptr, ptr, ptr, ptr)
+    free_cache = bind(usp, "ScriptFreeCache", hresult, ptr)
+    analyse = bind(
+        usp,
+        "ScriptStringAnalyse",
+        hresult,
+        ptr,
+        ctypes.c_wchar_p,
+        integer,
+        integer,
+        integer,
+        wintypes.DWORD,
+        integer,
+        ptr,
+        ptr,
+        ptr,
+        ptr,
+        ptr,
+        ptr,
+    )
+    logical_widths = bind(usp, "ScriptStringGetLogicalWidths", hresult, ptr, ptr)
+    cp_to_x = bind(usp, "ScriptStringCPtoX", hresult, ptr, integer, wintypes.BOOL, ptr)
+    string_free = bind(usp, "ScriptStringFree", hresult, ptr)
+    with private_fonts([FONT_PATH]):
+        for (window, viewport), weight in SETUPS:
+            with reference_surface(128, 128) as (gdi, dc, _):
+                select = bind(gdi, "SelectObject", ptr, ptr, ptr)
+                delete = bind(gdi, "DeleteObject", wintypes.BOOL, ptr)
+                create = bind(gdi, "CreateFontIndirectW", ptr, ctypes.POINTER(LogFont))
+                face = bind(gdi, "GetTextFaceW", integer, ptr, integer, ctypes.c_wchar_p)
+                char_width = bind(gdi, "GetCharWidth32W", wintypes.BOOL, ptr, wintypes.UINT, wintypes.UINT, ptr)
+                extent_ex = bind(
+                    gdi,
+                    "GetTextExtentExPointW",
+                    wintypes.BOOL,
+                    ptr,
+                    ctypes.c_wchar_p,
+                    integer,
+                    integer,
+                    ptr,
+                    ptr,
+                    ctypes.POINTER(wintypes.SIZE),
+                )
+                set_window = bind(gdi, "SetWindowExtEx", wintypes.BOOL, ptr, integer, integer, ptr)
+                set_viewport = bind(gdi, "SetViewportExtEx", wintypes.BOOL, ptr, integer, integer, ptr)
+                check(set_window(dc, window, window, None), "SetWindowExtEx")
+                check(set_viewport(dc, viewport, viewport, None), "SetViewportExtEx")
+                font = check(create(ctypes.byref(LogFont(height=14, weight=weight, quality=3, face=FAMILY))), "font")
+                previous = select(dc, font)
+                selected = ctypes.create_unicode_buffer(64)
+                face(dc, 64, selected)
+                print(f"[window {window} viewport {viewport} weight {weight}] face={selected.value!r}", flush=True)
+                widths = []
+                for character in " AB|":
+                    width = integer()
+                    check(char_width(dc, ord(character), ord(character), ctypes.byref(width)), "GetCharWidth32W")
+                    widths.append(f"{character!r}={width.value}")
+                print("GetCharWidth32W " + " ".join(widths), flush=True)
+                cache = ptr()
+                for row in ROWS:
+                    count = len(row)
+                    size = wintypes.SIZE()
+                    prefixes = (integer * count)()
+                    check(extent_ex(dc, row, count, 0, None, prefixes, ctypes.byref(size)), "GetTextExtentExPointW")
+                    print(f"row {row!r} extents={list(prefixes)} size={size.cx}", flush=True)
+                    for level in (0, 1):
+                        items = (ScriptItem * (count + 1))()
+                        found = integer()
+                        state = ctypes.c_ushort(level)
+                        status = itemize(row, count, count, None, ctypes.byref(state), items, ctypes.byref(found))
+                        if status:
+                            print(f"  level {level} ScriptItemize={status:#x}", flush=True)
+                            continue
+                        for index in range(found.value):
+                            start, stop = items[index].position, items[index + 1].position
+                            text = row[start:stop]
+                            glyphs = (ctypes.c_ushort * (2 * len(text) + 16))()
+                            clusters = (ctypes.c_ushort * len(text))()
+                            visual = (ctypes.c_ushort * len(glyphs))()
+                            produced = integer()
+                            analysis = ctypes.c_uint32(items[index].analysis | items[index].state << 16)
+                            status = shape(
+                                dc,
+                                ctypes.byref(cache),
+                                text,
+                                len(text),
+                                len(glyphs),
+                                ctypes.byref(analysis),
+                                glyphs,
+                                clusters,
+                                visual,
+                                ctypes.byref(produced),
+                            )
+                            if status:
+                                print(f"  level {level} item {start} ScriptShape={status:#x}", flush=True)
+                                continue
+                            advances = (integer * produced.value)()
+                            offsets = (GlyphOffset * produced.value)()
+                            abc = ABC()
+                            status = place(
+                                dc,
+                                ctypes.byref(cache),
+                                glyphs,
+                                produced,
+                                visual,
+                                ctypes.byref(analysis),
+                                advances,
+                                offsets,
+                                ctypes.byref(abc),
+                            )
+                            print(
+                                f"  level {level} item {start}:{stop} analysis={analysis.value:#010x}"
+                                f" glyphs={list(glyphs)[: produced.value]} advances={list(advances)}"
+                                f" offsets={[(o.du, o.dv) for o in offsets]} abc=({abc.a}, {abc.b}, {abc.c})"
+                                f" place={status:#x}",
+                                flush=True,
+                            )
+                    for flags in (SSA_GLYPHS | SSA_FALLBACK, SSA_GLYPHS | SSA_FALLBACK | SSA_RTL):
+                        analysis = ptr()
+                        status = analyse(
+                            dc,
+                            row,
+                            count,
+                            count * 3 // 2 + 16,
+                            -1,
+                            flags,
+                            0,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            ctypes.byref(analysis),
+                        )
+                        if status:
+                            print(f"  ssa {flags:#x} ScriptStringAnalyse={status:#x}", flush=True)
+                            continue
+                        logical = (integer * count)()
+                        logical_widths(analysis, logical)
+                        positions = []
+                        for cp in range(count):
+                            for trailing in (0, 1):
+                                x = integer()
+                                cp_to_x(analysis, cp, trailing, ctypes.byref(x))
+                                positions.append(x.value)
+                        print(f"  ssa {flags:#x} widths={list(logical)} cp-to-x={positions}", flush=True)
+                        string_free(ctypes.byref(analysis))
+                free_cache(ctypes.byref(cache))
+                select(dc, previous)
+                delete(font)
+
+
+if __name__ == "__main__":
+    main()

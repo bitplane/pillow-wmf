@@ -100,6 +100,7 @@ on:
           - current-position
           - corpus-boundaries
           - embedded-emf
+          - raster-reading
   push:
     branches: [master]
     paths:
