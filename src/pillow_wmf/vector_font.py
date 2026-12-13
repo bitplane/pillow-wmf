@@ -174,9 +174,13 @@ realizes a vector face as follows:
   baseline's and vertical's single-precision unit vectors, the ascent and
   descent (their design lengths along the vertical, truncated to 28.4)
   and each glyph's 28.4 advance, whole pixels where the baseline lies
-  along the x axis. The escapement's unit vector, from the table sine and
-  cosine normalized, is split between baseline and vertical in single
-  precision; along the glyph baseline, or against it, GDI takes the
+  along the x axis. The escapement's unit vector is split between baseline
+  and vertical in single precision. It is the table sine of the device
+  angle (3600 less the escapement, in tenths of a degree, taken to single
+  precision) and of that angle plus 90 degrees, normalized; the table's
+  interpolation is not symmetric, so this can differ in the last bit from
+  the escapement's own sine and cosine and move a reported extent by a
+  logical unit; along the glyph baseline, or against it, GDI takes the
   baseline's own unit vector instead, wholly along it. A glyph reaches along the escapement to the ellipse inscribed
   in its cell: half its advance along its baseline, and its ascent or
   descent, padded by a sixteenth of the ascent, across it. Each radius is
@@ -1232,8 +1236,7 @@ class VectorStrike:
             ascent = int(float32(font.ascent * side_norm))
             descent = -int(float32((font.pixel_height - font.ascent) * side_norm))
             return base, side, escape, float32(sign), 0.0, ascent, descent, self_length, rise_length
-        sine, cosine = _table_sincos(escapement)
-        x, y = float32(cosine), float32(-sine)
+        x, y = _escapement_direction(escapement)
         x, y = float32(x * m11 + y * m21), float32(x * m12 + y * m22)
         self_length = efloat_sqrt(float32(float32(x * x) + float32(y * y)))
         escape = float32(x / self_length), float32(y / self_length)
@@ -1631,6 +1634,22 @@ def _single_sincos(turn):
         return ((0, 1), (1, 0), (0, -1), (-1, 0))[turn // 900]
     angle = radians(turn / 10)
     return float32(sin(angle)), float32(cos(angle))
+
+
+def _escapement_direction(turn):
+    """The escapement's unit vector, x right and y down, as GDI's bComputeUnits takes it.
+
+    GDI turns the escapement into the device angle, 3600 less it, takes
+    a tenth of that in single precision and looks up the table sine of the
+    angle and of the angle plus 90 degrees. The table's interpolation is not
+    symmetric, so this can differ in the last bit from the sine and cosine
+    of the escapement itself.
+    """
+    turn = -turn % 3600
+    if not turn % 900:
+        return ((1, 0), (0, 1), (-1, 0), (0, -1))[turn // 900]
+    angle = float32(float32(turn) / 10)
+    return sincos_degrees(float32(angle + 90))[0], sincos_degrees(angle)[0]
 
 
 def _table_sincos(turn):

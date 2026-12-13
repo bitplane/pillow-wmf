@@ -270,21 +270,7 @@ def recorded(data):
     return header, texts
 
 
-# GDI reports the fifth prefix of this run one logical unit shorter than the
-# driver pen converts to (13070/16 at 1.000268 units a pixel lies at 13073.501);
-# the neighbouring prefixes and the drawn glyphs agree with the model.
-UNEXPLAINED_RECORDINGS = {"record-fine-escapement-300-orientation-750"}
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="one prefix extent a unit short"))
-        if name in UNEXPLAINED_RECORDINGS
-        else name
-        for name in sorted(NATIVE["recordings"])
-    ],
-)
+@pytest.mark.parametrize("name", sorted(NATIVE["recordings"]))
 def test_recording_matches_native(fonts, name):
     """A metafile DC records the run's bounds, advances and current position as native GDI does."""
     case = NATIVE["recordings"][name]
