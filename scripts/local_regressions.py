@@ -30,6 +30,17 @@ text-codepages
 text-oem
 utf8-natural
 utf8-dx
+reading-neutrals-natural
+reading-neutrals-dx
+reading-neutrals-dx-right
+reading-neutrals-dx-centre
+reading-neutrals-dx-opaque
+reading-mirrored-dx
+reading-hebrew-natural
+reading-hebrew-dx
+reading-hebrew-dx-rtl
+reading-hebrew-dx-right
+reading-hebrew-dx-mirrored
 text-symbols
 cp932-natural
 cp932-split

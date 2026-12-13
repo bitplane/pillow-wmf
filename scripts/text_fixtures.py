@@ -12,6 +12,7 @@ def cases():
     for name, recorder in utf8["cases"]():
         if name in {"utf8-natural", "utf8-dx"}:
             yield name, recorder
+    yield from runpy.run_path(str(Path(__file__).with_name("reading_cases.py")))["cases"]()
     environment = runpy.run_path(str(Path(__file__).with_name("environment_cases.py")))
     yield from environment["cases"]()
     dbcs = runpy.run_path(str(Path(__file__).with_name("dbcs_cases.py")))

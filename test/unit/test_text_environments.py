@@ -159,6 +159,10 @@ def test_charset_extension_font_is_reproducible(load_script):
     assert load_script("utf8_cases.py")["font_bytes"]() == FONT.with_name("utf8.ttf").read_bytes()
 
 
+def test_reading_font_is_reproducible(load_script):
+    assert load_script("reading_cases.py")["font_bytes"]() == FONT.with_name("reading.ttf").read_bytes()
+
+
 def test_oem_text_current_position_and_restore():
     face = FontFace.from_path(FONT)
     dc = RasterContext(128, 128, fonts=FontCollection([face]))
