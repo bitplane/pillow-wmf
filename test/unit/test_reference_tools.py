@@ -117,6 +117,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "reading.ttf",
             "symbols.ttf",
             "utf8.ttf",
+            "raster.fon",
         ]
         calls.append((source, width, height))
         return Output()

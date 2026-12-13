@@ -32,7 +32,8 @@ def main(argv=None) -> int:
         raise SystemExit("Native reference rendering requires Windows")
     from windows_wmf_render import private_fonts, render_emf, render_wmf
 
-    with private_fonts(sorted((ROOT / "test/fonts").glob("*.ttf"))):
+    fonts = sorted((ROOT / "test/fonts").glob("*.ttf")) + [ROOT / "test/fonts/raster.fon"]
+    with private_fonts(fonts):
         for fixture, png, size in missing:
             render = render_emf if fixture.suffix.lower() == ".emf" else render_wmf
             image = render(fixture.read_bytes(), *size)

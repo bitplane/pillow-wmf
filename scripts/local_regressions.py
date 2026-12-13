@@ -56,6 +56,17 @@ reading-numbers-dx-rtl
 reading-numbers-dx-mirrored-centre
 reading-scaled-parts-dx
 reading-scaled-parts-natural
+reading-raster-natural
+reading-raster-dx
+reading-raster-dx-right
+reading-raster-natural-centre
+reading-raster-update-right
+reading-raster-update-left
+reading-raster-mirrored-dx-centre
+reading-raster-mirrored-natural
+reading-raster-bold-natural
+reading-raster-scaled-dx-centre
+reading-raster-scaled-natural
 text-symbols
 cp932-natural
 cp932-split

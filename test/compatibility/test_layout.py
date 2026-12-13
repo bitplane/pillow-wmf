@@ -5,6 +5,7 @@ import pytest
 from PIL import Image
 
 from pillow_wmf import FontCollection, FontFace, Metafile, TraceContext, play
+from pillow_wmf.bitmap_font import BitmapFontFace
 
 ROOT = Path(__file__).resolve().parents[2]
 WMF_ROOT = Path(__file__).parent / "wmf"
@@ -15,7 +16,8 @@ PAIRS = discover_pairs(WMF_ROOT)
 
 @pytest.fixture(scope="module")
 def fonts():
-    return FontCollection(FontFace.from_path(path) for path in sorted((ROOT / "test/fonts").glob("*.ttf")))
+    faces = [FontFace.from_path(path) for path in sorted((ROOT / "test/fonts").glob("*.ttf"))]
+    return FontCollection([*faces, *BitmapFontFace.from_path(ROOT / "test/fonts/raster.fon")])
 
 
 def test_wmf_suite_is_present() -> None:

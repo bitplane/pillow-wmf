@@ -13,6 +13,7 @@ from io import BytesIO
 from pillow_wmf import Font, Recorder
 
 FAMILY = "Pillow WMF Reading"
+RASTER_FAMILY = "Pillow WMF Raster"
 HEBREW = 177
 # Each glyph's character, advance and the bottom and top of its bar.
 GLYPHS = {
@@ -89,13 +90,13 @@ def font_bytes():
     return stream.getvalue()
 
 
-def _recorder(charset=0, height=-24):
+def _recorder(charset=0, height=-24, family=FAMILY, weight=400):
     r = Recorder()
     r.set_background_mode(1)
     r.set_background_color(0x99CCFF)
     r.select_object(
         r.create_font(
-            Font(face_name=FAMILY.encode().ljust(32, b"\0"), charset=charset, height=height, weight=400, quality=3)
+            Font(face_name=family.encode().ljust(32, b"\0"), charset=charset, height=height, weight=weight, quality=3)
         )
     )
     return r
@@ -194,6 +195,35 @@ def cases():
         r.set_viewport_extent(128, 128)
         rows = tuple((text, () if natural else advances) for text, advances in PARTS)
         _rows(r, rows, 0x80, 24, 31, spacing=26, stagger=1)
+        yield name, r
+    yield from raster_cases()
+
+
+def raster_cases():
+    """The neutral runs in the raster face's 14 pixel strike, whose glyphs are A, B, ``|``, the space and a box."""
+    natural = tuple((text, ()) for text, _ in NEUTRALS)
+    for name, rows, options, alignment, layout, weight in (
+        ("reading-raster-natural", natural, 0x80, 24, 0, 400),
+        ("reading-raster-dx", NEUTRALS, 0x80, 24, 0, 400),
+        ("reading-raster-dx-right", NEUTRALS, 0x80, 26, 0, 400),
+        ("reading-raster-natural-centre", natural, 0x80, 30, 0, 400),
+        ("reading-raster-update-right", NEUTRALS, 0x80, 27, 0, 400),
+        ("reading-raster-update-left", natural, 0x80, 25, 0, 400),
+        ("reading-raster-mirrored-dx-centre", NEUTRALS, 0, 30, 1, 400),
+        ("reading-raster-mirrored-natural", natural, 0, 24, 1, 400),
+        ("reading-raster-bold-natural", natural, 0x80, 24, 0, 700),
+        ("reading-raster-scaled-dx-centre", NEUTRALS, 0x80, 30, 2, 400),
+        ("reading-raster-scaled-natural", natural, 0x80, 24, 2, 400),
+    ):
+        r = _recorder(height=14, family=RASTER_FAMILY, weight=weight)
+        x = 100 if alignment & 6 == 2 else 64 if alignment & 6 == 6 else 20
+        if layout == 2:
+            r.set_map_mode(8)
+            r.set_window_extent(192, 192)
+            r.set_viewport_extent(128, 128)
+            layout, x = 0, x * 3 // 2
+        r.set_layout(layout)
+        _rows(r, rows, options, alignment, x)
         yield name, r
 
 

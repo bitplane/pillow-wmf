@@ -59,3 +59,7 @@ A (a stem, a baseline foot and a detached top-right pixel), B (a top bar and a
 stem descending to the cell bottom) and `|` (a bar the full cell height) at
 sizes that identify the strike. Other codes from 0x20 to 0x7F draw the default
 character, a box. Regenerate it with `.venv/bin/python scripts/raster_font.py`.
+Reference images are rendered with it installed beside the TrueType faces, so
+the compatibility fixtures can draw in a raster face; the `reading-raster-*`
+runs, from [`scripts/reading_cases.py`](../../scripts/reading_cases.py), read
+right to left in its 14 pixel strike.
