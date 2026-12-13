@@ -16,9 +16,36 @@ from pathlib import Path
 from raster_font import FAMILY, FONT_PATH
 from windows_wmf_render import bind, check, private_fonts, reference_surface
 
-ROWS = ("AB||", "|AB|", "A| |", "|", " ", "A", "B", "||", "| |")
+ROWS = (
+    "AB||",
+    "|AB|",
+    "A| |",
+    "|",
+    " ",
+    "A",
+    "B",
+    "||",
+    "| |",
+    "|||",
+    "||||",
+    " |",
+    "| ",
+    "  ",
+    "AA",
+    "BB",
+    "AAA",
+    "A|",
+    "|A",
+)
 # Window over viewport extents, and the font's weight.
-SETUPS = (((128, 128), 400), ((192, 128), 400), ((128, 192), 400), ((192, 128), 700))
+SETUPS = (
+    ((128, 128), 400),
+    ((192, 128), 400),
+    ((128, 192), 400),
+    ((192, 128), 700),
+    ((160, 128), 400),
+    ((224, 128), 400),
+)
 SSA_GLYPHS, SSA_FALLBACK, SSA_RTL = 0x80, 0x20, 0x100
 
 
@@ -56,6 +83,8 @@ def main():
     shape = bind(usp, "ScriptShape", hresult, ptr, ptr, ctypes.c_wchar_p, integer, integer, ptr, ptr, ptr, ptr, ptr)
     place = bind(usp, "ScriptPlace", hresult, ptr, ptr, ptr, integer, ptr, ptr, ptr, ptr, ptr)
     free_cache = bind(usp, "ScriptFreeCache", hresult, ptr)
+    glyph_abc = bind(usp, "ScriptGetGlyphABCWidth", hresult, ptr, ptr, ctypes.c_ushort, ptr)
+    cache_height = bind(usp, "ScriptCacheGetHeight", hresult, ptr, ptr, ptr)
     analyse = bind(
         usp,
         "ScriptStringAnalyse",
@@ -112,18 +141,18 @@ def main():
                     check(char_width(dc, ord(character), ord(character), ctypes.byref(width)), "GetCharWidth32W")
                     widths.append(f"{character!r}={width.value}")
                 print("GetCharWidth32W " + " ".join(widths), flush=True)
-                cache = ptr()
                 for row in ROWS:
+                    cache = ptr()
                     count = len(row)
                     size = wintypes.SIZE()
                     prefixes = (integer * count)()
                     check(extent_ex(dc, row, count, 0, None, prefixes, ctypes.byref(size)), "GetTextExtentExPointW")
                     print(f"row {row!r} extents={list(prefixes)} size={size.cx}", flush=True)
                     for level in (0, 1):
-                        items = (ScriptItem * (count + 1))()
+                        items = (ScriptItem * (count + 2))()
                         found = integer()
                         state = ctypes.c_ushort(level)
-                        status = itemize(row, count, count, None, ctypes.byref(state), items, ctypes.byref(found))
+                        status = itemize(row, count, count + 1, None, ctypes.byref(state), items, ctypes.byref(found))
                         if status:
                             print(f"  level {level} ScriptItemize={status:#x}", flush=True)
                             continue
@@ -164,8 +193,20 @@ def main():
                                 offsets,
                                 ctypes.byref(abc),
                             )
+                            again = (integer * produced.value)()
+                            place(
+                                dc,
+                                ctypes.byref(cache),
+                                glyphs,
+                                produced,
+                                visual,
+                                ctypes.byref(analysis),
+                                again,
+                                offsets,
+                                ctypes.byref(abc),
+                            )
                             print(
-                                f"  level {level} item {start}:{stop} analysis={analysis.value:#010x}"
+                                f"  level {level} item {start}:{stop} analysis={analysis.value:#010x} again={list(again)}"
                                 f" glyphs={list(glyphs)[: produced.value]} advances={list(advances)}"
                                 f" offsets={[(o.du, o.dv) for o in offsets]} abc=({abc.a}, {abc.b}, {abc.c})"
                                 f" place={status:#x}",
@@ -201,7 +242,16 @@ def main():
                                 positions.append(x.value)
                         print(f"  ssa {flags:#x} widths={list(logical)} cp-to-x={positions}", flush=True)
                         string_free(ctypes.byref(analysis))
-                free_cache(ctypes.byref(cache))
+                    if cache:
+                        height = integer()
+                        cache_height(dc, ctypes.byref(cache), ctypes.byref(height))
+                        widths = []
+                        for code in sorted({ord(character) for character in row}):
+                            value = ABC()
+                            status = glyph_abc(dc, ctypes.byref(cache), code, ctypes.byref(value))
+                            widths.append(f"{chr(code)!r}=({value.a}, {value.b}, {value.c}) {status:#x}")
+                        print(f"  cache height={height.value} glyph-abc " + " ".join(widths), flush=True)
+                    free_cache(ctypes.byref(cache))
                 select(dc, previous)
                 delete(font)
 
