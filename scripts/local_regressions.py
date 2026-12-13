@@ -67,6 +67,9 @@ reading-raster-mirrored-natural
 reading-raster-bold-natural
 reading-raster-scaled-dx-centre
 reading-raster-scaled-natural
+reading-raster-scaled-bold-natural
+reading-raster-scaled-lone
+reading-raster-fifths-natural
 text-symbols
 cp932-natural
 cp932-split

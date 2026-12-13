@@ -2190,7 +2190,10 @@ class RasterContext(ExecutionContext[DrawingState]):
             # Right alignment starts the run the end before the reference
             # point and leaves the current position there; centring starts
             # half of it, truncated, before and leaves the position.
-            widths = self._character_widths(request, face, characters)
+            if isinstance(face, BitmapFontFace) and not getattr(face, "vector", False):
+                widths = self._raster_reading_widths(request, face, characters, runs)
+            else:
+                widths = self._character_widths(request, face, characters)
             cells = advances or tuple(widths)
             total = sum(cells)
             sx = abs(Fraction(self.mapping.linear_scale[0]))
@@ -2610,6 +2613,40 @@ class RasterContext(ExecutionContext[DrawingState]):
         )
         scale = abs(Fraction(sx))
         return [rounded(Fraction(glyph.advance) / scale) for glyph in font.shape(characters, self.max_bitmap_pixels)]
+
+    def _raster_reading_widths(self, request, face, characters, runs):
+        """Each character's logical advance as Uniscribe places a raster face's runs, by visual position.
+
+        Uniscribe caches each glyph's logical width: its advance without the
+        bold pixel over the page scale, rounded half up, plus that pixel's
+        logical width truncated. Along each run, in reading order, it maps
+        the running total of those widths to whole device pixels and back to
+        logical units, rounded half up; the advances are the differences.
+        """
+        sx, sy = self.mapping.linear_scale
+        font = self.fonts.layout_font(
+            replace(request, escapement=0, orientation=0),
+            face,
+            (1, 1) if isinstance(request, StockFont) else (abs(sx), abs(sy)),
+            characters=characters,
+            advanced=self.mapping.graphics_mode == GM_ADVANCED,
+            aspect=self._font_aspect(),
+        )
+        scale = abs(Fraction(sx))
+        bold = font.background_overhang[1]
+        cached = [
+            math.floor(Fraction(glyph.advance - bold) / scale + Fraction(1, 2)) + math.floor(bold / scale)
+            for glyph in font.shape(characters, self.max_bitmap_pixels)
+        ]
+        widths = [0] * len(characters)
+        for backward, run in runs:
+            total = placed = 0
+            for index in reversed(run) if backward else run:
+                total += cached[index]
+                device = math.floor(total * scale + Fraction(1, 2))
+                logical = math.floor(device / scale + Fraction(1, 2))
+                widths[index], placed = logical - placed, logical
+        return widths
 
     def _vector_character_widths(self, request, face, characters):
         """Each character's logical width, as GetCharWidth reports it: the upright advance over the page scale.

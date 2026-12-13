@@ -139,6 +139,8 @@ PARTS = (
     (b"A| |", (30, 25, 40, 17)),
     (b"AB||", (20, 18, 30, 26)),
 )
+# Runs of neutrals alone, read right to left in one part.
+LONE = ((b"||", ()), (b"| |", ()), (b"|||", ()))
 NUMBERS = (
     (b"\xe012\xe1", (21, 17, 15, 25)),
     (b"A \xe0 21", (16, 6, 19, 9, 18, 23)),
@@ -214,14 +216,19 @@ def raster_cases():
         ("reading-raster-bold-natural", natural, 0x80, 24, 0, 700),
         ("reading-raster-scaled-dx-centre", NEUTRALS, 0x80, 30, 2, 400),
         ("reading-raster-scaled-natural", natural, 0x80, 24, 2, 400),
+        ("reading-raster-scaled-bold-natural", natural, 0x80, 24, 2, 700),
+        ("reading-raster-scaled-lone", LONE, 0x80, 24, 2, 400),
+        ("reading-raster-fifths-natural", natural, 0x80, 24, 3, 400),
     ):
         r = _recorder(height=14, family=RASTER_FAMILY, weight=weight)
         x = 100 if alignment & 6 == 2 else 64 if alignment & 6 == 6 else 20
-        if layout == 2:
+        if layout in (2, 3):
+            # A page scaled by two thirds, or by four fifths.
+            window = 192 if layout == 2 else 160
             r.set_map_mode(8)
-            r.set_window_extent(192, 192)
+            r.set_window_extent(window, window)
             r.set_viewport_extent(128, 128)
-            layout, x = 0, x * 3 // 2
+            layout, x = 0, x * window // 128
         r.set_layout(layout)
         _rows(r, rows, options, alignment, x)
         yield name, r
