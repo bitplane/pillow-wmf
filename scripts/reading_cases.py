@@ -1,37 +1,92 @@
 """Controlled right-to-left reading runs in a TrueType face.
 
 The language pack lays out runs that read right to left: neutrals in a run
-read against the DC's mirroring, and Hebrew. The face maps the neutral ``|``,
-the digits 1 and 2, the brackets and the Hebrew letters alef and bet onto the
-layout font's asymmetric A and B outlines, so a glyph's placement within its
-cell, its direction and a mirrored bracket show.
+read against the DC's mirroring, and Hebrew. Each glyph of the face is a
+marker: a bar a pixel or less wide at its origin, with its own vertical span,
+so the pixels show where each glyph lies and which it is. The advances repeat
+the layout font's: 600 units for A, ``|``, 1, ``(`` and alef, 450 for B, 2,
+``)`` and bet, 300 for the space.
 """
 
 from io import BytesIO
-from pathlib import Path
-
-from fontTools.ttLib import TTFont
 
 from pillow_wmf import Font, Recorder
 
 FAMILY = "Pillow WMF Reading"
 HEBREW = 177
+# Each glyph's character, advance and the bottom and top of its bar.
+GLYPHS = {
+    "space": (" ", 300, None),
+    "A": ("A", 600, (0, 700)),
+    "B": ("B", 450, (-200, 450)),
+    "bar": ("|", 600, (100, 800)),
+    "one": ("1", 600, (0, 300)),
+    "two": ("2", 450, (300, 600)),
+    "parenleft": ("(", 600, (450, 800)),
+    "parenright": (")", 450, (-200, 150)),
+    "alef": ("\u05d0", 600, (200, 550)),
+    "bet": ("\u05d1", 450, (-100, 250)),
+}
+BAR = 40
 
 
 def font_bytes():
-    with TTFont(Path(__file__).resolve().parents[1] / "test/fonts/layout.ttf", recalcTimestamp=False) as font:
-        for record in font["name"].names:
-            if record.nameID in (1, 4, 6):
-                name = FAMILY.replace(" ", "") if record.nameID == 6 else FAMILY
-                record.string = name.encode(record.getEncoding())
-        for table in font["cmap"].tables:
-            table.cmap.update({ord("|"): "A", ord("1"): "A", ord("2"): "B", ord("("): "A", ord(")"): "B"})
-            table.cmap.update({0x05D0: "A", 0x05D1: "B"})
-        # Windows-1252 and Windows-1255 (Hebrew).
-        font["OS/2"].ulCodePageRange1 = 1 | 1 << 5
-        output = BytesIO()
-        font.save(output)
-        return output.getvalue()
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    builder = FontBuilder(1000, isTTF=True)
+    names = [".notdef", *GLYPHS]
+    builder.setupGlyphOrder(names)
+    builder.setupCharacterMap({ord(character): name for name, (character, _, _) in GLYPHS.items()})
+    glyphs, metrics = {}, {".notdef": (500, 0)}
+    pen = TTGlyphPen(None)
+    for x, y in ((0, 0), (0, 500), (400, 500), (400, 0)):
+        (pen.lineTo if x or y else pen.moveTo)((x, y))
+    pen.closePath()
+    glyphs[".notdef"] = pen.glyph()
+    for name, (_, advance, span) in GLYPHS.items():
+        pen = TTGlyphPen(None)
+        if span:
+            bottom, top = span
+            pen.moveTo((0, bottom))
+            pen.lineTo((0, top))
+            pen.lineTo((BAR, top))
+            pen.lineTo((BAR, bottom))
+            pen.closePath()
+        glyphs[name] = pen.glyph()
+        metrics[name] = (advance, 0)
+    builder.setupGlyf(glyphs)
+    builder.setupHorizontalMetrics(metrics)
+    builder.setupHorizontalHeader(ascent=800, descent=-200, lineGap=100)
+    builder.setupNameTable(
+        {
+            "familyName": FAMILY,
+            "styleName": "Regular",
+            "uniqueFontIdentifier": "PillowWMFReading-Regular-1",
+            "fullName": FAMILY,
+            "psName": "PillowWMFReading-Regular",
+            "version": "Version 1.000",
+            "licenseDescription": "Original test geometry dedicated to the public domain under CC0 1.0.",
+            "licenseInfoURL": "https://creativecommons.org/publicdomain/zero/1.0/",
+        }
+    )
+    # Windows-1252 and Windows-1255 (Hebrew).
+    builder.setupOS2(
+        sTypoAscender=800,
+        sTypoDescender=-200,
+        sTypoLineGap=100,
+        usWinAscent=900,
+        usWinDescent=300,
+        fsType=0,
+        fsSelection=0x40,
+        ulCodePageRange1=1 | 1 << 5,
+        ulCodePageRange2=0,
+    )
+    builder.setupPost()
+    builder.font["head"].created = builder.font["head"].modified = 3786912000
+    stream = BytesIO()
+    builder.save(stream)
+    return stream.getvalue()
 
 
 def _recorder(charset=0, height=-24):
@@ -46,11 +101,16 @@ def _recorder(charset=0, height=-24):
     return r
 
 
-def _rows(r, rows, options=0x80, alignment=24, x=20):
-    """Draw each (text, advances) row, marking its reference point and any current position it leaves."""
+def _rows(r, rows, options=0x80, alignment=24, x=20, spacing=32, stagger=0):
+    """Draw each (text, advances) row, marking its reference point and any current position it leaves.
+
+    ``stagger`` moves each row's reference point that many logical units
+    further right than the row before.
+    """
     r.set_text_alignment(alignment)
     for row, (text, advances) in enumerate(rows):
-        y = 30 + row * 32
+        y = 30 + row * spacing
+        x += stagger if row else 0
         if alignment & 1:
             r.move_to(x, y)
         r.ext_text_out(x, y, text, options=options, advances=advances)
@@ -68,6 +128,15 @@ HEBREW_TEXT = (
     (b"\xe0\xe1A", (26, 21, 18)),
     (b"A\xe1\xe0|", (19, 30, 24, 22)),
     (b"\xe1 \xe0", (24, 12, 27)),
+)
+# Runs in two and three parts, and alone, with leads before glyphs read right to left.
+PARTS = (
+    (b"A|", (13, 22)),
+    (b"|A", (19, 23)),
+    (b"A||", (17, 25, 22)),
+    (b"|AB|", (28, 16, 15, 24)),
+    (b"A| |", (30, 25, 40, 17)),
+    (b"AB||", (20, 18, 30, 26)),
 )
 NUMBERS = (
     (b"\xe012\xe1", (21, 17, 15, 25)),
@@ -117,6 +186,14 @@ def cases():
         if name.startswith("reading-scaled"):
             x = x * 3 // 2
         _rows(r, rows, options, alignment, x)
+        yield name, r
+    for name, natural in (("reading-scaled-parts-dx", False), ("reading-scaled-parts-natural", True)):
+        r = _recorder()
+        r.set_map_mode(8)
+        r.set_window_extent(192, 192)
+        r.set_viewport_extent(128, 128)
+        rows = tuple((text, () if natural else advances) for text, advances in PARTS)
+        _rows(r, rows, 0x80, 24, 31, spacing=26, stagger=1)
         yield name, r
 
 

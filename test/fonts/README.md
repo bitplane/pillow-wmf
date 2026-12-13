@@ -37,11 +37,13 @@ test characters and their ANSI byte interpretations, distinguishing direct GDI
 encoding from WMF's charset normalization without system font substitution.
 The byte generator is [`scripts/utf8_cases.py`](../../scripts/utf8_cases.py).
 
-`reading.ttf` (family "Pillow WMF Reading") also uses the original CC0
-geometry. Its cmap adds the neutral `|` on A and the Hebrew letters alef and
-bet on A and B, and its code page range adds Windows-1255, so runs that read
-right to left show each glyph's direction and place in its cell. The generator
-is [`scripts/reading_cases.py`](../../scripts/reading_cases.py).
+`reading.ttf` (family "Pillow WMF Reading") has original marker geometry,
+dedicated to the public domain under CC0 1.0. Each glyph is a bar under a
+pixel wide at its origin with its own vertical span: A, B, the neutral `|`,
+the digits 1 and 2, the brackets and the Hebrew letters alef and bet. Its
+code page range adds Windows-1255, so runs that read right to left show where
+each glyph lies and which glyph a mirrored bracket takes. The generator is
+[`scripts/reading_cases.py`](../../scripts/reading_cases.py).
 
 `cff.otf` (family "Pillow WMF CFF") repeats the layout font's A and B as
 unhinted CFF charstrings and adds a cubic-arc ring (C), thin strokes (D), a

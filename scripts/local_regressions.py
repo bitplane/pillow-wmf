@@ -54,6 +54,8 @@ reading-numbers-natural
 reading-numbers-dx
 reading-numbers-dx-rtl
 reading-numbers-dx-mirrored-centre
+reading-scaled-parts-dx
+reading-scaled-parts-natural
 text-symbols
 cp932-natural
 cp932-split
