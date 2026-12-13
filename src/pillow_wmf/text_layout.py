@@ -77,6 +77,7 @@ def layout_text(
     byte_indexed_advances=True,
     device_run=False,
     measured=False,
+    precise_advances=False,
 ):
     """Place independently realized glyphs; explicit advances replace metrics."""
     if characters is None and glyph_indices is None:
@@ -227,6 +228,9 @@ def layout_text(
     )
     if position is not None:
         position = project(*position, snap=False)
+    if precise_advances and advances and precise_origin is not None and horizontal == 0:
+        # Each glyph rounds from the precise reference point by its logical offset.
+        offsets = [rounded(precise_origin[0] + mapped) - origin_x for mapped in mapped_offsets]
     if device_run and not advances and precise_origin is not None and horizontal == 0:
         # Each glyph rounds from the precise reference point.
         start = precise_origin[0]

@@ -663,12 +663,16 @@ The source's storage orientation does not matter.
 
 ## Right-to-left layout
 
-Playback never sets the DC's layout. A `SETLAYOUT` with `LAYOUT_RTL` puts a
-mirror, x' = device width - 1 - x in the header's reference device pixels,
-between the page mapping and the frame fit; `LAYOUT_BITMAPORIENTATIONPRESERVED`
-changes nothing more, and other bits leave the layout unchanged. The mirror is
-saved and restored with the DC. Mirrored pictures usually land entirely
-outside the target, so they draw nothing.
+Playback never sets the DC's layout. A `SETLAYOUT` with `LAYOUT_RTL`
+mirrors the page as a DC's `MirrorWindowOrg` does: the header's reference
+device width less one is converted to logical units, truncated, and added to
+the window origin, and the viewport's x extent and origin change sign. At a
+scale of 3/2 this reflects about 126 rather than 127; at 2:1 a logical x
+lands at 1022 - 2x. The frame fit follows.
+`LAYOUT_BITMAPORIENTATIONPRESERVED` changes nothing more, and other bits
+leave the layout unchanged. The mirror is saved and restored with the DC.
+Mirrored pictures usually land entirely outside the target, so they draw
+nothing.
 
 ## Embedded metafiles
 

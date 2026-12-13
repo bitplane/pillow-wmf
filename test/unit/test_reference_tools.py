@@ -114,6 +114,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "encoding.ttf",
             "environment.ttf",
             "layout.ttf",
+            "reading.ttf",
             "symbols.ttf",
             "utf8.ttf",
         ]

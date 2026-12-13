@@ -268,10 +268,11 @@ through). The rounding of those whole logical advances moves glyphs and
 box edges by fractions of a pixel from where the run's own pen would
 put them. Any other run draws as on a left-to-right DC, mirrored.
 
-Where mirroring and reading order differ, the language pack lays the run
-out as a right-to-left paragraph (``bidi.right_to_left_runs``):
+The language pack lays the run out as one paragraph, right to left where
+mirroring and reading order differ (``bidi.right_to_left_runs``):
 trailing and enclosed neutrals take the paragraph's direction and the
-run is reordered. Glyphs read right to left advance by their character
+run is reordered. An upright run in several parts is placed as in any
+face: each part from the run's start by MulDiv(offset, end, W). Glyphs read right to left advance by their character
 widths, others by the measured advances; explicit advances replace both,
 and then a glyph read right to left draws its own width short of its
 cell's far end, a lead before a part's first glyph drawn as the font's
@@ -307,8 +308,7 @@ current position as when drawing. A lone glyph read right to left draws at the f
 cell whether or not the run reorders.
 
 Refused: control characters and other complex characters, which GDI
-draws with a system fallback face or shapes. Reordered runs with explicit advances are refused in
-faces other than vector ones.
+draws with a system fallback face or shapes.
 """
 
 from __future__ import annotations
