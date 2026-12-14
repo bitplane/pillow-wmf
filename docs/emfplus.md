@@ -54,6 +54,19 @@ A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
 at all. WMF files, which have no EMF+, play in both modes: see
 [WMF files](#wmf-files).
 
+Of the EMF+ records that draw, `Clear`, `FillRegion` and those of
+[shapes](#shapes) and [images](#images) do so yet. These are omissions with a
+reason instead, if something is drawn with them:
+
+- any brush but a solid one, also that of a pen, and custom line caps;
+- `SourceCopy`, a `Clear` with a translucent colour, and with gamma correction
+  translucent colours, any anti-aliasing and images;
+- an image effect, and a turned or mirrored metafile.
+
+A record that needs two of them, such as `StrokeFillPath`, is drawn whole or
+not at all. So is a metafile that an image record plays. WMF files, which have
+no EMF+, play in both modes: see [WMF files](#wmf-files).
+
 ### Which records play
 
 - A file plays as EMF+ if `validation.file_header` finds its header, whether
@@ -127,10 +140,15 @@ does not have this error. The bitmap must have a header of at least 40 bytes
 and one plane, and all its bits in the record.
 
 If the size of the source rectangle is not that of the destination in pixels,
-GDI+ scales the bitmap itself, in the interpolation mode of the target. That
-is not supported yet and is an omission. A source of one row or column, a
-result of more than 0x7FFFFF pixels, and a monochrome bitmap with another
-operation than `SRCCOPY` are left to GDI and drawn. `AlphaBlend`,
+GDI+ draws the bitmap as an [image](#images) on one of 24 bits in the final
+size, which GDI then gets (`dib_scaling`). Both edges of the source rectangle
+lose a pixel for that, and what lies beyond the bitmap mirrors it. The mode is
+the interpolation mode that the target has before the file plays, so
+`BILINEAR`; for a metafile in a file it is the mode of the outer one. GDI
+scales the bitmap instead if that is `NEAREST_NEIGHBOR`, if the source has one
+row or column, the result more than 0x7FFFFF pixels, or the bitmap runs of
+four bits or unusual masks, and if a monochrome bitmap has another operation
+than `SRCCOPY`. `AlphaBlend`,
 `TransparentBlt`, `MaskBlt`, `PlgBlt` and `SetDIBitsToDevice` are always
 GDI's.
 
@@ -194,6 +212,10 @@ error, as in GDI+.
 | `table` | `ObjectTable`, the objects that records name |
 | `aliased` | The pixels of [shapes](#shapes), which `Graphics.paint` colours |
 | `driver_strings`, `glyphs` | The pixels of [text](#text), which `Graphics.paint_text` colours |
+
+| `image_records` | `ImagePainter`, which draws [image](#images) records with `Graphics.blend` |
+| `metafile_images` | Where a metafile in an image record plays, and the limits on nesting |
+| `dib_scaling` | The bitmaps of GDI records that GDI+ scales |
 
 `play` takes the target rectangle in pixels as `rect`, for a metafile within a
 picture. It must not be turned or mirrored: GDI+ then draws the GDI records
@@ -962,7 +984,9 @@ realized, and masks are kept up to a limit for the sizes used last.
 ## Images
 
 `emfplus.image_drawing.draw_image` draws a bitmap as GDI+'s `DrawImage` and
-`DrawImagePoints` do. Playback does not call it yet.
+`DrawImagePoints` do. Playback calls it for the records of those names, and
+for the bitmaps of GDI records that change their size. It can also be used
+alone:
 
 ```python
 from pillow_wmf.emfplus.bitmap_target import BitmapTarget
@@ -992,9 +1016,10 @@ draw_image(
 `world_to_device` is the whole transform of the drawing, including the half
 pixel that the pixel offset modes `HALF` and `HIGH_QUALITY` subtract. The mode
 itself is needed too. A target has `width`, `height` and `blend`, which gets
-runs of premultiplied pixels. A clip has `bounds` and `runs`, which divides a
-run of a row at the edges of the region's rectangles. `placement` gives the
-source rectangle and transform of an embedded metafile.
+runs of premultiplied pixels. A clip is an `areas.Area` or anything
+else with its `box` and `runs`. Each run is sampled on its own from its start,
+so that a row must be divided where the spans of the region end and nowhere
+else.
 
 The rules below are read from GDI+'s code. The `emfplus-images-` fixtures check
 them, so a rule counts as confirmed only where its fixture has a reference.
@@ -1043,6 +1068,11 @@ The edges of an image are not anti-aliased, whatever the smoothing mode. Only
 version 2 of GDI+ smooths them, and only in an anti-aliasing mode, which no
 fixture sets. `covered_rows` is the one place that decides it.
 
+Colours above their alpha, which premultiplied formats can hold, carry into the
+next channel, and from red into the alpha. The bitmap can become translucent
+there. `render` returns RGB all the same, with the opacity in
+`info["wmf_alpha"]`.
+
 ### Attributes
 
 Only the wrap mode and the colour beyond a clamped image reach a file. GDI+
@@ -1055,6 +1085,37 @@ comes from lines drawn before, as in GDI+.
 
 If a tiled image's source rectangle lies wholly beside the image, GDI+ samples
 memory that it has not set. Nothing is drawn here.
+
+### Metafiles
+
+An image record can hold a placeable WMF, an EMF or an EMF+ file. A WMF needs
+valid bounds: without them there is no image, though a file like it plays.
+GDI+ plays a metafile on the picture as it does a whole file, with state of its
+own, so that the interpolation mode only matters to the bitmaps of its GDI
+records. The source rectangle is in pixels of the metafile's device, or in
+units of a WMF:
+
+- EMF+ records start in a container that fits the source rectangle into the
+  destination, with a pixel taken off both as in [Placement](#placement). That
+  pixel is a page unit of the outer file, whatever its size in pixels, and a
+  destination of one unit or less keeps its size.
+- GDI records get the rectangle that the whole frame has if the source
+  rectangle fills the destination.
+- The window of a WMF is the source rectangle, whichever part of the bounds it
+  is.
+- Nothing is drawn beyond the destination or the clip that the record finds. An
+  EMF+ file starts in a container with that clip. For GDI records it is the
+  meta region of the device context, so that none of them can reach beyond it.
+
+A half-pixel offset mode moves the metafile with everything else by half a
+pixel. A bitmap gets a correction on top, which moves the samples back: its
+source rectangle starts half a pixel earlier. That counts only in the state
+that has the mode, and not in a container that began in it.
+
+A turned or mirrored metafile is an omission yet. GDI+ has three ways for
+those. It turns the GDI records of an EMF by the world transform of its device
+context, and clips to a parallelogram. It draws those of a WMF, and of any
+mirrored metafile, on a bitmap of 32 bits, which it then draws as an image.
 
 ### Formats
 
@@ -1118,15 +1179,11 @@ fixed or stricter:
 - Every failure is an error. .NET ignores a metafile's failure to draw.
 - `GdiplusStartup` asks for version 1. This is the default in the Windows
   headers and what .NET Framework and .NET Core 3 use, but .NET 5 and later
-  ask for 2. The version changes what is drawn: only version 2 anti-aliases
-  the edges of images, and guesses the frame of a WMF without bounds from the
-  window that the file sets. It can also select other code for blending and
-  scaling, depending on the configuration of Windows.
-
   ask for 2. Only version 2 anti-aliases the edges of images, in the smoothing
-  modes that ask for it, and it can select other code for blending and scaling,
-  depending on the configuration of Windows. The filters of images are the same
-  in both; see [Arithmetic](#arithmetic).
+  modes that ask for it, and guesses the frame of a WMF without bounds from the
+  window that the file sets. It can also select other code for blending and
+  scaling, depending on the configuration of Windows. The filters of images are
+  the same in both; see [Images](#images).
 
 A reference that is not opaque everywhere keeps its alpha, which a comparison
 then includes.
@@ -1176,11 +1233,6 @@ A file therefore draws at 1:1 on 128 pixels if its frame has 127. Frames are in
 0.01 mm, and few devices make 127 pixels exact. The fixtures use one with 4
 pixels to the millimetre, for which a pixel is 25 units.
 
-GDI+ calculates the transform from three corners of the destination, which it
-moves inwards by a pixel along the sides. With its rounding this gives another
-last bit than a scale and an offset for each axis, and an image whose samples
-fall between two pixels shows the difference.
-
 The resolution in the EMF+ header does not affect the placement. It sets the
 size of [page units](#page-units), in pixels of the frame.
 
@@ -1198,6 +1250,7 @@ preflight and the comparisons.
 Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), sheets of
 shapes to [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py) or, with
 anti-aliasing, [`emfplus_antialias_fixtures.py`](../scripts/emfplus_antialias_fixtures.py),
+images to [`emfplus_image_fixtures.py`](../scripts/emfplus_image_fixtures.py),
 transforms and states to
 [`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py),
 clips and regions to
@@ -1214,13 +1267,6 @@ GDI records that GDI+ plays to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
 `python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
 name of a file without EMF+ starts with `emfplus-plain-`. WMF fixtures are in
-
-shapes to [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py), images to
-[`emfplus_image_fixtures.py`](../scripts/emfplus_image_fixtures.py), and
-GDI records that GDI+ plays to
-[`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
-`python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The name of a file without EMF+ starts with
-`emfplus-plain-`. WMF fixtures are in
 [`emfplus_wmf_fixtures.py`](../scripts/emfplus_wmf_fixtures.py), for
 `python scripts/generate-wmf-fixtures.py`, with their names in
 [`local_regressions.py`](../scripts/local_regressions.py).
@@ -1234,15 +1280,20 @@ must not need anything that is an omission.
 of a comment, and the points, rectangles, region nodes and other array items
 of a record or object. Exceeding one raises `ResourceLimitError`. A count or
 size that the data cannot hold is malformed instead, and is found before
-anything is allocated. Code that follows embedded metafiles must bound their
-nesting itself.
+anything is allocated.
+
+Playback counts the bytes and records of all metafiles in a file against the
+same limits, once for each time that one plays, and refuses more than
+`metafile_images.MAX_NESTED_METAFILES` within each other. `Graphics` bounds what
+the images of a file may cost: the source pixels read and filtered, with
+`max_bitmap_pixels`, and the pixels painted, with `max_painted_pixels`. Other
+code that follows embedded metafiles must bound their nesting itself.
 
 ## Tests
 
 `test/unit/emfplus` specifies the bytes of every record and object type by
 hand, and round-trips truncated, extended and damaged variants of each, and
-every EMF in the test suite. `test_emfplus_images.py` draws the image fixtures
-with a small driver of its own. The external corpus of [real
+every EMF in the test suite. The external corpus of [real
 files](emfplus-corpus.md) has a survey that checks the same.
 `test/unit/emfplus/test_emfplus_player.py` specifies which records play and what is
 reported as missing, and `test_emfplus_gdi_records.py` the calls that GDI gets.
@@ -1252,6 +1303,12 @@ recorded for GDI in dual files.
 one at a time, the latter also by counting the samples one by one. The
 `emfplus-shapes-` and `emfplus-antialias-` fixtures compare them with Windows.
 `test_emfplus_caps.py` and the `emfplus-custom-` fixtures are for custom line caps.
+
+one at a time, the latter also by counting the samples one by one, and
+`test_emfplus_images.py` those of images. `test_emfplus_image_records.py` and
+`test_emfplus_metafile_images.py` test image records in playback. The
+`emfplus-shapes-`, `emfplus-antialias-` and `emfplus-images-` fixtures compare all
+of them with Windows.
 `test_emfplus_coordinates.py` and the `emfplus-coordinates-` fixtures do this for
 transforms and states. Its first test has corners that GDI+ itself calculated
 for the GDI half of a dual file.
