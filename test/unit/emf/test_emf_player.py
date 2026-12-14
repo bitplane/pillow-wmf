@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from pillow_wmf import Call, Handle, PlaybackError, TraceContext, UnsupportedOperation
+from pillow_wmf import Call, Handle, PlaybackError, RasterContext, TraceContext
 from pillow_wmf.emf import FormatError, Limits, LogFont, Metafile, UnknownRecord, bitmaps, fixed, text, variable
 from pillow_wmf.emf.player import play
 from pillow_wmf.numeric import float32
@@ -132,7 +132,13 @@ def test_state_and_drawing_records_translate_to_gdi_calls():
         Call.make("chord", **box),
         Call.make("pie", **box),
         Call.make("set_pixel", x=1, y=2, color=0xFF),
+        # A flood stays within the picture frame, whose edges are device pixels.
+        Call.make("save_dc"),
+        Call.make("set_world_transform", **IDENTITY),
+        Call.make("intersect_clip_rect", left=0, top=0, right=129, bottom=129),
+        Call.make("set_world_transform", **IDENTITY),
         Call.make("ext_flood_fill", x=1, y=2, color=0, mode=1),
+        Call.make("restore_dc", saved_dc=-1),
         Call.make("realize_palette"),
         Call.make("polygon", points=((0, 0), (9, 0), (9, 9))),
         Call.make("polygon", points=((0, 0), (9, 9))),
@@ -458,11 +464,11 @@ def test_set_dib_to_device_bands():
     ]
 
 
-def test_offsets_outside_the_record_are_reported():
+def test_offsets_outside_the_record_fail_without_effect():
     stretch = bitmaps.StretchDIBits(0, 0, 0, 0, 1, 2, 0, 0, 1, 1, 80, 40, 200, 4, 0, 0x00CC0020, 3, 4, DIB + PIXEL)
-    calls, omissions = run([stretch])
-    assert calls == []
-    assert [o.reason for o in omissions] == ["STRETCHDIBITS data lies outside the record"]
+    calls, omissions = run([stretch, fixed.Rectangle(0, 0, 1, 1)], strict=True)
+    assert [call.name for call in calls] == ["rectangle"]
+    assert omissions == ()
 
 
 def test_text():
@@ -545,7 +551,7 @@ def test_clip_regions_are_combined_from_device_rectangles():
         Call.make("delete_object", handle=Handle(5, "region", None)),
         Call.make("set_meta_region"),
     ]
-    assert [o.reason for o in omissions] == ["Invalid region data"]
+    assert omissions == ()
 
 
 def emf_plus(flags: int) -> variable.Comment:
@@ -564,18 +570,49 @@ def test_comments_reach_the_hook_and_never_draw():
     ]
 
 
-def test_malformed_records_are_reported_or_raise_when_strict():
-    adjustment = fixed.SetColorAdjustment(20, 0, 0, 10000, 10000, 10000, 0, 10000, 0, 0, 0, 0)
-    records = [adjustment, UnknownRecord(0x7777, b""), UnknownRecord(103, b""), fixed.Rectangle(0, 0, 1, 1)]
-    calls, omissions = run(records)
-    assert calls == [Call.make("rectangle", left=0, top=0, right=1, bottom=1)]
-    # A bad COLORADJUSTMENT fails natively and unknown types are ignored; a
-    # malformed known record is reported.
-    assert [(o.record_index, o.function, o.reason) for o in omissions] == [
-        (2, 103, "Malformed GLSBOUNDEDRECORD record")
-    ]
-    with pytest.raises(UnsupportedOperation, match="Record 2: Malformed GLSBOUNDEDRECORD"):
-        run(records, strict=True)
+RECTANGLE = fixed.Rectangle(0, 0, 1, 1)
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        UnknownRecord(0x7777, b""),  # A type playback does not know.
+        UnknownRecord(103, b""),  # Types playback never checks.
+        UnknownRecord(104, bytes(3 * 4)),
+        UnknownRecord(31, bytes(4)),  # The fixed map modes ignore extent scaling first.
+        UnknownRecord(22, struct.pack("<3I", 6, 1, 2)),  # One-value records may be longer.
+        fixed.SetColorAdjustment(24, 0, 0, 10000, 10000, 10000, 0, 0, 0, 0, 0, 0),  # White below its range.
+        fixed.SetMiterLimit(0),
+        variable.PolyBezier((0, 0, 0, 0), ()),
+    ],
+)
+def test_playback_continues_after_records_gdi_ignores_or_fails(record):
+    dc = RasterContext(8, 8)
+    assert play(Metafile.build([record, RECTANGLE], frame=UNIT_FRAME), dc, strict=True, rect=(0, 0, 8, 8)) == ()
+    assert dc.calls[-1].name == "rectangle"
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        UnknownRecord(43, bytes(12)),  # Too short,
+        UnknownRecord(43, bytes(20)),  # and too long.
+        UnknownRecord(86, struct.pack("<4iI", 0, 0, 0, 0, 3) + bytes(8)),
+        UnknownRecord(86, struct.pack("<4iI", 0, 0, 0, 0, 1) + bytes(8)),
+        fixed.SetColorAdjustment(20, 0, 0, 10000, 10000, 10000, 0, 10000, 0, 0, 0, 0),
+        UnknownRecord(97, struct.pack("<4iIffi", 0, 0, 0, 0, 1, 1, 1, -1)),
+    ],
+)
+def test_playback_stops_at_records_that_fail_the_size_check(record):
+    calls, omissions = run([RECTANGLE, record, RECTANGLE], strict=True)
+    assert [call.name for call in calls] == ["rectangle"]
+    assert omissions == ()
+
+
+def test_figures_may_leave_points_unused():
+    payload = struct.pack("<4iIII", 0, 0, 9, 9, 1, 4, 2) + struct.pack("<8h", 0, 0, 5, 5, 7, 7, 9, 9)
+    calls, _ = run([UnknownRecord(90, payload)], strict=True)
+    assert calls == [Call.make("poly_polyline", polylines=(((0, 0), (5, 5)),))]
 
 
 def test_playback_stops_at_eof_and_enforces_limits():

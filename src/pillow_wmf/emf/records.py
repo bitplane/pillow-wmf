@@ -3,8 +3,8 @@
 Every record is a 32-bit type, a 32-bit byte size that includes the envelope,
 and a payload padded to a DWORD boundary. Unknown types stay opaque. A typed
 record keeps any bytes after its decoded fields as ``trailing``, and a record
-whose decoded fields cannot reproduce its input exactly is kept opaque, so
-preserving serialization is byte-exact for every accepted file.
+whose fields do not fit its size, or cannot reproduce its input exactly, is
+kept opaque, so preserving serialization is byte-exact for every accepted file.
 """
 
 import struct
@@ -12,7 +12,7 @@ from dataclasses import dataclass, make_dataclass
 from typing import ClassVar
 
 from .._values import freeze_fields
-from ..binary import FormatError, Limits, Reader, pack
+from ..binary import FormatError, Limits, Reader, ResourceLimitError, pack
 from .constants import RecordType
 
 RECORD_CLASSES: dict[RecordType, type["Record"]] = {}
@@ -140,15 +140,23 @@ class UnknownRecord:
         return envelope(self.type, self.data)
 
 
+def interpret_record(kind: int, payload: bytes, limits: Limits) -> Record | None:
+    """The typed fields playback reads, even if they cannot reproduce the bytes; None without any."""
+    cls = RECORD_CLASSES.get(kind)
+    if cls is None:
+        return None
+    try:
+        return cls.read(Reader(payload), limits)
+    except ResourceLimitError as error:
+        raise ResourceLimitError(f"{cls.kind.name}: {error}") from error
+    except FormatError:
+        return None
+
+
 def decode_record(kind: int, payload: bytes, limits: Limits) -> Record | UnknownRecord:
-    try:
-        cls = RECORD_CLASSES[RecordType(kind)]
-    except (ValueError, KeyError):
+    record = interpret_record(kind, payload, limits)
+    if record is None:
         return UnknownRecord(kind, payload)
-    try:
-        record = cls.read(Reader(payload), limits)
-    except FormatError as error:
-        raise FormatError(f"{cls.kind.name}: {error}") from error
     # A layout the typed fields cannot express, such as an EOF palette away
     # from its usual offset, stays opaque so that its bytes are preserved.
     try:

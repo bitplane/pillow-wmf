@@ -3,7 +3,7 @@
 import struct
 from dataclasses import dataclass, replace
 
-from ..binary import FormatError, Limits, Reader, pack
+from ..binary import FormatError, Limits, Reader, ResourceLimitError, pack
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
 from .constants import CREATION_TYPES, SIGNATURE, RecordType
 from .records import Record, UnknownRecord, decode_record, envelope, record_type
@@ -277,8 +277,8 @@ class Metafile:
             payload = reader.take(size - 8)
             try:
                 record = decode_record(kind, payload, limits)
-            except FormatError as error:
-                raise FormatError(f"Record at byte {offset}: {error}") from error
+            except ResourceLimitError as error:
+                raise ResourceLimitError(f"Record at byte {offset}: {error}") from error
             records.append(record)
             if kind == RecordType.EOF:
                 return cls(header, tuple(records), reader.rest())

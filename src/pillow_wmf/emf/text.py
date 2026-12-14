@@ -4,7 +4,7 @@ import struct
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ..binary import FormatError, Limits, Reader, pack
+from ..binary import FormatError, Limits, Reader, ResourceLimitError, pack
 from .constants import RecordType
 from .records import ENVELOPE_SIZE, OffsetRecord, Record, register
 
@@ -74,27 +74,11 @@ class ExtTextOutRecord(OffsetRecord):
             return ()
         return struct.unpack(f"<{count}i", self.record_bytes(self.dx_offset, 4 * count))
 
-    def playable(self) -> bool:
-        """Whether native playback accepts the record's size and offsets."""
-        if self.rectangle is None:
-            return False
-        size = ENVELOPE_SIZE + len(self.payload())
-        unit = self.code_unit
-        advance = (2 if self.options & ETO_PDY else 1) * 4 if self.dx_offset else 0
-        if (unit + advance) * self.chars + 0x4F & ~3 > size:
-            return False
-        if not self.chars:
-            return True
-        try:
-            return self.text is not None and self.advances is not None
-        except FormatError:
-            return False
-
     @classmethod
     def read(cls, reader: Reader, limits: Limits):
         *bounds, mode, ex_scale, ey_scale, x, y, chars, string_offset, options = reader.unpack("4iIffiiIII")
-        if chars > limits.max_points:
-            raise FormatError("Character count limit exceeded")
+        if limits.max_points < chars <= reader.remaining:
+            raise ResourceLimitError("Character count limit exceeded")
         rectangle = dx_offset = None
         if reader.remaining >= 20:
             *rectangle, dx_offset = reader.unpack("4iI")
@@ -184,22 +168,13 @@ class PolyTextOutRecord(OffsetRecord):
         count = entry.chars * (2 if entry.options & ETO_PDY else 1)
         return struct.unpack(f"<{count}i", self.record_bytes(entry.dx_offset, 4 * count))
 
-    def playable(self) -> bool:
-        """Whether native playback accepts every entry's string and advance extents."""
-        try:
-            for index, entry in enumerate(self.texts):
-                if entry.chars:
-                    self.text(index)
-                    self.advances(index)
-        except FormatError:
-            return False
-        return True
-
     @classmethod
     def read(cls, reader: Reader, limits: Limits):
         *bounds, mode, ex_scale, ey_scale, count = reader.unpack("4iIffI")
-        if count > limits.max_points or count > reader.remaining // EmrText.SIZE:
+        if count > reader.remaining // EmrText.SIZE:
             raise FormatError("Invalid string count")
+        if count > limits.max_points:
+            raise ResourceLimitError("String count limit exceeded")
         texts = tuple(EmrText.read(reader) for _ in range(count))
         return cls(tuple(bounds), mode, ex_scale, ey_scale, texts, reader.rest())
 

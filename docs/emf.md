@@ -136,10 +136,11 @@ rejects it unless asked to stop there.
 Calls and records that fail natively (invalid modes, unrealizable objects,
 malformed bitmaps, masks that are not 1-bpp) fail without effect here too, and
 a created object that fails leaves its slot empty; record types playback does
-not know are ignored, as natively. The player reports malformed records of
-known types, EMF+ drawing without a GDI fallback, and text in a face the font
-collection cannot provide (font-limited) as omissions. `render()` and the
-Pillow plugin raise on these rather than return partial art.
+not know are ignored, as natively; [malformed records](#malformed-emf-records)
+of known types end playback or have no effect. The player reports EMF+ drawing
+without a GDI fallback, and text in a face the font collection cannot provide
+(font-limited), as omissions. `render()` and the Pillow plugin raise on these
+rather than return partial art.
 
 Defective bitmaps, in WMF and EMF alike, are drawn or rejected as GDI does:
 
@@ -746,6 +747,37 @@ DC with its own object table and the same start as a top-level playback,
 so the outer clip becomes its meta region and the outer attributes and
 objects do not reach it; the outer transform is set again after.
 Nesting stops after eight levels.
+
+### Malformed EMF records
+
+Playback checks each record of a known type against the size that its counts
+and fields imply ([`validation.py`](../src/pillow_wmf/emf/validation.py))
+before playing it. A record that fails ends that metafile's playback: what was
+drawn before it stays, and nothing after it plays. An embedded metafile that
+ends this way does not end the one around it.
+
+- Most checks need the exact size. Records with a single value, CreatePen,
+  CreatePalette, StretchDIBits, ExtTextOut, PolyTextOut, escapes and comments
+  may be longer.
+- Poly-polygon figures may use fewer points than the record's total, but not
+  more.
+- `SCALEVIEWPORTEXTEX` and `SCALEWINDOWEXTEX` are checked only in the isotropic
+  and anisotropic map modes; OpenGL, pixel format and DeleteColorSpace records
+  are never checked.
+
+A record that passes but that GDI cannot carry out has no effect, and playback
+continues, even in strict mode: a bitmap or brush whose data lies outside the
+record, an invalid region mode, miter limit or colour adjustment, a pen that
+cannot be created. An object that fails leaves its slot empty. A region's
+header must declare exactly 32 bytes, except that `FILLRGN`, `FRAMERGN`,
+`INVERTRGN` and `PAINTRGN` with a single rectangle ignore the size; its type is
+never checked.
+
+The codec keeps a record whose fields do not fit its size as `UnknownRecord`,
+byte for byte. Configured resource limits still raise. The cases are in
+[`scripts/malformed_emf_cases.py`](../scripts/malformed_emf_cases.py).
+
+`EXTFLOODFILL` fills no further than the metafile's picture frame.
 
 ### EMFs embedded in WMFs
 

@@ -263,8 +263,9 @@ def test_eof_palette_offsets():
     assert parsed.records == (UnknownRecord(RecordType.EOF, gapped[8:]),)
     assert parsed.trailing == b"tail"
     assert Metafile.from_bytes(parsed.to_bytes(canonical=True)).header.palette_count == 1
-    with pytest.raises(FormatError, match="exceed"):
-        Metafile.from_bytes(BASE_HEADER + bytes.fromhex("0e000000 14000000 01000000 10000000 14000000"))
+    # A palette count beyond the record stays opaque too: playback never reads it.
+    overrun = bytes.fromhex("0e000000 14000000 01000000 10000000 14000000")
+    assert Metafile.from_bytes(BASE_HEADER + overrun).records == (UnknownRecord(RecordType.EOF, overrun[8:]),)
 
 
 def test_canonical_output_recalculates_accounting():
@@ -332,7 +333,7 @@ def test_writer_rejects_unrepresentable_fields(record):
         (Limits(max_bytes=1), "byte limit"),
         (Limits(max_records=1), "Record count limit"),
         (Limits(max_objects=0), "capacity"),
-        (Limits(max_points=1), "point count"),
+        (Limits(max_points=1), "Point count limit"),
     ],
 )
 def test_resource_limits(limits, message):
@@ -342,22 +343,30 @@ def test_resource_limits(limits, message):
 
 
 @pytest.mark.parametrize(
-    ("kind", "payload", "message"),
+    ("kind", "payload"),
     [
-        (RecordType.POLYLINE, struct.pack("<4iI", 0, 0, 0, 0, 2) + bytes(8), "point count"),
-        (RecordType.POLYPOLYGON, struct.pack("<4iII", 0, 0, 0, 0, 1, 3) + struct.pack("<I", 2) + bytes(16), "disagree"),
-        (RecordType.POLYPOLYGON, struct.pack("<4iII", 0, 0, 0, 0, 0xFFFFFFFF, 0), "figure count"),
-        (RecordType.COMMENT, struct.pack("<I", 8) + bytes(4), "Truncated"),
-        (RecordType.EXTSELECTCLIPRGN, struct.pack("<II", 32, 5), "Truncated"),
-        (RecordType.CREATEPALETTE, struct.pack("<IHH", 1, 0x300, 2) + bytes(4), "palette entry count"),
-        (RecordType.EXTCREATEPEN, struct.pack("<11I", *range(10), 9), "Style entries"),
-        (RecordType.MOVETOEX, bytes(4), "Truncated"),
+        (RecordType.POLYLINE, struct.pack("<4iI", 0, 0, 0, 0, 2) + bytes(8)),
+        (RecordType.POLYPOLYGON, struct.pack("<4iII", 0, 0, 0, 0, 1, 1) + struct.pack("<I", 2) + bytes(16)),
+        (RecordType.POLYPOLYGON, struct.pack("<4iII", 0, 0, 0, 0, 0xFFFFFFFF, 0)),
+        (RecordType.COMMENT, struct.pack("<I", 8) + bytes(4)),
+        (RecordType.EXTSELECTCLIPRGN, struct.pack("<II", 32, 5)),
+        (RecordType.CREATEPALETTE, struct.pack("<IHH", 1, 0x300, 2) + bytes(4)),
+        (RecordType.EXTCREATEPEN, struct.pack("<11I", *range(10), 9)),
+        (RecordType.MOVETOEX, bytes(4)),
     ],
 )
-def test_malformed_record_payloads(kind, payload, message):
+def test_malformed_payloads_stay_opaque(kind, payload):
     data = BASE_HEADER + struct.pack("<II", kind, 8 + len(payload)) + payload + EOF
-    with pytest.raises(FormatError, match=message):
-        Metafile.from_bytes(data)
+    parsed = Metafile.from_bytes(data)
+    assert parsed.records[0] == UnknownRecord(kind, payload)
+    assert parsed.to_bytes() == data
+
+
+def test_resource_limits_do_not_hide_behind_malformed_counts():
+    # A count the record cannot hold is malformed, whatever the limits.
+    payload = struct.pack("<4iI", 0, 0, 0, 0, 0xFFFFFFFF) + bytes(16)
+    data = BASE_HEADER + struct.pack("<II", RecordType.POLYLINE, 8 + len(payload)) + payload + EOF
+    assert isinstance(Metafile.from_bytes(data, limits=Limits(max_points=1)).records[0], UnknownRecord)
 
 
 def test_comment_identifies_emf_plus_without_decoding_it():
@@ -377,7 +386,6 @@ def test_offset_addressed_data():
     narrow = next(case for case in CASES if isinstance(case, text.ExtTextOutA))
     assert narrow.data_offset() == 56
     assert narrow.text == b"abc"
-    assert not narrow.playable()
     pen = next(case for case in CASES if isinstance(case, bitmaps.ExtCreatePen) and case.data)
     assert pen.data_offset() == 52
     assert (pen.bitmap_info, pen.bits) == (DIB, PIXEL)
