@@ -7,7 +7,9 @@ depends on a colour except whether a pen is an opaque solid one, because GDI+
 then draws thin lines in another way.
 
 Spans of one record overlap only where GDI+ paints twice, as for overlapping
-rectangles, so a translucent colour blends once for each span.
+rectangles, so a translucent colour blends once for each span. All geometry
+but that of rectangles is done when a function returns, errors included; the
+pixels are found as the spans are read.
 """
 
 from collections.abc import Callable, Iterable, Iterator
@@ -29,6 +31,7 @@ from .scan import fill as fill_polygons
 from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, device_length, f32, floor_int, sub
 from .widening import widen
 
+DISPLAY_DPI = 96.0  # Of the reference. Files for a much finer device get smaller anchors.
 LIMIT = 2.0**30  # GDI+ draws nothing that reaches further, in pixels.
 # What GDI+ adds to the bounds of drawn rectangles.
 RECTANGLE_MARGIN = float32(1.001)
@@ -53,6 +56,27 @@ class Stage:
     clip: Clip
     dpi: float = 96.0
     encloses: Callable[[Clip], bool] | None = None
+
+
+FILLS = (
+    drawing.FillRects,
+    drawing.FillPolygon,
+    drawing.FillEllipse,
+    drawing.FillPie,
+    drawing.FillClosedCurve,
+    fixed.FillPath,
+)
+STROKES = (
+    drawing.DrawRects,
+    drawing.DrawLines,
+    drawing.DrawEllipse,
+    drawing.DrawPie,
+    drawing.DrawArc,
+    drawing.DrawClosedCurve,
+    drawing.DrawCurve,
+    drawing.DrawBeziers,
+    fixed.DrawPath,
+)
 
 
 def path_outline(path: Path) -> Outline:
@@ -169,13 +193,13 @@ def _upright(points: tuple[PointF, ...], matrix: Matrix) -> bool:
 def fill_shape(figures: Outline, stage: Stage) -> Iterator[Span]:
     points, matrix = figures.points, stage.matrix
     if len(points) < 3:
-        return
+        return iter(())
     if matrix.simple and not figures.curved and _upright(points, matrix) and len(list(figures.figures())) == 1:
-        yield from fill_rectangles((bounds(points, IDENTITY),), stage)
-    elif _visible(bounds(points, matrix), stage):
-        with bounded_geometry():
-            spans = fill_outline(figures, matrix, stage.clip)
-        yield from spans
+        return fill_rectangles((bounds(points, IDENTITY),), stage)
+    if not _visible(bounds(points, matrix), stage):
+        return iter(())
+    with bounded_geometry():
+        return fill_outline(figures, matrix, stage.clip)
 
 
 def _grown(box: RectF, by: float) -> RectF:
@@ -195,9 +219,9 @@ def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = Fal
     line = flattened(figures, matrix).transformed(inverse)
     anchors = Outline(winding=True)
     if pen.anchored:
-        if pen.custom_caps:
+        if pen.custom_caps and not all(part.closed for part in line.figures()):
             raise UnsupportedOperation("Custom line caps")
-        line, anchors = anchored(line, pen, matrix)
+        line, anchors = anchored(line, pen, matrix, 1.0 if stage.dpi > 2 * DISPLAY_DPI else 2.0)
         if any(part.first == part.last for part in line.figures()):
             return None  # A single point left over makes the path invalid.
     if line.points:
@@ -266,13 +290,11 @@ def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF, *, opaque
 def stroke_shape(figures: Outline, pen: PenStyle, stage: Stage, *, opaque: bool) -> Iterator[Span]:
     """Stroke an outline with a pen whose brush is one solid, ``opaque`` colour or anything else."""
     count = len(figures.points)
-    if not count:
-        return
     box = _grown(bounds(figures.points, stage.matrix), pen.reach(stage.matrix, stage.dpi, count))
-    if _visible(box, stage):
-        with bounded_geometry():
-            spans = _stroke(figures, pen, stage, box, opaque=opaque)
-        yield from spans
+    if not count or not _visible(box, stage):
+        return iter(())
+    with bounded_geometry():
+        return iter(_stroke(figures, pen, stage, box, opaque=opaque))
 
 
 def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage, *, opaque: bool) -> Iterator[Span]:

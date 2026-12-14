@@ -1,17 +1,14 @@
-"""Aliased EMF+ shapes: GDI+'s rules one at a time, and whole files against its pictures."""
+"""Aliased EMF+ shapes: GDI+'s rules one at a time. The fixtures of test/compatibility hold them together."""
 
+from dataclasses import replace
 from fractions import Fraction
 from math import inf, nan
-from pathlib import Path as File
 from random import Random
 from struct import pack, unpack
 
 import pytest
-from PIL import Image
-from shapes_driver import render
 
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.emf import Metafile
 from pillow_wmf.emfplus import Points, aliased, drawing, fixed
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import DashCap, LineCap, LineJoin, LineStyle, PenAlignment, UnitType
@@ -22,22 +19,8 @@ from pillow_wmf.emfplus.single import Matrix, add, divide, f32, root, sub
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.numeric import float32
 
-FIXTURES = File(__file__).resolve().parents[2] / "compatibility/emf"
-NATIVE = [
-    (source, png)
-    for source in sorted(FIXTURES.glob("emfplus-*.emf"))
-    if source.stem.startswith(("emfplus-shapes-", "emfplus-solid-rect", "emfplus-dual-differing"))
-    and (png := FIXTURES / "128x128" / f"{source.stem}.png").exists()
-]
 BLACK = SolidBrush(0xFF000000)
 PLACE = aliased.Stage(Matrix(), (0, 0, 64, 64))
-
-
-@pytest.mark.parametrize("source, png", NATIVE, ids=lambda path: path.stem)
-def test_native_pictures(source, png):
-    with Image.open(png) as native:
-        expected = native.convert("RGB")
-    assert render(Metafile.from_bytes(source.read_bytes()), expected.size).tobytes() == expected.tobytes()
 
 
 def pixels(spans, *, once=True):
@@ -198,6 +181,18 @@ def test_anchors_replace_the_end_of_the_line():
     assert max(x for x, y in arrow) < 40
     with pytest.raises(UnsupportedOperation, match="Custom line caps"):
         lines([(10, 20), (40, 20)], wide(4.0, end_cap=LineCap.CUSTOM, custom_end_cap=CustomLineCap(0, 0.0)))
+
+
+def test_custom_caps_do_not_matter_to_closed_figures():
+    custom = wide(4.0, end_cap=LineCap.CUSTOM, custom_end_cap=CustomLineCap(0, 0.0))
+    triangle = [(10, 10), (40, 10), (40, 40)]
+    assert lines(triangle, custom, closed=True) == lines(triangle, wide(4.0), closed=True)
+
+
+def test_anchors_of_thin_lines_are_smaller_on_a_fine_device():
+    pen = wide(0.5, end_cap=LineCap.SQUARE_ANCHOR)
+    sizes = [len(lines([(10, 20), (40, 20)], pen, stage=replace(PLACE, dpi=dpi))) for dpi in (96.0, 192.0, 193.0)]
+    assert sizes[0] == sizes[1] > sizes[2]
 
 
 def test_dashes_count_in_pen_widths():

@@ -9,21 +9,27 @@ cannot be drawn exactly is an omission, as in ``emf.player``.
 """
 
 from dataclasses import dataclass, replace
+from functools import partial
 
 from ..binary import Limits
 from ..emf import RecordType as EmfRecordType
 from ..emf.file import Metafile
 from ..emf.records import ENVELOPE_SIZE
 from ..emf.records import record_type as emf_record_type
+from ..gdi import UnsupportedOperation
 from ..playback import Omission, PlaybackError
 from ..world import Transform
-from . import drawing, fixed, system
-from .constants import CompositingMode, PixelOffsetMode, SmoothingMode, UnitType
+from . import aliased, fixed, system
+from .brushes import Brush, SolidBrush
+from .constants import CompositingMode, CompositingQuality, PixelOffsetMode, RecordType, SmoothingMode, UnitType
 from .gdi_records import GdiRecords
 from .graphics import Graphics
+from .paths import Path
+from .pens import Pen
 from .placement import Rect, emf_plus_transform, gdi_rectangle
-from .records import Record, UnknownRecord, interpret_record
+from .records import Record, UnknownRecord, interpret_record, record_type
 from .stream import IDENTIFIER, Payload
+from .table import ObjectTable
 from .validation import accepted, file_header
 from .writer import DRAWING
 
@@ -31,11 +37,12 @@ IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 VERSION_1_1_REVISION = 0xDBC01002  # Older files store whether to anti-alias, not the mode.
 ALIASED = (SmoothingMode.DEFAULT, SmoothingMode.HIGH_SPEED, SmoothingMode.NONE)
 UNSHIFTED = (PixelOffsetMode.DEFAULT, PixelOffsetMode.HIGH_SPEED, PixelOffsetMode.NONE)
+# Compositing without gamma correction.
+PLAIN_QUALITY = (CompositingQuality.DEFAULT, CompositingQuality.HIGH_SPEED, CompositingQuality.ASSUME_LINEAR)
 
 
-def opaque_rgb(argb: int) -> tuple[int, int, int] | None:
-    """The colour without its alpha, or None if it is not opaque."""
-    return (argb >> 16 & 255, argb >> 8 & 255, argb & 255) if argb >> 24 == 255 else None
+def opaque(argb: int) -> bool:
+    return argb >> 24 == 255
 
 
 @dataclass(frozen=True)
@@ -45,6 +52,7 @@ class State:
     smoothing: int = SmoothingMode.DEFAULT
     pixel_offset: int = PixelOffsetMode.DEFAULT
     compositing: int = CompositingMode.SOURCE_OVER
+    quality: int = CompositingQuality.DEFAULT
     unit: int = UnitType.DISPLAY
     scale: float = 1.0
     world: Transform | None = IDENTITY
@@ -66,6 +74,7 @@ class Player:
         self.omissions = self.gdi.omissions
         self.header = file_header(metafile)
         self.transform = emf_plus_transform(metafile.header, self.rect) if self.header is not None else None
+        self.objects = ObjectTable(self.limits)
         self.state = State()
         self.saved: list[tuple[int, bool, State]] = []
         # Whether GDI records play, and whether one has since the last copy.
@@ -114,6 +123,9 @@ class Player:
     def play_comment(self, index: int, kind: int, data: bytes) -> bool:
         payload = Payload.from_bytes(data, limits=self.limits)
         for record in payload.records:
+            if record_type(record) == RecordType.OBJECT:
+                self.objects.add(record)
+                continue
             if isinstance(record, UnknownRecord):
                 record = interpret_record(record.type, record.flags, record.data, self.limits)
             if accepted(record):
@@ -136,12 +148,9 @@ class Player:
             self.state = replace(self.state, **change(self, record))
         elif isinstance(record, fixed.GetDC):
             self.lent = True
-        elif isinstance(record, drawing.FillRects) and (reason := self.unsupported_fill(record)) is None:
-            color = opaque_rgb(record.brush)
-            self.graphics.fill_rectangles(record.rects, color, self.transform, self.rect)
-        elif record.kind in DRAWING or isinstance(record, UNSUPPORTED):
-            reason = reason if isinstance(record, drawing.FillRects) else "not yet supported"
-            self.omissions.omit(index, kind, f"EMF+ {record.kind.name}: {reason}")
+        elif record.kind in DRAWING or isinstance(record, MORE_DRAWING):
+            if reason := self.draw(record):
+                self.omissions.omit(index, kind, f"EMF+ {record.kind.name}: {reason}")
 
     def restore(self, stack_index: int, container: bool) -> None:
         """Back to the state saved last under this index; without one the record has no effect."""
@@ -151,13 +160,63 @@ class Player:
                 del self.saved[position:]
                 return
 
-    def unsupported_fill(self, record: drawing.FillRects) -> str | None:
-        """Why a fill cannot be drawn exactly yet, or None if it can."""
+    def draw(self, record: Record) -> str | None:
+        """Draw a record, or return why it cannot be drawn exactly yet. One without its objects has no effect."""
+        if isinstance(record, fixed.Clear):
+            if self.state.clipped:
+                return "clipping is not yet supported"
+            if not opaque(record.color):
+                return "compositing is not yet supported"
+            return self.paint([(aliased.clear, record.color)])
+        fills = isinstance(record, (*aliased.FILLS, fixed.StrokeFillPath))
+        strokes = isinstance(record, (*aliased.STROKES, fixed.StrokeFillPath))
+        if not fills and not strokes:
+            return "not yet supported"
+        path = None
+        if hasattr(record, "path") and (path := self.objects.get(record.path, Path)) is None:
+            return None
+        work = []
+        if fills and (brush := self.brush(record)) is not None:
+            work.append((partial(aliased.fill, record, path=path), brush))
+        if strokes and (pen := self.objects.get(record.pen, Pen)) is not None:
+            is_opaque = isinstance(pen.brush, SolidBrush) and opaque(pen.brush.color)
+            work.append((partial(aliased.stroke, record, pen, opaque=is_opaque, path=path), pen.brush))
+        for _, brush in work:
+            if reason := self.unsupported(brush):
+                return reason
+        return self.paint([(pixels, brush.color) for pixels, brush in work])
+
+    def brush(self, record: Record) -> Brush | None:
+        if getattr(record, "color_brush", False):
+            return SolidBrush(record.brush)
+        return self.objects.get(record.brush, Brush)
+
+    def paint(self, work) -> str | None:
+        """Paint (pixels of a stage, colour) pairs, all or none of them."""
+        surface = self.graphics.surface
+        left, top, right, bottom = self.rect
+        clip = max(left, 0), max(top, 0), min(right, surface.width), min(bottom, surface.height)
+        if clip[0] >= clip[2] or clip[1] >= clip[3]:
+            return None
+        stage = aliased.Stage(self.transform, clip, float(self.header.dpi_x))
+        with self.graphics.geometry.activate():
+            try:
+                painted = [(pixels(stage), color) for pixels, color in work]
+            except UnsupportedOperation as error:
+                return f"{error} are not yet supported"
+            for spans, color in painted:
+                self.graphics.paint(spans, color)
+        return None
+
+    def unsupported(self, brush: Brush) -> str | None:
+        """Why shapes cannot be drawn exactly in this state yet, or None if they can."""
         state = self.state
-        if not record.color_brush:
-            return "brush objects are not yet supported"
-        if opaque_rgb(record.brush) is None or state.compositing != CompositingMode.SOURCE_OVER:
+        if not isinstance(brush, SolidBrush):
+            return "only solid brushes are supported yet"
+        if state.compositing != CompositingMode.SOURCE_OVER:
             return "compositing is not yet supported"
+        if not opaque(brush.color) and state.quality not in PLAIN_QUALITY:
+            return "compositing quality is not yet supported"
         if state.clipped:
             return "clipping is not yet supported"
         if state.smoothing not in ALIASED:
@@ -194,6 +253,7 @@ STATE_CHANGES = {
     fixed.SetAntiAliasMode: Player.smoothing,
     fixed.SetPixelOffsetMode: lambda player, record: {"pixel_offset": record.mode},
     fixed.SetCompositingMode: lambda player, record: {"compositing": record.mode},
+    fixed.SetCompositingQuality: lambda player, record: {"quality": record.quality},
     fixed.SetPageTransform: Player.page_transform,
     fixed.SetWorldTransform: lambda player, record: {"world": record.matrix},
     fixed.ResetWorldTransform: lambda player, record: {"world": IDENTITY},
@@ -207,11 +267,11 @@ STATE_CHANGES = {
     fixed.SetClipRegion: _clip,
     fixed.OffsetClip: _clip,
 }
-# Records beside those that draw whose effect would be missing from the picture.
-UNSUPPORTED = (
+# Records beside DRAWING that matter to the picture.
+MORE_DRAWING = (
+    fixed.StrokeFillPath,
     fixed.MultiFormatSection,
     fixed.MultiFormatEnd,
-    fixed.StrokeFillPath,
     system.MultiFormatStart,
     system.SetTSGraphics,
     system.SetTSClip,

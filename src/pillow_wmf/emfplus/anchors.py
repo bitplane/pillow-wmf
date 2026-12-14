@@ -28,7 +28,6 @@ SHAPES = {
     LineCap.DIAMOND_ANCHOR: (polyline(((0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)), closed=True), 0.0),
     LineCap.ARROW_ANCHOR: (polyline(((0.0, 0.0), (-1.0, -TALL), (1.0, -TALL)), closed=True), 1.0),
 }
-LEAST_SIZE = 2.0  # Pixels.
 
 
 @cache
@@ -88,11 +87,14 @@ def _shorten(points: list[PointF], hidden: list[bool], order: range, squared: fl
     return direction
 
 
-def anchored(outline: Outline, pen: PenStyle, matrix: Matrix) -> tuple[Outline, Outline]:
-    """The outline without the parts that anchors replace, and the anchors. Both are in the outline's space."""
+def anchored(outline: Outline, pen: PenStyle, matrix: Matrix, least_size: float) -> tuple[Outline, Outline]:
+    """The outline without the parts that anchors replace, and the anchors. Both are in the outline's space.
+
+    An anchor is drawn as for a pen of at least ``least_size`` pixels.
+    """
     thickness = min((pen.transform @ matrix if pen.transform.kind else matrix).axes())
     mirrored = sub(f32(pen.transform.m22 * pen.transform.m11), f32(pen.transform.m21 * pen.transform.m12)) < 0
-    least = divide(LEAST_SIZE, thickness)
+    least = divide(least_size, thickness)
     size = max(pen.width, least)
     anchors = Outline(winding=True)
     points: list[PointF] = []

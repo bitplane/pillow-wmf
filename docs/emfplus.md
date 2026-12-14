@@ -42,10 +42,17 @@ omissions = play(emf.Metafile.from_bytes(data), graphics)
 graphics.image.save("drawing.png")
 ```
 
-Of the EMF+ records that draw, only `FillRects` does so yet: with opaque
-colours in the record, without clip, transform, page unit or anti-aliasing.
-Records that set the state are followed, and matter only to what is drawn with
-it. WMF files, which have no EMF+, play in both modes: see [WMF files](#wmf-files).
+Of the EMF+ records that draw, `Clear` and those of [shapes](#shapes) do so
+yet. These are omissions with a reason instead, if a shape is drawn with them:
+
+- a clip, a transform, a page unit, a half-pixel offset or anti-aliasing;
+- any brush but a solid one, also that of a pen, and custom line caps;
+- `SourceCopy`, a `Clear` with a translucent colour, and translucent colours
+  with gamma correction.
+
+A record that needs two of them, such as `StrokeFillPath`, is drawn whole or
+not at all. WMF files, which have no EMF+, play in both modes: see
+[WMF files](#wmf-files).
 
 ### Which records play
 
@@ -60,6 +67,10 @@ it. WMF files, which have no EMF+, play in both modes: see [WMF files](#wmf-file
   after the next.
 - A file without an EMF+ header plays all its GDI records, and none of its EMF+
   comments.
+- A drawing record uses the object in the slot it names. If that is empty or
+  has another type, it uses the default object of the type, which an object
+  record with the identifier 0xFF sets. Without one the record has no effect.
+  An object that GDI+ refuses empties its slot.
 - Playback ends at an EMF+ record with wrong sizes, and at a malformed GDI
   record that GDI gets to see. What was drawn stays. Windows reports failure.
 
@@ -171,6 +182,8 @@ error, as in GDI+.
 | `wmf_picture` | `play_wmf`, and the choice and conversion of a WMF |
 | `wmf_records` | `WmfRecords`, the `wmf.player.Playback` with GDI+'s changes |
 | `display_recorder` | `DisplayRecorder`, the recording DC for the conversion |
+| `table` | `ObjectTable`, the objects that records name |
+| `aliased` | The pixels of [shapes](#shapes), which `Graphics.paint` colours |
 
 `play` takes the target rectangle in pixels as `rect`, for a metafile within a
 picture. It must not be turned or mirrored: GDI+ then draws the GDI records
@@ -377,8 +390,8 @@ font or play an embedded metafile is not checked.
 ## Shapes
 
 `emfplus.aliased` computes the pixels that the shape records cover without
-anti-aliasing, as GDI+ draws them on a bitmap. It does not paint, and playback
-does not use it yet.
+anti-aliasing, as GDI+ draws them on a bitmap. Playback paints them; the module
+can also be used alone:
 
 ```python
 from pillow_wmf.emfplus import aliased
@@ -406,7 +419,9 @@ for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
   255. GDI+ draws thin lines differently then.
 - Spans come in painting order. Except for `opaque` strokes they overlap only
   where GDI+ blends twice, as for the rectangles of one record.
-- A pen with a custom line cap raises `UnsupportedOperation`.
+- A custom line cap at the end of an open figure raises `UnsupportedOperation`.
+- Geometry is computed before `fill` or `stroke` returns, so they raise before
+  anything is painted.
 
 ### Arithmetic
 
@@ -453,6 +468,8 @@ built in the pen's space, or in pixels where the width would be below one,
 which is then the width. `widening` describes the joins and caps. Some rules
 are unexpected:
 
+- An anchor is at least as large as that of a pen two pixels wide, or one pixel
+  if the file's resolution is more than 192 dpi.
 - A `MITER` join beyond the limit has its tip cut off. Only `MITER_CLIPPED`
   becomes a bevel.
 - Dash caps replace the pen's caps at the ends of dashes, except where the
@@ -487,8 +504,9 @@ gives the fixed-point figures to any rasteriser.
 
 Work follows the visible pixels and the number of points. Curves outside the
 clip are not flattened for fills, and dashes outside it are not widened.
-Generated points count against `GeometryBudget`, of which a caller without one
-gets a default for each figure; exceeding it raises `ResourceLimitError`. A
+Generated points count against `GeometryBudget`. Playback has one for the whole
+file, set by `Graphics(max_geometry_points=...)`; a caller of `aliased` without
+one gets a default for each figure. Exceeding it raises `ResourceLimitError`. A
 figure with more dashes than the budget allows is refused before any is cut.
 
 ## Native references
@@ -593,4 +611,5 @@ every EMF in the test suite. The external corpus of [real
 files](emfplus-corpus.md) has a survey that checks the same.
 `test/unit/emfplus/test_emfplus_player.py` specifies which records play and what is
 reported as missing, and `test_emfplus_gdi_records.py` the calls that GDI gets.
-`test_emfplus_shapes.py` tests the rules of shapes one at a time.
+`test_emfplus_shapes.py` tests the rules of shapes one at a time, and the
+`emfplus-shapes-` fixtures compare them with Windows.

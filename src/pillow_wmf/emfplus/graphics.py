@@ -1,33 +1,48 @@
 """The bitmap that GDI+ draws a metafile on, and the device context it lends to GDI."""
 
-import math
+from collections.abc import Iterable, Iterator
 
 from PIL import Image, ImageChops
 
 from ..bitmap import DEFAULT_MAX_BITMAP_PIXELS
-from ..geometry import DEFAULT_MAX_GEOMETRY_POINTS
+from ..geometry import DEFAULT_MAX_GEOMETRY_POINTS, GeometryBudget, charge_painting
 from ..limits import DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
-from ..numeric import float32 as f
 from ..raster import RasterContext
 from ..surface import Surface
 from ..text import FontCollection
-from ..world import Transform
+from .scan import Span
 
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
 # still has this colour for one that GDI has not drawn.
 UNTOUCHED = (0x0D, 0x0B, 0x0C)
-MAX_COORDINATE = 2.0**30
 
 
-def raster_ceiling(value: float) -> int:
-    """The first pixel whose integer point is at or after a coordinate, which is rounded to 1/16 first."""
-    return math.floor(f(f(f(value) * 16) + 0.5)) + 15 >> 4
+def blended(under: int, over: int, alpha: int) -> int:
+    """A channel under one that already has its alpha multiplied in. GDI+ divides by 255 in this way."""
+    rest = under * (255 - alpha) + 128
+    return over + (rest + (rest >> 8) >> 8)
+
+
+def boxes(spans: Iterable[Span]) -> Iterator[tuple[int, int, int, int]]:
+    """Spans as half-open rectangles, joined where one has the columns of the row before."""
+    box = None
+    for y, start, end in spans:
+        if box and box[3] == y and box[0] == start and box[2] == end:
+            box = start, box[1], end, y + 1
+            continue
+        if box:
+            yield box
+        box = start, y, end, y + 1
+    if box:
+        yield box
 
 
 class Graphics:
     """An opaque 32-bit bitmap, drawn on as by a ``Graphics`` of GDI+.
 
-    ``fonts`` and the limits are for text and drawing of GDI records.
+    ``fonts`` is for the text of GDI records. ``geometry`` is the allowance of
+    points that EMF+ shapes may generate and of pixels they may paint; GDI
+    records have one of their own.
     """
 
     def __init__(
@@ -45,6 +60,7 @@ class Graphics:
     ):
         self.surface = Surface(width, height, background)
         self.fonts = fonts if fonts is not None else FontCollection()
+        self.geometry = GeometryBudget(max_geometry_points, painting=max_painted_pixels)
         self._options = {
             "max_bitmap_pixels": max_bitmap_pixels,
             "max_geometry_points": max_geometry_points,
@@ -76,28 +92,18 @@ class Graphics:
         self.image.paste(drawn, mask=mask)
         drawn.paste(empty)
 
-    def fill_rectangles(self, rectangles, color: tuple[int, int, int], transform: Transform, clip) -> None:
-        """Fill (x, y, width, height) rectangles with an opaque colour, without anti-aliasing.
+    def paint(self, spans: Iterable[Span], color: int) -> None:
+        """Blend a colour, 0xAARRGGBB, over the pixels of each span in turn.
 
-        ``transform`` must not turn or mirror, and ``clip`` is in device pixels.
+        This is the one place where EMF+ shapes reach the bitmap. It knows
+        ``SourceOver`` with the default quality and whole pixels.
         """
-        areas = []
-        for rectangle in rectangles:
-            near = rectangle[:2]
-            far = [f(start + size) for start, size in zip(near, rectangle[2:], strict=True)]
-            if near[0] <= far[0] and near[1] <= far[1]:  # Neither negative nor not a number.
-                areas.append(
-                    [f(f(transform[3 * (i % 2)] * v) + transform[4 + i % 2]) for i, v in enumerate((*near, *far))]
-                )
-        if not areas:
-            return
-        for axis in range(2):
-            low, high = min(area[axis] for area in areas), max(area[axis + 2] for area in areas)
-            if not (abs(low) <= MAX_COORDINATE and high - low <= MAX_COORDINATE):
-                return  # One rectangle far away stops the whole record.
-        for area in areas:
-            left, top, right, bottom = map(raster_ceiling, area)
-            left, top = max(left, clip[0]), max(top, clip[1])
-            right, bottom = min(right, clip[2]), min(bottom, clip[3])
-            if left < right and top < bottom:
-                self.image.paste(color, (left, top, right, bottom))
+        alpha, *channels = color.to_bytes(4)
+        # Without gamma, a blend with one colour is a table for each channel.
+        multiplied = [blended(channel, 0, 255 - alpha) for channel in channels]
+        table = [blended(under, over, alpha) for over in multiplied for under in range(256)]
+        with self.geometry.activate():
+            for box in boxes(spans):
+                left, top, right, bottom = box
+                charge_painting((right - left) * (bottom - top))
+                self.image.paste(tuple(channels) if alpha == 255 else self.image.crop(box).point(table), box)

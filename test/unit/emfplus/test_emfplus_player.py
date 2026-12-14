@@ -3,26 +3,38 @@
 import math
 from dataclasses import replace
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path as File
 
 import pytest
 from PIL import Image
 
 from pillow_wmf import FontCollection, FontFace, PlaybackError, UnsupportedOperation, emf, render
+from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf.text import ExtTextOutW
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW
-from pillow_wmf.emfplus import Graphics, Payload, Writer, fixed, play
-from pillow_wmf.emfplus.constants import CompositingMode, PixelOffsetMode, SmoothingMode, UnitType
-from pillow_wmf.emfplus.drawing import FillEllipse, FillRects
+from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, fixed, play
+from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
+from pillow_wmf.emfplus.constants import (
+    CompositingMode,
+    CompositingQuality,
+    ObjectType,
+    PixelOffsetMode,
+    SmoothingMode,
+    UnitType,
+)
+from pillow_wmf.emfplus.drawing import DrawLines, FillEllipse, FillRects
 from pillow_wmf.emfplus.graphics import UNTOUCHED
-from pillow_wmf.emfplus.system import Header, MultiFormatStart
+from pillow_wmf.emfplus.paths import CustomLineCap, Path
+from pillow_wmf.emfplus.pens import Pen
+from pillow_wmf.emfplus.system import Header, MultiFormatStart, Object
+from pillow_wmf.emfplus.validation import DEFAULT_OBJECT, NO_OBJECT
 from pillow_wmf.mapping import ReferenceDevice
 
 DEVICE = ReferenceDevice((1280, 1024), (320, 256))  # Four pixels, or 25 frame units each, to the millimetre.
 WHITE, RED, GREEN, BLUE, BLACK = (255, 255, 255), (255, 0, 0), (0, 255, 0), (0, 0, 255), (0, 0, 0)
 YELLOW = (255, 224, 0)
-FONT = Path(__file__).resolve().parents[2] / "fonts/layout.ttf"
+FONT = File(__file__).resolve().parents[2] / "fonts/layout.ttf"
 NULL_PEN = gdi.SelectObject(0x80000008)
 COMMENT = emf.RecordType.COMMENT
 
@@ -278,22 +290,115 @@ def test_older_files_store_only_whether_to_anti_alias():
 
 def test_drawing_that_is_not_supported_is_always_reported():
     writer = Writer()
+    hatch = HatchBrush(0, 0xFF000000, 0xFFFFFFFF)
+    writer.define(1, hatch)
+    writer.define(2, Pen(1.0, hatch))
+    writer.define(3, Path.create([(0, 0), (9, 0), (9, 9)], (0, 1, 1)))
+    cap = CustomLineCap(0, 0.0, line_path=Path.create([(0, 0), (1, 1)], (0, 1)))
+    writer.define(4, Pen(2.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
+    line = Points.floats([(0, 0), (9, 9)])
     writer.add(
-        FillEllipse(0xFF000000, (0, 0, 4, 4), color_brush=True),
-        FillRects(0, ((0, 0, 4, 4),)),
-        FillRects(0x80FF0000, ((0, 0, 4, 4),), color_brush=True),
+        fixed.FillRegion(0xFF000000, region=0, color_brush=True),
+        FillEllipse(1, (0, 0, 4, 4)),
+        DrawLines(line, pen=2),
+        DrawLines(line, pen=4),
+        fixed.StrokeFillPath(4, 1, NO_OBJECT, path=3),
         MultiFormatStart((0xDBC01002,)),
-        fixed.Clear(0xFF00FF00),
+        fixed.Clear(0x8000FF00),
+        fixed.SetCompositingQuality(quality=CompositingQuality.GAMMA_CORRECTED),
+        FillRects(0x80FF0000, ((0, 0, 4, 4),), color_brush=True),
     )
     image, omissions = drawn(finish(writer))
-    assert [item.reason.split(":")[0] for item in omissions] == [
-        "EMF+ FILLELLIPSE",
-        "EMF+ FILLRECTS",
-        "EMF+ FILLRECTS",
-        "EMF+ MULTIFORMATSTART",
-        "EMF+ CLEAR",
+    assert [tuple(item.reason.removeprefix("EMF+ ").split(": ")) for item in omissions] == [
+        ("FILLREGION", "not yet supported"),
+        ("FILLELLIPSE", "only solid brushes are supported yet"),
+        ("DRAWLINES", "only solid brushes are supported yet"),
+        ("DRAWLINES", "Custom line caps are not yet supported"),
+        ("STROKEFILLPATH", "only solid brushes are supported yet"),
+        ("MULTIFORMATSTART", "not yet supported"),
+        ("CLEAR", "compositing is not yet supported"),
+        ("FILLRECTS", "compositing quality is not yet supported"),
     ]
     assert set(image.get_flattened_data()) == {WHITE}
+
+
+def test_a_record_is_drawn_whole_or_not_at_all():
+    """The fill alone would be possible here, but not the custom cap of the stroke."""
+    writer = Writer()
+    writer.define(0, SolidBrush(0xFFFF0000))
+    writer.define(1, Path.create([(0, 0), (9, 0), (9, 9)], (0, 1, 1)))
+    cap = CustomLineCap(0, 0.0, line_path=Path.create([(0, 0), (1, 1)], (0, 1)))
+    writer.define(2, Pen(2.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
+    writer.add(fixed.StrokeFillPath(2, 0, NO_OBJECT, path=1))
+    image, omissions = drawn(finish(writer))
+    assert len(omissions) == 1 and set(image.get_flattened_data()) == {WHITE}
+
+
+def test_shapes_use_objects_by_slot_and_type():
+    writer = Writer()
+    writer.define(0, SolidBrush(0xFFFF0000))
+    writer.define(DEFAULT_OBJECT, SolidBrush(0xFF00FF00))
+    writer.define(1, Pen(2.0, SolidBrush(0xFF0000FF)))
+    writer.define(2, SolidBrush(0xFFFF0000))
+    writer.add(Object(bytes(8), object_id=2, object_type=ObjectType.BRUSH))  # Refused, which empties the slot.
+    writer.add(
+        FillRects(0, ((0, 0, 4, 4),)),
+        FillRects(1, ((4, 0, 4, 4),)),  # A pen, so the default brush.
+        FillRects(2, ((8, 0, 4, 4),)),
+        FillRects(NO_OBJECT, ((12, 0, 4, 4),)),
+        DrawLines(Points.floats([(0, 10), (8, 10)]), pen=1),
+        DrawLines(Points.floats([(0, 14), (8, 14)]), pen=0),  # No default pen, so nothing.
+    )
+    image, omissions = drawn(finish(writer))
+    assert not omissions
+    assert box(image, RED) == (0, 0, 4, 4)
+    assert box(image, GREEN) == (4, 0, 12, 4)
+    assert box(image, BLUE) == (0, 9, 8, 11)
+
+
+def test_split_objects_and_objects_read_late():
+    points = [(index % 2 * 12, index / 10) for index in range(100)]
+    whole = Object.create(0, Path.create(points, (0, *(1,) * 99)))
+    parts = whole.split(300)
+    assert len(parts) > 2
+    writer = Writer()
+    writer.add(*parts[:-1], fill((14, 14, 1, 1)), parts[-1])
+    writer.add(fixed.FillPath(0xFF0000FF, path=0, color_brush=True))
+    expected = Writer()
+    expected.add(whole, fill((14, 14, 1, 1)), fixed.FillPath(0xFF0000FF, path=0, color_brush=True))
+    images = [drawn(finish(each)) for each in (writer, expected)]
+    assert not images[0][1] and box(images[0][0], BLUE)
+    assert images[0][0].tobytes() == images[1][0].tobytes()
+
+
+def test_translucent_colours_blend():
+    writer = Writer()
+    writer.add(fixed.Clear(0xFF0000FF))
+    writer.add(FillRects(0x80FF0000, ((0, 0, 4, 4), (2, 0, 4, 4)), color_brush=True))
+    image, omissions = drawn(finish(writer))
+    assert not omissions
+    assert [image.getpixel((x, 0)) for x in (0, 3, 5, 8)] == [(128, 0, 127), (192, 0, 63), (128, 0, 127), BLUE]
+
+
+def test_shapes_stay_within_the_rectangle_of_the_target():
+    writer = Writer()
+    writer.add(fixed.Clear(0xFFFF0000), FillEllipse(0xFF0000FF, (-20, -20, 60, 60), color_brush=True))
+    for rect in (10, 5, 26, 21), (30, 20, 46, 36), (-8, -8, 8, 8):
+        image, omissions = drawn(finish(writer), (40, 30), rect=rect)
+        visible = max(rect[0], 0), max(rect[1], 0), min(rect[2], 40), min(rect[3], 30)
+        assert not omissions and box(image, BLUE) == visible and box(image, RED) is None
+    image, omissions = drawn(finish(writer), (40, 30), rect=(50, 5, 66, 21))
+    assert not omissions and set(image.get_flattened_data()) == {WHITE}
+
+
+def test_generated_points_are_limited_over_the_whole_file():
+    writer = Writer()
+    for _ in range(4):
+        writer.add(FillEllipse(0xFF000000, (0, 0, 12, 12), color_brush=True))
+    metafile = finish(writer)
+    assert not play(metafile, Graphics(16, 16))
+    with pytest.raises(ResourceLimitError):
+        play(metafile, Graphics(16, 16, max_geometry_points=60))
 
 
 def test_a_wrong_record_size_ends_the_playback():
@@ -344,6 +449,14 @@ def test_render_and_pillow_select_and_report_the_mode():
 
 def test_render_refuses_a_partial_picture():
     writer = Writer(dual=True)
-    writer.add(FillEllipse(0xFF000000, (0, 0, 4, 4), color_brush=True))
-    with pytest.raises(UnsupportedOperation, match="FILLELLIPSE"):
+    writer.add(fixed.FillRegion(0xFF000000, region=0, color_brush=True))
+    with pytest.raises(UnsupportedOperation, match="FILLREGION"):
         render(finish(writer).to_bytes(), (16, 16), playback="gdi+")
+
+
+def test_painting_the_picture_again_and_again_is_limited():
+    writer = Writer()
+    writer.add(*[fill((0, 0, 16, 16))] * 5)
+    graphics = Graphics(16, 16, max_painted_pixels=4 * 16 * 16)
+    with pytest.raises(ResourceLimitError, match="Painted pixel limit"):
+        play(finish(writer), graphics)
