@@ -17,7 +17,8 @@ PAIRS = discover_pairs(WMF_ROOT)
 @pytest.fixture(scope="module")
 def fonts():
     faces = [FontFace.from_path(path) for path in sorted((ROOT / "test/fonts").glob("*.ttf"))]
-    return FontCollection([*faces, *BitmapFontFace.from_path(ROOT / "test/fonts/raster.fon")])
+    modules = [BitmapFontFace.from_path(path) for path in sorted((ROOT / "test/fonts").glob("*.fon"))]
+    return FontCollection([*faces, *(face for module in modules for face in module)])
 
 
 def test_wmf_suite_is_present() -> None:

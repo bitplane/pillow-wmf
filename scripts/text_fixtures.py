@@ -14,6 +14,7 @@ def cases():
             yield name, recorder
     yield from runpy.run_path(str(Path(__file__).with_name("reading_cases.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("arabic_cases.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["cases"]()
     environment = runpy.run_path(str(Path(__file__).with_name("environment_cases.py")))
     yield from environment["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("charset_cases.py")))["cases"]()

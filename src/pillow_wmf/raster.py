@@ -7,10 +7,10 @@ import unicodedata
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import partial
-from itertools import accumulate
+from itertools import accumulate, compress, groupby, pairwise
 
 from .arabic_text import ArabicRun, has_arabic
-from .bidi import MIRRORS, reorders, right_to_left_runs
+from .bidi import Run, combining, mirrored, reorders, visual_runs, zero_width
 from .binary import FormatError, ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, read_dib
 from .bitmap16 import read_bitmap16
@@ -251,6 +251,65 @@ def _reading_steps(advances, widths, backward):
         pen += advance
     steps = [after - here for here, after in zip(pens, (*pens[1:], pen), strict=True)]
     return pens[0], steps
+
+
+# The charsets of raster and vector faces whose text Uniscribe does not analyse.
+_UNANALYSED_CHARSETS = frozenset((2, 128, 129, 130, 134, 136, 255))
+
+
+def _drawn_apart(face):
+    """Whether the language pack draws a run of ``face`` alone, whatever lies beside it.
+
+    It does Thaana, which has an engine of its own, control characters the
+    face lacks, which take a fallback face, and western text read left to
+    right in a face without an OpenType Latin script, which it passes to GDI
+    as characters rather than glyphs. Runs holding Arabic are laid out by
+    :mod:`pillow_wmf.arabic_text`.
+    """
+    latin = None
+
+    def apart(text, backward, control):
+        nonlocal latin
+        if control:
+            return isinstance(face, BitmapFontFace) or not all(face.cmap.get(ord(character)) for character in text)
+        kinds = {unicodedata.bidirectional(character) for character in text}
+        if "AL" in kinds:
+            return True
+        if backward or "AN" in kinds:
+            return False
+        if latin is None:
+            latin = not isinstance(face, BitmapFontFace) and "latn" in face.layout_scripts
+        return not latin
+
+    return apart
+
+
+def _read_characters(characters, runs):
+    """The characters whose glyphs Uniscribe draws: one read right to left takes its mirrored partner's.
+
+    U+206A stops that until U+206B.
+    """
+    result = list(characters)
+    if "\u206a" in characters:
+        swaps, swapping = [], True
+        for character in characters:
+            swapping = character == "\u206b" or swapping and character != "\u206a"
+            swaps.append(swapping)
+    else:
+        swaps = [True] * len(characters)
+    for run in runs:
+        for index in run.indices if run.backward else ():
+            if swaps[index]:
+                result[index] = mirrored(characters[index])
+    return result
+
+
+def _without(blanks, characters, runs):
+    """A run's characters and runs less the positions in ``blanks``."""
+    kept = [index for index in range(len(characters)) if index not in blanks]
+    moved = {index: position for position, index in enumerate(kept)}
+    runs = [replace(run, indices=tuple(moved[index] for index in run.indices if index in moved)) for run in runs]
+    return "".join(characters[index] for index in kept), [run for run in runs if run.indices]
 
 
 def _clipped(x, y, glyph, clip):
@@ -2242,7 +2301,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             decoded = self.fonts.decode_run(request, face, data) if glyph_indices is None else None
         characters = decoded.text if decoded is not None else None
         language_pack, reversed_reading = self._language_pack(options, characters)
-        if language_pack and has_arabic(characters):
+        if language_pack and has_arabic(characters) and self._analysed(face):
             steps = collapse_advances(advances, decoded.byte_lengths, byte_indexed=decoded.byte_indexed_advances)
             # The run takes the DC's own font and alignment; its parts map them.
             run = ArabicRun(
@@ -2265,13 +2324,6 @@ class RasterContext(ExecutionContext[DrawingState]):
                 layout = replace(layout, extents=plain.extents)
             return layout, rectangle
         if oriented:
-            for character in characters or ():
-                flag = language_flags(character)
-                # The language pack's fallback draws control characters, not its shapers.
-                if (flag is None or flag & COMPLEX) and unicodedata.category(character) != "Cc":
-                    raise UnsupportedOperation(
-                        "Complex-script characters in vector text turned apart from its escapement"
-                    )
             explicit = bool(advances)
             if language_pack and self._measuring:
                 layout = self._recorded_language_pack_text(
@@ -2289,59 +2341,88 @@ class RasterContext(ExecutionContext[DrawingState]):
                 # The language pack measures the run as GetTextExtentExPoint
                 # does (break extra included) and draws it with the
                 # differences of those extents as explicit advances.
-                measured = self._oriented_vector_text(
-                    request, face, characters, glyph_indices, fixed_origin, alignment, advances
-                )
-                advances = tuple(b - a for a, b in zip((0, *measured.extents), measured.extents, strict=False))
-        runs = None
+                shown = [not self._analysed(face) or not zero_width(character) for character in characters]
+                extents = ()
+                if any(shown):
+                    text = "".join(compress(characters, shown))
+                    extents = self._oriented_vector_text(request, face, text, None, fixed_origin, alignment, ()).extents
+                steps = (b - a for a, b in pairwise((0, *extents)))
+                advances = tuple(next(steps) if drawn else 0 for drawn in shown)
+        # Runs the language pack reorders, left to right: whether each reads
+        # right to left, its characters' positions, and the part it is drawn in.
+        runs, parted, blanks = None, False, frozenset()
         # A recording DC records the run in its logical order.
-        # Uniscribe draws symbol codes in their logical order whatever the reading.
-        reads = language_pack and not self._measuring and not self.fonts.symbolic(face)
-        if reads and reorders(characters, reversed_reading):
-            runs = right_to_left_runs(characters, reversed_reading)
-            mirrored = {index for backward, run in runs if backward for index in run if characters[index] in MIRRORS}
-            if mirrored:
-                # Uniscribe draws a paired character read right to left with its partner's glyph.
-                if isinstance(face, BitmapFontFace):
-                    raise UnsupportedOperation("Mirrored characters read right to left in a raster or vector face")
-                characters = "".join(
-                    MIRRORS[character] if index in mirrored else character for index, character in enumerate(characters)
-                )
-                decoded = replace(decoded, text=characters)
-            order = [index for _, run in runs for index in run]
-            if order != sorted(order):
-                if any(length != 1 for length in decoded.byte_lengths) or len(advances) not in (0, len(order)):
-                    raise UnsupportedOperation("Right-to-left reading of multibyte text")
-                characters = "".join(characters[index] for index in order)
-                decoded = replace(decoded, text=characters)
-                data = bytes(data[index] for index in order)
-                advances = tuple(advances[index] for index in order) if advances else advances
-                position = {logical: visual for visual, logical in enumerate(order)}
-                runs = [(backward, [position[index] for index in run]) for backward, run in runs]
-        if oriented and language_pack and runs is not None and len(runs) > 1:
+        analysed = language_pack and not self._measuring and self._analysed(face)
+        if analysed and reorders(characters, reversed_reading):
+            if any(length != 1 for length in decoded.byte_lengths):
+                # The language pack works on characters, each with its bytes' advances.
+                advances = collapse_advances(advances, decoded.byte_lengths, byte_indexed=decoded.byte_indexed_advances)
+            if len(advances) not in (0, len(characters)):
+                raise InvalidOperation("Text advance count must match the byte count")
+            found, whole = visual_runs(characters, reversed_reading, apart=_drawn_apart(face))
+            advances = self._fitted_advances(request, face, characters, found, advances)
+            parted = not whole
+            order = [index for run in found for index in run.indices]
+            advances = tuple(advances[index] for index in order) if advances else advances
+            swapped = _read_characters(characters, found)
+            characters = "".join(swapped[index] for index in order)
+            runs, position = [], 0
+            for run in found:
+                runs.append(replace(run, indices=tuple(range(position, position + len(run.indices)))))
+                position += len(run.indices)
+            # Formatting characters draw the font's blank glyph without its
+            # advance; explicit advances still space them.
+            blanks = frozenset(index for index, character in enumerate(characters) if zero_width(character))
+            characters = "".join(" " if index in blanks else character for index, character in enumerate(characters))
+            decoded = DecodedText.single_byte(characters)
+            data = bytes(len(characters))
+        elif analysed and any(zero_width(c) or combining(c) for c in characters):
+            # Left to right, formatting characters keep only an explicit advance.
+            if advances:
+                advances = collapse_advances(advances, decoded.byte_lengths, byte_indexed=decoded.byte_indexed_advances)
+                if not oriented or explicit:
+                    found, _ = visual_runs(characters, False)
+                    advances = self._fitted_advances(request, face, characters, found, advances)
+                characters = "".join(" " if zero_width(character) else character for character in characters)
+                decoded, data = DecodedText.single_byte(characters), bytes(len(characters))
+            else:
+                shown = [not zero_width(character) for character in characters]
+                characters = "".join(compress(characters, shown))
+                if not characters:
+                    return TextLayout(), rectangle
+                decoded, data = DecodedText.single_byte(characters), bytes(len(characters))
+        if oriented and parted:
             layout = self._multi_part_vector_text(
-                request, face, characters, runs, logical_origin, fixed_origin, alignment, advances, explicit
+                request, face, characters, runs, blanks, logical_origin, fixed_origin, alignment, advances, explicit
             )
             return layout, rectangle
-        backward = runs is not None and any(reverse for reverse, _ in runs)
+        backward = runs is not None and any(run.backward for run in runs)
         transformed = bool(turns) or self.mapping.rotated or (not vector and self._general_text(request))
-        upright_parts = runs is not None and len(runs) > 1 and not oriented and not transformed
-        if backward and not vector and not advances and not upright_parts and not transformed:
-            # Uniscribe places a run read right to left by its own advances.
-            advances = tuple(self._reading_widths(request, face, characters, runs))
-        if backward and not upright_parts and (advances and not oriented or oriented and language_pack):
+        if parted:
+            general = transformed and not turns and not vector
+            layout = self._multi_part_text(
+                request, face, characters, runs, blanks, logical_origin, alignment, advances, options, turns, general
+            )
+            return layout, rectangle
+        glyph_runs = runs is not None and any(run.glyphs for run in runs)
+        if (glyph_runs or blanks) and not vector and not advances:
+            # Uniscribe places the runs it passes as glyphs by its own advances.
+            advances = tuple(self._reading_widths(request, face, characters, runs, blanks))
+        if blanks and vector and not oriented and not advances:
+            # Placed by its glyphs' own advances, the run goes without its blanks.
+            characters, runs = _without(blanks, characters, runs)
+            decoded, data, blanks = DecodedText.single_byte(characters), bytes(len(characters)), frozenset()
+        if backward and (advances and not oriented or oriented and language_pack):
             # Glyphs read right to left in a lone part, drawn in one call
             # under the run's own alignment, or in a vector run whose parts
             # line up along its baseline.
-            if transformed and not vector:
-                raise UnsupportedOperation("Right-to-left reading with explicit advances under a transform")
-            font_widths = self._reading_widths(request, face, characters, runs)
+            font_widths = self._reading_widths(request, face, characters, runs, blanks)
             if oriented and not explicit:
                 advances = tuple(font_widths)
             leftward = [False] * len(characters)
-            for reverse, run in runs:
-                for index in run:
-                    leftward[index] = reverse
+            for run in runs:
+                for index in run.indices:
+                    leftward[index] = run.far
             lead, steps = _reading_steps(advances, font_widths, leftward)
             advances = tuple(steps)
             if lead:
@@ -2349,51 +2430,6 @@ class RasterContext(ExecutionContext[DrawingState]):
                 decoded = replace(decoded, text=characters, byte_lengths=(1, *decoded.byte_lengths))
                 data = b" " + data
                 advances = (lead, *advances)
-        parts, start = False, None
-        if upright_parts:
-            # The language pack draws the run in parts, one per level, each
-            # left aligned from the run's start: by MulDiv(offset, end, W),
-            # where offset is the logical advance of the parts before it, W
-            # the run's and end the logical end the run's advance leaves.
-            # Right alignment starts the run the end before the reference
-            # point and leaves the current position there; centring starts
-            # half of it, truncated, before and leaves the position.
-            widths = self._reading_widths(request, face, characters, runs)
-            cells = advances or tuple(widths)
-            total = sum(cells)
-            # The language pack measures the end by drawing a space of
-            # advance W from the logical origin under TA_UPDATECP and
-            # reading back the current position.
-            device_end = self.mapping.fixed_point(total, 0)[0] >> 4
-            end = self.mapping.device_logical_point(device_end, 0)[0]
-            pens, offset = [], 0
-            for reverse, run in runs:
-                shift, pen = _mul_div(offset, end, total) if total else 0, 0
-                for index in run:
-                    # A glyph read right to left lies its width short of its cell's far end.
-                    pens.append(shift + pen + (cells[index] - widths[index] if reverse else 0))
-                    pen += cells[index]
-                offset += pen
-            advances = tuple(after - here for here, after in zip(pens, (*pens[1:], end), strict=True))
-            if pens and pens[0]:
-                # Uniscribe draws the font's blank glyph first, the lead its advance.
-                characters = " " + characters
-                decoded = replace(decoded, text=characters, byte_lengths=(1, *decoded.byte_lengths))
-                data = b" " + data
-                advances = (pens[0], *advances)
-            # A mirrored DC holds the alignment's edges swapped; the language pack works in its own.
-            mirrored = self.mapping.rtl and alignment & 6 != 6
-            horizontal = alignment & 6 ^ (2 if mirrored else 0)
-            if horizontal:
-                logical_origin = (logical_origin[0] - (end if horizontal == 2 else int(end / 2)), logical_origin[1])
-                fixed_origin = self.mapping.fixed_point(*logical_origin)
-                origin = self._point(*logical_origin)
-                precise_origin = tuple(Fraction(value, 16) for value in fixed_origin)
-            if alignment & TA_UPDATECP and horizontal != 6:
-                # The language pack moves the current position itself, in logical units.
-                start = (logical_origin[0] + (0 if horizontal == 2 else end), logical_origin[1])
-            alignment = alignment & ~(6 | TA_UPDATECP) | (2 if self.mapping.rtl else 0)
-            parts = True
         if oriented:
             layout = self._oriented_vector_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, vertical_advances
@@ -2447,11 +2483,9 @@ class RasterContext(ExecutionContext[DrawingState]):
                 vertical_advances,
                 turns,
                 precise_origin,
-                parts or self._plain_face is not None,
+                self._plain_face is not None,
                 shaped_run,
             )
-        if parts and start is not None:
-            return replace(layout, position=start, fixed_position=self.mapping.fixed_point(*start)), rectangle
         if layout.position is not None:
             layout = replace(
                 layout,
@@ -2685,7 +2719,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             size=size,
         )
 
-    def _language_pack_width(self, request, face, characters, runs, advances, explicit, vertical):
+    def _language_pack_width(self, request, face, characters, runs, advances, explicit, vertical, blanks=frozenset()):
         """The width W of a turned run the language pack draws, and each glyph's advance.
 
         Explicit advances fit each part to them, and W is their sum.
@@ -2697,18 +2731,21 @@ class RasterContext(ExecutionContext[DrawingState]):
         widths = list(advances) or [0] * len(characters)
         if explicit:
             return sum(advances), widths
-        font_widths = self._vector_character_widths(request, face, characters)
+        font_widths = self._vector_character_widths(request, face, characters, blanks)
         total = 0
-        for backward, run in runs:
-            if backward:
-                for index in run:
+        for run in runs:
+            if run.backward:
+                for index in run.indices:
                     widths[index] = font_widths[index]
-                total += sum(font_widths[index] for index in run)
+                total += sum(font_widths[index] for index in run.indices)
             else:
+                text = "".join(characters[index] for index in run.indices if index not in blanks)
+                if not text:
+                    continue
                 alone = self._oriented_vector_text(
                     request,
                     face,
-                    "".join(characters[index] for index in run),
+                    text,
                     None,
                     self.mapping.fixed_point(0, 0),
                     vertical,
@@ -2732,11 +2769,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         """
         held = alignment & ~(TA_UPDATECP | TA_RTLREADING)
         layout = self._oriented_vector_text(request, face, characters, None, fixed_origin, held, advances)
-        runs = (
-            right_to_left_runs(characters, reversed_reading)
-            if reorders(characters, reversed_reading)
-            else [(False, list(range(len(characters))))]
-        )
+        runs = [Run(False, tuple(range(len(characters))), 0)]
+        if reorders(characters, reversed_reading):
+            runs = visual_runs(characters, reversed_reading, apart=_drawn_apart(face))[0]
         vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
         explicit = bool(advances)
         measured = advances or tuple(b - a for a, b in zip((0, *layout.extents), layout.extents, strict=False))
@@ -2768,9 +2803,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         return tuple(math.floor(value) for value in self.mapping.logical_from_fixed(*measured.fixed_position))
 
     def _multi_part_vector_text(
-        self, request, face, characters, runs, origin, fixed_origin, alignment, advances, explicit
+        self, request, face, characters, runs, blanks, origin, fixed_origin, alignment, advances, explicit
     ):
-        """Lay out a turned vector run that the language pack draws in parts, one per bidirectional level.
+        """Lay out a turned vector run that the language pack draws in parts (see ``visual_runs``).
 
         The language pack draws a space whose advance is the run's total
         width W, under the run's alignment: it paints the background and
@@ -2787,17 +2822,18 @@ class RasterContext(ExecutionContext[DrawingState]):
         furthest cell end.
         """
         vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
-        total, widths = self._language_pack_width(request, face, characters, runs, advances, explicit, vertical)
-        end_x, end_y = self._language_pack_end(request, face, total, vertical)
-        if not end_x and not end_y:
+        total, widths = self._language_pack_width(request, face, characters, runs, advances, explicit, vertical, blanks)
+        font_widths = self._vector_character_widths(request, face, characters, blanks)
+
+        def draw(text, x, y, aligned, steps):
+            return self._oriented_vector_text(
+                request, face, text, None, self.mapping.fixed_point(x, y), aligned, tuple(steps)
+            )
+
+        end = self._language_pack_end(request, face, total, vertical)
+        if not any(end):
             # GDI takes a vanishing end for a run along the x axis.
-            end_x = total
-        font_widths = self._vector_character_widths(request, face, characters) if explicit else ()
-        start_x, start_y = origin
-        if alignment & 6 == 2:
-            start_x, start_y = start_x - end_x, start_y - end_y
-        elif alignment & 6 == 6:
-            start_x, start_y = start_x - int(end_x / 2), start_y - int(end_y / 2)
+            end = total, 0
         # The space under the run carries its background and its rules.
         cell, space_origin = total, fixed_origin
         if total < 0:
@@ -2808,53 +2844,200 @@ class RasterContext(ExecutionContext[DrawingState]):
             if not alignment & TA_UPDATECP:
                 space_origin = self.mapping.fixed_point(origin[0] + behind, origin[1])
         space = self._oriented_vector_text(request, face, " ", None, space_origin, alignment, (cell,))
-        background, decorations = space.background, space.decorations
-        mode, self._state.background_mode = self._state.background_mode, TRANSPARENT
-        glyphs, offset = [], 0
-        try:
-            for backward, run in runs:
-                text = "".join(characters[index] for index in run)
-                steps = [widths[index] for index in run]
-                if backward and explicit:
-                    lead, steps = _reading_steps(steps, [font_widths[index] for index in run], [True] * len(run))
-                    if lead:
-                        text, steps = " " + text, [lead, *steps]
-                x = start_x + (_mul_div(offset, end_x, total) if total else 0)
-                y = start_y + (_mul_div(offset, end_y, total) if total else 0)
-                part = self._oriented_vector_text(
-                    request, face, text, None, self.mapping.fixed_point(x, y), vertical, tuple(steps)
-                )
-                glyphs += part.glyphs
-                decorations += part.decorations
-                offset += sum(widths[index] for index in run)
-        finally:
-            self._state.background_mode = mode
+        glyphs, decorations, _ = self._parts(
+            draw, characters, runs, widths, font_widths, total, end, origin, alignment, explicit
+        )
         position = None
         if alignment & TA_UPDATECP:
             position = self._language_pack_position(request, face, origin, alignment, total)
-        return TextLayout(tuple(glyphs), background, position=position, decorations=decorations)
+        return TextLayout(glyphs, space.background, position=position, decorations=space.decorations + decorations)
 
-    def _reading_widths(self, request, face, characters, runs):
+    def _parts(
+        self, draw, characters, runs, widths, font_widths, total, end, origin, alignment, explicit=True, mirrored=False
+    ):
+        """The glyphs and rules of a run's parts, drawn transparently by ``draw``, and the logical start of the run.
+
+        A run without a width draws every part at its start. ``mirrored``
+        right aligns each part from the run's end, as on a mirrored DC.
+        """
+        vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
+        end_x, end_y = end
+        start_x, start_y = origin
+        if alignment & 6 == 2:
+            start_x, start_y = start_x - end_x, start_y - end_y
+        elif alignment & 6 == 6:
+            start_x, start_y = start_x - int(end_x / 2), start_y - int(end_y / 2)
+        mode, self._state.background_mode = self._state.background_mode, TRANSPARENT
+        glyphs, decorations, offset = (), (), 0
+        first_x, first_y = start_x, start_y
+        if mirrored:
+            first_x, first_y, end_x, end_y = start_x + end_x, start_y + end_y, -end_x, -end_y
+            vertical |= 2
+        try:
+            for _, group in groupby(runs, key=lambda run: run.part):
+                placed = [(index, run.far) for run in group for index in run.indices]
+                text = "".join(characters[index] for index, _ in placed)
+                steps = [widths[index] for index, _ in placed]
+                across = sum(steps)
+                if explicit and any(far for _, far in placed):
+                    lead, steps = _reading_steps(
+                        steps, [font_widths[index] for index, _ in placed], [far for _, far in placed]
+                    )
+                    if lead:
+                        text, steps = " " + text, [lead, *steps]
+                x, y = first_x, first_y
+                if total:
+                    x, y = x + _mul_div(offset, end_x, total), y + _mul_div(offset, end_y, total)
+                part = draw(text, x, y, vertical, steps)
+                glyphs += part.glyphs
+                decorations += part.decorations
+                offset += across
+        finally:
+            self._state.background_mode = mode
+        return glyphs, decorations, (start_x, start_y)
+
+    def _multi_part_text(
+        self, request, face, characters, runs, blanks, origin, alignment, advances, options, turns, general
+    ):
+        """Lay out a run that the language pack draws in parts.
+
+        The language pack works as for ``_multi_part_vector_text``, in
+        logical units: the mapping takes its space and each part alone.
+        ``general`` draws an outline run through a transform, ``turns`` a
+        raster one by quarter turns; others lie along the page.
+        """
+        if general:
+            widths = self._transformed_widths(request, face, characters, runs, blanks, options)
+        else:
+            widths = self._reading_widths(request, face, characters, runs, blanks)
+        cells = advances or tuple(widths)
+        total = sum(cells)
+        # A mirrored DC holds the alignment's edges swapped; the language pack works in its own.
+        swap = 2 if self.mapping.rtl else 0
+
+        def draw(text, x, y, aligned, steps):
+            aligned ^= 0 if aligned & 6 == 6 else swap
+            fixed_origin, start, steps = self.mapping.fixed_point(x, y), self._point(x, y), tuple(steps)
+            if general:
+                return self._transformed_text(request, face, text, None, fixed_origin, aligned, steps, options, ())
+            run = request, face, bytes(len(text)), DecodedText.single_byte(text), None, start
+            if turns:
+                return self._turned_raster_text(*run, fixed_origin, turns, aligned, steps, (), True)
+            precise_origin = tuple(Fraction(value, 16) for value in fixed_origin)
+            return self._upright_text(*run, aligned, steps, (), turns, precise_origin, True)
+
+        held = alignment ^ (0 if alignment & 6 == 6 else swap)
+        vertical = held & ~(6 | TA_UPDATECP | TA_RTLREADING)
+        if general or turns:
+            measured = draw(" ", 0, 0, vertical | TA_UPDATECP, (total,))
+            # GetCurrentPositionEx maps back the whole pixel the space leaves it in.
+            pixel = measured.position
+            if measured.fixed_position is not None:
+                pixel = (value >> 4 for value in measured.fixed_position)
+            end = self.mapping.device_logical_point(*(math.floor(value) for value in pixel))
+        else:
+            end = self.mapping.device_logical_point(self.mapping.fixed_point(total, 0)[0] >> 4, 0)[0], 0
+        if not any(end):
+            # GDI takes a vanishing end for a run along the x axis.
+            end = total, 0
+        glyphs, decorations, start = self._parts(
+            draw, characters, runs, cells, widths, total, end, origin, held, True, bool(swap)
+        )
+        space = draw(" ", *origin, held & ~TA_UPDATECP, (total,))
+        position = fixed = None
+        if alignment & TA_UPDATECP:
+            if held & 6 == 0:
+                position = start[0] + end[0], start[1] + end[1]
+            else:
+                position = start if held & 6 == 2 else origin
+            fixed = self.mapping.fixed_point(*position)
+        return TextLayout(glyphs, space.background, position, space.decorations + decorations, fixed)
+
+    def _transformed_widths(self, request, face, characters, runs, blanks, options):
+        """Each character's logical advance, as ``_reading_widths`` gives it, in an outline font under a transform.
+
+        Such a font's glyphs advance by 28.4 fractions of a pixel. GDI
+        reports the extents of a run it measures from their sums; Uniscribe
+        caches each glyph's logical width truncated, and maps the running
+        totals of a run it places to whole pixels and back.
+        """
+        scale = abs(Fraction(self.mapping.linear_scale[0]))
+        em = Fraction(self._logical_em(request, face)[1]) / face.units_per_em
+        widths = [0] * len(characters)
+        for run in runs:
+            indices = [index for index in run.indices if index not in blanks]
+            if not indices:
+                continue
+            if run.glyphs:
+                total, ends = 0, []
+                for index in reversed(indices) if run.backward else indices:
+                    units = face.design_advances.get(face.cmap.get(ord(characters[index]), 0), 0)
+                    total += math.trunc(Fraction(rounded(units * em * scale * 16), 16) / scale)
+                    ends.append(_round_away(_round_away(total * scale) / scale))
+                if run.backward:
+                    indices.reverse()
+            else:
+                text = "".join(characters[index] for index in indices)
+                origin = self.mapping.fixed_point(0, 0)
+                ends = self._transformed_text(request, face, text, None, origin, 24, (), options, ()).extents
+            for index, (before, after) in zip(indices, pairwise((0, *ends)), strict=True):
+                widths[index] = after - before
+        return widths
+
+    def _analysed(self, face):
+        """Whether Uniscribe analyses a face's text: symbol, OEM and double-byte raster faces read left to right."""
+        if self.fonts.symbolic(face):
+            return False
+        return not (isinstance(face, BitmapFontFace) and face.charset in _UNANALYSED_CHARSETS)
+
+    def _fitted_advances(self, request, face, characters, runs, advances):
+        """Explicit advances as Uniscribe shares them out among a run's glyphs.
+
+        A combining mark's advance goes to the character it joins, less the
+        mark's own width, which the mark keeps. A formatting character within
+        a run passes its advance on to the next character of the run; after
+        the last one, a positive rest goes to the last glyph.
+        """
+        fitted = list(advances)
+        for run in runs if advances else ():
+            base, passed = None, 0
+            for index in sorted(run.indices) if not run.control else ():
+                character = characters[index]
+                if base is not None and combining(character):
+                    (width,) = self._reading_widths(request, face, character, [Run(True, (0,), 0)])
+                    fitted[base] += advances[index] - width
+                    fitted[index] = width
+                elif zero_width(character):
+                    base, passed, fitted[index] = None, passed + advances[index], 0
+                else:
+                    base = index
+                    fitted[index], passed = advances[index] + passed, 0
+            if passed > 0:
+                fitted[max(run.indices)] += passed
+        return tuple(fitted)
+
+    def _reading_widths(self, request, face, characters, runs, blanks=frozenset()):
         """Each character's logical advance as Uniscribe places the language pack's runs, by visual position.
 
         A vector face takes GetCharWidth's widths. Otherwise the language
         pack places each run whole, not item by item as ScriptStringAnalyse
-        does. A run read left to right takes the differences of the extents
-        GDI reports along it: GDI converts device widths to logical units
-        through the single-precision inverse of the page scale, rounded half
-        away from zero.
+        does. A run it passes to GDI as characters takes the differences of
+        the extents GDI reports along it: GDI converts device widths to
+        logical units through the single-precision inverse of the page scale,
+        rounded half away from zero.
 
-        A run read right to left takes Uniscribe's own placement. It caches
+        A run it passes as glyphs takes Uniscribe's own placement. It caches
         each glyph's logical width from GDI's ABC widths, converted as GDI
         converts them: a TrueType glyph's advance, truncated; a raster
         glyph's cell, the advance plus the font's overhang (the italic slant
         and the bold pixel), rounded, less the overhang rounded. Along the
         run, in reading order, it maps the running total of those widths to
         whole device pixels and back to logical units, each by MulDiv; the
-        advances are the differences.
+        advances are the differences. The positions in ``blanks`` draw without
+        an advance.
         """
         if getattr(face, "vector", False):
-            return self._vector_character_widths(request, face, characters)
+            return self._vector_character_widths(request, face, characters, blanks)
         sx, sy = self.mapping.linear_scale
         font = self.fonts.layout_font(
             replace(request, escapement=0, orientation=0),
@@ -2870,17 +3053,23 @@ class RasterContext(ExecutionContext[DrawingState]):
         def logical(device):
             return _round_away(float32(float(device) * inverse))
 
-        advances = [glyph.advance for glyph in font.shape(characters, self.max_bitmap_pixels)]
+        advances = [
+            0 if index in blanks else glyph.advance
+            for index, glyph in enumerate(font.shape(characters, self.max_bitmap_pixels))
+        ]
         if isinstance(face, BitmapFontFace):
             overhang = sum(font.background_overhang)
-            cached = [logical(advance + overhang) - logical(overhang) for advance in advances]
+            cached = [
+                0 if index in blanks else logical(advance + overhang) - logical(overhang)
+                for index, advance in enumerate(advances)
+            ]
         else:
             cached = [math.trunc(float32(float(advance) * inverse)) for advance in advances]
         widths = [0] * len(characters)
-        for backward, run in runs:
+        for run in runs:
             total = placed = 0
-            for index in reversed(run) if backward else run:
-                if backward:
+            for index in reversed(run.indices) if run.backward else run.indices:
+                if run.glyphs:
                     total += cached[index]
                     end = _round_away(_round_away(total * scale) / scale)
                 else:
@@ -2889,7 +3078,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                 widths[index], placed = end - placed, end
         return widths
 
-    def _vector_character_widths(self, request, face, characters):
+    def _vector_character_widths(self, request, face, characters, blanks=frozenset()):
         """Each character's logical width, as GetCharWidth reports it: the upright advance over the page scale.
 
         GM_ADVANCED realizes the font in logical units, whatever the world
@@ -2903,7 +3092,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         else:
             strike = self.fonts.layout_font(upright, face, (1, 1), characters=characters, advanced=(1, 0, 0, 1)).primary
             scale = 1
-        return [rounded(Fraction(strike.advance(width)) / scale) for width in strike.design_widths(characters)]
+        return [
+            0 if index in blanks else rounded(Fraction(strike.advance(width)) / scale)
+            for index, width in enumerate(strike.design_widths(characters))
+        ]
 
     def _turned_raster_text(
         self,
@@ -3060,6 +3252,25 @@ class RasterContext(ExecutionContext[DrawingState]):
         m11, m12, m21, m22 = self._linear_transform()
         return bool(m12 or m21 or m11 < 0 or m22 < 0 or request.escapement % 3600)
 
+    def _logical_em(self, request, face):
+        """The height and width of an outline font's em in logical units, under a transform."""
+        upem = face.units_per_em
+        _, _, m21, m22 = (Fraction(value) for value in self._linear_transform())
+        if request.height < 0:
+            em_height = Fraction(-request.height)
+        elif request.height > 0:
+            em_height = Fraction(request.height * upem, face.ascent + face.descent)
+            em_height = Fraction(int(em_height * 65536), 65536)
+        else:
+            # The default height is a 16 pixel em on the device's y axis,
+            # rounded to whole logical units.
+            em_height = default_em_height(m21, m22)
+        if request.width:
+            em_width = Fraction(abs(request.width) * upem, face.average_width)
+        else:
+            em_width = em_height * self._font_aspect()
+        return em_height, em_width
+
     def _transformed_text(
         self, request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
     ):
@@ -3076,19 +3287,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             # A reflected page or a mirrored DC turns a GM_COMPATIBLE run the
             # other way, which its escapement already allows for.
             m11, m22 = abs(m11), abs(m22)
-        if request.height < 0:
-            em_height = Fraction(-request.height)
-        elif request.height > 0:
-            em_height = Fraction(request.height * upem, face.ascent + face.descent)
-            em_height = Fraction(int(em_height * 65536), 65536)
-        else:
-            # The default height is a 16 pixel em on the device's y axis,
-            # rounded to whole logical units.
-            em_height = default_em_height(m21, m22)
-        if request.width:
-            em_width = Fraction(abs(request.width) * upem, face.average_width)
-        else:
-            em_width = em_height * self._font_aspect()
+        em_height, em_width = self._logical_em(request, face)
 
         def notional_matrix(angle):
             if compatible:

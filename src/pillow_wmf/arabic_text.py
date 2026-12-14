@@ -1,22 +1,24 @@
 """Runs holding Arabic letters, laid out as Uniscribe's ScriptString functions do for the language pack.
 
 GDI hands the language pack the whole run. It breaks the run into items by
-bidirectional level (``bidi``) and script (``itemize``), with characters the
-face cannot draw in items of their own. Each item is shaped and placed
-whole:
+bidirectional level (``bidi``) and script (``itemize``), with control
+characters and characters the face cannot draw in items of their own. Each
+item is shaped and placed whole:
 
 * an Arabic item through the face's OpenType layout (``shaping``), its
   glyphs advancing by their cached widths; Arabic punctuation read left to
   right is shaped reversed;
-* any other item read right to left, digits of the Arabic scripts and marks
-  on other letters by cached widths too, mapped along the run to whole
-  device pixels and back;
-* an item read left to right by GDI's own extents, break extra included; its
+* any other item read right to left, digits of the Arabic scripts, marks on
+  other letters and, in a face with an OpenType ``latn`` script, every item by
+  cached widths too, mapped along the run to whole device pixels and back.
+  Arabic presentation forms are such items, drawn as they stand;
+* any other item read left to right by GDI's own extents, break extra included; its
   width is the extent GDI gives the whole text, which a transform can make
   differ from the last partial one.
 
 A cached width is the sum of a glyph's single-precision ABC widths in
-logical units, truncated. Marks and joiners have none. Uniscribe keeps a
+logical units, truncated. Marks, joiners and other formatting characters
+have none, though explicit advances space them. Uniscribe keeps a
 font's widths for as long as the process lives and for every DC where its
 text metrics and the page extents agree, so a file that draws one size of a
 font under several world transforms takes there the widths of whichever came
@@ -37,7 +39,7 @@ the current position that space leaves from the logical origin, rounded to
 logical units, and draws each item left aligned from the run's start by
 MulDiv(offset, end, width), where offset is the advance of the items before
 it and width the run's. Neighbouring items drawn by glyph index that are not
-Arabic go to GDI in one call, in which the first decides whether a glyph lies
+Arabic, nor control characters the face lacks, go to GDI in one call, in which the first decides whether a glyph lies
 at the start of its cell or, read right to left, at the end. Right alignment
 starts the run its end before the reference point and centring half of it,
 truncated.
@@ -52,24 +54,30 @@ from dataclasses import replace
 from fractions import Fraction
 from functools import cached_property
 
-from .bidi import MIRRORS, right_to_left_runs
+from .bidi import combining, level_runs, mirrored, zero_width
+from .bidi_classes import KINDS, LATIN, Shape, Trait, kind_of
 from .constants import ETO_OPAQUE, GM_ADVANCED, OPAQUE, TA_RTLREADING, TA_UPDATECP, TRANSPARENT
 from .joining import joining_type
 from .mapping import rounded
 from .numeric import float32
 from .objects import GlyphIndices, UnicodeText
-from .shaping import JOINERS, clusters
-from .text import StockFont
+from .opentype import MARK
+from .shaping import attaches, clusters
+from .text import StockFont, blank_control
 from .text_layout import TextLayout
 from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kashidas, space_item
 
 FALLBACK_FACE = "Microsoft Sans Serif"
 ARABIC_CHARSET = 178
 # The scripts items are told apart by; others go by their Unicode names.
-ARABIC, NUMBER, NEUTRAL, COMMON, CONTROL = "ARABIC", "number", "neutral", "common", "control"
+ARABIC, NUMBER, NEUTRAL, COMMON, CONTROL, WESTERN = "ARABIC", "number", "neutral", "common", "control", "LATIN"
 _DIGITS = {
     name: "".join(map(chr, range(zero, zero + 10))) for name, zero in (("arabic-indic", 0x660), ("extended", 0x6F0))
 }
+
+
+def _presentation_form(character):
+    return 0xFB50 <= ord(character) < 0xFE00 or 0xFE70 <= ord(character) < 0xFEFF
 
 
 def _script(character):
@@ -80,8 +88,11 @@ def _script(character):
             return name
     if unicodedata.bidirectional(character) == "AN":
         return "arabic-indic"
-    if 0x600 <= code < 0x780 or 0x870 <= code < 0x900 or 0xFB50 <= code < 0xFE00 or 0xFE70 <= code < 0xFEFF:
+    if 0x600 <= code < 0x780 or 0x870 <= code < 0x900:
         return ARABIC
+    if _presentation_form(character):
+        # Uniscribe draws these as they stand, like western letters.
+        return WESTERN
     if category == "Cc":
         return CONTROL
     if "0" <= character <= "9":
@@ -93,56 +104,56 @@ def _script(character):
 
 def has_arabic(characters):
     """Whether a run holds a character of the Arabic scripts."""
-    return any(_script(character) in (ARABIC, *_DIGITS) for character in characters)
+    return any(_presentation_form(c) or _script(c) in (ARABIC, *_DIGITS) for c in characters)
 
 
-def itemize(characters, indices):
-    """The items of one level's characters, in logical order: each its script and its characters' indices.
+def _cluster_script(characters, cluster):
+    """The script of a cluster: that of a character of the kind it counts as, or what the kind itself tells."""
+    direction, shape, _, traits = KINDS[cluster.kind]
+    if shape == Shape.MARK and direction == "ON":
+        return COMMON
+    if cluster.kind == LATIN:
+        return WESTERN
+    for index in cluster.indices:
+        if kind_of(ord(characters[index])) == cluster.kind:
+            return _script(characters[index])
+    if traits & Trait.NUMERIC:
+        return "arabic-indic" if direction == "AN" else "extended" if traits & Trait.COMPLEX else NUMBER
+    if direction not in ("L", "R", "AL"):
+        return NEUTRAL
+    marks = [characters[index] for index in cluster.indices if unicodedata.combining(characters[index])]
+    return _script(marks[0]) if marks else NEUTRAL
+
+
+def _split_forms(characters, cluster):
+    """A cluster divided between presentation forms and letters, which the analysis of direction does not tell apart."""
+    start, forms = cluster.indices.start, None
+    for index in cluster.indices:
+        form = _presentation_form(characters[index])
+        if forms is not None and form != forms and joining_type(characters[index]) != "T":
+            yield cluster._replace(indices=range(start, index))
+            start = index
+        elif forms is not None and form != forms:
+            continue
+        forms = form
+    yield cluster._replace(indices=range(start, cluster.indices.stop))
+
+
+def itemize(characters, clusters):
+    """The items of one level's clusters, in logical order: each its script and its characters' indices.
 
     Spaces, punctuation and European digits join the item before them, or
     failing one the item after, except that no digits join those of another
     script. Between two scripts they divide after the last space, if
-    anything follows it. A mark keeps to the item of its script's letters or
-    digits before it; on any other letters the two are an item of common
-    text.
+    anything follows it.
     """
     tokens = []
-    for index in indices:
-        script = _script(characters[index])
-        if joining_type(characters[index]) == "T":
-            script = ARABIC if script == ARABIC else COMMON
-            before, members = tokens[-1] if tokens else (None, ())
-            if before in (ARABIC, "HEBREW", COMMON, CONTROL, *_DIGITS):
-                members.append(index)
-                continue
-            if members and not characters[members[-1]].isspace():
-                # A letter's whole word, or one other character, is common text with its marks.
-                start = len(members) - 1 if before in (NEUTRAL, NUMBER) else 0
-                cluster = [*members[start:], index]
-                del members[start:]
-                if not members:
-                    tokens.pop()
-                tokens.append((COMMON, cluster))
-                continue
-        elif (
-            script == ARABIC
-            and tokens
-            and tokens[-1][0] == NUMBER
-            and unicodedata.bidirectional(characters[index]) == "CS"
-        ):
-            # An Arabic comma at the level of the digits before it separates them.
-            script = NUMBER
-        elif script in (NUMBER, "extended") and tokens and tokens[-1][0] == "arabic-indic":
-            # Arabic-Indic digits right before others count with them.
-            tokens[-1] = (script, [*tokens[-1][1], index])
-            continue
-        elif characters[index] in JOINERS and tokens:
-            tokens[-1][1].append(index)
-            continue
+    for cluster in (part for whole in clusters for part in _split_forms(characters, whole)):
+        script = _cluster_script(characters, cluster)
         if tokens and tokens[-1][0] == script:
-            tokens[-1][1].append(index)
+            tokens[-1][1].extend(cluster.indices)
         else:
-            tokens.append((script, [index]))
+            tokens.append((script, list(cluster.indices)))
     items = []
     for position, (script, members) in enumerate(tokens):
         after = tokens[position + 1][0] if position + 1 < len(tokens) else None
@@ -203,15 +214,30 @@ class _Strike:
         self._widths = {}
 
     @cached_property
+    def _vector(self):
+        """The transform GM_ADVANCED lays a vector face out through, if any, and whether it keeps the font's aspect."""
+        return self.context._vector_transform() if getattr(self.face, "vector", False) else (None, False)
+
+    @cached_property
+    def scale(self):
+        """The device pixels to a logical unit on each axis of the realized font, which is in logical units if turned."""
+        return (
+            (Fraction(1), Fraction(1)) if self._vector[0] else tuple(map(Fraction, self.context.mapping.linear_scale))
+        )
+
+    @cached_property
     def font(self):
-        sx, sy = self.context.mapping.linear_scale
+        sx, sy = self.scale
+        transform, compatible = self._vector
+        vector = getattr(self.face, "vector", False)
         return self.context.fonts.layout_font(
             self.request,
             self.face,
             (1, 1) if isinstance(self.request, StockFont) else (abs(sx), abs(sy)),
             characters="",
-            advanced=self.context.mapping.graphics_mode == GM_ADVANCED,
+            advanced=transform or (self.context.mapping.graphics_mode == GM_ADVANCED and not vector),
             aspect=self.context._font_aspect(),
+            compatible=compatible,
         )
 
     @cached_property
@@ -232,12 +258,16 @@ class _Strike:
             else:
                 # The ABC widths convert from 28.4 pixels one by one.
                 mask = self.font.glyph_index(glyph, self.context.max_bitmap_pixels)
-                scale = float32(1 / float32(float(abs(Fraction(self.context.mapping.linear_scale[0]))))) / 16
+                scale = float32(1 / float32(float(abs(self.scale[0])))) / 16
                 start = mask.bearing[0] if mask.size[0] else 0
                 end = start + mask.size[0]
                 a, b, c = (float32(float(span) * 16 * scale) for span in (start, end - start, mask.advance - end))
                 self._widths[glyph] = math.trunc(float32(float32(b + a) + c))
         return self._widths[glyph]
+
+    def spaces_mark(self, glyph):
+        """Whether a generic combining mark's glyph keeps its width, not being a mark in the face's GDEF table."""
+        return self.shaper is None or self.shaper.classes is None or self.shaper.glyph_class(glyph) != MARK
 
     def pixels(self, widths):
         """Cached widths as whole device pixels, rounded along the run."""
@@ -310,7 +340,7 @@ class _Strike:
         if self.request.escapement % 3600 or self.context._general_text(self.request):
             spans = self.context._plain_text((0, 0), GlyphIndices((self.blank,)), self, 24).cell
         if spans is None:
-            inverse = float32(1 / float32(16 * float(abs(Fraction(self.context.mapping.linear_scale[1])))))
+            inverse = float32(1 / float32(16 * float(abs(self.scale[1]))))
             spans = tuple(16 * value * inverse for value in (self.font.ascent, self.font.descent))
         ascent, height = (math.floor(value + Fraction(1, 2)) for value in (spans[0], sum(spans)))
         return ascent, height - ascent
@@ -329,8 +359,8 @@ class ArabicRun:
         self.explicit = list(advances)
         self.strike = _Strike(context, request, face)
         self._fallback = None
-        runs = right_to_left_runs(characters, reversed_reading)
-        self.items = [item for backward, run in runs for item in self._items(backward, sorted(run))]
+        runs = level_runs(characters, reversed_reading)
+        self.items = [item for backward, clusters, control in runs for item in self._items(backward, clusters, control)]
         if self.explicit:
             for item in self.items:
                 space_item(item, [self.explicit[index] for index in item.characters])
@@ -349,17 +379,20 @@ class ArabicRun:
         before = None
         for place in order:
             item = self.items[place]
-            if item.arabic or item.text is not None or item.strike is not self.strike:
+            if item.arabic or item.alone or item.text is not None or item.strike is not self.strike:
                 before = None
                 continue
             if before is not None and abs(before - place) == 1:
                 item.trailing = self.items[before].trailing
             before = place
 
-    def _items(self, backward, indices):
+    def _items(self, backward, clusters, control):
         """The items of one level, in visual order."""
+        if control:
+            indices = [index for cluster in clusters for index in cluster.indices]
+            return [self._shape(backward, CONTROL, False, indices)]
         items = []
-        for script, members in itemize(self.characters, indices):
+        for script, members in itemize(self.characters, clusters):
             pieces = []
             for index in members:
                 missing = self._missing(script, index)
@@ -375,9 +408,9 @@ class ArabicRun:
         character = self.characters[index]
         if script in _DIGITS:
             return not all(self.strike.cmap.get(ord(digit)) for digit in _DIGITS[script])
-        if joining_type(character) == "T" or character in JOINERS:
+        if joining_type(character) == "T" or zero_width(character):
             return None
-        return script != CONTROL and not self.strike.cmap.get(ord(character))
+        return not self.strike.cmap.get(ord(character))
 
     def _shape(self, backward, script, missing, indices):
         text = "".join(self.characters[index] for index in indices)
@@ -391,10 +424,14 @@ class ArabicRun:
             nominal = fallback is None or (arabic and fallback.shaper is None)
             strike = fallback or strike
         if backward:
-            text = "".join(MIRRORS.get(character, character) for character in text)
+            text = "".join(map(mirrored, text))
         if arabic and not nominal:
             return self._shape_arabic(strike, text, indices, backward)
-        if backward or script in (COMMON, *_DIGITS):
+        if script == CONTROL:
+            alone = not all(strike.cmap.get(ord(character)) for character in text)
+            if backward or not alone or all(map(zero_width, text)):
+                return self._shape_plain(strike, text, indices, backward, control=True, alone=alone)
+        elif backward or script in (COMMON, *_DIGITS) or "latn" in getattr(strike.face, "layout_scripts", ()):
             return self._shape_plain(strike, text, indices, backward)
         return self._shape_raw(strike, text, indices)
 
@@ -444,7 +481,7 @@ class ArabicRun:
         """
         groups = []
         for index, character in enumerate(text):
-            if groups and joining_type(character) == "T":
+            if groups and attaches(character):
                 groups[-1].append(index)
             else:
                 groups.append([index])
@@ -453,7 +490,7 @@ class ArabicRun:
         shaped = strike.shaper.shape(source, strike.cmap, strike.blank)
         last = len(text) - 1
         for glyph in shaped:
-            if source[last - glyph.cluster] in JOINERS:
+            if zero_width(source[last - glyph.cluster]):
                 glyph.glyph, glyph.advances = strike.blank, False
         heads = clusters(source, shaped)
         ends = [min((start for start in heads if start > head), default=len(shaped)) for head in heads]
@@ -466,16 +503,28 @@ class ArabicRun:
             glyph.members = tuple(last - member for member in reversed(glyph.members))
         return shaped, starts
 
-    def _shape_plain(self, strike, text, indices, backward):
-        """An item whose characters take their nominal glyphs and cached widths."""
-        glyphs = [strike.blank if c in JOINERS else strike.cmap.get(ord(c), 0) for c in text]
+    def _shape_plain(self, strike, text, indices, backward, control=False, alone=False):
+        """An item whose characters take their nominal glyphs and cached widths; formatting ones are blank.
+
+        A generic combining mark belongs to the cluster of the character
+        before it, and has a width unless the face's GDEF table makes it a
+        mark; an Arabic one stands alone without a width.
+        """
+        blanks = [zero_width(c) or (control and blank_control(c)) for c in text]
+        glyphs = [strike.blank if blank else strike.cmap.get(ord(c), 0) for c, blank in zip(text, blanks, strict=True)]
         marks = [unicodedata.category(character) == "Mn" for character in text]
         widths = strike.units(strike.pixels([strike.width(glyph) for glyph in glyphs]))
-        widths = [0 if mark or c in JOINERS else width for width, mark, c in zip(widths, marks, text, strict=True)]
-        kinds = [0 if mark else CHARACTER for mark in marks]
+        for index, character in enumerate(text):
+            if blanks[index] or (marks[index] and not (combining(character) and strike.spaces_mark(glyphs[index]))):
+                widths[index] = 0
+        # A joiner passes its explicit advance on; a control character keeps it.
+        kinds = [0 if mark or (blank and not control) else CHARACTER for mark, blank in zip(marks, blanks, strict=True)]
         starts = list(range(len(text)))
+        for index, character in enumerate(text):
+            if index and combining(character):
+                starts[index] = starts[index - 1]
         if backward:
-            starts.reverse()
+            starts = [len(text) - 1 - start for start in starts]
             for column in (glyphs, widths, kinds, marks):
                 column.reverse()
         return Item(
@@ -488,6 +537,7 @@ class ArabicRun:
             starts,
             strike=strike,
             width=sum(widths),
+            alone=alone,
         )
 
     def _shape_raw(self, strike, text, indices):

@@ -25,6 +25,12 @@ class Entry:
     members: tuple
 
 
+def script_tags(font, tag):
+    """The scripts one of a font's OpenType layout tables covers, none without the table."""
+    scripts = getattr(font[tag].table, "ScriptList", None) if tag in font else None
+    return frozenset() if scripts is None else frozenset(record.ScriptTag for record in scripts.ScriptRecord)
+
+
 def _class_definition(table):
     return {} if table is None else dict(table.classDefs)
 
@@ -70,9 +76,7 @@ class OpenTypeLayout:
     @classmethod
     def supports(cls, font):
         """Whether the face's table has an ``arab`` script."""
-        return cls.TAG in font and any(
-            record.ScriptTag == "arab" for record in font[cls.TAG].table.ScriptList.ScriptRecord
-        )
+        return "arab" in script_tags(font, cls.TAG)
 
     def _ids_of(self, mapping):
         return {self._ids[name]: value for name, value in mapping.items() if name in self._ids}

@@ -89,7 +89,8 @@ class Item:
     ``width`` the item's logical width. ``offsets`` move glyphs right and up.
     An item GDI draws as characters holds its ``text``; ``strike`` is the
     realized face it draws in. ``trailing`` glyphs lie at the far ends of
-    their cells, as those read right to left do.
+    their cells, as those read right to left do. An item ``alone`` is drawn
+    in a call of its own whatever lies beside it.
     """
 
     backward: bool
@@ -107,6 +108,7 @@ class Item:
     kashida: Kashida = Kashida()
     width: int = 0
     trailing: bool | None = None
+    alone: bool = False
 
     def __post_init__(self):
         if self.trailing is None:

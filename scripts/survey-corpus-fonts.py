@@ -18,7 +18,7 @@ from reference_compare import comparison_status
 from pillow_wmf import Font, Metafile, SystemFontCollection, TraceContext, play, render
 from pillow_wmf.constants import ETO_GLYPH_INDEX
 from pillow_wmf.objects import EncodedFaceName, GlyphIndices
-from pillow_wmf.text import _blank_control, decode_single_byte
+from pillow_wmf.text import blank_control, decode_single_byte
 from pillow_wmf.wmf.variable import ExtTextOut, TextOut
 
 
@@ -132,7 +132,7 @@ def check_group(key, group, fonts):
             missing = {
                 ord(c)
                 for c in text
-                if not _blank_control(c) and not any(f.cmap.get(ord(c)) for f in (run.primary, *run.fallbacks))
+                if not blank_control(c) and not any(f.cmap.get(ord(c)) for f in (run.primary, *run.fallbacks))
             }
             result["missing_codepoints"] = [f"U+{c:04X}" for c in sorted(missing)]
             result["sample"] = text[:200]
