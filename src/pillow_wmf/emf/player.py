@@ -1116,7 +1116,7 @@ class Playback:
             if self.comment is not None:
                 self.comment(index, record)
             if emf_plus_dual(record) is False:
-                self.omissions.omit(index, kind, "EMF+ drawing without a GDI fallback is not rendered")
+                self.omissions.omit(index, kind, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
             embedded = embedded_metafile(record)
             if embedded is not None:
                 self.play_embedded(index, kind, *embedded)
