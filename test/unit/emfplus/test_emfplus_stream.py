@@ -25,6 +25,7 @@ from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.system import MAX_PART_SIZE, MAX_RECORD_SIZE
 
+RECORDINGS = sorted((FilePath(__file__).resolve().parent / "recordings").glob("*.emf"))
 FIXTURES = sorted((FilePath(__file__).resolve().parents[2]).rglob("*.emf"))
 
 # Header, then a solid brush in slot 0 and a fill with it, by hand.
@@ -77,6 +78,16 @@ def test_committed_files_round_trip(path):
 
 def test_committed_files_include_emf_plus():
     assert any(any(payloads(emf.loader.read(path.read_bytes()))) for path in FIXTURES)
+
+
+@pytest.mark.parametrize("path", RECORDINGS, ids=lambda path: path.stem)
+def test_recordings_of_gdiplus_decode(path):
+    """Every record and object that GDI+'s own recorder wrote has a class here, and no bytes beyond it."""
+    decoded = [record for _, payload in payloads(emf.loader.read(path.read_bytes())) for record in payload.records]
+    assert decoded
+    assert not [record for record in decoded if isinstance(record, UnknownRecord)]
+    objects = [record.decode() for record in assemble(decoded) if isinstance(record, system.Object)]
+    assert not [value for value in objects if isinstance(value, UnknownObject)]
 
 
 def test_missing_identifier():

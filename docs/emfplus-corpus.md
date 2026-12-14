@@ -118,7 +118,9 @@ files as its artifact. They cover every type of object and nearly every record
 that GDI+ writes, including values that applications rarely use. Survey the
 artifact as above: whatever it lists as opaque, without a known meaning or
 after the known fields is a difference between the recorder and the record
-layer. The files are our own, so they may be committed.
+layer. The files are our own: the EMF+-only ones are in
+`test/unit/emfplus/recordings`, except for the large split image, and the tests
+require that each of their records and objects decodes.
 
 ## Tests
 
