@@ -273,10 +273,33 @@ Text records play through the font collection's faces:
   Windows' mapper, to Wingdings (SYMBOL_CHARSET), MS PGothic (128), Gulim
   (129), Nirmala UI Semilight (130), SimSun (134), PMingLiU (136), Leelawadee
   UI (222) or otherwise Arial; a symbol face takes Arial for any charset but
-  DEFAULT, SYMBOL and UTF-8. Undefined charset values realize ANSI. A
-  `FontCollection` uses the substitute when it is supplied and refuses the
-  text otherwise, naming it
+  DEFAULT, SYMBOL and UTF-8. For SYMBOL_CHARSET the request's pitch and family
+  hints can name Symbol or Webdings instead of Wingdings. A `FontCollection`
+  uses the substitute when it is supplied and refuses the text otherwise,
+  naming it
   ([`probe-windows-charset-mapping.py`](../scripts/probe-windows-charset-mapping.py)).
+- ANSI text decodes in the code page of the charset the selected face
+  realizes. A charset the face covers realizes itself. DEFAULT_CHARSET takes
+  the ANSI environment's where the face covers it, else the first charset of
+  the face's own list, in the TrueType driver's order (0, 128, 129, 130, 134,
+  136, 177, 178, 161, 162, 186, 238, 204, 222, 163). An OS/2 table of version
+  0 lists ANSI and the charsets whose marker letters the face maps. Charset
+  values Windows does not define, MAC_CHARSET among them, keep no supplied
+  text face: they take Arial, or the default face of the family the hints
+  name, and its first charset. The last mapper pass sees installed faces, so
+  `SystemFontCollection` and the bundled Wingdings keep a family whose pitch
+  and family agree with the hints. Families whose name starts with Symbol
+  keep their face in every charset.
+- No byte is refused. A byte, pair or lone lead byte the code page leaves
+  undefined takes Windows' mapping: the same-valued or a private-use
+  character, or the page's replacement character. A character without a glyph
+  draws glyph 0. A symbol face takes bytes as the codes U+F000-U+F0FF of its
+  symbol cmap. There, control bytes form runs of their own: tab, line feed,
+  carriage return and 0x1C-0x1F draw nothing, unless another control byte in
+  the run lacks a glyph, when each draws glyph 0.
+- The bundled Wingdings draws Unicode outlines. Bytes 0x7F and 0xFF (the
+  Windows logo) have none and draw its missing glyph, whose shape and advance
+  are not Windows' own.
 
 Exact comparisons use the controlled fonts in `test/fonts`; real fonts are
 font-limited and reported separately.

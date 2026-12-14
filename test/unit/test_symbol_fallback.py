@@ -148,10 +148,39 @@ def test_host_face_named_symbol_with_symbol_cmap_is_still_selected(tmp_path):
     assert fonts.substitutions == []
 
 
-def test_unsupported_charset_reports_the_effective_charset(tmp_path):
+def test_supplied_face_named_symbol_without_symbol_cmap_keeps_its_own_charset(tmp_path):
+    # The mapper overlooks the charset of a family named Symbol; the text then
+    # decodes in the first charset the face lists.
     face = FontFace.from_path(_renamed_font(tmp_path, "layout.ttf", "Symbol"))
-    request = Font(height=-20, charset=1, face_name=b"Symbol")
-    with pytest.raises(UnsupportedOperation, match="advertise the requested charset"):
-        FontCollection([face]).decode(request, face, b"abc")
-    with pytest.raises(UnsupportedOperation, match="lacks charset 2; Windows substitutes 'Wingdings'"):
-        FontCollection([face]).resolve(request)
+    fonts = FontCollection([face])
+    for charset in (0, 1, 2, 128, 160):
+        request = Font(height=-20, charset=charset, face_name=b"Symbol")
+        assert fonts.resolve(request) is face
+        assert fonts.decode(request, face, b"a\x80") == "a\u20ac"
+
+
+@pytest.mark.parametrize("data", (bytes(range(256)), b"\x7f\xff", b"A\x01B", b"A\tB"))
+@pytest.mark.parametrize("family", (b"Symbol", b"Wingdings"))
+@pytest.mark.parametrize("advances", (False, True))
+def test_every_symbol_byte_draws_through_playback(data, family, advances):
+    recorder = Recorder()
+    recorder.select_object(recorder.create_font(Font(height=-16, charset=2, face_name=family.ljust(32, b"\0"))))
+    recorder.ext_text_out(4, 4, data, advances=(9,) * len(data) if advances else ())
+    for fonts in (SystemFontCollection(paths=[]), FontCollection(wingdings_fallback=True, symbol_fallback=True)):
+        assert len(set(render(recorder.to_bytes(), (64, 32), fonts=fonts).get_flattened_data())) > 1
+
+
+def test_control_codes_form_their_own_run_on_a_symbol_face():
+    face = FontFace.from_path(Path(__file__).resolve().parents[1] / "fonts/symbols.ttf")
+    fonts = FontCollection([face])
+    request = Font(height=-20, charset=2, face_name=face.family.encode())
+    run = fonts.layout_font(request, face, (1, 1))
+
+    def advances(data):
+        return [glyph.advance for glyph in run.shape(fonts.decode(request, face, data), 10000)]
+
+    letter, other, missing = advances(b"AB\x7f")
+    assert missing == run.glyph_index(0, 10000).advance
+    assert advances(b"A\t\nB") == [letter, 0, 0, other]
+    # One control code without a glyph makes the whole control run draw.
+    assert advances(b"A\t\x01B") == [letter, missing, missing, other]

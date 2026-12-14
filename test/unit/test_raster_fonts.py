@@ -27,6 +27,7 @@ import pytest
 
 from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation, render
 from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.text_encoding import UNMAPPED, glyph_code_character
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -253,6 +254,11 @@ def test_symbol_and_oem_strikes_decode_through_their_charset(load_script):
                 face.realize(Font(height=11), (1, 1))
             realized = face.realize(Font(height=11), (1, 1), codepage=437)
             assert realized.cmap[ord("A")] == 0x41 - 0x20 + 1
+            # Under a double-byte page a lead byte alone stands for no character.
+            realized = face.realize(Font(height=11), (1, 1), codepage=932)
+            assert realized.cmap[ord("A")] == 0x41 - 0x20 + 1
+            assert glyph_code_character(0xB1, 932) == "\uff71"
+            assert glyph_code_character(0x81, 932) == UNMAPPED
 
 
 def test_mixed_strikes_are_not_one_face(load_script):

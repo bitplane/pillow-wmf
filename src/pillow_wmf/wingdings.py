@@ -7,7 +7,9 @@ Rows start at byte 0x20. Zero marks an undefined/unencoded character; notably
 from the reference's printable-symbol repertoire.
 """
 
-from .gdi import UnsupportedOperation
+from itertools import groupby
+
+from .text_encoding import BLANK_CONTROLS, UNMAPPED
 
 FALLBACK_FAMILY = "Pillow WMF Wingdings Fallback"
 
@@ -47,11 +49,17 @@ _CODEPOINTS = tuple(
 
 
 def decode_wingdings(data):
-    """Preserve one character per byte, including supplementary-plane symbols."""
+    """Preserve one character per byte, including supplementary-plane symbols.
+
+    A byte without a Unicode identity becomes ``UNMAPPED`` and draws the
+    missing glyph. A run of control bytes the language pack draws as nothing
+    keeps its characters; any other byte in the run makes it draw them all.
+    """
     characters = []
-    for byte in data:
-        codepoint = _CODEPOINTS[byte - 32] if byte >= 32 else 0
-        if not codepoint:
-            raise UnsupportedOperation(f"No Unicode mapping for Wingdings byte 0x{byte:02X}")
-        characters.append(chr(codepoint))
+    for control, run in groupby(data, lambda byte: byte < 0x20):
+        text = "".join(map(chr, run))
+        if control:
+            characters.append(text if BLANK_CONTROLS.issuperset(text) else UNMAPPED * len(text))
+        else:
+            characters.extend(chr(codepoint) if (codepoint := _CODEPOINTS[ord(c) - 32]) else UNMAPPED for c in text)
     return "".join(characters)

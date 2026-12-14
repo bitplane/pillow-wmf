@@ -11,6 +11,7 @@ from fontTools.ttLib import TTCollection, TTFont
 
 from pillow_wmf import Font, FontCollection, Recorder, SystemFontCollection, UnsupportedOperation, render
 from pillow_wmf.system_fonts import font_paths
+from pillow_wmf.wingdings import FALLBACK_FAMILY
 
 SOURCE = Path(__file__).parents[1] / "fonts/layout.ttf"
 
@@ -179,8 +180,10 @@ def test_pitch_family_guides_unknown_names(installed):
     assert fonts.resolve(request("Unavailable", pitch_and_family=1)).family == "Liberation Mono"
 
 
-@pytest.mark.parametrize("hint,target", [(0, "Liberation Sans"), (16, "Liberation Serif"), (49, "Liberation Mono")])
-def test_unknown_charset_discards_ordinary_family_but_retains_hints(installed, hint, target):
+@pytest.mark.parametrize(
+    "hint,target", [(0, "Original"), (0x22, "Original"), (16, "Liberation Serif"), (49, "Liberation Mono")]
+)
+def test_unknown_charset_keeps_an_installed_family_its_hints_do_not_contradict(installed, hint, target):
     paths = [installed(name) for name in ("Original", "Liberation Sans", "Liberation Serif", "Liberation Mono")]
     fonts = SystemFontCollection(paths=paths)
     selected = fonts.resolve(request("Original", charset=160, pitch_and_family=hint))
@@ -196,6 +199,38 @@ def test_oem_wingdings_request_selects_ordinary_text_font(installed):
     assert selected.family == "Liberation Sans"
     assert fonts.decode(req, selected, b"\x80") == "Ç"
     assert fonts.substitutions[-1].reason == "charset 255 fallback to OEM"
+
+
+@pytest.mark.parametrize("family", ("Wingdings", "Webdings"))
+def test_symbol_family_in_a_text_charset_draws_text_in_the_default_face(installed, family):
+    fonts = SystemFontCollection(paths=[installed("Liberation Sans"), installed("Liberation Serif")])
+    for charset, hint, target, text in ((0, 0, "Liberation Sans", "\u20ac"), (204, 0x12, "Liberation Serif", "\u0402")):
+        req = request(family, charset=charset, pitch_and_family=hint)
+        selected = fonts.resolve(req)
+        assert selected.family == target
+        assert fonts.decode(req, selected, b"\x80") == text
+    assert {s.reason for s in fonts.substitutions} >= {
+        "charset 0 fallback to ANSI",
+        "charset 204 fallback to code page 1251",
+    }
+
+
+def test_symbol_charset_on_a_text_face_draws_the_symbol_face_its_hints_name(installed):
+    fonts = SystemFontCollection(paths=[installed("Arial")])
+    for hint, family in ((0x22, FALLBACK_FAMILY), (0x12, "Symbol")):
+        req = request("Arial", charset=2, pitch_and_family=hint)
+        selected = fonts.resolve(req)
+        assert selected.family == family
+        assert len(fonts.decode(req, selected, bytes(range(256)))) == 256
+
+
+def test_default_charset_decodes_in_an_installed_face_s_own_charset():
+    fonts = SystemFontCollection(paths=[SOURCE.with_name("charsets.ttf")])
+    req = request("Pillow WMF Charsets", charset=1)
+    assert fonts.decode(req, fonts.resolve(req), b"\xdf") == "\u03af"
+    # A substitute's coverage says nothing about the missing face's text.
+    req = request("Unavailable", charset=1)
+    assert fonts.decode(req, fonts.resolve(req), b"\xdf") == "\xdf"
 
 
 def test_ansi_request_skips_custom_symbol_face_but_default_selects_it(installed):

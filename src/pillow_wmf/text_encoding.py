@@ -64,6 +64,11 @@ def decode_single_byte(data, codepage):
 
 
 UTF8_CODEPAGE = 65001
+SYMBOL_CODEPAGE = 42
+# Stands for a code that selects no glyph: a noncharacter, which no face maps.
+UNMAPPED = "\uffff"
+# The control characters the language pack draws as nothing.
+BLANK_CONTROLS = frozenset("\t\n\r\x1c\x1d\x1e\x1f")
 
 
 def decode_utf8(data):
@@ -99,9 +104,19 @@ def decode_codepage(data, codepage):
     """Decode characters and their source spans through one code-page policy."""
     if codepage == UTF8_CODEPAGE:
         return decode_utf8(data)
+    if codepage == SYMBOL_CODEPAGE:
+        # Control bytes keep their values; the others lie at U+F020-U+F0FF.
+        return DecodedText.single_byte("".join(chr(byte if byte < 0x20 else 0xF000 | byte) for byte in data))
     if codepage in LEAD_RANGES:
         return decode_dbcs(data, codepage)
     return DecodedText.single_byte(decode_single_byte(data, codepage))
+
+
+def glyph_code_character(code, codepage):
+    """The character one raster-font glyph code stands for; a double-byte page's lead byte stands for none."""
+    if any(low <= code <= high for low, high in LEAD_RANGES.get(codepage, ())):
+        return UNMAPPED
+    return decode_codepage(bytes((code,)), codepage).text
 
 
 # The script flags GDI tests before it hands a run to the language pack:
