@@ -4,7 +4,6 @@ import struct
 
 from ..geometry import charge_painting
 from ..limits import FILTERED_PAINT
-from .bitmap_target import unpremultiplied
 from .constants import InterpolationMode, PixelFormat, WrapMode
 from .image_drawing import draw_image
 from .image_files import bmp_runs
@@ -59,7 +58,12 @@ def read(header: bytes, table: bytes, bits: bytes) -> StoredPixels:
 
 
 class _Rows:
-    """A bitmap of 24 bits per pixel that drawing replaces. It keeps the colour of a pixel, and not its alpha."""
+    """A bitmap of 24 bits per pixel that drawing replaces.
+
+    GDI+ only divides colours by their alpha if the bitmap has one as well, so
+    they stay multiplied by it here. Averages of opaque pixels can fall short
+    of full opacity, and are darker than they should be then.
+    """
 
     def __init__(self, width: int, height: int):
         self.width, self.height = width, height
@@ -68,12 +72,9 @@ class _Rows:
 
     def blend(self, x: int, y: int, pixels: bytes) -> None:
         charge_painting(len(pixels) // 4 * FILTERED_PAINT)
-        alphas = pixels[3::4]
-        if alphas.count(255) != len(alphas):
-            pixels = b"".join(unpremultiplied(pixels[at : at + 4]) for at in range(0, len(pixels), 4))
-        at = self.stride * y + 3 * x
+        count, at = len(pixels) // 4, self.stride * y + 3 * x
         for channel in range(3):
-            self.bits[at + channel : at + 3 * len(alphas) : 3] = pixels[channel::4]
+            self.bits[at + channel : at + 3 * count : 3] = pixels[channel::4]
 
 
 def scaled(
