@@ -17,14 +17,22 @@ with Image.open("drawing.wmf") as image:
 
 Omit the `load()` call to use the default size. An EMF is fitted to the
 requested size through its picture frame, as `PlayEnhMetaFile` does, and by
-default is drawn at the frame's size in its reference-device pixels. EMF+
-(GDI+) drawing is ignored, as `PlayEnhMetaFile` does: files with a GDI fallback
-draw that, and others raise. `load(playback="gdi+")` draws an EMF or WMF as
-GDI+ would instead, so far with [some of the EMF+ records](docs/emfplus.md#playback).
-`image.info["wmf_playback"]` tells which was used.
+default is drawn at the frame's size in its reference-device pixels.
 A WMF that carries an intact embedded EMF, as `GetWinMetaFileBits` writes
 it, renders that EMF instead of its records, as `SetWinMetaFileBits` would.
-Records that cannot yet be drawn exactly raise rather than produce partial art.
+What cannot be drawn exactly raises rather than produce partial art.
+
+Files are drawn as GDI draws them, which ignores EMF+ (GDI+) records. A file that
+has both shows its GDI drawing, and one with EMF+ alone raises. To draw a file as
+GDI+ would instead, with its EMF+ records:
+
+```python
+with Image.open("drawing.emf") as image:
+    image.load(playback="gdi+", size=(640, 480))
+```
+
+[docs/emfplus.md](docs/emfplus.md#playback) says what differs and what is still
+missing. `image.info["wmf_playback"]` tells which mode was used.
 
 A font the file asks for need not be installed. Text in a missing font is drawn
 with the closest installed one, as Windows does, or with a bundled font where
