@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 
 from ..geometry import CurveRules, Point, Polygon, charge_geometry_points, coverage_spans, flatten_cubic
 from .outline import BEZIER, KIND, Builder, Outline
-from .single import Matrix, f32, floor_int
+from .single import Matrix, add, f32, floor_int
 
 type Clip = tuple[int, int, int, int]  # Left, top, right, bottom in pixels, the last two exclusive.
 type Span = tuple[int, int, int]  # Row, first pixel, end.
@@ -21,7 +21,7 @@ WINDING, ALTERNATE = 2, 1
 
 def ceiling(value: float) -> int:
     """GDI+'s rounding: to the nearest sixteenth first, then up."""
-    return (floor_int(f32(f32(value * 16) + 0.5)) + 15) >> 4
+    return (floor_int(add(f32(value * 16), 0.5)) + 15) >> 4
 
 
 def fixed_points(outline: Outline, matrix: Matrix) -> list[Point]:

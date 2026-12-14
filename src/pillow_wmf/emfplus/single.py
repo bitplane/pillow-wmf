@@ -1,8 +1,13 @@
 """GDI+'s single-precision arithmetic, and its affine matrices.
 
-GDI+ rounds after every operation. Python computes in double precision, which
-is wide enough for rounding one operation's result to be exact, so each
-operation here is rounded on its own and in GDI+'s order.
+GDI+ sets the processor to round towards minus infinity, and rounds after
+every operation. The difference from the usual rounding decides which side of
+a pixel an exact tie falls on. It also means that ``-(a * b)`` and
+``-a * b`` can differ, so expressions here keep GDI+'s signs and order.
+
+Python computes in double precision. A product of two singles is exact there,
+so ``f32(a * b)`` rounds it correctly. Sums, quotients and roots need the
+functions below, which correct for what the double has already lost.
 """
 
 from collections.abc import Callable, Iterable
@@ -11,33 +16,67 @@ from functools import cached_property
 from math import copysign, inf, isfinite, nan, sqrt
 from struct import Struct
 
+from ..numeric import float32
+
 type PointF = tuple[float, float]
 type RectF = tuple[float, float, float, float]
 
-_FLOAT = Struct("<f")
+_FLOAT, _BITS = Struct("<f"), Struct("<i")
 _pack, _unpack = _FLOAT.pack, _FLOAT.unpack
 
 EPSILON = 2.0**-23
 TOLERANCE = 5000 * 2.0**-23  # GDI+ takes smaller differences of lengths and matrix elements for none.
 MIN_INT = -(2**31)
+LARGEST = (2 - 2.0**-23) * 2.0**127
+
+
+def _below(value: float) -> float:
+    """The next smaller single."""
+    bits = _BITS.unpack(_pack(value))[0]
+    if not bits & 0x7FFFFFFF:
+        return -(2.0**-149)
+    return _unpack(_BITS.pack(bits - 1 if bits > 0 else bits + 1))[0]
 
 
 def f32(value: float) -> float:
+    """The largest single that is not above a value."""
     try:
-        return _unpack(_pack(value))[0]
+        result = _unpack(_pack(value))[0]
     except OverflowError:
-        return copysign(inf, value)
+        return LARGEST if value > 0 else -inf
+    return _below(result) if result > value else result
+
+
+def add(first: float, second: float) -> float:
+    total = first + second
+    result = f32(total)
+    if result == total:
+        # The double may have been rounded up to a single. What it lost is a double again.
+        part = total - first
+        if (first - (total - part)) + (second - part) < 0:
+            return _below(result)
+    return result
+
+
+def sub(first: float, second: float) -> float:
+    return add(first, -second)
 
 
 def root(value: float) -> float:
-    """A rounded square root, which is not a number for a negative value."""
-    return f32(sqrt(value)) if value >= 0 else nan
+    """A square root, which is not a number for a negative value."""
+    if not value >= 0:
+        return nan
+    result = f32(sqrt(value))
+    return _below(result) if result * result > value else result
 
 
 def divide(value: float, by: float) -> float:
-    if by:
-        return f32(value / by)
-    return copysign(inf, value) * copysign(1.0, by) if value else nan
+    """The quotient of two singles."""
+    if not by:
+        return copysign(inf, value) * copysign(1.0, by) if value else nan
+    result = f32(value / by)
+    product = result * by
+    return _below(result) if (product > value if by > 0 else product < value) else result
 
 
 def floor_int(value: float) -> int:
@@ -57,8 +96,8 @@ def device_length(length: float, unit: int, dpi: float) -> float:
     """A length in page units as pixels. World, display and pixel units keep it."""
     if unit == 4:  # Inch
         return f32(length * dpi)
-    per_inch = {3: 72.0, 5: 300.0, 6: f32(25.4)}.get(unit)  # Point, document, millimetre
-    return length if per_inch is None else f32(f32(dpi / per_inch) * length)
+    per_inch = {3: 72.0, 5: 300.0, 6: float32(25.4)}.get(unit)  # Point, document, millimetre
+    return length if per_inch is None else f32(divide(dpi, per_inch) * length)
 
 
 TRANSLATES, SCALES, GENERAL = 1, 2, 4
@@ -86,7 +125,7 @@ class Matrix:
         m11, m12, m21, m22 = self.m11, self.m12, self.m21, self.m22
         near = f32(max(map(abs, (m11, m12, m21, m22))) * TOLERANCE)
         if abs(m12) < near and abs(m21) < near:
-            unit = abs(f32(m11 - 1)) < TOLERANCE and abs(f32(m22 - 1)) < TOLERANCE
+            unit = abs(sub(m11, 1)) < TOLERANCE and abs(sub(m22, 1)) < TOLERANCE
             kind = 0 if unit else SCALES
         else:
             kind = GENERAL | SCALES
@@ -103,12 +142,12 @@ class Matrix:
         if not self.kind:
             return lambda x, y: (x, y)
         if self.kind == TRANSLATES:
-            return lambda x, y: (f32(x + dx), f32(y + dy))
+            return lambda x, y: (add(x, dx), add(y, dy))
         if self.simple:
-            return lambda x, y: (f32(f32(x * m11) + dx), f32(f32(y * m22) + dy))
+            return lambda x, y: (add(f32(x * m11), dx), add(f32(y * m22), dy))
         return lambda x, y: (
-            f32(f32(f32(x * m11) + f32(y * m21)) + dx),
-            f32(f32(f32(x * m12) + f32(y * m22)) + dy),
+            add(add(f32(x * m11), f32(y * m21)), dx),
+            add(add(f32(x * m12), f32(y * m22)), dy),
         )
 
     def transform(self, points: Iterable[PointF]) -> list[PointF]:
@@ -118,12 +157,12 @@ class Matrix:
     def __matmul__(self, then: "Matrix") -> "Matrix":
         """This transform followed by another."""
         return Matrix(
-            f32(f32(self.m11 * then.m11) + f32(self.m12 * then.m21)),
-            f32(f32(self.m11 * then.m12) + f32(self.m12 * then.m22)),
-            f32(f32(self.m21 * then.m11) + f32(self.m22 * then.m21)),
-            f32(f32(self.m21 * then.m12) + f32(self.m22 * then.m22)),
-            f32(f32(f32(self.dx * then.m11) + f32(self.dy * then.m21)) + then.dx),
-            f32(f32(f32(self.dx * then.m12) + f32(self.dy * then.m22)) + then.dy),
+            add(f32(self.m11 * then.m11), f32(self.m12 * then.m21)),
+            add(f32(self.m11 * then.m12), f32(self.m12 * then.m22)),
+            add(f32(self.m21 * then.m11), f32(self.m22 * then.m21)),
+            add(f32(self.m21 * then.m12), f32(self.m22 * then.m22)),
+            add(add(f32(self.dx * then.m11), f32(self.dy * then.m21)), then.dx),
+            add(add(f32(self.dx * then.m12), f32(self.dy * then.m22)), then.dy),
         )
 
     def times(self, factor: float) -> "Matrix":
@@ -136,7 +175,7 @@ class Matrix:
     def inverse(self) -> "Matrix | None":
         if not self.kind:
             return self
-        determinant = f32(f32(self.m11 * self.m22) - f32(self.m12 * self.m21))
+        determinant = sub(f32(self.m11 * self.m22), f32(self.m12 * self.m21))
         if not determinant:
             return None
         scale = divide(1.0, determinant)
@@ -145,23 +184,23 @@ class Matrix:
             f32(-self.m12 * scale),
             f32(-self.m21 * scale),
             f32(self.m11 * scale),
-            f32(f32(f32(self.dy * self.m21) - f32(self.dx * self.m22)) * scale),
-            f32(f32(f32(self.dx * self.m12) - f32(self.dy * self.m11)) * scale),
+            f32(sub(f32(self.dy * self.m21), f32(self.dx * self.m22)) * scale),
+            f32(sub(f32(self.dx * self.m12), f32(self.dy * self.m11)) * scale),
         )
         return Matrix(*values) if all(map(isfinite, values)) else None
 
     def axes(self) -> tuple[float, float]:
         """The semi-axes of the ellipse that a unit circle becomes, the major one first."""
         m11, m12, m21, m22 = self.m11, self.m12, self.m21, self.m22
-        first = f32(f32(m12 * m12) + f32(m11 * m11))
+        first = add(f32(m12 * m12), f32(m11 * m11))
         third, fourth = f32(m21 * m21), f32(m22 * m22)
-        skew = f32(f32(m12 * m22) + f32(m21 * m11))
-        half = f32(f32(first - f32(third + fourth)) * 0.5)
-        spread = f32(f32(skew * skew) + f32(half * half))
+        skew = add(f32(m12 * m22), f32(m21 * m11))
+        half = f32(sub(first, add(third, fourth)) * 0.5)
+        spread = add(f32(skew * skew), f32(half * half))
         if spread > 0:
             spread = root(spread)
-        middle = f32(f32(f32(third + first) + fourth) * 0.5)
-        major, minor = root(f32(middle + spread)), root(f32(middle - spread))
+        middle = f32(add(add(third, first), fourth) * 0.5)
+        major, minor = root(add(middle, spread)), root(sub(middle, spread))
         # Written so that a value that is not a number also becomes the tolerance.
         return major if major >= TOLERANCE else TOLERANCE, minor if minor >= TOLERANCE else TOLERANCE
 

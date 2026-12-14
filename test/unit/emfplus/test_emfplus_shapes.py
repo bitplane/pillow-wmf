@@ -1,7 +1,10 @@
 """Aliased EMF+ shapes: GDI+'s rules one at a time, and whole files against its pictures."""
 
+from fractions import Fraction
 from math import inf, nan
 from pathlib import Path as File
+from random import Random
+from struct import pack, unpack
 
 import pytest
 from PIL import Image
@@ -15,8 +18,9 @@ from pillow_wmf.emfplus.constants import DashCap, LineCap, LineJoin, LineStyle, 
 from pillow_wmf.emfplus.paths import CustomLineCap, Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.scan import ceiling
-from pillow_wmf.emfplus.single import Matrix, f32
+from pillow_wmf.emfplus.single import Matrix, add, divide, f32, root, sub
 from pillow_wmf.gdi import UnsupportedOperation
+from pillow_wmf.numeric import float32
 
 FIXTURES = File(__file__).resolve().parents[2] / "compatibility/emf"
 NATIVE = [
@@ -327,3 +331,81 @@ def test_extreme_numbers_are_safe(value):
     list(aliased.stroke(drawing.DrawCurve(value, 0, 3, Points.floats(points), pen=0), wide(3.0), PLACE, opaque=True))
     rectangle(value, 5, 10, 10)
     rectangle(5, 5, value, 10)
+
+
+# Arithmetic
+
+
+def test_arithmetic_rounds_down():
+    """GDI+ sets the processor to round towards minus infinity."""
+    numbers = Random(49)
+    values = [f32(numbers.uniform(-1, 1) * 2.0 ** numbers.randint(-60, 60)) for _ in range(300)]
+    values += [0.0, 1.0, -1.0, 2.0**-149, -(2.0**-149), 3.0, -3.0]
+    for first in values:
+        assert f32(first) == first
+        for second in numbers.sample(values, 20):
+            exact = Fraction(first), Fraction(second)
+            assert_down(add(first, second), sum(exact))
+            assert_down(sub(first, second), exact[0] - exact[1])
+            assert_down(f32(first * second), exact[0] * exact[1])
+            if second and abs(exact[0] / exact[1]) < 2**127:  # Within the range of a single.
+                assert_down(divide(first, second), exact[0] / exact[1])
+    for value in map(abs, values):
+        rounded = root(value)
+        assert Fraction(rounded) ** 2 <= Fraction(value) < Fraction(nextafter32(rounded)) ** 2
+    # The double sum of these is 1.
+    assert add(1.0, -(2.0**-149)) == 1 - 2.0**-24
+    assert f32(1e39) < inf and f32(-1e39) == -inf
+
+
+def nextafter32(value):
+    bits = unpack("<i", pack("<f", value))[0] if value else 0
+    if bits < 0:
+        return unpack("<f", pack("<i", bits - 1))[0] if bits != -(2**31) + 1 else -0.0
+    return unpack("<f", pack("<i", bits + 1))[0]
+
+
+def assert_down(rounded, exact):
+    assert Fraction(rounded) <= exact < Fraction(nextafter32(rounded)), (rounded, exact)
+
+
+def test_a_tie_falls_below():
+    """Seven steps of 5/7 come to just under 5, which keeps the last pixel on the row before."""
+    assert lines([(32.5625, 3.0625), (36.0625, 5.5625)]) == {(33, 3), (34, 4), (35, 5), (36, 5)}
+
+
+def test_bounds_that_gdiplus_reports():
+    """GdipGetImageBounds on Windows, for frames in units of which one is 0.04 pixels."""
+    unit = divide(f32(4.0 * float32(25.4)), 2540.0)
+    assert (f32(unit * 200), f32(unit * -100)) == (7.999999523162842, -4.0)
+    assert [add(f32(size * unit), 1) for size in (3175, 2375, 1250, 4250)] == [
+        127.99999237060547,
+        95.99999237060547,
+        50.999996185302734,
+        170.99998474121094,
+    ]
+
+
+def test_only_a_cut_line_stops_at_its_last_row():
+    # The walk is one row further down than the last point at its last column.
+    points = [(48.78125, 13.364583), (52.364583, 15.78125)]
+    assert max(lines(points)) == (52, 16)
+    beside = aliased.Stage(Matrix(), (0, 0, 53, 64))
+    assert max(lines(points, stage=beside)) == (51, 15)
+    boxes = []
+    for inside, last in (True, (52, 16)), (False, (51, 15)):
+        region = aliased.Stage(Matrix(), PLACE.clip, encloses=lambda box, inside=inside: boxes.append(box) or inside)
+        assert max(lines(points, stage=region)) == last
+    # The line with its pen of at least 1.42 pixels on each side, and a pixel more.
+    assert boxes == [(47, 11, 55, 19)] * 2
+
+
+def test_lines_make_a_winding_path():
+    """An inset pen is cut off at the figure, whose inside includes the pentagon of a star."""
+    star = [(20, 2), (30, 36), (2, 14), (38, 14), (10, 36)]
+    inset = wide(40.0, alignment=PenAlignment.INSET)
+    assert (20, 22) in lines(star, inset, closed=True)
+    path = Path.create(star, (0, 1, 1, 1, 0x81))
+    covered = pixels(aliased.stroke(fixed.DrawPath(0, path=0), inset, PLACE, opaque=True, path=path))
+    assert (20, 22) not in covered
+    assert lines(star, inset, closed=True) == polygon(star, winding=True)

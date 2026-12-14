@@ -10,16 +10,18 @@ from dataclasses import dataclass
 from functools import cached_property
 from math import atan2, cos, isfinite, pi, sin
 
+from ..numeric import float32
 from .constants import PathPointFlag, PathPointType
-from .single import EPSILON, TOLERANCE, Matrix, PointF, RectF, divide, f32, root, truncate_int
+from .single import EPSILON, TOLERANCE, Matrix, PointF, RectF, add, divide, f32, root, sub, truncate_int
 
 START, LINE, BEZIER = PathPointType.START, PathPointType.LINE, PathPointType.BEZIER
 CLOSE, DASH = PathPointFlag.CLOSE, PathPointFlag.DASH_MODE
 KIND = 7
 
-TURN = f32(2 * pi)
-QUARTER = f32(pi / 2)
-CURVE = f32(f32(f32(root(2.0) - 1) * 4) / 3)  # The handles of a quarter circle.
+# Constants in the code are the nearest singles; the last one is computed.
+HALF, TURN, QUARTER, EIGHTH = float32(pi), float32(2 * pi), float32(pi / 2), float32(pi / 4)
+DEGREE = float32(pi / 180)
+CURVE = divide(f32(sub(root(2.0), 1) * 4), 3.0)  # The handles of a quarter circle.
 
 
 @dataclass(frozen=True)
@@ -72,7 +74,7 @@ class Builder:
         first = START
         if self.open and self.points:
             x, y = self.points[-1]
-            if abs(f32(points[0][0] - x)) < EPSILON and abs(f32(points[0][1] - y)) < EPSILON:
+            if abs(sub(points[0][0], x)) < EPSILON and abs(sub(points[0][1], y)) < EPSILON:
                 points = points[1:]
                 first = kind
             else:
@@ -107,7 +109,7 @@ def polyline(points: Iterable[PointF], *, closed: bool = False, winding: bool = 
 
 def rectangle(rect: RectF) -> Outline:
     x, y, width, height = rect
-    right, bottom = f32(x + width), f32(y + height)
+    right, bottom = add(x, width), add(y, height)
     return polyline(((x, y), (right, y), (right, bottom), (x, bottom)), closed=True)
 
 
@@ -124,7 +126,7 @@ def ellipse(rect: RectF) -> Outline:
     across, down = f32(width * 0.5), f32(height * 0.5)
     quarter = ((1.0, 0.0), (1.0, CURVE), (CURVE, 1.0), (0.0, 1.0), (-CURVE, 1.0), (-1.0, CURVE))
     unit = (*quarter, *((-u, -v) for u, v in quarter), quarter[0])
-    points = tuple((f32(f32(f32(across * u) + across) + x), f32(f32(f32(down * v) + down) + y)) for u, v in unit)
+    points = tuple((add(add(f32(across * u), across), x), add(add(f32(down * v), down), y)) for u, v in unit)
     return Outline(points, bytes((START, *(BEZIER,) * 11, BEZIER | CLOSE)))
 
 
@@ -133,18 +135,17 @@ def _ellipse_angle(degrees: float, width: float, height: float) -> float:
     angle = degrees
     size = abs(angle)
     if size:
-        size = f32(size - f32(float(truncate_int(divide(size, 360.0))) * 360))
-        angle = f32(360 - size) if angle < 0 and size > 0 else size
+        size = sub(size, f32(float(truncate_int(divide(size, 360.0))) * 360))
+        angle = sub(360, size) if angle < 0 and size > 0 else size
     if not 0 <= angle <= 360:
         angle = 0.0
     if width == height:
         return f32(angle * pi / 180)
     quadrant = 1 if angle <= 90 else 2 if angle <= 180 else 3 if angle <= 270 else 4
-    angle = (angle, f32(180 - angle), f32(angle - 180), f32(360 - angle))[quadrant - 1]
+    angle = (angle, sub(180, angle), sub(angle, 180), sub(360, angle))[quadrant - 1]
     radians = f32(angle * pi / 180)
     radians = f32(atan2(sin(radians) * width, cos(radians) * height))
-    half = f32(pi)
-    return (radians, f32(half - radians), f32(radians + half), f32(TURN - radians))[quadrant - 1]
+    return (radians, sub(HALF, radians), add(radians, HALF), sub(TURN, radians))[quadrant - 1]
 
 
 def arc_points(rect: RectF, start: float, sweep: float) -> list[PointF] | None:
@@ -156,41 +157,41 @@ def arc_points(rect: RectF, start: float, sweep: float) -> list[PointF] | None:
         return []
     forward = sweep > 0
     # Read before the start, because the sum is rounded in degrees.
-    end = _ellipse_angle(f32(start + sweep), width, height)
+    end = _ellipse_angle(add(start, sweep), width, height)
     angle = _ellipse_angle(start, width, height)
     if abs(sweep) >= 360:
         left = TURN
     else:
-        left = f32(end - angle) if forward else f32(angle - end)
+        left = sub(end, angle) if forward else sub(angle, end)
         if left < 0:
-            left = f32(left + TURN)
+            left = add(left, TURN)
     count = min(max(int(left / (pi / 2)) + (left > int(left / (pi / 2)) * (pi / 2)), 1), 4)
     across, down = f32(width * 0.5), f32(height * 0.5)
-    centre_x = f32(f32(across + x) + f32(f32(down + y) * 0.0))
-    centre_y = f32(f32(f32(across + x) * 0.0) + f32(down + y))
+    centre_x = add(add(across, x), f32(add(down, y) * 0.0))
+    centre_y = add(f32(add(across, x) * 0.0), add(down, y))
     points: list[PointF] = []
     for remaining in reversed(range(count)):
-        half = f32(pi / 4) if left > pi / 2 else f32(left * 0.5)
+        half = EIGHTH if left > pi / 2 else f32(left * 0.5)
         cosine, sine = f32(cos(half)), f32(sin(half))
-        control_x = divide(f32(4 - cosine), 3.0)
-        control_y = divide(f32(f32(3 - cosine) * sine), f32(f32(cosine * 3) + 3))
+        control_x = divide(sub(4, cosine), 3.0)
+        control_y = divide(f32(sub(3, cosine) * sine), add(f32(cosine * 3), 3))
         first, control = (-sine, -control_y) if forward else (sine, control_y)
         unit = (cosine, first), (control_x, control), (control_x, -control), (cosine, -first)
         middle = f32((1 if forward else -1) * half)
         # Through degrees and back.
-        turn = f32(f32(f32(f32(middle + angle) * 180) / pi) * f32(pi / 180))
+        turn = f32(f32(f32(add(middle, angle) * 180) / pi) * DEGREE)
         cosine, sine = f32(cos(turn)), f32(sin(turn))
         matrix = Matrix(
-            f32(f32(sine * 0.0) + f32(cosine * across)),
-            f32(f32(down * sine) + f32(0.0 * cosine)),
-            f32(f32(0.0 * cosine) - f32(sine * across)),
-            f32(f32(down * cosine) - f32(0.0 * sine)),
+            add(f32(sine * 0.0), f32(cosine * across)),
+            add(f32(down * sine), f32(0.0 * cosine)),
+            sub(f32(0.0 * cosine), f32(sine * across)),
+            sub(f32(down * cosine), f32(0.0 * sine)),
             centre_x,
             centre_y,
         )
         points += matrix.transform(unit[: 3 if remaining else 4])
-        angle = f32(angle + (QUARTER if forward else -QUARTER))
-        left = f32(left - QUARTER)
+        angle = add(angle, (QUARTER if forward else -QUARTER))
+        left = sub(left, QUARTER)
     return points
 
 
@@ -215,7 +216,7 @@ def pie(rect: RectF, start: float, sweep: float) -> Outline:
     if not (width > EPSILON and height > EPSILON):
         return Outline()
     builder = Builder()
-    builder.lines(((f32(f32(width * 0.5) + x), f32(f32(height * 0.5) + y)),))
+    builder.lines(((add(f32(width * 0.5), x), add(f32(height * 0.5), y)),))
     _add_arc(builder, rect, start, sweep)
     builder.close()
     return builder.outline()
@@ -243,12 +244,10 @@ def spline(points: tuple[PointF, ...], tension: float, offset: int, segments: in
         else:
             before, first, second, after = (points[min(max(neighbour, 0), count - 1)] for neighbour in around)
         result.append(
-            tuple(
-                f32(f32(b - f32(weight * a)) + f32(weight * c)) for a, b, c in zip(before, first, second, strict=True)
-            )
+            tuple(add(sub(b, f32(weight * a)), f32(weight * c)) for a, b, c in zip(before, first, second, strict=True))
         )
         result.append(
-            tuple(f32(f32(f32(weight * b) + c) - f32(weight * d)) for b, c, d in zip(first, second, after, strict=True))
+            tuple(sub(add(f32(weight * b), c), f32(weight * d)) for b, c, d in zip(first, second, after, strict=True))
         )
         result.append(second)
     types = bytearray((START, *(BEZIER,) * (len(result) - 1)))
@@ -263,10 +262,10 @@ def bounds(points: tuple[PointF, ...], matrix: Matrix) -> RectF:
         return 0.0, 0.0, 0.0, 0.0
     xs, ys = zip(*points, strict=True)
     left, top = min(xs), min(ys)
-    width, height = f32(max(xs) - left), f32(max(ys) - top)
+    width, height = sub(max(xs), left), sub(max(ys), top)
     if width < TOLERANCE and height < TOLERANCE:
         return 0.0, 0.0, 0.0, 0.0
-    return transformed_box(left, top, f32(left + width), f32(top + height), matrix)
+    return transformed_box(left, top, add(left, width), add(top, height), matrix)
 
 
 def transformed_box(left: float, top: float, right: float, bottom: float, matrix: Matrix) -> RectF:
@@ -275,5 +274,5 @@ def transformed_box(left: float, top: float, right: float, bottom: float, matrix
         corners += (left, bottom), (right, top)
     xs, ys = zip(*matrix.transform(corners), strict=True)
     left, top = min(xs), min(ys)
-    width, height = f32(max(xs) - left), f32(max(ys) - top)
+    width, height = sub(max(xs), left), sub(max(ys), top)
     return left, top, 0.0 if width <= TOLERANCE else width, 0.0 if height <= TOLERANCE else height

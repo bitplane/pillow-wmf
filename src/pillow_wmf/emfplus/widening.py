@@ -13,22 +13,23 @@ from dataclasses import dataclass
 from functools import partial
 from itertools import pairwise
 
+from ..numeric import float32
 from .constants import LineCap, LineJoin
 from .outline import BEZIER, CLOSE, DASH, LINE, START, Figure, Outline
 from .penstyle import ANCHOR, PenStyle
-from .single import EPSILON, IDENTITY, TOLERANCE, Matrix, PointF, device_length, divide, f32, root
+from .single import EPSILON, IDENTITY, TOLERANCE, Matrix, PointF, add, device_length, divide, f32, root, sub
 
 LEAST_WIDTH = 1 + 2.0**-20  # Pixels, with a margin so that the stroke never misses a pixel.
-CURVE = f32(0.5522848)  # The handles of a quarter circle.
-PARALLEL = f32(0.00001)
-STRAIGHT = f32(0.99)
-OBTUSE = -f32(0.001)
+CURVE = float32(0.5522848)  # The handles of a quarter circle.
+PARALLEL = float32(0.00001)
+STRAIGHT = float32(0.99)
+OBTUSE = -float32(0.001)
 
 type Side = tuple[list[PointF], bool]  # The points of one side at a vertex, and whether they are curves.
 
 
 def _along(point: PointF, vector: PointF, distance: float) -> PointF:
-    return f32(f32(vector[0] * distance) + point[0]), f32(f32(vector[1] * distance) + point[1])
+    return add(f32(vector[0] * distance), point[0]), add(f32(vector[1] * distance), point[1])
 
 
 def _null(vector: PointF) -> bool:
@@ -36,17 +37,17 @@ def _null(vector: PointF) -> bool:
 
 
 def _apart(first: PointF, second: PointF) -> float:
-    return f32(abs(f32(first[0] - second[0])) + abs(f32(first[1] - second[1])))
+    return add(abs(sub(first[0], second[0])), abs(sub(first[1], second[1])))
 
 
 def _cross(first: PointF, second: PointF) -> float:
-    return f32(f32(second[1] * first[0]) - f32(first[1] * second[0]))
+    return sub(f32(second[1] * first[0]), f32(first[1] * second[0]))
 
 
 def _change(first: PointF, second: PointF) -> tuple[float, float, float]:
     """The difference of two directions, and the square of its length."""
-    x, y = f32(first[0] - second[0]), f32(first[1] - second[1])
-    return x, y, f32(f32(y * y) + f32(x * x))
+    x, y = sub(first[0], second[0]), sub(first[1], second[1])
+    return x, y, add(f32(y * y), f32(x * x))
 
 
 @dataclass(frozen=True)
@@ -78,10 +79,10 @@ def _angular_join(corner: Corner, left: float, right: float, limit: float, *, mi
     extensions = [(0.0, 0.0), (0.0, 0.0)]
     tip = None
     if miter and limit > 1 and cross:
-        if f32(squared - f32(f32(cross * cross) * limit)) > 0:
+        if sub(squared, f32(f32(cross * cross) * limit)) > 0:
             for side, distance in enumerate((left, right)):
                 if not inner[side]:
-                    reach = f32(root(f32(limit - 1)) * (distance if cross > 0 else -distance))
+                    reach = f32(root(sub(limit, 1)) * (distance if cross > 0 else -distance))
                     extensions[side] = reach, reach
         else:
             tip = divide(across, cross), divide(down, cross)
@@ -94,11 +95,11 @@ def _angular_join(corner: Corner, left: float, right: float, limit: float, *, mi
             continue
         ahead, back = extensions[side]
         first = tuple(
-            f32(f32(f32(distance * normal) + place) + f32(ahead * direction))
+            add(add(f32(distance * normal), place), f32(ahead * direction))
             for normal, place, direction in zip(corner.normal_before, point, before, strict=True)
         )
         second = tuple(
-            f32(f32(f32(distance * normal) + place) - f32(back * direction))
+            sub(add(f32(distance * normal), place), f32(back * direction))
             for normal, place, direction in zip(corner.normal_after, point, after, strict=True)
         )
         result.append(([first, second] if _apart(second, first) > TOLERANCE else [first], False))
@@ -109,19 +110,19 @@ def _round_parts(corner: Corner, left: float, right: float, cross: float, *, inn
     """The points of both sides of one round join up to a quarter turn, as (points, curved)."""
     point, before, after = corner.point, corner.before, corner.after
     first, second = corner.normal_before, corner.normal_after
-    dot = f32(f32(after[1] * before[1]) + f32(before[0] * after[0]))
+    dot = add(f32(after[1] * before[1]), f32(before[0] * after[0]))
     if dot >= STRAIGHT:
         return [([_along(point, first, distance)] if inner else [], False) for distance in (left, right)]
     size = abs(cross)
-    rest = f32(1 - dot)
-    handle = divide(f32(f32(root(f32(rest + rest)) - size) * 4), f32(rest * 3))
+    rest = sub(1, dot)
+    handle = divide(f32(sub(root(add(rest, rest)), size) * 4), f32(rest * 3))
     distances = left, right
     if cross < 0:
         first, second = (-first[0], -first[1]), (-second[0], -second[1])
         distances = -left, -right
     across, down, squared = _change(before, after)
     meeting = None
-    if not loops and size >= EPSILON and not f32(squared - f32(f32(cross * cross) * 9)) > 0:
+    if not loops and size >= EPSILON and not sub(squared, f32(f32(cross * cross) * 9)) > 0:
         meeting = divide(across, size), divide(down, size)
     result = []
     for distance in distances:
@@ -136,7 +137,7 @@ def _round_parts(corner: Corner, left: float, right: float, cross: float, *, inn
                     [
                         start,
                         _along(start, before, length),
-                        (f32(end[0] - f32(length * after[0])), f32(end[1] - f32(length * after[1]))),
+                        (sub(end[0], f32(length * after[0])), sub(end[1], f32(length * after[1]))),
                         end,
                     ],
                     True,
@@ -155,7 +156,7 @@ def _round_parts(corner: Corner, left: float, right: float, cross: float, *, inn
 
 def _round_join(corner: Corner, left: float, right: float, *, loops: bool) -> list[Side]:
     before, after = corner.before, corner.after
-    dot = f32(f32(after[1] * before[1]) + f32(before[0] * after[0]))
+    dot = add(f32(after[1] * before[1]), f32(before[0] * after[0]))
     cross = 0.0
     if not (_null(before) or _null(after)) and _change(before, after)[2] >= PARALLEL:
         cross = _cross(before, after)
@@ -166,9 +167,9 @@ def _round_join(corner: Corner, left: float, right: float, *, loops: bool) -> li
     # More than a quarter turn takes two curves, which meet halfway.
     sides = _round_parts(corner, left, right, cross, inner=True, outer=False, loops=loops)
     first, second = corner.normal_before, corner.normal_after
-    x, y = f32(first[0] + second[0]), f32(first[1] + second[1])
+    x, y = add(first[0], second[0]), add(first[1], second[1])
     if abs(x) >= EPSILON or abs(y) >= EPSILON:
-        length = root(f32(f32(y * y) + f32(x * x)))
+        length = root(add(f32(y * y), f32(x * x)))
         normal = divide(x, length), divide(y, length)
     else:
         normal = -first[1], first[0]
@@ -229,20 +230,20 @@ def _round_cap(
         return _Track()
     # The sides belong to the direction of the line, which points inwards at its start.
     x, y = (-outwards[0], -outwards[1]) if start else outwards
-    total = f32(left + right)
-    half = f32(f32(left - right) * 0.5)
-    centre_x = f32(f32(f32(total * y) * 0.5) + point[0])
-    centre_y = f32(point[1] - f32(f32(total * x) * 0.5))
+    total = add(left, right)
+    half = f32(sub(left, right) * 0.5)
+    centre_x = add(f32(f32(total * y) * 0.5), point[0])
+    centre_y = sub(point[1], f32(f32(total * x) * 0.5))
     across, down = f32(half * outwards[1]), f32(-half * outwards[0])
     track = _Track()
     for size, shift in ((0.5, 0.5), (0.5, -0.5)) if double else ((1.0, 0.0),):
-        unit = [(f32(f32(u * size) + shift), f32(v * size)) for u, v in HALF_CIRCLE]
+        unit = [(add(f32(u * size), shift), f32(v * size)) for u, v in HALF_CIRCLE]
         track.add(
             (
                 [
                     (
-                        f32(f32(f32(u * across) - f32(v * down)) + centre_x),
-                        f32(f32(f32(v * across) + f32(u * down)) + centre_y),
+                        add(sub(f32(u * across), f32(v * down)), centre_x),
+                        add(add(f32(v * across), f32(u * down)), centre_y),
                     )
                     for u, v in unit
                 ],
@@ -256,12 +257,12 @@ def _triangle_cap(point: PointF, outwards: PointF, left: float, right: float, *,
     if _null(outwards):
         return _Track()
     x, y = (-outwards[0], -outwards[1]) if start else outwards
-    sides = [(f32(f32(y * distance) + point[0]), f32(f32(-x * distance) + point[1])) for distance in (left, right)]
-    width = abs(f32(left - right))
+    sides = [(add(f32(y * distance), point[0]), add(f32(-x * distance), point[1])) for distance in (left, right)]
+    width = abs(sub(left, right))
     (left_x, left_y), (right_x, right_y) = sides
     tip = (
-        f32(f32(f32(right_x + left_x) + f32(width * outwards[0])) * 0.5),
-        f32(f32(f32(right_y + left_y) + f32(width * outwards[1])) * 0.5),
+        f32(add(add(right_x, left_x), f32(width * outwards[0])) * 0.5),
+        f32(add(add(right_y, left_y), f32(width * outwards[1])) * 0.5),
     )
     points = [sides[1], tip, sides[0]] if start else [sides[0], tip, sides[1]]
     return _Track(points, bytes((LINE,) * 3))
@@ -274,7 +275,7 @@ def _distinct(outline: Outline) -> Outline:
     for part in outline.figures():
         kept = [outline.points[part.first]]
         for point in outline.points[part.first + 1 : part.last + 1]:
-            if abs(f32(point[0] - kept[-1][0])) > EPSILON or abs(f32(point[1] - kept[-1][1])) > EPSILON:
+            if abs(sub(point[0], kept[-1][0])) > EPSILON or abs(sub(point[1], kept[-1][1])) > EPSILON:
                 kept.append(point)
         if len(kept) < 2:
             continue
@@ -292,8 +293,8 @@ def _directions(points: Sequence[PointF]) -> list[PointF]:
     before = next(point for point in reversed(points) if point != first)
     result = []
     for point in (*points, first):
-        x, y = f32(point[0] - before[0]), f32(point[1] - before[1])
-        squared = f32(f32(y * y) + f32(x * x))
+        x, y = sub(point[0], before[0]), sub(point[1], before[1])
+        squared = add(f32(y * y), f32(x * x))
         if squared > 0:
             length = root(squared)
             x, y = divide(x, length), divide(y, length)
@@ -372,14 +373,14 @@ class _Widener:
             )
             single = len(strips) <= 2
             for start, end in zip(strips[::2], strips[1::2], strict=True):
-                left, right = f32(middle - start), f32(middle - end)
-                if not abs(f32(left - right)) > EPSILON:
+                left, right = sub(middle, start), sub(middle, end)
+                if not abs(sub(left, right)) > EPSILON:
                     continue
                 for piece in self._figure(figure, directions, part, left, right, caps, single=single):
                     points += piece.points
                     types += piece.types
             if not single and not part.closed:
-                ends = self._caps(figure, directions, caps, middle, f32(middle - self.width))
+                ends = self._caps(figure, directions, caps, middle, sub(middle, self.width))
                 for piece in (track.closed() for track in ends if track.points):
                     points += piece.points
                     types += piece.types
@@ -404,9 +405,9 @@ class _Widener:
         miter = kind == LineJoin.MITER
         if kind == LineJoin.MITER_CLIPPED:
             # A bevel beyond the limit, where the other kind cuts the tip off.
-            cross = f32(f32(corner.before[0] * corner.after[1]) - f32(corner.before[1] * corner.after[0]))
+            cross = sub(f32(corner.before[0] * corner.after[1]), f32(corner.before[1] * corner.after[0]))
             squared = _change(corner.before, corner.after)[2]
-            miter = abs(cross) > EPSILON and f32(squared - f32(f32(cross * cross) * limit)) <= 0
+            miter = abs(cross) > EPSILON and sub(squared, f32(f32(cross * cross) * limit)) <= 0
         return _angular_join(corner, left, right, limit, miter=miter, loops=loops)
 
     def _figure(self, points, directions, part: Figure, left, right, caps, *, single: bool) -> list[Outline]:
@@ -449,7 +450,7 @@ class _Widener:
         inset = f32(self.width * -0.5) if cap == LineCap.SQUARE else 0.0
         for track, (x, y) in zip(sides, points, strict=True):
             if inset:
-                x, y = f32(x + sign * f32(inset * direction[0])), f32(y + sign * f32(inset * direction[1]))
+                x, y = add(x, sign * f32(inset * direction[0])), add(y, sign * f32(inset * direction[1]))
             track.add(([(x, y)], False))
 
     @staticmethod
@@ -457,8 +458,8 @@ class _Widener:
         """Drop an end that lies behind the join next to it."""
 
         def against(start, end, direction):
-            across, down = f32(end[0] - start[0]), f32(end[1] - start[1])
-            return f32(f32(down * direction[1]) + f32(across * direction[0])) < 0
+            across, down = sub(end[0], start[0]), sub(end[1], start[1])
+            return add(f32(down * direction[1]), f32(across * direction[0])) < 0
 
         if len(points) > 2:
             if against(points[0], points[1], first):

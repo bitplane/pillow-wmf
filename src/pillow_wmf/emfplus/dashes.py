@@ -4,20 +4,21 @@ from collections.abc import Callable, Iterator
 from math import ceil, isfinite, sqrt
 
 from ..geometry import charge_geometry_points
+from ..numeric import float32
 from .constants import DashCap
 from .outline import DASH, LINE, Outline
 from .penstyle import PenStyle
-from .single import EPSILON, Matrix, PointF, device_length, divide, f32, root, truncate_int
+from .single import EPSILON, Matrix, PointF, add, device_length, divide, f32, root, sub, truncate_int
 
-LEAST_DASH = f32(0.001)  # Of the pen width, for a dash that its caps would consume.
+LEAST_DASH = float32(0.001)  # Of the pen width, for a dash that its caps would consume.
 
 
 def _remainder(value: float, period: float) -> float:
     rest = abs(value)
     if not rest:
         return 0.0
-    rest = f32(rest - f32(float(truncate_int(divide(rest, period))) * period))
-    return f32(period - rest) if value < 0 and rest > 0 else rest
+    rest = sub(rest, f32(float(truncate_int(divide(rest, period))) * period))
+    return sub(period, rest) if value < 0 and rest > 0 else rest
 
 
 def _lengths(points: tuple[PointF, ...]) -> list[float] | None:
@@ -27,15 +28,15 @@ def _lengths(points: tuple[PointF, ...]) -> list[float] | None:
     result = []
     before = next(point for point in reversed(points) if point != points[0])
     for x, y in points:
-        across, down = f32(x - before[0]), f32(y - before[1])
-        squared = f32(f32(down * down) + f32(across * across))
+        across, down = sub(x, before[0]), sub(y, before[1])
+        squared = add(f32(down * down), f32(across * across))
         result.append(root(squared) if squared > 0 else squared)
         before = x, y
     return result
 
 
 def _distance(first: PointF, second: PointF) -> float:
-    across, down = f32(first[0] - second[0]), f32(first[1] - second[1])
+    across, down = sub(first[0], second[0]), sub(first[1], second[1])
     length = sqrt(across * across + down * down)
     return f32(length) if length >= EPSILON else 0.0
 
@@ -47,14 +48,14 @@ class _Pattern:
         self.lengths = lengths
         period = 0.0
         for length in lengths:
-            period = f32(period + length)
+            period = add(period, length)
         left = _remainder(offset, period)
         self.index = 0
         while self.index < len(lengths) and not left < lengths[self.index]:
-            left = f32(left - lengths[self.index])
+            left = sub(left, lengths[self.index])
             self.index += 1
         if self.index < len(lengths):
-            left = f32(lengths[self.index] - left)
+            left = sub(lengths[self.index], left)
         self.left = left
         self.following = 0.0
         self._look_ahead()
@@ -70,7 +71,7 @@ class _Pattern:
         self.following = self._next()
         if self.following == 0 and self.drawn and self.index == len(self.lengths) - 1:
             # The gap that pads an odd pattern joins the last dash to the first.
-            self.left = f32(self.left + self._next())
+            self.left = add(self.left, self._next())
             self.following = self._next()
 
     def advance(self) -> None:
@@ -90,16 +91,16 @@ def _cut(points, closed: bool, lengths: list[float], pattern: _Pattern) -> Itera
         to_x, to_y = points[index]
         at_vertex = length < pattern.left
         if at_vertex:
-            pattern.left = f32(pattern.left - length)
+            pattern.left = sub(pattern.left, length)
             index += 1
             length = lengths[index % count]
         else:
             part = divide(pattern.left, length)
-            length = f32(length - pattern.left)
-            to_x = f32(f32(f32(to_x - x) * part) + x)
-            to_y = f32(f32(f32(to_y - y) * part) + y)
+            length = sub(length, pattern.left)
+            to_x = add(f32(sub(to_x, x) * part), x)
+            to_y = add(f32(sub(to_y, y) * part), y)
         if pattern.drawn:
-            if abs(f32(x - to_x)) >= EPSILON or abs(f32(y - to_y)) >= EPSILON:
+            if abs(sub(x, to_x)) >= EPSILON or abs(sub(y, to_y)) >= EPSILON:
                 if not dash:
                     dash.append((x, y))
                 dash.append((to_x, to_y))
@@ -117,8 +118,8 @@ def _cut(points, closed: bool, lengths: list[float], pattern: _Pattern) -> Itera
 
 
 def _near(first: PointF, second: PointF, squared: float) -> bool:
-    across, down = f32(first[0] - second[0]), f32(first[1] - second[1])
-    return f32(f32(across * across) + f32(down * down)) < squared
+    across, down = sub(first[0], second[0]), sub(first[1], second[1])
+    return add(f32(across * across), f32(down * down)) < squared
 
 
 type Keep = Callable[[list[PointF]], bool]
@@ -161,12 +162,12 @@ def dashed(
         lengths.append(0.0)
     period = 0.0
     for length in lengths:
-        period = f32(period + length)
+        period = add(period, length)
     cap = f32(f32(unit * 0.5) * 2) if caps and pen.dash_cap in (DashCap.ROUND, DashCap.TRIANGLE) else 0.0
     if cap > 0:
         shortest = f32(unit * LEAST_DASH)
         lengths = [
-            f32(length + cap) if index & 1 else max(f32(length - cap), shortest) for index, length in enumerate(lengths)
+            add(length, cap) if index & 1 else max(sub(length, cap), shortest) for index, length in enumerate(lengths)
         ]
     placed = outline.transformed(matrix)
     if pen.world:
@@ -181,17 +182,17 @@ def dashed(
             continue
         total = 0.0
         for side in sides[1:]:
-            total = f32(total + side)
+            total = add(total, side)
         offset = f32(width * pen.dash_offset)
         if part.closed:
-            total = f32(total + sides[0])
-            offset = f32(offset - cap)
+            total = add(total, sides[0])
+            offset = sub(offset, cap)
         expected = divide(f32(len(lengths) * total), period)
         if not expected < 2**31 or not isfinite(offset) or not isfinite(period):
             # GDI+ soon exceeds the space that it reserved, unless it makes no progress at all.
             return None
         reserved = 2 * (ceil(expected) + len(placed.points))
-        charge_geometry_points(4 * reserved)  # About what widening makes of them.
+        charge_geometry_points(reserved * (4 if caps else 1))  # About what widening makes of them.
         first = last = None
         for dash in _cut(figure, part.closed, sides, _Pattern(lengths, offset)):
             reserved -= len(dash)

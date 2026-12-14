@@ -2,7 +2,7 @@
 
 Coordinates have fractions that fall on both sides of GDI+'s rounding, but
 none exactly halfway between two of its units, because the placement of a file
-scales by very slightly more than 1.
+scales by very slightly less than 1.
 """
 
 from math import cos, pi, sin

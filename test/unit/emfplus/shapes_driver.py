@@ -7,7 +7,8 @@ from PIL import Image
 
 from pillow_wmf.emfplus import ObjectAssembler, aliased, fixed, payloads, system
 from pillow_wmf.emfplus.brushes import SolidBrush
-from pillow_wmf.emfplus.single import Matrix, f32
+from pillow_wmf.emfplus.single import Matrix, add, divide, f32, sub
+from pillow_wmf.numeric import float32
 
 NO_OBJECT = 0xFFFFFFFF
 OPAQUE = 0xFF000000
@@ -18,10 +19,20 @@ def stage(metafile, size):
     header = metafile.header
     scales, offsets = [], []
     for axis in (0, 1):
-        per_unit = header.device[axis] / (100 * header.millimetres[axis])
-        first, last = header.frame[axis] * per_unit, header.frame[axis + 2] * per_unit
-        scales.append(f32((size[axis] - 1) / (last - first)))
-        offsets.append(f32(-first * scales[axis]))
+        low, high = header.frame[axis], header.frame[axis + 2]
+        dpi = f32(divide(header.device[axis], header.millimetres[axis]) * float32(25.4))
+        unit = divide(dpi, 2540.0)
+        origin, extent = f32(unit * low), add(f32((high - low) * unit), 1)
+        # The picture's box, then the same without its last pixel on both sides.
+        end = add(origin, extent)
+        scale = divide(size[axis], sub(end, origin))
+        offset = sub(size[axis], f32(scale * end))
+        near, far = add(f32(scale * origin), offset), add(f32(scale * end), offset)
+        length = sub(far, near)
+        far = add(f32(divide(sub(length, 1), length) * length), near)
+        end = add(origin, sub(extent, 1))
+        scales.append(divide(sub(far, near), sub(end, origin)))
+        offsets.append(sub(near, f32(scales[axis] * origin)))
     return aliased.Stage(Matrix(scales[0], 0.0, 0.0, scales[1], *offsets), (0, 0, *size))
 
 

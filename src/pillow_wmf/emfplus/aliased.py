@@ -10,11 +10,12 @@ Spans of one record overlap only where GDI+ paints twice, as for overlapping
 rectangles, so a translucent colour blends once for each span.
 """
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 
 from ..gdi import UnsupportedOperation
 from ..geometry import bounded_geometry
+from ..numeric import float32
 from . import drawing, fixed, hairline, outline
 from .anchors import anchored
 from .dashes import dashed
@@ -25,12 +26,12 @@ from .penstyle import PenStyle
 from .records import Record
 from .scan import Clip, Rows, Span, ceiling, fill_outline, flattened, union
 from .scan import fill as fill_polygons
-from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, device_length, f32, floor_int
+from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, device_length, f32, floor_int, sub
 from .widening import widen
 
 LIMIT = 2.0**30  # GDI+ draws nothing that reaches further, in pixels.
 # What GDI+ adds to the bounds of drawn rectangles.
-RECTANGLE_MARGIN = f32(1.0010000467300415)
+RECTANGLE_MARGIN = float32(1.001)
 
 
 @dataclass(frozen=True)
@@ -41,11 +42,17 @@ class Stage:
     offset modes it includes the translation by -0.5. ``clip`` is the box of
     the clip region within the target, and ``dpi`` the resolution that pens
     in physical units use.
+
+    A region that is not all of its box also gives ``encloses``, which tells
+    whether a box of pixels is wholly inside it. GDI+ finds that only for a
+    box within one span of one band of the region's rectangles. It affects
+    where thin lines end.
     """
 
     matrix: Matrix
     clip: Clip
     dpi: float = 96.0
+    encloses: Callable[[Clip], bool] | None = None
 
 
 def path_outline(path: Path) -> Outline:
@@ -70,7 +77,8 @@ def shape(record: Record) -> Outline:
         case drawing.FillPolygon():
             return polyline(points, winding=record.winding)
         case drawing.DrawLines():
-            return polyline(points, closed=record.closed) if count > 1 else Outline()
+            # GDI+ makes this path for the winding rule, which shows where an inset pen is cut off.
+            return polyline(points, closed=record.closed, winding=True) if count > 1 else Outline()
         case drawing.DrawBeziers():
             return beziers(points)
         case drawing.FillClosedCurve():
@@ -95,10 +103,21 @@ def _visible(box: RectF, stage: Stage) -> bool:
     left, top, right, bottom = stage.clip
     return (
         floor_int(x) < right
-        and left <= -floor_int(-f32(x + width))
+        and left <= -floor_int(-add(x, width))
         and floor_int(y) < bottom
-        and top <= -floor_int(-f32(y + height))
+        and top <= -floor_int(-add(y, height))
     )
+
+
+def _enclosed(box: RectF, stage: Stage) -> bool:
+    """Whether nothing with these bounds needs clipping. GDI+ adds a pixel on the right and below."""
+    x, y, width, height = box
+    left, top = floor_int(x), floor_int(y)
+    right, bottom = 1 - floor_int(-add(x, width)), 1 - floor_int(-add(y, height))
+    if stage.encloses is not None:
+        return stage.encloses((left, top, right, bottom))
+    clip = stage.clip
+    return clip[0] <= left and clip[1] <= top and right <= clip[2] and bottom <= clip[3]
 
 
 def _pixels(corners: tuple[PointF, PointF], stage: Stage) -> Iterator[Span]:
@@ -112,21 +131,21 @@ def _pixels(corners: tuple[PointF, PointF], stage: Stage) -> Iterator[Span]:
 
 
 def fill_rectangles(rects: Iterable[RectF], stage: Stage) -> Iterator[Span]:
-    boxes = [(x, y, width, height) for x, y, width, height in rects if x <= f32(x + width) and y <= f32(y + height)]
+    boxes = [(x, y, width, height) for x, y, width, height in rects if x <= add(x, width) and y <= add(y, height)]
     if not boxes:
         return
     area = transformed_box(
         min(x for x, _, _, _ in boxes),
         min(y for _, y, _, _ in boxes),
-        max(f32(x + width) for x, _, width, _ in boxes),
-        max(f32(y + height) for _, y, _, height in boxes),
+        max(add(x, width) for x, _, width, _ in boxes),
+        max(add(y, height) for _, y, _, height in boxes),
         stage.matrix,
     )
     if stage.matrix.simple:
         if _within(area):
             for x, y, width, height in boxes:
                 if width > 0 and height > 0:
-                    yield from _pixels(((x, y), (f32(x + width), f32(y + height))), stage)
+                    yield from _pixels(((x, y), (add(x, width), add(y, height))), stage)
     elif _visible(area, stage):
         for box in boxes:
             if box[2] > EPSILON and box[3] > EPSILON:
@@ -138,7 +157,7 @@ def _upright(points: tuple[PointF, ...], matrix: Matrix) -> bool:
     if len(points) not in (4, 5):
         return False
     a, b, c, d, *rest = (
-        (floor_int(f32(f32(x * 16) + 0.5)), floor_int(f32(f32(y * 16) + 0.5))) for x, y in matrix.transform(points)
+        (floor_int(add(f32(x * 16), 0.5)), floor_int(add(f32(y * 16), 0.5))) for x, y in matrix.transform(points)
     )
     if rest and rest != [a]:
         return False
@@ -163,8 +182,8 @@ def _grown(box: RectF, by: float) -> RectF:
     x, y, width, height = box
     if not (width > EPSILON or height > EPSILON):
         return box
-    both = f32(by + by)
-    return f32(x - by), f32(y - by), f32(width + both), f32(height + both)
+    both = add(by, by)
+    return sub(x, by), sub(y, by), add(width, both), add(height, both)
 
 
 def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = False) -> Outline | None:
@@ -225,7 +244,8 @@ def _wide(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Span]:
     return union(parts)
 
 
-def _stroke(figures: Outline, pen: PenStyle, stage: Stage, *, opaque: bool) -> Iterable[Span]:
+def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF, *, opaque: bool) -> Iterable[Span]:
+    """The spans of one figure. ``box`` is the bounds that GDI+ has found for the whole record."""
     matrix, clip = stage.matrix, stage.clip
     if not (pen.plain_caps and pen.hairline(matrix, stage.dpi)):
         return _wide(figures, pen, stage)
@@ -234,20 +254,24 @@ def _stroke(figures: Outline, pen: PenStyle, stage: Stage, *, opaque: bool) -> I
             return _wide(figures, pen, stage)
         # Cut in the coordinates of the path, where a dash unit is at least one.
         dashes = dashed(flattened(figures, IDENTITY), pen, IDENTITY, stage.dpi, caps=False)
-        return () if dashes is None else hairline.lines(dashes, matrix, clip, joined=False)
+        if dashes is None:
+            return ()
+        cut = not _enclosed(bounds(figures.points, matrix), stage)
+        return hairline.lines(dashes, matrix, clip, cut=cut, joined=False)
     if opaque and not figures.curved:
-        return hairline.lines(figures, matrix, clip)
+        return hairline.lines(figures, matrix, clip, cut=not _enclosed(box, stage))
     return fill_polygons(hairline.outlines(figures, matrix, clip), True, clip)
 
 
 def stroke_shape(figures: Outline, pen: PenStyle, stage: Stage, *, opaque: bool) -> Iterator[Span]:
     """Stroke an outline with a pen whose brush is one solid, ``opaque`` colour or anything else."""
     count = len(figures.points)
-    if count and _visible(
-        _grown(bounds(figures.points, stage.matrix), pen.reach(stage.matrix, stage.dpi, count)), stage
-    ):
+    if not count:
+        return
+    box = _grown(bounds(figures.points, stage.matrix), pen.reach(stage.matrix, stage.dpi, count))
+    if _visible(box, stage):
         with bounded_geometry():
-            spans = _stroke(figures, pen, stage, opaque=opaque)
+            spans = _stroke(figures, pen, stage, box, opaque=opaque)
         yield from spans
 
 
@@ -257,19 +281,20 @@ def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage, *, op
         return
     edge = pen.width if pen.world else 0.0
     x, y, width, height = transformed_box(
-        f32(min(x for x, _, _, _ in rects) - edge),
-        f32(min(y for _, y, _, _ in rects) - edge),
-        f32(max(f32(x + width) for x, _, width, _ in rects) + edge),
-        f32(max(f32(y + height) for _, y, _, height in rects) + edge),
+        sub(min(x for x, _, _, _ in rects), edge),
+        sub(min(y for _, y, _, _ in rects), edge),
+        add(max(add(x, width) for x, _, width, _ in rects), edge),
+        add(max(add(y, height) for _, y, _, height in rects), edge),
         stage.matrix,
     )
     edge = RECTANGLE_MARGIN + (0.0 if pen.world else device_length(pen.width, pen.unit, stage.dpi))
-    if not _visible((x - edge, y - edge, width + 2 * edge, height + 2 * edge), stage):
+    box = sub(x, edge), sub(y, edge), add(width, 2 * edge), add(height, 2 * edge)
+    if not _visible(box, stage):
         return
     for rect in rects:
         if rect[2] > EPSILON and rect[3] > EPSILON:
             with bounded_geometry():
-                spans = _stroke(rectangle(rect), pen, stage, opaque=opaque)
+                spans = _stroke(rectangle(rect), pen, stage, box, opaque=opaque)
             yield from spans
 
 

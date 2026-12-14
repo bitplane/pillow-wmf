@@ -408,6 +408,17 @@ for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
   where GDI+ blends twice, as for the rectangles of one record.
 - A pen with a custom line cap raises `UnsupportedOperation`.
 
+### Arithmetic
+
+GDI+ computes in single precision and rounds every operation towards minus
+infinity, not to the nearest value. `single` does the same. Points that are
+placed exactly between two pixels depend on it: nine steps of 7/9 come to
+slightly less than 7. Signs and the order of operations therefore matter, and
+a caller that builds a `Matrix` must use the functions of `single` as well.
+
+The placement of a file follows the same rule. A frame of 127 pixels on a
+bitmap of 128 has the scale 1 - 2^-23 and an offset of 2^-17, not an identity.
+
 ### Fills
 
 Coordinates become sixteenths of a pixel: they are rounded to a 256th and then
@@ -451,7 +462,11 @@ are unexpected:
   it is wide and not at all if it is thin.
 - A compound pen narrower than half a pixel is a single line.
 - An inset pen draws the inner half of twice its width, but only along closed
-  figures. GDI+ intersects whole pixels for that.
+  figures. GDI+ intersects whole pixels for that. The inside of `DrawLines`
+  follows the winding rule, that of a path object its fill mode.
+- A line drawn as a walk stops at the row of its last point only if its record
+  reaches beyond the clip. A clip region that is not a rectangle decides that
+  with `Stage.encloses`.
 - A wide pen in physical units has no width, because GDI+ widens it without
   a resolution. One-pixel pens are not affected.
 - Nothing is drawn if the bounds of a shape exceed 2^30 pixels, or if they are

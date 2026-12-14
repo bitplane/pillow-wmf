@@ -2,9 +2,10 @@
 
 from dataclasses import dataclass
 
+from ..numeric import float32
 from .constants import DashCap, LineCap, LineJoin, LineStyle, PenAlignment, UnitType
 from .pens import Pen
-from .single import IDENTITY, Matrix, device_length, f32
+from .single import IDENTITY, Matrix, add, device_length, f32
 from .validation import compound_used, dash_pattern_used
 
 PATTERNS = {
@@ -16,7 +17,7 @@ PATTERNS = {
 ANCHOR = LineCap.ANCHOR_MASK
 # The width in pixels up to which a stroke is one pixel wide, and the least width that measures assume.
 HAIRLINE = 1.5
-LEAST_REACH = f32(1.42)
+LEAST_REACH = float32(1.42)
 
 
 @dataclass(frozen=True)
@@ -106,7 +107,7 @@ class PenStyle:
         reach = width
         for cap, extra in (self.start_cap, 1.0), (self.end_cap, 2.0):
             if cap & ANCHOR:
-                reach = max(reach, f32(f32(f32(width + extra) + width) + extra))
+                reach = max(reach, add(add(add(width, extra), width), extra))
         if count > 2:
             joined = 0.5
             if self.dashed or not self.plain_caps or not self.hairline(matrix, dpi):

@@ -7,14 +7,15 @@ from it.
 from functools import cache
 from math import sqrt
 
+from ..numeric import float32
 from .constants import LineCap
 from .outline import CLOSE, KIND, START, Outline, ellipse, polyline
 from .paths import Path
 from .penstyle import PenStyle
-from .single import EPSILON, Matrix, PointF, divide, f32
+from .single import EPSILON, Matrix, PointF, add, divide, f32, sub
 from .validation import cap_length
 
-TALL, DIAGONAL = f32(sqrt(3)), f32(sqrt(0.5))
+TALL, DIAGONAL = float32(sqrt(3)), 0.7071068286895752  # The latter is one step above the nearest single.
 # The shape, whose y axis points along the line and away from it, and where the line ends within it.
 SHAPES = {
     LineCap.SQUARE_ANCHOR: (
@@ -38,15 +39,15 @@ def _depth(cap: int) -> float:
 
 def _leave(centre: PointF, squared: float, outside: PointF, inside: PointF) -> PointF | None:
     """Where the line from ``outside`` to ``inside`` meets the circle around ``centre``."""
-    across, down = f32(inside[0] - outside[0]), f32(inside[1] - outside[1])
-    length = sqrt(f32(f32(down * down) + f32(across * across)))
+    across, down = sub(inside[0], outside[0]), sub(inside[1], outside[1])
+    length = sqrt(add(f32(down * down), f32(across * across)))
     if not length >= EPSILON:
         return None
     scale = f32(1 / length)
     across, down = f32(across * scale), f32(down * scale)
-    to_x, to_y = f32(centre[0] - outside[0]), f32(centre[1] - outside[1])
-    apart = f32(f32(to_y * to_y) + f32(to_x * to_x))
-    along = f32(f32(to_y * down) + f32(to_x * across))
+    to_x, to_y = sub(centre[0], outside[0]), sub(centre[1], outside[1])
+    apart = add(f32(to_y * to_y), f32(to_x * to_x))
+    along = add(f32(to_y * down), f32(to_x * across))
     rest = squared - apart + along * along
     if not (along >= EPSILON or apart < squared) or not rest >= EPSILON:
         return None
@@ -57,7 +58,7 @@ def _leave(centre: PointF, squared: float, outside: PointF, inside: PointF) -> P
         if not distance > EPSILON:
             return None
     distance = f32(distance)
-    return f32(f32(distance * across) + outside[0]), f32(f32(distance * down) + outside[1])
+    return add(f32(distance * across), outside[0]), add(f32(distance * down), outside[1])
 
 
 def _shorten(points: list[PointF], hidden: list[bool], order: range, squared: float, ratio: float) -> PointF:
@@ -68,8 +69,8 @@ def _shorten(points: list[PointF], hidden: list[bool], order: range, squared: fl
     position = order[0]
     for index in order:
         x, y = points[index]
-        across, down = f32(x - end[0]), f32(y - end[1])
-        if squared < f32(f32(across * across) + f32(down * down)):
+        across, down = sub(x, end[0]), sub(y, end[1])
+        if squared < add(f32(across * across), f32(down * down)):
             beyond = points[index]
             break
         position = index
@@ -79,18 +80,18 @@ def _shorten(points: list[PointF], hidden: list[bool], order: range, squared: fl
         hidden[position] = False
     last = points[position]
     exit_ = (_leave(end, squared, beyond, last) if beyond is not None else None) or last
-    across, down = f32(exit_[0] - end[0]), f32(exit_[1] - end[1])
+    across, down = sub(exit_[0], end[0]), sub(exit_[1], end[1])
     length = sqrt(across * across + down * down)
-    direction = (f32(across / f32(length)), f32(down / f32(length))) if length >= EPSILON else (0.0, 0.0)
-    part = f32(1 - ratio)
-    points[position] = tuple(f32(f32(f32(a - b) * part) + b) for a, b in zip(end, exit_, strict=True))
+    direction = (divide(across, f32(length)), divide(down, f32(length))) if length >= EPSILON else (0.0, 0.0)
+    part = sub(1, ratio)
+    points[position] = tuple(add(f32(sub(a, b) * part), b) for a, b in zip(end, exit_, strict=True))
     return direction
 
 
 def anchored(outline: Outline, pen: PenStyle, matrix: Matrix) -> tuple[Outline, Outline]:
     """The outline without the parts that anchors replace, and the anchors. Both are in the outline's space."""
     thickness = min((pen.transform @ matrix if pen.transform.kind else matrix).axes())
-    mirrored = f32(f32(pen.transform.m22 * pen.transform.m11) - f32(pen.transform.m21 * pen.transform.m12)) < 0
+    mirrored = sub(f32(pen.transform.m22 * pen.transform.m11), f32(pen.transform.m21 * pen.transform.m12)) < 0
     least = divide(LEAST_SIZE, thickness)
     size = max(pen.width, least)
     anchors = Outline(winding=True)
@@ -116,8 +117,8 @@ def anchored(outline: Outline, pen: PenStyle, matrix: Matrix) -> tuple[Outline, 
                 x, y = -x, -y
                 placed = tuple(
                     (
-                        f32(f32(f32(f32(y * size) * u) + f32(f32(x * size) * v)) + end[0]),
-                        f32(f32(f32(f32(-size * x) * u) + f32(f32(y * size) * v)) + end[1]),
+                        add(add(f32(f32(y * size) * u), f32(f32(x * size) * v)), end[0]),
+                        add(add(f32(f32(-size * x) * u), f32(f32(y * size) * v)), end[1]),
                     )
                     for u, v in shape.points
                 )

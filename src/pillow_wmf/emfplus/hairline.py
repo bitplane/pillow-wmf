@@ -11,7 +11,7 @@ from itertools import pairwise
 from ..geometry import Point, Polygon
 from .outline import Outline
 from .scan import Clip, Span, polygons
-from .single import Matrix, divide, f32, floor_int, wrap_int
+from .single import Matrix, add, divide, f32, floor_int, sub, wrap_int
 
 BATCH = 32
 CONTINUES, OPEN, CLOSED = range(3)
@@ -34,18 +34,22 @@ def batches(outline: Outline, matrix: Matrix, clip: Clip) -> Iterator[tuple[Poly
             yield rest, CLOSED if closed else OPEN
 
 
-def lines(outline: Outline, matrix: Matrix, clip: Clip, *, joined: bool = True) -> Iterator[Span]:
-    """The walked pixels of every line. A path that is not ``joined``, as for dashes, omits the last one."""
+def lines(outline: Outline, matrix: Matrix, clip: Clip, *, cut: bool = True, joined: bool = True) -> Iterator[Span]:
+    """The walked pixels of every line. A path that is not ``joined``, as for dashes, omits the last one.
+
+    Without ``cut`` the whole outline is known to lie within ``clip``. That
+    matters, because only a cut line stops at the row of its last point.
+    """
     runs = list(batches(outline, matrix, clip))
     return (
         span
         for vertices, end in runs
         for start, stop in pairwise(vertices)
-        for span in _line(start, stop, clip, last=joined or end == CLOSED)
+        for span in _line(start, stop, clip, cut=cut, last=joined or end == CLOSED)
     )
 
 
-def _line(start: Point, stop: Point, clip: Clip, *, last: bool) -> Iterator[Span]:
+def _line(start: Point, stop: Point, clip: Clip, *, cut: bool, last: bool) -> Iterator[Span]:
     if start == stop:
         return
     run, rise = stop[0] - start[0], stop[1] - start[1]
@@ -71,7 +75,10 @@ def _line(start: Point, stop: Point, clip: Clip, *, last: bool) -> Iterator[Span
         slope=f32(f32(step * f32(float(abs(rise)))) / f32(float(abs(run)))),
     )
     low, high = (clip[major_axis], clip[major_axis + 2]), (clip[1 - major_axis], clip[3 - major_axis])
-    if line.clip(*low, *high) and line.set_up():
+    if not cut:
+        if line.set_up():
+            yield from line.run()
+    elif line.clip(*low, *high) and line.set_up():
         yield from line.pixels(low[0], low[1] - 1, high[0], high[1] - 1)
 
 
@@ -101,15 +108,15 @@ class _Walk:
             if self.major > high or self.major_end < low:
                 return False
             if self.major < low:
-                cut = f32(f32(f32(float(low - self.major)) * self.slope) + f32(float(self.minor)))
+                cut = add(f32(f32(float(low - self.major)) * self.slope), f32(float(self.minor)))
                 self.minor = floor_int(cut)
                 self.major = low
-                self.fraction = f32(cut - f32(float(self.minor)))
+                self.fraction = sub(cut, f32(float(self.minor)))
             if self.major_end > high:
-                cut = f32(f32(f32(float(high - self.major_end)) * self.slope) + f32(float(self.minor_end)))
+                cut = add(f32(f32(float(high - self.major_end)) * self.slope), f32(float(self.minor_end)))
                 self.minor_end = floor_int(cut)
                 self.major_end = high
-                self.fraction_end = f32(cut - f32(float(self.minor_end)))
+                self.fraction_end = sub(cut, f32(float(self.minor_end)))
                 self.omit_last = False
         if not self._clip_minor(minor_low, minor_high):
             return False
@@ -130,7 +137,7 @@ class _Walk:
         start_moves = end_moves = 0
         if lower < minor_low:
             fraction = self.fraction if rising else self.fraction_end
-            distance = f32(f32(float(minor_low)) - f32(f32(float(lower)) + fraction))
+            distance = sub(f32(float(minor_low)), add(f32(float(lower)), fraction))
             move = floor_int(f32(distance * inverse))
             if rising:
                 start_moves, self.minor = move, minor_low
@@ -138,7 +145,7 @@ class _Walk:
                 end_moves, self.minor_end = move, minor_low
         if upper > minor_high:
             fraction = self.fraction_end if rising else self.fraction
-            distance = f32(f32(float(minor_high)) - f32(f32(float(upper)) + fraction))
+            distance = sub(f32(float(minor_high)), add(f32(float(upper)), fraction))
             move = floor_int(f32(distance * inverse))
             if rising:
                 end_moves, self.minor_end = move, minor_high
@@ -178,9 +185,9 @@ class _Walk:
         if first > final:
             return False
         advance = f32(f32(float(first - self.major)) * self.slope)
-        minor = floor_int(f32(f32(advance + f32(float(self.minor))) + self.fraction))
+        minor = floor_int(add(add(advance, f32(float(self.minor))), self.fraction))
         advance = f32(f32(float(final - self.major_end)) * self.slope)
-        minor_end = floor_int(f32(f32(advance + f32(float(self.minor_end))) + self.fraction_end))
+        minor_end = floor_int(add(add(advance, f32(float(self.minor_end))), self.fraction_end))
         offset = (((minor + 7) & ~15) - minor) * self.step + 8
         self.error = wrap_int(self.error - offset * self.length * 2) >> 4
         self.major, self.major_end = first >> 4, final >> 4
@@ -195,6 +202,18 @@ class _Walk:
         self.minor += self.step
         self.error -= 2 * self.length
         return True
+
+    def run(self) -> Iterator[Span]:
+        """The spans of a line that needs no clipping."""
+        start, row = self.major, self.minor
+        while self.major <= self.major_end:
+            if not self.horizontal:
+                yield self.major, self.minor, self.minor + 1
+            if self._advance() and self.horizontal:
+                yield row, start, self.major
+                start, row = self.major, self.minor
+        if self.horizontal and start < self.major:
+            yield row, start, self.major
 
     def pixels(self, low: int, high: int, minor_low: int, minor_high: int) -> Iterator[Span]:
         """The spans within inclusive bounds."""
