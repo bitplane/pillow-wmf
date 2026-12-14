@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from pillow_wmf import FontCollection, FontFace, PlaybackError, Recorder, UnsupportedOperation, emf, render
+from pillow_wmf import FontCollection, FontFace, PlaybackError, UnsupportedOperation, emf, render
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf.text import ExtTextOutW
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW
@@ -340,10 +340,6 @@ def test_render_and_pillow_select_and_report_the_mode():
                 opened.load(playback="gdi+")
     with pytest.raises(ValueError):
         render(data, (16, 16), playback="gdiplus")
-    with pytest.raises(UnsupportedOperation, match="WMF"):
-        render(Recorder().to_bytes(), (16, 16), playback="gdi+")
-    with Image.open(BytesIO(Recorder().to_bytes())) as opened, pytest.raises(OSError, match="WMF files"):
-        opened.load(playback="gdi+")
 
 
 def test_render_refuses_a_partial_picture():

@@ -4,9 +4,8 @@ from PIL import Image
 
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .emf import loader as emf_loader
-from .emfplus import Graphics
+from .emfplus import Graphics, play_wmf
 from .emfplus import play as play_gdi_plus
-from .gdi import UnsupportedOperation
 from .geometry import DEFAULT_MAX_GEOMETRY_POINTS
 from .limits import DEFAULT_MAX_PAINTED_PIXELS
 from .playback import PlaybackMode
@@ -20,10 +19,11 @@ from .wmf import loader as wmf_loader
 def draw(loader, data: bytes, size, playback: PlaybackMode, *, placement=None, limits=None, fonts, **options):
     """The complete picture of a file that ``loader`` accepts, for ``render`` and the Pillow plugin."""
     if playback == PlaybackMode.GDI_PLUS:
-        if loader is not emf_loader:
-            raise UnsupportedOperation("GDI+ playback of WMF files is not yet supported")
         target = Graphics(*size, fonts=fonts, **options)
-        play_gdi_plus(emf_loader.read(data, limits), target, strict=True, limits=limits)
+        if loader is emf_loader:
+            play_gdi_plus(emf_loader.read(data, limits), target, strict=True, limits=limits)
+        else:
+            play_wmf(data, target, strict=True, limits=limits)
     else:
         target = RasterContext(*size, fonts=fonts, trace_calls=False, **options)
         loader.play_into(target, data, placement, limits)
@@ -61,8 +61,11 @@ def render(
     text.
 
     ``playback`` "gdi" draws what GDI would, which ignores EMF+ records;
-    "gdi+" draws an EMF as GDI+ would, with them. The image's
-    ``info["wmf_playback"]`` says which it was. For partial rendering with diagnostics, use
+    "gdi+" draws what GDI+ would, with them. That also changes plain files:
+    for one, the placeable bounds of a WMF then fill the canvas. The image's
+    ``info["wmf_playback"]`` says which it was.
+
+    For partial rendering with diagnostics, use
     ``play(metafile, context, strict=False)`` and inspect its omissions instead.
     """
     fonts = fonts if fonts is not None else SystemFontCollection()

@@ -11,7 +11,7 @@ follows GDI+; see [Differences from the specification](#differences-from-the-spe
 
 ## Playback
 
-Windows has two ways to draw an EMF, with different results:
+Windows has two ways to draw a metafile, with different results. For an EMF:
 
 | Mode | Windows API | EMF+ records | GDI records |
 | --- | --- | --- | --- |
@@ -45,7 +45,7 @@ graphics.image.save("drawing.png")
 Of the EMF+ records that draw, only `FillRects` does so yet: with opaque
 colours in the record, without clip, transform, page unit or anti-aliasing.
 Records that set the state are followed, and matter only to what is drawn with
-it. WMF files have only the GDI mode.
+it. WMF files, which have no EMF+, play in both modes: see [WMF files](#wmf-files).
 
 ### Which records play
 
@@ -118,6 +118,49 @@ operation than `SRCCOPY` are left to GDI and drawn. `AlphaBlend`,
 `TransparentBlt`, `MaskBlt`, `PlgBlt` and `SetDIBitsToDevice` are always
 GDI's.
 
+### WMF files
+
+GDI+ draws a WMF in one of two ways, for which `emfplus.play_wmf` takes the
+bytes of the whole file.
+
+**With valid placeable bounds**, the bounds fill the destination, all of it,
+and the records play one by one into the second bitmap described above. Valid
+means a correct checksum, and neither width nor height zero; reversed bounds
+are put in order. An embedded EMF is ignored. The records reach GDI with other
+changes than those of an EMF:
+
+| Record | GDI+ |
+| --- | --- |
+| `SetWindowExt` | Sets the window origin to zero first, unless the file has set one |
+| `SetViewportOrg`, `SetViewportExt` | The first of each have no effect: the viewport they make stands for the destination. Later ones are moved and scaled with it |
+| `Rectangle`, pens | Not changed, so that wide pens are solid |
+| Fonts, colours, palettes, `RestoreDC` | As in an EMF |
+| `CreatePatternBrush` | Solid black, unless its bitmap is monochrome |
+| `DibCreatePatternBrush` | With a bitmap whose data does not fit the record there is no object, and the next one takes its number |
+| `DibBitBlt`, `DibStretchBlt`, `StretchDib` | As in an EMF, but with the right rows. A black and white bitmap goes to GDI at any scale. Without a header of 40 bytes, the first two end the playback |
+| `RealizePalette`, and any unusual function word | Dropped |
+
+GDI+ takes a bitmap of 16 or 32 bits with a header of 40 bytes to have three
+masks after it, even if its format has none. The bitmap then seems too long for
+its record, and nothing is drawn.
+
+**Without such bounds** the file becomes an EMF first, which then plays like
+any other, pens and rectangles included:
+
+- An EMF in the file's first comments, as `GetWinMetaFileBits` embeds it, is
+  used if the words of the file add up to zero and the first comment has no
+  flags.
+- Otherwise GDI records the file on the display. If the file sets a window
+  extent, that window is the frame: the origin and extent set last before the
+  first drawing, or else first after it. A file without either and with a single
+  `StretchBlt` has the destination of that. In all others the frame is the box
+  of what is drawn, so that the drawing fills the destination.
+
+The recording depends on the display. `DisplayRecorder` assumes
+`REFERENCE_DEVICE`, 1024 x 768 pixels on 271 x 203 mm. Omissions in drawing the
+EMF have the index of the EMF's record. An empty file without bounds is an
+error, as in GDI+.
+
 ### Structure
 
 | Module | Holds |
@@ -126,6 +169,9 @@ GDI's.
 | `gdi_records` | `GdiRecords`, the `emf.player.Playback` with GDI+'s changes |
 | `graphics` | `Graphics`, the target bitmap, and the bitmap for GDI |
 | `placement` | The rectangle for GDI and the transform for EMF+ |
+| `wmf_picture` | `play_wmf`, and the choice and conversion of a WMF |
+| `wmf_records` | `WmfRecords`, the `wmf.player.Playback` with GDI+'s changes |
+| `display_recorder` | `DisplayRecorder`, the recording DC for the conversion |
 
 `play` takes the target rectangle in pixels as `rect`, for a metafile within a
 picture. It must not be turned or mirrored: GDI+ then draws the GDI records
@@ -388,10 +434,13 @@ pixels to the millimetre, for which a pixel is 25 units.
 The resolution in the EMF+ header does not affect the placement. It sets the
 size of physical page units, in pixels of the frame.
 
+`render_wmf_plus` does the same with a WMF, which it loads from a file with
+`GdipCreateMetafileFromFile`, as .NET's `new Metafile(path)` does.
+
 ### Fixtures
 
-An EMF under `test/compatibility` whose name starts with `emfplus-` has a GDI+
-reference. Everything else has a GDI one, even if it contains EMF+ records.
+A metafile under `test/compatibility` whose name starts with `emfplus-` has a
+GDI+ reference. Everything else has a GDI one, even if it contains EMF+ records.
 [`reference_cases.py`](../scripts/reference_cases.py) holds this rule for the
 [reference workflow](../.github/workflows/update-goldens.yml), its Linux
 preflight and the comparisons.
@@ -400,7 +449,10 @@ Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), or to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py) for GDI records
 that GDI+ plays, run `python scripts/generate-emf-fixtures.py` and commit the
 EMF without a PNG. The name of a file without EMF+ starts with
-`emfplus-plain-`.
+`emfplus-plain-`. WMF fixtures are in
+[`emfplus_wmf_fixtures.py`](../scripts/emfplus_wmf_fixtures.py), for
+`python scripts/generate-wmf-fixtures.py`, with their names in
+[`local_regressions.py`](../scripts/local_regressions.py).
 
 `reference_compare.py` plays these fixtures in the GDI+ mode, so a fixture
 must not need anything that is an omission.

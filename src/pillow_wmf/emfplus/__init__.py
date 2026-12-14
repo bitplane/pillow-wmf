@@ -4,7 +4,7 @@
 ``pens``, ``paths``, ``regions``, ``images`` and ``objects`` the object
 classes, ``effects`` the image effects, ``encodings`` the encoded points and
 path types, and ``validation`` what GDI+ accepts. ``Writer`` builds whole
-files, and ``play`` draws one on a ``Graphics`` as GDI+ does.
+files, and ``play`` and ``play_wmf`` draw one on a ``Graphics`` as GDI+ does.
 """
 
 from ..binary import FormatError, Limits, ResourceLimitError
@@ -30,6 +30,7 @@ from .objects import OBJECT_CLASSES, GraphicsObject, UnknownObject, decode_objec
 from .player import play
 from .records import RECORD_CLASSES, Record, UnknownRecord, decode_record, interpret_record, record_type
 from .stream import ObjectAssembler, Payload, assemble, payloads
+from .wmf_picture import play_wmf
 from .writer import Writer
 
 __all__ = [
@@ -69,6 +70,7 @@ __all__ = [
     "payloads",
     "pens",
     "play",
+    "play_wmf",
     "record_type",
     "regions",
     "system",

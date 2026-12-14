@@ -28,7 +28,7 @@ def comparison_status(differing_pixels, substitutions=()):
 
 
 def render_as_gdiplus(source, size, *, fonts):
-    """Play an EMF as GDI+ draws it, for comparison with a GDI+ reference.
+    """Play a metafile as GDI+ draws it, for comparison with a GDI+ reference.
 
     Drawing its GDI fallback instead would compare two different pictures.
     """

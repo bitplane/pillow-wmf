@@ -3,8 +3,8 @@
 Each directory containing metafiles (WMF or EMF) has WIDTHxHEIGHT reference
 subdirectories. Every active profile requires every local metafile.
 
-An EMF whose name starts with ``emfplus-`` has a GDI+ reference. GDI plays all
-the others, and with them any EMF+ records they contain.
+A metafile whose name starts with ``emfplus-`` has a GDI+ reference. GDI plays
+all the others, and with them any EMF+ records they contain.
 """
 
 import argparse
@@ -25,7 +25,7 @@ EMF_PLUS_PREFIX = "emfplus-"
 def uses_gdiplus(source):
     """Whether GDI+, rather than GDI, draws the references of this metafile."""
     source = Path(source)
-    return source.suffix.lower() == ".emf" and source.name.startswith(EMF_PLUS_PREFIX)
+    return source.suffix.lower() in METAFILE_SUFFIXES and source.name.startswith(EMF_PLUS_PREFIX)
 
 
 def sources(root):
