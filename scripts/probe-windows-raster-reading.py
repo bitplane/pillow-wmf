@@ -1,11 +1,12 @@
 """Measure how the language pack places right-to-left runs in the controlled raster face.
 
-On a DC whose page scales the raster face's strike, print for each row the
-widths GDI reports (GetCharWidth32W and the prefix extents of
-GetTextExtentExPointW) and the advances, glyph offsets and levels Uniscribe
-gives the run: item by item through ScriptItemize, ScriptShape and
-ScriptPlace, and as a whole through ScriptStringAnalyse, as the language pack
-analyses it. Every value is in the DC's logical units.
+On a DC whose page scales the raster face's strike, in each weight and
+slant, print the font's overhang and, for each row, the widths GDI reports
+(GetCharWidth32W and the prefix extents of GetTextExtentExPointW) and the
+advances, glyph offsets and levels Uniscribe gives the run: item by item
+through ScriptItemize, ScriptShape and ScriptPlace, and as a whole through
+ScriptStringAnalyse, as the language pack analyses it. Every value is in the
+DC's logical units.
 """
 
 import argparse
@@ -37,14 +38,20 @@ ROWS = (
     "A|",
     "|A",
 )
-# Window over viewport extents, and the font's weight.
+# Window over viewport extents, and the font's weight and italic flag.
 SETUPS = (
-    ((128, 128), 400),
-    ((192, 128), 400),
-    ((128, 192), 400),
-    ((192, 128), 700),
-    ((160, 128), 400),
-    ((224, 128), 400),
+    ((128, 128), 400, 0),
+    ((192, 128), 400, 0),
+    ((128, 192), 400, 0),
+    ((192, 128), 700, 0),
+    ((160, 128), 400, 0),
+    ((224, 128), 400, 0),
+    ((128, 128), 400, 1),
+    ((128, 128), 700, 1),
+    ((192, 128), 400, 1),
+    ((192, 128), 700, 1),
+    ((160, 128), 400, 1),
+    ((128, 192), 400, 1),
 )
 SSA_GLYPHS, SSA_FALLBACK, SSA_RTL = 0x80, 0x20, 0x100
 
@@ -107,12 +114,13 @@ def main():
     cp_to_x = bind(usp, "ScriptStringCPtoX", hresult, ptr, integer, wintypes.BOOL, ptr)
     string_free = bind(usp, "ScriptStringFree", hresult, ptr)
     with private_fonts([FONT_PATH]):
-        for (window, viewport), weight in SETUPS:
+        for (window, viewport), weight, italic in SETUPS:
             with reference_surface(128, 128) as (gdi, dc, _):
                 select = bind(gdi, "SelectObject", ptr, ptr, ptr)
                 delete = bind(gdi, "DeleteObject", wintypes.BOOL, ptr)
                 create = bind(gdi, "CreateFontIndirectW", ptr, ctypes.POINTER(LogFont))
                 face = bind(gdi, "GetTextFaceW", integer, ptr, integer, ctypes.c_wchar_p)
+                text_metrics = bind(gdi, "GetTextMetricsW", wintypes.BOOL, ptr, ptr)
                 char_width = bind(gdi, "GetCharWidth32W", wintypes.BOOL, ptr, wintypes.UINT, wintypes.UINT, ptr)
                 extent_ex = bind(
                     gdi,
@@ -130,11 +138,20 @@ def main():
                 set_viewport = bind(gdi, "SetViewportExtEx", wintypes.BOOL, ptr, integer, integer, ptr)
                 check(set_window(dc, window, window, None), "SetWindowExtEx")
                 check(set_viewport(dc, viewport, viewport, None), "SetViewportExtEx")
-                font = check(create(ctypes.byref(LogFont(height=14, weight=weight, quality=3, face=FAMILY))), "font")
+                font = check(
+                    create(ctypes.byref(LogFont(height=14, weight=weight, italic=italic, quality=3, face=FAMILY))),
+                    "font",
+                )
                 previous = select(dc, font)
                 selected = ctypes.create_unicode_buffer(64)
                 face(dc, 64, selected)
-                print(f"[window {window} viewport {viewport} weight {weight}] face={selected.value!r}", flush=True)
+                metrics = (wintypes.LONG * 16)()
+                check(text_metrics(dc, metrics), "GetTextMetricsW")
+                print(
+                    f"[window {window} viewport {viewport} weight {weight} italic {italic}] face={selected.value!r}"
+                    f" height={metrics[0]} overhang={metrics[8]}",
+                    flush=True,
+                )
                 widths = []
                 for character in " AB|":
                     width = integer()
