@@ -1,11 +1,13 @@
 """EMF+ images: decoding, filters and placement, one rule at a time."""
 
+import random
 import runpy
 from contextlib import suppress
 from math import inf, nan
 from pathlib import Path
 from struct import pack
 from time import monotonic
+from types import SimpleNamespace
 from zlib import compressobj, decompress
 
 import pytest
@@ -424,6 +426,35 @@ def test_reduction_weighs_whole_pixels():
     whole = ReducedRows(column, 1, 2, 0, 2)
     assert [whole.row(y)[0] for y in (0, 1)] == [24, 96]
     assert ReducedRows(column, 1, 2, 1, 2).row(0)[0] == 96
+
+
+@pytest.mark.parametrize(("width", "height"), [(1, 1), (7, 5), (40, 9), (61, 30), (13, 31), (61, 31)])
+def test_reduced_rows_are_averages_by_share(width, height):
+    """Each way in turn: the part of each source pixel under the reduced one, in 1/65536, then 16 bits of rounding."""
+    size, rows = (61, 31), random.Random(7).randbytes(4 * 61 * 31)
+    source = SimpleNamespace(
+        width=size[0], height=size[1], dpi=(96, 96), row=lambda y: rows[4 * size[0] * y : 4 * size[0] * (y + 1)]
+    )
+
+    def averaged(values, reduced):
+        step, scale = len(values) * 65536 // reduced, reduced * 65536 // len(values)
+        for begin in range(0, reduced * step, step):
+            shares = (
+                max(0, min(begin + step, at + 65536) - max(begin, at)) for at in range(0, len(values) * 65536, 65536)
+            )
+            total = sum(share * value for share, value in zip(shares, values, strict=True))
+            yield (total * scale >> 16) + 0x8000 >> 16 & 255
+
+    narrow = [[list(averaged(source.row(y)[channel::4], width)) for channel in range(4)] for y in range(size[1])]
+    if width == size[0]:
+        narrow = [[list(source.row(y)[channel::4]) for channel in range(4)] for y in range(size[1])]
+    columns = [[[line[channel][x] for line in narrow] for channel in range(4)] for x in range(width)]
+    expected = [
+        [column if height == size[1] else list(averaged(column, height)) for column in channels] for channels in columns
+    ]
+    reduced = ReducedRows(source, width, height, 0, height)
+    for y in range(height):
+        assert reduced.row(y) == bytes(expected[x][channel][y] for x in range(width) for channel in range(4))
 
 
 def test_small_images_are_not_reduced(monkeypatch):

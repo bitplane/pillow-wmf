@@ -5,9 +5,11 @@ the source rectangle has at least 420 pixels on either side, GDI+ therefore
 averages the image first, down to about the size it is drawn at.
 """
 
+from collections.abc import Iterator
 from fractions import Fraction
 from functools import lru_cache
-from math import floor, inf, nextafter, sumprod
+from itertools import accumulate
+from math import floor, inf, nextafter
 
 from ..geometry import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
@@ -43,8 +45,20 @@ class _Axis:
             return first, [end - begin]
         return first, [(first + 1) * ONE - begin, *[ONE] * (last - first - 1), end - last * ONE]
 
+    def ends(self, index: int) -> tuple[int, int, int, int]:
+        """The first source pixel and its share, and the last one and its share: the next one and 0 if there is one."""
+        first, shares = self._shares(index)
+        return first, shares[0], first + max(len(shares) - 1, 1), shares[-1] if len(shares) > 1 else 0
+
     def average(self, total: int) -> int:
         return ((total & 0xFFFFFFFF) * self._scale >> 16) + 0x8000 >> 16 & 255
+
+    def averages(self, totals: int, count: int) -> bytes:
+        """``average`` of ``count`` numbers in one, each in 64 bits."""
+        ones = int.from_bytes(b"\1\0\0\0\0\0\0\0" * count, "little")
+        totals = (totals & ones * 0xFFFFFFFF) * self._scale >> 16 & ones * 0xFFFFFFFFFFFF
+        totals = totals + ones * 0x8000 >> 16
+        return totals.to_bytes(8 * count + 8, "little")[: 8 * count : 8]
 
 
 class ReducedRows:
@@ -61,20 +75,31 @@ class ReducedRows:
         self._top = floor(f32(start))
         fraction = f32(start - self._top)
         self._lines = _Axis(source.height, height, rounded(f32(fraction * ONE)) if fraction > 0 else 0)
+        # A very wide row works them out again each time.
+        self._ends = tuple(self._all_ends()) if width <= 0x10000 and not self._columns.equal else None
         self._narrowed = lru_cache(maxsize=2)(self._narrow)
         self.row = lru_cache(maxsize=ROW_CACHE)(self._reduced_row)
+
+    def _all_ends(self) -> Iterator[tuple[int, int, int, int]]:
+        return map(self._columns.ends, range(self.width))
 
     def _narrow(self, line: int) -> bytes:
         row, columns = self._source.row(min(self._top + line, self._source.height - 1)), self._columns
         if columns.equal:
             return row
         charge_bitmap_work(self._source.width * FILTERED_PIXEL_WORK)
-        planes = [row[channel::4] for channel in range(4)]
-        result = bytearray()
-        for x in range(self.width):
-            first, shares = columns.shares(x)
-            for plane in planes:
-                result.append(columns.average(sumprod(shares, plane[first : first + len(shares)])))
+        result = bytearray(4 * self.width)
+        average = columns.average
+        for channel in range(4):
+            plane = row[channel::4] + b"\0"  # For a last pixel beyond the row, which has no share then.
+            # The sums of all pixels before each one give that of those with a whole share.
+            before = list(accumulate(plane, initial=0))
+            result[channel::4] = bytes(
+                [
+                    average(near * plane[first] + (before[last] - before[first + 1] << 16) + far * plane[last])
+                    for first, near, last, far in self._ends or self._all_ends()
+                ]
+            )
         return bytes(result)
 
     def _reduced_row(self, y: int) -> bytes:
@@ -83,7 +108,9 @@ class ReducedRows:
             return self._narrowed(y)
         first, shares = lines.shares(y)
         charge_bitmap_work(self.width * len(shares) * FILTERED_PIXEL_WORK)
-        totals = [0] * (4 * self.width)
+        # All sums of the row in one number, 64 bits for each.
+        total, lanes = 0, bytearray(32 * self.width)
         for at, share in enumerate(shares, first):
-            totals = [total + share * value for total, value in zip(totals, self._narrowed(at), strict=True)]
-        return bytes(map(lines.average, totals))
+            lanes[::8] = self._narrowed(at)
+            total += share * int.from_bytes(lanes, "little")
+        return lines.averages(total, 4 * self.width)

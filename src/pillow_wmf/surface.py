@@ -34,6 +34,14 @@ class Surface:
         """Set the half-open row run ``[start, end)`` to one colour, within bounds."""
         self.image.paste(color, (start, y, end, y + 1))
 
+    def row(self, y: int, start: int, end: int) -> bytes:
+        """The RGB bytes of the half-open row run ``[start, end)``, within bounds."""
+        return self.image.crop((start, y, end, y + 1)).tobytes()
+
+    def put_row(self, y: int, start: int, data: bytes) -> None:
+        """Set a row run to RGB bytes, within bounds."""
+        self.image.paste(Image.frombytes("RGB", (len(data) // 3, 1), data), (start, y))
+
     def snapshot(self) -> RGBBitmap:
         """Immutable copy, for transfers that read the canvas they paint."""
         return RGBBitmap(self.width, self.height, self.image.tobytes())

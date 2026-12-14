@@ -51,3 +51,35 @@ def rop2(mode: int, source: RGB, destination: RGB) -> RGB:
         )
         channels.append(value & 255)
     return tuple(channels)
+
+
+def rop2_row(mode: int, source: bytes, destination: bytes) -> bytes:
+    """``rop2`` of every byte of two rows at once."""
+    if not 1 <= mode <= 16:
+        raise ValueError("ROP2 mode must be between 1 and 16")
+    size = len(destination)
+    full, values = (1 << 8 * size) - 1, (int.from_bytes(row) for row in (source, destination))
+    return _combined(mode - 1, *values, full).to_bytes(size)
+
+
+def rop3_row(rop: int, pattern: bytes, source: bytes, destination: bytes) -> bytes:
+    """``rop3`` of every byte of three rows at once."""
+    table, size = (rop >> 16) & 255, len(destination)
+    full = (1 << 8 * size) - 1
+    p, s, d = (int.from_bytes(row) for row in (pattern, source, destination))
+    zero, one = _combined(table & 15, s, d, full), _combined(table >> 4, s, d, full)
+    return (zero if zero == one else zero & ~p | one & p).to_bytes(size)
+
+
+def _combined(table: int, p: int, d: int, full: int) -> int:
+    """A P,D truth table of all the bits of two numbers."""
+    result = 0
+    if table & 1:
+        result |= full ^ (p | d)
+    if table & 2:
+        result |= d & ~p
+    if table & 4:
+        result |= p & ~d
+    if table & 8:
+        result |= p & d
+    return result

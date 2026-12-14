@@ -40,6 +40,9 @@ SOLID_RUN = 64
 FILTERED_PAINT = 8
 # Geometry points that each kashida filling a justified Arabic run counts as.
 KASHIDA_WORK = 16
+# Samples of a row up to which a scaled transfer keeps their places, to read
+# whole rows at once.
+MAX_GATHERED_SAMPLES = 1 << 18
 # A region's outline is traced over the grid its edges form.
 MAX_OUTLINE_CELLS = 1 << 20
 # A clip built from a polygon is kept this many pixels beyond the surface, for
