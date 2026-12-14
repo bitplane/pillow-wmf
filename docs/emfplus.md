@@ -1003,6 +1003,7 @@ draw_image(
 | Module | Does |
 | --- | --- |
 | `pixels`, `image_files` | Decode a `Bitmap` object to rows of premultiplied pixels |
+| `decoders` | What Windows' decoders do where Pillow does something else |
 | `image_drawing` | Places the image, and follows GDI+'s choice of steps and filters |
 | `reduction`, `sampling` | The filters |
 | `image_effects` | Changes the part of the image that a record draws by an [effect](#effects) |
@@ -1029,8 +1030,8 @@ calculated in another order. The weights of the filters are integers.
 GDI+ also has variants of this code for newer processors, which round
 differently. It selects them only if it was started as version 2, and then by
 the configuration of Windows. On the Windows that makes the references, both
-versions draw the same pixels for every image fixture except `codecs`, which
-was not compared.
+versions draw the same pixels for every image fixture except `codecs`
+and `decoders`, which were not compared.
 
 ### Steps
 
@@ -1182,21 +1183,38 @@ pixels are known, and raises `UnsupportedOperation` for the others:
 
 | File | Accepted | Refused |
 | --- | --- | --- |
-| PNG | Up to 8 bits per channel, and 16 in colour or with alpha | 16-bit grey without alpha, or 16 bits with a transparent colour; damaged data |
-| JPEG | YCbCr in 4:4:4, 4:2:2 or 4:2:0, and grey | CMYK, RGB, other samplings; progressive files that end early |
-| GIF | One frame or an animation, if the first frame fills the canvas | Other frames |
-| BMP | 1 to 32 bits; the usual masks of 5-6-5 and 8-8-8; runs of 8-bit indexes | Other masks and headers, runs of 4-bit indexes, runs that leave pixels out |
-| TIFF | Up to 8 bits per sample, lossless or RGB in JPEG; RGB with alpha | CMYK, YCbCr, several pages |
+| PNG | 1 to 16 bits per channel; files that end early | 16-bit RGB with a transparent colour; interlaced files that end early; other damage |
+| JPEG | Grey, YCbCr in any sampling, RGB | CMYK; progressive files that end early |
+| GIF | One frame, or an animation | Several frames that are no animation |
+| BMP | 1 to 32 bits; the usual masks of 5-5-5, 5-6-5 and 8-8-8; runs of 4-bit and 8-bit indexes | Other masks and headers |
+| TIFF | Up to 8 bits per sample, lossless, or RGB and YCbCr in JPEG; RGB with alpha | CMYK, several pages |
 
-- The higher byte of a 16-bit channel counts. Windows calculates 16-bit greys
-  in another way.
+- Windows converts CMYK with a colour profile of its own, through its colour
+  management. Neither is part of this library, and an approximation would not
+  be noticed.
+- The higher byte of a 16-bit channel counts. Windows takes 16-bit greys
+  through linear light instead, in `decoders.grey_level`, unless the file
+  names a transparent one. For a transparent colour in RGB it compares all 16
+  bits, of which Pillow only gives the higher ones.
+- The rows that are missing at the end of a PNG are zeros: transparent with
+  alpha, and otherwise black or the first colour of the palette. The row in
+  which the file ends counts as missing. Windows also shows the passes of an
+  interlaced file that it could not read to their end, but without undoing
+  their filters.
 - JPEG has the same pixels as in Pillow. If a file that is not progressive ends
   early, the rest of it is grey.
+- What the runs of a BMP leave out is black, and what reaches beyond a row is
+  cut off.
 - A 16-bit BMP repeats the high bits of a channel in the low ones.
 - An animated GIF shows its first frame. Several frames without a delay or a
-  loop are no animation, and GDI+ draws all of them over each other. It puts a
-  frame that is smaller than its canvas through a search for the nearest
-  colours of the palette.
+  loop are no animation, and GDI+ draws all of them over each other.
+- A GIF frame that does not fill its canvas lies on the transparent colour, or
+  else on the background colour. If it is not an animation, GDI+ then searches
+  the nearest colour of the palette for every pixel, by the higher four bits of
+  each channel. A transparent pixel gets the colour nearest to transparent
+  black, which is opaque black if the transparent colour is bright.
+- Windows does not open TIFF files with YCbCr colours outside of JPEG, so GDI+
+  draws nothing (`UnreadableImage`).
 - The fourth sample of a TIFF is alpha, even if its meaning is not specified.
   Premultiplied colours are used as they are. The orientation is ignored.
 - Gamma, chromaticities and profiles have no effect.
