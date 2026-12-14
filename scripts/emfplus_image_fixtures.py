@@ -985,6 +985,41 @@ def composited():
     return picture(writer)
 
 
+def moved_bmp(bits, offset, *, used=0, size=40, colors=None):
+    """A BMP file that gives another place for its pixels than where they are, after ``colors`` colors."""
+    plain = bmp(bits)
+    colors = (1 << bits if bits <= 8 else 0) if colors is None else colors
+    info = bytearray(plain[14:54].ljust(size, b"\0"))
+    info[:4], info[32:36] = struct.pack("<I", size), struct.pack("<I", used)
+    palette = b"".join(bytes((b, g, r, 0)) for r, g, b in COLORS[:colors])
+    pixels = plain[struct.unpack_from("<I", plain, 10)[0] :]
+    start = 14 + size + len(palette)
+    return b"BM" + struct.pack("<IHHI", start + len(pixels), 0, 0, offset) + bytes(info) + palette + pixels
+
+
+def bmp_offsets():
+    """Offsets into the headers and the palette, which Windows corrects, and in a palette that only may be there."""
+    sheet = Sheet()
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+    files = (
+        *(moved_bmp(bits, 0) for bits in (1, 4, 8, 16, 24, 32)),
+        moved_bmp(4, 54),
+        moved_bmp(4, 14 + 40 + 63),
+        moved_bmp(4, 54, used=9, colors=9),
+        moved_bmp(4, 54, used=99),
+        moved_bmp(4, 14 + 108, size=108, used=3),
+        moved_bmp(4, 10, size=124, used=3, colors=3),
+        moved_bmp(24, 54, used=5),
+        moved_bmp(24, 0, used=5, colors=5),
+        moved_bmp(24, 53, used=5, colors=5),
+        moved_bmp(24, 60, used=5, colors=5),
+    )
+    for index, data in enumerate(files):
+        x, y = index % 5 * 25, index // 5 * 20
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, WIDTH, HEIGHT), (x + 1, y + 1, 2 * WIDTH, 2 * HEIGHT))
+    return sheet.finished()
+
+
 def cases():
     yield "emfplus-images-formats", formats()
     yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
@@ -997,6 +1032,7 @@ def cases():
     yield "emfplus-images-files", files()
     yield "emfplus-images-codecs", files_of_windows()
     yield "emfplus-images-decoders", decoders()
+    yield "emfplus-images-bmp-offsets", bmp_offsets()
     yield "emfplus-images-metafiles", metafiles()
     yield "emfplus-images-coordinates", coordinates()
     yield "emfplus-images-clips", clips()

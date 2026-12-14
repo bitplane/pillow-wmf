@@ -193,6 +193,25 @@ def test_bitmaps_of_16_bits_repeat_their_high_bits(encoders):
         assert list(rows[0][2::4]) == red and rows[1][1] == level
 
 
+def test_bitmap_pixels_begin_after_the_headers(encoders):
+    moved = encoders["moved_bmp"]
+    for bits in (1, 4, 8, 16, 24, 32):
+        right = load(encoders["bmp"](bits))[1]
+        for offset in (0, 14, 53):
+            assert load(moved(bits, offset))[1] == right
+    assert load(moved(4, 54 + 63))[1] == load(encoders["bmp"](4))[1]  # Into the palette.
+    assert load(moved(4, 54, used=99))[1] == load(encoders["bmp"](4))[1]  # More colors than there can be.
+    runs = encoders["bmp_runs"]()
+    assert load(runs[:10] + bytes(4) + runs[14:])[1] == load(runs)[1]
+    # A palette that a file does not need may be missing, unless the pixels begin before the place for it.
+    plain = load(encoders["bmp"](24))[1]
+    assert load(moved(24, 54, used=5))[1] == plain == load(moved(24, 0, used=5, colors=5))[1]
+    assert load(moved(24, 60, used=5, colors=5))[1] != plain
+    # Three colors in a long header count as masks, which the header has room for. The palette is whole then.
+    rows = load(moved(4, 14 + 108, size=108, used=3))[1]
+    assert len({row[at : at + 4] for row in rows for at in range(0, len(row), 4)}) > 4
+
+
 @pytest.mark.parametrize("bits", (4, 8))
 def test_run_length_encoded_bitmaps_have_black_gaps(bits):
     red, blue = 0xFFFF0000, 0xFF0000FF

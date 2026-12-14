@@ -44,6 +44,7 @@ BMP_16BPP_MASKS = {
     (0xF800, 0x07E0, 0x001F): PixelFormat.RGB565_16BPP,
     (0x7C00, 0x03E0, 0x001F): PixelFormat.RGB555_16BPP,
 }
+BMP_LONG_HEADERS = 56, 108, 124
 BMP_32BPP_MASKS = (0xFF0000, 0xFF00, 0xFF)
 JPEG_END = b"\xff\xd9"
 
@@ -195,6 +196,27 @@ def _load_jpeg(data: bytes, limit: int) -> StoredPixels:
     return _rgba(image, dpi, without_alpha=image.mode == "RGB")
 
 
+def _bmp_pixels_start(offset: int, size: int, bits: int, compression: int, used: int, end: int) -> tuple[int, int]:
+    """Where the pixels of a BMP file begin, and the number of colors in its palette or 0 for all.
+
+    An offset into the headers is replaced by the place after them. A file of
+    more than 8 bits can have a palette too, which may be missing in fact.
+    """
+    needed = hints = 0
+    if bits <= 8:
+        needed = used = used if 0 < used <= 1 << bits else 1 << bits
+    elif compression == BMP_MASKS:
+        needed = 3
+    else:
+        hints = min(used, 256)
+    after = 14 + size + 4 * (needed + hints)
+    # Windows takes three colors in a file with a longer header for masks, which that has room for.
+    least = after - (12 if needed == 3 and size in BMP_LONG_HEADERS else 4 * hints)
+    if offset < after and offset < end:
+        return (after, used) if offset < least else (offset, 0)
+    return offset, used
+
+
 def _load_bmp(data: bytes, limit: int) -> StoredPixels:
     try:
         offset, size, width, height, _, bits, compression, _, across, down, used = struct.unpack_from(
@@ -211,6 +233,7 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
     if size < 40 or compression and size != 40 or not known:
         raise UnsupportedOperation(f"BMP images with {bits} bits, compression {compression} and header size {size}")
     check_size(width, abs(height), limit)
+    offset, used = _bmp_pixels_start(offset, size, bits, compression, used, len(data))
     if bits <= 8:
         count = min(used or 1 << bits, 1 << bits)
         table = data[14 + size : 14 + size + 4 * count]
