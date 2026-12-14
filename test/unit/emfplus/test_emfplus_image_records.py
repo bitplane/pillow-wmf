@@ -21,7 +21,7 @@ from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillRects
 from pillow_wmf.emfplus.effects import Blur
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.objects import ImageAttributes
-from pillow_wmf.emfplus.system import SerializableObject
+from pillow_wmf.emfplus.system import SerializableObject, SetTSGraphics
 from pillow_wmf.emfplus.validation import DEFAULT_OBJECT, NO_OBJECT
 from pillow_wmf.mapping import ReferenceDevice
 
@@ -93,6 +93,14 @@ def test_the_interpolation_mode_is_state():
         fixed.Save(5), fixed.SetInterpolationMode(mode=InterpolationMode.NEAREST_NEIGHBOR), fixed.Restore(5), wide
     )
     assert restored.image.tobytes() == initial.image.tobytes()
+
+
+def test_terminal_graphics_set_the_interpolation_too():
+    wide, nearest = draw(rect=(0.0, 0.0, 16.0, 16.0)), InterpolationMode.NEAREST_NEIGHBOR
+    expected = picture(fixed.SetInterpolationMode(mode=nearest), wide)[0].image.tobytes()
+    terminal = SetTSGraphics(0, 0, 0, 0, (0, 0), 4, nearest, 0, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+    graphics, omissions = picture(terminal, wide)
+    assert not omissions and graphics.image.tobytes() == expected != picture(wide)[0].image.tobytes()
 
 
 def test_attributes_come_from_their_object():

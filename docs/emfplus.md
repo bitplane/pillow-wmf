@@ -463,8 +463,8 @@ for the identity, or for a scale without a rotation, if it differs by less than
 0.0006. Shapes then leave out the parts of the transform that this neglects, and
 a container of this kind is left out altogether.
 
-`SetTSGraphics` sets the smoothing, compositing, text and pixel offset modes, and a
-matrix straight to pixels of the target in place of all steps. The next record
+`SetTSGraphics` sets the smoothing, compositing, text, interpolation and pixel
+offset modes, and a matrix straight to pixels of the target in place of all steps. The next record
 that changes the world transform, the page or the pixel offset mode brings the
 others back. Its palette is for targets that have one.
 

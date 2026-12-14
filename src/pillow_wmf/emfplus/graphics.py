@@ -176,7 +176,12 @@ class Graphics:
             under = under.tobytes("raw", "BGRA")
             combined = compositing.combined
             pixels = b"".join(
-                [combined(pixels[index : index + 4], under[index : index + 4]) for index in range(0, len(pixels), 4)]
+                [
+                    pixels[index : index + 4]
+                    if pixels[index + 3] == OPAQUE
+                    else combined(pixels[index : index + 4], under[index : index + 4])
+                    for index in range(0, len(pixels), 4)
+                ]
             )
             alphas = pixels[3::4]
         self.image.paste(Image.frombytes("RGB", (count, 1), pixels, "raw", "BGRX"), box)
