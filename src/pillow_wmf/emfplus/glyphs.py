@@ -18,7 +18,7 @@ from ..binary import ResourceLimitError
 from ..font import FontFace, Glyph, GlyphCache, _unpack_bitmap
 from ..font_scaler import _fix_div, em_scaler, fix, hypotenuse
 from ..gdi import UnsupportedOperation
-from ..geometry import charge_painting
+from ..geometry import charge_bitmap_work, charge_painting
 from ..numeric import float32
 from ..text_transform import OBLIQUE, TransformedFont, _from_on_curve, _spread
 from .outline import Builder, Outline
@@ -31,6 +31,7 @@ SMALLEST = 2.0**-16  # DirectWrite takes a smaller number of pixels for none.
 LARGEST = 32768  # Pixels per em from which a font has no bitmaps.
 WIDEST = 5000  # DirectWrite's bitmaps have 16-bit sizes, in samples. Wider ClearType is drawn as a path here.
 SIXTHS = 6  # DirectWrite measures the ink of glyphs in such parts of a pixel across, whatever the way of drawing.
+MASK_WORK = 3000  # Of a glyph that has to be drawn, besides its pixels.
 
 
 class Smoothing(Enum):
@@ -215,6 +216,7 @@ class GlyphSource(TransformedFont):
                 else:
                     mask = self._render_outline(index, across, down, max_pixels)
                 charge_painting(mask.size[0] * mask.size[1])
+                charge_bitmap_work(MASK_WORK)
                 self._masks.store(key, mask)
         return mask
 

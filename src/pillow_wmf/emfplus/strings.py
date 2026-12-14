@@ -24,7 +24,7 @@ from math import floor, isfinite
 from ..font import FontFace
 from ..font_scaler import OBLIQUE
 from ..gdi import UnsupportedOperation
-from ..geometry import charge_painting
+from ..geometry import charge_bitmap_work, charge_painting
 from ..numeric import float32
 from . import aliased
 from .antialias import EIGHT_BY_FOUR
@@ -73,6 +73,8 @@ ELLIPSIS, DOTS = "\u2026", "..."
 WHOLE = 0x10000
 EAST_ASIA = 0x1F << 17  # The code pages of a font that give characters other classes for line breaking.
 REACH = 2.0**30  # GDI+ does not draw in a rectangle that reaches further than this many pixels.
+# The work of laying out a string, each of its characters, and each of those that get a place.
+STRING_WORK, CHARACTER_WORK, PLACED_WORK = 30_000, 400, 1500
 # Primary languages whose digits replace those of the text under two kinds of substitution.
 OTHER_DIGITS = frozenset(
     (0x01, 0x1E, 0x20, 0x29, 0x39, *range(0x45, 0x52), 0x54, *range(0x57, 0x5A), *range(0x5F, 0x64))
@@ -1097,6 +1099,7 @@ class _Block(_Layout):
 
         Returns them with how far their begin and end moved, and how far the baseline moved down.
         """
+        charge_bitmap_work(PLACED_WORK * len(run.glyphs))
         along, glyphs, advances, offsets = part.place(first), run.glyphs, run.advances, run.offsets
         backward, whole = part.backward, sum(advances)
         near, far, left, right = self.leading, self.trailing, along, placed.left + placed.length
@@ -1477,6 +1480,7 @@ def string_layers(
         raise UnsupportedOperation("upright characters in vertical text are not yet supported")
     cmap = lambda characters: list(engine.character_glyphs(face, characters))  # noqa: E731
     parts = record.text, record.layout, format, font.style, text, mode, lambda text: engine.realize(text, mode), cmap
+    charge_bitmap_work(STRING_WORK + CHARACTER_WORK * len(record.text))
     layout = _Line(*parts)
     result = layout.draw()
     if result is not None:

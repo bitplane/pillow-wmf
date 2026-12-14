@@ -18,7 +18,7 @@ from PIL import Image, ImageChops
 from ..font import FontFace, Glyph
 from ..font_scaler import fix
 from ..gdi import UnsupportedOperation
-from ..geometry import charge_painting
+from ..geometry import charge_bitmap_work, charge_painting
 from ..numeric import float32
 from ..objects import FontRequest
 from ..text import OUT_TT_ONLY_PRECIS, FontCollection
@@ -57,6 +57,7 @@ UPRIGHT = (
 )
 REACH = 2**30  # Pixels from the origin within which anything is drawn.
 SOURCES = 16  # Realized sizes that stay in memory.
+GLYPH_WORK, SCAN_WORK = 1000, 10  # Of a glyph in its place, and of a byte of the mask of a text.
 GRAY_LEVELS = [min((value * 16 + 127) // 255, 15) for value in range(256)]  # Of a mask.
 CHANNEL_SAMPLES = bytes((value * SAMPLES + 127) // 255 for value in range(256))
 TEXT_COVERAGE = Grid(255, 1)  # What gray text in a brush is covered by, with its contrast.
@@ -408,6 +409,7 @@ class TextEngine:
                 continue
             x, y = floor(origin[0] * smoothing.across + 0.5), floor(origin[1] * smoothing.down + 0.5)
             (x, across), (y, down) = divmod(x, smoothing.across), divmod(y, smoothing.down)
+            charge_bitmap_work(GLYPH_WORK)
             mask = source.mask(index, across, down, limit)
             if copy and ink is None and smoothing is Smoothing.NONE:
                 mask = _misread(mask)
@@ -605,6 +607,7 @@ def _layers(
     of_text = contrast if smoothing is Smoothing.CLEAR_TYPE else None
     blank = [Layer(_blanks(image, left, top), 0, contrast=of_text)] if boxed else []
     width, data = image.width * len(image.getbands()), image.tobytes()
+    charge_bitmap_work(len(data) * SCAN_WORK)
     rows = [data[start : start + width] for start in range(0, len(data), width)]
     if smoothing is Smoothing.CLEAR_TYPE:
         runs = []

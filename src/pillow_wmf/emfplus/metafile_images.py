@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from .player import State
 
 MAX_NESTED_METAFILES = 8
+CLIP_WORK = 2500  # Of a rectangle of a clip that GDI gets.
 RGN_AND = 1
 PLACEABLE_INCH = slice(14, 16)
 DEFAULT_WMF_INCH = 1440
@@ -73,6 +74,7 @@ class Placement:
             return self.bitmap.context(graphics)
         context = graphics.gdi_context()
         if not self.clip.area.empty:
+            graphics.charge(CLIP_WORK * len(self.clip.area.boxes) if self.clip.area.bands is not None else 0)
             confine(context, self.clip.area)
         return context
 

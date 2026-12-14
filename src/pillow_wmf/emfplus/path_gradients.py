@@ -28,7 +28,7 @@ WHITE = 0xFFFFFFFF
 LONGEST = 2.0**31 - 128  # The length of a table is a 32-bit integer, and anything longer becomes 1.
 BLACK = 0xFF000000
 # The work of looking for a side in a row, and of calculating one of its pixels.
-SIDE_WORK = PIXEL_WORK = 100
+SIDE_WORK, PIXEL_WORK = 300, 100
 # The same for a pixel of several colours with a blend or gamma correction.
 BLENDED_WORK = 400
 PREPARED = 4  # How many points it takes as long to generate as to prepare a side.

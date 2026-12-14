@@ -11,12 +11,14 @@ from functools import cached_property, lru_cache, partial
 
 from PIL import Image, ImageChops
 
-from ..geometry import charge_painting
+from ..geometry import charge_bitmap_work, charge_painting
 from .antialias import Coverage, Grid
 from .compositing import OPAQUE, SOURCE_OVER, Compositing, divide_255
 
 type Premultiplied = tuple[int, int, int, int]  # Alpha, red, green, blue.
 
+SPAN = 8  # What a run counts as besides its pixels.
+CHANNELS_WORK = 80  # Of a pixel of ClearType text.
 LONG_RUN = 16  # From this many pixels on, Pillow blends a run faster than a loop.
 
 
@@ -112,7 +114,7 @@ def paint(
         if y < row or (y == row and start < column):
             flush()  # Another outline begins, which may cover the same pixels.
         row, column = y, end
-        charge_painting(end - start)
+        charge_painting(SPAN + end - start)
         if end - start >= LONG_RUN:
             top, bottom = waiting.get((start, end, coverage), (y, y))
             if bottom != y:
@@ -166,6 +168,7 @@ def paint_channels(image: Image.Image, spans: Iterable[tuple[int, int, int, byte
 
     for y, start, end, coverage in spans:
         charge_painting(end - start)
+        charge_bitmap_work(CHANNELS_WORK * (end - start))
         if alpha == 255 and coverage == full:
             image.paste(tuple(channels), (start, y, end, y + 1))
             continue

@@ -27,6 +27,7 @@ UNTOUCHED = (0x0D, 0x0B, 0x0C)
 # copying once what GDI has drawn, and of blending a run of pixels, and how many
 # pixels of the whole bitmap add a unit to the first two.
 METAFILE_WORK, COPY_WORK, RUN_WORK, WHOLE_PIXELS_PER_UNIT = 90_000, 3000, 1000, 4
+FILL_WORK = 400  # Of replacing a run by one colour.
 # The work of a pixel that cannot be blended along with its neighbours.
 MIXED_PIXEL_WORK = 130
 
@@ -102,8 +103,7 @@ class Graphics:
         )
 
     def _charge_whole(self, work: int, size: tuple[int, int]) -> None:
-        with self.geometry.activate():
-            charge_bitmap_work(work + size[0] * size[1] // WHOLE_PIXELS_PER_UNIT)
+        self.charge(work + size[0] * size[1] // WHOLE_PIXELS_PER_UNIT)
 
     def charge_metafile(self) -> None:
         """Charge for a metafile within the picture, which has a ``gdi_context`` of its own."""
@@ -112,6 +112,18 @@ class Graphics:
     def charge_bitmap(self, size: tuple[int, int]) -> None:
         """Charge for a ``gdi_context`` of another size."""
         self._charge_whole(COPY_WORK, size)
+
+    def charge(self, work: int) -> None:
+        with self.geometry.activate():
+            charge_bitmap_work(work)
+
+    @staticmethod
+    def release(context: RasterContext) -> None:
+        """Free the bitmap of a ``gdi_context`` that has played all its records.
+
+        Its handles refer to it, so that it would stay until Python looks for cycles.
+        """
+        context.image.close()
 
     def snapshot(self) -> tuple[Image.Image, Image.Image | None]:
         """The pixels, for ``restore``."""
@@ -181,6 +193,7 @@ class Graphics:
                 if compositing.copy or alpha == OPAQUE:
                     # Whatever is under it makes no difference.
                     charge_painting(end - start)
+                    charge_bitmap_work(FILL_WORK)
                     self._fill((start, y, end, y + 1), compositing.combined(pixel, pixel))
                 else:
                     self.blend(start, y, pixel * (end - start), compositing)
