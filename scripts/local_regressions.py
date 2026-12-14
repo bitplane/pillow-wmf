@@ -56,6 +56,14 @@ reading-numbers-dx-rtl
 reading-numbers-dx-mirrored-centre
 reading-scaled-parts-dx
 reading-scaled-parts-natural
+reading-fifths-natural
+reading-fifths-natural-right
+reading-fifths-lone
+reading-fifths-bold-natural
+reading-fifths-parts-natural
+reading-elevenths-natural
+reading-sevenths-natural-centre
+reading-sevenths-parts-natural
 reading-raster-natural
 reading-raster-dx
 reading-raster-dx-right

@@ -208,7 +208,34 @@ def cases():
         rows = tuple((text, () if natural else advances) for text, advances in PARTS)
         _rows(r, rows, 0x80, 24, 31, spacing=26, stagger=1)
         yield name, r
+    yield from scaled_cases()
     yield from raster_cases()
+
+
+def scaled_cases():
+    """Natural runs in the reading face on pages scaled by four fifths, eight elevenths and four sevenths."""
+    natural = tuple((text, ()) for text, _ in NEUTRALS)
+    parts = tuple((text, ()) for text, _ in PARTS)
+    for name, rows, alignment, window, weight in (
+        ("reading-fifths-natural", natural, 24, 160, 400),
+        ("reading-fifths-natural-right", natural, 26, 160, 400),
+        ("reading-fifths-lone", LONE, 24, 160, 400),
+        ("reading-fifths-bold-natural", natural, 24, 160, 700),
+        ("reading-fifths-parts-natural", parts, 24, 160, 400),
+        ("reading-elevenths-natural", natural, 24, 176, 400),
+        ("reading-sevenths-natural-centre", natural, 30, 224, 400),
+        ("reading-sevenths-parts-natural", parts, 24, 224, 400),
+    ):
+        r = _recorder(weight=weight)
+        r.set_map_mode(8)
+        r.set_window_extent(window, window)
+        r.set_viewport_extent(128, 128)
+        x = 100 if alignment & 6 == 2 else 64 if alignment & 6 == 6 else 20
+        if rows is parts:
+            _rows(r, rows, 0x80, alignment, 31 * window // 128, spacing=26, stagger=1)
+        else:
+            _rows(r, rows, 0x80, alignment, x * window // 128, spacing=32 * window // 128)
+        yield name, r
 
 
 def raster_cases():
