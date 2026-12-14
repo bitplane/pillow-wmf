@@ -21,6 +21,7 @@ from pillow_wmf.emfplus.drawing import DrawDriverString, DrawString
 from pillow_wmf.emfplus.driver_strings import TextEngine, TextMode, contrast_alpha, font_scale, resolve
 from pillow_wmf.emfplus.glyphs import GlyphSource, compatible_advances, enlarged, grayscale, raster_em
 from pillow_wmf.emfplus.objects import Font
+from pillow_wmf.emfplus.system import SetTSGraphics
 from pillow_wmf.emfplus.validation import NO_OBJECT
 from pillow_wmf.font import ScaledWidths
 from pillow_wmf.mapping import ReferenceDevice
@@ -398,6 +399,32 @@ def test_contrast(fonts):
     assert contrast_alpha(8, 15, 12) == 75
     # GDI+ refuses a value above 12.
     assert TextMode(contrast=7).with_contrast(12) == TextMode(contrast=12) == TextMode(contrast=12).with_contrast(13)
+
+
+@pytest.mark.parametrize(
+    ("hint", "same"), [(TextRenderingHint.CLEAR_TYPE_GRID_FIT, 12), (TextRenderingHint.ANTIALIAS, 4)]
+)
+def test_terminal_graphics_set_the_hint_and_any_contrast(fonts, hint, same):
+    def image(*records):
+        writer = sheet()
+        font = writer.define(0, Font(30.0, 0, 0, FAMILY))
+        writer.add(*records, string("A", (9, 47), font, color=0x800000FF))
+        result, reasons = draw(writer, fonts)
+        assert reasons == []
+        return result
+
+    def terminal(contrast):
+        return SetTSGraphics(0, hint, 0, 0, (0, 0), contrast, 0, 0, (1, 0, 0, 1, 0, 0))
+
+    def usual(contrast):
+        return fixed.SetTextRenderingHint(hint=hint), fixed.SetTextContrast(contrast=contrast)
+
+    images = {contrast: image(*usual(contrast)) for contrast in (0, 4, 12)}
+    assert images == {contrast: image(terminal(contrast)) for contrast in images}
+    assert images[4] != images[12]
+    assert image(terminal(13)) == image(terminal(65535)) == images[same]
+    # A record for the contrast alone is still refused, and keeps this one.
+    assert image(terminal(13), fixed.SetTextContrast(contrast=13)) == images[same]
 
 
 def test_translucent_clear_type_is_mixed_by_the_contrast(fonts):

@@ -298,13 +298,19 @@ class Player:
         return {"clip": self.state.clip.set_region(region, record.combine, self.state.coordinates.matrix)}
 
     def terminal_graphics(self, record: system.SetTSGraphics) -> dict:
-        """Modes, and a matrix straight to pixels. The palette is for targets that have one."""
+        """Modes, and a matrix straight to pixels. The palette is for targets that have one.
+
+        GDI+ stores all values without the checks of the records for one mode.
+        """
         matrix = Matrix(*record.matrix)
+        # It also sets the interpolation mode, ``filter_type``, and the rendering origin, ``origin``,
+        # which go here when the state has them.
         return {
             "coordinates": replace(self.state.coordinates, pixel_offset=record.pixel_offset_mode, direct=matrix),
             "smoothing": record.smoothing_mode,
             "compositing": record.compositing_mode,
             "quality": record.compositing_quality,
+            "text": TextMode(record.text_rendering_hint, record.text_contrast),
         }
 
     def terminal_clip(self, record: system.SetTSClip) -> dict:
