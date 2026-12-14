@@ -11,9 +11,10 @@ from PIL import Image, ImageChops
 
 from pillow_wmf import FontCollection, FontFace
 from pillow_wmf.emfplus import Graphics, Writer, fixed, play
-from pillow_wmf.emfplus.constants import FontStyle, StringAlignment, StringTrimming, TextRenderingHint
+from pillow_wmf.emfplus.constants import FontStyle, HotkeyPrefix, StringAlignment, StringTrimming, TextRenderingHint
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString
+from pillow_wmf.emfplus.glyphs import CompatibleMeasures
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.shaped_glyphs import Features
 from pillow_wmf.emfplus.validation import NO_OBJECT
@@ -107,6 +108,32 @@ def test_hinted_lines_hardly_change_their_length(fonts):
 
 
 # Several lines
+
+
+def test_ink_is_measured_in_sixths_of_pixels(face):
+    """The A has its ink from 0.05 to 0.55 of the em, so that 9.7 pixels per em, which become 10, put it at 0.5 to 5.5."""
+    for linear, expected in (
+        ((1.0, 0.0, 0.0, 1.0), (0.05, 0.55)),
+        ((-1.0, 0.0, 0.0, 1.0), (0.05, 0.55)),
+        # Whole pixels down, and nearly halves go away from the glyph.
+        ((0.0, 1.0, -1.0, 0.0), (0.0, 0.6)),
+    ):
+        measures = CompatibleMeasures.create(face, 9.7, linear, embolden=False)
+        assert [value / 65536 for value in measures.ink(face.cmap[ord("A")])] == pytest.approx(expected, abs=1e-4)
+    # The size of text at a slant is not rounded, and only whole rows of samples count.
+    slanted = CompatibleMeasures.create(face, 12.0, (1.0, 0.0, 0.5, 1.0), embolden=False)
+    start, end = (value / 65536 for value in slanted.ink(face.cmap[ord("A")]))
+    assert start == pytest.approx(0.05, abs=0.06) and end == pytest.approx(0.55, abs=0.06)
+
+
+def test_hidden_ampersands_take_no_part_in_the_adjustment(fonts):
+    """At 6.6 pixels per em a B of 2.97 has 3, and five of them have to be as long as 14.85."""
+    for size in (5.6, 6.6, 7.8):
+        pictures = [
+            drawn(fonts, text, (0, 0, 60, 40), size, hint=FITTED, hotkey_prefix=prefix)
+            for text, prefix in (("BBBBB\nA", HotkeyPrefix.NONE), ("B&BB&BB\nA", HotkeyPrefix.HIDE))
+        ]
+        assert ImageChops.difference(*pictures).getbbox() is None
 
 
 def test_lines(fonts):

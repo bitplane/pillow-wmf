@@ -12,14 +12,15 @@ need its shaping engine, its bidirectional algorithm or a second font raises
 ``UnsupportedOperation``.
 """
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from functools import cached_property, reduce
+from functools import cached_property, lru_cache, reduce
 from itertools import accumulate, pairwise
 from math import floor, isfinite
 
 from ..font import FontFace
+from ..font_scaler import OBLIQUE
 from ..gdi import UnsupportedOperation
 from ..geometry import charge_painting
 from ..numeric import float32
@@ -32,14 +33,13 @@ from .constants import StringFormatFlag as Flag
 from .drawing import DrawString
 from .driver_strings import UPRIGHT, Layer, Text, TextEngine, TextMode, font_scale, resolve
 from .glyphs import (
+    CompatibleMeasures,
     Linear,
     Realization,
     Smoothing,
     compatible_advances,
-    compatible_shares,
     design_advance,
     font_box,
-    ink_box,
 )
 from .line_breaking import CONTROL, HIDDEN, SIMPLE, SUPPORTED, Line, Paragraphs, Tabs, runs
 from .objects import Font, StringFormat
@@ -164,7 +164,7 @@ class _Layout:
         scale = root(add(f32(matrix.m12 * matrix.m12), f32(matrix.m11 * matrix.m11)))
         limit = self.cell_height() * 32
         if realization.compatible:
-            measures = self._compatible_measures(realization)
+            measures = self._compatible_measures
         else:
             measures = self._design_measures()
         known: dict[int, tuple[int, int, int]] = {}
@@ -192,29 +192,39 @@ class _Layout:
         return least(glyphs, 0), least(reversed(glyphs), 2)
 
     def _design_measures(self) -> Callable[[int], tuple[int, int, int]]:
+        face, bold = self.face, self.text.bold
+
         def measures(index: int) -> tuple[int, int, int]:
-            width = design_advance(self.face, index, embolden=self.text.bold)
-            left, right = self.face.ink_spans.get(index, (0, 0))
-            return left, width, width - right
+            width = design_advance(self.face, index, embolden=bold)
+            if index not in face.ink_spans:
+                return 0, width, width
+            (left, right), (bottom, top) = face.ink_spans[index], face.ink_heights[index]
+            after = face.design_advances.get(index, 0) - right
+            if bold:
+                # Simulated bold leaves the bearings as they are, but makes glyphs higher.
+                wider = (face.units_per_em + 25) // 50
+                top, after = top + wider, after - (0 if width else wider)
+            if self.text.italic:
+                left, after = left + (bottom * OBLIQUE >> 16), after - (top * OBLIQUE >> 16)
+            return left, width, after
 
         return measures
 
-    def _compatible_measures(self, realization: Realization) -> Callable[[int], tuple[int, int, int]]:
-        """The same of glyphs that are drawn with whole pixels. GDI+ measures those pixels."""
-        source, units = realization.source, self.units
-        shares = compatible_shares(
+    @cached_property
+    def _compatible_measures(self) -> Callable[[int], tuple[int, int, int]]:
+        """The same of glyphs that are drawn with whole pixels."""
+        units = self.units
+        found = CompatibleMeasures.create(
             self.face, self.size, self._linear(self.text.turned), embolden=self.text.bold, natural=self.natural
         )
-        if shares is None:
+        if found is None:
             return self._design_measures()
-        em = abs(source.em[0]) or abs(source.em[1]) or 1
 
         def measures(index: int) -> tuple[int, int, int]:
-            width = shares(index)
-            left, right = (floor(value * WHOLE * WHOLE / em + 0.5) for value in ink_box(source, index))
+            width, (left, right) = found.advance(index), found.ink(index)
             return tuple(units * value + 0x8000 >> 16 for value in (left, width, width - right))
 
-        return measures
+        return lru_cache(None)(measures)
 
     def _linear(self, matrix: Matrix) -> Linear:
         """A matrix for font units as one for the em, in DirectWrite's order."""
@@ -800,9 +810,12 @@ class _Block(_Layout):
                 drawn: list[Drawn] = []
                 moved = short = 0
                 if run.script != CONTROL:
-                    glyphs, advances = self.glyphs[start:end], self.widths[start:end]
-                    cuts = [at - start for at in range(start + 1, end) if at in self.seams] if self.seams else []
-                    keys = [at + 1 - start for at in self.hotkeys if start <= at + 1 < end]
+                    kept = self._with_glyphs(start, end)
+                    glyphs, advances = ([values[at] for at in kept] for values in (self.glyphs, self.widths))
+                    # GDI+ cuts at the number of the character in the text, though it counts those of the run.
+                    cuts = [at for at in range(start + 1, end - start) if at in self.seams] if self.seams else []
+                    cuts = sorted({bisect_left(kept, start + at) for at in cuts} - {0})
+                    keys = [bisect_left(kept, at + 1) for at in self.hotkeys if start <= at + 1 < end]
                     drawn, moved, short, shift = self._glyph_run(placed, first, y, glyphs, advances, cuts, keys)
                     shifted = shifted or shift
                 if styles:
@@ -814,6 +827,15 @@ class _Block(_Layout):
             glyphs, advances = self.ellipsis
             keys = [at + 1 for at in self.hotkeys if at + 1 < len(glyphs)]
             yield from self._glyph_run(placed, placed.ellipsis, y, glyphs, advances, [], keys)[0]
+
+    def _with_glyphs(self, start: int, end: int) -> Sequence[int]:
+        """Characters without hidden ampersands, which have no glyph unless nothing else follows them in the run."""
+        text, last = self.characters, end
+        while last > start and text[last - 1] == HIDDEN:
+            last -= 1
+        if HIDDEN not in text[start:last]:
+            return range(start, end)
+        return [at for at in range(start, end) if at >= last or text[at] != HIDDEN]
 
     def _world(self, along: int, y: int) -> PointF:
         x, y = (y, along) if self.vertical else (along, y)

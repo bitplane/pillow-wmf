@@ -1380,8 +1380,16 @@ margin has room for one that is too long. Then blanks become wider or narrower, 
 most to double or half their width, and the rest goes between letters.
 `_Line._adjusted` and `_Block._adjust` do this with slightly different results. In
 a block each run of a script does it by itself, as do the parts between the ends
-of measurable ranges. Without grid fitting, and in monospaced fonts, glyphs keep
+of measurable ranges. GDI+ takes the number of a character in the whole text for
+its number in the run here, so that ends count only where the run begins the text
+or is long enough. Without grid fitting, and in monospaced fonts, glyphs keep
 the unrounded advances.
+
+Both ways ask how far the first and the last glyphs reach beyond their cells. With
+whole pixels DirectWrite measures this on the glyph's outline in sixths of a pixel
+across and in whole pixels down, also for unsmoothed text
+(`glyphs.CompatibleMeasures`). Otherwise the font's own bearings count, with those
+of a simulated italic moved by its lean.
 
 `line_breaking` breaks a block into lines. GDI+ has a class for each character and a
 table of the pairs between which a line can end. A line that has no such place
