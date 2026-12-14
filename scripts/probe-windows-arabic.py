@@ -1,12 +1,13 @@
-"""Measure how the language pack shapes and places Arabic in controlled marker faces.
+"""Measure how the language pack shapes and places Arabic in a controlled marker face.
 
-For each variant of ``arabic_font.py`` (OpenType forms, presentation forms
-only, nominal letters only), print the face GDI selects. Then, for each
+Print the face GDI selects for ``arabic_font.py``'s face. Then, for each
 run, read left to right and right to left (ETO_RTLREADING):
 
 * the ink ExtTextOutW draws from x = 40 on the baseline, as column runs
   ``x0-x1:bottom-top`` in device pixels (each glyph's bar has its own
   vertical span, so the span names the glyph);
+* the same with explicit advances (``dx``) of 30 + 2i pixels for the i-th
+  character;
 * GetTextExtentPoint32W;
 * Uniscribe's items, with each item's glyphs (by name), clusters, advances
   and offsets from ScriptShape and ScriptPlace.
@@ -21,13 +22,14 @@ import ctypes
 from ctypes import wintypes
 from pathlib import Path
 
-from arabic_font import GLYPHS, VARIANTS, font_bytes
+from arabic_font import FAMILY, GLYPHS, font_bytes
 from windows_wmf_render import bind, check, private_fonts, reference_surface
 
 WIDTH, HEIGHT, BASELINE, START = 480, 96, 70, 40
 NAMES = [".notdef", *GLYPHS]
-ALEF, BEH, LAM, HEH = "ا", "ب", "ل", "ه"
-TATWEEL, FATHA, ONE, TWO, COMMA = "ـ", "َ", "١", "٢", "،"
+ALEF, BEH, LAM, HEH = "\u0627", "\u0628", "\u0644", "\u0647"
+TATWEEL, FATHA, ONE, TWO, COMMA = "\u0640", "\u064e", "\u0661", "\u0662", "\u060c"
+ZWNJ, ZWJ = "\u200c", "\u200d"
 RUNS = (
     BEH,
     BEH * 2,
@@ -47,6 +49,14 @@ RUNS = (
     HEH + BEH + HEH,
     LAM + LAM + ALEF,
     HEH + HEH,
+    BEH + "1",
+    ALEF + FATHA,
+    LAM + FATHA + ALEF,
+    BEH + ZWJ,
+    BEH + ZWNJ + BEH,
+    ZWJ + BEH,
+    BEH + BEH + FATHA + BEH,
+    "1" + BEH,
 )
 ARABIC_CHARSET = 178
 
@@ -95,11 +105,9 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     output = parser.parse_args().output
     output.mkdir(parents=True, exist_ok=True)
-    paths = []
-    for variant in VARIANTS:
-        path = output / f"arabic-{variant}.ttf"
-        path.write_bytes(font_bytes(variant))
-        paths.append(path)
+    path = output / "arabic.ttf"
+    path.write_bytes(font_bytes())
+    paths = [path]
     usp = ctypes.WinDLL("usp10", use_last_error=True)
     ptr, integer, hresult = ctypes.c_void_p, ctypes.c_int, ctypes.c_long
     itemize = bind(usp, "ScriptItemize", hresult, ctypes.c_wchar_p, integer, integer, ptr, ptr, ptr, ptr)
@@ -107,7 +115,7 @@ def main():
     place = bind(usp, "ScriptPlace", hresult, ptr, ptr, ptr, integer, ptr, ptr, ptr, ptr, ptr)
     free_cache = bind(usp, "ScriptFreeCache", hresult, ptr)
     with private_fonts(paths):
-        for variant, family in VARIANTS.items():
+        for family in (FAMILY,):
             for charset in (1, ARABIC_CHARSET):
                 with reference_surface(WIDTH, HEIGHT) as (gdi, dc, bits):
                     create = bind(gdi, "CreateFontIndirectW", ptr, ctypes.POINTER(LogFont))
@@ -150,7 +158,7 @@ def main():
                     previous = select(dc, font)
                     selected = ctypes.create_unicode_buffer(64)
                     face(dc, 64, selected)
-                    print(f"[{variant} charset {charset}] face={selected.value!r}", flush=True)
+                    print(f"[charset {charset}] face={selected.value!r}", flush=True)
                     set_align(dc, 24)
                     set_mode(dc, 1)
                     for run in RUNS:
@@ -162,6 +170,12 @@ def main():
                             ctypes.memset(bits, 255, WIDTH * HEIGHT * 4)
                             check(text_out_w(dc, START, BASELINE, options, None, run, len(run), None), "ExtTextOutW")
                             print(f"  W options={options:#x} ink {ink(bits)}", flush=True)
+                            advances = (integer * len(run))(*(30 + 2 * i for i in range(len(run))))
+                            ctypes.memset(bits, 255, WIDTH * HEIGHT * 4)
+                            check(
+                                text_out_w(dc, START, BASELINE, options, None, run, len(run), advances), "ExtTextOutW"
+                            )
+                            print(f"  W dx options={options:#x} ink {ink(bits)}", flush=True)
                             if charset == ARABIC_CHARSET:
                                 try:
                                     data = run.encode("cp1256")
