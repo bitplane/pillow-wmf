@@ -2,8 +2,8 @@
 
 ``python scripts/font_edge_fixtures.py`` writes ``test/fonts/edges.fon``
 (raster strikes that mix scales, aspects and equal cells, and an OEM face
-whose glyphs show their byte codes) and ``test/fonts/vector.fon`` (two vector
-fonts of one face, and one without an average width). Their geometry is that
+whose glyphs show their byte codes) and ``test/fonts/vector.fon`` (vector
+fonts of one face) and ``test/fonts/narrow.fon`` (one without an average width). Their geometry is that
 of ``raster_font.py`` and ``vector_font.py``.
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 from emf_feature_fixtures import ext_text_a, ext_text_w
 from font_edge_cases import CODE_HEIGHT, code_font, strike
 from raster_font import FAMILY, STRIKES, fon_bytes
-from vector_font import DESCRIPTION, vector_fnt_bytes
+from vector_font import DESCRIPTION, LOADABLE, vector_fnt_bytes
 
 from pillow_wmf.emf import fixed, variable
 from pillow_wmf.emf.objects import LogFont
@@ -21,7 +21,7 @@ from pillow_wmf.emf.objects import LogFont
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 UNEVEN, ASPECT = "Pillow WMF Raster Uneven", "Pillow WMF Raster Aspect"
 EQUAL, OEM = "Pillow WMF Raster Equal", "Pillow WMF Raster OEM"
-SEVERAL, NARROW = "Pillow WMF Vector Several", "Pillow WMF Vector Narrow"
+SEVERAL, NARROW = "Pillow WMF Several", "Pillow WMF Vector Narrow"
 ETO_RTLREADING, ETO_PDY = 0x80, 0x2000
 TA_RIGHT, TA_CENTER = 2, 6
 
@@ -31,14 +31,16 @@ def font_modules():
     raster += [strike(ASPECT, *metrics, resolution=72, horizontal_resolution=96) for metrics in STRIKES]
     raster += [strike(EQUAL, 14, 12, 4), strike(EQUAL, 14, 11, 2), code_font(OEM, 255)]
     vector = [
-        vector_fnt_bytes(face=SEVERAL, unique=True, empty=b""),
-        vector_fnt_bytes(face=SEVERAL, special=False, empty=b"", wide=False),
+        vector_fnt_bytes(face=SEVERAL, **LOADABLE),
+        vector_fnt_bytes(face=SEVERAL, special=False, **LOADABLE),
         vector_fnt_bytes(face=SEVERAL, fixed=True),
-        vector_fnt_bytes(face=NARROW, average=0),
     ]
+    narrow = vector_fnt_bytes(face=NARROW, average=0, **LOADABLE)
     return {
         "edges.fon": fon_bytes(raster, module="Pillow WMF Edges"),
+        # GDI loads no module whose vector fonts have different names.
         "vector.fon": fon_bytes(vector, module=SEVERAL, description=DESCRIPTION % SEVERAL.encode()),
+        "narrow.fon": fon_bytes([narrow], module=NARROW, description=DESCRIPTION % NARROW.encode()),
     }
 
 

@@ -240,6 +240,11 @@ VARIANTS = {
 }
 
 
+# GDI refuses a proportional font whose glyph data is as small or repetitive as
+# these shapes make it; with this padding it loads.
+LOADABLE = VARIANTS["Pillow WMF Vector Padded"]
+
+
 def vector_modules():
     """Module file name -> bytes, one face each; native GDI is asked to load each separately."""
     modules = {}

@@ -29,7 +29,7 @@ from raster_font import (
     strike_glyphs,
     variant_modules,
 )
-from vector_font import DESCRIPTION, vector_fnt_bytes
+from vector_font import DESCRIPTION, LOADABLE, vector_fnt_bytes
 
 SIZE, SMALL = (640, 240), (200, 60)
 CODE_HEIGHT, CODE_ASCENT, CODE_WIDTH = 12, 10, 9
@@ -117,25 +117,26 @@ def modules():
         "pe-order.fon": pe_bytes(
             [strike("PWE PE Order", 14, 11, 2), strike("PWE PE Order", 14, 12, 4)], identifiers=(20, 10)
         ),
-        "pe-vector.fon": pe_bytes([vector_fnt_bytes(face="PWE PE Vector")]),
+        "pe-vector.fon": pe_bytes([vector_fnt_bytes(face="PWE PE Vector", **LOADABLE)]),
         "mixed.fon": fon_bytes(
-            [strike("PWE Mixed Raster", 14, 11, 2), vector_fnt_bytes(face="PWE Mixed Vector")], module="PWE Mixed"
+            [strike("PWE Mixed Raster", 14, 11, 2), vector_fnt_bytes(face="PWE Mixed Vector", **LOADABLE)],
+            module="PWE Mixed",
         ),
-        "vector.fon": vector("PWE Vector", vector_fnt_bytes(face="PWE Vector", unique=True, empty=b"")),
-        "vector-average.fon": vector("PWE Vector Average", vector_fnt_bytes(face="PWE Vector Average", average=0)),
+        "vector.fon": vector("PWE Vector", vector_fnt_bytes(face="PWE Vector", **LOADABLE)),
+        "vector-average.fon": vector(
+            "PWE Vector Average", vector_fnt_bytes(face="PWE Vector Average", average=0, **LOADABLE)
+        ),
     }
     for charset in CHARSETS:
         result[f"code-{charset}.fon"] = fon_bytes([code_font(f"PWE Code {charset}", charset)], module="PWE Code")
     for charset in (255, 128, 2):
         face = f"PWE Vector {charset}"
-        result[f"vector-{charset}.fon"] = vector(
-            face, vector_fnt_bytes(face=face, charset=charset, unique=True, empty=b"")
-        )
+        result[f"vector-{charset}.fon"] = vector(face, vector_fnt_bytes(face=face, charset=charset, **LOADABLE))
     for order in ("ab", "ba"):
         face = f"PWE Several {order.upper()}"
         fonts = {
-            "a": vector_fnt_bytes(face=face, unique=True, empty=b""),
-            "b": vector_fnt_bytes(face=face, special=False, empty=b"", wide=False),
+            "a": vector_fnt_bytes(face=face, **LOADABLE),
+            "b": vector_fnt_bytes(face=face, special=False, **LOADABLE),
         }
         fixed = vector_fnt_bytes(face=face, fixed=True)
         result[f"several-{order}.fon"] = vector(face, *(fonts[key] for key in order), fixed)
@@ -320,7 +321,7 @@ LINK_TEXT = "A|\u3042\uf041\uf0e9B"
 
 def link_modules():
     """The font modules of ``LINKS`` that ``test/fonts`` does not hold."""
-    vector = {"unique": True, "empty": b""}
+    vector = LOADABLE
     return {
         "link-raster.fon": fon_bytes([code_font("PWE Link Raster", first=0x20, last=0x7B)], module="PWE Link Raster"),
         "link-base.fon": fon_bytes(

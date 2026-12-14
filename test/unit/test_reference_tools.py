@@ -123,6 +123,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "symbols.ttf",
             "utf8.ttf",
             "edges.fon",
+            "narrow.fon",
             "raster.fon",
             "vector.fon",
         ]
