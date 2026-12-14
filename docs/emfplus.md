@@ -1558,16 +1558,19 @@ allowances for a whole file, and as many again for all its GDI records:
 | `max_bitmap_pixels` | The pixels of one image. A multiple of it bounds the work |
 
 Work is all that takes time besides those: decoding and filtering images,
-effects, the pixels of gradients, blending that has to go pixel by pixel, and the
-bitmaps for GDI. It is counted in units of about 10 nanoseconds, so that no
+effects, the pixels of gradients, blending that has to go pixel by pixel, the
+layout and the glyphs of text, and the bitmaps for GDI. It is counted in units of about 10 nanoseconds, so that no
 mix of features takes much longer than another. Each charge stands beside the
 code that it is for, as a constant whose name ends in `WORK`. The allowance is
 `limits.BITMAP_WORK_FACTOR` units for each of the `max_bitmap_pixels`, and
 `limits.CANVAS_WORK` more for each pixel of the picture. Change a charge together
 with the speed of its code, and not to let a file pass.
 
-Passing a limit raises `ResourceLimitError`, which is never an omission. A caller
-of `aliased` without a `GeometryBudget` gets a default one for each figure.
+Passing a limit raises `ResourceLimitError`, which is never an omission. If a file
+has too many records, objects or saved states it is a `PlaybackLimitError`, which
+is a `PlaybackError` as well. `render` also refuses a picture of more pixels than
+`max_painted_pixels`. A caller of `aliased` without a `GeometryBudget` gets a
+default one for each figure.
 
 ## Native references
 
