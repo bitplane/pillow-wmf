@@ -18,11 +18,11 @@ from ..geometry import charge_geometry_points, charge_painting
 from .brushes import PathGradientBrush
 from .constants import WrapMode
 from .encodings import Points
-from .gradients import Blend, Color, between, brush_matrix, light, nearest, pixel
+from .gradients import Blend, Color, between, brush_matrix, light, pixel
 from .outline import Outline, path_outline
 from .paths import Path
 from .scan import ceiling, flattened
-from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, divide, f32, root, sub
+from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, divide, f32, root, rounded, sub
 
 WHITE = 0xFFFFFFFF
 LONGEST = 2.0**31 - 128  # The length of a table is a 32-bit integer, and anything longer becomes 1.
@@ -191,7 +191,7 @@ class Ramp(dict):
     def entry(self, part: float) -> int:
         """Where a position is in the table. Those beyond the ends are at them."""
         part = 0.0 if part < 0 else part if part < 1 else 1.0
-        return nearest(f32(f32(self.size) * part))
+        return rounded(f32(f32(self.size) * part))
 
 
 class Side:
@@ -334,7 +334,7 @@ def _distance(start: PointF, along: PointF) -> float:
 
 
 def sixteenths(point: PointF) -> PointF:
-    return tuple(f32(f32(nearest(f32(value * 16))) * 0.0625) for value in point)
+    return tuple(f32(f32(rounded(f32(value * 16))) * 0.0625) for value in point)
 
 
 class OneColorPathGradient:

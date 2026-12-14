@@ -18,9 +18,9 @@ from typing import Protocol
 from ..geometry import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from .constants import WrapMode
-from .image_geometry import Rect, rounded
+from .image_geometry import Rect
 from .pixels import ROW_CACHE, TRANSPARENT_PIXEL, PixelSource
-from .single import Matrix, add, divide, f32, floor_int, sub, wrap_int
+from .single import Matrix, add, divide, f32, floor_int, rounded, sub, wrap_int
 
 ONE = 0x10000  # Positions are 16.16 fixed point.
 HALF = 0x8000

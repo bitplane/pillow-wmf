@@ -13,9 +13,8 @@ from math import floor, inf, nextafter
 
 from ..geometry import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
-from .image_geometry import rounded
 from .pixels import ROW_CACHE, PixelSource
-from .single import f32
+from .single import f32, rounded
 
 ONE = 0x10000
 

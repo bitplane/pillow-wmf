@@ -38,16 +38,7 @@ class UnreadableImage(FormatError):
 
 
 premultiplied = lru_cache(maxsize=65536)(compositing.premultiplied)
-
-
-@lru_cache(maxsize=65536)
-def _straight(pixel: bytes) -> bytes:
-    """One premultiplied pixel with its colour divided by its alpha, as GDI+ does with a table of factors."""
-    alpha = pixel[3]
-    if alpha in (0, OPAQUE):
-        return pixel
-    factor = (OPAQUE << 16) // alpha
-    return bytes(min(value * factor >> 16, OPAQUE) for value in pixel[:3]) + pixel[3:]
+unpremultiplied = lru_cache(maxsize=65536)(compositing.unpremultiplied)
 
 
 def premultiply(row: bytes) -> bytes:
@@ -170,7 +161,7 @@ STRAIGHT_ROWS: dict[int, Callable[[bytes, int], bytes]] = {
     PixelFormat.ARGB1555_16BPP: _high(lambda value: _pixel555(value)[:3] + (b"\xff" if value & 0x8000 else b"\0")),
     PixelFormat.ARGB_32BPP: lambda data, width: bytes(data[: 4 * width]),
     PixelFormat.PARGB_32BPP: lambda data, width: b"".join(
-        _straight(data[at : at + 4]) for at in range(0, 4 * width, 4)
+        unpremultiplied(data[at : at + 4]) for at in range(0, 4 * width, 4)
     ),
     PixelFormat.ARGB_64BPP: _wide(4, _straight64),
     PixelFormat.PARGB_64BPP: _wide(4, _straight64_premultiplied),

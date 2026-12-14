@@ -24,7 +24,7 @@ from .image_geometry import Rect, ceiling
 from .pixels import OPAQUE, REFERENCE_DPI, ROW_CACHE, PixelSource, StoredPixels, premultiply
 from .records import ENVELOPE_SIZE, Record, UnknownRecord, record_type
 from .red_eye import RedEyes
-from .single import add, divide, f32, floor_int
+from .single import add, divide, f32, floor_int, rounded
 from .validation import EFFECT_RANGES, effect_accepted
 
 # What a new effect does before it gets its parameters.
@@ -112,7 +112,7 @@ def _matrix_change(matrix: tuple[float, ...]) -> PixelChange:
         for (from_red, from_green, from_blue, from_alpha, _), offset in columns:
             value = add(f32(red * from_red), f32(green * from_green))
             value = add(add(value, f32(blue * from_blue)), f32(alpha * from_alpha))
-            result.append(tables.limited(tables.rounded(add(value, offset))))
+            result.append(tables.limited(rounded(add(value, offset))))
         return bytes(result)
 
     return change
@@ -187,8 +187,8 @@ def _hsl_change(effect: effects.HueSaturationLightness) -> PixelChange:
 
 
 def _tint_change(effect: effects.Tint) -> PixelChange:
-    amount = floor_int(add(f32(effect.amount * PERCENT), 0.5))
-    hue = floor_int(add(divide(effect.hue * 255, 360), 0.5)) & 255
+    amount = rounded(f32(effect.amount * PERCENT))
+    hue = rounded(divide(effect.hue * 255, 360)) & 255
     tint = _from_hsl(bytes((127, 255, hue, 0)))[:3]
     weights = 19, 183, 54  # Of blue, green and red in the brightness, which stays.
 

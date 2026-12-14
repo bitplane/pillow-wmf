@@ -84,6 +84,11 @@ def floor_int(value: float) -> int:
     return int(value // 1) if MIN_INT <= value < 2**31 else MIN_INT
 
 
+def rounded(value: float) -> int:
+    """The nearest integer, halves up. The sum is rounded down before its floor is taken."""
+    return floor_int(add(value, 0.5))
+
+
 def truncate_int(value: float) -> int:
     return int(value) if MIN_INT <= value < 2**31 else MIN_INT
 
