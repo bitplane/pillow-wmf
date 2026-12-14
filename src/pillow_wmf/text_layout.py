@@ -214,7 +214,7 @@ def layout_text(
     )
     if escapement % 900 and not advances:
         run_width = Fraction(total, 65536)
-    if device_run and not advances and horizontal != 2:
+    if device_run and not advances and horizontal == 6:
         # A non-uniform GM_ADVANCED scale centres by the device advance,
         # without logical rounding.
         run_width = Fraction(total // 65536)
@@ -462,6 +462,10 @@ def layout_text(
         # Spacing a raster run in 16.16 fixed point leaves a fraction that the
         # opaque cell rounds up.
         background_width = -(-total // 65536)
+    elif device_run:
+        # Under a non-uniform GM_ADVANCED scale the cell takes the rounded
+        # logical extent, in 28.4.
+        background_width = ceil(Fraction(rounded(rounded(Fraction(total, 65536) / scale) * scale * 16), 16))
     elif measured:
         # A recording DC bounds the run by its rounded logical extent.
         background_width = ceil(rounded(Fraction(total, 65536) / scale) * scale)

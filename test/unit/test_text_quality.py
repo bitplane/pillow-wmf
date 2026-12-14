@@ -1,14 +1,17 @@
 """Outline font-matching hints share the default smoothing policy."""
 
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
 from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
+from pillow_wmf.font import ScaledWidths
+from pillow_wmf.font_queries import REPLACEMENT, _replaced, answering
 from pillow_wmf.objects import EncodedText
-from pillow_wmf.stretched_font import REPLACEMENT, _replaced, reporting_stretch
+from pillow_wmf.text_layout import layout_text
 from pillow_wmf.text_transform import scan_outline
 from pillow_wmf.wmf.objects import Font
 
@@ -76,18 +79,73 @@ def test_grayscale_coverage_is_composited_not_thresholded():
 @pytest.mark.parametrize(
     ("em", "across", "widths"),
     [
-        # A asks whether it is stretched, C whether there are as many pixels per em across as down.
-        (12, 12, [4, 4, 6, 14]),
-        (12, 11.985, [4, 4, 6, 14]),  # Not in 1/65536 pixel to a font unit.
-        (13, 12.984, [12, 4, 6, 14]),
-        (16, 15.98, [13, 5, 7, 15]),
-        (13, 12.4, [12, 4, 4, 14]),
+        # C is longer with as many pixels per em across as down, D by the rasterizer's version less 30.
+        (12, 12, [4, 4, 6, 16]),
+        (12, 11.985, [4, 4, 6, 16]),  # The same in 1/65536 pixel to a font unit.
+        (13, 13, [4, 4, 6, 16]),
+        (13, 12.984, [4, 4, 4, 4]),
+        (16, 15.98, [5, 5, 5, 5]),
+        (13, 19.5, [6, 6, 6, 6]),
     ],
 )
-def test_instructions_learn_that_glyphs_are_stretched(em, across, widths):
+def test_instructions_decide_on_widths_only_if_scales_are_equal(em, across, widths):
     face = FontFace.from_path(ROOT / "test/fonts/state.ttf")
-    font = face.at_size(em, width=across)
-    assert [font.glyph(character, 1000).advance for character in "ABCD"] == widths
+    for quality in (0, 3, 4, 5):
+        font = face.at_size(em, width=across, quality=quality)
+        assert [font.glyph(character, 1000).advance for character in "ABCD"] == widths
+
+
+def test_instructions_learn_that_glyphs_are_stretched():
+    """What the instructions make of the scales, for which GDI does not ask them."""
+    face = FontFace.from_path(ROOT / "test/fonts/state.ttf")
+    for across, widths in ((None, [4, 4, 6, 16]), (12.984, [12, 4, 6, 16])):
+        font = replace(face.at_size(13, width=across), scaled_widths=None, _glyphs={})
+        assert [font.glyph(character, 1000).advance for character in "ABCD"] == widths
+
+
+def test_tables_decide_on_widths_before_instructions():
+    face = FontFace.from_path(ROOT / "test/fonts/state.ttf")
+    a, b = (face.cmap[ord(character)] for character in "AC")
+    # Without instructions C has 4 pixels at 13 pixels per em, and with them 6.
+    for tables, across, expected in (
+        (ScaledWidths(False, True, {}, {}), None, [4, 6]),
+        (ScaledWidths(False, False, {}, {}), None, [4, 4]),  # ``head`` says that instructions do not matter.
+        (ScaledWidths(False, True, {b: 13}, {}), None, [4, 4]),
+        (ScaledWidths(False, True, {b: 14}, {}), None, [4, 6]),
+        (ScaledWidths(False, True, {b: 13}, {13: {a: 9, b: 8}}), None, [9, 8]),
+        (ScaledWidths(False, True, {b: 14}, {13: {a: 9, b: 8}}), 12.984, [4, 4]),
+        (ScaledWidths(False, True, {b: 14}, {12: {a: 9, b: 8}}), None, [4, 6]),
+    ):
+        font = replace(face.at_size(13, width=across), scaled_widths=tables, _glyphs={})
+        assert [font.glyph_index(index, 1000).advance for index in (a, b)] == expected
+
+
+def test_fonts_with_a_vdmx_table_make_nearly_equal_scales_equal():
+    face = FontFace.from_path(ROOT / "test/fonts/state.ttf")
+    assert face.average_width == 640 and face._scales(13, 12.984)[0] != face._scales(13, 12.984)[1]
+    face.rounds_scales = True
+    whole = face._scales(13, None)
+    assert face._scales(13, 12.984) == whole and face._scales(13.2, 13.1) == whole
+    # From half a pixel for the average character, scales keep their proportion.
+    across, down = face._scales(13, 16)
+    assert down == whole[1] and across == face._per_unit(16)
+    across, down = face._scales(12.8, 16)
+    assert down == whole[1] and abs(across / down - 16 / 12.8) < 1e-2
+
+
+@pytest.mark.parametrize(
+    ("scale", "position", "cell"),
+    [
+        (Fraction(3, 2), Fraction(57, 2), 8),  # 4 2/3 units become 5, of 7 1/2 pixels
+        (Fraction(7021, 10000), 21 + Fraction(7021, 1000), 7),  # 10 units of 7.021 pixels: 7 in 28.4
+    ],
+)
+def test_text_under_unequal_scales_ends_on_a_logical_unit(scale, position, cell):
+    font = FontFace.from_path(ROOT / "test/fonts/state.ttf").at_size(11.25, width=22.5)
+    layout = layout_text(font, b"A", 21, 0, 1, (), opaque=True, max_pixels=1000, scale=scale, device_run=True)
+    assert font.glyph("A", 1000).advance == 7 and layout.position[0] == position
+    xs = [x for x, _ in layout.background]
+    assert (min(xs), max(xs)) == (21, 21 + cell)
 
 
 def test_state_font_is_reproducible(load_script):
@@ -110,7 +168,7 @@ def test_numbers_like_getinfo_stay_in_programs():
     program = b"".join(part + b"\x88" for part in parts)
     assert _replaced(program) == b"".join(part + bytes([REPLACEMENT]) for part in parts)
     assert _replaced(b"\x40") == b"\x40"
-    assert reporting_stretch((ROOT / "test/fonts/layout.ttf").read_bytes()) is None
+    assert answering((ROOT / "test/fonts/layout.ttf").read_bytes(), stretched=True) is None
 
 
 @pytest.mark.parametrize("em", [11, 13, 16])
