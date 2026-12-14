@@ -90,13 +90,20 @@ def font_bytes():
     return stream.getvalue()
 
 
-def _recorder(charset=0, height=-24, family=FAMILY, weight=400):
+def _recorder(charset=0, height=-24, family=FAMILY, weight=400, italic=0):
     r = Recorder()
     r.set_background_mode(1)
     r.set_background_color(0x99CCFF)
     r.select_object(
         r.create_font(
-            Font(face_name=family.encode().ljust(32, b"\0"), charset=charset, height=height, weight=weight, quality=3)
+            Font(
+                face_name=family.encode().ljust(32, b"\0"),
+                charset=charset,
+                height=height,
+                weight=weight,
+                italic=italic,
+                quality=3,
+            )
         )
     )
     return r
@@ -204,25 +211,32 @@ def cases():
 def raster_cases():
     """The neutral runs in the raster face's 14 pixel strike, whose glyphs are A, B, ``|``, the space and a box."""
     natural = tuple((text, ()) for text, _ in NEUTRALS)
-    for name, rows, options, alignment, layout, weight in (
-        ("reading-raster-natural", natural, 0x80, 24, 0, 400),
-        ("reading-raster-dx", NEUTRALS, 0x80, 24, 0, 400),
-        ("reading-raster-dx-right", NEUTRALS, 0x80, 26, 0, 400),
-        ("reading-raster-natural-centre", natural, 0x80, 30, 0, 400),
-        ("reading-raster-update-right", NEUTRALS, 0x80, 27, 0, 400),
-        ("reading-raster-update-left", natural, 0x80, 25, 0, 400),
-        ("reading-raster-mirrored-dx-centre", NEUTRALS, 0, 30, 1, 400),
-        ("reading-raster-mirrored-natural", natural, 0, 24, 1, 400),
-        ("reading-raster-bold-natural", natural, 0x80, 24, 0, 700),
-        ("reading-raster-scaled-dx-centre", NEUTRALS, 0x80, 30, 2, 400),
-        ("reading-raster-scaled-natural", natural, 0x80, 24, 2, 400),
-        ("reading-raster-scaled-bold-natural", natural, 0x80, 24, 2, 700),
-        ("reading-raster-scaled-lone", LONE, 0x80, 24, 2, 400),
-        ("reading-raster-fifths-natural", natural, 0x80, 24, 3, 400),
-        ("reading-raster-scaled-natural-centre", natural, 0x80, 30, 2, 400),
-        ("reading-raster-fifths-natural-right", natural, 0x80, 26, 3, 400),
+    for name, rows, options, alignment, layout, weight, italic in (
+        ("reading-raster-natural", natural, 0x80, 24, 0, 400, 0),
+        ("reading-raster-dx", NEUTRALS, 0x80, 24, 0, 400, 0),
+        ("reading-raster-dx-right", NEUTRALS, 0x80, 26, 0, 400, 0),
+        ("reading-raster-natural-centre", natural, 0x80, 30, 0, 400, 0),
+        ("reading-raster-update-right", NEUTRALS, 0x80, 27, 0, 400, 0),
+        ("reading-raster-update-left", natural, 0x80, 25, 0, 400, 0),
+        ("reading-raster-mirrored-dx-centre", NEUTRALS, 0, 30, 1, 400, 0),
+        ("reading-raster-mirrored-natural", natural, 0, 24, 1, 400, 0),
+        ("reading-raster-bold-natural", natural, 0x80, 24, 0, 700, 0),
+        ("reading-raster-scaled-dx-centre", NEUTRALS, 0x80, 30, 2, 400, 0),
+        ("reading-raster-scaled-natural", natural, 0x80, 24, 2, 400, 0),
+        ("reading-raster-scaled-bold-natural", natural, 0x80, 24, 2, 700, 0),
+        ("reading-raster-scaled-lone", LONE, 0x80, 24, 2, 400, 0),
+        ("reading-raster-fifths-natural", natural, 0x80, 24, 3, 400, 0),
+        ("reading-raster-scaled-natural-centre", natural, 0x80, 30, 2, 400, 0),
+        ("reading-raster-fifths-natural-right", natural, 0x80, 26, 3, 400, 0),
+        ("reading-raster-italic-natural", natural, 0x80, 24, 0, 400, 1),
+        ("reading-raster-italic-dx", NEUTRALS, 0x80, 24, 0, 400, 1),
+        ("reading-raster-italic-natural-centre", natural, 0x80, 30, 0, 400, 1),
+        ("reading-raster-scaled-italic-natural", natural, 0x80, 24, 2, 400, 1),
+        ("reading-raster-scaled-bold-italic-natural", natural, 0x80, 24, 2, 700, 1),
+        ("reading-raster-scaled-italic-lone", LONE, 0x80, 24, 2, 400, 1),
+        ("reading-raster-fifths-italic-natural-right", natural, 0x80, 26, 3, 400, 1),
     ):
-        r = _recorder(height=14, family=RASTER_FAMILY, weight=weight)
+        r = _recorder(height=14, family=RASTER_FAMILY, weight=weight, italic=italic)
         x = 100 if alignment & 6 == 2 else 64 if alignment & 6 == 6 else 20
         if layout in (2, 3):
             # A page scaled by two thirds, or by four fifths.
