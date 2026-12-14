@@ -20,11 +20,12 @@ RED = 0xFFFF0000  # ARGB, as everywhere in EMF+.
 COLORREF_BLUE = 0xFF0000  # GDI's 0xBBGGRR.
 
 
-def picture(writer, extent=128):
-    """The finished file, with a frame that GDI+ measures as ``extent`` pixels."""
-    far = extent - 1
-    frame = (0, 0, far * FRAME_UNITS_PER_PIXEL, far * FRAME_UNITS_PER_PIXEL)
-    return writer.metafile(bounds=(0, 0, far, far), frame=frame, device=DEVICE)
+def picture(writer, extent=128, origin=(0, 0)):
+    """The finished file, with a frame that GDI+ measures as ``extent`` pixels from ``origin``."""
+    left, top = origin
+    bounds = left, top, left + extent - 1, top + extent - 1
+    frame = tuple(edge * FRAME_UNITS_PER_PIXEL for edge in bounds)
+    return writer.metafile(bounds=bounds, frame=frame, device=DEVICE)
 
 
 def solid_rect(*, dual=False):

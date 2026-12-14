@@ -206,6 +206,22 @@ def test_half_pixel_offset(mode):
     assert box(drawn(page, change, fixed.ScaleWorldTransform(2.0, 2.0), square(0.55, 0.55, 1.0))) == (4, 4, 12, 12)
 
 
+def test_half_pixel_offset_makes_smooth_shapes_sharp():
+    """It cancels the shift of the samples, so whole coordinates are the edges of pixels."""
+    smooth = fixed.SetAntiAliasMode(anti_alias=True, mode=SmoothingMode.ANTI_ALIAS_8X8)
+    image = drawn(smooth, fixed.SetPixelOffsetMode(mode=HALF), square(4.0, 4.0))
+    assert box(image) == (4, 4, 6, 6) and len(image.getcolors()) == 2
+    assert len(drawn(smooth, square(4.0, 4.0)).getcolors()) > 2
+
+
+def test_a_container_turns_anti_aliasing_off():
+    smooth = fixed.SetAntiAliasMode(anti_alias=True, mode=SmoothingMode.ANTI_ALIAS_8X4)
+    begin, end = fixed.BeginContainerNoParams(0), fixed.EndContainer(0)
+    ellipse = FillEllipse(0xFFFF0000, (4.0, 4.0, 16.0, 12.0), color_brush=True)
+    assert len(drawn(smooth, begin, ellipse).getcolors()) == 2
+    assert len(drawn(smooth, begin, end, ellipse).getcolors()) > 2
+
+
 @pytest.mark.parametrize("mode", [0, 1, 3, 5, 200])
 def test_other_pixel_offsets(mode):
     assert Coordinates(pixel_offset=mode).matrix == IDENTITY

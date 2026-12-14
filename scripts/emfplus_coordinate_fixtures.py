@@ -1,0 +1,551 @@
+"""EMF+ fixtures for coordinates: pages, world transforms, containers, saved states and pixel offsets.
+
+Every cell of a sheet asks one question. The shapes are lopsided, so that a
+wrong turn or reflection shows, and their coordinates have fractions that a
+shift by a small part of a pixel carries over an edge. Most sheets also exist
+with anti-aliasing, which shows such a shift everywhere.
+"""
+
+from math import cos, inf, nan, sin
+
+from emfplus_antialias_fixtures import EIGHT_ROWS, FOUR_ROWS, smooth
+from emfplus_fixtures import picture
+from emfplus_shape_fixtures import (
+    BEZIER,
+    BLACK,
+    BLUE,
+    BRUSH,
+    CLOSE,
+    GREEN,
+    HALF_BLUE,
+    HALF_RED,
+    LINE,
+    RED,
+    START,
+    Sheet,
+    star,
+)
+
+from pillow_wmf.emfplus import Points
+from pillow_wmf.emfplus.brushes import SolidBrush
+from pillow_wmf.emfplus.constants import (
+    DashCap,
+    LineCap,
+    LineJoin,
+    LineStyle,
+    PenAlignment,
+    PixelOffsetMode,
+    UnitType,
+)
+from pillow_wmf.emfplus.drawing import (
+    DrawArc,
+    DrawBeziers,
+    DrawClosedCurve,
+    DrawCurve,
+    DrawEllipse,
+    DrawLines,
+    DrawPie,
+    DrawRects,
+    FillClosedCurve,
+    FillEllipse,
+    FillPie,
+    FillPolygon,
+    FillRects,
+)
+from pillow_wmf.emfplus.fixed import (
+    BeginContainer,
+    BeginContainerNoParams,
+    EndContainer,
+    MultiplyWorldTransform,
+    ResetWorldTransform,
+    Restore,
+    RotateWorldTransform,
+    Save,
+    ScaleWorldTransform,
+    SetPageTransform,
+    SetPixelOffsetMode,
+    SetWorldTransform,
+    StrokeFillPath,
+    TranslateWorldTransform,
+)
+
+UNITS = UnitType.DISPLAY, UnitType.PIXEL, UnitType.POINT, UnitType.INCH, UnitType.DOCUMENT, UnitType.MILLIMETER
+HALF = SetPixelOffsetMode(mode=PixelOffsetMode.HALF)
+CELL = 15  # The saved state that every cell restores. Cells themselves use other indexes.
+SKEWED = (1.1, 0.3, -0.2, 0.9, 1.3, -0.6)
+TURNS = {
+    "rotated": (cos(0.6), sin(0.6), -sin(0.6), cos(0.6)),
+    "sheared": (1.0, 0.25, -0.6, 0.8),
+    "mirrored": (-1.05, 0.0, 0.0, 0.95),
+    "exchanged": (0.0, 1.0, 0.9, 0.0),
+}
+
+
+def pixels(unit, scale, dpi, display):
+    """About how many pixels there are to a page unit."""
+    if unit == UnitType.PIXEL:
+        return scale, scale
+    if unit == UnitType.DISPLAY and display:
+        return 1.0, 1.0
+    per_inch = {UnitType.POINT: 72, UnitType.INCH: 1, UnitType.DOCUMENT: 300, UnitType.MILLIMETER: 25.4}.get(unit, 100)
+    return tuple(scale * value / per_inch for value in dpi)
+
+
+class Cells(Sheet):
+    """A sheet whose cells have a state of their own, with anti-aliasing in a ``mode`` if there is one."""
+
+    def __init__(self, columns, rows, *, mode=None, **options):
+        super().__init__(columns, rows, **options)
+        self.mode = mode
+        if mode is not None:
+            self.add(smooth(mode))
+
+    def add(self, *records):
+        for record in records:
+            super().add(record)
+            # A container starts without anti-aliasing.
+            if self.mode is not None and isinstance(record, BeginContainer | BeginContainerNoParams):
+                super().add(smooth(self.mode))
+
+    def cell(self, *records):
+        """Records that leave the state as it was, even if they leave containers open."""
+        self.add(Save(CELL), *records, Restore(CELL))
+
+    def flag(self, color=HALF_RED, size=1.0, by=(1.0, 1.0), line=BLACK):
+        """A filled corner and a thin line, about 10 pixels wide with the origin inside, as records."""
+
+        def placed(points):
+            return Points.floats([(x * size / by[0], y * size / by[1]) for x, y in points])
+
+        corner = [(-4.3, -4.2), (5.2, -3.6), (4.8, -0.7), (-0.9, -1.2), (-1.4, 4.7), (-4.6, 4.3)]
+        thin = self.pen(0.0, line)
+        return (
+            FillPolygon(color, placed(corner), color_brush=True),
+            DrawLines(placed([(-0.2, 4.1), (1.3, 1.2), (5.1, 4.4)]), pen=thin),
+        )
+
+
+def page_units(sheet, *, dpi=(96, 96), display=True):
+    """Units across and scales down, with pens in the world and in their own units."""
+    for x, y, unit, scale in sheet.cells(UNITS, (1.0, 0.4, 3.3)):
+        across, down = pixels(unit, scale, dpi, display)
+        page = SetPageTransform(scale, unit=unit)
+
+        def at(*points, across=across, down=down, x=x, y=y):
+            return [((x + u) / across, (y + v) / down) for u, v in points]
+
+        def box(u, v, width, height, across=across, down=down, x=x, y=y):
+            return (x + u) / across, (y + v) / down, width / across, height / down
+
+        pens = [
+            sheet.pen(2.4 / across, HALF_BLUE),
+            sheet.pen(2.2, HALF_RED, unit=UnitType.PIXEL),
+            sheet.pen(1.0, BLACK, unit=UnitType.POINT),  # One pixel wide at 96 dpi, but not at 120.
+            sheet.pen(0.3, GREEN, unit=UnitType.MILLIMETER),
+        ]
+        sheet.cell(
+            page,
+            FillRects(HALF_RED, (box(1.3, 1.6, 6.4, 5.9), box(5.2, 4.1, 5.5, 6.7)), color_brush=True),
+            FillEllipse(HALF_BLUE, box(11.4, 1.2, 8.3, 9.7), color_brush=True),
+            DrawEllipse(box(2.7, 13.3, 8.1, 6.6), pen=pens[0]),
+            DrawRects((box(13.2, 13.6, 5.7, 4.2),), pen=pens[1]),
+            DrawRects((box(2.1, 23.2, 7.2, 5.4),), pen=pens[2]),
+            DrawLines(Points.floats(at((11.8, 22.4), (18.9, 25.1), (12.6, 29.3))), pen=pens[3]),
+            # The translation is in page units, and the scale applies to pens as well.
+            TranslateWorldTransform(*at((10.0, 36.0))[0]),
+            *sheet.flag(GREEN, by=(across, down)),
+        )
+
+
+def world_records(sheet):
+    """Each record before and after the transform there is, for several of them."""
+    other = (0.8, -0.35, 0.3, 1.15, 0.7, 1.9)
+    records = [
+        change
+        for append in (False, True)
+        for change in (
+            TranslateWorldTransform(2.3, -1.7, append=append),
+            ScaleWorldTransform(1.25, -0.8, append=append),
+            RotateWorldTransform(25.0, append=append),
+            MultiplyWorldTransform(other, append=append),
+        )
+    ]
+    starts = [
+        (),
+        (SetWorldTransform(SKEWED),),
+        (RotateWorldTransform(90.0),),
+        (ScaleWorldTransform(-0.9, 1.1), TranslateWorldTransform(0.7, 0.3)),
+        (SetPageTransform(0.8, unit=UnitType.PIXEL), RotateWorldTransform(-40.0)),
+        (HALF, TranslateWorldTransform(0.0, 0.0), SetWorldTransform(SKEWED)),
+        (SetWorldTransform(SKEWED), ResetWorldTransform()),
+        (RotateWorldTransform(200.0), MultiplyWorldTransform(SKEWED, append=True), ScaleWorldTransform(0.9, 0.9)),
+    ]
+    for x, y, change, start in sheet.cells(records, starts):
+        scale = 0.8 if start and isinstance(start[0], SetPageTransform) else 1.0
+        place = TranslateWorldTransform((x + 8.2) / scale, (y + 7.9) / scale, append=True)
+        sheet.cell(*start, change, place, *sheet.flag())
+
+
+def rotations(sheet):
+    """Quarter turns, whose sine and cosine are not exact, and others. Rectangles stay upright only for some."""
+    angles = [0, 90, 180, 270, 360, -90, 45, -45, 30, 89.9, 0.01, 450, 720, -1234.5, 1e5, 3e9]
+    pens = sheet.pen(1.0, BLACK), sheet.pen(2.6, HALF_BLUE)
+    for x, y, column, row in sheet.cells(range(4), range(4)):
+        angle = float(angles[column + 4 * row])
+        sheet.cell(
+            TranslateWorldTransform(x + 16.0, y + 16.0),
+            RotateWorldTransform(angle),
+            FillRects(HALF_RED, ((-12, -9, 10, 6), (-6, -5, 9, 5)), compressed=True, color_brush=True),
+            FillRects(GREEN, ((3.3, -9.7, 5.4, 4.6),), color_brush=True),
+            DrawRects(((-11, 3, 9, 5),), pen=pens[0], compressed=True),
+            DrawRects(((1.2, 2.3, 8.6, 6.1),), pen=pens[1]),
+        )
+
+
+def turned_shapes(sheet):
+    """Every shape record under a general matrix, with opaque thin pens and translucent wide ones."""
+    corners = [(-5.2, -4.7), (4.6, -5.3), (5.4, 2.1), (-0.6, 5.2)]
+    figures = [(-5, -5), (1, -5), (1, 1), (-5, 1), (-2, 4), (2, -3), (6, 7), (5, -4)]
+    types = (START, LINE, LINE, LINE | CLOSE, START, BEZIER, BEZIER, BEZIER)
+    brush = sheet.define(BRUSH, SolidBrush(HALF_RED))
+    path = sheet.path(figures, types)
+    points = Points.floats(corners)
+    box = (-5.8, -4.3, 11.2, 8.9)
+
+    def drawn(kind, pen):
+        return (
+            (
+                FillRects(HALF_RED, ((-5.2, -5.1, 7.3, 6.2), (-1.4, -1.3, 6.1, 6.6)), color_brush=True),
+                DrawRects(((-5.6, -3.2, 10.4, 7.1),), pen=pen),
+            ),
+            (FillPolygon(HALF_RED, points, color_brush=True), DrawLines(points, pen=pen, closed=True)),
+            (FillEllipse(HALF_RED, box, color_brush=True), DrawEllipse(box, pen=pen)),
+            (FillPie(HALF_RED, 20.0, 235.0, box, color_brush=True), DrawPie(20.0, 235.0, box, pen=pen)),
+            (
+                FillClosedCurve(HALF_RED, 0.6, Points.floats(star(0, 0, 6)), color_brush=True),
+                DrawClosedCurve(0.5, points, pen=pen),
+            ),
+            (DrawCurve(0.5, 0, 3, points, pen=pen), DrawBeziers(points, pen=pen)),
+            (DrawArc(-30.0, 250.0, box, pen=pen), DrawArc(40.0, 80.0, (-3.1, -6.2, 6.4, 5.3), pen=pen)),
+            (StrokeFillPath(pen, brush, 0xFFFFFFFF, path=path),),
+        )[kind]
+
+    styles = [(matrix, pen) for matrix in TURNS.values() for pen in ((1.0, BLACK), (2.3, HALF_BLUE))]
+    pens = {style: sheet.pen(*style[1]) for style in styles[:2]}
+    pens = {pen: pens[matrix, pen] for matrix, pen in pens}
+    for x, y, kind, (matrix, pen) in sheet.cells(range(8), styles):
+        sheet.cell(SetWorldTransform((*matrix, x + 8.1, y + 7.8)), *drawn(kind, pens[pen]))
+
+
+def turned_pens(sheet):
+    """Joins, caps, dashes and the other features of pens under the same matrices."""
+    rows = [
+        {"width": 3.2, "join": LineJoin.MITER},
+        {"width": 3.2, "join": LineJoin.ROUND, "start_cap": LineCap.ROUND, "end_cap": LineCap.TRIANGLE},
+        {"width": 2.4, "line_style": LineStyle.DASH_DOT, "dash_cap": DashCap.ROUND, "end_cap": LineCap.ARROW_ANCHOR},
+        {"width": 5.0, "compound": (0.0, 0.3, 0.6, 1.0), "join": LineJoin.BEVEL, "end_cap": LineCap.SQUARE},
+        {"width": 2.1, "alignment": PenAlignment.INSET, "join": LineJoin.MITER},
+        {"width": 1.0, "line_style": LineStyle.CUSTOM, "dash_pattern": (3.0, 2.0), "color": BLACK},
+        {"width": 2.6, "unit": UnitType.PIXEL, "line_style": LineStyle.DOT, "start_cap": LineCap.ROUND_ANCHOR},
+        {"width": 2.0, "transform": (1.0, 0.0, 0.4, 2.0, 0.0, 0.0)},
+    ]
+    line = [(2.3, 3.1), (12.6, 2.2), (5.4, 12.3), (13.2, 12.9)]
+    for x, y, matrix, style in sheet.cells(TURNS.values(), rows):
+        pen = sheet.pen(**{"color": HALF_BLUE, **style})
+        middle = [(u - 7.5, v - 7.5) for u, v in line]
+        sheet.add(SetWorldTransform((*matrix, x + 8.3, y + 7.9)))
+        sheet.lines(middle, pen)
+        sheet.add(SetWorldTransform((*matrix, x + 23.7, y + 8.2)))
+        sheet.lines([(-4.2, -4.6), (4.9, -3.7), (3.1, 4.8)], pen, closed=True)
+
+
+def containers(sheet, *, dpi=(96, 96), display=True):
+    """Containers with and without rectangles, in every unit and nested."""
+
+    def fitting(unit, destination=(4.0, 4.0, 22.0, 18.0), size=40.0):
+        across, down = pixels(unit, 1.0, dpi, display)
+        source = -3.0 / across, 2.0 / down, size / across, size / down
+        return BeginContainer(destination, source, 1, unit=unit)
+
+    inner = [
+        record
+        for shift in ((10.5, 12.2), (23.4, 27.1))
+        for record in (TranslateWorldTransform(*shift), *sheet.flag(), ResetWorldTransform())
+    ]
+    bar = FillRects(GREEN, ((1.0, 25.4, 12.0, 2.2),), color_brush=True)
+    twice = BeginContainer((0.0, 0.0, 30.0, 30.0), (0.0, 0.0, 15.0, 15.0), 1, unit=UnitType.PIXEL)
+
+    def small(scale):
+        return ScaleWorldTransform(scale, scale), *(item for item in inner if not isinstance(item, ResetWorldTransform))
+
+    cells = [
+        *((fitting(unit), *inner, EndContainer(1), bar) for unit in UNITS),
+        # Neither is a unit. GDI+ takes 100 to the inch then.
+        *((fitting(unit), *inner, EndContainer(1), bar) for unit in (0, 9)),
+        (RotateWorldTransform(12.0), BeginContainerNoParams(1), ScaleWorldTransform(0.8, 0.8), *inner, EndContainer(1)),
+        # The page of the container is one of pixels again.
+        (
+            SetPageTransform(0.25, unit=UnitType.MILLIMETER),
+            TranslateWorldTransform(4.0, 2.0),
+            BeginContainerNoParams(1),
+            *inner[:3],
+            SetPageTransform(8.0, unit=UnitType.POINT),
+            FillRects(HALF_BLUE, ((0.6, 1.4, 0.9, 1.1),), color_brush=True),
+            EndContainer(1),
+            FillRects(GREEN, ((6.0, 20.0, 15.0, 3.0),), color_brush=True),
+        ),
+        # An offset of half a pixel outside stays, and one inside grows with the container.
+        (HALF, twice, *small(0.35), EndContainer(1), bar),
+        (twice, HALF, *small(0.35), EndContainer(1), bar),
+        (HALF, BeginContainerNoParams(1), HALF, *small(0.6), EndContainer(1), bar),
+        # Without an area there is no container, and nothing to end.
+        (
+            TranslateWorldTransform(3.0, 2.0),
+            BeginContainer((0.0, 0.0, 9.0, 9.0), (1.0, 1.0, 0.0, 5.0), 1, unit=UnitType.PIXEL),
+            ScaleWorldTransform(0.7, 0.7),
+            *inner[:3],
+            TranslateWorldTransform(20.0, 24.0),
+            EndContainer(1),
+            *sheet.flag(HALF_BLUE),
+        ),
+        # Mirrored by its rectangles, within another one.
+        (
+            fitting(UnitType.PIXEL, (28.0, 2.0, -24.0, 27.0), 32.0),
+            RotateWorldTransform(8.0),
+            BeginContainer((2.0, 3.0, 24.0, 20.0), (0.0, 0.0, 30.0, 30.0), 2, unit=UnitType.PIXEL),
+            *inner,
+            EndContainer(1),  # Also ends the inner one.
+            bar,
+        ),
+        (SetWorldTransform(SKEWED), fitting(UnitType.POINT), SetWorldTransform(SKEWED), *inner, EndContainer(1), bar),
+    ]
+    across, down = pixels(UnitType.DISPLAY, 1.0, dpi, display)
+    for x, y, column, row in sheet.cells(range(sheet.columns), range(sheet.rows)):
+        # A container gives the cell its own origin, with a page of pixels.
+        sheet.cell(
+            SetPageTransform(1.0, unit=UnitType.PIXEL),
+            BeginContainer((x, y, 32.0, 32.0), (0.0, 0.0, 32.0 / across, 32.0 / down), 3, unit=UnitType.DISPLAY),
+            SetPageTransform(1.0, unit=UnitType.PIXEL),
+            *cells[column + sheet.columns * row],
+        )
+
+
+def saved_states(sheet):
+    """What an index stands for. Every square shows how far the transform has moved by then."""
+    colors = RED, GREEN, BLUE, HALF_RED, HALF_BLUE, BLACK
+
+    def shown(index):
+        return FillRects(colors[index], ((1.2, 1.3 + 2 * index, 3.4, 2.1),), color_brush=True)
+
+    step = TranslateWorldTransform(4.0, 0.0)
+    nothing = BeginContainer((0.0, 0.0, 9.0, 9.0), (0.0, 0.0, 0.0, 0.0), 2, unit=UnitType.PIXEL)
+    cells = [
+        # An index stands for its last save, and for nothing once restored.
+        (Save(1), step, Save(1), step, shown(0), Restore(1), shown(1), Restore(1), shown(2)),
+        # A restored state discards the later ones.
+        (Save(1), step, Save(2), step, step, Restore(1), shown(0), step, Restore(2), shown(1)),
+        # Saves and containers do not end each other, but trying uses up the index.
+        (step, BeginContainerNoParams(1), step, Restore(1), shown(0), EndContainer(1), shown(1)),
+        (step, Save(1), step, EndContainer(1), shown(0), Restore(1), shown(1)),
+        (Save(1), step, BeginContainerNoParams(1), step, Restore(1), shown(0), EndContainer(1), shown(1)),
+        # Restoring an outer state leaves containers.
+        (Save(1), step, BeginContainerNoParams(2), step, Restore(1), shown(0), EndContainer(2), shown(1)),
+        (BeginContainerNoParams(1), step, Save(2), step, EndContainer(1), shown(0), Restore(2), shown(1)),
+        # A container that does not begin still takes the index.
+        (Save(2), step, nothing, step, shown(0), Restore(2), shown(1), EndContainer(2), shown(2)),
+        # There is room for 16 indexes, and for 16 more if one of those is used.
+        (Save(32), step, Restore(32), shown(0)),
+        (Save(0xFFFFFFFF), step, Restore(0xFFFFFFFF), shown(0)),
+        (Save(31), step, Restore(31), shown(0)),
+        (Save(47), step, Restore(47), shown(0)),
+        (Save(64), step, Restore(64), shown(0)),
+        # What a container starts with, and what comes back. Only the ellipse outside is smooth.
+        (
+            smooth(FOUR_ROWS),
+            HALF,
+            SetPageTransform(0.5, unit=UnitType.PIXEL),
+            ScaleWorldTransform(2.0, 2.0, append=True),
+            BeginContainerNoParams(1),
+            shown(0),
+            FillEllipse(GREEN, (8.2, 5.3, 5.4, 5.1), color_brush=True),
+            step,
+            EndContainer(1),
+            shown(1),
+            FillEllipse(GREEN, (8.2, 17.3, 10.8, 10.2), color_brush=True),
+            step,
+            BeginContainerNoParams(1),
+            SetPageTransform(2.0, unit=UnitType.PIXEL),
+            FillRects(BLUE, ((1.2, 3.3, 1.4, 1.1),), color_brush=True),
+        ),
+        (Restore(3), EndContainer(4), Save(0), step, Restore(0), shown(0), ResetWorldTransform(), Restore(0)),
+        (
+            *(record for index in range(6) for record in (Save(index), step)),
+            *(record for index in reversed(range(6)) for record in (shown(index), Restore(index))),
+        ),
+    ]
+    for x, y, column, row in sheet.cells(range(4), range(4)):
+        sheet.cell(
+            SetWorldTransform((1.0, 0.0, 0.0, 1.0, x, y)),
+            FillRects(0xFFE0E0E0, ((0.5, 0.6, 30.2, 30.3),), color_brush=True),
+            *cells[column + 4 * row],
+        )
+
+
+def pixel_offsets(sheet):
+    """Each mode, and two numbers that are none, for shapes and transforms that are shifted in different ways."""
+    modes = [(SetPixelOffsetMode(mode=mode),) for mode in (0, 2, 3, 4, 5, 6)]
+    modes.append((HALF, SetPageTransform(0.75, unit=UnitType.POINT)))
+    modes.append((HALF, SetPixelOffsetMode(mode=PixelOffsetMode.HIGH_SPEED)))
+    thin, wide = sheet.pen(1.0, BLACK), sheet.pen(3.0, HALF_BLUE)
+    dashed = sheet.pen(1.0, RED, line_style=LineStyle.DASH)
+    rows = [
+        (
+            FillRects(HALF_RED, ((1.3, 1.7, 5.5, 5.9), (7.46, 3.54, 6.1, 8.0)), color_brush=True),
+            FillRects(BLACK, ((1, 10, 5, 3),), compressed=True, color_brush=True),
+        ),
+        (FillEllipse(HALF_RED, (1.6, 1.2, 12.3, 12.8), color_brush=True),),
+        (
+            DrawLines(Points.floats([(1.2, 2.4), (13.7, 5.1), (3.3, 13.6)]), pen=thin),
+            DrawLines(Points.floats([(2.2, 8.5), (12.9, 11.1)]), pen=dashed),
+        ),
+        (DrawRects(((3, 3, 9, 8),), pen=wide, compressed=True), DrawRects(((6.3, 6.4, 3, 2),), pen=thin)),
+        (ScaleWorldTransform(1.7, 0.9), FillRects(GREEN, ((1.2, 2.3, 6.3, 10.6),), color_brush=True)),
+        (TranslateWorldTransform(8.0, 8.0), RotateWorldTransform(30.0), *sheet.flag()),
+        (TranslateWorldTransform(8.6, 4.2), ScaleWorldTransform(-1.0, 1.0), *sheet.flag(), DrawRects(((-6, 6, 11, 4),), pen=thin)),
+        (BeginContainer((1.0, 1.0, 14.0, 14.0), (0.0, 0.0, 30.0, 20.0), 1, unit=2), FillRects(BLUE, ((5, 3, 17, 11),), color_brush=True)),
+    ]  # fmt: skip
+    for x, y, mode, shapes in sheet.cells(modes, rows):
+        sheet.cell(TranslateWorldTransform(x, y), *mode, *shapes)
+
+
+def refused_changes(sheet):
+    """Changes that GDI+ refuses leave the transform before them, which places each flag in its cell."""
+    back = ScaleWorldTransform(1e-25, 1e-25)
+    cells = [
+        (SetWorldTransform((1.0, 2.0, 2.0, 4.0, 0.0, 0.0)),),
+        (SetWorldTransform((nan, 0.0, 0.0, 1.0, 0.0, 0.0)),),
+        (SetWorldTransform((1.0, 0.0, 0.0, 1.0, nan, 0.0)),),
+        (SetWorldTransform((1.0, 0.0, 0.0, 1.0, 0.0, inf)),),
+        (SetWorldTransform((inf, 0.0, 0.0, 1.0, 0.0, 0.0)),),
+        (MultiplyWorldTransform((0.0, 0.0, 0.0, 0.0, 5.0, 5.0)),),
+        (MultiplyWorldTransform((1.0, nan, 0.0, 1.0, 0.0, 0.0), append=True),),
+        (ScaleWorldTransform(0.0, 1.0),),
+        (ScaleWorldTransform(1.0, nan),),
+        (RotateWorldTransform(nan),),
+        (RotateWorldTransform(inf),),
+        (SetPageTransform(0.0, unit=UnitType.PIXEL),),
+        (SetPageTransform(-1.0, unit=UnitType.PIXEL),),
+        (SetPageTransform(9e-10, unit=UnitType.PIXEL),),
+        (SetPageTransform(2e9, unit=UnitType.PIXEL),),
+        (SetPageTransform(2.0, unit=0),),
+        (SetPageTransform(2.0, unit=7),),
+        # A translation is not checked, so that nothing is drawn until the transform is set.
+        (TranslateWorldTransform(nan, 0.0), *sheet.flag(RED), Restore(1)),
+        (TranslateWorldTransform(inf, 0.0), *sheet.flag(RED), ScaleWorldTransform(2.0, 2.0), Restore(1)),
+        (
+            TranslateWorldTransform(nan, 0.0),
+            ResetWorldTransform(),
+            TranslateWorldTransform(60.3, 6.2),
+            *sheet.flag(BLUE),
+            Restore(1),
+        ),
+        # Neither is a page scale that is not a number, which a display's own unit ignores.
+        (SetPageTransform(nan, unit=UnitType.PIXEL), *sheet.flag(RED), SetPageTransform(1.0, unit=UnitType.PIXEL)),
+        (SetPageTransform(nan, unit=UnitType.DISPLAY),),
+        # Very large and very small scales are accepted.
+        (ScaleWorldTransform(1e25, 1e25), *sheet.flag(RED), back),
+        (ScaleWorldTransform(1e25, -1e25), *sheet.flag(RED), back),
+        (ScaleWorldTransform(1e-18, 1e-18), *sheet.flag(RED), ScaleWorldTransform(1e18, 1e18)),
+        (ScaleWorldTransform(1e-25, 1e-25), *sheet.flag(RED), ScaleWorldTransform(1e25, 1e25)),
+        (MultiplyWorldTransform((1.0, 1.0, 1.0, 1.0000001, 0.0, 0.0)), ScaleWorldTransform(0.5, 0.5)),
+        (MultiplyWorldTransform((1.0, 0.0, 0.0, 1.0, 1e12, 0.0)), *sheet.flag(RED), Restore(1)),
+        (ScaleWorldTransform(1e4, 1e4), *sheet.flag(GREEN, 1e-4), Restore(1)),
+        (BeginContainer((0.0, 0.0, nan, 5.0), (0.0, 0.0, 5.0, 5.0), 2, unit=2), *sheet.flag(RED), EndContainer(2)),
+        (BeginContainer((0.0, 0.0, 0.0, 5.0), (0.0, 0.0, 5.0, 5.0), 2, unit=2), *sheet.flag(RED), EndContainer(2)),
+        (BeginContainer((0.0, 0.0, 1.0, 5.0), (0.0, 0.0, nan, 5.0), 2, unit=2), *sheet.flag(RED), EndContainer(2)),
+    ]
+    for x, y, column, row in sheet.cells(range(8), range(4)):
+        place = TranslateWorldTransform(x + 8.1, y + 15.8)
+        sheet.cell(place, RotateWorldTransform(20.0), Save(1), *cells[column + 8 * row], *sheet.flag())
+
+
+def accumulated(sheet):
+    """Long chains of records, where the rounding of every step adds up."""
+    thin = sheet.pen(1.0, HALF_BLUE)
+    sheet.add(Save(0))
+    for _ in range(50):
+        sheet.add(
+            FillRects(BLACK, ((1.0, 1.0, 1.4, 5.0),), color_brush=True), TranslateWorldTransform(7 / 9 + 1.75, 1 / 9)
+        )
+    sheet.add(Restore(0), Save(0), TranslateWorldTransform(64.0, 64.0))
+    for step in range(96):
+        sheet.add(
+            FillRects((HALF_RED, GREEN, BLACK)[step % 3], ((36.0, 9.0, 12.0, 4.0),), color_brush=True),
+            RotateWorldTransform(7.3),
+            ScaleWorldTransform(0.985, 0.985),
+        )
+    # Each container shrinks a little, and gives its page of pixels another unit.
+    sheet.add(Restore(0), Save(0), TranslateWorldTransform(1.3, 98.6))
+    for step in range(24):
+        sheet.add(
+            BeginContainer((1.1, 0.7, 121.0, 28.0), (0.0, 0.0, 122.5, 29.3), step, unit=UnitType.PIXEL),
+            DrawRects(((0.0, 0.0, 122.0, 28.0),), pen=thin),
+            SetPageTransform(0.75, unit=UnitType.POINT),
+        )
+    sheet.add(Restore(0))
+
+
+def placement(sheet):
+    """Turned shapes in a frame with an origin that is stretched to the picture."""
+    sheet.add(TranslateWorldTransform(8.0, -4.0))
+    pens = sheet.pen(1.0, BLACK), sheet.pen(2.3, HALF_BLUE)
+    for x, y, matrix, offset in sheet.cells(TURNS.values(), (0, 2, 3, 4)):
+        # The sheet is drawn at 96 units for 128 pixels.
+        sheet.cell(
+            MultiplyWorldTransform((*(value * 0.9 for value in matrix), x * 0.75 + 12.3, y * 0.75 + 11.6)),
+            SetPixelOffsetMode(mode=offset),
+            *sheet.flag(size=1.2),
+            DrawEllipse((-3.2, -8.1, 10.4, 9.6), pen=pens[0]),
+            DrawRects(((-8.3, 2.2, 12.1, 5.6),), pen=pens[1]),
+        )
+
+
+FINE = {"dpi": (120, 72), "display": False}
+SHEETS = {
+    "page-units": (page_units, (6, 3), {}),
+    "page-units-device": (page_units, (6, 3), FINE),
+    "world-records": (world_records, (8, 8), {}),
+    "rotations": (rotations, (4, 4), {}),
+    "turned-shapes": (turned_shapes, (8, 8), {}),
+    "turned-pens": (turned_pens, (4, 8), {}),
+    "containers": (containers, (4, 4), {}),
+    "containers-device": (containers, (4, 4), FINE),
+    "saved-states": (saved_states, (4, 4), {}),
+    "pixel-offsets": (pixel_offsets, (8, 8), {}),
+    "refused-changes": (refused_changes, (8, 4), {}),
+    "accumulated": (accumulated, (1, 1), {}),
+    "placement": (placement, (4, 4), {}),
+}
+
+
+SMOOTHED = {
+    "page-units": FOUR_ROWS,
+    "rotations": EIGHT_ROWS,
+    "turned-shapes": FOUR_ROWS,
+    "turned-pens": EIGHT_ROWS,
+    "containers": FOUR_ROWS,
+    "pixel-offsets": FOUR_ROWS,
+    "accumulated": EIGHT_ROWS,
+    "placement": EIGHT_ROWS,
+}
+
+
+def cases():
+    sheets = [(name, name, None) for name in SHEETS]
+    sheets += [(f"smooth-{name}", name, mode) for name, mode in SMOOTHED.items()]
+    for title, name, mode in sheets:
+        draw, grid, device = SHEETS[name]
+        sheet = Cells(*grid, mode=mode, **device)
+        draw(sheet, **device)
+        options = {"extent": 96, "origin": (8, -4)} if name == "placement" else {}
+        yield f"emfplus-coordinates-{title}", picture(sheet, **options)

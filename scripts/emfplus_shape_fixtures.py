@@ -58,8 +58,8 @@ PENS = 48
 class Sheet(Writer):
     """A picture divided into cells, whose coordinates start at the cell."""
 
-    def __init__(self, columns, rows):
-        super().__init__()
+    def __init__(self, columns, rows, **options):
+        super().__init__(**options)
         self.columns, self.rows = columns, rows
         self.pens = 0
 
