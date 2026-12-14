@@ -25,6 +25,7 @@ from .single import Matrix, add, divide, f32, floor_int, sub, wrap_int
 ONE = 0x10000  # Positions are 16.16 fixed point.
 HALF = 0x8000
 KEPT_BYTES = 1 << 26
+LONGER_ROWS = 8  # How much longer than a run a row may be, to be read as a whole for it.
 MAX_STRETCHED_WIDTH = 0x8000  # The fixed point ends here, and GDI+ leaves its rows transparent.
 
 
@@ -138,6 +139,23 @@ def _cubic_blend(weights: tuple[int, ...], pixels: list[bytes]) -> bytes:
     return bytes((*(min(max(color, 0), alpha) for color in (blue, green, red)), alpha))
 
 
+def _cubic_blend_inside(down: tuple[int, ...], across: tuple[int, ...], lines: list[bytes]) -> bytes:
+    """``_cubic_blend`` for the four columns and then across them, of four lines with four pixels each."""
+    w0, w1, w2, w3 = down
+    columns = [w0 * a + w1 * b + w2 * c + w3 * d >> 16 for a, b, c, d in zip(*lines, strict=True)]
+    limit = min(columns[3::4])
+    if min(columns) < 0 or max(columns) > min(limit, 255):
+        for at in range(0, 16, 4):
+            alpha = min(max(columns[at + 3], 0), 255)
+            columns[at : at + 4] = *(min(max(color, 0), alpha) for color in columns[at : at + 3]), alpha
+    w0, w1, w2, w3 = across
+    blue, green, red, alpha = (
+        w0 * columns[at] + w1 * columns[at + 4] + w2 * columns[at + 8] + w3 * columns[at + 12] >> 16 for at in range(4)
+    )
+    alpha = min(max(alpha, 0), 255)
+    return bytes((*(min(max(color, 0), alpha) for color in (blue, green, red)), alpha))
+
+
 class BicubicSampler(_SteppedSampler):
     """A Catmull-Rom kernel over 4x4 pixels, in steps of 1/64 pixel; columns first."""
 
@@ -146,10 +164,17 @@ class BicubicSampler(_SteppedSampler):
         charge_bitmap_work((right - left) * 16 * FILTERED_PIXEL_WORK)
         rows = lru_cache(maxsize=8)(tiles.row)
         pixels = []
+        last = tiles.width - 3
         for at_x, at_y in self.positions(y, left, right):
             column, line = at_x >> 16, at_y >> 16
             lines = [rows(line + index) for index in range(-1, 3)]
             weights = CUBIC_WEIGHTS[at_y >> 10 & 63]
+            if 1 <= column <= last and None not in lines:
+                inside = slice(4 * column - 4, 4 * column + 12)
+                pixels.append(
+                    _cubic_blend_inside(weights, CUBIC_WEIGHTS[at_x >> 10 & 63], [row[inside] for row in lines])
+                )
+                continue
             across = []
             for index in range(-1, 3):
                 at = tiles.column(column + index)
@@ -164,9 +189,12 @@ def _bilinear_positions(start: float, step: float, begin: int, end: int) -> list
 
     The position is stepped in single precision from the start of the run, so errors add up.
     """
+    if not step and add(start, step) == start:
+        whole = floor_int(start)
+        return [(whole, rounded(f32(sub(start, f32(whole)) * 2048)))] * (end - begin)
     positions = []
-    for index in range(end if step else end - begin):
-        if index >= begin or not step:
+    for index in range(end):
+        if index >= begin:
             whole = floor_int(start)
             positions.append((whole, rounded(f32(sub(start, f32(whole)) * 2048))))
         start = add(start, step)
@@ -192,6 +220,11 @@ class BilinearSampler:
             for first, last in zip(start, stop, strict=True)
         )
         rows = lru_cache(maxsize=4)(tiles.row)
+        if tiles.width <= LONGER_ROWS * len(down) and down.count(down[0]) == len(down):
+            line, weight = down[0]
+            lines = rows(line), rows(line + 1)
+            if all(row is None or isinstance(row, bytes) for row in lines):
+                return self._level(across, *lines, weight)
         width, height, border = tiles.width, tiles.height, tiles.border
         pixels = []
         for (x, right_weight), (y, lower_weight) in zip(across, down, strict=True):
@@ -210,6 +243,30 @@ class BilinearSampler:
             channels = zip(*corners, strict=True)
             pixels.append(bytes(sumprod(weights, channel) + 0x200000 >> 22 & 255 for channel in channels))
         return b"".join(pixels)
+
+    def _level(
+        self, across: list[tuple[int, int]], above: bytes | None, below: bytes | None, lower_weight: int
+    ) -> bytes:
+        """A run that stays on one line of the image. Both lines are blended first, which gives the same sums."""
+        tiles = self._tiles
+        edge = tiles.width  # The column of the border's colour.
+        upper, lower = ((tiles.border * edge if row is None else row) + tiles.border for row in (above, below))
+        upper_weight = 2048 - lower_weight
+        places = []
+        for x, right_weight in across:
+            x0, x1 = tiles.column(x), tiles.column(x + 1)
+            places.append((edge if x0 is None else x0, edge if x1 is None else x1, 2048 - right_weight, right_weight))
+        result = bytearray(4 * len(places))
+        for channel in range(4):
+            blended = [
+                first * upper_weight + second * lower_weight
+                for first, second in zip(upper[channel::4], lower[channel::4], strict=True)
+            ]
+            result[channel::4] = bytes(
+                blended[x0] * left_weight + blended[x1] * right_weight + 0x200000 >> 22 & 255
+                for x0, x1, left_weight, right_weight in places
+            )
+        return bytes(result)
 
 
 def _cumulated(weights) -> tuple[int, ...]:

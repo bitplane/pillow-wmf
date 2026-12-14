@@ -513,5 +513,8 @@ class _ScaledRow:
     def __getitem__(self, pixel: slice) -> bytes:
         begin, end = pixel.start // 4, pixel.stop // 4
         first, last = begin // self._size, (end - 1) // self._size
+        if first == last:
+            begin -= first * self._size
+            return self._block(first)[4 * begin : 4 * (end - first * self._size)]
         blocks = b"".join(self._block(index) for index in range(first, last + 1))
         return blocks[4 * (begin - first * self._size) : 4 * (end - first * self._size)]
