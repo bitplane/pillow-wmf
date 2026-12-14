@@ -359,6 +359,7 @@ def cases():
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_clipping_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_text_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_compositing_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_cap_fixtures.py")))["cases"]()
 
 
 def main(argv=None):

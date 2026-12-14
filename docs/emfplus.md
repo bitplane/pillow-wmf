@@ -46,7 +46,8 @@ Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
 [shapes](#shapes) and [`DrawDriverString`](#text) do so yet. These are
 omissions with a reason instead, if a shape or text is drawn with them:
 
-- any brush but a solid one, also that of a pen, and custom line caps;
+- any brush but a solid one, also that of a pen;
+- a [custom line cap](#line-caps) with a stroked path on a pen without a width;
 - text in another compositing mode or quality, and over translucent pixels;
 - a font that the collection cannot supply or replace.
 
@@ -600,7 +601,8 @@ for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
   255. GDI+ draws thin lines differently then.
 - Spans come in painting order. Except for `opaque` strokes they overlap only
   where GDI+ blends twice, as for the rectangles of one record.
-- A custom line cap at the end of an open figure raises `UnsupportedOperation`.
+- A custom line cap with a stroked path raises `UnsupportedOperation` at the end
+  of an open figure if the pen's width is zero.
 - Geometry is computed before `fill` or `stroke` returns, so they raise before
   anything is painted.
 
@@ -650,8 +652,6 @@ built in the pen's space, or in pixels where the width would be below one,
 which is then the width. `widening` describes the joins and caps. Some rules
 are unexpected:
 
-- An anchor is at least as large as that of a pen two pixels wide, or one pixel
-  if the file's resolution is more than 192 dpi.
 - A `MITER` join beyond the limit has its tip cut off. Only `MITER_CLIPPED`
   becomes a bevel.
 - Dash caps replace the pen's caps at the ends of dashes, except where the
@@ -679,6 +679,39 @@ are unexpected:
   a resolution. One-pixel pens are not affected.
 - Nothing is drawn if the bounds of a shape exceed 2^30 pixels, or if they are
   empty before the pen's width is added.
+
+### Line caps
+
+`linecaps.CapShape` is the form of the anchors and of custom caps: a filled and a
+stroked outline in units of the pen width, with the y axis along the line and
+its end at the origin. `anchors` puts them on a line, and cuts the line off
+where they begin. The cap and the line are one area, filled with the winding
+rule. A filled cap that turns against the line therefore leaves a hole where
+they overlap.
+
+- The line ends at the base inset, along the line from where it leaves a circle
+  around its end. The circle's radius is how far the cap's outline reaches down
+  the y axis. The cap points from that place to the end of the line, so on
+  curves it does not follow the last segment.
+- A filled cap is at least as large as that of a pen two pixels wide, or one
+  pixel if the file's resolution is more than 192 dpi. A stroked one has no
+  least size, but its lines are at least one pixel wide.
+- A cap with both outlines shows the stroked one. The line is cut off for the
+  filled one first, and then for the stroked one.
+- An `AdjustableArrowCap` is a triangle, whose base moves towards the tip by the
+  middle inset if it is filled. The line ends where the arrow is as wide. An
+  arrow that is not filled is two stroked lines.
+- The stroke has the cap's joins and caps, but the miter limit is always 10. The
+  pen's transform applies to it twice. Anchors as its caps are flat ones.
+- A hot spot moves a cap against its direction: by its coordinates times the
+  cap's size less one, and times the size again for a stroked cap or the least
+  size for a filled one. The base cap has no effect.
+- A pen whose transform mirrors turns its custom caps round each time that it
+  strokes a figure in sight, closed ones included, and does not turn them back.
+  Every other stroke can therefore have holes where the one before had none.
+- Whether anything is drawn depends on an estimate of how far a stroke reaches.
+  That of a stroked cap takes only the left and upper edges of its box, so a
+  line outside the clip can be missing with a cap that would reach into it.
 
 ### Anti-aliasing
 
@@ -766,7 +799,7 @@ translucent pixel also loses a little opacity each time.
 | --- | --- |
 | `single` | Single-precision arithmetic and `Matrix` |
 | `outline` | Figures, and the geometry of arcs, ellipses and splines |
-| `penstyle`, `dashes`, `anchors`, `widening` | From a pen and an outline to the outline of the stroke |
+| `penstyle`, `dashes`, `linecaps`, `anchors`, `widening` | From a pen and an outline to the outline of the stroke |
 | `scan` | Fixed-point polygons, and their spans |
 | `antialias` | The same polygons' coverage |
 | `pixel_outlines` | The path around the pixels of an inset pen |
@@ -990,7 +1023,9 @@ clips and regions to
 modes, qualities and opacity to
 [`emfplus_compositing_fixtures.py`](../scripts/emfplus_compositing_fixtures.py),
 unsmoothed text in the controlled font to
-[`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py), and
+[`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py),
+custom line caps to
+[`emfplus_cap_fixtures.py`](../scripts/emfplus_cap_fixtures.py), and
 GDI records that GDI+ plays to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
 `python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
@@ -1024,6 +1059,7 @@ recorded for GDI in dual files.
 `test_emfplus_shapes.py` and `test_emfplus_antialias.py` test the rules of shapes
 one at a time, the latter also by counting the samples one by one. The
 `emfplus-shapes-` and `emfplus-antialias-` fixtures compare them with Windows.
+`test_emfplus_caps.py` and the `emfplus-custom-` fixtures are for custom line caps.
 `test_emfplus_coordinates.py` and the `emfplus-coordinates-` fixtures do this for
 transforms and states. Its first test has corners that GDI+ itself calculated
 for the GDI half of a dual file.

@@ -1,9 +1,10 @@
 """A pen object with GDI+'s defaults in place of its absent and refused fields."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ..numeric import float32
 from .constants import DashCap, LineCap, LineJoin, LineStyle, PenAlignment, UnitType
+from .linecaps import CustomCaps
 from .pens import Pen
 from .single import IDENTITY, Matrix, add, device_length, f32
 from .validation import compound_used, dash_pattern_used
@@ -38,7 +39,7 @@ class PenStyle:
     inset: bool = False
     centered: bool = True
     compound: tuple[float, ...] = ()
-    custom_caps: bool = False
+    caps: CustomCaps = field(default_factory=CustomCaps, compare=False)
 
     @classmethod
     def of(cls, pen: Pen) -> "PenStyle":
@@ -66,10 +67,7 @@ class PenStyle:
             alignment == PenAlignment.INSET,
             alignment == PenAlignment.CENTER,
             pen.compound if compound_used(pen) else (),
-            any(
-                kind == LineCap.CUSTOM and cap is not None
-                for kind, cap in ((pen.start_cap, pen.custom_start_cap), (pen.end_cap, pen.custom_end_cap))
-            ),
+            CustomCaps.of(pen),
         )
 
     @property
@@ -105,9 +103,9 @@ class PenStyle:
             major, minor = (self.transform @ matrix if self.transform.kind else matrix).axes()
             width = f32(major * self.width) if f32(self.width * minor) >= LEAST_REACH else LEAST_REACH
         reach = width
-        for cap, extra in (self.start_cap, 1.0), (self.end_cap, 2.0):
+        for cap, custom, extra in (self.start_cap, self.caps.start, 1.0), (self.end_cap, self.caps.end, 2.0):
             if cap & ANCHOR:
-                reach = max(reach, add(add(add(width, extra), width), extra))
+                reach = max(reach, custom.reach(width) if custom else add(add(add(width, extra), width), extra))
         if count > 2:
             joined = 0.5
             if self.dashed or not self.plain_caps or not self.hairline(matrix, dpi):

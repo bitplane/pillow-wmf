@@ -1,39 +1,21 @@
-"""Line anchors: shapes that replace the ends of open figures.
+"""Anchors and custom caps: shapes that replace the ends of open figures.
 
-The line is shortened to where its anchor begins, before any dashes are cut
+The line is shortened to where its cap begins, before any dashes are cut
 from it.
 """
 
-from functools import cache
 from math import sqrt
 
-from ..numeric import float32
-from .constants import LineCap
-from .outline import CLOSE, KIND, START, Outline, ellipse, polyline
-from .paths import Path
+from ..gdi import UnsupportedOperation
+from ..geometry import charge_geometry_points
+from .linecaps import ANCHORS, CapShape, placed, reversed_outline
+from .outline import CLOSE, KIND, START, Outline
 from .penstyle import PenStyle
-from .single import EPSILON, Matrix, PointF, add, divide, f32, sub
-from .validation import cap_length
+from .scan import flattened
+from .single import EPSILON, IDENTITY, Matrix, PointF, add, divide, f32, sub
+from .widening import widen
 
-TALL, DIAGONAL = float32(sqrt(3)), 0.7071068286895752  # The latter is one step above the nearest single.
-# The shape, whose y axis points along the line and away from it, and where the line ends within it.
-SHAPES = {
-    LineCap.SQUARE_ANCHOR: (
-        polyline(
-            ((-DIAGONAL, -DIAGONAL), (DIAGONAL, -DIAGONAL), (DIAGONAL, DIAGONAL), (-DIAGONAL, DIAGONAL)), closed=True
-        ),
-        0.0,
-    ),
-    LineCap.ROUND_ANCHOR: (ellipse((-1.0, -1.0, 2.0, 2.0)), 0.0),
-    LineCap.DIAMOND_ANCHOR: (polyline(((0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)), closed=True), 0.0),
-    LineCap.ARROW_ANCHOR: (polyline(((0.0, 0.0), (-1.0, -TALL), (1.0, -TALL)), closed=True), 1.0),
-}
-
-
-@cache
-def _depth(cap: int) -> float:
-    shape = SHAPES[cap][0]
-    return cap_length(Path.create(shape.points, shape.types))
+WIDENED = 8  # About how many points a stroke has for each one of its path.
 
 
 def _leave(centre: PointF, squared: float, outside: PointF, inside: PointF) -> PointF | None:
@@ -87,16 +69,70 @@ def _shorten(points: list[PointF], hidden: list[bool], order: range, squared: fl
     return direction
 
 
-def anchored(outline: Outline, pen: PenStyle, matrix: Matrix, least_size: float) -> tuple[Outline, Outline]:
-    """The outline without the parts that anchors replace, and the anchors. Both are in the outline's space.
+class _Capper:
+    """Puts the caps of a pen on figures. ``least_size`` is the least width in pixels for which it draws filled ones."""
 
-    An anchor is drawn as for a pen of at least ``least_size`` pixels.
+    def __init__(self, pen: PenStyle, matrix: Matrix, least_size: float):
+        self.pen = pen
+        self.matrix = pen.transform @ matrix if pen.transform.kind else matrix
+        thickness = min(self.matrix.axes())
+        self.pixel = divide(1.0, thickness)
+        self.least = divide(least_size, thickness)
+        mirrored = sub(f32(pen.transform.m22 * pen.transform.m11), f32(pen.transform.m21 * pen.transform.m12)) < 0
+        pen.caps.turned ^= mirrored
+        self.shapes = [
+            (ANCHORS[kind], mirrored) if kind in ANCHORS else (custom, pen.caps.turned)
+            for kind, custom in ((pen.start_cap, pen.caps.start), (pen.end_cap, pen.caps.end))
+        ]
+
+    def _fill(self, shape: CapShape, outline: Outline, end: PointF, *line) -> Outline:
+        depth = shape.fill_depth
+        size = f32(shape.scale * self.pen.width)
+        ratio = divide(shape.inset, depth) if abs(depth) >= EPSILON else 0.0
+        x, y = _shorten(*line, _square(depth, self.pixel if size <= self.pixel else size), ratio)
+        spot = tuple(f32(self.least * value) for value in shape.fill_spot)
+        return placed(outline, end, (-x, -y), self.least if self.least > size else size, spot)
+
+    def _stroke(self, shape: CapShape, outline: Outline, end: PointF, *line) -> Outline:
+        size = f32(shape.scale * self.pen.width)
+        if size <= 0:
+            # GDI+ strokes the points that it finds in memory.
+            raise UnsupportedOperation("Stroked caps of lines without a width")
+        depth = shape.stroke_depth if abs(shape.stroke_depth) >= EPSILON else 1.0
+        x, y = _shorten(*line, _square(depth, size), divide(shape.inset, depth))
+        spot = tuple(f32(size * value) for value in shape.stroke_spot)
+        path = flattened(placed(outline, end, (-x, -y), size, spot), IDENTITY)
+        charge_geometry_points(WIDENED * len(path.points))
+        # GDI+ leaves out the miter limit. The pen's transform counts twice, as the matrix already has it.
+        pen = PenStyle(size, self.pen.unit, self.pen.transform, shape.start_cap, shape.end_cap, join=shape.join)
+        return widen(path, pen, self.matrix) or Outline()
+
+    def caps(self, figure: list[PointF], hidden: list[bool]) -> list[Outline]:
+        """The caps of an open figure, whose points are moved, or marked as hidden, where they are in the way."""
+        ends = (figure[0], range(len(figure))), (figure[-1], range(len(figure) - 1, -1, -1))
+        result = [Outline(), Outline()]
+        for build, kind in (self._fill, "fill"), (self._stroke, "stroke"):
+            for index, ((shape, turned), (end, order)) in enumerate(zip(self.shapes, ends, strict=True)):
+                outline = getattr(shape, kind, None)
+                if outline is not None and outline.points:
+                    outline = reversed_outline(outline) if turned else outline
+                    result[index] = build(shape, outline, end, figure, hidden, order)
+        return result
+
+
+def _square(depth: float, size: float) -> float:
+    reach = f32(depth * size)
+    return f32(reach * reach)
+
+
+def capped(outline: Outline, pen: PenStyle, matrix: Matrix, least_size: float) -> tuple[Outline, Outline]:
+    """The outline without the parts that caps replace, and the caps. Both are in the outline's space.
+
+    A filled cap is drawn as for a pen of at least ``least_size`` pixels.
     """
-    thickness = min((pen.transform @ matrix if pen.transform.kind else matrix).axes())
-    mirrored = sub(f32(pen.transform.m22 * pen.transform.m11), f32(pen.transform.m21 * pen.transform.m12)) < 0
-    least = divide(least_size, thickness)
-    size = max(pen.width, least)
-    anchors = Outline(winding=True)
+    capper = _Capper(pen, matrix, least_size)
+    cap_points: list[PointF] = []
+    cap_types = bytearray()
     points: list[PointF] = []
     types = bytearray()
     for part in outline.figures():
@@ -104,27 +140,10 @@ def anchored(outline: Outline, pen: PenStyle, matrix: Matrix, least_size: float)
         kinds = outline.types[part.first : part.last + 1]
         if not kinds[-1] & CLOSE:
             hidden = [False] * len(figure)
-            ends = figure[0], figure[-1]
-            for cap, end, order in (
-                (pen.start_cap, ends[0], range(len(figure))),
-                (pen.end_cap, ends[1], range(len(figure) - 1, -1, -1)),
-            ):
-                if cap not in SHAPES:
-                    continue
-                shape, base = SHAPES[cap]
-                depth = _depth(cap)
-                length = max(pen.width, divide(1.0, thickness))
-                squared = f32(f32(f32(depth * length) * depth) * length)
-                x, y = _shorten(figure, hidden, order, squared, divide(base, depth))
-                x, y = -x, -y
-                placed = tuple(
-                    (
-                        add(add(f32(f32(y * size) * u), f32(f32(x * size) * v)), end[0]),
-                        add(add(f32(f32(-size * x) * u), f32(f32(y * size) * v)), end[1]),
-                    )
-                    for u, v in shape.points
-                )
-                anchors += Outline(placed[::-1] if mirrored else placed, shape.types)
+            for cap in capper.caps(figure, hidden):
+                if cap.points:
+                    cap_points += cap.points
+                    cap_types += bytes((cap.types[0] & ~KIND, *cap.types[1:]))
             starting = False
             kept = [], bytearray()
             for point, kind, gone in zip(figure, kinds, hidden, strict=True):
@@ -136,4 +155,5 @@ def anchored(outline: Outline, pen: PenStyle, matrix: Matrix, least_size: float)
             figure, kinds = kept
         points += figure
         types += kinds
-    return Outline(tuple(points), bytes(types), outline.winding), anchors
+    caps = Outline(tuple(cap_points), bytes(cap_types), True)
+    return Outline(tuple(points), bytes(types), outline.winding), caps

@@ -13,11 +13,10 @@ from pillow_wmf.emfplus import Points, aliased, drawing, fixed
 from pillow_wmf.emfplus.antialias import WHOLE_PIXELS
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import DashCap, LineCap, LineJoin, LineStyle, PenAlignment, UnitType
-from pillow_wmf.emfplus.paths import CustomLineCap, Path
+from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.scan import ceiling
 from pillow_wmf.emfplus.single import Matrix, add, divide, f32, root, sub
-from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.numeric import float32
 
 BLACK = SolidBrush(0xFF000000)
@@ -180,14 +179,6 @@ def test_anchors_replace_the_end_of_the_line():
     arrow = lines([(10, 20), (40, 20)], wide(4.0, end_cap=LineCap.ARROW_ANCHOR))
     assert max(y for x, y in arrow) - min(y for x, y in arrow) > 4
     assert max(x for x, y in arrow) < 40
-    with pytest.raises(UnsupportedOperation, match="Custom line caps"):
-        lines([(10, 20), (40, 20)], wide(4.0, end_cap=LineCap.CUSTOM, custom_end_cap=CustomLineCap(0, 0.0)))
-
-
-def test_custom_caps_do_not_matter_to_closed_figures():
-    custom = wide(4.0, end_cap=LineCap.CUSTOM, custom_end_cap=CustomLineCap(0, 0.0))
-    triangle = [(10, 10), (40, 10), (40, 40)]
-    assert lines(triangle, custom, closed=True) == lines(triangle, wide(4.0), closed=True)
 
 
 def test_anchors_of_thin_lines_are_smaller_on_a_fine_device():

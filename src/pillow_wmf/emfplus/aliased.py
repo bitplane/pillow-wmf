@@ -18,11 +18,10 @@ pixels are found as the spans are read.
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 
-from ..gdi import UnsupportedOperation
 from ..geometry import Polygon, bounded_geometry, charge_geometry_points
 from ..numeric import float32
 from . import drawing, fixed, hairline, outline
-from .anchors import anchored
+from .anchors import capped
 from .antialias import Coverage, Grid, coverage
 from .areas import KEEPS, Area
 from .clipping import UnknownNode, region_area
@@ -242,11 +241,9 @@ def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = Fal
     if inverse is None:
         return None
     line = flattened(figures, matrix).transformed(inverse)
-    anchors = Outline(winding=True)
+    caps = Outline(winding=True)
     if pen.anchored:
-        if pen.custom_caps and not all(part.closed for part in line.figures()):
-            raise UnsupportedOperation("Custom line caps")
-        line, anchors = anchored(line, pen, matrix, 1.0 if stage.dpi > 2 * DISPLAY_DPI else 2.0)
+        line, caps = capped(line, pen, matrix, 1.0 if stage.dpi > 2 * DISPLAY_DPI else 2.0)
         if any(part.first == part.last for part in line.figures()):
             return None  # A single point left over makes the path invalid.
     if line.points:
@@ -269,8 +266,8 @@ def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = Fal
         area = widen(line, pen, matrix, inset=inset) if line.points else Outline(winding=True)
         if area is None:
             return None
-        anchors = area + anchors
-    return anchors.transformed(matrix)
+        caps = area + caps
+    return caps.transformed(matrix)
 
 
 def _inner_pixels(figures: Outline, area: Outline, stage: Stage) -> list[Polygon]:
@@ -414,7 +411,7 @@ def stroke(record: Record, pen: Pen, stage: Stage, *, opaque: bool, path: Path |
     """The pixels that a drawing record paints with the brush of its pen.
 
     ``opaque`` tells whether that brush is a solid colour with an alpha of 255,
-    which makes no difference with anti-aliasing. Raises ``UnsupportedOperation`` for custom caps.
+    which makes no difference with anti-aliasing.
     """
     style = PenStyle.of(pen)
     match record:

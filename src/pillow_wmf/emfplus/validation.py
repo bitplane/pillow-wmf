@@ -49,7 +49,7 @@ from .paths import AdjustableArrowCap, CustomLineCap, Path
 from .pens import Pen
 from .records import Record
 from .regions import Region
-from .single import add, divide, f32, sub
+from .single import PointF, add, divide, f32, sub
 from .system import Header
 
 OBJECT_SLOTS = 64
@@ -147,12 +147,11 @@ def path_types_accepted(types: bytes) -> bool:
         start = position
 
 
-def cap_length(path: Path) -> float:
-    """How far a line cap's path reaches below the origin along the y axis."""
-    points = path.points.coordinates
+def cap_depth(points: tuple[PointF, ...], types: bytes) -> float:
+    """How far the outline of a line cap reaches below the origin along the y axis."""
     if len(points) < 2:
         return 0.0
-    previous = points[-1] if path.types.values[-1] & PathPointFlag.CLOSE else points[0]
+    previous = points[-1] if types[-1] & PathPointFlag.CLOSE else points[0]
     lowest = 0.0
     for x, y in points:
         run = sub(previous[0], x)
@@ -162,6 +161,10 @@ def cap_length(path: Path) -> float:
                 lowest = min(lowest, add(f32(sub(previous[1], y) * part), y))
         previous = x, y
     return -lowest
+
+
+def cap_length(path: Path) -> float:
+    return cap_depth(path.points.coordinates, path.types.values)
 
 
 def dash_pattern_used(pen: Pen) -> bool:
