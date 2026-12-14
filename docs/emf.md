@@ -235,8 +235,13 @@ Text records play through the font collection's faces:
 - A record's font transform holds its page scales, and their signs reflect the
   glyphs about their origins: text recorded in a mapping mode whose y axis
   points up stays upright when that mapping is played. Where the signs do not
-  cancel the mapping's, the run keeps its direction and its cells, and only
-  what lies within the cells shows.
+  cancel the mapping's, the run keeps its direction. Those signs, and not the
+  world transform's, also decide which way an escapement turns the run:
+  opposite ones turn it the other way.
+- GDI draws text within a box: the bounds of the run's opaque cell, taking in
+  the glyphs along the baseline, and two pixels more all round where the run
+  follows neither device axis. Only reflected glyphs and ones past the font
+  driver's em are cut off there.
 - A zero font height takes the device's default 16 pixel em, converted to a
   whole number of logical units along the world y axis, on every text path.
 - Glyphs placed without explicit advances round from the precise reference
@@ -966,7 +971,8 @@ no effect where GDI's call fails, or raises a documented error.
   a bitmap of the font's bounding box would take 4 GB. A text record's NaN or
   infinite font scales do the same. The font driver's em wraps at 32768
   pixels: a larger font is realized, so an opaque background shows, but its
-  glyphs take the wrapped em, turned half round where that is negative.
+  glyphs take the wrapped em, turned half round where that is negative, and
+  show only within the cell of the em asked for.
 - A font whose bounding box is taller than 800 pixels or wider than 1600 (half
   that when smoothed) draws its glyphs as filled outlines, unsmoothed, instead
   of through bitmaps. Their points come from the font driver's fixed-point

@@ -55,6 +55,10 @@ class Glyph:
     outline: tuple | None = None
     # The outline holds open lines, drawn one pixel wide, instead of polygons.
     stroked: bool = False
+    # The device box the glyph shows in, where it may leave it.
+    clip: tuple[int, int, int, int] | None = None
+    # The transformed font that drew the mask or outline, which can draw its reflection.
+    source: object = field(default=None, repr=False, compare=False)
 
     @property
     def cost(self) -> int:
@@ -62,7 +66,15 @@ class Glyph:
         return len(self.pixels) + 64 * sum(map(len, self.outline or ()))
 
     def reflected(self, across, down):
-        """The glyph reflected about its origin along either axis."""
+        """The glyph reflected about its origin along either axis.
+
+        The scan rules are not symmetric, so a glyph they drew is drawn anew.
+        """
+        if self.source is not None:
+            drawn = self.source.reflected(across, down).glyph(self.index, 4 * self.size[0] * self.size[1] + 1024)
+            return replace(
+                self, size=drawn.size, bearing=drawn.bearing, pixels=drawn.pixels, outline=drawn.outline, source=None
+            )
         (width, height), (left, top) = self.size, self.bearing
         pitch = max(1, width * self.channels)
         rows = [self.pixels[start : start + pitch] for start in range(0, len(self.pixels), pitch)]
@@ -262,6 +274,7 @@ class RasterFont:
                 advance,
                 index,
                 channels,
+                source=self.scan_masks,
                 ink_span=ink_span,
                 background_ink_span=background_ink_span,
                 ink_left=Fraction(ink_bounds.xMin, 64),
@@ -285,6 +298,7 @@ class RasterFont:
             ink_span=ink_span,
             background_ink_span=(floor(start), ceil(end)) if self.escapement % 900 else ink_span,
             ink_left=start,
+            source=self.outlines,
         )
 
 

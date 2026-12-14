@@ -1,6 +1,6 @@
 """GDI text placement, spacing, background cells and decorations."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from math import ceil, floor
 
@@ -31,8 +31,25 @@ class TextLayout:
     widths: tuple[Fraction, ...] = ()
     # The exact logical ascent and descent of the font's cell there.
     cell: tuple[Fraction, Fraction] | None = None
-    # The device box glyphs show in, where they leave it.
-    clip: tuple[int, int, int, int] | None = None
+
+
+def shown_within(glyphs, covered, cell, baseline):
+    """The glyphs, cut off at the box GDI gives the text call: the bounds of the run's cell.
+
+    ``cell`` holds the corners of the run's cell. Along ``baseline``, the
+    device axis the run follows, the box also takes in the ``covered``
+    glyphs. With None the run follows neither axis: the cell holds the
+    glyphs' nominal ink, and the box is two pixels larger all round.
+    """
+    edges = list(zip(*cell, strict=True))
+    margin = 2 if baseline is None else 0
+    low, high = [floor(min(edge)) - margin for edge in edges], [ceil(max(edge)) + margin for edge in edges]
+    if baseline is not None:
+        low[baseline] = min([low[baseline], *(entry[baseline] for entry in covered)])
+        high[baseline] = max([high[baseline], *(entry[baseline] + entry[2].size[baseline] for entry in covered)])
+    box, cut = (*low, *high), {}
+    # The copies of one glyph stay one object, which is drawn once in a place.
+    return tuple((left, top, cut.setdefault(id(glyph), replace(glyph, clip=box))) for left, top, glyph in glyphs)
 
 
 def _horizontal_script_offsets(characters, glyphs, offsets):

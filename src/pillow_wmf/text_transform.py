@@ -18,7 +18,7 @@ and each origin then rounds to a pixel, ``(p + 8) >> 4``.
 """
 
 from ctypes import byref
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import floor, isfinite, sqrt
 from threading import Lock
@@ -111,6 +111,7 @@ class TransformedFont:
     outlined: bool = False
     _frame: object = field(default=None, repr=False)
     _glyphs: dict = field(default_factory=dict, repr=False)
+    _reflections: dict = field(default_factory=dict, repr=False)
     _lock: Lock = field(default_factory=Lock, repr=False, compare=False)
     _face: object = field(default=None, repr=False)
 
@@ -119,6 +120,18 @@ class TransformedFont:
             with _FREETYPE:
                 self._face = _Face.from_bytes(self.data, index=self.index)
         return self._face
+
+    def reflected(self, across: bool, down: bool) -> "TransformedFont":
+        """The font with its glyphs reflected in the device about their origins."""
+        key = across, down
+        with self._lock:
+            if key not in self._reflections:
+                a, b, c, d = self.matrix
+                matrix = (-a if across else a, -b if across else b, -c if down else c, -d if down else d)
+                self._reflections[key] = replace(
+                    self, matrix=matrix, _frame=None, _glyphs={}, _lock=Lock(), _reflections={}
+                )
+            return self._reflections[key]
 
     def glyph(self, index: int, max_pixels: int) -> Glyph:
         with self._lock:

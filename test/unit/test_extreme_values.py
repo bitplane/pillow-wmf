@@ -13,7 +13,7 @@ import pytest
 from PIL import Image
 
 import pillow_wmf
-from pillow_wmf import Font, FontCollection, FontFace, RasterContext, Recorder, ResourceLimitError, render
+from pillow_wmf import Font, FontCollection, FontFace, RasterContext, Recorder, ResourceLimitError, raster_paint, render
 from pillow_wmf.bitmap import RGBBitmap, bitfield_color, read_dib
 from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
 from pillow_wmf.clip import region_outlines
@@ -212,6 +212,29 @@ def test_the_font_drivers_em_wraps_at_32768_pixels(fonts):
     assert ink(dc) == {(x, y) for x in range(3, 13) for y in range(3, 13)}
 
 
+@pytest.mark.parametrize(("em", "corner", "drawn"), [(33_000, (-6884, 7825), False), (43_000, (-4770, 5422), True)])
+def test_a_turned_glyph_shows_within_the_bounds_of_its_cell(fonts, em, corner, drawn):
+    """The wrapped em turns the glyph half round, towards the cell's far corner and past it."""
+    dc = draw_text(fonts, -em, characters="", escapement=100, transform=(1, 0, 0, 1, 1, 0))
+    dc.set_font_xform(1.0, 1.0)
+    dc.ext_text_out(8 - corner[0], 8 - corner[1], UnicodeText("A"), 0, None)
+    assert bool(ink(dc)) == drawn
+
+
+def test_a_record_turns_by_the_signs_of_its_font_scales(fonts):
+    def ends(scales):
+        dc = draw_text(fonts, -12, characters="", size=64, escapement=300, transform=(1, 0, 0, -1, 0, 64))
+        dc.set_font_xform(*scales)
+        dc.ext_text_out(8, 32, UnicodeText("AAAA"), 0, None)
+        points = sorted(ink(dc))
+        return points[0][1], points[-1][1]
+
+    start, end = ends((1.0, -1.0))
+    assert end > start
+    start, end = ends((1.0, 1.0))
+    assert end < start
+
+
 def test_glyphs_past_the_pixel_limit_are_not_scanned(monkeypatch):
     monkeypatch.setattr("pillow_wmf.text_transform.scan_outline", lambda *a, **k: pytest.fail("scanned"))
     face = FontFace.from_path(LAYOUT)
@@ -350,7 +373,21 @@ def test_dashes_without_end_are_a_resource_error():
     dc.select_object(dc.ext_create_pen(0x10207, 2, 0, entries=(1, 1)))
     dc.move_to(0, 5)
     with pytest.raises(ResourceLimitError):
-        dc.line_to(100_000_000, 6)
+        dc.line_to(40_000, 6)
+
+
+def test_dashes_off_the_surface_are_not_widened(monkeypatch):
+    widened = []
+    widen = raster_paint.widen_dashes
+    monkeypatch.setattr(
+        raster_paint, "widen_dashes", lambda shape, dashes: widened.extend(dashes) or widen(shape, dashes)
+    )
+    dc = RasterContext(32, 32, trace_calls=False)
+    dc.select_object(dc.ext_create_pen(0x10207, 2, 0, entries=(2, 2)))
+    dc.move_to(0, 5)
+    dc.line_to(40_000, 6)
+    assert 8 <= len(widened) < 40
+    assert {x for x, y in ink(dc) if y == 5} == {x for x in range(32) if x % 4 < 2}
 
 
 def test_repeated_widening_is_a_resource_error():

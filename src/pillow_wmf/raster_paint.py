@@ -303,13 +303,14 @@ class RasterPainter:
             fill(rectangle)
         if layout.background is not None:
             self.text_contour(layout.background, self.state.background_color, rectangle, options)
-        if layout.clip is not None:
-            clips = (layout.clip, rectangle) if options & ETO_CLIPPED else (layout.clip,)
-            near, far = zip(*((box[:2], box[2:]) for box in clips), strict=True)
-            rectangle = (*map(max, *near, (0, 0)), *map(min, *far, (self._width, self._height)))
-            options |= ETO_CLIPPED
+        surface = (0, 0, self._width, self._height)
+        given = rectangle if options & ETO_CLIPPED else surface
         drawn = set()
         for left, top, glyph in layout.glyphs:
+            if glyph.clip is not None:
+                near, far = zip(*((box[:2], box[2:]) for box in (surface, given, glyph.clip)), strict=True)
+                rectangle = (*map(max, *near), *map(min, *far))
+                options |= ETO_CLIPPED
             if glyph.outline is not None:
                 # Drawing one again in the same place changes nothing.
                 x, y = left - glyph.bearing[0], top - glyph.bearing[1]

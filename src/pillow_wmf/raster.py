@@ -101,7 +101,7 @@ from .stroke import frame_footprint, wrapped_frame
 from .surface import Surface
 from .text import DEFAULT_FONT, STOCK_FONTS, FontCollection, StockFont
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags
-from .text_layout import TextLayout, layout_text
+from .text_layout import TextLayout, layout_text, shown_within
 from .text_math import glyph_rotation, text_rotation
 from .text_transform import (
     TransformedFont,
@@ -2608,13 +2608,16 @@ class RasterContext(ExecutionContext[DrawingState]):
         )
         signs = (1, 1) if isinstance(face, BitmapFontFace) else self._font_signs()
         flipped = signs != (1, 1)
+        # Reflected glyphs, and outlines of a size that wraps, can leave the run's cell.
+        strike = getattr(font, "primary", None)
+        bounded = flipped or getattr(strike, "outlines", None) is not None
         lay = partial(
             layout_text,
             font,
             x=origin[0],
             y=origin[1],
             alignment=alignment,
-            opaque=self._state.background_mode == OPAQUE or flipped,
+            opaque=self._state.background_mode == OPAQUE or bounded,
             max_pixels=self.max_bitmap_pixels,
             scale=abs(sx),
             extra=self._character_extra(advances),
@@ -2651,22 +2654,23 @@ class RasterContext(ExecutionContext[DrawingState]):
         if turns == 0:
             # A reflected page draws raster text upright, but its cell as a turned run's.
             layout = transformed_run(layout, font.primary.bold, 0, *origin)
+        if not bounded:
+            return layout
+        glyphs = layout.glyphs
         if flipped:
             # Each glyph reflects about its origin, but the run keeps its
-            # direction, and only what lies within its cells shows.
+            # direction and its cell.
             glyphs = []
             for left, top, glyph in layout.glyphs:
                 reflection = glyph.reflected(*(sign < 0 for sign in signs))
                 pen = left - glyph.bearing[0], top - glyph.bearing[1]
                 glyphs.append((pen[0] + reflection.bearing[0], pen[1] + reflection.bearing[1], reflection))
-            xs, ys = zip(*layout.background, strict=True)
-            layout = replace(
-                layout,
-                glyphs=tuple(glyphs),
-                background=layout.background if self._state.background_mode == OPAQUE else None,
-                clip=(math.floor(min(xs)), math.floor(min(ys)), math.ceil(max(xs)), math.ceil(max(ys))),
-            )
-        return layout
+        baseline = None if request.escapement % 900 else request.escapement // 900 % 2
+        return replace(
+            layout,
+            glyphs=shown_within(glyphs, layout.glyphs, layout.background, baseline),
+            background=layout.background if self._state.background_mode == OPAQUE else None,
+        )
 
     def _oriented_vector_text(
         self, request, face, characters, glyph_indices, fixed_origin, alignment, advances, vertical_advances=()
@@ -3386,6 +3390,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         em_height, em_width = self._logical_em(request, face)
         signs = self._font_signs()
         em_width, em_height = em_width * signs[0], em_height * signs[1]
+        if signs[0] != signs[1]:
+            # GDI takes a record's text as mirrored by its font transform, not
+            # by the world transform, and turns mirrored text the other way.
+            request = replace(request, escapement=-request.escapement)
 
         def notional_matrix(angle, rotation=glyph_rotation):
             if compatible:
@@ -3539,6 +3547,14 @@ class RasterContext(ExecutionContext[DrawingState]):
         def pixels(points):
             return tuple((Fraction(x, 16), Fraction(y, 16)) for x, y in points)
 
+        glyphs = run.glyphs
+        if font.outlined:
+            # A glyph past the driver's em can leave the run's cell.
+            spacing = text_state.character_extra * len(indices)
+            cell = pixels(opaque_area(font, run, indices, explicit=True, drawn=True, spacing=spacing))
+            a, b, c, d = matrix
+            baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
+            glyphs = shown_within(glyphs, glyphs, cell, baseline_axis)
         background = (
             pixels(
                 opaque_area(
@@ -3608,7 +3624,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             lengths = length / Fraction(glyph_scale), (frame.ascent + frame.descent) / upright
             size = tuple(map(_round_half_away, lengths))
         return TextLayout(
-            run.glyphs,
+            glyphs,
             background,
             position,
             decorations,
