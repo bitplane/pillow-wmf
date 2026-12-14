@@ -2,6 +2,7 @@
 
 from PIL import Image
 
+from .binary import ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .emf import loader as emf_loader
 from .emfplus import Graphics, play_wmf
@@ -49,7 +50,8 @@ def render(
 ) -> Image.Image:
     """Render to an RGB image, raising if any record cannot be rendered.
 
-    Size is the output canvas in pixels. WMF playback uses the file's mapping
+    Size is the output canvas in pixels, of which there may be no more than
+    ``max_painted_pixels``. WMF playback uses the file's mapping
     calls; neither placeable bounds nor drawing bounds implicitly fit the
     image. EMF playback fits the picture frame to the whole canvas, as
     PlayEnhMetaFile does with that rectangle. A WMF that carries an intact
@@ -77,6 +79,10 @@ def render(
     ``play(metafile, context, strict=False)`` and inspect its omissions instead,
     or ``emfplus.play`` to do the same as GDI+.
     """
+    width, height = size
+    if width > 0 and height > 0 and width * height > max_painted_pixels:
+        # Before anything is allocated: a file could not paint all of it either.
+        raise ResourceLimitError(f"A picture of {width}x{height} pixels exceeds the limit of {max_painted_pixels}")
     fonts = fonts if fonts is not None else SystemFontCollection()
     limits = limits if limits is not None else Limits()
     loader = emf_loader if emf_loader.accepts(data[: emf_loader.HEADER_BYTES]) else wmf_loader

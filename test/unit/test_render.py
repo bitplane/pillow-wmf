@@ -82,6 +82,15 @@ def test_the_default_mode_is_that_of_gdi():
         assert render(source, (2, 2), **options).info["wmf_playback"] == "gdi"
 
 
+@pytest.mark.parametrize("playback", ("gdi", "gdi+"))
+def test_the_size_is_checked_before_anything_is_allocated(playback):
+    source = Recorder().to_bytes()
+    with pytest.raises(ResourceLimitError, match="1000000x1000000"):
+        render(source, (1_000_000, 1_000_000), playback=playback)
+    with pytest.raises(ResourceLimitError, match="3x2"):
+        render(source, (3, 2), playback=playback, max_painted_pixels=5)
+
+
 @pytest.mark.parametrize("limit", [0, 1, 1024])
 def test_render_rejects_save_beyond_configured_limit(limit):
     from pillow_wmf import PlaybackError, PlaybackLimitError
