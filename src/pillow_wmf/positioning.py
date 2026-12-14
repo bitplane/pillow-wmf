@@ -6,11 +6,12 @@ glyphs of a run in logical order. Values and anchors are whole device pixels at
 the realized em, a half rounded up; a device table adds its correction at that
 size.
 
-Joins and marks are those of text that runs right to left. A cursive join moves a glyph's advance so that its
+A cursive join, in text that runs right to left, moves a glyph's advance so that its
 entry anchor meets the exit anchor of the one before, and levels the two:
 the later glyph follows the earlier, or under the RightToLeft flag the
 earlier follows the later along with every glyph already joined to it. A
-mark takes no advance and lies from its base by their anchors.
+mark takes no advance and lies from its base by their anchors, which depends
+on the direction, as glyphs are placed from the one before.
 """
 
 from .opentype import MARK, OpenTypeLayout
@@ -92,14 +93,15 @@ class Positions(OpenTypeLayout):
         ]
         return both, {first: rows[firsts.get(first, 0)] for first in covered}, seconds
 
-    def position(self, entries, advances, size, lookups=None):
+    def position(self, entries, advances, size, lookups=None, *, backward=True):
         """The advances and (right, up) offsets of shaped glyphs, in pixels.
 
         ``advances`` are the glyphs' whole-pixel ones in logical order and
         ``size`` the em's width and height in pixels. ``lookups`` are the
-        enabled ones that can have an effect, if this is known.
+        enabled ones that can have an effect, if this is known. ``backward``
+        is for text that runs right to left.
         """
-        run = _Run(entries, advances, size, self.units_per_em)
+        run = _Run(entries, advances, size, self.units_per_em, backward=backward)
         for index in sorted(self.enabled() if lookups is None else lookups):
             lookup, position = self.lookups[index], 0
             while position < len(entries):
@@ -192,13 +194,13 @@ class ArabicPositioner(Positions):
 class _Run(list):
     """Glyphs being positioned, with their pixel advances and placements."""
 
-    def __init__(self, entries, advances, size, units_per_em):
+    def __init__(self, entries, advances, size, units_per_em, *, backward=True):
         super().__init__(entries)
         self.advances = [
             0 if entry.mark_class == MARK else width for entry, width in zip(entries, advances, strict=True)
         ]
         self.places = [[0, 0] for _ in entries]
-        self.size, self.units_per_em = size, units_per_em
+        self.size, self.units_per_em, self.backward = size, units_per_em, backward
         self.joined = {}
         self.owners = {member: index for index, entry in enumerate(entries) for member in entry.members}
 
@@ -249,10 +251,9 @@ class _Run(list):
         target, anchor = self._anchor(target), self._anchor(anchor)
         between = sum(self.advances[base + 1 : mark])
         right, up = self.places[base]
-        self.places[mark] = [
-            self.advances[mark] - anchor[0] + right + target[0] + between,
-            up + target[1] - anchor[1],
-        ]
+        # From right to left the mark is an advance further, otherwise the base and all in between are behind it.
+        moved = self.advances[mark] + between if self.backward else -self.advances[base] - between
+        self.places[mark] = [moved - anchor[0] + right + target[0], up + target[1] - anchor[1]]
 
     def settled(self):
         """The advances and offsets, marks left without an advance."""
@@ -261,8 +262,12 @@ class _Run(list):
             if entry.mark_class != MARK:
                 reach = 0
                 continue
-            reach += self.advances[index]
-            self.places[index][0] -= reach
+            if self.backward:
+                reach += self.advances[index]
+                self.places[index][0] -= reach
+            else:
+                self.places[index][0] += reach
+                reach += self.advances[index]
             self.advances[index] = 0
         return self.advances, [tuple(place) for place in self.places]
 

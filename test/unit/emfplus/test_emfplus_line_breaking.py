@@ -123,6 +123,12 @@ def test_directions(text, margin, base, expected):
     assert lines(text, margin, base=base) == expected
 
 
+def test_marks_and_formatting_characters_at_the_end_of_a_line():
+    assert lines("AA\u200bBB", 45) == [("AA\u200b", 30), ("BB", 20)]
+    assert lines("AA \ufeffBB", 45) == [("AA \ufeff", 40), ("BB", 20)]
+    assert lines("AA\u0301 B", 45) == [("AA\u0301 ", 30), ("B", 10)]
+
+
 def test_blanks_that_lose_their_width():
     text = "אב גד AA"
     line = Paragraphs(text, [10] * len(text), levels=levels(text)).line(0, 25)
@@ -194,6 +200,24 @@ def test_runs():
     assert list(runs("")) == []
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Common marks stay in any run, and the others belong to a script.
+        ("\u0436\u0301\u05b8\u05d0\u0301", [(0, 2, LATIN), (2, 5, HEBREW)]),
+        # Joiners stay too, but at the begin they are formatting characters as the direction marks always are.
+        ("A\u200dB\u200e\u200fC", [(0, 3, LATIN), (3, 5, CONTROL), (5, 6, LATIN)]),
+        ("\u200dA", [(0, 1, CONTROL), (1, 2, LATIN)]),
+        ("\t\u200c1", [(0, 2, CONTROL), (2, 3, LATIN)]),
+        # A mark after a joiner after a sign takes all of them into its run.
+        ("A \u200d\u05b8", [(0, 1, LATIN), (1, 4, HEBREW)]),
+        ("A1\u200d\u05b8", [(0, 3, LATIN), (3, 4, HEBREW)]),
+    ],
+)
+def test_runs_of_marks(text, expected):
+    assert list(runs(text)) == expected
+
+
 def test_runs_of_directions():
     text = "א(ב)1 ab \u0628\u060c"
     analysed = [1, 1, 1, 1, 2, 0, 0, 0, 0, 1, 1]
@@ -207,9 +231,9 @@ def test_supported_characters():
     assert SUPPORTED.fullmatch("א(ב) \u0628\u0644\u0627\u060c \u0661\u0662 \ufefb")
     for character in "́אا一­​\t":
         assert SIMPLE.fullmatch(character) is None
-    # Marks, formatting characters, and Arabic that GDI+ takes for text from left to right.
-    for character in "\u05b0\u064e\u200f\u061c\u0750":
-        assert SUPPORTED.fullmatch(character) is None
+    # So can marks and formatting characters, though not on a line of the short way.
+    for character in "\u05b0\u064e\u200f\u200d\u061c\u0750":
+        assert SUPPORTED.fullmatch(character) and SIMPLE.fullmatch(character) is None
     # Others can be drawn on a single line only.
     for character in "\f\u2028":
         assert SIMPLE.fullmatch(character) and SUPPORTED.fullmatch(character) is None

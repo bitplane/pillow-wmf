@@ -24,7 +24,7 @@ from emfplus_text_fixtures import (
     turn,
 )
 from kerning_font import FAMILY as KERNED
-from kerning_font import HEBREW
+from kerning_font import HEBREW, MARKS, PLAIN_MARKS
 from test_font import FAMILY
 
 from pillow_wmf.emfplus.constants import FontStyle, HotkeyPrefix, StringAlignment, StringTrimming, WrapMode
@@ -49,6 +49,9 @@ FIRST_FORMAT = 32
 LEFTWARD, VERTICAL = Flag.DIRECTION_RIGHT_TO_LEFT, Flag.DIRECTION_VERTICAL
 # The letters that the fonts have: in Hebrew alef, bet, gimel, vav and lamed, in Arabic alef, beh, heh and lam.
 READ = str.maketrans("abgvlxyhm", "\u05d0\u05d1\u05d2\u05d5\u05dc\u0627\u0628\u0647\u0644")
+ZWSP, ZWNJ, ZWJ, LRM, RLM, LRE, PDF, NO_BREAK = "\u200b\u200c\u200d\u200e\u200f\u202a\u202c\ufeff"
+GRAVE, ACUTE, DOT_BELOW, RING = "\u0300\u0301\u0323\u20dd"
+SHIN, SHIN_DOT, DAGESH, HOLAM, QAMATS, PATAH = "\u05e9\u05c1\u05bc\u05b9\u05b8\u05b7"
 
 
 class StringSheet(Sheet):
@@ -475,6 +478,91 @@ def arabic(sheet):
             sheet.string(text.translate(READ), rect, 5.2, family=(ARABIC, JOINED)[index // 2], flags=flags)
 
 
+def formatting(sheet):
+    """Direction marks, joiners and others have no width, though the font has boxes for them, but change what is beside.
+
+    Only U+202A shows its box, or all if the format asks for it.
+    """
+    alef, bet = "\u05d0\u05d1"
+    texts = (
+        f"A {alef}(1){RLM} {bet}.",
+        f"{alef}{bet}.{LRM} A",
+        f"a{alef}){LRM}({bet}a",
+        f"fi f{ZWNJ}i f{ZWJ}i",
+        f"A{LRE}a{alef}{PDF}{bet}a",
+    )
+    for row, text in enumerate(texts):
+        for column, flags in enumerate((0, LEFTWARD)):
+            for line, hint in enumerate(HINTS):
+                sheet.hint(hint)
+                rect = (2 + 64 * column, 2 + 18 * row + 9 * line, 59, 8)
+                sheet.string(text, rect, 7.6 + 0.3 * row, family=MARKS, corners=not line, flags=flags | Flag.NO_CLIP)
+    show = Flag.DISPLAY_FORMAT_CONTROL
+    cells = (
+        (f"aAa{ZWSP}aAa{ZWSP}a", MARKS, 0),
+        (f"aA {NO_BREAK}aA{NO_BREAK} aA", MARKS, 0),
+        (f"a{LRM}A{ZWNJ}a {RLM}a", MARKS, show),
+        (f"yy{ZWNJ}yy{ZWJ} hy".translate(READ), ARABIC, LEFTWARD),
+    )
+    for index, (text, family, flags) in enumerate(cells):
+        sheet.hint(HINTS[index % 2])
+        sheet.string(text, (2 + 32 * index, 94, 26, 31), 7.3, family=family, flags=flags, alignment=index % 3)
+
+
+def marks(sheet):
+    """Marks above and below letters, or with them as one character of the font, and without OpenType layout."""
+    texts = (
+        f"a{GRAVE}a{DOT_BELOW}A{ACUTE}a",
+        f"a{ACUTE} A{GRAVE}{ACUTE}{DOT_BELOW}f",
+        f"a{ACUTE}{DOT_BELOW}a{GRAVE}{GRAVE}A{RING}a",
+        f"(A{ACUTE}) f{GRAVE}i a{RING}{ACUTE}",
+    )
+    for row, text in enumerate(texts):
+        for column, family in enumerate((MARKS, PLAIN_MARKS)):
+            for line, hint in enumerate(HINTS):
+                sheet.hint(hint)
+                flags = Flag.NO_WRAP | Flag.NO_CLIP
+                rect = (2 + 64 * column, 1 + 22 * row + 11 * line, 59, 10)
+                options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": flags, "trimming": 0}
+                sheet.string(text, rect, 8.2 + 0.7 * row, family=family, corners=not line, **options)
+    cells = (
+        (f"A{ACUTE}a{GRAVE} A{DOT_BELOW}a{ACUTE}a", MARKS, {}),
+        (f"A{ACUTE}A{ACUTE}A{ACUTE}A", PLAIN_MARKS, {}),
+        (f"a&A{ACUTE}{GRAVE}a A", MARKS, {"hotkey_prefix": HotkeyPrefix.SHOW}),
+        (f"aA{ACUTE}a{GRAVE}a", MARKS, {"trimming": StringTrimming.ELLIPSIS_CHARACTER, "flags": Flag.NO_WRAP}),
+    )
+    for index, (text, family, options) in enumerate(cells):
+        sheet.hint(HINTS[index % 2])
+        style = UNDERLINE if index == 1 else 0
+        sheet.string(text, (2 + 32 * index, 92, 22, 33), 8.6, family=family, style=style, **options)
+
+
+def points(sheet):
+    """Hebrew points in any order, those that cannot be where they are, and the marks of Arabic."""
+    alef, bet = "\u05d0\u05d1"
+    texts = (
+        f"{SHIN}{QAMATS}{DAGESH}{SHIN_DOT}{bet}{DAGESH} {alef}{HOLAM}",
+        f"{alef}{SHIN_DOT}{bet} {QAMATS}A{PATAH}",
+        f"{bet}{PATAH}{QAMATS}{PATAH}{alef}({SHIN}{SHIN_DOT})",
+        f"{alef}{ACUTE}{DAGESH} {SHIN}{ZWJ}{QAMATS}",
+    )
+    for row, text in enumerate(texts):
+        for column, flags in enumerate((0, LEFTWARD)):
+            for line, hint in enumerate(HINTS):
+                sheet.hint(hint)
+                flags |= Flag.NO_WRAP | Flag.NO_CLIP
+                rect = (2 + 64 * column, 1 + 20 * row + 10 * line, 59, 9)
+                sheet.string(text, rect, 8.1 + 0.6 * row, family=MARKS, corners=not line, flags=flags, trimming=0)
+    sheet.hint(FITTED)
+    text = f"{bet}{DAGESH}{bet}{QAMATS} {SHIN}{SHIN_DOT}{alef}{PATAH} {alef}{alef}{HOLAM}{alef}"
+    sheet.string(text, (2, 84, 22, 41), 8.4, family=MARKS, flags=LEFTWARD)
+    # Alef, beh, heh and lam with fatha, kasra and shadda.
+    text = "y\u0651\u064e\u0628\u0650 m\u064ex\u0650 h\u064eh\u0651 y\u0650\u0651\u064eA".translate(READ)
+    for index, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        sheet.string(text, (32 + 48 * index, 84, 42, 41), 9.7, family=JOINED, flags=LEFTWARD * index)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -501,6 +589,9 @@ SHEETS = {
     "reading-transforms": reading_transforms,
     "hebrew": hebrew,
     "arabic": arabic,
+    "formatting": formatting,
+    "marks": marks,
+    "points": points,
 }
 
 

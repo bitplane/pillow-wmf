@@ -29,37 +29,46 @@ SIMPLE = re.compile(
     "\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd]*"
 )
 # Letters, digits and signs that are read from right to left.
-_HEBREW = "\u05be\u05c0\u05c3\u05c6\u05d0-\u05ea\u05ef-\u05f4\ufb1d\ufb1f-\ufb28\ufb2a-\ufb4f"
-_ARABIC = "\u0606-\u060b\u060e\u060f\u061d-\u061f\u0620-\u064a\u0660-\u0669\u066b-\u066f\u0671-\u06d5\u06e5\u06e6\u06ee-\u06ff"
+_HEBREW = "\u05be\u05c0\u05c3\u05c5-\u05c7\u05d0-\u05ea\u05ef-\u05f4\ufb1d\ufb1f-\ufb28\ufb2a-\ufb4f"
+_ARABIC = "\u0606-\u060b\u060e\u060f\u0616-\u064a\u0659-\u0669\u066b-\u066f\u0671-\u06d5\u06e5\u06e6\u06ee-\u06ff"
 # These are Latin to GDI+, which only draws them.
 _ARABIC_FORMS = "\ufb50-\ufbc1\ufbd3-\ufd3d\ufd50-\ufdcf\ufdf0-\ufdff\ufe70-\ufefc"
 RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}]")
-# The same without form feeds and spaces for ideographs, but with text from right to left.
+# Marks of any script, and those that begin a run where the text before is of another one than theirs.
+_MARKS = "\u0300-\u034e\u0350-\u0362\u20d0-\u20ff\ufe20-\ufe2f"
+_OWN_MARKS = (
+    "\u0483-\u0489\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\ufb1e"
+    "\u0610-\u0615\u064b-\u0658\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed"
+)
+# Formatting characters with a run of their own, and those that join the one before them.
+_FORMATTING, _JOINERS = "\u200e\u200f\u202a-\u202e", "\u200b-\u200d\ufeff"
+# The same without form feeds and spaces for ideographs, but with these, and with text from right to left.
+# The Arabic letters from U+0750 on go from left to right, as GDI+ is older than they are.
 SUPPORTED = re.compile(
     "[\u0020-~\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
-    "\u060c\u060d\u066a\u06e9\ufd3e\ufd3f]*"
+    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
-DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011", "\u2002\u2003\u2009"
+DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u2009"
 # Each of them, or several of the same, is shaped and placed by itself.
-SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE))
+SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE) + "|[\u200c\u200d]")
 BLANKS = " " + WIDE
 LATIN, HEBREW, ARABIC, CONTROL, BRACKETS = 1, 6, 7, 44, 65
 SCRIPTS = {
     script: re.compile(f"[{characters}]")
     for script, characters in {
         3: "\u0370-\u0390\u03a2\u03aa-\u03b0\u03c2\u03ca-\u03ff\u1f00-\u1fff",
-        4: "\u0400\u0402-\u040f\u0450\u0452-\u0482\u048a-\u052f",
+        4: "\u0400\u0402-\u040f\u0450\u0452-\u052f",
         5: "\u0530-\u0588\u058a-\u058f\ufb13-\ufb1c",
-        HEBREW: "\u05be-\u05f4\u20aa\ufb1d-\ufb4f",
-        ARABIC: "\u0600-\u06ff\ufd3e\ufd3f",
+        HEBREW: "\u0590-\u05f4\u20aa\ufb1d-\ufb4f",
+        ARABIC: "\u0600-\u06ff\u0750-\u077f\ufd3e\ufd3f",
         24: "\u10a0-\u10ff",
         28: "\u1681-\u169f",
         29: "\u16a0-\u16ff",
         32: "\u2800-\u28ff",
-        CONTROL: "\t\r\n",
+        CONTROL: "\t\r\n\u200b-\u200f\u2029-\u202e\ufeff\uffff",
     }.items()
 }
 # Characters that stay in the run of any script.
@@ -74,6 +83,9 @@ NEUTRAL = re.compile(
     "\u2581-\u258f\u2592-\u2595\u25a0\u25a1\u25a3-\u25a9\u25b2\u25b3\u25b6\u25b7\u25bc\u25bd\u25c0\u25c1\u25c6-\u25c8"
     "\u25cb\u25ce-\u25d1\u25e2-\u25e5\u25ef\u2605\u2606\u2609\u260e\u260f\u261c\u261e\u2640\u2642\u2660\u2661"
     "\u2663-\u2665\u2667-\u266a\u266c\u266d\u266f\u273d\u2800-\u28ff\u060c\u060d\u066a\u06e9\u20aa\ufb29\ufd3e\ufd3f]"
+)
+_STAYING, _OWN, _ENDING, _JOINING = (
+    re.compile(f"[{characters}]") for characters in (_MARKS, _OWN_MARKS, "\t\r\n" + _FORMATTING, _JOINERS + "\uffff")
 )
 # Characters that are runs of their own where they are read from right to left, as they change sides there.
 PAIRED = re.compile(
@@ -95,12 +107,12 @@ CLASSES = {
         7: "%\u00a2\u00b0\u2030-\u2037\u20a7\u2103\u2109\u2126",
         8: "\uff10-\uff19",
         9: "0-9\u0660-\u0669\u066b\u066c\u06f0-\u06f9",
-        10: "\\-\u2000-\u2006\u2008-\u200a\u2010\u2012\u2013",
-        12: "\u00a0\u2007\u202f",
+        10: "\\-\u2000-\u2006\u2008-\u200b\u2010\u2012\u2013",
+        12: "\u00a0\u0360-\u0362\u2007\u202f\ufeff",
         13: "/",
         14: "\"'\u00ab\u00bb\u2018-\u201f\u2039\u203a",
         15: ",.:;\u0589\u2022",
-        20: "\u0363-\u036f",
+        20: "\u0300-\u035f\u0363-\u036f\u20d0-\u20ff\ufe20-\ufe2f" + _OWN_MARKS,
         BLANK: " ",
     }.items()
 }
@@ -150,7 +162,7 @@ def across(before: int, after: int) -> bool:
 def script(character: str) -> tuple[int, bool]:
     """The number GDI+ has for a character's script, and whether the character stays in runs of other scripts."""
     number = next((number for number, characters in SCRIPTS.items() if characters.match(character)), LATIN)
-    return number, bool(NEUTRAL.match(character)) or character == HIDDEN
+    return number, bool(NEUTRAL.match(character))
 
 
 @lru_cache(4096)
@@ -178,16 +190,46 @@ def runs(text: str, levels: Sequence[int] | None = None) -> Iterator[tuple[int, 
 
 
 def _scripts(text: str) -> Iterator[tuple[int, int, int]]:
+    """Without marks and formatting characters a run ends only where a letter is of another script."""
     start, current = 0, LATIN
+    marked = False  # GDI+ looks at more from the first mark, formatting character or line end on.
+    neutral = joiner = -2
     for at, character in enumerate(text):
         number, stays = script(character)
-        if number == current or (stays and current != CONTROL) or character == HIDDEN:
-            continue
-        if at > start:
-            yield start, at, current
-        start, current = at, number
+        begin = None
+        ending, joining = bool(_ENDING.match(character)), bool(_JOINING.match(character))
+        marking, own = bool(_STAYING.match(character)), bool(_OWN.match(character))
+        if not marked and (ending or joining or marking or own):
+            marked = True
+            if at == 0:
+                current = number
+            elif _neutral(text[at - 1]):
+                neutral = at - 1
+        if current == CONTROL and number != CONTROL:
+            begin = at
+        elif marking or joining:
+            joiner = at if joining else joiner
+        elif own:
+            if current != number:
+                # With a joiner the mark takes a sign, such as a space, into its run.
+                begin = neutral if joiner == at - 1 and neutral == at - 2 else at
+        elif ending:
+            if current != CONTROL:
+                begin = at
+        elif stays:
+            neutral = at if _neutral(character) else neutral
+        elif current != number:
+            begin = at
+        if begin is not None:
+            if begin > start:
+                yield start, begin, current
+            start, current = max(begin, start), number
     if start < len(text):
         yield start, len(text), current
+
+
+def _neutral(character: str) -> bool:
+    return bool(NEUTRAL.match(character)) and character not in "0123456789"
 
 
 @dataclass(frozen=True)
