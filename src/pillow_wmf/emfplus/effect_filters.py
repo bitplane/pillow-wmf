@@ -146,15 +146,21 @@ def blur(rows: list[bytes], radius: float, edges: int = REPEATED, *, in_place: b
     """Rows of straight BGRA pixels, whose alpha is blurred like a colour.
 
     ``in_place`` is for a copy that GDI+ blurs where it is, and not onto a new, transparent bitmap.
+
+    GDI+ stores the columns wrongly unless it has reduced them. It steps from
+    row to row, but stops as many pixels after the start as the column is long.
+    So only the first rows are blurred in both directions, as many as the
+    height divided by the width, rounded up.
     """
     bell = _Bell(radius)
     width, height = len(rows[0]) // 4, len(rows)
     pixels = array("I", b"".join(bell(row, edges, row[-4:] if in_place else bytes(4)) for row in rows))
-    columns = array("I")
+    stored = height if bell.shift else (height + width - 1) // width
     for x in range(width):
         column = pixels[x::width].tobytes()
-        columns.frombytes(bell(column, edges, column[-4:]))
-    return [columns[y::height].tobytes() for y in range(height)]
+        blurred = array("I", bell(column, edges, column[-4:]))
+        pixels[x : x + stored * width : width] = blurred[:stored]
+    return [pixels[start : start + width].tobytes() for start in range(0, width * height, width)]
 
 
 def sharpen(rows: list[bytes], radius: float, amount: float) -> list[bytes]:

@@ -158,6 +158,21 @@ def test_a_blur_keeps_plain_colors_and_spreads_others():
     assert list(spread) == list(spread[::-1]) and spread[4] == max(spread) < 255 and spread[3] > 0
 
 
+def test_a_small_blur_stores_few_rows_of_its_columns():
+    """The height divided by the width, rounded up. The others are only blurred along the row."""
+
+    def blurred_rows(width, height):
+        rows = [gray_row(*(255 * (y % 2),) * width) for y in range(height)]
+        return [y for y, (old, new) in enumerate(zip(rows, blur(rows, 3.0), strict=True)) if old != new]
+
+    assert blurred_rows(4, 9) == [0, 1, 2]
+    assert blurred_rows(4, 8) == [0, 1]
+    assert blurred_rows(9, 4) == [0]
+    assert blurred_rows(1, 5) == [0, 1, 2, 3, 4]
+    tall = [gray_row(*(255 * (y > 4),) * 9) for y in range(9)]
+    assert len(set(blur(tall, 20.0))) > 4  # Reduced columns are stored whole.
+
+
 def test_edges_are_mirrored_or_transparent():
     row = [gray_row(255, 0, 0, 0, 0, 0)]
     mirrored, faded = blur(row, 2.0)[0], blur(row, 2.0, TRANSPARENT)[0]
@@ -267,7 +282,9 @@ EMPTYING = SerializableObject.create(effects.RedEyeCorrection(()))
         ((UnknownRecord(0x4038, 0, INVERT.guid.bytes_le),), RED),
         ((UnknownRecord(0x4038, 0, INVERT.guid.bytes_le[:15]),), CYAN),
         ((SerializableObject(INVERT.guid, bytes(9)),), RED),
-        ((UnknownRecord(0x4038, 0, bytes(24)),), CYAN),
+        # An unknown identifier takes it away.
+        ((UnknownRecord(0x4038, 0, bytes(24)),), RED),
+        ((UnknownRecord(0x4038, 0, bytes(16)),), RED),
     ],
 )
 def test_the_effect_of_the_next_points(between, result):

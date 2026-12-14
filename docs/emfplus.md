@@ -970,8 +970,8 @@ record. That one uses it if its flag says so, and removes it in any case, even
 if it draws nothing. `DrawImage` neither uses nor removes it. `draw_image` takes
 the effect as `effect`.
 
-- A later effect replaces the one that waits. A record with an identifier that
-  GDI+ does not know, or that is too short for one, leaves it alone.
+- A later effect replaces the one that waits. An identifier that GDI+ does not
+  know removes it. A record that is too short for an identifier leaves it alone.
 - Parameters of a wrong size leave the defaults: a blur of 10 pixels, a
   sharpening of 10 pixels by 50%, and no change by the others. So do bad
   parameters of `Blur` and `Sharpen`. Of the other effects GDI+ keeps the
@@ -1000,6 +1000,9 @@ of the image, so that its edges count as the edges of an image.
   them, and the image grows by the radius if the source rectangle shows that.
 - From a radius of 20 pixels on, a blur works on lines reduced by a power of
   two, and draws straight lines between the results.
+- Below that radius, GDI+ stores the columns wrongly: only the first rows are
+  blurred in both directions, as many as the height divided by the width, rounded
+  up. The others are blurred along the row alone. `Sharpen` uses the same blur.
 - The table for opacity does not apply to a bitmap of 24 bits. It is an omission
   for an image file that may be stored without opacity, such as a PNG.
 - Red eyes are an omission in an area where 30% of the pixels are black or more,

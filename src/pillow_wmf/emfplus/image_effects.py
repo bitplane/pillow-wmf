@@ -80,9 +80,12 @@ class WaitingEffect:
         self._effect: effects.Effect | None = None
 
     def set(self, guid: UUID, effect: effects.Effect | None) -> None:
-        """Take the place of the one before. ``effect`` is None if its parameters have a wrong size."""
-        if (kind := effects.EFFECT_CLASSES.get(guid)) is not None:
-            self._effect = with_defaults(kind, effect)
+        """Take the place of the one before, also with no effect if GDI+ does not know the identifier.
+
+        ``effect`` is None if its parameters have a wrong size.
+        """
+        kind = effects.EFFECT_CLASSES.get(guid)
+        self._effect = None if kind is None else with_defaults(kind, effect)
 
     def take(self, *, used: bool) -> effects.Effect | None:
         effect, self._effect = self._effect, None
