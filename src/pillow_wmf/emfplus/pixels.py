@@ -40,6 +40,16 @@ class UnreadableImage(FormatError):
 premultiplied = lru_cache(maxsize=65536)(compositing.premultiplied)
 
 
+@lru_cache(maxsize=65536)
+def _straight(pixel: bytes) -> bytes:
+    """One premultiplied pixel with its colour divided by its alpha, as GDI+ does with a table of factors."""
+    alpha = pixel[3]
+    if alpha in (0, OPAQUE):
+        return pixel
+    factor = (OPAQUE << 16) // alpha
+    return bytes(min(value * factor >> 16, OPAQUE) for value in pixel[:3]) + pixel[3:]
+
+
 def premultiply(row: bytes) -> bytes:
     """A row of straight BGRA pixels, premultiplied."""
     alphas = row[3::4]
@@ -66,10 +76,14 @@ def _level(value: int) -> int:
     return bisect_left(LIMITS, value) if value < LINEAR_ONE else 255
 
 
-def _pixel64(blue: int, green: int, red: int, alpha: int) -> bytes:
+def _straight64(blue: int, green: int, red: int, alpha: int) -> bytes:
     signed = _signed(alpha)
     level = 0 if signed < 1 else signed * 255 >> 13 if signed < LINEAR_ONE else 255
-    return premultiplied(bytes((_level(blue), _level(green), _level(red), level)))
+    return bytes((_level(blue), _level(green), _level(red), level))
+
+
+def _pixel64(*channels: int) -> bytes:
+    return premultiplied(_straight64(*channels))
 
 
 def _divided(value: int, alpha: int) -> int:
@@ -78,10 +92,14 @@ def _divided(value: int, alpha: int) -> int:
     return (quotient if _signed(value) >= 0 else -quotient) & 0xFFFF
 
 
-def _pixel64_premultiplied(blue: int, green: int, red: int, alpha: int) -> bytes:
+def _straight64_premultiplied(blue: int, green: int, red: int, alpha: int) -> bytes:
     if 1 <= alpha <= LINEAR_ONE + 1:
         blue, green, red = (_divided(value, alpha) for value in (blue, green, red))
-    return _pixel64(blue, green, red, alpha)
+    return _straight64(blue, green, red, alpha)
+
+
+def _pixel64_premultiplied(*channels: int) -> bytes:
+    return premultiplied(_straight64_premultiplied(*channels))
 
 
 def _wide(channels: int, convert: Callable[..., bytes]):
@@ -147,9 +165,21 @@ ROWS: dict[int, Callable[[bytes, int], bytes]] = {
 }
 
 
-def indexed_rows(bits: int, palette: Sequence[int]) -> Callable[[bytes, int], bytes]:
+# The formats with alpha again, as straight BGRA pixels, which image effects work on.
+STRAIGHT_ROWS: dict[int, Callable[[bytes, int], bytes]] = {
+    PixelFormat.ARGB1555_16BPP: _high(lambda value: _pixel555(value)[:3] + (b"\xff" if value & 0x8000 else b"\0")),
+    PixelFormat.ARGB_32BPP: lambda data, width: bytes(data[: 4 * width]),
+    PixelFormat.PARGB_32BPP: lambda data, width: b"".join(
+        _straight(data[at : at + 4]) for at in range(0, 4 * width, 4)
+    ),
+    PixelFormat.ARGB_64BPP: _wide(4, _straight64),
+    PixelFormat.PARGB_64BPP: _wide(4, _straight64_premultiplied),
+}
+
+
+def indexed_rows(bits: int, palette: Sequence[int], convert=premultiplied) -> Callable[[bytes, int], bytes]:
     """The conversion of rows with this palette, whose missing entries are opaque black."""
-    colors = [premultiplied(color_bytes(color)) for color in palette[: 1 << bits]]
+    colors = [convert(color_bytes(color)) for color in palette[: 1 << bits]]
     colors += [b"\x00\x00\x00\xff"] * ((1 << bits) - len(colors))
     per_byte, mask = 8 // bits, (1 << bits) - 1
     shifts = range(8 - bits, -1, -bits)
@@ -173,9 +203,25 @@ def check_size(width: int, height: int, limit: int = DEFAULT_MAX_BITMAP_PIXELS) 
 
 
 class StoredPixels:
-    """Rows of one of GDI+'s pixel formats, converted when they are read."""
+    """Rows of one of GDI+'s pixel formats, converted when they are read.
 
-    def __init__(self, width, height, stride, data, convert, dpi=REFERENCE_DPI):
+    ``straight`` converts them without premultiplication, where that differs.
+    ``without_alpha`` tells whether GDI+ has the image as 24-bit RGB, or is
+    None if that is not known.
+    """
+
+    def __init__(
+        self,
+        width,
+        height,
+        stride,
+        data,
+        convert,
+        dpi=REFERENCE_DPI,
+        *,
+        straight=None,
+        without_alpha: bool | None = False,
+    ):
         if len(data) < stride * height:
             raise FormatError("Truncated bitmap data")
         self.width, self.height, self.dpi = width, height, dpi
@@ -185,7 +231,13 @@ class StoredPixels:
             charge_bitmap_work(width)
             return convert(data[y * stride : (y + 1) * stride], width)
 
+        def straight_row(y: int) -> bytes:
+            charge_bitmap_work(width)
+            return straight(data[y * stride : (y + 1) * stride], width)
+
         self.row = row
+        self.straight_row = straight_row if straight is not None else row
+        self.without_alpha = without_alpha
 
     @classmethod
     def from_bitmap(cls, bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> "StoredPixels":
@@ -193,12 +245,15 @@ class StoredPixels:
         check_size(bitmap.width, bitmap.height, limit)
         pixel_format = bitmap.pixel_format & 0xFFFFFF
         if pixel_format in INDEX_BITS:
-            convert = indexed_rows(INDEX_BITS[pixel_format], bitmap.palette.colors)
+            bits, colors = INDEX_BITS[pixel_format], bitmap.palette.colors
+            convert, straight = indexed_rows(bits, colors), indexed_rows(bits, colors, bytes)
         else:
-            convert = ROWS.get(pixel_format)
+            convert, straight = ROWS.get(pixel_format), STRAIGHT_ROWS.get(pixel_format)
         if convert is None:
             raise UnreadableImage(f"GDI+ does not convert pixel format {bitmap.pixel_format:#x}")
-        return cls(bitmap.width, bitmap.height, bitmap.row_size, bitmap.data, convert)
+        without_alpha = pixel_format == PixelFormat.RGB_24BPP
+        size = bitmap.width, bitmap.height, bitmap.row_size
+        return cls(*size, bitmap.data, convert, straight=straight, without_alpha=without_alpha)
 
 
 class BlankPixels:

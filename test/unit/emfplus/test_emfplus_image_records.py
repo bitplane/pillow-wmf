@@ -248,10 +248,16 @@ def test_files_of_unknown_decoding_are_omissions():
 def test_an_effect_waits_for_the_next_points():
     points = (2.0, 2.0), (4.0, 2.0), (2.0, 4.0)
     effect = SerializableObject.create(Blur(3.0, False))
-    graphics, omissions = picture(effect, draw(), draw_points(*points, effect=True), draw_points(*points, effect=True))
-    assert [("effects" in item.reason) for item in omissions] == [True]  # The second finds none left.
-    graphics, omissions = picture(effect, draw_points(*points), draw_points(*points, effect=True))
-    assert not omissions and painted(graphics)
+    shown = []
+    for records in (
+        (draw(rect=(20.0, 2.0, 2.0, 2.0)), draw_points(*points, effect=True)),
+        (draw_points(*points, effect=True), draw_points(*points, effect=True)),  # The second finds none left.
+        (draw_points(*points), draw_points(*points, effect=True)),
+    ):
+        graphics, omissions = picture(effect, *records)
+        assert not omissions
+        shown.append(painted(graphics))
+    assert shown[0] != shown[2] and shown[1] != shown[0]
 
 
 def test_colors_above_their_alpha_can_make_the_bitmap_translucent():

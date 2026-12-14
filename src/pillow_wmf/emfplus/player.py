@@ -31,6 +31,7 @@ from .driver_strings import TextMode
 from .encodings import ClipRects
 from .gdi_records import GdiRecords
 from .graphics import Graphics
+from .image_effects import WaitingEffect
 from .image_records import IMAGES, ImagePainter
 from .images import Image, MetafileImage
 from .metafile_images import Nesting, Placement, confine, play_metafile_image
@@ -116,7 +117,7 @@ class Player:
         self.omissions = self.gdi.omissions
         self.objects = ObjectTable(self.limits)
         self.images = ImagePainter(graphics)
-        self.effect = False  # Whether an image effect waits for the next DrawImagePoints.
+        self.effect = WaitingEffect()
         self.state = State()
         if self.header is not None:
             coordinates = replace(placement.coordinates, device=Device.of(self.header))
@@ -177,12 +178,15 @@ class Player:
             if record_kind == RecordType.OBJECT:
                 self.objects.add(record)
                 continue
+            read = record
             if isinstance(record, UnknownRecord):
-                record = interpret_record(record.type, record.flags, record.data, self.limits)
-                if record is None and record_kind == RecordType.SETTSCLIP:
-                    record = NOTHING
-            if accepted(record):
-                self.play_emf_plus(index, kind, record)
+                read = interpret_record(record.type, record.flags, record.data, self.limits)
+                if read is None and record_kind == RecordType.SETTSCLIP:
+                    read = NOTHING
+            if accepted(read):
+                self.play_emf_plus(index, kind, read)
+            else:
+                self.effect.refused(record)
         if not payload.valid:
             self.omissions.omit(index, kind, "Invalid EMF+ record size; playback stops")
         return payload.valid
@@ -202,7 +206,7 @@ class Player:
             with self.graphics.geometry.activate():
                 self.state = replace(self.state, **change(self, record))
         elif isinstance(record, system.SerializableObject):
-            self.effect = record.effect(self.limits) is not None
+            self.effect.set(record.guid, record.effect(self.limits))
         elif isinstance(record, fixed.GetDC):
             self.lent = True
         elif isinstance(record, system.MultiFormatStart):
@@ -277,14 +281,12 @@ class Player:
         return self.objects.get(record.brush, Brush)
 
     def draw_image(self, record: Record) -> str | None:
-        effect = getattr(record, "effect", False) and self.effect
-        if hasattr(record, "effect"):
-            self.effect = False
+        effect = None
+        if isinstance(record, drawing.DrawImagePoints):
+            effect = self.effect.take(used=record.effect)
         image = self.objects.get(record.image, Image)
         if image is None:
             return None
-        if effect:
-            return "image effects are not yet supported"
         clip = self.state.clip.area
         if clip.empty:
             return None
@@ -299,6 +301,7 @@ class Player:
             pixel_offset=self.state.coordinates.pixel_offset,
             compositing=Compositing.of(self.state.compositing, self.state.quality),
             clip=clip,
+            effect=effect,
         )
 
     def draw_metafile(self, record: Record, image: MetafileImage, clip: Clipping) -> str | None:

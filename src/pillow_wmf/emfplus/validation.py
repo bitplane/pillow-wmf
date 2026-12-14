@@ -277,12 +277,13 @@ EFFECT_RANGES: dict[type[Effect], tuple[tuple[float, float] | None, ...]] = {
 
 
 def effect_accepted(effect: Effect | None) -> bool:
-    """Whether GDI+ takes an effect's parameters. It applies the effect with defaults if not."""
+    """Whether GDI+ takes all of an effect's parameters. ``image_effects`` has what it applies if not."""
     if effect is None:
         return False
     if isinstance(effect, RedEyeCorrection):
         return bool(effect.areas) and all(x1 < x2 and y1 < y2 for x1, y1, x2, y2 in effect.areas)
-    ranges = EFFECT_RANGES.get(type(effect), ())
+    if (ranges := EFFECT_RANGES.get(type(effect))) is None:
+        return True
     return all(
         allowed is None or allowed[0] <= getattr(effect, field.name) <= allowed[1]
         for field, allowed in zip(effect.fields, ranges, strict=False)

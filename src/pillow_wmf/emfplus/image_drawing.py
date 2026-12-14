@@ -17,6 +17,8 @@ from ..geometry import coverage_spans
 from ..numeric import float32
 from .areas import Area
 from .constants import InterpolationMode, PixelOffsetMode, UnitType, WrapMode
+from .effects import Effect
+from .image_effects import apply
 from .image_geometry import (
     Corners,
     Rect,
@@ -111,6 +113,7 @@ def draw_image(
     pixel_offset: int = PixelOffsetMode.DEFAULT,
     attributes: ImageAttributes | None = None,
     clip: Clip | None = None,
+    effect: Effect | None = None,
 ) -> None:
     """Draw part of an image into a rectangle, or into the parallelogram of three points.
 
@@ -119,10 +122,19 @@ def draw_image(
     world units. ``world_to_device`` includes the page transform and, in the
     pixel offset modes HALF and HIGH_QUALITY, the translation by -0.5 device
     pixels that GDI+ adds. ``interpolation`` is the mode as the record has it.
+    ``effect`` is one with valid parameters, for an image with straight rows.
     """
     area, matrix = placement(source, destination, unit, image.dpi)
     clip = clip if clip is not None else Area((0, 0, target.width, target.height))
     preparation = _Preparation(clip.box, world_to_device, interpolation, pixel_offset in CENTERED)
+    if effect is not None:
+        # GDI+ draws the changed part as if it were the image. It finds out twice whether that can be seen.
+        area, matrix = preparation.centered(area, matrix)
+        if not preparation.visible(area, matrix) or (changed := apply(effect, image, area)) is None:
+            return
+        image, left, top = changed
+        area = area._replace(x=add(area.x, -left), y=add(area.y, -top))
+        matrix = translated_first(matrix, float(left), float(top))
     drawing = preparation.prepare(image, area, matrix, attributes)
     if drawing is not None:
         for y, left, right in drawing.rows(clip.box):
@@ -215,16 +227,23 @@ class _Preparation:
         self._clip, self._world_to_device = clip, world_to_device
         self._mode, self._centered = mode, centered
 
+    def centered(self, area: Rect, matrix: Matrix) -> tuple[Rect, Matrix]:
+        """The source rectangle and its transform, with the pixel offset mode in the former."""
+        if not self._centered:
+            return area, matrix
+        return area.moved(-0.5), replace(
+            matrix,
+            dx=add(matrix.dx, add(f32(matrix.m21 * 0.5), f32(matrix.m11 * 0.5))),
+            dy=add(matrix.dy, add(f32(matrix.m12 * 0.5), f32(matrix.m22 * 0.5))),
+        )
+
+    def visible(self, area: Rect, matrix: Matrix) -> bool:
+        return reaches(bounding_box(matrix @ self._world_to_device, area), self._clip)
+
     def prepare(self, image, area: Rect, matrix: Matrix, attributes: ImageAttributes | None) -> _Drawing | None:
         """``matrix`` takes the source rectangle to world units. None if nothing is visible."""
-        if self._centered:
-            area = area.moved(-0.5)
-            matrix = replace(
-                matrix,
-                dx=add(matrix.dx, add(f32(matrix.m21 * 0.5), f32(matrix.m11 * 0.5))),
-                dy=add(matrix.dy, add(f32(matrix.m12 * 0.5), f32(matrix.m22 * 0.5))),
-            )
-        if not reaches(bounding_box(matrix @ self._world_to_device, area), self._clip):
+        area, matrix = self.centered(area, matrix)
+        if not self.visible(area, matrix):
             return None
         return self._from_points(image, area, _three(matrix.transform(area.corners)), attributes)
 

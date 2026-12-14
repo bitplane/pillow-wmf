@@ -19,7 +19,15 @@ from ..gdi import UnsupportedOperation
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS
 from .constants import PixelFormat
 from .images import Bitmap
-from .pixels import REFERENCE_DPI, ROWS, StoredPixels, UnreadableImage, check_size, indexed_rows
+from .pixels import (
+    REFERENCE_DPI,
+    ROWS,
+    STRAIGHT_ROWS,
+    StoredPixels,
+    UnreadableImage,
+    check_size,
+    indexed_rows,
+)
 
 PNG = b"\x89PNG\r\n\x1a\n"
 METRES_PER_INCH = 0.0254
@@ -81,6 +89,7 @@ def _rgba(
     image: Image.Image,
     dpi: tuple[float, float] = REFERENCE_DPI,
     pixel_format: PixelFormat = PixelFormat.ARGB_32BPP,
+    without_alpha: bool | None = None,
 ) -> StoredPixels:
     try:
         pixels = image.convert("RGBA")
@@ -88,7 +97,9 @@ def _rgba(
         # GDI+ draws what it could decode of a damaged file.
         raise UnsupportedOperation(f"a damaged {image.format} image: {error}") from None
     data = pixels.tobytes("raw", "BGRA")
-    return StoredPixels(*pixels.size, 4 * pixels.width, data, ROWS[pixel_format], dpi)
+    straight = STRAIGHT_ROWS[pixel_format]
+    size = *pixels.size, 4 * pixels.width
+    return StoredPixels(*size, data, ROWS[pixel_format], dpi, straight=straight, without_alpha=without_alpha)
 
 
 def _several_frames(image: Image.Image) -> bool:
@@ -169,7 +180,7 @@ def _load_jpeg(data: bytes, limit: int) -> StoredPixels:
     dpi = REFERENCE_DPI
     if unit in (1, 2) and min(density) > 0:
         dpi = tuple(value * (1.0 if unit == 1 else 2.54) for value in density)
-    return _rgba(image, dpi)
+    return _rgba(image, dpi, without_alpha=image.mode == "RGB")
 
 
 def _load_bmp(data: bytes, limit: int) -> StoredPixels:
@@ -204,7 +215,8 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
         table = data[14 + size : 14 + size + 4 * count]
         table = table[: len(table) // 4 * 4]
         convert = indexed_rows(bits, [0xFF000000 | color for (color,) in struct.iter_unpack("<I", table)])
-    return StoredPixels(width, abs(height), stride, pixels, convert, _dots_per_inch(across, down))
+    dpi = _dots_per_inch(across, down)
+    return StoredPixels(width, abs(height), stride, pixels, convert, dpi, without_alpha=bits == 24)
 
 
 def bmp_runs(data: bytes, at: int, width: int, height: int) -> bytes:

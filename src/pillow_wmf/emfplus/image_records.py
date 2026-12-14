@@ -7,6 +7,7 @@ from ..gdi import UnsupportedOperation
 from .areas import Area
 from .compositing import Compositing
 from .drawing import DrawImage, DrawImagePoints
+from .effects import Effect
 from .graphics import Graphics
 from .image_drawing import draw_image
 from .image_files import load_image
@@ -67,24 +68,26 @@ class ImagePainter:
         pixel_offset: int,
         clip: Area,
         compositing: Compositing,
+        effect: Effect | None = None,
     ) -> str | None:
         """Draw a record, or return why it cannot be drawn exactly."""
         with self._graphics.geometry.activate():
             try:
                 image = self._pixels(bitmap)
+                if image is not None:
+                    draw_image(
+                        _Target(self._graphics, compositing),
+                        image,
+                        record.source,
+                        destination(record),
+                        unit=record.unit,
+                        world_to_device=world_to_device,
+                        interpolation=interpolation,
+                        pixel_offset=pixel_offset,
+                        attributes=attributes,
+                        clip=clip,
+                        effect=effect,
+                    )
             except UnsupportedOperation as error:
-                return str(error)
-            if image is not None:
-                draw_image(
-                    _Target(self._graphics, compositing),
-                    image,
-                    record.source,
-                    destination(record),
-                    unit=record.unit,
-                    world_to_device=world_to_device,
-                    interpolation=interpolation,
-                    pixel_offset=pixel_offset,
-                    attributes=attributes,
-                    clip=clip,
-                )
+                return str(error)  # Before anything is drawn.
         return None
