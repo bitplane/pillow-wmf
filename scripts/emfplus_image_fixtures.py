@@ -1,0 +1,559 @@
+"""EMF+ image fixtures: grids of small images by pixel format, file type, filter and transform.
+
+The encoders write only what the fixtures need, without compression, so that
+the bytes do not depend on a library's version. ``codecs`` has the files that
+the library does not decode, for probe-windows-emfplus-codecs.py.
+"""
+
+import struct
+import zlib
+from io import BytesIO
+from math import cos, radians, sin
+
+from emfplus_fixtures import picture
+from PIL import Image
+
+from pillow_wmf.emfplus import Points, Writer
+from pillow_wmf.emfplus.constants import InterpolationMode as Mode
+from pillow_wmf.emfplus.constants import PixelFormat, PixelOffsetMode, UnitType, WrapMode
+from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillRects
+from pillow_wmf.emfplus.fixed import ResetWorldTransform, SetInterpolationMode, SetPixelOffsetMode, SetWorldTransform
+from pillow_wmf.emfplus.images import Bitmap, Palette, row_size
+from pillow_wmf.emfplus.objects import ImageAttributes
+
+NO_OBJECT = 0xFFFFFFFF
+MODES = tuple(Mode)
+WRAPS = tuple(WrapMode)
+
+
+def sample(x, y, width, height):
+    """Red and green ramps, blue stripes, and an alpha that has every kind of value; as (b, g, r, a)."""
+    alpha = (255, 255, 128, 255, 0, 255, 37, 255)[(x + 3 * y) % 8]
+    return 255 * (x + y & 1), 255 * y // max(height - 1, 1), 255 * x // max(width - 1, 1), alpha
+
+
+def opaque(x, y, width, height):
+    return (*sample(x, y, width, height)[:3], 255)
+
+
+def argb(width, height, color=sample):
+    data = b"".join(bytes(color(x, y, width, height)) for y in range(height) for x in range(width))
+    return Bitmap.create(width, height, PixelFormat.ARGB_32BPP, data)
+
+
+def sixteen_colors(width, height, color):
+    """A picture of few colours in four bits per pixel, to keep large images small."""
+    pixels = [int.from_bytes(bytes(color(x, y, width, height)), "little") for y in range(height) for x in range(width)]
+    palette = sorted(set(pixels))
+    data = b""
+    for at in range(0, len(pixels), width):
+        row = "".join(f"{palette.index(pixel):x}" for pixel in pixels[at : at + width])
+        data += bytes.fromhex(row.ljust(2 * row_size(width, PixelFormat.INDEXED_4BPP), "0"))
+    return Bitmap.create(width, height, PixelFormat.INDEXED_4BPP, data, Palette(tuple(palette)))
+
+
+def packed(width, height, pixel_format):
+    """The same picture in any of GDI+'s formats. Indexed ones count through a palette with translucent colours."""
+    bits = pixel_format >> 8 & 0xFF
+    rows = []
+    for y in range(height):
+        row = 0
+        for x in range(width):
+            blue, green, red, alpha = sample(x, y, width, height)
+            match pixel_format:
+                case PixelFormat.INDEXED_1BPP | PixelFormat.INDEXED_4BPP | PixelFormat.INDEXED_8BPP:
+                    row = row << bits | (x + y * width) % (1 << bits)
+                    continue
+                case PixelFormat.RGB565_16BPP:
+                    value = red >> 3 << 11 | green >> 2 << 5 | blue >> 3
+                case PixelFormat.RGB555_16BPP | PixelFormat.ARGB1555_16BPP:
+                    value = (alpha > 127) << 15 | red >> 3 << 10 | green >> 3 << 5 | blue >> 3
+                case PixelFormat.PARGB_32BPP:
+                    value = alpha << 24 | red * alpha // 255 << 16 | green * alpha // 255 << 8 | blue * alpha // 255
+                case PixelFormat.RGB_48BPP | PixelFormat.ARGB_64BPP | PixelFormat.PARGB_64BPP:
+                    # Linear light up to 0x2000, and one value beyond it and one below zero.
+                    levels = [channel * 0x2000 // 255 for channel in (red, green, blue, alpha)]
+                    if (x, y) == (1, 0):
+                        levels[:2] = 0x2400, 0xFF00
+                    if pixel_format == PixelFormat.PARGB_64BPP:
+                        levels[:3] = [level * levels[3] >> 13 for level in levels[:3]]
+                    value = levels[3] << 48 | levels[0] << 32 | levels[1] << 16 | levels[2]
+                case _:
+                    value = alpha << 24 | red << 16 | green << 8 | blue
+            row |= (value & (1 << bits) - 1) << bits * x
+        size = (width * bits + 7) // 8
+        order = "little" if bits >= 16 else "big"
+        if bits < 8:
+            row <<= -width * bits % 8
+        rows.append(row.to_bytes(size, order).ljust(row_size(width, pixel_format), b"\0"))
+    palette = None
+    if bits <= 8:
+        count = min(1 << bits, 200)  # GDI+ takes entries beyond the palette as opaque black.
+        colors = [(255, 255, 160, 90)[i % 4] << 24 | (i * 0x3B5D7F + 0x102030) & 0xFFFFFF for i in range(count)]
+        palette = Palette(tuple(colors))
+    return Bitmap.create(width, height, pixel_format, b"".join(rows), palette)
+
+
+class Sheet:
+    """Records with object slots that count up, and a background that shows what is transparent."""
+
+    def __init__(self):
+        self.writer = Writer()
+        self.slot = 0
+        stripes = [(x, 0, 2, 128) for x in range(0, 128, 8)]
+        self.writer.add(FillRects(0xFF8090A0, stripes, compressed=True, color_brush=True))
+
+    def define(self, value):
+        self.slot = (self.slot + 1) % 64
+        return self.writer.define(self.slot, value)
+
+    def mode(self, mode, offset=PixelOffsetMode.DEFAULT):
+        self.writer.add(SetInterpolationMode(mode=mode), SetPixelOffsetMode(mode=offset))
+
+    def image(self, image, source, destination, *, attributes=NO_OBJECT, unit=UnitType.PIXEL):
+        source = tuple(map(float, source))
+        if len(destination) == 4:
+            record = DrawImage(attributes, unit, source, tuple(map(float, destination)), image=image)
+        else:
+            record = DrawImagePoints(attributes, unit, source, Points.floats(destination), image=image)
+        self.writer.add(record)
+
+    def finished(self):
+        return picture(self.writer)
+
+
+def formats():
+    """Each pixel format at 1:1 and enlarged by the simplest filter and the default one."""
+    sheet = Sheet()
+    names = [name for name in PixelFormat if name not in (PixelFormat.UNDEFINED, PixelFormat.CMYK_32BPP)]
+    for index, pixel_format in enumerate(names):
+        x, y = index % 4 * 32, index // 4 * 30
+        image = sheet.define(packed(9, 7, pixel_format))
+        sheet.mode(Mode.BILINEAR)
+        sheet.image(image, (0, 0, 9, 7), (x + 1, y + 1, 9, 7))
+        sheet.image(image, (0, 0, 9, 7), (x + 1, y + 10, 13, 17))
+        sheet.mode(Mode.NEAREST_NEIGHBOR)
+        sheet.image(image, (0, 0, 9, 7), (x + 15, y + 1, 16, 27))
+    return sheet.finished()
+
+
+def filters(offset):
+    """Every mode: enlarged at a fraction of a pixel, reduced, stretched one way, sheared and cut from the middle."""
+    sheet = Sheet()
+    small, large = sheet.define(argb(5, 4)), sheet.define(argb(40, 30))
+    for row, mode in enumerate(MODES):
+        y = row * 16
+        sheet.mode(mode, offset)
+        sheet.image(small, (0, 0, 5, 4), (1.3, y + 0.6, 27.4, 14.2))
+        sheet.image(large, (0, 0, 40, 30), (31, y + 1, 15, 12.5))
+        sheet.image(large, (0, 0, 40, 30), (48.25, y + 1, 8, 14))
+        sheet.image(small, (0, 0, 5, 4), ((61.5, y + 3.2), (80.1, y + 0.4), (59.7, y + 15.1)))
+        sheet.image(large, (0, 0, 40, 30), ((85.5, y + 9.2), (97.1, y + 0.4), (93.7, y + 15.6)))
+        sheet.image(large, (7.5, 3.25, 11, 8.5), (101, y + 0.5, 25.75, 15))
+    return sheet.finished()
+
+
+def wraps():
+    """Every wrap mode around a source rectangle larger than the image, in five filters and a copy."""
+    sheet = Sheet()
+    image = sheet.define(argb(4, 3))
+    columns = (
+        Mode.NEAREST_NEIGHBOR,
+        Mode.BILINEAR,
+        Mode.BICUBIC,
+        Mode.HIGH_QUALITY_BILINEAR,
+        Mode.HIGH_QUALITY_BICUBIC,
+    )
+    for row, wrap in enumerate((*WRAPS, WrapMode.CLAMP)):
+        # GDI+ takes the colour as premultiplied. The last row leaves it out.
+        color = 0x80704020 if row < 5 else 0
+        attributes = sheet.define(ImageAttributes(wrap, color))
+        y = row * 21
+        for column, mode in enumerate(columns):
+            x = column * 23
+            sheet.mode(mode)
+            if column % 2:
+                points = ((x + 2.5, y + 1.5), (x + 21.5, y + 3.5), (x + 1.5, y + 19.5))
+                sheet.image(image, (-3, -2, 11, 8), points, attributes=attributes)
+            else:
+                sheet.image(image, (-3, -2, 11, 8), (x + 1, y + 1, 21, 19), attributes=attributes)
+        sheet.image(image, (-3, -2, 11, 8), (116, y + 1, 11, 8), attributes=attributes)
+    return sheet.finished()
+
+
+def turns():
+    """The eight turns and flips at 1:1, which GDI+ draws by turning the image, in each pixel offset mode."""
+    sheet = Sheet()
+    image = sheet.define(argb(11, 7))
+    sheet.mode(Mode.HIGH_QUALITY_BICUBIC)
+    for row, offset in enumerate(PixelOffsetMode):
+        for column in range(8):
+            angle, mirror = 90 * (column % 4), -1 if column > 3 else 1
+            across, down = round(cos(radians(angle))), round(sin(radians(angle)))
+            x, y = column * 16 + 7.0, row * 25 + 12.0
+            x -= (11 * across * mirror - 7 * down) / 2 - 0.5
+            y -= (11 * down * mirror + 7 * across) / 2 - 0.5
+            sheet.mode(Mode.HIGH_QUALITY_BICUBIC if column % 2 else Mode.BILINEAR, offset)
+            # Exact numbers make an exact turn only if the record's transform does not round.
+            sheet.writer.add(
+                SetWorldTransform((across * mirror, down * mirror, -down, across, float(int(x)), float(int(y))))
+            )
+            sheet.image(image, (0, 0, 11, 7), (0, 0, 11, 7))
+    sheet.writer.add(ResetWorldTransform())
+    return sheet.finished()
+
+
+def sources():
+    """Source rectangles in every unit, of fractions, with negative sizes and partly outside of the image."""
+    sheet = Sheet()
+    image = sheet.define(argb(16, 12))
+    rectangles = ((0, 0, 16, 12), (3.5, 2.25, 7, 6.5), (12, 1, -9, 8), (2, 11, 10, -9), (-4, -3, 12, 9), (9, 5, 14, 13))
+    for row, mode in enumerate((Mode.NEAREST_NEIGHBOR, Mode.BILINEAR, Mode.HIGH_QUALITY_BICUBIC)):
+        sheet.mode(mode)
+        for column, source in enumerate(rectangles):
+            sheet.image(image, source, (column * 21 + 1, row * 21 + 1, 19, 18.5))
+    per_inch = {UnitType.POINT: 72, UnitType.INCH: 1, UnitType.DOCUMENT: 300, UnitType.MILLIMETER: 25.4}
+    for index, unit in enumerate(UnitType):
+        factor = per_inch.get(unit, 96) / 96
+        source = [value * factor for value in (2, 1, 11, 9)]
+        sheet.mode(Mode.NEAREST_NEIGHBOR)
+        sheet.image(image, source, (index * 18 + 1, 65, 16, 18), unit=unit)
+        sheet.mode(Mode.HIGH_QUALITY_BILINEAR)
+        sheet.image(image, source, (index * 18 + 1, 85, 11, 9), unit=unit)
+    sheet.mode(Mode.BICUBIC)
+    sheet.image(image, (0, 0, 16, 12), (40, 127, -38, -30))
+    sheet.image(image, (0, 0, 16, 12), ((80, 100), (44, 103), (78, 126)))
+    sheet.image(image, (14, 1, -12, 10), ((84, 100), (120, 103), (88, 124)))
+    return sheet.finished()
+
+
+def edges():
+    """Images that the picture's edges cut off, where GDI+ leaves out lines, and the buffer of clamped colours."""
+    sheet = Sheet()
+    image = sheet.define(argb(9, 40))
+    attributes = sheet.define(ImageAttributes(WrapMode.CLAMP, 0xA0503010))
+    for row, mode in enumerate(MODES[2:]):
+        sheet.mode(mode, PixelOffsetMode.HALF if row % 2 else PixelOffsetMode.DEFAULT)
+        sheet.image(image, (-2, -3, 13, 46), (-9.5, row * 21 + 0.5, 22, 19), attributes=attributes)
+        sheet.image(image, (0, 0, 9, 40), (14 + row * 13, -70.5, 11, 160.25))
+        sheet.image(image, (0, 0, 9, 40), (14 + row * 13, 92.25, 11, 211))
+        sheet.image(image, (0, 0, 9, 40), ((94, row * 21 - 12), (139, row * 21 + 3), (91, row * 21 + 30)))
+    return sheet.finished()
+
+
+def reductions():
+    """Images of 420 pixels or more, which the filters without prefilter average first."""
+    sheet = Sheet()
+
+    def bars(x, y, width, height):
+        return (*(255 if (x // 3 + y // 2 + shift) % 4 else 40 for shift in range(3)), 255 if x % 7 else 90)
+
+    def white(x, y, width, height):
+        return 255, 255, 255, 255
+
+    wide, tall = sheet.define(sixteen_colors(431, 9, bars)), sheet.define(sixteen_colors(6, 420, bars))
+    line = sheet.define(sixteen_colors(1100, 1, white))
+    below = sheet.define(sixteen_colors(419, 9, bars))
+    for row, mode in enumerate((Mode.DEFAULT, Mode.BILINEAR, Mode.BICUBIC)):
+        y = row * 42
+        sheet.mode(mode, PixelOffsetMode.HALF if mode == Mode.BILINEAR else PixelOffsetMode.DEFAULT)
+        sheet.image(wide, (0, 0, 431, 9), (1, y + 1, 90, 9))
+        sheet.image(wide, (11, 1, 420, 7), (1.5, y + 12, 61.25, 5))
+        sheet.image(below, (0, 0, 419, 9), (1, y + 20, 90, 9))
+        sheet.image(wide, (0, 0, 431, 9), (1, y + 31, 260, 4))
+        sheet.image(tall, (0, 0, 6, 420), (94 + row * 11, -31.5, 9, 120.75))
+        # White stays white only if the sums of more than 128 pixels do not overflow.
+        sheet.image(line, (0, 0, 1100, 1), (66 + row * 8, 122, 4.5 + row, 5))
+        sheet.image(line, (0, 0, 1100, 1), (2, y + 37, 3, 4))
+    return sheet.finished()
+
+
+# Image files. Every one shows ``sample`` or its levels in 11x8 pixels.
+WIDTH, HEIGHT = 11, 8
+COLORS = [(i * 37 % 256, i * 91 % 256, i * 151 % 256) for i in range(256)]
+
+
+def chunk(name, data):
+    return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+
+def stored(data):
+    """A zlib stream of one block without compression."""
+    return (
+        b"\x78\x01\x01"
+        + struct.pack("<HH", len(data), len(data) ^ 0xFFFF)
+        + data
+        + struct.pack(">I", zlib.adler32(data))
+    )
+
+
+def png_row(kind, depth, y, columns=range(WIDTH)):
+    """One line of PNG samples for the colour types 0 grey, 2 RGB, 3 palette, 4 grey with alpha and 6 RGBA."""
+    values = []
+    for x in columns:
+        blue, green, red, alpha = sample(x, y, WIDTH, HEIGHT)
+        level = x * 29 + y * 7
+        values += {0: [level], 2: [red, green, blue], 3: [x + y * 3], 4: [level, alpha], 6: [red, green, blue, alpha]}[
+            kind
+        ]
+    if depth == 16:
+        return b"".join(struct.pack(">H", (value & 255) * 257 ^ value * 11 % 256) for value in values)
+    if depth == 8:
+        return bytes(value & 255 for value in values)
+    number = 0
+    for value in values:
+        number = number << depth | value % (1 << depth)
+    size = -(-len(values) * depth // 8)
+    return (number << size * 8 - len(values) * depth).to_bytes(size, "big")
+
+
+def png(kind, depth, *, before=(), interlaced=False, cut=0):
+    passes = [(0, 0, 1, 1)]
+    if interlaced:
+        passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+    lines = []
+    for left, top, across, down in passes:
+        if columns := range(left, WIDTH, across):
+            lines += [b"\0" + png_row(kind, depth, y, columns) for y in range(top, HEIGHT, down)]
+    header = struct.pack(">IIBBBBB", WIDTH, HEIGHT, depth, kind, 0, 0, interlaced)
+    chunks = [(b"IHDR", header), *before]
+    if kind == 3:
+        chunks.insert(
+            len(chunks) - sum(name == b"tRNS" for name, _ in before), (b"PLTE", bytes(sum(COLORS[: 1 << depth], ())))
+        )
+    data = b"\x89PNG\r\n\x1a\n" + b"".join(chunk(*item) for item in (*chunks, (b"IDAT", stored(b"".join(lines)))))
+    return data[:-cut] if cut else data + chunk(b"IEND", b"")
+
+
+def gif(*, transparent=None, frame=(0, 0, WIDTH, HEIGHT), frames=1):
+    """Codes of nine bits, and a clear code often enough that they never grow."""
+    data = b"GIF89a" + struct.pack("<HHBBB", WIDTH, HEIGHT, 0xF7, 0, 0) + bytes(sum(COLORS, ()))
+    left, top, width, height = frame
+    for shift in range(frames):
+        if transparent is not None or frames > 1:
+            data += b"\x21\xf9\x04" + struct.pack("<BHBB", transparent is not None, 10, transparent or 0, 0)
+        bits = position = 0
+        for index in range(width * height):
+            if index % 100 == 0:
+                bits |= 256 << position
+                position += 9
+            bits |= (index * 3 + shift) % 256 << position
+            position += 9
+        bits |= 257 << position
+        codes = bits.to_bytes((position + 16) // 8, "little")
+        blocks = b"".join(
+            bytes((len(codes[at : at + 255]),)) + codes[at : at + 255] for at in range(0, len(codes), 255)
+        )
+        data += b"\x2c" + struct.pack("<HHHHB", left, top, width, height, 0) + b"\x08" + blocks + b"\0"
+    return data + b"\x3b"
+
+
+def bmp(bits, *, flipped=False, masks=None, alpha=False):
+    rows = []
+    for y in range(HEIGHT):
+        if bits <= 8:
+            row = png_row(3, bits, y)
+        else:
+            pixels = [sample(x, y, WIDTH, HEIGHT) for x in range(WIDTH)]
+            if bits == 16:
+                shift = 1 if masks else 0
+                row = b"".join(
+                    struct.pack("<H", r >> 3 << 10 + shift | g >> 3 << 5 + shift | b >> 3) for b, g, r, _ in pixels
+                )
+            else:
+                row = b"".join(bytes(pixel[: bits // 8]) for pixel in pixels)
+        rows.append(row.ljust(-(-len(row) // 4) * 4, b"\0"))
+    pixels = b"".join(rows if flipped else rows[::-1])
+    palette = b"".join(bytes((b, g, r, 0)) for r, g, b in COLORS[: 1 << bits]) if bits <= 8 else b""
+    extra = struct.pack("<III", *masks) if masks else b""
+    info = struct.pack(
+        "<IiiHHIIiiII",
+        40,
+        WIDTH,
+        -HEIGHT if flipped else HEIGHT,
+        1,
+        bits,
+        3 if masks else 0,
+        len(pixels),
+        5000,
+        2500,
+        0,
+        0,
+    )
+    offset = 14 + len(info) + len(extra) + len(palette)
+    return b"BM" + struct.pack("<IHHI", offset + len(pixels), 0, 0, offset) + info + extra + palette + pixels
+
+
+def tiff(kind, depth, photometric, extra=()):
+    """One uncompressed strip. ``kind`` is a colour type of PNG, whose samples are the same."""
+    pixels = b"".join(png_row(kind, depth, y) for y in range(HEIGHT))
+    samples = {0: 1, 2: 3, 3: 1, 6: 4}[kind]
+    entries = [
+        (256, 3, [WIDTH]),
+        (257, 3, [HEIGHT]),
+        (258, 3, [depth] * samples),
+        (259, 3, [1]),
+        (262, 3, [photometric]),
+        (273, 4, [8]),
+        (277, 3, [samples]),
+        (278, 3, [HEIGHT]),
+        (279, 4, [len(pixels)]),
+    ]
+    if kind == 3:
+        colors = COLORS[: 1 << depth]
+        entries.append((320, 3, [color[channel] * 257 for channel in range(3) for color in colors]))
+    entries += extra
+    body = pixels + bytes(len(pixels) % 2)
+    directory, later = struct.pack("<H", len(entries)), b""
+    start = 8 + len(body)
+    after = start + 2 + 12 * len(entries) + 4
+    for tag, field, values in sorted(entries):
+        data = struct.pack(f"<{len(values)}{'H' if field == 3 else 'I'}", *values)
+        if len(data) > 4:
+            data, later = struct.pack("<I", after + len(later)), later + data
+        directory += struct.pack("<HHI", tag, field, len(values)) + data.ljust(4, b"\0")
+    return b"II*\0" + struct.pack("<I", start) + body + directory + bytes(4) + later
+
+
+GAMMA = (b"gAMA", struct.pack(">I", 100000))  # Linear light, unlike sRGB.
+NARROW = (b"cHRM", struct.pack(">8I", 31270, 32900, 45000, 35000, 35000, 45000, 20000, 15000))
+METRES = (b"pHYs", struct.pack(">IIB", 5000, 2500, 1))
+
+FILES = {
+    "grey-1": png(0, 1),
+    "grey-2": png(0, 2),
+    "grey-4": png(0, 4),
+    "grey-8": png(0, 8),
+    "grey-transparent": png(0, 8, before=[(b"tRNS", struct.pack(">H", 36))]),
+    "rgb": png(2, 8),
+    "rgb-transparent": png(2, 8, before=[(b"tRNS", struct.pack(">3H", 0, 0, 0))]),
+    "palette-1": png(3, 1),
+    "palette-2": png(3, 2, before=[(b"tRNS", bytes((0, 100)))]),
+    "palette-4": png(3, 4),
+    "palette-8": png(3, 8, before=[(b"tRNS", bytes(range(0, 200, 5)))]),
+    "grey-alpha": png(4, 8),
+    "rgba": png(6, 8),
+    "interlaced": png(6, 8, interlaced=True),
+    "interlaced-palette": png(3, 4, interlaced=True),
+    "gamma": png(2, 8, before=[GAMMA, NARROW]),
+    "gif": gif(),
+    "gif-transparent": gif(transparent=33),
+    "bmp-1": bmp(1),
+    "bmp-4": bmp(4),
+    "bmp-8": bmp(8),
+    "bmp-24": bmp(24),
+    "bmp-32": bmp(32),
+    "bmp-flipped": bmp(24, flipped=True),
+    "tiff-bilevel": tiff(0, 1, 1),
+    "tiff-grey": tiff(0, 8, 1),
+    "tiff-inverted": tiff(0, 8, 0),
+    "tiff-rgb": tiff(2, 8, 2),
+    "tiff-palette": tiff(3, 8, 3),
+}
+
+
+def files():
+    """Every file type at 1:1 and enlarged, and the resolution that a PNG and a BMP give a source in inches."""
+    sheet = Sheet()
+    for index, data in enumerate(FILES.values()):
+        x, y = index % 5 * 25, index // 5 * 18
+        image = sheet.define(Bitmap.from_file(data))
+        sheet.mode(Mode.NEAREST_NEIGHBOR)
+        sheet.image(image, (0, 0, WIDTH, HEIGHT), (x + 1, y + 1, WIDTH, HEIGHT))
+        sheet.mode(Mode.HIGH_QUALITY_BICUBIC)
+        sheet.image(image, (0, 0, WIDTH, HEIGHT), (x + 13, y + 1, 11, 16))
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+    for x, data in ((1, png(2, 8, before=[METRES])), (44, bmp(24)), (87, FILES["rgb"])):
+        image = sheet.define(Bitmap.from_file(data))
+        sheet.image(image, (0.02, 0.02, 0.05, 0.07), (x, 110, 40, 17), unit=UnitType.INCH)
+    return sheet.finished()
+
+
+def photograph(width, height):
+    """Smooth colours, a coloured edge and a hatched corner, for lossy files."""
+    picture = Image.new("RGB", (width, height))
+    for y in range(height):
+        for x in range(width):
+            color = (255 * x // width, 255 * y // height, 128 + int(90 * sin((x + 2 * y) / 9)))
+            if (x - width // 2) ** 2 + (y - height // 3) ** 2 < (height // 5) ** 2:
+                color = (230, 30, 40)
+            elif x > width * 2 // 3 and y > height * 2 // 3:
+                color = (255, 255, 255) if (x // 2 + y) % 3 else (0, 40, 120)
+            picture.putpixel((x, y), color)
+    return picture
+
+
+def saved(picture, name, **options):
+    with BytesIO() as output:
+        picture.save(output, name, **options)
+        return output.getvalue()
+
+
+def bmp_runs():
+    """Run-length encoding: a run and literal pixels in each line."""
+    lines = b""
+    for y in range(HEIGHT):
+        literal = bytes((y * 7 + x * 31) % 256 for x in range(7))
+        lines += bytes((4, y * 20)) + bytes((0, 7)) + literal + b"\0" + b"\0\0"
+    pixels = lines[:-2] + b"\0\1"
+    plain = bmp(8)
+    header = bytearray(plain[:54])
+    header[30:34], header[34:38] = struct.pack("<I", 1), struct.pack("<I", len(pixels))
+    return bytes(header) + plain[54 : 54 + 1024] + pixels
+
+
+def codecs():
+    """Files whose pixels depend on choices of Windows' decoders, as (name, file). They are not fixtures yet."""
+    photo, odd = photograph(96, 80), photograph(45, 37)
+    for quality in (50, 90):
+        for name, subsampling in (("444", 0), ("422", 1), ("420", 2)):
+            yield f"jpeg-{name}-q{quality}", saved(photo, "JPEG", quality=quality, subsampling=subsampling)
+    yield "jpeg-420-odd", saved(odd, "JPEG", quality=85, subsampling=2)
+    yield "jpeg-422-odd", saved(odd, "JPEG", quality=85, subsampling=1)
+    yield "jpeg-grey", saved(photo.convert("L"), "JPEG", quality=80)
+    yield "jpeg-progressive", saved(photo, "JPEG", quality=80, subsampling=2, progressive=True)
+    yield "jpeg-cmyk", saved(photo.convert("CMYK"), "JPEG", quality=80)
+    yield "jpeg-truncated", saved(photo, "JPEG", quality=90)[:-1500]
+    for name, kind in (("grey", 0), ("rgb", 2), ("grey-alpha", 4), ("rgba", 6)):
+        yield f"png-{name}-16", png(kind, 16)
+    yield "png-truncated", png(6, 8, cut=100)
+    yield "gif-part", gif(frame=(3, 2, 6, 4))
+    yield "gif-part-transparent", gif(frame=(3, 2, 6, 4), transparent=6)
+    yield "gif-frames", gif(frames=2)
+    yield "gif-frames-transparent", gif(frames=2, transparent=33)
+    yield "bmp-555", bmp(16)
+    yield "bmp-565", bmp(16, masks=(0xF800, 0x07E0, 0x001F))
+    yield "bmp-bitfields", bmp(32, masks=(0xFF0000, 0xFF00, 0xFF))
+    yield "bmp-rle", bmp_runs()
+    yield "tiff-rgba", tiff(6, 8, 2, [(338, 3, [2])])
+    yield "tiff-rgba-premultiplied", tiff(6, 8, 2, [(338, 3, [1])])
+    yield "tiff-rgba-unspecified", tiff(6, 8, 2, [(338, 3, [0])])
+    yield "tiff-turned", tiff(2, 8, 2, [(274, 3, [6])])
+    yield "tiff-grey-4", tiff(0, 4, 1)
+    for compression in ("tiff_lzw", "tiff_adobe_deflate", "packbits", "jpeg"):
+        yield f"tiff-{compression.removeprefix('tiff_')}", saved(photo, "TIFF", compression=compression)
+    yield "tiff-cmyk", saved(photo.convert("CMYK"), "TIFF")
+
+
+def codec_pictures():
+    """Each file of ``codecs`` without any filter, as (name, EMF bytes, file, position)."""
+    for name, data in codecs():
+        sheet = Sheet()
+        image = sheet.define(Bitmap.from_file(data))
+        sheet.mode(Mode.NEAREST_NEIGHBOR)
+        with Image.open(BytesIO(data)) as opened:
+            size = opened.size
+        sheet.image(image, (0, 0, *size), (16, 24, *size))
+        yield name, sheet.finished().to_bytes(), data, (16, 24)
+
+
+def cases():
+    yield "emfplus-images-formats", formats()
+    yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
+    yield "emfplus-images-filters-half", filters(PixelOffsetMode.HALF)
+    yield "emfplus-images-wraps", wraps()
+    yield "emfplus-images-turns", turns()
+    yield "emfplus-images-sources", sources()
+    yield "emfplus-images-edges", edges()
+    yield "emfplus-images-reductions", reductions()
+    yield "emfplus-images-files", files()

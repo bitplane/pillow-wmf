@@ -111,6 +111,7 @@ on:
           - bidi
           - emfplus-recording
           - emfplus-text
+          - emfplus-codecs
   push:
     branches: [master]
     paths:
