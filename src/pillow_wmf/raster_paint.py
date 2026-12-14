@@ -2,9 +2,11 @@
 
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
+from itertools import pairwise
+from operator import and_, or_
 
-from .bitmap import DIBLayout
-from .blit import BlitAxis
+from .bitmap import DIBLayout, RGBBitmap
+from .blit import BlitAxis, SampleReducer, clipped_samples
 from .constants import (
     ALTERNATE,
     BLACKONWHITE,
@@ -21,8 +23,9 @@ from .constants import (
     WINDING,
 )
 from .flood import flood_spans
-from .geometry import DevicePath, Polygon, coverage_spans
+from .geometry import DevicePath, Polygon, charge_painting, coverage_spans
 from .gradient import triangle_spans
+from .limits import FILTERED_PAINT, SOLID_RUN
 from .mapping import _int32
 from .paint import pattern_rop2, rop2, rop3
 from .raster_state import Brush, DrawingState
@@ -101,7 +104,8 @@ class RasterPainter:
             mode = COLORONCOLOR if self.state.stretch_mode == HALFTONE and table != 0xCC else self.state.stretch_mode
         tables = (table, (mask[1] >> 16) & 255) if mask is not None else (table,)
         needs_pattern = any((t & 15) != (t >> 4) for t in tables)
-        reduce = (lambda a, b: a & b) if self.state.stretch_mode == BLACKONWHITE else (lambda a, b: a | b)
+        reduce = and_ if self.state.stretch_mode == BLACKONWHITE else or_
+        reducer = SampleReducer(bitmap, reduce) if coverage is None and type(bitmap) is RGBBitmap else None
         left, top, right, bottom = pad_bounds or (
             horizontal.destination,
             vertical.destination,
@@ -118,12 +122,14 @@ class RasterPainter:
         if mask is not None:
             mask_horizontal = replace(horizontal, limit=1 << 30) if hasattr(horizontal, "limit") else horizontal
             mask_vertical = replace(vertical, limit=1 << 30) if hasattr(vertical, "limit") else vertical
-            raw_columns = [tuple(mask_horizontal.samples(x, mode)) for x in columns]
-        column_samples = [tuple(sx for sx in horizontal.samples(x, mode) if 0 <= sx < width) for x in columns]
+            raw_columns = [mask_horizontal.samples(x, mode) for x in columns]
+        column_samples = [clipped_samples(horizontal.samples(x, mode), width) for x in columns]
+        cost = len(columns) * (1 if type(bitmap) is RGBBitmap else FILTERED_PAINT)
         for y in range(max(0, top), min(self._height, bottom)):
+            charge_painting(cost)
             if mask is not None:
-                raw_rows = tuple(mask_vertical.samples(y, mode))
-            row_samples = tuple(sy for sy in vertical.samples(y, mode) if 0 <= sy < height)
+                raw_rows = mask_vertical.samples(y, mode)
+            row_samples = clipped_samples(vertical.samples(y, mode), height)
             in_rows = source_top <= y < source_bottom
             for start, end in clip.spans(y, columns.start, columns.stop):
                 for x in range(start, end):
@@ -138,6 +144,8 @@ class RasterPainter:
                     if len(xs) == 1 and len(row_samples) == 1:
                         sx, sy = xs[0], row_samples[0]
                         source = bitmap.pixel(sx, sy) if coverage is None or coverage[sy * width + sx] else None
+                    elif reducer is not None:
+                        source = reducer.pixel(xs, row_samples)
                     else:
                         samples = (
                             bitmap.pixel(sx, sy)
@@ -170,7 +178,9 @@ class RasterPainter:
         top, bottom = vertical.visible(bitmap.height, self._height)
         read = bitmap.pixel
         read_row = getattr(bitmap, "row_pixels", None)
+        cost = max(0, right - left) * (1 if type(bitmap) is RGBBitmap else FILTERED_PAINT)
         for y in range(top, bottom):
+            charge_painting(cost)
             sy = vertical.source + (y - vertical.destination) * vertical.step
             for start, end in self.state.clip.spans(y, left, right):
                 sx = horizontal.source + (start - horizontal.destination) * horizontal.step
@@ -201,6 +211,7 @@ class RasterPainter:
             sy = next((sy for sy in vertical.samples(y, COLORONCOLOR) if 0 <= sy < height), None)
             if sy is None:
                 continue
+            charge_painting(len(columns))
             for x, sx in zip(columns, column_samples, strict=True):
                 if sx is None or not clip.contains(x, y):
                     continue
@@ -228,8 +239,10 @@ class RasterPainter:
                 self.span(py, left, right, constant, operation=operation)
             return
         sample = self._brush_sampler(self.state.brush, opaque=True)
+        columns = range(max(0, left), min(self._width, right))
         for py in rows:
-            for px in range(max(0, left), min(self._width, right)):
+            charge_painting(len(columns))
+            for px in columns:
                 paint = sample(px, py)
                 if paint is not None:
                     self.pixel(px, py, paint, operation=operation)
@@ -247,6 +260,7 @@ class RasterPainter:
         spans = flood_spans(self._width, self._height, seed, eligible)
         solid = self._solid_color(self.state.brush)
         for y, left, right in spans:
+            charge_painting(3 * (right - left))  # Discovery looked at each pixel and its neighbours.
             if solid:
                 self.span(y, left, right, solid)
                 continue
@@ -256,8 +270,10 @@ class RasterPainter:
                     self.pixel(x, y, paint)
 
     def text_contour(self, contour, color, rectangle, options):
-        polygon = [(int(x * 16), int(y * 16)) for x, y in contour]
-        for y, start, end in self.contour_spans((polygon,)):
+        self.text_contours(([(int(x * 16), int(y * 16)) for x, y in contour],), color, rectangle, options)
+
+    def text_contours(self, contours, color, rectangle, options, *, fill_mode=ALTERNATE):
+        for y, start, end in self.contour_spans(contours, fill_mode=fill_mode):
             if options & ETO_CLIPPED:
                 if not rectangle[1] <= y < rectangle[3]:
                     continue
@@ -265,6 +281,16 @@ class RasterPainter:
                 if start >= end:
                     continue
             self.span(y, start, end, color, operation=R2_COPYPEN)
+
+    def text_strokes(self, strokes, rectangle, options):
+        for stroke in strokes:
+            for start, end in pairwise(stroke):
+                for x, y in cosmetic_line(start, end, self._width, self._height):
+                    if options & ETO_CLIPPED and not (
+                        rectangle[0] <= x < rectangle[2] and rectangle[1] <= y < rectangle[3]
+                    ):
+                        continue
+                    self.pixel(x, y, self.state.text_color, operation=R2_COPYPEN)
 
     def text(self, layout, rectangle, options):
         def fill(bounds):
@@ -277,10 +303,24 @@ class RasterPainter:
             fill(rectangle)
         if layout.background is not None:
             self.text_contour(layout.background, self.state.background_color, rectangle, options)
+        drawn = set()
         for left, top, glyph in layout.glyphs:
+            if glyph.outline is not None:
+                # Drawing one again in the same place changes nothing.
+                x, y = left - glyph.bearing[0], top - glyph.bearing[1]
+                if (x, y, id(glyph)) not in drawn:
+                    drawn.add((x, y, id(glyph)))
+                    contours = tuple([(px + 16 * x, py + 16 * y) for px, py in polygon] for polygon in glyph.outline)
+                    if glyph.stroked:
+                        self.text_strokes(contours, rectangle, options)
+                    else:
+                        self.text_contours(contours, self.state.text_color, rectangle, options, fill_mode=WINDING)
+                continue
             width, height = glyph.size
+            columns = range(max(0, left), min(self._width, left + width))
             for y in range(max(0, top), min(self._height, top + height)):
-                for x in range(max(0, left), min(self._width, left + width)):
+                charge_painting(len(columns))
+                for x in columns:
                     if options & ETO_CLIPPED and not (
                         rectangle[0] <= x < rectangle[2] and rectangle[1] <= y < rectangle[3]
                     ):
@@ -322,7 +362,9 @@ class RasterPainter:
             return
         start, end = max(0, start), min(self._width, end)
         operation = self.state.rop2 if operation is None else operation
+        charge_painting(1 + max(0, end - start) // SOLID_RUN)
         if operation != R2_COPYPEN:
+            charge_painting(max(0, end - start))
             for x in range(start, end):
                 self.pixel(x, y, color, operation=operation)
             return
@@ -358,6 +400,7 @@ class RasterPainter:
             if solid:
                 self.span(y, left, right, solid)
                 continue
+            charge_painting(max(0, min(self._width, right) - max(0, left)))
             for x in range(max(0, left), min(self._width, right)):
                 color = self.brush_color_at(x, y, brush)
                 if color is not None:
@@ -373,8 +416,11 @@ class RasterPainter:
                 and self.state.background_mode == OPAQUE
                 else (True,)
             )
+            fragments = self._cosmetic_fragments((path,))
+            if len(passes) > 1:
+                fragments = list(fragments)
             for foreground in passes:
-                for (x, y), mark in self._cosmetic_fragments((path,)):
+                for (x, y), mark in fragments:
                     if mark == foreground:
                         self.pixel(x, y, self.state.pen.color if foreground else self.state.background_color)
             return
@@ -399,8 +445,10 @@ class RasterPainter:
             return
         left, top, width, height = rectangle
         xs, ys = (x0, x1, x2, x1 + x2 - x0), (y0, y1, y2, y1 + y2 - y0)
+        columns = range(max(0, min(xs) // 16), min(self._width, max(xs) // 16 + 1))
         for y in range(max(0, min(ys) // 16), min(self._height, max(ys) // 16 + 1)):
-            for x in range(max(0, min(xs) // 16), min(self._width, max(xs) // 16 + 1)):
+            charge_painting(len(columns))
+            for x in columns:
                 dx, dy = 16 * x - x0, 16 * y - y0
                 u = _nudged_index((dx * by - dy * bx) * width, det, by)
                 v = _nudged_index((ax * dy - ay * dx) * height, det, -ay)
@@ -433,6 +481,7 @@ class RasterPainter:
         brush = self.state.brush
 
         for y, start, end in self._parallelogram_spans(corners):
+            charge_painting(end - start)
             for x in range(start, end):
                 if not self.state.clip.contains(x, y):
                     continue
@@ -460,6 +509,7 @@ class RasterPainter:
             return
         constant = (0, 0, 0) if operation in (1, 6, 11, 16) else None
         for y, start, end in self._parallelogram_spans(corners):
+            charge_painting(end - start)
             for x in range(start, end):
                 paint = constant or self.brush_color_at(x, y, self.state.brush, opaque=True)
                 if paint is not None:
@@ -482,19 +532,23 @@ class RasterPainter:
             return
         # A 16.16 per-pixel step, floored, accumulated from the leading colour.
         steps = tuple(((second[2 + c] - first[2 + c]) << 16) // length for c in range(3))
-        for position in range(top, bottom) if vertical else range(left, right):
+        rows = range(max(top, 0), min(bottom, self._height))
+        for position in rows if vertical else range(max(left, 0), min(right, self._width)):
             offset = position - start
             color = tuple(((first[2 + c] << 16) + offset * steps[c]) >> 24 for c in range(3))
             if vertical:
                 self.span(position, left, right, color, operation=R2_COPYPEN)
             else:
-                for y in range(top, bottom):
+                charge_painting(len(rows))
+                for y in rows:
                     self.pixel(position, y, color, operation=R2_COPYPEN)
 
     def gradient_triangle(self, corners) -> None:
         """Shade a device triangle as native GradientFill does (see ``gradient.py``)."""
         for y, left, right, colour in triangle_spans(corners, 0, self._height):
-            for x in range(max(left, 0), min(right, self._width)):
+            columns = range(max(left, 0), min(right, self._width))
+            charge_painting(len(columns))
+            for x in columns:
                 self.pixel(x, y, colour(x), operation=R2_COPYPEN)
 
     def pen_pixel(self, x: int, y: int) -> None:
@@ -546,11 +600,21 @@ class RasterPainter:
             # Advance through unclipped spans so clipping never resets style.
             position = 0
             segments = zip(path.vertices, path.vertices[1:], strict=False)
+            plain = not self.state.pen.pattern and self.state.pen.style in (0, 6)
+            width, height = 16 * self._width + 16, 16 * self._height + 16
             for start, end in segments:
+                if plain and (
+                    (start[0] < -16 and end[0] < -16)
+                    or (start[1] < -16 and end[1] < -16)
+                    or (start[0] > width and end[0] > width)
+                    or (start[1] > height and end[1] > height)
+                ):
+                    continue  # Wholly off the surface, and no style to advance.
                 span = cosmetic_span(start, end)
                 major = 1 if abs(end[1] - start[1]) > abs(end[0] - start[0]) else 0
                 if not span:
                     continue
+                charge_painting(min(len(span), self._width + self._height))
                 for pixel in cosmetic_line(start, end, self._width, self._height, span=span):
                     phase = position + span.step * (pixel[major] - span.start)
                     if self._cosmetic_mark(phase):
@@ -586,10 +650,23 @@ class RasterPainter:
         pixels: set[tuple[int, int]] = set()
         if not self.realized_pen.cosmetic and not miter:
             # Wide pens fill the widened outlines by winding.
-            return set(self.contour_pixels(tuple(self.widened_outlines(paths)), fill_mode=WINDING))
+            return set(self.contour_pixels(tuple(self.widened_outlines(paths, visible=True)), fill_mode=WINDING))
         for path in paths:
             pixels.update(self._figure_pixels(path.segments, path.closed, miter=miter))
         return pixels
+
+    def _reaches_surface(self, segments) -> bool:
+        """Whether a dash could mark the surface, allowing for its width, caps and miters."""
+        xs = [x for segment in segments for x in (segment.start[0], segment.end[0])]
+        ys = [y for segment in segments for y in (segment.start[1], segment.end[1])]
+        reach = max(abs(value) for vertex in self.realized_pen.vertices for value in vertex)
+        reach = reach * max(2, self.state.miter_limit) + 64
+        return (
+            max(xs) + reach >= 0
+            and max(ys) + reach >= 0
+            and min(xs) - reach <= 16 * self._width
+            and min(ys) - reach <= 16 * self._height
+        )
 
     def _dashes(self, segments, closed):
         """A patterned geometric pen's dashes of one figure; see ``widener.dashes``."""
@@ -621,11 +698,16 @@ class RasterPainter:
             self.state.pen.width,
         )
 
-    def widened_outlines(self, paths: tuple[DevicePath, ...]) -> list[Polygon]:
-        """WidenPath's closed outlines, as the native widener builds them."""
+    def widened_outlines(self, paths: tuple[DevicePath, ...], *, visible=False) -> list[Polygon]:
+        """WidenPath's closed outlines, as the native widener builds them.
+
+        ``visible`` leaves out dashes that lie off the surface.
+        """
         pen = self.state.pen
         if pen.geometric and pen.pattern:
             dashes = [dash for path in paths for dash in self._dashes(widener_segments(path), path.closed)]
+            if visible:
+                dashes = [dash for dash in dashes if dash[0] and self._reaches_surface(dash[0])]
             return [points for points, _ in widen_dashes(self.widen_shape, dashes)]
         return [points for points, _ in widen(self.widen_shape, paths)]
 
@@ -694,6 +776,7 @@ class RasterPainter:
 
     def contour_pixels(self, contours: tuple[Polygon, ...], *, fill_mode=ALTERNATE):
         for y, start, end in self.contour_spans(contours, fill_mode=fill_mode):
+            charge_painting(end - start)
             for x in range(start, end):
                 yield x, y
 
@@ -736,6 +819,7 @@ class RasterPainter:
                         run = x + 1
                 self.span(y, run, end, solid)
                 continue
+            charge_painting(end - start)
             for x in range(start, end):
                 if (x, y) not in stroke_pixels:
                     color = sample(x, y)
@@ -780,7 +864,9 @@ class RasterPainter:
         if brush.pattern is not None:
             px, py = x % brush.pattern.width, y % brush.pattern.height
             if isinstance(brush.pattern, DIBLayout):
-                color = self.state.palette.color(brush.pattern.color(brush.pattern.index(px, py)))
+                color = brush.pattern.color(brush.pattern.index(px, py))
+                if not isinstance(color, tuple):  # Samples past a short table have no palette index.
+                    color = self.state.palette.color(color)
             else:
                 color = brush.pattern.pixel(px, py)
             if brush.monochrome:

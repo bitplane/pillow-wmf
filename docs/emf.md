@@ -478,7 +478,7 @@ the codec and reference columns against the code and fixtures.
 | `CREATEPEN` | typed | full | yes |  |
 | `CREATEBRUSHINDIRECT` | typed | full | yes | Solid, null and hatched brushes. Hatches 6 and 7 are solid in the brush colour, 8 and 9 in the text colour, 10 and 11 in the background colour. |
 | `DELETEOBJECT` | typed | full | yes |  |
-| `ANGLEARC` | typed | full | yes | Sweeps of a full turn or more repeat the circle. |
+| `ANGLEARC` | typed | full | yes | Sweeps of a full turn or more repeat the circle, eight times at most. |
 | `ELLIPSE` | typed | full | yes |  |
 | `RECTANGLE` | typed | full | yes |  |
 | `ROUNDRECT` | typed | full | yes |  |
@@ -938,6 +938,46 @@ never checked.
 The codec keeps a record whose fields do not fit its size as `UnknownRecord`,
 byte for byte. Configured resource limits still raise. The cases are in
 [`scripts/malformed_emf_cases.py`](../scripts/malformed_emf_cases.py).
+
+### Extreme values
+
+A record of the right size can hold any value. Each draws as GDI draws it, has
+no effect where GDI's call fails, or raises a documented error.
+
+- GDI accepts a world transform holding NaN or infinity, because such a matrix
+  does not test as singular; only a product whose offsets do not convert
+  leaves the old transform. Single-precision results convert to integers only
+  below 2^32. A coordinate whose 28.4 product is larger, infinite or NaN keeps
+  the last one converted on its axis in the same call, zero at first, and only
+  the translation is added.
+- A page scale is the viewport extent's 28.4 value, in 32 bits that wrap, over
+  the window extent; equal extents give a unit scale.
+- Text draws nothing, not even its opaque rectangle, in a font that cannot be
+  realized: one of the device pixels per font design unit, held in 16.16,
+  reaches 32768 or is not finite, all of them along an axis round to zero, or
+  a bitmap of the font's bounding box would take 4 GB. A text record's NaN or
+  infinite font scales do the same.
+- A font whose bounding box is taller than 800 pixels or wider than 1600 (half
+  that when smoothed) draws its glyphs as filled outlines, unsmoothed, instead
+  of through bitmaps.
+- `ANGLEARC` draws at most eight whole turns. A cosmetic user-style pen needs
+  entries of 1 to 0x3FFF whose sum is below 0x4000; a geometric one needs a
+  positive sum and no negative entry.
+
+Work follows the pixels that show, not the size of a figure, glyph or source
+rectangle. What GDI would generate regardless of the surface counts against the
+limits in [`limits.py`](../src/pillow_wmf/limits.py): curve, pen and dash
+points (`max_geometry_points`), traced region outlines, and the pixels read
+from source bitmaps, which a few compressed or omitted bytes can declare by the
+million (a multiple of `max_bitmap_pixels`). `max_painted_pixels` bounds the
+pixels visited in all, since every record can cover the surface and a header
+can ask for a large one. Passing a limit raises `ResourceLimitError`. A drawing
+effect that fails for any other reason raises `DrawingError`, a
+`PlaybackError`; `Image.load()` turns both into `OSError`. A clip made from a
+turned rectangle is kept for 4096 pixels around the surface, for later offsets
+to bring into view. The cases are in
+[`scripts/extreme_emf_cases.py`](../scripts/extreme_emf_cases.py) and
+[`test_extreme_values.py`](../test/unit/test_extreme_values.py).
 
 `EXTFLOODFILL` fills no further than the metafile's picture frame.
 

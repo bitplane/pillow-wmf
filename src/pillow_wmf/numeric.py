@@ -1,14 +1,19 @@
 """Storage precision shared by GDI arithmetic, not a universal rounding rule."""
 
+from math import copysign, inf
 from struct import Struct
+from struct import error as StructError
 
 _BINARY32 = Struct("<f")
 _WORD = Struct("<I")
 
 
 def float32(value: float) -> float:
-    """Round one arithmetic result to IEEE-754 binary32."""
-    return _BINARY32.unpack(_BINARY32.pack(value))[0]
+    """Round one arithmetic result to IEEE-754 binary32, overflowing to infinity."""
+    try:
+        return _BINARY32.unpack(_BINARY32.pack(value))[0]
+    except (OverflowError, StructError):  # StructError: an integer past binary64.
+        return copysign(inf, value) if isinstance(value, float) else inf if value > 0 else -inf
 
 
 def efloat_sqrt(value: float) -> float:

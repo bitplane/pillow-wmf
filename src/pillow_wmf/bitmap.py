@@ -1,10 +1,14 @@
 """Packed DIB codecs, separate from WMF record framing and brush sampling."""
 
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from struct import pack, pack_into, unpack_from
+
+from PIL import Image
 
 from .binary import FormatError, ResourceLimitError
 from .gdi import UnsupportedOperation
+from .geometry import charge_bitmap_work
 from .limits import DEFAULT_MAX_BITMAP_PIXELS as DEFAULT_MAX_BITMAP_PIXELS
 from .objects import BitmapData
 
@@ -249,6 +253,7 @@ class DIBLayout:
             rows = self.height
         if not 0 < rows <= self.height:
             raise ValueError("DIB row count outside image")
+        charge_bitmap_work(self.width * rows)
         if self.compression in (1, 2):
             from .dib_rle import decode_rle
 
@@ -261,46 +266,59 @@ class DIBLayout:
                 self.depth,
                 clip_spans=None if clip_spans is None else lambda y: clip_spans(rows - 1 - y),
             )
-            return RGBBitmap(
-                self.width,
-                rows,
-                bytes(
-                    v
-                    for y in range(rows - 1, -1, -1)
-                    for x in range(self.width)
-                    for v in (
-                        gap_color
-                        if gap_color is not None and not coverage[y * self.width + x]
-                        else self.color(indexes[y * self.width + x])
-                    )
-                ),
-                bytes(v for y in range(rows - 1, -1, -1) for v in coverage[y * self.width : (y + 1) * self.width])
-                if preserve_gaps
-                else None,
-            )
+            samples = _scan_lines(indexes, self.width, self.width, rows, flip=True)
+            covered = _scan_lines(coverage, self.width, self.width, rows, flip=True)
+            image = Image.merge("RGB", [samples.point(channel) for channel in self._color_tables()])
+            if gap_color is not None:
+                image.paste(tuple(gap_color), mask=covered.point(lambda value: 0 if value else 255))
+            return RGBBitmap(self.width, rows, image.tobytes(), covered.tobytes() if preserve_gaps else None)
         stride = self.stride
         if self.offset + stride * rows > len(self.data):
             raise RejectedBitmap("Truncated DIB pixel array")
-        pixels = bytearray(self.width * rows * 3)
-        for y in range(rows):
-            source_y = y if self.top_down else rows - 1 - y
-            start = self.offset + source_y * stride
-            if self.depth == 24:
-                row = bytearray(self.data[start : start + self.width * 3])
-                row[0::3], row[2::3] = row[2::3], row[0::3]
+        data = memoryview(self.data)[self.offset : self.offset + stride * rows]
+        flip = not self.top_down
+        if self.depth <= 8:
+            per_byte = 8 // self.depth
+            packed = _scan_lines(data, stride, (self.width + per_byte - 1) // per_byte, rows, flip=flip)
+            if per_byte == 1:
+                samples = packed
             else:
-                row = bytearray()
-                for x in range(self.width):
-                    if self.depth <= 8:
-                        index = self.index(x, y, rows=rows)
-                        row.extend(self.color(index))
-                    else:
-                        value = int.from_bytes(
-                            self.data[start + x * (self.depth // 8) : start + (x + 1) * (self.depth // 8)], "little"
-                        )
-                        row.extend(bitfield_color(value, self.masks, replicate=replicate_channels))
-            pixels[y * self.width * 3 : (y + 1) * self.width * 3] = row
+                packed = packed.tobytes()
+                unpacked = bytearray(len(packed) * per_byte)
+                for position in range(per_byte):
+                    shift = 8 - self.depth * (position + 1)
+                    table = bytes(value >> shift & ((1 << self.depth) - 1) for value in range(256))
+                    unpacked[position::per_byte] = packed.translate(table)
+                line = len(unpacked) // rows
+                samples = _scan_lines(unpacked, line, self.width, rows)
+            return RGBBitmap(
+                self.width,
+                rows,
+                Image.merge("RGB", [samples.point(channel) for channel in self._color_tables()]).tobytes(),
+            )
+        size = self.depth // 8
+        packed = _scan_lines(data, stride, self.width * size, rows, flip=flip).tobytes()
+        pixels = bytearray(self.width * rows * 3)
+        if self.depth == 24:
+            for channel in range(3):
+                pixels[channel::3] = packed[2 - channel :: 3]
+            return RGBBitmap(self.width, rows, bytes(pixels))
+        # Every bit of a converted sample comes from one bit of the stored
+        # one, so the bytes of a sample convert apart and combine by OR.
+        for channel, tables in enumerate(_field_tables(self.masks, size, replicate_channels)):
+            combined = None
+            for place, table in tables:
+                plane = packed[place::size].translate(table)
+                combined = plane if combined is None else _either(combined, plane)
+            if combined is not None:
+                pixels[channel::3] = combined
         return RGBBitmap(self.width, rows, bytes(pixels))
+
+    def _color_tables(self) -> list[list[int]]:
+        """The red, green and blue of every sample value."""
+        count = 1 << self.depth
+        colors = [self.color(index) for index in range(count)]
+        return [[color[channel] for color in colors] + [0] * (256 - count) for channel in range(3)]
 
     def index(self, x, y, *, rows=None):
         """Read an uncompressed indexed sample in top-down coordinates."""
@@ -318,6 +336,16 @@ class DIBLayout:
     def color(self, index):
         # Indexes past a short colour table realize as black.
         return self.colors[index] if index < len(self.colors) else (0, 0, 0)
+
+
+def _scan_lines(data, stride, width, rows, *, flip=False):
+    """``width`` bytes of each of ``rows`` scan lines ``stride`` apart, as a top-down "L" image."""
+    image = Image.frombuffer("L", (stride, rows), data, "raw", "L", 0, -1 if flip else 1)
+    return image if width == stride else image.crop((0, 0, width, rows))
+
+
+def _either(first: bytes, second: bytes) -> bytes:
+    return (int.from_bytes(first, "little") | int.from_bytes(second, "little")).to_bytes(len(first), "little")
 
 
 def field_color(value, mask, *, replicate=True):
@@ -361,6 +389,23 @@ def bitfield_color(value, masks, *, replicate=True):
                 field |= field >> bits
         combined |= field << (8 * position)
     return combined & 255, combined >> 8 & 255, combined >> 16 & 255
+
+
+@lru_cache(maxsize=32)
+def _field_tables(masks, size, replicate):
+    """For each channel, what each byte of a ``size`` byte sample adds to it: (byte, 256-entry table) pairs."""
+    places = [
+        [bitfield_color(value << 8 * place, masks, replicate=replicate) for value in range(256)]
+        for place in range(size)
+    ]
+    return tuple(
+        tuple(
+            (place, table)
+            for place, colors in enumerate(places)
+            if any(table := bytes(color[channel] for color in colors))
+        )
+        for channel in range(3)
+    )
 
 
 def valid_masks(masks):

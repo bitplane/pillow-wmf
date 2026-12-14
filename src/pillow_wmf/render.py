@@ -5,6 +5,7 @@ from PIL import Image
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .emf import loader as emf_loader
 from .geometry import DEFAULT_MAX_GEOMETRY_POINTS
+from .limits import DEFAULT_MAX_PAINTED_PIXELS
 from .raster import RasterContext
 from .system_fonts import SystemFontCollection
 from .text import FontCollection
@@ -21,6 +22,7 @@ def render(
     limits: Limits | None = None,
     max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
     max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
+    max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
 ) -> Image.Image:
     """Render to an RGB image, raising if any record cannot be rendered.
 
@@ -47,6 +49,7 @@ def render(
         fonts=fonts,
         max_bitmap_pixels=max_bitmap_pixels,
         max_geometry_points=max_geometry_points,
+        max_painted_pixels=max_painted_pixels,
         max_objects=limits.max_objects,
         max_saved_states=limits.max_saved_states,
         trace_calls=False,

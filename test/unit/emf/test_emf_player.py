@@ -1,12 +1,23 @@
 import random
 import struct
+from collections import Counter
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from pillow_wmf import Call, Handle, PlaybackError, RasterContext, TraceContext
+from pillow_wmf import (
+    Call,
+    FontCollection,
+    FontFace,
+    Handle,
+    PlaybackError,
+    RasterContext,
+    TraceContext,
+    UnsupportedOperation,
+)
 from pillow_wmf.emf import FormatError, Limits, LogFont, Metafile, UnknownRecord, bitmaps, fixed, text, variable
-from pillow_wmf.emf.player import play
+from pillow_wmf.emf.player import embedded_metafile, play
 from pillow_wmf.numeric import float32
 from pillow_wmf.objects import (
     BitmapData,
@@ -18,6 +29,7 @@ from pillow_wmf.objects import (
     RegionGeometry,
     UnicodeText,
 )
+from pillow_wmf.playback import DrawingError
 
 DIB = bytes.fromhex("28000000 01000000 01000000 0100 1800 00000000 04000000 00000000 00000000 00000000 00000000")
 PIXEL = bytes.fromhex("0000ff00")
@@ -640,6 +652,64 @@ def test_mutated_files_play_or_raise_playback_error():
             continue
         played += 1
     assert played > 100
+
+
+# Values at the ends of the ranges that record fields and floats have.
+EXTREMES = (
+    *(0, 1, 2, 255, 0x7FFF, 10**5, 10**7, 2**27, 2**28, 2**31 - 1, 2**31, 2**32 - 10**7, 2**32 - 1),
+    *(
+        struct.unpack("<I", struct.pack("<f", value))[0]
+        for value in (float("nan"), float("inf"), float("-inf"), 1e30, 3e38, 1e-30, -1e5, -1.0)
+    ),
+)
+
+
+def test_extreme_values_in_drawing_records_raise_only_documented_errors():
+    root = Path(__file__).parents[2]
+    fonts = FontCollection(FontFace.from_path(path) for path in sorted((root / "fonts").glob("*.ttf")))
+    names = (
+        "extreme-*",
+        "malformed-*",
+        "text-*-unit",
+        "rot*-unit",
+        "grad*-unit",
+        "dashed*-unit",
+        "alphablend*",
+        "dib-*",
+    )
+    paths = sorted({path for name in names for path in (root / "compatibility/emf").glob(f"emf-{name}.emf")})
+    files = [Metafile.from_bytes(path.read_bytes()) for path in paths if path.stat().st_size < 6000]
+    assert len(files) > 20
+    # The cells of the sheets of extreme and malformed records, as files of their own.
+    for path in paths:
+        if path.stem.startswith(("emf-extreme", "emf-malformed")):
+            cells = [record for record in Metafile.from_bytes(path.read_bytes()).records if hasattr(record, "data")]
+            files += [Metafile.from_bytes(embedded_metafile(cell)[1]) for cell in cells if embedded_metafile(cell)]
+    rng = random.Random(0x61)
+    outcomes = Counter()
+    for _ in range(1500):
+        metafile = rng.choice(files)
+        records = list(metafile.records)
+        for _ in range(rng.choice((1, 1, 2, 4))):
+            index = rng.randrange(len(records))
+            record = records[index]
+            kind, data = struct.unpack_from("<I", record.to_bytes())[0], bytearray(record.to_bytes()[8:])
+            for _ in range(rng.randint(1, 3) if data else 0):
+                position = 4 * rng.randrange(min(len(data) // 4, 60))
+                struct.pack_into("<I", data, position, rng.choice(EXTREMES))
+            records[index] = UnknownRecord(kind, bytes(data))
+        context = RasterContext(24, 24, fonts=fonts, trace_calls=False, max_geometry_points=20_000)
+        context._geometry_budget.bitmap_work = 1 << 22
+        try:
+            play(replace(metafile, records=tuple(records)), context, rect=(0, 0, 24, 24))
+        except DrawingError:
+            raise  # An effect must not fail part way through for a reason of its own.
+        except (UnsupportedOperation, PlaybackError, FormatError) as error:
+            outcomes[type(error).__name__] += 1
+        else:
+            outcomes["played"] += 1
+    assert outcomes["played"] > 1000
+    assert outcomes["ResourceLimitError"] > 0
 
 
 def multiformats(embedded: bytes, output=(0, 0, 100, 100), signature=0x464D4520) -> variable.Comment:

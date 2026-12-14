@@ -28,6 +28,7 @@ from ..constants import (
 )
 from ..dib_rle import truncate_rle
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
+from ..mapping import CONVERSION_LIMIT
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import (
@@ -41,8 +42,8 @@ from ..objects import (
     UnicodeText,
 )
 from ..palette import DEFAULT_COLORS
+from ..playback import DrawingError, Omissions, PlaybackError, SaveLevels
 from ..playback import Omission as Omission
-from ..playback import Omissions, PlaybackError, SaveLevels
 from . import bitmaps, fixed, system, text, variable
 from .constants import CREATION_TYPES, CommentIdentifier, RecordType
 from .file import Metafile
@@ -183,13 +184,15 @@ def _source_rectangle(record, x, y, width, height):
         return x, y, width, height
     if m12 or m21:
         return None
-    left, top = _round_half_up(m11 * x + dx), _round_half_up(m22 * y + dy)
-    right, bottom = _round_half_up(m11 * (x + width) + dx), _round_half_up(m22 * (y + height) + dy)
+    left, top = _source_edge(m11, x, dx), _source_edge(m22, y, dy)
+    right, bottom = _source_edge(m11, x + width, dx), _source_edge(m22, y + height, dy)
     return left, top, right - left, bottom - top
 
 
-def _round_half_up(value):
-    return math.floor(value + 0.5)
+def _source_edge(scale, value, offset):
+    """An edge mapped and rounded half up; a term GDI cannot convert to 28.4 counts as zero."""
+    product, offset = (term if abs(term) * 16 < CONVERSION_LIMIT else 0.0 for term in (scale * value, offset))
+    return math.floor(product + offset + 0.5)
 
 
 def _info_header(info: bytes, usage: int = DIB_RGB_COLORS) -> bytes:
@@ -374,13 +377,27 @@ def _stretch_dib(record):
 def _complete_dib(bitmap: BitmapData, usage: int) -> BitmapData:
     """StretchDIBits playback copies short bits into a zero-filled buffer of the full size.
 
-    That size counts every plane, so a plane count above one also draws.
+    That size counts every plane, so a plane count above one also draws; a
+    size past 32 bits fails. Only the zeros that decoding can read are added:
+    the first plane's scan lines, or an end of line for every row of a
+    compressed stream, whose last command they may also complete.
     """
     try:
         layout = read_dib(bitmap, color_usage=usage if usage in (0, 1, 2) else 0)
     except (FormatError, UnsupportedOperation, ResourceLimitError):
         return bitmap
-    return BitmapData("dib", bitmap.data.ljust(layout.offset + layout.bits_size, b"\0"))
+    if layout.complete:
+        return bitmap
+    if layout.bits_size >= 2**32:
+        raise Fails
+    data, stored = bytearray(bitmap.data), len(bitmap.data) - layout.offset
+    if layout.compression in (1, 2):
+        size = min(layout.bits_size, stored + 2 * layout.height + 256)
+        struct.pack_into("<I", data, 20, size)
+    else:
+        size = layout.stride * layout.height
+        struct.pack_into("<H", data, 8 if layout.header_size == 12 else 12, 1)
+    return BitmapData("dib", bytes(data.ljust(layout.offset + size, b"\0")))
 
 
 def _dib_height(info: bytes) -> int | None:
@@ -995,6 +1012,8 @@ def play(
                 parent=transform.device,
                 depth=depth + 1,
             )
+        except DrawingError:
+            raise
         except PlaybackError as error:
             inner = (Omission(index, kind, f"Embedded metafile: {error}"),)
         for omission in inner:
@@ -1132,6 +1151,8 @@ def play(
             if translate is None:
                 raise Unsupported(f"{record_name(kind)} is not yet supported")
             name, arguments = translate(record)
+        except ResourceLimitError:
+            raise
         except (Fails, FormatError):
             # FormatError: offset-addressed data lies outside the record.
             if creation:

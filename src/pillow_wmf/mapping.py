@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from fractions import Fraction
-from math import floor, hypot
+from math import floor, hypot, isfinite
 
 from .constants import (
     GM_COMPATIBLE,
@@ -17,24 +17,55 @@ from .constants import (
 )
 from .numeric import float32
 
+# GDI converts single-precision results to integers only below this magnitude.
+CONVERSION_LIMIT = 2**32
+
 
 def rounded(value: float) -> int:
-    return floor(value + 0.5)
+    """Round half up; a result that is not finite converts to nothing, leaving zero."""
+    try:
+        return floor(value + 0.5)
+    except (OverflowError, ValueError):
+        return 0
 
 
 def fixed(value: float) -> int:
-    """Convert to signed 28.4; exact half-unit ties go away from zero."""
-    magnitude = floor(abs(value) * 16 + 0.5)
+    """Convert to signed 28.4; exact half-unit ties go away from zero.
+
+    A magnitude GDI cannot convert, an infinity or a NaN leaves zero.
+    """
+    magnitude = abs(value) * 16
+    if not magnitude < CONVERSION_LIMIT:
+        return 0
+    magnitude = floor(magnitude + 0.5)
     return -magnitude if value < 0 else magnitude
 
 
+def _sixteenths(value) -> int:
+    """``fixed`` for a coordinate left unscaled, which is never too large."""
+    return value * 16 if isinstance(value, int) else fixed(value)
+
+
+def _exact(value: float) -> Fraction:
+    """A scale as a Fraction. One that is not finite draws as zero, since none of its products convert."""
+    return Fraction(value) if isfinite(value) else Fraction(0)
+
+
 def _round_half_away(value) -> int:
-    magnitude = floor(abs(value) + 0.5)
+    magnitude = rounded(abs(value))
     return magnitude if value >= 0 else -magnitude
 
 
 def _int32(value: int) -> int:
     return (value + 2**31) % 2**32 - 2**31
+
+
+def _page_extent(viewport: int, window: int) -> int | Fraction:
+    """The viewport extent GDI scales by: its 28.4 value is a 32-bit integer, and wraps.
+
+    Equal extents give a unit scale without this conversion.
+    """
+    return viewport if viewport == window or abs(viewport) < 2**27 else Fraction(_int32(viewport * 16), 16)
 
 
 def scaled(value: int, numerator: int, denominator: int) -> int:
@@ -160,7 +191,7 @@ class Mapping:
         if not width:
             return self.linear_scale
         return tuple(
-            Fraction(floor(hypot(floor(width * a * 16 + 0.5), floor(width * b * 16 + 0.5))), 16 * width)
+            Fraction(floor(hypot(rounded(width * a * 16), rounded(width * b * 16))), 16 * width)
             for a, b in ((m11, m21), (m12, m22))
         )
 
@@ -181,10 +212,10 @@ class Mapping:
         transformed unit vectors, which a rotation preserves.
         """
         if self.rotated:
-            m11, m12, m21, m22 = (Fraction(value) for value in self.device_world[:4])
-            return tuple(Fraction(hypot(a, b)) for a, b in ((m11, m12), (m21, m22)))
-        x, y = (Fraction(v, w) for v, w in zip(self.viewport_extent, self.window_extent, strict=True))
-        x, y = x * Fraction(self.world[0]), y * Fraction(self.world[3])
+            m11, m12, m21, m22 = (_exact(value) for value in self.device_world[:4])
+            return tuple(_exact(hypot(a, b)) for a, b in ((m11, m12), (m21, m22)))
+        x, y = (Fraction(_page_extent(v, w), w) for v, w in zip(self.viewport_extent, self.window_extent, strict=True))
+        x, y = x * _exact(self.world[0]), y * _exact(self.world[3])
         return (-x if self.rtl else x), y
 
     @property
@@ -209,6 +240,7 @@ class Mapping:
                 window_origin += last
                 viewport = -viewport
                 viewport_origin = -viewport_origin
+            viewport = _page_extent(viewport, window)
             # Realize each FLOAT operation separately.
             # Rounding only the completed translation moves boundary pixels.
             scale = float32(viewport / window)
@@ -282,13 +314,37 @@ class Mapping:
                 fixed(float32(float32(x * m11) + float32(y * m21))) + fixed(dx),
                 fixed(float32(float32(x * m12) + float32(y * m22))) + fixed(dy),
             )
-        result = []
-        for value, (scale, origin) in zip((x, y), self._transform(), strict=True):
+        (scale_x, origin_x), (scale_y, origin_y) = self._transform()
+        if scale_x == scale_y == 1:
             # A unit scale is a translation, applied to integers exactly.
-            product = value if scale == 1 else float32(value * scale)
-            coordinate = fixed(product) + fixed(origin)
-            result.append(coordinate)
-        return tuple(result)
+            return _sixteenths(x) + fixed(origin_x), _sixteenths(y) + fixed(origin_y)
+        return fixed(float32(x * scale_x)) + fixed(origin_x), fixed(float32(y * scale_y)) + fixed(origin_y)
+
+    def fixed_points(self, points) -> list[tuple[int, int]]:
+        """Map a figure's points together, as GDI converts them in one call.
+
+        A coordinate whose product is too large to convert keeps the last one
+        converted on its axis, zero at first; only the translation is added.
+        """
+        points = list(points)
+        world = self.device_world
+        reach = max((abs(value) for point in points for value in point), default=0)
+        if reach * max(map(abs, world[:4])) * 32 < CONVERSION_LIMIT:
+            return [self.fixed_point(x, y) for x, y in points]
+        if not self.rotated and world[0] == world[3] == 1:
+            return [self.fixed_point(x, y) for x, y in points]
+        m11, m12, m21, m22, dx, dy = world
+        result, last = [], [0, 0]
+        for x, y in points:
+            for axis, (a, b) in enumerate(((m11, m21), (m12, m22))):
+                if self.rotated:
+                    product = float32(float32(x * a) + float32(y * b))
+                else:
+                    product = float32(x * a) if axis == 0 else float32(y * b)
+                if abs(product) * 16 < CONVERSION_LIMIT:
+                    last[axis] = fixed(product)
+            result.append((last[0] + fixed(dx), last[1] + fixed(dy)))
+        return result
 
     def inside_frame_corners(self, lt, rt, lb, width):
         """Inset a box's 28.4 corners for an inside-frame pen, as native EBOX does.
@@ -323,8 +379,13 @@ class Mapping:
             m11, m12, m21, m22, dx, dy = self.device_world
             x, y = x - dx, y - dy
             det = m11 * m22 - m12 * m21
+            if not det or not isfinite(det):
+                return 0.0, 0.0  # GDI cannot invert the transform.
             return (x * m22 - y * m21) / det, (y * m11 - x * m12) / det
-        return tuple((value - origin) / scale for value, (scale, origin) in zip((x, y), self._transform(), strict=True))
+        return tuple(
+            (value - origin) / scale if scale else 0.0
+            for value, (scale, origin) in zip((x, y), self._transform(), strict=True)
+        )
 
     def device_logical_point(self, x: int, y: int) -> tuple[int, int]:
         """GDI's device-to-logical mapping of a whole pixel.
@@ -346,10 +407,14 @@ class Mapping:
             if m11 == m22 == 16:
                 return x - (fixed(dx / 16) >> 4), y - (fixed(dy / 16) >> 4)
             determinant = f(m11 * m22)
+            if not determinant:
+                return 0, 0  # GDI cannot invert the transform.
             i11, i22 = f(m22 / determinant), f(m11 / determinant)
             tx, ty = _round_half_away(-f(i11 * dx)), _round_half_away(-f(i22 * dy))
             return _round_half_away(f(x16 * i11)) + tx, _round_half_away(f(y16 * i22)) + ty
         determinant = f(f(m22 * m11) - f(m21 * m12))
+        if not determinant:
+            return 0, 0
         i11, i22 = f(m22 / determinant), f(m11 / determinant)
         i12, i21 = -f(m12 / determinant), -f(m21 / determinant)
         tx = _round_half_away(-f(f(i21 * dy) + f(i11 * dx)))
@@ -385,6 +450,9 @@ class Mapping:
         """
         result = []
         for axis, scale in enumerate(self.linear_scale):
+            if not scale:
+                result.append(logical_origin[axis])
+                continue
             coordinate = (logical_origin[axis] - self.window_origin[axis]) * scale + self.viewport_origin[axis]
             delta = device_position[axis] - device_origin[axis]
             result.append(((coordinate + delta) // 1 - self.viewport_origin[axis]) / scale + self.window_origin[axis])

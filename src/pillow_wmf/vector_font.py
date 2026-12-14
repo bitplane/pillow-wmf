@@ -1496,8 +1496,39 @@ class VectorStrike(CodedGlyphs):
 
         return tuple(tuple(place(x, y) for x, y in stroke) for stroke in source.strokes)
 
+    def _stroked(self, strokes, advance, offset):
+        """A glyph kept as its strokes, to rasterize only where they show; ``offset`` is bold's overhang or None."""
+        across, down = self.bold_step if self.bold_shift else (0, 0)
+        second = [[(x + across, y + down) for x, y in stroke] for stroke in strokes] if self.bold_shift else []
+        xs, ys = zip(*(point for stroke in (*strokes, *second) for point in stroke), strict=True)
+        left, top = min(xs) >> 4, min(ys) >> 4
+        if offset is None and self.bold_shift:
+            offset = (max(x for stroke in strokes for x, _ in stroke) >> 4) + 2 - advance
+        return Glyph(
+            ((max(xs) >> 4) + 1 - left, (max(ys) >> 4) + 1 - top),
+            (left, top),
+            b"",
+            advance,
+            ink_span=(0, advance),
+            background_ink_span=(0, advance),
+            overflow=offset,
+            outline=(*strokes, *second),
+            stroked=True,
+        )
+
     def _render(self, source, max_pixels):
         advance = self.advance(source.width)
+        strokes = self.strokes(source)
+        length = sum(
+            max(abs(end[0] - start[0]), abs(end[1] - start[1]))
+            for stroke in strokes
+            for start, end in zip(stroke, stroke[1:], strict=False)
+        )
+        if length > 16 * MAX_STROKE_PIXELS:
+            offset = None
+            if self._device_x() != 1 and self.bold_shift:
+                offset = floor(self.bold_offset / self._device_x() + Fraction(1, 2))
+            return self._stroked(strokes, advance, offset)
         pixels = set()
         shift = self.bold_shift
         strikes = (0, shift) if shift else (0,)
@@ -1535,6 +1566,10 @@ class VectorStrike(CodedGlyphs):
             background_ink_span=(0, advance),
             overflow=overflow,
         )
+
+
+# A glyph whose strokes cover more pixels is not drawn into a mask of its own.
+MAX_STROKE_PIXELS = 4096
 
 
 def _placement(escapement, transform):

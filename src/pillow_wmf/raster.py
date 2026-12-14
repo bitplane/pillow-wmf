@@ -73,11 +73,19 @@ from .ellipse import (
 from .execution import CREATED_KINDS, ExecutionContext
 from .font import default_em_height, driver_matrix
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
-from .geometry import DEFAULT_MAX_GEOMETRY_POINTS, DevicePath, GeometryBudget, Polygon, coverage_spans
+from .geometry import (
+    DEFAULT_MAX_GEOMETRY_POINTS,
+    DevicePath,
+    GeometryBudget,
+    Polygon,
+    charge_geometry_points,
+    charge_painting,
+    coverage_spans,
+)
 from .gradient import mesh_triangles
 from .halftone_alpha import HalftoneBlend, alpha_blend, constant_blend, unpremultiplied
-from .limits import DEFAULT_LIMITS
-from .mapping import IDENTITY_TRANSFORM, Mapping, _int32, rounded
+from .limits import BITMAP_WORK_FACTOR, CLIP_MARGIN, DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
+from .mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, Mapping, _int32, rounded
 from .numeric import float32
 from .objects import EncodedText, FontRequest, GlyphIndices, UnicodeText
 from .paint import pattern_rop2
@@ -98,9 +106,12 @@ from .text_transform import (
     TransformedFont,
     baseline_vector,
     decoration_areas,
+    device_box,
     escapement_extents,
+    fills_outlines,
     opaque_area,
     place_run,
+    realizes,
     run_length,
 )
 from .transfer import SourceTransfer as SourceTransfer
@@ -153,7 +164,7 @@ NATIVE_FAILURE = object()
 
 
 def _round_half_away(value) -> int:
-    magnitude = math.floor(abs(value) + 0.5)
+    magnitude = rounded(abs(value))
     return magnitude if value >= 0 else -magnitude
 
 
@@ -403,16 +414,19 @@ class RasterContext(ExecutionContext[DrawingState]):
         background=(255, 255, 255),
         max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
         max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
+        max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
         max_objects: int = DEFAULT_LIMITS.max_objects,
         max_saved_states: int = DEFAULT_LIMITS.max_saved_states,
         trace_calls: bool = True,
         fonts: FontCollection | None = None,
     ):
         super().__init__(max_objects=max_objects, max_saved_states=max_saved_states, trace_calls=trace_calls)
-        self._geometry_budget = GeometryBudget(max_geometry_points)
-        self.surface = Surface(width, height, background)
         if max_bitmap_pixels < 0:
             raise ValueError("Bitmap pixel limit must be nonnegative")
+        self._geometry_budget = GeometryBudget(
+            max_geometry_points, BITMAP_WORK_FACTOR * max_bitmap_pixels, max_painted_pixels
+        )
+        self.surface = Surface(width, height, background)
         self.max_bitmap_pixels = max_bitmap_pixels
         self.fonts = fonts if fonts is not None else FontCollection()
         self._objects: dict[Handle, Pen | Brush | FontRequest | RegionMask | LogicalPalette | None] = {}
@@ -466,7 +480,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         return _int32(x * 16), _int32(y * 16)
 
     def _mapped_path(self, points) -> Polygon:
-        return [self._path_point(x, y) for x, y in points]
+        points = self.mapping.fixed_points(points)
+        if self.mapping.graphics_mode != GM_ADVANCED:
+            points = [(x + 8 & ~15, y + 8 & ~15) for x, y in points]
+        return [(_int32(x), _int32(y)) for x, y in points]
 
     def _prepare_effect(self, call):
         """Preparation lives beside its handler; simple state calls need none."""
@@ -480,7 +497,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         if handler is None:
             raise UnsupportedOperation(call.name)
         try:
-            prepared = self._prepare_effect(call)
+            with self._geometry_budget.activate():
+                prepared = self._prepare_effect(call)
         except ResourceLimitError:
             raise
         except RejectedBitmap:
@@ -565,8 +583,8 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_animate_palette = _apply_set_palette_entries
 
     def _prepare_resize_palette(self, a):
-        if not 0 <= a["count"] <= 65535:
-            raise ValueError("Palette size outside WORD range")
+        if not 1 <= a["count"] <= 1024:
+            return NATIVE_FAILURE
 
     def _apply_resize_palette(self, call, prepared, result):
         a = call.kwargs
@@ -672,14 +690,18 @@ class RasterContext(ExecutionContext[DrawingState]):
             m11, m12, m21, m22, dx, dy = self.mapping.device_world
             x, y = point[0] / 16 - dx, point[1] / 16 - dy
             det = m11 * m22 - m12 * m21
+            if not det or not all(map(math.isfinite, (x, y, det))):
+                return 0, 0  # GDI cannot invert the transform.
             return math.floor((x * m22 - y * m21) / det), math.floor((y * m11 - x * m12) / det)
         return tuple(
             math.floor((Fraction(value, 16) - Fraction(origin)) / Fraction(scale))
+            if scale and math.isfinite(scale) and math.isfinite(origin)
+            else 0
             for value, (scale, origin) in zip(point, self.mapping._transform(), strict=True)
         )
 
     def _prepare_angle_arc(self, a):
-        if a["radius"] < 0:
+        if a["radius"] < 0 or not (math.isfinite(a["start"]) and math.isfinite(a["sweep"])):
             return NATIVE_FAILURE  # A radius past 2^31 fails natively.
 
     def _apply_angle_arc(self, call, prepared, result):
@@ -723,8 +745,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         # A sweep of a turn or more draws the remainder, then each turn as the
         # arc from the remainder's end round to the start and the remainder again.
         start, sweep = a["start"], a["sweep"]
-        turns = int(abs(sweep) // 360)
-        remainder = sweep - math.copysign(360 * turns, sweep)
+        # No more than eight turns are drawn, and none when GDI cannot convert
+        # the sweep to a count of quadrants.
+        quadrants = abs(sweep) / 90
+        turns = min(8, int(abs(sweep) // 360)) if quadrants < CONVERSION_LIMIT else 0
+        remainder = math.fmod(sweep, 360)
         direction = self._state.arc_direction
         # AngleArc sweeps counterclockwise for positive angles, whatever the arc direction.
         self._state.arc_direction = 2 if sweep < 0 else 1
@@ -907,8 +932,14 @@ class RasterContext(ExecutionContext[DrawingState]):
         entries = tuple(a["entries"])
         if style & ~0x000FFF0F or kind not in (0, 0x00010000) or cap > 2 or join > 2 or line_style > PS_ALTERNATE:
             raise InvalidOperation("Unrecognized extended pen style")
-        if (line_style == PS_USERSTYLE) != bool(entries) or len(entries) > 16 or any(e < 0 for e in entries):
+        if (line_style == PS_USERSTYLE) != bool(entries) or len(entries) > 16:
             raise InvalidOperation("User styles need between one and sixteen entries")
+        if entries:
+            # Cosmetic entries are 1 to 0x3fff and sum below 0x4000; geometric
+            # ones may be zero, but not all of them.
+            least, total = (0 if kind else 1), _int32(sum(entries))
+            if min(entries) < least or total <= 0 or not kind and total >= 0x4000:
+                raise InvalidOperation("User style entries out of range")
         color = logical_color(a["color"])
         brush = None
         if a["brush_style"] == BS_HATCHED:
@@ -1353,6 +1384,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         # TransparentBlt stretches without combining samples, then skips the key.
         if self.mapping.rotated:
             transfer = self._prepare_rotated_transfer("dib_stretch_blt", {**a, "rop": SRCCOPY})
+            if transfer is NATIVE_FAILURE:
+                return NATIVE_FAILURE
             key = self._state.palette.colorref(logical_color(a["transparent"]))
             blend = lambda sample, destination, x, y: None if sample == key else sample  # noqa: E731
             return replace(transfer, blend=blend), key
@@ -1391,10 +1424,16 @@ class RasterContext(ExecutionContext[DrawingState]):
             alpha = b"".join(rows if layout.top_down else reversed(rows))
         if self.mapping.rotated:
             transfer = self._prepare_rotated_transfer("dib_stretch_blt", {**a, "rop": SRCCOPY})
-            width = transfer.source.width
+            if transfer is NATIVE_FAILURE:
+                return NATIVE_FAILURE
+            width, height = transfer.source.width, transfer.source.height
 
             def blend(sample, destination, x, y):
-                return alpha_pixel(sample, destination, alpha[y * width + x] if alpha is not None else None, constant)
+                opacity = None
+                if alpha is not None:
+                    # Nothing shows where the rectangle runs past the source.
+                    opacity = alpha[y * width + x] if 0 <= x < width and 0 <= y < height else 0
+                return alpha_pixel(sample, destination, opacity, constant)
 
             return replace(transfer, blend=blend), None, None
         preparation = replace(self._transfer_preparation(), stretch_mode=COLORONCOLOR)
@@ -1521,7 +1560,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                 painter.gradient_rectangle(corners, vertical=a["mode"] == 1)
 
     def _prepare_plg_blt(self, a):
-        corners = tuple(self.mapping.fixed_point(x, y) for x, y in a["points"])
+        corners = tuple(self.mapping.fixed_points(a["points"]))
         (x0, y0), (x1, y1), (x2, y2) = corners
         if y1 == y0 and x2 == x0 and not any(value & 15 for value in (x0, y0, x1, x2, y2)):
             return self._prepare_rectangular_plg_blt(a, x0 >> 4, y0 >> 4, (x1 - x0) >> 4, (y2 - y0) >> 4)
@@ -1684,7 +1723,7 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _prepare_rotated_mask_blt(self, a, arguments, foreground, background):
         transfer = self._prepare_rotated_transfer("dib_bit_blt", {**arguments, "rop": foreground})
-        if a["mask"] is None:
+        if a["mask"] is None or transfer is NATIVE_FAILURE:
             return transfer
         mask = read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.max_bitmap_pixels)
         if mask.depth != 1 or not mask.complete:
@@ -1731,8 +1770,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         x0, x1 = sorted((x0, x1))
         y0, y1 = sorted((y0, y1))
         mask_top = a["mask_y"] if mask.top_down else mask.height - a["mask_y"] - (y1 - y0)
+        columns = range(max(0, x0), min(self.surface.width, x1))
         for y in range(max(0, y0), min(self.surface.height, y1)):
-            for x in range(max(0, x0), min(self.surface.width, x1)):
+            charge_painting(len(columns))
+            for x in columns:
                 mx, my = x - x0 + a["mask_x"], y - y0 + mask_top
                 chosen = 0 <= mx < mask.width and 0 <= my < mask.height and mask.index(mx, my) == 1
                 operation = pattern_rop2(foreground if chosen else transfer.background)
@@ -1789,14 +1830,22 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     _apply_restore_dc = _apply_save_dc
 
-    def _polygon_mask(self, contours, *, fill_mode=ALTERNATE) -> RegionMask:
-        """The pixels a polygon fill of 28.4 ``contours`` covers, as a region."""
+    def _polygon_mask(self, contours, *, fill_mode=ALTERNATE, margin=0) -> RegionMask:
+        """The pixels a polygon fill of 28.4 ``contours`` covers, as a region.
+
+        The region stops ``margin`` pixels beyond the surface.
+        """
         contours = tuple(tuple(contour) for contour in contours if contour)
         if not contours:
             return RegionMask()
         xs = [x for contour in contours for x, _ in contour]
         ys = [y for contour in contours for _, y in contour]
-        bounds = (min(xs) // 16, min(ys) // 16, max(xs) // 16 + 1, max(ys) // 16 + 1)
+        bounds = (
+            max(min(xs) // 16, -margin),
+            max(min(ys) // 16, -margin),
+            min(max(xs) // 16 + 1, self.surface.width + margin),
+            min(max(ys) // 16 + 1, self.surface.height + margin),
+        )
         spans = coverage_spans(contours, *bounds, fill_mode=fill_mode)
         return RegionMask.from_rectangles((start, y, end, y + 1) for y, start, end in spans)
 
@@ -1819,7 +1868,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 polygon = [self.mapping.fixed_point(*point) for point in corners]
             bounds = (0, 0, self.surface.width, self.surface.height)
             mode = 1 if name == "intersect_clip_rect" else 4
-            self._state.clip = self._state.clip.combine(self._polygon_mask((polygon,)), mode, bounds)
+            mask = self._polygon_mask((polygon,), margin=CLIP_MARGIN)
+            self._state.clip = self._state.clip.combine(mask, mode, bounds)
             return
         left, top = self.mapping.clip_point(a["left"], a["top"])
         right, bottom = self.mapping.clip_point(a["right"], a["bottom"])
@@ -1837,10 +1887,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if self.mapping.rotated:
             # The logical offset is mapped by the transform's linear part and rounded.
             m11, m12, m21, m22 = self.mapping.device_world[:4]
-            dx, dy = (
-                (1 if value >= 0 else -1) * math.floor(abs(value) + 0.5)
-                for value in (a["x"] * m11 + a["y"] * m21, a["x"] * m12 + a["y"] * m22)
-            )
+            dx, dy = (_round_half_away(value) for value in (a["x"] * m11 + a["y"] * m21, a["x"] * m12 + a["y"] * m22))
         self._state.clip = self._state.clip.offset(dx, dy)
 
     def _region_brush(self, handle):
@@ -1935,11 +1982,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             # The logical box is normalized before it is transformed.
             logical_left, logical_right = sorted((a["left"], a["right"]))
             logical_top, logical_bottom = sorted((a["top"], a["bottom"]))
-            # Native maps three corners and reflects the fourth through them.
-            lt, rt, lb = (
-                self.mapping.fixed_point(logical_left, logical_top),
-                self.mapping.fixed_point(logical_right, logical_top),
-                self.mapping.fixed_point(logical_left, logical_bottom),
+            # Native maps three corners, in this order, and reflects the fourth through them.
+            rt, lt, lb = self.mapping.fixed_points(
+                ((logical_right, logical_top), (logical_left, logical_top), (logical_left, logical_bottom))
             )
             width = self._state.pen.width
             covered = width > min(logical_right - logical_left, logical_bottom - logical_top)
@@ -2211,6 +2256,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             return TextLayout(), None  # GDI fails paired output without its advances.
         request = self._current_font()
         face = self._plain_face or self.fonts.resolve(request)
+        if not self._font_realizes(request, face):
+            return TextLayout(), None  # Not even the opaque rectangle is drawn.
         # Quarter turns of a raster run, zero for a reflected compatible page;
         # None draws it as mapped.
         turns = None
@@ -3180,6 +3227,40 @@ class RasterContext(ExecutionContext[DrawingState]):
         """The selected font; a collection's configured default, or System, stands in for none."""
         return self._state.text_state.font or self.fonts.default_font or DEFAULT_FONT
 
+    def _font_realizes(self, request, face) -> bool:
+        """Whether GDI can realize the font through the current transform; see ``realizes``.
+
+        A raster font only needs a transform that is finite, and a vector
+        font one that its design grid can scale by in 16.16.
+        """
+        scales = (*self._linear_transform(), *(self._font_xform or ()))
+        if not all(map(math.isfinite, scales)):
+            return False
+        if isinstance(request, StockFont):
+            return True
+        m11, m12, m21, m22 = scales[:4]
+        if isinstance(face, BitmapFontFace):
+            if not face.vector:
+                return True
+            font = face.font_for(request.pitch_and_family)
+            height = abs(request.height) / font.pixel_height
+            width = abs(request.width) / max(1, font.average_width) or height
+            return max(abs(m11) * width, abs(m12) * width, abs(m21) * height, abs(m22) * height) < 2**15
+        if request.height > 0:
+            height = request.height / (face.ascent + face.descent)
+        elif request.height < 0:
+            height = -request.height / face.units_per_em
+        else:
+            height = float(default_em_height(m21, m22)) / face.units_per_em
+        if request.width and face.average_width > 0:
+            width = abs(request.width) / face.average_width
+        else:
+            aspect = self._font_aspect()
+            if not aspect:
+                return False
+            width = float(min(aspect, CONVERSION_LIMIT)) * height
+        return realizes(face.bounds, (m11 * width, m21 * height, m12 * width, m22 * height))
+
     def _linear_transform(self):
         """The world-to-device linear part (m11, m12, m21, m22), page scaling included."""
         if self.mapping.rotated:
@@ -3349,6 +3430,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             bounds=face.bounds
             if matrix[0] or matrix[3]
             else (face.bounds[0], -face.descent, face.bounds[2], face.ascent),
+            outlined=fills_outlines(device_box(face.bounds, matrix), request.quality),
         )
         if glyph_indices is None:
             indices = []
@@ -3704,6 +3786,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             return
         # Each figure, flattened, becomes the closed outlines its pen strokes.
         outlines = self._painter().widened_outlines(self._path_figures(close=False))
+        charge_geometry_points(sum(map(len, outlines)))
         self._state.path = tuple(
             (DevicePath.polyline(outline, closed=True).commands, True) for outline in outlines if outline
         )

@@ -1,8 +1,10 @@
 """Integer source-transfer geometry and scan selection."""
 
 from dataclasses import dataclass
+from functools import reduce
 
 from .gdi import UnsupportedOperation
+from .geometry import charge_bitmap_work
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,50 @@ class BlitAxis:
         source += left
         mirrored = (extent < 0) != (source_extent < 0)
         return cls(destination, source + length - 1 if mirrored else source, length, -1 if mirrored else 1)
+
+
+def clipped_samples(samples, limit: int):
+    """The sample positions from zero up to ``limit``, without enumerating a range of them."""
+    if not isinstance(samples, range):
+        return tuple(value for value in samples if 0 <= value < limit)
+    if samples.step > 0:
+        return range(max(0, samples.start), max(0, min(limit, samples.stop)))
+    return range(min(limit - 1, samples.start), max(-1, samples.stop), -1)
+
+
+class SampleReducer:
+    """Combines the samples a destination pixel covers, bit by bit, as BLACKONWHITE and WHITEONBLACK do.
+
+    Each destination row combines its source rows once, then every pixel
+    the run of columns it covers.
+    """
+
+    def __init__(self, bitmap, operation):
+        self.bitmap, self.operation = bitmap, operation
+        self.rows = self.row = None
+        self.reduced = {}
+
+    def _combined_row(self, rows):
+        pixels, stride = self.bitmap.pixels, 3 * self.bitmap.width
+        first, last = min(rows[0], rows[-1]), max(rows[0], rows[-1])
+        charge_bitmap_work(len(rows) * self.bitmap.width)
+        if len(rows) > stride:
+            block = pixels[first * stride : (last + 1) * stride]
+            return bytes(reduce(self.operation, set(block[offset::stride])) for offset in range(stride))
+        lines = (int.from_bytes(pixels[y * stride : (y + 1) * stride], "little") for y in range(first, last + 1))
+        return reduce(self.operation, lines).to_bytes(stride, "little")
+
+    def pixel(self, columns, rows):
+        if not columns or not rows:
+            return None
+        if rows != self.rows:
+            self.rows, self.row, self.reduced = rows, self._combined_row(rows), {}
+        color = self.reduced.get(columns)
+        if color is None:
+            first, last = min(columns[0], columns[-1]), max(columns[0], columns[-1])
+            run = self.row[3 * first : 3 * last + 3]
+            color = self.reduced[columns] = tuple(reduce(self.operation, set(run[channel::3])) for channel in range(3))
+        return color
 
 
 @dataclass(frozen=True)
@@ -95,7 +141,8 @@ class StretchAxis:
         values = range(max(0, self.source + first), min(self.limit, self.source + last + 1))
         if self.mirrored and mode != 4:
             low, high = max(0, self.source), min(self.limit, self.source + self.source_length)
-            return (low + high - 1 - value for value in values if low <= value < high)
+            first, stop = max(values.start, low), min(values.stop, high)
+            return range(low + high - 1 - first, low + high - 1 - max(first, stop), -1)
         return values
 
 

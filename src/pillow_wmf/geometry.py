@@ -9,6 +9,7 @@ from functools import cached_property
 from itertools import pairwise
 
 from .binary import ResourceLimitError
+from .limits import BITMAP_WORK_FACTOR, DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_PAINTED_PIXELS
 from .limits import DEFAULT_MAX_GEOMETRY_POINTS as DEFAULT_MAX_GEOMETRY_POINTS
 from .limits import MAX_CURVE_POINTS as MAX_CURVE_POINTS
 
@@ -17,13 +18,17 @@ _active_budget = ContextVar("geometry_budget", default=None)
 
 @dataclass
 class GeometryBudget:
-    """Cumulative generated geometry allowance owned by one raster context."""
+    """Cumulative allowances owned by one raster context: generated points, source pixels read and pixels painted."""
 
     remaining: int
+    bitmap_work: int = BITMAP_WORK_FACTOR * DEFAULT_MAX_BITMAP_PIXELS
+    painting: int = DEFAULT_MAX_PAINTED_PIXELS
 
     def __post_init__(self):
         if self.remaining < 0:
             raise ValueError("Geometry point limit must be nonnegative")
+        if self.painting < 0:
+            raise ValueError("Painted pixel limit must be nonnegative")
 
     @contextmanager
     def activate(self):
@@ -46,6 +51,32 @@ def charge_geometry_points(count=1):
         if count > budget.remaining:
             raise ResourceLimitError("Generated geometry point limit exceeded")
         budget.remaining -= count
+
+
+def charge_bitmap_work(units: int):
+    """Charge reading source pixels: one unit to decode a pixel, more to filter it.
+
+    A few bytes can declare or compress to millions of pixels, which a
+    file can then transfer again and again.
+    """
+    budget = _active_budget.get()
+    if budget is not None:
+        if units > budget.bitmap_work:
+            raise ResourceLimitError("Bitmap work limit exceeded")
+        budget.bitmap_work -= units
+
+
+def charge_painting(pixels: int):
+    """Charge a row of pixels before visiting each of them.
+
+    A short record can cover the whole surface, and a short header ask for
+    a very large one.
+    """
+    budget = _active_budget.get()
+    if budget is not None:
+        if pixels > budget.painting:
+            raise ResourceLimitError("Painted pixel limit exceeded")
+        budget.painting -= pixels
 
 
 type Point = tuple[int, int]
@@ -330,6 +361,7 @@ def coverage_spans(polygons: tuple[Polygon, ...], left: int, top: int, right: in
             if pending == len(edges):
                 return
             continue
+        charge_painting(len(active))
         cutoffs = sorted((-((-(base + py * run)) // scale), direction) for _, _, base, run, scale, direction in active)
         winding = sum(direction for _, direction in cutoffs)
         start = None

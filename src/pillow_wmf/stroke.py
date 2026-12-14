@@ -12,6 +12,7 @@ from math import floor, hypot
 
 from .gdi_math import circle_control
 from .geometry import Point, Polygon, StrokeSegment, charge_geometry_points, flatten_cubic
+from .mapping import CONVERSION_LIMIT, fixed
 from .numeric import float32
 
 # Native circular pen silhouettes, in half-pixel units. Only one half is
@@ -54,7 +55,7 @@ class PenGeometry:
 
 def realize_pen(width: int, scale_x=1, scale_y=1, *, geometric=False) -> PenGeometry:
     """Realize CreatePen width in device space, including the hairline rule."""
-    diameters = tuple(floor(width * abs(scale) * 16 + 0.5) for scale in (scale_x, scale_y))
+    diameters = tuple(fixed(width * abs(scale)) for scale in (scale_x, scale_y))
     cosmetic = not geometric and diameters[0] < 24
     circular = abs(scale_x) == abs(scale_y) if geometric else diameters[0] == diameters[1]
     # Hairline eligibility and small circular outlines use the 28.4 diameter;
@@ -73,8 +74,8 @@ def realize_pen(width: int, scale_x=1, scale_y=1, *, geometric=False) -> PenGeom
             def half_fixed(value):
                 # Transform the full signed basis to 28.4 first, then halve
                 # away from zero. Scaling a positive radius is not equivalent.
-                fixed = floor(value + 0.5)
-                return (fixed + (fixed >= 0)) // 2
+                full = floor(value + 0.5) if abs(value) < CONVERSION_LIMIT else 0
+                return (full + (full >= 0)) // 2
 
             rx = half_fixed(width * scale_x * 16)
             ry = sign * abs(half_fixed(-width * scale_y * 16))
@@ -144,11 +145,11 @@ def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> 
         pen = realize_pen(width, *mapping.rotated_pen_scale(width))
         if not pen.expanded:
             return pen
-    elif not geometric and floor(width * hypot(m11, m12) * 16 + 0.5) < 24:
+    elif not geometric and fixed(width * hypot(m11, m12)) < 24:
         return realize_pen(1)
 
     def radius(value):
-        diameter = floor(abs(value) * 16 + 0.5)
+        diameter = fixed(abs(value))
         return (1 if value >= 0 else -1) * ((diameter + 1) // 2)
 
     return ellipse_pen(

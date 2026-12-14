@@ -9,6 +9,10 @@ class PlaybackError(ValueError):
     """A stream's handle references or backend results are invalid."""
 
 
+class DrawingError(PlaybackError, RuntimeError):
+    """Drawing failed part way through; the context holds partial art and cannot be used again."""
+
+
 @dataclass(frozen=True)
 class Omission:
     """A record the backend did not draw; ``function`` is its format's record type."""
