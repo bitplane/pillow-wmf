@@ -118,6 +118,51 @@ def sources():
     yield "rle-delta-outside", *rle_source((ROWS[0], "delta", *ROWS[2:]))
 
 
+def rle4(rows):
+    """RLE4 from bottom-up rows of raw command bytes, each row ending with EOL."""
+    return b"".join(bytes(row) + bytes((0, 0)) for row in rows) + bytes((0, 1))
+
+
+def extra_sources():
+    """Second grid: planes, header boundaries, mask placement, RLE4 and direct depths."""
+    yield "planes-0", info(planes=0) + table(), indexed_rows()
+    yield "planes-3", info(planes=3) + table(), indexed_rows()
+    yield "header-41", info(size=41) + bytes(1) + table(), indexed_rows()
+    yield "header-248", info(size=248) + bytes(208) + table(), indexed_rows()
+    yield "header-249", info(size=249) + bytes(209) + table(), indexed_rows()
+    masks = (0x7C00, 0x03E0, 0x001F)
+    _, bits = bitfields(masks)
+    yield "bitfields-44", info(size=44, depth=16, compression=3, used=0) + pack("<III", *masks), bits
+    yield "bitfields-52", info(size=52, depth=16, compression=3, used=0) + pack("<III", *masks), bits
+    yield "alphabitfields-40", info(depth=16, compression=6, used=0) + pack("<IIII", *masks, 0x8000), bits
+    yield "alphabitfields-56", info(size=56, depth=16, compression=6, used=0) + pack("<IIII", *masks, 0x8000), bits
+    yield "rgb-depth16", info(depth=16, used=0), bits
+    rgb = b"".join(bytes((*COLORS[s], 0)) for y in range(HEIGHT - 1, -1, -1) for s in SAMPLES[y * WIDTH :][:WIDTH])
+    yield "rgb-depth32", info(depth=32, used=0), rgb
+    yield (
+        "core-depth8",
+        pack("<IHHHH", 12, WIDTH, HEIGHT, 1, 8) + b"".join(bytes(c) for c in COLORS * 64),
+        (indexed_rows()),
+    )
+    yield (
+        "core-depth4",
+        pack("<IHHHH", 12, WIDTH, HEIGHT, 1, 4) + b"".join(bytes(c) for c in COLORS * 4),
+        (indexed_rows(4)),
+    )
+    yield "used-20-depth4", info(depth=4, used=20) + table(20), indexed_rows(4)
+    yield "index-outside-depth4", info(depth=4, used=2) + table(2), indexed_rows(4)
+    rows = ((6, 0x12), (6, 0x23), (6, 0x30), (6, 0x01))
+    stream = rle4(rows)
+    yield "rle4-valid", info(depth=4, compression=2, image_size=len(stream)) + table(), stream
+    odd = rle4(((0, 5, 0x12, 0x30, 0x10, 0, 1, 0x22), *rows[1:]))
+    yield "rle4-absolute-odd", info(depth=4, compression=2, image_size=len(odd)) + table(), odd
+    over = rle4(((9, 0x31), *rows[1:]))
+    yield "rle4-overrun", info(depth=4, compression=2, image_size=len(over)) + table(), over
+    yield "rle4-depth8", info(compression=2, image_size=len(stream)) + table(), stream
+    top = rle4(rows)
+    yield "rle4-top-down", info(depth=4, height=-HEIGHT, compression=2, image_size=len(top)) + table(), top
+
+
 def operations():
     def stretched(name, rop=SRCCOPY):
         return lambda dc, x, y, bitmap, grey: getattr(dc, name)(
@@ -152,20 +197,25 @@ def operations():
     yield "brush", brush
 
 
+def _wmf_grid(draw, cases, *, halftone=False):
+    dc = Recorder()
+    if halftone:
+        dc.set_stretch_mode(4)
+    grey = dc.create_brush(0, 0x808080, 0)
+    dc.select_object(grey)
+    dc.pat_blt(0, 0, 128, 128, PATCOPY)
+    for index, (_, head, bits) in enumerate(cases):
+        row, column = divmod(index, COLUMNS)
+        data = head + bits
+        bitmap = BitmapData("dib", data + bytes(len(data) % 2))
+        draw(dc, 2 + column * CELL, 2 + row * CELL, bitmap, grey)
+    return dc
+
+
 def cases():
     for operation, draw in operations():
-        dc = Recorder()
-        if operation.endswith("halftone"):
-            dc.set_stretch_mode(4)
-        grey = dc.create_brush(0, 0x808080, 0)
-        dc.select_object(grey)
-        dc.pat_blt(0, 0, 128, 128, PATCOPY)
-        for index, (_, head, bits) in enumerate(sources()):
-            row, column = divmod(index, COLUMNS)
-            data = head + bits
-            bitmap = BitmapData("dib", data + bytes(len(data) % 2))
-            draw(dc, 2 + column * CELL, 2 + row * CELL, bitmap, grey)
-        yield f"dib-malformed-{operation}", dc
+        yield f"dib-malformed-{operation}", _wmf_grid(draw, sources(), halftone=operation.endswith("halftone"))
+    yield "dib-malformed-extra-stretch_dib", _wmf_grid(dict(operations())["stretch_dib"], extra_sources())
 
 
 def _blit(**fields):
@@ -217,20 +267,33 @@ def emf_operations():
     yield "brush", brush
 
 
-def emf_cases():
+# Native EMF SetDIBitsToDevice of a zero-height DIB draws whatever its
+# uninitialised conversion buffer holds; the grid leaves that cell grey.
+NONDETERMINISTIC = {"set_dib_to_device": {"height-0"}}
+
+
+def _emf_grid(draw, cases, skip=()):
     (pixels_x, pixels_y), (mm_x, mm_y) = REFERENCE_DEVICE.pixels, REFERENCE_DEVICE.millimetres
     frame = (0, 0, round(128 * mm_x * 100 / pixels_x), round(128 * mm_y * 100 / pixels_y))
+    records = [fixed.CreateBrushIndirect(1, 0, 0x808080, 0), fixed.SelectObject(1)]
+    records.append(bitmaps.BitBlt(**_blit(width=128, height=128, rop=PATCOPY), data=b""))
+    for index, (name, head, bits) in enumerate(cases):
+        if name in skip:
+            continue
+        row, column = divmod(index, COLUMNS)
+        head += bytes(-len(head) % 4)
+        bits += bytes(-len(bits) % 4)
+        records.extend(draw(2 + column * CELL, 2 + row * CELL, head, bits, 2))
+    return Metafile.build(records, frame=frame, bounds=(0, 0, 127, 127))
+
+
+def emf_cases():
     for operation, draw in emf_operations():
-        records = [fixed.CreateBrushIndirect(1, 0, 0x808080, 0), fixed.SelectObject(1)]
-        records.append(bitmaps.BitBlt(**_blit(width=128, height=128, rop=PATCOPY), data=b""))
-        for index, (_, head, bits) in enumerate(sources()):
-            row, column = divmod(index, COLUMNS)
-            head += bytes(-len(head) % 4)
-            bits += bytes(-len(bits) % 4)
-            records.extend(draw(2 + column * CELL, 2 + row * CELL, head, bits, 2))
-        yield f"emf-dib-malformed-{operation}", Metafile.build(records, frame=frame, bounds=(0, 0, 127, 127))
+        yield f"emf-dib-malformed-{operation}", _emf_grid(draw, sources(), NONDETERMINISTIC.get(operation, ()))
+    yield "emf-dib-malformed-extra-stretch_dib", _emf_grid(dict(emf_operations())["stretch_dib"], extra_sources())
 
 
 if __name__ == "__main__":
-    for index, (name, *_) in enumerate(sources()):
-        print(f"{index:2} row {index // COLUMNS} column {index % COLUMNS}: {name}")
+    for grid in (sources, extra_sources):
+        for index, (name, *_) in enumerate(grid()):
+            print(f"{grid.__name__} {index:2} row {index // COLUMNS} column {index % COLUMNS}: {name}")

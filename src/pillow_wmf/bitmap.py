@@ -9,6 +9,10 @@ from .limits import DEFAULT_MAX_BITMAP_PIXELS as DEFAULT_MAX_BITMAP_PIXELS
 from .objects import BitmapData
 
 
+class RejectedBitmap(FormatError):
+    """A packed bitmap native GDI rejects: the call using it fails without effect."""
+
+
 @dataclass(frozen=True)
 class RGBBitmap:
     """Immutable, top-down RGB pixels; storage orientation is a codec concern."""
@@ -189,16 +193,23 @@ class DIBLayout:
     masks: tuple
     header_size: int
     color_usage: int = 0
+    planes: int = 1
 
     @property
     def stride(self):
         return ((self.width * self.depth + 31) // 32) * 4
 
     @property
+    def bits_size(self) -> int:
+        """The pixel bytes GDI requires; each scan line is sized for every plane."""
+        if self.compression in (1, 2, 4, 5, 12, 13):
+            return self.image_size
+        return ((self.width * self.planes * self.depth + 31) // 32) * 4 * self.height
+
+    @property
     def complete(self) -> bool:
         """Whether the packed object contains the entire declared image."""
-        size = self.image_size if self.compression in (1, 2, 4, 5, 12, 13) else self.stride * self.height
-        return len(self.data) >= self.offset + size
+        return len(self.data) >= self.offset + self.bits_size
 
     def decode(
         self,
@@ -217,7 +228,7 @@ class DIBLayout:
         ``preserve_gaps`` retains coverage so unwritten pixels can be skipped.
         """
         if self.compression not in (0, 1, 2, 3):
-            raise UnsupportedOperation(f"DIB compression {self.compression} has no RGB decoder")
+            raise RejectedBitmap(f"DIB compression {self.compression} has no RGB decoder")
         if self.color_usage and self.depth <= 8:
             if palette is None:
                 raise UnsupportedOperation("DIB palette resolution requires a logical palette")
@@ -232,14 +243,17 @@ class DIBLayout:
                 clip_spans=clip_spans,
                 gap_color=gap_color,
             )
-        rows = self.height if rows is None else rows
+        if rows is None:
+            if not self.complete:
+                raise RejectedBitmap("Truncated DIB pixel array")
+            rows = self.height
         if not 0 < rows <= self.height:
             raise ValueError("DIB row count outside image")
         if self.compression in (1, 2):
             from .dib_rle import decode_rle
 
             if not self.complete:
-                raise FormatError("Truncated DIB RLE pixel array")
+                raise RejectedBitmap("Truncated DIB RLE pixel array")
             indexes, coverage = decode_rle(
                 self.data[self.offset : self.offset + self.image_size],
                 self.width,
@@ -266,7 +280,7 @@ class DIBLayout:
             )
         stride = self.stride
         if self.offset + stride * rows > len(self.data):
-            raise FormatError("Truncated DIB colour table or pixel array")
+            raise RejectedBitmap("Truncated DIB pixel array")
         pixels = bytearray(self.width * rows * 3)
         for y in range(rows):
             source_y = y if self.top_down else rows - 1 - y
@@ -284,7 +298,7 @@ class DIBLayout:
                         value = int.from_bytes(
                             self.data[start + x * (self.depth // 8) : start + (x + 1) * (self.depth // 8)], "little"
                         )
-                        row.extend(field_color(value, mask, replicate=replicate_channels) for mask in self.masks)
+                        row.extend(bitfield_color(value, self.masks, replicate=replicate_channels))
             pixels[y * self.width * 3 : (y + 1) * self.width * 3] = row
         return RGBBitmap(self.width, rows, bytes(pixels))
 
@@ -298,13 +312,12 @@ class DIBLayout:
         source_y = y if self.top_down else rows - 1 - y
         offset = self.offset + source_y * self.stride + x * self.depth // 8
         if offset >= len(self.data):
-            raise FormatError("Truncated DIB pixel array")
+            raise RejectedBitmap("Truncated DIB pixel array")
         return (self.data[offset] >> (8 - self.depth - x * self.depth % 8)) & ((1 << self.depth) - 1)
 
     def color(self, index):
-        if index >= len(self.colors):
-            raise FormatError("DIB pixel index outside colour table")
-        return self.colors[index]
+        # Indexes past a short colour table realize as black.
+        return self.colors[index] if index < len(self.colors) else (0, 0, 0)
 
 
 def field_color(value, mask, *, replicate=True):
@@ -319,6 +332,46 @@ def field_color(value, mask, *, replicate=True):
         # repeating very narrow fields until the entire byte is filled.
         result |= result >> bits
     return result
+
+
+def _mask_field(mask):
+    """GDI's shift and width for a channel mask, from its lowest run of set bits."""
+    low = (mask & -mask).bit_length() - 1
+    run = mask >> low
+    bits = (~run & (run + 1)).bit_length() - 1
+    return (low if bits <= 8 else low + bits - 8), bits
+
+
+def bitfield_color(value, masks, *, replicate=True):
+    """A bit-field sample as GDI converts it to RGB.
+
+    Each channel keeps every bit its mask selects, shifted by the mask's
+    lowest run of set bits. A field narrower than 8 bits is widened by
+    copying it once into its low bits. The channels are combined without
+    clamping, so a mask whose bits extend past that run carries into the
+    following channel; contiguous masks convert as ``field_color`` does.
+    """
+    combined = 0
+    for position, mask in enumerate(masks):
+        shift, bits = _mask_field(mask)
+        field = (value & mask) >> shift
+        if bits < 8:
+            field <<= 8 - bits
+            if replicate:
+                field |= field >> bits
+        combined |= field << (8 * position)
+    return combined & 255, combined >> 8 & 255, combined >> 16 & 255
+
+
+def valid_masks(masks):
+    """Whether channel masks are nonzero, disjoint and contiguous, as HALFTONE requires."""
+    used = 0
+    for mask in masks:
+        run = mask // (mask & -mask) if mask else 0
+        if not mask or mask & used or run & (run + 1):
+            return False
+        used |= mask
+    return True
 
 
 def validate_masks(masks, depth):
@@ -343,16 +396,20 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
     """
     if max_pixels < 0:
         raise ValueError("Bitmap pixel limit must be nonnegative")
-    if bitmap.format != "dib" or color_usage not in (0, 1, 2):
-        raise UnsupportedOperation("Unsupported packed DIB format or colour usage")
+    if bitmap.format != "dib":
+        raise UnsupportedOperation("Unsupported packed bitmap format")
+    if color_usage not in (0, 1, 2):
+        raise RejectedBitmap(f"DIB colour usage {color_usage}")
     data = bitmap.data
     if len(data) < 4:
-        raise FormatError("Truncated DIB header size")
+        raise RejectedBitmap("Truncated DIB header size")
     header_size = unpack_from("<I", data)[0]
-    if header_size not in (12, 40, 52, 56, 64, 108, 124):
-        raise UnsupportedOperation(f"DIB header size {header_size}")
+    # GDI reads a 12-byte core header, or any larger header from 40 to 248
+    # bytes through its BITMAPINFOHEADER fields; OS/2 short headers fail.
+    if header_size != 12 and not 40 <= header_size <= 248:
+        raise RejectedBitmap(f"DIB header size {header_size}")
     if len(data) < header_size:
-        raise FormatError("Truncated DIB header")
+        raise RejectedBitmap("Truncated DIB header")
     if header_size == 12:
         _, width, signed_height, planes, depth = unpack_from("<IHHHH", data)
         compression = image_size = colors = 0
@@ -360,12 +417,12 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
         _, width, signed_height, planes, depth, compression, image_size, _, _, colors, _ = unpack_from(
             "<IiiHHIIiiII", data
         )
-    if width <= 0 or signed_height == 0 or planes != 1:
-        raise FormatError("Invalid DIB dimensions or plane count")
-    if depth not in (0, 1, 2, 4, 8, 16, 24, 32, 64) or compression not in (0, 1, 2, 3, 4, 5, 6, 11, 12, 13):
-        raise UnsupportedOperation(f"DIB depth {depth}, compression {compression}")
+    if width <= 0 or signed_height == 0:
+        raise RejectedBitmap("Invalid DIB dimensions")
     if (
-        (compression == 1 and depth != 8)
+        depth not in (0, 1, 2, 4, 8, 16, 24, 32, 64)
+        or compression not in (0, 1, 2, 3, 4, 5, 6, 11, 12, 13)
+        or (compression == 1 and depth != 8)
         or (compression == 2 and depth != 4)
         or (compression in (3, 6) and depth not in (16, 32))
         or (compression in (4, 5) and depth != 0)
@@ -375,9 +432,7 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
         or (compression == 13 and depth != 4)
         or (header_size == 12 and depth not in (1, 4, 8, 24))
     ):
-        raise FormatError("Invalid DIB depth/compression combination")
-    if compression in (1, 2, 4, 5, 12, 13) and (signed_height < 0 or image_size == 0):
-        raise FormatError("RLE requires bottom-up dimensions and a nonzero image size")
+        raise RejectedBitmap(f"DIB depth {depth}, compression {compression}")
     height = abs(signed_height)
     if width * height > max_pixels:
         raise ResourceLimitError("Decoded bitmap pixel limit exceeded")
@@ -385,9 +440,10 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
     masks = (0x7C00, 0x03E0, 0x001F) if depth == 16 else (0xFF0000, 0xFF00, 0xFF)
     if compression in (3, 6) and header_size != 64:  # OS/2 compression 3 is Huffman, not masks.
         if len(data) < 52:
-            raise FormatError("Truncated DIB channel masks")
+            raise RejectedBitmap("Truncated DIB channel masks")
         masks = unpack_from("<III", data, 40)
-        validate_masks(masks, depth)
+        if not all(masks):
+            raise RejectedBitmap("Empty DIB channel mask")
         if header_size == 40:
             # BI_ALPHABITFIELDS carries an alpha mask after the colour masks.
             offset += 16 if compression == 6 else 12
@@ -395,9 +451,8 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
     # playback device has ICM disabled; in particular, linked paths are never
     # opened. Packed V5 profiles follow the pixel array, not the colour table.
     if 0 < depth <= 8:
-        if colors > 1 << depth:
-            raise FormatError("DIB colour table exceeds bit depth")
-        colors = colors or 1 << depth
+        # A larger colour count is clamped: the bits follow a full table.
+        colors = min(colors, 1 << depth) or 1 << depth
     if color_usage == 0:
         entry_size = 3 if header_size == 12 else 4
     else:
@@ -407,7 +462,7 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
     # biSizeImage may be zero for BI_RGB. Compute the required extent rather
     # than trusting it as an allocation size or assuming a BMP file header.
     if offset > len(data):
-        raise FormatError("Truncated DIB colour table")
+        raise RejectedBitmap("Truncated DIB colour table")
     table = ()
     if depth <= 8 and entry_size:
         table = tuple(
@@ -427,6 +482,7 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
         masks,
         header_size,
         color_usage,
+        planes,
     )
 
 

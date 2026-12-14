@@ -4,23 +4,68 @@ from dataclasses import dataclass
 from struct import pack, unpack_from
 
 from .binary import FormatError, ResourceLimitError
-from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RGBBitmap, field_color, validate_masks
+from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, RGBBitmap, field_color, validate_masks
 from .gdi import UnsupportedOperation
 from .objects import BitmapData
 
 
+def _word_stride(bits):
+    return ((bits + 15) >> 4) * 2
+
+
+def device_depth(planes, bits_per_pixel):
+    """The device format CreateBitmap gives a bitmap, or None if it fails.
+
+    Planes and bits per pixel multiply; the product rounds up to the next
+    of 1, 4, 8, 16, 24 and 32 bits. Either factor or the product above 32
+    fails, and so does a zero product, which sizes the bits as empty.
+    """
+    product = planes * bits_per_pixel
+    if planes > 32 or bits_per_pixel > 32 or not 0 < product <= 32:
+        return None
+    return next(depth for depth in (1, 4, 8, 16, 24, 32) if product <= depth)
+
+
+def _bits_size(width, height, planes, bits_per_pixel):
+    """GetBitmap16Size: the WORD-aligned bits of all planes, or None on overflow.
+
+    Width and height are signed WORDs that the checks treat as unsigned
+    DWORDs, so a negative dimension overflows or asks for gigabytes.
+    """
+    product = (width & 0xFFFFFFFF) * planes
+    if product > 0xFFFFFFFF:
+        return None
+    product *= bits_per_pixel
+    if product > 0xFFFFFFFF - 15:
+        return None
+    size = _word_stride(product) * (height & 0xFFFFFFFF)
+    return size if size <= 0xFFFFFFFF else None
+
+
 @dataclass(frozen=True)
 class Bitmap16Layout:
+    """A Bitmap16 header and the bits that follow it.
+
+    ``depth`` is the stored bits per pixel and ``stride`` the row pitch
+    read from ``data`` at ``offset``. ``device`` is the depth of the bitmap
+    CreateBitmap makes from it, and is None if creation fails; ``complete``
+    means the record holds the bits that playback requires.
+    """
+
     width: int
     height: int
     depth: int
     stride: int
     data: bytes
     offset: int
+    planes: int = 1
+    device: int | None = None
+    complete: bool = False
 
     @property
-    def complete(self):
-        return len(self.data) >= self.offset + self.stride * self.height
+    def selects(self):
+        """Whether the bitmap selects into a memory DC compatible with the 32-bit reference DC."""
+        return self.device in (1, 32)
 
     def decode(self, *, colors=None, masks=None, replicate_channels=True):
         if not self.complete:
@@ -54,8 +99,35 @@ class Bitmap16Layout:
                     pixels.extend(field_color(value, mask, replicate=replicate_channels) for mask in masks)
         return RGBBitmap(self.width, self.height, bytes(pixels))
 
+    def device_bitmap(self):
+        """The bitmap CreateBitmap makes, as a layout in its device format.
+
+        Rows of the stored depth are packed at their WORD pitch and copied,
+        as one block, into WORD-aligned rows of the device depth; bits past
+        the block are zero. A zero dimension makes the stock 1x1 monochrome
+        bitmap instead.
+        """
+        if self.device is None:
+            raise ValueError("CreateBitmap fails for this bitmap")
+        if not self.width or not self.height:
+            return Bitmap16Layout(1, 1, 1, 2, bytes(2), 0, device=1, complete=True)
+        used = _word_stride(self.width * self.planes * self.depth)
+        rows = (self.data[self.offset + y * self.stride :][:used] for y in range(self.height))
+        stride = _word_stride(self.width * self.device)
+        data = b"".join(rows).ljust(stride * self.height, b"\0")[: stride * self.height]
+        return Bitmap16Layout(self.width, self.height, self.device, stride, data, 0, device=self.device, complete=True)
+
 
 def read_bitmap16(bitmap, *, native_pattern=False, max_pixels=DEFAULT_MAX_BITMAP_PIXELS):
+    """Read a Bitmap16 as WMF playback creates it.
+
+    A ``bitmap16`` source is checked as PlayMetaFileRecord sizes a
+    transfer's embedded bitmap: the bits of every plane, at the WORD pitch
+    derived from width and depth. A ``pattern16`` source is checked as
+    CreateBitmapIndirect reads it: one plane, an even, nonzero stored pitch
+    that holds a row, and bits for the larger of that pitch and the derived
+    one. A bitmap failing these checks raises RejectedBitmap.
+    """
     if max_pixels < 0:
         raise ValueError("Bitmap pixel limit must be nonnegative")
     if bitmap.format not in ("bitmap16", "pattern16"):
@@ -64,23 +136,36 @@ def read_bitmap16(bitmap, *, native_pattern=False, max_pixels=DEFAULT_MAX_BITMAP
     if native_pattern and not pattern:
         raise ValueError("Native pattern layout requires pattern16 storage")
     offset = (36 if native_pattern else 32) if pattern else 10
-    if len(bitmap.data) < (32 if pattern else 10):
-        raise FormatError("Truncated Bitmap16 header")
+    if len(bitmap.data) < offset:
+        raise RejectedBitmap("Truncated Bitmap16 header")
     _, width, height, width_bytes, planes, depth = unpack_from("<hhhhBB", bitmap.data)
-    if width <= 0 or height <= 0 or planes != 1:
-        raise FormatError("Invalid Bitmap16 dimensions or plane count")
-    if depth not in (1, 4, 8, 16, 24, 32):
-        raise UnsupportedOperation(f"Bitmap16 depth {depth}")
+    size = _bits_size(width, height, planes, depth)
+    if pattern:
+        derived = _word_stride(width * depth)
+        if (
+            planes != 1
+            or width_bytes <= 0
+            or width_bytes % 2
+            or width_bytes < derived
+            or (depth and width > 0x7FFFFFF0 // depth)
+        ):
+            raise RejectedBitmap("Invalid Bitmap16 pattern scanline size or plane count")
+        stride = width_bytes
+        if size is not None:
+            size = max(size, width_bytes * height)
+    else:
+        stride = _word_stride(width * planes * depth)
+        if not size:
+            raise RejectedBitmap("Empty Bitmap16 bits")  # Transfers require some bits.
+    if size is None or len(bitmap.data) < offset + size:
+        raise RejectedBitmap("Truncated Bitmap16 bits")
+    if width < 0 or height < 0:
+        raise RejectedBitmap("Negative Bitmap16 dimensions")
     if width * height > max_pixels:
         raise ResourceLimitError("Decoded bitmap pixel limit exceeded")
-    stride = ((width * depth + 15) // 16) * 2
-    if pattern:
-        # CreateBitmapIndirect consumes the stored row pitch; CreateBitmap
-        # (used for transfer records) derives it from width and depth instead.
-        if width_bytes < stride or width_bytes % 2:
-            raise FormatError("Invalid Bitmap16 pattern scanline size")
-        stride = width_bytes
-    return Bitmap16Layout(width, height, depth, stride, bitmap.data, offset)
+    zero = not width or not height
+    device = 1 if zero else device_depth(planes, depth)
+    return Bitmap16Layout(width, height, depth, stride, bitmap.data, offset, planes, device, complete=True)
 
 
 def encode_bitmap16(width, height, samples, *, depth=1, pattern=False, native_pattern=False):

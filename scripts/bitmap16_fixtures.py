@@ -26,6 +26,7 @@ def source(depth, width=13, height=7, *, pattern=False, native=False, extra_stri
 
 def cases():
     yield from self_copy_cases()
+    yield from malformed_cases()
     for operation in ("bit_blt", "stretch_blt"):
         r = Recorder()
         r.select_object(r.create_brush(0, 0x713519, 0))
@@ -118,6 +119,104 @@ def cases():
         r.select_object(r.create_pen(5, 0, 0))
         r.rectangle(2, 64, 118, 110)
         yield f"bitmap16-{depth}-brush", r
+
+
+def raw16(width, height, planes, depth, *, width_bytes=0, size=None, pattern=False, fill=None):
+    """A Bitmap16 with arbitrary header fields; bits default to the WORD-aligned size of all planes."""
+    if size is None:
+        size = ((max(width, 0) * planes * depth + 15) // 16) * 2 * max(height, 0)
+    bits = bytes(fill[i % len(fill)] for i in range(size)) if fill else bytes(0x5A for _ in range(size))
+    header = pack("<hhhhBB", 0, width, height, width_bytes, planes, depth)
+    return BitmapData("pattern16" if pattern else "bitmap16", header + (bytes(26) if pattern else b"") + bits)
+
+
+# (name, width, height, planes, depth, size); size None means all planes' bits.
+TRANSFER_CASES = (
+    ("valid-1", 5, 3, 1, 1, None),
+    ("depth-4", 5, 3, 1, 4, None),
+    ("depth-32", 5, 3, 1, 32, None),
+    ("planes-2-depth-4", 5, 3, 2, 4, None),
+    ("planes-4-depth-8", 5, 3, 4, 8, None),
+    ("planes-32-depth-1", 5, 3, 32, 1, None),
+    ("planes-8-depth-4", 5, 3, 8, 4, None),
+    ("planes-2-depth-32", 5, 3, 2, 32, None),
+    ("planes-33-depth-1", 5, 3, 33, 1, None),
+    ("depth-33", 5, 3, 1, 33, None),
+    ("depth-0", 5, 3, 1, 0, None),
+    ("planes-0", 5, 3, 0, 1, None),
+    ("depth-4-truncated", 5, 3, 1, 4, 10),
+    ("planes-2-one-plane-bits", 5, 3, 2, 4, 12),
+    ("width-0", 0, 3, 1, 4, 12),
+    ("height-negative", 5, -1, 1, 4, 12),
+    ("width-negative", -5, 3, 1, 4, 12),
+    ("depth-7", 5, 3, 1, 7, None),
+    ("depth-25", 5, 3, 1, 25, None),
+)
+
+INDEXES = bytes((1, 2, 3, 4, 5, 6, 7, 8, 9, 249, 250, 251, 252, 253, 254, 255))
+# (name, width, height, planes, depth, width_bytes, size); size None means width_bytes rows.
+PATTERN_CASES = (
+    ("valid-1", 8, 8, 1, 1, 2, None),
+    ("valid-8", 4, 4, 1, 8, 4, None),
+    ("depth-5", 3, 4, 1, 5, 2, None),
+    ("depth-28", 5, 2, 1, 28, 18, None),
+    ("depth-2", 8, 8, 1, 2, 2, None),
+    ("planes-2", 8, 8, 2, 1, 2, None),
+    ("pitch-odd", 8, 8, 1, 1, 3, None),
+    ("pitch-0", 8, 8, 1, 1, 0, 16),
+    ("pitch-short", 8, 8, 1, 8, 6, None),
+    ("pitch-wide", 8, 8, 1, 1, 4, None),
+    ("pitch-wide-short-bits", 8, 8, 1, 1, 4, 16),
+    ("width-0", 0, 8, 1, 1, 2, None),
+    ("height-0", 8, 0, 1, 1, 2, None),
+    ("width-negative", -8, 8, 1, 1, 2, None),
+    ("depth-0", 8, 8, 1, 0, 2, None),
+    ("depth-33", 8, 8, 1, 33, 34, None),
+    ("truncated", 8, 8, 1, 1, 2, 14),
+)
+
+
+def malformed_cases():
+    """Grids of malformed embedded transfer bitmaps and legacy pattern brushes, 16-pixel cells.
+
+    Transfers use PATCOPY with a red brush: the cell fills only when the bitmap
+    passes PlayMetaFileRecord's size check but fails to select. Pattern cells
+    first select a green brush, so a brush that fails creation leaves green.
+    """
+    for operation in ("bit_blt", "stretch_blt"):
+        r = Recorder()
+        r.select_object(r.create_brush(0, 0x808080, 0))
+        r.pat_blt(0, 0, 128, 128, 0xF00021)
+        r.select_object(r.create_brush(0, 0x0000FF, 0))
+        for index, (_, width, height, planes, depth, size) in enumerate(TRANSFER_CASES):
+            x, y = 2 + index % 8 * 16, 2 + index // 8 * 16
+            bitmap = raw16(width, height, planes, depth, size=size)
+            if operation == "bit_blt":
+                r.bit_blt(x, y, 12, 12, 0, 0, 0xF00021, bitmap)
+            else:
+                r.stretch_blt(x, y, 12, 12, 0, 0, 5, 3, 0xF00021, bitmap)
+        yield f"bitmap16-malformed-{operation}", r
+
+    r = Recorder()
+    r.set_text_color(0xFF0000)
+    r.set_background_color(0x00FFFF)
+    grey = r.create_brush(0, 0x808080, 0)
+    r.select_object(grey)
+    r.pat_blt(0, 0, 128, 128, 0xF00021)
+    green = r.create_brush(0, 0x00FF00, 0)
+    for index, (_, width, height, planes, depth, width_bytes, size) in enumerate(PATTERN_CASES):
+        x, y = 2 + index % 8 * 16, 2 + index // 8 * 16
+        if size is None:
+            size = width_bytes * max(height, 0)
+        bitmap = raw16(width, height, planes, depth, width_bytes=width_bytes, size=size, pattern=True, fill=INDEXES)
+        r.select_object(green)
+        handle = r.create_pattern_brush(bitmap)
+        r.select_object(handle)
+        r.pat_blt(x, y, 12, 12, 0xF00021)
+        r.select_object(green)
+        # A failed creation leaves its slot free; deleting it keeps later indexes aligned.
+        r.delete_object(handle)
+    yield "bitmap16-malformed-pattern", r
 
 
 def self_copy_cases():

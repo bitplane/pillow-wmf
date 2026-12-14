@@ -3,7 +3,7 @@ from struct import pack, pack_into
 import pytest
 
 from pillow_wmf import FormatError, RasterContext
-from pillow_wmf.bitmap import RGBBitmap, decode_dib, encode_dib, field_color, read_dib
+from pillow_wmf.bitmap import RejectedBitmap, RGBBitmap, bitfield_color, decode_dib, encode_dib, field_color, read_dib
 from pillow_wmf.dib_rle import decode_rle
 from pillow_wmf.halftone import HalftoneContent, classify_content
 from pillow_wmf.halftone_fixup import fixup_bitmap
@@ -48,10 +48,15 @@ def test_32bit_high_byte_is_not_alpha(header):
     assert decode_dib(source).pixels == bytes((0x11, 0x22, 0x33)) * 3
 
 
-def test_short_indexed_table_rejects_out_of_range_pixels():
+def test_indexes_past_a_short_colour_table_are_black():
     source = encode_dib(1, 1, (0,), depth=8, colors=((1, 2, 3),))
-    with pytest.raises(FormatError, match="index"):
-        decode_dib(BitmapData("dib", source.data[:-4] + bytes((1, 0, 0, 0))))
+    assert decode_dib(BitmapData("dib", source.data[:-4] + bytes((1, 0, 0, 0)))).pixels == bytes(3)
+
+
+def test_colour_count_past_the_depth_is_clamped_to_a_full_table():
+    data = bytearray(encode_dib(1, 1, (1,), depth=1, colors=((1, 2, 3), (4, 5, 6))).data)
+    pack_into("<I", data, 32, 3)
+    assert decode_dib(BitmapData("dib", bytes(data))).pixels == bytes((4, 5, 6))
 
 
 @pytest.mark.parametrize("bits", (1, 2, 3, 4, 5, 6, 7, 8, 10))
@@ -68,12 +73,26 @@ def test_bitfield_maximum_matches_native_channel_ramps(mask, expected):
     assert field_color(mask, mask) == expected
 
 
-@pytest.mark.parametrize("masks", ((0, 0x7E0, 31), (0xF800, 0x7E0, 0x7E0), (0xF801, 0x7E0, 30), (0x10000, 0x7E0, 31)))
-def test_invalid_bitfields_are_rejected(masks):
+def test_empty_bitfield_mask_is_rejected():
     source = bytearray(encode_dib(1, 1, (0,), depth=16, masks=(0xF800, 0x7E0, 31)).data)
-    pack_into("<III", source, 40, *masks)
-    with pytest.raises(FormatError, match="mask"):
+    pack_into("<III", source, 40, 0, 0x7E0, 31)
+    with pytest.raises(RejectedBitmap, match="mask"):
         decode_dib(BitmapData("dib", bytes(source)))
+
+
+@pytest.mark.parametrize(
+    "value,masks,expected",
+    (
+        # A mask's lowest run sets its shift and width; its other bits carry.
+        (0x7C00, (0xF400, 0x03E0, 0x001F), (0xC0, 0x0F, 0x00)),
+        (0x7FE0, (0xF400, 0x03E0, 0x001F), (0xC0, 0xFF, 0x00)),
+        # Overlapping masks each read their own bits.
+        (0x7C00, (0xFC00, 0x07E0, 0x001F), (0x7D, 0x82, 0x00)),
+        (0xFFFF, (0xF800, 0x07E0, 0x001F), (0xFF, 0xFF, 0xFF)),
+    ),
+)
+def test_bitfields_convert_as_gdi_without_clamping(value, masks, expected):
+    assert bitfield_color(value, masks) == expected
 
 
 @pytest.mark.parametrize("depth", (4, 8))
@@ -105,9 +124,10 @@ def test_rle4_each_clipped_span_restarts_at_the_encoded_high_nibble():
     assert coverage == bytes((0, 1, 1, 1, 0, 1, 1, 1, 0))
 
 
-def test_clipped_rle_still_validates_the_entire_stream():
-    with pytest.raises(FormatError, match="outside bitmap"):
-        decode_rle(bytes((9, 0x12, 0, 1)), 8, 1, 4, clip_spans=lambda y: ())
+def test_rle_runs_and_deltas_past_the_right_edge_are_dropped():
+    output, coverage = decode_rle(bytes((9, 5, 0, 2, 9, 0, 2, 7, 0, 0, 2, 6, 0, 1)), 3, 2, 8)
+    assert bytes(output) == bytes((5, 5, 5, 6, 6, 0))
+    assert bytes(coverage) == bytes((1, 1, 1, 1, 1, 0))
 
 
 @pytest.mark.parametrize("depth", (4, 8))
@@ -119,10 +139,19 @@ def test_rle_writer_roundtrip_runs_cross_255_boundary(depth, width):
     assert decode_dib(source).pixels == bytes(v for i in values for v in colors[i])
 
 
-@pytest.mark.parametrize("data", (b"", b"\1", b"\0\2\1", b"\0\5\1", b"\4\2\0\1", b"\0\2\4\0", b"\0\0\1\0", b"\1\2"))
-def test_rle_truncation_and_bounds_are_rejected(data):
-    with pytest.raises(FormatError):
-        decode_rle(data, 3, 1, 8)
+@pytest.mark.parametrize(
+    "data,pixels",
+    (
+        (b"", b"\0\0\0"),  # No end-of-bitmap: the stream ends with the data.
+        (b"\1", b"\0\0\0"),  # A truncated command ends it too.
+        (b"\2\7\0\5\1", b"\7\7\0"),  # So does a truncated literal.
+        (b"\2\7\0\2\1", b"\7\7\0"),  # And a truncated delta.
+        (b"\4\2\0\1", b"\2\2\2"),  # A run past the right edge is clipped.
+        (b"\1\3\0\0\1\4\0\1", b"\3\0\0"),  # Rows past the top are ignored.
+    ),
+)
+def test_rle_streams_end_and_clip_as_natively(data, pixels):
+    assert bytes(decode_rle(data, 3, 1, 8)[0]) == pixels
 
 
 def test_rle_size_is_bounded_by_payload_not_an_allocation_request():

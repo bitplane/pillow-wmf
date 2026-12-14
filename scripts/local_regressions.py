@@ -254,6 +254,10 @@ dib-malformed-dib_bit_blt
 dib-malformed-set_dib_to_device
 dib-malformed-stretch_dib-halftone
 dib-malformed-brush
+dib-malformed-extra-stretch_dib
+bitmap16-malformed-bit_blt
+bitmap16-malformed-stretch_blt
+bitmap16-malformed-pattern
 """
 
 # Classification boundaries and scan history need whole-image native oracles.

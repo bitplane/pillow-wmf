@@ -1,7 +1,5 @@
 """Bounded RLE4/RLE8 command decoding in bottom-up storage coordinates."""
 
-from .binary import FormatError
-
 
 def decode_rle(data, width, height, depth, *, clip_spans=None):
     """Decode storage rows, optionally clipped during the native scan transfer.
@@ -9,6 +7,10 @@ def decode_rle(data, width, height, depth, *, clip_spans=None):
     ``clip_spans(y)`` supplies disjoint half-open intervals in storage coordinates.
     Encoded RLE4 runs restart at their high nibble after left clipping; absolute
     runs retain their source phase. Clipping an already decoded bitmap differs.
+
+    As natively, pixels a run or delta places past the right edge are dropped
+    without wrapping, and the stream ends at an end-of-bitmap command, the
+    row past the top, a truncated command or the end of the data.
     """
     if depth not in (4, 8) or width <= 0 or height <= 0:
         raise ValueError("RLE requires positive dimensions and 4/8-bit pixels")
@@ -19,13 +21,13 @@ def decode_rle(data, width, height, depth, *, clip_spans=None):
     def take(count):
         nonlocal cursor
         if cursor + count > len(data):
-            raise FormatError("Truncated DIB RLE command")
+            return None
         value = data[cursor : cursor + count]
         cursor += count
         return value
 
-    while cursor < len(data):
-        count, value = take(2)
+    while (command := take(2)) is not None:
+        count, value = command
         encoded = bool(count)
         if count:
             if depth == 8:
@@ -35,27 +37,27 @@ def decode_rle(data, width, height, depth, *, clip_spans=None):
                 values = (pair * ((count + 1) // 2))[:count]
         elif value == 0:
             x, y = 0, y + 1
-            if y > height:
-                raise FormatError("DIB RLE row outside bitmap")
+            if y >= height:
+                break
             continue
         elif value == 1:
-            return output, coverage
+            break
         elif value == 2:
-            dx, dy = take(2)
-            x, y = x + dx, y + dy
-            if x > width or y >= height:
-                raise FormatError("DIB RLE delta outside bitmap")
+            if (delta := take(2)) is None:
+                break
+            x, y = x + delta[0], y + delta[1]
+            if y >= height:
+                break
             continue
         else:
             count = value
             size = (count * depth + 7) // 8
-            literal = take((size + 1) & ~1)
+            if (literal := take((size + 1) & ~1)) is None:
+                break
             if depth == 8:
                 values = literal[:count]
             else:
                 values = bytes(nibble for byte in literal for nibble in (byte >> 4, byte & 15))[:count]
-        if x + count > width or y >= height:
-            raise FormatError("DIB RLE run outside bitmap")
         spans = ((0, width),) if clip_spans is None else clip_spans(y)
         for left, right in spans:
             left, right = max(x, left), min(x + count, right)
@@ -66,7 +68,7 @@ def decode_rle(data, width, height, depth, *, clip_spans=None):
             output[start:stop] = values[source_offset : source_offset + right - left]
             coverage[start:stop] = b"\1" * (right - left)
         x += count
-    raise FormatError("Missing DIB RLE end-of-bitmap")
+    return output, coverage
 
 
 def truncate_rle(data, depth, rows):

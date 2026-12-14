@@ -122,14 +122,14 @@ def _font(record):
     }
 
 
-def _dib(record) -> BitmapData:
+def _dib(record, info: bytes | None = None) -> BitmapData:
     """The record's BitmapInfo and bits as one packed DIB.
 
     The bits sit where the header puts them for the record's colour usage
     (a DIB_PAL_COLORS table holds 16-bit entries), as native playback reads
     them from their own offset whatever the BitmapInfo block's size.
     """
-    info, bits = record.bitmap_info, record.bits
+    info, bits = record.bitmap_info if info is None else info, record.bits
     usage = getattr(record, "usage", DIB_RGB_COLORS)
     try:
         offset = read_dib(BitmapData("dib", info + bits), color_usage=usage if usage in (0, 1, 2) else 0).offset
@@ -191,14 +191,36 @@ def _round_half_up(value):
     return math.floor(value + 0.5)
 
 
+def _info_header(info: bytes) -> bytes:
+    """A core header for 16 or 32 bits per pixel, widened to a BITMAPINFOHEADER.
+
+    The playback of StretchDIBits, the source blits and DIB pattern brushes
+    converts such a header; SetDIBitsToDevice and WMF playback reject it.
+    """
+    if len(info) >= 12 and struct.unpack_from("<I", info)[0] == 12:
+        width, height, planes, depth = struct.unpack_from("<HHHH", info, 4)
+        if depth in (16, 32):
+            return struct.pack("<IiiHHIIiiII", 40, width, height, planes, depth, 0, 0, 0, 0, 0, 0) + info[12:]
+    return info
+
+
+def _compression(info: bytes) -> int:
+    if len(info) < 20 or struct.unpack_from("<I", info)[0] < 40:
+        return 0
+    return struct.unpack_from("<I", info, 16)[0]
+
+
 def _source_dib(record) -> BitmapData:
     """The record's DIB with any palette-index colour table resolved.
 
     Playback realizes DIB_PAL_COLORS sources in a memory DC holding the
     default palette, whatever palette the metafile selected; indexes wrap.
+    A compressed source cannot be selected into that DC.
     """
+    if _compression(record.bitmap_info) in (1, 2):
+        raise Fails
     if record.usage == DIB_RGB_COLORS:
-        return _dib(record)
+        return _dib(record, _info_header(record.bitmap_info))
     if record.usage != DIB_PAL_COLORS:
         raise Fails  # Other colour usages cannot realize a source bitmap.
     info = record.bitmap_info
@@ -334,8 +356,20 @@ def _stretch_dib(record):
         "src_height": record.src_height,
         "rop": record.rop,
         "color_usage": record.usage,
-        "source": _dib(record),
+        "source": _complete_dib(_dib(record, _info_header(record.bitmap_info)), record.usage),
     }
+
+
+def _complete_dib(bitmap: BitmapData, usage: int) -> BitmapData:
+    """StretchDIBits playback copies short bits into a zero-filled buffer of the full size.
+
+    That size counts every plane, so a plane count above one also draws.
+    """
+    try:
+        layout = read_dib(bitmap, color_usage=usage if usage in (0, 1, 2) else 0)
+    except (FormatError, UnsupportedOperation, ResourceLimitError):
+        return bitmap
+    return BitmapData("dib", bitmap.data.ljust(layout.offset + layout.bits_size, b"\0"))
 
 
 def _dib_height(info: bytes) -> int | None:
@@ -356,6 +390,13 @@ def _set_dib_to_device(record):
         raise Fails
     height = _dib_height(record.bitmap_info)
     if record.start_scan == 0 and height is not None and record.scan_count >= abs(height):
+        info = record.bitmap_info
+        if _compression(info) in (1, 2):
+            if height < 0:
+                raise Fails  # GDI cannot realize a top-down compressed DIB.
+            if not struct.unpack_from("<I", info, 20)[0]:
+                # An unsized stream is sized by the record's bits.
+                info = info[:20] + struct.pack("<I", len(record.bits)) + info[24:]
         return "stretch_dib", {
             "x": record.x,
             "y": record.y,
@@ -367,7 +408,7 @@ def _set_dib_to_device(record):
             "src_height": record.src_height,
             "rop": SRCCOPY,
             "color_usage": record.usage,
-            "source": _dib(record),
+            "source": _dib(record, info),
         }
     return _scan_band(record)
 
@@ -657,7 +698,12 @@ TRANSLATIONS: dict[type, Callable] = {
     bitmaps.CreateMonoBrush: _mono_brush,
     bitmaps.CreateDIBPatternBrushPt: lambda r: (
         "create_dib_pattern_brush",
-        {"style": BS_DIBPATTERN, "color_usage": r.usage, "bitmap": _dib(r)},
+        # The brush reads one packed DIB from the BitmapInfo block onwards.
+        {
+            "style": BS_DIBPATTERN,
+            "color_usage": r.usage,
+            "bitmap": BitmapData("dib", _info_header(r.bitmap_info) + r.bits),
+        },
     ),
     bitmaps.ExtCreatePen: _ext_create_pen,
     text.ExtTextOutA: _ext_text_out,

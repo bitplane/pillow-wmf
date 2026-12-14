@@ -188,18 +188,15 @@ def test_band_decoder_checks_requested_buffer_and_header_budget():
 
 
 @pytest.mark.parametrize("operation", ("dib_bit_blt", "set_dib_to_device"))
-def test_invalid_transfer_does_not_commit_or_modify_image(operation):
+def test_truncated_header_fails_natively_without_drawing(operation):
     source = encode_dib24(RGBBitmap(1, 1, bytes((1, 2, 3))))
     source = BitmapData("dib", source.data[:39])
     context = RasterContext(2, 2)
-    from pillow_wmf import UnsupportedOperation
-
-    with pytest.raises(UnsupportedOperation, match="Truncated"):
-        if operation == "dib_bit_blt":
-            context.dib_bit_blt(0, 0, 1, 1, 0, 0, 0xCC0020, source)
-        else:
-            context.set_dib_to_device(0, 0, 1, 1, 0, 0, 0, 1, 0, source)
-    assert context.calls == []
+    if operation == "dib_bit_blt":
+        context.dib_bit_blt(0, 0, 1, 1, 0, 0, 0xCC0020, source)
+    else:
+        context.set_dib_to_device(0, 0, 1, 1, 0, 0, 0, 1, 0, source)
+    assert len(context.calls) == 1  # Failed native drawing still appears in the trace.
     assert set(context.image.get_flattened_data()) == {(255, 255, 255)}
 
 

@@ -3,7 +3,7 @@ from struct import pack, pack_into, unpack_from
 import pytest
 
 from pillow_wmf import FormatError, RasterContext, UnsupportedOperation
-from pillow_wmf.bitmap import RGBBitmap, decode_dib, encode_dib24
+from pillow_wmf.bitmap import RejectedBitmap, RGBBitmap, decode_dib, encode_dib24
 from pillow_wmf.wmf.objects import BitmapData
 
 
@@ -57,7 +57,7 @@ def test_truncated_header_or_pixels(length):
         decode_dib(BitmapData("dib", source[:length]))
 
 
-@pytest.mark.parametrize("offset,fmt,value", ((4, "i", 0), (4, "i", -1), (8, "i", 0), (12, "H", 0), (12, "H", 2)))
+@pytest.mark.parametrize("offset,fmt,value", ((4, "i", 0), (4, "i", -1), (8, "i", 0), (12, "H", 2)))
 def test_invalid_header_fields(offset, fmt, value):
     data = bytearray(encode_dib24(RGBBitmap(1, 1, bytes(3))).data)
     pack_into("<" + fmt, data, offset, value)
@@ -70,7 +70,7 @@ def test_unimplemented_representations_are_not_approximated(compression):
     # Alpha bit fields and CMYK parse, but no RGB decoding is invented for them.
     header = pack("<IiiHHIIiiII", 40, 1, 1, 1, 32, compression, 4, 0, 0, 0, 0)
     masks = pack("<4I", 0xFF0000, 0xFF00, 0xFF, 0xFF000000) if compression == 6 else b""
-    with pytest.raises(UnsupportedOperation):
+    with pytest.raises(RejectedBitmap, match="no RGB decoder"):
         decode_dib(BitmapData("dib", header + masks + bytes(4)))
 
 
@@ -105,9 +105,9 @@ def test_optional_colour_table_is_skipped_not_decoded_as_pixels():
         decode_dib(BitmapData("dib", bytes(data)))
 
 
-def test_unknown_palette_usage_and_legacy_bitmap_remain_unsupported():
+def test_unknown_palette_usage_is_rejected_and_legacy_bitmap_unsupported():
     bitmap = encode_dib24(RGBBitmap(1, 1, bytes(3)))
-    with pytest.raises(UnsupportedOperation):
+    with pytest.raises(RejectedBitmap):
         decode_dib(bitmap, color_usage=3)
     with pytest.raises(UnsupportedOperation):
         decode_dib(BitmapData("bitmap16", bytes(20)))

@@ -176,7 +176,7 @@ class RasterPainter:
     def alpha_blt(self, bitmap, alpha, horizontal, vertical, constant, blend):
         """Composite a stretched source; ``alpha`` is per-pixel or None for ``constant`` only.
 
-        ``blend(source, destination, source_alpha, constant)`` combines one channel.
+        ``blend(source, destination, source_alpha, constant)`` combines one pixel.
         """
         width, height = bitmap.width, bitmap.height
         pixels, clip = self._pixels, self.state.clip
@@ -196,9 +196,7 @@ class RasterPainter:
                 source = bitmap.pixel(sx, sy)
                 source_alpha = alpha[sy * width + sx] if alpha is not None else None
                 destination = pixels[x, y]
-                pixels[x, y] = tuple(
-                    blend(s, d, source_alpha, constant) for s, d in zip(source, destination, strict=True)
-                )
+                pixels[x, y] = blend(source, destination, source_alpha, constant)
 
     def pat_blt(self, x, y, width, height, rop):
         operation = pattern_rop2(rop)

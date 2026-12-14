@@ -8,8 +8,8 @@ from struct import pack_into
 import pytest
 from PIL import Image
 
-from pillow_wmf import FormatError, Metafile, RasterContext, Recorder, UnsupportedOperation, play
-from pillow_wmf.bitmap import read_dib
+from pillow_wmf import Metafile, RasterContext, Recorder, play
+from pillow_wmf.bitmap import RejectedBitmap, read_dib
 from pillow_wmf.wmf.objects import BitmapData
 
 CASES = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/dib_boundary_cases.py"))
@@ -21,7 +21,7 @@ def test_extended_compression_is_preserved_but_not_decoded_as_rgb(name):
     bitmap = BITMAPS[name]
     layout = read_dib(bitmap)
     assert layout.data == bitmap.data
-    with pytest.raises(UnsupportedOperation, match="no RGB decoder"):
+    with pytest.raises(RejectedBitmap, match="no RGB decoder"):
         layout.decode()
 
 
@@ -29,7 +29,7 @@ def test_extended_compression_is_preserved_but_not_decoded_as_rgb(name):
 def test_embedded_image_requires_the_documented_zero_bit_count(compression):
     data = bytearray(BITMAPS["rgb"].data)
     pack_into("<I", data, 16, compression)
-    with pytest.raises(FormatError, match="depth/compression"):
+    with pytest.raises(RejectedBitmap, match="depth 24, compression"):
         read_dib(BitmapData("dib", bytes(data)))
 
 

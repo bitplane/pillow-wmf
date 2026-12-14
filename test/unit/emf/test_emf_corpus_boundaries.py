@@ -78,7 +78,7 @@ def test_blend_flags_other_than_bit_0_are_ignored(name):
 
 
 @pytest.mark.parametrize("name", [name for name in CASES if "-01-" in name])
-def test_blend_flag_bit_0_is_an_omission(name):
-    # Native blend arithmetic differs in the last bit at some alphas.
+def test_blend_flag_bit_0_with_a_stretched_source_is_an_omission(name):
+    # These blends enlarge 16x12 to 48x36, where native bit-0 resampling is not modelled.
     _, omissions = played(bytes.fromhex(CASES[name]["emf"]))
-    assert [omission.reason for omission in omissions] == ["AlphaBlend BlendFlags bit 0 arithmetic"]
+    assert [omission.reason for omission in omissions] == ["AlphaBlend BlendFlags bit 0 with a stretched source"]

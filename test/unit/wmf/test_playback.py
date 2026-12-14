@@ -340,20 +340,17 @@ def test_absolute_restore_is_relative_to_the_files_own_save_stack():
     assert backend._save_depth == 1
 
 
-def test_malformed_bitmap_is_omitted_before_any_state_changes():
+def test_malformed_bitmap_fails_natively_and_playback_continues():
     from pillow_wmf import RasterContext
 
     recorder = Recorder()
     recorder.dib_stretch_blt(0, 0, 2, 2, 0, 0, 2, 2, 0x00CC0020, BitmapData("dib", b"\x28" + bytes(47)))
     recorder.set_pixel(1, 1, 255)
     context = RasterContext(3, 3)
-    issues = play(recorder.metafile(), context)
-    assert len(issues) == 1
-    assert "malformed input" in issues[0].reason
-    assert [call.name for call in context.calls] == ["set_pixel"]
+    assert play(recorder.metafile(), context, strict=True) == ()
+    assert [call.name for call in context.calls] == ["dib_stretch_blt", "set_pixel"]
+    assert context.image.getpixel((0, 0)) == (255, 255, 255)
     assert context.image.getpixel((1, 1)) == (255, 0, 0)
-    with pytest.raises(UnsupportedOperation, match="malformed input"):
-        play(recorder.metafile(), RasterContext(3, 3), strict=True)
 
 
 def test_bitmap_limits_are_fatal_even_in_tolerant_playback():

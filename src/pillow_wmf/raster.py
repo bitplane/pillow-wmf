@@ -10,7 +10,7 @@ from itertools import accumulate
 
 from .bidi import JOINERS, MIRRORS, reorders, right_to_left_runs
 from .binary import FormatError, ResourceLimitError
-from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, read_dib
+from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, read_dib
 from .bitmap16 import read_bitmap16
 from .bitmap_font import BitmapFontFace, quarter_turns, transformed_run
 from .blit import StretchAxis
@@ -155,17 +155,32 @@ def div255(value: int) -> int:
     return (value + 128 + ((value + 128) >> 8)) >> 8
 
 
-def alpha_channel(source, destination, source_alpha, constant):
-    """One channel of AlphaBlend's source-over with premultiplied alpha.
+def alpha_pixel(source, destination, source_alpha, constant):
+    """AlphaBlend's source-over of one RGB pixel onto a 32-bit destination.
 
-    The constant scales the source alpha, then both premultiplied terms are
-    rounded separately; this matches native output with and without
-    per-pixel alpha, at full and partial constant alpha.
+    This is the arithmetic of GDI's blend loops. A constant alone mixes
+    each channel with one rounding. With per-pixel alpha a transparent
+    sample leaves the destination, and an opaque one is copied or, under a
+    partial constant, mixed with one rounding. Other samples are scaled by
+    the constant, the destination by the remaining alpha, and the two are
+    summed as packed BGR words, so a channel past 255 carries into the next.
     """
     if source_alpha is None:
-        return div255(source * constant + destination * (255 - constant))
-    alpha = div255(source_alpha * constant)
-    return min(255, div255(source * constant) + div255(destination * (255 - alpha)))
+        return tuple(div255(s * constant + d * (255 - constant)) for s, d in zip(source, destination, strict=True))
+    if not source_alpha:
+        return destination
+    if source_alpha == 255:
+        if constant == 255:
+            return source
+        return tuple(div255(s * constant + d * (255 - constant)) for s, d in zip(source, destination, strict=True))
+    if constant != 255:
+        source = tuple(div255(s * constant) for s in source)
+        source_alpha = div255(source_alpha * constant)
+    remaining = 255 - source_alpha
+    total = sum(
+        (s + div255(d * remaining)) << shift for s, d, shift in zip(source, destination, (16, 8, 0), strict=True)
+    )
+    return total >> 16 & 255, total >> 8 & 255, total & 255
 
 
 @dataclass(frozen=True)
@@ -381,6 +396,10 @@ class RasterContext(ExecutionContext[DrawingState]):
             prepared = self._prepare_effect(call)
         except ResourceLimitError:
             raise
+        except RejectedBitmap:
+            # Native GDI rejects the bitmap: creation yields a null object and
+            # any other call fails without effect.
+            prepared = None if call.name in CREATED_KINDS else NATIVE_FAILURE
         except FormatError as error:
             raise UnsupportedOperation(f"{call.name}: malformed input: {error}") from error
         return replace(
@@ -878,22 +897,21 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _prepare_create_pattern_brush(self, a):
         layout = read_bitmap16(a["bitmap"], native_pattern=True, max_pixels=self.max_bitmap_pixels)
+        if layout.device is None:
+            return None  # CreateBitmap fails, so no brush is created.
         # A DDB keeps its device format. Only monochrome, the default
         # indexed device palette, and matching RGB32 realize on this DC.
+        bitmap = layout.device_bitmap()
         pattern = None
-        if layout.complete and layout.depth in (1, 8, 32):
+        if bitmap.depth in (1, 8, 32):
             colors = DEFAULT_COLORS[:10] + ((0, 0, 0),) * 236 + DEFAULT_COLORS[10:]
-            pattern = layout.decode(colors=colors if layout.depth == 8 else None)
-        return (
-            Brush(
-                (0, 0, 0),
-                style=BS_PATTERN,
-                pattern=pattern,
-                monochrome=layout.depth == 1,
-                realizable=pattern is not None,
-            )
-            if layout.complete
-            else None
+            pattern = bitmap.decode(colors=colors if bitmap.depth == 8 else None)
+        return Brush(
+            (0, 0, 0),
+            style=BS_PATTERN,
+            pattern=pattern,
+            monochrome=bitmap.depth == 1,
+            realizable=pattern is not None,
         )
 
     _apply_create_pattern_brush = _store_object
@@ -1271,11 +1289,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         operation, flags, constant, alpha_format = (a["blend"] >> shift & 255 for shift in (0, 8, 16, 24))
         if operation != 0 or alpha_format not in (0, 1):
             raise InvalidOperation("Unsupported BLENDFUNCTION")
-        if flags & 1:
-            # Native playback honours bit 0 of BlendFlags with blend arithmetic
-            # that differs in the last bit at some alphas; other bits, which
-            # Windows applications write, are ignored.
-            raise UnsupportedOperation("AlphaBlend BlendFlags bit 0 arithmetic")
+        # BlendFlags bits other than bit 0 are ignored; applications write 0x80.
+        # Bit 0 leaves an unstretched blend unchanged. With a stretched source
+        # native results differ from nearest sampling by one level in places.
+        flag_bit_0 = bool(flags & 1)
         layout = read_dib(a["source"], max_pixels=self.max_bitmap_pixels)
         alpha = None
         if alpha_format:
@@ -1288,18 +1305,19 @@ class RasterContext(ExecutionContext[DrawingState]):
             ]
             alpha = b"".join(rows if layout.top_down else reversed(rows))
         if self.mapping.rotated:
+            if flag_bit_0:
+                raise UnsupportedOperation("AlphaBlend BlendFlags bit 0 with a stretched source")
             transfer = self._prepare_rotated_transfer("dib_stretch_blt", {**a, "rop": SRCCOPY})
             width = transfer.source.width
 
             def blend(sample, destination, x, y):
-                source_alpha = alpha[y * width + x] if alpha is not None else None
-                return tuple(
-                    alpha_channel(s, d, source_alpha, constant) for s, d in zip(sample, destination, strict=True)
-                )
+                return alpha_pixel(sample, destination, alpha[y * width + x] if alpha is not None else None, constant)
 
             return replace(transfer, blend=blend), None, None
         preparation = replace(self._transfer_preparation(), stretch_mode=COLORONCOLOR)
         transfer = preparation.prepare_dib("dib_stretch_blt", {**a, "rop": SRCCOPY})
+        if flag_bit_0 and isinstance(transfer, SourceTransfer) and transfer.stretched:
+            raise UnsupportedOperation("AlphaBlend BlendFlags bit 0 with a stretched source")
         return transfer, alpha, constant
 
     def _apply_alpha_blend(self, call, prepared, result):
@@ -1308,7 +1326,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             self._apply_plg_blt(call, transfer, result)
         elif isinstance(transfer, SourceTransfer):
             self._painter().alpha_blt(
-                transfer.bitmap, alpha, transfer.horizontal, transfer.vertical, constant, alpha_channel
+                transfer.bitmap, alpha, transfer.horizontal, transfer.vertical, constant, alpha_pixel
             )
 
     def _prepare_gradient_fill(self, a):

@@ -141,6 +141,39 @@ known types, EMF+ drawing without a GDI fallback, and text in a face the font
 collection cannot provide (font-limited) as omissions. `render()` and the
 Pillow plugin raise on these rather than return partial art.
 
+Defective bitmaps, in WMF and EMF alike, are drawn or rejected as GDI does:
+
+- A DIB header is 12 bytes or 40 to 248 bytes. A colour count past the
+  depth's maximum is clamped, and the bits follow the full table. Indexes
+  past a short table are black. Compression 0 allows 1, 4, 8, 16, 24 and 32
+  bits; bit fields need 16 or 32, RLE8 needs 8 and RLE4 needs 4. Any other
+  combination, a zero width or height, a negative width, a zero channel mask,
+  or a truncated header, table or pixel array fails the call.
+- Planes multiply the row size that a record must hold. EMF `StretchDIBits`
+  instead copies short bits into a zero-filled buffer of the full size, so
+  truncated or multi-plane DIBs still draw there.
+- Bit-field channels take the lowest run of set bits in each mask. Fields
+  narrower than 8 bits are replicated upwards; wider ones keep their top 8
+  bits. The channels are combined without clamping, so a mask with a gap
+  carries into the next channel. `HALFTONE` copies reject masks that overlap
+  or have gaps.
+- RLE runs and deltas past the right edge are dropped. The stream ends at
+  end-of-bitmap, at the row past the top, at a truncated command or at the
+  end of the data. `StretchDIBits` (and a WMF `DIBSTRETCHBLT` copy) decodes
+  a top-down or unsized RLE stream bottom-up from `biSizeImage` bytes, so an
+  unsized stream draws index 0. EMF `SetDIBitsToDevice` sizes an unsized
+  stream from its bits and rejects a top-down one. The other transfers reject
+  both, and EMF `BitBlt` and `StretchBlt` reject RLE sources entirely.
+- A 16- or 32-bpp core header is read as an info header by EMF
+  `StretchDIBits`, `StretchBlt` and DIB brushes. Other records reject it.
+- A WMF Bitmap16 is sized from its width and its planes times bits per pixel,
+  with WORD-aligned rows. Transfers with too few bits, or no bits, do
+  nothing. `CreateBitmap` rounds planes times depth up to 1, 4, 8, 16, 24 or
+  32 bits, and fails above 32. A legacy pattern brush needs one plane and an
+  even stored pitch that holds a row. Its packed rows are copied as one block
+  into rows of the device depth. A zero width or height gives the stock 1x1
+  monochrome bitmap.
+
 ## Text
 
 Text records play through the font collection's faces:
@@ -380,7 +413,7 @@ the codec and reference columns against the code and fixtures.
 | `COLORCORRECTPALETTE` | typed | full | yes | No effect on a bitmap DC. |
 | `SETICMPROFILEA` | typed | full | yes | No effect on a bitmap DC. |
 | `SETICMPROFILEW` | typed | full | yes | No effect on a bitmap DC. |
-| `ALPHABLEND` | typed | partial | yes | Constant and per-pixel alpha with nearest sampling. BlendFlags bits other than bit 0 (applications write `0x80`) are ignored, as natively; bit 0 changes native blend rounding and is reported as an omission. |
+| `ALPHABLEND` | typed | partial | yes | Constant and per-pixel alpha with nearest sampling, using GDI's blend arithmetic: an opaque sample under a partial constant mixes with one rounding, and the per-pixel sum carries between packed channels. BlendFlags bits other than bit 0 (applications write `0x80`) are ignored. Bit 0 leaves unscaled blends unchanged; a stretched blend with bit 0 is reported as an omission. |
 | `SETLAYOUT` | typed | full | yes | Mirrors the playback transform about the reference device width; the DC layout is unchanged. |
 | `TRANSPARENTBLT` | typed | full | yes | Stretches without combining samples, skipping the key colour. |
 | `GRADIENTFILL` | typed | full | yes | Rectangle records reserve twelve bytes per mesh; without it native playback stops. |
@@ -804,5 +837,8 @@ source pixel. A mask bit of 1 copies the source pixel.
 - EMF+ (GDI+) drawing, which native GDI playback does not draw either.
 - Synthetic bold italic above 50 pixels per em under an identity transform
   differs from native along slanted edges.
-- `AlphaBlend` with bit 0 of BlendFlags set: native blending then rounds
-  some mid-range alphas differently; such blends are omissions.
+- `AlphaBlend` with bit 0 of BlendFlags set and a stretched source: native
+  results then differ from nearest-sample blending by one level in some
+  channels. Such blends are omissions.
+- EMF `SetDIBitsToDevice` with a zero-height DIB draws whatever native
+  playback's uninitialised conversion buffer holds; the player draws nothing.

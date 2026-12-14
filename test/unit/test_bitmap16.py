@@ -3,6 +3,7 @@ from struct import pack, pack_into
 import pytest
 
 from pillow_wmf import FormatError, Metafile, RasterContext, Recorder, UnsupportedOperation, play
+from pillow_wmf.bitmap import RejectedBitmap
 from pillow_wmf.bitmap16 import encode_bitmap16, read_bitmap16
 from pillow_wmf.wmf.objects import BitmapData
 
@@ -50,13 +51,49 @@ def test_header_payload_truncation_and_pixel_budget(pattern):
             read_bitmap16(BitmapData(source.format, source.data[:size])).decode()
 
 
-@pytest.mark.parametrize("field,value", ((2, 0), (4, -1), (8, 2)))
-def test_invalid_geometry_and_planes(field, value):
+@pytest.mark.parametrize("field,value", ((2, 0), (4, 0), (2, -1), (4, -1), (8, 0), (9, 0)))
+def test_transfer_bitmaps_without_bits_or_with_negative_extents_are_rejected(field, value):
     source = encode_bitmap16(1, 1, (0,))
     data = bytearray(source.data)
-    pack_into("<B" if field == 8 else "<h", data, field, value)
-    with pytest.raises(FormatError):
+    pack_into("<B" if field >= 8 else "<h", data, field, value)
+    with pytest.raises(RejectedBitmap):
         read_bitmap16(BitmapData(source.format, bytes(data)))
+
+
+@pytest.mark.parametrize(
+    "planes,depth,device",
+    ((1, 1, 1), (1, 2, 4), (1, 3, 4), (2, 2, 4), (1, 5, 8), (2, 4, 8), (1, 12, 16), (3, 8, 24), (1, 25, 32),
+     (4, 8, 32), (2, 32, None), (33, 1, None), (1, 33, None)),
+)  # fmt: skip
+def test_create_bitmap_rounds_planes_times_depth_up_to_a_device_format(planes, depth, device):
+    width = 3
+    header = pack("<hhhhBB", 0, width, 2, 0, planes, depth)
+    bits = bytes(((width * planes * depth + 15) // 16) * 2 * 2)
+    layout = read_bitmap16(BitmapData("bitmap16", header + bits))
+    assert layout.device == device
+    assert layout.selects == (device in (1, 32))
+    with pytest.raises(RejectedBitmap):
+        read_bitmap16(BitmapData("bitmap16", header + bits[:-1]))
+
+
+def test_pattern_bits_are_copied_as_one_block_into_device_rows():
+    # Seven bits per pixel make an 8-bit device bitmap; the packed 7-bit rows
+    # are reinterpreted at the 8-bit pitch, and the missing tail is zero.
+    header = pack("<hhhhBB", 0, 2, 2, 4, 1, 7)
+    bits = bytes((1, 2, 0xAA, 0xBB, 3, 4, 0xCC, 0xDD))
+    layout = read_bitmap16(BitmapData("pattern16", header + bytes(26) + bits), native_pattern=True)
+    device = layout.device_bitmap()
+    assert (device.depth, device.stride, device.data) == (8, 2, bytes((1, 2, 3, 4)))
+    header = pack("<hhhhBB", 0, 3, 2, 4, 1, 5)
+    layout = read_bitmap16(BitmapData("pattern16", header + bytes(26) + bytes(range(1, 9))), native_pattern=True)
+    assert layout.device_bitmap().data == bytes((1, 2, 5, 6, 0, 0, 0, 0))
+
+
+def test_zero_pattern_extent_makes_the_stock_monochrome_bitmap():
+    header = pack("<hhhhBB", 0, 0, 2, 2, 1, 8)
+    layout = read_bitmap16(BitmapData("pattern16", header + bytes(26) + bytes(4)), native_pattern=True)
+    assert layout.device == 1
+    assert layout.device_bitmap().decode().pixels == bytes(3)
 
 
 def test_native_pattern_layout_is_explicit_not_guessed_from_length():
@@ -85,10 +122,10 @@ def test_pattern_pitch_is_honoured_but_transfer_pitch_is_derived():
     assert bitmap.decode().pixels == b"\xff" * 3 + b"\0" * 3
 
 
-@pytest.mark.parametrize("stride", (0, 1, 3))
-def test_invalid_pattern_pitch_is_rejected(stride):
-    source = BitmapData("pattern16", pack("<hhhhBB", 0, 9, 1, stride, 1, 1) + bytes(24))
-    with pytest.raises(FormatError, match="scanline"):
+@pytest.mark.parametrize("stride,planes", ((0, 1), (1, 1), (3, 1), (-2, 1), (2, 2)))
+def test_invalid_pattern_pitch_or_planes_are_rejected(stride, planes):
+    source = BitmapData("pattern16", pack("<hhhhBB", 0, 9, 1, stride, planes, 1) + bytes(24))
+    with pytest.raises(RejectedBitmap, match="scanline"):
         read_bitmap16(source)
 
 

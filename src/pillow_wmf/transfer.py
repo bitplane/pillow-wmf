@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 
-from .bitmap import RGBBitmap, read_dib
+from .bitmap import RGBBitmap, read_dib, valid_masks
 from .bitmap16 import read_bitmap16
 from .blit import BlitAxis, StretchAxis
 from .clip import ClipRegion, RegionMask
@@ -37,6 +37,10 @@ class SourceTransfer:
     vertical: BlitAxis | StretchAxis
     operation: int
     pad_bounds: tuple[int, int, int, int] | None = None
+
+    @property
+    def stretched(self) -> bool:
+        return isinstance(self.horizontal, StretchAxis) or isinstance(self.vertical, StretchAxis)
 
 
 def accepts_dib(layout):
@@ -83,6 +87,7 @@ class TransferPreparation:
         if (
             not accepts_dib(layout)
             or not layout.complete
+            or (layout.compression in (1, 2) and (layout.top_down or not layout.image_size))
             or width <= 0
             or height <= 0
             or not count
@@ -110,10 +115,10 @@ class TransferPreparation:
         if a["source"] is not None:
             layout = read_bitmap16(a["source"], max_pixels=self.max_bitmap_pixels)
             # PlayMetaFileRecord exits after successful bitmap selection,
-            # before testing the ROP. Other depths fail selection into the
-            # RGB32 memory DC; only source-independent operations can execute
-            # without a source bitmap. See gdi-bitmap16.md and native controls.
-            if layout.complete and layout.depth not in (1, 32) and pattern_rop2(a["rop"]) is not None:
+            # before testing the ROP. Other device depths, and bitmaps that
+            # CreateBitmap rejects, leave the RGB32 memory DC's default
+            # bitmap; only source-independent operations then execute.
+            if not layout.selects and pattern_rop2(a["rop"]) is not None:
                 return TransferAction.PATTERN
             return TransferAction.NOOP
         if pattern_rop2(a["rop"]) is not None:
@@ -157,6 +162,12 @@ class TransferPreparation:
         if not accepts_dib(layout):
             return TransferAction.NOOP
         copy = (a["rop"] >> 16) & 255 == 0xCC
+        # StretchDIBits, which plays copies through DIBSTRETCHBLT too, decodes
+        # a top-down or unsized stream bottom-up, from biSizeImage bytes; the
+        # other transfers reject it.
+        stretch_dibits = name == "stretch_dib" or (name == "dib_stretch_blt" and copy)
+        if layout.compression in (1, 2) and (layout.top_down or not layout.image_size) and not stretch_dibits:
+            return TransferAction.NOOP
         # DIB[STRETCH]BITBLT realizes a canonical black/white table as a
         # monochrome bitmap. Its bits use the destination DC's text/background
         # colours; STRETCHDIB keeps an explicit RGB table instead.
@@ -191,6 +202,8 @@ class TransferPreparation:
             vertical = BlitAxis.unscaled(y, a["height"], sy, a["height"], layout.height)
             bitmap = self._decode_device_rle(layout, horizontal, vertical)
             return SourceTransfer(bitmap, horizontal, vertical, a["rop"])
+        if self.stretch_mode == HALFTONE and copy and layout.compression == 3 and not valid_masks(layout.masks):
+            return TransferAction.NOOP  # HALFTONE validates bit fields the colour conversion accepts.
         bitmap = layout.decode(
             replicate_channels=not (self.stretch_mode == HALFTONE and copy),
             palette=self.palette.colors(),

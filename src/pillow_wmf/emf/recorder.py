@@ -725,10 +725,10 @@ class Recorder(TraceContext):
         )
 
     def _record_create_pattern_brush(self, a, state, records):
-        from ..bitmap16 import read_bitmap16
-
         layout = read_bitmap16(a["bitmap"])
-        if layout.depth == 32:
+        if layout.device is not None:
+            layout = layout.device_bitmap()
+        if layout.device == 32:
             # A 32-bit device bitmap is recorded as a bit-field DIB pattern.
             stride = layout.width * 4
             rows = [layout.data[layout.offset + y * layout.stride :][:stride] for y in range(layout.height)]
@@ -742,7 +742,7 @@ class Recorder(TraceContext):
 
             self._created(state, _Object("brush", create_colour))
             return
-        if layout.depth != 1:
+        if layout.device != 1:
             # Native CreateBitmap only makes 1-bpp and display-depth bitmaps:
             # creation fails.
             self._created(state, _Object("brush", null=True))
@@ -1897,7 +1897,7 @@ def _legacy_source(bitmap: BitmapData) -> BitmapData | None:
     records nothing; any other depth fails to select, so the transfer reads
     the memory DC's default bitmap.
     """
-    if read_bitmap16(bitmap).depth in (1, REFERENCE_BITS):
+    if read_bitmap16(bitmap).device in (1, REFERENCE_BITS):
         return None
     return DEFAULT_MEMORY_BITMAP
 
