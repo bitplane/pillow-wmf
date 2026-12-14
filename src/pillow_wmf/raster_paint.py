@@ -588,18 +588,8 @@ class RasterPainter:
             # Wide pens fill the widened outlines by winding.
             return set(self.contour_pixels(tuple(self.widened_outlines(paths)), fill_mode=WINDING))
         for path in paths:
-            for segments, closed, _ in self._pen_figures(path):
-                pixels.update(self._figure_pixels(segments, closed, miter=miter))
+            pixels.update(self._figure_pixels(path.segments, path.closed, miter=miter))
         return pixels
-
-    def _pen_figures(self, path: DevicePath):
-        """The figures a pen strokes: each dash of a patterned geometric pen, or the path."""
-        pen = self.state.pen
-        if pen.geometric and pen.pattern:
-            for segments, closed, seam, _ in self._dashes(path.segments, path.closed):
-                yield segments, closed, seam
-        else:
-            yield path.segments, path.closed, 0
 
     def _dashes(self, segments, closed):
         """A patterned geometric pen's dashes of one figure; see ``widener.dashes``."""
@@ -641,8 +631,8 @@ class RasterPainter:
 
     def _figure_pixels(self, segments, closed, *, miter=False):
         if miter and self.state.mapping.rotated and not self.realized_pen.cosmetic:
-            # Mitred frames under rotation place their bodies on the pen
-            # perpendicular, as geometric pens with non-round joins do.
+            # Mitred CreatePen frames under rotation place their bodies on the
+            # pen perpendicular, as geometric pens with non-round joins do.
             scale = tuple(float(value) for value in self.state.mapping.rotated_pen_scale(self.state.pen.width))
             width = self.state.pen.width
             shape = PenShape(
@@ -666,10 +656,6 @@ class RasterPainter:
                 perps = [horizontal, vertical, (-horizontal[0], -horizontal[1]), (-vertical[0], -vertical[1])]
             outline = widen_outline(shape, segments, closed, perps=perps)
             return set(self.contour_pixels(tuple(outline), fill_mode=WINDING))
-        if self.pen_shape is not None:
-            # Each figure is widened into closed outlines filled by winding.
-            outlines = tuple(widen_outline(self.pen_shape, segments, closed))
-            return set(self.contour_pixels(outlines, fill_mode=WINDING))
         pen = self.realized_pen
         pixels: set[tuple[int, int]] = set()
         # A wholly collapsed figure still has a pen footprint. There is

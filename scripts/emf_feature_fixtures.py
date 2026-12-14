@@ -13,6 +13,7 @@ from pillow_wmf.emf.objects import LogFont
 from pillow_wmf.mapping import ReferenceDevice
 
 PS_SOLID, PS_DASH, PS_DOT, PS_USERSTYLE, PS_ALTERNATE, PS_NULL = 0, 1, 2, 7, 8, 5
+PS_INSIDEFRAME = 6
 PS_GEOMETRIC = 0x00010000
 PS_ENDCAP_ROUND, PS_ENDCAP_SQUARE, PS_ENDCAP_FLAT = 0x0000, 0x0100, 0x0200
 PS_JOIN_ROUND, PS_JOIN_BEVEL, PS_JOIN_MITER = 0x0000, 0x1000, 0x2000
@@ -197,6 +198,101 @@ def paths(d):
     d.brush(BS_SOLID, 0x00C0C0)
     d.add(fixed.Rectangle(*d.rect(60, 80, 128, 128)))
     d.add(fixed.BeginPath(), fixed.Rectangle(*d.rect(0, 0, 128, 128)), fixed.AbortPath(), fixed.FillPath(0, 0, 0, 0))
+
+
+def rectangle_pens(d):
+    """Small rectangles outlined by geometric pens, which keep their own joins, and by CreatePen pens, which mitre."""
+
+    def ext_pen(width, style=0, entries=()):
+        style |= PS_GEOMETRIC
+        d.select(lambda slot: bitmaps.ExtCreatePen(slot, 0, 0, 0, 0, style, d.u(width), 0, 0x803000, 0, entries))
+
+    def box(column, row, left=3, top=3, right=11, bottom=11):
+        x, y = 16 * column, 16 * row
+        d.add(fixed.Rectangle(*d.rect(x + left, y + top, x + right, y + bottom)))
+
+    d.add(fixed.SelectObject(STOCK | 5))  # NULL_BRUSH
+    square, oblong = (3, 3, 11, 11), (3, 3, 12, 10)
+    widths = (*((width, square) for width in range(1, 7)), (3, oblong), (4, oblong))
+    for column, (width, shape) in enumerate(widths):
+        ext_pen(width)
+        box(column, 0, *shape)
+        d.pen(PS_SOLID, d.u(width), 0x803000)
+        box(column, 1, *shape)
+        ext_pen(width, (PS_JOIN_BEVEL, PS_JOIN_MITER)[column % 2])
+        box(column, 2, *shape)
+    # The same boxes walked the other way round.
+    d.add(fixed.SetArcDirection(AD_CLOCKWISE))
+    for column, (width, shape) in enumerate(widths):
+        ext_pen(width)
+        box(column, 3, *shape)
+    for column, cap in enumerate((PS_ENDCAP_SQUARE, PS_ENDCAP_FLAT)):
+        ext_pen(4 + column, cap)
+        box(column, 4)
+    d.add(fixed.SetArcDirection(1))
+    for column, cap in enumerate((PS_ENDCAP_SQUARE, PS_ENDCAP_FLAT)):
+        ext_pen(4 + column, cap)
+        box(column, 5)
+    # Boxes near and below the pen's width, and off the box's even positions.
+    shapes = ((3, 3, 5, 11), (3, 3, 11, 5), (4, 4, 6, 6), (4, 3, 12, 12), (3, 4, 10, 11), (2, 2, 12, 9))
+    for column, shape in enumerate(shapes, 2):
+        ext_pen(3)
+        box(column, 4, *shape)
+        ext_pen(5)
+        box(column, 5, *shape)
+    d.brush(BS_HATCHED, 0x0000C0, HS_DIAGCROSS)
+    for column, (width, style, entries) in enumerate(
+        (
+            (3, 0, ()),
+            (4, PS_JOIN_BEVEL, ()),
+            (3, PS_DASH, ()),
+            (3, PS_USERSTYLE | PS_ENDCAP_FLAT, (d.u(5), d.u(3))),
+            (4, PS_INSIDEFRAME, ()),
+            (4, PS_INSIDEFRAME | PS_JOIN_MITER, ()),
+        )
+    ):
+        ext_pen(width, style, entries)
+        box(column, 6)
+    # A join past the miter limit bevels, and an empty corner makes RoundRect a Rectangle.
+    ext_pen(4, PS_JOIN_MITER)
+    d.add(fixed.SetMiterLimit(1))
+    box(6, 6)
+    d.add(fixed.SetMiterLimit(10))
+    ext_pen(4)
+    d.add(fixed.RoundRect(*d.rect(115, 99, 123, 107), 0, d.u(4)))
+    transforms = (
+        (1.0, 0.0, 0.0, 1.0, 0.25, 0.5),
+        (0.9, 0.0, 0.0, 1.1, 0.0, 0.0),
+        (-1.0, 0.0, 0.0, 1.0, 14.0, 0.0),
+        (0.0, 1.0, -1.0, 0.0, 14.0, 0.0),
+        (0.9, 0.3, -0.3, 0.9, 3.0, -1.0),
+        (1.0, 0.0, 0.3, 1.0, -2.0, 0.0),
+    )
+    for column, (*matrix, dx, dy) in enumerate(transforms):
+        ext_pen(4)
+        scale = d.extent / 128
+        d.add(fixed.SetWorldTransform(*matrix, (16 * column + dx) * scale, (112 + dy) * scale))
+        d.add(fixed.Rectangle(*d.rect(3, 3, 11, 11)))
+        d.add(fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1))
+    # In a path the CreatePen pen joins round too.
+    for column in (6, 7):
+        if column == 6:
+            ext_pen(5)
+        else:
+            d.pen(PS_SOLID, d.u(5), 0x803000)
+        d.add(fixed.BeginPath())
+        box(column, 7)
+        d.add(fixed.EndPath(), fixed.StrokePath(0, 0, 0, 0))
+
+
+def rectangle_pens_nested(d):
+    """The same rectangles from an embedded metafile at 1:1."""
+    inner = type(d)(d.extent)
+    rectangle_pens(inner)
+    embedded = inner.metafile().to_bytes()
+    data = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, d.extent, d.extent, 1)
+    data += struct.pack("<4I", 0x464D4520, 0x00010000, len(embedded), 8 + 16 + 4 + 16) + embedded
+    d.add(variable.Comment(data))
 
 
 def extended_pens(d):
@@ -1713,6 +1809,8 @@ FEATURES = (
     ("curves", curves, (128, 51)),
     ("paths", paths, (128, 51)),
     ("extended-pens", extended_pens, (128, 51)),
+    ("rectangle-pens", rectangle_pens, (128, 51)),
+    ("rectangle-pens-nested", rectangle_pens_nested, (128,)),
     ("brushes", brushes, (128, 51)),
     ("clip-regions", clip_regions, (128, 51)),
     ("regions", regions, (128, 51)),

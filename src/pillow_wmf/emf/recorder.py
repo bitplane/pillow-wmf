@@ -499,14 +499,15 @@ class Recorder(TraceContext):
 
         The pen width's (w, w) and (w, -w) vectors are mapped to the device;
         each axis takes the larger magnitude, halved, plus one pixel. Square
-        caps add half of that again; mitred strokes (Rectangle frames, and
-        geometric pens with miter joins) take it times the miter limit. Null
+        caps add half of that again; mitred strokes (CreatePen Rectangle frames,
+        and geometric pens with miter joins) take it times the miter limit. Null
         and one-pixel pens reach nothing, but a zero-width geometric pen reaches
         its one pixel.
         """
         pen = state.pen
-        zero_geometric = pen.width == 0 and pen.realize is not None and pen.realize[0] == "ext_create_pen"
-        zero_geometric = zero_geometric and bool(pen.realize[1]["style"] & 0x00010000)
+        geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
+        geometric = geometric and bool(pen.realize[1]["style"] & 0x00010000)
+        zero_geometric = geometric and pen.width == 0
         if pen.style == PS_NULL or (abs(pen.width * state.mapping.linear_scale[0]) <= 1 and not zero_geometric):
             return (0, 0)
         mapping, width = state.mapping, pen.width
@@ -522,7 +523,7 @@ class Recorder(TraceContext):
         extent = [(max(abs(vector[axis]) for vector in vectors) >> 1) + 16 for axis in (0, 1)]
         if pen.square:
             extent = [value + (value >> 1) for value in extent]
-        if frame or pen.miter:
+        if pen.miter or (frame and not geometric):
             extent = [_round_half_away(float32(float32(value) * float32(state.miter_limit))) for value in extent]
         return extent[0], extent[1]
 

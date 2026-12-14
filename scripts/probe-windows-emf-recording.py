@@ -266,6 +266,16 @@ def scenarios():
 
     yield "bounds-geometric-miter", None, geometric
 
+    for join, style in (("round", 0x00010000), ("miter", 0x00010000 | 0x2000)):
+
+        def geometric_frame(dc, style=style):
+            brush = LogBrush(0, 0, 0)
+            select(dc, ext_create_pen(style, 6, ctypes.byref(brush), 0, None))
+            rectangle(dc, 20, 20, 40, 30)
+            return None
+
+        yield f"bounds-rect-geometric-{join}", None, geometric_frame
+
     def miter(dc):
         set_miter_limit(dc, 2.0, None)
         select(dc, create_pen(0, 5, 0))

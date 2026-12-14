@@ -1956,10 +1956,13 @@ class RasterContext(ExecutionContext[DrawingState]):
                 # Hairline rectangles use the integer box, except in paths.
                 if drawing_bounds and not (pen.cosmetic and advanced_bounds and not self._state.recording_path):
                     bounds = drawing_bounds
-                path = DevicePath.polyline(box_corners(bounds), closed=True)
-                if corners:
-                    lt, rt, rb, lb = corners
-                    path = DevicePath.polyline((rt, lt, lb, rb), closed=True)
+                # GM_ADVANCED walks the logical box, so a mirroring transform turns the walk.
+                x0, y0, x1, y1 = oriented_bounds if bounds is advanced_bounds else bounds
+                lt, rt, rb, lb = corners or ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+                # AD_CLOCKWISE walks the box from its other side, as a right-to-left layout does.
+                clockwise = self.mapping.rtl != (self._state.arc_direction == 2)
+                outline = (rb, lb, lt, rt) if clockwise else (rt, lt, lb, rb)
+                path = DevicePath.polyline(outline, closed=True)
             elif name == "ellipse" and corners:
                 path = DevicePath(corner_ellipse_cubics(corners), closed=True)
             elif name == "ellipse" and advanced_bounds is not None and drawing_bounds is advanced_bounds:
@@ -2067,7 +2070,9 @@ class RasterContext(ExecutionContext[DrawingState]):
                 # transparency. Region/path fills retain the hatch mask.
                 if rectangle and brush.style == BS_HATCHED and self._state.rop2 in (R2_BLACK, R2_NOT, R2_NOP, R2_WHITE):
                     brush = replace(brush, style=0)
-                painter.paint_polygons((path,), miter=rectangle, reserve_outline=rectangle, brush=brush)
+                # CreatePen frames are mitred; geometric pens keep their own joins.
+                miter = rectangle and not self._state.pen.geometric
+                painter.paint_polygons((path,), miter=miter, reserve_outline=rectangle, brush=brush)
 
     _apply_ellipse = _apply_rectangle
     _apply_arc = _apply_rectangle

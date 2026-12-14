@@ -542,9 +542,9 @@ emulating the recording DC on the reference device (MM_TEXT, GM_COMPATIBLE):
 - `SetArcDirection` is written just before the next arc that uses it.
 - Point records use their 16-bit forms when every coordinate fits.
 - Bounds are inclusive device pixels. A stroke reaches the miter limit times
-  half the device width plus one for mitred strokes (`Rectangle` frames and
-  geometric miter joins), and half the width rounded up plus one otherwise;
-  one-pixel pens add nothing. Arcs, chords and pies count their drawn sweep,
+  half the device width plus one for mitred strokes (`CreatePen` `Rectangle`
+  frames and geometric miter joins), and half the width rounded up plus one
+  otherwise; one-pixel pens add nothing. Arcs, chords and pies count their drawn sweep,
   `*To` records include the current position (unless `PolyDraw` opens with a
   move; after an arc, a one-pixel pen counts the floored logical point and
   the device pixel the exact point rounds up to), arcs, chords and pies span
@@ -602,8 +602,8 @@ emulating the recording DC on the reference device (MM_TEXT, GM_COMPATIBLE):
 - A wide stroke reaches past its figure's 28.4 bounds by, on each axis, the
   larger device magnitude of the pen width's (w, w) and (w, -w) vectors,
   halved, plus one pixel; square caps add half of that again, and mitred
-  strokes (`Rectangle` frames, and geometric pens with miter joins) take it
-  times the miter limit. The low edges round down and the high edges up. A
+  strokes (`CreatePen` `Rectangle` frames, and geometric pens with miter
+  joins) take it times the miter limit. The low edges round down and the high edges up. A
   call following an arc starts from the exact 28.4 point the arc left. A
   zero-width geometric pen is not a one-pixel pen here: it reaches the one
   pixel of a zero width.
@@ -632,8 +632,13 @@ transfer sources record their decoded bitmap.
 Wide pens are widened as native GDI widens a path
 ([`widener.py`](../src/pillow_wmf/widener.py)), point for point: `WidenPath`
 replaces each figure with the outlines, and a wide stroke fills them with the
-winding rule. `Rectangle` frames are the exception described under
-transforms.
+winding rule. `Rectangle` overrides the round joins of a wide `CreatePen` pen
+with miters, the exception described under transforms; a geometric pen keeps
+its own joins there. The box is walked from its right-top corner through the
+left-top one, or under `AD_CLOCKWISE` from the right-bottom corner through the
+left-bottom one, which decides how round corners rasterize. In `GM_ADVANCED`
+those are the corners of the logical box, so a mirroring transform turns the
+walk with it.
 
 `ExtCreatePen` accepts a zero width only for a solid geometric pen, which
 draws like a geometric pen of width one with its caps and joins; a styled
@@ -986,8 +991,8 @@ products plus the 28.4 translation.
   axis. The axis-aligned wide pens are the special case.
 - Under a non-uniform transform a `CreatePen` pen is a hairline when its
   transformed x diameter is below 1.5 pixels; a geometric pen never is.
-- `Rectangle` frames are mitred: each body lies on the pen perpendicular
-  used by geometric pens, one per box axis, taken from the two edges that
+- `Rectangle` frames of `CreatePen` pens are mitred: each body lies on the
+  pen perpendicular used by geometric pens, one per box axis, taken from the two edges that
   leave the left-top corner and shared by both parallel edges. Other figures
   are widened as described under geometric pens.
 - A wide `PS_INSIDEFRAME` pen insets the box at its transformed corners: the
