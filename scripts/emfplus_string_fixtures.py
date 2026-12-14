@@ -6,14 +6,33 @@ kerning_font.py. Most cells show their layout rectangle by its corners.
 """
 
 from emfplus_fixtures import picture
-from emfplus_text_fixtures import BLACK, BOLD, FITTED, HALF_BLUE, HALF_RED, ITALIC, RED, UNFITTED, Sheet, turn
+from emfplus_text_fixtures import (
+    BLACK,
+    BOLD,
+    FITTED,
+    HALF_BLUE,
+    HALF_RED,
+    ITALIC,
+    RED,
+    UNFITTED,
+    Sheet,
+    patterns,
+    turn,
+)
 from kerning_font import FAMILY as KERNED
 from test_font import FAMILY
 
-from pillow_wmf.emfplus.constants import FontStyle, HotkeyPrefix, StringAlignment, StringTrimming
+from pillow_wmf.emfplus.constants import FontStyle, HotkeyPrefix, StringAlignment, StringTrimming, WrapMode
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
-from pillow_wmf.emfplus.fixed import Restore, Save, SetWorldTransform
+from pillow_wmf.emfplus.fixed import (
+    Restore,
+    Save,
+    SetClipRect,
+    SetCompositingMode,
+    SetRenderingOrigin,
+    SetWorldTransform,
+)
 from pillow_wmf.emfplus.objects import StringFormat
 
 NEAR, CENTER, FAR = StringAlignment.NEAR, StringAlignment.CENTER, StringAlignment.FAR
@@ -40,7 +59,7 @@ class StringSheet(Sheet):
             self.formats[key] = self.define(FIRST_FORMAT + len(self.formats), StringFormat(**fields))
         return self.formats[key]
 
-    def string(self, text, rect, size, *, color=BLACK, corners=True, style=0, family=FAMILY, **format):
+    def string(self, text, rect, size, *, color=BLACK, corners=True, style=0, family=FAMILY, brush=None, **format):
         """Text in a rectangle. Without ``format`` there is no format object."""
         x, y, width, height = rect
         if corners:
@@ -48,7 +67,8 @@ class StringSheet(Sheet):
             marks = [(u, v, 1, 1) for u in (x - 1, right) for v in (y - 1, bottom)]
             self.add(FillRects(GREEN, tuple(marks), color_brush=True))
         font = self.font(size, style=style, family=family)
-        self.add(DrawString(color, self.format(**format), rect, text, font=font, color_brush=True))
+        paint = color if brush is None else brush
+        self.add(DrawString(paint, self.format(**format), rect, text, font=font, color_brush=brush is None))
 
 
 def line(sheet):
@@ -285,6 +305,29 @@ def shaped_lines(sheet):
         sheet.string(text + "\nA", (2 + 32 * index, 102, 29, 24), 7.8, family=KERNED, flags=flags, **options)
 
 
+def brushes(sheet):
+    """Glyphs in other brushes than solid ones. The lines are strokes, which tell the brush their bounds."""
+    for row in range(4):
+        sheet.hint(HINTS[row % 2])
+        for column in range(4):
+            x, y = 32.0 * column, 32.0 * row
+            index = sheet.define(FIRST_FORMAT - 1, patterns(x, y, wrap=WrapMode.TILE)[column])
+            sheet.add(Save(0), SetRenderingOrigin(row, column), SetCompositingMode(mode=column % 2 if row == 2 else 0))
+            rect = (x + 3, y + 2, 25, 27)
+            if row == 0:  # One line, which overlaps itself.
+                options = {"style": UNDERLINE | STRIKEOUT | BOLD, "tracking": 0.6}
+                sheet.string("ABB", (x - 1, y + 2, 0, 0), 18.0, corners=False, brush=index, **options)
+            elif row == 1:  # Two lines, cut by the rectangle.
+                sheet.string("BA\nAB", rect, 16.5, style=UNDERLINE | STRIKEOUT, brush=index)
+            elif row == 2:
+                flags = Flag.NO_FONT_FALLBACK
+                sheet.string("&BA\n&AB", rect, 12.0, style=BOLD, brush=index, flags=flags, hotkey_prefix=1)
+            else:  # A path, which is a fill, and its thick line.
+                sheet.add(SetClipRect((x + 1, y + 1, 30, 30), combine=0))
+                sheet.string("B", (x - 395, y - 732, 0, 0), 880.0, corners=False, style=UNDERLINE, brush=index)
+            sheet.add(Restore(0))
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -303,6 +346,7 @@ SHEETS = {
     "ligatures": ligatures,
     "dashes": dashes,
     "shaped-lines": shaped_lines,
+    "brushes": brushes,
 }
 
 
