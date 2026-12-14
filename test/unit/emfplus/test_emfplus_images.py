@@ -74,7 +74,7 @@ class Canvas(BitmapTarget):
         super().blend(x, y, pixels)
 
     def row(self, y):
-        return self.image().crop((0, y, self.width, y + 1)).tobytes()
+        return self.image.crop((0, y, self.width, y + 1)).tobytes()
 
 
 # Pixels
