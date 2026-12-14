@@ -46,7 +46,7 @@ Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
 [shapes](#shapes), [images](#images) and [text](#text) do so, with any
 [brush](#brushes) or a pen of it. These are omissions with a reason instead:
 
-- an image or a texture from a [file](#image-files) that is not supported;
+- an image or a texture from a file of a kind that is [not supported](#images);
 - a turned or mirrored metafile, and two rare cases of [effects](#effects);
 - a [custom line cap](#line-caps) with a stroked path on a pen without a width;
 - text with any brush but a solid one, or with a font that the collection cannot
