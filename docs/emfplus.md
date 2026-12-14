@@ -149,7 +149,8 @@ change what decodes.
   size plus 12 ends the playback of the metafile. `Payload.valid` is then
   false. Fewer than 12 bytes after the last record are ignored.
 - A record that is too short, or that `accepted` refuses, has no effect.
-  Surplus bytes are always ignored.
+  Surplus bytes are always ignored. Files in use have such records, for
+  example `SetPageTransform` without its scale.
 - An object that `object_accepted` refuses leaves its slot empty. The table
   has 64 slots. An object with identifier 0xFF instead becomes the default of
   its type, which stands in for an empty slot or one of the wrong type; without
@@ -176,4 +177,5 @@ nesting itself.
 
 `test/unit/emfplus` specifies the bytes of every record and object type by
 hand, and round-trips truncated, extended and damaged variants of each, and
-every EMF in the test suite.
+every EMF in the test suite. The external corpus of [real
+files](emfplus-corpus.md) has a survey that checks the same.
