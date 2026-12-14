@@ -9,8 +9,9 @@ final form feature. ZWJ and the tatweel join; ZWNJ, non-joining characters
 and run ends break joining; transparent marks are passed over.
 
 The script's default language system supplies the lookups. Features apply in
-stages, each finished before the next begins: ccmp; isol; fina; medi; init;
-rlig; then calt, liga and mset together. Within a stage, lookups apply in
+stages, each finished before the next begins: ccmp and locl; the joining
+forms together; then rlig, rclt, calt, liga and mset together. The language
+system's required feature joins every stage. Within a stage, lookups apply in
 lookup list order, each to the glyphs whose features enable it, skipping the
 glyph classes its flags ignore. Single, multiple, alternate (the first
 alternate), ligature, contextual, chaining and reverse chaining
@@ -19,35 +20,60 @@ substitutions are supported, directly or through extension subtables.
 A glyph the GDEF table classes as a mark has no advance, nor has a joiner's
 blank glyph. Without a GDEF glyph class definition, a glyph mapped from a
 nonspacing mark counts as a mark.
+
+The combining marks after a letter first take the order of Unicode's Arabic
+mark transient reordering (UTR #53): shadda, then the other marks by
+combining class, with the hamzas and other modifier marks that begin the
+marks below the letter, then those above it, moved to the front. A combining
+grapheme joiner keeps the marks on its two sides apart.
+
+A combining character belongs to the cluster of the letter before it. Each
+cluster's first glyph carries its character's justification class
+(``uniscribe.justification_class``); other glyphs do not stretch.
 """
 
+import unicodedata
 from dataclasses import dataclass
 from io import BytesIO
+from itertools import groupby, takewhile
 
 from .joining import joining_type
+from .opentype import MARK, Entry, OpenTypeLayout
+from .positioning import ArabicPositioner
+from .uniscribe import SEEN, justification_class
 
-STAGES = (("ccmp",), ("isol",), ("fina",), ("medi",), ("init",), ("rlig",), ("calt", "liga", "mset"))
-_GLOBAL = frozenset(("ccmp", "rlig", "calt", "liga", "mset"))
+STAGES = (("ccmp", "locl"), ("isol", "fina", "medi", "init"), ("rlig", "rclt", "calt", "liga", "mset"))
+_GLOBAL = frozenset(("ccmp", "locl", "rlig", "rclt", "calt", "liga", "mset"))
 JOINERS = frozenset("‌‍")
-BASE, LIGATURE, MARK = 1, 2, 3
+
+
+_JOINER = "\u034f"
+# Combining marks that modify their letter, by UTR #53.
+_MODIFIERS = frozenset(map(chr, (0x654, 0x655, 0x658, 0x6DC, 0x6E3, 0x6E7, 0x6E8, 0x8CA, 0x8CB, 0x8CD, 0x8CE, 0x8CF)))
+_MODIFIERS |= frozenset("\u08d3\u08f3")
+_SHADDA, _BELOW, _ABOVE = 33, 220, 230
 
 
 @dataclass(slots=True)
 class ShapedGlyph:
-    """A glyph of a shaped run: its index, the logical index of the first character it draws, and whether it advances."""
+    """A glyph of a shaped run: its index, the logical index of the first character it draws, and whether it advances.
+
+    ``members`` are the characters it draws, none for the later glyphs of a
+    multiple substitution; ``mark_class`` is its GDEF class; ``kind`` its
+    justification class.
+    """
 
     glyph: int
     cluster: int
     features: frozenset = frozenset()
     advances: bool = True
+    members: tuple = ()
+    mark_class: int = 0
+    kind: int = 0
 
-
-@dataclass(frozen=True, slots=True)
-class _Lookup:
-    kind: int
-    flag: int
-    mark_set: frozenset | None
-    subtables: tuple
+    @property
+    def mark(self):
+        return self.mark_class == MARK
 
 
 def joining_forms(text):
@@ -67,47 +93,57 @@ def joining_forms(text):
     return forms
 
 
+def _ordered_marks(marks):
+    """A sequence of combining marks in the order they are shaped."""
+    front, rest = {_BELOW: [], _ABOVE: []}, []
+    for kind, group in groupby(
+        sorted(marks, key=lambda mark: (unicodedata.combining(mark) != _SHADDA, unicodedata.combining(mark))),
+        key=unicodedata.combining,
+    ):
+        group = list(group)
+        if kind in front:
+            front[kind] = list(takewhile(_MODIFIERS.__contains__, group))
+            group = group[len(front[kind]) :]
+        rest += group
+    return [*front[_BELOW], *front[_ABOVE], *rest]
+
+
+def ordered_text(text):
+    """``text`` with the combining marks after each letter in the order they are shaped."""
+    result = []
+    for marked, group in groupby(text, key=lambda c: c != _JOINER and bool(unicodedata.combining(c))):
+        characters = list(group)
+        result += _ordered_marks(characters) if marked else characters
+    return "".join(result)
+
+
 def _coverage(table):
     return {} if table is None else {name: index for index, name in enumerate(table.glyphs)}
 
 
-def _class_definition(table):
-    return {} if table is None else dict(table.classDefs)
+def clusters(text, shaped):
+    """The glyph each character's cluster starts at; a combining character joins the cluster before it."""
+    starts = [0] * len(text)
+    for index, glyph in enumerate(shaped):
+        for member in glyph.members:
+            starts[member] = index
+    for index, character in enumerate(text):
+        if index and joining_type(character) == "T":
+            starts[index] = starts[index - 1]
+    return starts
 
 
-class ArabicShaper:
-    """The ``arab`` GSUB lookups and GDEF classes of a face, by glyph index.
+class ArabicShaper(OpenTypeLayout):
+    """The face's Arabic substitutions.
 
-    ``positioned`` tells whether the face's GPOS table positions Arabic too.
+    ``positioner`` is the face's GPOS positioning of Arabic, if any;
+    ``extenders`` are the kashida glyphs its JSTF table names for Arabic.
     """
 
-    positioned = False
+    TAG, EXTENSION, RULE, RECORD = "GSUB", 7, "Sub", "SubstLookupRecord"
 
-    def __init__(self, font):
-        order = font.getGlyphOrder()
-        self._ids = {name: index for index, name in enumerate(order)}
-        gdef = font["GDEF"].table if "GDEF" in font else None
-        classes = getattr(gdef, "GlyphClassDef", None)
-        self.classes = None if classes is None else self._ids_of(classes.classDefs)
-        attach = getattr(gdef, "MarkAttachClassDef", None)
-        self.attach = {} if attach is None else self._ids_of(attach.classDefs)
-        sets = getattr(gdef, "MarkGlyphSetsDef", None)
-        self.mark_sets = (
-            []
-            if sets is None
-            else [frozenset(self._ids[name] for name in coverage.glyphs) for coverage in sets.Coverage]
-        )
-        gsub = font["GSUB"].table
-        script = next(record.Script for record in gsub.ScriptList.ScriptRecord if record.ScriptTag == "arab")
-        language = script.DefaultLangSys
-        indices = [] if language is None else list(language.FeatureIndex)
-        required = getattr(language, "ReqFeatureIndex", 0xFFFF)
-        records = gsub.FeatureList.FeatureRecord
-        self.features = {}
-        for index in indices:
-            self.features.setdefault(records[index].FeatureTag, set()).update(records[index].Feature.LookupListIndex)
-        self.required = set() if required == 0xFFFF else set(records[required].Feature.LookupListIndex)
-        self.lookups = [self._lookup(lookup) for lookup in gsub.LookupList.Lookup]
+    positioner = None
+    extenders = ()
 
     @classmethod
     def from_bytes(cls, data, index=0):
@@ -115,32 +151,17 @@ class ArabicShaper:
         from fontTools.ttLib import TTFont
 
         with TTFont(BytesIO(data), fontNumber=index, lazy=True) as font:
-            if "GSUB" not in font or not any(
-                record.ScriptTag == "arab" for record in font["GSUB"].table.ScriptList.ScriptRecord
-            ):
+            if not cls.supports(font):
                 return None
             shaper = cls(font)
-            shaper.positioned = "GPOS" in font and any(
-                record.ScriptTag == "arab" for record in font["GPOS"].table.ScriptList.ScriptRecord
-            )
+            if ArabicPositioner.supports(font):
+                shaper.positioner = ArabicPositioner(font)
+            if "JSTF" in font:
+                for record in font["JSTF"].table.JstfScriptRecord:
+                    if record.JstfScriptTag == "arab" and record.JstfScript.ExtenderGlyph is not None:
+                        names = record.JstfScript.ExtenderGlyph.ExtenderGlyph
+                        shaper.extenders = tuple(font.getGlyphID(name) for name in names[:10])
             return shaper
-
-    def _ids_of(self, mapping):
-        return {self._ids[name]: value for name, value in mapping.items() if name in self._ids}
-
-    def _glyph(self, name):
-        return self._ids[name]
-
-    def _lookup(self, lookup):
-        flag = lookup.LookupFlag
-        mark_set = self.mark_sets[lookup.MarkFilteringSet] if flag & 0x10 else None
-        kind = lookup.LookupType
-        subtables = []
-        for table in lookup.SubTable:
-            if kind == 7:
-                kind, table = table.ExtensionLookupType, table.ExtSubTable
-            subtables.append(self._subtable(kind, table))
-        return _Lookup(kind, flag, mark_set, tuple(subtables))
 
     def _subtable(self, kind, table):
         ids = self._glyph
@@ -158,7 +179,7 @@ class ArabicShaper:
                 for first, ligatures in table.ligatures.items()
             }
         if kind in (5, 6):
-            return self._context(kind == 6, table)
+            return self._context_table(kind == 6, table)
         if kind == 8:
             return (
                 {ids(name): index for index, name in enumerate(table.Coverage.glyphs)},
@@ -168,101 +189,22 @@ class ArabicShaper:
             )
         raise ValueError(f"GSUB lookup type {kind}")
 
-    def _context(self, chained, table):
-        """A contextual subtable as matchers of (backtrack, input after the first, lookahead) and its rules."""
-        ids = self._glyph
-        fmt = table.Format
-        prefix = "Chain" if chained else ""
-
-        def records(rule):
-            return tuple((r.SequenceIndex, r.LookupListIndex) for r in rule.SubstLookupRecord)
-
-        if fmt == 1:
-            coverage = {ids(name): index for index, name in enumerate(table.Coverage.glyphs)}
-            sets = getattr(table, f"{prefix}SubRuleSet")
-            rules = []
-            for rule_set in sets:
-                group = []
-                for rule in getattr(rule_set, f"{prefix}SubRule") if rule_set else ():
-                    back = tuple(map(ids, rule.Backtrack)) if chained else ()
-                    ahead = tuple(map(ids, rule.LookAhead)) if chained else ()
-                    group.append((back, tuple(map(ids, rule.Input)), ahead, records(rule)))
-                rules.append(tuple(group))
-            return ("glyphs", coverage, None, tuple(rules))
-        if fmt == 2:
-            coverage = {ids(name): 0 for name in table.Coverage.glyphs}
-            if chained:
-                definitions = tuple(
-                    self._ids_of(_class_definition(getattr(table, name)))
-                    for name in ("BacktrackClassDef", "InputClassDef", "LookAheadClassDef")
-                )
-            else:
-                definitions = (self._ids_of(_class_definition(table.ClassDef)),) * 3
-            sets = getattr(table, f"{prefix}SubClassSet")
-            rules = []
-            for rule_set in sets:
-                group = []
-                for rule in getattr(rule_set, f"{prefix}SubClassRule") if rule_set else ():
-                    back = tuple(rule.Backtrack) if chained else ()
-                    ahead = tuple(rule.LookAhead) if chained else ()
-                    inputs = tuple(rule.Input) if chained else tuple(rule.Class)
-                    group.append((back, inputs, ahead, records(rule)))
-                rules.append(tuple(group))
-            return ("classes", coverage, definitions, tuple(rules))
-
-        def coverages(tables):
-            return tuple(frozenset(map(ids, c.glyphs)) for c in tables)
-
-        if chained:
-            back, inputs, ahead = (
-                coverages(table.BacktrackCoverage),
-                coverages(table.InputCoverage),
-                coverages(table.LookAheadCoverage),
-            )
-        else:
-            back, inputs, ahead = (), coverages(table.Coverage), ()
-        return ("coverage", inputs[0], None, ((back, inputs[1:], ahead, records(table)),))
-
-    def glyph_class(self, glyph, character=None):
-        if self.classes is not None:
-            return self.classes.get(glyph, 0)
-        import unicodedata
-
-        return MARK if character is not None and unicodedata.category(character) == "Mn" else BASE
-
-    def _ignored(self, entry, lookup):
-        kind = entry.mark_class
-        flag = lookup.flag
-        if kind == BASE:
-            return bool(flag & 2)
-        if kind == LIGATURE:
-            return bool(flag & 4)
-        if kind == MARK:
-            if flag & 8:
-                return True
-            if lookup.mark_set is not None and entry.glyph not in lookup.mark_set:
-                return True
-            if flag & 0xFF00 and self.attach.get(entry.glyph, 0) != flag >> 8:
-                return True
-        return False
-
     def shape(self, text, cmap, blank):
         """The glyphs of one run of logical ``text`` in logical order."""
+        text = ordered_text(text)
         forms = joining_forms(text)
         buffer = []
         for index, character in enumerate(text):
             glyph = blank if character in JOINERS else cmap.get(ord(character), 0)
             features = _GLOBAL | ({forms[index]} if forms[index] else set())
-            entry = _Entry(glyph, index, frozenset(features), self.glyph_class(glyph, character))
-            buffer.append(entry)
+            buffer.append(Entry(glyph, index, frozenset(features), self.glyph_class(glyph, character), (index,)))
         for stage in STAGES:
             enabled = {}
             for tag in stage:
                 for lookup in self.features.get(tag, ()):
                     enabled.setdefault(lookup, set()).add(tag)
-            if stage == STAGES[0]:
-                for lookup in self.required:
-                    enabled.setdefault(lookup, set()).update(_GLOBAL | {"isol", "fina", "medi", "init"})
+            for lookup in self.required:
+                enabled.setdefault(lookup, set()).update(_GLOBAL)
             for lookup in sorted(enabled):
                 self._apply_lookup(buffer, lookup, frozenset(enabled[lookup]))
         return [
@@ -271,9 +213,20 @@ class ArabicShaper:
                 entry.cluster,
                 entry.features,
                 entry.mark_class != MARK and text[entry.cluster] not in JOINERS,
+                entry.members,
+                entry.mark_class,
+                self._kind(entry, text, forms),
             )
             for entry in buffer
         ]
+
+    @staticmethod
+    def _kind(entry, text, forms):
+        """The justification class of a glyph; only a cluster's first stretches."""
+        if not entry.members or (entry.cluster and joining_type(text[entry.cluster]) == "T"):
+            return 0
+        kind = justification_class(text[entry.cluster], forms[entry.cluster])
+        return 0 if kind == SEEN and len(entry.members) > 1 else kind
 
     def _apply_lookup(self, buffer, index, features):
         lookup = self.lookups[index]
@@ -281,7 +234,7 @@ class ArabicShaper:
             for position in range(len(buffer) - 1, -1, -1):
                 entry = buffer[position]
                 if features & entry.features and not self._ignored(entry, lookup):
-                    self._reverse(buffer, position, lookup)
+                    self._apply_at(buffer, position, lookup, features)
             return
         position = 0
         while position < len(buffer):
@@ -298,6 +251,9 @@ class ArabicShaper:
 
     def _apply_at(self, buffer, position, lookup, features):
         """Apply the first subtable of ``lookup`` that matches at ``position``; the position after, or None."""
+        if lookup.kind == 8:
+            self._reverse(buffer, position, lookup)
+            return None
         glyph = buffer[position].glyph
         for table in lookup.subtables:
             if lookup.kind in (1, 3):
@@ -311,7 +267,7 @@ class ArabicShaper:
                     if not sequence:
                         del buffer[position]
                         return position
-                    copies = [_Entry(g, entry.cluster, entry.features, self.glyph_class(g)) for g in sequence[1:]]
+                    copies = [Entry(g, entry.cluster, entry.features, self.glyph_class(g), ()) for g in sequence[1:]]
                     self._set(buffer, position, sequence[0])
                     buffer[position + 1 : position + 1] = copies
                     return position + len(sequence)
@@ -322,83 +278,14 @@ class ArabicShaper:
                         entry = buffer[position]
                         self._set(buffer, position, ligature)
                         entry.cluster = min(buffer[i].cluster for i in (position, *matched))
+                        entry.members = tuple(sorted(m for i in (position, *matched) for m in buffer[i].members))
                         for other in reversed(matched):
                             del buffer[other]
                         return position + 1
             elif lookup.kind in (5, 6):
-                following = self._context(buffer, position, lookup, features, table)
+                following = self._apply_context(buffer, position, lookup, features, table)
                 if following is not None:
                     return following
-        return None
-
-    def _match(self, buffer, position, lookup, features, tests):
-        """The positions after ``position`` matching ``tests`` in turn, passing over ignored glyphs, or None."""
-        matched, current = [], position
-        for test in tests:
-            current = self._step(buffer, current, lookup, 1)
-            if current is None or not test(buffer[current].glyph):
-                return None
-            if features is not None and not features & buffer[current].features:
-                return None
-            matched.append(current)
-        return matched
-
-    def _step(self, buffer, position, lookup, direction):
-        position += direction
-        while 0 <= position < len(buffer):
-            if not self._ignored(buffer[position], lookup):
-                return position
-            position += direction
-        return None
-
-    def _context(self, buffer, position, lookup, features, table):
-        kind, coverage, definitions, rule_sets = table
-        glyph = buffer[position].glyph
-        if glyph not in coverage:
-            return None
-        if kind == "glyphs":
-            candidates, tests = rule_sets[coverage[glyph]], (lambda value: value.__eq__,) * 3
-        elif kind == "classes":
-            first = definitions[1].get(glyph, 0)
-            candidates = rule_sets[first] if first < len(rule_sets) else ()
-            tests = tuple(_class_test(definition) for definition in definitions)
-        else:
-            candidates, tests = rule_sets, (lambda value: value.__contains__,) * 3
-        for back, inputs, ahead, records in candidates:
-            matched = self._match(buffer, position, lookup, features, [tests[1](value) for value in inputs])
-            if matched is None:
-                continue
-            current, fits = position, True
-            for value in back:
-                current = self._step(buffer, current, lookup, -1)
-                if current is None or not tests[0](value)(buffer[current].glyph):
-                    fits = False
-                    break
-            current = matched[-1] if matched else position
-            for value in ahead if fits else ():
-                current = self._step(buffer, current, lookup, 1)
-                if current is None or not tests[2](value)(buffer[current].glyph):
-                    fits = False
-                    break
-            if not fits:
-                continue
-            positions = [position, *matched]
-            end = positions[-1] + 1
-            for sequence, nested in records:
-                if sequence >= len(positions):
-                    continue
-                before = len(buffer)
-                at = positions[sequence]
-                inner = self.lookups[nested]
-                if inner.kind == 8:
-                    self._reverse(buffer, at, inner)
-                else:
-                    self._apply_at(buffer, at, inner, None)
-                delta = len(buffer) - before
-                if delta:
-                    end += delta
-                    positions = positions[: sequence + 1] + [p + delta for p in positions[sequence + 1 :]]
-            return max(end, position + 1)
         return None
 
     def _reverse(self, buffer, position, lookup):
@@ -421,16 +308,3 @@ class ArabicShaper:
             if fits:
                 self._set(buffer, position, substitutes[coverage[glyph]])
                 return
-
-
-def _class_test(definition):
-    """A matcher of glyphs in a class of ``definition``, by class value."""
-    return lambda value: lambda glyph: definition.get(glyph, 0) == value
-
-
-@dataclass(slots=True)
-class _Entry:
-    glyph: int
-    cluster: int
-    features: frozenset
-    mark_class: int

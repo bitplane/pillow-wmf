@@ -254,6 +254,20 @@ Text records play through the font collection's faces:
   own, so their text is font-limited unless they are supplied. Charset 254
   decodes UTF-8 with any face (a symbol face maps the Latin-1 range to its
   F0xx glyphs).
+- Arabic, in WMF and EMF alike, is laid out as Uniscribe does it
+  ([`arabic_text.py`](../src/pillow_wmf/arabic_text.py)): shaped by the
+  face's OpenType layout, placed by its GPOS table if that covers Arabic,
+  and stretched with kashidas to explicit advances. It follows every
+  transform other text does, and is recorded with the advances Uniscribe
+  measures. Text the selected face cannot shape comes from Microsoft Sans
+  Serif, as natively; supply that face, or an alias for it, to a
+  `FontCollection`; a `SystemFontCollection` takes another installed Arabic
+  face, or with none draws the selected face's nominal glyphs. Uniscribe
+  shares a font's glyph widths between the world transforms its text metrics
+  agree under, in the order a process meets them, which can move kashidas
+  and letters a logical unit; here each transform has its own widths.
+  `ETO_NUMERICSLOCAL` draws digits as they are, as a system
+  whose locale uses European digits does.
 - Windows raster faces (`.fon` modules, NE or PE, `BitmapFontFace`) follow the
   rules documented in [`bitmap_font.py`](../src/pillow_wmf/bitmap_font.py):
   strikes chosen and scaled by the native mapper's costs, text decoded through

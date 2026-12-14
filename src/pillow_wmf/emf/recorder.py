@@ -842,6 +842,8 @@ class Recorder(TraceContext):
         # still places the text but does not enter the scales.
         mapping = state.mapping
         sx, sy = (float32(v / w) for v, w in zip(mapping.viewport_extent, mapping.window_extent, strict=True))
+        if state.layout & 1:
+            sx = -sx  # A mirrored DC's page runs leftward.
         (px, py), (mx, my) = self.device.pixels, self.device.millimetres
         return tuple(
             float32(float32(float32(float32(mm) * float32(scale)) * 100) / float32(pixels))

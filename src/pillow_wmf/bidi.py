@@ -19,26 +19,33 @@ classes, neutral items merged), which departs from the Unicode algorithm:
   for neutrals, but rises to level 2 in a left-to-right paragraph when the
   run holds a right-to-left letter, a joiner or a tab, so it reads with a
   right-to-left letter it touches.
+* An Arabic number directly before a European one counts as European. Other
+  neutrals pass over Arabic numbers before them to the letter before those.
 * The joiners ZWJ and ZWNJ take the level of the letter or number before
   them. Tabs (segment separators) take the paragraph level and are passed
   over by the weak rules; neutrals after a tab resolve as at the start of
   the paragraph, while neutrals before one look past it.
 
 Strong letters of either direction, Arabic letters, European numbers (an
-Arabic number after an Arabic letter) with their separators and
-terminators, those combining marks, tabs and neutrals are resolved.
-Arabic-Indic digits, other combining marks, joiners at the start of a run
+Arabic number after an Arabic letter) and Arabic ones with their separators
+and terminators, those combining marks, tabs and neutrals are resolved.
+Other combining marks, joiners at the start of a run
 or after a neutral, explicit embeddings, other boundary neutrals and
 mirrored characters without a partner in the single-byte code pages at a
 right-to-left level are refused; the paired ones take their partner's glyph.
+
+One sequence is known to differ: between an Arabic number and a terminator
+before a European number, with no right-to-left letter before them, Uniscribe
+raises a common separator to level 2 with its neighbours. Here it keeps the
+paragraph's level.
 """
 
 import unicodedata
 
 from .gdi import UnsupportedOperation
 
-_RESOLVED = frozenset(("L", "R", "AL", "EN", "ES", "ET", "CS", "ON", "WS", "S"))
-_STRONG_OR_NUMBER = frozenset(("L", "R", "AL", "EN"))
+_RESOLVED = frozenset(("L", "R", "AL", "EN", "AN", "ES", "ET", "CS", "ON", "WS", "S"))
+_STRONG_OR_NUMBER = frozenset(("L", "R", "AL", "EN", "AN"))
 JOINERS = frozenset("\u200c\u200d")
 # The paired mirrored characters of the single-byte code pages: one read
 # right to left takes its partner's glyph.
@@ -154,6 +161,10 @@ def resolved_levels(characters, reversed_reading=True):
             strong = kind
         elif kind == "EN" and strong == "AL":
             types[index] = "AN"
+    # Uniscribe takes an Arabic number a European one directly follows as European.
+    for index in reversed(range(count - 1)):
+        if types[index] == "AN" and types[index + 1] == "EN" and kept[index + 1] == kept[index] + 1:
+            types[index] = "EN"
     # W3: Arabic letters are right to left.
     types = ["R" if kind == "AL" else kind for kind in types]
     # W4: a single separator between European numbers, or a common one
@@ -217,7 +228,11 @@ def resolved_levels(characters, reversed_reading=True):
         before = edge if index == 0 or boundary[index] else types[index - 1]
         following = next((kind for kind in types[end:] if kind not in ("ON", "WS")), None)
         after = edge if following is None else following
-        before, after = ("R" if kind in ("EN", "AN") else kind for kind in (before, after))
+        if before == "AN":
+            # An Arabic number passes on the direction of the letter before it.
+            before = next((kind for kind in reversed(types[:index]) if kind in ("L", "R")), edge)
+        before = "R" if before == "EN" else before
+        after = "R" if after in ("EN", "AN") else after
         direction = before if before == after else edge
         for position in range(index, end):
             types[position] = direction
@@ -231,7 +246,7 @@ def resolved_levels(characters, reversed_reading=True):
         # Uniscribe resolves levels only for a run holding a right-to-left
         # letter or an Arabic number; there a number W7 made left to right
         # still rises to level 2.
-        if any(kind in ("R", "AL") for kind in original) or len(kept) < len(every):
+        if any(kind in ("R", "AL", "AN") for kind in original) or len(kept) < len(every):
             for index in left_numbers:
                 levels[index] = 2
     # L1: trailing whitespace returns to the paragraph level.

@@ -1,0 +1,136 @@
+"""Arabic runs as Uniscribe's string functions lay them out for the language pack."""
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from pillow_wmf import FontCollection, FontFace
+from pillow_wmf.arabic_text import FALLBACK_FACE
+from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.gdi import UnsupportedOperation
+from pillow_wmf.objects import FontRequest, UnicodeText
+from pillow_wmf.raster import RasterContext
+
+ROOT = Path(__file__).resolve().parents[1]
+FONTS = FontCollection(FontFace.from_path(path) for path in sorted((ROOT / "fonts").glob("*.ttf")))
+# Where no Microsoft Sans Serif is supplied, the marker face can stand in for it.
+FALLING_BACK = FontCollection(
+    [
+        *(FontFace.from_path(path) for path in sorted((ROOT / "fonts").glob("*.ttf"))),
+        *BitmapFontFace.from_path(ROOT / "fonts/raster.fon"),
+    ],
+    aliases={FALLBACK_FACE: "Pillow WMF Arabic Marks"},
+)
+FACE, MARKS_FACE = "Pillow WMF Arabic", "Pillow WMF Arabic Marks"
+ALEF, BEH, LAM, HEH, FATHA, TATWEEL = "ا", "ب", "ل", "ه", "َ", "ـ"
+NATIVE = json.loads(Path(__file__).with_name("arabic_runs.json").read_text())
+
+
+def context(size=(480, 96), *, face=FACE, height=-50, fonts=FONTS, alignment=24, **fields):
+    dc = RasterContext(*size, fonts=fonts)
+    request = FontRequest(height=height, weight=400, charset=1, quality=3, face_name=face)
+    dc.select_object(dc.create_font(replace(request, **fields)))
+    dc.set_text_alignment(alignment)
+    dc.set_background_mode(1)
+    return dc
+
+
+def ink(dc):
+    """Column runs of drawn pixels, each with its vertical extent, as the native probe prints them."""
+    image = dc.image.convert("L")
+    runs = []
+    for x in range(image.width):
+        rows = [y for y in range(image.height) if image.getpixel((x, y)) != 255]
+        span = (min(rows), max(rows)) if rows else None
+        if span and runs and runs[-1][1:] == [x - 1, span]:
+            runs[-1][1] = x
+        elif span:
+            runs.append([x, x, span])
+    return " ".join(f"{first}-{last}:{top}-{bottom}" for first, last, (top, bottom) in runs)
+
+
+@pytest.mark.parametrize(("text", "extent", "spaced", "inks"), [(*row[:3], row[3:]) for row in NATIVE])
+def test_native_runs(text, extent, spaced, inks):
+    advances = tuple(30 + 2 * index for index in range(len(text))) if spaced else ()
+    for options, expected in zip((0, 0x80), inks * 2, strict=False):
+        dc = context()
+        dc.ext_text_out(40, 70, UnicodeText(text), options=options, advances=advances)
+        assert ink(dc) == expected
+    if not spaced:
+        assert sum(context().measure_text({"x": 0, "y": 0, "text": UnicodeText(text)})[1]) == extent
+
+
+def test_unspaced_fallbacks_need_their_face():
+    dc = context(face="Pillow WMF Test")
+    with pytest.raises(UnsupportedOperation, match="microsoft sans serif"):
+        dc.ext_text_out(40, 70, UnicodeText("A" + BEH))
+
+
+@pytest.mark.parametrize(
+    ("face", "text"),
+    [
+        # A face without Arabic layout, or without the letters at all; digits
+        # missing from the face; a character only the fallback has.
+        ("Pillow WMF Test", "A" + BEH * 2),
+        ("Pillow WMF Raster", "A" + BEH * 2),
+        (FACE, BEH + "١٣"),
+        (FACE, BEH + "ِ" + BEH),
+        (FACE, BEH + "é"),
+    ],
+)
+@pytest.mark.parametrize("escapement", [0, 300])
+def test_fallback_draws_what_the_face_cannot(face, text, escapement):
+    dc = context(face=face, fonts=FALLING_BACK, height=-24, escapement=escapement, orientation=escapement)
+    dc.ext_text_out(40, 70, UnicodeText(text))
+    assert ink(dc)
+
+
+def test_digits_need_the_whole_set():
+    """The marks face has all ten Arabic-Indic digits; the plain one lacks most and falls back for any of them."""
+    whole, partial = (context(face=face, fonts=FONTS) for face in (MARKS_FACE, FACE))
+    whole.ext_text_out(40, 70, UnicodeText("١" + BEH))
+    assert ink(whole)
+    with pytest.raises(UnsupportedOperation):
+        partial.ext_text_out(40, 70, UnicodeText("١" + BEH))
+
+
+def test_extents_share_a_cluster_among_its_characters():
+    """A ligature's advance divides among the letters it joins; a mark has a share of its letter's."""
+    measured = context().measure_text({"x": 0, "y": 0, "text": UnicodeText(LAM + ALEF + BEH + FATHA)})[1]
+    assert measured == (14, 14, 12, 13)
+
+
+def test_recording_bounds_the_run_by_its_width():
+    """A recording DC draws only a blank glyph as wide as the run, from its reference point."""
+    text = UnicodeText("A " + BEH * 2)
+    _, advances, box, position, _ = context(alignment=25).measure_text({"x": 0, "y": 0, "text": text})
+    assert advances == (30, 15, 21, 23)
+    assert (box[0], box[2]) == (0, 89)
+    assert position == (89, 0)
+
+
+def test_character_extra_keeps_a_run_from_the_language_pack():
+    dc = context()
+    dc.set_text_character_extra(5)
+    dc.ext_text_out(40, 70, UnicodeText(BEH * 2))
+    # Nominal letters, left to right.
+    assert ink(dc) == "40-41:67-74 70-71:67-74"
+
+
+def test_break_extra_widens_only_items_gdi_measures():
+    dc = context()
+    dc.set_text_justification(1, 10)
+    dc.ext_text_out(40, 70, UnicodeText("A " + BEH + " " + BEH))
+    assert ink(dc) == "40-41:75-82 95-96:67-74 135-136:67-74"
+
+
+@pytest.mark.parametrize("alignment", [24, 25, 26, 27, 30])
+@pytest.mark.parametrize("escapement", [0, 900])
+def test_alignment_and_current_position(alignment, escapement):
+    dc = context((200, 200), height=-20, alignment=alignment, escapement=escapement, orientation=escapement)
+    dc.move_to(100, 100)
+    dc.ext_text_out(100, 100, UnicodeText("A " + BEH * 2))
+    length = {25: 35, 27: -35}.get(alignment, 0)
+    assert dc._state.position == ((100 + length, 100) if not escapement else (100, 100 - length))

@@ -1,0 +1,234 @@
+"""What OpenType substitution and positioning share: a script's features, lookups and contextual rules."""
+
+import unicodedata
+from dataclasses import dataclass
+
+BASE, LIGATURE, MARK = 1, 2, 3
+
+
+@dataclass(frozen=True, slots=True)
+class _Lookup:
+    kind: int
+    flag: int
+    mark_set: frozenset | None
+    subtables: tuple
+
+
+@dataclass(slots=True)
+class Entry:
+    """A glyph being laid out: its features, its GDEF class and the characters it draws."""
+
+    glyph: int
+    cluster: int
+    features: frozenset
+    mark_class: int
+    members: tuple
+
+
+def _class_definition(table):
+    return {} if table is None else dict(table.classDefs)
+
+
+def _class_test(definition):
+    """A matcher of glyphs in a class of ``definition``, by class value."""
+    return lambda value: lambda glyph: definition.get(glyph, 0) == value
+
+
+class OpenTypeLayout:
+    """The ``arab`` lookups of one OpenType layout table and the GDEF classes of a face, by glyph index."""
+
+    TAG, EXTENSION = "", 0
+    # How fontTools names the table's contextual rules and their lookup records.
+    RULE, RECORD = "", ""
+
+    def __init__(self, font):
+        order = font.getGlyphOrder()
+        self._ids = {name: index for index, name in enumerate(order)}
+        gdef = font["GDEF"].table if "GDEF" in font else None
+        classes = getattr(gdef, "GlyphClassDef", None)
+        self.classes = None if classes is None else self._ids_of(classes.classDefs)
+        attach = getattr(gdef, "MarkAttachClassDef", None)
+        self.attach = {} if attach is None else self._ids_of(attach.classDefs)
+        sets = getattr(gdef, "MarkGlyphSetsDef", None)
+        self.mark_sets = (
+            []
+            if sets is None
+            else [frozenset(self._ids[name] for name in coverage.glyphs) for coverage in sets.Coverage]
+        )
+        table = font[self.TAG].table
+        script = next(record.Script for record in table.ScriptList.ScriptRecord if record.ScriptTag == "arab")
+        language = script.DefaultLangSys
+        indices = [] if language is None else list(language.FeatureIndex)
+        required = getattr(language, "ReqFeatureIndex", 0xFFFF)
+        records = table.FeatureList.FeatureRecord
+        self.features = {}
+        for index in indices:
+            self.features.setdefault(records[index].FeatureTag, set()).update(records[index].Feature.LookupListIndex)
+        self.required = set() if required == 0xFFFF else set(records[required].Feature.LookupListIndex)
+        self.lookups = [self._lookup(lookup) for lookup in table.LookupList.Lookup]
+
+    @classmethod
+    def supports(cls, font):
+        """Whether the face's table has an ``arab`` script."""
+        return cls.TAG in font and any(
+            record.ScriptTag == "arab" for record in font[cls.TAG].table.ScriptList.ScriptRecord
+        )
+
+    def _ids_of(self, mapping):
+        return {self._ids[name]: value for name, value in mapping.items() if name in self._ids}
+
+    def _glyph(self, name):
+        return self._ids[name]
+
+    def _lookup(self, lookup):
+        flag = lookup.LookupFlag
+        mark_set = self.mark_sets[lookup.MarkFilteringSet] if flag & 0x10 else None
+        kind = lookup.LookupType
+        subtables = []
+        for table in lookup.SubTable:
+            if lookup.LookupType == self.EXTENSION:
+                kind, table = table.ExtensionLookupType, table.ExtSubTable
+            subtables.append(self._subtable(kind, table))
+        return _Lookup(kind, flag, mark_set, tuple(subtables))
+
+    def _context_table(self, chained, table):
+        """A contextual subtable as matchers of (backtrack, input after the first, lookahead) and its rules."""
+        ids = self._glyph
+        fmt = table.Format
+        prefix = "Chain" if chained else ""
+
+        def records(rule):
+            return tuple((r.SequenceIndex, r.LookupListIndex) for r in getattr(rule, self.RECORD))
+
+        if fmt == 1:
+            coverage = {ids(name): index for index, name in enumerate(table.Coverage.glyphs)}
+            sets = getattr(table, f"{prefix}{self.RULE}RuleSet")
+            rules = []
+            for rule_set in sets:
+                group = []
+                for rule in getattr(rule_set, f"{prefix}{self.RULE}Rule") if rule_set else ():
+                    back = tuple(map(ids, rule.Backtrack)) if chained else ()
+                    ahead = tuple(map(ids, rule.LookAhead)) if chained else ()
+                    group.append((back, tuple(map(ids, rule.Input)), ahead, records(rule)))
+                rules.append(tuple(group))
+            return ("glyphs", coverage, None, tuple(rules))
+        if fmt == 2:
+            coverage = {ids(name): 0 for name in table.Coverage.glyphs}
+            if chained:
+                definitions = tuple(
+                    self._ids_of(_class_definition(getattr(table, name)))
+                    for name in ("BacktrackClassDef", "InputClassDef", "LookAheadClassDef")
+                )
+            else:
+                definitions = (self._ids_of(_class_definition(table.ClassDef)),) * 3
+            sets = getattr(table, f"{prefix}{self.RULE}ClassSet")
+            rules = []
+            for rule_set in sets:
+                group = []
+                for rule in getattr(rule_set, f"{prefix}{self.RULE}ClassRule") if rule_set else ():
+                    back = tuple(rule.Backtrack) if chained else ()
+                    ahead = tuple(rule.LookAhead) if chained else ()
+                    inputs = tuple(rule.Input) if chained else tuple(rule.Class)
+                    group.append((back, inputs, ahead, records(rule)))
+                rules.append(tuple(group))
+            return ("classes", coverage, definitions, tuple(rules))
+
+        def coverages(tables):
+            return tuple(frozenset(map(ids, c.glyphs)) for c in tables)
+
+        if chained:
+            back, inputs, ahead = (
+                coverages(table.BacktrackCoverage),
+                coverages(table.InputCoverage),
+                coverages(table.LookAheadCoverage),
+            )
+        else:
+            back, inputs, ahead = (), coverages(table.Coverage), ()
+        return ("coverage", inputs[0], None, ((back, inputs[1:], ahead, records(table)),))
+
+    def glyph_class(self, glyph, character=None):
+        if self.classes is not None:
+            return self.classes.get(glyph, 0)
+        return MARK if character is not None and unicodedata.category(character) == "Mn" else BASE
+
+    def _ignored(self, entry, lookup):
+        kind = entry.mark_class
+        flag = lookup.flag
+        if kind == BASE:
+            return bool(flag & 2)
+        if kind == LIGATURE:
+            return bool(flag & 4)
+        if kind == MARK:
+            if flag & 8:
+                return True
+            if lookup.mark_set is not None and entry.glyph not in lookup.mark_set:
+                return True
+            if flag & 0xFF00 and self.attach.get(entry.glyph, 0) != flag >> 8:
+                return True
+        return False
+
+    def _match(self, buffer, position, lookup, features, tests):
+        """The positions after ``position`` matching ``tests`` in turn, passing over ignored glyphs, or None."""
+        matched, current = [], position
+        for test in tests:
+            current = self._step(buffer, current, lookup, 1)
+            if current is None or not test(buffer[current].glyph):
+                return None
+            if features is not None and not features & buffer[current].features:
+                return None
+            matched.append(current)
+        return matched
+
+    def _step(self, buffer, position, lookup, direction):
+        position += direction
+        while 0 <= position < len(buffer):
+            if not self._ignored(buffer[position], lookup):
+                return position
+            position += direction
+        return None
+
+    def _apply_context(self, buffer, position, lookup, features, table):
+        kind, coverage, definitions, rule_sets = table
+        glyph = buffer[position].glyph
+        if glyph not in coverage:
+            return None
+        if kind == "glyphs":
+            candidates, tests = rule_sets[coverage[glyph]], (lambda value: value.__eq__,) * 3
+        elif kind == "classes":
+            first = definitions[1].get(glyph, 0)
+            candidates = rule_sets[first] if first < len(rule_sets) else ()
+            tests = tuple(_class_test(definition) for definition in definitions)
+        else:
+            candidates, tests = rule_sets, (lambda value: value.__contains__,) * 3
+        for back, inputs, ahead, records in candidates:
+            matched = self._match(buffer, position, lookup, features, [tests[1](value) for value in inputs])
+            if matched is None:
+                continue
+            current, fits = position, True
+            for value in back:
+                current = self._step(buffer, current, lookup, -1)
+                if current is None or not tests[0](value)(buffer[current].glyph):
+                    fits = False
+                    break
+            current = matched[-1] if matched else position
+            for value in ahead if fits else ():
+                current = self._step(buffer, current, lookup, 1)
+                if current is None or not tests[2](value)(buffer[current].glyph):
+                    fits = False
+                    break
+            if not fits:
+                continue
+            positions = [position, *matched]
+            end = positions[-1] + 1
+            for sequence, nested in records:
+                if sequence >= len(positions):
+                    continue
+                before = len(buffer)
+                at = positions[sequence]
+                self._apply_at(buffer, at, self.lookups[nested], None)
+                delta = len(buffer) - before
+                if delta:
+                    end += delta
+                    positions = positions[: sequence + 1] + [p + delta for p in positions[sequence + 1 :]]
+            return max(end, position + 1)
+        return None

@@ -20,7 +20,7 @@ and each origin then rounds to a pixel, ``(p + 8) >> 4``.
 from ctypes import byref
 from dataclasses import dataclass, field
 from fractions import Fraction
-from math import sqrt
+from math import floor, sqrt
 from threading import Lock
 
 import freetype as ft
@@ -260,8 +260,10 @@ class TransformedFont:
         units = self.design_advances.get(index, 0)
         length = float32(sqrt(float(a) ** 2 + float(c) ** 2) * 16)
         width = _round_half_away(float32(units * length))
-        vector = tuple(int(Fraction(units) * Fraction(float32(16 * value))) for value in (a, c))
-        return width, vector
+        if not a and not matrix[3]:
+            width = 16 * int(width / 16 + 0.5)  # A quarter turn keeps whole pixels.
+            return width, tuple(width if value > 0 else -width if value else 0 for value in (a, c))
+        return width, tuple(floor(float32(units * float32(16 * value))) for value in (a, c))
 
     def _advance(self, index, matrix):
         a, b, c, _ = matrix
@@ -366,12 +368,14 @@ class TransformedFont:
         return tuple(((_round_half_away(16 * float32(units * value)) >> 3) + 1) >> 1 for value in (b, d))
 
     def thickness(self, units: int) -> tuple[int, int]:
-        """A decoration's thickness vector; a scale-only cell keeps at least one pixel."""
-        _, b, c, d = (float32(value) for value in self._device_matrix())
+        """A decoration's thickness vector; an upright or quarter-turned cell keeps at least one pixel."""
+        a, b, c, d = (float32(value) for value in self._device_matrix())
         if not b and not c:
             scale = _y_scale(d)
             pixels = (scale * units >> 15) + 1 >> 1
             return (0, pixels or (1 if scale >= 1 else -1))
+        if not a and not d:
+            return (self.offset(-units)[0] or (1 if b < 0 else -1), 0)
         return self.offset(-units)
 
     def ink(self, index: int) -> tuple[int, int]:
@@ -463,23 +467,19 @@ def place_run(
         down = frame.descent_vector
         origin_x, origin_y = origin_x - down[0], origin_y - down[1]
     positions = [(0, 0)]
-    if font.advance_matrix is not None:
-        positions = _escapement_positions(font, indices, advances, baseline, extra, break_extra, breaks)
+    if font.advance_matrix is not None or vertical_advances:
+        # Paired advances, too, place each glyph by its centre.
+        rises = (vertical_advances, side) if vertical_advances else None
+        positions = _escapement_positions(font, indices, advances, baseline, extra, break_extra, breaks, rises)
     elif advances:
         ux, uy, scale = baseline
-        total = rise = 0
+        total = 0
         for number, value in enumerate(advances):
             total += value
             along = _round_half_away(float32(float32(total) * float32(scale)))
             along += extra * (number + 1) + break_extra * sum(1 for b in breaks if b <= number)
             x = _round_half_away(float32(ux * float32(along)))
             y = _round_half_away(float32(uy * float32(along)))
-            if vertical_advances:
-                vx, vy, side_scale = side
-                rise += vertical_advances[number]
-                up = _round_half_away(float32(float32(rise) * float32(side_scale)))
-                x += _round_half_away(float32(vx * float32(up)))
-                y += _round_half_away(float32(vy * float32(up)))
             positions.append((x, y))
     else:
         sx = sy = 0
@@ -543,20 +543,24 @@ def _gen_widths(alpha, beta, width, top, bottom, height):
     return extent(low), extent(high)
 
 
-def _escapement_positions(font, indices, advances, baseline, extra, break_extra, breaks):
+def _escapement_positions(font, indices, advances, baseline, extra, break_extra, breaks, rises=None):
     """28.4 glyph origins along an escapement that differs from the glyph orientation.
 
     Each glyph's centre (origin plus half its device advance) lies on the
     escapement at the running sum of extents from ``_gen_widths``, or, with
     explicit advances, at the scaled logical sum plus its back extent.
+    Paired advances add ``rises``, the logical vertical ones and the vector
+    across the baseline, as the sum before the glyph.
     """
     ux, uy, scale = baseline
     frame = font.frame()
     (bx, by), (sx, sy) = _unit(*_column(font, 0))[1], frame.side
-    cross = bx * sy - by * sx
-    alpha = float32((ux * sy - uy * sx) / cross)
-    beta = float32((bx * uy - by * ux) / cross)
-    positions, carry, logical = [], 0, 0
+    alpha, beta = 1.0, 0.0
+    if font.advance_matrix is not None:
+        cross = bx * sy - by * sx
+        alpha = float32((ux * sy - uy * sx) / cross)
+        beta = float32((bx * uy - by * ux) / cross)
+    positions, carry, logical, risen, lift = [], 0, 0, 0, (0, 0)
     for number, index in enumerate(indices):
         width, (dx, dy) = font.glyph_advance(index)
         top, bottom = font.ink_extent(index)
@@ -570,10 +574,15 @@ def _escapement_positions(font, indices, advances, baseline, extra, break_extra,
             )
         positions.append(
             (
-                _round_half_away(float32(float32(centre) * ux)) - int(dx / 2),
-                _round_half_away(float32(float32(centre) * uy)) - int(dy / 2),
+                _round_half_away(float32(float32(centre) * ux)) - int(dx / 2) + lift[0],
+                _round_half_away(float32(float32(centre) * uy)) - int(dy / 2) + lift[1],
             )
         )
+        if rises is not None:
+            steps, (vx, vy, side_scale) = rises
+            risen += steps[number]
+            up = _round_half_away(float32(float32(risen) * float32(side_scale)))
+            lift = tuple(_round_half_away(float32(value * float32(up))) for value in (vx, vy))
         if advances:
             logical += advances[number]
             carry = _round_half_away(float32(float32(logical) * float32(scale)))
@@ -581,8 +590,61 @@ def _escapement_positions(font, indices, advances, baseline, extra, break_extra,
             carry = carry + back + forward + extra + (break_extra if number in breaks else 0)
     if not advances:
         carry = _round_half_away(float32(float32(_round_half_away(float32(carry / scale))) * float32(scale)))
-    positions.append((_round_half_away(float32(carry * ux)), _round_half_away(float32(carry * uy))))
+    end = (_round_half_away(float32(carry * ux)), _round_half_away(float32(carry * uy)))
+    positions.append((end[0] + lift[0], end[1] + lift[1]))
     return positions
+
+
+def run_length(font, indices, spacing):
+    """The 28.4 length GetTextExtentPoint takes for a turned or sheared run.
+
+    It is that of the run's whole advance vector, summed without rounding
+    each glyph's, so it can exceed the last partial extent. ``spacing`` is
+    the 28.4 space after each glyph.
+    """
+    a, _, c, d = font._device_matrix()
+    _, (ux, uy) = _unit(*_column(font, 0))
+    x = y = Fraction(1, 2)
+    for index, extra in zip(indices, spacing, strict=True):
+        units = font.design_advances.get(index, 0)
+        extra += 16 if font.embolden and units else 0
+        if a or d:
+            dx, dy = (Fraction(float32(units * float32(16 * value))) for value in (a, c))
+        else:
+            # A quarter turn keeps whole pixels.
+            dx, dy = (font.glyph_advance(index)[0] * Fraction(value) for value in (ux, uy))
+        x, y = x + dx + extra * Fraction(ux), y + dy + extra * Fraction(uy)
+    x, y = (float32(floor(value) * 0.0625) for value in (x, y))
+    return _round_half_away(16 * float32(sqrt(float32(float32(x * x) + float32(y * y)))))
+
+
+def escapement_extents(font, indices, baseline, spacing):
+    """Each character's 28.4 reach along an escapement apart from the glyph orientation, and the run's length.
+
+    The length is the glyphs' ink along their own baseline rather than the
+    escapement, each glyph's rounded out to whole pixels and widened by a
+    quarter of one. An empty glyph's ink is one pixel, as the driver has it.
+    """
+    ux, uy, _ = baseline
+    frame = font.frame()
+    length, (bx, by) = _unit(*_column(font, 0))
+    sx, sy = frame.side
+    cross = bx * sy - by * sx
+    alpha = float32((ux * sy - uy * sx) / cross)
+    beta = float32((bx * uy - by * ux) / cross)
+    reach, extents, starts, ends = 0, [], [], []
+    for index, extra in zip(indices, spacing, strict=True):
+        width, _ = font.glyph_advance(index)
+        back, forward = _gen_widths(alpha, beta, width, *font.ink_extent(index), frame.ascent)
+        start = _round_half_away(float32(float32(reach + back) * alpha)) - int(width / 2)
+        ink = font.ink_spans.get(index)
+        left, right = (0, 1) if ink is None else (_round_half_away(float32(edge * length)) for edge in ink)
+        bold = 16 if font.embolden else 0
+        starts.append(start + (left & ~15) - 4)
+        ends.append(start + ((right + bold + 15) & ~15) + 4)
+        reach += back + forward + extra
+        extents.append(reach)
+    return extents, max(ends) - min(starts)
 
 
 def _q16(value) -> Fraction:
@@ -633,7 +695,7 @@ def _round_product(value, factor) -> int:
 
 
 def opaque_area(
-    font: TransformedFont, run: TransformedRun, indices, *, explicit=False, drawn=False, recorded_scale=None
+    font: TransformedFont, run: TransformedRun, indices, *, explicit=False, drawn=False, recorded_scale=None, spacing=0
 ):
     """The 28.4 corners of the cell parallelogram an opaque run fills.
 
@@ -668,11 +730,12 @@ def opaque_area(
         # A recorded run without explicit advances spans its whole logical
         # length: the run's notional width through the matrix's x column,
         # each component rounded to 28.4, measured, and rounded to logical
-        # units of ``recorded_scale`` (28.4 per logical unit).
+        # units of ``recorded_scale`` (28.4 per logical unit), plus the
+        # run's logical character ``spacing``.
         a, _, c, _ = font._device_matrix()
         units = sum(font.design_advances.get(index, 0) for index in indices)
         vector = tuple(_round_half_away(Fraction(units) * Fraction(float32(16 * value))) for value in (a, c))
-        logical = _round_half_away(Fraction(along(vector)) / Fraction(recorded_scale))
+        logical = _round_half_away(Fraction(along(vector)) / Fraction(recorded_scale)) + spacing
         length = _round_half_away(float32(logical * recorded_scale))
     if drawn and run.offsets:
         length = max(

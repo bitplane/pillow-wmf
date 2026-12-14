@@ -107,6 +107,7 @@ on:
           - font-links
           - clip-box
           - arabic
+          - arabic-layout
           - bidi
   push:
     branches: [master]

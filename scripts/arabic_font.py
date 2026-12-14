@@ -9,11 +9,17 @@ fina substitute them, rlig joins lam and alef, and GDEF classes fatha as a
 mark. Uniscribe draws Arabic only from a face with OpenType Arabic layout: a
 face whose Arabic is reached only through its nominal letters or their
 Arabic Presentation Forms-B code points falls back to another face.
+
+A second face, ``MARKS_FAMILY``, adds every kind of GPOS lookup Arabic uses:
+cursive joins, pair and contextual kerning, and marks on bases, ligatures and
+other marks. It also has all ten Arabic-Indic digits, which Uniscribe draws
+from a face only when none is missing, and a contextual substitution.
 """
 
 from io import BytesIO
 
 FAMILY = "Pillow WMF Arabic"
+MARKS_FAMILY = "Pillow WMF Arabic Marks"
 BAR = 40
 # Glyph name: (code point or None, advance, bottom of the bar), and the bar's
 # width where it is not BAR. Every bar is 150 units tall.
@@ -68,23 +74,71 @@ table GDEF {
 } GDEF;
 """
 
+MARKS_GLYPHS = GLYPHS | {
+    "beh.alt": (None, 440, 100),
+    "kasra": (0x650, 160, -300),
+    "shadda": (0x651, 170, 700),
+    **{
+        name: (0x660 + digit, 420 + 10 * digit, 700, 40 + 20 * digit)
+        for digit, name in enumerate(("zero", None, None, "three", "four", "five", "six", "seven", "eight", "nine"))
+        if name
+    },
+}
+MARKS_FEATURES = (
+    FEATURES[: FEATURES.index("table GDEF")]
+    + """
+feature calt { sub beh.init' heh.fina by beh.alt; } calt;
+markClass fatha <anchor 30 650> @TOP;
+markClass shadda <anchor 60 700> @TOP;
+markClass kasra <anchor 20 -150> @BOTTOM;
+feature curs {
+    lookupflag RightToLeft IgnoreMarks;
+    pos cursive heh.init <anchor NULL> <anchor 40 500>;
+    pos cursive heh.medi <anchor 320 350> <anchor -20 550>;
+    pos cursive heh.fina <anchor 460 250> <anchor NULL>;
+} curs;
+feature kern {
+    pos alef <-60 0 -120 0> beh;
+    pos lam.init alef 80;
+    pos comma' 200 beh;
+} kern;
+feature mark {
+    pos base [beh beh.fina beh.init beh.medi heh.init heh.medi heh.fina alef] <anchor 250 800> mark @TOP
+        <anchor 120 -250> mark @BOTTOM;
+    pos ligature [lamalef lamalef.fina] <anchor 420 850> mark @TOP <anchor 400 -200> mark @BOTTOM
+        ligComponent <anchor 130 900> mark @TOP <anchor 100 -100> mark @BOTTOM;
+} mark;
+feature mkmk { pos mark shadda <anchor 90 950> mark @TOP; } mkmk;
+"""
+    + FEATURES[FEATURES.index("table GDEF") :]
+    .replace("beh.medi lam ", "beh.medi beh.alt zero three four five six seven eight nine lam ")
+    .replace("[fatha]", "[fatha kasra shadda]")
+)
+
 
 def font_bytes():
+    return _build(FAMILY, GLYPHS, FEATURES)
+
+
+def marks_font_bytes():
+    return _build(MARKS_FAMILY, MARKS_GLYPHS, MARKS_FEATURES, underlinePosition=-120, underlineThickness=90)
+
+
+def _build(family, shapes, features, **rules):
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
 
-    family = FAMILY
     builder = FontBuilder(1000, isTTF=True)
-    builder.setupGlyphOrder([".notdef", *GLYPHS])
-    builder.setupCharacterMap({code: name for name, (code, *_) in GLYPHS.items() if code is not None})
+    builder.setupGlyphOrder([".notdef", *shapes])
+    builder.setupCharacterMap({code: name for name, (code, *_) in shapes.items() if code is not None})
     glyphs, metrics = {}, {".notdef": (500, 0)}
     pen = TTGlyphPen(None)
     for x, y in ((0, 0), (0, 500), (400, 500), (400, 0)):
         (pen.lineTo if x or y else pen.moveTo)((x, y))
     pen.closePath()
     glyphs[".notdef"] = pen.glyph()
-    for name, (_, advance, bottom, *rest) in GLYPHS.items():
+    for name, (_, advance, bottom, *rest) in shapes.items():
         pen = TTGlyphPen(None)
         width = rest[0] if rest else BAR
         if bottom is not None:
@@ -125,8 +179,8 @@ def font_bytes():
         ulCodePageRange1=1 | 1 << 6,
         ulCodePageRange2=0,
     )
-    builder.setupPost()
-    addOpenTypeFeaturesFromString(builder.font, FEATURES)
+    builder.setupPost(**rules)
+    addOpenTypeFeaturesFromString(builder.font, features)
     builder.font["head"].created = builder.font["head"].modified = 3786912000
     stream = BytesIO()
     builder.save(stream)

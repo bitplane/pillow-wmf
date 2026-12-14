@@ -1159,9 +1159,9 @@ TEXT_FACE = "Pillow WMF Test"
 TEXT_SCALES = (100 * 271 / 1024, 100 * 203 / 768)
 
 
-def text_font(d, height, **fields):
-    """Select the controlled layout font."""
-    face = TEXT_FACE.encode("utf-16-le").ljust(64, b"\0")
+def text_font(d, height, name=TEXT_FACE, **fields):
+    """Select a controlled font, the layout font by default."""
+    face = name.encode("utf-16-le").ljust(64, b"\0")
     font = LogFont(height=height, face_name=face, **{"weight": 400, "quality": 3} | fields)
     return d.select(
         lambda slot: variable.ExtCreateFontIndirectW(slot, font, bytes(256) + struct.pack("<II", 0x08007664, 0))
@@ -1373,6 +1373,90 @@ def text_transform_styles(d):
             else:
                 d.add(ext_text_a(d, 0, 0, b"AB A", mode=mode, scales=scales))
             d.add(fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1))
+
+
+ARABIC_FACE, ARABIC_MARKS_FACE = "Pillow WMF Arabic", "Pillow WMF Arabic Marks"
+BEH, HEH, LAM_ALEF, FATHA, SHADDA, KASRA = "\u0628", "\u0647", "\u0644\u0627", "\u064e", "\u0651", "\u0650"
+
+
+# The worlds Arabic is drawn under, and the height it takes in each, at either
+# scale. Uniscribe keeps a font's widths for every DC whose text metrics
+# agree, whatever the world, so no size serves two worlds. At these, too, no
+# edge of a glyph lies within a 64th of a pixel centre.
+ARABIC_WORLDS = ((1.5, 0.0, 0.0, 0.75), (-1.0, 0.0, 0.0, 1.0), (0.9, 0.4, -0.4, 0.9), (1.0, 0.0, 0.45, 1.0))
+ARABIC_SIZES = ((11, 7), (17, 8), (13, 4), (12, 5))
+ARABIC_RECORD_SIZES = ((15, 7), (17, 8), (13, 6), (16, 5))
+
+
+def arabic_size(d, sizes):
+    return sizes[d.extent != 128]
+
+
+def arabic_rows(d, faces, sizes, mode, scales):
+    """A word and a mixed run, natural and stretched by kashidas, under each of the Arabic worlds."""
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
+    word, mixed = HEH + BEH * 2, "A " + BEH * 2
+    for row, (matrix, face, size) in enumerate(zip(ARABIC_WORLDS, faces, sizes, strict=True)):
+        size = arabic_size(d, size)
+        # Over the widths at this size, the letters leave room for kashidas.
+        stretched = tuple(round(size * share) for share in (0.6, 0.3, 1.1, 1.2))
+        for column, (string, advances) in enumerate(((word, ()), (mixed, stretched), (mixed, ()))):
+            text_font(d, -size, face)
+            x = (3, 30, 88)[column] + (28 + 12 * (column == 1) if matrix[0] < 0 else 0)
+            d.add(fixed.SetWorldTransform(*matrix, float(d.u(x)), float(d.u(18 + 31 * row))))
+            d.add(ext_text_w(d, 0, 0, string, advances=advances, mode=mode, scales=scales))
+            d.add(fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1))
+
+
+def arabic_transforms(d):
+    """Arabic, natural and stretched by kashidas, under world transforms."""
+    faces = (ARABIC_FACE, ARABIC_FACE, ARABIC_MARKS_FACE, ARABIC_MARKS_FACE)
+    arabic_rows(d, faces, ARABIC_SIZES, 2, (0.0, 0.0))
+
+
+def arabic_record_transforms(d):
+    """The same from GM_COMPATIBLE records, whose scales the font follows."""
+    faces = (ARABIC_MARKS_FACE, ARABIC_MARKS_FACE, ARABIC_FACE, ARABIC_FACE)
+    arabic_rows(d, faces, ARABIC_RECORD_SIZES, 1, TEXT_SCALES)
+
+
+def arabic_transform_styles(d):
+    """Opaque, underlined, aligned, current-position, escaped and mark-placed Arabic under rotation and shear."""
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkColor(0xC0E0F0))
+    mixed = "A " + BEH * 2
+    for column, (matrix, size) in enumerate(zip(ARABIC_WORLDS[2:], ARABIC_SIZES[2:], strict=True)):
+        size = arabic_size(d, size)
+        spaced = tuple(round(size * share) for share in (0.6, 0.3, 1.1, 1.2))
+        rows = (
+            ({}, 2, 24, mixed, spaced),
+            ({"underline": 1}, 1, 24, BEH * 3, ()),
+            ({}, 1, 26, mixed, ()),
+            ({}, 1, 25, mixed, spaced),
+            ({"escapement": 300}, 1, 24, mixed, ()),
+            ({}, 1, 24, HEH * 2 + SHADDA + FATHA + LAM_ALEF + KASRA, ()),
+        )
+        for row, (fields, background, alignment, string, advances) in enumerate(rows):
+            text_font(d, -size, ARABIC_MARKS_FACE, **fields)
+            x = 6 + 63 * column + (40 if alignment == 26 else 0)
+            d.add(fixed.SetWorldTransform(*matrix, float(d.u(x)), float(d.u(14 + 19 * row))))
+            d.add(fixed.SetBkMode(background), fixed.SetTextAlign(alignment), fixed.MoveToEx(0, 0))
+            d.add(ext_text_w(d, 0, 0, string, advances=advances, mode=2, scales=(0.0, 0.0)))
+            if alignment & 1:
+                d.add(ext_text_w(d, 0, 0, BEH, mode=2, scales=(0.0, 0.0)))
+            d.add(fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1))
+
+
+def arabic_numbers(d):
+    """Arabic-Indic digits beside letters, Latin text and European digits, read both ways, natural and spaced."""
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
+    text_font(d, -d.u(16), ARABIC_MARKS_FACE)
+    runs = (BEH + "\u0661\u0663", "\u0665 " + BEH * 2, "A\u0662" + BEH, BEH + "\u0661+\u0662 12")
+    for row, string in enumerate(runs):
+        for column, options in enumerate((0, 0x80)):
+            x, y = d.u(4 + 62 * column), d.u(16 + 31 * row)
+            d.add(ext_text_w(d, x, y, string, options=options))
+            advances = tuple(d.u(11 - index % 3) for index in range(len(string)))
+            d.add(ext_text_w(d, x, y + d.u(14), string, options=options, advances=advances))
 
 
 def scale_extents(d):
@@ -1677,6 +1761,10 @@ FEATURES = (
     ("text-transforms", text_transforms, (128, 51)),
     ("text-records", text_records, (128, 51)),
     ("text-transform-styles", text_transform_styles, (128, 51)),
+    ("arabic-transforms", arabic_transforms, (128, 51)),
+    ("arabic-record-transforms", arabic_record_transforms, (128, 51)),
+    ("arabic-transform-styles", arabic_transform_styles, (128, 51)),
+    ("arabic-numbers", arabic_numbers, (128, 51)),
     ("scale-extents", scale_extents, (128, 51)),
     ("dib-variants", dib_variants, (128,)),
     ("dib-usages", dib_usages, (128,)),
