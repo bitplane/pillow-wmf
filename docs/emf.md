@@ -452,9 +452,17 @@ advance by the whole pixels that the font's instructions give them without
 smoothing. Only CLEARTYPE_NATURAL_QUALITY has widths of its own, and so has a font
 whose whole pixels per em differ across and down. ANTIALIASED_QUALITY does not smooth
 at sizes where the font's `gasp` table does not ask for it, nor at 9 to 17 pixels
-per em without that table. The opaque cell of ClearType text reaches a pixel further
-at both ends. The `emf-text-widths-` fixtures show widths by the cells of text in
-the colour of its background, which has no smoothed pixels to compare.
+per em without that table. The opaque cell of ClearType text is a pixel wider on the
+left and on the right, also where the text is turned. The `emf-text-widths-` fixtures
+show widths by the cells of text in the colour of its background, which has no
+smoothed pixels to compare.
+
+GDI keeps the pixels to a font unit in 1/65536. If they differ across and down, which
+they mostly do once a picture's frame is fitted to a size, a font's instructions can
+learn that its glyphs are stretched. Many fonts then turn their instructions off, and
+text has the widths of the design. FreeType never tells them, so such fonts are drawn
+from a copy whose instructions are told
+([`stretched_font.py`](../src/pillow_wmf/stretched_font.py)).
 
 Layout, metrics and face selection follow native GDI, but antialiased glyph
 coverage is FreeType's (gray for ANTIALIASED_QUALITY, LCD filtering for the

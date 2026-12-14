@@ -124,6 +124,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "layout.ttf",
             "legacy.ttf",
             "reading.ttf",
+            "state.ttf",
             "symbols.ttf",
             "utf8.ttf",
             "bidi-raster.fon",

@@ -8,6 +8,7 @@ from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.objects import EncodedText
+from pillow_wmf.stretched_font import REPLACEMENT, _replaced, reporting_stretch
 from pillow_wmf.text_transform import scan_outline
 from pillow_wmf.wmf.objects import Font
 
@@ -72,6 +73,46 @@ def test_grayscale_coverage_is_composited_not_thresholded():
     assert any(0 < r < 255 and r == g == b for r, g, b in pixels)
 
 
+@pytest.mark.parametrize(
+    ("em", "across", "widths"),
+    [
+        # A asks whether it is stretched, C whether there are as many pixels per em across as down.
+        (12, 12, [4, 4, 6, 14]),
+        (12, 11.985, [4, 4, 6, 14]),  # Not in 1/65536 pixel to a font unit.
+        (13, 12.984, [12, 4, 6, 14]),
+        (16, 15.98, [13, 5, 7, 15]),
+        (13, 12.4, [12, 4, 4, 14]),
+    ],
+)
+def test_instructions_learn_that_glyphs_are_stretched(em, across, widths):
+    face = FontFace.from_path(ROOT / "test/fonts/state.ttf")
+    font = face.at_size(em, width=across)
+    assert [font.glyph(character, 1000).advance for character in "ABCD"] == widths
+
+
+def test_state_font_is_reproducible(load_script):
+    script = load_script("state_font.py")
+    assert script["font_bytes"]() == script["FONT_PATH"].read_bytes()
+
+
+def test_fonts_turn_their_instructions_off_when_stretched():
+    """Measured on Windows: H, m and u at 14 and 16 pixels per em, with a horizontal scale of 0.99877."""
+    face = FontFace.bundled_sans()
+    for em, square, stretched in ((14, [9, 11, 8], [10, 12, 8]), (16, [11, 13, 8], [12, 13, 9])):
+        for across, widths in ((None, square), (em * 0.99877, stretched)):
+            font = face.at_size(em, width=across, quality=0)
+            assert [font.glyph(character, 1 << 16).advance for character in "Hmu"] == widths
+
+
+def test_numbers_like_getinfo_stay_in_programs():
+    # PUSHB[2], NPUSHB, PUSHW[1] and NPUSHW with 0x88 as data, and one GETINFO after each.
+    parts = b"\xb1\x88\x88", b"\x40\x03\x88\x88\x88", b"\xb8\x88\x88", b"\x41\x01\x88\x88"
+    program = b"".join(part + b"\x88" for part in parts)
+    assert _replaced(program) == b"".join(part + bytes([REPLACEMENT]) for part in parts)
+    assert _replaced(b"\x40") == b"\x40"
+    assert reporting_stretch((ROOT / "test/fonts/layout.ttf").read_bytes()) is None
+
+
 @pytest.mark.parametrize("em", [11, 13, 16])
 def test_smoothed_text_keeps_the_widths_of_text_that_is_not(em):
     face = FontFace.bundled_sans()
@@ -102,14 +143,17 @@ def test_fonts_choose_the_sizes_that_are_smoothed_in_gray():
             assert (glyph.pixels == unsmoothed.pixels) == (9 <= em <= 17)
 
 
-def test_clear_type_cells_reach_a_pixel_further():
-    """Text in the colour of its background leaves just the cell."""
+@pytest.mark.parametrize("escapement", [0, 900, 1800, 2700])
+def test_clear_type_cells_are_wider_on_both_sides(escapement):
+    """Text in the colour of its background leaves just the cell. It grows sideways whichever way the text runs."""
     cells = []
     for quality in (3, 5):
-        dc = RasterContext(80, 40, fonts=FontCollection([FontFace.bundled_sans()]))
-        dc.select_object(dc.create_font(Font(height=-16, quality=quality, face_name=b"Liberation Sans")))
+        dc = RasterContext(80, 80, fonts=FontCollection([FontFace.bundled_sans()]))
+        dc.select_object(
+            dc.create_font(Font(height=-16, quality=quality, escapement=escapement, face_name=b"Liberation Sans"))
+        )
         dc.set_background_color(0)
-        dc.text_out(10, 5, b"Hm")
+        dc.text_out(40, 40, b"Hm")
         cells.append(ImageChops.invert(dc.image.convert("L")).getbbox())
     (left, top, right, bottom), clear_type = cells
     assert clear_type == (left - 1, top, right + 1, bottom)

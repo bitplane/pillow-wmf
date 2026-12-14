@@ -37,6 +37,12 @@ test characters and their ANSI byte interpretations, distinguishing direct GDI
 encoding from WMF's charset normalization without system font substitution.
 The byte generator is [`scripts/utf8_cases.py`](../../scripts/utf8_cases.py).
 
+`state.ttf` (family "Pillow WMF State") has boxes of original geometry, dedicated
+to the public domain under CC0 1.0, and instructions that lengthen advances by what
+the rasterizer tells them: whether glyphs are stretched or rotated, the pixels per em
+and its version. It makes these visible in the width of text. The generator is
+[`scripts/state_font.py`](../../scripts/state_font.py).
+
 `charsets.ttf` (family "Pillow WMF Charsets") and `legacy.ttf` ("Pillow WMF
 Legacy") reuse the CC0 geometry too. The first covers the Greek and Cyrillic
 code pages but not Windows-1252; the second has a version 0 OS/2 table, which

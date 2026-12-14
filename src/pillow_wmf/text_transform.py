@@ -850,6 +850,9 @@ def opaque_area(
                 else (cy - ((right + 15) >> 4), cy - (left >> 4))
             )
             y1 += 1
+        if drawn and font.quality not in (3, 4):
+            # ClearType cells are a pixel wider on both sides.
+            x0, x1 = x0 - 1, x1 + 1
         return ((x0 * 16, y0 * 16), (x1 * 16, y0 * 16), (x1 * 16, y1 * 16), (x0 * 16, y1 * 16))
     ax, ay = _round_product(left, bx), _round_product(left, by)
     cx, cy = _round_product(right, bx), _round_product(right, by)
