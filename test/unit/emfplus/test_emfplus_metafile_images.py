@@ -9,7 +9,7 @@ from pillow_wmf.binary import Limits, ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, metafile_images, play, play_wmf
 from pillow_wmf.emfplus.brushes import HatchBrush
-from pillow_wmf.emfplus.constants import MetafileType, UnitType
+from pillow_wmf.emfplus.constants import MetafileType, PixelOffsetMode, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillEllipse, FillRects
 from pillow_wmf.emfplus.images import MetafileImage
 from pillow_wmf.emfplus.validation import NO_OBJECT
@@ -171,6 +171,43 @@ def test_the_clip_of_a_metafile_ends_with_it():
     )
     image, _ = drawn(writer.metafile(**frame(SIZE), device=DEVICE))
     assert box(image, RED) == (2, 2, 11, 11)
+
+
+def test_metafiles_follow_the_coordinates():
+    expected, _ = drawn(holding(image_of(plain()), (4.0, 8.0, 20.0, 16.0)))
+    for before in (
+        (fixed.SetWorldTransform((2.0, 0.0, 0.0, 2.0, 0.0, 0.0)),),
+        (fixed.SetPageTransform(unit=UnitType.PIXEL, scale=2.0),),
+        (fixed.BeginContainer((0.0, 0.0, 2.0, 2.0), (0.0, 0.0, 1.0, 1.0), 3, unit=UnitType.PIXEL),),
+    ):
+        image, omissions = drawn(holding(image_of(plain()), (2.0, 4.0, 10.0, 8.0), before=before))
+        assert not omissions and image.tobytes() == expected.tobytes()
+
+
+def test_a_half_pixel_moves_a_metafile_once():
+    half = fixed.SetPixelOffsetMode(mode=PixelOffsetMode.HALF)
+    inner = image_of(plus(*CURVES, get_dc=square(8, 8, 15, 15)))
+    images = [
+        drawn(holding(inner, (4.0, 8.0, 20.0, 16.0), before=before))[0].tobytes()
+        for before in (
+            (fixed.TranslateWorldTransform(-0.5, -0.5),),
+            (half,),
+            (half, fixed.BeginContainerNoParams(1)),
+            (),
+        )
+    ]
+    assert images[0] == images[1] == images[2] != images[3]
+
+
+def test_the_last_pixel_is_a_page_unit():
+    """The inner file's rectangle reaches its right edge, less a unit of the outer file's page."""
+    inner = image_of(plus(fill(0.0, 0.0, 15.0, 15.0)))
+    edges = []
+    for factor in (1.0, 4.0, 32.0):  # 32, 8 and 1 units. The last one keeps its size.
+        page = fixed.SetPageTransform(unit=UnitType.PIXEL, scale=factor)
+        image, _ = drawn(holding(inner, (0.0, 0.0, 32.0 / factor, 32.0 / factor), before=(page,)))
+        edges.append(box(image, RED)[2])
+    assert edges == [31, 28, 30]
 
 
 def test_state_stays_in_its_own_file():

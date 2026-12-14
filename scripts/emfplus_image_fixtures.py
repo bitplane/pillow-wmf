@@ -18,6 +18,7 @@ from PIL import Image
 
 from pillow_wmf.emf import Metafile, fixed
 from pillow_wmf.emfplus import Points, Writer
+from pillow_wmf.emfplus import fixed as state
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
 from pillow_wmf.emfplus.constants import MetafileType, PixelFormat, PixelOffsetMode, UnitType, WrapMode
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillEllipse, FillRects
@@ -692,6 +693,66 @@ def metafiles():
     return sheet.finished()
 
 
+def coordinates():
+    """Bitmaps and metafiles under world transforms, page units, containers and half-pixel offsets."""
+    sheet = Sheet()
+    add, whole = sheet.writer.add, (0, 0, *NESTED)
+    small = sheet.define(argb(5, 4))
+    plain = sheet.define(embedded(plain_emf()))
+    mixed = sheet.define(embedded(plus_emf(mixed=True)))
+    wmf_file = sheet.define(embedded(placeable_wmf((10, 10, 140, 120))))
+    half = SetPixelOffsetMode(mode=PixelOffsetMode.HALF)
+    units = state.SetPageTransform(unit=UnitType.MILLIMETER, scale=1.0)
+    pixels = state.SetPageTransform(unit=UnitType.PIXEL, scale=1.0)
+    # Each has a cell of 42 by 32 pixels, which the transforms after it are relative to.
+    drawings = (
+        # A metafile moves by the half pixel, scaled or not, and so do the edges of its clip.
+        ((state.ScaleWorldTransform(0.8, 0.7),), mixed, whole, (1, 1, 48, 40)),
+        ((half, state.ScaleWorldTransform(0.8, 0.7)), mixed, whole, (1, 1, 48, 40)),
+        ((half,), wmf_file, (10, 10, 130, 110), (1, 1, 40, 30)),
+        # The pixel that is taken off is a unit of the page here.
+        ((units,), mixed, whole, (0.3, 0.3, 10, 7.5)),
+        # A destination that is not larger than one unit keeps its size.
+        ((state.SetPageTransform(unit=UnitType.PIXEL, scale=30.0),), mixed, whole, (0, 0, 1, 1)),
+        # The offset outside of a container reaches a metafile in it once.
+        (
+            (half, state.BeginContainer((1, 1, 40, 30), (0, 0, 80, 60), 1, unit=UnitType.PIXEL)),
+            plain,
+            whole,
+            (2, 2, 76, 56),
+        ),
+        ((half, state.BeginContainerNoParams(1)), small, (0, 0, 5, 4), (1, 1, 40, 30)),
+        ((state.BeginContainerNoParams(1), half), small, (0, 0, 5, 4), (1, 1, 40, 30)),
+        ((units, half, SetInterpolationMode(mode=Mode.HIGH_QUALITY_BICUBIC)), small, (0, 0, 5, 4), (0.3, 0.3, 10, 7.5)),
+        ((half, state.RotateWorldTransform(12.0)), small, (0, 0, 5, 4), (6, 1, 30, 20)),
+        (
+            (SetInterpolationMode(mode=Mode.HIGH_QUALITY_BICUBIC), half, state.RotateWorldTransform(12.0)),
+            small,
+            (0, 0, 5, 4),
+            (6, 1, 30, 20),
+        ),
+        # A container in a container, with part of a metafile in inches of its own.
+        (
+            (
+                state.BeginContainer((1, 1, 40, 30), (0, 0, 20, 15), 1, unit=UnitType.PIXEL),
+                state.TranslateWorldTransform(2.0, 1.5),
+                state.BeginContainerNoParams(2),
+                state.ScaleWorldTransform(0.5, 0.5),
+            ),
+            mixed,
+            (4, 4, 40, 32),
+            (0, 0, 34, 25),
+        ),
+    )
+    for index, (records, image, source, destination) in enumerate(drawings):
+        add(state.Save(9), pixels, state.TranslateWorldTransform(index % 3 * 43.0, index // 3 * 32.0))
+        # The place of the cell is that of a container, so that page units do not scale it.
+        add(state.BeginContainerNoParams(8), *records)
+        sheet.image(image, source, destination)
+        add(state.EndContainer(8), state.Restore(9))
+    return sheet.finished()
+
+
 def cases():
     yield "emfplus-images-formats", formats()
     yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
@@ -704,3 +765,4 @@ def cases():
     yield "emfplus-images-files", files()
     yield "emfplus-images-codecs", files_of_windows()
     yield "emfplus-images-metafiles", metafiles()
+    yield "emfplus-images-coordinates", coordinates()

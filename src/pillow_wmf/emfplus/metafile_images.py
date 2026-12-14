@@ -137,7 +137,7 @@ def place(area: Extent, matrix: Matrix, bounds: Extent, outer: Coordinates, clip
     if not drawn.matrix.simple or drawn.matrix.m11 < 0 or drawn.matrix.m22 < 0:
         return "turned or mirrored metafiles are not yet supported"
     clip = clip.set_rectangle(area, CombineMode.INTERSECT, drawn.matrix)
-    # The pixel is one of world units: GDI+ looks at neither the page nor the container for it.
+    # GDI+ takes the pixel off in page units: neither their size nor the container counts.
     inner = drawn.with_world(without_last_pixel(area, drawn.world)).contain_rectangle(area, area, UnitType.PIXEL)
     if bounds != area:
         # GDI plays the whole metafile, so that the part fills the destination.
