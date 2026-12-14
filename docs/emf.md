@@ -275,8 +275,11 @@ Text records play through the font collection's faces:
   Windows' mapper, to Wingdings (SYMBOL_CHARSET), MS PGothic (128), Gulim
   (129), Nirmala UI Semilight (130), SimSun (134), PMingLiU (136), Leelawadee
   UI (222) or otherwise the default face the request's pitch and family hints
-  name: Courier New for fixed pitch, or for FF_MODERN with the pitch left open,
-  Times New Roman for FF_ROMAN and Arial for the rest. A symbol face gives way
+  name: Courier New for fixed pitch, or for FF_MODERN with the pitch left open
+  (with any pitch outside the ANSI and DEFAULT charsets), Times New Roman for
+  FF_ROMAN and Arial for the rest. Fixed pitch takes MS Gothic, GulimChe,
+  NSimSun and MingLiU in the East Asian charsets. For other hints Windows may
+  weigh every installed face instead, which is not modelled. A symbol face gives way
   for any charset but DEFAULT, SYMBOL and UTF-8. For SYMBOL_CHARSET the hints
   can name Symbol or Webdings instead of Wingdings. A raster or vector face
   ruled out by the transform or an outline-only precision gives way by the same

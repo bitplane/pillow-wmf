@@ -23,7 +23,8 @@ its pitch and family byte:
 ``sized`` one at other heights and weights. ``refused`` requests controlled
 raster and vector faces of every family under what rules them out: the
 outline-only precisions, a rotating world transform or a charset they lack.
-``by=nothing`` shows that the face is otherwise realized.
+``by=nothing`` shows that the face is otherwise realized, and ``unloadable
+FACE`` names a controlled face that GDI does not load.
 
 Last, with default faces withdrawn from the session, what missing families
 and the withdrawn names realize:
@@ -237,8 +238,15 @@ def main():
         for name, data in stroke_modules().items():
             paths[name] = Path(directory) / f"{name}.fon"
             paths[name].write_bytes(data)
-        with private_fonts(paths.values()):
-            for name in paths:
+        loaded = []
+        for name, path in paths.items():
+            try:
+                with private_fonts([path]):
+                    loaded.append(name)
+            except OSError:
+                print(f"unloadable {name}")
+        with private_fonts([paths[name] for name in loaded]):
+            for name in loaded:
                 for reason, fields in TRIGGERS.items():
                     for hint in HINTS if reason in ("truetype-only", "rotation", "charset") else (0, 0x11, 0x22, 0x31):
                         print(

@@ -298,7 +298,7 @@ class SystemFontCollection(FontCollection):
 
     def _ranked(self, request):
         family = self._name(request).casefold()
-        category = hinted_category(request.pitch_and_family)
+        category = hinted_category(request.pitch_and_family, self._charset(request))
         # The inventory is a fixed snapshot, so each ordering is reusable.
         key = family, category, bool(request.italic), request.weight or 400
         if key not in self._rankings:

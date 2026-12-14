@@ -28,8 +28,9 @@ from .text_layout import paired_background as paired_background
 from .text_math import text_rotation as text_rotation
 from .wingdings import decode_wingdings
 
-# The faces Windows' mapper names for a charset whatever the family hints;
-# other charsets take default_face's. Undefined charsets realize ANSI.
+# The faces Windows' mapper names for a charset; FIXED_SUBSTITUTES' where the
+# hints ask for fixed pitch. Other charsets take default_face's. Undefined
+# charsets realize ANSI.
 NATIVE_SUBSTITUTES = {
     2: "Wingdings",
     128: "MS PGothic",
@@ -39,6 +40,7 @@ NATIVE_SUBSTITUTES = {
     136: "PMingLiU",
     222: "Leelawadee UI",
 }
+FIXED_SUBSTITUTES = {128: "MS Gothic", 129: "GulimChe", 134: "NSimSun", 136: "MingLiU"}
 DEFAULT_FACES = {"sans": "Arial", "serif": "Times New Roman", "mono": "Courier New"}
 # The order in which Windows' TrueType driver lists a face's charsets, after
 # the system's own; text in a charset the face lacks takes the list's first.
@@ -55,13 +57,14 @@ def symbol_substitute(pitch_and_family):
     return "Symbol" if hint == 0x10 else NATIVE_SUBSTITUTES[2]
 
 
-def hinted_category(pitch_and_family):
+def hinted_category(pitch_and_family, charset=0):
     """The kind of face a request's pitch and family hints ask Windows' mapper for.
 
-    FF_MODERN asks for fixed pitch only where the pitch is left open.
+    In the ANSI and DEFAULT charsets, FF_MODERN asks for fixed pitch only
+    where the pitch is left open.
     """
     pitch, family = pitch_and_family & 3, pitch_and_family & 0x70
-    if pitch == 1 or not pitch and family == 0x30:
+    if pitch == 1 or family == 0x30 and (not pitch or charset not in (0, 1)):
         return "mono"
     return "serif" if family == 0x10 else "sans"
 
@@ -70,11 +73,16 @@ def default_face(charset, pitch_and_family):
     """The face Windows' mapper turns to when it cannot use the requested one.
 
     The choice depends on the request alone: its charset and its pitch and
-    family hints. The refused face's own family plays no part.
+    family hints. The refused face's own family plays no part. For FF_SCRIPT,
+    FF_DECORATIVE and, in the East Asian, Johab and Thai charsets, FF_ROMAN,
+    Windows may instead weigh every installed face; that choice is the host's.
     """
     if charset == 2:
         return symbol_substitute(pitch_and_family)
-    return NATIVE_SUBSTITUTES.get(charset) or DEFAULT_FACES[hinted_category(pitch_and_family)]
+    if charset in NATIVE_SUBSTITUTES:
+        fixed = hinted_category(pitch_and_family) == "mono"
+        return (FIXED_SUBSTITUTES if fixed else {}).get(charset, NATIVE_SUBSTITUTES[charset])
+    return DEFAULT_FACES[hinted_category(pitch_and_family, charset)]
 
 
 def keeps_family(requested, installed, *, first=False):

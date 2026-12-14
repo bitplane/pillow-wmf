@@ -11,7 +11,7 @@ import pytest
 from PIL import Image
 
 from pillow_wmf import Font, FontCollection, FontFace, Recorder, SystemFontCollection, UnsupportedOperation, render
-from pillow_wmf.text import STOCK_FONTS
+from pillow_wmf.text import STOCK_FONTS, default_face
 
 SIZE = (160, 48)
 
@@ -183,3 +183,27 @@ def test_comparison_never_counts_a_substituted_font_as_exact(tmp_path, load_scri
     # Without supplied fonts the host's are not consulted.
     with pytest.raises(UnsupportedOperation):
         script["compare_reference"](source, reference)
+
+
+# Windows' selections for a missing family.
+@pytest.mark.parametrize(
+    ("charsets", "hint", "expected"),
+    [
+        ((0, 1), 0x22, "Arial"),
+        ((0, 1), 0x32, "Arial"),
+        ((0, 1, 77, 161, 204, 238, 255), 0x30, "Courier New"),
+        ((77, 161, 162, 163, 177, 178, 186, 204, 238, 255), 0x32, "Courier New"),
+        ((0, 1, 77, 161, 204, 238, 255), 0x11, "Courier New"),
+        ((0, 1, 77, 161, 204, 238, 255), 0x12, "Times New Roman"),
+        ((128,), 0x31, "MS Gothic"),
+        ((128,), 0x32, "MS PGothic"),
+        ((129,), 0x30, "GulimChe"),
+        ((134,), 0x01, "NSimSun"),
+        ((136,), 0x21, "MingLiU"),
+        ((136,), 0x22, "PMingLiU"),
+        ((2,), 0x22, "Wingdings"),
+    ],
+)
+def test_default_faces_are_those_windows_selects(charsets, hint, expected):
+    for charset in charsets:
+        assert default_face(charset, hint) == expected
