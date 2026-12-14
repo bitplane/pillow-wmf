@@ -58,10 +58,14 @@ Of the EMF+ records that draw, `Clear`, `FillRegion` and those of
 [shapes](#shapes) and [images](#images) do so yet. These are omissions with a
 reason instead, if something is drawn with them:
 
+[shapes](#shapes) and [images](#images) and [`DrawDriverString`](#text) do so
+yet. These are omissions with a reason instead, if something is drawn with them:
+
 - any brush but a solid one, also that of a pen, and custom line caps;
 - `SourceCopy`, a `Clear` with a translucent colour, and with gamma correction
   translucent colours, any anti-aliasing and images;
-- an image effect, and a turned or mirrored metafile.
+- an image effect, and a turned or mirrored metafile;
+- a font that the collection cannot supply or replace.
 
 A record that needs two of them, such as `StrokeFillPath`, is drawn whole or
 not at all. So is a metafile that an image record plays. WMF files, which have
@@ -211,11 +215,10 @@ error, as in GDI+.
 | `display_recorder` | `DisplayRecorder`, the recording DC for the conversion |
 | `table` | `ObjectTable`, the objects that records name |
 | `aliased` | The pixels of [shapes](#shapes), which `Graphics.paint` colours |
-| `driver_strings`, `glyphs` | The pixels of [text](#text), which `Graphics.paint_text` colours |
-
 | `image_records` | `ImagePainter`, which draws [image](#images) records with `Graphics.blend` |
 | `metafile_images` | Where a metafile in an image record plays, and the limits on nesting |
 | `dib_scaling` | The bitmaps of GDI records that GDI+ scales |
+| `driver_strings`, `glyphs` | The pixels of [text](#text), which `Graphics.paint_text` colours |
 
 `play` takes the target rectangle in pixels as `rect`, for a metafile within a
 picture. It must not be turned or mirrored: GDI+ then draws the GDI records
@@ -981,6 +984,7 @@ samples.
 Work follows the visible glyphs and pixels. Glyphs outside the clip are not
 realized, and masks are kept up to a limit for the sizes used last.
 
+
 ## Images
 
 `emfplus.image_drawing.draw_image` draws a bitmap as GDI+'s `DrawImage` and
@@ -1154,6 +1158,104 @@ checked before it is decoded. Drawing raises `ResourceLimitError` only for an
 image that step 2 would scale to rows of over a million pixels outside the
 range of GDI+'s fixed-point filter, because those have to be followed from
 their start.
+
+## Text
+
+`DrawDriverString` places glyphs one by one. `DrawString`, which lays text out
+itself, is an omission.
+
+```python
+from pillow_wmf import SystemFontCollection
+from pillow_wmf.emfplus.driver_strings import TextEngine, TextMode
+
+engine = TextEngine(SystemFontCollection())
+layers = engine.layers(record, font, 0xFF000000, stage, TextMode(hint=4))
+graphics.paint_text(layers)
+```
+
+`stage` gives the transform in force, the clip box and the resolution. Each
+layer has runs of pixels in one colour, so that a clip can still cut them.
+
+Layout, sizes, advances and the choice of faces follow GDI+. So do the pixels
+of unsmoothed text in a font without instructions. Those of a font with
+instructions come from FreeType, and smoothed edges only have to look right:
+neither is compared pixel by pixel.
+
+### Fonts
+
+Fonts come from the `fonts` of `Graphics`, as for GDI text, and a
+`SystemFontCollection` reports substitutes in the same way. Other than for GDI
+text:
+
+- GDI+ uses outline fonts only, and takes "Microsoft Sans Serif", "Arial" or
+  "Tahoma" for any family that is not installed. A `FontCollection` does that if
+  it has one of them, and refuses the text otherwise.
+- A character that the face lacks is its glyph 0; no other font is linked. Each
+  UTF-16 code unit is looked up by itself. Glyph index 0xFFFF is no glyph.
+- A face is bold from a weight above 500. Other faces are emboldened for bold
+  text: each glyph repeats its pixels once along the baseline up to 50 pixels
+  per em, and has a wider outline above that or with unequal axes.
+- GDI+ draws no text in an underlined or struck out font, nor without a font
+  size or with an em below about a fourteenth of a pixel. None of this is an
+  omission.
+
+### Size and position
+
+- The em size is in world units for the units world, display and pixel. A
+  physical unit is converted with the horizontal resolution of the file, divided
+  by the pixels of a page unit.
+- The record's matrix applies to the glyphs and their advances, before the
+  transform in force. It does not affect the positions, and its translation has
+  no effect at all.
+- `REALIZED_ADVANCE` uses the first position alone. The others follow from the
+  advances of the font, which the hints with grid fitting round to whole pixels,
+  in whole font units again. Simulated bold adds a pixel then, and a fiftieth of
+  the em otherwise.
+- The whole pixels come from the font's `hdmx` table if it has the size. Otherwise
+  the advance is scaled, with the pixels per unit cut to a 65536th, so that exact
+  halves are rounded down. Only for a font whose `head` flags say that
+  instructions change advances is the glyph itself measured, below the size in
+  its `LTSH` table.
+- `VERTICAL` turns the glyphs clockwise, and moves them by half the difference of
+  the font's ascent and descent, so that they are centred. Characters of East
+  Asian scripts stay upright in such text; they are an omission. With glyph
+  indices everything is turned.
+- A glyph begins at the pixel nearest to its position, a half one to the right
+  and down. Smoothed text has four positions in a pixel on both axes, and
+  ClearType six across.
+
+### Rendering hints
+
+| `SetTextRenderingHint` | Smoothing | Advances |
+| --- | --- | --- |
+| 0, system default | As 5, the default of Windows | Rounded |
+| 1, single bit, grid fit, and undefined values | None | Rounded |
+| 2, single bit | None | The font's own |
+| 3, anti-alias, grid fit | 16 samples, unless the font's `gasp` table says otherwise for the em size. Without the table, 9 to 17 units are not smoothed if the face is not bold | Rounded |
+| 4, anti-alias | 16 samples | The font's own |
+| 5, ClearType | 6 samples across for each channel, a third of a pixel apart | Rounded |
+
+Every hint but 2 fits glyphs to the grid if the device axes stay axes. The em
+is then rounded to whole pixels, if both axes have the same scale. A font can ask
+for whole pixels in its `head` flags: then hint 2 rounds in the same way, and
+grid fitting also rounds unequal axes, each by itself. An em of less than two
+pixels is enlarged to two.
+
+`SetTextContrast` sets a contrast *c* from 0 to 12, 4 by default. A higher value
+has no effect. Gray text has the coverage 1 - (1 - coverage)^(1 / (1 + *c* / 10)),
+for dark and light text alike. ClearType instead raises the values of the colour
+and the picture to the power of 1 + *c* / 10, mixes them by coverage and alpha,
+and takes the root of the result. A translucent colour is therefore lighter or
+darker than elsewhere, also inside a glyph. The contrast that Windows has for GDI
+plays no part. The glyphs of one record blend once where they overlap.
+
+A font has no bitmaps once the box around all its glyphs is larger than 800
+pixels, 200 with gray smoothing, or 100 in height with ClearType. Its glyphs are
+then filled as one path. Only the hints 3 and 4 anti-alias that, with 8 by 4
+samples.
+
+Work follows the visible glyphs and pixels. Glyphs outside the clip are not
+realized, and masks are kept up to a limit for the sizes used last.
 
 ## Native references
 
