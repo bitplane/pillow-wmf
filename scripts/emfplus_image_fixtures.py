@@ -324,27 +324,39 @@ def png_row(kind, depth, y, columns=range(WIDTH)):
     return (number << size * 8 - len(values) * depth).to_bytes(size, "big")
 
 
-def png(kind, depth, *, before=(), interlaced=False, cut=0):
+def png(kind, depth, *, before=(), interlaced=False, cut=0, filtered=False, short=0):
+    """``cut`` ends the file early, and ``short`` the rows in it. ``filtered`` declares every filter in turn."""
     passes = [(0, 0, 1, 1)]
     if interlaced:
         passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
     lines = []
     for left, top, across, down in passes:
         if columns := range(left, WIDTH, across):
-            lines += [b"\0" + png_row(kind, depth, y, columns) for y in range(top, HEIGHT, down)]
+            lines += [bytes((y % 5 * filtered,)) + png_row(kind, depth, y, columns) for y in range(top, HEIGHT, down)]
     header = struct.pack(">IIBBBBB", WIDTH, HEIGHT, depth, kind, 0, 0, interlaced)
     chunks = [(b"IHDR", header), *before]
     if kind == 3:
         chunks.insert(
             len(chunks) - sum(name == b"tRNS" for name, _ in before), (b"PLTE", bytes(sum(COLORS[: 1 << depth], ())))
         )
-    data = b"\x89PNG\r\n\x1a\n" + b"".join(chunk(*item) for item in (*chunks, (b"IDAT", stored(b"".join(lines)))))
+    rows = b"".join(lines)
+    chunks.append((b"IDAT", stored(rows[: len(rows) - short])))
+    data = b"\x89PNG\r\n\x1a\n" + b"".join(chunk(*item) for item in chunks)
     return data[:-cut] if cut else data + chunk(b"IEND", b"")
 
 
-def gif(*, transparent=None, frame=(0, 0, WIDTH, HEIGHT), frames=1):
-    """Codes of nine bits, and a clear code often enough that they never grow."""
-    data = b"GIF89a" + struct.pack("<HHBBB", WIDTH, HEIGHT, 0xF7, 0, 0) + bytes(sum(COLORS, ()))
+def grey_ramp():
+    """1024 greys of 16 bits in 32 by 32 pixels."""
+    levels = [index * 65535 // 1023 for index in range(1024)]
+    rows = b"".join(b"\0" + struct.pack(">32H", *levels[at : at + 32]) for at in range(0, 1024, 32))
+    header = struct.pack(">IIBBBBB", 32, 32, 16, 0, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", stored(rows)) + chunk(b"IEND", b"")
+
+
+def gif(*, transparent=None, frame=(0, 0, WIDTH, HEIGHT), frames=1, background=0, shared=True, own=False):
+    """Codes of nine bits, and a clear code often enough that they never grow. ``own`` gives frames a palette."""
+    data = b"GIF89a" + struct.pack("<HHBBB", WIDTH, HEIGHT, 0xF7 if shared else 0x70, background, 0)
+    data += bytes(sum(COLORS, ())) if shared else b""
     left, top, width, height = frame
     for shift in range(frames):
         if transparent is not None or frames > 1:
@@ -361,7 +373,8 @@ def gif(*, transparent=None, frame=(0, 0, WIDTH, HEIGHT), frames=1):
         blocks = b"".join(
             bytes((len(codes[at : at + 255]),)) + codes[at : at + 255] for at in range(0, len(codes), 255)
         )
-        data += b"\x2c" + struct.pack("<HHHHB", left, top, width, height, 0) + b"\x08" + blocks + b"\0"
+        data += b"\x2c" + struct.pack("<HHHHB", left, top, width, height, 0x87 if own else 0)
+        data += (bytes(sum(COLORS[::-1], ())) if own else b"") + b"\x08" + blocks + b"\0"
     return data + b"\x3b"
 
 
@@ -373,7 +386,7 @@ def bmp(bits, *, flipped=False, masks=None, alpha=False):
         else:
             pixels = [sample(x, y, WIDTH, HEIGHT) for x in range(WIDTH)]
             if bits == 16:
-                shift = 1 if masks else 0
+                shift = 1 if masks and masks[0] > 0x7C00 else 0
                 row = b"".join(
                     struct.pack("<H", r >> 3 << 10 + shift | g >> 3 << 5 + shift | b >> 3) for b, g, r, _ in pixels
                 )
@@ -401,21 +414,22 @@ def bmp(bits, *, flipped=False, masks=None, alpha=False):
     return b"BM" + struct.pack("<IHHI", offset + len(pixels), 0, 0, offset) + info + extra + palette + pixels
 
 
-def tiff(kind, depth, photometric, extra=(), *, deflated=False):
+def tiff(kind, depth, photometric, extra=(), *, deflated=False, jpeg=None):
     """One strip, not really compressed. ``kind`` is a colour type of PNG, whose samples are the same."""
-    pixels = b"".join(png_row(kind, depth, y) for y in range(HEIGHT))
+    pixels = jpeg or b"".join(png_row(kind, depth, y) for y in range(HEIGHT))
+    width, height = (24, 20) if jpeg else (WIDTH, HEIGHT)
     if deflated:
         pixels = stored(pixels)
     samples = {0: 1, 2: 3, 3: 1, 6: 4}[kind]
     entries = [
-        (256, 3, [WIDTH]),
-        (257, 3, [HEIGHT]),
+        (256, 3, [width]),
+        (257, 3, [height]),
         (258, 3, [depth] * samples),
-        (259, 3, [8 if deflated else 1]),
+        (259, 3, [7 if jpeg else 8 if deflated else 1]),
         (262, 3, [photometric]),
         (273, 4, [8]),
         (277, 3, [samples]),
-        (278, 3, [HEIGHT]),
+        (278, 3, [height]),
         (279, 4, [len(pixels)]),
     ]
     if kind == 3:
@@ -521,6 +535,46 @@ def bmp_runs():
     return bytes(header) + plain[54 : 54 + 1024] + pixels
 
 
+def bmp_gaps(bits, *, flipped=False):
+    """Runs with steps, with pixels left out, and beyond the end of a row."""
+    wide = bytes((0, 5, 0x12, 0x34, 0x50, 0)) if bits == 4 else bytes((0, 5, 1, 2, 3, 4, 5, 0))
+    lines = (
+        bytes((5, 0x3A, 0, 0)),
+        bytes((0, 2, 2, 1)) + wide + bytes((9, 0x7C, 2, 0x21, 0, 0)),
+        wide + wide + wide + bytes((0, 0)),
+        bytes((11, 0x9E, 0, 0, 3, 0x66, 0, 2, 4, 2, 3, 0x5B, 0, 1)),
+    )
+    plain, pixels = bmp(bits, flipped=flipped), b"".join(lines)
+    header = bytearray(plain[:54])
+    header[30:34], header[34:38] = struct.pack("<I", 1 if bits == 8 else 2), struct.pack("<I", len(pixels))
+    return bytes(header) + plain[54 : 54 + (4 << bits)] + pixels
+
+
+def jpeg_marker(data, marker):
+    """Where the content of a segment begins."""
+    return data.index(bytes((0xFF, marker))) + 4
+
+
+def jpeg_sampled(name, samples, height):
+    """A file with other sampling, and as many blocks for each pixel of chroma, which turns the picture to tiles."""
+    data = bytearray(LOSSY_FILES[name])
+    frame = jpeg_marker(data, 0xC0)
+    data[frame + 1 : frame + 3], data[frame + 7] = struct.pack(">H", height), samples
+    return bytes(data)
+
+
+def jpeg_rgb(*, named):
+    """Colours that are not converted, because of the components' names or of Adobe's marker. No JFIF marker."""
+    data = LOSSY_FILES["jpeg-444"]
+    start = jpeg_marker(data, 0xE0) - 4
+    data = bytearray(data[:start] + data[start + 2 + int.from_bytes(data[start + 2 : start + 4]) :])
+    if not named:
+        return bytes(data[:2] + b"\xff\xee\x00\x0eAdobe\x00\x64\0\0\0\0\0" + data[2:])
+    frame, scan = jpeg_marker(data, 0xC0) + 6, jpeg_marker(data, 0xDA) + 1
+    data[frame : frame + 9 : 3] = data[scan : scan + 6 : 2] = b"RGB"
+    return bytes(data)
+
+
 def codecs():
     """Files whose pixels depend on choices of Windows' decoders, as (name, file)."""
     photo, odd = photograph(96, 80), photograph(45, 37)
@@ -551,6 +605,7 @@ def codecs():
     yield "tiff-grey-4", tiff(0, 4, 1)
     for compression in ("tiff_lzw", "tiff_adobe_deflate", "packbits", "jpeg"):
         yield f"tiff-{compression.removeprefix('tiff_')}", saved(photo, "TIFF", compression=compression)
+    yield from DECODER_FILES.items()
     yield "tiff-cmyk", saved(photo.convert("CMYK"), "TIFF")
 
 
@@ -601,6 +656,57 @@ def files_of_windows():
     sheet.mode(Mode.HIGH_QUALITY_BICUBIC)
     for x, name in ((1, "jpeg-420"), (64, "jpeg-422")):
         sheet.image(sheet.define(Bitmap.from_file(LOSSY_FILES[name])), (0, 0, 24, 20), (x, 68, 62, 58))
+    return sheet.finished()
+
+
+PART = (3, 2, 6, 4)
+TRANSPARENT_GREY = [(b"tRNS", struct.pack(">H", 36 * 257 ^ 36 * 11 % 256))]  # The second pixel of the second row.
+DECODER_FILES = {
+    "jpeg-440": jpeg_sampled("jpeg-422", 0x12, 20),
+    "jpeg-411": jpeg_sampled("jpeg-420", 0x41, 32),
+    "jpeg-adobe-rgb": jpeg_rgb(named=False),
+    "jpeg-named-rgb": jpeg_rgb(named=True),
+    "tiff-ycbcr-jpeg": tiff(2, 8, 6, [(530, 3, [2, 2])], jpeg=LOSSY_FILES["jpeg-420"]),
+    "png-grey-ramp": grey_ramp(),
+    "png-grey-16-transparent": png(0, 16, before=TRANSPARENT_GREY),
+    "png-filtered": png(2, 8, filtered=True),
+    "png-cut-rgba": png(6, 8, cut=100),
+    "png-cut-rgb": png(2, 8, cut=70, filtered=True),
+    "png-cut-grey": png(0, 8, cut=30),
+    "png-cut-palette": png(3, 4, cut=20),
+    "png-short": png(2, 8, short=50, filtered=True),
+    "gif-small": gif(frame=PART),
+    "gif-small-transparent": gif(frame=PART, transparent=6),
+    "gif-small-black": gif(frame=PART, transparent=0),
+    "gif-small-own": gif(frame=PART, own=True, background=9),
+    "gif-small-only-own": gif(frame=PART, own=True, shared=False),
+    "gif-over": gif(frame=(5, 4, 9, 7), background=77),
+    "gif-small-frames": gif(frame=PART, frames=2, background=77),
+    "gif-small-frames-transparent": gif(frame=PART, frames=2, transparent=6),
+    "gif-over-frames": gif(frame=(5, 4, 9, 7), frames=2, background=77),
+    "bmp-555-masks": bmp(16, masks=(0x7C00, 0x03E0, 0x001F)),
+    "bmp-rle-gaps": bmp_gaps(8),
+    "bmp-rle-4": bmp_gaps(4),
+    "bmp-rle-flipped": bmp_gaps(8, flipped=True),
+    "tiff-ycbcr": tiff(2, 8, 6),  # Windows does not open it.
+}
+
+
+def decoders():
+    """Files where Windows' decoders differ from others, or where it is easy to think that they might."""
+    sheet = Sheet()
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+    large = {"jpeg-411": (24, 32), "png-grey-ramp": (32, 32)}
+    x = small = 0
+    for name, data in DECODER_FILES.items():
+        width, height = large.get(name, (24, 20) if "jpeg" in name else (WIDTH, HEIGHT))
+        if width == WIDTH:
+            place = small % 8 * 16 + 1, small // 8 * 17 + 69
+            small += 1
+        else:
+            place = x % 125 + 1, x // 125 * 34 + 1
+            x += 25
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, width, height), (*place, width, height))
     return sheet.finished()
 
 
@@ -890,6 +996,7 @@ def cases():
     yield "emfplus-images-reductions", reductions()
     yield "emfplus-images-files", files()
     yield "emfplus-images-codecs", files_of_windows()
+    yield "emfplus-images-decoders", decoders()
     yield "emfplus-images-metafiles", metafiles()
     yield "emfplus-images-coordinates", coordinates()
     yield "emfplus-images-clips", clips()
