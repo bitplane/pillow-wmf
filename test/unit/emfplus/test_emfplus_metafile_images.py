@@ -402,8 +402,8 @@ def test_the_work_of_all_metafiles_is_limited():
         drawn(metafile, limits=Limits(max_records=500))
     with pytest.raises(ResourceLimitError, match="exceed its limit"):
         drawn(metafile, limits=Limits(max_bytes=100_000))
-    with pytest.raises(ResourceLimitError, match="Painted"):
-        play(metafile, Graphics(SIZE, SIZE, max_painted_pixels=32 * 32 * 4))
+    with pytest.raises(ResourceLimitError, match="Bitmap work"):
+        play(metafile, Graphics(SIZE, SIZE, max_bitmap_pixels=SIZE * SIZE))
 
 
 def test_wmf_objects_hold_the_file_without_its_header():

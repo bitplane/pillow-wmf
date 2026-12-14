@@ -6,7 +6,6 @@ things about them. A WMF without placeable bounds becomes an EMF first; see
 ``wmf_picture``.
 """
 
-import math
 import struct
 from dataclasses import fields, replace
 
@@ -112,6 +111,8 @@ class WmfRecords(Playback):
     resolve_palette = GdiRecords.resolve_palette
     _draw_dib = GdiRecords._draw_dib
     _scale_dib = GdiRecords._scale_dib
+    _shown = GdiRecords._shown
+    _device_extent = GdiRecords._device_extent
     _stretch_dib = GdiRecords._stretch_dib
 
     def invoke(self, index, kind, name, arguments):
@@ -306,15 +307,8 @@ class WmfRecords(Playback):
         self.invoke(index, record.kind, "restore_dc", {"saved_dc": -1})
         return more
 
-    def _device_extent(self, record) -> tuple[int, int] | None:
-        """The lengths of a transfer's top and left edge, in whole pixels; None if GDI cannot map them."""
-        width, height = abs(record.width), abs(record.height)
-        corners = (record.x, record.y), (record.x + width, record.y), (record.x, record.y + height)
-        try:
-            origin, *ends = (self.backend.mapping.point(*corner) for corner in corners)
-        except (ArithmeticError, ValueError):
-            return None
-        return tuple(_round(single(math.dist(origin, end))) for end in ends)
+    def _device_points(self, *points) -> list[tuple[int, int]]:
+        return [self.backend.mapping.point(*point) for point in points]
 
 
 # What GDI+ does with a record before GDI sees it. A handler returns the record

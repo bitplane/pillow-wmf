@@ -96,7 +96,6 @@ class MetafileBitmap:
 
     def draw(self, graphics: Graphics, context: RasterContext, state: "State") -> None:
         """Draw what the context holds, and clear it. The transform is that of the metafile's beginning."""
-        graphics.charge_context(self.size)
         width, height = self.size
         pixels = _Pixels(width, height, graphics.taken(context))
         mode = state.interpolation

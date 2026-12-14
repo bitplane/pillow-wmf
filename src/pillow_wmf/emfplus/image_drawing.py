@@ -114,6 +114,7 @@ def draw_image(
     attributes: ImageAttributes | None = None,
     clip: Clip | None = None,
     effect: Effect | None = None,
+    shown: Box | None = None,
 ) -> None:
     """Draw part of an image into a rectangle, or into the parallelogram of three points.
 
@@ -123,6 +124,8 @@ def draw_image(
     pixel offset modes HALF and HIGH_QUALITY, the translation by -0.5 device
     pixels that GDI+ adds. ``interpolation`` is the mode as the record has it.
     ``effect`` is one with valid parameters, for an image with straight rows.
+    ``shown`` is for a caller that needs only these pixels of the target. The
+    others are not drawn, but unlike a clip this does not affect the filters.
     """
     area, matrix = placement(source, destination, unit, image.dpi)
     clip = clip if clip is not None else Area((0, 0, target.width, target.height))
@@ -139,7 +142,12 @@ def draw_image(
     if drawing is not None:
         for y, left, right in drawing.rows(clip.box):
             for begin, end in clip.runs(y, left, right):
-                target.blend(begin, y, drawing.sampler.span(y, begin, end))
+                if shown is None:
+                    target.blend(begin, y, drawing.sampler.span(y, begin, end))
+                    continue
+                first, last = max(begin, shown[0]), min(end, shown[2])
+                if first < last and shown[1] <= y < shown[3]:
+                    target.blend(first, y, drawing.sampler.part(y, begin, end, first, last))
 
 
 def placement(

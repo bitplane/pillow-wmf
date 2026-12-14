@@ -6,13 +6,14 @@ from functools import partial
 from PIL import Image, ImageChops
 
 from ..bitmap import DEFAULT_MAX_BITMAP_PIXELS
-from ..geometry import DEFAULT_MAX_GEOMETRY_POINTS, GeometryBudget, charge_painting
-from ..limits import BITMAP_WORK_FACTOR, DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS, FILTERED_PAINT
+from ..geometry import DEFAULT_MAX_GEOMETRY_POINTS, GeometryBudget, charge_bitmap_work, charge_painting
+from ..limits import BITMAP_WORK_FACTOR, CANVAS_WORK, DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
 from ..raster import RasterContext
 from ..surface import Surface
 from ..text import FontCollection
 from .aliased import Drawn
 from .antialias import WHOLE_PIXELS, Grid
+from .areas import Box
 from .blending import SAMPLES, blend_run, covered, mixed_channel, paint, paint_channels, premultiplied
 from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing, divide_255
 from .driver_strings import ClearTypeRun, Layer, TextEngine
@@ -22,8 +23,12 @@ from .inks import paint as paint_ink
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
 # still has this colour for one that GDI has not drawn.
 UNTOUCHED = (0x0D, 0x0B, 0x0C)
-# Pixels of a bitmap for GDI that cost as much as one that is painted.
-CONTEXT_PIXELS = 16
+# The work of playing a metafile within the picture before any of its records, of
+# copying once what GDI has drawn, and of blending a run of pixels, and how many
+# pixels of the whole bitmap add a unit to the first two.
+METAFILE_WORK, COPY_WORK, RUN_WORK, WHOLE_PIXELS_PER_UNIT = 90_000, 3000, 500, 4
+# The work of a pixel that cannot be blended along with its neighbours.
+MIXED_PIXEL_WORK = 130
 
 
 class Graphics:
@@ -58,10 +63,10 @@ class Graphics:
         self.fonts = fonts if fonts is not None else FontCollection()
         self.text = TextEngine(self.fonts)
         self.max_bitmap_pixels = max_bitmap_pixels
-        self.geometry = GeometryBudget(
-            max_geometry_points, BITMAP_WORK_FACTOR * max_bitmap_pixels, painting=max_painted_pixels
-        )
-        self._gdi_geometry: GeometryBudget | None = None  # What all contexts for GDI share.
+        work = BITMAP_WORK_FACTOR * max_bitmap_pixels + CANVAS_WORK * width * height
+        self.geometry = GeometryBudget(max_geometry_points, work, painting=max_painted_pixels)
+        # What all contexts for GDI share.
+        self._gdi_geometry = GeometryBudget(max_geometry_points, work, painting=max_painted_pixels)
         self._options = {
             "max_bitmap_pixels": max_bitmap_pixels,
             "max_geometry_points": max_geometry_points,
@@ -88,23 +93,26 @@ class Graphics:
 
         ``size`` is that of the picture, unless another is given.
         """
-        size = size or (self.surface.width, self.surface.height)
-        context = RasterContext(
-            *size,
+        return RasterContext(
+            *(size or self.image.size),
             background=UNTOUCHED,
             fonts=self.fonts,
             trace_calls=False,
             geometry=self._gdi_geometry,
             **self._options,
         )
-        self._gdi_geometry = context.geometry
-        return context
 
-    def charge_context(self, size: tuple[int, int] | None = None) -> None:
-        """Charge for a further ``gdi_context``, for a metafile within the picture."""
-        width, height = size or (self.width, self.height)
+    def _charge_whole(self, work: int, size: tuple[int, int]) -> None:
         with self.geometry.activate():
-            charge_painting(width * height // CONTEXT_PIXELS)
+            charge_bitmap_work(work + size[0] * size[1] // WHOLE_PIXELS_PER_UNIT)
+
+    def charge_metafile(self) -> None:
+        """Charge for a metafile within the picture, which has a ``gdi_context`` of its own."""
+        self._charge_whole(METAFILE_WORK, self.image.size)
+
+    def charge_bitmap(self, size: tuple[int, int]) -> None:
+        """Charge for a ``gdi_context`` of another size."""
+        self._charge_whole(COPY_WORK, size)
 
     def snapshot(self) -> tuple[Image.Image, Image.Image | None]:
         """The pixels, for ``restore``."""
@@ -120,26 +128,33 @@ class Graphics:
         GDI never sees the picture itself, so whatever combines with the
         destination, such as a raster operation, combines with ``UNTOUCHED``.
         """
-        drawn, mask = context.image, self._touched(context)
-        self.image.paste(drawn, mask=mask)
+        self._charge_whole(COPY_WORK, self.image.size)
+        if (touched := self._touched(context)) is None:
+            return
+        box, mask = touched
+        self.image.paste(context.image.crop(box), box, mask)
         if self.alpha is not None:
-            self.alpha.paste(OPAQUE, mask=mask)
-        drawn.paste(UNTOUCHED, (0, 0, *drawn.size))
+            self.alpha.paste(OPAQUE, box, mask)
+        context.image.paste(UNTOUCHED, box)
 
     @staticmethod
-    def _touched(context: RasterContext) -> Image.Image:
-        """The pixels that GDI has drawn, as a mask."""
-        drawn = context.image
-        empty = Image.new(drawn.mode, drawn.size, UNTOUCHED)
-        red, green, blue = ImageChops.difference(drawn, empty).split()
-        return ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda value: 255 if value else 0)
+    def _touched(context: RasterContext) -> tuple[Box, Image.Image] | None:
+        """The box around the pixels that GDI has drawn, and which of it they are; None without any."""
+        difference = ImageChops.difference(context.image, Image.new("RGB", context.image.size, UNTOUCHED))
+        if (box := difference.getbbox()) is None:
+            return None
+        red, green, blue = difference.crop(box).split()
+        return box, ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda value: 255 if value else 0)
 
     def taken(self, context: RasterContext) -> bytes:
         """What GDI has drawn, as BGRA pixels that are opaque or nothing, and cleared from the context's bitmap."""
-        drawn, mask = context.image, self._touched(context)
-        pixels = Image.new("RGBA", drawn.size)
-        pixels.paste(drawn.convert("RGBA"), mask=mask)
-        drawn.paste(UNTOUCHED, (0, 0, *drawn.size))
+        width, height = size = context.image.size
+        self._charge_whole(COPY_WORK + width * height, size)
+        pixels = Image.new("RGBA", size)
+        if (touched := self._touched(context)) is not None:
+            box, mask = touched
+            pixels.paste(context.image.crop(box).convert("RGBA"), box, mask)
+            context.image.paste(UNTOUCHED, box)
         return pixels.tobytes("raw", "BGRA")
 
     def paint(
@@ -180,15 +195,8 @@ class Graphics:
                 spans,
                 ink,
                 grid,
-                lambda x, y, pixels, copy: self._blend_ink(x, y, pixels, SOURCE_COPY if copy else compositing),
+                lambda x, y, pixels, copy: self.blend(x, y, pixels, SOURCE_COPY if copy else compositing),
             )
-
-    def _blend_ink(self, x: int, y: int, pixels: bytes, compositing: Compositing) -> None:
-        """As ``blend``, but a run that is simple to blend counts no more than one of a solid colour."""
-        if self.alpha is None and blend_run(self.image, x, y, pixels, compositing):
-            charge_painting(len(pixels) // 4)
-        else:
-            self.blend(x, y, pixels, compositing)
 
     def _fill(self, box: tuple[int, int, int, int], pixel: bytes) -> None:
         blue, green, red, alpha = pixel
@@ -202,7 +210,8 @@ class Graphics:
         """Draw a run of premultiplied BGRA pixels, which must lie within the bitmap."""
         count = len(pixels) // 4
         with self.geometry.activate():
-            charge_painting(count * FILTERED_PAINT)
+            charge_painting(count)
+            charge_bitmap_work(RUN_WORK)
         if self.alpha is None and blend_run(self.image, x, y, pixels, compositing):
             return
         box, alphas = (x, y, x + count, y + 1), pixels[3::4]
@@ -211,6 +220,8 @@ class Graphics:
         if self.alpha is None and not compositing.copy and not any(alphas):
             return
         if alphas.count(OPAQUE) != count:
+            with self.geometry.activate():
+                charge_bitmap_work(count * MIXED_PIXEL_WORK)
             under = self.image.crop(box).convert("RGBA")
             if self.alpha is not None:
                 under.putalpha(self.alpha.crop(box))
@@ -257,7 +268,8 @@ class Graphics:
         """
         waiting: tuple[int, int, bytes, bytearray] | None = None
         for y, left, right, coverage in runs:
-            charge_painting((right - left) * FILTERED_PAINT)
+            charge_painting(right - left)
+            charge_bitmap_work(RUN_WORK + (right - left) * MIXED_PIXEL_WORK)
             found = ink.source.run(y, left, right)
             if found is not None:
                 if waiting is not None:

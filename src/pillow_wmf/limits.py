@@ -31,6 +31,10 @@ MAX_FILTER_TAPS = 65_536
 # accepts, in units of one decoded pixel. Filters charge FILTERED_PIXEL_WORK for
 # each pixel they weigh in bulk, and SAMPLED_PIXEL_WORK for each read on its own.
 BITMAP_WORK_FACTOR = 64
+# What a picture of GDI+ may use beyond that for each of its own pixels, so that
+# drawing the whole of a large picture a few times is never too much. Its
+# charges are in units of about 10 nanoseconds.
+CANVAS_WORK = 2048
 FILTERED_PIXEL_WORK = 4
 SAMPLED_PIXEL_WORK = 64
 # Pixels one context may visit while painting, overlapping figures included.

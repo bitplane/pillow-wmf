@@ -230,7 +230,7 @@ def play_metafile_image(
     if where is None:
         return ()
     if where.bitmap is not None:
-        graphics.charge_context(where.bitmap.size)
+        graphics.charge_bitmap(where.bitmap.size)
     options = {"strict": False, "limits": limits, "placement": where, "outer": state}
     if window is not None:
         # The window is the source rectangle, whichever part of the file that is.

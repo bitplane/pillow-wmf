@@ -16,7 +16,8 @@ from PIL import Image, TiffImagePlugin
 
 from ..binary import ResourceLimitError
 from ..gdi import UnsupportedOperation
-from ..limits import DEFAULT_MAX_BITMAP_PIXELS
+from ..geometry import charge_bitmap_work
+from ..limits import DEFAULT_MAX_BITMAP_PIXELS, FILTERED_PIXEL_WORK
 from .constants import PixelFormat
 from .decoders import PNG, bmp_run_pixels, complete_png, grey_level, partial_gif, png_chunk
 from .images import Bitmap
@@ -31,6 +32,7 @@ from .pixels import (
 )
 
 METRES_PER_INCH = 0.0254
+GREY_WORK, RUN_BYTE_WORK = 40, 20  # Of a 16-bit grey, and of a byte of run-length encoding.
 TIFF_BITS, TIFF_PHOTOMETRIC, TIFF_ORIENTATION, TIFF_EXTRA_SAMPLES = 258, 262, 274, 338
 TIFF_ACROSS, TIFF_DOWN = 282, 283
 PHOTOMETRIC_RGB, PHOTOMETRIC_YCBCR = 2, 6
@@ -88,6 +90,7 @@ def _open(data: bytes, name: str, limit: int) -> Image.Image:
 
 
 def _decoded(image: Image.Image) -> Image.Image:
+    charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK)
     try:
         image.load()
     except DAMAGED as error:
@@ -134,6 +137,7 @@ def _load_png(data: bytes, limit: int) -> StoredPixels:
     header = png_chunk(data, b"IHDR")
     if header is None or len(header) < 13:
         raise UnreadableImage("PNG image without a header")
+    charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK)  # To see whether all rows are there.
     complete = complete_png(data, header)
     if complete is not data:
         image = _open(complete, "PNG", limit)
@@ -152,6 +156,7 @@ def _load_png(data: bytes, limit: int) -> StoredPixels:
 
 def _grey(image: Image.Image, transparent: bytes | None) -> Image.Image:
     """16-bit greys. With a transparent one, Windows uses their higher bytes like those of colours."""
+    charge_bitmap_work(image.width * image.height * GREY_WORK)
     values = [value for (value,) in struct.iter_unpack("<H", _decoded(image).tobytes("raw", "I;16"))]
     if transparent is None or len(transparent) != 2:
         return Image.frombytes("L", image.size, bytes(map(grey_level, values)))
@@ -168,6 +173,7 @@ def _load_gif(data: bytes, limit: int) -> StoredPixels:
         raise UnsupportedOperation("GIF images with several frames that are not an animation")
     canvas = struct.unpack_from("<HH", data, 6)
     if image.size != canvas or image.tile and image.tile[0][1] != (0, 0, *canvas):
+        charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK)
         try:
             image = partial_gif(data, image, animated=several)
         except DAMAGED as error:
@@ -211,6 +217,7 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
         palette = [0xFF000000 | color for (color,) in struct.iter_unpack("<I", table[: len(table) // 4 * 4])]
     if compression in BMP_RUNS:
         stride, convert = 4 * width, ROWS[PixelFormat.RGB_32BPP]
+        charge_bitmap_work(width * abs(height) + len(data) * RUN_BYTE_WORK)
         pixels = bmp_run_pixels(data, offset, width, abs(height), bits, palette)
     else:
         stride = (width * bits + 31) // 32 * 4

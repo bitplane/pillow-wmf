@@ -323,7 +323,7 @@ class Player:
 
     def draw_metafile(self, record: Record, image: MetafileImage) -> str | None:
         """Play a metafile where an image would go. If anything is missing from it, nothing is drawn."""
-        self.graphics.charge_context()
+        self.graphics.charge_metafile()
         before = self.graphics.snapshot()
         try:
             missing = play_metafile_image(
