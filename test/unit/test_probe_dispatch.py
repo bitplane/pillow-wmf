@@ -210,6 +210,7 @@ EXPECTED = {
     "clip-box": ("scripts/probe-windows-clip-box.py", "clip-box", True, True),
     "arabic": ("scripts/probe-windows-arabic.py --output arabic", "arabic", True, True),
     "bidi": ("scripts/probe-windows-bidi.py", "bidi", True, True),
+    "emfplus-recording": ("scripts/probe-windows-emfplus-recording.py", "emfplus-recording", True, True),
 }
 
 

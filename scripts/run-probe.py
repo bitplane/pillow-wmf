@@ -157,6 +157,7 @@ PROBES = {
     "clip-box": Probe("probe-windows-clip-box.py", output="clip-box"),
     "arabic": Probe("probe-windows-arabic.py", ("--output", "arabic"), "arabic"),
     "bidi": Probe("probe-windows-bidi.py", output="bidi"),
+    "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
 }
 
 

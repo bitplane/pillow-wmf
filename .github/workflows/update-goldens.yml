@@ -107,6 +107,7 @@ on:
           - clip-box
           - arabic
           - bidi
+          - emfplus-recording
   push:
     branches: [master]
     paths:
