@@ -145,6 +145,7 @@ class Player:
             if all(self.play_record(index, record) for index, record in records):
                 self.gdi.stopped()
         self.release_dc()
+        self.graphics.release(self.context)
         return self.omissions.result()
 
     def play_record(self, index: int, record) -> bool:

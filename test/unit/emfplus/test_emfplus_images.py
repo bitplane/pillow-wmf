@@ -444,7 +444,8 @@ def test_reduction_weighs_whole_pixels():
     column = stored(1, tuple(0xFF000000 | level for level in (0, 30, 60, 90, 120)))
     whole = ReducedRows(column, 1, 2, 0, 2)
     assert [whole.row(y)[0] for y in (0, 1)] == [24, 96]
-    assert ReducedRows(column, 1, 2, 1, 2).row(0)[0] == 96
+    lower = ReducedRows(column, 1, 2, 1, 2)
+    assert lower.row(0)[0] == 96
 
 
 @pytest.mark.parametrize(("width", "height"), [(1, 1), (7, 5), (40, 9), (61, 30), (13, 31), (61, 31)])

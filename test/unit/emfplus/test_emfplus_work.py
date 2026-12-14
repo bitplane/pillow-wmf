@@ -4,18 +4,21 @@ import math
 import random
 import struct
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from PIL import Image
 
+from pillow_wmf import FontCollection, FontFace
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import Metafile, bitmaps
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emfplus import Graphics, Points, Writer, dib_scaling, fixed, gdi_records, image_records, play
 from pillow_wmf.emfplus.brushes import PathGradientBrush, SolidBrush
-from pillow_wmf.emfplus.constants import InterpolationMode, PixelFormat, UnitType
-from pillow_wmf.emfplus.drawing import DrawImage, DrawLines, FillRects
-from pillow_wmf.emfplus.images import Bitmap
+from pillow_wmf.emfplus.constants import InterpolationMode, MetafileType, PixelFormat, UnitType
+from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, DrawLines, DrawString, FillRects
+from pillow_wmf.emfplus.images import Bitmap, MetafileImage
+from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.player import Player, State
 from pillow_wmf.mapping import ReferenceDevice
@@ -102,6 +105,60 @@ def test_lines_to_points_that_are_not_numbers_stay_in_the_picture():
     pen = Pen(1.0, SolidBrush(0xFF000000), 0)
     assert not play(picture((0, pen), DrawLines(points, pen=0)), graphics)
     assert graphics.image.getpixel((20, 11)) == (0, 0, 0)
+
+
+# Text
+
+FONT = Path(__file__).resolve().parents[2] / "fonts/layout.ttf"
+
+
+@pytest.mark.parametrize("hint", (1, 4, 5))
+@pytest.mark.parametrize("solid", (True, False))
+def test_every_character_counts(hint, solid):
+    """Those of a string, and each glyph in the pixels of a brush."""
+    points = [(32 + 30 * math.cos(index), 32 + 30 * math.sin(index)) for index in range(8)]
+    brush = PathGradientBrush(4, 0xFF00FF00, (30.0, 30.0), tuple(range(0xFF000000, 0xFF000008)), Points.floats(points))
+    family = FontFace.from_path(FONT).family
+
+    def text(characters):
+        record = DrawString(
+            0xFF000000 if solid else 0, NO_OBJECT, (0.0, 0.0, 60.0, 60.0), characters, font=1, color_brush=solid
+        )
+        records = fixed.SetTextRenderingHint(hint=hint), (0, brush), (1, Font(10.0, 0, 0, family)), record
+        used, omissions = work(picture(*records), fonts=FontCollection([FontFace.from_path(FONT)]))
+        assert not omissions
+        return used
+
+    short = text("ABAB ABAB")
+    assert short > 9 * 2000 and text("ABAB " * 40) > 1.5 * short
+
+
+# Metafiles
+
+
+def test_bitmaps_of_metafiles_are_freed():
+    """They are freed as soon as a metafile has played, and not when Python looks for cycles."""
+    inner = Metafile.build((gdi.Rectangle(2, 2, 24, 18),), **BOX)
+    mirrored = DrawImagePoints(
+        NO_OBJECT,
+        UnitType.PIXEL,
+        (0.0, 0.0, 64.0, 64.0),
+        Points.floats([(60.0, 0.0), (0.0, 0.0), (60.0, 60.0)]),
+        image=0,
+    )
+    contexts = []
+
+    class Watched(Graphics):
+        def gdi_context(self, *args):
+            contexts.append(super().gdi_context(*args))
+            return contexts[-1]
+
+    graphics = Watched(SIZE, SIZE)
+    assert not play(picture((0, MetafileImage(MetafileType.EMF, inner.to_bytes())), mirrored), graphics)
+    assert len(contexts) == 2 and len(set(graphics.image.get_flattened_data())) > 1
+    for context in contexts:
+        with pytest.raises(ValueError, match="closed"):
+            context.image.tobytes()
 
 
 # Bitmaps of GDI records

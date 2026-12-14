@@ -5,9 +5,10 @@ blue, green, red, alpha. A ``PixelSource`` gives one row at a time, so that a
 drawing costs what it shows and not what the image holds.
 """
 
+import weakref
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
-from functools import cached_property, lru_cache
+from functools import cached_property, lru_cache, partial
 from typing import Protocol
 
 from ..binary import FormatError, ResourceLimitError
@@ -21,6 +22,15 @@ from .images import Bitmap
 TRANSPARENT_PIXEL = bytes(4)
 ROW_CACHE = 64
 REFERENCE_DPI = (96.0, 96.0)
+
+
+def instance_cache(instance, method: Callable, maxsize: int | None) -> Callable:
+    """A cache of an instance's own method, for the instance to keep.
+
+    It does not hold the instance, which would otherwise stay in memory with all
+    cached rows until Python looks for cycles. So keep the instance, not only this.
+    """
+    return lru_cache(maxsize=maxsize)(partial(method, weakref.proxy(instance)))
 
 
 class PixelSource(Protocol):
@@ -262,10 +272,10 @@ class CroppedRows:
 
     def __init__(self, source: PixelSource, top: int, bottom: int):
         self.width, self.height, self.dpi = source.width, bottom - top, source.dpi
-        self._row, self._top = source.row, top
+        self._source, self._top = source, top
 
     def row(self, y: int) -> bytes:
-        return self._row(y + self._top)
+        return self._source.row(y + self._top)
 
 
 class TurnedPixels:
@@ -280,7 +290,7 @@ class TurnedPixels:
         if swap:
             self.width, self.height = self.height, self.width
             self.dpi = self.dpi[::-1]
-        self.row = lru_cache(maxsize=ROW_CACHE)(self._turned_row)
+        self.row = instance_cache(self, TurnedPixels._turned_row, ROW_CACHE)
 
     @cached_property
     def _columns(self) -> list[bytes]:

@@ -7,13 +7,12 @@ averages the image first, down to about the size it is drawn at.
 
 from collections.abc import Iterator
 from fractions import Fraction
-from functools import lru_cache
 from itertools import accumulate
 from math import floor, inf, nextafter
 
 from ..geometry import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
-from .pixels import ROW_CACHE, PixelSource
+from .pixels import ROW_CACHE, PixelSource, instance_cache
 from .single import f32, rounded
 
 ONE = 0x10000
@@ -33,7 +32,7 @@ class _Axis:
         self._step = size * ONE // reduced
         self._scale = reduced * ONE // size
         self._offset = offset
-        self.shares = lru_cache(maxsize=None if size <= 0x10000 else ROW_CACHE)(self._shares)
+        self.shares = instance_cache(self, _Axis._shares, None if size <= 0x10000 else ROW_CACHE)
 
     def _shares(self, index: int) -> tuple[int, list[int]]:
         """The first source pixel and the shares of it and its successors."""
@@ -76,8 +75,8 @@ class ReducedRows:
         self._lines = _Axis(source.height, height, rounded(f32(fraction * ONE)) if fraction > 0 else 0)
         # A very wide row works them out again each time.
         self._ends = tuple(self._all_ends()) if width <= 0x10000 and not self._columns.equal else None
-        self._narrowed = lru_cache(maxsize=2)(self._narrow)
-        self.row = lru_cache(maxsize=ROW_CACHE)(self._reduced_row)
+        self._narrowed = instance_cache(self, ReducedRows._narrow, 2)
+        self.row = instance_cache(self, ReducedRows._reduced_row, ROW_CACHE)
 
     def _all_ends(self) -> Iterator[tuple[int, int, int, int]]:
         return map(self._columns.ends, range(self.width))
