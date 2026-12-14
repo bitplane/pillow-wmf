@@ -162,7 +162,8 @@ def test_halftone_replication_reduces_by_inverse_run_end_not_centre():
     for source in range(2, 25):
         for destination in range(1, source):
             axis = StretchAxis.create(0, destination, 0, source, source)
-            inverse = [(2 * i + 1) * destination // (2 * source) for i in range(source)]
+            # As when enlarging, an exact centre tie goes to the earlier output.
+            inverse = [((2 * i + 1) * destination - 1) // (2 * source) for i in range(source)]
             assert [next(iter(axis.samples(i, 4))) for i in range(destination)] == [
                 max(k for k, value in enumerate(inverse) if value == i) for i in range(destination)
             ]
