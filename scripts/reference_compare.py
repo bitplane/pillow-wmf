@@ -32,7 +32,13 @@ def render_as_gdiplus(source, size, *, fonts):
 
     Drawing its GDI fallback instead would compare two different pictures.
     """
-    return render(source, size, fonts=fonts, playback="gdi+")
+    picture = render(source, size, fonts=fonts, playback="gdi+")
+    if (alpha := picture.info.get("wmf_alpha")) is not None:
+        info = picture.info
+        picture = picture.convert("RGBA")
+        picture.putalpha(alpha)
+        picture.info = info
+    return picture
 
 
 def compare_reference(source_path, png_path, *, fonts=None):
@@ -48,6 +54,8 @@ def compare_reference(source_path, png_path, *, fonts=None):
     actual_image = draw(source_path.read_bytes(), expected.size, fonts=fonts)
     differing_pixels = differing_channels = largest = 0
     first = None
+    if "A" in actual_image.getbands():
+        expected = expected.convert("RGBA")  # An opaque reference, unless it has alpha as well.
     actual_pixels = actual_image.convert(expected.mode).get_flattened_data()
     for index, (actual, native) in enumerate(zip(actual_pixels, expected.get_flattened_data(), strict=True)):
         if actual == native:

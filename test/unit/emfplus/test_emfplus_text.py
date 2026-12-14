@@ -473,7 +473,7 @@ def test_omissions(fonts):
     assert reasons == [
         "EMF+ DRAWSTRING: not yet supported",
         "EMF+ DRAWDRIVERSTRING: only solid brushes are supported yet",
-        "EMF+ DRAWDRIVERSTRING: compositing quality is not yet supported",
+        "EMF+ DRAWDRIVERSTRING: compositing is not yet supported",
     ]
 
 
