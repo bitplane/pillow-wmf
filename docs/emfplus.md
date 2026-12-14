@@ -123,6 +123,7 @@ Each part has the `continued` flag and starts with the size of the whole.
 | `SetClipPath` | Bit 0x2000 reserved | The path is in device units |
 | `BeginContainer` | Page unit in the high byte of the flags | In the low byte |
 | `SetAntiAliasMode` | Seven bits of mode | Four bits. Files of version 1.0 use the low bit alone |
+| `SetCompositingQuality` | 1 (default) to 5 | 0 (default) to 4, as in the GDI+ API |
 | `Comment` flags | Arbitrary, 0 to 3 | The number of padding bytes |
 | Last part of an object | Never has the continuation flag | Has it; the total size decides |
 | `StrokeFillPath` | Named, not defined | Pen, brush and effect indexes; the path is in the flags |

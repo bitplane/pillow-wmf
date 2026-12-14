@@ -118,13 +118,17 @@ class CompositingMode(IntEnum):
 
 
 class CompositingQuality(IntEnum):
-    """MS-EMFPLUS 2.1.1.6."""
+    """MS-EMFPLUS 2.1.1.6, which publishes every value one too high.
 
-    DEFAULT = 1
-    HIGH_SPEED = 2
-    HIGH_QUALITY = 3
-    GAMMA_CORRECTED = 4
-    ASSUME_LINEAR = 5
+    GDI+ writes and reads the values of its API, and blends with gamma
+    correction for ``HIGH_QUALITY`` and ``GAMMA_CORRECTED``.
+    """
+
+    DEFAULT = 0
+    HIGH_SPEED = 1
+    HIGH_QUALITY = 2
+    GAMMA_CORRECTED = 3
+    ASSUME_LINEAR = 4
 
 
 class CurveAdjustment(IntEnum):

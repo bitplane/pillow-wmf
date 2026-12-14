@@ -24,7 +24,7 @@ from pillow_wmf.emfplus import (
     record_type,
     system,
 )
-from pillow_wmf.emfplus.constants import CombineMode, UnitType
+from pillow_wmf.emfplus.constants import CombineMode, CompositingQuality, UnitType
 
 LIMITS = Limits()
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
@@ -113,7 +113,7 @@ EXAMPLES = [
     (fixed.SetInterpolationMode(mode=7), "2140 0700", ""),
     (fixed.SetPixelOffsetMode(mode=4), "2240 0400", ""),
     (fixed.SetCompositingMode(mode=1), "2340 0100", ""),
-    (fixed.SetCompositingQuality(quality=2), "2440 0200", ""),
+    (fixed.SetCompositingQuality(quality=CompositingQuality.GAMMA_CORRECTED), "2440 0300", ""),
     (fixed.Save(3), "2540 0000", "03000000"),
     (fixed.Restore(3), "2640 0000", "03000000"),
     (
