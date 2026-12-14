@@ -1,0 +1,276 @@
+"""What GDI's choice and metrics of fonts need from font files, and no more.
+
+fontTools names every glyph before it reads a character map, which takes most
+of the time that a font costs. Windows knows glyphs by their numbers alone, so
+``NumberedFont`` gives them as names. The black boxes of glyphs, which few kinds
+of text need, are measured one by one.
+"""
+
+import struct
+from io import BytesIO
+from threading import Lock
+
+from fontTools.pens.boundsPen import BoundsPen
+from fontTools.ttLib import TTFont, TTLibError
+
+# What fontTools raises for damaged or unsupported files.
+FONT_ERRORS = (OSError, TTLibError, KeyError, ValueError, IndexError, AssertionError, struct.error)
+GLYPH_HEADER = struct.Struct(">5h")
+WORDS, SCALE, MORE, TWO_SCALES, MATRIX, INSTRUCTIONS = 0x1, 0x8, 0x20, 0x40, 0x80, 0x100
+
+
+class NumberedFont(TTFont):
+    """A font whose glyphs have their numbers for names."""
+
+    def getGlyphOrder(self):
+        return range(self.getGlyphCount())
+
+    def getGlyphName(self, glyphID):
+        return glyphID
+
+    def getGlyphNameMany(self, lst):
+        return lst
+
+    def getGlyphID(self, glyphName):
+        return glyphName
+
+
+def post_header(font: TTFont) -> tuple[tuple[int, int], int]:
+    """The underline's position and thickness, and whether the pitch is fixed, without the glyph names."""
+    data = font.reader["post"]
+    if len(data) < 32:
+        table = font["post"]  # Let fontTools report the short table.
+        return (table.underlinePosition, table.underlineThickness), table.isFixedPitch
+    position, thickness, fixed = struct.unpack_from(">hhI", data, 8)
+    return (position, thickness), fixed
+
+
+def has_symbol_map(font: TTFont) -> bool:
+    """Whether a character map has Windows' symbol encoding. Only the directory of the maps is read."""
+    entry, file = font.reader.tables["cmap"], font.reader.file
+    if font.reader.flavor:
+        return any((table.platformID, table.platEncID) == (3, 0) for table in font["cmap"].tables)
+    file.seek(entry.offset)
+    (count,) = struct.unpack(">2xH", file.read(4))
+    directory = file.read(8 * count)
+    for platform, encoding, offset in struct.iter_unpack(">HHI", directory):
+        if (platform, encoding) == (3, 0):
+            file.seek(entry.offset + offset)
+            kind, short, long = struct.unpack(">HHI", file.read(8))
+            return bool(long if kind in (8, 10, 12, 13) else short)  # fontTools leaves out a map without a length.
+    return False
+
+
+def character_ranges(font: TTFont) -> list[tuple[int, int]] | None:
+    """The characters that fontTools' best map has a glyph for, as half-open ranges in any order.
+
+    None for a map that is not well-formed or of a rare format, which
+    fontTools has to read.
+    """
+    if font.reader.flavor or "DMAP" in font:
+        return None
+    data = font.reader["cmap"]
+    try:
+        (count,) = struct.unpack_from(">H", data, 2)
+        maps = {}
+        for platform, encoding, offset in struct.iter_unpack(">HHI", data[4 : 4 + 8 * count]):
+            kind, length = struct.unpack_from(">HH", data, offset)
+            if kind not in (0, 4, 6, 12, 14):
+                return None
+            if kind >= 12:
+                (length,) = struct.unpack_from(">I", data, offset + (4 if kind == 12 else 2))
+            if not length or offset + length > len(data):
+                return None
+            maps.setdefault((platform, encoding), (kind, data[offset : offset + length]))
+        kind, table = next((maps[key] for key in BEST_MAPS if key in maps), (None, b""))
+        return {4: _segments, 12: _groups}[kind](table) if kind in (4, 12) else None
+    except struct.error:
+        return None
+
+
+# In the order of ``TTFont.getBestCmap``.
+BEST_MAPS = (3, 10), (0, 6), (0, 4), (3, 1), (0, 3), (0, 2), (0, 1), (0, 0)
+
+
+def _segments(table: bytes) -> list[tuple[int, int]] | None:
+    """Format 4. A segment adds a shift to the characters, or to entries of an array of glyphs."""
+    count = struct.unpack_from(">H", table, 6)[0] // 2
+    ends, starts, shifts, offsets = (
+        struct.unpack_from(f">{count}H", table, 14 + 2 * count * part + 2 * (part > 0)) for part in range(4)
+    )
+    ranges = []
+    places = 16 + 6 * count  # Offsets count from where they are.
+    # The last segment is there to end the table.
+    for number, (start, end, shift, offset) in enumerate(zip(starts, ends, shifts, offsets, strict=True)):
+        if number == count - 1 or start > end:
+            continue
+        if not offset:
+            missing = -shift & 0xFFFF
+            if start <= missing <= end:
+                ranges += (start, missing), (missing + 1, end + 1)
+            else:
+                ranges.append((start, end + 1))
+            continue
+        at, size = places + 2 * number + offset, end + 1 - start
+        if offset & 1 or at + 2 * size > len(table):
+            return None
+        glyphs = struct.unpack_from(f">{size}H", table, at)
+        missing = -shift & 0xFFFF
+        if 0 not in glyphs and missing not in glyphs:
+            ranges.append((start, end + 1))
+            continue
+        ranges += (
+            (start + index, start + index + 1) for index, glyph in enumerate(glyphs) if glyph not in (0, missing)
+        )
+    return ranges
+
+
+def _groups(table: bytes) -> list[tuple[int, int]] | None:
+    """Format 12, whose groups map a range of characters to one of glyphs."""
+    (count,) = struct.unpack_from(">I", table, 12)
+    if len(table) != 16 + 12 * count:
+        return None
+    ranges, last = [], -1
+    for start, end, glyph in struct.iter_unpack(">3I", table[16:]):
+        if not last < start <= end <= 0x10FFFF:
+            return None
+        ranges.append((start + (glyph == 0), end + 1))
+        last = end
+    return ranges
+
+
+class _Boxes:
+    """Black boxes by glyph, as (its extent along the baseline, its extent across): None for a glyph without ink."""
+
+    def __init__(self):
+        self._measured: dict[int, tuple | None] = {}
+
+    def __getstate__(self):
+        return vars(self) | {"_measured": {}}
+
+    def box(self, index: int):
+        if index not in self._measured:
+            self._measured[index] = self._measure(index)
+        return self._measured[index]
+
+
+class TrueTypeBoxes(_Boxes):
+    """The left side bearing and the box in a glyph's header."""
+
+    def __init__(self, font: NumberedFont):
+        super().__init__()
+        self._data = font.reader["glyf"]
+        self._starts = font["loca"].locations
+        self._metrics = font["hmtx"].metrics
+        end = 0
+        for start in self._starts:
+            if start < end:
+                raise TTLibError("Glyph data that end before they start")
+            end = start
+        if end > len(self._data):
+            raise TTLibError("Truncated glyph data")
+        # FreeType finds damage only when it draws the glyph, too late for another face to stand in.
+        if not all(_sound(self._glyph(index)) for index in range(len(self._starts) - 1)):
+            raise TTLibError("Damaged glyph")
+
+    def _glyph(self, index: int) -> bytes:
+        return self._data[self._starts[index] : self._starts[index + 1]]
+
+    def _measure(self, index):
+        if not 0 <= index < min(len(self._starts) - 1, len(self._metrics)):
+            return None
+        data = self._glyph(index)
+        if len(data) < GLYPH_HEADER.size:
+            return None
+        contours, left, bottom, right, top = GLYPH_HEADER.unpack_from(data)
+        bearing = self._metrics[index][1]
+        return ((bearing, bearing + right - left), (bottom, top)) if contours else None
+
+    def instructed(self) -> bool:
+        """Whether any glyph has instructions."""
+        return any(_instructions(self._glyph(index)) for index in range(len(self._starts) - 1))
+
+
+class OutlineBoxes(_Boxes):
+    """The bounds of PostScript outlines, which have to be drawn for it."""
+
+    def __init__(self, data: bytes, index: int):
+        super().__init__()
+        self._file, self._index = data, index
+        self._opened = None
+        self._lock = Lock()
+
+    def __getstate__(self):
+        return super().__getstate__() | {"_opened": None, "_lock": None}
+
+    def __setstate__(self, state):
+        vars(self).update(state)
+        self._lock = Lock()
+
+    def _measure(self, index):
+        with self._lock:  # Drawing an outline parses it in place.
+            if self._opened is None:
+                font = TTFont(BytesIO(self._file), fontNumber=self._index, lazy=True)
+                self._opened = font.getGlyphOrder(), font.getGlyphSet(), font["hmtx"]
+            names, glyphs, metrics = self._opened
+            if not 0 <= index < len(names):
+                return None
+            name, pen = names[index], BoundsPen(glyphs)
+            glyphs[name].draw(pen)
+            bearing = metrics[name][1]
+        if pen.bounds is None:
+            return None
+        left, bottom, right, top = (round(value) for value in pen.bounds)
+        return (bearing, bearing + right - left), (bottom, top)
+
+
+class Extents:
+    """One extent of each black box, read like a dictionary by glyph."""
+
+    def __init__(self, boxes: _Boxes, axis: int):
+        self._boxes, self._axis = boxes, axis
+
+    def get(self, index: int, default=None):
+        box = self._boxes.box(index)
+        return default if box is None else box[self._axis]
+
+    def __contains__(self, index: int) -> bool:
+        return self._boxes.box(index) is not None
+
+    def __getitem__(self, index: int) -> tuple[int, int]:
+        extent = self.get(index)
+        if extent is None:
+            raise KeyError(index)
+        return extent
+
+
+def _sound(data: bytes) -> bool:
+    """Whether the contours and the instructions of a TrueType glyph lie within its data."""
+    if not data:
+        return True
+    if len(data) < GLYPH_HEADER.size:
+        return False
+    contours = data[0] << 8 | data[1]
+    if contours in (0, 0xFFFF):  # Nothing, or other glyphs.
+        return True
+    at = GLYPH_HEADER.size + 2 * contours
+    return contours < 0x8000 and at + 2 + (int.from_bytes(data[at : at + 2]) if at + 2 <= len(data) else 0) < len(data)
+
+
+def _instructions(data: bytes) -> bool:
+    """Whether a TrueType glyph has instructions, at the end of its contours or components."""
+    if len(data) < GLYPH_HEADER.size + 2:
+        return False
+    contours = GLYPH_HEADER.unpack_from(data)[0]
+    at = GLYPH_HEADER.size + 2 * max(contours, 0)
+    if contours < 0:
+        flags, found = MORE, False
+        while flags & MORE:
+            (flags,) = struct.unpack_from(">H", data, at)
+            at += 8 if flags & WORDS else 6
+            at += 2 if flags & SCALE else 4 if flags & TWO_SCALES else 8 if flags & MATRIX else 0
+            found |= bool(flags & INSTRUCTIONS)
+        if not found:
+            return False
+    (size,) = struct.unpack_from(">H", data, at)
+    return bool(data[at + 2 : at + 2 + size])

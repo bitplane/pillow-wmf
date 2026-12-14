@@ -22,9 +22,8 @@ from dataclasses import dataclass, field
 from io import BytesIO
 from itertools import chain
 
-from fontTools.ttLib import TTFont
-
 from ..font import FontFace
+from ..font_tables import NumberedFont
 from ..gdi import UnsupportedOperation
 from ..opentype import MARK, Entry
 from ..positioning import ArabicPositioner, Positions
@@ -103,7 +102,7 @@ class ScriptShaper:
             scripts, layouts = ("arab", "DFLT"), (_ArabicSubstitutions, ArabicPositioner)
         if face.layout_scripts.isdisjoint(scripts):
             return None
-        with TTFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
+        with NumberedFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
             found = [layout(font, scripts) if layout.supports(font, scripts) else None for layout in layouts]
         found = [layout if layout and layout.enabled() else None for layout in found]
         return cls(*found) if any(found) else None
@@ -188,7 +187,7 @@ class Shaping:
         """What the engine for Hebrew hides. Without a GSUB table, or alef and bet, it is another one that does not."""
         key = id(face.data), face.index
         if key not in self._formatting:
-            with TTFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
+            with NumberedFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
                 found = "GSUB" in font and 0x5D0 in face.cmap and 0x5D1 in face.cmap
             self._formatting[key] = frozenset(face.cmap.get(ord(c), 0) for c in FORMATTING) if found else frozenset()
         formatting = self._formatting[key]

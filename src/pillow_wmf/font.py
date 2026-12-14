@@ -10,12 +10,11 @@ from pathlib import Path
 from threading import Lock, RLock
 
 import freetype as ft
-from fontTools.pens.boundsPen import BoundsPen
-from fontTools.ttLib import TTFont
 from PIL import Image
 
 from .binary import ResourceLimitError
 from .font_scaler import fix, hypotenuse
+from .font_tables import Extents, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header
 from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
 from .numeric import efloat_sqrt, float32
@@ -394,13 +393,11 @@ class ScaledWidths:
     device: dict[int, dict[int, int]]
 
     @classmethod
-    def read(cls, font: TTFont) -> "ScaledWidths":
-        index = font.getGlyphID
-        linear = {index(name): size for name, size in font["LTSH"].yPels.items()} if "LTSH" in font else {}
+    def read(cls, font: NumberedFont) -> "ScaledWidths":
+        linear = dict(font["LTSH"].yPels) if "LTSH" in font else {}
         device = {}
         if "hdmx" in font:
-            for pixels, widths in font["hdmx"].hdmx.items():
-                device[pixels] = {index(name): width for name, width in widths.items()}
+            device = {pixels: dict(widths.items()) for pixels, widths in font["hdmx"].hdmx.items()}
         flags = font["head"].flags
         return cls(bool(flags & 8), bool(flags & 0x14), linear, device)
 
@@ -418,24 +415,25 @@ class DesignMetrics:
     monospaced: bool
 
     @classmethod
-    def read(cls, font: TTFont) -> "DesignMetrics":
-        os2, hhea, post = font["OS/2"], font["hhea"], font["post"]
+    def read(cls, font: NumberedFont) -> "DesignMetrics":
+        os2, hhea = font["OS/2"], font["hhea"]
+        (position, thickness), pitch = post_header(font)
         ascent, descent, gap = hhea.ascent, abs(hhea.descent), max(hhea.lineGap, 0)
         if os2.fsSelection & 0x80:  # USE_TYPO_METRICS
             ascent, descent, gap = max(os2.sTypoAscender, 0), max(-os2.sTypoDescender, 0), os2.sTypoLineGap
         elif os2.usWinAscent or os2.usWinDescent:
             spacing, ascent, descent = ascent + descent + gap, os2.usWinAscent, abs(os2.usWinDescent)
             gap = max(spacing - ascent - descent, 0)
-        thickness = post.underlineThickness or (font["head"].unitsPerEm + 7) // 14
+        thickness = thickness or (font["head"].unitsPerEm + 7) // 14
         panose = os2.panose
         fixed = {0: 9, 2: 9, 4: 9, 3: 3, 5: 3}.get(panose.bFamilyType) == panose.bProportion
         return cls(
             ascent,
             descent,
             gap,
-            (post.underlinePosition, thickness),
+            (position, thickness),
             (os2.yStrikeoutPosition, os2.yStrikeoutSize if os2.yStrikeoutSize > 0 else thickness),
-            fixed or bool(post.isFixedPitch),
+            fixed or bool(pitch),
         )
 
 
@@ -449,7 +447,7 @@ class FontFace:
     def __init__(self, data: bytes, *, index=0):
         self.data = bytes(data)
         self.index = index
-        with TTFont(BytesIO(self.data), fontNumber=index) as font:
+        with NumberedFont(BytesIO(self.data), fontNumber=index) as font:
             # Variable fonts draw their default instance; CFF and CFF2 outlines
             # are rasterized by FreeType like TrueType ones.
             outlines = next((tag for tag in ("glyf", "CFF ", "CFF2") if tag in font), None)
@@ -469,38 +467,21 @@ class FontFace:
             if self.units_per_em <= 0 or self.ascent + self.descent <= 0:
                 raise UnsupportedOperation("Font has no usable vertical metrics")
             self.average_width = font["OS/2"].xAvgCharWidth
-            self.underline_metrics = font["post"].underlinePosition, font["post"].underlineThickness
+            self.underline_metrics, _ = post_header(font)
             self.strikeout_metrics = font["OS/2"].yStrikeoutPosition, font["OS/2"].yStrikeoutSize
             first = font["OS/2"].usFirstCharIndex
             self.break_character = first + 2 if first <= 1 else 32
-            self.design_advances = {i: font["hmtx"][name][0] for i, name in enumerate(font.getGlyphOrder())}
-            # Black boxes along the baseline: the left side bearing to it plus the box width.
-            # Black boxes across it: the box bottom and top.
-            self.ink_spans, self.ink_heights = {}, {}
+            self.design_advances = {i: advance for i, (advance, _) in font["hmtx"].metrics.items()}
             if outlines == "glyf":
-                glyf = font["glyf"]
-                for i, name in enumerate(font.getGlyphOrder()):
-                    glyph = glyf[name]
-                    if getattr(glyph, "numberOfContours", 0):
-                        bearing = font["hmtx"][name][1]
-                        self.ink_spans[i] = (bearing, bearing + glyph.xMax - glyph.xMin)
-                        self.ink_heights[i] = (glyph.yMin, glyph.yMax)
-                self.hinted = "fpgm" in font or any(
-                    getattr(glyph, "program", None) and glyph.program.getBytecode()
-                    for glyph in (glyf[name] for name in font.getGlyphOrder())
-                )
+                boxes = TrueTypeBoxes(font)
+                self.hinted = "fpgm" in font or boxes.instructed()
             else:
-                glyphs = font.getGlyphSet()
-                for i, name in enumerate(font.getGlyphOrder()):
-                    pen = BoundsPen(glyphs)
-                    glyphs[name].draw(pen)
-                    if pen.bounds is not None:
-                        x_min, y_min, x_max, y_max = (round(value) for value in pen.bounds)
-                        bearing = font["hmtx"][name][1]
-                        self.ink_spans[i] = (bearing, bearing + x_max - x_min)
-                        self.ink_heights[i] = (y_min, y_max)
+                boxes = OutlineBoxes(self.data, index)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
+            # Black boxes along the baseline: the left side bearing to it plus the box width.
+            # Black boxes across it: the box bottom and top.
+            self.ink_spans, self.ink_heights = Extents(boxes, 0), Extents(boxes, 1)
             symbol_map = next(
                 (table.cmap for table in font["cmap"].tables if table.platformID == 3 and table.platEncID == 0), None
             )
@@ -508,7 +489,7 @@ class FontFace:
             if self.symbol:
                 self.break_character |= 0xF000
             mapping = symbol_map if self.symbol else font.getBestCmap() or {}
-            self.cmap = {codepoint: font.getGlyphID(name) for codepoint, name in mapping.items()}
+            self.cmap = dict(mapping)
             if font["OS/2"].version:
                 self.codepages = font["OS/2"].ulCodePageRange1 | font["OS/2"].ulCodePageRange2 << 32
             else:
@@ -545,7 +526,7 @@ class FontFace:
     def layout_scripts(self):
         """The OpenType scripts the face's GSUB and GPOS tables cover, read on first use."""
         if not hasattr(self, "_layout_scripts"):
-            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._layout_scripts = script_tags(font, "GSUB") | script_tags(font, "GPOS")
         return self._layout_scripts
 
@@ -553,7 +534,7 @@ class FontFace:
     def grayscale_ranges(self) -> dict[int, int]:
         """The ``gasp`` flags up to each size in pixels per em, read on first use; empty without the table."""
         if not hasattr(self, "_grayscale_ranges"):
-            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._grayscale_ranges = dict(font["gasp"].gaspRange) if "gasp" in font else {}
         return self._grayscale_ranges
 
@@ -561,7 +542,7 @@ class FontFace:
     def scaled_widths(self) -> "ScaledWidths":
         """What the font says about its advances in whole pixels, read on first use."""
         if not hasattr(self, "_scaled_widths"):
-            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._scaled_widths = ScaledWidths.read(font)
         return self._scaled_widths
 
@@ -569,7 +550,7 @@ class FontFace:
     def design_metrics(self) -> "DesignMetrics":
         """DirectWrite's metrics, read on first use. ``ascent`` and ``descent`` are GDI's."""
         if not hasattr(self, "_design_metrics"):
-            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._design_metrics = DesignMetrics.read(font)
         return self._design_metrics
 

@@ -39,6 +39,7 @@ from io import BytesIO
 from itertools import groupby, takewhile
 
 from .bidi import zero_width
+from .font_tables import NumberedFont
 from .joining import joining_type
 from .opentype import MARK, Entry
 from .positioning import ArabicPositioner
@@ -167,9 +168,7 @@ class ArabicShaper(Substitutions):
     @classmethod
     def from_bytes(cls, data, index=0):
         """The face's Arabic shaper, or None when its GSUB table has no ``arab`` script."""
-        from fontTools.ttLib import TTFont
-
-        with TTFont(BytesIO(data), fontNumber=index, lazy=True) as font:
+        with NumberedFont(BytesIO(data), fontNumber=index, lazy=True) as font:
             if not cls.supports(font):
                 return None
             shaper = cls(font)
@@ -179,7 +178,7 @@ class ArabicShaper(Substitutions):
                 for record in font["JSTF"].table.JstfScriptRecord:
                     if record.JstfScriptTag == "arab" and record.JstfScript.ExtenderGlyph is not None:
                         names = record.JstfScript.ExtenderGlyph.ExtenderGlyph
-                        shaper.extenders = tuple(font.getGlyphID(name) for name in names[:10])
+                        shaper.extenders = tuple(names[:10])
             return shaper
 
     def shape(self, text, cmap, blank):
