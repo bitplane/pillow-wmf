@@ -351,6 +351,8 @@ class TextEngine:
             x, y = floor(origin[0] * smoothing.across + 0.5), floor(origin[1] * smoothing.down + 0.5)
             (x, across), (y, down) = divmod(x, smoothing.across), divmod(y, smoothing.down)
             mask = source.mask(index, across, down, limit)
+            if copy and smoothing is Smoothing.NONE:
+                mask = _misread(mask)
             if mask.pixels:
                 placed.append((x + mask.bearing[0], y + mask.bearing[1], mask))
         layers = []
@@ -415,6 +417,22 @@ class TextEngine:
             options = {"fitted": False, "oblique": text.italic, "embolden": text.bold}
             self._designs[key] = GlyphSource.create(face, (whole, 0, 0, whole), **options)
         return self._designs[key]
+
+
+def _misread(mask: Glyph) -> Glyph:
+    """An unsmoothed glyph as ``SourceCopy`` draws it: in pieces, on some of its rows.
+
+    GDI+ keeps a bit for each pixel, and pads the rows to whole bytes after it
+    adds 31 bits. The code that blends takes the rows from there. The one that
+    copies expects them without the spare bytes, so it soon reads those as rows.
+    """
+    width, height = mask.size
+    if not mask.pixels:
+        return mask
+    charge_painting(width * height)
+    padded = Image.frombytes("L", mask.size, mask.pixels).crop((0, 0, (width + 31) // 8 * 8, height))
+    bits = padded.point([0] + [255] * 255, "1").tobytes()[: (width + 7) // 8 * height]
+    return replace(mask, pixels=Image.frombytes("1", mask.size, bits).convert("L").tobytes())
 
 
 def _box(glyphs) -> Box:

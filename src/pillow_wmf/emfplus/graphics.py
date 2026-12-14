@@ -163,8 +163,8 @@ class Graphics:
         for y, start, end, _ in runs:
             charge_painting(end - start)
             box = start, y, end, y + 1
-            under = Image.merge("RGB", (self.alpha.crop(box),) * 3)
-            # This rounds like GDI+'s multiplication by the alpha.
-            self.image.paste(ImageChops.multiply(self.image.crop(box), under), box)
+            black = Image.new("RGB", (end - start, 1))
+            # This rounds like GDI+'s multiplication by the alpha, where ``ImageChops.multiply`` cuts.
+            self.image.paste(Image.composite(self.image.crop(box), black, self.alpha.crop(box)), box)
             self.alpha.paste(OPAQUE, box)
         paint_channels(self.image, runs, color, contrast)

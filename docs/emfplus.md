@@ -941,6 +941,10 @@ kind has rules of its own:
   earlier glyph too. If any glyph is not wholly within the clip, or a clip of
   several rectangles does not enclose the text in one of them, only pixels with
   coverage are copied.
+- `SourceCopy` without smoothing draws only pieces of the glyphs. GDI+ has a bit
+  for each pixel of a glyph, in rows of (*width* + 31) / 8 whole bytes. What copies
+  them expects (*width* + 7) / 8 bytes to a row, and so reads the unused end of one
+  row as the next.
 - ClearType has no gamma correction. It mixes with the colours below multiplied by
   their opacity, as if they were on black, and makes every pixel it touches opaque.
 - In `SourceOver` GDI+ blends the whole box around the text, as a transparent colour

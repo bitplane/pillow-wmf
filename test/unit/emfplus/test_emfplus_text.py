@@ -559,6 +559,17 @@ def test_copied_gray_text_replaces_the_boxes_of_its_glyphs(fonts):
     assert at((13, 15)) == 0
 
 
+def test_copied_unsmoothed_text_is_in_pieces(fonts):
+    """GDI+ has 5 bytes to each row of these 10 pixels, and takes the next row to begin after 2."""
+    blue = 0xFF0000FF
+    whole, pieces = (composited(fonts, *mode, hint=UNFITTED, color=blue) for mode in ((), (COPIES,)))
+    rows = [[at((x, y)) == blue for x in range(4, 14)] for at in (whole, pieces) for y in range(3, 17)]
+    whole, pieces = rows[:14], rows[14:]
+    data = [bit for row in whole for bit in row + [False] * 30]
+    assert pieces == [data[16 * y : 16 * y + 10] for y in range(14)]
+    assert [any(row) for row in pieces] == [True, False, True, False, False] * 2 + [True, False, True, False]
+
+
 def test_clear_type_is_not_copied(fonts):
     for hint in CLEAR_TYPE, TextRenderingHint.SYSTEM_DEFAULT:
         at = composited(fonts, COPIES, hint=hint, color=0xFF0000FF)
@@ -576,6 +587,9 @@ def test_clear_type_makes_pixels_opaque(fonts):
     assert at(STROKE) == 0xFF102030
     over = composited(fonts, hint=CLEAR_TYPE, color=0x80FF0000, under=0x40FFFFFF)(STROKE)
     assert over == composited(fonts, hint=CLEAR_TYPE, color=0x80FF0000, under=0xFF404040)(STROKE)
+    # The multiplication rounds to the nearest value: 175 * 100 / 255 is 68.6.
+    over = composited(fonts, hint=CLEAR_TYPE, color=0x80FF0000, under=0x64AFAFAF)(STROKE)
+    assert over == composited(fonts, hint=CLEAR_TYPE, color=0x80FF0000, under=0xFF454545)(STROKE)
     # Nothing is drawn in a transparent colour.
     assert composited(fonts, hint=CLEAR_TYPE, color=0x00FF0000, under=0xFF123456)(STROKE) == 0xFF123456
 
