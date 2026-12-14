@@ -229,7 +229,7 @@ class TransformedFont:
     def _strength(self) -> int:
         """The whole pixels simulated bold adds vertically; it adds one more horizontally."""
         _, b, _, d = self.matrix
-        return _strength(_ppem(b, d, self.units_per_em))
+        return _strength(pixels_per_em(b, d, self.units_per_em))
 
     def _grid_fitted(self) -> bool:
         """Whether simulated bold puts the odd pixel of its strength on the right and top."""
@@ -305,7 +305,7 @@ class TransformedFont:
             left, right = left + _round_half_away(OBLIQUE * bottom), right + _round_half_away(OBLIQUE * top)
         margin = self.units_per_em >> 6
         corners = [(u, v) for u in (left, right) for v in (bottom - margin, top + margin)]
-        em = _ppem(self.matrix[1], self.matrix[3], self.units_per_em)
+        em = pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
         limits = []
         for axis, (p, q) in enumerate((self.matrix[:2], self.matrix[2:])):
             edges = [_round_half_away((Fraction(p) * u + Fraction(q) * v) * 16) for u, v in corners]
@@ -500,7 +500,7 @@ def _spread(pixels, direction, distance):
     return pixels
 
 
-def _ppem(b, d, units_per_em) -> int:
+def pixels_per_em(b, d, units_per_em) -> int:
     """The whole pixels per em along a matrix column (b, d), as the driver rounds them."""
     return int(sqrt(float(b) ** 2 + float(d) ** 2) * units_per_em + 0.5)
 

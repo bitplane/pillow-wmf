@@ -214,15 +214,21 @@ class RasterFont:
             flags = target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
             if self.escapement % 900:
                 flags |= ft.FT_LOAD_NO_HINTING
-            self.font.load_glyph(index, flags)
-            slot = self.font.glyph
-            advance = (
-                (slot.advance.x + 32) // 64
-                if self.hinted
-                else rounded(self.design_advances[index] * self.advance_fixed)
-            )
             if self.escapement % 900:
                 advance = self.design_advances[index] * Fraction(self.advance_scale)
+            elif self.hinted:
+                # Text keeps its width however it is smoothed: glyphs advance by
+                # what their instructions make without smoothing. Those of
+                # CLEARTYPE_NATURAL_QUALITY have widths of their own, and so has
+                # a font with unequal whole pixels per em across and down.
+                square = self.font.size.x_ppem == self.font.size.y_ppem
+                measured = ft.FT_LOAD_TARGET_MONO if square and self.quality != 6 else target
+                self.font.load_glyph(index, measured | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
+                advance = (self.font.glyph.advance.x + 32) // 64
+            else:
+                advance = rounded(self.design_advances[index] * self.advance_fixed)
+            self.font.load_glyph(index, flags)
+            slot = self.font.glyph
             if self.synthetic_bold:
                 ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
                 advance += bool(advance)  # An advance that rounds to nothing stays so.
@@ -538,6 +544,13 @@ class FontFace:
                 self._grayscale_ranges = dict(font["gasp"].gaspRange) if "gasp" in font else {}
         return self._grayscale_ranges
 
+    def smoothed_in_gray(self, pixels: int) -> bool:
+        """Whether ANTIALIASED_QUALITY smooths the face at a size in pixels per em. Without a say it does not at 9 to 17."""
+        ranges = self.grayscale_ranges
+        if not ranges:
+            return not 9 <= pixels <= 17
+        return next((bool(flags & 2) for limit, flags in sorted(ranges.items()) if pixels <= limit), False)
+
     @property
     def scaled_widths(self) -> "ScaledWidths":
         """What the font says about its advances in whole pixels, read on first use."""
@@ -737,6 +750,8 @@ class FontFace:
         )
         if enlargement != 1:
             size, width = -down * self.units_per_em, None if width is None else across * self.units_per_em
+        if quality == 4 and not self.smoothed_in_gray(whole_em(size, self.units_per_em)):
+            quality = 3
         mask_width = whole_em(size, self.units_per_em) if width is None else width
         width = size if width is None else width
         escapement %= 3600

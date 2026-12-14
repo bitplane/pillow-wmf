@@ -85,7 +85,7 @@ def test_smoothed_text_blends_with_the_bitmap_of_gdi():
     """The edges of white text show the colour GDI draws on, not the yellow picture they are copied to."""
     fonts = FontCollection([FontFace.from_path(FONT)])
     face = "Pillow WMF Test".encode("utf-16-le").ljust(64, b"\0")
-    font = emf.LogFont(height=-13, weight=400, quality=4, face_name=face)
+    font = emf.LogFont(height=-19, weight=400, quality=4, face_name=face)
     string = ExtTextOutW(
         (0, 0, -1, -1), 2, 1.0, 1.0, 1, 1, 1, 76, 0, (0, 0, -1, -1), 0, "A".encode("utf-16-le") + bytes(2)
     )

@@ -472,12 +472,15 @@ def layout_text(
     # A raster font's run instead reaches past its end, and past each advance
     # cell, by the font's fixed overhangs.
     covers_ink = not raster
+    # ClearType's filter adds a column on either side of a glyph, which does not
+    # count here. Instead the whole cell reaches a pixel further each way.
+    filtered = not measured and any(glyph.channels == 3 for glyph in glyphs)
     cell_overhang, run_overhang = overhang if raster else (0, 0)
     right = (
         max(
             [origin_x + background_width]
             + [
-                ceil(origin_x + offset + glyph.bearing[0] + glyph.size[0])
+                ceil(origin_x + offset + glyph.bearing[0] + glyph.size[0]) - filtered
                 if covers_ink
                 else ceil(origin_x + offset + max(glyph.advance, (glyph.background_ink_span or (0, 0))[1]))
                 + cell_overhang
@@ -508,6 +511,10 @@ def layout_text(
             if glyph.size[0] and covers_ink and (advances or not measured)
         ]
     )
+    if filtered:
+        left, right = left - 1, right + 1
+        if not advances and not escapement % 3600:
+            left = min([left] + [gx for gx, _, glyph in positioned if glyph.size[0]])
     cell = getattr(font, "opaque_cell", None)
     top, bottom = (
         (baseline - font.ascent, baseline + font.descent) if cell is None else (baseline - cell[0], baseline + cell[1])
