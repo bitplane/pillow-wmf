@@ -3,7 +3,7 @@ from struct import pack, pack_into, unpack_from
 import pytest
 
 from pillow_wmf import FormatError, RasterContext, UnsupportedOperation
-from pillow_wmf.bitmap import RejectedBitmap, RGBBitmap, decode_dib, encode_dib24
+from pillow_wmf.bitmap import RejectedBitmap, RGBBitmap, decode_dib, encode_dib, encode_dib24, read_dib
 from pillow_wmf.wmf.objects import BitmapData
 
 
@@ -117,6 +117,23 @@ def test_rgb_to_mono_is_exact_colour_matching():
     values = bytes(channel for gray in range(256) for channel in (gray, gray, gray))
     result = RGBBitmap(256, 1, values).monochrome()
     assert result.pixels == bytes(255 * 3) + b"\xff\xff\xff"
+
+
+def test_indexed_to_mono_makes_one_entry_white():
+    def converted(*colors, depth=4):
+        source = encode_dib(len(colors), 1, range(len(colors)), depth=depth, colors=colors)
+        return [value // 255 for value in read_dib(source).monochrome().pixels[::3]]
+
+    white, black, red, cyan = (255, 255, 255), (0, 0, 0), (255, 0, 0), (0, 255, 255)
+    assert converted(white, black, depth=1) == [1, 0]
+    # Without white, the one nearest to it.
+    assert converted(red, cyan, depth=1) == [0, 1]
+    assert converted(black, red, (0, 250, 250), (9, 255, 255)) == [0, 0, 0, 1]
+    # The first of equals.
+    assert converted(red, white, white, cyan) == [0, 1, 0, 0]
+    assert converted(red, (0, 255, 0), (0, 0, 255)) == [1, 0, 0]
+    # A short table is filled with black, which is as near as any.
+    assert converted(black, black) == [1, 0]
 
 
 def test_legacy_top_down_creation_is_null_and_selection_preserves_brush():

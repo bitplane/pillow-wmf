@@ -181,6 +181,12 @@ Defective bitmaps, in WMF and EMF alike, are drawn or rejected as GDI does:
   even stored pitch that holds a row. Its packed rows are copied as one block
   into rows of the device depth. A zero width or height gives the stock 1x1
   monochrome bitmap.
+- A WMF `DibCreatePatternBrush` of style `BS_PATTERN` turns its bitmap into a
+  monochrome one, which takes the text and background colours current when it
+  paints. Pixels with a colour of their own get the background colour if they
+  are exactly white. Of a colour table, only one entry gets it: the first
+  white one, or else the first of those nearest to white by the sum of the
+  squares, where entries missing from a short table count as black.
 
 ## Text
 

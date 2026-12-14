@@ -1058,7 +1058,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             # The legacy record path realizes a monochrome DDB in a
             # compatible memory DC. Its bitmap creation rejects top-down
             # dimensions; failed selection preserves the previous brush.
-            pattern = None if layout.top_down else pattern.monochrome()
+            pattern = None if layout.top_down else layout.monochrome()
         return (
             Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern, monochrome=a["style"] == BS_PATTERN)
             if pattern is not None

@@ -44,12 +44,11 @@ class RGBBitmap:
         offset = (y * self.width + x) * 3
         return tuple(self.pixels[offset : offset + 3])
 
-    def monochrome(self, background: tuple[int, int, int] = (255, 255, 255)) -> "RGBBitmap":
-        """Realize RGB-to-mono colour-key conversion, not a brightness filter."""
-        key = bytes(background)
+    def monochrome(self) -> "RGBBitmap":
+        """Keep what is exactly white and make the rest black, as GDI converts colours to a monochrome bitmap."""
         pixels = bytearray(len(self.pixels))
         for i in range(0, len(self.pixels), 3):
-            if self.pixels[i : i + 3] == key:
+            if self.pixels[i : i + 3] == b"\xff\xff\xff":
                 pixels[i : i + 3] = b"\xff\xff\xff"
         return RGBBitmap(self.width, self.height, bytes(pixels))
 
@@ -319,6 +318,20 @@ class DIBLayout:
         count = 1 << self.depth
         colors = [self.color(index) for index in range(count)]
         return [[color[channel] for color in colors] + [0] * (256 - count) for channel in range(3)]
+
+    def monochrome(self) -> RGBBitmap:
+        """Decode as GDI copies the image to a monochrome bitmap.
+
+        Of a colour table one entry becomes white: the first that is white or
+        else the first that is nearest to it, by the sum of the squares. The
+        other entries become black, even those with the same colour.
+        """
+        if self.depth > 8:
+            return self.decode().monochrome()
+        # Entries missing from a short table are black, and count.
+        table = [self.color(index) for index in range(1 << self.depth)]
+        chosen = min(range(len(table)), key=lambda i: sum((255 - channel) ** 2 for channel in table[i]))
+        return replace(self, colors=tuple((255 * (i == chosen),) * 3 for i in range(len(table)))).decode()
 
     def index(self, x, y, *, rows=None):
         """Read an uncompressed indexed sample in top-down coordinates."""
