@@ -5,6 +5,7 @@ from fractions import Fraction
 from itertools import groupby
 from threading import Lock
 
+from .bitmap_font import BLANK, CodedGlyphs, character_height, font_codepage, is_control
 from .bitmap_font import BitmapFontFace as BitmapFontFace
 from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
@@ -13,6 +14,7 @@ from .font import Glyph as Glyph
 from .font import RasterFont as RasterFont
 from .gdi import UnsupportedOperation
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
+from .mapping import rounded
 from .objects import EncodedFaceName, FontRequest
 from .text_encoding import BLANK_CONTROLS, SYMBOL_CODEPAGE, UTF8_CODEPAGE
 from .text_encoding import C1_CONTROLS as C1_CONTROLS
@@ -209,37 +211,27 @@ class FontCollection:
     def realize(self, request, face, scale, *, advanced=False, aspect=1, compatible=False):
         """Realize ``face``; ``compatible`` keeps a vector face's GM_COMPATIBLE aspect under a world transform."""
         if isinstance(face, BitmapFontFace):
-            if self.fallbacks.get(face.family.casefold()):
-                raise UnsupportedOperation("Font linking from a raster face")
-            codepage = None if face.symbol else self._encoding_for(face.charset)[0]
-            return FontRun(
-                face.realize(
-                    request,
-                    scale,
-                    missing_glyph=self.missing_glyph,
-                    advanced=advanced,
-                    aspect=aspect,
-                    codepage=codepage,
-                    **({"compatible": True} if compatible else {}),
-                )
+            strike = face.realize(
+                request,
+                scale,
+                missing_glyph=self.missing_glyph,
+                advanced=advanced,
+                aspect=aspect,
+                codepage=font_codepage(face.charset, self.ansi_codepage),
+                **({"compatible": True} if compatible else {}),
             )
+            return FontRun(strike, *self._strike_links(request, face, strike))
         primary = face.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
-        fallback_faces = []
-        for family in self.fallbacks.get(face.family.casefold(), ()):
-            key = family.casefold(), request.weight or 400, bool(request.italic)
-            fallback = self._select_face(key)
-            if fallback is None:
-                raise UnsupportedOperation(f"Fallback font unavailable: {family!r}")
-            if fallback.symbol:
-                raise UnsupportedOperation("A symbol face cannot be a Unicode fallback")
-            if isinstance(fallback, BitmapFontFace):
-                raise UnsupportedOperation("A raster face cannot be a Unicode fallback")
-            fallback_faces.append(fallback)
+        faces = self._linked_faces(request, face)
+        em = Fraction(primary.font.size.y_ppem) / abs(scale[1])
         linked = tuple(
             f.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
-            for f in fallback_faces
+            if _shapes(f)
+            else f.realize(replace(request, height=em, width=0), scale, missing_glyph=self.missing_glyph)
+            for f in faces
         )
-        control_fallback = None
+        fallback_faces = [f for f in faces if _shapes(f)]
+        control_fallback = FontRun(primary) if faces else None
         if fallback_faces:
             # Shaping fallback preserves the realized cell, not the original
             # em request. Its GDI links follow the replacement's realized em.
@@ -260,6 +252,78 @@ class FontCollection:
             )
             control_fallback = FontRun(raw, raw_links)
         return FontRun(primary, linked, control_fallback)
+
+    def nearest_strikes(self, request, face, scale, *, square=False):
+        """The raster face of ``face``'s family whose strikes, weight and slant GDI's mapper costs least, or None.
+
+        ``square`` leaves only strikes of the display's square aspect, as
+        SetMapperFlags can ask.
+        """
+        charset, family = self._charset(request), face.family.casefold()
+        candidates = [
+            candidate
+            for key, candidate in self._faces.items()
+            if self.synthesize_styles
+            and key[0] == family
+            and isinstance(candidate, BitmapFontFace)
+            and not candidate.vector
+            and self._covers(candidate, charset)
+        ] or [face]
+        costs = []
+        for order, candidate in enumerate(candidates):
+            candidate = candidate.squared() if square else candidate
+            cost = candidate and candidate.cost(request, scale)
+            if cost is not None:
+                costs.append((cost, order, candidate))
+        return min(costs)[2] if costs else None
+
+    def _linked_faces(self, request, face):
+        """The faces configured to fill a face's gaps. GDI links outline, symbol and vector faces, not raster ones."""
+        faces = []
+        for family in self.fallbacks.get(face.family.casefold(), ()):
+            fallback = self._select_face((family.casefold(), request.weight or 400, bool(request.italic)))
+            if fallback is None:
+                raise UnsupportedOperation(f"Fallback font unavailable: {family!r}")
+            if getattr(fallback, "vector", True):
+                faces.append(fallback)
+        return faces
+
+    def _strike_links(self, request, face, strike):
+        """The links of a raster or vector strike, and the run standing in for its control characters.
+
+        A link's cell is as high as a raster strike's ascent, or a vector
+        strike's em, and as wide on average as a fixed-pitch raster strike.
+        The language pack instead scales its fallback to the strike's own
+        ascent and descent. Glyphs of a turned vector run take no link.
+        """
+        if getattr(strike, "matrix", None) is not None:
+            return (), None
+        if face.vector:
+            height, width = rounded(strike.vertical * character_height(strike.font)), 0
+        else:
+            height, width = strike.ascent, (strike.cell_width or 0) * strike.horizontal
+        faces = self._linked_faces(request, face)
+        links = tuple(
+            f.realize(replace(request, height=height, width=width), (1, 1), missing_glyph=self.missing_glyph)
+            for f in faces
+        )
+        shaping = next((f for f in faces if _shapes(f)), None)
+        if shaping is None:
+            return links, None
+        whole = replace(request, height=strike.ascent + strike.descent, width=width)
+        sized = shaping.realize(whole, (1, 1), missing_glyph=self.missing_glyph)
+        if sized.ascent > 0 and sized.descent > 0 and strike.descent > 0:
+            # The scale in 1/1024ths, the baseline free to move by a pixel.
+            over, under = strike.ascent * 1024 // sized.ascent, strike.descent * 1024 // sized.descent
+            step = (over < under) - (over > under)
+            if step:
+                over = (strike.ascent + step) * 1024 // sized.ascent
+                under = (strike.descent - step) * 1024 // sized.descent
+            ratio = max(min(over, under), 768)
+            if not 1000 <= ratio <= 1048:
+                whole = replace(whole, height=whole.height * ratio // 1024, width=width * ratio // 1024)
+                sized = shaping.realize(whole, (1, 1), missing_glyph=self.missing_glyph)
+        return links, FontRun(sized)
 
     def layout_font(self, request, face, scale, *, characters=None, advanced=False, aspect=1, compatible=False):
         """Prepare a run; controlled fonts never depend on host discovery."""
@@ -348,6 +412,8 @@ class FontCollection:
 
     def _covers(self, face, charset):
         """Whether Windows lists ``charset`` among the face's own."""
+        if isinstance(face, BitmapFontFace):
+            return charset in (1, face.charset)  # Raster and vector fonts have one charset.
         if charset == 254:
             return True  # The UTF-8 extension keeps any face.
         if charset == 1:
@@ -447,6 +513,9 @@ class FontCollection:
 
     def decode_run(self, request, face, data):
         """The characters that select the face's glyphs: symbol codes on a symbol face, else Unicode text."""
+        if isinstance(face, BitmapFontFace) and not face.symbol:
+            # The realized face's charset decodes the text.
+            return decode_codepage(data, font_codepage(face.charset, self.ansi_codepage))
         charset = self._realized_charset(request, face)
         if charset == 2:
             return DecodedText.single_byte(self.symbol_text(face, data.decode("latin-1")))
@@ -468,6 +537,11 @@ class FontCollection:
         if self.symbolic(face):
             return decode_codepage(data, UTF8_CODEPAGE if self._charset(request) == 254 else SYMBOL_CODEPAGE).text
         return self.decode_run(request, face, data).text
+
+
+def _shapes(face):
+    """Whether a linked face can stand in for a run: an outline text face, not a symbol or vector one."""
+    return not isinstance(face, BitmapFontFace) and not face.symbol
 
 
 @dataclass(frozen=True)
@@ -542,6 +616,8 @@ class FontRun:
         multiline layout commands. Paired advances request raw glyph output,
         bypassing the control-run shaper without disabling font linking.
         """
+        if isinstance(self.primary, CodedGlyphs):
+            return self._strike_glyphs(characters, max_pixels, raw)
         if self.primary.symbol:
             if raw or not isinstance(self.primary, RasterFont):
                 return self.primary.shape(characters, max_pixels)
@@ -575,6 +651,20 @@ class FontRun:
                     Glyph((0, 0), (0, 0), b"", 0) if _blank_control(c) else fallback.primary.glyph(c, max_pixels)
                     for c in run
                 )
+        return tuple(glyphs)
+
+    def _strike_glyphs(self, characters, max_pixels, raw):
+        """Shape a raster or vector face's run, taking from its links what the strike lacks."""
+        glyphs = []
+        for character in characters:
+            if not self.fallbacks or self.primary.finds(character, raw=raw):
+                glyphs += self.primary.shape(character, max_pixels, raw=raw)
+            elif raw or not is_control(character):
+                glyphs.append(self._linked_glyph(character, max_pixels))
+            elif _blank_control(character):
+                glyphs.append(BLANK)
+            else:
+                glyphs.append((self.control_fallback or self).primary.glyph(character, max_pixels))
         return tuple(glyphs)
 
     def _symbol_glyphs(self, characters, max_pixels):

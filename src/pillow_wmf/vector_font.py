@@ -12,7 +12,10 @@ realizes a vector face as follows:
   digitized for non-square pixels keeps its aspect on a square device. Each
   axis maps the requested height by its own scale, so an anisotropic page
   stretches the glyphs. A requested width scales the font's average width
-  to it instead.
+  to it instead; over an average width of zero the font cannot be realized
+  and its text draws nothing. Of several fonts of one name, weight, slant
+  and charset GDI takes the one whose pitch and family suit the request
+  best, then the first in the module.
 * **Metrics.** The cell is ``h`` pixels high and the ascent is the design
   ascent scaled and rounded half up; the descent is the rest.
 * **Advances.** Each glyph advances by its scaled width truncated to 28.4
@@ -311,8 +314,14 @@ their character widths. Under TA_UPDATECP the language pack leaves the
 current position as when drawing. A lone glyph read right to left draws at the far end of its
 cell whether or not the run reorders.
 
-Refused: control characters and other complex characters, which GDI
-draws with a system fallback face or shapes.
+A run in several parts whose advances come to nothing starts every part at
+the run's start. Where they come to less, the language pack's space covers
+the glyph cells instead: from the pen before the last glyph, where that lies
+behind the start, to a unit past the furthest cell end.
+
+Control characters shape as in raster faces (see :mod:`pillow_wmf.bitmap_font`).
+Other complex characters are refused in runs turned apart from their
+escapement, which GDI shapes or draws with a system fallback face.
 """
 
 from __future__ import annotations
@@ -322,14 +331,23 @@ from fractions import Fraction
 from math import ceil, cos, floor, hypot, radians, sin
 
 from .binary import ResourceLimitError
-from .bitmap_font import BOLD_SIMULATION, DEFAULT_HEIGHT, BitmapFontFace
+from .bitmap_font import (
+    BOLD_SIMULATION,
+    DEFAULT_HEIGHT,
+    BitmapFontFace,
+    CodedGlyphs,
+    UnrealizedFont,
+    font_break_character,
+    font_characters,
+    font_codepage,
+    pitch_family_cost,
+)
 from .font import Glyph, GlyphCache
-from .gdi import UnsupportedOperation
 from .gdi_math import sincos_degrees
 from .mapping import rounded
 from .numeric import efloat_sqrt, float32
 from .stroke import cosmetic_line
-from .text_encoding import SINGLE_BYTE_CHARSETS, glyph_code_character
+from .text_encoding import BLANK_CONTROLS
 
 # The underline's top, in design units below the baseline.
 UNDERLINE_DEPTH = 2
@@ -352,13 +370,13 @@ def _layout_length(mapping, vector):
 
 
 class VectorFontFace(BitmapFontFace):
-    """One vector font; a ``FontCollection`` face like ``BitmapFontFace``."""
+    """The vector fonts of one face; a ``FontCollection`` face like ``BitmapFontFace``."""
 
     vector = True
 
-    def __init__(self, font):
-        super().__init__((font,))
-        self.font = font
+    def font_for(self, pitch_and_family=0):
+        """The font GDI's mapper takes: they differ to it only by pitch and family, then by module order."""
+        return min(self.strikes, key=lambda font: pitch_family_cost(font, pitch_and_family))
 
     def realize(
         self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1, codepage=None, compatible=False
@@ -374,7 +392,7 @@ class VectorFontFace(BitmapFontFace):
             raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
         if advanced is True:
             raise ValueError("GM_ADVANCED vector text needs its world-to-device transform")
-        font = self.font
+        font = self.font_for(request.pitch_and_family)
         sx, sy = (Fraction(value) for value in scale) if not advanced else (Fraction(1), Fraction(1))
         stretch = slant = None
         if (
@@ -415,7 +433,7 @@ class VectorFontFace(BitmapFontFace):
             vertical = abs(vertical)
         if request.width:
             if font.average_width <= 0:
-                raise UnsupportedOperation("Vector font has no usable average width")
+                raise UnrealizedFont("A requested width over a vector font's zero average width")
             if request.escapement % 900 and (request.escapement - request.orientation) % 3600 == 0:
                 # A slanted run keeps the requested width unrounded.
                 horizontal = Fraction(abs(request.width) * sx) / font.average_width
@@ -496,13 +514,12 @@ class VectorFontFace(BitmapFontFace):
                     float32(c21 * m12 + c22 * m22),
                 )
         if codepage is None:
-            codepage = SINGLE_BYTE_CHARSETS.get(self.charset, (None,))[0]
-            if codepage is None and not self.symbol:
-                raise UnsupportedOperation("Vector OEM font without an OEM code page")
+            codepage = font_codepage(self.charset)
         metrics = None
         if advanced and oriented is None and not _isotropic(advanced):
             metrics = _transformed_metrics(font, vertical, escapement, advanced)
         key = (
+            id(font),
             vertical,
             horizontal,
             advance_scale,
@@ -538,15 +555,13 @@ class VectorFontFace(BitmapFontFace):
                 oriented=oriented,
                 slant=slant,
                 metrics=metrics,
+                scripted=self.scripted,
             )
         return realized
 
-    def at_size(self, *args, **kwargs):
-        raise UnsupportedOperation("Vector faces are not font-linking fallbacks")
-
 
 @dataclass
-class VectorStrike:
+class VectorStrike(CodedGlyphs):
     """A realized vector font, placed like ``BitmapRaster``.
 
     Glyph masks are its strokes rasterized relative to the cell origin on
@@ -585,7 +600,10 @@ class VectorStrike:
     # The font transform's single-precision x scale, where it differs from
     # the horizontal scale's.
     stroke_scale: float | None = None
+    codepage: int = 1252
+    scripted: bool = False
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
+    _language_pack_codes: dict[str, int] | None = field(default=None, repr=False)
 
     @classmethod
     def build(
@@ -609,13 +627,10 @@ class VectorStrike:
         slant=None,
         metrics=None,
         stroke_scale=None,
+        scripted=False,
     ):
-        cmap = {}
-        for code in range(font.first_char, font.last_char + 1):
-            character = 0xF000 | code if symbol else ord(glyph_code_character(code, codepage))
-            cmap.setdefault(character, code - font.first_char + 1)
-        break_code = font.first_char + font.break_char
-        break_character = 0xF000 | break_code if symbol else ord(glyph_code_character(break_code & 0xFF, codepage))
+        cmap = font_characters(font, codepage, symbol)
+        break_character = font_break_character(font, codepage, symbol)
         thickness = 1 + int(bold)
         decorations, rules = [], []
         if underline:
@@ -655,6 +670,8 @@ class VectorStrike:
             slant,
             _rule_positions(font, underline, strikeout),
             stroke_scale,
+            codepage=codepage,
+            scripted=scripted,
         )
 
     @property
@@ -876,46 +893,24 @@ class VectorStrike:
         """
         return self.bold and (self.matrix is None or self._device_x() != 1)
 
-    def shape(self, characters, max_pixels, *, raw=False):
-        return tuple(self.glyph(character, max_pixels) for character in characters)
-
-    def glyph(self, character, max_pixels):
-        if ord(character) < 0x20 or 0x7F <= ord(character) < 0xA0:
-            raise UnsupportedOperation("Control characters are drawn with a system fallback face")
-        index = self.cmap.get(ord(character), 0)
-        if not index and self.missing_glyph == "error":
-            raise UnsupportedOperation(f"Missing glyph for U+{ord(character):04X}")
-        return self._glyph(index, max_pixels)
-
-    def glyph_index(self, index, max_pixels):
-        """A vector glyph index is a byte code; one outside the font draws its default character."""
-        font = self.font
-        return self._glyph(index - font.first_char + 1 if font.first_char <= index <= font.last_char else 0, max_pixels)
-
-    def _glyph(self, index, max_pixels):
-        font = self.font
-        code = font.first_char + index - 1 if index else font.first_char + font.default_char
-        glyph = self._glyphs.lookup(code)
-        if glyph is None:
-            glyph = self._render(font.glyph(code), max_pixels)
-            self._glyphs.store(code, glyph)
-        if glyph.size[0] * glyph.size[1] > max_pixels:
-            raise ResourceLimitError("Glyph pixel limit exceeded")
-        return glyph
-
-    def design_widths(self, characters=None, indices=None):
+    def design_widths(self, characters=None, indices=None, *, raw=False):
         """The design widths of a run's glyphs, given by characters or glyph indices."""
-        font = self.font
-        if indices is None:
-            slots = [self.cmap.get(ord(character), 0) for character in characters]
-        else:
-            slots = [
-                index - font.first_char + 1 if font.first_char <= index <= font.last_char else 0 for index in indices
-            ]
-        return tuple(
-            font.glyph(font.first_char + slot - 1 if slot else font.first_char + font.default_char).width
-            for slot in slots
-        )
+        if indices is not None:
+            return tuple(self.font.glyph(self.index_code(index)).width for index in indices)
+        widths = []
+        for character in characters:
+            code = self.character_code(character)
+            blank = (
+                self.scripted
+                and not raw
+                and (
+                    "\x80" <= character <= "\x9f"
+                    or character in BLANK_CONTROLS
+                    and self.language_pack_code(character) is None
+                )
+            )
+            widths.append(0 if blank else self.font.glyph(self.default_code if code is None else code).width)
+        return tuple(widths)
 
     def _turned(self, design, scale, whole=False):
         """A design length along a glyph turned apart from the escapement, in 28.4.

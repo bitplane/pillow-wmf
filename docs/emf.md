@@ -254,9 +254,19 @@ Text records play through the font collection's faces:
   own, so their text is font-limited unless they are supplied. Charset 254
   decodes UTF-8 with any face (a symbol face maps the Latin-1 range to its
   F0xx glyphs).
-- Windows raster faces (`.fon` modules, `BitmapFontFace`) follow the rules
-  documented in [`bitmap_font.py`](../src/pillow_wmf/bitmap_font.py). A
-  record's font transform does not change their realization.
+- Windows raster faces (`.fon` modules, NE or PE, `BitmapFontFace`) follow the
+  rules documented in [`bitmap_font.py`](../src/pillow_wmf/bitmap_font.py):
+  strikes chosen and scaled by the native mapper's costs, text decoded through
+  the font's own charset, and control characters as the language pack shapes
+  them. A request no strike suits takes an outline face, as an outline-only
+  precision does. `test_font_edges.py` compares whole native surfaces drawn
+  with the controlled fonts of
+  [`font_edge_cases.py`](../scripts/font_edge_cases.py).
+- `FontCollection(fallbacks=...)` links faces as GDI does: outline, symbol
+  (answering to U+F000 to U+F0FF) and vector faces fill the characters a face
+  lacks, the latter two with cells as high as its em; raster faces link
+  nothing. Where the language pack would turn to a system face, a raster or
+  vector face without links draws its default character.
 - Windows vector faces (stroke fonts in `.fon` modules, such as Modern,
   Roman and Script; `VectorFontFace`) follow the rules documented in
   [`vector_font.py`](../src/pillow_wmf/vector_font.py): text under any

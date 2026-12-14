@@ -14,7 +14,7 @@ from pathlib import Path
 from fontTools.ttLib import TTCollection, TTFont, TTLibError
 
 from .binary import FormatError
-from .bitmap_font import BitmapFontFace
+from .bitmap_font import BitmapFontFace, font_characters, font_codepage
 from .font import FontFace
 from .gdi import UnsupportedOperation
 from .objects import FontRequest
@@ -27,7 +27,7 @@ from .text import (
     keeps_family,
     symbol_substitute,
 )
-from .text_encoding import SINGLE_BYTE_CHARSETS, decode_codepage, glyph_code_character
+from .text_encoding import decode_codepage
 
 logger = logging.getLogger("pillow_wmf")
 
@@ -141,13 +141,7 @@ def _raster_faces(path):
             category = "mono"
         elif face.family_bits == 0x10:
             category = "serif"
-        # Coverage only ranks fallbacks; OEM faces count with code page 437.
-        codepage = SINGLE_BYTE_CHARSETS.get(face.charset, (437,))[0]
-        codes = range(strike.first_char, strike.last_char + 1)
-        if face.symbol:
-            coverage = Coverage(0xF000 | code for code in codes)
-        else:
-            coverage = Coverage(ord(glyph_code_character(code, codepage)) for code in codes)
+        coverage = Coverage(font_characters(strike, font_codepage(face.charset), face.symbol))
         yield InstalledFace(path, index, face.family, face.weight, face.italic, face.symbol, category, coverage, True)
 
 
@@ -451,6 +445,8 @@ class SystemFontCollection(FontCollection):
         if self.symbolic(face):
             # Whatever the request, a symbol face draws its own codes.
             return super().decode_run(replace(request, charset=254 if self._charset(request) == 254 else 2), face, data)
+        if isinstance(face, BitmapFontFace):
+            return super().decode_run(request, face, data)
         charset = self._charset(request)
         if charset in (1, 2) and face.family.casefold() == self._name(request).casefold():
             charset = self._realized_charset(replace(request, charset=1), face)

@@ -240,6 +240,12 @@ VARIANTS = {
 }
 
 
+# GDI's driver counts a character table's entries twice over: it refuses a
+# proportional font smaller than its header and sixteen bytes for each
+# character, which these few strokes are. With this padding the font loads.
+LOADABLE = VARIANTS["Pillow WMF Vector Padded"]
+
+
 def vector_modules():
     """Module file name -> bytes, one face each; native GDI is asked to load each separately."""
     modules = {}

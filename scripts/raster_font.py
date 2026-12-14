@@ -342,6 +342,44 @@ def fon_bytes(fonts, *, module=FAMILY, description=None):
     return bytes(module)
 
 
+def pe_bytes(fonts, *, identifiers=None, plus=False):
+    """A resource-only PE module holding FNT resources; PE32+ with ``plus``."""
+    identifiers = identifiers or range(1, len(fonts) + 1)
+    entries = sorted(zip(identifiers, fonts, strict=True), key=lambda entry: entry[0])
+    section, file_start = 0x1000, 0x200
+    count = len(entries)
+    names = 24  # The root directory and its one entry.
+    languages = names + 16 + 8 * count
+    leaves = languages + 24 * count
+    offset = leaves + 16 * count
+    directory = pack("<IIHHHH", 0, 0, 0, 0, 0, 1) + pack("<II", 8, 0x80000000 | names)
+    directory += pack("<IIHHHH", 0, 0, 0, 0, 0, count)
+    directory += b"".join(
+        pack("<II", identifier, 0x80000000 | languages + 24 * index) for index, (identifier, _) in enumerate(entries)
+    )
+    for index in range(count):
+        directory += pack("<IIHHHH", 0, 0, 0, 0, 0, 1) + pack("<II", 0x409, leaves + 16 * index)
+    data = b""
+    for _, font in entries:
+        directory += pack("<IIII", section + offset + len(data), len(font), 0, 0)
+        data += font + bytes(-len(font) % 8)
+    resources = directory + data
+    raw = len(resources) + -len(resources) % 0x200
+    magic, machine, optional = (0x20B, 0x8664, 240) if plus else (0x10B, 0x14C, 224)
+    header = pack("<HBBIIIII", magic, 14, 0, 0, raw, 0, 0, section)
+    header += pack("<Q", 0x180000000) if plus else pack("<II", section, 0x10000000)
+    header += pack("<IIHHHHHHIIIIHH", 0x1000, 0x200, 6, 0, 0, 0, 6, 0, 0, 0x2000 + (raw & ~0xFFF), 0x200, 0, 2, 0x540)
+    header += pack("<QQQQ" if plus else "<IIII", 0x100000, 0x1000, 0x100000, 0x1000) + pack("<II", 0, 16)
+    header += pack("<IIIIII", 0, 0, 0, 0, section, len(resources)) + bytes(8 * 13)
+    if len(header) != optional:
+        raise AssertionError("PE optional header size")
+    stub = bytearray(64)
+    stub[0:2], stub[0x3C:0x40] = b"MZ", pack("<I", 64)
+    module = bytes(stub) + b"PE\0\0" + pack("<HHIIIHH", machine, 1, 0, 0, 0, optional, 0x2022 if plus else 0x2102)
+    module += header + pack("<8sIIIIIIHHI", b".rsrc", len(resources), section, raw, file_start, 0, 0, 0, 0, 0x40000040)
+    return module.ljust(file_start, b"\0") + resources.ljust(raw, b"\0")
+
+
 def font_bytes():
     return fon_bytes(
         [

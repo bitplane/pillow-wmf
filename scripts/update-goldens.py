@@ -32,7 +32,7 @@ def main(argv=None) -> int:
         raise SystemExit("Native reference rendering requires Windows")
     from windows_wmf_render import private_fonts, render_emf, render_wmf
 
-    fonts = sorted((ROOT / "test/fonts").glob("*.ttf")) + [ROOT / "test/fonts/raster.fon"]
+    fonts = [path for suffix in ("ttf", "fon") for path in sorted((ROOT / "test/fonts").glob(f"*.{suffix}"))]
     with private_fonts(fonts):
         for fixture, png, size in missing:
             if fixture.suffix.lower() == ".emf":

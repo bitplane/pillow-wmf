@@ -6,11 +6,15 @@ strokes: each glyph is a run of signed byte pairs, each a move from the
 previous point (starting at the cell's top left, y down), drawn unless the
 byte 0x80 precedes it; the character table holds each glyph's data offset
 (from the glyph data) and, unless the font is fixed pitch, its width. Version
-1.0 raster fonts, and version 3.0 colour or ABC-spaced fonts, parse their
-header but refuse glyph decoding.
+1.0 raster fonts and version 3.0 colour fonts parse their header but refuse
+glyph decoding: Windows does not load them. It reads a version 3.0 raster
+font's character table as six-byte entries whatever the flags say, so an
+ABC-spaced font's longer entries yield glyphs of odd widths and bits.
 
-A ``.fon`` file is a 16-bit NE module whose ``RT_FONT`` resources are FNT
-fonts; a bare ``.fnt`` file is a single font.
+A ``.fon`` file is a 16-bit NE module, or a PE module, whose ``RT_FONT``
+resources are FNT fonts; a bare ``.fnt`` file is a single font. Windows
+loads a PE module's fonts only if every one is a raster font, and no module
+that mixes raster and vector fonts.
 """
 
 from __future__ import annotations
@@ -23,10 +27,10 @@ from .gdi import UnsupportedOperation
 
 FNT_V1, FNT_V2, FNT_V3 = 0x100, 0x200, 0x300
 TYPE_VECTOR = 0x0001
-# Version 3.0 dfFlags: only monochrome glyphs with plain advances decode.
-DFF_FIXED, DFF_PROPORTIONAL, DFF_1COLOR = 0x01, 0x02, 0x10
-DFF_SUPPORTED = DFF_FIXED | DFF_PROPORTIONAL | DFF_1COLOR
+# The version 3.0 dfFlags of 16-colour, 256-colour and true-colour glyphs.
+DFF_COLOUR = 0xE0
 RT_FONT = 0x8008
+PE_RT_FONT = 8
 MAX_FONT_RESOURCES = 256
 
 # dfVersion through dfReserved (118 bytes); version 1.0 ends before dfReserved.
@@ -234,7 +238,7 @@ def read_fnt(data: bytes) -> FntFont:
     )
     if font.vector:
         return replace(font, glyphs=_vector_glyphs(data, header, version))
-    if version == FNT_V1 or flags & ~DFF_SUPPORTED:
+    if version == FNT_V1 or flags & DFF_COLOUR:
         return font
     entry, table = ("<HI", V3_TABLE) if version == FNT_V3 else ("<HH", V2_TABLE)
     count = last - first + 1
@@ -244,9 +248,11 @@ def read_fnt(data: bytes) -> FntFont:
     glyphs = []
     for index in range(count):
         width, offset = unpack_from(entry, data, table + index * size)
+        if offset > len(data):
+            raise FormatError("Glyph bits outside the resource")
         columns = (width + 7) // 8
         if offset + columns * height > len(data):
-            raise FormatError("Glyph bits outside the resource")
+            width = columns = 0  # Windows draws such a glyph empty.
         # Glyph bits are column-major strips eight pixels wide.
         rows = bytearray(columns * height)
         for column in range(columns):
@@ -277,14 +283,14 @@ def _vector_glyphs(data, header, version):
 
 
 def fon_resources(data: bytes) -> tuple[bytes, ...]:
-    """The raw RT_FONT resources of an NE font module, in resource-table order."""
+    """The raw RT_FONT resources of a font module, in resource-table order."""
     data = bytes(data)
     if len(data) < 0x40 or data[:2] != b"MZ":
         raise FormatError("Not an MZ module")
     (ne,) = unpack_from("<I", data, 0x3C)
     signature = data[ne : ne + 2]
     if signature == b"PE":
-        raise UnsupportedOperation("PE font modules")
+        return _pe_resources(data, ne)
     if signature != b"NE" or ne + 0x40 > len(data):
         raise FormatError("Not an NE module")
     resources = ne + unpack_from("<H", data, ne + 0x24)[0]
@@ -323,9 +329,66 @@ def fon_resources(data: bytes) -> tuple[bytes, ...]:
     return tuple(fonts)
 
 
+def _pe_resources(data, pe):
+    """The RT_FONT resources of a PE module by ascending identifier, the first language of each."""
+
+    def fields(layout, offset):
+        if offset < 0 or offset + calcsize(layout) > len(data):
+            raise FormatError("PE header or resource outside the module")
+        return unpack_from(layout, data, offset)
+
+    sections, optional = fields("<H", pe + 6)[0], fields("<H", pe + 20)[0]
+    header = pe + 24
+    (magic,) = fields("<H", header)
+    if magic not in (0x10B, 0x20B):
+        raise FormatError("Invalid PE optional header")
+    (root,) = fields("<I", header + (112 if magic == 0x20B else 96) + 2 * 8)
+
+    def offset(address):
+        for index in range(sections):
+            size, start, raw, pointer = fields("<IIII", header + optional + index * 40 + 8)
+            if start <= address < start + max(size, raw):
+                return pointer + address - start
+        raise FormatError("PE resource outside every section")
+
+    base = offset(root)
+
+    def entries(directory):
+        named, numbered = fields("<HH", base + directory + 12)
+        for index in range(named + numbered):
+            yield fields("<II", base + directory + 16 + index * 8)
+
+    def child(directory, wanted=None):
+        for identifier, target in entries(directory):
+            if wanted is None or identifier == wanted:
+                return target
+        raise FormatError("Module has no font resources")
+
+    fonts = []
+    for identifier, names in entries(child(0, PE_RT_FONT) & 0x7FFFFFFF):
+        if identifier & 0x80000000:
+            continue  # Windows looks fonts up by number.
+        if len(fonts) >= MAX_FONT_RESOURCES:
+            raise FormatError("Too many font resources")
+        address, size = fields("<II", base + child(names & 0x7FFFFFFF))
+        start = offset(address)
+        if start + size > len(data):
+            raise FormatError("Font resource outside the module")
+        fonts.append(data[start : start + size])
+    if not fonts:
+        raise FormatError("Module has no font resources")
+    return tuple(fonts)
+
+
 def read_fon(data: bytes) -> tuple[FntFont, ...]:
-    """Every font resource of an NE font module, in resource-table order."""
-    return tuple(read_fnt(font) for font in fon_resources(data))
+    """Every font resource of a font module, in resource-table order."""
+    fonts = tuple(read_fnt(font) for font in fon_resources(data))
+    vectors = {font.vector for font in fonts}
+    if len(vectors) > 1:
+        raise UnsupportedOperation("Windows loads no font from a module mixing raster and vector fonts")
+    if vectors == {True} and data[unpack_from("<I", data, 0x3C)[0] :][:2] == b"PE":
+        raise UnsupportedOperation("Windows loads no font from a PE module of vector fonts")
+    return fonts
 
 
 def read_fonts(data: bytes) -> tuple[FntFont, ...]:

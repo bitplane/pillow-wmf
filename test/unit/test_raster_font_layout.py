@@ -61,17 +61,8 @@ REFUSED = {
     "advanced-rotate-30": OUTLINE,
     "advanced-shear": OUTLINE,
 }
-# Faces whose strike choice is not modelled, by face name.
-REFUSED_FACES = {
-    "Pillow WMF Raster EGA": "non-square pixels",
-    "Pillow WMF Raster CGA": "non-square pixels",
-    "Pillow WMF Raster Wide": "non-square pixels",
-    "Pillow WMF Raster Mixed": "non-square pixels",
-    "Pillow WMF Raster Mixed CGA": "non-square pixels",
-    "Pillow WMF Raster Mixed Wide": "non-square pixels",
-}
-# Modules native GDI loads no font from, or whose fonts are refused here.
-UNLOADED = {"v1.fon", "v1fixed.fon", "colour.fon", "abc.fon"}
+# Modules native GDI loads no font from.
+UNLOADED = {"v1.fon", "v1fixed.fon", "colour.fon"}
 
 
 @pytest.fixture(scope="module")
@@ -173,7 +164,7 @@ def test_drawn_surface_matches_native(fonts, load_script_module, name):
     if "metafile" in case:
         image = play(fonts, load_script_module, case["metafile"])
     else:
-        refusal = REFUSED.get(name) or REFUSED_FACES.get(case["font"].get("face"))
+        refusal = REFUSED.get(name)
         if refusal:
             with pytest.raises(UnsupportedOperation, match=refusal):
                 draw(fonts, case["font"], case["setup"])
@@ -198,8 +189,6 @@ def test_modules_native_gdi_does_not_load_are_refused(load_script_module):
         ("v1.fon", "Version 1.0"),
         ("v1fixed.fon", "Version 1.0"),
         ("colour.fon", "flags 0x00000022"),
-        # Native GDI loads ABC-spaced fonts; how it spaces them is not modelled.
-        ("abc.fon", "flags 0x00000018"),
     ):
         with pytest.raises(UnsupportedOperation, match=match):
             BitmapFontFace.from_bytes(modules[name])
