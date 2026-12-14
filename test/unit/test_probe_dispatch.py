@@ -217,6 +217,7 @@ EXPECTED = {
         True,
     ),
     "bidi": ("scripts/probe-windows-bidi.py", "bidi", True, True),
+    "emfplus-recording": ("scripts/probe-windows-emfplus-recording.py", "emfplus-recording", True, True),
 }
 
 

@@ -109,6 +109,7 @@ on:
           - arabic
           - arabic-layout
           - bidi
+          - emfplus-recording
   push:
     branches: [master]
     paths:
