@@ -79,6 +79,8 @@ reading-raster-scaled-italic-natural
 reading-raster-scaled-bold-italic-natural
 reading-raster-scaled-italic-lone
 reading-raster-fifths-italic-natural-right
+reading-raster-scaled-items
+reading-raster-fifths-items-right
 text-symbols
 cp932-natural
 cp932-split

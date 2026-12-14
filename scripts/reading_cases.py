@@ -148,6 +148,9 @@ PARTS = (
 )
 # Runs of neutrals alone, read right to left in one part.
 LONE = ((b"||", ()), (b"| |", ()), (b"|||", ()))
+# Runs Uniscribe places in several items: letters around separators and
+# neutrals, neutrals of two classes, and a number.
+ITEMS = ((b"A|B", ()), (b"| .|", ()), (b"AB.A|", ()), (b"12.3 |", ()))
 NUMBERS = (
     (b"\xe012\xe1", (21, 17, 15, 25)),
     (b"A \xe0 21", (16, 6, 19, 9, 18, 23)),
@@ -235,6 +238,8 @@ def raster_cases():
         ("reading-raster-scaled-bold-italic-natural", natural, 0x80, 24, 2, 700, 1),
         ("reading-raster-scaled-italic-lone", LONE, 0x80, 24, 2, 400, 1),
         ("reading-raster-fifths-italic-natural-right", natural, 0x80, 26, 3, 400, 1),
+        ("reading-raster-scaled-items", ITEMS, 0x80, 24, 2, 400, 0),
+        ("reading-raster-fifths-items-right", ITEMS, 0x80, 26, 3, 400, 0),
     ):
         r = _recorder(height=14, family=RASTER_FAMILY, weight=weight, italic=italic)
         x = 100 if alignment & 6 == 2 else 64 if alignment & 6 == 6 else 20
