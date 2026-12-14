@@ -1,7 +1,7 @@
-"""Measure how the language pack places right-to-left runs in the controlled raster face.
+"""Measure how the language pack places right-to-left runs in the controlled raster and reading faces.
 
-On a DC whose page scales the raster face's strike, in each weight and
-slant, print the font's overhang and, for each row, the widths GDI reports
+On a DC whose page scales the raster face's strike, or the TrueType reading
+face, in each weight and slant, print the font's overhang and, for each row, the widths GDI reports
 (GetCharWidth32W and the prefix extents of GetTextExtentExPointW) and the
 advances, glyph offsets and levels Uniscribe gives the run: item by item
 through ScriptItemize, ScriptShape and ScriptPlace, and as a whole through
@@ -61,20 +61,30 @@ ROWS = (
     "| .|",
     ". |",
 )
-# Window over viewport extents, and the font's weight and italic flag.
+READING_FAMILY = "Pillow WMF Reading"
+READING_PATH = Path(__file__).resolve().parents[1] / "test/fonts/reading.ttf"
+# The face and its height, window over viewport extents, and the font's
+# weight and italic flag.
 SETUPS = (
-    ((128, 128), 400, 0),
-    ((192, 128), 400, 0),
-    ((128, 192), 400, 0),
-    ((192, 128), 700, 0),
-    ((160, 128), 400, 0),
-    ((224, 128), 400, 0),
-    ((128, 128), 400, 1),
-    ((128, 128), 700, 1),
-    ((192, 128), 400, 1),
-    ((192, 128), 700, 1),
-    ((160, 128), 400, 1),
-    ((128, 192), 400, 1),
+    (FAMILY, 14, (128, 128), 400, 0),
+    (FAMILY, 14, (192, 128), 400, 0),
+    (FAMILY, 14, (128, 192), 400, 0),
+    (FAMILY, 14, (192, 128), 700, 0),
+    (FAMILY, 14, (160, 128), 400, 0),
+    (FAMILY, 14, (224, 128), 400, 0),
+    (FAMILY, 14, (128, 128), 400, 1),
+    (FAMILY, 14, (128, 128), 700, 1),
+    (FAMILY, 14, (192, 128), 400, 1),
+    (FAMILY, 14, (192, 128), 700, 1),
+    (FAMILY, 14, (160, 128), 400, 1),
+    (FAMILY, 14, (128, 192), 400, 1),
+    (READING_FAMILY, -24, (128, 128), 400, 0),
+    (READING_FAMILY, -24, (192, 128), 400, 0),
+    (READING_FAMILY, -24, (160, 128), 400, 0),
+    (READING_FAMILY, -24, (224, 128), 400, 0),
+    (READING_FAMILY, -24, (128, 192), 400, 0),
+    (READING_FAMILY, -24, (176, 128), 400, 0),
+    (READING_FAMILY, -24, (192, 128), 700, 0),
 )
 SSA_GLYPHS, SSA_FALLBACK, SSA_RTL = 0x80, 0x20, 0x100
 
@@ -136,8 +146,8 @@ def main():
     logical_widths = bind(usp, "ScriptStringGetLogicalWidths", hresult, ptr, ptr)
     cp_to_x = bind(usp, "ScriptStringCPtoX", hresult, ptr, integer, wintypes.BOOL, ptr)
     string_free = bind(usp, "ScriptStringFree", hresult, ptr)
-    with private_fonts([FONT_PATH]):
-        for (window, viewport), weight, italic in SETUPS:
+    with private_fonts([FONT_PATH, READING_PATH]):
+        for family, height, (window, viewport), weight, italic in SETUPS:
             with reference_surface(128, 128) as (gdi, dc, _):
                 select = bind(gdi, "SelectObject", ptr, ptr, ptr)
                 delete = bind(gdi, "DeleteObject", wintypes.BOOL, ptr)
@@ -145,6 +155,7 @@ def main():
                 face = bind(gdi, "GetTextFaceW", integer, ptr, integer, ctypes.c_wchar_p)
                 text_metrics = bind(gdi, "GetTextMetricsW", wintypes.BOOL, ptr, ptr)
                 char_width = bind(gdi, "GetCharWidth32W", wintypes.BOOL, ptr, wintypes.UINT, wintypes.UINT, ptr)
+                char_abc = bind(gdi, "GetCharABCWidthsW", wintypes.BOOL, ptr, wintypes.UINT, wintypes.UINT, ptr)
                 extent_ex = bind(
                     gdi,
                     "GetTextExtentExPointW",
@@ -162,7 +173,7 @@ def main():
                 check(set_window(dc, window, window, None), "SetWindowExtEx")
                 check(set_viewport(dc, viewport, viewport, None), "SetViewportExtEx")
                 font = check(
-                    create(ctypes.byref(LogFont(height=14, weight=weight, italic=italic, quality=3, face=FAMILY))),
+                    create(ctypes.byref(LogFont(height=height, weight=weight, italic=italic, quality=3, face=family))),
                     "font",
                 )
                 previous = select(dc, font)
@@ -172,6 +183,7 @@ def main():
                 check(text_metrics(dc, metrics), "GetTextMetricsW")
                 print(
                     f"[window {window} viewport {viewport} weight {weight} italic {italic}] face={selected.value!r}"
+                    f" requested={family!r}"
                     f" height={metrics[0]} overhang={metrics[8]}",
                     flush=True,
                 )
@@ -181,6 +193,12 @@ def main():
                     check(char_width(dc, ord(character), ord(character), ctypes.byref(width)), "GetCharWidth32W")
                     widths.append(f"{character!r}={width.value}")
                 print("GetCharWidth32W " + " ".join(widths), flush=True)
+                abc_widths = []
+                for character in " AB|":
+                    value = ABC()
+                    status = char_abc(dc, ord(character), ord(character), ctypes.byref(value))
+                    abc_widths.append(f"{character!r}=({value.a}, {value.b}, {value.c}) {status}")
+                print("GetCharABCWidthsW " + " ".join(abc_widths), flush=True)
                 for row in ROWS:
                     cache = ptr()
                     count = len(row)
