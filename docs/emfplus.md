@@ -1007,7 +1007,9 @@ calculated in another order. The weights of the filters are integers.
 
 GDI+ also has variants of this code for newer processors, which round
 differently. It selects them only if it was started as version 2, and then by
-the configuration of Windows.
+the configuration of Windows. On the Windows that makes the references, both
+versions draw the same pixels for every image fixture except `codecs`, which
+was not compared.
 
 ### Steps
 
@@ -1038,7 +1040,8 @@ the first three modes by the ones that they stand for, but a record does not:
 they then load fewer lines around the source rectangle.
 
 The edges of an image are not anti-aliased, whatever the smoothing mode. Only
-version 2 of GDI+ smooths them. `covered_rows` is the one place that decides it.
+version 2 of GDI+ smooths them, and only in an anti-aliasing mode, which no
+fixture sets. `covered_rows` is the one place that decides it.
 
 ### Attributes
 
@@ -1058,13 +1061,32 @@ memory that it has not set. Nothing is drawn here.
 All raw formats are supported but 16-bit greyscale and CMYK, which GDI+ does
 not convert either; `UnreadableImage` then means that it draws nothing.
 
-Files are decoded only if there is one possible result: PNG with up to 8 bits
-per channel, GIF with one frame that fills its canvas, BMP without compression
-or bit fields, and lossless TIFF without alpha. Gamma, chromaticities and
-profiles have no effect. `UnsupportedOperation` refuses the rest. JPEG needs
-the inverse cosine transform and the chroma filter of Windows' decoder, where
-decoders differ. The probe `emfplus-codecs` draws these
-files and compares them with Pillow's decoding.
+GDI+ reads files with Windows' decoders. `load_image` accepts the kinds whose
+pixels are known, and raises `UnsupportedOperation` for the others:
+
+| File | Accepted | Refused |
+| --- | --- | --- |
+| PNG | Up to 8 bits per channel, and 16 in colour or with alpha | 16-bit grey without alpha, or 16 bits with a transparent colour; damaged data |
+| JPEG | YCbCr in 4:4:4, 4:2:2 or 4:2:0, and grey | CMYK, RGB, other samplings; progressive files that end early |
+| GIF | One frame or an animation, if the first frame fills the canvas | Other frames |
+| BMP | 1 to 32 bits; the usual masks of 5-6-5 and 8-8-8; runs of 8-bit indexes | Other masks and headers, runs of 4-bit indexes, runs that leave pixels out |
+| TIFF | Up to 8 bits per sample, lossless or RGB in JPEG; RGB with alpha | CMYK, YCbCr, several pages |
+
+- The higher byte of a 16-bit channel counts. Windows calculates 16-bit greys
+  in another way.
+- JPEG has the same pixels as in Pillow. If a file that is not progressive ends
+  early, the rest of it is grey.
+- A 16-bit BMP repeats the high bits of a channel in the low ones.
+- An animated GIF shows its first frame. Several frames without a delay or a
+  loop are no animation, and GDI+ draws all of them over each other. It puts a
+  frame that is smaller than its canvas through a search for the nearest
+  colours of the palette.
+- The fourth sample of a TIFF is alpha, even if its meaning is not specified.
+  Premultiplied colours are used as they are. The orientation is ignored.
+- Gamma, chromaticities and profiles have no effect.
+
+The probe `emfplus-codecs` draws most of these files and compares them with
+Pillow's decoding.
 
 An image has at most `limits.DEFAULT_MAX_BITMAP_PIXELS` pixels, which is
 checked before it is decoded. Drawing raises `ResourceLimitError` only for an
@@ -1100,6 +1122,11 @@ fixed or stricter:
   the edges of images, and guesses the frame of a WMF without bounds from the
   window that the file sets. It can also select other code for blending and
   scaling, depending on the configuration of Windows.
+
+  ask for 2. Only version 2 anti-aliases the edges of images, in the smoothing
+  modes that ask for it, and it can select other code for blending and scaling,
+  depending on the configuration of Windows. The filters of images are the same
+  in both; see [Arithmetic](#arithmetic).
 
 A reference that is not opaque everywhere keeps its alpha, which a comparison
 then includes.
@@ -1148,6 +1175,11 @@ still need not meet EMF+ drawing at the same coordinates.
 A file therefore draws at 1:1 on 128 pixels if its frame has 127. Frames are in
 0.01 mm, and few devices make 127 pixels exact. The fixtures use one with 4
 pixels to the millimetre, for which a pixel is 25 units.
+
+GDI+ calculates the transform from three corners of the destination, which it
+moves inwards by a pixel along the sides. With its rounding this gives another
+last bit than a scale and an offset for each axis, and an image whose samples
+fall between two pixels shows the difference.
 
 The resolution in the EMF+ header does not affect the placement. It sets the
 size of [page units](#page-units), in pixels of the frame.

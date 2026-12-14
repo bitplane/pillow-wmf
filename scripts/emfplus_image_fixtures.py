@@ -1,8 +1,8 @@
 """EMF+ image fixtures: grids of small images by pixel format, file type, filter and transform.
 
 The encoders write only what the fixtures need, without compression, so that
-the bytes do not depend on a library's version. ``codecs`` has the files that
-the library does not decode, for probe-windows-emfplus-codecs.py.
+the bytes do not depend on a library's version. ``codecs`` has the files for
+probe-windows-emfplus-codecs.py, some of which the library refuses.
 """
 
 import struct
@@ -11,6 +11,7 @@ from io import BytesIO
 from math import cos, radians, sin
 
 from emfplus_fixtures import picture
+from emfplus_lossy_images import FILES as LOSSY_FILES
 from PIL import Image
 
 from pillow_wmf.emfplus import Points, Writer
@@ -384,15 +385,17 @@ def bmp(bits, *, flipped=False, masks=None, alpha=False):
     return b"BM" + struct.pack("<IHHI", offset + len(pixels), 0, 0, offset) + info + extra + palette + pixels
 
 
-def tiff(kind, depth, photometric, extra=()):
-    """One uncompressed strip. ``kind`` is a colour type of PNG, whose samples are the same."""
+def tiff(kind, depth, photometric, extra=(), *, deflated=False):
+    """One strip, not really compressed. ``kind`` is a colour type of PNG, whose samples are the same."""
     pixels = b"".join(png_row(kind, depth, y) for y in range(HEIGHT))
+    if deflated:
+        pixels = stored(pixels)
     samples = {0: 1, 2: 3, 3: 1, 6: 4}[kind]
     entries = [
         (256, 3, [WIDTH]),
         (257, 3, [HEIGHT]),
         (258, 3, [depth] * samples),
-        (259, 3, [1]),
+        (259, 3, [8 if deflated else 1]),
         (262, 3, [photometric]),
         (273, 4, [8]),
         (277, 3, [samples]),
@@ -503,7 +506,7 @@ def bmp_runs():
 
 
 def codecs():
-    """Files whose pixels depend on choices of Windows' decoders, as (name, file). They are not fixtures yet."""
+    """Files whose pixels depend on choices of Windows' decoders, as (name, file)."""
     photo, odd = photograph(96, 80), photograph(45, 37)
     for quality in (50, 90):
         for name, subsampling in (("444", 0), ("422", 1), ("420", 2)):
@@ -547,6 +550,44 @@ def codec_pictures():
         yield name, sheet.finished().to_bytes(), data, (16, 24)
 
 
+WINDOWS_FILES = {
+    "png-rgb-16": png(2, 16),
+    "png-grey-alpha-16": png(4, 16),
+    "png-rgba-16": png(6, 16),
+    "gif-frames": gif(frames=2),
+    "gif-frames-transparent": gif(frames=2, transparent=33),
+    "bmp-555": bmp(16),
+    "bmp-565": bmp(16, masks=(0xF800, 0x07E0, 0x001F)),
+    "bmp-bitfields": bmp(32, masks=(0xFF0000, 0xFF00, 0xFF)),
+    "bmp-rle": bmp_runs(),
+    "tiff-rgba": tiff(6, 8, 2, [(338, 3, [2])]),
+    "tiff-rgba-premultiplied": tiff(6, 8, 2, [(338, 3, [1])]),
+    "tiff-rgba-unspecified": tiff(6, 8, 2, [(338, 3, [0])]),
+    "tiff-turned": tiff(2, 8, 2, [(274, 3, [6])]),
+    "tiff-grey-4": tiff(0, 4, 1),
+    "tiff-deflate": tiff(2, 8, 2, deflated=True),
+}
+
+
+def files_of_windows():
+    """Files that Windows' decoders could read in more than one way: above all JPEG, whole and cut short."""
+    sheet = Sheet()
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+    photos = LOSSY_FILES | {"jpeg-truncated": LOSSY_FILES["jpeg-420"][:-60]}
+    for index, (name, data) in enumerate(photos.items()):
+        size = (23, 19) if name.endswith("odd") else (24, 20)
+        place = index % 5 * 25 + 1, index // 5 * 21 + 1
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, *size), (*place, *size))
+    for index, data in enumerate(WINDOWS_FILES.values()):
+        place = index % 10 * 12 + 1, index // 10 * 10 + 45
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, WIDTH, HEIGHT), (*place, WIDTH, HEIGHT))
+    # A decoder that averages chroma differently shows it best between enlarged pixels.
+    sheet.mode(Mode.HIGH_QUALITY_BICUBIC)
+    for x, name in ((1, "jpeg-420"), (64, "jpeg-422")):
+        sheet.image(sheet.define(Bitmap.from_file(LOSSY_FILES[name])), (0, 0, 24, 20), (x, 68, 62, 58))
+    return sheet.finished()
+
+
 def cases():
     yield "emfplus-images-formats", formats()
     yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
@@ -557,3 +598,4 @@ def cases():
     yield "emfplus-images-edges", edges()
     yield "emfplus-images-reductions", reductions()
     yield "emfplus-images-files", files()
+    yield "emfplus-images-codecs", files_of_windows()

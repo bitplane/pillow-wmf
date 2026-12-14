@@ -149,21 +149,96 @@ def test_transparent_colors_and_palettes_of_files(encoders):
     assert files["tiff-inverted"].row(0)[:4] == b"\xff\xff\xff\xff"
 
 
+def load(data):
+    image = load_image(Bitmap.from_file(data))
+    return image, [image.row(y) for y in range(image.height)]
+
+
 def test_files_whose_pixels_are_not_known_are_refused(encoders):
-    accepted = {name for name, data in encoders["codecs"]() if _loads(data)}
-    assert accepted == {"tiff-grey-4", "tiff-lzw", "tiff-adobe_deflate", "tiff-packbits"}
-    with pytest.raises(UnreadableImage):
-        load_image(Bitmap.from_file(encoders["png"](6, 8, cut=100)))
+    refused = set()
+    for name, data in encoders["codecs"]():
+        try:
+            load(data)
+        except UnsupportedOperation:
+            refused.add(name)
+    assert refused == {
+        "jpeg-cmyk",
+        "png-grey-16",
+        "png-truncated",
+        "gif-part",
+        "gif-part-transparent",
+        "tiff-cmyk",
+    }
     with pytest.raises(UnsupportedOperation):
         load_image(Bitmap.from_file(b"no image"))
 
 
-def _loads(data):
-    try:
-        load_image(Bitmap.from_file(data))
-    except (UnsupportedOperation, UnreadableImage):
-        return False
-    return True
+def test_windows_files_decode_to_their_samples(encoders):
+    files, plain = encoders["WINDOWS_FILES"], encoders["FILES"]
+    for name, same in {
+        "png-rgb-16": "rgb",
+        "png-rgba-16": "rgba",
+        "bmp-bitfields": "rgb",
+        "gif-frames": "gif",
+        "gif-frames-transparent": "gif-transparent",
+        "tiff-rgba": "rgba",
+        "tiff-rgba-unspecified": "rgba",
+        "tiff-turned": "rgb",
+        "tiff-deflate": "rgb",
+    }.items():
+        image, rows = load(files[name])
+        assert (image.width, image.height, rows) == (11, 8, load(plain[same])[1]), name
+    # The samples stay as they are, even those above their alpha.
+    row = b"".join(bytes(encoders["sample"](x, 3, 11, 8)) for x in range(11))
+    assert load(files["tiff-rgba-premultiplied"])[1][3] == row
+
+
+def test_bitmaps_of_16_bits_repeat_their_high_bits(encoders):
+    red, green = [0, 24, 49, 74, 99, 123, 156, 181, 206, 231, 255], {"bmp-555": 33, "bmp-565": 32}
+    for name, level in green.items():
+        _, rows = load(encoders["WINDOWS_FILES"][name])
+        assert list(rows[0][2::4]) == red and rows[1][1] == level
+
+
+def test_run_length_encoded_bitmaps_without_every_pixel_are_refused(encoders):
+    data = encoders["WINDOWS_FILES"]["bmp-rle"]
+    start = 54 + 1024
+    for damage in (b"\0\2\1\0", b"\0\0", b"\0\1", b"\x0c\1"):  # A step, early ends, and a row that is too long.
+        with pytest.raises(UnsupportedOperation):
+            load(data[:start] + damage + data[start + len(damage) :])
+    with pytest.raises(UnsupportedOperation):
+        load(data[:-20])
+
+
+def test_incomplete_jpeg_files_end_in_grey(encoders):
+    files = encoders["LOSSY_FILES"]
+    _, whole = load(files["jpeg-420"])
+    _, short = load(files["jpeg-420"][:-60])
+    assert short[:8] == whole[:8] and short[-1][-4:] == b"\x80\x80\x80\xff"
+    with pytest.raises(UnsupportedOperation):
+        load(files["jpeg-progressive"][:-60])
+
+
+def test_jpeg_files_of_untested_kinds_are_refused(encoders):
+    """The frame header has the identifier, sampling and table of each component."""
+    data = encoders["LOSSY_FILES"]["jpeg-420"]
+    frame = data.index(b"\xff\xc0") + 10
+    assert data[frame : frame + 9] == bytes((1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1))
+    for samples in (0x12, 0x41):
+        with pytest.raises(UnsupportedOperation):
+            load(data[: frame + 1] + bytes((samples,)) + data[frame + 2 :])
+    adobe = b"\xff\xee\x00\x0eAdobe\x00\x64\0\0\0\0"
+    assert load(data[:2] + adobe + b"\1" + data[2:])[1] == load(data)[1]
+    with pytest.raises(UnsupportedOperation):
+        load(data[:2] + adobe + b"\0" + data[2:])
+
+
+def test_gif_frames_that_are_no_animation_are_refused(encoders):
+    data = encoders["gif"](frames=2)
+    still = data.replace(b"\x21\xf9\x04\0\x0a", b"\x21\xf9\x04\0\0")
+    assert still != data
+    with pytest.raises(UnsupportedOperation):
+        load(still)
 
 
 def test_file_sizes_are_checked_before_decoding(encoders):
@@ -182,6 +257,12 @@ def test_resolutions(encoders):
     assert load_image(Bitmap.from_file(png)).dpi == pytest.approx((127.0, 63.5))
     assert load_image(Bitmap.from_file(encoders["FILES"]["bmp-24"])).dpi == pytest.approx((127.0, 63.5))
     assert load_image(Bitmap.from_file(encoders["FILES"]["rgb"])).dpi == (96.0, 96.0)
+    assert load_image(Bitmap.from_file(encoders["LOSSY_FILES"]["tiff-jpeg"])).dpi == (96.0, 96.0)
+    jpeg = encoders["LOSSY_FILES"]["jpeg-444"]
+    assert load_image(Bitmap.from_file(jpeg)).dpi == (96.0, 96.0)
+    density = jpeg.index(b"JFIF") + 7
+    inches = jpeg[:density] + pack(">BHH", 1, 72, 144) + jpeg[density + 5 :]
+    assert load_image(Bitmap.from_file(inches)).dpi == (72.0, 144.0)
 
 
 # Filters
