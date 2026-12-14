@@ -9,7 +9,7 @@ whole runs of pixels.
 from collections.abc import Iterable
 from functools import cached_property, lru_cache
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from ..geometry import charge_painting
 from .antialias import Coverage, Grid
@@ -32,6 +32,30 @@ def covered(color: Premultiplied, coverage: int, grid: Grid) -> Premultiplied:
     full = grid.full
     alpha, red, green, blue = ((channel * coverage + full // 2) // full for channel in color)
     return alpha, red, green, blue
+
+
+def blend_run(image: Image.Image, x: int, y: int, pixels: bytes, compositing: Compositing = SOURCE_OVER) -> bool:
+    """Blend premultiplied BGRA pixels into an opaque RGB picture, if that is simple.
+
+    Returns False without any change if it is not: where a colour is above its
+    alpha, which can carry into another channel, and for translucent pixels
+    that do not go over the picture without gamma correction.
+    """
+    count, alphas = len(pixels) // 4, pixels[3::4]
+    size, box = (count, 1), (x, y, x + count, y + 1)
+    added = Image.frombytes("RGB", size, pixels, "raw", "BGRX")
+    if alphas.count(OPAQUE) != count:
+        if compositing != SOURCE_OVER:
+            return False
+        alpha = Image.frombytes("L", size, alphas)
+        if any(ImageChops.subtract(channel, alpha).getbbox() for channel in added.split()):
+            return False
+        # Pasting black leaves what the alpha does, rounded as GDI+ rounds it.
+        under = image.crop(box)
+        under.paste((0, 0, 0), mask=alpha)
+        added = ImageChops.add(added, under)
+    image.paste(added, box)
+    return True
 
 
 @lru_cache(256)

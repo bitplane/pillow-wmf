@@ -1,0 +1,222 @@
+"""Brushes as sources of pixels, and how their pixels get to the blend.
+
+A source gives the premultiplied pixels of a run and knows nothing of shapes,
+coverage, clips or blending::
+
+    run(y, left, right) -> (start, pixels) | None
+
+``pixels`` has four bytes for each pixel, blue, green, red and alpha, from
+``start`` on. Path gradients of several colours may leave out pixels at both
+ends, or all of them.
+"""
+
+from collections.abc import Callable, Iterable, Iterator
+from functools import cached_property, lru_cache
+from typing import Protocol
+
+from ..gdi import UnsupportedOperation
+from .antialias import Grid
+from .brushes import Brush, HatchBrush, LinearGradientBrush, PathGradientBrush
+from .constants import WrapMode
+from .gradients import InvisibleBrush, brush_colors, linear_blend, linear_gradient
+from .hatches import Hatch
+from .outline import transformed_box, upright_rectangle
+from .path_gradients import (
+    ManyColorsPathGradient,
+    boundary_outline,
+    corner_colors,
+    extent,
+    path_gradient,
+    reversed_blend,
+    scaled_brush,
+)
+from .single import EPSILON, IDENTITY, Matrix, RectF, add, divide, f32, floor_int
+
+type Run = tuple[int, bytes]
+
+
+class Source(Protocol):
+    def run(self, y: int, left: int, right: int) -> Run | None: ...
+
+
+class Nothing:
+    """What GDI+ draws with a brush that it fails to prepare."""
+
+    def run(self, y: int, left: int, right: int) -> None:
+        return None
+
+
+NOTHING = Nothing()
+
+
+class Ink:
+    """A brush in the state of a drawing.
+
+    ``aliased`` tells it what is about to be painted, as GDI+ prepares some
+    brushes anew for each shape, for its bounds and the way it is drawn. The
+    spans that follow are for ``source``.
+    """
+
+    def __init__(self, brush: Brush, matrix: Matrix, origin: tuple[int, int] = (0, 0)):
+        self.brush, self.matrix, self.origin = brush, matrix, origin
+        self.source: Source = NOTHING
+        self.whole = False
+        self._prepared: tuple[object, Source] | None = None
+
+    @property
+    def numbered(self) -> bool:
+        """Whether pixels depend on where GDI+ starts a run."""
+        return isinstance(self.brush, PathGradientBrush) and len(self.brush.surround_colors) != 1
+
+    @cached_property
+    def opaque(self) -> bool:
+        """Whether GDI+ takes the brush for opaque. It then copies whole pixels and blends nothing."""
+        return is_opaque(self.brush)
+
+    def begin(self, box: RectF, *, path: bool = False, whole: bool = False) -> tuple[Matrix, Matrix] | None:
+        """Prepare for a shape with these bounds in pixels, which GDI+ fills as a ``path`` or in another way.
+
+        ``whole`` tells that it fills whole pixels even with anti-aliasing.
+        Returns the scale that GDI+ gives the path first, and the transform
+        that remains, if it does so.
+        """
+        brush, matrix, scaled = self.brush, self.matrix, None
+        self.whole = whole
+        if path and isinstance(brush, PathGradientBrush) and (scaled := shrinking(matrix)) is not None:
+            scale, matrix = scaled
+            brush = scaled_brush(brush, scale)
+        key = brush, matrix
+        if self._prepared is None or self._prepared[0] != key or isinstance(self.source, ManyColorsPathGradient):
+            self._prepared = key, self._source(brush, matrix)
+        self.source = self._prepared[1]
+        repeats = isinstance(brush, PathGradientBrush) and brush.wrap_mode != WrapMode.CLAMP
+        if repeats and not _within(box, matrix, extent(boundary_outline(brush).points)):
+            raise UnsupportedOperation("Path gradients repeated beyond their bounds")
+        return scaled
+
+    def _source(self, brush: Brush, matrix: Matrix) -> Source:
+        try:
+            match brush:
+                case HatchBrush():
+                    return Hatch(brush, self.origin)
+                case LinearGradientBrush():
+                    return linear_gradient(brush, matrix)
+                case PathGradientBrush():
+                    return path_gradient(brush, matrix)
+        except InvisibleBrush:
+            return NOTHING
+        raise TypeError(f"{type(brush).__name__} has no source of pixels")
+
+
+def is_opaque(brush: Brush) -> bool:
+    """GDI+'s own test of a brush, which says no to anything that may leave pixels out."""
+    match brush:
+        case HatchBrush():
+            colors = brush.foreground, brush.background
+        case LinearGradientBrush():
+            colors = linear_blend(brush).colors or brush_colors(brush)
+        case PathGradientBrush():
+            points = boundary_outline(brush).points
+            colors = brush.center_color, *(reversed_blend(brush).colors or corner_colors(brush, len(points)))
+            if not upright_rectangle(points, IDENTITY):
+                return False
+        case _:
+            return False
+    return getattr(brush, "wrap_mode", None) != WrapMode.CLAMP and all(color >> 24 == 255 for color in colors)
+
+
+def shrinking(matrix: Matrix) -> tuple[Matrix, Matrix] | None:
+    """The scale of a transform that makes paths smaller without turning them, and the rest of it.
+
+    GDI+ applies the scale to the path and the boundary of a path gradient, but
+    not to the brush's own transform.
+    """
+    across, down = abs(matrix.m11), abs(matrix.m22)
+    if not matrix.simple or across <= EPSILON or down <= EPSILON or (across >= 1 and down >= 1):
+        return None
+    first, second = divide(1.0, across), divide(1.0, down)
+    rest = Matrix(
+        f32(first * matrix.m11),
+        f32(first * matrix.m12),
+        f32(second * matrix.m21),
+        f32(second * matrix.m22),
+        matrix.dx,
+        matrix.dy,
+    )
+    return Matrix(across, 0.0, 0.0, down), rest
+
+
+def _within(box: RectF, matrix: Matrix, bounds: RectF) -> bool:
+    """Whether a shape stays in the rectangle of a path gradient, as it was before the brush's own transform."""
+    inverse = matrix.inverse()
+    if inverse is None:
+        return False
+    x, y, width, height = box
+    left, top = floor_int(x), floor_int(y)
+    right, bottom = 1 - floor_int(-add(x, width)), 1 - floor_int(-add(y, height))
+    x, y, width, height = transformed_box(f32(left), f32(top), f32(right), f32(bottom), inverse)
+    left, top, across, down = bounds
+    return left <= x and add(x, width) <= add(left, across) and top <= y and add(y, height) <= add(top, down)
+
+
+@lru_cache(256)
+def _reduction(coverage: int, full: int) -> bytes:
+    """By value, what a coverage leaves of a channel."""
+    return bytes((value * coverage + full // 2) // full for value in range(256))
+
+
+type Parts = list[tuple[int, int, int]]
+
+
+def _runs(spans: Iterable[tuple[int, ...]], ink: Ink) -> Iterator[tuple[Source, int, int, int, Parts]]:
+    """The runs that GDI+ asks a source for: (source, row, start, end, parts of one coverage)."""
+    run = None
+    for y, start, end, *rest in spans:
+        coverage, number = rest[0] if rest else None, rest[1] if len(rest) > 1 else None
+        key = ink.source, y, number
+        if run is not None and coverage is not None and run[0] == key and run[2] == start:
+            run[2] = end
+            run[3].append((start, end, coverage))
+            continue
+        if run is not None:
+            yield *run[0][:2], *run[1:]
+        run = [key, start, end, [] if coverage is None else [(start, end, coverage)]]
+    if run is not None:
+        yield *run[0][:2], *run[1:]
+
+
+def paint(
+    spans: Iterable[tuple[int, ...]], ink: Ink, grid: Grid | None, blend: Callable[[int, int, bytes, bool], None]
+) -> None:
+    """Give the pixels of an ink to ``blend`` where spans cover them.
+
+    It gets the first pixel, the row, the pixels and whether they only replace
+    what is there, in any compositing mode.
+    """
+    waiting: tuple[int, int, bytearray] | None = None
+    last = None
+
+    def flush() -> None:
+        if waiting is not None:
+            x, y, pixels = waiting
+            blend(x, y, bytes(pixels), ink.opaque and (grid is None or ink.whole))
+
+    for source, y, left, right, parts in _runs(spans, ink):
+        if source is not last:
+            flush()
+            waiting, last = None, source
+        found = source.run(y, left, right)
+        if found is not None:
+            flush()
+            waiting = found[0], y, bytearray(found[1])
+        if grid is None or waiting is None:
+            continue
+        # GDI+ reduces the pixels in its buffer from the first one on, even where
+        # the source began later than the run. Without new pixels, those of the
+        # run before are reduced once more.
+        pixels = waiting[2]
+        for start, end, coverage in parts:
+            if coverage != grid.full:
+                part = slice(4 * (start - left), 4 * (end - left))
+                pixels[part] = pixels[part].translate(_reduction(coverage, grid.full))
+    flush()

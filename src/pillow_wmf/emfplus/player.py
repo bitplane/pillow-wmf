@@ -22,7 +22,7 @@ from ..playback import Omission, PlaybackError
 from . import aliased, drawing, fixed, system
 from .antialias import grid_of
 from .areas import EMPTY, Area
-from .brushes import Brush, SolidBrush
+from .brushes import Brush, SolidBrush, TextureBrush
 from .clipping import Clipping
 from .compositing import SOURCE_COPY, Compositing
 from .constants import CompositingMode, CompositingQuality, InterpolationMode, RecordType, SmoothingMode
@@ -34,6 +34,7 @@ from .graphics import Graphics
 from .image_effects import WaitingEffect
 from .image_records import IMAGES, ImagePainter
 from .images import Image, MetafileImage
+from .inks import Ink
 from .metafile_images import Nesting, Placement, confine, play_metafile_image
 from .objects import Font, ImageAttributes
 from .paths import Path
@@ -60,7 +61,7 @@ def opaque(argb: int) -> bool:
 class State:
     """What EMF+ records save and restore.
 
-    A container begins with everything at its default but the clip. Images and
+    A container begins with everything at its default but the clip and the rendering origin. Images and
     text are clipped by ``clip.area`` as well: its ``box`` and ``runs`` are
     all that a source of pixels needs.
     """
@@ -72,6 +73,7 @@ class State:
     quality: int = CompositingQuality.DEFAULT
     clip: Clipping = Clipping.within(EMPTY)
     text: TextMode = TextMode()
+    origin: tuple[int, int] = (0, 0)  # Of hatches, in pixels of the target.
 
 
 class Player:
@@ -225,12 +227,14 @@ class Player:
             return
         self.saved.save(record.stack_index, self.state, container=True)
         with self.graphics.geometry.activate():
-            self.state = State(inner, clip=self.state.clip.contain())
+            self.state = State(inner, clip=self.state.clip.contain(), origin=self.state.origin)
 
     def draw(self, record: Record) -> str | None:
         """Draw a record, or return why it cannot be drawn exactly yet. One without its objects has no effect."""
         if isinstance(record, fixed.Clear):
-            return self.paint(replace(self.stage(), grid=None), [(aliased.clear, record.color)], SOURCE_COPY)
+            return self.paint(
+                replace(self.stage(), grid=None), [(aliased.clear, SolidBrush(record.color))], SOURCE_COPY
+            )
         if isinstance(record, drawing.DrawDriverString):
             return self.draw_driver_string(record)
         if isinstance(record, IMAGES):
@@ -254,14 +258,14 @@ class Player:
             if reason := self.unsupported(brush):
                 return reason
         compositing = Compositing.of(self.state.compositing, self.state.quality)
-        return self.paint(self.stage(), [(pixels, brush.color) for pixels, brush in work], compositing)
+        return self.paint(self.stage(), work, compositing)
 
     def draw_driver_string(self, record: drawing.DrawDriverString) -> str | None:
         brush, font = self.brush(record), self.objects.get(record.font, Font)
         if brush is None or font is None:
             return None
-        if reason := self.unsupported(brush):
-            return reason
+        if not isinstance(brush, SolidBrush):
+            return "only solid brushes are supported yet"
         compositing = Compositing.of(self.state.compositing, self.state.quality)
         mode = self.state.text
         coordinates = self.state.coordinates
@@ -343,23 +347,30 @@ class Player:
         )
 
     def paint(self, stage: aliased.Stage, work, compositing: Compositing) -> str | None:
-        """Paint (pixels of a stage, colour) pairs, all or none of them."""
+        """Paint (pixels of a stage, brush) pairs, all or none of them."""
         left, top, right, bottom = stage.clip
         if left >= right or top >= bottom:
             return None
         with self.graphics.geometry.activate():
             try:
-                painted = [(pixels(stage), color) for pixels, color in work]
+                painted = []
+                for pixels, brush in work:
+                    if isinstance(brush, SolidBrush):
+                        paint = partial(self.graphics.paint, color=brush.color)
+                        painted.append((paint, pixels(stage)))
+                    else:
+                        ink = Ink(brush, stage.matrix, self.state.origin)
+                        painted.append((partial(self.graphics.paint_ink, ink=ink), pixels(replace(stage, ink=ink))))
+                for paint, spans in painted:
+                    paint(spans, grid=stage.grid, compositing=compositing)
             except UnsupportedOperation as error:
                 return f"{error} are not yet supported"
-            for spans, color in painted:
-                self.graphics.paint(spans, color, stage.grid, compositing)
         return None
 
     def unsupported(self, brush: Brush) -> str | None:
         """Why shapes cannot be drawn exactly with this brush yet, or None if they can."""
-        if not isinstance(brush, SolidBrush):
-            return "only solid brushes are supported yet"
+        if isinstance(brush, TextureBrush):
+            return "texture brushes are not yet supported"
         return None
 
     def smoothing(self, record: fixed.SetAntiAliasMode) -> dict:
@@ -414,6 +425,7 @@ def _coordinates(change: Callable[[Coordinates, Record], Coordinates]) -> Callab
 STATE_CHANGES = {
     fixed.SetAntiAliasMode: Player.smoothing,
     fixed.SetInterpolationMode: lambda player, record: {"interpolation": record.mode},
+    fixed.SetRenderingOrigin: lambda player, record: {"origin": (record.x, record.y)},
     fixed.SetCompositingMode: lambda player, record: {"compositing": record.mode},
     fixed.SetCompositingQuality: lambda player, record: {"quality": record.quality},
     fixed.SetPixelOffsetMode: _coordinates(lambda old, record: old.with_pixel_offset(record.mode)),

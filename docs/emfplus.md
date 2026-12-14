@@ -44,12 +44,16 @@ graphics.image.save("drawing.png")
 
 Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
 [shapes](#shapes) and [images](#images) and [`DrawDriverString`](#text) do so
-yet. These are omissions with a reason instead, if something is drawn with them:
+yet. These are omissions with a reason instead:
 
-- any brush but a solid one, also that of a pen;
+- a shape with a texture brush, or with a path gradient that repeats beyond its
+  boundary;
 - a [custom line cap](#line-caps) with a stroked path on a pen without a width;
 - a turned or mirrored metafile, and two rare cases of [effects](#effects);
 - a font that the collection cannot supply or replace.
+- an image effect, and a turned or mirrored metafile;
+- text with any [brush](#brushes) but a solid one, or with a font that the
+  collection cannot supply or replace.
 
 A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
 at all. So is a metafile that an image record plays. WMF files, which have no
@@ -326,6 +330,7 @@ data = metafile.to_bytes()
 | `validation` | What GDI+ accepts |
 | `aliased`, `antialias`, `blending`, `compositing` | The pixels of fills and strokes, with and without anti-aliasing; see [Shapes](#shapes) |
 | `driver_strings`, `glyphs` | Text at given positions; see [Text](#text) |
+| `inks`, `hatches`, `gradients`, `path_gradients` | The pixels of [brushes](#brushes) |
 | `constants` | Enumerations and flags |
 
 `RECORD_CLASSES` maps every record type from 0x4001 to 0x403A to its class,
@@ -626,6 +631,7 @@ for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
   to both.
 - `opaque` tells whether the pen's brush is a solid colour with an alpha of
   255. GDI+ draws thin lines differently then.
+- `Stage.ink` is the [brush](#brushes) if it is not a solid one.
 - Spans come in painting order. Except for `opaque` strokes they overlap only
   where GDI+ blends twice, as for the rectangles of one record.
 - A custom line cap with a stroked path raises `UnsupportedOperation` at the end
@@ -820,6 +826,99 @@ translucent pixel also loses a little opacity each time.
 `Compositing.combined` does this for one pixel, and `Graphics.paint` and
 `Graphics.blend` for spans of a colour and runs of any pixels.
 
+## Brushes
+
+A solid brush is one colour for `Graphics.paint`. Any other is an `inks.Ink`, a
+source of pixels in the state of a drawing:
+
+```python
+from pillow_wmf.emfplus.inks import Ink
+
+ink = Ink(brush, stage.matrix, origin=(0, 0))  # The rendering origin.
+graphics.paint_ink(aliased.fill(record, replace(stage, ink=ink), path), ink, stage.grid, compositing)
+```
+
+A source has the method `run(y, left, right)`, which returns the first pixel
+that it paints and the premultiplied pixels from there on, as bytes in the order
+blue, green, red, alpha. It knows nothing of shapes, clips, coverage or blending.
+`inks.paint` asks it for the runs that GDI+ asks for, reduces their pixels by
+the coverage, and passes them on to `Graphics.blend`.
+
+- A run goes from the first covered pixel to the last one, clipped. With
+  anti-aliasing it ends where no row of samples reaches the edge between two
+  pixels, even if both are partly covered. `coverage(..., numbered=True)` tells
+  the runs apart. They matter to path gradients with several colours.
+- GDI+ takes a brush for opaque if all its colours are, and it is neither in the
+  `CLAMP` mode nor a path gradient whose boundary is not an upright rectangle.
+  Without anti-aliasing, and in `FillRegion`, it then copies the pixels as in
+  `SourceCopy`. This shows only where the brush gives other pixels than opaque
+  ones.
+
+### Hatches
+
+A hatch is a pattern of 8 x 8 pixels on the device. No transform changes it, and
+it starts at the point of `SetRenderingOrigin`. The styles `FORWARD_DIAGONAL`,
+`BACKWARD_DIAGONAL` and `DIAGONAL_CROSS` are softened: their lines keep 0.914 of
+the foreground, and the pixels on both sides of them have a quarter of it. A
+number that is no style has the background alone.
+
+### Linear gradients
+
+The colours run along the horizontal axis of the brush's rectangle, under the
+brush's transform and then that of the drawing.
+
+- GDI+ looks colours up in a table of 32 entries for two repetitions, whatever
+  the size on the device. With more than three factors or preset colours it has
+  128 entries if the width and height of the rectangle add up to more than 128,
+  and 512 above 512. Colours between two entries are mixed in 256 steps.
+- The position steps in 16.16 fixed point, with the step rounded. It depends only
+  on the pixel and not on its run.
+- Only the flips across the gradient mirror it. `CLAMP` repeats it like `TILE`.
+- With gamma correction the table is made in linear light with an exponent of
+  2.2. The colours between its entries are mixed as they are.
+- One blend factor alone is an exponent of the position. More than one have no
+  effect unless their positions go from 0 to 1. A vertical blend has no effect but
+  to remove preset colours.
+- Factors beyond 0 and 1 give numbers that run over into other channels, opacity
+  included.
+- A rectangle with a negative size, or a wrap mode that does not exist, gives
+  black. One without a width or height draws nothing.
+- The two reserved colours are those of the lower corners. If they are not copies
+  of the others GDI+ draws nothing, unless there are preset colours. If the upper
+  corners are equal, and the lower ones too, the colour of the upper ones is all
+  there is.
+
+### Path gradients
+
+Each side of the boundary makes a triangle with the centre, in painting order.
+The points of all figures of a path are one boundary.
+
+- **One colour around.** GDI+ rounds the corners and the centre to a sixteenth of
+  a pixel, and solves for each pixel how far it lies between the centre and the
+  side. It looks the colour up in a table as long as the two diagonals of the
+  boundary's box on the device together. Focus scales move the inner end of each
+  side, and what lies within has the colour of the centre.
+- **Several colours.** GDI+ interpolates from the colours of the corners along
+  the part of a run in each triangle, adding up steps of single precision from
+  its start. Focus scales have no effect. Corners without a colour are white.
+  Points that a curve gets from flattening have the colour of the last one.
+- With one colour, pixels outside the boundary are transparent. With several, a
+  run starts at the first triangle and ends at the last one. GDI+ applies the
+  coverage from the start of the shorter run all the same, so that it is moved if
+  the shape begins further left. Where a run meets no triangle, the pixels of the
+  one before are reduced by its coverage.
+- If one `FillRects` without anti-aliasing has several rectangles, triangles of
+  several colours are not traced again from the top for each. Rows above those
+  already painted have the edges of the last one.
+- `FillPath`, and all shapes that GDI+ turns into a path, first apply a transform
+  that makes the drawing smaller without turning it to the path and the boundary.
+  The brush's own transform is not scaled, and has a larger effect therefore.
+- In any mode but `CLAMP` a gradient repeats if the shape reaches beyond the
+  rectangle around its boundary.
+
+Blend factors and preset colours run from the boundary to the centre, and follow
+the rules of linear gradients otherwise.
+
 ### Structure and cost
 
 | Module | Contents |
@@ -833,6 +932,8 @@ translucent pixel also loses a little opacity each time.
 | `blending` | A solid colour on the pixels of spans |
 | `compositing` | The arithmetic of every [mode and quality](#compositing) |
 | `hairline` | One-pixel strokes |
+| `inks` | `Ink`, the source of pixels for a [brush](#brushes), and the runs that it paints |
+| `hatches`, `gradients`, `path_gradients` | The pixels of each kind of brush |
 
 The geometry does not depend on how an outline is filled: `scan.polygons`
 gives the fixed-point figures to both rasterisers. Coverage does not depend on
@@ -846,6 +947,11 @@ one gets a default for each figure. Exceeding it raises `ResourceLimitError`. A
 figure with more dashes than the budget allows is refused before any is cut.
 The path of an inset pen depends on all pixels of its stroke, so there the
 rows outside the clip count as well.
+
+Pixels of path gradients count several times against the painting limit, and so
+does looking for a side in a row. Where double precision is enough to tell a
+pixel of one, it is used instead of GDI+'s single precision, which takes longer
+to reproduce.
 
 GDI+'s 32-bit error terms overflow in edges of more than a million pixels in
 height, which moves them by one or two samples. The rasteriser is exact there
@@ -1314,7 +1420,9 @@ unsmoothed text in the controlled font to
 custom line caps to
 [`emfplus_cap_fixtures.py`](../scripts/emfplus_cap_fixtures.py),
 records that only other programs than GDI+ could write to
-[`emfplus_record_fixtures.py`](../scripts/emfplus_record_fixtures.py), and
+[`emfplus_record_fixtures.py`](../scripts/emfplus_record_fixtures.py),
+hatches and gradients to
+[`emfplus_brush_fixtures.py`](../scripts/emfplus_brush_fixtures.py), and
 GDI records that GDI+ plays to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
 `python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
@@ -1360,7 +1468,10 @@ of them with Windows.
 `test_emfplus_effects.py` and the `emfplus-effects-` fixtures are for image effects.
 `test_emfplus_caps.py` and the `emfplus-custom-` fixtures are for custom line caps.
 `test_emfplus_coordinates.py` and the `emfplus-coordinates-` fixtures do this for
-transforms and states. Its first test has corners that GDI+ itself calculated
+transforms and states.
+`test_emfplus_gradients.py` and `test_emfplus_inks.py` test the rules of brushes,
+which the `emfplus-brushes-` fixtures compare with Windows.
+The first test of `test_emfplus_coordinates.py` has corners that GDI+ itself calculated
 for the GDI half of a dual file.
 `test_emfplus_text.py` does the same for the rules of text, with the
 `emfplus-text-` fixtures.

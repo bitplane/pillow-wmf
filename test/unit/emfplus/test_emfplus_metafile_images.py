@@ -8,10 +8,10 @@ from pillow_wmf import PlaceableHeader, Recorder, emf, wmf
 from pillow_wmf.binary import Limits, ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, metafile_images, play, play_wmf
-from pillow_wmf.emfplus.brushes import HatchBrush
-from pillow_wmf.emfplus.constants import MetafileType, PixelOffsetMode, UnitType
+from pillow_wmf.emfplus.brushes import TextureBrush
+from pillow_wmf.emfplus.constants import BitmapType, MetafileType, PixelFormat, PixelOffsetMode, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillEllipse, FillRects
-from pillow_wmf.emfplus.images import MetafileImage
+from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.validation import NO_OBJECT
 from pillow_wmf.mapping import ReferenceDevice
 
@@ -241,12 +241,14 @@ def test_turned_and_mirrored_metafiles_are_omissions(points):
 
 def test_a_metafile_is_drawn_whole_or_not_at_all():
     writer = Writer()
-    writer.define(0, HatchBrush(3, 0xFF000000, 0xFFFFFFFF))
+    unknown = replace(Bitmap.create(1, 1, PixelFormat.ARGB_32BPP, b"????"), bitmap_type=BitmapType.COMPRESSED)
+    writer.define(0, TextureBrush(0, unknown))
     writer.add(fill(0.0, 0.0, 8.0, 8.0), FillRects(0, ((1.0, 1.0, 2.0, 2.0),)))
     inner = writer.metafile(**frame(16), device=DEVICE)
     before = fill(0.0, 0.0, 32.0, 2.0, color=0xFF0000FF)
     image, omissions = drawn(holding(image_of(inner), (0.0, 0.0, 16.0, 16.0), before=(before,)))
-    assert len(omissions) == 1 and "in its metafile" in omissions[0].reason and "solid brushes" in omissions[0].reason
+    assert len(omissions) == 1 and "in its metafile" in omissions[0].reason
+    assert "texture brushes" in omissions[0].reason.lower()
     assert box(image, RED) is None and box(image, BLUE) == (0, 0, 32, 2)
 
 

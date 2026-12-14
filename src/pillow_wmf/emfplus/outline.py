@@ -13,7 +13,7 @@ from math import atan2, cos, isfinite, pi, sin
 from ..numeric import float32
 from .constants import PathPointFlag, PathPointType
 from .paths import Path
-from .single import EPSILON, TOLERANCE, Matrix, PointF, RectF, add, divide, f32, root, sub, truncate_int
+from .single import EPSILON, TOLERANCE, Matrix, PointF, RectF, add, divide, f32, floor_int, root, sub, truncate_int
 
 START, LINE, BEZIER = PathPointType.START, PathPointType.LINE, PathPointType.BEZIER
 CLOSE, DASH = PathPointFlag.CLOSE, PathPointFlag.DASH_MODE
@@ -281,3 +281,17 @@ def transformed_box(left: float, top: float, right: float, bottom: float, matrix
     left, top = min(xs), min(ys)
     width, height = sub(max(xs), left), sub(max(ys), top)
     return left, top, 0.0 if width <= TOLERANCE else width, 0.0 if height <= TOLERANCE else height
+
+
+def upright_rectangle(points: tuple[PointF, ...], matrix: Matrix) -> bool:
+    """Whether four points, or five with the first one repeated, are an upright rectangle on the device."""
+    if len(points) not in (4, 5):
+        return False
+    a, b, c, d, *rest = (
+        (floor_int(add(f32(x * 16), 0.5)), floor_int(add(f32(y * 16), 0.5))) for x, y in matrix.transform(points)
+    )
+    if rest and rest != [a]:
+        return False
+    if a[1] == b[1]:
+        return c[1] == d[1] and a[0] == d[0] and b[0] == c[0]
+    return a[0] == b[0] and c[0] == d[0] and a[1] == d[1] and b[1] == c[1]

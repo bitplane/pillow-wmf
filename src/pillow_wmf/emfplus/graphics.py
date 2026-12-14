@@ -12,9 +12,11 @@ from ..surface import Surface
 from ..text import FontCollection
 from .aliased import Drawn
 from .antialias import WHOLE_PIXELS, Grid
-from .blending import covered, paint, paint_channels, premultiplied
-from .compositing import OPAQUE, SOURCE_OVER, Compositing
+from .blending import blend_run, covered, paint, paint_channels, premultiplied
+from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing
 from .driver_strings import ClearTypeRun, Layer, TextEngine
+from .inks import Ink
+from .inks import paint as paint_ink
 
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
 # still has this colour for one that GDI has not drawn.
@@ -151,6 +153,25 @@ class Graphics:
                 else:
                     self.blend(start, y, pixel * (end - start), compositing)
 
+    def paint_ink(
+        self, spans: Iterable[Drawn], ink: Ink, grid: Grid | None = None, compositing: Compositing = SOURCE_OVER
+    ) -> None:
+        """Draw with a brush that is not a solid one. It must be that of the stage which the spans come from."""
+        with self.geometry.activate():
+            paint_ink(
+                spans,
+                ink,
+                grid,
+                lambda x, y, pixels, copy: self._blend_ink(x, y, pixels, SOURCE_COPY if copy else compositing),
+            )
+
+    def _blend_ink(self, x: int, y: int, pixels: bytes, compositing: Compositing) -> None:
+        """As ``blend``, but a run that is simple to blend counts no more than one of a solid colour."""
+        if self.alpha is None and blend_run(self.image, x, y, pixels, compositing):
+            charge_painting(len(pixels) // 4)
+        else:
+            self.blend(x, y, pixels, compositing)
+
     def _fill(self, box: tuple[int, int, int, int], pixel: bytes) -> None:
         blue, green, red, alpha = pixel
         self.image.paste((red, green, blue), box)
@@ -164,6 +185,8 @@ class Graphics:
         count = len(pixels) // 4
         with self.geometry.activate():
             charge_painting(count * FILTERED_PAINT)
+        if self.alpha is None and blend_run(self.image, x, y, pixels, compositing):
+            return
         box, alphas = (x, y, x + count, y + 1), pixels[3::4]
         # In every mode and quality, opaque pixels replace what is under them, and
         # transparent ones leave opaque pixels as they are unless they are copied.
