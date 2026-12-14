@@ -254,8 +254,9 @@ Text records play through the font collection's faces:
   own, so their text is font-limited unless they are supplied. Charset 254
   decodes UTF-8 with any face (a symbol face maps the Latin-1 range to its
   F0xx glyphs).
-- Arabic, in WMF and EMF alike, is laid out as Uniscribe does it
-  ([`arabic_text.py`](../src/pillow_wmf/arabic_text.py)): shaped by the
+- A run holding Arabic, in WMF and EMF alike, is laid out as Uniscribe does it
+  ([`arabic_text.py`](../src/pillow_wmf/arabic_text.py)), after the
+  bidirectional analysis described below: shaped by the
   face's OpenType layout, placed by its GPOS table if that covers Arabic,
   and stretched with kashidas to explicit advances. It follows every
   transform other text does, and is recorded with the advances Uniscribe
@@ -265,7 +266,9 @@ Text records play through the font collection's faces:
   face, or with none draws the selected face's nominal glyphs. Uniscribe
   shares a font's glyph widths between the world transforms its text metrics
   agree under, in the order a process meets them, which can move kashidas
-  and letters a logical unit; here each transform has its own widths.
+  and letters a logical unit; here each transform has its own widths. Syriac
+  takes the Arabic script's features rather than its own, and Thaana its
+  nominal glyphs.
   `ETO_NUMERICSLOCAL` draws digits as they are, as a system
   whose locale uses European digits does.
 - Windows raster faces (`.fon` modules, NE or PE, `BitmapFontFace`) follow the
@@ -317,11 +320,13 @@ Text records play through the font collection's faces:
   with explicit advances lie at the far ends of their cells in a part whose
   logically first run reads right to left, else at the near ends.
 
-  Directional OpenType substitutions (`rtlm`), composed accents, Hebrew point
-  placement and Uniscribe's fallback faces are not modelled. Besides the
-  characters a face lacks, Uniscribe draws from a fallback face a character
-  before a joiner the face lacks, digits in a face with OpenType tables but
-  not all ten digits, and mathematical symbols in a face without a `b`.
+  Directional OpenType substitutions (`rtlm`), composed accents and Hebrew
+  point placement are not modelled. Nor, in a run without Arabic, are
+  Uniscribe's fallback faces: the characters a face lacks come from the faces
+  the collection links, if any. Besides those, Uniscribe draws from a fallback
+  face, in any run, a character before a joiner the face lacks, European
+  digits in a face with OpenType tables but not all ten digits, and
+  mathematical symbols in a face without a `b`; here they keep their own.
 - A face whose OS/2 code pages lack the requested charset gives way, as in
   Windows' mapper, to Wingdings (SYMBOL_CHARSET), MS PGothic (128), Gulim
   (129), Nirmala UI Semilight (130), SimSun (134), PMingLiU (136), Leelawadee

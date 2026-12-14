@@ -22,10 +22,14 @@ TRUETYPE, RASTER, VECTOR = "Pillow WMF Bidi", "Pillow WMF Bidi Raster", "Pillow 
 
 @pytest.fixture(scope="module")
 def fonts():
-    faces = [FontFace.from_path(FONTS / name) for name in ("bidi.ttf", "cp932.ttf", "reading.ttf", "arabic.ttf")]
+    faces = [
+        FontFace.from_path(FONTS / name)
+        for name in ("bidi.ttf", "cp932.ttf", "reading.ttf", "arabic.ttf", "arabic-marks.ttf")
+    ]
     for name in ("bidi-raster.fon", "bidi-vector.fon"):
         faces += BitmapFontFace.from_path(FONTS / name)
-    return FontCollection(faces)
+    # Arabic-Indic digits the face lacks come from the fallback face.
+    return FontCollection(faces, aliases={"microsoft sans serif": "pillow wmf arabic marks"})
 
 
 def draw(fonts, text, *, family=TRUETYPE, options=RTL, advances=(), charset=177, height=-20, world=None, turn=(0, 0)):
@@ -70,6 +74,9 @@ TEXTS = (
     "(A|)",
     "\u2211\u2208",
     "\u0661\u05d0",
+    "\u200d\u0628",
+    "\u0628 \u200d\u0628",
+    "\u0628\u200e\x01A\u0301",
     "\ud802" + "\udc00",
     "\u206a(\u206b(",
 )

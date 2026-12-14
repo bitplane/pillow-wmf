@@ -261,9 +261,10 @@ def _drawn_apart(face):
     """Whether the language pack draws a run of ``face`` alone, whatever lies beside it.
 
     It does Thaana, which has an engine of its own, control characters the
-    face lacks, which take a fallback face, and western text
-    read left to right in a face without an OpenType Latin script, which it
-    passes to GDI as characters rather than glyphs.
+    face lacks, which take a fallback face, and western text read left to
+    right in a face without an OpenType Latin script, which it passes to GDI
+    as characters rather than glyphs. Runs holding Arabic are laid out by
+    :mod:`pillow_wmf.arabic_text`.
     """
     latin = None
 
@@ -2387,6 +2388,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             else:
                 shown = [not zero_width(character) for character in characters]
                 characters = "".join(compress(characters, shown))
+                if not characters:
+                    return TextLayout(), rectangle
                 decoded, data = DecodedText.single_byte(characters), bytes(len(characters))
         if oriented and parted:
             layout = self._multi_part_vector_text(
@@ -2395,23 +2398,21 @@ class RasterContext(ExecutionContext[DrawingState]):
             return layout, rectangle
         backward = runs is not None and any(run.backward for run in runs)
         transformed = bool(turns) or self.mapping.rotated or (not vector and self._general_text(request))
-        if parted and transformed and not vector:
-            return (
-                self._multi_part_transformed_text(
-                    request, face, characters, runs, blanks, logical_origin, alignment, advances, options, turns
-                ),
-                rectangle,
+        if parted:
+            general = transformed and not turns and not vector
+            layout = self._multi_part_text(
+                request, face, characters, runs, blanks, logical_origin, alignment, advances, options, turns, general
             )
-        upright_parts = parted and not oriented and not transformed
+            return layout, rectangle
         glyph_runs = runs is not None and any(run.glyphs for run in runs)
-        if (glyph_runs or blanks) and not vector and not advances and not upright_parts:
+        if (glyph_runs or blanks) and not vector and not advances:
             # Uniscribe places the runs it passes as glyphs by its own advances.
             advances = tuple(self._reading_widths(request, face, characters, runs, blanks))
-        if blanks and vector and not oriented and not advances and not upright_parts:
+        if blanks and vector and not oriented and not advances:
             # Placed by its glyphs' own advances, the run goes without its blanks.
             characters, runs = _without(blanks, characters, runs)
             decoded, data, blanks = DecodedText.single_byte(characters), bytes(len(characters)), frozenset()
-        if backward and not upright_parts and (advances and not oriented or oriented and language_pack):
+        if backward and (advances and not oriented or oriented and language_pack):
             # Glyphs read right to left in a lone part, drawn in one call
             # under the run's own alignment, or in a vector run whose parts
             # line up along its baseline.
@@ -2429,52 +2430,6 @@ class RasterContext(ExecutionContext[DrawingState]):
                 decoded = replace(decoded, text=characters, byte_lengths=(1, *decoded.byte_lengths))
                 data = b" " + data
                 advances = (lead, *advances)
-        parts, start = False, None
-        if upright_parts:
-            # The language pack draws the run in parts (see ``visual_runs``), each
-            # left aligned from the run's start: by MulDiv(offset, end, W),
-            # where offset is the logical advance of the parts before it, W
-            # the run's and end the logical end the run's advance leaves.
-            # Right alignment starts the run the end before the reference
-            # point and leaves the current position there; centring starts
-            # half of it, truncated, before and leaves the position.
-            widths = self._reading_widths(request, face, characters, runs, blanks)
-            cells = advances or tuple(widths)
-            total = sum(cells)
-            # The language pack measures the end by drawing a space of
-            # advance W from the logical origin under TA_UPDATECP and
-            # reading back the current position.
-            device_end = self.mapping.fixed_point(total, 0)[0] >> 4
-            end = self.mapping.device_logical_point(device_end, 0)[0]
-            pens, offset, drawing = [], 0, None
-            for run in runs:
-                if run.part != drawing:
-                    shift, pen, drawing = _mul_div(offset, end, total) if total else 0, 0, run.part
-                for index in run.indices:
-                    # A glyph of a part read right to left lies its width short of its cell's far end.
-                    pens.append(shift + pen + (cells[index] - widths[index] if run.far else 0))
-                    pen += cells[index]
-                    offset += cells[index]
-            advances = tuple(after - here for here, after in zip(pens, (*pens[1:], end), strict=True))
-            if pens and pens[0]:
-                # Uniscribe draws the font's blank glyph first, the lead its advance.
-                characters = " " + characters
-                decoded = replace(decoded, text=characters, byte_lengths=(1, *decoded.byte_lengths))
-                data = b" " + data
-                advances = (pens[0], *advances)
-            # A mirrored DC holds the alignment's edges swapped; the language pack works in its own.
-            mirrored = self.mapping.rtl and alignment & 6 != 6
-            horizontal = alignment & 6 ^ (2 if mirrored else 0)
-            if horizontal:
-                logical_origin = (logical_origin[0] - (end if horizontal == 2 else int(end / 2)), logical_origin[1])
-                fixed_origin = self.mapping.fixed_point(*logical_origin)
-                origin = self._point(*logical_origin)
-                precise_origin = tuple(Fraction(value, 16) for value in fixed_origin)
-            if alignment & TA_UPDATECP and horizontal != 6:
-                # The language pack moves the current position itself, in logical units.
-                start = (logical_origin[0] + (0 if horizontal == 2 else end), logical_origin[1])
-            alignment = alignment & ~(6 | TA_UPDATECP) | (2 if self.mapping.rtl else 0)
-            parts = True
         if oriented:
             layout = self._oriented_vector_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, vertical_advances
@@ -2528,11 +2483,9 @@ class RasterContext(ExecutionContext[DrawingState]):
                 vertical_advances,
                 turns,
                 precise_origin,
-                parts or self._plain_face is not None,
+                self._plain_face is not None,
                 shaped_run,
             )
-        if parts and start is not None:
-            return replace(layout, position=start, fixed_position=self.mapping.fixed_point(*start)), rectangle
         if layout.position is not None:
             layout = replace(
                 layout,
@@ -2899,10 +2852,13 @@ class RasterContext(ExecutionContext[DrawingState]):
             position = self._language_pack_position(request, face, origin, alignment, total)
         return TextLayout(glyphs, space.background, position=position, decorations=space.decorations + decorations)
 
-    def _parts(self, draw, characters, runs, widths, font_widths, total, end, origin, alignment, explicit=True):
+    def _parts(
+        self, draw, characters, runs, widths, font_widths, total, end, origin, alignment, explicit=True, mirrored=False
+    ):
         """The glyphs and rules of a run's parts, drawn transparently by ``draw``, and the logical start of the run.
 
-        A run without a width draws every part at its start.
+        A run without a width draws every part at its start. ``mirrored``
+        right aligns each part from the run's end, as on a mirrored DC.
         """
         vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
         end_x, end_y = end
@@ -2913,6 +2869,10 @@ class RasterContext(ExecutionContext[DrawingState]):
             start_x, start_y = start_x - int(end_x / 2), start_y - int(end_y / 2)
         mode, self._state.background_mode = self._state.background_mode, TRANSPARENT
         glyphs, decorations, offset = (), (), 0
+        first_x, first_y = start_x, start_y
+        if mirrored:
+            first_x, first_y, end_x, end_y = start_x + end_x, start_y + end_y, -end_x, -end_y
+            vertical |= 2
         try:
             for _, group in groupby(runs, key=lambda run: run.part):
                 placed = [(index, run.far) for run in group for index in run.indices]
@@ -2925,7 +2885,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                     )
                     if lead:
                         text, steps = " " + text, [lead, *steps]
-                x, y = start_x, start_y
+                x, y = first_x, first_y
                 if total:
                     x, y = x + _mul_div(offset, end_x, total), y + _mul_div(offset, end_y, total)
                 part = draw(text, x, y, vertical, steps)
@@ -2936,56 +2896,54 @@ class RasterContext(ExecutionContext[DrawingState]):
             self._state.background_mode = mode
         return glyphs, decorations, (start_x, start_y)
 
-    def _multi_part_transformed_text(
-        self, request, face, characters, runs, blanks, origin, alignment, advances, options, turns
+    def _multi_part_text(
+        self, request, face, characters, runs, blanks, origin, alignment, advances, options, turns, general
     ):
-        """Lay out a raster or outline run under a transform that the language pack draws in parts.
+        """Lay out a run that the language pack draws in parts.
 
         The language pack works as for ``_multi_part_vector_text``, in
-        logical units: the transform maps its space and each part alone.
+        logical units: the mapping takes its space and each part alone.
+        ``general`` draws an outline run through a transform, ``turns`` a
+        raster one by quarter turns; others lie along the page.
         """
-        if turns:
-            widths = self._reading_widths(request, face, characters, runs, blanks)
-        else:
+        if general:
             widths = self._transformed_widths(request, face, characters, runs, blanks, options)
+        else:
+            widths = self._reading_widths(request, face, characters, runs, blanks)
         cells = advances or tuple(widths)
         total = sum(cells)
+        # A mirrored DC holds the alignment's edges swapped; the language pack works in its own.
+        swap = 2 if self.mapping.rtl else 0
 
         def draw(text, x, y, aligned, steps):
-            decoded, start = DecodedText.single_byte(text), self._point(x, y)
+            aligned ^= 0 if aligned & 6 == 6 else swap
+            fixed_origin, start, steps = self.mapping.fixed_point(x, y), self._point(x, y), tuple(steps)
+            if general:
+                return self._transformed_text(request, face, text, None, fixed_origin, aligned, steps, options, ())
+            run = request, face, bytes(len(text)), DecodedText.single_byte(text), None, start
             if turns:
-                return self._turned_raster_text(
-                    request,
-                    face,
-                    bytes(len(text)),
-                    decoded,
-                    None,
-                    start,
-                    self.mapping.fixed_point(x, y),
-                    turns,
-                    aligned,
-                    tuple(steps),
-                    (),
-                    True,
-                )
-            return self._transformed_text(
-                request, face, text, None, self.mapping.fixed_point(x, y), aligned, tuple(steps), options, ()
-            )
+                return self._turned_raster_text(*run, fixed_origin, turns, aligned, steps, (), True)
+            precise_origin = tuple(Fraction(value, 16) for value in fixed_origin)
+            return self._upright_text(*run, aligned, steps, (), turns, precise_origin, True)
 
-        # A mirrored DC holds the alignment's edges swapped; the language pack works in its own.
-        held = alignment ^ (2 if self.mapping.rtl and alignment & 6 != 6 else 0)
+        held = alignment ^ (0 if alignment & 6 == 6 else swap)
         vertical = held & ~(6 | TA_UPDATECP | TA_RTLREADING)
-        measured = draw(" ", 0, 0, vertical | TA_UPDATECP, (total,))
-        # GetCurrentPositionEx maps back the whole pixel the space leaves it in.
-        pixel = measured.position
-        if measured.fixed_position is not None:
-            pixel = (value >> 4 for value in measured.fixed_position)
-        end = self.mapping.device_logical_point(*(math.floor(value) for value in pixel))
+        if general or turns:
+            measured = draw(" ", 0, 0, vertical | TA_UPDATECP, (total,))
+            # GetCurrentPositionEx maps back the whole pixel the space leaves it in.
+            pixel = measured.position
+            if measured.fixed_position is not None:
+                pixel = (value >> 4 for value in measured.fixed_position)
+            end = self.mapping.device_logical_point(*(math.floor(value) for value in pixel))
+        else:
+            end = self.mapping.device_logical_point(self.mapping.fixed_point(total, 0)[0] >> 4, 0)[0], 0
         if not any(end):
             # GDI takes a vanishing end for a run along the x axis.
             end = total, 0
-        glyphs, decorations, start = self._parts(draw, characters, runs, cells, widths, total, end, origin, held)
-        space = draw(" ", *origin, alignment & ~TA_UPDATECP, (total,))
+        glyphs, decorations, start = self._parts(
+            draw, characters, runs, cells, widths, total, end, origin, held, True, bool(swap)
+        )
+        space = draw(" ", *origin, held & ~TA_UPDATECP, (total,))
         position = fixed = None
         if alignment & TA_UPDATECP:
             if held & 6 == 0:

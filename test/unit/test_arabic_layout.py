@@ -3,9 +3,7 @@
 Each row of ``arabic_layout.json`` holds a call's fields where they differ
 from the defaults of ``Case``, the current position it leaves, the run's
 partial extents, its 128x128 surface (0 the page, 1 the opaque cell, 2 ink)
-and the records it leaves in a metafile, the last two compressed. Some rows
-end with the levels Uniscribe gives the characters, read left to right and
-right to left, for sequences ``bidi`` does not resolve.
+and the records it leaves in a metafile, the last two compressed.
 """
 
 import json
@@ -17,8 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace, SystemFontCollection, bidi
-from pillow_wmf.arabic_text import ARABIC, COMMON, NEUTRAL, NUMBER, ArabicRun, itemize
+from pillow_wmf import FontCollection, FontFace, SystemFontCollection
+from pillow_wmf.arabic_text import ARABIC, COMMON, CONTROL, NEUTRAL, NUMBER, WESTERN, ArabicRun, itemize
+from pillow_wmf.bidi import level_runs
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
@@ -103,11 +102,9 @@ def label(row):
 
 
 @pytest.mark.parametrize("row", NATIVE, ids=label)
-def test_calls_match_windows(row, monkeypatch):
-    fields, position, extents, pixels, records, *levels = row
+def test_calls_match_windows(row):
+    fields, position, extents, pixels, records = row
     case = Case(**{key: tuple(value) if isinstance(value, list) else value for key, value in fields.items()})
-    if levels:
-        monkeypatch.setattr(bidi, "resolved_levels", lambda _, reading=True: levels[0][bool(reading)])
     measuring = RasterContext(SIZE, SIZE, fonts=FONTS)
     prepare(measuring, case)
     advances = measuring.measure_text({"x": 0, "y": 0, "text": UnicodeText(case.text)})[1]
@@ -125,28 +122,42 @@ def test_calls_match_windows(row, monkeypatch):
     ("text", "items"),
     [
         # Spaces and punctuation join the letters or digits before them, else those after.
-        ("ب ب+", [(ARABIC, "ب ب+")]),
-        (" +ب", [(ARABIC, " +ب")]),
-        ("+ 1", [(NUMBER, "+ 1")]),
-        ("+ ", [(NEUTRAL, "+ ")]),
+        ("\u0628 \u0628+", [(ARABIC, "\u0628 \u0628+")]),
+        (" +\u0628", [(ARABIC, " +\u0628")]),
+        ("+ \u0661", [(NEUTRAL, "+ "), ("arabic-indic", "\u0661")]),
         # Between two scripts they divide after the last space.
-        ("א +ب", [("HEBREW", "א "), (ARABIC, "+ب")]),
-        ("א + ب", [("HEBREW", "א + "), (ARABIC, "ب")]),
-        ("A + Б", [("LATIN", "A + "), ("CYRILLIC", "Б")]),
+        ("\u05d0 +\u0628", [("HEBREW", "\u05d0 "), (ARABIC, "+\u0628")]),
+        ("\u05d0 + \u0628", [("HEBREW", "\u05d0 + "), (ARABIC, "\u0628")]),
+        ("A + \u0411\u0661", [(WESTERN, "A + "), ("CYRILLIC", "\u0411"), ("arabic-indic", "\u0661")]),
         # Digits keep apart from those of another script, but count with Arabic-Indic ones before them.
-        ("١2", [(NUMBER, "١2")]),
-        ("2١", [(NUMBER, "2"), ("arabic-indic", "١")]),
+        ("\u0628\u06612", [(ARABIC, "\u0628"), (NUMBER, "\u06612")]),
+        ("2\u0661", [(NUMBER, "2"), ("arabic-indic", "\u0661")]),
+        # Punctuation in a number takes the digits before it, or failing those counts as European.
+        ("1\u060c2\u0628", [(NUMBER, "1\u060c2"), (ARABIC, "\u0628")]),
+        ("\u0661%1", [("arabic-indic", "\u0661"), (NUMBER, "%1")]),
+        ("\u202e1\u060c", [(CONTROL, "\u202e"), (ARABIC, "1\u060c")]),
         # A mark stays with its script; on another's letters the two are common text.
-        ("بَ", [(ARABIC, "بَ")]),
-        ("١َ", [("arabic-indic", "١َ")]),
-        ("Aَ", [(COMMON, "Aَ")]),
-        ("א1َ", [("HEBREW", "א"), (COMMON, "1َ")]),
-        # An Arabic comma after digits at their level separates them.
-        ("1،2", [(NUMBER, "1،2")]),
+        ("\u0628\u064e", [(ARABIC, "\u0628\u064e")]),
+        ("\u0661\u064e", [("arabic-indic", "\u0661\u064e")]),
+        ("A\u064e", [(COMMON, "A\u064e")]),
+        ("\u05d01\u064e", [("HEBREW", "\u05d0"), (COMMON, "1\u064e")]),
+        # A joiner goes with the letters after it at the start of a run or after a space.
+        ("\u200d\u0628", [(ARABIC, "\u200d\u0628")]),
+        ("\u0628 \u200d\u0628", [(ARABIC, "\u0628 \u200d\u0628")]),
+        # Presentation forms are western glyphs.
+        ("\u0628\ufe8e", [(ARABIC, "\u0628"), (WESTERN, "\ufe8e")]),
+        ("\u0628\n+", [(ARABIC, "\u0628"), (CONTROL, "\n"), (NEUTRAL, "+")]),
     ],
 )
 def test_items_divide_by_script(text, items):
-    found = itemize(text, range(len(text)))
+    """The items Uniscribe's itemizer gives a right-to-left paragraph."""
+    found = []
+    for _, clusters, control in level_runs(text):
+        if control:
+            found.append((CONTROL, [index for cluster in clusters for index in cluster.indices]))
+        else:
+            found += itemize(text, clusters)
+    found.sort(key=lambda item: item[1])
     assert [(script, "".join(text[index] for index in members)) for script, members in found] == items
 
 
@@ -198,3 +209,50 @@ def test_a_host_without_arabic_faces_draws_nominal_glyphs(text, advances):
     dc.select_object(dc.create_font(FontRequest(height=-20, charset=178, face_name="Tahoma")))
     dc.ext_text_out(10, 10, UnicodeText(text), advances=(15,) * len(text) if advances else ())
     assert dc.image.convert("L").getextrema()[0] == 0
+
+
+def arabic_run(text, *, face=CASES["MARKS_FACE"], advances=(), world=None, reading=True):
+    dc = RasterContext(1, 1, fonts=FONTS)
+    if world is not None:
+        dc.set_graphics_mode(2)
+        dc.set_world_transform(*world)
+    request = FontRequest(height=-20, charset=178, quality=3, face_name=face)
+    return ArabicRun(dc, request, FONTS.resolve(request), text, reading, (0, 0), 24, 0, advances)
+
+
+@pytest.mark.parametrize(
+    "text", ["\u200d\u0628", "\u0628 \u200d\u0628", "\u0628\u200b\u0628", "\u0628\u200e\u0628", "\u0628\n"]
+)
+def test_formatting_characters_are_blank(text):
+    run = arabic_run(text)
+    drawn = [(glyph, width) for item in run.items for glyph, width in zip(item.glyphs, item.advances, strict=True)]
+    assert (run.strike.blank, 0) in drawn
+    assert 0 not in [glyph for glyph, _ in drawn]
+
+
+def test_a_leading_joiner_joins_the_letter_after_it():
+    plain, joined = (arabic_run(text).items[0].glyphs for text in ("\u0628", "\u200d\u0628"))
+    # Right to left, the joiner lies at the far end.
+    assert joined[-1] == arabic_run("\u0628").strike.blank
+    assert joined[0] != plain[0]
+
+
+def test_zero_width_spaces_and_generic_marks_break_joining():
+    isolated = arabic_run("\u0628").items[0].glyphs[0]
+    for character in "\u200b\ufeff\u0301":
+        glyphs = arabic_run(f"\u0628{character}\u0628").items[0].glyphs
+        assert (glyphs[0], glyphs[-1]) == (isolated, isolated)
+
+
+def test_a_transform_keeps_explicit_advances():
+    for world in (None, (0.8, 0.6, -0.6, 0.8, 0.0, 0.0)):
+        run = arabic_run("\u0628\u0644 A", advances=(20, 30, 10, 25), world=world)
+        assert [item.width for item in run.items] == [25, 60]
+
+
+def test_an_unanalysed_face_draws_arabic_as_it_stands():
+    """Uniscribe leaves the text of a symbol face in logical order, and looks for no other face."""
+    faces = [FontFace.from_path(ROOT / "test/fonts/symbols.ttf")]
+    dc = RasterContext(64, 64, fonts=FontCollection(faces))
+    dc.select_object(dc.create_font(FontRequest(height=-20, charset=2, quality=3, face_name=faces[0].family)))
+    dc.ext_text_out(10, 10, UnicodeText("\u0628"))

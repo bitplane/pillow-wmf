@@ -45,6 +45,14 @@ def test_levels_match_native(reversed_reading):
         ("\u05d01++2", [1, 2, 2, 2, 2], [1, 2, 2, 2, 2]),
         # A number after an Arabic letter is an Arabic number.
         ("\u06281+2", [1, 2, 1, 2], [1, 2, 1, 2]),
+        # Neutrals after an Arabic number take the direction of the letter before it.
+        ("\u0661", [2], [2]),
+        ("\u0661+\u05d1", [2, 0, 1], [2, 1, 1]),
+        ("A\u0661!A", [0, 2, 0, 0], [2, 2, 2, 2]),
+        # One directly before a European number counts as European.
+        ("%\u06611", [2, 2, 2], [2, 2, 2]),
+        ("\u0661,1", [2, 0, 2], [2, 1, 2]),
+        ("\u0661,%1", [2, 2, 2, 2], [2, 2, 2, 2]),
         # A combining mark takes the direction of the last strong character.
         ("\u05d0!\u0300", [1, 1, 1], [1, 1, 1]),
         # The marks and an override.

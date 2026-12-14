@@ -1,22 +1,24 @@
 """Runs holding Arabic letters, laid out as Uniscribe's ScriptString functions do for the language pack.
 
 GDI hands the language pack the whole run. It breaks the run into items by
-bidirectional level (``bidi``) and script (``itemize``), with characters the
-face cannot draw in items of their own. Each item is shaped and placed
-whole:
+bidirectional level (``bidi``) and script (``itemize``), with control
+characters and characters the face cannot draw in items of their own. Each
+item is shaped and placed whole:
 
 * an Arabic item through the face's OpenType layout (``shaping``), its
   glyphs advancing by their cached widths; Arabic punctuation read left to
   right is shaped reversed;
-* any other item read right to left, digits of the Arabic scripts and marks
-  on other letters by cached widths too, mapped along the run to whole
-  device pixels and back;
-* an item read left to right by GDI's own extents, break extra included; its
+* any other item read right to left, digits of the Arabic scripts, marks on
+  other letters and, in a face with an OpenType ``latn`` script, every item by
+  cached widths too, mapped along the run to whole device pixels and back.
+  Arabic presentation forms are such items, drawn as they stand;
+* any other item read left to right by GDI's own extents, break extra included; its
   width is the extent GDI gives the whole text, which a transform can make
   differ from the last partial one.
 
 A cached width is the sum of a glyph's single-precision ABC widths in
-logical units, truncated. Marks and joiners have none. Uniscribe keeps a
+logical units, truncated. Marks, joiners and other formatting characters
+have none, though explicit advances space them. Uniscribe keeps a
 font's widths for as long as the process lives and for every DC where its
 text metrics and the page extents agree, so a file that draws one size of a
 font under several world transforms takes there the widths of whichever came
@@ -37,7 +39,7 @@ the current position that space leaves from the logical origin, rounded to
 logical units, and draws each item left aligned from the run's start by
 MulDiv(offset, end, width), where offset is the advance of the items before
 it and width the run's. Neighbouring items drawn by glyph index that are not
-Arabic go to GDI in one call, in which the first decides whether a glyph lies
+Arabic, nor control characters the face lacks, go to GDI in one call, in which the first decides whether a glyph lies
 at the start of its cell or, read right to left, at the end. Right alignment
 starts the run its end before the reference point and centring half of it,
 truncated.
@@ -123,6 +125,20 @@ def _cluster_script(characters, cluster):
     return _script(marks[0]) if marks else NEUTRAL
 
 
+def _split_forms(characters, cluster):
+    """A cluster divided between presentation forms and letters, which the analysis of direction does not tell apart."""
+    start, forms = cluster.indices.start, None
+    for index in cluster.indices:
+        form = _presentation_form(characters[index])
+        if forms is not None and form != forms and joining_type(characters[index]) != "T":
+            yield cluster._replace(indices=range(start, index))
+            start = index
+        elif forms is not None and form != forms:
+            continue
+        forms = form
+    yield cluster._replace(indices=range(start, cluster.indices.stop))
+
+
 def itemize(characters, clusters):
     """The items of one level's clusters, in logical order: each its script and its characters' indices.
 
@@ -132,7 +148,7 @@ def itemize(characters, clusters):
     anything follows it.
     """
     tokens = []
-    for cluster in clusters:
+    for cluster in (part for whole in clusters for part in _split_forms(characters, whole)):
         script = _cluster_script(characters, cluster)
         if tokens and tokens[-1][0] == script:
             tokens[-1][1].extend(cluster.indices)
@@ -198,15 +214,30 @@ class _Strike:
         self._widths = {}
 
     @cached_property
+    def _vector(self):
+        """The transform GM_ADVANCED lays a vector face out through, if any, and whether it keeps the font's aspect."""
+        return self.context._vector_transform() if getattr(self.face, "vector", False) else (None, False)
+
+    @cached_property
+    def scale(self):
+        """The device pixels to a logical unit on each axis of the realized font, which is in logical units if turned."""
+        return (
+            (Fraction(1), Fraction(1)) if self._vector[0] else tuple(map(Fraction, self.context.mapping.linear_scale))
+        )
+
+    @cached_property
     def font(self):
-        sx, sy = self.context.mapping.linear_scale
+        sx, sy = self.scale
+        transform, compatible = self._vector
+        vector = getattr(self.face, "vector", False)
         return self.context.fonts.layout_font(
             self.request,
             self.face,
             (1, 1) if isinstance(self.request, StockFont) else (abs(sx), abs(sy)),
             characters="",
-            advanced=self.context.mapping.graphics_mode == GM_ADVANCED,
+            advanced=transform or (self.context.mapping.graphics_mode == GM_ADVANCED and not vector),
             aspect=self.context._font_aspect(),
+            compatible=compatible,
         )
 
     @cached_property
@@ -227,7 +258,7 @@ class _Strike:
             else:
                 # The ABC widths convert from 28.4 pixels one by one.
                 mask = self.font.glyph_index(glyph, self.context.max_bitmap_pixels)
-                scale = float32(1 / float32(float(abs(Fraction(self.context.mapping.linear_scale[0]))))) / 16
+                scale = float32(1 / float32(float(abs(self.scale[0])))) / 16
                 start = mask.bearing[0] if mask.size[0] else 0
                 end = start + mask.size[0]
                 a, b, c = (float32(float(span) * 16 * scale) for span in (start, end - start, mask.advance - end))
@@ -309,7 +340,7 @@ class _Strike:
         if self.request.escapement % 3600 or self.context._general_text(self.request):
             spans = self.context._plain_text((0, 0), GlyphIndices((self.blank,)), self, 24).cell
         if spans is None:
-            inverse = float32(1 / float32(16 * float(abs(Fraction(self.context.mapping.linear_scale[1])))))
+            inverse = float32(1 / float32(16 * float(abs(self.scale[1]))))
             spans = tuple(16 * value * inverse for value in (self.font.ascent, self.font.descent))
         ascent, height = (math.floor(value + Fraction(1, 2)) for value in (spans[0], sum(spans)))
         return ascent, height - ascent
