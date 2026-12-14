@@ -1,0 +1,259 @@
+"""Anti-aliased EMF+ shapes: GDI+'s rules one at a time, and whole files against its pictures."""
+
+from dataclasses import replace
+from fractions import Fraction
+from math import floor
+from pathlib import Path as File
+from random import Random
+
+import pytest
+from antialias_driver import render
+from PIL import Image
+
+from pillow_wmf.binary import ResourceLimitError
+from pillow_wmf.emf import Metafile
+from pillow_wmf.emfplus import Points, aliased, drawing, fixed
+from pillow_wmf.emfplus.antialias import EIGHT_BY_EIGHT, EIGHT_BY_FOUR, WHOLE_PIXELS, Grid, coverage, grid_of
+from pillow_wmf.emfplus.blending import LONG_RUN, covered, paint, premultiplied
+from pillow_wmf.emfplus.brushes import SolidBrush
+from pillow_wmf.emfplus.constants import LineStyle, PenAlignment
+from pillow_wmf.emfplus.paths import Path
+from pillow_wmf.emfplus.pens import Pen
+from pillow_wmf.emfplus.pixel_outlines import pixel_outlines
+from pillow_wmf.emfplus.single import Matrix
+from pillow_wmf.geometry import GeometryBudget, coverage_spans
+
+FIXTURES = File(__file__).resolve().parents[2] / "compatibility/emf"
+NATIVE = [
+    (source, png)
+    for source in sorted(FIXTURES.glob("emfplus-antialias-*.emf"))
+    if (png := FIXTURES / "128x128" / f"{source.stem}.png").exists()
+]
+BLACK = SolidBrush(0xFF000000)
+PLACE = aliased.Stage(Matrix(), (0, 0, 64, 64), grid=EIGHT_BY_FOUR)
+GRIDS = EIGHT_BY_FOUR, EIGHT_BY_EIGHT
+
+
+@pytest.mark.parametrize("source, png", NATIVE, ids=lambda path: path.stem)
+def test_native_pictures(source, png):
+    with Image.open(png) as native:
+        expected = native.convert("RGB")
+    assert render(Metafile.from_bytes(source.read_bytes()), expected.size).tobytes() == expected.tobytes()
+
+
+def covers(spans):
+    """Coverage by pixel. Runs are ordered, joined, and never empty."""
+    result, last = {}, None
+    for y, start, end, amount in spans:
+        assert start < end and amount > 0
+        if last:
+            assert (y, start) >= last[:2] and (y, start, amount) != last
+        last = y, end, amount
+        result.update(((x, y), amount) for x in range(start, end))
+    return result
+
+
+def rectangle(x, y, width, height, stage=PLACE):
+    return covers(aliased.fill(drawing.FillRects(0, ((x, y, width, height),), color_brush=True), stage))
+
+
+def lines(points, pen, stage=PLACE, *, opaque=True, closed=False):
+    record = drawing.DrawLines(Points.floats(points), pen=0, closed=closed)
+    return covers(aliased.stroke(record, pen, stage, opaque=opaque))
+
+
+def test_grids_of_the_smoothing_modes():
+    assert [grid_of(mode) for mode in range(6)] == [None, None, EIGHT_BY_FOUR, None, EIGHT_BY_FOUR, EIGHT_BY_EIGHT]
+    assert {grid_of(mode) for mode in range(6, 16)} == {WHOLE_PIXELS}
+
+
+@pytest.mark.parametrize("grid", GRIDS)
+def test_whole_coordinates_are_the_middle_of_pixels(grid):
+    full = grid.full
+    covered_pixels = rectangle(2, 3, 3, 2, replace(PLACE, grid=grid))
+    assert covered_pixels[3, 4] == full
+    assert covered_pixels[2, 4] == covered_pixels[5, 4] == covered_pixels[3, 3] == covered_pixels[3, 5] == full // 2
+    assert covered_pixels[2, 3] == full // 4
+    assert len(covered_pixels) == 4 * 3
+
+
+def test_half_pixel_offset_puts_whole_coordinates_on_the_edges_of_pixels():
+    shifted = replace(PLACE, matrix=Matrix(dx=-0.5, dy=-0.5))
+    assert rectangle(2, 3, 3, 2, shifted) == {(x, y): 32 for x in (2, 3, 4) for y in (3, 4)}
+
+
+@pytest.mark.parametrize("grid", GRIDS)
+@pytest.mark.parametrize("winding", (False, True))
+def test_coverage_counts_samples(grid, winding):
+    random = Random(5)
+    for _ in range(60):
+        figures = [
+            [(random.randrange(-60, 160), random.randrange(-60, 160)) for _ in range(random.randrange(3, 8))]
+            for _ in range(random.randrange(1, 3))
+        ]
+        clip = random.randrange(-2, 2), random.randrange(-2, 2), random.randrange(3, 7), random.randrange(3, 7)
+        expected = {}
+        for x in range(clip[0] * 8, clip[2] * 8):
+            for y in range(clip[1] * grid.rows, clip[3] * grid.rows):
+                # Where the sample is, in sixteenths of a pixel.
+                u, v = 2 * x - 8, Fraction(16 * y, grid.rows) - 8
+                turns = 0
+                for figure in figures:
+                    for (x1, y1), (x2, y2) in zip(figure, figure[1:] + figure[:1], strict=True):
+                        if (y1 < v) != (y2 < v) and x1 + (v - y1) * (x2 - x1) / (y2 - y1) <= u:
+                            turns += 1 if y2 > y1 else -1
+                # A sample on an upper edge is inside, one on a lower edge is not.
+                if turns if winding else turns % 2:
+                    pixel = x // 8, floor(Fraction(y, grid.rows))
+                    expected[pixel] = expected.get(pixel, 0) + 1
+        assert covers(coverage(figures, winding, clip, grid)) == expected
+
+
+def test_upright_shapes_do_not_round_by_themselves():
+    box = rectangle(2.04, 3, 3, 2)
+    corners = Points.floats([(2.04, 3), (5.04, 3), (5.04, 5), (2.04, 5)])
+    assert covers(aliased.fill(drawing.FillPolygon(0, corners, color_brush=True), PLACE)) == box
+    assert box != rectangle(2, 3, 3, 2)
+
+
+def test_rectangles_of_one_record_blend_twice():
+    record = drawing.FillRects(0, ((2, 2, 5, 5), (4, 4, 5, 5)), color_brush=True)
+    spans = list(aliased.fill(record, PLACE))
+    assert sum(y == 5 and start <= 5 < end for y, start, end, _ in spans) == 2
+
+
+def test_shapes_smaller_than_a_sample_may_vanish():
+    assert rectangle(10.02, 10, 0.04, 5) == {}
+    assert sum(rectangle(10.05, 10.05, 0.13, 0.26).values()) == 1
+
+
+def test_opaque_thin_lines_are_outlines():
+    points = [(3.2, 4.1), (20, 9), (11, 18)]
+    for pen in Pen(1.0, BLACK), Pen(1.0, BLACK, line_style=LineStyle.DASH):
+        assert lines(points, pen, opaque=True) == lines(points, pen, opaque=False)
+    # The outline of a level line through the middle of pixels is one pixel high.
+    assert lines([(3, 5), (9, 5)], Pen(0.0, BLACK))[6, 5] == 32
+
+
+def test_unknown_modes_fill_whole_pixels_without_the_rule_of_rectangles():
+    stage = replace(PLACE, grid=WHOLE_PIXELS)
+    plain = replace(PLACE, grid=None)
+
+    def left(stage):
+        return min(span[1] for span in aliased.fill(drawing.FillRects(0, ((2.02, 3, 3, 2),), color_brush=True), stage))
+
+    assert left(plain) == 2 and left(stage) == 3
+    assert rectangle(2, 3, 3, 2, stage) == {(x, y): 1 for x in (2, 3, 4) for y in (3, 4)}
+
+
+def test_work_follows_the_visible_pixels():
+    far = 4e6
+    assert len(list(aliased.fill(drawing.FillEllipse(0, (-far, -far, 2 * far, 2 * far), color_brush=True), PLACE)))
+    assert rectangle(-far, -far, 2 * far, 2 * far) == {(x, y): 32 for x in range(64) for y in range(64)}
+
+
+# Inset pens
+
+
+def pixels_of(figures, *, winding=True):
+    scaled = tuple([(16 * x, 16 * y) for x, y in figure] for figure in figures)
+    return {
+        (x, y)
+        for y, start, end in coverage_spans(scaled, -1, -1, 40, 40, fill_mode=2 if winding else 1)
+        for x in range(start, end)
+    }
+
+
+def test_outline_of_one_rectangle_keeps_its_corners():
+    assert pixel_outlines([(3, 2, 7), (4, 2, 7)]) == [[(2, 3), (7, 3), (7, 5), (2, 5)]]
+    assert pixel_outlines([]) == []
+
+
+def test_outlines_cut_the_corners_of_small_steps():
+    assert pixel_outlines([(0, 0, 1), (1, 0, 2), (2, 0, 3)]) == [[(0, 0), (0, 3), (3, 2), (1, 0)]]
+    # Two pixels are too far for a cut.
+    assert len(pixel_outlines([(0, 0, 2), (1, 0, 2), (2, 0, 4), (3, 0, 4)])[0]) == 6
+
+
+def test_holes_turn_the_other_way():
+    ring = [(0, 0, 9), *((y, *part) for y in range(1, 8) for part in ((0, 1), (8, 9))), (8, 0, 9)]
+    outer, hole = pixel_outlines(ring)
+    assert pixels_of([outer, hole]) == {(x, y) for y, start, end in ring for x in range(start, end)}
+    assert pixels_of([hole, outer]) != pixels_of([hole[::-1], outer])
+
+
+def test_outlines_cover_the_same_whole_pixels():
+    random = Random(3)
+    for _ in range(200):
+        size, density = random.randrange(1, 12), random.random()
+        spans = []
+        for y in range(size):
+            row = [random.random() < density for _ in range(size)] + [False]
+            start = None
+            for x, inside in enumerate(row):
+                if inside and start is None:
+                    start = x
+                elif not inside and start is not None:
+                    spans.append((y, start, x))
+                    start = None
+        expected = {(x, y) for y, start, end in spans for x in range(start, end)}
+        assert pixels_of(pixel_outlines(spans), winding=False) == expected
+
+
+def test_inset_pens_stay_inside_and_show_half_pixels():
+    record = drawing.DrawRects(((4, 4, 20, 12),), pen=0)
+    pen = Pen(2.0, BLACK, alignment=PenAlignment.INSET)
+    found = covers(aliased.stroke(record, pen, PLACE, opaque=True))
+    assert found[4, 10] == 16 and found[5, 10] == 32 and found[6, 10] == 16 and (7, 10) not in found
+    # Without anti-aliasing, the same pixels are whole.
+    whole = covers(aliased.stroke(record, pen, replace(PLACE, grid=WHOLE_PIXELS), opaque=True))
+    plain = aliased.stroke(record, pen, replace(PLACE, grid=None), opaque=True)
+    assert whole == {(x, y): 1 for y, start, end in plain for x in range(start, end)}
+
+
+def test_inset_pens_of_huge_figures_count_against_the_budget():
+    pen = Pen(2.0, BLACK, alignment=PenAlignment.INSET)
+    path = Path.create([(1, 1), (9, 4e6), (30, 1)], [0, 1, 0x81])
+    with pytest.raises(ResourceLimitError), GeometryBudget(1_000_000).activate():
+        list(aliased.stroke(fixed.DrawPath(0, path=0), pen, PLACE, opaque=True, path=path))
+
+
+# Blending
+
+
+def test_coverage_reduces_colours_to_the_nearest_value():
+    assert premultiplied(0x80FF8001) == (128, 128, 64, 1)
+    assert covered((255, 128, 64, 1), 1, EIGHT_BY_FOUR) == (8, 4, 2, 0)
+    assert covered((255, 128, 64, 1), 32, EIGHT_BY_EIGHT) == (128, 64, 32, 1)
+    assert covered((255, 128, 64, 1), 32, EIGHT_BY_FOUR) == (255, 128, 64, 1)
+
+
+def test_paint_blends_over_what_is_there():
+    image = Image.new("RGB", (4, 1), (200, 100, 0))
+    paint(image, [(0, 0, 1, 16), (0, 1, 2, 32)], 0xFF0000FF, EIGHT_BY_FOUR)
+    paint(image, [(0, 2, 3, 32)], 0x80FFFFFF, EIGHT_BY_FOUR)
+    paint(image, [(0, 3, 4, 32)], 0x00FFFFFF, EIGHT_BY_FOUR)
+    assert list(image.get_flattened_data()) == [(100, 50, 128), (0, 0, 255), (228, 178, 128), (200, 100, 0)]
+
+
+@pytest.mark.parametrize("color", (0xFF305080, 0x47F0A010))
+def test_paint_does_the_same_for_long_runs_as_for_single_pixels(color):
+    random = Random(9)
+    size = 3 * LONG_RUN, 12
+    background = Image.frombytes("RGB", size, random.randbytes(3 * size[0] * size[1]))
+    spans = []
+    for _ in range(3):  # As for three rectangles, which overlap.
+        left, right = random.randrange(8), size[0] - random.randrange(8)
+        for y in range(random.randrange(4), 12):
+            amount = 32 if y % 5 else 11
+            spans += [(y, left, left + 1, 7), (y, left + 1, right, amount)]
+    expected, found = background.copy(), background.copy()
+    paint(found, spans, color, EIGHT_BY_FOUR)
+    for y, start, end, amount in spans:
+        for x in range(start, end):
+            paint(expected, [(y, x, x + 1, amount)], color, EIGHT_BY_FOUR)
+    assert found.tobytes() == expected.tobytes()
+
+
+def test_grid_counts_its_samples():
+    assert (Grid(8, 4).full, Grid(8, 8).full, WHOLE_PIXELS.full) == (32, 64, 1)

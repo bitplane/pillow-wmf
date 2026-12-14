@@ -301,7 +301,7 @@ data = metafile.to_bytes()
 | `stream` | `Payload`, `payloads`, `ObjectAssembler`, `assemble` |
 | `writer` | `Writer` |
 | `validation` | What GDI+ accepts |
-| `aliased` | The pixels of fills and strokes; see [Shapes](#shapes) |
+| `aliased`, `antialias`, `blending` | The pixels of fills and strokes, with and without anti-aliasing; see [Shapes](#shapes) |
 | `constants` | Enumerations and flags |
 
 `RECORD_CLASSES` maps every record type from 0x4001 to 0x403A to its class,
@@ -389,9 +389,9 @@ font or play an embedded metafile is not checked.
 
 ## Shapes
 
-`emfplus.aliased` computes the pixels that the shape records cover without
-anti-aliasing, as GDI+ draws them on a bitmap. Playback paints them; the module
-can also be used alone:
+`emfplus.aliased` computes the pixels that the shape records cover, as GDI+
+draws them on a bitmap, without anti-aliasing unless the stage asks for
+[it](#anti-aliasing). Playback paints them; the module can also be used alone:
 
 ```python
 from pillow_wmf.emfplus import aliased
@@ -413,6 +413,7 @@ for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
 - The records and objects must have passed `validation`.
 - `Stage.matrix` maps the record's coordinates to pixels in single precision.
   It includes the translation by -0.5 of the half-pixel offset modes.
+- `Stage.grid` is the grid of the smoothing mode, from `antialias.grid_of`.
 - `Stage.clip` is the box of the clip region within the target. The caller
   intersects the spans with a region that is not a rectangle.
 - `opaque` tells whether the pen's brush is a solid colour with an alpha of
@@ -489,6 +490,52 @@ are unexpected:
 - Nothing is drawn if the bounds of a shape exceed 2^30 pixels, or if they are
   empty before the pen's width is added.
 
+### Anti-aliasing
+
+```python
+from pillow_wmf.emfplus import antialias, blending
+from pillow_wmf.emfplus.constants import SmoothingMode
+
+grid = antialias.grid_of(SmoothingMode.ANTI_ALIAS_8X4)  # None: not anti-aliased.
+stage = aliased.Stage(matrix, clip=(0, 0, 128, 128), grid=grid)
+blending.paint(image, aliased.fill(record, stage, path), 0x80FF0000, grid)
+```
+
+With a `grid`, `fill` and `stroke` return runs of (row, first pixel, end,
+coverage). Coverage counts samples, up to `grid.full`. Runs of one outline
+never overlap, so every pixel of it blends once.
+
+| Smoothing mode | Samples of a pixel |
+| --- | --- |
+| `DEFAULT`, `HIGH_SPEED`, `NONE` | No anti-aliasing |
+| `HIGH_QUALITY`, `ANTI_ALIAS_8X4` | 8 across, 4 down |
+| `ANTI_ALIAS_8X8` | 8 across, 8 down |
+| 6 to 15, which a file can have | One, but with the first three rules below |
+
+- Rectangles have no rounding of their own. All are filled as outlines.
+- Thin lines are never walked. An opaque pen draws like a translucent one.
+- A colour that is opaque still blends, as the coverage reduces its alpha.
+- Samples are placed as if every coordinate were half a pixel larger. A pixel
+  therefore reaches half a pixel to each side of its whole coordinate, and a
+  rectangle with whole coordinates has edges of half coverage. Under the
+  half-pixel offset modes both shifts cancel, and the same rectangle is sharp.
+- Flattening, widening and rounding to sixteenths of a pixel are those of
+  shapes without anti-aliasing, and so are the rules for what is inside.
+- `Clear` always fills whole pixels.
+
+An inset pen first takes the whole pixels of its stroke that are inside the
+figure, as without anti-aliasing. GDI+ turns them into a path again, and cuts
+the corners of steps that are one pixel long. That path is then anti-aliased.
+Open figures of the same path are added to it as outlines, and the winding rule
+applies to the sum: where an open figure crosses the stroke of a closed one,
+they can cancel each other out.
+
+`blending` holds the arithmetic of `SourceOver` without gamma correction. The
+colour gets its alpha multiplied in, all four channels are multiplied by the
+coverage and divided by `grid.full`, and the result is blended over the
+picture. Each step rounds to the nearest value. `blending.covered` is the
+second step, which applies to the pixels of any brush.
+
 ### Structure and cost
 
 | Module | Contents |
@@ -497,10 +544,14 @@ are unexpected:
 | `outline` | Figures, and the geometry of arcs, ellipses and splines |
 | `penstyle`, `dashes`, `anchors`, `widening` | From a pen and an outline to the outline of the stroke |
 | `scan` | Fixed-point polygons, and their spans |
+| `antialias` | The same polygons' coverage |
+| `pixel_outlines` | The path around the pixels of an inset pen |
+| `blending` | A solid colour over an opaque picture |
 | `hairline` | One-pixel strokes |
 
 The geometry does not depend on how an outline is filled: `scan.polygons`
-gives the fixed-point figures to any rasteriser.
+gives the fixed-point figures to both rasterisers. Coverage does not depend on
+the colour, and `blending` not on the shape.
 
 Work follows the visible pixels and the number of points. Curves outside the
 clip are not flattened for fills, and dashes outside it are not widened.
@@ -508,6 +559,12 @@ Generated points count against `GeometryBudget`. Playback has one for the whole
 file, set by `Graphics(max_geometry_points=...)`; a caller of `aliased` without
 one gets a default for each figure. Exceeding it raises `ResourceLimitError`. A
 figure with more dashes than the budget allows is refused before any is cut.
+The corners that GDI+ cuts from an inset pen's stroke depend on all of its
+pixels, so with anti-aliasing the rows outside the clip count as well.
+
+GDI+'s 32-bit error terms overflow in edges of more than a million pixels in
+height, which moves them by one or two samples. The rasteriser is exact there
+instead.
 
 ## Native references
 
@@ -582,11 +639,12 @@ GDI+ reference. Everything else has a GDI one, even if it contains EMF+ records.
 preflight and the comparisons.
 
 Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), sheets of
-shapes to [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py), and
-GDI records that GDI+ plays to
-[`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run `python scripts/generate-emf-fixtures.py` and commit the
-EMF without a PNG. The name of a file without EMF+ starts with
-`emfplus-plain-`. WMF fixtures are in
+shapes to [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py) or, with
+anti-aliasing, [`emfplus_antialias_fixtures.py`](../scripts/emfplus_antialias_fixtures.py),
+and GDI records that GDI+ plays to
+[`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
+`python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
+name of a file without EMF+ starts with `emfplus-plain-`. WMF fixtures are in
 [`emfplus_wmf_fixtures.py`](../scripts/emfplus_wmf_fixtures.py), for
 `python scripts/generate-wmf-fixtures.py`, with their names in
 [`local_regressions.py`](../scripts/local_regressions.py).
@@ -611,5 +669,6 @@ every EMF in the test suite. The external corpus of [real
 files](emfplus-corpus.md) has a survey that checks the same.
 `test/unit/emfplus/test_emfplus_player.py` specifies which records play and what is
 reported as missing, and `test_emfplus_gdi_records.py` the calls that GDI gets.
-`test_emfplus_shapes.py` tests the rules of shapes one at a time, and the
-`emfplus-shapes-` fixtures compare them with Windows.
+`test_emfplus_shapes.py` and `test_emfplus_antialias.py` test the rules of shapes
+one at a time, the latter also by counting the samples one by one. The
+`emfplus-shapes-` and `emfplus-antialias-` fixtures compare them with Windows.
