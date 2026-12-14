@@ -5,8 +5,9 @@ Sections and their lines:
 * ``private``: whether GDI+ finds the fonts that only the process has added.
 * ``installed``: the same inside ``installed_fonts``, which names them in the
   user's list of fonts, with the file that DirectWrite takes each family from.
-  ``gdi`` tells how many faces GDI itself lists for the family before, during
-  and after: the installation must not change it.
+  ``gdi`` tells how many fonts GDI itself lists for each family before, during
+  and after, one for each charset. Windows loads and unloads them for GDI too,
+  a moment after the list has changed.
 * ``after``: what is left in the registry, and what a new process finds.
 * ``defaults``: the system's font smoothing, on which the default rendering
   hint depends, and the family that GDI+ takes for one it does not find.
@@ -28,7 +29,7 @@ import emfplus_fonts
 import emfplus_text_fixtures
 import emfplus_text_probe_cases
 import windows_wmf_render as native
-from windows_wmf_render import HANDLE, HANDLE_OUT
+from windows_wmf_render import HANDLE_OUT
 
 ROOT = Path(__file__).resolve().parents[1]
 FONTS = [ROOT / "test/fonts/layout.ttf", ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf"]
@@ -44,31 +45,6 @@ def found(family):
     except (OSError, RuntimeError) as error:
         return str(error)
     return "found"
-
-
-def gdi_faces(family):
-    """How many faces GDI lists for a family, without any substitute."""
-
-    class LogFont(ctypes.Structure):
-        _fields_ = [("numbers", wintypes.LONG * 5), ("bytes", ctypes.c_byte * 8), ("face", ctypes.c_wchar * 32)]
-
-    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
-    callback = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.POINTER(LogFont), HANDLE, wintypes.DWORD, wintypes.LPARAM)
-    names = []
-
-    def add(font, _metrics, _kind, _data):
-        names.append(font[0].face)
-        return 1
-
-    enumerate_fonts = native.bind(
-        gdi, "EnumFontFamiliesExW", ctypes.c_int, HANDLE, ctypes.POINTER(LogFont), callback, wintypes.LPARAM,
-        wintypes.DWORD,
-    )  # fmt: skip
-    request = LogFont()
-    request.bytes[3], request.face = 1, family  # DEFAULT_CHARSET
-    with native.reference_surface(1, 1) as (_, dc, _bits):
-        enumerate_fonts(dc, ctypes.byref(request), callback(add), 0, 0)
-    return names.count(family)
 
 
 def left_in_registry():
@@ -99,16 +75,18 @@ class Probe:
             for family in self.families:
                 print(f"private {family!r}: {found(family)}")
 
+    def gdi(self, moment):
+        counts = {family: emfplus_fonts.gdi_fonts(family) for family in self.families}
+        print(f"gdi {moment} {counts}")
+
     def installed(self):
-        for family in self.families:
-            print(f"gdi before {family!r}: {gdi_faces(family)}")
+        self.gdi("before")
         with emfplus_fonts.installed_fonts(FONTS):
             for family in self.families:
                 with emfplus_fonts.DirectWrite() as write:
                     print(f"installed {family!r}: {found(family)} file={write.font_file(family)}")
-                print(f"gdi during {family!r}: {gdi_faces(family)}")
-        for family in self.families:
-            print(f"gdi after {family!r}: {gdi_faces(family)}")
+            self.gdi("during")
+        self.gdi("after")
 
     def absent(self):
         for family in self.families:

@@ -1,7 +1,8 @@
 """Render WMF and EMF fixtures missing a Windows reference image.
 
-Fixtures with EMF+ text come last, in a process of their own, as their fonts
-are installed for the user while it runs. See emfplus_fonts.py.
+Fixtures with EMF+ text come last, in a process of their own: their fonts are
+installed for the user while it runs, and GDI would find them as well. See
+emfplus_fonts.py.
 """
 
 from __future__ import annotations

@@ -4,8 +4,13 @@ DirectWrite fills that collection from the font lists in the registry, the
 machine's and the user's. ``AddFontResourceEx``, which serves GDI here, does not
 reach it, and neither does a private collection of GDI+. ``installed_fonts``
 therefore adds the fonts to the user's list, as values that name the files
-where they are. It copies nothing, needs no rights, and GDI does not notice, as
-it reads the list only at logon. The values are gone afterwards.
+where they are. It copies nothing and needs no rights, and the values are gone
+afterwards.
+
+Windows watches that list. GDI too finds the fonts a moment after they are
+listed, in every process of the user, and for a moment after they are taken out.
+So GDI's own references must not be drawn meanwhile, and the end of
+``installed_fonts`` waits until GDI has lost the fonts again.
 
 GDI+ replaces a family that it does not find without a word. ``installed_fonts``
 compares the file behind each family with the one intended, and
@@ -14,10 +19,13 @@ compares the file behind each family with the one intended, and
 
 import ctypes
 import os
+import time
 from contextlib import contextmanager
 from ctypes import wintypes
 from pathlib import Path
 from uuid import UUID
+
+import windows_wmf_render as native
 
 from pillow_wmf import emf
 from pillow_wmf.binary import FormatError
@@ -30,6 +38,7 @@ PREFIX = "Pillow WMF reference: "
 IID_FACTORY = "b859ee5a-d838-4b5b-a2e8-1adc7d93db48"
 IID_LOCAL_LOADER = "b2d9f3ec-c9fe-4a11-a2ec-d86208f7c0a2"
 REGULAR, NORMAL_WIDTH, UPRIGHT = 400, 5, 0
+PATIENCE = 10  # Seconds to wait for GDI.
 
 
 def metafile_families(source: bytes) -> set[str]:
@@ -140,6 +149,41 @@ class DirectWrite(Com):
         return Path(text.value)
 
 
+def gdi_fonts(family):
+    """How many fonts GDI lists for a family, one for each charset of a face, without any substitute."""
+
+    class LogFont(ctypes.Structure):
+        _fields_ = [("numbers", wintypes.LONG * 5), ("bytes", ctypes.c_byte * 8), ("face", ctypes.c_wchar * 32)]
+
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    callback = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.POINTER(LogFont), native.HANDLE, wintypes.DWORD, wintypes.LPARAM)
+    names = []
+
+    def add(font, _metrics, _kind, _data):
+        names.append(font[0].face)
+        return 1
+
+    enumerate_fonts = native.bind(
+        gdi, "EnumFontFamiliesExW", ctypes.c_int, native.HANDLE, ctypes.POINTER(LogFont), callback, wintypes.LPARAM,
+        wintypes.DWORD,
+    )  # fmt: skip
+    request = LogFont()
+    request.bytes[3], request.face = 1, family  # DEFAULT_CHARSET
+    with native.reference_surface(1, 1) as (_, dc, _bits):
+        enumerate_fonts(dc, ctypes.byref(request), callback(add), 0, 0)
+    return names.count(family)
+
+
+def wait_for_gdi(before: dict[str, int]) -> None:
+    """Return once GDI lists no more fonts for these families than before, or say so if it keeps them."""
+    end = time.monotonic() + PATIENCE
+    while left := [family for family, count in before.items() if gdi_fonts(family) > count]:
+        if time.monotonic() > end:
+            print(f"GDI still lists {left} {PATIENCE} seconds after they were taken out")
+            return
+        time.sleep(0.1)
+
+
 def _forget(key):
     """Delete the values of this module, also those that an earlier process left."""
     import winreg
@@ -177,6 +221,7 @@ def installed_fonts(paths):
     import winreg
 
     families = {font_family(path): path.resolve() for path in paths}
+    before = {family: gdi_fonts(family) for family in families}
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, KEY, 0, winreg.KEY_ALL_ACCESS) as key:
         _forget(key)
         try:
@@ -189,6 +234,7 @@ def installed_fonts(paths):
                 yield frozenset(families)
         finally:
             _forget(key)
+            wait_for_gdi(before)
 
 
 def required_families(source: bytes, available) -> list[str]:

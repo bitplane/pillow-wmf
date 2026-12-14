@@ -51,6 +51,7 @@ def registry(monkeypatch):
     values = Registry({"Somebody's font (TrueType)": "somewhere.ttf", emfplus_fonts.PREFIX + "left over": "old.ttf"})
     monkeypatch.setitem(sys.modules, "winreg", values)
     monkeypatch.setattr(emfplus_fonts, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(emfplus_fonts, "gdi_fonts", lambda family: 0)
     return values
 
 
@@ -87,6 +88,20 @@ def test_an_identical_file_elsewhere_will_do(registry, monkeypatch, tmp_path):
     use_files(monkeypatch, lambda family: copy)
     with emfplus_fonts.installed_fonts([LAYOUT]) as families:
         assert families == {FAMILY}
+
+
+def test_the_end_waits_until_gdi_has_lost_the_fonts(registry, monkeypatch, capsys):
+    use_files(monkeypatch, lambda family: LAYOUT)
+    counts, now = iter((1, 3, 2, 1)), iter(range(100))
+    monkeypatch.setattr(emfplus_fonts, "gdi_fonts", lambda family: next(counts))
+    monkeypatch.setattr(emfplus_fonts, "time", SimpleNamespace(monotonic=lambda: next(now), sleep=lambda _: None))
+    with emfplus_fonts.installed_fonts([LAYOUT]):
+        pass
+    assert next(counts, None) is None and capsys.readouterr().out == ""
+    # One that stays is reported in the end.
+    monkeypatch.setattr(emfplus_fonts, "gdi_fonts", lambda family: len(registry))
+    emfplus_fonts.wait_for_gdi({FAMILY: 0})
+    assert FAMILY in capsys.readouterr().out
 
 
 @pytest.mark.skipif(os.name == "nt", reason="refused on other systems only")
