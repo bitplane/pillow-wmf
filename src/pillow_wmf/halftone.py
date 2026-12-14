@@ -140,6 +140,13 @@ class ExpansionAxis:
         return self.prefix[cell] * self.source + self.kernel[cell] * remainder
 
     def _weights(self, index):
+        return tuple((max(0, min(self.source - 1, scan)), weight) for scan, weight in self._scans(index))
+
+    def first_scan(self, index):
+        """The lowest scan with any weight, which is negative where it repeats the first one."""
+        return min(scan for scan, weight in self._scans(index) if weight)
+
+    def _scans(self, index):
         left = (index - self.radius) * self.source // self.destination
         right = ((index + self.radius + 1) * self.source - 1) // self.destination
         cumulative = previous = 0
@@ -148,9 +155,9 @@ class ExpansionAxis:
             start = scan * self.destination - index * self.source
             cumulative += self.integral(start + self.destination) - self.integral(start)
             boundary = cumulative * SCALE // self.total
-            result.append((max(0, min(self.source - 1, scan)), boundary - previous))
+            result.append((scan, boundary - previous))
             previous = boundary
-        return tuple(result)
+        return result
 
 
 class RunExpansionAxis:

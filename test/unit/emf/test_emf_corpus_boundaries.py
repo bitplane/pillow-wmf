@@ -78,7 +78,11 @@ def test_blend_flags_other_than_bit_0_are_ignored(name):
 
 
 @pytest.mark.parametrize("name", [name for name in CASES if "-01-" in name])
-def test_blend_flag_bit_0_with_a_stretched_source_is_an_omission(name):
-    # These blends enlarge 16x12 to 48x36, where native bit-0 resampling is not modelled.
-    _, omissions = played(bytes.fromhex(CASES[name]["emf"]))
-    assert [omission.reason for omission in omissions] == ["AlphaBlend BlendFlags bit 0 with a stretched source"]
+def test_blend_flag_bit_0_with_a_stretched_source_draws(name):
+    # These blends enlarge 16x12 to 48x36 through the HALFTONE engine, which replicates so small a source.
+    data = bytes.fromhex(CASES[name]["emf"])
+    image, omissions = played(data)
+    assert not omissions
+    nearest = played(without_flags(data))[0]
+    difference = [abs(a - b) for a, b in zip(image.tobytes(), nearest.tobytes(), strict=True)]
+    assert max(difference) <= 1

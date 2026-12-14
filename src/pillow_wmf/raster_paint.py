@@ -62,12 +62,23 @@ class RasterPainter:
         self._width, self._height = self.surface.width, self.surface.height
 
     def source_blt(
-        self, bitmap, horizontal, vertical, operation, *, pad_bounds=None, transparent=None, mask=None, mode=None
+        self,
+        bitmap,
+        horizontal,
+        vertical,
+        operation,
+        *,
+        pad_bounds=None,
+        transparent=None,
+        mask=None,
+        mode=None,
+        blend=None,
     ):
         """Apply a realized source. ``transparent`` skips source pixels of that colour.
 
         ``mask`` is ``(sample, background)``: where ``sample(sx, sy)`` is false
-        the ``background`` ROP3 applies instead of ``operation``.
+        the ``background`` ROP3 applies instead of ``operation``. A copy's
+        ``blend(source, destination, x, y)`` gives each pixel written.
         """
         coverage = getattr(bitmap, "coverage", None)
         table = (operation >> 16) & 255
@@ -82,7 +93,7 @@ class RasterPainter:
             and isinstance(vertical, BlitAxis)
             and abs(vertical.step) == 1
         ):
-            self._copy_source(bitmap, horizontal, vertical)
+            self._copy_source(bitmap, horizontal, vertical, blend)
             return
         # EngStretchBltROP downgrades HALFTONE for ternary operations. Keep
         # this per-transfer; the saved DC stretch mode must remain unchanged.
@@ -145,7 +156,7 @@ class RasterPainter:
                         continue
                     if op_table == 0xCC:
                         # SRCCOPY's truth table selects the source in every channel.
-                        r, g, b = source
+                        r, g, b = source if blend is None else blend(source, pixels[x, y], x, y)
                         pixels[x, y] = r & 255, g & 255, b & 255
                         continue
                     if op_table == 0xAA:
@@ -154,7 +165,7 @@ class RasterPainter:
                     if pattern is not None:
                         pixels[x, y] = rop3(op, pattern, source, pixels[x, y])
 
-    def _copy_source(self, bitmap, horizontal, vertical):
+    def _copy_source(self, bitmap, horizontal, vertical, blend=None):
         left, right = horizontal.visible(bitmap.width, self._width)
         top, bottom = vertical.visible(bitmap.height, self._height)
         read = bitmap.pixel
@@ -166,10 +177,10 @@ class RasterPainter:
                 if read_row is not None:
                     columns = range(sx, sx + (end - start) * horizontal.step, horizontal.step)
                     for x, color in zip(range(start, end), read_row(columns, sy), strict=True):
-                        self._pixels[x, y] = color
+                        self._pixels[x, y] = color if blend is None else blend(color, self._pixels[x, y], x, y)
                     continue
                 for x in range(start, end):
-                    r, g, b = read(sx, sy)
+                    r, g, b = read(sx, sy) if blend is None else blend(read(sx, sy), self._pixels[x, y], x, y)
                     self._pixels[x, y] = r & 255, g & 255, b & 255
                     sx += horizontal.step
 
