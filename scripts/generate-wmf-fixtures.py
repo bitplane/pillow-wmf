@@ -36,6 +36,7 @@ def all_cases():
     short.polygon(((30, 30),))
     short.set_pixel(120, 120, 255)
     yield "polygon-short-contour", short
+    yield "unknown-functions", runpy.run_path(str(Path(__file__).with_name("unknown_function_cases.py")))["drawing"]()
     escape = runpy.run_path(str(Path(__file__).with_name("escape_cases.py")))
     yield "escape-rgb-device", escape["drawing"]((code, data) for _, code, data in escape["escapes"]())
     yield from runpy.run_path(str(Path(__file__).with_name("embedded_emf_cases.py")))["fixtures"]()
