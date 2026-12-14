@@ -9,10 +9,18 @@ from emfplus_antialias_fixtures import EIGHT_ROWS, FOUR_ROWS, smooth
 from emfplus_clipping_fixtures import Clips, curve, polygon
 from emfplus_fixtures import COLORREF_BLUE, picture
 from emfplus_shape_fixtures import BLACK, BLUE, GREEN, HALF_BLUE, HALF_RED, RED, star
+from emfplus_text_fixtures import Sheet as TextSheet
 
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emfplus import Points
-from pillow_wmf.emfplus.constants import CombineMode, CompositingMode, CompositingQuality, LineJoin
+from pillow_wmf.emfplus.constants import (
+    CombineMode,
+    CompositingMode,
+    CompositingQuality,
+    DriverStringOption,
+    LineJoin,
+    TextRenderingHint,
+)
 from pillow_wmf.emfplus.drawing import DrawEllipse, DrawLines, FillEllipse, FillPolygon, FillRects
 from pillow_wmf.emfplus.fixed import (
     BeginContainerNoParams,
@@ -23,6 +31,8 @@ from pillow_wmf.emfplus.fixed import (
     SetClipRect,
     SetCompositingMode,
     SetCompositingQuality,
+    SetTextContrast,
+    SetTextRenderingHint,
 )
 from pillow_wmf.emfplus.regions import Region
 
@@ -163,6 +173,55 @@ def copies(sheet):
     sheet.get_dc(gdi.CreateBrushIndirect(1, 0, COLORREF_BLUE, 0), gdi.SelectObject(1), gdi.Rectangle(4, 12, 124, 18))
 
 
+def text(sheet):
+    """Every kind of text, where smoothing cannot show.
+
+    All sides of the glyphs are on whole pixels: 50 units of the font are one
+    or two. ClearType filters across them, so clips leave those sides out.
+    """
+    sheet.font(20.0), sheet.font(40.0)
+    sheet.add(COPY)
+    for y in range(128):
+        size = 16 if y < 64 else 32
+        translucent = argb((3, 9, 1, 30, 100, 17, 5, 200)[y % 8], *levels(y * 37 % 64, 64))
+        opaque = argb(255, *levels(y * 11 % 64, 64))
+        for color, first in (opaque, 0), (translucent, size):
+            rects = tuple((x, y, size, 1) for x in range(first, 128, 2 * size))
+            sheet.add(FillRects(color, rects, compressed=True, color_brush=True))
+    ways = [(PLAIN, OVER), (GAMMA, OVER), (GAMMA, COPY), (PLAIN, COPY)]
+    for index in range(32):
+        x, y = index % 8 * 16, index // 8 * 16
+        hint = (TextRenderingHint.SINGLE_BIT_PER_PIXEL, TextRenderingHint.ANTIALIAS)[index // 8 % 2]
+        color = (0xFF2060A0, 0x60F0A020)[index // 16]
+        clip = [SetClipRect((x, y, 16, 16), combine=CombineMode.REPLACE)]
+        if index % 8 // 2 == 3:
+            # GDI+ then looks for runs of pixels, as the text is not wholly visible.
+            clip = [SetClipRect((x + 4, y, 12, 16), combine=CombineMode.REPLACE)]
+            clip.append(SetClipRect((x + 9, y + 11, 2, 2), combine=CombineMode.EXCLUDE))
+        sheet.add(Save(0), *clip, *ways[index % 8 // 2], SetTextRenderingHint(hint=hint))
+        # The box of the second glyph reaches over the first one.
+        sheet.text("AB", (x + 2, y + 15), 20.0, options=DriverStringOption.CMAP_LOOKUP, step=(7, -5), color=color)
+        sheet.add(Restore(0))
+    for index in range(8):
+        x, y = index % 4 * 32, 64 + index // 4 * 32
+        inside = (8, 2, 4, 28), (8, 23, 16, 6), (17, 4, 8, 16), (29, 0, 3, 32)
+        clip = [
+            SetClipRect((x + u, y + v, *size), combine=CombineMode.UNION if at else CombineMode.REPLACE)
+            for at, (u, v, *size) in enumerate(inside)
+        ]
+        color = (0xFF2060A0, 0x60F0A020)[index % 4 // 2]
+        hint = SetTextRenderingHint(hint=TextRenderingHint.CLEAR_TYPE_GRID_FIT)
+        sheet.add(
+            Save(0), *clip, hint, (PLAIN, GAMMA)[index // 4], SetTextContrast(contrast=4 + 5 * (index // 4)), OVER
+        )
+        sheet.text("A", (x + 4, y + 30), 40.0, color=color)
+        # GDI+ refuses to copy ClearType, also where the glyphs are too large for it.
+        sheet.add(COPY)
+        sheet.text("A", (x + 4, y + 30), 40.0, color=RED)
+        sheet.text("A", (x - 150, y + 150), 900.0, color=RED)
+        sheet.add(Restore(0))
+
+
 SHEETS = {
     "gamma": (gamma, (1, 1)),
     "plain": (plain, (1, 1)),
@@ -170,11 +229,12 @@ SHEETS = {
     "modes": (modes, (6, 9)),
     "coverage": (coverage, (4, 4)),
     "copies": (copies, (4, 4)),
+    "text": (text, None),
 }
 
 
 def cases():
     for name, (draw, grid) in SHEETS.items():
-        sheet = Clips(*grid)
+        sheet = Clips(*grid) if grid else TextSheet()
         draw(sheet)
         yield f"emfplus-compositing-{name}", picture(sheet)

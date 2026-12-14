@@ -48,7 +48,6 @@ omissions with a reason instead, if a shape or text is drawn with them:
 
 - any brush but a solid one, also that of a pen;
 - a [custom line cap](#line-caps) with a stroked path on a pen without a width;
-- text in another compositing mode or quality, and over translucent pixels;
 - a font that the collection cannot supply or replace.
 
 A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
@@ -931,6 +930,25 @@ darker than elsewhere, also inside a glyph. The contrast that Windows has for GD
 plays no part. The glyphs of one record blend once where they overlap.
 
 `SetTSGraphics` sets any contrast. Above 12, ClearType takes 12 and gray text 4.
+
+Text follows the [compositing](#compositing) mode and quality, except where its
+kind has rules of its own:
+
+- `SourceCopy` with ClearType is an error in GDI+, and nothing is drawn. The hint
+  decides that, also for a font without bitmaps.
+- `SourceCopy` with gray smoothing draws one glyph after the other, each with its
+  whole box: pixels in it without coverage become transparent, those of an
+  earlier glyph too. If any glyph is not wholly within the clip, or a clip of
+  several rectangles does not enclose the text in one of them, only pixels with
+  coverage are copied.
+- `SourceCopy` without smoothing draws only pieces of the glyphs. GDI+ has a bit
+  for each pixel of a glyph, in rows of (*width* + 31) / 8 whole bytes. What copies
+  them expects (*width* + 7) / 8 bytes to a row, and so reads the unused end of one
+  row as the next.
+- ClearType has no gamma correction. It mixes with the colours below multiplied by
+  their opacity, as if they were on black, and makes every pixel it touches opaque.
+- In `SourceOver` GDI+ blends the whole box around the text, as a transparent colour
+  where there is no glyph. Over translucent pixels that can be seen.
 
 A font has no bitmaps once the box around all its glyphs is larger than 800
 pixels, 200 with gray smoothing, or 100 in height with ClearType. Its glyphs are

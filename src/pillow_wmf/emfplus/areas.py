@@ -266,6 +266,17 @@ class Area:
         after = bisect_right(spans, left)
         return after % 2 == 1 and right <= spans[after]
 
+    def overlaps(self, box: Box) -> bool:
+        """Whether any pixel of a box is inside."""
+        if not self._meets(box):
+            return False
+        for top, _, spans in self.bands_from(max(box[1], self.box[1])):
+            if top >= box[3]:
+                return False
+            if any(start < box[2] and box[0] < end for start, end in spans):
+                return True
+        return False
+
     def runs(self, y: int, left: int, right: int) -> Iterator[tuple[int, int]]:
         """The parts of a run of pixels that are inside, as (start, end) from left to right."""
         if self.bands is None:

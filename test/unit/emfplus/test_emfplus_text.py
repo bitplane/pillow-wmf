@@ -7,8 +7,9 @@ import pytest
 from PIL import Image
 
 from pillow_wmf import FontCollection, FontFace, SystemFontCollection
-from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, play
+from pillow_wmf.emfplus import Graphics, Points, Writer, aliased, fixed, play
 from pillow_wmf.emfplus.brushes import HatchBrush
+from pillow_wmf.emfplus.compositing import Compositing
 from pillow_wmf.emfplus.constants import (
     CombineMode,
     CompositingQuality,
@@ -21,6 +22,7 @@ from pillow_wmf.emfplus.drawing import DrawDriverString, DrawString
 from pillow_wmf.emfplus.driver_strings import TextEngine, TextMode, contrast_alpha, font_scale, resolve
 from pillow_wmf.emfplus.glyphs import GlyphSource, compatible_advances, enlarged, grayscale, raster_em
 from pillow_wmf.emfplus.objects import Font
+from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.emfplus.system import SetTSGraphics
 from pillow_wmf.emfplus.validation import NO_OBJECT
 from pillow_wmf.font import ScaledWidths
@@ -492,16 +494,104 @@ def test_omissions(fonts):
     writer.add(
         DrawString(0xFF000000, NO_OBJECT, (0, 0, 50, 50), "A", font=font, color_brush=True),
         replace(plain, brush=hatch, color_brush=False),
-        fixed.SetCompositingQuality(quality=CompositingQuality.GAMMA_CORRECTED),
-        plain,
     )
     image, reasons = draw(writer, fonts)
     assert ink(image) is None
     assert reasons == [
         "EMF+ DRAWSTRING: not yet supported",
         "EMF+ DRAWDRIVERSTRING: only solid brushes are supported yet",
-        "EMF+ DRAWDRIVERSTRING: compositing is not yet supported",
     ]
+
+
+# Compositing. At 20 pixels per em the A is an L of 10 by 14 whole pixels.
+
+STROKE, NOTCH = (6, 8), (12, 8)  # One pixel inside it, and one in its box without ink.
+GRAY, CLEAR_TYPE = TextRenderingHint.ANTIALIAS, TextRenderingHint.CLEAR_TYPE_GRID_FIT
+COPIES = fixed.SetCompositingMode(mode=1)
+GAMMA = fixed.SetCompositingQuality(quality=CompositingQuality.GAMMA_CORRECTED)
+
+
+def composited(fonts, *records, hint, color, under=0xFFFFFFFF, glyphs="A", step=(0.0, 0.0)):
+    """The colours 0xAARRGGBB of a picture with text at (3, 17), by pixel."""
+    writer = sheet(hint=hint)
+    font = writer.define(0, Font(20.0, 0, 0, FAMILY))
+    writer.add(fixed.Clear(under), *records, string(glyphs, (3, 17), font, color=color, step=step))
+    far = 31
+    device = ReferenceDevice((1280, 1024), (320, 256))
+    metafile = writer.metafile(bounds=(0, 0, far, far), frame=(0, 0, 25 * far, 25 * far), device=device)
+    graphics = Graphics(32, 32, fonts=fonts)
+    assert not play(metafile, graphics)
+    image = graphics.image.convert("RGBA")
+    if graphics.alpha is not None:
+        image.putalpha(graphics.alpha)
+    return lambda at: int.from_bytes(bytes(image.getpixel(at)[index] for index in (3, 0, 1, 2)))
+
+
+@pytest.mark.parametrize("hint", [UNFITTED, GRAY])
+def test_text_composites_like_shapes(fonts, hint):
+    half = 0x80FF0000
+    assert composited(fonts, hint=hint, color=half)(STROKE) == 0xFFFF7F7F
+    assert composited(fonts, GAMMA, hint=hint, color=half)(STROKE) == 0xFFFFBBBB
+    assert composited(fonts, COPIES, hint=hint, color=half)(STROKE) == half
+
+
+@pytest.mark.parametrize("hint", [UNFITTED, GRAY, CLEAR_TYPE])
+def test_the_whole_box_of_a_text_is_blended(fonts, hint):
+    """With gamma correction that changes translucent pixels, also where no glyph is."""
+    for quality, corrected in ((), False), ((GAMMA,), hint != CLEAR_TYPE):  # ClearType has none.
+        at = composited(fonts, *quality, hint=hint, color=0xFF000000, under=0x80FF8030)
+        outside = at((20, 8))
+        blended = Compositing(gamma=corrected).combined(bytes(4), outside.to_bytes(4, "little"))
+        assert at(NOTCH) == int.from_bytes(blended, "little")
+        assert (at(NOTCH) != outside) == corrected
+
+
+def test_copied_gray_text_replaces_the_boxes_of_its_glyphs(fonts):
+    at = composited(fonts, COPIES, hint=GRAY, color=0xFF0000FF)
+    assert (at(STROKE), at(NOTCH), at((20, 8))) == (0xFF0000FF, 0, 0xFFFFFFFF)
+    assert composited(fonts, COPIES, hint=UNFITTED, color=0xFF0000FF)(NOTCH) == 0xFFFFFFFF
+    # A clip that cuts any of the text leaves what no glyph covers.
+    cut = fixed.SetClipRect((5.0, 0.0, 20.0, 20.0), combine=CombineMode.REPLACE)
+    at = composited(fonts, COPIES, cut, hint=GRAY, color=0xFF0000FF)
+    assert (at(STROKE), at(NOTCH)) == (0xFF0000FF, 0xFFFFFFFF)
+    # The B is on the A, and has a corner without ink where the A has some.
+    at = composited(fonts, COPIES, hint=GRAY, color=0xFF0000FF, glyphs="AB", step=(7.0, -5.0))
+    assert at((13, 15)) == 0
+
+
+def test_copied_unsmoothed_text_is_in_pieces(fonts):
+    """GDI+ has 5 bytes to each row of these 10 pixels, and takes the next row to begin after 2."""
+    blue = 0xFF0000FF
+    whole, pieces = (composited(fonts, *mode, hint=UNFITTED, color=blue) for mode in ((), (COPIES,)))
+    rows = [[at((x, y)) == blue for x in range(4, 14)] for at in (whole, pieces) for y in range(3, 17)]
+    whole, pieces = rows[:14], rows[14:]
+    data = [bit for row in whole for bit in row + [False] * 30]
+    assert pieces == [data[16 * y : 16 * y + 10] for y in range(14)]
+    assert [any(row) for row in pieces] == [True, False, True, False, False] * 2 + [True, False, True, False]
+
+
+def test_clear_type_is_not_copied(fonts):
+    for hint in CLEAR_TYPE, TextRenderingHint.SYSTEM_DEFAULT:
+        at = composited(fonts, COPIES, hint=hint, color=0xFF0000FF)
+        assert at(STROKE) == at(NOTCH) == 0xFFFFFFFF
+    # That does not even need a font.
+    stage = aliased.Stage(Matrix(), (0, 0, 32, 32))
+    missing = Font(20.0, 0, 0, "No such font")
+    engine = TextEngine(FontCollection([]))
+    assert engine.layers(string("A", (0, 0), 0), missing, 0xFF000000, stage, TextMode(), copy=True) == []
+
+
+def test_clear_type_makes_pixels_opaque(fonts):
+    """It blends with the colours that were multiplied by the opacity, as if they were on black."""
+    at = composited(fonts, hint=CLEAR_TYPE, color=0xFF102030, under=0x40FFFFFF)
+    assert at(STROKE) == 0xFF102030
+    over = composited(fonts, hint=CLEAR_TYPE, color=0x80FF0000, under=0x40FFFFFF)(STROKE)
+    assert over == composited(fonts, hint=CLEAR_TYPE, color=0x80FF0000, under=0xFF404040)(STROKE)
+    # The multiplication rounds to the nearest value: 175 * 100 / 255 is 68.6.
+    over = composited(fonts, hint=CLEAR_TYPE, color=0x80FF0000, under=0x64AFAFAF)(STROKE)
+    assert over == composited(fonts, hint=CLEAR_TYPE, color=0x80FF0000, under=0xFF454545)(STROKE)
+    # Nothing is drawn in a transparent colour.
+    assert composited(fonts, hint=CLEAR_TYPE, color=0x00FF0000, under=0xFF123456)(STROKE) == 0xFF123456
 
 
 # Extreme values

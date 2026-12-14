@@ -24,6 +24,7 @@ from ..objects import FontRequest
 from ..text import OUT_TT_ONLY_PRECIS, FontCollection
 from . import aliased
 from .antialias import EIGHT_BY_FOUR, Grid
+from .areas import Area, Box
 from .blending import SAMPLES, divide_255
 from .constants import DriverStringOption, FontStyle, TextRenderingHint, UnitType
 from .drawing import DrawDriverString
@@ -62,10 +63,14 @@ type ClearTypeRun = tuple[int, int, int, bytes]  # The same, with a coverage up 
 
 @dataclass(frozen=True)
 class Layer:
-    """Pixels of one colour, 0xAARRGGBB, to blend before those of the next layer.
+    """Pixels of one colour, 0xAARRGGBB, to draw before those of the next layer.
 
     The runs are those of a shape, with ``grid`` as in ``Graphics.paint``. With a
     ``contrast`` they are of ClearType, which has a coverage for each channel.
+
+    GDI+ blends the whole box around the glyphs of a text. A layer without
+    opacity has the pixels of it that no glyph covers. They can change over a
+    translucent picture.
     """
 
     runs: Iterable
@@ -272,13 +277,16 @@ class TextEngine:
         mode: TextMode = TextMode(),  # noqa: B008 - it cannot change
         *,
         page: float = 1.0,
+        copy: bool = False,
     ) -> list[Layer]:
         """What a record paints, or ``UnsupportedOperation`` for text that cannot be drawn.
 
         ``stage`` gives the transform in force, the clip and the horizontal
         resolution; ``mode`` and not its grid decides about anti-aliasing.
-        ``page`` is the pixels to a page unit, across.
+        ``page`` is the pixels to a page unit, across. ``copy`` is for the mode ``SourceCopy``.
         """
+        if copy and mode.smoothing is Smoothing.CLEAR_TYPE:
+            return []  # GDI+ refuses the record, whatever the font.
         if font.style & (FontStyle.UNDERLINE | FontStyle.STRIKEOUT):
             return []  # GDI+ refuses the record.
         left, top, right, bottom = stage.clip
@@ -296,7 +304,7 @@ class TextEngine:
             return []
         if realization.source is None:
             return self._paths(text, realization, color)
-        return self._bitmaps(text, self._shared(realization), color, mode.contrast)
+        return self._bitmaps(text, self._shared(realization), color, mode.contrast, copy=copy)
 
     def _glyphs(self, record: DrawDriverString, request: FontRequest, face: FontFace) -> tuple[int, ...]:
         if not record.options & DriverStringOption.CMAP_LOOKUP:
@@ -327,8 +335,10 @@ class TextEngine:
 
     # Bitmaps
 
-    def _bitmaps(self, text: _Text, realization: Realization, color: int, contrast: int) -> list[Layer]:
+    def _bitmaps(self, text: _Text, realization: Realization, color: int, contrast: int, *, copy: bool) -> list[Layer]:
         source, smoothing = realization.source, realization.smoothing
+        area = text.stage.region or Area(text.stage.clip)
+        hidden = False  # Whether any glyph with pixels is wholly outside the clip.
         left, top, right, bottom = text.stage.clip
         limit = 4 * (right - left) * (bottom - top) + (1 << 22)
         placed: list[tuple[int, int, Glyph]] = []
@@ -336,17 +346,26 @@ class TextEngine:
             if index == NO_GLYPH or not all(abs(value) < REACH for value in origin):
                 continue
             if not text.visible(index, text.turned, origin):
+                hidden |= index in text.face.ink_spans
                 continue
             x, y = floor(origin[0] * smoothing.across + 0.5), floor(origin[1] * smoothing.down + 0.5)
             (x, across), (y, down) = divmod(x, smoothing.across), divmod(y, smoothing.down)
             mask = source.mask(index, across, down, limit)
+            if copy and smoothing is Smoothing.NONE:
+                mask = _misread(mask)
             if mask.pixels:
                 placed.append((x + mask.bearing[0], y + mask.bearing[1], mask))
-        groups = [[glyph] for glyph in placed] if realization.separate else [placed]
         layers = []
-        for group in groups:
-            if (merged := _merge(group, text.stage.clip, smoothing)) is not None:
-                layers += _layers(merged, smoothing, color, contrast)
+        for batch in [[glyph] for glyph in placed] if realization.separate else [placed]:
+            groups, boxed = [[glyph for glyph in batch if area.overlaps(_box([glyph]))]], not copy
+            if copy and smoothing is not Smoothing.NONE:
+                # One glyph after the other replaces what is there: with its whole box if GDI+
+                # needs no clipping for the text, and else only where it covers a pixel.
+                groups = [[glyph] for glyph in groups[0]]
+                boxed = bool(batch) and area.encloses(_box(batch)) and not (hidden and not realization.separate)
+            for group in groups:
+                if (merged := _merge(group, text.stage.clip, smoothing)) is not None:
+                    layers += _layers(merged, smoothing, color, contrast, boxed=boxed)
         return [replace(layer, runs=text.stage.visible(iter(layer.runs))) for layer in layers]
 
     # Paths
@@ -400,14 +419,37 @@ class TextEngine:
         return self._designs[key]
 
 
+def _misread(mask: Glyph) -> Glyph:
+    """An unsmoothed glyph as ``SourceCopy`` draws it: in pieces, on some of its rows.
+
+    GDI+ keeps a bit for each pixel, and pads the rows to whole bytes after it
+    adds 31 bits. The code that blends takes the rows from there. The one that
+    copies expects them without the spare bytes, so it soon reads those as rows.
+    """
+    width, height = mask.size
+    if not mask.pixels:
+        return mask
+    charge_painting(width * height)
+    padded = Image.frombytes("L", mask.size, mask.pixels).crop((0, 0, (width + 31) // 8 * 8, height))
+    bits = padded.point([0] + [255] * 255, "1").tobytes()[: (width + 7) // 8 * height]
+    return replace(mask, pixels=Image.frombytes("1", mask.size, bits).convert("L").tobytes())
+
+
+def _box(glyphs) -> Box:
+    return (
+        min(x for x, _, _ in glyphs),
+        min(y for _, y, _ in glyphs),
+        max(x + mask.size[0] for x, _, mask in glyphs),
+        max(y + mask.size[1] for _, y, mask in glyphs),
+    )
+
+
 def _merge(glyphs, clip, smoothing: Smoothing) -> tuple[int, int, Image.Image] | None:
     """The glyphs within the clip as one mask, with its left and top. Where they overlap, they blend once."""
     if not glyphs:
         return None
-    left = max(clip[0], min(x for x, _, _ in glyphs))
-    top = max(clip[1], min(y for _, y, _ in glyphs))
-    right = min(clip[2], max(x + mask.size[0] for x, _, mask in glyphs))
-    bottom = min(clip[3], max(y + mask.size[1] for _, y, mask in glyphs))
+    left, top, right, bottom = _box(glyphs)
+    left, top, right, bottom = max(left, clip[0]), max(top, clip[1]), min(right, clip[2]), min(bottom, clip[3])
     if left >= right or top >= bottom:
         return None
     charge_painting((right - left) * (bottom - top))
@@ -427,10 +469,32 @@ def _merge(glyphs, clip, smoothing: Smoothing) -> tuple[int, int, Image.Image] |
 
 _RUNS = re.compile(rb"([^\0])\1*", re.DOTALL)
 _PIXELS = re.compile(rb"(?!\0\0\0)(...)\1*", re.DOTALL)
+_BLANKS = re.compile(rb"\0+")
 
 
-def _layers(merged: tuple[int, int, Image.Image], smoothing: Smoothing, color: int, contrast: int) -> list[Layer]:
+def _blanks(image: Image.Image, left: int, top: int) -> Iterator[tuple[int, int, int]]:
+    """The pixels of a mask without coverage."""
+    if len(image.getbands()) > 1:
+        red, green, blue = image.split()
+        image = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    data = image.tobytes()
+    for y in range(image.height):
+        for match in _BLANKS.finditer(data, y * image.width, (y + 1) * image.width):
+            yield y + top, match.start() - y * image.width + left, match.end() - y * image.width + left
+
+
+def _layers(
+    merged: tuple[int, int, Image.Image], smoothing: Smoothing, color: int, contrast: int, *, boxed: bool
+) -> list[Layer]:
+    """``boxed`` adds the pixels that no glyph covers."""
     left, top, image = merged
+    if contrast > HIGHEST_CONTRAST:  # Only SetTSGraphics can set one.
+        contrast = HIGHEST_CONTRAST if smoothing is Smoothing.CLEAR_TYPE else DEFAULT_CONTRAST
+    if smoothing is not Smoothing.CLEAR_TYPE:
+        image = image.point([min((value * 16 + 127) // 255, LEVELS) for value in range(256)])
+    # Those of ClearType blend by its own rules, too.
+    of_text = contrast if smoothing is Smoothing.CLEAR_TYPE else None
+    blank = [Layer(_blanks(image, left, top), 0, contrast=of_text)] if boxed else []
     width, data = image.width * len(image.getbands()), image.tobytes()
     rows = [data[start : start + width] for start in range(0, len(data), width)]
     if smoothing is Smoothing.CLEAR_TYPE:
@@ -445,19 +509,15 @@ def _layers(merged: tuple[int, int, Image.Image], smoothing: Smoothing, color: i
                     continue
                 runs.append((y, left + at // 3, left + match.end() // 3, match[1].translate(samples)))
                 at = match.end()
-        return [Layer(runs, color, contrast=min(contrast, HIGHEST_CONTRAST))]
+        return [*blank, Layer(runs, color, contrast=contrast)]
     levels: dict[int, list[tuple[int, int, int]]] = {}
     for y, row in enumerate(rows, top):
         for match in _RUNS.finditer(row):
-            level = min((match[1][0] * 16 + 127) // 255, LEVELS)
-            if level:
-                levels.setdefault(level, []).append((y, left + match.start(), left + match.end()))
+            levels.setdefault(match[1][0], []).append((y, left + match.start(), left + match.end()))
     if smoothing is Smoothing.NONE:
-        return [Layer(runs, color) for runs in levels.values()]
-    if contrast > HIGHEST_CONTRAST:
-        contrast = DEFAULT_CONTRAST  # Only SetTSGraphics can set one.
+        return [*blank, *(Layer(runs, color) for runs in levels.values())]
     alpha = color >> 24
-    return [
-        Layer(runs, divide_255(contrast_alpha(level, LEVELS, contrast) * alpha) << 24 | color & 0xFFFFFF)
-        for level, runs in sorted(levels.items())
-    ]
+    for level, runs in sorted(levels.items()):
+        share = divide_255(contrast_alpha(level, LEVELS, contrast) * alpha)
+        blank.append(Layer(runs, share << 24 | color & 0xFFFFFF))
+    return blank
