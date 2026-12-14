@@ -26,7 +26,7 @@ UNTOUCHED = (0x0D, 0x0B, 0x0C)
 # The work of playing a metafile within the picture before any of its records, of
 # copying once what GDI has drawn, and of blending a run of pixels, and how many
 # pixels of the whole bitmap add a unit to the first two.
-METAFILE_WORK, COPY_WORK, RUN_WORK, WHOLE_PIXELS_PER_UNIT = 90_000, 3000, 500, 4
+METAFILE_WORK, COPY_WORK, RUN_WORK, WHOLE_PIXELS_PER_UNIT = 90_000, 3000, 1000, 4
 # The work of a pixel that cannot be blended along with its neighbours.
 MIXED_PIXEL_WORK = 130
 

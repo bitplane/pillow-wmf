@@ -348,7 +348,7 @@ class Area:
 
 def _merged_row(first: array, second: array, keeps: tuple[bool, ...]) -> array:
     """One row of two areas combined. Every end toggles whether the pixels after it are inside."""
-    charge_painting(len(first) + len(second))
+    charge_painting(2 * (len(first) + len(second)))
     merged = array("i")
     i = j = 0
     inside = False

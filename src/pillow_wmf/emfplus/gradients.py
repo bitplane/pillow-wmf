@@ -16,6 +16,7 @@ from itertools import accumulate
 from math import inf, pow
 from struct import pack
 
+from ..geometry import charge_bitmap_work
 from ..numeric import float32
 from .blending import premultiplied
 from .brushes import BlendColors, BlendFactors, LinearGradientBrush
@@ -25,6 +26,7 @@ from .single import EPSILON, IDENTITY, Matrix, add, divide, f32, rounded, sub
 type Color = tuple[float, float, float, float]
 
 CLEAR: Color = (0.0, 0.0, 0.0, 0.0)
+PIXEL_WORK = 10  # Of looking up a color.
 # Gamma correction interpolates in light, with an exponent of 2.2, and returns by a table of 1024 steps.
 LIGHT = tuple(float32(round(255 * (value / 255) ** 2.2, 9)) for value in range(256))
 STEPS = 1023
@@ -227,6 +229,7 @@ class LinearGradient:
         count, step, mask = right - left, self.across, self.mask
         start = left * step + y * self.down + self.offset & (mask << 8 | 0xFF)
         if self._row[0] != (start, count):
+            charge_bitmap_work(count * PIXEL_WORK)
             colors = self.colors
             values = [colors[at >> 8 & mask] for at in range(start, start + count * step, step)] if step else ()
             row = pack(f"<{count}I", *values) if step else pack("<I", colors[start >> 8]) * count

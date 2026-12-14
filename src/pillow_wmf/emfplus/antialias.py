@@ -12,7 +12,7 @@ them into pixels.
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
-from ..geometry import Polygon, charge_painting
+from ..geometry import Polygon, charge_bitmap_work
 from .constants import SmoothingMode
 from .scan import Clip, fill
 
@@ -38,6 +38,7 @@ EIGHT_BY_FOUR, EIGHT_BY_EIGHT = Grid(8, 4), Grid(8, 8)
 # One sample at the pixel's own position, as without anti-aliasing.
 WHOLE_PIXELS = Grid(1, 1)
 NO_CUTS: set[int] = set()
+EDGE_WORK = 25  # Of an edge in a row of samples.
 
 
 def grid_of(mode: int) -> Grid | None:
@@ -161,7 +162,7 @@ def _rows(
                 active = [edge for edge in active if edge[4] > sample]
                 while pending and pending[-1][0] == sample:
                     active.append(pending.pop()[1])
-                charge_painting(len(active))
+                charge_bitmap_work(EDGE_WORK * len(active))
                 count = 1
                 if not any(edge[2] for edge in active):
                     # Nothing but upright edges: the next rows are like this one.

@@ -69,6 +69,9 @@ def with_defaults(kind: type[effects.Effect], effect: effects.Effect | None) -> 
 PERCENT = float32(2.55)
 # Every pixel of an area is measured three times, in exact single precision.
 RED_EYE_WORK = 8 * SAMPLED_PIXEL_WORK
+# The work of looking up what an effect makes of a pixel, of calculating that, of
+# blurring a pixel in one direction, and of sharpening it.
+LOOKUP_WORK, CHANGE_WORK, BLUR_WORK, SHARPEN_WORK = 30, 500, 10, 25
 GUID_SIZE = 16
 POINTS_FROM = 28  # Bytes of a DrawImagePoints record before its points.
 
@@ -210,9 +213,10 @@ class _ChangedPixels:
         left, top, right, bottom = box
         self.width, self.height = right - left, bottom - top
 
+        # Nothing here may refer to ``self``, which would keep all pixels until the next search for cycles.
         @lru_cache(maxsize=ROW_CACHE)
         def row(y: int) -> bytes:
-            charge_bitmap_work(self.width * FILTERED_PIXEL_WORK)
+            charge_bitmap_work((right - left) * FILTERED_PIXEL_WORK)
             return premultiply(change(image.straight_row(top + y)[4 * left : 4 * right]))
 
         self.row = row
@@ -229,8 +233,16 @@ class _Rows:
 
 
 def _each_pixel(change: PixelChange) -> Callable[[bytes], bytes]:
-    change = lru_cache(maxsize=65536)(change)
-    return lambda row: b"".join([change(row[at : at + 4]) for at in range(0, len(row), 4)])
+    calculated = lru_cache(maxsize=65536)(change)
+
+    def changed(row: bytes) -> bytes:
+        before = calculated.cache_info().misses
+        result = b"".join([calculated(row[at : at + 4]) for at in range(0, len(row), 4)])
+        new = calculated.cache_info().misses - before
+        charge_bitmap_work(len(row) // 4 * LOOKUP_WORK + new * CHANGE_WORK)
+        return result
+
+    return changed
 
 
 def _by_channel(*lookups: bytes) -> Callable[[bytes], bytes]:
@@ -298,7 +310,7 @@ def _filter_work(box: Box, radius: float) -> None:
     left, top, right, bottom = box
     # A line is reduced for a larger radius.
     taps = 2 * min(ceiling(radius) + 1, 21)
-    charge_bitmap_work((right - left) * (bottom - top) * 2 * (FILTERED_PIXEL_WORK + taps // 4))
+    charge_bitmap_work((right - left) * (bottom - top) * 2 * (BLUR_WORK + taps // 8))
 
 
 def _blurred(image: StoredPixels, box: Box, effect: effects.Blur) -> list[bytes]:
@@ -352,6 +364,7 @@ def apply(effect: effects.Effect, image: StoredPixels, area: Rect) -> tuple[Pixe
             rows = _blurred(image, box, effect)
         case effects.Sharpen():
             _filter_work(box, effect.radius)
+            charge_bitmap_work((box[2] - box[0]) * (box[3] - box[1]) * SHARPEN_WORK)
             rows = sharpen(_cut(image, box), effect.radius, effect.amount)
         case effects.RedEyeCorrection():
             rows = _without_red_eyes(image, box, effect)

@@ -28,6 +28,7 @@ HALF = 0x8000
 # more for each pixel under the filter, once along rows and once along columns.
 NEAREST_WORK, LEVEL_WORK, BILINEAR_WORK, BICUBIC_WORK = 45, 50, 190, 420
 ROW_FILTER_WORK, COLUMN_FILTER_WORK = 100, 40
+START_WORK = 1500  # Of a run, before its pixels.
 KEPT_BYTES = 1 << 26
 LONGER_ROWS = 8  # How much longer than a run a row may be, to be read as a whole for it.
 MAX_STRETCHED_WIDTH = 0x8000  # The fixed point ends here, and GDI+ leaves its rows transparent.
@@ -126,7 +127,7 @@ class NearestSampler(_FixedPointSampler):
 
     def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
         tiles = self._tiles
-        charge_bitmap_work((end - begin) * NEAREST_WORK)
+        charge_bitmap_work(START_WORK + (end - begin) * NEAREST_WORK)
         pixels = []
         rows = lru_cache(maxsize=1)(tiles.row)
         for column, line in self.positions(y, left, right, begin, end):
@@ -177,7 +178,7 @@ class BicubicSampler(_FixedPointSampler):
 
     def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
         tiles = self._tiles
-        charge_bitmap_work((end - begin) * BICUBIC_WORK)
+        charge_bitmap_work(START_WORK + (end - begin) * BICUBIC_WORK)
         rows = lru_cache(maxsize=8)(tiles.row)
         pixels = []
         last = tiles.width - 3
@@ -232,9 +233,9 @@ class BilinearSampler(_SteppedSampler):
             line, weight = down[0]
             lines = rows(line), rows(line + 1)
             if all(row is None or isinstance(row, bytes) for row in lines):
-                charge_bitmap_work((end - begin) * LEVEL_WORK)
+                charge_bitmap_work(START_WORK + (end - begin) * LEVEL_WORK)
                 return self._level(across, *lines, weight)
-        charge_bitmap_work((end - begin) * BILINEAR_WORK)
+        charge_bitmap_work(START_WORK + (end - begin) * BILINEAR_WORK)
         width, height, border = tiles.width, tiles.height, tiles.border
         pixels = bytearray()
         for (x, right_weight), (y, lower_weight) in zip(across, down, strict=True):
