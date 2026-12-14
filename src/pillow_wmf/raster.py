@@ -71,7 +71,7 @@ from .ellipse import (
     round_rect_figure,
 )
 from .execution import CREATED_KINDS, ExecutionContext
-from .font import default_em_height
+from .font import default_em_height, driver_matrix
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from .geometry import DEFAULT_MAX_GEOMETRY_POINTS, DevicePath, GeometryBudget, Polygon, coverage_spans
 from .gradient import mesh_triangles
@@ -3265,7 +3265,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             # The default height is a 16 pixel em on the device's y axis,
             # rounded to whole logical units.
             em_height = default_em_height(m21, m22)
-        if request.width:
+        compatible = self._font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED
+        if request.width and not (compatible and face.ignores_width(request, self.mapping.linear_scale)):
             em_width = Fraction(abs(request.width) * upem, face.average_width)
         else:
             em_width = em_height * self._font_aspect()
@@ -3324,6 +3325,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         orientation = request.escapement if compatible else request.orientation
         matrix = notional_matrix(orientation)
         advance_matrix = notional_matrix(request.escapement) if orientation != request.escapement else None
+        matrix, enlargement, blank = driver_matrix(matrix, upem)
+        if advance_matrix and enlargement != 1:
+            advance_matrix = tuple(value * enlargement for value in advance_matrix)
         sine, cosine = text_rotation(request.escapement)
         font = TransformedFont(
             face.data,
@@ -3340,6 +3344,11 @@ class RasterContext(ExecutionContext[DrawingState]):
             advance_matrix=advance_matrix,
             oblique=bool(request.italic) and not face.italic,
             embolden=request.weight >= 700 > face.weight,
+            blank=blank,
+            # A quarter turn bounds its bitmaps by the Windows cell.
+            bounds=face.bounds
+            if matrix[0] or matrix[3]
+            else (face.bounds[0], -face.descent, face.bounds[2], face.ascent),
         )
         if glyph_indices is None:
             indices = []

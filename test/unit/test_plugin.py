@@ -174,7 +174,7 @@ def test_glyph_limits_are_resource_errors_reported_as_oserror():
 def test_freetype_glyph_failures_are_unsupported_not_escaped():
     # FreeType accepts this extreme width as a size but rejects its outlines.
     face = FontFace.from_path(Path(__file__).resolve().parents[1] / "fonts/layout.ttf")
-    data = _text_wmf(Font(height=-16, width=30000, face_name=b"Pillow WMF Test"))
+    data = _text_wmf(Font(height=-2000, width=30000, face_name=b"Pillow WMF Test"))
     with pytest.raises(UnsupportedOperation, match="Cannot realize glyph"):
         render(data, (16, 16), fonts=FontCollection([face]))
     with Image.open(BytesIO(data)) as image, pytest.raises(OSError) as caught:

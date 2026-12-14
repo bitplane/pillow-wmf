@@ -64,6 +64,11 @@ class TransformedFont:
     # ink by a pixel along the baseline and adds a pixel to each advance.
     oblique: bool = False
     embolden: bool = False
+    # Too narrow a font has glyphs without ink.
+    blank: bool = False
+    # The notional (left, bottom, right, top) that bounds the font's bitmaps
+    # off a plain scale.
+    bounds: tuple | None = None
     _frame: object = field(default=None, repr=False)
     _glyphs: dict = field(default_factory=dict, repr=False)
     _lock: Lock = field(default_factory=Lock, repr=False, compare=False)
@@ -98,6 +103,8 @@ class TransformedFont:
         return (a, b, c, d * whole / em) if whole else self.matrix
 
     def _render(self, index, max_pixels):
+        if self.blank:
+            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
         if self.quality == 3:
             return self._scan(index, max_pixels)
         face = self._ft_face()
@@ -157,6 +164,9 @@ class TransformedFont:
 
         # A mirroring transform reverses the outline's orientation.
         closed = Fraction(a) * Fraction(d) - Fraction(b) * Fraction(c) < 0
+        wa, wb, wc, wd = self._device_matrix()
+        # Along the device axes the scaler emboldens the finished bitmap instead of the outline.
+        smeared = self.embolden and (not (wb or wc) or not (wa or wd))
         if self.embolden:
             # The scaler's first stage scales each axis by its matrix column's
             # larger component (16.16 per unit), where it emboldens the
@@ -165,7 +175,6 @@ class TransformedFont:
             # are flattened in device space.
             sx = _q16(max(abs(Fraction(a)), abs(Fraction(c))))
             sy = _q16(max(abs(Fraction(b)), abs(Fraction(d))))
-            wa, wb, wc, wd = self._device_matrix()
             if exact_x and not wb and not wc:
                 sx = abs(Fraction(wa))  # as for the plain outline
             # The driver asks for 20 per mille on both axes: the horizontal
@@ -188,7 +197,7 @@ class TransformedFont:
                 [(_round_half_away(64 * rx * u), _round_half_away(64 * ry * v), on) for (u, v), on in contour]
                 for contour in _raw_contours(outline)
             ]
-            moved = embolden(stage, strength + 1, max(0, strength), grid_fitted=True)
+            moved = stage if smeared else embolden(stage, strength + 1, max(0, strength), grid_fitted=True)
             ma, mb, mc, md = (_q16(value) for value in (wa, wb, wc, wd))
             if self.oblique:
                 mb, md = mb + OBLIQUE * ma, md + OBLIQUE * mc
@@ -221,9 +230,41 @@ class TransformedFont:
                 contours.append([device(u, v) for u, v in contour])
         # The rasterizer's default scan control keeps dropout control to 32
         # pixels per em and below.
-        _, eb, _, ed = self._device_matrix()
-        pixels = scan_outline(contours, closed=closed, dropout=_ppem(eb, ed, self.units_per_em) <= 32)
+        pixels = scan_outline(contours, closed=closed, dropout=_ppem(wb, wd, self.units_per_em) <= 32)
+        if smeared:
+            pixels = _spread(pixels, (_sign(wa), _sign(wc)), strength + 1)
+            pixels = _spread(pixels, (_sign(wb), _sign(wd)), strength)
+        if self.bounds is not None and (wb or wc):
+            pixels = self._cropped(pixels)
         return self._mask(pixels, index, max_pixels)
+
+    def _cropped(self, pixels):
+        """The pixels within the font-wide bitmap, which leaves no room for simulated bold.
+
+        It is the box of the font's bounds (sheared for italic), widened by
+        1/64 em up and down, through the matrix. A glyph that reaches far
+        beyond it is dropped.
+        """
+        if not pixels:
+            return pixels
+        left, bottom, right, top = self.bounds
+        if self.oblique:
+            left, right = left + _round_half_away(OBLIQUE * bottom), right + _round_half_away(OBLIQUE * top)
+        margin = self.units_per_em >> 6
+        corners = [(u, v) for u in (left, right) for v in (bottom - margin, top + margin)]
+        em = _ppem(self.matrix[1], self.matrix[3], self.units_per_em)
+        limits = []
+        for axis, (p, q) in enumerate((self.matrix[:2], self.matrix[2:])):
+            edges = [_round_half_away((Fraction(p) * u + Fraction(q) * v) * 16) for u, v in corners]
+            low, high = min(edges) >> 4, (max(edges) + 15) >> 4
+            size = high - low + (max(0, 2 * em - 1) // 100 + 1 if self.embolden else 0)
+            most = max(10, em if axis else ((size + 7) & ~7) >> 2)
+            values = [pixel[axis] for pixel in pixels]
+            if low - min(values) > most or max(values) + 1 - high > most:
+                return set()
+            limits.append((low, high))
+        (x0, x1), (y0, y1) = limits
+        return {(x, y) for x, y in pixels if x0 <= x < x1 and y0 <= y < y1}
 
     def _mask(self, pixels, index, max_pixels):
         if not pixels:
@@ -277,10 +318,11 @@ class TransformedFont:
     def _advance_pixels(self, index, matrix):
         a, b, c, _ = matrix
         units = self.design_advances.get(index, 0)
-        bold = 1 if self.embolden and units else 0
         if not b and not c:
             scale = Fraction(_round_half_away(abs(Fraction(a)) * 65536), 65536)
-            return _round_half_away(units * scale) + bold
+            pixels = _round_half_away(units * scale)
+            return pixels + (1 if self.embolden and pixels else 0)
+        bold = 1 if self.embolden and units else 0
         # Rounded half up at the transformed x axis's whole pixels per em.
         em = int(sqrt(float(a) ** 2 + float(c) ** 2) * self.units_per_em + 0.5)
         return int(Fraction(units * em, self.units_per_em) + Fraction(1, 2)) + bold
@@ -383,6 +425,21 @@ class TransformedFont:
         left, right = self.ink_spans.get(index, (0, 0))
         length = self.frame().base_length
         return _round_half_away(float32(left * length)), _round_half_away(float32(right * length))
+
+
+def _sign(value) -> int:
+    return (value > 0) - (value < 0)
+
+
+def _spread(pixels, direction, distance):
+    """Pixels together with their copies up to ``distance`` pixels along a direction."""
+    dx, dy = direction
+    reached = 0
+    while reached < distance:
+        step = min(reached + 1, distance - reached)
+        pixels = pixels | {(x + step * dx, y + step * dy) for x, y in pixels}
+        reached += step
+    return pixels
 
 
 def _ppem(b, d, units_per_em) -> int:
@@ -926,8 +983,9 @@ def scan_outline(contours, *, closed, dropout=True):
     control then fills, along every row and column centre line, each stretch
     of interior that holds no pixel centre (including edges and vertices that
     only touch the line): the pixel to the left or below, or the other neighbour
-    when that one lies outside the glyph bitmap. ``dropout`` false skips that
-    step.
+    when that one lies outside the glyph bitmap. A stretch beside a pixel
+    already covered is left alone; rows go first, then each column from the
+    top. ``dropout`` false skips that step.
     """
     segments = [(p, q) for contour in contours for p, q in zip(contour, contour[1:] + contour[:1], strict=True)]
     if not segments:
@@ -966,14 +1024,14 @@ def scan_outline(contours, *, closed, dropout=True):
     # frame): a choice outside it takes the other neighbour instead.
     left, bottom = (min(xs) + 31) // 64, (max(ys) + 32) // 64 - 1
     for row in rows:
-        for start, end in _dropout_spans(contours, segments, 64 * row + 32, 1):
+        for start, end in sorted(_dropout_spans(contours, segments, 64 * row + 32, 1)):
             first = -((32 - start) // 64)  # the first pixel whose centre is at or after the start
-            if first * 64 + 32 > end:
+            if first * 64 + 32 > end and not covered & {(first - 1, row), (first, row)}:
                 covered.add((first - 1 if first - 1 >= left else first, row))  # the pixel to the left
     for column in columns:
-        for start, end in _dropout_spans(contours, segments, 64 * column + 32, 0):
+        for start, end in sorted(_dropout_spans(contours, segments, 64 * column + 32, 0)):
             first = -((32 - start) // 64)
-            if first * 64 + 32 > end:
+            if first * 64 + 32 > end and not covered & {(column, first - 1), (column, first)}:
                 covered.add((column, first if first <= bottom else first - 1))  # the pixel below
     return covered
 

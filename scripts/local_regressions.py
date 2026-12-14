@@ -12,6 +12,7 @@ dib-extended-linked-brush
 text-em-height
 text-layout-and-clip
 text-cell-height
+text-minimum-em
 escape-rgb-device
 embedded-emf-multiple-chunks
 embedded-emf-drawing-then-comments

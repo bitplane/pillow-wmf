@@ -252,7 +252,7 @@ def layout_text(
             start = floor(precise_origin[1] * 16) + 8
             steps = [int(abs(step) * 16 + Fraction(1, 2)) * (-1 if step < 0 else 1) for step in vertical_offsets]
             vertical_offsets = [((start + step) >> 4) - (start >> 4) for step in steps]
-    if device_run and not advances and precise_origin is not None and horizontal == 0:
+    if not advances and precise_origin is not None and not escapement % 3600:
         # Each glyph rounds from the precise reference point.
         start = precise_origin[0]
         offsets = [rounded(start + mapped) - rounded(start) for mapped in mapped_offsets]

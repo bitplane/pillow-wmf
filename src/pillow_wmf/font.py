@@ -1,11 +1,11 @@
 """Pinned font bytes, device metrics, FreeType realization and glyph masks."""
 
 from ctypes import byref, string_at
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from importlib.resources import files
 from io import BytesIO
-from math import ceil, floor
+from math import ceil, floor, isqrt
 from pathlib import Path
 from threading import Lock, RLock
 
@@ -128,6 +128,8 @@ class RasterFont:
     # rules (and simulated styles by the scaler's emboldening): a transformed
     # font supplies the mask.
     scan_masks: object = None
+    # Too narrow a font has glyphs without ink.
+    blank: bool = False
     _glyphs: dict[int, Glyph] = field(default_factory=GlyphCache)
     # One FreeType face has one glyph slot: glyph realization is serialized.
     # Copies made with dataclasses.replace share the face, cache and lock.
@@ -181,7 +183,7 @@ class RasterFont:
                 advance = self.design_advances[index] * Fraction(self.advance_scale)
             if self.synthetic_bold:
                 ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
-                advance += 1
+                advance += bool(advance)  # An advance that rounds to nothing stays so.
             if self.synthetic_italic:
                 # Measured native outline shear, distinct from FreeType's
                 # default oblique angle. Real-font masks remain approximate.
@@ -217,7 +219,9 @@ class RasterFont:
                 (ink_bounds.xMin // 64, ceil(Fraction(ink_bounds.xMax, 64))) if self.escapement % 900 else ink_span
             )
             size, bearing = (bitmap.width // channels, bitmap.rows), (slot.bitmap_left, -slot.bitmap_top)
-            if self.scan_masks is not None:
+            if self.blank:
+                size, bearing, pixels = (0, 0), (0, 0), b""
+            elif self.scan_masks is not None:
                 styled = self.scan_masks.glyph(index, max_pixels)
                 size, bearing, pixels = styled.size, styled.bearing, styled.pixels
             glyph = Glyph(
@@ -263,6 +267,44 @@ def whole_em(size, units_per_em) -> int:
     return floor(per_unit * units_per_em + Fraction(1, 2))
 
 
+def driver_matrix(matrix, units_per_em) -> tuple[tuple, Fraction, bool]:
+    """The notional-to-device matrix GDI's font driver realizes for a requested one.
+
+    Returns the matrix, how far it is enlarged and whether the font's glyphs
+    are blank. The driver realizes no em shorter than 2 pixels: where the
+    vertical scale rounds below that, it enlarges the whole matrix to it, so
+    that text squashed flat grows wider in proportion. Glyphs whose em is
+    then at most half a pixel wide are blank.
+    """
+    a, b, c, d = (_signed_round(Fraction(value) * 65536) for value in matrix)
+
+    def em(x, y):
+        """The 16.16 pixels per em along a matrix column."""
+        square = x * x + y * y
+        return (isqrt(square - 1) + 1 if square else 0) * units_per_em
+
+    height, enlargement = em(b, d), Fraction(1)
+    if not height:
+        return matrix, enlargement, True  # Nothing is left to enlarge.
+    if (height + 0x8000) >> 16 < 2:
+        if b or c:
+            enlargement = Fraction(_signed_round(Fraction(2 << 32, height)), 65536)
+            a, b, c, d = (_signed_round(value * enlargement) for value in (a, b, c, d))
+        else:
+            # A scale keeps the exact ratio of its axes.
+            vertical = _signed_round(Fraction(2 << 16, units_per_em))
+            enlargement = Fraction(vertical, abs(d))
+            a, d = _signed_round(a * enlargement), vertical if d > 0 else -vertical
+        matrix = tuple(Fraction(value, 65536) for value in (a, b, c, d))
+    return matrix, enlargement, em(a, c) <= 0x8000
+
+
+def _signed_round(value: Fraction) -> int:
+    """To the nearest integer, halves away from zero."""
+    magnitude = floor(abs(value) + Fraction(1, 2))
+    return magnitude if value >= 0 else -magnitude
+
+
 def default_em_height(m21, m22) -> Fraction:
     """The logical em of a zero font height: the device's 16 pixel default
     through the world y axis (whose device image is (m21, m22)), rounded to
@@ -296,6 +338,7 @@ class FontFace:
             self.italic = bool(font["OS/2"].fsSelection & 1)
             self.units_per_em = font["head"].unitsPerEm
             self.outline_cell = font["head"].yMax, -font["head"].yMin
+            self.bounds = tuple(getattr(font["head"], name) for name in ("xMin", "yMin", "xMax", "yMax"))
             self.ascent = font["OS/2"].usWinAscent
             self.descent = font["OS/2"].usWinDescent
             if not self.ascent + self.descent:
@@ -431,6 +474,8 @@ class FontFace:
             else:
                 height *= Fraction(self.units_per_em, self.ascent + self.descent)
                 height = Fraction(int(height * 65536), 65536)
+        if not advanced and self.ignores_width(request, scale):
+            request = replace(request, width=0)
         if request.width and self.average_width <= 0:
             raise UnsupportedOperation("Font has no usable average-width metric")
         width = (
@@ -451,6 +496,18 @@ class FontFace:
             underline=bool(request.underline),
             strikeout=bool(request.strikeout),
         )
+
+    def ignores_width(self, request, scale) -> bool:
+        """Whether GM_COMPATIBLE drops the requested width and lets it follow the height.
+
+        It does where the average character, as wide as the height makes it,
+        rounds to no device pixels, or is over 256 times narrower than requested.
+        """
+        sx, sy = scale
+        height = abs(request.height or default_em_height(0, sy))
+        units = self.ascent + self.descent if request.height > 0 else self.units_per_em
+        natural = rounded(Fraction(height) * abs(Fraction(sy)) * self.average_width / units)
+        return natural < 1 or natural <= rounded(abs(Fraction(sx) * request.width)) // 256
 
     def _scan_masks(self, size, width, quality, escapement, bold, italic):
         if quality != 3 or escapement or self.hinted:
@@ -519,6 +576,12 @@ class FontFace:
             raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
         if size <= 0:
             raise ValueError("Font pixel size must be positive")
+        across = size if width is None else width
+        (across, _, _, down), enlargement, blank = driver_matrix(
+            (Fraction(across) / self.units_per_em, 0, 0, -Fraction(size) / self.units_per_em), self.units_per_em
+        )
+        if enlargement != 1:
+            size, width = -down * self.units_per_em, None if width is None else across * self.units_per_em
         mask_width = whole_em(size, self.units_per_em) if width is None else width
         width = size if width is None else width
         escapement %= 3600
@@ -593,6 +656,7 @@ class FontFace:
                     synthetic_bold=synthetic_bold,
                     synthetic_italic=synthetic_italic,
                     scan_masks=self._scan_masks(size, width, quality, escapement, synthetic_bold, synthetic_italic),
+                    blank=blank,
                     decorations=tuple(
                         (
                             rounded(position * size / self.units_per_em),

@@ -201,7 +201,9 @@ Text records play through the font collection's faces:
   unmirrored). At 32 pixels per em and below, dropout control fills the
   pixel to the left or below, or the other neighbour when that falls outside
   the glyph bitmap (the pixels whose centres lie within the outline's
-  extent). The cell spans the head table's bounds
+  extent), unless either of them is already covered. Glyph bitmaps are cut
+  off at the font-wide box: the bounds below, through the matrix and rounded
+  out to pixels, without room for simulated bold. The cell spans the head table's bounds
   widened by 1/64 em, rounded out to pixels along the ascender; opaque cells,
   underline and strikeout are parallelograms along the baseline. A logical
   unit along the baseline spans `1 / |W⁻¹d|` device units, for the world
@@ -217,10 +219,19 @@ Text records play through the font collection's faces:
   its centre, along the escapement, to an ellipse through the half advance
   and the whole-pixel ink top or bottom widened by a sixteenth of the font's
   ascent.
+- The outline font driver realizes no em shorter than 2 pixels, in any mode.
+  Where the vertical pixels per em (along the matrix's y column) round below
+  that, it enlarges the whole matrix to it, so squashed text grows wider in
+  proportion, advances included. Glyphs whose em is then at most half a
+  pixel wide are blank. See `driver_matrix` in
+  [`font.py`](../src/pillow_wmf/font.py).
+- GM_COMPATIBLE text in an outline face ignores its requested width, and
+  follows its height, when the average character at that height rounds to no
+  device pixels or is over 256 times narrower than requested.
 - A zero font height takes the device's default 16 pixel em, converted to a
   whole number of logical units along the world y axis, on every text path.
-- Under a non-uniform positive GM_ADVANCED scale, glyphs round from the
-  precise reference point; TA_CENTER halves the device advance and TA_RIGHT
+- Glyphs placed without explicit advances round from the precise reference
+  point. Under a non-uniform positive GM_ADVANCED scale TA_CENTER halves the device advance and TA_RIGHT
   subtracts the run's logical width converted back to whole device pixels.
 - Current-position text continues from the 28.4 device point the previous run
   left. An opaque cell widens over ink protruding past the advances, and, with
@@ -245,7 +256,10 @@ Text records play through the font collection's faces:
   pixels per em: along x by the world's vertical scale, along y by the
   vertical scale including the italic shear, leaving the cross terms
   whole. Horizontal monochrome text of an unhinted face takes the same
-  TrueType scan rules and emboldening.
+  TrueType scan rules. Along the device axes (a scale or a quarter turn)
+  monochrome bold spreads the finished bitmap instead of the outline, by the
+  same strengths: forward along the baseline and up. An advance that rounds
+  to no pixels there gains none.
 - Stock fonts select their logical fonts. Those of stock objects 10 to 16
   name raster faces (Terminal, Courier, MS Sans Serif, System, Fixedsys) at
   PROOF_QUALITY and are realized at their height in device pixels whatever
@@ -1086,7 +1100,5 @@ source pixel. A mask bit of 1 copies the source pixel.
 ## Playback behaviours not yet modelled
 
 - EMF+ (GDI+) drawing, which native GDI playback does not draw either.
-- Synthetic bold italic above 50 pixels per em under an identity transform
-  differs from native along slanted edges.
 - EMF `SetDIBitsToDevice` with a zero-height DIB draws whatever native
   playback's uninitialised conversion buffer holds; the player draws nothing.
