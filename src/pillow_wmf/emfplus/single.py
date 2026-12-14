@@ -30,7 +30,7 @@ MIN_INT = -(2**31)
 LARGEST = (2 - 2.0**-23) * 2.0**127
 
 
-def _below(value: float) -> float:
+def next_below(value: float) -> float:
     """The next smaller single."""
     bits = _BITS.unpack(_pack(value))[0]
     if not bits & 0x7FFFFFFF:
@@ -44,7 +44,7 @@ def f32(value: float) -> float:
         result = _unpack(_pack(value))[0]
     except OverflowError:
         return LARGEST if value > 0 else -inf
-    return _below(result) if result > value else result
+    return next_below(result) if result > value else result
 
 
 def add(first: float, second: float) -> float:
@@ -54,7 +54,7 @@ def add(first: float, second: float) -> float:
         # The double may have been rounded up to a single. What it lost is a double again.
         part = total - first
         if (first - (total - part)) + (second - part) < 0:
-            return _below(result)
+            return next_below(result)
     return result
 
 
@@ -67,7 +67,7 @@ def root(value: float) -> float:
     if not value >= 0:
         return nan
     result = f32(sqrt(value))
-    return _below(result) if result * result > value else result
+    return next_below(result) if result * result > value else result
 
 
 def divide(value: float, by: float) -> float:
@@ -76,7 +76,7 @@ def divide(value: float, by: float) -> float:
         return copysign(inf, value) * copysign(1.0, by) if value else nan
     result = f32(value / by)
     product = result * by
-    return _below(result) if (product > value if by > 0 else product < value) else result
+    return next_below(result) if (product > value if by > 0 else product < value) else result
 
 
 def floor_int(value: float) -> int:

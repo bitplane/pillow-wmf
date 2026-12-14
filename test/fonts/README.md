@@ -81,6 +81,14 @@ kind of lookup Arabic uses: cursive joins between the forms of heh, pair and
 contextual kerning, and marks on letters, on the two halves of a lam-alef and
 on other marks. Its underline is thick enough to show at any size.
 
+`kerning.ttf` (family "Pillow WMF Kerning") has boxes of original test geometry,
+dedicated to the public domain under CC0 1.0, for text that GDI+ shapes: a few
+Latin and Cyrillic letters, dashes, and spaces of several widths. Its GSUB and
+GPOS tables have ligatures, a decomposition, a contextual substitution, pair
+kerning by glyphs and by classes, and offsets. A `kern` table, a language system
+for Turkish and an optional feature are there to have no effect. The generator
+is [`scripts/kerning_font.py`](../../scripts/kerning_font.py).
+
 `cff.otf` (family "Pillow WMF CFF") repeats the layout font's A and B as
 unhinted CFF charstrings and adds a cubic-arc ring (C), thin strokes (D), a
 hairline frame (E) and a narrow wedge (F), so PostScript-outline faces can be

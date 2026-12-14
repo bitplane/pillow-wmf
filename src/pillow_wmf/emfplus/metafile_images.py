@@ -2,11 +2,17 @@
 
 GDI+ plays such a metafile on the picture itself, as ``Graphics::DrawImage``
 does with a whole file. The source rectangle selects a part of it, which the
-clip then ends. An upright destination is needed: GDI+ draws the GDI records
-of any other on a bitmap, which it then draws as an image.
+clip then ends. EMF+ records need no more than their transform, but GDI ones
+play in one of three ways:
+
+* Upright, into a rectangle.
+* Turned or sheared, under a world transform of the device context.
+* On a bitmap, which is then drawn as an image, if an axis of an upright
+  destination is mirrored, and for a WMF that is not upright.
 """
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from ..binary import Limits, ResourceLimitError
 from ..emf.file import Header
@@ -25,9 +31,13 @@ from .image_geometry import Rect as Extent
 from .image_geometry import bounding_box, onto, rounded
 from .image_records import destination
 from .images import MetafileImage
+from .metafile_bitmap import MetafileBitmap, with_margin
 from .placement import Rect, source_axis
 from .single import Matrix, add, divide, f32, root, sub
 from .validation import placeable_bounds
+
+if TYPE_CHECKING:
+    from .player import State
 
 MAX_NESTED_METAFILES = 8
 RGN_AND = 1
@@ -37,11 +47,18 @@ DEFAULT_WMF_INCH = 1440
 
 @dataclass(frozen=True)
 class Placement:
-    """Where a metafile plays: the destination of its GDI records, and the clip and the coordinates it begins with."""
+    """Where a metafile plays: the destination of its GDI records, and the clip and the coordinates it begins with.
+
+    The destination is in pixels of the target. It is in units of ``world``
+    if the device context has that transform, and in pixels of ``bitmap`` if
+    the records play on one.
+    """
 
     rect: Rect
     clip: Clipping
     coordinates: Coordinates = Coordinates()
+    world: Matrix | None = None
+    bitmap: MetafileBitmap | None = None
 
     @classmethod
     def whole(cls, graphics: Graphics, rect: Rect, coordinates: Coordinates | None = None) -> "Placement":
@@ -49,6 +66,15 @@ class Placement:
         left, top, right, bottom = rect
         target = Area.rectangle(max(left, 0), max(top, 0), min(right, graphics.width), min(bottom, graphics.height))
         return cls(rect, Clipping.within(target), coordinates or Coordinates())
+
+    def context(self, graphics: Graphics) -> RasterContext:
+        """The device context for the GDI records. The clip limits it unless they play on a bitmap."""
+        if self.bitmap is not None:
+            return self.bitmap.context(graphics)
+        context = graphics.gdi_context()
+        if not self.clip.area.empty:
+            confine(context, self.clip.area)
+        return context
 
 
 def confine(context: RasterContext, area: Area) -> None:
@@ -124,34 +150,52 @@ def without_last_pixel(source: Extent, matrix: Matrix) -> Matrix:
     return onto(source._replace(width=sub(source.width, 1), height=sub(source.height, 1)), (start, *ends))
 
 
-def place(area: Extent, matrix: Matrix, bounds: Extent, outer: Coordinates, clip: Clipping) -> Placement | str | None:
-    """Where the part ``area`` of a metafile plays. None if nothing shows, or the reason why it cannot play.
+def place(
+    area: Extent, matrix: Matrix, bounds: Extent, outer: Coordinates, clip: Clipping, *, by_record: bool = False
+) -> Placement | None:
+    """Where the part ``area`` of a metafile with these bounds plays. None if nothing shows.
 
     ``matrix`` takes the part to world units of ``outer``. A pixel offset mode
-    moves what is drawn, but not the part, unlike that of a bitmap.
+    moves what is drawn, but not the part, unlike that of a bitmap. ``by_record``
+    is for a WMF, which GDI cannot play under a world transform.
     """
     if not area.width or not area.height or not reaches(bounding_box(matrix @ outer.matrix, area), clip.area.box):
         return None
     drawn = outer.multiply(matrix, append=False)
     if drawn is outer:
         return None  # GDI+ refuses the transform, which has no inverse.
-    if not drawn.matrix.simple or drawn.matrix.m11 < 0 or drawn.matrix.m22 < 0:
-        return "turned or mirrored metafiles are not yet supported"
-    clip = clip.set_rectangle(area, CombineMode.INTERSECT, drawn.matrix)
     # GDI+ takes the pixel off in page units: neither their size nor the container counts.
     inner = drawn.with_world(without_last_pixel(area, drawn.world)).contain_rectangle(area, area, UnitType.PIXEL)
+    whole = drawn
     if bounds != area:
         # GDI plays the whole metafile, so that the part fills the destination.
         x = add(divide(f32(sub(bounds.x, area.x) * area.width), area.width), area.x)
         y = add(divide(f32(sub(bounds.y, area.y) * area.height), area.height), area.y)
         scales = divide(bounds.width, area.width), divide(bounds.height, area.height)
-        drawn = drawn.translate(x, y, append=False).scale_world(*scales, append=False)
-        drawn = drawn.translate(-area.x, -area.y, append=False)
-    (left, top), (right, bottom) = drawn.matrix.transform(((area.x, area.y), (area.right, area.bottom)))
-    rect = _edge(left), _edge(top), _edge(right), _edge(bottom)
-    if inner is None or clip.area.empty or rect[0] >= rect[2] or rect[1] >= rect[3]:
+        whole = whole.translate(x, y, append=False).scale_world(*scales, append=False)
+        whole = whole.translate(-area.x, -area.y, append=False)
+    turned = not whole.matrix.simple
+    on_bitmap = by_record if turned else whole.matrix.m11 < 0 or whole.matrix.m22 < 0
+    if not turned and not on_bitmap:
+        clip = clip.set_rectangle(area, CombineMode.INTERSECT, drawn.matrix)
+    elif bounds != area or not on_bitmap:
+        # A bitmap ends where the metafile does, so only a part on one needs a clip.
+        clip = clip.set_rectangle(with_margin(area, drawn.matrix), CombineMode.INTERSECT, drawn.matrix)
+    if inner is None or clip.area.empty:
         return None
-    return Placement(rect, clip, inner)
+    world = bitmap = None
+    if on_bitmap:
+        bitmap = MetafileBitmap.of(area, whole.matrix)
+        rect = (0, 0, *(bitmap.size if bitmap is not None else (0, 0)))
+    elif turned:
+        world = whole.matrix
+        rect = rounded(area.x), rounded(area.y), rounded(area.right), rounded(area.bottom)
+    else:
+        (left, top), (right, bottom) = whole.matrix.transform(((area.x, area.y), (area.right, area.bottom)))
+        rect = _edge(left), _edge(top), _edge(right), _edge(bottom)
+    if rect[0] >= rect[2] or rect[1] >= rect[3]:
+        return None
+    return Placement(rect, clip, inner, world, bitmap)
 
 
 def play_metafile_image(
@@ -161,11 +205,9 @@ def play_metafile_image(
     *,
     limits: Limits,
     nesting: Nesting,
-    coordinates: Coordinates,
-    clip: Clipping,
-    interpolation: int,
-) -> tuple[Omission, ...] | str:
-    """Play the metafile of an image record. Returns what is missing, or the reason if nothing was drawn."""
+    state: "State",
+) -> tuple[Omission, ...]:
+    """Play the metafile of an image record in the state of the file that has it. Returns what is missing."""
     # These play the files that have such records.
     from . import player, wmf_picture
 
@@ -184,12 +226,12 @@ def play_metafile_image(
         dpi, bounds = resolution(metafile.header), Extent(x, y, width, height)
     area, matrix = placement(record.source, destination(record), record.unit, dpi)
     with graphics.geometry.activate():
-        where = place(area, matrix, bounds, coordinates, clip)
+        where = place(area, matrix, bounds, state.coordinates, state.clip, by_record=window is not None)
     if where is None:
         return ()
-    if isinstance(where, str):
-        return where
-    options = {"strict": False, "limits": limits, "placement": where, "interpolation": interpolation}
+    if where.bitmap is not None:
+        graphics.charge_context(where.bitmap.size)
+    options = {"strict": False, "limits": limits, "placement": where, "outer": state}
     if window is not None:
         # The window is the source rectangle, whichever part of the file that is.
         return wmf_picture.play_placeable(metafile, graphics, bounds=tuple(map(rounded, area)), **options)

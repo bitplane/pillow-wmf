@@ -10,6 +10,7 @@ GDI+ has two ways to draw a WMF:
 """
 
 import struct
+from dataclasses import replace
 
 from ..binary import FormatError, Limits
 from ..constants import MM_ANISOTROPIC
@@ -21,12 +22,11 @@ from ..wmf import Metafile, RecordType
 from ..wmf import loader as wmf_loader
 from ..wmf.embedded import ENHANCED_METAFILE, HEADER, IDENTIFIER, MFCOMMENT
 from ..wmf.player import play as play_records
-from .constants import InterpolationMode
 from .display_recorder import DisplayRecorder
 from .graphics import Graphics
-from .metafile_images import Placement, confine
+from .metafile_images import Placement
 from .placement import Rect
-from .player import play
+from .player import State, play
 from .validation import placeable_bounds
 from .wmf_records import WmfRecords
 
@@ -103,13 +103,16 @@ def play_placeable(
     placement: Placement,
     strict: bool,
     limits: Limits,
-    interpolation: int = InterpolationMode.BILINEAR,
+    outer: State | None = None,
 ) -> tuple[Omission, ...]:
-    """Play the records of a WMF one by one, so that ``bounds`` fill the rectangle of ``placement``."""
-    context = graphics.gdi_context()
+    """Play the records of a WMF one by one, so that ``bounds`` fill the rectangle of ``placement``.
+
+    ``outer`` is the state of a file that has the WMF as an image.
+    """
     if placement.clip.area.empty:
         return ()
-    confine(context, placement.clip.area)
+    outer = outer if outer is not None else State()
+    context = placement.context(graphics)
     player = WmfRecords(
         metafile,
         context,
@@ -117,11 +120,14 @@ def play_placeable(
         limits=limits,
         rect=placement.rect,
         bounds=bounds,
-        interpolation=interpolation,
+        interpolation=outer.interpolation,
     )
     player.begin()
     omissions = player.run()
-    graphics.composite(context)
+    if placement.bitmap is not None:
+        placement.bitmap.draw(graphics, context, replace(outer, clip=placement.clip))
+    else:
+        graphics.composite(context)
     return omissions
 
 

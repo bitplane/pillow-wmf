@@ -27,7 +27,18 @@ from .areas import KEEPS, Area
 from .clipping import UnknownNode, region_area
 from .constants import RegionNodeType
 from .dashes import dashed
-from .outline import Outline, beziers, bounds, path_outline, polyline, rectangle, spline, transformed_box
+from .inks import Ink
+from .outline import (
+    Outline,
+    beziers,
+    bounds,
+    path_outline,
+    polyline,
+    rectangle,
+    spline,
+    transformed_box,
+    upright_rectangle,
+)
 from .paths import Path
 from .pens import Pen
 from .penstyle import PenStyle
@@ -59,6 +70,9 @@ class Stage:
     the vertical one, ``dpi_y``.
 
     ``grid`` turns anti-aliasing on; see ``antialias.grid_of``.
+
+    ``ink`` is the brush if it is not a solid one. It learns of each shape
+    before that shape's spans.
     """
 
     matrix: Matrix
@@ -67,6 +81,7 @@ class Stage:
     region: Area | None = None
     grid: Grid | None = None
     dpi_y: float = 0.0
+    ink: Ink | None = None
 
     def visible(self, spans: Iterator[Drawn]) -> Iterator[Drawn]:
         """The parts of spans within the box that are also in the region."""
@@ -159,12 +174,22 @@ def _enclosed(box: RectF, stage: Stage) -> bool:
 def _fill_figures(figures: list[Polygon], winding: bool, stage: Stage) -> Iterator[Drawn]:
     if stage.grid is None:
         return stage.visible(whole_pixels(figures, winding, stage.clip))
-    return stage.visible(coverage(figures, winding, stage.clip, stage.grid))
+    numbered = stage.ink is not None and stage.ink.numbered
+    return stage.visible(coverage(figures, winding, stage.clip, stage.grid, numbered=numbered))
 
 
 def _fill_outline(outline: Outline, matrix: Matrix, stage: Stage) -> Iterator[Drawn]:
     figures = [vertices for vertices, _ in polygons(outline, matrix, stage.clip)]
     return _fill_figures(figures, outline.winding, stage)
+
+
+def _fill_path(outline: Outline, box: RectF, stage: Stage) -> Iterator[Drawn]:
+    """Fill an outline with these bounds on the device, as GDI+ fills a path with a brush."""
+    matrix = stage.matrix
+    if stage.ink is not None and (scaled := stage.ink.begin(box, path=True)) is not None:
+        scale, matrix = scaled
+        outline = outline.transformed(scale)
+    return _fill_outline(outline, matrix, stage)
 
 
 def _pixels(corners: tuple[PointF, PointF], stage: Stage) -> Iterator[Span]:
@@ -190,40 +215,29 @@ def fill_rectangles(rects: Iterable[RectF], stage: Stage) -> Iterator[Drawn]:
     )
     if stage.matrix.simple and stage.grid is None:
         if _within(area):
+            if stage.ink is not None:
+                stage.ink.begin(area, whole=True)
             for x, y, width, height in boxes:
                 if width > 0 and height > 0:
                     yield from stage.visible(_pixels(((x, y), (add(x, width), add(y, height))), stage))
     elif _visible(area, stage):
         for box in boxes:
             if box[2] > EPSILON and box[3] > EPSILON:
-                yield from _fill_outline(rectangle(box), stage.matrix, stage)
-
-
-def _upright(points: tuple[PointF, ...], matrix: Matrix) -> bool:
-    """Whether four points, or five with the first one repeated, are an upright rectangle on the device."""
-    if len(points) not in (4, 5):
-        return False
-    a, b, c, d, *rest = (
-        (floor_int(add(f32(x * 16), 0.5)), floor_int(add(f32(y * 16), 0.5))) for x, y in matrix.transform(points)
-    )
-    if rest and rest != [a]:
-        return False
-    if a[1] == b[1]:
-        return c[1] == d[1] and a[0] == d[0] and b[0] == c[0]
-    return a[0] == b[0] and c[0] == d[0] and a[1] == d[1] and b[1] == c[1]
+                yield from _fill_path(rectangle(box), area, stage)
 
 
 def fill_shape(figures: Outline, stage: Stage) -> Iterator[Drawn]:
     points, matrix = figures.points, stage.matrix
     if len(points) < 3:
         return iter(())
-    upright = stage.grid is None and matrix.simple and not figures.curved and _upright(points, matrix)
+    upright = stage.grid is None and matrix.simple and not figures.curved and upright_rectangle(points, matrix)
     if upright and len(list(figures.figures())) == 1:
         return fill_rectangles((bounds(points, IDENTITY),), stage)
-    if not _visible(bounds(points, matrix), stage):
+    box = bounds(points, matrix)
+    if not _visible(box, stage):
         return iter(())
     with bounded_geometry():
-        return _fill_outline(figures, matrix, stage)
+        return _fill_path(figures, box, stage)
 
 
 def _grown(box: RectF, by: float) -> RectF:
@@ -304,6 +318,8 @@ def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
             parts += _inner_pixels(figures, area, stage)
         else:
             parts += [vertices for vertices, _ in polygons(area, IDENTITY, stage.clip)]
+    if stage.ink is not None:
+        stage.ink.begin(bounds([(f32(x) / 16, f32(y) / 16) for part in parts for x, y in part], IDENTITY))
     return _fill_figures(parts, True, stage)
 
 
@@ -311,7 +327,11 @@ def _wide(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
     if pen.inset:
         return _inset(figures, pen, stage)
     area = _widened(figures, pen, stage)
-    return () if area is None else _fill_outline(area, IDENTITY, stage)
+    if area is None:
+        return ()
+    if stage.ink is not None:
+        stage.ink.begin(bounds(area.points, IDENTITY))
+    return _fill_outline(area, IDENTITY, stage)
 
 
 def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF, *, opaque: bool) -> Iterable[Drawn]:
@@ -331,6 +351,8 @@ def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF, *, opaque
         return hairline.lines(dashes, matrix, clip, stage.region, cut=cut, joined=False)
     if walked and not figures.curved:
         return hairline.lines(figures, matrix, clip, stage.region, cut=not _enclosed(box, stage))
+    if stage.ink is not None:
+        stage.ink.begin(box)
     return _fill_figures(hairline.outlines(figures, matrix, clip), True, stage)
 
 
@@ -390,6 +412,8 @@ def fill_region(region: Region, stage: Stage) -> Iterator[Drawn]:
             area = region_area(region, stage.matrix, stage.clip) & Area(stage.clip)
         except UnknownNode:
             return iter(())
+    if stage.ink is not None:
+        stage.ink.begin(box, whole=True)
     if stage.grid is None:
         return stage.visible(iter(area))
     return stage.visible((*span, stage.grid.full) for span in area)

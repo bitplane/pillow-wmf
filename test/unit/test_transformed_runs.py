@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
+from pillow_wmf.font_scaler import scaler
 from pillow_wmf.objects import FontRequest
 
 ROOT = Path(__file__).parents[1]
@@ -55,3 +56,36 @@ def test_runs_match_native_pixels(run):
     image = dc.image
     ours = {(x, y) for y in range(96) for x in range(96) if image.getpixel((x, y)) != (255, 255, 255)}
     assert ours == native
+
+
+def top_of_text(matrix):
+    """The baseline's distance from the reference point of top-aligned text, along the ascender."""
+    context = RasterContext(128, 128, fonts=FONTS, trace_calls=False)
+    context.set_graphics_mode(2)
+    context.set_world_transform(*matrix, 64.0, 64.0)
+    context.select_object(context.create_font(FontRequest(height=-20, weight=400, quality=3, face_name=FACE)))
+    context.set_background_mode(1)
+    context.text_out(0, 0, "A")
+    box = context.image.convert("L").point(lambda value: 255 - value).getbbox()
+    return tuple(value - 64 for value in box)
+
+
+FACE = "Pillow WMF Test"
+
+
+def test_a_quarter_turn_takes_the_windows_cell_and_others_the_outlines():
+    """The cell's ascent is 900, and the highest outline 700."""
+    left, top, right, bottom = top_of_text((1.0, 0.0, 0.0, 1.0))
+    assert bottom == 18 and top == 4
+    left, top, right, bottom = top_of_text((0.0, 1.0, -1.0, 0.0))
+    assert -left in (18, 19)
+    # A rest that vanishes in 16.16 pixels per unit is none.
+    assert top_of_text((-1e-7, 1.0, -1.0, 2e-7)) == (left, top, right, bottom)
+    assert -top_of_text((0.02, 1.0, -1.0, 0.02))[0] < -left
+
+
+def test_an_outline_at_45_degrees_moves_off_the_pixel_centres():
+    diagonal, near = scaler((0.01, 0.01, 0.01, -0.01), 1000), scaler((0.01, 0.0099, 0.01, -0.0099), 1000)
+    assert diagonal.diagonal and not scaler((0.01, 0.006, 0.006, -0.01), 1000).diagonal
+    assert near.diagonal  # Each axis by itself: the rows, not the columns, are compared.
+    assert not scaler((0.01, 0.0, 0.0, -0.01), 1000).diagonal

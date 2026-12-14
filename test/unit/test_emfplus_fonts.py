@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import emfplus_fonts
+import emfplus_string_fixtures
 import emfplus_text_fixtures
 import emfplus_text_probe_cases
 import pytest
@@ -16,7 +17,7 @@ from pillow_wmf.emfplus import Graphics, play
 from pillow_wmf.emfplus.validation import file_header
 
 ROOT = Path(__file__).resolve().parents[2]
-LAYOUT = ROOT / "test/fonts/layout.ttf"
+LAYOUT, KERNED = ROOT / "test/fonts/layout.ttf", ROOT / "test/fonts/kerning.ttf"
 FAMILY = "Pillow WMF Test"
 
 
@@ -122,9 +123,13 @@ def test_families_of_a_metafile():
     assert emfplus_fonts.fonts_for([], paths) == []
 
 
+def fixture_cases():
+    return [*emfplus_text_fixtures.cases(), *emfplus_string_fixtures.cases()]
+
+
 def test_pictures_play_with_the_fonts_installed_for_them():
-    fonts = FontCollection([FontFace.from_path(LAYOUT), FontFace.bundled_sans()])
-    fixtures = [(name, metafile.to_bytes()) for name, metafile in emfplus_text_fixtures.cases()]
+    fonts = FontCollection([FontFace.from_path(path) for path in (LAYOUT, KERNED)] + [FontFace.bundled_sans()])
+    fixtures = [(name, metafile.to_bytes()) for name, metafile in fixture_cases()]
     cases = fixtures + list(emfplus_text_probe_cases.cases())
     assert len(dict(cases)) == len(cases)
     for name, source in cases:
@@ -157,8 +162,12 @@ def test_probe_draws_every_picture(load_script, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(names["native"], "render_emf_plus", render)
     monkeypatch.setattr(names["emfplus_fonts"], "installed_fonts", installed)
     probe.pictures()
-    count = len(list(emfplus_text_fixtures.cases())) + len(list(emfplus_text_probe_cases.cases()))
+    count = len(fixture_cases()) + len(list(emfplus_text_probe_cases.cases()))
     assert len(drawn) == count == capsys.readouterr().out.count("picture ")
     assert {path.suffix for path in tmp_path.iterdir()} == {".emf", ".png"}
     assert len(list(tmp_path.iterdir())) == 2 * count
-    assert {family for _, _, *families in drawn for family in families} == {FAMILY, "Liberation Sans"}
+    assert {family for _, _, *families in drawn for family in families} == {
+        FAMILY,
+        "Pillow WMF Kerning",
+        "Liberation Sans",
+    }

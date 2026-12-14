@@ -86,6 +86,9 @@ class Scaler:
     turn: tuple[int, int, int, int]
     # The pixels per em that choose dropout control: those of the y axis's larger component.
     pixels_per_em: int
+    # Whether an axis lies at 45 degrees. The outline then moves by a 64th of a
+    # pixel before its bitmap is scanned, off the pixel centres along its edges.
+    diagonal: bool = False
 
     def scale(self, u, v):
         """A notional point, y up, along each axis by itself."""
@@ -98,6 +101,11 @@ class Scaler:
 
     def __call__(self, u, v):
         return self.place(self.across(u), self.up(v))
+
+
+def _diagonal(xx, xy, yx, yy) -> bool:
+    """Whether a pair of entries in 16.16 pixels per em is as good as equal."""
+    return any(abs(abs(first) - abs(second)) < 0x22 for first, second in ((xx, xy), (yx, yy)))
 
 
 def _reduced(value):
@@ -152,6 +160,7 @@ def scaler(matrix, units_per_em, *, oblique=False, embolden=False) -> Scaler | N
         _axis(scale_y, upem),
         (*(_fix_div(value, scale_x) for value in rest[:2]), *(_fix_div(value, scale_y) for value in rest[2:])),
         scale_y + 0x8000 >> 16,
+        _diagonal(*rest),
     )
 
 
@@ -169,16 +178,16 @@ def em_scaler(em, units_per_em, *, oblique=False, fitted=True, whole=False) -> S
     scale_x, scale_y = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
     if not scale_x or not scale_y:
         return None
-    pixels = scale_y + 0x8000 >> 16
+    pixels, diagonal = scale_y + 0x8000 >> 16, _diagonal(xx, xy, yx, yy)
     if not fitted:
         turn = tuple(_fix_div(value, units_per_em << 16) for value in (xx, xy, yx, yy))
-        return Scaler(_notional, _notional, turn, pixels)
+        return Scaler(_notional, _notional, turn, pixels, diagonal)
     turn = *(_fix_div(value, scale_x) for value in (xx, xy)), *(_fix_div(value, scale_y) for value in (yx, yy))
     if whole:
         scale_x, scale_y = (value + 0x8000 & ~0xFFFF for value in (scale_x, scale_y))
         if not scale_x or not scale_y:
             return None
-    return Scaler(_axis(scale_x, units_per_em), _axis(scale_y, units_per_em), turn, pixels)
+    return Scaler(_axis(scale_x, units_per_em), _axis(scale_y, units_per_em), turn, pixels, diagonal)
 
 
 def _notional(value):

@@ -16,6 +16,7 @@ from collections.abc import Callable
 from ..binary import FormatError, Limits, ResourceLimitError
 from ..bitmap import read_dib
 from ..bitmap16 import encode_bitmap16
+from ..clip import region_outlines
 from ..constants import (
     ALTERNATE,
     BLACKONWHITE,
@@ -23,12 +24,15 @@ from ..constants import (
     ETO_GLYPH_INDEX,
     ETO_OPAQUE,
     GM_ADVANCED,
+    MM_TEXT,
     OPAQUE,
     R2_COPYPEN,
 )
 from ..dib_rle import truncate_rle
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
-from ..mapping import CONVERSION_LIMIT
+from ..geometry import coverage_spans
+from ..limits import CLIP_MARGIN
+from ..mapping import CONVERSION_LIMIT, Mapping
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import (
@@ -813,12 +817,21 @@ def culled(record, box) -> bool:
     return right < box[0] or box[2] < left or bottom < box[1] or box[3] < top
 
 
+def whole_pixels(offset) -> int:
+    """The translation of ExtCreateRegion's transform, which GDI rounds before it scales it to 28.4."""
+    magnitude = abs(offset)
+    if not magnitude < CONVERSION_LIMIT:
+        return 0
+    magnitude = math.floor(magnitude + 0.5)
+    return -magnitude if offset < 0 else magnitude
+
+
 def fitted_rectangles(rectangles, fit):
-    """Region rectangles are reference-device pixels; fit them like points."""
+    """Region rectangles are reference-device pixels; fit them like points, but with a whole translation."""
     scale_x, _, _, scale_y, origin_x, origin_y = fit
 
     def edge(value, scale, origin):
-        return (to_fixed(float32(value * scale)) + to_fixed(origin) + 8) // 16
+        return (to_fixed(float32(value * scale)) + 16 * whole_pixels(origin) + 8) // 16
 
     result = []
     for left, top, right, bottom in rectangles:
@@ -826,6 +839,32 @@ def fitted_rectangles(rectangles, fit):
         y0, y1 = sorted((edge(top, scale_y, origin_y), edge(bottom, scale_y, origin_y)))
         result.append((x0, y0, x1, y1))
     return tuple(result)
+
+
+def turned_rectangles(rectangles, fit, size):
+    """Region rectangles under a fit that turns or shears: their transformed outline, filled like a polygon.
+
+    Each corner goes to a whole pixel first.
+
+    The result ends ``CLIP_MARGIN`` pixels beyond a surface of ``size``, or beyond the origin if there is none.
+    """
+    world = *fit[:4], *map(float, map(whole_pixels, fit[4:]))
+    mapping = Mapping(
+        mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=GM_ADVANCED, world=world
+    )
+    contours = tuple(
+        [tuple(16 * value for value in mapping.device_point(*point)) for point in loop]
+        for loop in region_outlines(rectangles)
+    )
+    if not contours:
+        return ()
+    edges = []
+    for axis in range(2):
+        values = [point[axis] for contour in contours for point in contour]
+        edges.append((max(min(values) // 16, -CLIP_MARGIN), min(max(values) // 16 + 1, size[axis] + CLIP_MARGIN)))
+    (left, right), (top, bottom) = edges
+    spans = coverage_spans(contours, left, top, right, bottom, fill_mode=ALTERNATE)
+    return tuple((start, y, end, y + 1) for y, start, end in spans)
 
 
 def record_name(kind: int) -> str:
@@ -1139,9 +1178,14 @@ class Playback:
                     self.invoke(index, kind, "ext_select_clip_region", {"region": None, "mode": RGN_COPY})
                 return True  # Native playback rejects other modes without a region.
             try:
-                geometry = RegionGeometry(
-                    fitted_rectangles(region_rectangles(record.region, transformed=True), self.transform.fit)
-                )
+                rectangles, fit = region_rectangles(record.region, transformed=True), self.transform.fit
+                if fit[1] or fit[2]:
+                    surface = getattr(self.backend, "surface", None)
+                    size = (surface.width, surface.height) if surface is not None else (0, 0)
+                    rectangles = turned_rectangles(rectangles, fit, size)
+                else:
+                    rectangles = fitted_rectangles(rectangles, fit)
+                geometry = RegionGeometry(rectangles)
             except FormatError:
                 return True  # GDI cannot create the region.
             # ExtSelectClipRgn copies the region, so a temporary one suffices.

@@ -14,9 +14,10 @@ from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf.text import ExtTextOutW
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW
 from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, fixed, play
-from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
+from pillow_wmf.emfplus.brushes import SolidBrush, TextureBrush
 from pillow_wmf.emfplus.constants import (
     ObjectType,
+    PixelFormat,
     PixelOffsetMode,
     SmoothingMode,
     UnitType,
@@ -24,6 +25,7 @@ from pillow_wmf.emfplus.constants import (
 from pillow_wmf.emfplus.drawing import DrawLines, FillEllipse, FillRects
 from pillow_wmf.emfplus.encodings import ClipRects
 from pillow_wmf.emfplus.graphics import UNTOUCHED
+from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.paths import CustomLineCap, Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.placement import emf_plus_transform
@@ -39,6 +41,8 @@ YELLOW = (255, 224, 0)
 FONT = File(__file__).resolve().parents[2] / "fonts/layout.ttf"
 NULL_PEN = gdi.SelectObject(0x80000008)
 COMMENT = emf.RecordType.COMMENT
+# A texture in no format that GDI+ would read is not known to be unreadable.
+TEXTURE = TextureBrush(0, replace(Bitmap.create(1, 1, PixelFormat.ARGB_32BPP, b"????"), bitmap_type=1))
 
 
 def fill(*rects, color=RED):
@@ -254,15 +258,15 @@ def test_state_that_changes_nothing_is_accepted():
 
 def test_drawing_that_is_omitted_leaves_the_rest():
     writer = Writer()
-    writer.define(1, HatchBrush(0, 0xFF000000, 0xFFFFFFFF))
+    writer.define(1, TEXTURE)
     writer.add(FillRects(1, ((0, 0, 4, 4),)), fill((8, 0, 4, 4)))
     metafile = finish(writer)
     image, omissions = drawn(metafile)
     assert box(image, RED) == (8, 0, 12, 4)
     ((index, kind, text),) = [(item.record_index, item.function, item.reason) for item in omissions]
     assert (index, kind) == (1, COMMENT)
-    assert "FILLRECTS" in text and "brushes" in text
-    with pytest.raises(UnsupportedOperation, match="brushes"):
+    assert "FILLRECTS" in text and "Texture brushes" in text
+    with pytest.raises(UnsupportedOperation, match="Texture brushes"):
         drawn(metafile, strict=True)
 
 
@@ -296,9 +300,8 @@ def test_smoothing_is_part_of_the_saved_state():
 
 def test_drawing_that_is_not_supported_is_always_reported():
     writer = Writer()
-    hatch = HatchBrush(0, 0xFF000000, 0xFFFFFFFF)
-    writer.define(1, hatch)
-    writer.define(2, Pen(1.0, hatch))
+    writer.define(1, TEXTURE)
+    writer.define(2, Pen(1.0, TEXTURE))
     writer.define(3, Path.create([(0, 0), (9, 0), (9, 9)], (0, 1, 1)))
     cap = CustomLineCap(0, 0.0, line_path=Path.create([(0, 0), (1, 1)], (0, 1)))
     writer.define(4, Pen(0.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
@@ -311,10 +314,10 @@ def test_drawing_that_is_not_supported_is_always_reported():
     )
     image, omissions = drawn(finish(writer))
     assert [tuple(item.reason.removeprefix("EMF+ ").split(": ")) for item in omissions] == [
-        ("FILLELLIPSE", "only solid brushes are supported yet"),
-        ("DRAWLINES", "only solid brushes are supported yet"),
+        ("FILLELLIPSE", "Texture brushes with an image file of unknown format are not yet supported"),
+        ("DRAWLINES", "Texture brushes with an image file of unknown format are not yet supported"),
         ("DRAWLINES", "Stroked caps of lines without a width are not yet supported"),
-        ("STROKEFILLPATH", "only solid brushes are supported yet"),
+        ("STROKEFILLPATH", "Texture brushes with an image file of unknown format are not yet supported"),
     ]
     assert set(image.get_flattened_data()) == {WHITE}
 
@@ -507,7 +510,7 @@ def test_render_and_pillow_select_and_report_the_mode():
 
 def test_render_refuses_a_partial_picture():
     writer = Writer(dual=True)
-    writer.define(1, HatchBrush(0, 0xFF000000, 0xFFFFFFFF))
+    writer.define(1, TEXTURE)
     writer.add(FillEllipse(1, (0, 0, 4, 4)))
     with pytest.raises(UnsupportedOperation, match="FILLELLIPSE"):
         render(finish(writer).to_bytes(), (16, 16), playback="gdi+")

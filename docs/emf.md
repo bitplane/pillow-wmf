@@ -279,6 +279,11 @@ Text records play through the font collection's faces:
   monochrome bold spreads the finished bitmap instead of the outline, by the
   same strengths: forward along the baseline and up. An advance that rounds
   to no pixels there gains none.
+- Top and bottom alignment take the Windows cell along the device axes, and
+  elsewhere the box of all outlines. A matrix entry that vanishes in 16.16
+  pixels per font unit does not turn a font.
+- A monochrome outline with an axis at 45 degrees moves by 1/64 pixel to the
+  right, as the TrueType rasterizer keeps its edges off pixel centres.
 - Stock fonts select their logical fonts. Those of stock objects 10 to 16
   name raster faces (Terminal, Courier, MS Sans Serif, System, Fixedsys) at
   PROOF_QUALITY and are realized at their height in device pixels whatever
@@ -530,7 +535,7 @@ the codec and reference columns against the code and fixtures.
 | `FRAMERGN` | typed | full | yes | As FILLRGN. |
 | `INVERTRGN` | typed | full | yes | As FILLRGN. |
 | `PAINTRGN` | typed | full | yes | As FILLRGN. |
-| `EXTSELECTCLIPRGN` | typed | full | yes | Device-space regions fitted like points; a missing clip combines with the whole surface. |
+| `EXTSELECTCLIPRGN` | typed | full | yes | Device-space regions fitted like points, with the fit's offset rounded to whole pixels; under a turning fit, each corner of the outline goes to a whole pixel and the result is filled. A missing clip combines with the whole surface. |
 | `BITBLT` | typed | full | yes | Scaled and mirrored source transforms stretch; `DIB_PAL_COLORS` sources use the default palette. |
 | `STRETCHBLT` | typed | full | yes | As BITBLT. |
 | `MASKBLT` | typed | full | yes | Per-pixel ROP3 from the mask; scaled transfers pad as their foreground ROP decides. |
@@ -1112,7 +1117,8 @@ products plus the 28.4 translation.
 - Wider pens, and every pen under a transform that does not keep circles
   round, are cubic ellipses on the transformed logical radius vectors: each
   component's full diameter is rounded to 28.4 and halved outward, the
-  second vector is the image of the negative logical y radius, and both
+  second vector is the image of the negative logical y radius, or of the
+  positive one under a mirroring transform, and both
   quarters of the semicircle are flattened outward from the first vector's
   axis. The axis-aligned wide pens are the special case.
 - Under a non-uniform transform a `CreatePen` pen is a hairline when its

@@ -7,6 +7,7 @@ from ..gdi import UnsupportedOperation
 from .areas import Area
 from .compositing import Compositing
 from .drawing import DrawImage, DrawImagePoints
+from .effects import Effect
 from .graphics import Graphics
 from .image_drawing import draw_image
 from .image_files import load_image
@@ -23,7 +24,7 @@ def destination(record: DrawImage | DrawImagePoints):
     return record.points.coordinates if isinstance(record, DrawImagePoints) else record.rect
 
 
-class _Target:
+class Target:
     """The bitmap of a ``Graphics`` under one mode and quality."""
 
     def __init__(self, graphics: Graphics, compositing: Compositing):
@@ -38,7 +39,7 @@ class ImagePainter:
         self._graphics = graphics
         self._decoded: OrderedDict[int, tuple[Bitmap, PixelSource | None]] = OrderedDict()
 
-    def _pixels(self, bitmap: Bitmap) -> PixelSource | None:
+    def pixels(self, bitmap: Bitmap) -> PixelSource | None:
         """The decoded image; None if GDI+ cannot read it either."""
         key = id(bitmap)  # Objects are replaced, never changed, and the entry keeps this one.
         if key in self._decoded:
@@ -67,24 +68,26 @@ class ImagePainter:
         pixel_offset: int,
         clip: Area,
         compositing: Compositing,
+        effect: Effect | None = None,
     ) -> str | None:
         """Draw a record, or return why it cannot be drawn exactly."""
         with self._graphics.geometry.activate():
             try:
-                image = self._pixels(bitmap)
+                image = self.pixels(bitmap)
+                if image is not None:
+                    draw_image(
+                        Target(self._graphics, compositing),
+                        image,
+                        record.source,
+                        destination(record),
+                        unit=record.unit,
+                        world_to_device=world_to_device,
+                        interpolation=interpolation,
+                        pixel_offset=pixel_offset,
+                        attributes=attributes,
+                        clip=clip,
+                        effect=effect,
+                    )
             except UnsupportedOperation as error:
-                return str(error)
-            if image is not None:
-                draw_image(
-                    _Target(self._graphics, compositing),
-                    image,
-                    record.source,
-                    destination(record),
-                    unit=record.unit,
-                    world_to_device=world_to_device,
-                    interpolation=interpolation,
-                    pixel_offset=pixel_offset,
-                    attributes=attributes,
-                    clip=clip,
-                )
+                return str(error)  # Before anything is drawn.
         return None

@@ -405,6 +405,40 @@ class ScaledWidths:
         return cls(bool(flags & 8), bool(flags & 0x14), linear, device)
 
 
+@dataclass(frozen=True)
+class DesignMetrics:
+    """The metrics of a face as DirectWrite reports them, in font units."""
+
+    ascent: int
+    descent: int
+    line_gap: int
+    # Positions are those above the baseline.
+    underline: tuple[int, int]
+    strikeout: tuple[int, int]
+    monospaced: bool
+
+    @classmethod
+    def read(cls, font: TTFont) -> "DesignMetrics":
+        os2, hhea, post = font["OS/2"], font["hhea"], font["post"]
+        ascent, descent, gap = hhea.ascent, abs(hhea.descent), max(hhea.lineGap, 0)
+        if os2.fsSelection & 0x80:  # USE_TYPO_METRICS
+            ascent, descent, gap = max(os2.sTypoAscender, 0), max(-os2.sTypoDescender, 0), os2.sTypoLineGap
+        elif os2.usWinAscent or os2.usWinDescent:
+            spacing, ascent, descent = ascent + descent + gap, os2.usWinAscent, abs(os2.usWinDescent)
+            gap = max(spacing - ascent - descent, 0)
+        thickness = post.underlineThickness or (font["head"].unitsPerEm + 7) // 14
+        panose = os2.panose
+        fixed = {0: 9, 2: 9, 4: 9, 3: 3, 5: 3}.get(panose.bFamilyType) == panose.bProportion
+        return cls(
+            ascent,
+            descent,
+            gap,
+            (post.underlinePosition, thickness),
+            (os2.yStrikeoutPosition, os2.yStrikeoutSize if os2.yStrikeoutSize > 0 else thickness),
+            fixed or bool(post.isFixedPitch),
+        )
+
+
 class FontFace:
     """A pinned font face with its Windows metrics, not Pillow's metrics.
 
@@ -530,6 +564,14 @@ class FontFace:
             with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._scaled_widths = ScaledWidths.read(font)
         return self._scaled_widths
+
+    @property
+    def design_metrics(self) -> "DesignMetrics":
+        """DirectWrite's metrics, read on first use. ``ascent`` and ``descent`` are GDI's."""
+        if not hasattr(self, "_design_metrics"):
+            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+                self._design_metrics = DesignMetrics.read(font)
+        return self._design_metrics
 
     def __setstate__(self, state):
         vars(self).update(state)

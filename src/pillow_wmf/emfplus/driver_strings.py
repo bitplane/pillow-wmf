@@ -39,6 +39,7 @@ from .glyphs import (
 )
 from .objects import Font
 from .outline import Outline
+from .shaped_glyphs import Shaping
 from .single import Matrix, PointF, add, divide, f32, root, sub
 
 DEFAULT_CONTRAST, HIGHEST_CONTRAST = 4, 12
@@ -144,20 +145,28 @@ def contrast_alpha(coverage: int, full: int, contrast: int) -> int:
     return floor(255 * (1 - (1 - coverage / full) ** (1 / (1 + contrast / 10))) + 0.5)
 
 
-class _Text:
-    """One record being drawn."""
+class Text:
+    """Glyphs to draw, whose places subclasses know."""
 
-    def __init__(self, record: DrawDriverString, font: Font, face: FontFace, glyphs, stage: aliased.Stage, scale):
+    # Whether the glyphs are turned by a quarter, as in vertical text.
+    vertical = False
+    # A transform of the glyphs themselves, without a translation.
+    shape: Matrix | None = None
+
+    def __init__(self, font: Font, face: FontFace, glyphs: Sequence[int], stage: aliased.Stage, scale: float):
         self.face, self.glyphs, self.stage = face, glyphs, stage
-        self.options = record.options
-        self.positions: Sequence[PointF] = record.positions.coordinates
         self.size = f32(scale * font.em_size) if scale != 1 else font.em_size
         self.bold = bool(font.style & FontStyle.BOLD) and face.weight <= 500
         self.italic = bool(font.style & FontStyle.ITALIC) and not face.italic
-        self.vertical = bool(self.options & DriverStringOption.VERTICAL)
         self.unit = divide(self.size, float(face.units_per_em)) if self.size > 0 else 0.0
-        # The record's own matrix turns the glyphs but not their positions, and cannot move them.
-        self.shape = Matrix(*record.matrix[:4]) if record.matrix is not None else None
+
+    def origins(self, realization: Realization) -> Sequence[PointF]:
+        """Where each glyph begins, in pixels."""
+        raise NotImplementedError
+
+    def world_origins(self, realization: Realization) -> Sequence[PointF]:
+        """The same in world units, for glyphs that are filled as a path."""
+        raise NotImplementedError
 
     @cached_property
     def baseline(self) -> Matrix:
@@ -172,14 +181,6 @@ class _Text:
         """The same for the glyphs, which vertical text turns clockwise."""
         return _quarter_turn(self.baseline) if self.vertical else self.baseline
 
-    @cached_property
-    def offset(self) -> PointF:
-        """What centres the glyphs of vertical text on their positions, in world units."""
-        if not self.vertical:
-            return 0.0, 0.0
-        x = f32(f32((self.face.descent - self.face.ascent) * self.unit) * 0.5)
-        return _vector(self.shape, x, 0.0) if self.shape is not None else (x, 0.0)
-
     def drawn(self) -> bool:
         """Whether GDI+ draws text of this size through these transforms at all."""
         matrix = self.baseline
@@ -188,6 +189,43 @@ class _Text:
         x, y = (add(matrix.m21, matrix.m11), add(matrix.m22, matrix.m12)) if matrix.kind else (1.0, 1.0)
         units = self.face.units_per_em
         return f32(add(f32(y * y), f32(x * x)) * units * units) >= 0.01
+
+    def visible(self, index: int, matrix: Matrix, origin: PointF) -> bool:
+        """Whether the ink of a glyph can reach the clip. One without ink cannot."""
+        span, height = self.face.ink_spans.get(index), self.face.ink_heights.get(index)
+        if span is None or height is None:
+            return False
+        (left, right), (bottom, top) = span, height
+        lean = 0.34 * max(abs(top), abs(bottom)) if self.italic else 0
+        thick = self.face.units_per_em / 40 if self.bold else 0
+        corners = [(x, y) for x in (left - lean - thick, right + lean + thick) for y in (-top - thick, thick - bottom)]
+        clip = self.stage.clip
+        for axis, (across, down) in enumerate(((matrix.m11, matrix.m21), (matrix.m12, matrix.m22))):
+            edges = [origin[axis] + x * across + y * down for x, y in corners]
+            if not (min(edges) - 3 < clip[axis + 2] and max(edges) + 3 > clip[axis]):
+                return False
+        return True
+
+
+class _DriverText(Text):
+    """One record being drawn."""
+
+    def __init__(self, record: DrawDriverString, font: Font, face: FontFace, glyphs, stage: aliased.Stage, scale):
+        super().__init__(font, face, glyphs, stage, scale)
+        self.options = record.options
+        self.positions: Sequence[PointF] = record.positions.coordinates
+        self.vertical = bool(self.options & DriverStringOption.VERTICAL)
+        # The record's own matrix turns the glyphs but not their positions, and cannot move them.
+        self.shape = Matrix(*record.matrix[:4]) if record.matrix is not None else None
+
+    @cached_property
+    def offset(self) -> PointF:
+        """What centres the glyphs of vertical text on their positions, in world units."""
+        if not self.vertical:
+            return 0.0, 0.0
+        metrics = self.face.design_metrics
+        x = f32(f32((metrics.descent - metrics.ascent) * self.unit) * 0.5)
+        return _vector(self.shape, x, 0.0) if self.shape is not None else (x, 0.0)
 
     def origins(self, realization: Realization) -> list[PointF]:
         """Where each glyph begins, in pixels."""
@@ -224,21 +262,14 @@ class _Text:
                 widths[index] = f32(width(index) * length)
             yield widths[index]
 
-    def visible(self, index: int, matrix: Matrix, origin: PointF) -> bool:
-        """Whether the ink of a glyph can reach the clip. One without ink cannot."""
-        span, height = self.face.ink_spans.get(index), self.face.ink_heights.get(index)
-        if span is None or height is None:
-            return False
-        (left, right), (bottom, top) = span, height
-        lean = 0.34 * max(abs(top), abs(bottom)) if self.italic else 0
-        thick = self.face.units_per_em / 40 if self.bold else 0
-        corners = [(x, y) for x in (left - lean - thick, right + lean + thick) for y in (-top - thick, thick - bottom)]
-        clip = self.stage.clip
-        for axis, (across, down) in enumerate(((matrix.m11, matrix.m21), (matrix.m12, matrix.m22))):
-            edges = [origin[axis] + x * across + y * down for x, y in corners]
-            if not (min(edges) - 3 < clip[axis + 2] and max(edges) + 3 > clip[axis]):
-                return False
-        return True
+    def world_origins(self, realization: Realization) -> list[PointF]:
+        dx, dy = self.offset
+        if not self.options & DriverStringOption.REALIZED_ADVANCE:
+            return [(add(dx, x), add(dy, y)) for x, y in self.positions]
+        # Back from the pixels, by the offset there and forth again.
+        back = self.stage.matrix.inverse().mapper()
+        points = (back(*point) for point in self.origins(realization))
+        return [(add(dx, sub(x, dx)), add(dy, sub(y, dy))) for x, y in points]
 
 
 def _quarter_turn(matrix: Matrix) -> Matrix:
@@ -261,12 +292,13 @@ def _vector(matrix: Matrix, x: float, y: float) -> PointF:
 
 
 class TextEngine:
-    """Draws the driver strings of one picture. Keeps the font sizes it used last."""
+    """Draws the text of one picture. Keeps the font sizes it used last."""
 
     def __init__(self, fonts: FontCollection):
         self.fonts = fonts
         self._sources: dict[tuple, GlyphSource] = {}
         self._designs: dict[tuple, GlyphSource] = {}
+        self.shaping = Shaping()
 
     def layers(
         self,
@@ -294,17 +326,23 @@ class TextEngine:
             return []
         request, face = resolve(self.fonts, font)
         glyphs = self._glyphs(record, request, face)
-        text = _Text(record, font, face, glyphs, stage, font_scale(font.unit, stage.dpi, page))
+        text = _DriverText(record, font, face, glyphs, stage, font_scale(font.unit, stage.dpi, page))
         if not text.drawn():
             return []
+        realization = self.realize(text, mode)
+        return [] if realization is None else self.draw(text, realization, color, mode.contrast, copy=copy)
+
+    def realize(self, text: Text, mode: TextMode) -> Realization | None:
+        """How the glyphs of a text are drawn, or None if not at all."""
         realization = realize(
-            face, text.size, text.turned, mode.smoothing, mode.fitted, bold=text.bold, italic=text.italic
+            text.face, text.size, text.turned, mode.smoothing, mode.fitted, bold=text.bold, italic=text.italic
         )
-        if realization is None:
-            return []
+        return realization and self._shared(realization)
+
+    def draw(self, text: Text, realization: Realization, color: int, contrast: int, *, copy: bool) -> list[Layer]:
         if realization.source is None:
             return self._paths(text, realization, color)
-        return self._bitmaps(text, self._shared(realization), color, mode.contrast, copy=copy)
+        return self._bitmaps(text, realization, color, contrast, copy=copy)
 
     def _glyphs(self, record: DrawDriverString, request: FontRequest, face: FontFace) -> tuple[int, ...]:
         if not record.options & DriverStringOption.CMAP_LOOKUP:
@@ -314,18 +352,22 @@ class TextEngine:
             for unit in set(record.glyphs):
                 if any(unit in upright for upright in UPRIGHT):
                     raise UnsupportedOperation("upright characters in vertical text are not yet supported")
-        codes = record.glyphs
-        if symbolic:
-            codes = map(ord, self.fonts.symbol_text(face, "".join(map(chr, codes))))
         # GDI+ looks up each UTF-16 code unit by itself, and links no other font.
-        glyphs = tuple(face.cmap.get(code, 0) for code in codes)
+        glyphs = self.character_glyphs(face, "".join(map(chr, record.glyphs)))
         if 0 in glyphs:
             self.fonts.report_missing(request, face)
         return glyphs
 
+    def character_glyphs(self, face: FontFace, characters: str) -> tuple[int, ...]:
+        if self.fonts.symbolic(face):
+            characters = self.fonts.symbol_text(face, characters)
+        return tuple(face.cmap.get(code, 0) for code in map(ord, characters))
+
     def _shared(self, realization: Realization) -> Realization:
         """With the source that was used before for the same glyphs, as it has their masks."""
         new = realization.source
+        if new is None:
+            return realization
         key = id(new.data), new.index, new.em, new.pixels, new.fitted, new.smoothing, new.oblique, new.embolden
         source = self._sources.pop(key, new)
         self._sources[key] = source
@@ -335,7 +377,7 @@ class TextEngine:
 
     # Bitmaps
 
-    def _bitmaps(self, text: _Text, realization: Realization, color: int, contrast: int, *, copy: bool) -> list[Layer]:
+    def _bitmaps(self, text: Text, realization: Realization, color: int, contrast: int, *, copy: bool) -> list[Layer]:
         source, smoothing = realization.source, realization.smoothing
         area = text.stage.region or Area(text.stage.clip)
         hidden = False  # Whether any glyph with pixels is wholly outside the clip.
@@ -370,10 +412,10 @@ class TextEngine:
 
     # Paths
 
-    def _paths(self, text: _Text, realization: Realization, color: int) -> list[Layer]:
+    def _paths(self, text: Text, realization: Realization, color: int) -> list[Layer]:
         """Glyphs as one path in world units, anti-aliased if the hint smooths other than by ClearType."""
         design = self._design(text)
-        origins = self._world_origins(text, realization)
+        origins = text.world_origins(realization)
         matrix = Matrix()
         if text.vertical:
             matrix = _quarter_turn(matrix)
@@ -398,17 +440,7 @@ class TextEngine:
         stage = replace(text.stage, grid=grid)
         return [Layer(aliased.fill_shape(Outline(tuple(points), bytes(types), True), stage), color, grid)]
 
-    @staticmethod
-    def _world_origins(text: _Text, realization: Realization) -> list[PointF]:
-        dx, dy = text.offset
-        if not text.options & DriverStringOption.REALIZED_ADVANCE:
-            return [(add(dx, x), add(dy, y)) for x, y in text.positions]
-        # Back from the pixels, by the offset there and forth again.
-        back = text.stage.matrix.inverse().mapper()
-        points = (back(*point) for point in text.origins(realization))
-        return [(add(dx, sub(x, dx)), add(dy, sub(y, dy))) for x, y in points]
-
-    def _design(self, text: _Text) -> GlyphSource:
+    def _design(self, text: Text) -> GlyphSource:
         """The face's outlines at one pixel per font unit."""
         face = text.face
         key = id(face.data), face.index, text.bold, text.italic

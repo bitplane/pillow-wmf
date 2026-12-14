@@ -11,8 +11,8 @@ Sections and their lines:
 * ``after``: what is left in the registry, and what a new process finds.
 * ``defaults``: the system's font smoothing, on which the default rendering
   hint depends, and the family that GDI+ takes for one it does not find.
-* ``pictures``: every picture of emfplus_text_fixtures.py, ``fixture-*.png``, and
-  of emfplus_text_probe_cases.py, in the output directory with its EMF.
+* ``pictures``: every picture of emfplus_text_fixtures.py and
+  emfplus_string_fixtures.py, ``fixture-*.png``, and of emfplus_text_probe_cases.py, in the output directory with its EMF.
 
 Nothing stays installed, and no file is copied.
 """
@@ -26,13 +26,18 @@ from ctypes import wintypes
 from pathlib import Path
 
 import emfplus_fonts
+import emfplus_string_fixtures
 import emfplus_text_fixtures
 import emfplus_text_probe_cases
 import windows_wmf_render as native
 from windows_wmf_render import HANDLE_OUT
 
 ROOT = Path(__file__).resolve().parents[1]
-FONTS = [ROOT / "test/fonts/layout.ttf", ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf"]
+FONTS = [
+    ROOT / "test/fonts/layout.ttf",
+    ROOT / "test/fonts/kerning.ttf",
+    ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf",
+]
 SIZE = 128, 128
 API = {"GdipGetGenericFontFamilySansSerif": (HANDLE_OUT,)}
 
@@ -107,7 +112,8 @@ class Probe:
             print(f"default sans serif family={name.value!r}")
 
     def pictures(self):
-        cases = [(f"fixture-{name}", metafile.to_bytes()) for name, metafile in emfplus_text_fixtures.cases()]
+        fixtures = *emfplus_text_fixtures.cases(), *emfplus_string_fixtures.cases()
+        cases = [(f"fixture-{name}", metafile.to_bytes()) for name, metafile in fixtures]
         with emfplus_fonts.installed_fonts(FONTS) as available:
             for name, source in (*cases, *emfplus_text_probe_cases.cases()):
                 (self.output / f"{name}.emf").write_bytes(source)

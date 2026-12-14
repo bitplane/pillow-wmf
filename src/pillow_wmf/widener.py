@@ -23,6 +23,7 @@ from math import sqrt
 
 from .geometry import Point, StrokeSegment, charge_geometry_points, flatten_cubic
 from .numeric import float32
+from .stroke import turns_left
 from .widen import (
     CAP_FLAT,
     CAP_ROUND,
@@ -236,18 +237,12 @@ class _Widener:
 
     # Joints and ends
 
-    @staticmethod
-    def _turns_left(a: Point, b: Point) -> bool:
-        if (b[0] ^ a[0] ^ b[1] ^ a[1]) < 0:
-            return (a[0] < 0) != (b[1] < 0)
-        return a[0] * b[1] < b[0] * a[1]
-
     def join(self, incoming: _Line, outgoing: _Line, curve: bool) -> None:
         join = self.shape.join
         if join == JOIN_ROUND or curve:
             self.round_join(incoming, outgoing, curve)
             return
-        left = self._turns_left(incoming.tangent, outgoing.tangent)
+        left = turns_left(incoming.tangent, outgoing.tangent)
         a, b = self.perp(incoming), self.perp(outgoing)
         self.add_right(a)
         self.add_left(a)
@@ -269,7 +264,7 @@ class _Widener:
         self.add_left(b)
 
     def round_join(self, incoming: _Line, outgoing: _Line, curve: bool) -> None:
-        left = self._turns_left(incoming.tangent, outgoing.tangent)
+        left = turns_left(incoming.tangent, outgoing.tangent)
         drawn = self.support or curve
         a = self.draw(incoming) if drawn else self.perp(incoming)
         b = self.draw(outgoing) if drawn else self.perp(outgoing)

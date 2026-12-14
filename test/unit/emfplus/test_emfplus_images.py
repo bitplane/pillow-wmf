@@ -6,6 +6,7 @@ from math import inf, nan
 from pathlib import Path
 from struct import pack
 from time import monotonic
+from zlib import compressobj, decompress
 
 import pytest
 
@@ -17,6 +18,7 @@ from pillow_wmf.emfplus.bitmap_target import BitmapTarget
 from pillow_wmf.emfplus.compositing import over, unpremultiplied
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
 from pillow_wmf.emfplus.constants import PixelFormat, UnitType, WrapMode
+from pillow_wmf.emfplus.decoders import bmp_run_pixels, complete_png, grey_level
 from pillow_wmf.emfplus.image_drawing import draw_image, placement
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.image_geometry import Rect
@@ -148,20 +150,16 @@ def load(data):
 
 
 def test_files_whose_pixels_are_not_known_are_refused(encoders):
-    refused = set()
+    refused, unreadable = set(), set()
     for name, data in encoders["codecs"]():
         try:
             load(data)
         except UnsupportedOperation:
             refused.add(name)
-    assert refused == {
-        "jpeg-cmyk",
-        "png-grey-16",
-        "png-truncated",
-        "gif-part",
-        "gif-part-transparent",
-        "tiff-cmyk",
-    }
+        except UnreadableImage:
+            unreadable.add(name)
+    assert refused == {"jpeg-cmyk", "tiff-cmyk"}
+    assert unreadable == {"tiff-ycbcr"}
     with pytest.raises(UnsupportedOperation):
         load_image(Bitmap.from_file(b"no image"))
 
@@ -193,14 +191,32 @@ def test_bitmaps_of_16_bits_repeat_their_high_bits(encoders):
         assert list(rows[0][2::4]) == red and rows[1][1] == level
 
 
-def test_run_length_encoded_bitmaps_without_every_pixel_are_refused(encoders):
-    data = encoders["WINDOWS_FILES"]["bmp-rle"]
-    start = 54 + 1024
-    for damage in (b"\0\2\1\0", b"\0\0", b"\0\1", b"\x0c\1"):  # A step, early ends, and a row that is too long.
+@pytest.mark.parametrize("bits", (4, 8))
+def test_run_length_encoded_bitmaps_have_black_gaps(bits):
+    red, blue = 0xFFFF0000, 0xFF0000FF
+    black = 0xFF000000
+
+    def rows(data, width=4):
+        pixels = bmp_run_pixels(bytes(data), 0, width, 2, bits, (black, red, blue))
+        values = [int.from_bytes(pixels[at : at + 4], "little") for at in range(0, len(pixels), 4)]
+        return values[:width], values[width:]
+
+    one, literal = (0x11, (0x12, 0)) if bits == 4 else (1, (1, 2))
+    assert rows((2, one, 0, 0, 0, 1, 4, one)) == ([red, red, black, black], [black] * 4)
+    assert rows((0, 2, 1, 1, 1, one)) == ([black] * 4, [black, red, black, black])  # Without an end.
+    assert rows((9, one, 1, one, 0, 0, 1, one)) == ([red] * 4, [red, black, black, black])  # Too long.
+    assert rows((3, one, 0, 3, *(literal if bits == 4 else (1, 2, 1, 0))))[0] == [red, red, red, red]
+    assert rows((1, 3 if bits == 8 else 0x33, 0, 1))[0][0] == black  # Beyond the palette.
+    for damage in ((0, 2, 1), (0, 9, 1)):
         with pytest.raises(UnsupportedOperation):
-            load(data[:start] + damage + data[start + len(damage) :])
-    with pytest.raises(UnsupportedOperation):
-        load(data[:-20])
+            rows(damage)
+
+
+@pytest.mark.parametrize("data", ((3, 9, 9, 9), (4, 9, 9, 9, 9), (5, 9, 9, 9, 9, 9, 9)))
+def test_four_bit_pixels_beyond_a_row_take_a_byte_each(data):
+    """As Windows reads them, against the format."""
+    pixels = bmp_run_pixels(bytes((4, 0, 0, *data, 0, 0, 1, 0x11)), 0, 4, 2, 4, (0xFF000000, 0xFFFF0000))
+    assert [at // 4 for at in range(0, len(pixels), 4) if pixels[at + 2]] == [4]
 
 
 def test_incomplete_jpeg_files_end_in_grey(encoders):
@@ -212,18 +228,70 @@ def test_incomplete_jpeg_files_end_in_grey(encoders):
         load(files["jpeg-progressive"][:-60])
 
 
-def test_jpeg_files_of_untested_kinds_are_refused(encoders):
-    """The frame header has the identifier, sampling and table of each component."""
-    data = encoders["LOSSY_FILES"]["jpeg-420"]
-    frame = data.index(b"\xff\xc0") + 10
-    assert data[frame : frame + 9] == bytes((1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1))
-    for samples in (0x12, 0x41):
+def test_jpeg_files_without_conversion(encoders):
+    files, adobe = encoders["DECODER_FILES"], b"\xff\xee\x00\x0eAdobe\x00\x64\0\0\0\0"
+    assert load(files["jpeg-adobe-rgb"])[1] == load(files["jpeg-named-rgb"])[1]
+    # A JFIF marker means YCbCr, whatever Adobe's says.
+    data = encoders["LOSSY_FILES"]["jpeg-444"]
+    for transform in b"\0\1":
+        assert load(data[:2] + adobe + bytes((transform,)) + data[2:])[1] == load(data)[1]
+
+
+def test_a_tiff_file_can_hold_a_whole_jpeg_file(encoders):
+    assert load(encoders["DECODER_FILES"]["tiff-ycbcr-jpeg"])[1] == load(encoders["LOSSY_FILES"]["jpeg-420"])[1]
+
+
+def test_greys_of_16_bits_go_through_linear_light(encoders):
+    assert [grey_level(value) for value in (0, 128, 0x4242, 0x8000, 0xB0F5, 0xFEFF, 0xFFFF)] == [
+        0,
+        1,
+        66,
+        128,
+        176,
+        254,
+        255,
+    ]
+    _, rows = load(encoders["DECODER_FILES"]["png-grey-16-transparent"])
+    assert rows[1][:12] == bytes((7, 7, 7, 255, 0, 0, 0, 0, 65, 65, 65, 255))  # The higher bytes.
+
+
+def png_rows(data):
+    """What the only IDAT chunk of a file without loss holds."""
+    return decompress(data[data.index(b"IDAT") + 4 : -16])
+
+
+def test_incomplete_png_files_end_in_zeros(encoders):
+    png = encoders["png"]
+    whole = png(2, 8)
+    header, rows, size = whole[16:29], png_rows(whole), 34
+    assert len(rows) == 8 * size and complete_png(whole, header) is whole
+    # After the rows come four bytes of checksum, and the last four of the chunk.
+    for cut, complete in ((9, 7), (8 + size, 7), (9 + size, 6), (8 + 8 * size, 0)):
+        assert png_rows(complete_png(png(2, 8, cut=cut), header)) == rows[: complete * size].ljust(8 * size, b"\0")
+    # Where the compressed data ends by itself, the start of a row counts.
+    assert png_rows(complete_png(png(2, 8, short=40), header)) == rows[:-40] + bytes(40)
+    for options in ({"cut": 40}, {"short": 40}):
         with pytest.raises(UnsupportedOperation):
-            load(data[: frame + 1] + bytes((samples,)) + data[frame + 2 :])
-    adobe = b"\xff\xee\x00\x0eAdobe\x00\x64\0\0\0\0"
-    assert load(data[:2] + adobe + b"\1" + data[2:])[1] == load(data)[1]
-    with pytest.raises(UnsupportedOperation):
-        load(data[:2] + adobe + b"\0" + data[2:])
+            load(png(2, 8, interlaced=True, **options))
+
+
+def test_missing_png_rows_are_black_or_transparent(encoders):
+    files = encoders["DECODER_FILES"]
+    for name in ("png-cut-rgb", "png-cut-grey", "png-cut-palette"):
+        assert load(files[name])[1][7] == b"\0\0\0\xff" * 11
+    assert load(files["png-cut-rgba"])[1][7] == bytes(44)
+
+
+def test_incomplete_png_rows_count_in_pieces():
+    """Only rows of 65024 bytes or more have them."""
+    header = pack(">IIBBBBB", 40000, 2, 16, 0, 0, 0, 0)
+    start = b"\x89PNG\r\n\x1a\n" + pack(">I", 13) + b"IHDR" + header + bytes(4)
+    deflated = compressobj(0)
+    stream = deflated.compress(bytes((0,)) + b"\x80" * 80000) + deflated.flush()
+    data = complete_png(start + pack(">I", len(stream)) + b"IDAT" + stream[:70100], header)
+    idat = data.index(b"IDAT")
+    rows = decompress(data[idat + 4 : -16])
+    assert rows == b"\0" + b"\x80" * (0xFE00 - 1) + bytes(2 * 80001 - 0xFE00)
 
 
 def test_gif_files_cut_anywhere_raise_only_known_errors(encoders):
@@ -231,6 +299,39 @@ def test_gif_files_cut_anywhere_raise_only_known_errors(encoders):
     for size in range(13, len(data)):
         with suppress(FormatError, UnsupportedOperation):
             load(data[:size])
+
+
+def test_gif_frames_smaller_than_the_canvas(encoders):
+    files, colors = encoders["DECODER_FILES"], encoders["COLORS"]
+
+    def color(index, alpha=255):
+        red, green, blue = colors[index]
+        return bytes((blue, green, red, alpha)) if alpha else bytes(4)
+
+    _, rows = load(files["gif-small"])
+    assert rows[0] == color(0) * 11 and rows[2][:12] == color(0) * 3
+    # An animation keeps its colors. In another image, the search finds another for one of them.
+    _, frames = load(files["gif-small-frames"])
+    assert frames[0] == color(77) * 11 and frames[2][12:20] == color(0) + color(3)
+    assert rows[2][12:20] == color(0) + color(3)
+    found = [rows[2 + index // 6][12 + index % 6 * 4 :][:4] for index in range(24)]
+    assert {index for index in range(24) if found[index] != color(index * 3)} == {3}
+    assert (color(9), found[3]) == (bytes((79, 51, 77, 255)), bytes((57, 53, 75, 255)))
+    # Black is nearer to transparent black than a bright color that is transparent.
+    assert load(files["gif-small-transparent"])[1][0] == color(0) * 11
+    assert load(files["gif-small-black"])[1][0] == bytes(44)
+    assert load(files["gif-small-frames-transparent"])[1][0] == bytes(44)
+
+
+def test_gif_canvases(encoders):
+    """An animation grows with its first frame, and another image cuts it off."""
+    files = encoders["DECODER_FILES"]
+    sizes = {name: load(files[name])[0] for name in ("gif-over", "gif-over-frames")}
+    assert [(image.width, image.height) for image in sizes.values()] == [(11, 8), (14, 11)]
+    data = bytearray(files["gif-over"])
+    data[6:10] = pack("<HH", 30000, 30000)
+    with pytest.raises(ResourceLimitError):
+        load_image(Bitmap.from_file(bytes(data)), limit=1000)
 
 
 def test_gif_frames_that_are_no_animation_are_refused(encoders):

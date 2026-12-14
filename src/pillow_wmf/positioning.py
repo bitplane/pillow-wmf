@@ -1,11 +1,12 @@
-"""Arabic glyph positioning by a face's GPOS table, as Uniscribe applies it.
+"""Glyph positioning by a face's GPOS table, as Windows' shaping library applies it.
 
-The features curs, kern, mark, mkmk and dist, and the language system's
-required one, apply together in lookup list order to the glyphs of a run in
-logical order. Values and anchors are whole device pixels at the realized
-em, a half rounded up; a device table adds its correction at that size.
+The features of a script, for Arabic curs, kern, mark, mkmk and dist, and the
+language system's required one, apply together in lookup list order to the
+glyphs of a run in logical order. Values and anchors are whole device pixels at
+the realized em, a half rounded up; a device table adds its correction at that
+size.
 
-Text runs right to left. A cursive join moves a glyph's advance so that its
+Joins and marks are those of text that runs right to left. A cursive join moves a glyph's advance so that its
 entry anchor meets the exit anchor of the one before, and levels the two:
 the later glyph follows the earlier, or under the RightToLeft flag the
 earlier follows the later along with every glyph already joined to it. A
@@ -14,16 +15,14 @@ mark takes no advance and lies from its base by their anchors.
 
 from .opentype import MARK, OpenTypeLayout
 
-FEATURES = frozenset(("curs", "kern", "mark", "mkmk", "dist"))
 
-
-class ArabicPositioner(OpenTypeLayout):
-    """The face's Arabic GPOS lookups."""
+class Positions(OpenTypeLayout):
+    """The GPOS lookups of a face for a script."""
 
     TAG, EXTENSION, RULE, RECORD = "GPOS", 9, "Pos", "PosLookupRecord"
 
-    def __init__(self, font):
-        super().__init__(font)
+    def __init__(self, font, scripts=None):
+        super().__init__(font, scripts)
         self.units_per_em = font["head"].unitsPerEm
 
     def _subtable(self, kind, table):
@@ -93,17 +92,15 @@ class ArabicPositioner(OpenTypeLayout):
         ]
         return both, {first: rows[firsts.get(first, 0)] for first in covered}, seconds
 
-    def position(self, entries, advances, size):
+    def position(self, entries, advances, size, lookups=None):
         """The advances and (right, up) offsets of shaped glyphs, in pixels.
 
         ``advances`` are the glyphs' whole-pixel ones in logical order and
-        ``size`` the em's width and height in pixels.
+        ``size`` the em's width and height in pixels. ``lookups`` are the
+        enabled ones that can have an effect, if this is known.
         """
         run = _Run(entries, advances, size, self.units_per_em)
-        enabled = set(self.required)
-        for tag in FEATURES:
-            enabled |= self.features.get(tag, set())
-        for index in sorted(enabled):
+        for index in sorted(self.enabled() if lookups is None else lookups):
             lookup, position = self.lookups[index], 0
             while position < len(entries):
                 following = None
@@ -184,6 +181,12 @@ class ArabicPositioner(OpenTypeLayout):
             return None
         run.attach(position, base, anchors[group], anchor)
         return position + 1
+
+
+class ArabicPositioner(Positions):
+    """The face's Arabic GPOS lookups."""
+
+    FEATURES = frozenset(("curs", "kern", "mark", "mkmk", "dist"))
 
 
 class _Run(list):

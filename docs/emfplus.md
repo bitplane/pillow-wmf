@@ -43,13 +43,15 @@ graphics.image.save("drawing.png")
 ```
 
 Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
-[shapes](#shapes) and [images](#images) and [`DrawDriverString`](#text) do so
-yet. These are omissions with a reason instead, if something is drawn with them:
+[shapes](#shapes), [images](#images) and [text](#text) do so, with any
+[brush](#brushes) or a pen of it. These are omissions with a reason instead:
 
-- any brush but a solid one, also that of a pen;
+- an image or a texture from a file of a kind that is [not supported](#images);
+- two rare cases of [effects](#effects);
 - a [custom line cap](#line-caps) with a stroked path on a pen without a width;
-- an image effect, and a turned or mirrored metafile;
-- a font that the collection cannot supply or replace.
+- text with any brush but a solid one, or with a font that the collection cannot
+  supply or replace;
+- [strings](#strings) that need one of GDI+'s engines for complex text.
 
 A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
 at all. So is a metafile that an image record plays. WMF files, which have no
@@ -201,14 +203,17 @@ error, as in GDI+.
 | `display_recorder` | `DisplayRecorder`, the recording DC for the conversion |
 | `table` | `ObjectTable`, the objects that records name |
 | `aliased` | The pixels of [shapes](#shapes), which `Graphics.paint` colours |
+| `image_effects` | `WaitingEffect`, the [effect](#effects) that a record sets for a later one |
 | `image_records` | `ImagePainter`, which draws [image](#images) records with `Graphics.blend` |
 | `metafile_images` | Where a metafile in an image record plays, and the limits on nesting |
+| `metafile_bitmap` | `MetafileBitmap`, which some of these play on |
 | `dib_scaling` | The bitmaps of GDI records that GDI+ scales |
 | `driver_strings`, `glyphs` | The pixels of [text](#text), which `Graphics.paint_text` colours |
+| `strings`, `line_breaking`, `shaped_glyphs` | The layout of [strings](#strings) |
 
 `play` takes the target rectangle in pixels as `rect`, for a metafile within a
-picture. It must not be turned or mirrored: GDI+ then draws the GDI records
-upright and draws the result as an image.
+picture. For a turned or mirrored one, put the file into an
+[image record](#metafiles).
 
 ## Reading
 
@@ -325,6 +330,8 @@ data = metafile.to_bytes()
 | `validation` | What GDI+ accepts |
 | `aliased`, `antialias`, `blending`, `compositing` | The pixels of fills and strokes, with and without anti-aliasing; see [Shapes](#shapes) |
 | `driver_strings`, `glyphs` | Text at given positions; see [Text](#text) |
+| `inks`, `hatches`, `gradients`, `path_gradients`, `textures` | The pixels of [brushes](#brushes) |
+| `strings`, `line_breaking`, `shaped_glyphs` | Text in a rectangle; see [Strings](#strings) |
 | `constants` | Enumerations and flags |
 
 `RECORD_CLASSES` maps every record type from 0x4001 to 0x403A to its class,
@@ -401,9 +408,8 @@ change what decodes.
   has 64 slots. An object with identifier 0xFF instead becomes the default of
   its type, which stands in for an empty slot or one of the wrong type; without
   it the record has no effect. Index 0xFFFFFFFF means no object at all.
-- An effect whose parameters `effect_accepted` refuses applies with default
-  parameters. That includes a `SerializableObject` record that ends after its
-  identifier, which has no typed form.
+- An effect whose parameters `effect_accepted` refuses still applies, with
+  defaults for some or all of them: see [Effects](#effects).
 - `file_header` returns the header that makes GDI+ play a file as EMF+.
 
 Pass these functions an interpreted record or object, since they take an
@@ -626,6 +632,7 @@ for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
   to both.
 - `opaque` tells whether the pen's brush is a solid colour with an alpha of
   255. GDI+ draws thin lines differently then.
+- `Stage.ink` is the [brush](#brushes) if it is not a solid one.
 - Spans come in painting order. Except for `opaque` strokes they overlap only
   where GDI+ blends twice, as for the rectangles of one record.
 - A custom line cap with a stroked path raises `UnsupportedOperation` at the end
@@ -820,6 +827,117 @@ translucent pixel also loses a little opacity each time.
 `Compositing.combined` does this for one pixel, and `Graphics.paint` and
 `Graphics.blend` for spans of a colour and runs of any pixels.
 
+## Brushes
+
+A solid brush is one colour for `Graphics.paint`. Any other is an `inks.Ink`, a
+source of pixels in the state of a drawing:
+
+```python
+from pillow_wmf.emfplus.inks import Ink
+
+ink = Ink(brush, stage.matrix, origin=(0, 0))  # The rendering origin.
+graphics.paint_ink(aliased.fill(record, replace(stage, ink=ink), path), ink, stage.grid, compositing)
+```
+
+A source has the method `run(y, left, right)`, which returns the first pixel
+that it paints and the premultiplied pixels from there on, as bytes in the order
+blue, green, red, alpha. It knows nothing of shapes, clips, coverage or blending.
+`inks.paint` asks it for the runs that GDI+ asks for, reduces their pixels by
+the coverage, and passes them on to `Graphics.blend`.
+
+- A run goes from the first covered pixel to the last one, clipped. With
+  anti-aliasing it ends where no row of samples reaches the edge between two
+  pixels, even if both are partly covered. `coverage(..., numbered=True)` tells
+  the runs apart. They matter to path gradients with several colours.
+- GDI+ takes a brush for opaque if all its colours are, and it is neither in the
+  `CLAMP` mode nor a path gradient whose boundary is not an upright rectangle.
+  Without anti-aliasing, and in `FillRegion`, it then copies the pixels as in
+  `SourceCopy`. This shows only where the brush gives other pixels than opaque
+  ones.
+
+### Hatches
+
+A hatch is a pattern of 8 x 8 pixels on the device. No transform changes it, and
+it starts at the point of `SetRenderingOrigin`. The styles `FORWARD_DIAGONAL`,
+`BACKWARD_DIAGONAL` and `DIAGONAL_CROSS` are softened: their lines keep 0.914 of
+the foreground, and the pixels on both sides of them have a quarter of it. A
+number that is no style has the background alone.
+
+### Linear gradients
+
+The colours run along the horizontal axis of the brush's rectangle, under the
+brush's transform and then that of the drawing.
+
+- GDI+ looks colours up in a table of 32 entries for two repetitions, whatever
+  the size on the device. With more than three factors or preset colours it has
+  128 entries if the width and height of the rectangle add up to more than 128,
+  and 512 above 512. Colours between two entries are mixed in 256 steps.
+- The position steps in 16.16 fixed point, with the step rounded. It depends only
+  on the pixel and not on its run.
+- Only the flips across the gradient mirror it. `CLAMP` repeats it like `TILE`.
+- With gamma correction the table is made in linear light with an exponent of
+  2.2. The colours between its entries are mixed as they are.
+- One blend factor alone is an exponent of the position. More than one have no
+  effect unless their positions go from 0 to 1. A vertical blend has no effect.
+- Factors beyond 0 and 1 give numbers that run over into other channels, opacity
+  included.
+- A rectangle with a negative size, or a wrap mode that does not exist, gives
+  black. One without a width or height draws nothing.
+- The two reserved colours are those of the lower corners. If they are not copies
+  of the others GDI+ draws nothing, unless there are preset colours. If the upper
+  corners are equal, and the lower ones too, the colour of the upper ones is all
+  there is.
+
+### Path gradients
+
+Each side of the boundary makes a triangle with the centre, in painting order.
+The points of all figures of a path are one boundary.
+
+- **One colour around.** GDI+ rounds the corners and the centre to a sixteenth of
+  a pixel, and solves for each pixel how far it lies between the centre and the
+  side. It looks the colour up in a table as long as the two diagonals of the
+  boundary's box on the device together. Focus scales move the inner end of each
+  side, and what lies within has the colour of the centre.
+- **Several colours.** GDI+ interpolates from the colours of the corners along
+  the part of a run in each triangle, adding up steps of single precision from
+  its start. Focus scales have no effect. Corners without a colour are white.
+  Points that a curve gets from flattening have the colour of the last one.
+- With one colour, pixels outside the boundary are transparent. With several, a
+  run starts at the first triangle and ends at the last one. GDI+ applies the
+  coverage from the start of the shorter run all the same, so that it is moved if
+  the shape begins further left. Where a run meets no triangle, the pixels of the
+  one before are reduced by its coverage.
+- If one `FillRects` without anti-aliasing has several rectangles, triangles of
+  several colours are not traced again from the top for each. Rows above those
+  already painted have the edges of the last one.
+- `FillPath`, and all shapes that GDI+ turns into a path, first apply a transform
+  that makes the drawing smaller without turning it to the path and the boundary.
+  The brush's own transform is not scaled, and has a larger effect therefore.
+- In any mode but `CLAMP` a gradient repeats if the shape's box reaches beyond the
+  rectangle around its boundary, with a pixel added on the right and below. GDI+
+  then paints that rectangle on a bitmap, at its size on the device but at most
+  1000 pixels wide and high, and uses that as a texture. A shape with the boundary
+  itself does reach beyond it, and its gradient is a little less sharp therefore.
+
+Blend factors and preset colours run from the boundary to the centre, and follow
+the rules of linear gradients otherwise.
+
+### Textures
+
+A texture is sampled in the same way whatever the interpolation mode: copied if
+it is moved by whole pixels in the modes `TILE` and `CLAMP`, and otherwise from
+four neighbours with weights of 1/2048. It is not filtered for reductions. Nothing
+lies beyond it in the `CLAMP` mode, and in one that does not exist.
+
+- The samples are half a pixel further in the half-pixel offset modes, unless the
+  texture is copied.
+- With `do_not_transform` the transform of the drawing does not apply to the
+  brush. Only a scale by the resolution in the EMF+ header does, in whole steps
+  of 100 pixels to the inch and rounded to the nearest one.
+- GDI+ knows a bitmap to be opaque only from its palette. In the `CLAMP` mode such
+  a texture stores the transparent pixels around it as well, where it is copied.
+- A bitmap in a format that GDI+ does not convert draws nothing.
+
 ### Structure and cost
 
 | Module | Contents |
@@ -833,6 +951,8 @@ translucent pixel also loses a little opacity each time.
 | `blending` | A solid colour on the pixels of spans |
 | `compositing` | The arithmetic of every [mode and quality](#compositing) |
 | `hairline` | One-pixel strokes |
+| `inks` | `Ink`, the source of pixels for a [brush](#brushes), and the runs that it paints |
+| `hatches`, `gradients`, `path_gradients`, `textures` | The pixels of each kind of brush |
 
 The geometry does not depend on how an outline is filled: `scan.polygons`
 gives the fixed-point figures to both rasterisers. Coverage does not depend on
@@ -846,6 +966,11 @@ one gets a default for each figure. Exceeding it raises `ResourceLimitError`. A
 figure with more dashes than the budget allows is refused before any is cut.
 The path of an inset pen depends on all pixels of its stroke, so there the
 rows outside the clip count as well.
+
+Pixels of path gradients count several times against the painting limit, and so
+does looking for a side in a row. Where double precision is enough to tell a
+pixel of one, it is used instead of GDI+'s single precision, which takes longer
+to reproduce.
 
 GDI+'s 32-bit error terms overflow in edges of more than a million pixels in
 height, which moves them by one or two samples. The rasteriser is exact there
@@ -879,8 +1004,11 @@ draw_image(
 | Module | Does |
 | --- | --- |
 | `pixels`, `image_files` | Decode a `Bitmap` object to rows of premultiplied pixels |
+| `decoders` | What Windows' decoders do where Pillow does something else |
 | `image_drawing` | Places the image, and follows GDI+'s choice of steps and filters |
 | `reduction`, `sampling` | The filters |
+| `image_effects` | Changes the part of the image that a record draws by an [effect](#effects) |
+| `effect_tables`, `effect_filters`, `red_eye` | The calculations of the effects |
 | `bitmap_target` | A 32-bit bitmap with the default blending |
 
 `world_to_device` is the whole transform of the drawing, including the half
@@ -903,8 +1031,8 @@ calculated in another order. The weights of the filters are integers.
 GDI+ also has variants of this code for newer processors, which round
 differently. It selects them only if it was started as version 2, and then by
 the configuration of Windows. On the Windows that makes the references, both
-versions draw the same pixels for every image fixture except `codecs`, which
-was not compared.
+versions draw the same pixels for every image fixture except `codecs`
+and `decoders`, which were not compared.
 
 ### Steps
 
@@ -961,6 +1089,56 @@ comes from lines drawn before, as in GDI+.
 If a tiled image's source rectangle lies wholly beside the image, GDI+ samples
 memory that it has not set. Nothing is drawn here.
 
+### Effects
+
+A `SerializableObject` record holds an effect for the next `DrawImagePoints`
+record. That one uses it if its flag says so, and removes it in any case, even
+if it draws nothing. `DrawImage` neither uses nor removes it. `draw_image` takes
+the effect as `effect`.
+
+- A later effect replaces the one that waits. An identifier that GDI+ does not
+  know removes it. A record that is too short for an identifier leaves it alone.
+- Parameters of a wrong size leave the defaults: a blur of 10 pixels, a
+  sharpening of 10 pixels by 50%, and no change by the others. So do bad
+  parameters of `Blur` and `Sharpen`. Of the other effects GDI+ keeps the
+  parameters before the first bad one.
+- `RedEyeCorrection` without areas, or with one beyond the part that is drawn,
+  makes the record draw nothing.
+- Metafiles in an image record ignore an effect.
+
+An effect applies to the pixels of the source rectangle and one more to the
+right and below, not to the whole image: a blur does not see what lies beyond.
+It takes the colours without their opacity, and the result is drawn in the place
+of the image, so that its edges count as the edges of an image.
+
+| Effect | Calculation |
+| --- | --- |
+| `BrightnessContrast`, `Levels`, `ColorBalance`, `ColorCurve`, `ColorLookupTable` | A table for each channel |
+| `ColorMatrix` | Single precision, limited to 0 to 255 |
+| `HueSaturationLightness` | Tables for the three in bytes, where a turn has 255 steps. Colours change a little by the conversion alone |
+| `Tint` | Adds a pure colour, then restores the brightness |
+| `Blur` | A bell curve along the rows and then the columns, the opacity like a colour |
+| `Sharpen` | Moves each value away from the blurred one, and raises the opacity to the largest colour |
+| `RedEyeCorrection` | Finds the pupil in each area, and reduces its red by sectors |
+
+- A blur repeats the image at its edges in mirror image, or its last pixels if
+  it is smaller than the filter. With `expand_edge` 1 it is transparent beyond
+  them, and the image grows by the radius if the source rectangle shows that.
+- From a radius of 20 pixels on, a blur works on lines reduced by a power of
+  two, and draws straight lines between the results.
+- Below that radius, GDI+ stores the columns wrongly: only the first rows are
+  blurred in both directions, as many as the height divided by the width, rounded
+  up. The others are blurred along the row alone. `Sharpen` uses the same blur.
+- The table for opacity does not apply to a bitmap of 24 bits. It is an omission
+  for an image file that may be stored without opacity, such as a PNG.
+- Red eyes are an omission in an area where 30% of the pixels are black or more,
+  if GDI+ uses a value there that it has not set.
+- The half-pixel offset modes move the source rectangle twice: once for the part
+  that the effect changes, and again when the result is drawn.
+
+GDI+ has a second version of these calculations, for MMX. Its 64-bit library
+never selects it.
+
 ### Metafiles
 
 An image record can hold a placeable WMF, an EMF or an EMF+ file. A WMF needs
@@ -991,10 +1169,32 @@ pixel. A bitmap gets a correction on top, which moves the samples back: its
 source rectangle starts half a pixel earlier. That counts only in the state
 that has the mode, and not in a container that began in it.
 
-A turned or mirrored metafile is an omission yet. GDI+ has three ways for
-those. It turns the GDI records of an EMF by the world transform of its device
-context, and clips to a parallelogram. It draws those of a WMF, and of any
-mirrored metafile, on a bitmap of 32 bits, which it then draws as an image.
+EMF+ records follow their transform wherever it leads. The GDI records of a
+metafile play in one of three ways:
+
+| Destination | EMF, and GDI records of an EMF+ file | WMF |
+| --- | --- | --- |
+| Upright | Into a rectangle of whole pixels | The same |
+| Upright, but mirrored on an axis or both, as by a half turn | On a bitmap | On a bitmap |
+| Turned or sheared, also by a quarter | Under a world transform of the device context | On a bitmap |
+
+- The transform fits the frame to the source rectangle, in whole units and
+  less the last one, and takes that to the target. The clip is a parallelogram.
+- The bitmap is as large as the metafile on the target, but at most 1024 pixels
+  on a side. GDI plays upright on it. Pixels that keep the colour it is filled
+  with are transparent, and all others opaque.
+- The bitmap is then drawn as an image with a transparent margin of a pixel, so
+  that its edges are smooth. It gets the modes and the clip in force: those of
+  the outer file, or those that the EMF+ records before it have set. Only
+  `NEAREST_NEIGHBOR` gives way to `BILINEAR`. An EMF+ file draws it wherever the
+  next EMF+ record follows.
+- The clip of a part that is turned or mirrored is wider by a pixel on each side.
+  GDI+ measures that pixel by its diagonal, so that it can have no width. A whole
+  metafile on a bitmap has no clip of its own, and EMF+ records in it can draw
+  beyond the destination.
+
+GDI+ also finds pixels that were drawn in the very colour of the filling, unless
+the file uses raster operations. Here they stay transparent.
 
 ### Formats
 
@@ -1006,21 +1206,38 @@ pixels are known, and raises `UnsupportedOperation` for the others:
 
 | File | Accepted | Refused |
 | --- | --- | --- |
-| PNG | Up to 8 bits per channel, and 16 in colour or with alpha | 16-bit grey without alpha, or 16 bits with a transparent colour; damaged data |
-| JPEG | YCbCr in 4:4:4, 4:2:2 or 4:2:0, and grey | CMYK, RGB, other samplings; progressive files that end early |
-| GIF | One frame or an animation, if the first frame fills the canvas | Other frames |
-| BMP | 1 to 32 bits; the usual masks of 5-6-5 and 8-8-8; runs of 8-bit indexes | Other masks and headers, runs of 4-bit indexes, runs that leave pixels out |
-| TIFF | Up to 8 bits per sample, lossless or RGB in JPEG; RGB with alpha | CMYK, YCbCr, several pages |
+| PNG | 1 to 16 bits per channel; files that end early | 16-bit RGB with a transparent colour; interlaced files that end early; other damage |
+| JPEG | Grey, YCbCr in any sampling, RGB | CMYK; progressive files that end early |
+| GIF | One frame, or an animation | Several frames that are no animation |
+| BMP | 1 to 32 bits; the usual masks of 5-5-5, 5-6-5 and 8-8-8; runs of 4-bit and 8-bit indexes | Other masks and headers |
+| TIFF | Up to 8 bits per sample, lossless, or RGB and YCbCr in JPEG; RGB with alpha | CMYK, several pages |
 
-- The higher byte of a 16-bit channel counts. Windows calculates 16-bit greys
-  in another way.
+- Windows converts CMYK with a colour profile of its own, through its colour
+  management. Neither is part of this library, and an approximation would not
+  be noticed.
+- The higher byte of a 16-bit channel counts. Windows takes 16-bit greys
+  through linear light instead, in `decoders.grey_level`, unless the file
+  names a transparent one. For a transparent colour in RGB it compares all 16
+  bits, of which Pillow only gives the higher ones.
+- The rows that are missing at the end of a PNG are zeros: transparent with
+  alpha, and otherwise black or the first colour of the palette. The row in
+  which the file ends counts as missing. Windows also shows the passes of an
+  interlaced file that it could not read to their end, but without undoing
+  their filters.
 - JPEG has the same pixels as in Pillow. If a file that is not progressive ends
   early, the rest of it is grey.
+- What the runs of a BMP leave out is black, and what reaches beyond a row is
+  cut off.
 - A 16-bit BMP repeats the high bits of a channel in the low ones.
 - An animated GIF shows its first frame. Several frames without a delay or a
-  loop are no animation, and GDI+ draws all of them over each other. It puts a
-  frame that is smaller than its canvas through a search for the nearest
-  colours of the palette.
+  loop are no animation, and GDI+ draws all of them over each other.
+- A GIF frame that does not fill its canvas lies on the transparent colour, or
+  else on the background colour. If it is not an animation, GDI+ then searches
+  the nearest colour of the palette for every pixel, by the higher four bits of
+  each channel. A transparent pixel gets the colour nearest to transparent
+  black, which is opaque black if the transparent colour is bright.
+- Windows does not open TIFF files with YCbCr colours outside of JPEG, so GDI+
+  draws nothing (`UnreadableImage`).
 - The fourth sample of a TIFF is alpha, even if its meaning is not specified.
   Premultiplied colours are used as they are. The orientation is ignored.
 - Gamma, chromaticities and profiles have no effect.
@@ -1036,8 +1253,8 @@ their start.
 
 ## Text
 
-`DrawDriverString` places glyphs one by one. `DrawString`, which lays text out
-itself, is an omission.
+`DrawDriverString` places glyphs one by one. GDI+ itself lays out the text of a
+[`DrawString`](#strings), and then draws the glyphs in the same way.
 
 ```python
 from pillow_wmf import SystemFontCollection
@@ -1065,14 +1282,18 @@ text:
 - GDI+ uses outline fonts only, and takes "Microsoft Sans Serif", "Arial" or
   "Tahoma" for any family that is not installed. A `FontCollection` does that if
   it has one of them, and refuses the text otherwise.
-- A character that the face lacks is its glyph 0; no other font is linked. Each
-  UTF-16 code unit is looked up by itself. Glyph index 0xFFFF is no glyph.
+- A character that the face lacks is its glyph 0 in a `DrawDriverString`; no
+  other font is linked. Each UTF-16 code unit is looked up by itself. Glyph index
+  0xFFFF is no glyph.
 - A face is bold from a weight above 500. Other faces are emboldened for bold
   text: each glyph repeats its pixels once along the baseline up to 50 pixels
   per em, and has a wider outline above that or with unequal axes.
-- GDI+ draws no text in an underlined or struck out font, nor without a font
-  size or with an em below about a fourteenth of a pixel. None of this is an
-  omission.
+- GDI+ draws no `DrawDriverString` in an underlined or struck out font, nor
+  without a font size or with an em below about a fourteenth of a pixel. None of
+  this is an omission.
+- The metrics are DirectWrite's, `FontFace.design_metrics`: the typographic ones
+  if the font asks for them, and else those for Windows. A line gap is what the
+  `hhea` table's line spacing has beyond them.
 
 ### Size and position
 
@@ -1149,6 +1370,114 @@ A font has no bitmaps once the box around all its glyphs is larger than 800
 pixels, 200 with gray smoothing, or 100 in height with ClearType. Its glyphs are
 then filled as one path. Only the hints 3 and 4 anti-alias that, with 8 by 4
 samples.
+
+### Strings
+
+`strings.string_layers` returns the layers of a `DrawString`. GDI+ has two ways of
+laying out such text, and so has this module:
+
+- A *line* is text without line ends that fits into the width of the rectangle,
+  under a transform that neither turns nor mirrors it across. It has no characters
+  that need shaping, tabs, vertical flag or measurable ranges. Its ink must not
+  leave the margins, and the em cannot have more pixels than font units.
+- All other text is a *block*, also a single line of it. Its units are 1/2048 em,
+  in whole numbers.
+
+The rules for both, without a format object as with its defaults unless told:
+
+| Property | Rule |
+| --- | --- |
+| Margins | `leading_margin` and `trailing_margin` ems beside the text, a sixth each, within the rectangle |
+| Advances | Those of the font, times `tracking`, 1.03 |
+| Height of a line | Ascent and descent of the font, in a block also its line gap |
+| Vertical alignment | Counts an eighth of the em more than the lines have, if there is a leading margin |
+| Clip | The rectangle if it has both sides and not `NO_CLIP`. A line is clipped only where it reaches out of it |
+| Negative sides, or a rectangle outside the clip | Nothing is drawn |
+| No width or height | No limit on this side. Alignment is relative to the line through the point |
+| Blanks at the end of a line | Do not count for alignment without `MEASURE_TRAILING_SPACES` |
+
+With grid fitting each glyph has whole pixels. GDI+ still makes the line about as
+long as the unrounded advances say. The difference first goes to the side that
+alignment leaves free, up to an em for a line that is too short, and as far as the
+margin has room for one that is too long. Then blanks become wider or narrower, at
+most to double or half their width, and the rest goes between letters.
+`_Line._adjusted` and `_Block._adjust` do this with slightly different results. In
+a block each run of a script does it by itself, as do the parts between the ends
+of measurable ranges. GDI+ takes the number of a character in the whole text for
+its number in the run here, so that ends count only where the run begins the text
+or is long enough. Without grid fitting, and in monospaced fonts, glyphs keep
+the unrounded advances.
+
+Both ways ask how far the first and the last glyphs reach beyond their cells. With
+whole pixels DirectWrite measures this on the glyph's outline in sixths of a pixel
+across and in whole pixels down, also for unsmoothed text
+(`glyphs.CompatibleMeasures`). Otherwise the font's own bearings count, with those
+of a simulated italic moved by its lean.
+
+A block is shaped by DirectWrite, and a line is not, whatever the font. GDI+ asks for
+no features and names no language, so that `shaped_glyphs` applies what DirectWrite
+does by default:
+
+| Table | Features |
+| --- | --- |
+| GSUB, once for each run | `locl`, `ccmp`, `rlig`, `rclt`, `calt`, `liga`, `clig` and `rvrn` |
+| GPOS, for each part that is placed by itself | `kern`, `mark`, `mkmk` and `dist` |
+
+They come from the default language of the run's script, or of `latn` or `DFLT` where
+the font does not have it. A `kern` table outside GPOS has no effect. The tables
+themselves are read and applied by the code that also serves GDI's Arabic text,
+`substitution` and `positioning`. Kerning is in units of the font for
+the length of a line, and in whole pixels with grid fitting. It does not reach
+across the begin of a line, nor across a dash or space with rules of its own.
+Characters that share a glyph are never separated, and a hotkey in a ligature
+underlines all of it.
+
+How much of a line has been measured matters where kerning moves the margin: GDI+
+first adds up advances without kerning until they are a thirty-second longer than
+the line, and looks further only if they are too short with it. The last character
+it looks at has no kerning with the next.
+
+`line_breaking` breaks a block into lines. GDI+ has a class for each character and a
+table of the pairs between which a line can end. A line that has no such place
+ends before the first character that crosses the margin, but has at least one.
+Blanks can cross the margin. A tab that does not fit begins a new line, and a tab
+stop beyond the margin moves the margin for its line. A line can always end after an
+en or em dash, and never beside a no-break space (U+00A0) or hyphen (U+2011), not
+even at the blanks next to it. En, em and thin spaces (U+2002, U+2003 and U+2009) are
+blanks like U+0020. All of these are placed as runs of their own. The text's last stop
+distance repeats after the last stop; without stops it is the first offset, and
+without a format four ems. A line feed ends a line, and a carriage return before it
+has no effect.
+
+Lines are left out when less than a quarter of their height is free, or with
+`LINE_LIMIT` any of it. The last line before that is filled up by `trimming`: with
+characters, or with an ellipsis. With `NO_WRAP` every line is trimmed instead. An
+ellipsis is the font's own or three dots, and is left out if it needs more than
+half of the line.
+
+Underlines and strikeouts have whole pixels in thickness, and at least one. They
+follow the [compositing](#compositing) mode and are anti-aliased if gray text
+without grid fitting is. In a block every run and tab has its own, and a strikeout
+that is not between ascent and descent is not drawn. `hotkey_prefix` removes
+ampersands, and can underline the character after one.
+
+Not everything can be drawn exactly yet. These are omissions, and no part of such a
+text is drawn:
+
+- right-to-left text: `DIRECTION_RIGHT_TO_LEFT`, and Hebrew, Arabic and the like;
+- characters that need an engine for their script, among them all of East Asia,
+  combining marks and control characters;
+- font fallback: characters that the face lacks, unless it is a symbol font or the
+  format has `NO_FONT_FALLBACK`, which draws glyph 0;
+- in a block, form feeds and U+2028, characters that the font has as combining marks,
+  and text beyond ASCII in fonts with a code page of East Asia;
+- the ellipsis within a path, where the text does not fit;
+- digits of other scripts: `digit_substitution` by `NATIONAL` or `TRADITIONAL` for a
+  `digit_language` that has some, if the text of a block has digits. `NONE`, other
+  languages and `USER`, which is taken for that of an English Windows, leave digits
+  as they are.
+
+### Limits and cost
 
 Work follows the visible glyphs and pixels. Glyphs outside the clip are not
 realized, and masks are kept up to a limit for the sizes used last.
@@ -1249,6 +1578,10 @@ Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), sheets 
 shapes to [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py) or, with
 anti-aliasing, [`emfplus_antialias_fixtures.py`](../scripts/emfplus_antialias_fixtures.py),
 images to [`emfplus_image_fixtures.py`](../scripts/emfplus_image_fixtures.py),
+image effects to
+[`emfplus_effect_fixtures.py`](../scripts/emfplus_effect_fixtures.py),
+turned and mirrored metafiles to
+[`emfplus_turned_fixtures.py`](../scripts/emfplus_turned_fixtures.py),
 transforms and states to
 [`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py),
 clips and regions to
@@ -1256,11 +1589,14 @@ clips and regions to
 modes, qualities and opacity to
 [`emfplus_compositing_fixtures.py`](../scripts/emfplus_compositing_fixtures.py),
 unsmoothed text in the controlled font to
-[`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py),
+[`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py) or, if GDI+ lays it
+out, [`emfplus_string_fixtures.py`](../scripts/emfplus_string_fixtures.py),
 custom line caps to
 [`emfplus_cap_fixtures.py`](../scripts/emfplus_cap_fixtures.py),
 records that only other programs than GDI+ could write to
-[`emfplus_record_fixtures.py`](../scripts/emfplus_record_fixtures.py), and
+[`emfplus_record_fixtures.py`](../scripts/emfplus_record_fixtures.py),
+hatches, gradients and textures to
+[`emfplus_brush_fixtures.py`](../scripts/emfplus_brush_fixtures.py), and
 GDI records that GDI+ plays to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
 `python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
@@ -1301,11 +1637,16 @@ recorded for GDI in dual files.
 one at a time, the latter also by counting the samples one by one, and
 `test_emfplus_images.py` those of images. `test_emfplus_image_records.py` and
 `test_emfplus_metafile_images.py` test image records in playback. The
-`emfplus-shapes-`, `emfplus-antialias-` and `emfplus-images-` fixtures compare all
+`emfplus-shapes-`, `emfplus-antialias-`, `emfplus-images-` and `emfplus-turned-` fixtures compare all
 of them with Windows.
+`test_emfplus_effects.py` and the `emfplus-effects-` fixtures are for image effects.
 `test_emfplus_caps.py` and the `emfplus-custom-` fixtures are for custom line caps.
 `test_emfplus_coordinates.py` and the `emfplus-coordinates-` fixtures do this for
-transforms and states. Its first test has corners that GDI+ itself calculated
+transforms and states.
+`test_emfplus_gradients.py` and `test_emfplus_inks.py` test the rules of brushes,
+which the `emfplus-brushes-` fixtures compare with Windows.
+The first test of `test_emfplus_coordinates.py` has corners that GDI+ itself calculated
 for the GDI half of a dual file.
 `test_emfplus_text.py` does the same for the rules of text, with the
-`emfplus-text-` fixtures.
+`emfplus-text-` fixtures, and `test_emfplus_strings.py` and
+`test_emfplus_line_breaking.py` for layout, with the `emfplus-string-` fixtures.

@@ -12,9 +12,11 @@ from ..surface import Surface
 from ..text import FontCollection
 from .aliased import Drawn
 from .antialias import WHOLE_PIXELS, Grid
-from .blending import covered, paint, paint_channels, premultiplied
-from .compositing import OPAQUE, SOURCE_OVER, Compositing
+from .blending import blend_run, covered, paint, paint_channels, premultiplied
+from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing
 from .driver_strings import ClearTypeRun, Layer, TextEngine
+from .inks import Ink
+from .inks import paint as paint_ink
 
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
 # still has this colour for one that GDI has not drawn.
@@ -80,9 +82,12 @@ class Graphics:
         """The live canvas."""
         return self.surface.image
 
-    def gdi_context(self) -> RasterContext:
-        """A device context for GDI records, on a bitmap of its own in the colour ``UNTOUCHED``."""
-        size = self.surface.width, self.surface.height
+    def gdi_context(self, size: tuple[int, int] | None = None) -> RasterContext:
+        """A device context for GDI records, on a bitmap of its own in the colour ``UNTOUCHED``.
+
+        ``size`` is that of the picture, unless another is given.
+        """
+        size = size or (self.surface.width, self.surface.height)
         context = RasterContext(
             *size,
             background=UNTOUCHED,
@@ -94,10 +99,11 @@ class Graphics:
         self._gdi_geometry = context.geometry
         return context
 
-    def charge_context(self) -> None:
+    def charge_context(self, size: tuple[int, int] | None = None) -> None:
         """Charge for a further ``gdi_context``, for a metafile within the picture."""
+        width, height = size or (self.width, self.height)
         with self.geometry.activate():
-            charge_painting(self.width * self.height // CONTEXT_PIXELS)
+            charge_painting(width * height // CONTEXT_PIXELS)
 
     def snapshot(self) -> tuple[Image.Image, Image.Image | None]:
         """The pixels, for ``restore``."""
@@ -113,14 +119,27 @@ class Graphics:
         GDI never sees the picture itself, so whatever combines with the
         destination, such as a raster operation, combines with ``UNTOUCHED``.
         """
-        drawn = context.image
-        empty = Image.new(drawn.mode, drawn.size, UNTOUCHED)
-        red, green, blue = ImageChops.difference(drawn, empty).split()
-        mask = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda value: 255 if value else 0)
+        drawn, mask = context.image, self._touched(context)
         self.image.paste(drawn, mask=mask)
         if self.alpha is not None:
             self.alpha.paste(OPAQUE, mask=mask)
-        drawn.paste(empty)
+        drawn.paste(UNTOUCHED, (0, 0, *drawn.size))
+
+    @staticmethod
+    def _touched(context: RasterContext) -> Image.Image:
+        """The pixels that GDI has drawn, as a mask."""
+        drawn = context.image
+        empty = Image.new(drawn.mode, drawn.size, UNTOUCHED)
+        red, green, blue = ImageChops.difference(drawn, empty).split()
+        return ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda value: 255 if value else 0)
+
+    def taken(self, context: RasterContext) -> bytes:
+        """What GDI has drawn, as BGRA pixels that are opaque or nothing, and cleared from the context's bitmap."""
+        drawn, mask = context.image, self._touched(context)
+        pixels = Image.new("RGBA", drawn.size)
+        pixels.paste(drawn.convert("RGBA"), mask=mask)
+        drawn.paste(UNTOUCHED, (0, 0, *drawn.size))
+        return pixels.tobytes("raw", "BGRA")
 
     def paint(
         self,
@@ -151,6 +170,25 @@ class Graphics:
                 else:
                     self.blend(start, y, pixel * (end - start), compositing)
 
+    def paint_ink(
+        self, spans: Iterable[Drawn], ink: Ink, grid: Grid | None = None, compositing: Compositing = SOURCE_OVER
+    ) -> None:
+        """Draw with a brush that is not a solid one. It must be that of the stage which the spans come from."""
+        with self.geometry.activate():
+            paint_ink(
+                spans,
+                ink,
+                grid,
+                lambda x, y, pixels, copy: self._blend_ink(x, y, pixels, SOURCE_COPY if copy else compositing),
+            )
+
+    def _blend_ink(self, x: int, y: int, pixels: bytes, compositing: Compositing) -> None:
+        """As ``blend``, but a run that is simple to blend counts no more than one of a solid colour."""
+        if self.alpha is None and blend_run(self.image, x, y, pixels, compositing):
+            charge_painting(len(pixels) // 4)
+        else:
+            self.blend(x, y, pixels, compositing)
+
     def _fill(self, box: tuple[int, int, int, int], pixel: bytes) -> None:
         blue, green, red, alpha = pixel
         self.image.paste((red, green, blue), box)
@@ -164,6 +202,8 @@ class Graphics:
         count = len(pixels) // 4
         with self.geometry.activate():
             charge_painting(count * FILTERED_PAINT)
+        if self.alpha is None and blend_run(self.image, x, y, pixels, compositing):
+            return
         box, alphas = (x, y, x + count, y + 1), pixels[3::4]
         # In every mode and quality, opaque pixels replace what is under them, and
         # transparent ones leave opaque pixels as they are unless they are copied.

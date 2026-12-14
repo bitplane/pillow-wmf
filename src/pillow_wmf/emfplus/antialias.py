@@ -17,6 +17,7 @@ from .constants import SmoothingMode
 from .scan import Clip, fill
 
 type Coverage = tuple[int, int, int, int]  # Row, first pixel, end, and how many samples are covered.
+type NumberedCoverage = tuple[int, int, int, int, int]  # The same, and the number of its run.
 type Edge = list[int]  # Negated crossing with the next row, its divisor and step, direction, last row's end.
 
 
@@ -36,6 +37,7 @@ class Grid:
 EIGHT_BY_FOUR, EIGHT_BY_EIGHT = Grid(8, 4), Grid(8, 8)
 # One sample at the pixel's own position, as without anti-aliasing.
 WHOLE_PIXELS = Grid(1, 1)
+NO_CUTS: set[int] = set()
 
 
 def grid_of(mode: int) -> Grid | None:
@@ -88,10 +90,53 @@ def _inside(crossings: list[tuple[int, int]]) -> Iterator[tuple[int, int]]:
             yield start, x
 
 
-def coverage(figures: Iterable[Polygon], winding: bool, clip: Clip, grid: Grid) -> Iterator[Coverage]:
-    """Runs of pixels with one coverage, by row and column. Pixels without any are left out."""
+def _cuts(parts: list[tuple[int, int]]) -> set[int]:
+    """The pixels between which GDI+ ends one run and starts the next, though both are covered.
+
+    It does where no row of samples reaches the edge between them.
+    """
+    cuts, reached = set(), None
+    for start, end in sorted(parts):
+        if reached is not None and start > reached and start >> 3 != reached >> 3:
+            cuts.add(start >> 3)
+        reached = end if reached is None else max(reached, end)
+    return cuts
+
+
+def coverage(
+    figures: Iterable[Polygon], winding: bool, clip: Clip, grid: Grid, *, numbered: bool = False
+) -> Iterator[Coverage | NumberedCoverage]:
+    """Runs of pixels with one coverage, by row and column. Pixels without any are left out.
+
+    GDI+ asks a brush for longer runs, of different coverage. With ``numbered``
+    each item ends with the number of the run in its row that it is a part of.
+    """
+    if numbered:
+        yield from _numbered(figures, winding, clip, grid)
+        return
+    yield from ((y, start, end, covered) for y, start, end, covered, _ in _rows(figures, winding, clip, grid))
+
+
+def _numbered(figures: Iterable[Polygon], winding: bool, clip: Clip, grid: Grid) -> Iterator[NumberedCoverage]:
+    number = row = column = 0
+    for y, start, end, covered, cuts in _rows(figures, winding, clip, grid, cuts=True):
+        if y != row or start != column:
+            number += 1
+        row, column = y, end
+        for cut in sorted(cut for cut in cuts if start <= cut < end):
+            if cut > start:
+                yield y, start, cut, covered, number
+            start = cut
+            number += 1
+        yield y, start, end, covered, number
+
+
+def _rows(
+    figures: Iterable[Polygon], winding: bool, clip: Clip, grid: Grid, *, cuts: bool = False
+) -> Iterator[tuple[int, int, int, int, set[int]]]:
+    """The items of ``coverage``, each with the cuts of its row if those are asked for."""
     if grid == WHOLE_PIXELS:
-        yield from ((*span, 1) for span in fill(figures, winding, clip))
+        yield from ((*span, 1, NO_CUTS) for span in fill(figures, winding, clip))
         return
     left, top, right, bottom = clip
     if left >= right:
@@ -102,6 +147,7 @@ def coverage(figures: Iterable[Polygon], winding: bool, clip: Clip, grid: Grid) 
     pending.reverse()
     active: list[Edge] = []
     runs: list[tuple[int, int, int]] = []
+    row_cuts = NO_CUTS
     row = steady = top * down  # The runs stay the same for rows of samples before ``steady``.
     while active or pending:
         if not active:
@@ -109,6 +155,7 @@ def coverage(figures: Iterable[Polygon], winding: bool, clip: Clip, grid: Grid) 
         if row + down > steady:
             # How the covered part of a pixel differs from that of the one before.
             changes: dict[int, int] = {}
+            covered_parts: list[tuple[int, int]] = []
             sample = row
             while sample < row + down:
                 active = [edge for edge in active if edge[4] > sample]
@@ -132,6 +179,8 @@ def coverage(figures: Iterable[Polygon], winding: bool, clip: Clip, grid: Grid) 
                 for start, end in parts:
                     start, end = max(start, low), min(end, high)
                     if start < end:
+                        if cuts:
+                            covered_parts.append((start, end))
                         pixel, part = start >> 3, (start & 7) * count
                         changes[pixel] = changes.get(pixel, 0) + 8 * count - part
                         changes[pixel + 1] = changes.get(pixel + 1, 0) + part
@@ -149,9 +198,11 @@ def coverage(figures: Iterable[Polygon], winding: bool, clip: Clip, grid: Grid) 
                         runs.append((start, pixel, covered))
                     covered += change
                     start = pixel
+            if cuts:
+                row_cuts = _cuts(covered_parts)
         y = row // down
         for start, end, covered in runs:
-            yield y, start, end, covered
+            yield y, start, end, covered, row_cuts
         row += down
         if row >= steady:
             active = [edge for edge in active if edge[4] > row]

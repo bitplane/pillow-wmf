@@ -5,11 +5,7 @@ picture of ``extent`` reference-device pixels. The header frame covers that
 picture, so native playback onto the 128-pixel canvas scales it by
 128 / ``extent``: 1:1 (where the frame fit snaps to an exact unit scale),
 up, down, and up by a non-integer factor. The ``emfplus-`` fixtures, which
-GDI+ draws, come from emfplus_fixtures.py, emfplus_gdi_fixtures.py,
-emfplus_shape_fixtures.py, emfplus_antialias_fixtures.py,
-emfplus_coordinate_fixtures.py, emfplus_clipping_fixtures.py,
-emfplus_text_fixtures.py, emfplus_compositing_fixtures.py and
-emfplus_image_fixtures.py.
+GDI+ draws, come from the emfplus_*_fixtures.py scripts.
 """
 
 import argparse
@@ -363,6 +359,10 @@ def cases():
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_cap_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_record_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_image_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_effect_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_brush_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_string_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_turned_fixtures.py")))["cases"]()
 
 
 def main(argv=None):

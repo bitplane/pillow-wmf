@@ -209,7 +209,10 @@ class TransformedFont:
         # The rasterizer's default scan control keeps dropout control to 32
         # pixels per em and below.
         wa, wb, wc, wd = self.matrix
-        pixels = scan_outline(contours, closed=closed, dropout=self._scaler().pixels_per_em <= 32)
+        scale = self._scaler()
+        if scale.diagonal:
+            contours = [[(x + 1, y) for x, y in contour] for contour in contours]
+        pixels = scan_outline(contours, closed=closed, dropout=scale.pixels_per_em <= 32)
         if self._smeared():
             strength = self._strength()
             pixels = _spread(pixels, (_sign(wa), _sign(wc)), strength + 1)

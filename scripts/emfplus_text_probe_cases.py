@@ -5,7 +5,8 @@ a font with instructions, only have to look like Windows'.
 """
 
 from emfplus_fixtures import picture
-from emfplus_text_fixtures import BOLD, CHARACTERS, HALF_BLUE, ITALIC, RED, Sheet, turn
+from emfplus_string_fixtures import STRIKEOUT, UNDERLINE, StringSheet
+from emfplus_text_fixtures import BOLD, CHARACTERS, HALF_BLUE, ITALIC, RED, turn
 from test_font import FAMILY
 
 from pillow_wmf.emfplus.constants import TextRenderingHint
@@ -50,8 +51,18 @@ def contrast(sheet):
         sheet.text("Contrast", (82.6, 14.4 + 20 * row), 11.0, family=SANS, color=RED)
 
 
+def strings(sheet):
+    """Lines that GDI+ lays out: alone in an instructed font, and in a rectangle."""
+    for row, size in enumerate((8.25, 9.75, 11.3, 13.0)):
+        style = (0, BOLD, UNDERLINE, STRIKEOUT)[row]
+        sheet.string("Hamburg 12", (1, 1 + 17 * row, 0, 0), size, family=SANS, style=style, corners=False)
+        sheet.string("ABBA BA AB", (74 + row / 4, 1 + 17 * row, 52, 15), size * 0.7, alignment=row % 3)
+    sheet.string("AB BABA ABB A", (3, 74, 58, 50), 12.4, style=UNDERLINE, line_alignment=1)
+    sheet.string("AB BABA ABB A", (67, 74, 58, 50), 10.6, style=STRIKEOUT, alignment=2, color=HALF_BLUE)
+
+
 def drawn(draw, hint, *args):
-    sheet = Sheet(hint)
+    sheet = StringSheet(hint=hint)
     draw(sheet, *args)
     return picture(sheet).to_bytes()
 
@@ -61,5 +72,6 @@ def cases():
         yield f"samples-controlled-{name}", drawn(samples, hint, FAMILY)
         yield f"samples-sans-{name}", drawn(samples, hint, SANS)
         yield f"large-{name}", drawn(large, hint)
+        yield f"strings-{name}", drawn(strings, hint)
     for name in ("gray", "clear-type"):
         yield f"contrast-{name}", drawn(contrast, HINTS[name])
