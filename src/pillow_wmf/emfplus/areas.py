@@ -20,6 +20,7 @@ type Box = tuple[int, int, int, int]  # Left, top, right, bottom in pixels, the 
 
 REACH = 0x400000  # Twice this is the size from which a rectangle has no limits at all.
 BAND_WORK = 16  # What making or visiting a band counts as, in painted pixels.
+END_WORK = 6  # The same for combining an end of a span with another area.
 
 # Whether a pixel stays that is in neither, only the first, only the second, or both.
 KEEPS = {
@@ -348,7 +349,7 @@ class Area:
 
 def _merged_row(first: array, second: array, keeps: tuple[bool, ...]) -> array:
     """One row of two areas combined. Every end toggles whether the pixels after it are inside."""
-    charge_painting(2 * (len(first) + len(second)))
+    charge_painting(END_WORK * (len(first) + len(second)))
     merged = array("i")
     i = j = 0
     inside = False
