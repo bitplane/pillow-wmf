@@ -178,6 +178,16 @@ def test_empty_negative_and_fractional_rectangles():
     assert box(image, RED) == (1, 0, 5, 1)
 
 
+def test_coordinates_out_of_range():
+    """Not a number leaves out its rectangle. One too far away leaves out the whole record."""
+    writer = Writer()
+    writer.add(fill((math.nan, 0, 4, 4), (0, 0, 4, 4), (0, 8, 4, math.nan)))
+    writer.add(fill((8, 8, 4, 4), (2.0**31, 0, 4, 4)), fill((8, 8, 4, 4), (0, 0, math.inf, 4)))
+    writer.add(fill((3e38, 0, 3e38, 4)))
+    image, omissions = drawn(finish(writer))
+    assert not omissions and box(image, RED) == (0, 0, 4, 4)
+
+
 def test_state_that_changes_nothing_is_accepted():
     writer = Writer()
     writer.add(

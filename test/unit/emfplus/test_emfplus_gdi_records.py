@@ -257,6 +257,12 @@ def test_table_sizes():
     assert table_size(4, 2, 0, 40) == 16 and table_size(8, 2, 0, 40) is None and table_size(24, 3, 0, 40) is None
 
 
+def test_source_points_out_of_range():
+    record = blit(dib(8, 6), (0, 0), (8, 6), transform=(1.0, 0.0, 0.0, 1.0, float("nan"), float("inf")))
+    (arguments,) = calls(record, name="stretch_dib")
+    assert source_of(arguments) == (0, 0, 8, 6)
+
+
 def test_short_records_that_gdi_plus_reads_are_passed_over():
     for kind in (RecordType.RECTANGLE, RecordType.CREATEPEN, RecordType.BITBLT, RecordType.SELECTOBJECT):
         assert calls(UnknownRecord(int(kind), b"")) == []

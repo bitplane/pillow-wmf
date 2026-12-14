@@ -17,7 +17,7 @@ from ..emf.constants import RecordType
 from ..emf.player import BS_DIBPATTERN, BS_NULL, SRCCOPY, STOCK_OBJECT, Playback
 from ..emf.records import ENVELOPE_SIZE, UnknownRecord, interpret_record, record_type
 from ..mapping import Mapping, _int32
-from ..numeric import float32
+from ..numeric import float32 as single
 from ..objects import BitmapData, FontRequest
 from ..palette import DEFAULT_COLORS
 from ..text import OUT_TT_ONLY_PRECIS, STOCK_FONTS
@@ -59,7 +59,9 @@ def no_operation(rop: int) -> bool:
 
 
 def _round(value: float) -> int:
-    return math.floor(float32(value + 0.5))
+    """The nearest integer, or what a conversion to a 32-bit one gives out of range."""
+    value = single(value + 0.5)
+    return math.floor(value) if -(2**31) <= value < 2**31 else -(2**31)
 
 
 def _clamp(position: int, extent: int, size: int) -> tuple[int, int]:
@@ -306,7 +308,10 @@ class GdiRecords(Playback):
 
     def cosmetic(self, width: int) -> bool:
         """Whether a pen is at most one pixel wide, measured over 128 pixels of a row."""
-        near, far = self._mapping.device_logical_point(0, 0), self._mapping.device_logical_point(128, 0)
+        try:
+            near, far = self._mapping.device_logical_point(0, 0), self._mapping.device_logical_point(128, 0)
+        except (ArithmeticError, ValueError):
+            return True  # GDI cannot map the points back.
         return width * 128 <= abs(far[0] - near[0])
 
     def create_pen(self, index, record):
@@ -409,7 +414,7 @@ class GdiRecords(Playback):
         m11, m12, m21, m22, dx, dy = (getattr(record, name) for name in bitmaps.SOURCE_XFORM)
         if (m11, m12, m21, m22, dx, dy) == (1, 0, 0, 1, 0, 0):
             return points
-        return tuple((float32(x * m11 + y * m21 + dx), float32(x * m12 + y * m22 + dy)) for x, y in points)
+        return tuple((single(x * m11 + y * m21 + dx), single(x * m12 + y * m22 + dy)) for x, y in points)
 
     def _bit_blt_source(self, record, dib):
         ((x, y),) = self._source_points(record, (record.src_x, record.src_y))
@@ -424,12 +429,15 @@ class GdiRecords(Playback):
             y = dib.height - height - y
         return _round(x), _round(y), _round(width), _round(height)
 
-    def _device_extent(self, record) -> tuple[int, int]:
-        """The lengths of a transfer's top and left edge, in whole pixels."""
+    def _device_extent(self, record) -> tuple[int, int] | None:
+        """The lengths of a transfer's top and left edge, in whole pixels; None if GDI cannot map them."""
         width, height = abs(record.width), abs(record.height)
         corners = (record.x, record.y), (record.x + width, record.y), (record.x, record.y + height)
-        origin, *ends = (self._mapping.device_point(*corner) for corner in corners)
-        return tuple(_round(float32(math.dist(origin, end))) for end in ends)
+        try:
+            origin, *ends = (self._mapping.device_point(*corner) for corner in corners)
+        except (ArithmeticError, ValueError):
+            return None
+        return tuple(_round(single(math.dist(origin, end))) for end in ends)
 
     def _draw_dib(self, index, record, dib, source):
         """Every transfer with a source is a StretchDIBits, after GDI+ has scaled the bitmap itself."""
@@ -452,9 +460,10 @@ class GdiRecords(Playback):
         if 0 in size:
             return
         extent = self._device_extent(record)
-        x, width = _clamp(x, width, dib.width)
-        y, height = _clamp(y, height, rows)
-        if size != extent and min(size) > 1 and 0 < extent[0] * extent[1] <= MAX_SCALED_PIXELS:
+        if extent is not None:
+            x, width = _clamp(x, width, dib.width)
+            y, height = _clamp(y, height, rows)
+        if extent not in (None, size) and min(size) > 1 and 0 < extent[0] * extent[1] <= MAX_SCALED_PIXELS:
             message = "GDI+ scales this bitmap itself, which is not yet supported"
             self.omissions.omit(index, kind, message)
             return

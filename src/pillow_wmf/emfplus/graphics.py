@@ -6,7 +6,7 @@ from PIL import Image, ImageChops
 
 from ..bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from ..geometry import DEFAULT_MAX_GEOMETRY_POINTS
-from ..limits import DEFAULT_LIMITS
+from ..limits import DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
 from ..numeric import float32 as f
 from ..raster import RasterContext
 from ..surface import Surface
@@ -16,6 +16,7 @@ from ..world import Transform
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
 # still has this colour for one that GDI has not drawn.
 UNTOUCHED = (0x0D, 0x0B, 0x0C)
+MAX_COORDINATE = 2.0**30
 
 
 def raster_ceiling(value: float) -> int:
@@ -38,6 +39,7 @@ class Graphics:
         fonts: FontCollection | None = None,
         max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
         max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
+        max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
         max_objects: int = DEFAULT_LIMITS.max_objects,
         max_saved_states: int = DEFAULT_LIMITS.max_saved_states,
     ):
@@ -46,6 +48,7 @@ class Graphics:
         self._options = {
             "max_bitmap_pixels": max_bitmap_pixels,
             "max_geometry_points": max_geometry_points,
+            "max_painted_pixels": max_painted_pixels,
             "max_objects": max_objects,
             "max_saved_states": max_saved_states,
         }
@@ -76,16 +79,25 @@ class Graphics:
     def fill_rectangles(self, rectangles, color: tuple[int, int, int], transform: Transform, clip) -> None:
         """Fill (x, y, width, height) rectangles with an opaque colour, without anti-aliasing.
 
-        ``transform`` must not rotate, and ``clip`` is in device pixels.
+        ``transform`` must not turn or mirror, and ``clip`` is in device pixels.
         """
+        areas = []
         for rectangle in rectangles:
-            edges = []
-            for axis in range(2):
-                near, size = f(rectangle[axis]), f(rectangle[axis + 2])
-                scale, offset = transform[3 * axis], transform[4 + axis]
-                ends = sorted(f(f(scale * value) + offset) for value in (near, f(near + size)))
-                low, high = map(raster_ceiling, ends)
-                edges.append((max(low, clip[axis]), min(high, clip[axis + 2])) if size > 0 else (0, 0))
-            (left, right), (top, bottom) = edges
+            near = rectangle[:2]
+            far = [f(start + size) for start, size in zip(near, rectangle[2:], strict=True)]
+            if near[0] <= far[0] and near[1] <= far[1]:  # Neither negative nor not a number.
+                areas.append(
+                    [f(f(transform[3 * (i % 2)] * v) + transform[4 + i % 2]) for i, v in enumerate((*near, *far))]
+                )
+        if not areas:
+            return
+        for axis in range(2):
+            low, high = min(area[axis] for area in areas), max(area[axis + 2] for area in areas)
+            if not (abs(low) <= MAX_COORDINATE and high - low <= MAX_COORDINATE):
+                return  # One rectangle far away stops the whole record.
+        for area in areas:
+            left, top, right, bottom = map(raster_ceiling, area)
+            left, top = max(left, clip[0]), max(top, clip[1])
+            right, bottom = min(right, clip[2]), min(bottom, clip[3])
             if left < right and top < bottom:
                 self.image.paste(color, (left, top, right, bottom))
