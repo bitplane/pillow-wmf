@@ -474,7 +474,7 @@ the codec and reference columns against the code and fixtures.
 | `SETPIXELV` | typed | full | yes |  |
 | `SETMAPPERFLAGS` | typed | full | yes | Font mapping; text is font-limited. |
 | `SETMAPMODE` | typed | full | yes | Physical extents from the header millimetres. |
-| `SETBKMODE` | typed | full | yes | Values other than OPAQUE are transparent; hatched `PatBlt` always paints its background. |
+| `SETBKMODE` | typed | full | yes | Values other than OPAQUE are transparent; hatched `PatBlt` always paints its background, and `ExtCreatePen` pens never do. |
 | `SETPOLYFILLMODE` | typed | full | yes | Values other than WINDING fill as ALTERNATE. |
 | `SETROP2` | typed | full | yes | The low byte b selects mix ((b - 1) & 15) + 1, so 0 is R2_WHITE. |
 | `SETSTRETCHBLTMODE` | typed | full | yes | Values outside 1-4 stretch as WHITEONBLACK. |
@@ -707,7 +707,9 @@ walk with it.
 
 `ExtCreatePen` accepts a zero width only for a solid geometric pen, which
 draws like a geometric pen of width one with its caps and joins; a styled
-geometric pen of zero width fails to create.
+geometric pen of zero width fails to create. The background mode does not
+affect these pens: only the gaps in the style of a `CreatePen` pen get the
+background colour.
 
 - Each figure is walked line by line. A Bézier is flattened as it is walked:
   its first piece takes the start tangent and its last piece the end tangent
