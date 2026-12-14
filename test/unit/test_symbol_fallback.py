@@ -159,7 +159,7 @@ def test_supplied_face_named_symbol_without_symbol_cmap_keeps_its_own_charset(tm
         assert fonts.decode(request, face, b"a\x80") == "a\u20ac"
 
 
-@pytest.mark.parametrize("data", (bytes(range(256)), b"\x7f\xff", b"A\x01B", b"A\tB"))
+@pytest.mark.parametrize("data", (bytes(range(32, 256)) + bytes(range(32)), b"\x7f\xff", b"A\x01B", b"A\tB"))
 @pytest.mark.parametrize("family", (b"Symbol", b"Wingdings"))
 @pytest.mark.parametrize("advances", (False, True))
 def test_every_symbol_byte_draws_through_playback(data, family, advances):
@@ -170,7 +170,7 @@ def test_every_symbol_byte_draws_through_playback(data, family, advances):
         assert len(set(render(recorder.to_bytes(), (64, 32), fonts=fonts).get_flattened_data())) > 1
 
 
-def test_control_codes_form_their_own_run_on_a_symbol_face():
+def test_control_codes_draw_nothing_on_a_symbol_face():
     face = FontFace.from_path(Path(__file__).resolve().parents[1] / "fonts/symbols.ttf")
     fonts = FontCollection([face])
     request = Font(height=-20, charset=2, face_name=face.family.encode())
@@ -182,5 +182,6 @@ def test_control_codes_form_their_own_run_on_a_symbol_face():
     letter, other, missing = advances(b"AB\x7f")
     assert missing == run.glyph_index(0, 10000).advance
     assert advances(b"A\t\nB") == [letter, 0, 0, other]
-    # One control code without a glyph makes the whole control run draw.
-    assert advances(b"A\t\x01B") == [letter, missing, missing, other]
+    # Other control codes without a glyph leave one em blank.
+    assert advances(b"A\t\x01B") == [letter, 0, 20, other]
+    assert not any(run.shape(fonts.decode(request, face, b"\x01"), 10000)[0].pixels)

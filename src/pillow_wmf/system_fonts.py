@@ -371,11 +371,11 @@ class SystemFontCollection(FontCollection):
         installed = next((entry for entry in self.inventory if entry.family.casefold() == name), None)
         symbol = name in {"wingdings", "symbol", "webdings"} or installed is not None and installed.symbol
         if self._undefined(charset):
-            if name == "symbol" or symbol and keeps_family(request.pitch_and_family, 2):
+            if name == "symbol" or symbol and keeps_family(request.pitch_and_family, 0x12 if name == "webdings" else 2):
                 return replace(request, charset=2)
             if installed is not None and not symbol:
                 family = {"mono": 0x31, "serif": 0x12}.get(installed.category, 0x22)
-                if keeps_family(request.pitch_and_family, family):
+                if keeps_family(request.pitch_and_family, family, first=name == "arial"):
                     return replace(request, charset=1)
             return replace(request, face_name=b"", charset=1)
         if charset not in (1, 2, 254) and name in {"wingdings", "webdings"}:

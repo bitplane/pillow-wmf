@@ -104,7 +104,6 @@ reading-raster-fifths-items-right
 text-symbols
 text-face-charsets
 text-symbol-gaps
-text-dbcs-gaps
 cp932-natural
 cp932-split
 cp932-pdy

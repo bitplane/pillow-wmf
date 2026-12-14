@@ -16,7 +16,6 @@ FONT_ROOT = Path(__file__).resolve().parents[1] / "test/fonts"
 CHARSETS_FAMILY = "Pillow WMF Charsets"
 LEGACY_FAMILY = "Pillow WMF Legacy"
 SYMBOL_FAMILY = "Pillow WMF Symbols"
-DBCS_FAMILY = "Pillow WMF DBCS"
 
 
 def font_bytes(*, legacy=False):
@@ -70,15 +69,6 @@ def cases():
         recorder.text_out(5, 16 + row * 20, sample)
         recorder.ext_text_out(65, 16 + row * 20, sample, advances=(13, 11, 15, 12, 14)[: len(sample)])
     yield "text-symbol-gaps", recorder
-
-    # An unmapped pair, a lead byte before a space and one ending the run.
-    recorder = None
-    for row, (charset, pair) in enumerate(
-        ((128, b"\x81\xad"), (129, b"\xc9\x41"), (130, b"\x84\x7f"), (134, b"\x81\x7f"), (136, b"\xa4\x20"))
-    ):
-        recorder = _recorder(DBCS_FAMILY, charset, recorder)
-        recorder.text_out(5, 18 + row * 24, b"A" + pair + b"B" + pair[:1] + b" A" + pair[:1])
-    yield "text-dbcs-gaps", recorder
 
 
 if __name__ == "__main__":

@@ -54,13 +54,14 @@ def symbol_substitute(pitch_and_family):
     return "Symbol" if hint == 0x10 else NATIVE_SUBSTITUTES[2]
 
 
-def keeps_family(requested, installed):
+def keeps_family(requested, installed, *, first=False):
     """Whether an installed face keeps a request in a charset Windows does not define.
 
     Both arguments are pitch and family bytes. No face has such a charset, so
     the mapper's last pass weighs every installed face: the named face against
     the hinted family's default, which its name costs 9000. The mapper counts
-    a missing family hint as Swiss, unless the face itself has no family.
+    a missing family hint as Swiss, unless the face itself has no family. A tie
+    goes to the face listed ``first``, as Arial is.
     """
 
     def cost(pitch, family):
@@ -74,7 +75,8 @@ def keeps_family(requested, installed):
 
     # Arial, Times New Roman and Courier New.
     defaults = ((2, 0x20), (2, 0x10), (1, 0x30))
-    return cost(installed & 3, installed & 0x70) < min(9000 + cost(*default) for default in defaults)
+    named, default = cost(installed & 3, installed & 0x70), min(9000 + cost(*default) for default in defaults)
+    return named < default or (first and named == default)
 
 
 @dataclass(frozen=True)
@@ -540,18 +542,20 @@ class FontRun:
         return tuple(glyphs)
 
     def _symbol_glyphs(self, characters, max_pixels):
-        """Shape a symbol face's run: its control codes form runs of their own, blank unless one needs a glyph."""
-        glyphs = []
-        for control, group in groupby(characters, key=lambda c: ord(c) < 0x20 or 0xF000 <= ord(c) < 0xF020):
-            run = "".join(group)
-            blank = [control and chr(ord(c) & 0xFF) in BLANK_CONTROLS for c in run]
-            if not all(empty or self.primary.cmap.get(0xF000 | ord(c)) for c, empty in zip(run, blank, strict=True)):
-                blank = [False] * len(run)
-            glyphs.extend(
-                Glyph((0, 0), (0, 0), b"", 0) if empty else self.primary.glyph(c, max_pixels)
-                for c, empty in zip(run, blank, strict=True)
-            )
-        return tuple(glyphs)
+        """Shape a symbol face's run: separators take no room, and other control codes without a glyph one em."""
+        em = round(self.primary.em_width) or self.primary.font.size.y_ppem
+
+        def glyph(character):
+            code = ord(character) & 0xFF if 0xF000 <= ord(character) < 0xF100 else ord(character)
+            if code >= 0x20:
+                return self.primary.glyph(character, max_pixels)
+            if chr(code) in BLANK_CONTROLS:
+                return Glyph((0, 0), (0, 0), b"", 0)
+            if self.primary.cmap.get(0xF000 | code):
+                return self.primary.glyph(character, max_pixels)
+            return Glyph((0, 0), (0, 0), b"", em)
+
+        return tuple(map(glyph, characters))
 
     def _linked_glyph(self, character, max_pixels, *, replacement=None):
         codepoint = ord(character)

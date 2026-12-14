@@ -11,6 +11,7 @@ from fontTools.ttLib import TTCollection, TTFont
 
 from pillow_wmf import Font, FontCollection, Recorder, SystemFontCollection, UnsupportedOperation, render
 from pillow_wmf.system_fonts import font_paths
+from pillow_wmf.text import keeps_family
 from pillow_wmf.wingdings import FALLBACK_FAMILY
 
 SOURCE = Path(__file__).parents[1] / "fonts/layout.ttf"
@@ -543,3 +544,20 @@ def test_vector_modules_are_discovered_and_drawn(tmp_path, load_script, installe
     # Other precisions keep the vector face.
     for precision in (0, 1, 2, 3, 4, 5, 6, 8, 9):
         assert isinstance(collection.resolve(request(family, out_precision=precision)), VectorFontFace)
+
+
+@pytest.mark.parametrize(
+    ("family", "installed_hint", "kept"),
+    [
+        ("Arial", 0x22, (0, 0x12, 0x22)),  # Arial wins a tie with the Roman default.
+        ("Tahoma", 0x22, (0, 0x22)),
+        ("Times New Roman", 0x12, (0x12,)),
+        ("Consolas", 0x31, (0x31,)),
+        ("Wingdings", 0x02, (0, 0x12, 0x22)),
+        ("Webdings", 0x12, (0x12,)),
+    ],
+)
+def test_undefined_charsets_keep_the_families_windows_keeps(family, installed_hint, kept):
+    # Native selections for charsets 3 and 77 at each pitch-and-family hint.
+    for hint in (0, 0x12, 0x22, 0x31):
+        assert keeps_family(hint, installed_hint, first=family == "Arial") == (hint in kept)

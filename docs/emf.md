@@ -294,9 +294,8 @@ Text records play through the font collection's faces:
   undefined takes Windows' mapping: the same-valued or a private-use
   character, or the page's replacement character. A character without a glyph
   draws glyph 0. A symbol face takes bytes as the codes U+F000-U+F0FF of its
-  symbol cmap. There, control bytes form runs of their own: tab, line feed,
-  carriage return and 0x1C-0x1F draw nothing, unless another control byte in
-  the run lacks a glyph, when each draws glyph 0.
+  symbol cmap. There, tab, line feed, carriage return and 0x1C-0x1F take no
+  room, and any other control byte without a glyph leaves one em blank.
 - The bundled Wingdings draws Unicode outlines. Bytes 0x7F and 0xFF (the
   Windows logo) have none and draw its missing glyph, whose shape and advance
   are not Windows' own.
