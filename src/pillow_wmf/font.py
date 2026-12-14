@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from importlib.resources import files
 from io import BytesIO
-from math import ceil, floor, isqrt
+from math import ceil, floor
 from pathlib import Path
 from threading import Lock, RLock
 
@@ -15,12 +15,13 @@ from fontTools.ttLib import TTFont
 from PIL import Image
 
 from .binary import ResourceLimitError
+from .font_scaler import fix, hypotenuse
 from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
 from .numeric import efloat_sqrt, float32
 from .opentype import script_tags
 from .symbol import WINDOWS_SYMBOL_BYTES
-from .text_math import text_rotation
+from .text_math import glyph_rotation
 
 # freetype-py shares one FT_Library, whose face list is not thread-safe:
 # creating and destroying faces is serialized. Faces are destroyed by the
@@ -59,6 +60,20 @@ class Glyph:
     def cost(self) -> int:
         """Roughly the bytes held for drawing."""
         return len(self.pixels) + 64 * sum(map(len, self.outline or ()))
+
+    def reflected(self, across, down):
+        """The glyph reflected about its origin along either axis."""
+        (width, height), (left, top) = self.size, self.bearing
+        pitch = max(1, width * self.channels)
+        rows = [self.pixels[start : start + pitch] for start in range(0, len(self.pixels), pitch)]
+        if across:
+            left, rows = -left - width, [row[::-1] for row in rows]
+        if down:
+            top, rows = -top - height, rows[::-1]
+        outline = self.outline and tuple(
+            [(-x if across else x, -y if down else y) for x, y in polygon] for polygon in self.outline
+        )
+        return replace(self, bearing=(left, top), pixels=b"".join(rows), outline=outline)
 
 
 GLYPH_CACHE_BYTES = 4 << 20
@@ -207,7 +222,7 @@ class RasterFont:
                 ft.FT_Outline_Transform(byref(slot.outline._FT_Outline), byref(shear))
             ink_bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS)
             if self.escapement:
-                sine, cosine = text_rotation(self.escapement)
+                sine, cosine = glyph_rotation(self.escapement)
                 matrix = ft.Matrix(
                     rounded(cosine * 65536),
                     rounded(-sine * 65536),
@@ -308,12 +323,11 @@ def driver_matrix(matrix, units_per_em) -> tuple[tuple, Fraction, bool]:
     that text squashed flat grows wider in proportion. Glyphs whose em is
     then at most half a pixel wide are blank.
     """
-    a, b, c, d = (_signed_round(Fraction(value) * 65536) for value in matrix)
+    a, b, c, d = (fix(value) for value in matrix)
 
     def em(x, y):
         """The 16.16 pixels per em along a matrix column."""
-        square = x * x + y * y
-        return (isqrt(square - 1) + 1 if square else 0) * units_per_em
+        return hypotenuse(x, y) * units_per_em
 
     height, enlargement = em(b, d), Fraction(1)
     if not height:
@@ -533,7 +547,7 @@ class FontFace:
         """Whether GM_COMPATIBLE drops the requested width and lets it follow the height.
 
         It does where the average character, as wide as the height makes it,
-        rounds to no device pixels, or is over 256 times narrower than requested.
+        rounds to no device pixels, or is 256 times narrower than requested, or more.
         """
         sx, sy = scale
         height = abs(request.height or default_em_height(0, sy))
@@ -571,7 +585,7 @@ class FontFace:
         """The font as filled outlines, at sizes where GDI makes no glyph bitmaps; otherwise None."""
         from .text_transform import TransformedFont, device_box, fills_outlines  # noqa: PLC0415 - as _scan_masks
 
-        sine, cosine = text_rotation(escapement)
+        sine, cosine = glyph_rotation(escapement)
         across, down = Fraction(width) / self.units_per_em, Fraction(size) / self.units_per_em
         matrix = (across, 0, 0, -down)
         if escapement:

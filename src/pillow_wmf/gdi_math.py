@@ -4,7 +4,8 @@ These are mathematical lookup tables, not drawing-specific correction data.
 Angular arithmetic rounds each stage to binary32 before device-coordinate conversion.
 """
 
-from math import atan, floor, pi, sin
+from dataclasses import dataclass
+from math import atan, floor, isfinite, pi, sin
 
 from .numeric import float32
 
@@ -25,6 +26,8 @@ _ATAN = tuple(float32(atan(index / 32) * 180 / pi) for index in range(33))
 _SIN = tuple(float32(sin(index * pi / 64)) for index in range(33))
 ANGLE_STEP = 90 / 32
 _ANGLE_TO_TABLE = float32(1 / ANGLE_STEP)
+# The lookup position is a 32-bit integer.
+_ANGLE_LIMIT = 2**32 * ANGLE_STEP
 # Native endpoint evaluation switches at three degrees, not one table cell.
 # Boundary regressions distinguish 2.9999, 3.0 and 3.0001 degree sweeps.
 SHORT_ANGLE = 3.0
@@ -74,7 +77,12 @@ def _sincos_series(radians: float) -> tuple[float, float]:
 
 
 def sincos_degrees(angle: float, *, accurate=False) -> tuple[float, float]:
-    """Return (sine, cosine), with quadrant signs and FLOAT results."""
+    """Return (sine, cosine), with quadrant signs and FLOAT results.
+
+    An angle too large to look up, or not finite, counts as zero.
+    """
+    if not isfinite(angle) or abs(angle) >= _ANGLE_LIMIT:
+        return 0.0, 1.0
     sine_sign = -1 if angle < 0 else 1
     cosine_sign = 1
     angle = abs(float32(angle))
@@ -105,6 +113,55 @@ def sincos_degrees(angle: float, *, accurate=False) -> tuple[float, float]:
     return sine_sign * float32(sine), cosine_sign * float32(cosine)
 
 
+@dataclass(frozen=True)
+class ArcEnd:
+    """An end of an arc: its angle in degrees, its cosine and sine, and the quadrant it counts in."""
+
+    angle: float
+    normal: tuple[float, float]
+    quadrant: int
+
+    @classmethod
+    def at(cls, angle, *, accurate):
+        sine, cosine = sincos_degrees(angle, accurate=accurate)
+        if abs(angle) > 3600:
+            # Past ten turns the angle is taken back from the sine and cosine.
+            return cls(atan2_degrees(sine, cosine), (cosine, sine), (0, 1, 3, 2)[(cosine < 0) + 2 * (sine < 0)])
+        if sine < 0:
+            quadrant = 3 if cosine >= 0 else 2
+        elif cosine <= 0:
+            quadrant = 1 if sine else 2
+        else:
+            quadrant = 0
+        return cls(angle, (cosine, sine), quadrant)
+
+
+def angle_arc(start: float, sweep: float) -> list[tuple[ArcEnd, ArcEnd, bool]]:
+    """The arcs AngleArc draws for a start angle and a sweep that is not negative, in degrees.
+
+    Each is its two ends and whether it runs through the axes between them;
+    one that does not is a single curve. A sweep of a turn or more draws the
+    remainder, then for each turn, eight at most, the arc from the
+    remainder's end round to the start and the remainder again. The sweep's
+    quadrants count as none where they do not convert to an integer.
+    """
+    start, sweep = float32(start), float32(sweep)
+    count = float32(sweep * float32(1 / 90))
+    quadrants = int(count) if count < 2**32 else 0
+    turns = min(8, (quadrants + 2**31) % 2**32 - 2**31 >> 2)
+    stop = float32(start + sweep)
+    extent = float32(stop - start)
+    accurate = not (float32(extent - SHORT_ANGLE) >= 0 or extent == 0)
+    first, last = ArcEnd.at(start, accurate=accurate), ArcEnd.at(stop, accurate=accurate)
+    if abs(stop) > 3600:
+        quadrants = last.quadrant - first.quadrant & 3 or (3 if last.angle < first.angle else 0)
+    partial = quadrants & 3
+    return [
+        (first, last, bool(partial)),
+        *[(last, first, partial != 3), (first, last, bool(partial))] * max(0, turns),
+    ]
+
+
 def arc_control_normals(first: float, last: float, start, end):
     """Intersect endpoint tangents and blend their FLOAT control normals."""
     start_cos, start_sin = start
@@ -112,7 +169,7 @@ def arc_control_normals(first: float, last: float, start, end):
     forward = float32(start_cos * end_sin)
     backward = float32(end_cos * start_sin)
     determinant = abs(float32(forward - backward))
-    if determinant <= 2**-16:  # Native FP_EPSILON.
+    if not determinant > 2**-16:  # Native FP_EPSILON; also for NaN.
         return start, start, end, end
 
     tangent = (

@@ -1,5 +1,6 @@
 """Construct the exclusive-bound ellipse as a fixed-point device path."""
 
+from dataclasses import astuple
 from fractions import Fraction
 from itertools import pairwise
 from math import floor
@@ -298,7 +299,7 @@ def arc_cubics(
     clockwise=False,
     advanced=False,
     corners=None,
-    angles=None,
+    sweep=None,
 ) -> tuple[tuple[Point, Point, Point, Point], ...]:
     """Cut an exclusive-bound ellipse at two radial directions.
 
@@ -307,8 +308,7 @@ def arc_cubics(
     points required to lie on the ellipse. ``advanced`` takes the
     GM_ADVANCED ellipse from the inclusive 28.4 ``drawing_bounds``, or from
     the transformed box ``corners`` under a rotating or shearing transform.
-    ``angles`` gives the two directions in degrees instead, as AngleArc
-    does; each then lies in the quadrant of its angle's floor.
+    ``sweep`` is one of AngleArc's arcs instead; see ``angle_arc``.
     """
     x0, y0, x1, y1 = drawing_bounds or _ellipse_bounds(left, top, right, bottom, null_pen=null_pen)
     if advanced and corners is None:
@@ -333,23 +333,25 @@ def arc_cubics(
         quadrant = (0, 1, 3, 2)[(x < 0) + 2 * (y < 0)]
         return atan2_degrees(y, x), quadrant
 
-    if angles is None and not (radial_rx and radial_ry):
+    if sweep is not None:
+        first, last, through = sweep
+        (first, first_normal, first_quadrant), (last, last_normal, last_quadrant) = astuple(first), astuple(last)
+    elif not (radial_rx and radial_ry):
         # A radial box without width or height cuts nowhere: the arc is the
         # whole degenerate ellipse, from and back to its zero-angle point.
         (first, first_quadrant), (last, last_quadrant) = (float32(0), 0), (float32(0), 0)
-    elif angles is None:
-        (first, first_quadrant), (last, last_quadrant) = angle(start), angle(end)
     else:
-        first, last = (float32(value % 360) for value in angles)
-        first_quadrant, last_quadrant = int(first // 90) % 4, int(last // 90) % 4
-    # Choose endpoint precision before unwrapping. Nearly coincident angles
-    # that compare equal request a full sweep, not the short-angle mode.
-    accurate = 0 < abs(float32(last - first)) < SHORT_ANGLE
-    first_normal = tuple(reversed(sincos_degrees(first, accurate=accurate)))
-    last_normal = tuple(reversed(sincos_degrees(last, accurate=accurate)))
+        (first, first_quadrant), (last, last_quadrant) = angle(start), angle(end)
+    if sweep is None:
+        # Choose endpoint precision before unwrapping. Nearly coincident angles
+        # that compare equal request a full sweep, not the short-angle mode.
+        accurate = 0 < abs(float32(last - first)) < SHORT_ANGLE
+        first_normal = tuple(reversed(sincos_degrees(first, accurate=accurate)))
+        last_normal = tuple(reversed(sincos_degrees(last, accurate=accurate)))
+        through = first_quadrant != last_quadrant or last <= first
     axis_normals = ((1, 0), (0, 1), (-1, 0), (0, -1))
     boundaries = [first]
-    if first_quadrant != last_quadrant or last <= first:
+    if through:
         quadrant = (first_quadrant + 1) % 4
         boundaries.append(quadrant * 90)
         while quadrant != last_quadrant:
@@ -412,7 +414,7 @@ def arc_figure(
     clockwise=False,
     advanced=False,
     corners=None,
-    angles=None,
+    sweep=None,
 ) -> DevicePath:
     """Retain one arc figure, optionally closed directly or through its centre."""
     curves = arc_cubics(
@@ -428,7 +430,7 @@ def arc_figure(
         clockwise=clockwise,
         advanced=advanced,
         corners=corners,
-        angles=angles,
+        sweep=sweep,
     )
     if closure == "open":
         return DevicePath(curves, closed=start == end)
@@ -457,15 +459,15 @@ def advanced_arc(
     direction=1,
     closure="open",
     null_pen=False,
-    angles=None,
+    sweep=None,
     inside_frame=0,
     radial_box=None,
 ):
     """A GM_ADVANCED arc figure in world orientation, from a logical box.
 
     A clockwise arc is the y-mirror image of a counterclockwise one, as a
-    mirroring transform gives. ``angles`` gives the arc's directions in
-    degrees in place of the radial points. ``inside_frame`` is the width of
+    mirroring transform gives. ``sweep`` gives one of AngleArc's arcs, as the
+    image has it, in place of the radial points. ``inside_frame`` is the width of
     a wide inside-frame pen, which insets the box at its corners; a box
     narrower than the pen gives None, as the native call then does nothing.
     ``radial_box`` normalizes the radials when it differs from the drawn box.
@@ -484,8 +486,8 @@ def advanced_arc(
         # The mirror image swaps the box's top and bottom corners.
         lt, rt, lb, rb = lb, rb, lt, rt
         mirror = radial_top + radial_bottom
-        start, end = (start[0], mirror - start[1]), (end[0], mirror - end[1])
-        angles = angles and tuple(-value for value in angles)
+        if sweep is None:
+            start, end = (start[0], mirror - start[1]), (end[0], mirror - end[1])
     corners = (lt, rt, rb, lb) if mapping.rotated else None
     (x0, y0), (x1, y1) = lt, rb
     xs, ys = (lt[0], rt[0], rb[0], lb[0]), (lt[1], rt[1], rb[1], lb[1])
@@ -502,5 +504,5 @@ def advanced_arc(
         radial_bounds=(radial_left, radial_top, radial_right, radial_bottom),
         advanced=True,
         corners=corners,
-        angles=angles,
+        sweep=sweep,
     )

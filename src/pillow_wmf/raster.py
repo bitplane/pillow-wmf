@@ -73,6 +73,7 @@ from .ellipse import (
 from .execution import CREATED_KINDS, ExecutionContext
 from .font import default_em_height, driver_matrix
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
+from .gdi_math import angle_arc
 from .geometry import (
     DEFAULT_MAX_GEOMETRY_POINTS,
     DevicePath,
@@ -96,12 +97,12 @@ from .raster_state import DrawingState
 from .raster_state import Pen as Pen
 from .raster_state import SavedDC as SavedDC
 from .raster_state import TextState as TextState
-from .stroke import frame_footprint
+from .stroke import frame_footprint, wrapped_frame
 from .surface import Surface
 from .text import DEFAULT_FONT, STOCK_FONTS, FontCollection, StockFont
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags
 from .text_layout import TextLayout, layout_text
-from .text_math import text_rotation
+from .text_math import glyph_rotation, text_rotation
 from .text_transform import (
     TransformedFont,
     baseline_vector,
@@ -161,6 +162,18 @@ class ParallelogramTransfer:
 
 # A preparation for a call that fails natively without effect.
 NATIVE_FAILURE = object()
+
+
+# A region's coordinates are 27-bit, and GDI stores one made from a path in
+# less than 2 GB: 24 bytes a row for a single convex outline, at least 32 for others.
+REGION_LIMIT = 1 << 27
+
+
+def _too_tall(contours) -> bool:
+    """Whether GDI fails to make a region of 28.4 ``contours``, each taken to be convex."""
+    ys = [y for contour in contours for _, y in contour]
+    rows = (max(ys) - min(ys) + 15) >> 4 if ys else 0
+    return rows * (24 if len(contours) == 1 else 32) >= 2**31 - 32
 
 
 def _round_half_away(value) -> int:
@@ -479,8 +492,17 @@ class RasterContext(ExecutionContext[DrawingState]):
         x, y = self._point(x, y)
         return _int32(x * 16), _int32(y * 16)
 
-    def _mapped_path(self, points) -> Polygon:
-        points = self.mapping.fixed_points(points)
+    def _mapped_path(self, points, *, polyline=False) -> Polygon:
+        mapped = self.mapping.fixed_points
+        if polyline and not self._state.recording_path:
+            pen = self._painter().realized_pen
+            if pen.cosmetic and not (self._state.pen.style in range(1, 5) or self._state.pen.pattern):
+                # Solid cosmetic polylines have a call of their own, which
+                # leaves each coordinate it cannot convert at zero.
+                def mapped(points):
+                    return [self.mapping.fixed_point(*point) for point in points]
+
+        points = mapped(points)
         if self.mapping.graphics_mode != GM_ADVANCED:
             points = [(x + 8 & ~15, y + 8 & ~15) for x, y in points]
         return [(_int32(x), _int32(y)) for x, y in points]
@@ -605,7 +627,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_set_arc_direction(self, call, prepared, result):
         self._state.arc_direction = call.kwargs["direction"]
 
-    def _advanced_arc(self, box, start, end, closure="open", angles=None, *, inside_frame=False):
+    def _advanced_arc(self, box, start, end, closure="open", *, inside_frame=False):
         """A GM_ADVANCED arc figure in world orientation; see ``advanced_arc``.
 
         With ``inside_frame``, a wide inside-frame pen insets the box, and a
@@ -622,7 +644,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             direction=self._state.arc_direction,
             closure=closure,
             null_pen=self._state.pen.style == PS_NULL,
-            angles=angles,
             inside_frame=width,
         )
 
@@ -701,7 +722,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         )
 
     def _prepare_angle_arc(self, a):
-        if a["radius"] < 0 or not (math.isfinite(a["start"]) and math.isfinite(a["sweep"])):
+        if a["radius"] < 0:
             return NATIVE_FAILURE  # A radius past 2^31 fails natively.
 
     def _apply_angle_arc(self, call, prepared, result):
@@ -709,57 +730,29 @@ class RasterContext(ExecutionContext[DrawingState]):
             return
         a = call.kwargs
         x, y, radius = a["x"], a["y"], a["radius"]
-        box = (x - radius, y - radius, x + radius, y + radius)
-
-        def point(angle, centre=(x, y), radii=(radius, radius)):
-            # Angles reduce to one turn first, as native trigonometry does.
-            angle = math.radians(angle % 360)
-            return (centre[0] + radii[0] * math.cos(angle), centre[1] - radii[1] * math.sin(angle))
-
-        if self.mapping.graphics_mode == GM_COMPATIBLE:
+        mapping, box = self.mapping, (x - radius, y - radius, x + radius, y + radius)
+        if mapping.graphics_mode == GM_COMPATIBLE:
             # GM_COMPATIBLE maps the circle's box to whole device pixels and
             # builds the arc in device space, about that box's centre.
-            (x0, y0), (x1, y1) = self.mapping.point(x - radius, y - radius), self.mapping.point(x + radius, y + radius)
-            centre, radii = (Fraction(x0 + x1, 2), Fraction(y0 + y1, 2)), (Fraction(x1 - x0, 2), Fraction(y1 - y0, 2))
-
-            def figure(start, end, angles):
-                return advanced_arc(
-                    DEVICE_MAPPING,
-                    (x0, y0, x1, y1),
-                    point(start, centre, radii),
-                    point(end, centre, radii),
-                    direction=self._state.arc_direction,
-                    null_pen=self._state.pen.style == PS_NULL,
-                    angles=angles,
-                )
-        else:
-
-            def figure(start, end, angles):
-                return self._advanced_arc(box, point(start), point(end), angles=angles)
-
-        def arc(start, sweep):
-            """Bezier pieces of one arc; a zero sweep is one zero-length piece."""
-            commands = figure(start, start + sweep, (start, start + sweep)).commands
-            return ((commands[0][0],) * 4,) if not sweep else commands
-
-        # A sweep of a turn or more draws the remainder, then each turn as the
-        # arc from the remainder's end round to the start and the remainder again.
-        start, sweep = a["start"], a["sweep"]
-        # No more than eight turns are drawn, and none when GDI cannot convert
-        # the sweep to a count of quadrants.
-        quadrants = abs(sweep) / 90
-        turns = min(8, int(abs(sweep) // 360)) if quadrants < CONVERSION_LIMIT else 0
-        remainder = math.fmod(sweep, 360)
-        direction = self._state.arc_direction
-        # AngleArc sweeps counterclockwise for positive angles, whatever the arc direction.
-        self._state.arc_direction = 2 if sweep < 0 else 1
-        try:
-            commands = arc(start, remainder if turns else sweep)
-            for _ in range(turns):
-                commands += arc(start + remainder, math.copysign(360, sweep) - remainder) + arc(start, remainder)
-        finally:
-            self._state.arc_direction = direction
-        self._stroke_from_position(DevicePath(tuple(commands)), point(start + sweep))
+            mapping, box = DEVICE_MAPPING, (*mapping.point(*box[:2]), *mapping.point(*box[2:]))
+        # AngleArc sweeps counterclockwise for positive angles, whatever the
+        # arc direction; a negative sweep is the mirror image of its opposite.
+        mirror = -1 if a["sweep"] < 0 else 1
+        arcs = angle_arc(mirror * a["start"], mirror * a["sweep"])
+        commands = ()
+        for sweep in arcs:
+            commands += advanced_arc(
+                mapping,
+                box,
+                None,
+                None,
+                direction=2 if mirror < 0 else 1,
+                null_pen=self._state.pen.style == PS_NULL,
+                sweep=sweep,
+            ).commands
+        cosine, sine = arcs[0][1].normal
+        end = x + radius * cosine, y - mirror * radius * sine
+        self._stroke_from_position(DevicePath(commands), end)
 
     def _prepare_set_miter_limit(self, a):
         if not a["limit"] >= 1:
@@ -1177,7 +1170,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_polyline(self, call, prepared, result):
         a = call.kwargs
         if not self._fast_polylines((a["points"],)):
-            self._stroke_path(DevicePath.polyline(self._mapped_path(a["points"])))
+            self._stroke_path(DevicePath.polyline(self._mapped_path(a["points"], polyline=True)))
 
     def _fast_polylines(self, polylines) -> bool:
         """Cosmetic polylines through a unit transform, as GDI's integer fast path draws them.
@@ -1257,7 +1250,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             return
         for polyline in call.kwargs["polylines"]:
             if len(polyline) > 1:
-                self._stroke_path(DevicePath.polyline(self._mapped_path(polyline)))
+                self._stroke_path(DevicePath.polyline(self._mapped_path(polyline, polyline=True)))
 
     def _prepare_poly_draw(self, a):
         points, types = a["points"], a["types"]
@@ -1353,7 +1346,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if self.mapping.rotated:
             x, y = a["x"], a["y"]
             points = ((x, y), (x + a["width"], y), (x, y + a["height"]))
-            return tuple(self.mapping.fixed_point(*point) for point in points)
+            return tuple(self.mapping.fixed_points(points))
         return None
 
     def _prepare_bit_blt(self, a):
@@ -1520,44 +1513,31 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _apply_gradient_fill(self, call, prepared, result):
         a = call.kwargs
-        vertices = tuple((*self._point(x, y), red, green, blue) for x, y, red, green, blue, _ in a["vertices"])
         painter = self._painter()
-        if a["mode"] == 2 and not self.mapping.rotated:
-            clip = self._state.clip.within((0, 0, self.surface.width, self.surface.height)).rectangles()
-            clip = list(clip)
-            if clip:
-                bounds = (
-                    min(r[0] for r in clip),
-                    min(r[1] for r in clip),
-                    max(r[2] for r in clip),
-                    max(r[3] for r in clip),
-                )
-                for corners in mesh_triangles(vertices, a["meshes"], bounds):
-                    painter.gradient_triangle(corners)
+        vertices, meshes = list(a["vertices"]), a["meshes"]
+        if a["mode"] != 2 and self.mapping.rotated:
+            # A rotated rectangle is shaded as two triangles that meet along
+            # the corners it does not name, coloured as the edges they lie on.
+            triangles = []
+            for first, second in meshes:
+                (x0, y0, *start), (x1, y1, *end) = vertices[first], vertices[second]
+                corners = ((x1, y0), (x0, y1)), (start, end) if a["mode"] == 1 else (end, start)
+                shared = len(vertices), len(vertices) + 1
+                vertices += [(*point, *colour) for point, colour in zip(*corners, strict=True)]
+                triangles += [(first, *shared), (second, *shared)]
+            meshes = triangles
+        elif a["mode"] != 2:
+            corners = [(*self._point(x, y), red, green, blue) for x, y, red, green, blue, _ in vertices]
+            for first, second in meshes:
+                painter.gradient_rectangle((corners[first], corners[second]), vertical=a["mode"] == 1)
             return
-        for mesh in a["meshes"]:
-            corners = tuple(vertices[index] for index in mesh)
-            if self.mapping.rotated and a["mode"] != 2:
-                # A rotated rectangle is shaded as two triangles between its
-                # pixel-rounded corners, coloured by the edge each lies on.
-                first, second = (a["vertices"][index] for index in mesh)
-                axis = a["mode"]
-                if first[axis] > second[axis]:
-                    first, second = second, first
-                (left, right), (top, bottom) = sorted((first[0], second[0])), sorted((first[1], second[1]))
-                ends = (first[2:5], second[2:5])
-
-                def corner(x, y, ends=ends, axis=axis, near=(left, top)):
-                    return (*self.mapping.device_point(x, y), *ends[(x, y)[axis] != near[axis]])
-
-                top_left, top_right = corner(left, top), corner(right, top)
-                bottom_right, bottom_left = corner(right, bottom), corner(left, bottom)
-                painter.gradient_triangle((top_left, top_right, bottom_right))
-                painter.gradient_triangle((top_left, bottom_right, bottom_left))
-            elif a["mode"] == 2:
+        vertices = tuple((*self._point(x, y), red, green, blue) for x, y, red, green, blue, _ in vertices)
+        clip = list(self._state.clip.within((0, 0, self.surface.width, self.surface.height)).rectangles())
+        if clip:
+            lefts, tops, rights, bottoms = zip(*clip, strict=True)
+            bounds = min(lefts), min(tops), max(rights), max(bottoms)
+            for corners in mesh_triangles(vertices, meshes, bounds):
                 painter.gradient_triangle(corners)
-            else:
-                painter.gradient_rectangle(corners, vertical=a["mode"] == 1)
 
     def _prepare_plg_blt(self, a):
         corners = tuple(self.mapping.fixed_points(a["points"]))
@@ -1632,9 +1612,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         """A rotating or shearing transform maps a destination rectangle to a
         parallelogram; see ``RasterPainter.transform_blt``."""
         x, y = a["x"], a["y"]
-        corners = tuple(
-            self.mapping.fixed_point(*point) for point in ((x, y), (x + a["width"], y), (x, y + a["height"]))
-        )
+        corners = tuple(self.mapping.fixed_points(((x, y), (x + a["width"], y), (x, y + a["height"]))))
         if a["source"] is None:
             # Without a source the brush fills the parallelogram.
             return ParallelogramTransfer(None, corners, (0, 0, 0, 0), rop=a["rop"])
@@ -1853,6 +1831,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         name = call.name
         a = call.kwargs
         if self.mapping.rotated:
+            if any(not -REGION_LIMIT <= a[edge] < REGION_LIMIT for edge in ("left", "top", "right", "bottom")):
+                return  # The call fails.
             # Under rotation the clip rectangle becomes a filled parallelogram:
             # IntersectClipRect rounds its corners to device pixels first,
             # ExcludeClipRect keeps them in 28.4.
@@ -1868,6 +1848,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 polygon = [self.mapping.fixed_point(*point) for point in corners]
             bounds = (0, 0, self.surface.width, self.surface.height)
             mode = 1 if name == "intersect_clip_rect" else 4
+            if _too_tall((polygon,)):
+                return
             mask = self._polygon_mask((polygon,), margin=CLIP_MARGIN)
             self._state.clip = self._state.clip.combine(mask, mode, bounds)
             return
@@ -1906,6 +1888,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             # The region's outline is transformed and filled as a polygon.
             loops = region_outlines(region.rectangles())
             contours = tuple([self.mapping.fixed_point(*point) for point in loop] for loop in loops)
+            if _too_tall(contours):
+                return
             mask = self._polygon_mask(contours)
             if name == "frame_region":
                 mask = self._rotated_frame(contours, mask, abs(a["width"]), abs(a["height"]))
@@ -1918,6 +1902,10 @@ class RasterContext(ExecutionContext[DrawingState]):
                     painter.fill_box(left, top, right, bottom, brush)
             return
         if region is not None:
+            edges = (region.bands[0][0], region.bands[-1][1]) if region.bands else ()
+            unmapped = self.mapping.linear_scale == (1, 1) and self.mapping.fixed_point(0, 0) == (0, 0)
+            if not unmapped and _too_tall(([self.mapping.fixed_point(0, y) for y in edges],)):
+                return  # An unmapped region is drawn as it is, without a path.
             if name == "frame_region":
                 region = region.frame(
                     *frame_footprint(
@@ -1946,6 +1934,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         the frame sizes in logical units. Its winding fill is intersected with
         the region.
         """
+        width, height = wrapped_frame(width, height)
         if width < 1 or height < 1:
             return RegionMask()
         m11, m12, m21, m22, dx, dy = self.mapping.device_world
@@ -2256,6 +2245,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             return TextLayout(), None  # GDI fails paired output without its advances.
         request = self._current_font()
         face = self._plain_face or self.fonts.resolve(request)
+        if self._ignores_width(request, face):
+            request = replace(request, width=0)
         if not self._font_realizes(request, face):
             return TextLayout(), None  # Not even the opaque rectangle is drawn.
         # Quarter turns of a raster run, zero for a reflected compatible page;
@@ -2615,13 +2606,15 @@ class RasterContext(ExecutionContext[DrawingState]):
             aspect=self._font_aspect(),
             compatible=compatible,
         )
+        signs = (1, 1) if isinstance(face, BitmapFontFace) else self._font_signs()
+        flipped = signs != (1, 1)
         lay = partial(
             layout_text,
             font,
             x=origin[0],
             y=origin[1],
             alignment=alignment,
-            opaque=self._state.background_mode == OPAQUE,
+            opaque=self._state.background_mode == OPAQUE or flipped,
             max_pixels=self.max_bitmap_pixels,
             scale=abs(sx),
             extra=self._character_extra(advances),
@@ -2658,6 +2651,21 @@ class RasterContext(ExecutionContext[DrawingState]):
         if turns == 0:
             # A reflected page draws raster text upright, but its cell as a turned run's.
             layout = transformed_run(layout, font.primary.bold, 0, *origin)
+        if flipped:
+            # Each glyph reflects about its origin, but the run keeps its
+            # direction, and only what lies within its cells shows.
+            glyphs = []
+            for left, top, glyph in layout.glyphs:
+                reflection = glyph.reflected(*(sign < 0 for sign in signs))
+                pen = left - glyph.bearing[0], top - glyph.bearing[1]
+                glyphs.append((pen[0] + reflection.bearing[0], pen[1] + reflection.bearing[1], reflection))
+            xs, ys = zip(*layout.background, strict=True)
+            layout = replace(
+                layout,
+                glyphs=tuple(glyphs),
+                background=layout.background if self._state.background_mode == OPAQUE else None,
+                clip=(math.floor(min(xs)), math.floor(min(ys)), math.ceil(max(xs)), math.ceil(max(ys))),
+            )
         return layout
 
     def _oriented_vector_text(
@@ -3227,6 +3235,13 @@ class RasterContext(ExecutionContext[DrawingState]):
         """The selected font; a collection's configured default, or System, stands in for none."""
         return self._state.text_state.font or self.fonts.default_font or DEFAULT_FONT
 
+    def _ignores_width(self, request, face) -> bool:
+        """Whether text in an outline font drops its requested width; see ``FontFace.ignores_width``."""
+        if not request.width or isinstance(face, BitmapFontFace) or not self._compatible_text():
+            return False
+        scales = self._font_xform if self._font_xform and all(self._font_xform) else self.mapping.linear_scale
+        return all(map(math.isfinite, scales)) and face.ignores_width(request, scales)
+
     def _font_realizes(self, request, face) -> bool:
         """Whether GDI can realize the font through the current transform; see ``realizes``.
 
@@ -3346,8 +3361,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             # The default height is a 16 pixel em on the device's y axis,
             # rounded to whole logical units.
             em_height = default_em_height(m21, m22)
-        compatible = self._font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED
-        if request.width and not (compatible and face.ignores_width(request, self.mapping.linear_scale)):
+        if request.width and not self._ignores_width(request, face):
             em_width = Fraction(abs(request.width) * upem, face.average_width)
         else:
             em_width = em_height * self._font_aspect()
@@ -3370,14 +3384,16 @@ class RasterContext(ExecutionContext[DrawingState]):
             # other way, which its escapement already allows for.
             m11, m22 = abs(m11), abs(m22)
         em_height, em_width = self._logical_em(request, face)
+        signs = self._font_signs()
+        em_width, em_height = em_width * signs[0], em_height * signs[1]
 
-        def notional_matrix(angle):
+        def notional_matrix(angle, rotation=glyph_rotation):
             if compatible:
                 # A compatible-mode font rotates by its escapement in device
                 # space, after the world transform scales it.
                 # The device angle is the requested one, mirrored or not.
                 mirrored = m11 * m22 - m12 * m21 < 0
-                sine, cosine = (Fraction(value) for value in text_rotation(-angle if mirrored else angle))
+                sine, cosine = (Fraction(value) for value in rotation(-angle if mirrored else angle))
                 t11, t12 = m11 * em_width / upem, -m21 * em_height / upem
                 t21, t22 = m12 * em_width / upem, -m22 * em_height / upem
                 return (
@@ -3387,7 +3403,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                     cosine * t22 - sine * t12,
                 )
             # Notional (u, v), y up, to logical (x, y), y down, rotated by the angle.
-            sine, cosine = text_rotation(angle)
+            sine, cosine = rotation(angle)
             l11, l12 = em_width / upem * Fraction(cosine), -em_height / upem * Fraction(sine)
             l21, l22 = -em_width / upem * Fraction(sine), -em_height / upem * Fraction(cosine)
             return (
@@ -3405,7 +3421,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             request = replace(request, escapement=-request.escapement)
         orientation = request.escapement if compatible else request.orientation
         matrix = notional_matrix(orientation)
-        advance_matrix = notional_matrix(request.escapement) if orientation != request.escapement else None
+        advance_matrix = (
+            notional_matrix(request.escapement, text_rotation) if orientation != request.escapement else None
+        )
         matrix, enlargement, blank = driver_matrix(matrix, upem)
         if advance_matrix and enlargement != 1:
             advance_matrix = tuple(value * enlargement for value in advance_matrix)
@@ -3477,7 +3495,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         extent_em = (
             Fraction(_round_half_away(Fraction(device_em) * 16), 16) * Fraction(logical_length)
             if device_em and determinant
-            else em_width
+            else abs(em_width)
         )
         if not advances and rotating and advance_matrix is None:
             # Rotated or sheared glyphs take their logical extents: the 28.4
@@ -3656,6 +3674,12 @@ class RasterContext(ExecutionContext[DrawingState]):
         if not x_scale or not y_scale:
             return 1
         return Fraction(abs(y_scale)) / Fraction(abs(x_scale))
+
+    def _font_signs(self):
+        """The signs of a metafile text record's font transform, which reflect its glyphs."""
+        if self._font_xform is None or not all(self._font_xform):
+            return 1, 1
+        return tuple(-1 if scale < 0 else 1 for scale in self._font_xform)
 
     def _apply_set_font_xform(self, call, prepared, result):
         # A DC field, not saved by SaveDC: playback sets and clears it per record.

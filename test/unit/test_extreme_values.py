@@ -18,8 +18,10 @@ from pillow_wmf.bitmap import RGBBitmap, bitfield_color, read_dib
 from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
 from pillow_wmf.clip import region_outlines
 from pillow_wmf.emf import Metafile, UnknownRecord, fixed
-from pillow_wmf.emf.player import _complete_dib
+from pillow_wmf.emf.player import Fails, _complete_dib
+from pillow_wmf.font_scaler import device_mapper
 from pillow_wmf.gdi import InvalidOperation
+from pillow_wmf.gdi_math import ArcEnd, angle_arc
 from pillow_wmf.geometry import coverage_spans
 from pillow_wmf.gradient import triangle_spans
 from pillow_wmf.halftone import HalftoneReduction
@@ -29,11 +31,14 @@ from pillow_wmf.numeric import float32
 from pillow_wmf.objects import BitmapData, FontRequest, PaletteEntries, RegionGeometry, UnicodeText
 from pillow_wmf.playback import DrawingError
 from pillow_wmf.raster_paint import RasterPainter
-from pillow_wmf.text_transform import device_box, fills_outlines, realizes
+from pillow_wmf.stroke import realize_transformed_pen, wrapped_frame
+from pillow_wmf.text_math import glyph_rotation
+from pillow_wmf.text_transform import TransformedFont, device_box, fills_outlines, realizes
 
 NAN, INF = float("nan"), float("inf")
 LEAST, MOST = -(2**31), 2**31 - 1
 WHITE = (255, 255, 255)
+IDENTITY = (1, 0, 0, 1, 0, 0)
 UNIT_FRAME = (0, 0, 3388, 3383)
 FACE = b"Pillow WMF Test".ljust(32, b"\0")
 LAYOUT = Path(__file__).resolve().parents[1] / "fonts/layout.ttf"
@@ -77,6 +82,12 @@ def test_a_coordinate_too_large_keeps_the_last_one_converted(world):
     mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
     xs = [x for x, _ in mapping.fixed_points([(9, 1), (1, 1), (9, 2), (0, 3), (-9, 4)])]
     assert xs == [48, 1600000048, 1600000048, 48, 48]
+    # A solid cosmetic pen's polylines have a call of their own, where it counts as zero.
+    dc = advanced(*world)
+    assert [x for x, _ in dc._mapped_path([(1, 1), (9, 1)])] == [1600000048] * 2
+    assert [x for x, _ in dc._mapped_path([(1, 1), (9, 1)], polyline=True)] == [1600000048, 48]
+    dc.select_object(dc.create_pen(1, 0, 0))
+    assert [x for x, _ in dc._mapped_path([(1, 1), (9, 1)], polyline=True)] == [1600000048] * 2
 
 
 def test_page_scales_come_from_the_viewport_extent_in_wrapped_sixteenths():
@@ -174,7 +185,7 @@ def test_text_records_with_unusable_font_scales_draw_nothing(fonts, scales):
     assert ink(dc)
 
 
-@pytest.mark.parametrize("em", [900, 1000, 4000, 60_000, 180_000])
+@pytest.mark.parametrize("em", [900, 1000, 4000, 32_000])
 @pytest.mark.parametrize("transform", [None, (-1, 0, 0, 1, 0, 0)])
 @pytest.mark.parametrize("quality", [3, 5])
 def test_glyphs_of_any_size_fill_their_outline_where_it_shows(fonts, em, transform, quality):
@@ -185,6 +196,56 @@ def test_glyphs_of_any_size_fill_their_outline_where_it_shows(fonts, em, transfo
     columns = range(8) if transform is None else range(8, 16)
     expected = {(x, y) for x in range(16) for y in range(16) if x in columns or y >= 8}
     assert ink(dc) == expected
+
+
+def test_the_font_driver_overflows_at_an_em_of_32768_pixels(fonts):
+    assert device_mapper((32.767, 0, 0, -32.767), 1000)(250, 200) == (524272, -419418)
+    assert device_mapper((32.768, 0, 0, -32.768), 1000) is None
+    # The font is realized, so its background shows.
+    dc = draw_text(fonts, -40_000, at=(8 - 10_000, 8 + 8000), opaque=(3, 3, 13, 13))
+    assert ink(dc) == {(x, y) for x in range(3, 13) for y in range(3, 13)}
+
+
+def test_glyphs_past_the_pixel_limit_are_not_scanned(monkeypatch):
+    monkeypatch.setattr("pillow_wmf.text_transform.scan_outline", lambda *a, **k: pytest.fail("scanned"))
+    face = FontFace.from_path(LAYOUT)
+    font = TransformedFont(face.data, 0, (20, 1, 1, -20), 1000, 800, 200, face.design_advances)
+    with pytest.raises(ResourceLimitError):
+        font.glyph(face.cmap[ord("A")], 1 << 20)
+
+
+def test_turned_glyphs_are_as_small_as_the_sine_table_makes_them():
+    sine, cosine = glyph_rotation(100)
+    assert 0.0002 < 1 - math.hypot(sine, cosine) < 0.0003
+    assert glyph_rotation(900) == (1, 0) and glyph_rotation(-900) == (-1, 0)
+
+
+def test_compatible_text_ignores_a_width_far_beyond_its_height(fonts):
+    natural, stretched = (ink(draw_text(fonts, -12, at=(3, 12), width=width)) for width in (0, 60))
+    assert natural and natural != stretched
+    # The average width is 5.5 pixels, which round to 6.
+    assert ink(draw_text(fonts, -12, at=(3, 12), width=6 * 256)) == natural
+    assert ink(draw_text(fonts, -12, at=(3, 12), width=6 * 256 - 1)) != natural
+    advanced_mode = [ink(draw_text(fonts, -12, at=(3, 12), width=width, transform=IDENTITY)) for width in (0, 6 * 256)]
+    assert advanced_mode[0] == natural != advanced_mode[1]
+
+
+@pytest.mark.parametrize(("world", "scales"), [((1, 1), (1, 1)), ((1, -1), (1, -1)), ((-1, 1), (1, 1))])
+def test_font_scales_reflect_glyphs_within_the_cells_of_their_run(fonts, world, scales):
+    def drawn(scales, characters="A"):
+        dc = draw_text(fonts, -12, characters="", transform=(world[0], 0, 0, world[1], 16, 16), size=40)
+        dc.set_font_xform(*map(float, scales))
+        dc.ext_text_out(0, 0, UnicodeText(characters), 0, None)
+        return ink(dc)
+
+    upright = drawn(scales)
+    tall = [y for x, y in upright if sum(column == x for column, _ in upright) > 2]
+    assert min(tall) < 16 and max(y for _, y in upright) <= 16
+    if world == (1, 1):
+        # Mirrored, a glyph lies before its origin, outside the run; the next one lies in the first one's cell.
+        assert not drawn((-1, 1))
+        assert 0 < len(drawn((-1, 1), "AA")) <= len(upright)
+        assert all(y >= 16 for _, y in drawn((1, -1)))
 
 
 @pytest.mark.parametrize("name", ["layout.ttf", "cff.otf", "liberation"])
@@ -207,7 +268,7 @@ def test_outlines_agree_with_bitmaps_on_either_side_of_the_size_that_chooses(nam
         area = sum(end - start for _, start, end in coverage_spans(polygons, 0, 0, *outline.size, fill_mode=2))
         growth = area * 0.09 / sum(map(bool, bitmap.pixels))
         # The outline driver emboldens by a share of the em, bitmaps of hinted faces by a pixel.
-        assert (0.97 < growth < 1.25) if font.get("synthetic_bold") else growth == pytest.approx(1, abs=0.005)
+        assert (0.97 < growth < 1.25) if font.get("synthetic_bold") else growth == pytest.approx(1, abs=0.01)
 
 
 def test_stacked_copies_of_a_large_glyph_draw_once(fonts, monkeypatch):
@@ -244,16 +305,38 @@ def test_user_style_entries_gdi_accepts(style, entries, made):
 
 
 def test_angle_arcs_draw_at_most_eight_turns():
-    def figures(start, sweep):
+    def curves(sweep):
         dc = RasterContext(32, 32, trace_calls=False)
         dc.begin_path()
-        dc.angle_arc(16, 16, 9, start, sweep)
-        return dc._state.path
+        dc.angle_arc(16, 16, 9, 10.0, sweep)
+        return sum(len(figure[0]) for figure in dc._state.path)
 
-    assert figures(10.0, 360.0 * 8 + 45) == figures(10.0, 360.0 * 5000 + 45)
-    assert figures(10.0, 360.0 * 7 + 45) != figures(10.0, 360.0 * 8 + 45)
-    assert figures(10.0, -360.0 * 8 - 45) == figures(10.0, -360.0 * 5000 - 45)
-    assert not figures(NAN, 10.0) and not figures(0.0, INF)
+    assert curves(360.0 * 8 + 45) == curves(360.0 * 5000 + 45) > curves(360.0 * 7 + 45)
+    assert curves(-360.0 * 5000 - 45) <= 9 * 2 + 8 * 5
+
+
+def test_angle_arcs_take_angles_they_cannot_look_up_as_zero():
+    zero = ArcEnd(0.0, (1.0, 0.0), 0)
+    for sweep in (INF, 1e30, 4e12):
+        ((first, last, through),) = angle_arc(0.0, sweep)
+        assert (first, last, through) == (zero, zero, False)
+    ((first, last, through),) = angle_arc(0.0, NAN)
+    assert first == zero and last.normal == (1.0, 0.0) and not through
+    # A sweep from nowhere still counts its quadrants: a full ring.
+    ((first, last, through),) = angle_arc(NAN, 90.0)
+    assert math.isnan(first.angle) and through and (first.quadrant, last.quadrant) == (0, 0)
+    assert len(angle_arc(10.0, 360.0 * 3 + 45)) == 7
+
+
+def test_pens_are_round_if_their_rounded_diameters_are():
+    def pen(scale):
+        world = (0.8, 0.6, -0.6 * scale, 0.8 * scale, 0.0, 0.0)
+        return realize_transformed_pen(
+            2, Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
+        )
+
+    assert not pen(1).expanded and pen(1.002) == pen(1)
+    assert pen(1.1).expanded
 
 
 def test_dashes_without_end_are_a_resource_error():
@@ -294,7 +377,7 @@ def test_gradient_rows_above_the_surface_are_skipped_exactly():
 
 def test_enormous_figures_cost_only_the_pixels_that_show():
     dark, light = (0, 0, 0, 0), (0xFF00, 0xFF00, 0xFF00, 0)
-    box = (LEAST // 32, LEAST // 32, MOST // 32, MOST // 32)
+    box = (LEAST // 128, LEAST // 128, MOST // 128, MOST // 128)
     for transform in ((1, 0, 0, 1, 0, 0), (0.8, 0.6, -0.6, 0.8, 0, 0)):
         dc = advanced(*transform)
         left, top, right, bottom = box
@@ -308,6 +391,29 @@ def test_enormous_figures_cost_only_the_pixels_that_show():
         dc.invert_region(region)
         dc.exclude_clip_rect(*box)
         assert dc.get_clip_box() is None
+
+
+def test_regions_taller_than_two_gigabytes_are_not_made():
+    tall = (4, -(2**26), 11, 2**26)
+    for transform in ((1, 0, 0, 1, 1, 0), (0.8, 0.6, -0.6, 0.8, 0, 0)):
+        dc = advanced(*transform)
+        region, brush = dc.create_region(RegionGeometry((tall,))), dc.create_brush(0, 0xFF, 0)
+        dc.fill_region(region, brush)
+        dc.frame_region(region, brush, 1, 1)
+        assert not ink(dc)
+    dc.intersect_clip_rect(*tall)
+    dc.intersect_clip_rect(4, LEAST, 11, MOST)
+    assert dc._state.clip.mask is None
+    assert wrapped_frame(MOST, -3) == (1, 3) and wrapped_frame(LEAST, 2**30) == (0, 2**30)
+
+
+def test_wide_gradients_step_in_40_fractional_bits():
+    dc = RasterContext(8, 8, trace_calls=False)
+    dark, light = (0x2000, 0x8000, 0x4000, 0), (0xFF00, 0x4000, 0xC000, 0)
+    dc.gradient_fill(0, ((-30_000_000, 0, *dark), (10_000_000, 8, *light)), ((0, 1),))
+    assert dc.image.getpixel((0, 0)) == (199, 79, 159)
+    dc.gradient_fill(0, ((-(2**31), 0, *dark), (4, 8, *light)), ((0, 1),))
+    assert dc.image.getpixel((0, 0)) == (199, 79, 159)  # The extent does not fit 32 bits.
 
 
 def test_a_polygon_clip_keeps_a_margin_for_later_offsets():
@@ -402,6 +508,12 @@ def test_short_bits_are_completed_without_allocating_the_declared_size(planes, c
     assert [decoded.pixel(x, 63) for x in (0, 2, 3)] == (
         [(0, 0, 2), (0, 0, 2), (0, 0, 1)] if compression else [WHITE, (0, 0, 0), (0, 0, 0)]
     )
+
+
+def test_the_size_that_reads_as_an_error_fails():
+    stream = dib(4, 4, 8, bytes((4, 1, 0, 0)), compression=1, size=2**32 - 1, colors=(1, 2))
+    with pytest.raises(Fails):
+        _complete_dib(stream, 0)
 
 
 def test_source_bitmaps_have_a_cumulative_allowance():

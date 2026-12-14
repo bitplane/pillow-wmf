@@ -282,6 +282,18 @@ def _alpha_blend(record):
     source = _source_rectangle(record, record.src_x, record.src_y, record.src_width, record.src_height)
     if source is None:
         return None, None
+    bitmap = _source_dib(record)
+    height = _dib_height(record.bitmap_info)
+    if not (source[2] and source[3]) and record.src_width and record.src_height and height is not None:
+        # The stretch of a source the transform leaves no pixels of paints
+        # nothing into the buffer it blends from, which stays black.
+        constant, alpha = record.blend >> 16 & 255, record.blend >> 24
+        (width,) = struct.unpack_from("<i", _info_header(record.bitmap_info), 4)
+        inside = 0 <= source[0] <= width and 0 <= source[1] <= abs(height)
+        if record.blend & 0x100 or not inside or (constant == 255 and not alpha):
+            return None, None
+        source = 0, 0, 1, 1
+        bitmap = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 32, 0, 0, 0, 0, 0, 0) + bytes(4))
     return "alpha_blend", {
         "x": record.x,
         "y": record.y,
@@ -289,7 +301,7 @@ def _alpha_blend(record):
         "height": record.height,
         **dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)),
         "blend": record.blend,
-        "source": _source_dib(record),
+        "source": bitmap,
     }
 
 
@@ -388,8 +400,8 @@ def _complete_dib(bitmap: BitmapData, usage: int) -> BitmapData:
         return bitmap
     if layout.complete:
         return bitmap
-    if layout.bits_size >= 2**32:
-        raise Fails
+    if layout.bits_size >= 2**32 - 1:
+        raise Fails  # The largest 32-bit value is the size function's error.
     data, stored = bytearray(bitmap.data), len(bitmap.data) - layout.offset
     if layout.compression in (1, 2):
         size = min(layout.bits_size, stored + 2 * layout.height + 256)

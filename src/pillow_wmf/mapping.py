@@ -170,16 +170,6 @@ class Mapping:
             float32(float32(dy * sy) + oy),
         )
 
-    @property
-    def uniform_rotation(self) -> bool:
-        """Whether the world transform keeps circles round: orthogonal axes of equal length."""
-        m11, m12, m21, m22 = self.device_world[:4]
-        lengths = (hypot(m11, m12), hypot(m21, m22))
-        return (
-            abs(m11 * m21 + m12 * m22) <= 1e-3 * lengths[0] * lengths[1]
-            and abs(lengths[0] - lengths[1]) <= 1e-3 * lengths[0]
-        )
-
     def rotated_pen_scale(self, width: int) -> tuple[Fraction, Fraction]:
         """Device scales realizing a pen of ``width`` under a uniform rotation.
 

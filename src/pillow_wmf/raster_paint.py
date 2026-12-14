@@ -303,6 +303,11 @@ class RasterPainter:
             fill(rectangle)
         if layout.background is not None:
             self.text_contour(layout.background, self.state.background_color, rectangle, options)
+        if layout.clip is not None:
+            clips = (layout.clip, rectangle) if options & ETO_CLIPPED else (layout.clip,)
+            near, far = zip(*((box[:2], box[2:]) for box in clips), strict=True)
+            rectangle = (*map(max, *near, (0, 0)), *map(min, *far, (self._width, self._height)))
+            options |= ETO_CLIPPED
         drawn = set()
         for left, top, glyph in layout.glyphs:
             if glyph.outline is not None:
@@ -518,8 +523,9 @@ class RasterPainter:
     def gradient_rectangle(self, corners, *, vertical: bool) -> None:
         """Shade a device rectangle between two corner colours along one axis.
 
-        Each 16-bit channel advances by a floored 16.16 step per pixel from
-        the leading edge, and the top 8 bits are kept.
+        Each 16-bit channel advances by a floored step per pixel of 40
+        fractional bits from the leading edge, and the top 8 bits are kept.
+        An extent past 32 bits draws nothing.
         """
         first, second = corners
         axis = 1 if vertical else 0
@@ -528,14 +534,13 @@ class RasterPainter:
         left, right = sorted((first[0], second[0]))
         top, bottom = sorted((first[1], second[1]))
         start, length = first[axis], second[axis] - first[axis]
-        if not length or left == right or top == bottom:
+        if not (0 < right - left < 2**31 and 0 < bottom - top < 2**31):
             return
-        # A 16.16 per-pixel step, floored, accumulated from the leading colour.
-        steps = tuple(((second[2 + c] - first[2 + c]) << 16) // length for c in range(3))
+        steps = tuple(((second[2 + c] - first[2 + c]) << 40) // length for c in range(3))
         rows = range(max(top, 0), min(bottom, self._height))
         for position in rows if vertical else range(max(left, 0), min(right, self._width)):
             offset = position - start
-            color = tuple(((first[2 + c] << 16) + offset * steps[c]) >> 24 for c in range(3))
+            color = tuple((first[2 + c] << 40) + offset * steps[c] >> 48 & 255 for c in range(3))
             if vertical:
                 self.span(position, left, right, color, operation=R2_COPYPEN)
             else:

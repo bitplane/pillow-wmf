@@ -1,0 +1,122 @@
+"""The TrueType font driver's fixed-point arithmetic from notional points to device ones.
+
+The driver keeps the font's transform in 16.16 pixels per notional unit. It
+divides a whole em (of points, at 96 to the inch) out of it, folds the em back
+in, scales each axis by the larger entry of its matrix column, rounding to
+26.6, and maps the result through what is left of the matrix. Each step rounds
+to 32 bits, so that a large outline lies up to a few sixteenths of a pixel
+from its exact place, and an em of 32768 pixels or more overflows.
+"""
+
+from fractions import Fraction
+from math import isqrt
+
+DPI = 96
+
+
+def _wrapped(value):
+    return (value + 2**31) % 2**32 - 2**31
+
+
+def _saturated(value):
+    return max(-(2**31), min(2**31 - 1, value))
+
+
+def _divide(dividend, divisor):
+    """Integer division rounded to nearest, halves away from zero."""
+    quotient = (2 * abs(dividend) + abs(divisor)) // (2 * abs(divisor))
+    return quotient if (dividend < 0) == (divisor < 0) else -quotient
+
+
+def _fix_mul(a, b):
+    product = a * b
+    return _saturated((product + 0x8000 - (product < 0)) >> 16)
+
+
+def _fix_div(a, b):
+    return _saturated(_divide(a << 16, b))
+
+
+def fix(value):
+    """A matrix entry as the driver holds it: 16.16, halves away from zero, and none below one unit."""
+    value = Fraction(value)
+    if abs(value) * 65536 < 1:
+        return 0
+    magnitude = int(abs(value) * 65536 + Fraction(1, 2))
+    return -magnitude if value < 0 else magnitude
+
+
+def hypotenuse(a, b):
+    """The driver's integer hypotenuse, which keeps sixteen bits and rounds up."""
+    a, b = abs(a), abs(b)
+    if not a or not b:
+        return a or b
+    shift = 0
+    while max(a, b) > 0x8000:
+        a, b, shift = a >> 1, b >> 1, shift + 1
+    return isqrt(a * a + b * b - 1) + 1 << shift
+
+
+def _axis(scale, units_per_em):
+    """Scaling by ``scale`` 16.16 pixels per em to 26.6, in the narrowest arithmetic that holds it."""
+    shift = min(scale & -scale, (units_per_em << 16) & -(units_per_em << 16)).bit_length() - 1
+    numerator, denominator = scale >> shift, (units_per_em << 16) >> shift
+    if numerator < 0x2000000:
+        numerator <<= 6
+    else:
+        denominator >>= 6
+    if numerator >= 0x8000:
+        factor = _fix_div(numerator, denominator)
+        return lambda value: _fix_mul(value, factor)
+    if not denominator & (denominator - 1):
+        return lambda value: (value * numerator + (denominator >> 1)) // denominator
+    return lambda value: _divide(value * numerator, denominator)
+
+
+def device_mapper(matrix, units_per_em, *, oblique=0):
+    """A map from notional points, y up, to 26.6 device ones, y down; None for a matrix the driver cannot scale by.
+
+    ``matrix`` is as for ``text_transform.TransformedFont``; ``oblique`` is
+    the 16.16 shear of a simulated italic.
+    """
+    a, b, c, d = matrix
+    xx, xy, yx, yy = fix(a), -fix(c), fix(b), -fix(d)
+    upem = units_per_em
+    if not xy and not yx:
+        pixels = abs(_fix_mul(yy, upem))
+        points = _wrapped(_divide(_wrapped(pixels << 16) * 72, DPI))
+        if not pixels or points <= 0:
+            return None
+        one = 0x10000 if yy > 0 else -0x10000
+        rest = [one if xx == yy else _fix_mul(xx, _wrapped(_divide(upem << 16, pixels))), 0, 0, one]
+    else:
+        points = _wrapped(hypotenuse(*(_wrapped(_divide(value * upem * 72, DPI)) for value in (yx, yy))))
+        if points <= 0:
+            return None
+        whole = ((points >> 15) + 1) >> 1
+        if not xx and not yy and xy == -yx:
+            rest = [0, 0x10000 if xy > 0 else -0x10000, -0x10000 if xy > 0 else 0x10000, 0]
+        else:
+            if (whole + 1) * DPI < 0x8001:
+                per_em = _divide((upem << 16) * 0x480000, DPI * points)
+            else:
+                # Too large to divide by exactly, the em rounds to whole points.
+                per_em = _divide((upem << 16) * 72, DPI * whole)
+            rest = [_fix_mul(value, _wrapped(per_em)) for value in (xx, xy, yx, yy)]
+    if oblique:
+        rest[2] += _fix_mul(rest[0], oblique)
+        rest[3] += _fix_mul(rest[1], oblique)
+    em = _wrapped(_divide(points * DPI, 72))
+    rest = [_fix_mul(value, em) for value in rest]
+    scale_x, scale_y = max(map(abs, rest[:2])), max(map(abs, rest[2:]))
+    if not scale_x or not scale_y:
+        return None
+    across, up = _axis(scale_x, upem), _axis(scale_y, upem)
+    xx, xy = (_fix_div(value, scale_x) for value in rest[:2])
+    yx, yy = (_fix_div(value, scale_y) for value in rest[2:])
+
+    def mapped(u, v):
+        x, y = across(u), up(v)
+        return _saturated(_fix_mul(xx, x) + _fix_mul(yx, y)), -_saturated(_fix_mul(xy, x) + _fix_mul(yy, y))
+
+    return mapped

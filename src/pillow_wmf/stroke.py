@@ -141,7 +141,9 @@ def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> 
     m11, m12, m21, m22 = (float(value) for value in mapping.device_world[:4])
     if not width:
         return realize_pen(0)
-    if mapping.uniform_rotation:
+    # GDI compares the pen's two diameters once they are rounded to 28.4.
+    across, down = ([fixed(width * value) for value in row] for row in ((m11, m12), (m21, m22)))
+    if across in ([down[1], -down[0]], [-down[1], down[0]]):
         pen = realize_pen(width, *mapping.rotated_pen_scale(width))
         if not pen.expanded:
             return pen
@@ -158,9 +160,14 @@ def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> 
     )
 
 
+def wrapped_frame(width, height):
+    """The frame sizes GDI draws: it doubles them in 32 bits, where the largest wrap to small ones."""
+    return tuple(abs((2 * abs(size) + 2**31) % 2**32 - 2**31) // 2 for size in (width, height))
+
+
 def frame_footprint(width, height, scale_x, scale_y):
     """Rectangular frame support realized through GDI's geometric pen."""
-    width, height = abs(width), abs(height)
+    width, height = wrapped_frame(width, height)
     if not width or not height:
         return 0, 0
 

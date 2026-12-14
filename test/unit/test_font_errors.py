@@ -54,7 +54,7 @@ def test_face_without_usable_vertical_metrics_is_rejected(changes, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("height", "scale", "drawn"), [(-200, 30000, True), (-32767, 64, True), (-32767, 32767, False)]
+    ("height", "scale", "drawn"), [(-200, 100, True), (-200, 30000, False), (-32767, 64, False), (-32767, 32767, False)]
 )
 def test_extreme_font_sizes_draw_or_do_nothing_in_both_playback_modes(face, height, scale, drawn):
     fonts = FontCollection([face])

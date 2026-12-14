@@ -31,6 +31,8 @@ class TextLayout:
     widths: tuple[Fraction, ...] = ()
     # The exact logical ascent and descent of the font's cell there.
     cell: tuple[Fraction, Fraction] | None = None
+    # The device box glyphs show in, where they leave it.
+    clip: tuple[int, int, int, int] | None = None
 
 
 def _horizontal_script_offsets(characters, glyphs, offsets):

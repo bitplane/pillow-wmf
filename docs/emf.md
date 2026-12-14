@@ -68,12 +68,14 @@ Playback follows `PlayEnhMetaFile` on the reference oracle:
   ended there; like any compressed source, it skips unwritten pixels only
   when copied directly from the DIB origin, and otherwise realizes them as
   index 0.
-- `AngleArc` builds its arc from the start and end angles directly, each in
-  the quadrant of its angle's floor, with the arc constructions of `Arc`.
-  A sweep of a turn or more draws the remainder (the sweep less its whole
-  turns) and then, for each turn, the arc from the remainder's end round to
-  the start followed by the remainder again; a zero remainder is one
-  zero-length Bezier. The current position ends at the final angle.
+- `AngleArc` builds its arc from the start and end angles directly
+  ([`angle_arc`](../src/pillow_wmf/gdi_math.py)), with the arc constructions
+  of `Arc`. Each end lies in the quadrant of its sine and cosine; a sweep of
+  less than 90 degrees is one Bezier, even across an axis. A sweep of a turn
+  or more draws the remainder (the sweep less its whole turns) and then, for
+  each turn, the arc from the remainder's end round to the start followed by
+  the remainder again; a zero remainder is one zero-length Bezier. The
+  current position ends at the final angle.
 - After `ArcTo` and `AngleArc` the DC keeps the arc's exact 28.4 end, and
   the next `LineTo`, `PolylineTo` or `PolyBezierTo` starts from it, so a
   path figure continues across the arc. Drawing starts from it as it is in
@@ -227,7 +229,15 @@ Text records play through the font collection's faces:
   [`font.py`](../src/pillow_wmf/font.py).
 - GM_COMPATIBLE text in an outline face ignores its requested width, and
   follows its height, when the average character at that height rounds to no
-  device pixels or is over 256 times narrower than requested.
+  device pixels or is 256 times narrower than requested, or more.
+- A font's rotation takes its sine and cosine from a table of 32 steps a
+  quadrant, interpolated, which leaves turned glyphs up to 0.03% small; the
+  baseline is a unit vector.
+- A record's font transform holds its page scales, and their signs reflect the
+  glyphs about their origins: text recorded in a mapping mode whose y axis
+  points up stays upright when that mapping is played. Where the signs do not
+  cancel the mapping's, the run keeps its direction and its cells, and only
+  what lies within the cells shows.
 - A zero font height takes the device's default 16 pixel em, converted to a
   whole number of logical units along the world y axis, on every text path.
 - Glyphs placed without explicit advances round from the precise reference
@@ -763,8 +773,8 @@ geometric pen of zero width fails to create.
 clip region; ROP2 does not apply:
 
 - Rectangles shade from the corner nearer the leading edge, whichever index
-  holds it. Each 16-bit channel advances by a floored 16.16 step per pixel
-  and keeps its top 8 bits. The far column or row is not drawn.
+  holds it. Each 16-bit channel advances by a floored step of 40 fractional
+  bits per pixel and keeps its top 8 bits. The far column or row is not drawn.
 - Triangles ([`gradient.py`](../src/pillow_wmf/gradient.py)) clamp their
   vertex channels to 0xff00 and cover rows from the top vertex to the row
   before the bottom vertex; each row runs from the ceiling of its left edge
@@ -949,20 +959,34 @@ no effect where GDI's call fails, or raises a documented error.
   leaves the old transform. Single-precision results convert to integers only
   below 2^32. A coordinate whose 28.4 product is larger, infinite or NaN keeps
   the last one converted on its axis in the same call, zero at first, and only
-  the translation is added.
+  the translation is added. In a polyline drawn with a solid cosmetic pen it is
+  zero instead. A source transform that leaves a bitmap no width or height
+  makes `ALPHABLEND` blend black, and other transfers draw nothing.
 - A page scale is the viewport extent's 28.4 value, in 32 bits that wrap, over
   the window extent; equal extents give a unit scale.
 - Text draws nothing, not even its opaque rectangle, in a font that cannot be
   realized: one of the device pixels per font design unit, held in 16.16,
   reaches 32768 or is not finite, all of them along an axis round to zero, or
   a bitmap of the font's bounding box would take 4 GB. A text record's NaN or
-  infinite font scales do the same.
+  infinite font scales do the same. An unturned font of an em of 32768 pixels
+  or more is realized, so an opaque background shows, but its glyphs do not.
 - A font whose bounding box is taller than 800 pixels or wider than 1600 (half
   that when smoothed) draws its glyphs as filled outlines, unsmoothed, instead
-  of through bitmaps.
-- `ANGLEARC` draws at most eight whole turns. A cosmetic user-style pen needs
-  entries of 1 to 0x3FFF whose sum is below 0x4000; a geometric one needs a
-  positive sum and no negative entry.
+  of through bitmaps. Their points come from the font driver's fixed-point
+  scaler ([`font_scaler.py`](../src/pillow_wmf/font_scaler.py)), each
+  coordinate then losing its two lowest bits to 28.4.
+- `ANGLEARC` draws at most eight whole turns, and none where the sweep's
+  quadrants do not convert to an integer. An angle that is not finite, or too
+  large for the sine table, counts as zero, and one beyond ten turns is taken
+  back from its sine and cosine. A cosmetic user-style pen needs entries of 1
+  to 0x3FFF whose sum is below 0x4000; a geometric one needs a positive sum
+  and no negative entry.
+- GDI makes a region from a path in less than 2 GB, 24 bytes a row for one
+  convex outline and at least 32 for others, and region coordinates are
+  27-bit. Past either limit `FILLRGN` and its kin draw nothing, unless the
+  region needs no mapping, and `INTERSECTCLIPRECT` and `EXCLUDECLIPRECT`
+  under rotation or shear leave the clip as it was. `FRAMERGN` doubles its
+  sizes in 32 bits, where they wrap.
 
 Work follows the pixels that show, not the size of a figure, glyph or source
 rectangle. What GDI would generate regardless of the surface counts against the
@@ -1065,8 +1089,9 @@ products plus the 28.4 translation.
   constructions as their special case: edge midpoints take floored halves,
   the circle-constant insets round per device component, and the lower half
   reflects the upper through the right-top and left-bottom corners.
-- Under a uniform rotation (orthogonal axes of equal length) a pen within
-  the small-pen table keeps its device-aligned shape. Each device axis
+- Under a uniform rotation (the images of the pen's two diameters, rounded to
+  28.4, are equal and at right angles) a pen within the small-pen table keeps
+  its device-aligned shape. Each device axis
   rounds the logical width vector along it to 28.4 and truncates its length,
   so a pen narrows slightly at oblique angles.
 - Wider pens, and every pen under a transform that does not keep circles
@@ -1110,9 +1135,8 @@ products plus the 28.4 translation.
 - A direct `SetDIBitsToDevice` maps only its origin, rounded to a device
   pixel, and copies the scan lines unscaled and unrotated.
 - `GradientFill` maps its vertices to whole device pixels. A rectangle is
-  shaded as two triangles (left-top, right-top, right-bottom and left-top,
-  right-bottom, left-bottom) whose corners take the colour of the edge they
-  lie on.
+  shaded as a mesh of two triangles, each of one vertex and the two corners
+  the rectangle does not name, which take the colour of the edge they lie on.
 - `AngleArc` and `ArcTo` strokes follow the curve constructions above.
 - Clip rectangles become filled parallelograms: `IntersectClipRect` rounds
   the transformed corners to device pixels first, `ExcludeClipRect` keeps

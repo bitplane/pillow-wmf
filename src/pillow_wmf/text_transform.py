@@ -28,6 +28,7 @@ import freetype as ft
 from .binary import ResourceLimitError
 from .embolden import embolden
 from .font import _FREETYPE, Glyph, _Face, _unpack_bitmap, whole_em
+from .font_scaler import device_mapper
 from .gdi import UnsupportedOperation
 from .geometry import charge_painting, flatten_cubic
 from .numeric import efloat_sqrt, float32
@@ -185,6 +186,10 @@ class TransformedFont:
     def _scan(self, index, max_pixels):
         """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""
         index, contours, closed = self._device_contours(index)
+        xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
+        if xs and (max(xs) - min(xs)) * (max(ys) - min(ys)) > max_pixels << 12:
+            # The scan holds every pixel the glyph covers.
+            raise ResourceLimitError("Glyph pixel limit exceeded")
         # The rasterizer's default scan control keeps dropout control to 32
         # pixels per em and below.
         wa, wb, wc, wd = self._device_matrix()
@@ -205,6 +210,9 @@ class TransformedFont:
 
     def _outline(self, index):
         """The glyph as 28.4 polygons, which only the pixels they show on cost anything to draw."""
+        if device_mapper(self.matrix, self.units_per_em) is None:
+            # GDI realizes the font, and so draws an opaque background, but not its glyphs.
+            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
         index, contours, _ = self._device_contours(index, arcs=True)
         polygons = tuple(polygon for polygon in map(_arc_polygon, contours) if polygon)
         points = [point for polygon in polygons for point in polygon]
@@ -304,7 +312,11 @@ class TransformedFont:
         else:
             if not outline.n_contours:
                 return index, [], closed
-            device = _device_mapper(a, b, c, d, exact_x=exact_x, world=world)
+            if arcs and not outline.flags & ft.FT_OUTLINE_REVERSE_FILL:
+                shear = int(OBLIQUE * 65536) if self.oblique else 0
+                device = device_mapper(self.matrix, self.units_per_em, oblique=shear)
+            else:
+                device = _device_mapper(a, b, c, d, exact_x=exact_x, world=world)
             if arcs:
                 return (
                     index,
@@ -1026,15 +1038,20 @@ def _flatten(raw, half=lambda value: value / 2):
 
 
 def _arc_polygon(raw):
-    """A 26.6 contour of (point, on-curve) pairs as a 28.4 polygon, its arcs flattened as a path's curves are."""
-    expanded = _from_on_curve([(((x + 2) >> 2, (y + 2) >> 2), on) for (x, y), on in raw], lambda value: value >> 1)
+    """A 26.6 contour of (point, on-curve) pairs as a 28.4 polygon, its arcs flattened as a path's curves are.
+
+    The driver drops the two lowest bits of each coordinate, y pointing up,
+    and turns arcs into cubic curves in integers that truncate toward zero.
+    """
+    points = [((x >> 2, -(-y >> 2)), on) for (x, y), on in raw]
+    expanded = _from_on_curve(points, lambda value: int((value + 1) / 2))
     polygon = []
     for i, (point, on) in enumerate(expanded or ()):
         if on:
             polygon.append(point)
             continue
         ends = expanded[i - 1][0], expanded[(i + 1) % len(expanded)][0]
-        controls = (tuple((2 * point[k] + end[k] + 1) // 3 for k in (0, 1)) for end in ends)
+        controls = (tuple(int((2 * point[k] + end[k] + 2) / 3) for k in (0, 1)) for end in ends)
         polygon += flatten_cubic((ends[0], *controls, ends[1]))[:-1]
     return polygon
 
