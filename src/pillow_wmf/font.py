@@ -396,6 +396,11 @@ class FontFace:
         face.cmap = {0xF000 | byte: face.cmap[0xF000 | byte] for byte in WINDOWS_SYMBOL_BYTES}
         return face
 
+    @classmethod
+    def bundled_sans(cls):
+        """The unmodified Liberation Sans, metric-compatible with Arial."""
+        return cls(files("pillow_wmf").joinpath("fonts", "liberation", "LiberationSans-Regular.ttf").read_bytes())
+
     def realize(self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1):
         """Classic compatible-mode realization; natural width follows height.
 

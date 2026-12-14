@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import multiprocessing
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -10,6 +11,7 @@ from html import escape
 from pathlib import Path
 
 from PIL import Image, ImageChops
+from reference_compare import comparison_status
 
 from pillow_wmf import SystemFontCollection, render
 from pillow_wmf.wmf.loader import read
@@ -27,6 +29,8 @@ def initialize(root, output, font_directories, candidates):
     ]
     FONT_PATHS, TASK_COUNT = paths, 0
     FONTS = SystemFontCollection(paths=FONT_PATHS)
+    # The report lists every file's substitutions.
+    logging.getLogger("pillow_wmf").setLevel(logging.ERROR)
 
 
 def compare(relative):
@@ -49,8 +53,9 @@ def compare(relative):
         actual = render(data, native.size, fonts=FONTS)
         difference = ImageChops.difference(native, actual)
         count = sum(pixel != (0, 0, 0) for pixel in difference.get_flattened_data())
-        item.update(status="different" if count else "exact", differing_pixels=count, size=native.size)
-        if item["has_text"]:
+        status = comparison_status(count, FONTS.substitutions)
+        item.update(status=status, differing_pixels=count, size=native.size)
+        if item["has_text"] or FONTS.substitutions:
             item["substitutions"] = [asdict(s) for s in FONTS.substitutions]
         if relative in CANDIDATES and count:
             prefix = Path("images") / relative
@@ -106,7 +111,7 @@ section div{{display:flex;gap:24px;overflow:auto}}figure{{margin:0}}img{{width:c
 pre{{white-space:pre-wrap}}figcaption{{padding:8px 0}}</style>
 <h1>Newly unblocked corpus text</h1><p>Compared {len(results)} of {total} WMFs. {escape(str(dict(counts)))}</p>
 <p>Windows left, ours middle, pink differences right. Only previously blocked examples or examples of previously blocked encoding groups are shown.
-Exact matches are omitted. Release Windows fonts are not pinned: these are visual integration comparisons, not proof of identical glyph rasterization.
+Exact matches are omitted. Files drawn with substituted fonts are counted as such, never as exact, however many pixels match. Release Windows fonts are not pinned: these are visual integration comparisons, not proof of identical glyph rasterization.
 Text-bearing differences do not establish whether their non-text drawing is correct.</p>
 <label>Zoom <select onchange="document.body.style.setProperty('--zoom',this.value)"><option>1</option><option>2</option><option>4</option></select></label>
 {"".join(sections)}<h2>Still blocked candidates</h2><pre>{escape(json.dumps(remaining, indent=2))}</pre>"""

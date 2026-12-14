@@ -1,5 +1,6 @@
 """Opt-in host font discovery, separate from controlled-font rendering."""
 
+import logging
 import os
 import struct
 import subprocess
@@ -19,14 +20,16 @@ from .gdi import UnsupportedOperation
 from .objects import FontRequest
 from .text import (
     DEFAULT_FONT,
-    FF_SWISS,
-    RASTER_PRECISION_SUBSTITUTES,
+    OUTLINE_PRECISIONS,
     FontCollection,
     FontRun,
+    hinted_category,
     keeps_family,
     symbol_substitute,
 )
 from .text_encoding import SINGLE_BYTE_CHARSETS, decode_codepage, glyph_code_character
+
+logger = logging.getLogger("pillow_wmf")
 
 # Windows raster font modules and bare raster fonts.
 RASTER_SUFFIXES = {".fon", ".fnt"}
@@ -59,6 +62,8 @@ def font_paths():
 
 @dataclass(frozen=True)
 class FontSubstitution:
+    """A face drawn in place of the requested one, or a style or glyphs it lacked."""
+
     requested: str
     selected: str
     reason: str
@@ -229,6 +234,12 @@ class SystemFontCollection(FontCollection):
     in Windows' mapper; a vector face gives way only for those precisions. Text before any font is selected uses System when a
     raster System face is installed, else Arial. Missing glyphs use .notdef
     after installed Unicode fallbacks have been exhausted.
+
+    A missing font is never an error. Where no installed face can stand in,
+    bundled ones do: Liberation Sans for text, Wingdings and Symbol fallbacks
+    for symbols. Each distinct substitution is recorded in ``substitutions``
+    and logged once, as a warning of the ``pillow_wmf`` logger.
+
     Immutable catalogues are shared across jobs, including host discovery.
     Call clear_cache() after installing, removing or replacing fonts, then
     construct a new collection. Existing jobs retain their inventory snapshot.
@@ -250,6 +261,7 @@ class SystemFontCollection(FontCollection):
         self._paths = None if paths is None else tuple(paths)
         self._loaded = {}
         self._rankings = {}
+        self._text_face = None
         self.substitutions: list[FontSubstitution] = []
 
     @property
@@ -286,11 +298,7 @@ class SystemFontCollection(FontCollection):
 
     def _ranked(self, request):
         family = self._name(request).casefold()
-        category = "sans"
-        if request.pitch_and_family & 3 == 1 or request.pitch_and_family & 0xF0 == 0x30:
-            category = "mono"
-        elif request.pitch_and_family & 0xF0 == 0x10:
-            category = "serif"
+        category = hinted_category(request.pitch_and_family)
         # The inventory is a fixed snapshot, so each ordering is reusable.
         key = family, category, bool(request.italic), request.weight or 400
         if key not in self._rankings:
@@ -330,6 +338,7 @@ class SystemFontCollection(FontCollection):
         record = FontSubstitution(self._name(request), face.family, reason)
         if record not in self.substitutions:
             self.substitutions.append(record)
+            logger.warning("Font substitution: %r drawn with %r (%s)", record.requested, record.selected, record.reason)
 
     def resolve(self, request, *, outline=False):
         request = request or self.default_font
@@ -337,15 +346,13 @@ class SystemFontCollection(FontCollection):
         face = self._resolve(effective)
         if effective != request:
             self._report_charset(request, effective, face)
-        if isinstance(face, BitmapFontFace) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
+        if isinstance(face, BitmapFontFace) and (outline or request.out_precision in OUTLINE_PRECISIONS):
             # Outline-only precisions refuse raster and vector faces, transforms raster ones, as
             # in Windows' mapper; the substitute is chosen among outline faces.
-            substitute = "Arial" if outline else RASTER_PRECISION_SUBSTITUTES[request.out_precision]
-            if substitute == "Arial" and face.family_bits != FF_SWISS:
-                raise UnsupportedOperation("Outline substitute for a raster face outside the Swiss family")
+            substitute = self._outline_substitute(effective, outline)
             kind = "vector" if face.vector else "raster"
             replacement = replace(effective, face_name=substitute, out_precision=0)
-            face = self._resolve(replacement, raster=substitute != "Arial")
+            face = self._resolve(replacement, raster=substitute == "System")
             self._report(request, face, f"{kind} face; Windows substitutes {substitute!r}")
         return face
 
@@ -386,8 +393,11 @@ class SystemFontCollection(FontCollection):
         name = self._name(request).casefold()
         charset = self._charset(request)
         for entry in self._ranked(request):
-            # A raster face stands in for no other family.
+            # A raster face stands in for no other family, nor does an icon or
+            # single-script face that has no letters for ordinary text.
             if entry.raster and (not raster or entry.family.casefold() != name):
+                continue
+            if entry.family.casefold() != name and ord("A") not in entry.coverage:
                 continue
             # Symbol encodings have font-specific byte meanings, not ordinary
             # Unicode coverage. Only an exact family or a bundled fallback works.
@@ -415,17 +425,23 @@ class SystemFontCollection(FontCollection):
             face = super().resolve(replace(request, weight=400, italic=False))
             self._report(request, face, "bundled symbol font" if name == "symbol" else "symbol mapping")
             return face
-        if charset == 2:
+        if charset == 2 or name == "webdings":
             # Native missing-family selection keeps the symbol encoding and
             # uses LOGFONT's pitch/family hints. This is a reported substitute, not an alias
             # asserting that the unavailable font used the same glyphs.
             family = symbol_substitute(request.pitch_and_family)
             if name == family.casefold():
-                raise UnsupportedOperation(f"Native symbol fallback {family!r} is not installed")
+                # Only Webdings has no bundled stand-in. Windows' mapper would
+                # weigh the symbol faces left, where the Roman Symbol suits a
+                # Roman hint; Wingdings takes the other requests.
+                family = "Symbol" if request.pitch_and_family & 0x70 == 0x10 else "Wingdings"
             face = self.resolve(replace(request, face_name=family.encode().ljust(32, b"\0")))
             self._report(request, face, "symbol charset fallback")
             return face
-        raise UnsupportedOperation(f"No usable installed font for {self._name(request)!r}")
+        if self._text_face is None:
+            self._text_face = FontFace.bundled_sans()
+        self._report(request, self._text_face, "bundled font")
+        return self._text_face
 
     def decode_run(self, request, face, data):
         effective = self._selection_request(request)

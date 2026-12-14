@@ -23,7 +23,14 @@ A WMF that carries an intact embedded EMF, as `GetWinMetaFileBits` writes
 it, renders that EMF instead of its records, as `SetWinMetaFileBits` would.
 Records that cannot yet be drawn exactly raise rather than produce partial art.
 
+A font the file asks for need not be installed. Text in a missing font is drawn
+with the closest installed one, as Windows does, or with a bundled font where
+none will do. `image.info["wmf_font_substitutions"]` lists each substitution
+after loading, and the `pillow_wmf` logger gives a warning for each. Such text
+is not what Windows with the original font would draw.
+
 ## License
 
 [Code](LICENSE.md) · [Wingdings fallback](src/pillow_wmf/fonts/OFL.txt) ·
-[Wine Symbol](src/pillow_wmf/fonts/symbol/COPYING.LIB)
+[Wine Symbol](src/pillow_wmf/fonts/symbol/COPYING.LIB) ·
+[Liberation Sans](src/pillow_wmf/fonts/liberation/LICENSE)

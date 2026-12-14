@@ -45,13 +45,12 @@ def test_face_without_usable_vertical_metrics_is_rejected(changes, tmp_path):
     data = _layout_font_with(changes)
     with pytest.raises(UnsupportedOperation, match="vertical metrics"):
         FontFace(data)
-    # Host discovery skips such a face instead of failing the job.
+    # Host discovery skips such a face, and the bundled one stands in.
     path = tmp_path / "broken.ttf"
     path.write_bytes(data)
     fonts = SystemFontCollection(paths=[path])
     request = Font(height=-16, face_name=b"Pillow WMF Test")
-    with pytest.raises(UnsupportedOperation, match="No usable installed font"):
-        fonts.resolve(request)
+    assert fonts.resolve(request).family == "Liberation Sans"
 
 
 @pytest.mark.parametrize("height,scale", [(-200, 30000), (-32767, 64)])

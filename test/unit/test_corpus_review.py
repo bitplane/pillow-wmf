@@ -6,7 +6,9 @@ def test_charset_selection_prefers_unreviewed_mismatches_within_limit(tmp_path, 
     rows = [
         {"file": "exact.wmf", "status": "exact", "has_text": True, "differing_pixels": 0},
         {"file": "old.wmf", "status": "different", "has_text": True, "differing_pixels": 100},
-        {"file": "new.wmf", "status": "different", "has_text": True, "differing_pixels": 20},
+        {"file": "new.wmf", "status": "substituted", "has_text": True, "differing_pixels": 20},
+        {"file": "same.wmf", "status": "substituted", "has_text": True, "differing_pixels": 0},
+        {"file": "blocked.wmf", "status": "blocked", "has_text": True},
     ]
     survey = {
         "reviews": {"old.wmf": {"status": "different"}},

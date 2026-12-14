@@ -138,9 +138,10 @@ malformed bitmaps, masks that are not 1-bpp) fail without effect here too, and
 a created object that fails leaves its slot empty; record types playback does
 not know are ignored, as natively; [malformed records](#malformed-emf-records)
 of known types end playback or have no effect. The player reports EMF+ drawing
-without a GDI fallback, and text in a face the font collection cannot provide
-(font-limited), as omissions. `render()` and the Pillow plugin raise on these
-rather than return partial art.
+without a GDI fallback, and text in a face a strict `FontCollection` is not
+supplied with (font-limited), as omissions. `render()` and the Pillow plugin
+raise on these rather than return partial art; a font missing from the host is
+not among them ([Missing fonts](#missing-fonts)).
 
 Defective bitmaps, in WMF and EMF alike, are drawn or rejected as GDI does:
 
@@ -273,9 +274,13 @@ Text records play through the font collection's faces:
 - A face whose OS/2 code pages lack the requested charset gives way, as in
   Windows' mapper, to Wingdings (SYMBOL_CHARSET), MS PGothic (128), Gulim
   (129), Nirmala UI Semilight (130), SimSun (134), PMingLiU (136), Leelawadee
-  UI (222) or otherwise Arial; a symbol face takes Arial for any charset but
-  DEFAULT, SYMBOL and UTF-8. For SYMBOL_CHARSET the request's pitch and family
-  hints can name Symbol or Webdings instead of Wingdings. A `FontCollection`
+  UI (222) or otherwise the default face the request's pitch and family hints
+  name: Courier New for fixed pitch, or for FF_MODERN with the pitch left open,
+  Times New Roman for FF_ROMAN and Arial for the rest. A symbol face gives way
+  for any charset but DEFAULT, SYMBOL and UTF-8. For SYMBOL_CHARSET the hints
+  can name Symbol or Webdings instead of Wingdings. A raster or vector face
+  ruled out by the transform or an outline-only precision gives way by the same
+  rule: its own family plays no part. A `FontCollection`
   uses the substitute when it is supplied and refuses the text otherwise,
   naming it
   ([`probe-windows-charset-mapping.py`](../scripts/probe-windows-charset-mapping.py)).
@@ -301,8 +306,40 @@ Text records play through the font collection's faces:
   Windows logo) have none and draw its missing glyph, whose shape and advance
   are not Windows' own.
 
-Exact comparisons use the controlled fonts in `test/fonts`; real fonts are
-font-limited and reported separately.
+### Missing fonts
+
+`render()` and the Pillow plugin use a `SystemFontCollection` unless given
+other `fonts`, and never refuse a file over a missing font. A plain
+`FontCollection`, also `RasterContext`'s default, is strict: it draws with the
+faces it was given and refuses text in any other. `SystemFontCollection`
+substitutes:
+
+- A missing face takes, as in Windows' mapper, the default face its charset
+  and its pitch and family hints name. Where that is not installed either, an
+  equivalent stands in: Liberation's or DejaVu's sans, serif or monospaced
+  face, then the installed face nearest in kind, slant and weight. Only a face
+  with letters stands in for text, and a raster face for no other.
+- A host without a usable text face draws with the bundled
+  [Liberation Sans](../src/pillow_wmf/fonts/liberation/README.md), simulating
+  bold and italic.
+- Missing symbol families take Wingdings, Symbol or Webdings by their hints.
+  The first two are bundled. Without Webdings its text draws the same codes in
+  Symbol for an FF_ROMAN hint and in Wingdings otherwise, so the pictures differ.
+- Characters the chosen face lacks come from other installed faces.
+
+`SystemFontCollection.substitutions` records each distinct substitution as
+`FontSubstitution(requested, selected, reason)`, and
+`image.info["wmf_font_substitutions"]` holds them after rendering. The reason
+also covers simulated styles and glyphs taken from another face. Each record
+logs one `WARNING` from the `pillow_wmf` logger, once per collection however
+often the file uses the font; the library configures no handlers, and Python's
+`warnings` filters do not affect it.
+
+Text drawn with a substitute follows native layout rules but is not evidence
+of an exact rendering, even where every pixel matches. Exact comparisons use
+the controlled fonts in `test/fonts` through a strict `FontCollection`, and the
+comparison and corpus tools in `scripts` count a file with substitutions as
+`substituted`, apart from `exact` and `different` ones.
 
 TrueType, CFF (PostScript-outline OpenType) and variable faces are accepted;
 a variable face draws its default instance, and FreeType rasterizes CFF

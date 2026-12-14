@@ -12,6 +12,8 @@ license-files = [
     "LICENSE.md",
     "src/pillow_wmf/fonts/OFL.txt",
     "src/pillow_wmf/fonts/README.md",
+    "src/pillow_wmf/fonts/liberation/LICENSE",
+    "src/pillow_wmf/fonts/liberation/README.md",
     "src/pillow_wmf/fonts/symbol/COPYING.LIB",
     "src/pillow_wmf/fonts/symbol/README.md",
 ]
