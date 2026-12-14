@@ -48,7 +48,7 @@ yet. These are omissions with a reason instead, if something is drawn with them:
 
 - any brush but a solid one, also that of a pen;
 - a [custom line cap](#line-caps) with a stroked path on a pen without a width;
-- an image effect, and a turned or mirrored metafile;
+- a turned or mirrored metafile, and two rare cases of [effects](#effects);
 - a font that the collection cannot supply or replace.
 
 A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
@@ -201,6 +201,7 @@ error, as in GDI+.
 | `display_recorder` | `DisplayRecorder`, the recording DC for the conversion |
 | `table` | `ObjectTable`, the objects that records name |
 | `aliased` | The pixels of [shapes](#shapes), which `Graphics.paint` colours |
+| `image_effects` | `WaitingEffect`, the [effect](#effects) that a record sets for a later one |
 | `image_records` | `ImagePainter`, which draws [image](#images) records with `Graphics.blend` |
 | `metafile_images` | Where a metafile in an image record plays, and the limits on nesting |
 | `dib_scaling` | The bitmaps of GDI records that GDI+ scales |
@@ -401,9 +402,8 @@ change what decodes.
   has 64 slots. An object with identifier 0xFF instead becomes the default of
   its type, which stands in for an empty slot or one of the wrong type; without
   it the record has no effect. Index 0xFFFFFFFF means no object at all.
-- An effect whose parameters `effect_accepted` refuses applies with default
-  parameters. That includes a `SerializableObject` record that ends after its
-  identifier, which has no typed form.
+- An effect whose parameters `effect_accepted` refuses still applies, with
+  defaults for some or all of them: see [Effects](#effects).
 - `file_header` returns the header that makes GDI+ play a file as EMF+.
 
 Pass these functions an interpreted record or object, since they take an
@@ -881,6 +881,8 @@ draw_image(
 | `pixels`, `image_files` | Decode a `Bitmap` object to rows of premultiplied pixels |
 | `image_drawing` | Places the image, and follows GDI+'s choice of steps and filters |
 | `reduction`, `sampling` | The filters |
+| `image_effects` | Changes the part of the image that a record draws by an [effect](#effects) |
+| `effect_tables`, `effect_filters`, `red_eye` | The calculations of the effects |
 | `bitmap_target` | A 32-bit bitmap with the default blending |
 
 `world_to_device` is the whole transform of the drawing, including the half
@@ -960,6 +962,53 @@ comes from lines drawn before, as in GDI+.
 
 If a tiled image's source rectangle lies wholly beside the image, GDI+ samples
 memory that it has not set. Nothing is drawn here.
+
+### Effects
+
+A `SerializableObject` record holds an effect for the next `DrawImagePoints`
+record. That one uses it if its flag says so, and removes it in any case, even
+if it draws nothing. `DrawImage` neither uses nor removes it. `draw_image` takes
+the effect as `effect`.
+
+- A later effect replaces the one that waits. A record with an identifier that
+  GDI+ does not know, or that is too short for one, leaves it alone.
+- Parameters of a wrong size leave the defaults: a blur of 10 pixels, a
+  sharpening of 10 pixels by 50%, and no change by the others. So do bad
+  parameters of `Blur` and `Sharpen`. Of the other effects GDI+ keeps the
+  parameters before the first bad one.
+- `RedEyeCorrection` without areas, or with one beyond the part that is drawn,
+  makes the record draw nothing.
+- Metafiles in an image record ignore an effect.
+
+An effect applies to the pixels of the source rectangle and one more to the
+right and below, not to the whole image: a blur does not see what lies beyond.
+It takes the colours without their opacity, and the result is drawn in the place
+of the image, so that its edges count as the edges of an image.
+
+| Effect | Calculation |
+| --- | --- |
+| `BrightnessContrast`, `Levels`, `ColorBalance`, `ColorCurve`, `ColorLookupTable` | A table for each channel |
+| `ColorMatrix` | Single precision, limited to 0 to 255 |
+| `HueSaturationLightness` | Tables for the three in bytes, where a turn has 255 steps. Colours change a little by the conversion alone |
+| `Tint` | Adds a pure colour, then restores the brightness |
+| `Blur` | A bell curve along the rows and then the columns, the opacity like a colour |
+| `Sharpen` | Moves each value away from the blurred one, and raises the opacity to the largest colour |
+| `RedEyeCorrection` | Finds the pupil in each area, and reduces its red by sectors |
+
+- A blur repeats the image at its edges in mirror image, or its last pixels if
+  it is smaller than the filter. With `expand_edge` 1 it is transparent beyond
+  them, and the image grows by the radius if the source rectangle shows that.
+- From a radius of 20 pixels on, a blur works on lines reduced by a power of
+  two, and draws straight lines between the results.
+- The table for opacity does not apply to a bitmap of 24 bits. It is an omission
+  for an image file that may be stored without opacity, such as a PNG.
+- Red eyes are an omission in an area where 30% of the pixels are black or more,
+  if GDI+ uses a value there that it has not set.
+- The half-pixel offset modes move the source rectangle twice: once for the part
+  that the effect changes, and again when the result is drawn.
+
+GDI+ has a second version of these calculations, for MMX. Its 64-bit library
+never selects it.
 
 ### Metafiles
 
@@ -1249,6 +1298,8 @@ Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), sheets 
 shapes to [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py) or, with
 anti-aliasing, [`emfplus_antialias_fixtures.py`](../scripts/emfplus_antialias_fixtures.py),
 images to [`emfplus_image_fixtures.py`](../scripts/emfplus_image_fixtures.py),
+image effects to
+[`emfplus_effect_fixtures.py`](../scripts/emfplus_effect_fixtures.py),
 transforms and states to
 [`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py),
 clips and regions to
@@ -1303,6 +1354,7 @@ one at a time, the latter also by counting the samples one by one, and
 `test_emfplus_metafile_images.py` test image records in playback. The
 `emfplus-shapes-`, `emfplus-antialias-` and `emfplus-images-` fixtures compare all
 of them with Windows.
+`test_emfplus_effects.py` and the `emfplus-effects-` fixtures are for image effects.
 `test_emfplus_caps.py` and the `emfplus-custom-` fixtures are for custom line caps.
 `test_emfplus_coordinates.py` and the `emfplus-coordinates-` fixtures do this for
 transforms and states. Its first test has corners that GDI+ itself calculated

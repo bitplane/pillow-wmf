@@ -8,8 +8,9 @@ up, down, and up by a non-integer factor. The ``emfplus-`` fixtures, which
 GDI+ draws, come from emfplus_fixtures.py, emfplus_gdi_fixtures.py,
 emfplus_shape_fixtures.py, emfplus_antialias_fixtures.py,
 emfplus_coordinate_fixtures.py, emfplus_clipping_fixtures.py,
-emfplus_text_fixtures.py, emfplus_compositing_fixtures.py and
-emfplus_image_fixtures.py.
+emfplus_text_fixtures.py, emfplus_compositing_fixtures.py,
+emfplus_cap_fixtures.py, emfplus_record_fixtures.py, emfplus_image_fixtures.py
+and emfplus_effect_fixtures.py.
 """
 
 import argparse
@@ -363,6 +364,7 @@ def cases():
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_cap_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_record_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_image_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_effect_fixtures.py")))["cases"]()
 
 
 def main(argv=None):
