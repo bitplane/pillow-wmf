@@ -805,6 +805,11 @@ text:
   advances of the font, which the hints with grid fitting round to whole pixels,
   in whole font units again. Simulated bold adds a pixel then, and a fiftieth of
   the em otherwise.
+- The whole pixels come from the font's `hdmx` table if it has the size. Otherwise
+  the advance is scaled, with the pixels per unit cut to a 65536th, so that exact
+  halves are rounded down. Only for a font whose `head` flags say that
+  instructions change advances is the glyph itself measured, below the size in
+  its `LTSH` table.
 - `VERTICAL` turns the glyphs clockwise, and moves them by half the difference of
   the font's ascent and descent, so that they are centred. Characters of East
   Asian scripts stay upright in such text; they are an omission. With glyph
@@ -825,12 +830,18 @@ text:
 | 5, ClearType | 6 samples across for each channel, a third of a pixel apart | Rounded |
 
 Every hint but 2 fits glyphs to the grid if the device axes stay axes. The em
-is then rounded to whole pixels, if both axes have the same scale. An em of less
-than two pixels is enlarged to two.
+is then rounded to whole pixels, if both axes have the same scale. A font can ask
+for whole pixels in its `head` flags: then hint 2 rounds in the same way, and
+grid fitting also rounds unequal axes, each by itself. An em of less than two
+pixels is enlarged to two.
 
-The coverage is adjusted by `SetTextContrast`, 4 by default. A contrast of *c*
-makes 1 - (1 - coverage)^(1 / (1 + *c* / 10)) of it, for dark and light text
-alike. The glyphs of one record blend once where they overlap.
+`SetTextContrast` sets a contrast *c* from 0 to 12, 4 by default. A higher value
+has no effect. Gray text has the coverage 1 - (1 - coverage)^(1 / (1 + *c* / 10)),
+for dark and light text alike. ClearType instead raises the values of the colour
+and the picture to the power of 1 + *c* / 10, mixes them by coverage and alpha,
+and takes the root of the result. A translucent colour is therefore lighter or
+darker than elsewhere, also inside a glyph. The contrast that Windows has for GDI
+plays no part. The glyphs of one record blend once where they overlap.
 
 A font has no bitmaps once the box around all its glyphs is larger than 800
 pixels, 200 with gray smoothing, or 100 in height with ClearType. Its glyphs are
@@ -880,12 +891,14 @@ draws in another font without saying so. `installed_fonts` in
 fonts for the user while the references with EMF+ text are drawn:
 
 - It writes registry values that name the files in `test/fonts`, has DirectWrite
-  read them, and deletes them at the end. No file is copied. GDI reads the list
-  only at logon, so it is not affected.
+  read them, and deletes them at the end. No file is copied.
+- Windows gives the listed fonts to GDI as well, and takes them back a moment
+  after the values are gone. `installed_fonts` waits for that.
 - It is an error if DirectWrite finds no font of the family or one with other
   bytes, if GDI+ finds another family, or if the file names a family that is not
   among the test fonts.
-- `update-goldens.py` draws these references last, in a process of their own.
+- `update-goldens.py` therefore draws these references last, in a process of
+  their own, when GDI's are finished.
 
 The [`emfplus-text` probe](../scripts/probe-windows-emfplus-text.py) shows whether
 that works and that nothing stays behind. It also draws smoothed text for

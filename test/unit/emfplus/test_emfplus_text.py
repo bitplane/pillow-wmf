@@ -18,10 +18,11 @@ from pillow_wmf.emfplus.constants import (
     UnitType,
 )
 from pillow_wmf.emfplus.drawing import DrawDriverString, DrawString
-from pillow_wmf.emfplus.driver_strings import TextEngine, contrast_alpha, font_scale, resolve
+from pillow_wmf.emfplus.driver_strings import TextEngine, TextMode, contrast_alpha, font_scale, resolve
 from pillow_wmf.emfplus.glyphs import GlyphSource, compatible_advances, enlarged, grayscale, raster_em
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.validation import NO_OBJECT
+from pillow_wmf.font import ScaledWidths
 from pillow_wmf.mapping import ReferenceDevice
 
 FAMILY = "Pillow WMF Test"
@@ -132,10 +133,10 @@ def test_grid_fitting_rounds_the_em(fonts):
 
 
 def test_raster_em():
-    assert raster_em(10.5, (1.0, 0.0, 0.0, 1.0), fitted=True) == ((11 << 16, 0, 0, 11 << 16), 11)
-    assert raster_em(10.5, (1.0, 0.0, 0.0, 1.0), fitted=False) == ((21 << 15, 0, 0, 21 << 15), 11)
-    assert raster_em(10.4, (0.0, 1.0, -1.0, 0.0), fitted=True) == ((0, -10 << 16, 10 << 16, 0), 10)
-    (xx, _, _, yy), pixels = raster_em(10.5, (2.0, 0.0, 0.0, 1.0), fitted=True)
+    assert raster_em(10.5, (1.0, 0.0, 0.0, 1.0), whole=True) == ((11 << 16, 0, 0, 11 << 16), 11)
+    assert raster_em(10.5, (1.0, 0.0, 0.0, 1.0), whole=False) == ((21 << 15, 0, 0, 21 << 15), 11)
+    assert raster_em(10.4, (0.0, 1.0, -1.0, 0.0), whole=True) == ((0, -10 << 16, 10 << 16, 0), 10)
+    (xx, _, _, yy), pixels = raster_em(10.5, (2.0, 0.0, 0.0, 1.0), whole=True)
     assert (xx, yy, pixels) == (21 << 16, 21 << 15, 0)
 
 
@@ -188,12 +189,40 @@ def test_realized_advances_ignore_later_positions(fonts):
 
 def test_grid_fitting_rounds_advances_to_pixels(face):
     advance = compatible_advances(face, 10.4, (1.0, 0.0, 0.0, 1.0), embolden=False)
-    # Ten pixels per em make the advances 6, 5 (4.5 rounded up) and 3 pixels, again in font units.
-    assert [advance(index) for index in (A, B, SPACE)] == [600, 500, 300]
+    # Ten pixels per em make the advances 6, 4 and 3 pixels, again in font units. The pixels per
+    # unit are cut to 655 of 65536, which is why the 4.5 of the B are rounded down.
+    assert [advance(index) for index in (A, B, SPACE)] == [600, 400, 300]
     assert compatible_advances(face, 10.4, (1.0, 0.0, 0.0, 1.0), embolden=True)(A) == 700
     # Text at an oblique angle keeps the font's own.
     oblique = compatible_advances(face, 10.4, (0.8, 0.6, -0.6, 0.8), embolden=False)
     assert [oblique(index) for index in (A, B, SPACE)] == [600, 450, 300]
+
+
+def test_advances_that_instructions_may_change(face):
+    """Then the glyph itself is measured, unless the font has tables that make it needless."""
+
+    def advances(**fields):
+        face._scaled_widths = replace(ScaledWidths(False, True, {}, {}), **fields)
+        advance = compatible_advances(face, 10.0, (1.0, 0.0, 0.0, 1.0), embolden=False)
+        return [advance(index) for index in (A, B, SPACE)]
+
+    assert advances() == [600, 500, 300]
+    assert advances(linear_from={B: 10, SPACE: 11}) == [600, 400, 300]
+    assert advances(device={10: {A: 7, B: 3}}) == [700, 300, 0]
+    assert advances(device={11: {A: 7, B: 3}}) == [600, 500, 300]
+
+
+def test_fonts_that_ask_for_whole_pixels(face, fonts):
+    """Such a font has a rounded em without grid fitting too, and with it on each axis by itself."""
+    plain = [text(fonts, "A", (4, 30), size, hint=UNFITTED) for size in (20.6, 21.0)]
+    wide = {"matrix": (1.5, 0, 0, 1, 0, 0)}
+    fitted = text(fonts, "A", (4, 30), 20.6, **wide)
+    assert plain[0] != plain[1]
+    face._scaled_widths = replace(face.scaled_widths, whole_pixels=True)
+    fonts = FontCollection([face])
+    assert text(fonts, "A", (4, 30), 20.6, hint=UNFITTED) == plain[1]
+    # 30.9 pixels across and 20.6 down.
+    assert ink(text(fonts, "A", (4, 30), 20.6, **wide)) == (6, 15, 21, 30) != ink(fitted)
 
 
 def test_simulated_bold_is_wider_without_grid_fitting(fonts):
@@ -366,8 +395,17 @@ def test_gray_text_has_quarter_pixels(fonts):
 def test_contrast(fonts):
     assert [contrast_alpha(level, 15, 4) for level in (0, 1, 8, 15)] == [0, 12, 107, 255]
     assert [contrast_alpha(level, 15, 0) for level in (0, 1, 8, 15)] == [0, 17, 136, 255]
-    assert contrast_alpha(8, 15, 13) == contrast_alpha(8, 15, 4)
     assert contrast_alpha(8, 15, 12) == 75
+    # GDI+ refuses a value above 12.
+    assert TextMode(contrast=7).with_contrast(12) == TextMode(contrast=12) == TextMode(contrast=12).with_contrast(13)
+
+
+def test_translucent_clear_type_is_mixed_by_the_contrast(fonts):
+    """Half of a colour is less than half where it covers whole pixels, as on Windows."""
+    image = text(fonts, "A", (9, 47), 30.0, hint=TextRenderingHint.CLEAR_TYPE_GRID_FIT, color=0x800000FF)
+    assert image.getpixel((13, 40)) == (155, 155, 255)
+    gray = text(fonts, "A", (9, 47), 30.0, hint=TextRenderingHint.ANTIALIAS, color=0x800000FF)
+    assert gray.getpixel((13, 40)) == (127, 127, 255)
 
 
 def test_fitted_gray_text_follows_the_font(face, fonts):

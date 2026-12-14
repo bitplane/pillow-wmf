@@ -92,7 +92,7 @@ class Graphics:
         """Blend the layers of a text over the picture in turn."""
         with self.geometry.activate():
             for layer in layers:
-                if layer.clear_type:
-                    paint_channels(self.image, layer.runs, layer.color)
+                if layer.contrast is not None:
+                    paint_channels(self.image, layer.runs, layer.color, layer.contrast)
                 else:
                     self.paint(layer.runs, layer.color, layer.grid)

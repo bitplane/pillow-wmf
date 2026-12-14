@@ -215,14 +215,14 @@ class Player:
         mode = self.state.text
         if reason := self.unsupported(brush, smooth=mode.smooth):
             return reason
-        stage, coordinates = self.stage(), self.state.coordinates
+        coordinates = self.state.coordinates
         page, _ = coordinates.device.page(coordinates.unit, coordinates.scale)
         with self.graphics.geometry.activate():
             try:
-                layers = self.graphics.text.layers(record, font, brush.color, stage, mode, page=page)
+                layers = self.graphics.text.layers(record, font, brush.color, self.stage(), mode, page=page)
             except UnsupportedOperation as error:
                 return str(error)
-            self.graphics.paint_text(replace(layer, runs=stage.visible(layer.runs)) for layer in layers)
+            self.graphics.paint_text(layers)
         return None
 
     def brush(self, record: Record) -> Brush | None:
@@ -329,7 +329,7 @@ STATE_CHANGES = {
     fixed.SetClipRegion: Player.clip_region,
     fixed.OffsetClip: Player.offset_clip,
     fixed.SetTextRenderingHint: lambda player, record: {"text": replace(player.state.text, hint=record.hint)},
-    fixed.SetTextContrast: lambda player, record: {"text": replace(player.state.text, contrast=record.contrast)},
+    fixed.SetTextContrast: lambda player, record: {"text": player.state.text.with_contrast(record.contrast)},
 }
 # Records beside DRAWING that matter to the picture.
 MORE_DRAWING = (

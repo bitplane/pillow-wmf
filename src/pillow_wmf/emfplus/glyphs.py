@@ -16,7 +16,7 @@ from PIL import Image
 
 from ..binary import ResourceLimitError
 from ..font import FontFace, Glyph, GlyphCache, _unpack_bitmap
-from ..font_scaler import em_scaler, fix, hypotenuse
+from ..font_scaler import _fix_div, em_scaler, fix, hypotenuse
 from ..gdi import UnsupportedOperation
 from ..geometry import charge_painting
 from ..numeric import float32
@@ -72,10 +72,10 @@ def _aligned(linear: Linear) -> bool:
     return not (m12 or m21) or not (m11 or m22)
 
 
-def raster_em(size: float, linear: Linear, *, fitted: bool) -> tuple[Em, int]:
+def raster_em(size: float, linear: Linear, *, whole: bool) -> tuple[Em, int]:
     """The em that DirectWrite rasterises for a size and a transform, and its whole pixels if its axes are equal.
 
-    Grid fitting rounds equal axes to whole pixels. DirectWrite computes in
+    ``whole`` rounds equal axes to these pixels. DirectWrite computes in
     single precision too, but rounds to the nearest value.
     """
     xx, xy, yx, yy = (float32(value * size) for value in linear)
@@ -88,7 +88,7 @@ def raster_em(size: float, linear: Linear, *, fitted: bool) -> tuple[Em, int]:
         across, down = 0.0, 1.0
     if abs(across - down) < SMALLEST:
         pixels = floor(across + 0.5)
-        if fitted and across >= SMALLEST:
+        if whole and across >= SMALLEST:
             factor = float32(pixels / across)
             xx, xy, yx, yy = (float32(value * factor) for value in (xx, xy, yx, yy))
     return tuple(floor(value * 65536 + 0.5) for value in (xx, -xy, -yx, yy)), pixels
@@ -126,6 +126,8 @@ class GlyphSource(TransformedFont):
     smoothing: Smoothing = Smoothing.NONE
     # Whether the face has instructions for the grid.
     hinted: bool = False
+    # Whether the face asks for whole pixels per em.
+    whole: bool = False
     _masks: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
     @classmethod
@@ -142,13 +144,14 @@ class GlyphSource(TransformedFont):
             em=em,
             pixels=pixels,
             hinted=face.hinted,
+            whole=face.scaled_widths.whole_pixels,
             **options,
         )
 
     # The differences from GDI's transformed text
 
     def _scaler(self):
-        return em_scaler(self.em, self.units_per_em, oblique=self.oblique, fitted=self.fitted)
+        return em_scaler(self.em, self.units_per_em, oblique=self.oblique, fitted=self.fitted, whole=self.whole)
 
     def _smeared(self) -> bool:
         return self.embolden and 0 < self.pixels <= 50
@@ -190,6 +193,8 @@ class GlyphSource(TransformedFont):
         if instructed:
             xx, xy, yx, yy = self.em
             width, height = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
+            if self.whole:
+                width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
             face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
             face.load_glyph(index, self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
             xx, xy, yx, yy = scale.turn
@@ -279,11 +284,11 @@ def design_outline(source: GlyphSource, index: int, place) -> Outline:
 def compatible_advances(face: FontFace, size: float, linear: Linear, *, embolden: bool):
     """The function from a glyph to its advance in font units, after rounding to pixels as GDI does."""
     units = face.units_per_em
-    em, _ = raster_em(size, linear, fitted=True)
+    em, whole = raster_em(size, linear, whole=True)
     if all(em):
         return lambda index: design_advance(face, index, embolden=embolden)
     source = GlyphSource.create(face, em)
-    scale = em_scaler(em, units)
+    scale = source._scaler()
     xx, xy, yx, yy = (float32(value / 65536) for value in em)
     determinant = float32(float32(yy * xx) - float32(xy * yx))
     if scale is None or not determinant:
@@ -292,8 +297,13 @@ def compatible_advances(face: FontFace, size: float, linear: Linear, *, embolden
     # The em's share of a pixel along the baseline.
     share = abs(float32(factor * yy)) if abs(xx) > abs(xy) else abs(float32(factor * yx))
 
+    upright = not em[1] and not em[2] and 0 < whole < 256
+
     def advance(index: int) -> int:
         width = face.design_advances.get(index, 0)
+        if upright and (pixels := _scaled_width(face, index, whole, abs(em[0]))) is not None:
+            pixels += bool(embolden and pixels)
+            return units * _fix_div(pixels << 16, abs(em[0])) + 0x8000 >> 16
         if face.hinted and width:
             slot = source._load(index)
             pixels = slot.advance.x + 32 >> 6
@@ -303,6 +313,19 @@ def compatible_advances(face: FontFace, size: float, linear: Linear, *, embolden
         return units * floor(float32(pixels * share) * 65536 + 0.5) + 0x8000 >> 16
 
     return advance
+
+
+def _scaled_width(face: FontFace, index: int, pixels: int, em: int) -> int | None:
+    """The advance in whole pixels that DirectWrite finds in the font's tables, or None if a glyph has to tell.
+
+    ``em`` is 16.16. The pixels per unit lose what is beyond that, so that exact halves are rounded down.
+    """
+    widths = face.scaled_widths
+    if pixels in widths.device:
+        return widths.device[pixels].get(index, 0)
+    if widths.instructed and not widths.linear_from.get(index, 256) <= pixels:
+        return None
+    return em // face.units_per_em * face.design_advances.get(index, 0) + 0x8000 >> 16
 
 
 def design_advance(face: FontFace, index: int, *, embolden: bool) -> int:
@@ -381,7 +404,8 @@ def realize(
         drawn = Smoothing.NONE
     fitted = _aligned(linear) and (hint_fitted or smoothing is not Smoothing.NONE)
     per_unit = divide(float(face.units_per_em), size)
-    em, pixels = raster_em(size, tuple(f32(per_unit * value) for value in linear), fitted=fitted)
+    whole = fitted or face.scaled_widths.whole_pixels
+    em, pixels = raster_em(size, tuple(f32(per_unit * value) for value in linear), whole=whole)
     source = GlyphSource.create(face, em, pixels, fitted=fitted, smoothing=drawn, oblique=italic, embolden=bold)
     width, height = (box[0] + bold + 7) & ~7, box[1] + bold
     bits = {Smoothing.NONE: 1, Smoothing.GRAY: 4 if hint_fitted else 8, Smoothing.CLEAR_TYPE: 8}[smoothing]

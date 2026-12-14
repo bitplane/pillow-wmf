@@ -24,7 +24,7 @@ from ..objects import FontRequest
 from ..text import OUT_TT_ONLY_PRECIS, FontCollection
 from . import aliased
 from .antialias import EIGHT_BY_FOUR, Grid
-from .blending import divide_255
+from .blending import SAMPLES, divide_255
 from .constants import DriverStringOption, FontStyle, TextRenderingHint, UnitType
 from .drawing import DrawDriverString
 from .glyphs import (
@@ -40,7 +40,7 @@ from .objects import Font
 from .outline import Outline
 from .single import Matrix, PointF, add, divide, f32, root, sub
 
-DEFAULT_CONTRAST = 4
+DEFAULT_CONTRAST, HIGHEST_CONTRAST = 4, 12
 NO_GLYPH = 0xFFFF
 # What GDI+ takes for a family that is not installed, in this order.
 GENERIC_FAMILIES = ("Microsoft Sans Serif", "Arial", "Tahoma")
@@ -57,21 +57,21 @@ SOURCES = 16  # Realized sizes that stay in memory.
 LEVELS = 15  # The whole coverage of a pixel with gray smoothing, though it has 16 samples.
 
 type Run = tuple[int, int, int, int]  # Row, first pixel, end, and coverage up to 255.
-type ClearTypeRun = tuple[int, int, int, bytes]  # The same, with a coverage for each of red, green and blue.
+type ClearTypeRun = tuple[int, int, int, bytes]  # The same, with a coverage up to 6 for each of red, green and blue.
 
 
 @dataclass(frozen=True)
 class Layer:
     """Pixels of one colour, 0xAARRGGBB, to blend before those of the next layer.
 
-    The runs are those of a shape, with ``grid`` as in ``Graphics.paint``, or of
-    ClearType, which has a coverage per channel.
+    The runs are those of a shape, with ``grid`` as in ``Graphics.paint``. With a
+    ``contrast`` they are of ClearType, which has a coverage for each channel.
     """
 
     runs: Iterable
     color: int
     grid: Grid | None = None
-    clear_type: bool = False
+    contrast: int | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +89,10 @@ class TextMode:
             case TextRenderingHint.ANTIALIAS_GRID_FIT | TextRenderingHint.ANTIALIAS:
                 return Smoothing.GRAY
         return Smoothing.NONE
+
+    def with_contrast(self, contrast: int) -> "TextMode":
+        """GDI+ refuses a contrast above 12, and keeps the one before."""
+        return replace(self, contrast=contrast) if contrast <= HIGHEST_CONTRAST else self
 
     @property
     def smooth(self) -> bool:
@@ -131,9 +135,7 @@ def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
 
 
 def contrast_alpha(coverage: int, full: int, contrast: int) -> int:
-    """What a coverage becomes by the text contrast, from 0 to 255. A contrast above 12 counts as 4."""
-    if contrast > 12:
-        contrast = DEFAULT_CONTRAST
+    """What the coverage of gray text becomes by the text contrast, up to 255."""
     return floor(255 * (1 - (1 - coverage / full) ** (1 / (1 + contrast / 10))) + 0.5)
 
 
@@ -273,7 +275,7 @@ class TextEngine:
     ) -> list[Layer]:
         """What a record paints, or ``UnsupportedOperation`` for text that cannot be drawn.
 
-        ``stage`` gives the transform in force, the clip box and the horizontal
+        ``stage`` gives the transform in force, the clip and the horizontal
         resolution; ``mode`` and not its grid decides about anti-aliasing.
         ``page`` is the pixels to a page unit, across.
         """
@@ -345,7 +347,7 @@ class TextEngine:
         for group in groups:
             if (merged := _merge(group, text.stage.clip, smoothing)) is not None:
                 layers += _layers(merged, smoothing, color, contrast)
-        return layers
+        return [replace(layer, runs=text.stage.visible(iter(layer.runs))) for layer in layers]
 
     # Paths
 
@@ -432,7 +434,7 @@ def _layers(merged: tuple[int, int, Image.Image], smoothing: Smoothing, color: i
     width, data = image.width * len(image.getbands()), image.tobytes()
     rows = [data[start : start + width] for start in range(0, len(data), width)]
     if smoothing is Smoothing.CLEAR_TYPE:
-        table = bytes(contrast_alpha((value * 6 + 127) // 255 * 255 // 6, 255, contrast) for value in range(256))
+        samples = bytes((value * SAMPLES + 127) // 255 for value in range(256))
         runs = []
         for y, row in enumerate(rows, top):
             # A match could begin within a pixel, so the search goes from one pixel to the next.
@@ -441,9 +443,9 @@ def _layers(merged: tuple[int, int, Image.Image], smoothing: Smoothing, color: i
                 if (match := _PIXELS.match(row, at)) is None:
                     at += 3
                     continue
-                runs.append((y, left + at // 3, left + match.end() // 3, match[1].translate(table)))
+                runs.append((y, left + at // 3, left + match.end() // 3, match[1].translate(samples)))
                 at = match.end()
-        return [Layer(runs, color, clear_type=True)]
+        return [Layer(runs, color, contrast=contrast)]
     levels: dict[int, list[tuple[int, int, int]]] = {}
     for y, row in enumerate(rows, top):
         for match in _RUNS.finditer(row):

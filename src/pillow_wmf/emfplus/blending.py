@@ -104,15 +104,42 @@ def paint(image: Image.Image, spans: Iterable[Coverage], color: int, grid: Grid)
     flush()
 
 
-def paint_channels(image: Image.Image, spans: Iterable[tuple[int, int, int, bytes]], color: int) -> None:
-    """Blend a colour into an RGB picture with a coverage of 0 to 255 for each channel of a span, as ClearType has."""
+SAMPLES = 6  # The coverage of a whole pixel in ClearType text.
+
+
+@lru_cache(13)
+def _contrast_tables(contrast: int) -> tuple[bytes, bytes]:
+    """The values between which ClearType blends for a text contrast, and the way back."""
+    power = 1 + contrast / 10
+    return tuple(
+        bytes(int(255 * (value / 255) ** exponent + 0.5) for value in range(256)) for exponent in (power, 1 / power)
+    )
+
+
+def paint_channels(image: Image.Image, spans: Iterable[tuple[int, int, int, bytes]], color: int, contrast: int) -> None:
+    """Blend a colour into an RGB picture as ClearType text, whose spans have a coverage for each channel.
+
+    The colour and the picture are raised to a power before they are mixed,
+    alpha included, so a translucent colour is not the mean of both even where
+    it covers whole pixels.
+    """
     alpha, *channels = color.to_bytes(4)
-    pixels = image.load()
+    forth, back = _contrast_tables(contrast)
+    pixels, full = image.load(), bytes((SAMPLES,) * 3)
+    mixed: dict[tuple[int, int, int], int] = {}
+
+    def mix(channel: int, coverage: int, under: int) -> int:
+        key = channel, coverage, under
+        if key not in mixed:
+            start = forth[under]
+            value = (forth[channel] - start) * alpha * coverage / (255 * SAMPLES) + start
+            mixed[key] = back[int(value + 0.5)] if coverage else under
+        return mixed[key]
+
     for y, start, end, coverage in spans:
         charge_painting(end - start)
-        shares = [divide_255(alpha * value) for value in coverage]
+        if alpha == 255 and coverage == full:
+            image.paste(tuple(channels), (start, y, end, y + 1))
+            continue
         for x in range(start, end):
-            pixels[x, y] = tuple(
-                divide_255(channel * share + value * (255 - share))
-                for channel, share, value in zip(channels, shares, pixels[x, y], strict=True)
-            )
+            pixels[x, y] = tuple(map(mix, channels, coverage, pixels[x, y]))
