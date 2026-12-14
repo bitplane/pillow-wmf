@@ -1,0 +1,444 @@
+"""How GDI+ samples an image, or the bitmap of a texture brush, along a row of device pixels.
+
+A sampler returns the premultiplied pixels ``left`` to ``right`` of a row. GDI+
+calculates the ends of each run on their own and steps between them, so one
+long run and two short ones need not have equal pixels. Split a row only where
+GDI+ does: at the edges of the clip's rectangles.
+
+All arithmetic is that of the plain code of GDI+. The variants for processors
+with vector instructions round differently, but GDI+ started as version 1 never
+selects them.
+"""
+
+from collections import OrderedDict
+from functools import lru_cache
+from math import sumprod
+from typing import Protocol
+
+from .constants import WrapMode
+from .image_geometry import Rect, rounded
+from .pixels import TRANSPARENT_PIXEL, PixelSource
+from .single import Matrix, add, divide, f32, floor_int, sub, wrap_int
+
+ONE = 0x10000  # Positions are 16.16 fixed point.
+HALF = 0x8000
+MAX_STRETCHED_WIDTH = 0x8000  # The fixed point ends here, and GDI+ leaves its rows transparent.
+
+
+class Sampler(Protocol):
+    def span(self, y: int, left: int, right: int) -> bytes: ...
+
+
+def wrapped(position: int, size: int, mirrored: bool) -> int:
+    """The index within a tile of ``size`` that repeats, and is mirrored in every other repetition."""
+    tile, index = divmod(position, size)
+    return size - 1 - index if mirrored and tile & 1 else index
+
+
+class Tiles:
+    """What lies at each coordinate beyond an image: repetitions, or with CLAMP the border's colour."""
+
+    def __init__(self, source: PixelSource, wrap: int, border: bytes):
+        self.source, self.border = source, border
+        self.width, self.height = source.width, source.height
+        self.repeats = 0 <= wrap <= WrapMode.TILE_FLIP_XY
+        self.flip_x = wrap in (WrapMode.TILE_FLIP_X, WrapMode.TILE_FLIP_XY)
+        self.flip_y = wrap in (WrapMode.TILE_FLIP_Y, WrapMode.TILE_FLIP_XY)
+
+    def column(self, x: int) -> int | None:
+        if self.repeats:
+            return wrapped(x, self.width, self.flip_x)
+        return x if 0 <= x < self.width else None
+
+    def line(self, y: int) -> int | None:
+        if self.repeats:
+            return wrapped(y, self.height, self.flip_y)
+        return y if 0 <= y < self.height else None
+
+    def row(self, y: int) -> bytes | None:
+        line = self.line(y)
+        return None if line is None else self.source.row(line)
+
+    def pixel(self, row: bytes | None, column: int | None) -> bytes:
+        return self.border if row is None or column is None else row[4 * column : 4 * column + 4]
+
+
+class CopySampler:
+    """An image that a whole number of pixels moves, without any filter."""
+
+    def __init__(self, source: PixelSource, matrix: Matrix, tiled: bool, border: bytes):
+        self._source, self._tiled, self._border = source, tiled, border
+        self._dx, self._dy = -rounded(matrix.dx), -rounded(matrix.dy)
+
+    def span(self, y: int, left: int, right: int) -> bytes:
+        source, count = self._source, right - left
+        x, y = left + self._dx, y + self._dy
+        if self._tiled:
+            row, x = source.row(y % source.height), x % source.width
+            return (row * (-(-(x + count) // source.width)))[4 * x : 4 * (x + count)]
+        if not 0 <= y < source.height or x >= source.width or x + count <= 0:
+            return self._border * count
+        before, after = max(-x, 0), max(x + count - source.width, 0)
+        inside = source.row(y)[4 * max(x, 0) : 4 * (x + count)]
+        return self._border * before + inside + self._border * after
+
+
+class _SteppedSampler:
+    """Both ends of a run are taken back to the image, and the pixels between them step in fixed point."""
+
+    bias = 0
+
+    def __init__(self, tiles: Tiles, inverse: Matrix):
+        self._tiles, self._inverse = tiles, inverse
+
+    def positions(self, y: int, left: int, right: int):
+        """Image coordinates of every pixel, as (x, y) in 16.16."""
+        start, end = self._inverse.transform(((float(left), float(y)), (float(right), float(y))))
+        axes = []
+        for first, last in zip(start, end, strict=True):
+            at = rounded(f32(first * ONE)) + self.bias
+            step = rounded(divide(f32(sub(last, first) * ONE), right - left))
+            axes.append([wrap_int(at + index * step) for index in range(right - left)])
+        return zip(*axes, strict=True)
+
+
+class NearestSampler(_SteppedSampler):
+    bias = HALF
+
+    def span(self, y: int, left: int, right: int) -> bytes:
+        tiles = self._tiles
+        pixels = []
+        rows = lru_cache(maxsize=1)(tiles.row)
+        for column, line in self.positions(y, left, right):
+            pixels.append(tiles.pixel(rows(line >> 16), tiles.column(column >> 16)))
+        return b"".join(pixels)
+
+
+def cubic(x: float, a: float) -> float:
+    """The cubic convolution kernel with the free parameter ``a``."""
+    x = abs(x)
+    if x <= 1:
+        return (a + 2) * x**3 - (a + 3) * x**2 + 1
+    return a * (x**3 - 5 * x**2 + 8 * x - 4) if x < 2 else 0.0
+
+
+_CUBIC = tuple(round(ONE * cubic(index / 64, -0.5)) for index in range(129))
+CUBIC_WEIGHTS = tuple(
+    (_CUBIC[64 + index], _CUBIC[index], _CUBIC[64 - index], _CUBIC[128 - index]) for index in range(64)
+)
+
+
+def _cubic_blend(weights: tuple[int, ...], pixels: list[bytes]) -> bytes:
+    """Four pixels by weight. Results are truncated, and no colour may exceed the alpha."""
+    blue, green, red, alpha = (sumprod(weights, channel) >> 16 for channel in zip(*pixels, strict=True))
+    alpha = min(max(alpha, 0), 255)
+    return bytes((*(min(max(color, 0), alpha) for color in (blue, green, red)), alpha))
+
+
+class BicubicSampler(_SteppedSampler):
+    """A Catmull-Rom kernel over 4x4 pixels, in steps of 1/64 pixel; columns first."""
+
+    def span(self, y: int, left: int, right: int) -> bytes:
+        tiles = self._tiles
+        rows = lru_cache(maxsize=8)(tiles.row)
+        pixels = []
+        for at_x, at_y in self.positions(y, left, right):
+            column, line = at_x >> 16, at_y >> 16
+            lines = [rows(line + index) for index in range(-1, 3)]
+            weights = CUBIC_WEIGHTS[at_y >> 10 & 63]
+            across = []
+            for index in range(-1, 3):
+                at = tiles.column(column + index)
+                across.append(_cubic_blend(weights, [tiles.pixel(row, at) for row in lines]))
+            pixels.append(_cubic_blend(CUBIC_WEIGHTS[at_x >> 10 & 63], across))
+        return b"".join(pixels)
+
+
+@lru_cache(maxsize=256)
+def _bilinear_positions(start: float, step: float, count: int) -> list[tuple[int, int]]:
+    """The whole position and the fraction in 1/2048 of each pixel along one axis, stepped in binary32."""
+    positions = []
+    for _ in range(count):
+        whole = floor_int(start)
+        positions.append((whole, rounded(f32(sub(start, f32(whole)) * 2048))))
+        start = add(start, step)
+    return positions
+
+
+class BilinearSampler:
+    """Four neighbours, with weights of 1/2048. Not prefiltered, so enlargements only."""
+
+    def __init__(self, tiles: Tiles, inverse: Matrix):
+        self._tiles, self._inverse = tiles, inverse
+
+    def span(self, y: int, left: int, right: int) -> bytes:
+        return self.part(y, left, right, left, right)
+
+    def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
+        """The pixels ``begin`` to ``end`` of the run from ``left`` to ``right``."""
+        tiles, count = self._tiles, right - left
+        start, stop = self._inverse.transform(((float(left), float(y)), (float(right), float(y))))
+        across, down = (
+            _bilinear_positions(first, divide(sub(last, first), count), count)[begin - left : end - left]
+            for first, last in zip(start, stop, strict=True)
+        )
+        rows = lru_cache(maxsize=4)(tiles.row)
+        width, height, border = tiles.width, tiles.height, tiles.border
+        pixels = []
+        for (x, right_weight), (y, lower_weight) in zip(across, down, strict=True):
+            if not tiles.repeats and (x + 1 < 0 or x >= width or y + 1 < 0 or y >= height):
+                pixels.append(border)
+                continue
+            x0, x1, upper, lower = tiles.column(x), tiles.column(x + 1), rows(y), rows(y + 1)
+            left_weight, upper_weight = 2048 - right_weight, 2048 - lower_weight
+            weights = (
+                left_weight * upper_weight,
+                right_weight * upper_weight,
+                left_weight * lower_weight,
+                right_weight * lower_weight,
+            )
+            corners = [tiles.pixel(row, column) for row in (upper, lower) for column in (x0, x1)]
+            channels = zip(*corners, strict=True)
+            pixels.append(bytes(sumprod(weights, channel) + 0x200000 >> 22 & 255 for channel in channels))
+        return b"".join(pixels)
+
+
+def _cumulated(weights) -> tuple[int, ...]:
+    total, sums = 0.0, []
+    for weight in weights:
+        total += weight
+        sums.append(round(total))
+    return tuple(sums)
+
+
+class Kernel:
+    """The integral of a filter, from which GDI+ takes the weight of a whole source pixel by differences."""
+
+    def __init__(self, radius: int, shift: int, integral: tuple[int, ...]):
+        self.radius, self._shift, self._integral = radius, shift, integral
+        self._last = len(integral) // 2
+
+    def at(self, position: int) -> int:
+        index = position >> self._shift
+        return self._integral[min(max(index, -self._last), self._last) + self._last]
+
+
+def _tent_integral(x: float) -> float:
+    return (1 + x) ** 2 / 2 if x < 0 else 1 - (1 - x) ** 2 / 2
+
+
+TENT = Kernel(1, 9, tuple(round(ONE * _tent_integral(index / 128)) for index in range(-128, 129)))
+# A sharper cubic than that of BicubicSampler.
+SHARP_CUBIC = Kernel(2, 8, _cumulated(512 * cubic(index / 128, -1.0) for index in range(-512, 513)))
+
+
+class _Axis:
+    """Source positions and filter weights of one axis of a stretch."""
+
+    def __init__(self, start: float, step: int, source: float, destination: float, kernel: Kernel):
+        """``start`` is the source position of the first device pixel."""
+        self.step, self.start = step, rounded(f32(start * ONE))
+        support = abs(rounded(f32(divide(kernel.radius * source, destination) * ONE)))
+        self.support = max(support, kernel.radius * ONE)
+        self.scale = rounded(f32(divide(ONE, f32(self.support)) * ONE))
+        self.kernel = kernel
+
+    @property
+    def valid(self) -> bool:
+        low, high = self.start - HALF, 1 << 31
+        return (
+            bool(self.step)
+            and -high + 0x8000 <= self.start < high
+            and -high <= low - self.support
+            and low + self.support < high
+        )
+
+    def window(self, index: int, size: int | None = None) -> list[tuple[int, int]]:
+        """Pairs of source position and weight for device pixel ``index`` from the first.
+
+        With the ``size`` of an image, GDI+ evaluates the pixels before, in and
+        after it as runs of their own, and their weights round differently.
+        """
+        center = wrap_int(self.start - HALF + index * self.step)
+        first, end = center - self.support + 0xFFFF >> 16, (center + self.support + 0xFFFF >> 16) + 1
+        runs = [(first, end)]
+        if size is not None:
+            inside, outside = max(first, 0), min(end, size)
+            runs = [(first, min(inside, end)), (inside, outside), (max(outside, first), end)]
+        weights, previous = [], 0
+        for begin, end in runs:
+            position = (begin * ONE - center) * self.scale >> 16
+            for at in range(begin, end):
+                value = self.kernel.at(position)
+                weights.append((at, value - previous))
+                previous = value
+                position += self.scale
+        return weights
+
+
+def _device_edges(position: float, length: float, size: float) -> tuple[int, int]:
+    """Both ends of a destination in 1/16 pixel, in ascending order."""
+    end = add(f32(size * divide(length, size)), position)
+    low, high = sorted((rounded(position * 16), rounded(end * 16)))
+    return low, high
+
+
+class _BorderRows:
+    """GDI+'s buffer of filtered lines, which shows where a coloured border surrounds a clamped image.
+
+    The buffer has a slot for each line under the filter. A line beyond the
+    image fills its slot with the border's colour, but only as many pixels as
+    the run has, counted from the left edge of the whole drawing. If the clip
+    hides that edge, the pixels after them keep what the slot held before.
+    """
+
+    def __init__(self, size: int, backwards: bool):
+        self._slots: list[tuple[int, int | None]] = [(0, None)] * size  # Border pixels, and the line after them.
+        self._backwards, self._start, self._edge = backwards, 0, None
+
+    def lines(self, first: int, last: int, count: int, height: int) -> list[tuple[int, int | None]]:
+        """For each line from ``first``, how many pixels have the border's colour and which line shows after them."""
+        size, edge = len(self._slots), self._edge
+        if edge is not None:
+            overlaps = last >= edge if self._backwards else edge >= first
+            start = self._start - edge + first - (not self._backwards) if overlaps else 0
+            self._start = max(start if start >= 0 else start + size, 0)
+        result = []
+        for index in range(size):
+            slot, line = (self._start + index) % size, first + index
+            if not 0 <= line < height:
+                border, shown = self._slots[slot]
+                self._slots[slot] = max(border, count), shown
+            elif edge is None or (line < edge if self._backwards else line > edge):
+                self._slots[slot] = 0, line
+            result.append(self._slots[slot])
+        self._edge = first if self._backwards else first + size - 1
+        return result
+
+
+class StretchSampler:
+    """A prefiltered stretch of upright rectangles: rows first, then columns."""
+
+    def __init__(self, tiles: Tiles, source: Rect, destination: Rect, kernel: Kernel):
+        self._tiles = tiles
+        self._clamped_alpha = kernel is SHARP_CUBIC
+        x0, x1 = _device_edges(destination.x, destination.width, source.width)
+        y0, y1 = _device_edges(destination.y, destination.height, source.height)
+        self.left, self.top = x0 + 15 >> 4, y0 >> 4
+        self.width = (x1 + 15 >> 4) - (x0 >> 4) + 1
+        step = rounded(f32(divide(source.width, destination.width) * ONE))
+        if step < 0:
+            away = sub(destination.right, x1 + 15 >> 4)
+        else:
+            away = sub(destination.x, x0 >> 4)
+        start = add(f32(away * f32(step)) / ONE, source.x)
+        self._across = _Axis(start, step, source.width, destination.width, kernel)
+        # Down the image, the first pixel lies on the other side of the edge.
+        step = rounded(f32(divide(source.height, destination.height) * ONE))
+        if step < 0:
+            start = sub(source.y, f32(sub(y1 + 15 >> 4, destination.bottom) * f32(step)) / ONE)
+        else:
+            start = add(f32(sub(y0 >> 4, destination.y) * f32(step)) / ONE, source.y)
+        self._down = _Axis(start, step, source.height, destination.height, kernel)
+        self._columns: dict[int, tuple] = {}
+        self._rows: OrderedDict[int, dict[int, bytes]] = OrderedDict()
+        size = 2 * (self._down.support + 0xFFFF >> 16) + 1
+        self._kept = size + 2
+        bordered = not tiles.repeats and tiles.border != TRANSPARENT_PIXEL
+        self._border_rows = _BorderRows(size, self._down.step < 0) if bordered else None
+
+    @staticmethod
+    def accepts(wrap: int, source: Rect, destination: Rect) -> bool:
+        """Whether positions fit GDI+'s fixed point. Otherwise it samples as ``BilinearSampler`` does."""
+        numbers = (*source, *destination)
+        return 0 <= wrap <= WrapMode.CLAMP and all(-32768 <= number <= 32767 for number in numbers)
+
+    @property
+    def valid(self) -> bool:
+        return self._across.valid and self._down.valid
+
+    def _column(self, x: int):
+        """The weights of one device column: a run within the image, then pixels beyond it."""
+        column = self._columns.get(x)
+        if column is None:
+            tiles = self._tiles
+            run, begin, beyond, border = [], 0, [], 0
+            for at, weight in self._across.window(x - self.left, tiles.width):
+                if 0 <= at < tiles.width:
+                    if not run:
+                        begin = at
+                    run.append(weight)
+                elif tiles.repeats:
+                    beyond.append((tiles.column(at), weight))
+                else:
+                    border += weight
+            self._columns[x] = column = begin, begin + len(run), run, beyond, border
+        return column
+
+    def _filtered(self, line: int, x: int, planes) -> bytes:
+        begin, end, run, beyond, border = self._column(x)
+        channels = []
+        for plane, edge in zip(planes, self._tiles.border, strict=True):
+            total = sumprod(run, plane[begin:end]) + border * edge
+            for at, weight in beyond:
+                total += plane[at] * weight
+            channels.append(total + HALF >> 16)
+        return self._limited(channels)
+
+    def _limited(self, channels) -> bytes:
+        alpha = min(max(channels[3], 0), 255)
+        ceiling = alpha if self._clamped_alpha else 255
+        return bytes((*(min(max(color, 0), ceiling) for color in channels[:3]), alpha))
+
+    def _row(self, line: int, left: int, right: int) -> bytes:
+        """Device columns ``left`` to ``right`` of one source line."""
+        row = self._rows.get(line)
+        if row is None:
+            self._rows[line] = row = {}
+            while len(self._rows) > self._kept:
+                self._rows.popitem(last=False)
+        missing = [x for x in range(left, right) if x not in row]
+        if missing:
+            data = self._tiles.source.row(line)
+            if self._tiles.width > MAX_STRETCHED_WIDTH:
+                data = bytes(len(data))
+            planes = [data[channel::4] for channel in range(4)]
+            for x in missing:
+                row[x] = self._filtered(line, x, planes)
+        return b"".join(row[x] for x in range(left, right))
+
+    def _beside_border(self, border: int, line: int | None, left: int, right: int) -> bytes:
+        """A slot of ``_BorderRows``: ``border`` pixels of its colour from the drawing's left edge, then a line."""
+        edge = min(max(self.left + border, left), right)
+        pixels = self._tiles.border * (edge - left)
+        if edge < right:
+            rest = right - edge
+            pixels += TRANSPARENT_PIXEL * rest if line is None else self._row(line, edge, right)
+        return pixels
+
+    def span(self, y: int, left: int, right: int) -> bytes:
+        window = self._down.window(y - self.top)
+        begin, end = max(left, self.left), min(right, self.left + self.width)
+        if begin >= end:
+            return TRANSPARENT_PIXEL * (right - left)
+        if self._border_rows is None:
+            pixels = self._blended(window, [self._line(at, begin, end) for at, _ in window])
+        else:
+            lines = self._border_rows.lines(window[0][0], window[-1][0], end - begin, self._tiles.height)
+            rows = [self._beside_border(*lines[index], begin, end) for index in range(len(window))]
+            pixels = self._blended(window, rows)
+        return TRANSPARENT_PIXEL * (begin - left) + pixels + TRANSPARENT_PIXEL * (right - end)
+
+    def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
+        """The pixels ``begin`` to ``end`` of a row that is drawn from edge to edge, in any order of rows."""
+        window = self._down.window(y - self.top)
+        return self._blended(window, [self._line(at, begin, end) for at, _ in window])
+
+    def _line(self, at: int, left: int, right: int) -> bytes:
+        line = self._tiles.line(at)
+        return self._tiles.border * (right - left) if line is None else self._row(line, left, right)
+
+    def _blended(self, window: list[tuple[int, int]], rows: list[bytes]) -> bytes:
+        weights = [weight for _, weight in window]
+        sums = [sumprod(weights, column) + HALF >> 16 for column in zip(*rows, strict=True)]
+        return b"".join(self._limited(sums[at : at + 4]) for at in range(0, len(sums), 4))
