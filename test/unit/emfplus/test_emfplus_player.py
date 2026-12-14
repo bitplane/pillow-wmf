@@ -16,8 +16,6 @@ from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW
 from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, fixed, play
 from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
 from pillow_wmf.emfplus.constants import (
-    CompositingMode,
-    CompositingQuality,
     ObjectType,
     PixelOffsetMode,
     SmoothingMode,
@@ -251,22 +249,17 @@ def test_state_that_changes_nothing_is_accepted():
     assert not omissions and box(image, RED) == (0, 0, 4, 4)
 
 
-@pytest.mark.parametrize(
-    "change,reason",
-    [
-        (fixed.SetCompositingMode(mode=CompositingMode.SOURCE_COPY), "compositing"),
-    ],
-)
-def test_fills_in_other_states_are_omitted(change, reason):
+def test_drawing_that_is_omitted_leaves_the_rest():
     writer = Writer()
-    writer.add(change, fill((0, 0, 4, 4)))
+    writer.define(1, HatchBrush(0, 0xFF000000, 0xFFFFFFFF))
+    writer.add(FillRects(1, ((0, 0, 4, 4),)), fill((8, 0, 4, 4)))
     metafile = finish(writer)
     image, omissions = drawn(metafile)
-    assert box(image, RED) is None
+    assert box(image, RED) == (8, 0, 12, 4)
     ((index, kind, text),) = [(item.record_index, item.function, item.reason) for item in omissions]
     assert (index, kind) == (1, COMMENT)
-    assert "FILLRECTS" in text and reason in text
-    with pytest.raises(UnsupportedOperation, match=reason):
+    assert "FILLRECTS" in text and "brushes" in text
+    with pytest.raises(UnsupportedOperation, match="brushes"):
         drawn(metafile, strict=True)
 
 
@@ -298,18 +291,6 @@ def test_smoothing_is_part_of_the_saved_state():
     assert image.getpixel((2, 3)) == (128, 127, 0) and image.getpixel((10, 3)) == RED
 
 
-def test_gamma_correction_matters_to_every_smoothed_colour():
-    smooth = fixed.SetAntiAliasMode(anti_alias=True, mode=SmoothingMode.HIGH_QUALITY)
-    gamma = fixed.SetCompositingQuality(quality=CompositingQuality.GAMMA_CORRECTED)
-    for records, missing in (((gamma,), 0), ((gamma, smooth), 1), ((smooth,), 0)):
-        writer = Writer()
-        writer.add(*records, fill((0, 0, 4, 4)))
-        _, omissions = drawn(finish(writer))
-        assert [item.reason for item in omissions] == [
-            "EMF+ FILLRECTS: compositing quality is not yet supported"
-        ] * missing
-
-
 def test_drawing_that_is_not_supported_is_always_reported():
     writer = Writer()
     hatch = HatchBrush(0, 0xFF000000, 0xFFFFFFFF)
@@ -325,9 +306,6 @@ def test_drawing_that_is_not_supported_is_always_reported():
         DrawLines(line, pen=4),
         fixed.StrokeFillPath(4, 1, NO_OBJECT, path=3),
         MultiFormatStart((0xDBC01002,)),
-        fixed.Clear(0x8000FF00),
-        fixed.SetCompositingQuality(quality=CompositingQuality.GAMMA_CORRECTED),
-        FillRects(0x80FF0000, ((0, 0, 4, 4),), color_brush=True),
     )
     image, omissions = drawn(finish(writer))
     assert [tuple(item.reason.removeprefix("EMF+ ").split(": ")) for item in omissions] == [
@@ -336,8 +314,6 @@ def test_drawing_that_is_not_supported_is_always_reported():
         ("DRAWLINES", "Custom line caps are not yet supported"),
         ("STROKEFILLPATH", "only solid brushes are supported yet"),
         ("MULTIFORMATSTART", "not yet supported"),
-        ("CLEAR", "compositing is not yet supported"),
-        ("FILLRECTS", "compositing quality is not yet supported"),
     ]
     assert set(image.get_flattened_data()) == {WHITE}
 

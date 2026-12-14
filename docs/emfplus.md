@@ -47,12 +47,11 @@ Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
 omissions with a reason instead, if a shape or text is drawn with them:
 
 - any brush but a solid one, also that of a pen, and custom line caps;
-- `SourceCopy`, a `Clear` with a translucent colour, and with gamma correction
-  translucent colours and any anti-aliasing;
+- text in another compositing mode or quality, and over translucent pixels;
 - a font that the collection cannot supply or replace.
 
-A record that needs two of them, such as `StrokeFillPath`, is drawn whole or
-not at all. WMF files, which have no EMF+, play in both modes: see
+A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
+at all. WMF files, which have no EMF+, play in both modes: see
 [WMF files](#wmf-files).
 
 ### Which records play
@@ -307,7 +306,7 @@ data = metafile.to_bytes()
 | `stream` | `Payload`, `payloads`, `ObjectAssembler`, `assemble` |
 | `writer` | `Writer` |
 | `validation` | What GDI+ accepts |
-| `aliased`, `antialias`, `blending` | The pixels of fills and strokes, with and without anti-aliasing; see [Shapes](#shapes) |
+| `aliased`, `antialias`, `blending`, `compositing` | The pixels of fills and strokes, with and without anti-aliasing; see [Shapes](#shapes) |
 | `driver_strings`, `glyphs` | Text at given positions; see [Text](#text) |
 | `constants` | Enumerations and flags |
 
@@ -717,11 +716,49 @@ never overlap, so every pixel of it blends once.
 The path of an inset pen has the corners of steps that are one pixel long cut
 off, which anti-aliasing shows.
 
-`blending` holds the arithmetic of `SourceOver` without gamma correction. The
-colour gets its alpha multiplied in, all four channels are multiplied by the
-coverage and divided by `grid.full`, and the result is blended over the
-picture. Each step rounds to the nearest value. `blending.covered` is the
-second step, which applies to the pixels of any brush.
+A colour gets its alpha multiplied in. Then all four channels are multiplied by
+the coverage and divided by `grid.full`. Both round to the nearest value.
+`blending.covered` is the second step, which applies to the pixels of any brush.
+The result goes to the bitmap as described next.
+
+### Compositing
+
+`compositing.Compositing.of(mode, quality)` is what `SetCompositingMode` and
+`SetCompositingQuality` come to:
+
+| State | Pixels of the bitmap |
+| --- | --- |
+| `SourceCopy` | Replaced by those of the drawing, opacity included |
+| `SourceOver` with `HIGH_QUALITY` or `GAMMA_CORRECTED` | Blended in linear light |
+| `SourceOver` with any other quality | Blended as they are |
+
+Any mode but `SourceCopy` counts as `SourceOver`, and any unknown quality as one
+without gamma correction. `Clear` is always a copy of whole pixels.
+
+The bitmap holds opacity, and colours without it multiplied in. It is opaque at
+first. A translucent `Clear` or copy makes it translucent, as do the edges of
+anti-aliased shapes in `SourceCopy`, which store colours with the opacity that
+their coverage leaves. `Graphics.alpha` then holds the opacity of every pixel.
+`render` still returns RGB, and has the opacity in `info["wmf_alpha"]`. What GDI
+draws is opaque.
+
+GDI+ computes in these steps, each of which rounds:
+
+1. Without gamma correction the pixel below is multiplied by its opacity. The
+   drawing's pixel is added to what its opacity leaves of that, and the sum is
+   divided by its own opacity.
+2. With gamma correction the drawing's pixel is first divided by its opacity, in
+   8 bits. Then both pixels become linear light in 13 bits, are multiplied by
+   their opacity and added as above, divided, and become sRGB again.
+3. A copy is only divided by its opacity. A pixel without any is stored as zero.
+
+The bits that multiplying by a low opacity loses do not come back. A copied
+colour of opacity 1 has channels of 0 or 255, and even a transparent colour
+changes translucent pixels that it is drawn over. With gamma correction a
+translucent pixel also loses a little opacity each time.
+
+`Compositing.combined` does this for one pixel, and `Graphics.paint` and
+`Graphics.blend` for spans of a colour and runs of any pixels.
 
 ### Structure and cost
 
@@ -733,7 +770,8 @@ second step, which applies to the pixels of any brush.
 | `scan` | Fixed-point polygons, and their spans |
 | `antialias` | The same polygons' coverage |
 | `pixel_outlines` | The path around the pixels of an inset pen |
-| `blending` | A solid colour over an opaque picture |
+| `blending` | A solid colour on the pixels of spans |
+| `compositing` | The arithmetic of every [mode and quality](#compositing) |
 | `hairline` | One-pixel strokes |
 
 The geometry does not depend on how an outline is filled: `scan.polygons`
@@ -948,9 +986,12 @@ anti-aliasing, [`emfplus_antialias_fixtures.py`](../scripts/emfplus_antialias_fi
 transforms and states to
 [`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py),
 clips and regions to
-[`emfplus_clipping_fixtures.py`](../scripts/emfplus_clipping_fixtures.py), unsmoothed
-text in the controlled font to
-[`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py), and GDI records that GDI+ plays to
+[`emfplus_clipping_fixtures.py`](../scripts/emfplus_clipping_fixtures.py),
+modes, qualities and opacity to
+[`emfplus_compositing_fixtures.py`](../scripts/emfplus_compositing_fixtures.py),
+unsmoothed text in the controlled font to
+[`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py), and
+GDI records that GDI+ plays to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
 `python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
 name of a file without EMF+ starts with `emfplus-plain-`. WMF fixtures are in

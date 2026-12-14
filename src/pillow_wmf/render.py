@@ -24,6 +24,8 @@ def draw(loader, data: bytes, size, playback: PlaybackMode, *, placement=None, l
             play_gdi_plus(emf_loader.read(data, limits), target, strict=True, limits=limits)
         else:
             play_wmf(data, target, strict=True, limits=limits)
+        if target.alpha is not None:
+            target.image.info["wmf_alpha"] = target.alpha
     else:
         target = RasterContext(*size, fonts=fonts, trace_calls=False, **options)
         loader.play_into(target, data, placement, limits)
@@ -63,7 +65,9 @@ def render(
     ``playback`` "gdi" draws what GDI would, which ignores EMF+ records;
     "gdi+" draws what GDI+ would, with them. That also changes plain files:
     for one, the placeable bounds of a WMF then fill the canvas. The image's
-    ``info["wmf_playback"]`` says which it was.
+    ``info["wmf_playback"]`` says which it was. Its ``info["wmf_alpha"]`` is
+    the opacity, as an image in mode L, in the rare case that the drawing has
+    made the bitmap translucent.
 
     For partial rendering with diagnostics, use
     ``play(metafile, context, strict=False)`` and inspect its omissions instead.

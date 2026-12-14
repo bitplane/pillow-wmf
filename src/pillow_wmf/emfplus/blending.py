@@ -1,8 +1,9 @@
-"""How GDI+ blends a solid colour over an opaque picture, pixel by pixel.
+"""How GDI+ draws a solid colour on a bitmap.
 
-This is ``SourceOver`` without gamma correction. Colours have their alpha
-multiplied in first, and are then reduced by the coverage, so a pixel is
-rounded three times. Any brush is reduced with ``covered`` in the same way.
+Colours have their alpha multiplied in first, and are then reduced by the
+coverage. Any brush is reduced with ``covered`` in the same way. How the result
+combines with the picture is in ``compositing``; here are ways to do that to
+whole runs of pixels.
 """
 
 from collections.abc import Iterable
@@ -12,15 +13,11 @@ from PIL import Image
 
 from ..geometry import charge_painting
 from .antialias import Coverage, Grid
+from .compositing import OPAQUE, SOURCE_OVER, Compositing, divide_255
 
 type Premultiplied = tuple[int, int, int, int]  # Alpha, red, green, blue.
 
 LONG_RUN = 16  # From this many pixels on, Pillow blends a run faster than a loop.
-
-
-def divide_255(value: int) -> int:
-    value += 128
-    return value + (value >> 8) >> 8
 
 
 def premultiplied(color: int) -> Premultiplied:
@@ -38,22 +35,24 @@ def covered(color: Premultiplied, coverage: int, grid: Grid) -> Premultiplied:
 
 
 @lru_cache(256)
-def _remains(alpha: int) -> bytes:
-    """By value, what an alpha leaves of a channel under it."""
-    return bytes(divide_255(value * (255 - alpha)) for value in range(256))
+def tables(color: Premultiplied, compositing: Compositing) -> tuple[bytes, bytes, bytes]:
+    """By value, what the red, green and blue of an opaque pixel become under a colour."""
+    alpha, red, green, blue = color
+    pixel = bytes((blue, green, red, alpha))
+    grays = [compositing.combined(pixel, bytes((value, value, value, OPAQUE))) for value in range(256)]
+    return tuple(bytes(gray[channel] for gray in grays) for channel in (2, 1, 0))
 
 
 class _Brush:
     """One colour at one coverage."""
 
-    def __init__(self, color: Premultiplied):
+    def __init__(self, color: Premultiplied, compositing: Compositing):
         self.alpha, *self.channels = color
-        self.remains = _remains(self.alpha)
+        self.tables = tables(color, compositing)
 
     @cached_property
-    def table(self) -> list[int]:
-        """By value, what each channel becomes."""
-        return [channel + value for channel in self.channels for value in self.remains]
+    def table(self) -> bytes:
+        return b"".join(self.tables)
 
     def fill(self, image: Image.Image, box: tuple[int, int, int, int]) -> None:
         if self.alpha == 255:
@@ -62,9 +61,12 @@ class _Brush:
             image.paste(image.crop(box).point(self.table), box)
 
 
-def paint(image: Image.Image, spans: Iterable[Coverage], color: int, grid: Grid) -> None:
-    """Blend a colour, 0xAARRGGBB, into an RGB picture where spans cover it, in their order.
+def paint(
+    image: Image.Image, spans: Iterable[Coverage], color: int, grid: Grid, compositing: Compositing = SOURCE_OVER
+) -> None:
+    """Blend a colour, 0xAARRGGBB, into an opaque RGB picture where spans cover it, in their order.
 
+    The picture must stay opaque, which rules out copying a translucent pixel.
     Every pixel of every span counts against the painting limit of the active geometry budget.
     """
     whole = premultiplied(color)
@@ -82,7 +84,7 @@ def paint(image: Image.Image, spans: Iterable[Coverage], color: int, grid: Grid)
     for y, start, end, coverage in spans:
         brush = brushes.get(coverage)
         if brush is None:
-            brush = brushes[coverage] = _Brush(covered(whole, coverage, grid))
+            brush = brushes[coverage] = _Brush(covered(whole, coverage, grid), compositing)
         if y < row or (y == row and start < column):
             flush()  # Another outline begins, which may cover the same pixels.
         row, column = y, end
@@ -97,10 +99,10 @@ def paint(image: Image.Image, spans: Iterable[Coverage], color: int, grid: Grid)
             for x in range(start, end):
                 pixels[x, y] = tuple(brush.channels)
         elif brush.alpha:
-            (red, green, blue), remains = brush.channels, brush.remains
+            red, green, blue = brush.tables
             for x in range(start, end):
                 r, g, b = pixels[x, y]
-                pixels[x, y] = red + remains[r], green + remains[g], blue + remains[b]
+                pixels[x, y] = red[r], green[g], blue[b]
     flush()
 
 

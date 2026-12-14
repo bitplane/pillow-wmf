@@ -24,6 +24,7 @@ from .antialias import grid_of
 from .areas import EMPTY, Area
 from .brushes import Brush, SolidBrush
 from .clipping import Clipping
+from .compositing import SOURCE_COPY, SOURCE_OVER, Compositing
 from .constants import CompositingMode, CompositingQuality, RecordType, SmoothingMode
 from .coordinates import Coordinates, Device
 from .driver_strings import TextMode
@@ -43,8 +44,6 @@ from .validation import accepted, file_header
 from .writer import DRAWING
 
 VERSION_1_1_REVISION = 0xDBC01002  # Older files store whether to anti-alias, not the mode.
-# Compositing without gamma correction.
-PLAIN_QUALITY = (CompositingQuality.DEFAULT, CompositingQuality.HIGH_SPEED, CompositingQuality.ASSUME_LINEAR)
 
 
 def opaque(argb: int) -> bool:
@@ -183,9 +182,7 @@ class Player:
     def draw(self, record: Record) -> str | None:
         """Draw a record, or return why it cannot be drawn exactly yet. One without its objects has no effect."""
         if isinstance(record, fixed.Clear):
-            if not opaque(record.color):
-                return "compositing is not yet supported"
-            return self.paint(replace(self.stage(), grid=None), [(aliased.clear, record.color)])
+            return self.paint(replace(self.stage(), grid=None), [(aliased.clear, record.color)], SOURCE_COPY)
         if isinstance(record, drawing.DrawDriverString):
             return self.draw_driver_string(record)
         fills = isinstance(record, (*aliased.FILLS, fixed.StrokeFillPath))
@@ -206,15 +203,18 @@ class Player:
         for _, brush in work:
             if reason := self.unsupported(brush):
                 return reason
-        return self.paint(self.stage(), [(pixels, brush.color) for pixels, brush in work])
+        compositing = Compositing.of(self.state.compositing, self.state.quality)
+        return self.paint(self.stage(), [(pixels, brush.color) for pixels, brush in work], compositing)
 
     def draw_driver_string(self, record: drawing.DrawDriverString) -> str | None:
         brush, font = self.brush(record), self.objects.get(record.font, Font)
         if brush is None or font is None:
             return None
-        mode = self.state.text
-        if reason := self.unsupported(brush, smooth=mode.smooth):
+        if reason := self.unsupported(brush):
             return reason
+        if Compositing.of(self.state.compositing, self.state.quality) != SOURCE_OVER or self.graphics.alpha is not None:
+            return "compositing is not yet supported"
+        mode = self.state.text
         coordinates = self.state.coordinates
         page, _ = coordinates.device.page(coordinates.unit, coordinates.scale)
         with self.graphics.geometry.activate():
@@ -244,7 +244,7 @@ class Player:
             dpi_y=device.dpi_y,
         )
 
-    def paint(self, stage: aliased.Stage, work) -> str | None:
+    def paint(self, stage: aliased.Stage, work, compositing: Compositing) -> str | None:
         """Paint (pixels of a stage, colour) pairs, all or none of them."""
         left, top, right, bottom = stage.clip
         if left >= right or top >= bottom:
@@ -255,24 +255,13 @@ class Player:
             except UnsupportedOperation as error:
                 return f"{error} are not yet supported"
             for spans, color in painted:
-                self.graphics.paint(spans, color, stage.grid)
+                self.graphics.paint(spans, color, stage.grid, compositing)
         return None
 
-    def unsupported(self, brush: Brush, *, smooth: bool | None = None) -> str | None:
-        """Why shapes cannot be drawn exactly in this state yet, or None if they can.
-
-        ``smooth`` tells whether edges blend, where the smoothing mode does not decide it.
-        """
-        state = self.state
+    def unsupported(self, brush: Brush) -> str | None:
+        """Why shapes cannot be drawn exactly with this brush yet, or None if they can."""
         if not isinstance(brush, SolidBrush):
             return "only solid brushes are supported yet"
-        if state.compositing != CompositingMode.SOURCE_OVER:
-            return "compositing is not yet supported"
-        # With anti-aliasing, partly covered pixels blend in any colour.
-        smooth = grid_of(state.smoothing) is not None if smooth is None else smooth
-        blends = smooth or not opaque(brush.color)
-        if blends and state.quality not in PLAIN_QUALITY:
-            return "compositing quality is not yet supported"
         return None
 
     def smoothing(self, record: fixed.SetAntiAliasMode) -> dict:
