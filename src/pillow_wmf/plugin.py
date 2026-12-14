@@ -59,8 +59,8 @@ class WmfImageFile(ImageFile.ImageFile):
         Opening validates only the headers; records are read and parsed here,
         so malformed records, like unsupported drawing, raise OSError rather
         than returning partial art. Invalid caller options raise ValueError.
-        ``playback`` is "gdi", the default, or "gdi+", as in ``render``;
-        ``info["wmf_playback"]`` then says which drew the image.
+        ``playback`` is "gdi", the default, or "gdi+", as in ``render``, which
+        also describes ``info["wmf_playback"]`` and the other entries of ``info``.
         """
         if self._im is not None:
             if any(option is not None for option in (size, dpi, fonts, playback)):

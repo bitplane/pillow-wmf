@@ -155,7 +155,7 @@ class Header:
         if header.signature != SIGNATURE:
             raise FormatError("Invalid EMF signature")
         if header.handle_count > limits.max_objects:
-            raise FormatError("Object capacity limit exceeded")
+            raise ResourceLimitError("Object capacity limit exceeded")
         return header
 
 
@@ -256,7 +256,7 @@ class Metafile:
         if not isinstance(data, bytes):
             raise TypeError("Input must be immutable bytes")
         if len(data) > limits.max_bytes:
-            raise FormatError("File byte limit exceeded")
+            raise ResourceLimitError("File byte limit exceeded")
         reader = Reader(data)
         header = Header.read(reader, limits)
         # Like WMF, records are walked to EOF within the supplied buffer. The
@@ -265,7 +265,7 @@ class Metafile:
         records = []
         while reader.position < end:
             if len(records) >= limits.max_records:
-                raise FormatError("Record count limit exceeded")
+                raise ResourceLimitError("Record count limit exceeded")
             offset = reader.position
             if end - offset < 8:
                 raise FormatError(f"Truncated record header at byte {offset}")

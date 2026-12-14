@@ -69,8 +69,13 @@ def render(
     the opacity, as an image in mode L, in the rare case that the drawing has
     made the bitmap translucent.
 
+    What cannot be drawn exactly raises ``UnsupportedOperation``, a malformed
+    file ``FormatError`` or ``PlaybackError``, and one that needs more than the
+    limits allow ``ResourceLimitError``, which is a ``FormatError``.
+
     For partial rendering with diagnostics, use
-    ``play(metafile, context, strict=False)`` and inspect its omissions instead.
+    ``play(metafile, context, strict=False)`` and inspect its omissions instead,
+    or ``emfplus.play`` to do the same as GDI+.
     """
     fonts = fonts if fonts is not None else SystemFontCollection()
     limits = limits if limits is not None else Limits()
