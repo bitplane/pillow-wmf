@@ -351,6 +351,15 @@ class FontFace:
         # Realized sizes hold FreeType handles; they are rebuilt on demand.
         return {key: value for key, value in vars(self).items() if key not in ("_sizes", "_lock")}
 
+    @property
+    def arabic_shaper(self):
+        """The face's OpenType Arabic shaping, read on first use; None without an ``arab`` GSUB script."""
+        if not hasattr(self, "_arabic_shaper"):
+            from .shaping import ArabicShaper
+
+            self._arabic_shaper = ArabicShaper.from_bytes(self.data, self.index)
+        return self._arabic_shaper
+
     def __setstate__(self, state):
         vars(self).update(state)
         self._sizes = {}

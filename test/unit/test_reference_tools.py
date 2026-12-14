@@ -109,6 +109,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
 
     def render(source, width, height):
         assert [path.name for path in installed] == [
+            "arabic.ttf",
             "cp932.ttf",
             "dbcs.ttf",
             "encoding.ttf",

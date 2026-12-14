@@ -3,7 +3,7 @@
 import pytest
 
 from pillow_wmf import UnsupportedOperation
-from pillow_wmf.bidi import reorders, right_to_left_runs
+from pillow_wmf.bidi import reorders, resolved_levels, right_to_left_runs
 
 
 @pytest.mark.parametrize(
@@ -66,3 +66,62 @@ def test_left_to_right_runs_without_right_to_left_letters_stay_in_order():
     assert not reorders("A 12 (B)\x01", False)
     assert reorders("A א", False)
     assert reorders("A", True)
+
+
+@pytest.mark.parametrize(
+    ("text", "runs"),
+    [
+        # A European number after an Arabic letter is an Arabic number: it
+        # rises above the letter, and counts as right to left for neutrals.
+        ("ب 12", [(False, [2, 3]), (True, [1, 0])]),
+        # Separators join European numbers, but only common ones Arabic numbers.
+        ("א1+2", [(False, [1, 2, 3]), (True, [0])]),
+        ("ب1+2", [(False, [3]), (True, [2]), (False, [1]), (True, [0])]),
+        # A joiner takes the level of the letter before it.
+        ("ب‍A", [(True, [1, 0]), (False, [2])]),
+        # A number W7 makes left to right still rises above the paragraph
+        # in a run holding a right-to-left letter, so it reads with a
+        # right-to-left letter it touches.
+        ("1א", [(True, [1]), (False, [0])]),
+        ("A1א", [(False, [0]), (True, [2]), (False, [1])]),
+        ("1 א", [(False, [0]), (False, [1]), (True, [2])]),
+        # Uniscribe takes a run of one repeated separator as one.
+        ("א1++2", [(False, [1, 2, 3, 4]), (True, [0])]),
+        # Marks take their script's class.
+        ("Aְ", [(False, [0]), (True, [1])]),
+    ],
+)
+def test_arabic_letters_and_numbers(text, runs):
+    assert right_to_left_runs(text, False) == runs
+
+
+@pytest.mark.parametrize(
+    ("text", "levels"),
+    [
+        # Neutrals after a tab start afresh; before one, they look past it.
+        ("A\t!A", [2, 1, 1, 2]),
+        ("A!\tA", [2, 2, 1, 2]),
+        # Terminators join numbers across a tab.
+        ("%\t1", [2, 1, 2]),
+    ],
+)
+def test_tabs_in_a_right_to_left_paragraph(text, levels):
+    assert resolved_levels(text, True) == levels
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Other boundary neutrals, joiners after neutrals or at the start,
+        # Arabic-Indic digits and combining marks outside the right-to-left
+        # scripts.
+        "ب\xadب",
+        "‍ب",
+        "ب ‍ب",
+        "ب١",
+        "א!̀",
+    ],
+)
+def test_unmodelled_uniscribe_resolutions_are_refused(text):
+    with pytest.raises(UnsupportedOperation):
+        right_to_left_runs(text, False)

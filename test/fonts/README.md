@@ -45,6 +45,16 @@ code page range adds Windows-1255, so runs that read right to left show where
 each glyph lies and which glyph a mirrored bracket takes. The generator is
 [`scripts/reading_cases.py`](../../scripts/reading_cases.py).
 
+`arabic.ttf` (family "Pillow WMF Arabic") has original marker geometry,
+dedicated to the public domain under CC0 1.0. Each glyph is a bar at its
+origin with its own vertical span or width and its own advance: Arabic alef,
+beh, lam and heh with their contextual forms, the lam-alef ligatures, the
+tatweel, fatha (a GDEF mark), the Arabic comma and digits, and A, 1, 2, `+`,
+`%` and the space. OpenType `arab` features reach the forms: init, medi and
+fina substitute them and rlig joins lam and alef. Its code page range adds
+Windows-1256, so the pixels show which form Uniscribe drew and where. The
+generator is [`scripts/arabic_font.py`](../../scripts/arabic_font.py).
+
 `cff.otf` (family "Pillow WMF CFF") repeats the layout font's A and B as
 unhinted CFF charstrings and adds a cubic-arc ring (C), thin strokes (D), a
 hairline frame (E) and a narrow wedge (F), so PostScript-outline faces can be
