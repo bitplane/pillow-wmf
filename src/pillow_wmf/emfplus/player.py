@@ -250,8 +250,6 @@ class Player:
             return self.draw_image(record)
         fills = isinstance(record, (*aliased.FILLS, fixed.StrokeFillPath))
         strokes = isinstance(record, (*aliased.STROKES, fixed.StrokeFillPath))
-        if not fills and not strokes:
-            return "not yet supported"
         path = region = None
         if hasattr(record, "path") and (path := self.objects.get(record.path, Path)) is None:
             return None
