@@ -348,6 +348,7 @@ def cases():
     yield from runpy.run_path(str(Path(__file__).with_name("malformed_emf_cases.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("font_edge_fixtures.py")))["cases"](Drawing)
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("extreme_emf_cases.py")))["cases"]()
 
 
 def main(argv=None):

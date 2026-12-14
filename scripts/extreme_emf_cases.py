@@ -1,0 +1,209 @@
+"""EMF records of the right size that hold extreme values, one embedded EMF per cell.
+
+Each cell draws a red dot, the records under test under a world transform of
+their own, and a blue dot: the blue dot shows that playback went on. Figures
+that leave the drawing range must still cost no more than the pixels they show.
+"""
+
+import runpy
+import struct
+from pathlib import Path
+
+from pillow_wmf.emf import RecordType, fixed
+
+_MALFORMED = runpy.run_path(str(Path(__file__).with_name("malformed_emf_cases.py")))
+words, region, raw = (_MALFORMED[name] for name in ("words", "region", "raw"))
+DIB_INFO, DIB_BITS = _MALFORMED["DIB_INFO"], _MALFORMED["DIB_BITS"]
+R = RecordType
+BOUNDS = (0, 0, 15, 15)
+NAN, INF = float("nan"), float("inf")
+LEAST, MOST = -(2**31), 2**31 - 1
+RED, GREEN, GRAY = 0x0000FF, 0x00AA00, 0xAAAAAA
+PATCOPY, SRCCOPY = 0xF00021, 0xCC0020
+IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+TURNED = (0.8, 0.6, -0.6, 0.8, 4.0, -2.0)
+BRUSH = [fixed.CreateBrushIndirect(1, 0, GREEN, 0), fixed.SelectObject(1)]
+
+
+def sheet(size, cases):
+    """As for malformed records, each cell clipped to itself."""
+    clip = fixed.IntersectClipRect(0, 0, size, size)
+    cases = [[clip, *records] for records in cases]
+    assert len(cases) <= (128 // size) ** 2
+    return _MALFORMED["sheet"](size, cases)
+
+
+def under(transform, records):
+    """The records under a world transform, which is identity again for the blue dot."""
+    return [fixed.SetWorldTransform(*map(float, transform)), *records, fixed.SetWorldTransform(*IDENTITY)]
+
+
+def points(kind, *values):
+    return raw(kind, words(*BOUNDS, len(values)) + b"".join(words(*point) for point in values))
+
+
+def pat_blt(x, y, width, height, rop=PATCOPY):
+    data = words(*BOUNDS, x, y, width, height, rop, 0, 0) + struct.pack("<6f", *IDENTITY) + bytes(24)
+    return raw(R.BITBLT, data)
+
+
+def stretch(kind, transform, operation):
+    """A blit of the 4x4 test bitmap through a source transform."""
+    base = 0x6C
+    data = words(*BOUNDS, 2, 2, 10, 10, operation, 0, 0) + struct.pack("<6f", *map(float, transform))
+    return raw(kind, data + words(0, 0, base, 40, base + 40, 48, 4, 4) + DIB_INFO + DIB_BITS)
+
+
+def gradient(mode, vertices, meshes):
+    data = words(*BOUNDS, len(vertices), len(meshes), mode)
+    data += b"".join(struct.pack("<2i4H", *vertex) for vertex in vertices)
+    return raw(R.GRADIENTFILL, data + b"".join(words(*mesh) + bytes(12 - 4 * len(mesh)) for mesh in meshes))
+
+
+def pen(style, width, *entries, color=RED):
+    return raw(R.EXTCREATEPEN, words(1, 0, 0, 0, 0, style, width, 0, color, 0, len(entries), *entries))
+
+
+def transform_cases():
+    """Shapes under world transforms that are not finite or whose products overflow."""
+    shapes = (
+        [*BRUSH, fixed.Rectangle(3, 3, 12, 11)],
+        [*BRUSH, points(R.POLYGON, (3, 3), (12, 4), (4, 11))],
+        [points(R.POLYLINE, (2, 2), (12, 3), (3, 12))],
+        [*BRUSH, pat_blt(3, 3, 8, 8)],
+        [fixed.MoveToEx(2, 3), fixed.LineTo(11, 12)],
+    )
+    for transform in (
+        (NAN, 0, 0, 1, 2, 0),
+        (1, NAN, 0, 1, 2, 2),
+        (1, 0, 0, 1, NAN, 0),
+        (INF, 0, 0, 1, 2, 0),
+        (1, 0, 0, -INF, 0, 8),
+        (1, 0, 0, 1, INF, -INF),
+        (1e30, 0, 0, 1e30, 2, 3),
+        (1e8, 0, 0, 1, 1, 0),
+        (3e7, 1, 1, 3e7, 1, 2),
+        (NAN,) * 6,
+        (1e-30, 0, 0, 1e-30, 8, 8),
+    ):
+        for records in shapes:
+            yield under(transform, records)
+    for viewport in (2**27, 2**28, 2**28 + 1, 1073840127, -(2**27) - 1):
+        # A page scale comes from the viewport extent's 28.4 value in 32 bits.
+        extents = [fixed.SetMapMode(8), fixed.SetWindowExtEx(1, 1), fixed.SetViewportExtEx(viewport, viewport)]
+        yield [*extents, points(R.POLYLINE, (0, 0), (10, 0), (10, 10)), fixed.SetMapMode(1)]
+
+
+def value_cases():
+    """Pens, arcs, gradients, regions and bitmaps with values at the ends of their ranges."""
+    line = [fixed.SelectObject(1), fixed.MoveToEx(1, 8), fixed.LineTo(14, 8)]
+    for entries in ((0, 0), (0, 3), (3, 0), (5, 2), (0x3FFF, 1), (0x3FFE, 1)):
+        yield [pen(7, 1, *entries), *line]  # Cosmetic, then geometric with flat caps.
+        yield [pen(0x10207, 3, *entries), *line]
+    yield [pen(0x10207, 3, MOST, MOST), *line]
+    for start, sweep in ((0, 1e9), (30, -3e8), (0, 1e30), (NAN, 90), (0, NAN), (0, INF), (30, 7 * 360 + 90)):
+        yield [fixed.MoveToEx(8, 8), fixed.AngleArc(8, 8, 5, float(start), float(sweep))]
+    dark, light = (0x2000, 0x8000, 0x4000, 0), (0xFF00, 0x4000, 0xC000, 0)
+    for transform in (IDENTITY, TURNED):
+        for mode in (0, 1):
+            wide = [(-30000000, 3, *dark), (10000000, 12, *light)]
+            tall = [(3, -30000000, *dark), (12, 10000000, *light)]
+            yield under(transform, [gradient(mode, wide, [(0, 1)])])
+            yield under(transform, [gradient(mode, tall, [(0, 1)])])
+        corners = [(-9000, -8000, *dark), (9000, -100, *light), (100, 9000, *dark)]
+        yield under(transform, [gradient(2, corners, [(0, 1, 2)])])
+    for transform in (IDENTITY, TURNED):
+        for rectangle, width, height in (
+            ((4, 4, 11, 11), MOST, MOST),
+            ((-1000000, 4, 11, 1000000), 2, 3),
+            ((4, -100000000, 11, 100000000), 1, 2),
+        ):
+            length, block = region(rectangle)
+            brush = fixed.CreateBrushIndirect(1, 0, GREEN, 0)
+            yield under(transform, [brush, raw(R.FRAMERGN, words(*BOUNDS, length, 1, width, height) + block)])
+            yield under(transform, [brush, raw(R.FILLRGN, words(*BOUNDS, length, 1) + block)])
+        for box in ((-100000000, 4, 11, 100000000), (4, LEAST, 11, MOST)):
+            clipped = [fixed.IntersectClipRect(*box), fixed.Rectangle(1, 1, 14, 14), *BRUSH]
+            yield under(transform, [*clipped, fixed.OffsetClipRgn(2, 0), pat_blt(0, 0, 14, 14)])
+            excluded = [fixed.ExcludeClipRect(*box), *BRUSH, pat_blt(0, 0, 14, 14)]
+            yield under(transform, excluded)
+    for transform in ((NAN, 0, 0, 1, 0, 0), (1, 0, 0, 1, NAN, 0), (1, 0, 0, 1, 0, INF), (1e30, 0, 0, 1, 0, 0)):
+        yield [stretch(R.STRETCHBLT, transform, SRCCOPY)]
+        yield [stretch(R.ALPHABLEND, transform, 0x00800000)]
+    for planes, compression, size in ((65535, 0, 0), (9000, 0, 0), (1, 1, 0x10000000), (1, 1, 0xFFFFFFFF)):
+        # StretchDIBits playback fills short bits out to the size the header asks for.
+        depth = 8 if compression else 24
+        info = struct.pack("<IiiHHIIiiII", 40, 4, 4, planes, depth, compression, size, 0, 0, 2 if compression else 0, 0)
+        info += words(GRAY, GREEN) if compression else b""
+        bits = bytes((4, 1, 0, 0, 2, 1, 0, 0)) if compression else DIB_BITS[:20]
+        offsets = words(0x50, len(info), 0x50 + len(info), len(bits), 0, SRCCOPY, 10, 10)
+        yield [raw(R.STRETCHDIBITS, words(*BOUNDS, 2, 2, 0, 0, 4, 4) + offsets + info + bits)]
+
+
+TA_BASELINE = 24
+FACE = "Pillow WMF Test".encode("utf-16-le").ljust(64, b"\0")
+# The test face's A is an L whose inner corner lies at (250, 200) on a 1000
+# unit em, which ``text`` puts in the middle of the cell.
+CORNER, EM = (250, 200), 1000
+
+
+def text(height, *, width=0, escapement=0, quality=3, mode=1, scales=(1.0, 1.0), opaque=False, turned=0.0):
+    em = -height if height < 0 else height * EM // 1200
+    across = width * EM // 600 if width else em
+    font = struct.pack("<I5i8B", 1, height, width, escapement, escapement, 400, 0, 0, 0, 0, 0, 0, quality, 0) + FACE
+    x, y = 8 - across * CORNER[0] // EM, 8 + em * CORNER[1] // EM
+    x, y = (max(LEAST, min(MOST, value)) for value in (x, y))
+    options = 2 if opaque else 0
+    record = words(*BOUNDS) + struct.pack("<Iff", mode, *scales) + words(x, y, 1, 0x4C, options, 3, 3, 13, 13, 0)
+    return [
+        raw(R.EXTCREATEFONTINDIRECTW, font + bytes(228)),
+        fixed.SelectObject(1),
+        fixed.SetTextAlign(TA_BASELINE),
+        fixed.SetBkMode(1),
+        fixed.SetBkColor(0x00FFFF),
+        raw(R.EXTTEXTOUTW, record + "A".encode("utf-16-le") + bytes(2)),
+    ]
+
+
+HEIGHTS = (900, 1100, 2000, 12000, 33000, 40000, 100000, 180000, 250000, 1000000, 40000000, 400000000, MOST)
+
+
+def font_cases():
+    """The sizes at which Windows stops caching glyph bitmaps, and at which it stops drawing text."""
+    for mode in (1, 2):
+        for height in HEIGHTS:
+            yield text(-height, mode=mode)
+    for height in (1300, 40000, 400000000, MOST, LEAST):
+        yield text(height)
+    for width in (2000, 100000, 100000000):
+        yield text(-12, width=width)
+    for scales in ((NAN, 1), (1, NAN), (INF, 1), (1, INF), (1e30, 1), (1e30, 1e30), (1, 1e30), (1e-30, 1), (-1, 1)):
+        yield text(-12, scales=scales)
+    yield text(-12, scales=(NAN, 1), opaque=True)
+    yield text(MOST, opaque=True)
+    yield text(-40000, opaque=True)
+    for transform in ((NAN, 0, 0, 1, 0, 0), (1, 0, 0, INF, 0, 0), (1e8, 0, 0, 1e8, 0, 0), (1, 1e30, 0, 1, 0, 0)):
+        yield under(transform, text(-12, mode=2))
+        yield under(transform, text(-12))
+
+
+def slanted_font_cases():
+    """Turned glyphs around the sizes at which outlines, never smoothed, replace bitmaps."""
+    for quality, heights in ((3, (700, 820, 900, 3000)), (4, (500, 900, 3000)), (5, (500, 900, 3000))):
+        for height in heights:
+            em = height
+            # The origin that brings the turned inner corner into the cell.
+            sine, cosine = 0.17364817766693033, 0.984807753012208
+            u, v = em * CORNER[0] / EM, em * CORNER[1] / EM
+            x, y = round(8 - (u * cosine - v * sine)), round(8 + (v * cosine + u * sine))
+            records = text(-height, escapement=100, quality=quality)
+            data = bytearray(records[-1].data)
+            struct.pack_into("<2i", data, 28, x, y)
+            yield [*records[:-1], raw(R.EXTTEXTOUTW, bytes(data))]
+
+
+def cases():
+    yield "emf-extreme-transforms", sheet(16, transform_cases())
+    yield "emf-extreme-values", sheet(16, value_cases())
+    yield "emf-extreme-fonts", sheet(16, font_cases())
+    yield "emf-extreme-fonts-turned", sheet(32, slanted_font_cases())
