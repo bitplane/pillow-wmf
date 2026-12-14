@@ -481,3 +481,13 @@ def test_many_clips_in_one_tree():
         clipping = clipping.set_rectangle((index % 20, 3.0, 1.0, 5.0), XOR, IDENTITY)
     assert clipping.area == TARGET
     assert clipping.offset(1.0, 0.0, IDENTITY).area == TARGET
+
+
+def test_rectangles_of_an_area_must_be_in_rows():
+    boxes = [(5, 5, 5, 9), (4, 0, 8, 4), (0, 0, 3, 4), (8, 0, 9, 7), (10, 0, 12, 2), (0, 3, 9, 9), (1, 4, 2, 6)]
+    area = Area.rectangles(boxes)
+    assert pixels(area) == block(4, 0, 9, 4) | block(10, 0, 12, 4) | block(1, 4, 2, 6)
+    assert Area.rectangles([]).empty and Area.rectangles([(3, 3, 1, 9)]).empty
+    # Sizes are 32-bit integers.
+    assert Area.rectangles([(-(2**30), -(2**30), 2**30, 2**30)]).unlimited
+    assert Area.rectangles([(-(2**31), 0, 2**31 - 1, 4)]).empty

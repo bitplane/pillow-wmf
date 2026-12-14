@@ -28,6 +28,7 @@ from .compositing import SOURCE_COPY, SOURCE_OVER, Compositing
 from .constants import CompositingMode, CompositingQuality, RecordType, SmoothingMode
 from .coordinates import Coordinates, Device
 from .driver_strings import TextMode
+from .encodings import ClipRects
 from .gdi_records import GdiRecords
 from .graphics import Graphics
 from .objects import Font
@@ -44,6 +45,7 @@ from .validation import accepted, file_header
 from .writer import DRAWING
 
 VERSION_1_1_REVISION = 0xDBC01002  # Older files store whether to anti-alias, not the mode.
+NOTHING = system.SetTSClip(ClipRects.integers(()))  # What GDI+ makes of one with too little data.
 
 
 def opaque(argb: int) -> bool:
@@ -93,6 +95,8 @@ class Player:
         # Whether GDI records play, and whether one has since the last copy.
         self.lent = self.header is None
         self.drawn = False
+        # GDI+ ignores all records after the start of a choice of formats, also those that would choose one.
+        self.choosing = False
 
     def run(self) -> tuple[Omission, ...]:
         surface = self.graphics.surface
@@ -136,11 +140,18 @@ class Player:
     def play_comment(self, index: int, kind: int, data: bytes) -> bool:
         payload = Payload.from_bytes(data, limits=self.limits)
         for record in payload.records:
-            if record_type(record) == RecordType.OBJECT:
+            record_kind = record_type(record)
+            if self.choosing:
+                # This one counts before it plays.
+                self.lent |= record_kind == RecordType.GETDC
+                continue
+            if record_kind == RecordType.OBJECT:
                 self.objects.add(record)
                 continue
             if isinstance(record, UnknownRecord):
                 record = interpret_record(record.type, record.flags, record.data, self.limits)
+                if record is None and record_kind == RecordType.SETTSCLIP:
+                    record = NOTHING
             if accepted(record):
                 self.play_emf_plus(index, kind, record)
         if not payload.valid:
@@ -163,7 +174,9 @@ class Player:
                 self.state = replace(self.state, **change(self, record))
         elif isinstance(record, fixed.GetDC):
             self.lent = True
-        elif (record.kind in DRAWING or isinstance(record, MORE_DRAWING)) and (reason := self.draw(record)):
+        elif isinstance(record, system.MultiFormatStart):
+            self.choosing = True
+        elif (record.kind in DRAWING or isinstance(record, fixed.StrokeFillPath)) and (reason := self.draw(record)):
             self.omissions.omit(index, kind, f"EMF+ {record.kind.name}: {reason}")
 
     def begin_container(self, record: fixed.BeginContainer | fixed.BeginContainerNoParams) -> None:
@@ -284,6 +297,19 @@ class Player:
             return {}
         return {"clip": self.state.clip.set_region(region, record.combine, self.state.coordinates.matrix)}
 
+    def terminal_graphics(self, record: system.SetTSGraphics) -> dict:
+        """Modes, and a matrix straight to pixels. The palette is for targets that have one."""
+        matrix = Matrix(*record.matrix)
+        return {
+            "coordinates": replace(self.state.coordinates, pixel_offset=record.pixel_offset_mode, direct=matrix),
+            "smoothing": record.smoothing_mode,
+            "compositing": record.compositing_mode,
+            "quality": record.compositing_quality,
+        }
+
+    def terminal_clip(self, record: system.SetTSClip) -> dict:
+        return {"clip": self.state.clip.limit(Area.rectangles(record.rects.rectangles))}
+
     def offset_clip(self, record: fixed.OffsetClip) -> dict:
         return {"clip": self.state.clip.offset(record.dx, record.dy, self.state.coordinates.matrix)}
 
@@ -298,7 +324,7 @@ STATE_CHANGES = {
     fixed.SetAntiAliasMode: Player.smoothing,
     fixed.SetCompositingMode: lambda player, record: {"compositing": record.mode},
     fixed.SetCompositingQuality: lambda player, record: {"quality": record.quality},
-    fixed.SetPixelOffsetMode: _coordinates(lambda old, record: replace(old, pixel_offset=record.mode)),
+    fixed.SetPixelOffsetMode: _coordinates(lambda old, record: old.with_pixel_offset(record.mode)),
     fixed.SetPageTransform: _coordinates(lambda old, record: old.with_page(record.unit, record.scale)),
     fixed.SetWorldTransform: _coordinates(lambda old, record: old.with_world(Matrix(*record.matrix))),
     fixed.ResetWorldTransform: _coordinates(lambda old, record: old.with_world(Matrix())),
@@ -319,16 +345,9 @@ STATE_CHANGES = {
     fixed.OffsetClip: Player.offset_clip,
     fixed.SetTextRenderingHint: lambda player, record: {"text": replace(player.state.text, hint=record.hint)},
     fixed.SetTextContrast: lambda player, record: {"text": player.state.text.with_contrast(record.contrast)},
+    system.SetTSGraphics: Player.terminal_graphics,
+    system.SetTSClip: Player.terminal_clip,
 }
-# Records beside DRAWING that matter to the picture.
-MORE_DRAWING = (
-    fixed.StrokeFillPath,
-    fixed.MultiFormatSection,
-    fixed.MultiFormatEnd,
-    system.MultiFormatStart,
-    system.SetTSGraphics,
-    system.SetTSClip,
-)
 
 
 def play(

@@ -95,7 +95,8 @@ RECORD_CHECKS: dict[R, Callable[[Record], bool]] = {
     R.DRAWIMAGEPOINTS: lambda r: r.points.count == 3,
     R.DRAWSTRING: lambda r: bool(r.text),
     R.DRAWDRIVERSTRING: lambda r: bool(r.glyphs),
-    R.SETTSCLIP: lambda r: r.rects.count > 0,
+    # GDI+ wants 8 bytes.
+    R.MULTIFORMATSTART: lambda r: bool(r.versions) or len(r.trailing) >= 4,
 }
 RECORD_CHECKS.update(dict.fromkeys((R.FILLRECTS, R.DRAWRECTS), lambda r: bool(r.rects)))
 RECORD_CHECKS.update(

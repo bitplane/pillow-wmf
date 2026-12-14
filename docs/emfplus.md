@@ -72,6 +72,11 @@ at all. WMF files, which have no EMF+, play in both modes: see
   has another type, it uses the default object of the type, which an object
   record with the identifier 0xFF sets. Without one the record has no effect.
   An object that GDI+ refuses empties its slot.
+- `Comment` records draw nothing, whatever is in them.
+- Nothing plays after a `MultiFormatStart` with a whole list of versions but
+  the GDI records after a `GetDC`. GDI+ chooses a section by its version, but
+  then skips all records until that section begins, and with them the record
+  that begins it. Sections without a start have no effect.
 - Playback ends at an EMF+ record with wrong sizes, and at a malformed GDI
   record that GDI gets to see. What was drawn stays. Windows reports failure.
 
@@ -357,7 +362,7 @@ Each part has the `continued` flag and starts with the size of the whole.
 | `Comment` flags | Arbitrary, 0 to 3 | The number of padding bytes |
 | Last part of an object | Never has the continuation flag | Has it; the total size decides |
 | `StrokeFillPath` | Named, not defined | Pen, brush and effect indexes; the path is in the flags |
-| Multi-format records | Reserved | A list of versions starts them, and one section plays |
+| Multi-format records | Reserved | A list of versions starts them, and [none of the sections plays](#which-records-play) |
 | `SetTSGraphics` | 36 bytes and a palette object | A DWORD of flags first, and a 256-byte palette map |
 | `SetTSClip` | Uncompressed rectangles of 8 bytes; top relative to the previous top | 16 bytes; top relative to the previous bottom |
 | `PixelFormat64bppPARGB` | 0x001A400E | 0x001C400E; the published value is refused |
@@ -447,6 +452,11 @@ for the identity, or for a scale without a rotation, if it differs by less than
 0.0006. Shapes then leave out the parts of the transform that this neglects, and
 a container of this kind is left out altogether.
 
+`SetTSGraphics` sets the smoothing, compositing and pixel offset modes, and a
+matrix straight to pixels of the target in place of all steps. The next record
+that changes the world transform, the page or the pixel offset mode brings the
+others back. Its palette is for targets that have one.
+
 ### Containers
 
 `BeginContainerNoParams` keeps the coordinates of the page: one pixel of the
@@ -533,6 +543,12 @@ pixels before they are combined.
 `OffsetClip` moves the clip by a vector in world coordinates. It moves the shape
 and finds the pixels again, so fractions add up and no pixel is lost that was
 outside the target.
+
+`SetTSClip` limits the clip to rectangles in pixels of the target, whatever the
+transform, and so all clips after it, as if a container began. They must be in
+rows from top to bottom, and from left to right in a row, whose height is that
+of its first one. GDI+ leaves out a rectangle that is not in this order. A
+record without rectangles, or without the data of all, leaves no pixels.
 
 A container starts without a clip of its own, but nothing in it draws outside
 the clip that it began with. `ResetClip`, `UNION` and the others therefore reach
@@ -1025,7 +1041,9 @@ modes, qualities and opacity to
 unsmoothed text in the controlled font to
 [`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py),
 custom line caps to
-[`emfplus_cap_fixtures.py`](../scripts/emfplus_cap_fixtures.py), and
+[`emfplus_cap_fixtures.py`](../scripts/emfplus_cap_fixtures.py),
+records that only other programs than GDI+ could write to
+[`emfplus_record_fixtures.py`](../scripts/emfplus_record_fixtures.py), and
 GDI records that GDI+ plays to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
 `python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The

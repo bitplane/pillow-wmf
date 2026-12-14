@@ -68,6 +68,7 @@ class Coordinates:
     """The transforms in force. The methods are those of the records, and return a new value.
 
     ``container`` maps the pixels of the page to those of the target.
+    ``direct`` replaces all of it until the next record that changes a part.
     """
 
     device: Device = Device()
@@ -76,6 +77,7 @@ class Coordinates:
     unit: int = UnitType.DISPLAY
     scale: float = 1.0
     pixel_offset: int = PixelOffsetMode.DEFAULT
+    direct: Matrix | None = None
 
     @cached_property
     def matrix(self) -> Matrix:
@@ -84,6 +86,8 @@ class Coordinates:
         The offset by half a pixel comes before the container, whose matrix
         contains that of the state it began in.
         """
+        if self.direct is not None:
+            return self.direct
         world = self.world
         page = self.device.page(self.unit, self.scale)
         if page != (1, 1):
@@ -93,11 +97,17 @@ class Coordinates:
         # GDI+ takes a container of almost no effect for none.
         return world @ self.container if self.container.kind else world
 
+    def _with(self, **changes) -> "Coordinates":
+        return replace(self, direct=None, **changes)
+
+    def with_pixel_offset(self, mode: int) -> "Coordinates":
+        return self if mode == self.pixel_offset else self._with(pixel_offset=mode)
+
     # World transform
 
     def with_world(self, matrix: Matrix) -> "Coordinates":
         """GDI+ refuses a matrix without an inverse, and keeps the one before."""
-        return self if matrix.inverse() is None else replace(self, world=matrix)
+        return self if matrix.inverse() is None else self._with(world=matrix)
 
     def multiply(self, matrix: Matrix, *, append: bool) -> "Coordinates":
         return self.with_world(self.world @ matrix if append else matrix @ self.world)
@@ -110,7 +120,7 @@ class Coordinates:
                 add(f32(across * world.m11), f32(down * world.m21)),
                 add(f32(across * world.m12), f32(down * world.m22)),
             )
-        return replace(self, world=replace(world, dx=add(across, world.dx), dy=add(down, world.dy)))
+        return self._with(world=replace(world, dx=add(across, world.dx), dy=add(down, world.dy)))
 
     def scale_world(self, across: float, down: float, *, append: bool) -> "Coordinates":
         return self.with_world(self.world.scaled(across, down, append=append))
@@ -127,7 +137,7 @@ class Coordinates:
     def with_page(self, unit: int, scale: float) -> "Coordinates":
         """A unit that is none and a scale out of range have no effect. GDI+ accepts one that is not a number."""
         valid = UnitType.DISPLAY <= unit <= UnitType.MILLIMETER and not (scale < 1e-9 or scale > 1e9)
-        return replace(self, unit=unit, scale=scale) if valid else self
+        return self._with(unit=unit, scale=scale) if valid else self
 
     # Containers
 

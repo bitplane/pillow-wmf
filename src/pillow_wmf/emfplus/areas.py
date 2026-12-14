@@ -93,11 +93,11 @@ class Area:
         width, height = wrap_int(right - left), wrap_int(bottom - top)
         if left < -REACH:
             if width < 2 * REACH:
-                width = right + REACH
+                width = wrap_int(right + REACH)
             left = -REACH
         if top < -REACH:
             if height < 2 * REACH:
-                height = bottom + REACH
+                height = wrap_int(bottom + REACH)
             top = -REACH
         if width <= 0 or height <= 0:
             return EMPTY
@@ -128,6 +128,34 @@ class Area:
             else:
                 ends.extend((start, end))
         bands.add(row, row + 1, ends)
+        return cls.of(bands)
+
+    @classmethod
+    def rectangles(cls, boxes: Iterable[Box]) -> "Area":
+        """Rectangles in rows from top to bottom, and from left to right in each.
+
+        GDI+ ignores one that is out of order, and gives all of a row the
+        height of the first.
+        """
+        bands, row, right = Bands(), None, 0
+        ends = array("i")
+        for left, top, end, bottom in boxes:
+            if left >= end or top >= bottom:
+                continue
+            if row is None or row[1] <= top:
+                if row is not None:
+                    bands.add(*row, ends)
+                row, ends = (top, bottom), array("i", (left, end))
+            elif top == row[0] and right <= left:
+                if right == left:
+                    ends[-1] = end
+                else:
+                    ends.extend((left, end))
+            else:
+                continue
+            right = end
+        if row is not None:
+            bands.add(*row, ends)
         return cls.of(bands)
 
     @property
