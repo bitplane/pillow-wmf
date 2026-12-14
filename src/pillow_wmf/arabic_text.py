@@ -11,7 +11,9 @@ whole:
 * any other item read right to left, digits of the Arabic scripts and marks
   on other letters by cached widths too, mapped along the run to whole
   device pixels and back;
-* an item read left to right by GDI's own extents, break extra included.
+* an item read left to right by GDI's own extents, break extra included; its
+  width is the extent GDI gives the whole text, which a transform can make
+  differ from the last partial one.
 
 A cached width is the sum of a glyph's single-precision ABC widths in
 logical units, truncated. Marks and joiners have none. Uniscribe keeps a

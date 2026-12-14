@@ -170,6 +170,25 @@ def test_punctuation_read_left_to_right_is_shaped_reversed(text, glyphs, advance
     assert tuple(item.advances) == advances
 
 
+@pytest.mark.parametrize(
+    ("world", "height", "escapement", "advances", "width"),
+    [
+        # The whole advance vector rounds once, the partial extents glyph by glyph.
+        ((2.5092592, 0.0, 1.1291666, 2.509891, 0.0, 0.0), -5, 0, [3, 1], 5),
+        # Along an escapement apart from the glyphs the width is their ink's.
+        ((0.9, 0.4, -0.4, 0.9, 0.0, 0.0), -13, 300, [6, 3], 6),
+        ((1.0, 0.0, 0.45, 1.0, 0.0, 0.0), -12, 300, [5, 3], 6),
+    ],
+)
+def test_an_item_gdi_measures_takes_the_whole_extent(world, height, escapement, advances, width):
+    dc = RasterContext(1, 1, fonts=FONTS)
+    dc.set_graphics_mode(2)
+    dc.set_world_transform(*world)
+    request = FontRequest(height=height, escapement=escapement, charset=1, quality=3, face_name=CASES["MARKS_FACE"])
+    run = ArabicRun(dc, request, FONTS.resolve(request), "A ب", False, (0, 0), 24, 0, ())
+    assert (run.items[0].advances, run.items[0].width) == (advances, width)
+
+
 @pytest.mark.parametrize("text", ["بلا", "A ب ١٢", "ب،", "۱۲ب", "éب"])
 @pytest.mark.parametrize("advances", [False, True])
 def test_a_host_without_arabic_faces_draws_nominal_glyphs(text, advances):

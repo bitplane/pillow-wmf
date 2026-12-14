@@ -101,6 +101,7 @@ from .text_transform import (
     escapement_extents,
     opaque_area,
     place_run,
+    run_length,
 )
 from .transfer import SourceTransfer as SourceTransfer
 from .transfer import TransferAction as TransferAction
@@ -3254,8 +3255,13 @@ class RasterContext(ExecutionContext[DrawingState]):
             position = self.mapping.logical_from_fixed(*fixed_position)
         # Logical extents follow the notional widths at the logical em, rounded
         # half up. Rotated text records its accumulated fxD in logical units instead.
-        total, extents, device, bold = 0, [], 0, Fraction(0)
-        reaches = escapement_extents(font, indices, baseline) if advance_matrix is not None else None
+        total, extents, device, spaced, bold = 0, [], 0, 0, Fraction(0)
+        spacings = [extra + (break_extra if place in breaks else 0) for place in range(len(indices))]
+        reaches = length = None
+        if advance_matrix is not None:
+            reaches, length = escapement_extents(font, indices, baseline, spacings)
+        elif rotating:
+            length = run_length(font, indices, spacings)
         for place, index in enumerate(indices):
             units = face.design_advances.get(index, 0)
             total += units
@@ -3269,8 +3275,10 @@ class RasterContext(ExecutionContext[DrawingState]):
                 extent = Fraction(device) / Fraction(scale)
             else:
                 extent = Fraction(total) * extent_em / upem
-            spacing = text_state.character_extra * (len(extents) + 1)
-            extents.append(math.floor(extent + bold + Fraction(1, 2)) + spacing)
+            if reaches is None:
+                spaced += spacings[place]
+                extent += Fraction(spaced) / Fraction(scale)
+            extents.append(math.floor(extent + bold + Fraction(1, 2)))
         glyph_scale = scale
         if advance_matrix is not None:
             # Widths follow the glyphs' own baseline, not the escapement.
@@ -3282,6 +3290,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         # GM_COMPATIBLE converts the cell by the page's y scale, however the font turns.
         paged = self.mapping.graphics_mode != GM_ADVANCED and not self.mapping.rotated
         frame, upright = font.frame(), Fraction(16 * abs(m22) if paged else side[2] or 1)
+        size = None
+        if length is not None:
+            lengths = length / Fraction(glyph_scale), (frame.ascent + frame.descent) / upright
+            size = tuple(map(_round_half_away, lengths))
         return TextLayout(
             run.glyphs,
             background,
@@ -3290,6 +3302,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             fixed_position,
             tuple(extents),
             widths=widths,
+            size=size,
             cell=(frame.ascent / upright, frame.descent / upright),
         )
 
