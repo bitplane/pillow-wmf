@@ -436,7 +436,7 @@ the codec and reference columns against the code and fixtures.
 | `WIDENPATH` | typed | full | yes | `CreatePen` styles widen as solid; cosmetic `ExtCreatePen` pens fail, keeping the path. |
 | `SELECTCLIPPATH` | typed | full | yes | The path interior becomes a region by its fill coverage. |
 | `ABORTPATH` | typed | full | yes |  |
-| `COMMENT` | typed | partial | yes | GDIC multi-format comments play their embedded EMF; EMF+ is not rendered. |
+| `COMMENT` | typed | partial | yes | GDIC multi-format comments play their embedded EMF; EMF+ is not rendered. [docs/emfplus.md](emfplus.md) covers its records. |
 | `FILLRGN` | typed | full | yes | Region corners take the ceiling of their 28.4 position. |
 | `FRAMERGN` | typed | full | yes | As FILLRGN. |
 | `INVERTRGN` | typed | full | yes | As FILLRGN. |

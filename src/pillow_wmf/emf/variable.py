@@ -147,7 +147,7 @@ PolyDraw16 = _poly("PolyDraw16", RecordType.POLYDRAW16, PolyDrawRecord, "hh")
 @register
 @dataclass(frozen=True)
 class Comment(Record):
-    """EMR_COMMENT. The payload, including any EMF+ records, stays opaque."""
+    """EMR_COMMENT. The payload stays opaque; ``emfplus.Payload`` decodes EMF+ records in it."""
 
     kind: ClassVar[RecordType] = RecordType.COMMENT
     data: bytes
