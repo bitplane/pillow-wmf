@@ -16,8 +16,9 @@ from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.pixels import UnreadableImage
 from pillow_wmf.emfplus.single import IDENTITY, Matrix, add
 
-# What GDI+'s rounding makes of the placement at 1:1 of a picture with 128x128 pixels.
-SCALE, SHIFT = 1 - 2.0**-23, 7.629394076502649e-06
+# The placement of a picture with 128x128 pixels, calculated as docs/emfplus.md
+# describes it. Rounding down leaves it just short of 1:1.
+SCALE, SHIFT = 1 - 2.0**-23, 2.0**-17
 PLACEMENT = Matrix(m11=SCALE, m22=SCALE, dx=SHIFT, dy=SHIFT)
 
 

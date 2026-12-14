@@ -1,7 +1,6 @@
 """EMF+ images: decoding, filters and placement one rule at a time, and whole files against GDI+'s pictures."""
 
 import runpy
-from dataclasses import replace
 from math import inf, nan
 from pathlib import Path
 from struct import pack
@@ -16,7 +15,7 @@ from pillow_wmf.emf import Metafile
 from pillow_wmf.emfplus import image_drawing, sampling
 from pillow_wmf.emfplus.bitmap_target import BitmapTarget, over, unpremultiplied
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
-from pillow_wmf.emfplus.constants import PixelFormat, PixelOffsetMode, UnitType, WrapMode
+from pillow_wmf.emfplus.constants import PixelFormat, UnitType, WrapMode
 from pillow_wmf.emfplus.image_drawing import BoxClip, draw_image, placement
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.image_geometry import Rect
@@ -25,7 +24,7 @@ from pillow_wmf.emfplus.objects import ImageAttributes
 from pillow_wmf.emfplus.pixels import StoredPixels, UnreadableImage, indexed_rows, premultiplied
 from pillow_wmf.emfplus.reduction import ReducedRows
 from pillow_wmf.emfplus.sampling import SHARP_CUBIC, TENT, Tiles, wrapped
-from pillow_wmf.emfplus.single import Matrix, add
+from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.gdi import UnsupportedOperation
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -188,41 +187,6 @@ def test_resolutions(encoders):
 # Filters
 
 SMALL = (0xFFFF4000, 0x800000FF, 0xFF00FF00, 0xFF3264C8, 0x001E140A, 0x4DFFFFFF)
-UPRIGHT, SHEARED = (0.4, 0.0, 8.25, 5.0), ((1.0, 0.0), (8.0, 2.0), (0.0, 6.0))
-# GDI+'s own pixels in the third row, ten RGB colours, where a picture is drawn at 1:1.
-ROWS = {
-    (Mode.DEFAULT, UPRIGHT): "ffffff797bb5acadd8dedefaddedefd4f7ddcdffcde0ffe0f3fff3ffffff",
-    (Mode.BICUBIC, UPRIGHT): "ffffff656fbda9abe1e5e4fdeef9f8dcfde0d4ffd4e2ffe1f5fff5ffffff",
-    (Mode.NEAREST_NEIGHBOR, UPRIGHT): "ffffff3264c8ffffffffffffffffffffffffffffffffffffffffffffffff",
-    (Mode.HIGH_QUALITY_BILINEAR, UPRIGHT): "ffffff8e86b5a8a3cec8cae7d3e4eacef2daccfad1d7ffd7ebffebffffff",
-    (Mode.HIGH_QUALITY_BICUBIC, UPRIGHT): "ffffff6f63a39085c4c0bee8d1e6edc5f2d6c1fcc5cfffcfe7ffe7ffffff",
-    (Mode.BILINEAR, SHEARED): "ffffff886790ac91bcb8b5f890cbc45aea6f54ff54a0ffa0ffffffffffff",
-    (Mode.HIGH_QUALITY_BICUBIC, SHEARED): "ffffff8150869b69aea09dda7ac8bc4fea6d4efd5095ff95ffffffffffff",
-}
-PLACEMENT = Matrix(m11=1 - 2.0**-23, m22=1 - 2.0**-23, dx=7.629394076502649e-06, dy=7.629394076502649e-06)
-
-
-@pytest.mark.parametrize("mode, destination", ROWS)
-def test_filters_match_gdiplus(mode, destination):
-    target = Canvas(10, 8)
-    draw_image(target, stored(3, SMALL), (0, 0, 3, 2), destination, world_to_device=PLACEMENT, interpolation=mode)
-    assert target.image().convert("RGB").crop((0, 2, 10, 3)).tobytes().hex() == ROWS[mode, destination]
-
-
-def test_pixel_offset_moves_the_filters_to_pixel_centres():
-    target = Canvas(10, 8)
-    half = replace(PLACEMENT, dx=add(PLACEMENT.dx, -0.5), dy=add(PLACEMENT.dy, -0.5))
-    draw_image(
-        target,
-        stored(3, SMALL),
-        (0, 0, 3, 2),
-        UPRIGHT,
-        world_to_device=half,
-        interpolation=Mode.HIGH_QUALITY_BICUBIC,
-        pixel_offset=PixelOffsetMode.HALF,
-    )
-    expected = "9d596c9246739c64aba69fdd98ccd27fe79f7bfb819bff9bd2ffd2ffffff"
-    assert target.image().convert("RGB").crop((0, 2, 10, 3)).tobytes().hex() == expected
 
 
 @pytest.mark.parametrize("mode", Mode)

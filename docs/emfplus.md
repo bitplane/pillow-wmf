@@ -996,6 +996,9 @@ runs of premultiplied pixels. A clip has `bounds` and `runs`, which divides a
 run of a row at the edges of the region's rectangles. `placement` gives the
 source rectangle and transform of an embedded metafile.
 
+The rules below are read from GDI+'s code. The `emfplus-images-` fixtures check
+them, so a rule counts as confirmed only where its fixture has a reference.
+
 ### Arithmetic
 
 GDI+ rounds every result towards minus infinity (`emfplus.single`). Two images
