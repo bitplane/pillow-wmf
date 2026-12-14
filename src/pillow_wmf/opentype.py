@@ -41,13 +41,18 @@ def _class_test(definition):
 
 
 class OpenTypeLayout:
-    """The ``arab`` lookups of one OpenType layout table and the GDEF classes of a face, by glyph index."""
+    """The lookups of one OpenType layout table for a script, and the GDEF classes of a face, by glyph index.
+
+    ``SCRIPTS`` are the tags to look for, of which the first one in the font
+    counts. With ``FEATURES`` only the lookups they need are read.
+    """
 
     TAG, EXTENSION = "", 0
+    SCRIPTS, FEATURES = ("arab",), None
     # How fontTools names the table's contextual rules and their lookup records.
     RULE, RECORD = "", ""
 
-    def __init__(self, font):
+    def __init__(self, font, scripts=None):
         order = font.getGlyphOrder()
         self._ids = {name: index for index, name in enumerate(order)}
         gdef = font["GDEF"].table if "GDEF" in font else None
@@ -62,7 +67,8 @@ class OpenTypeLayout:
             else [frozenset(self._ids[name] for name in coverage.glyphs) for coverage in sets.Coverage]
         )
         table = font[self.TAG].table
-        script = next(record.Script for record in table.ScriptList.ScriptRecord if record.ScriptTag == "arab")
+        found = {record.ScriptTag: record.Script for record in reversed(table.ScriptList.ScriptRecord)}
+        script = next(found[tag] for tag in scripts or self.SCRIPTS if tag in found)
         language = script.DefaultLangSys
         indices = [] if language is None else list(language.FeatureIndex)
         required = getattr(language, "ReqFeatureIndex", 0xFFFF)
@@ -71,12 +77,22 @@ class OpenTypeLayout:
         for index in indices:
             self.features.setdefault(records[index].FeatureTag, set()).update(records[index].Feature.LookupListIndex)
         self.required = set() if required == 0xFFFF else set(records[required].Feature.LookupListIndex)
-        self.lookups = [self._lookup(lookup) for lookup in table.LookupList.Lookup]
+        lookups = table.LookupList.Lookup if table.LookupList is not None else []
+        self._nested = set(range(len(lookups)) if self.FEATURES is None else self.enabled())
+        self.lookups = {}
+        while self._nested:
+            index = self._nested.pop()
+            if index not in self.lookups:
+                self.lookups[index] = self._lookup(lookups[index])
+
+    def enabled(self, tags=None):
+        """The lookups of some features, or of all in ``FEATURES``, with those of the required one."""
+        return self.required.union(*(self.features.get(tag, ()) for tag in tags or self.FEATURES))
 
     @classmethod
-    def supports(cls, font):
-        """Whether the face's table has an ``arab`` script."""
-        return "arab" in script_tags(font, cls.TAG)
+    def supports(cls, font, scripts=None):
+        """Whether the face's table has one of the scripts."""
+        return not script_tags(font, cls.TAG).isdisjoint(scripts or cls.SCRIPTS)
 
     def _ids_of(self, mapping):
         return {self._ids[name]: value for name, value in mapping.items() if name in self._ids}
@@ -102,7 +118,9 @@ class OpenTypeLayout:
         prefix = "Chain" if chained else ""
 
         def records(rule):
-            return tuple((r.SequenceIndex, r.LookupListIndex) for r in getattr(rule, self.RECORD))
+            found = tuple((r.SequenceIndex, r.LookupListIndex) for r in getattr(rule, self.RECORD))
+            self._nested.update(index for _, index in found)
+            return found
 
         if fmt == 1:
             coverage = {ids(name): index for index, name in enumerate(table.Coverage.glyphs)}

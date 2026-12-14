@@ -43,6 +43,61 @@ def test_breaks(text, margin, expected):
     assert lines(text, margin) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "margin", "expected"),
+    [
+        # After a dash a line can always end, though not before one.
+        ("AA\u2013BB", 40, [("AA\u2013", 30), ("BB", 20)]),
+        ("AA\u2014!BB", 30, [("AA\u2014", 30), ("!BB", 30)]),
+        ("AA\u2014\u2014B", 40, [("AA\u2014\u2014", 40), ("B", 10)]),
+        ("AA\u2014\u2014B", 30, [("AA\u2014", 30), ("\u2014B", 20)]),
+        ("AA\u2014 B", 30, [("AA\u2014 ", 30), ("B", 10)]),
+        # What is right before a dash that does not fit is not looked at.
+        ("AA-\u2014B", 30, [("AA", 20), ("-\u2014B", 30)]),
+        # Nothing separates what is beside them, not even blanks.
+        ("A\u00a0BA A", 20, [("A\u00a0", 20), ("BA ", 20), ("A", 10)]),
+        ("AB A\u00a0B", 50, [("AB ", 20), ("A\u00a0B", 30)]),
+        ("AB \u00a0B", 40, [("AB \u00a0", 40), ("B", 10)]),
+        ("AB)\u2011B", 40, [("AB)\u2011", 40), ("B", 10)]),
+        # Blanks of any width can cross the margin.
+        ("AA\u2003\u2002BB", 20, [("AA\u2003\u2002", 20), ("BB", 20)]),
+        ("AA \u2009 BB", 20, [("AA \u2009 ", 20), ("BB", 20)]),
+        ("AA\u2009", 20, [("AA\u2009", 20)]),
+    ],
+)
+def test_dashes_and_spaces(text, margin, expected):
+    assert lines(text, margin) == expected
+
+
+def test_tabs_after_dashes_and_spaces():
+    tabs = Tabs((60,), 60)
+    assert lines("AA\u2014\tBBB", 50, tabs=tabs) == [("AA\u2014", 30), ("\t", 60), ("BBB", 30)]
+    assert lines("A\u00a0\tB\u00a0B", 50, tabs=tabs)[0] == ("A\u00a0\t", 60)
+
+
+def test_measured_widths():
+    """Pairs of A are 3 closer, and GDI+ measures no more than it has to."""
+    text, asked = "AAAAAAAA AA", []
+
+    def measure(start, end):
+        asked.append((start, end))
+        return [7 if text[at : at + 2] == "AA" and at + 1 < end else 10 for at in range(start, end)]
+
+    line = Paragraphs(text, [10] * len(text), measure=measure).line(0, 64)
+    # Seven characters are longer than the margin and a thirty-second, but not with their kerning. Twice and
+    # four times as much more gives the same, and then it takes the blank and what follows.
+    assert asked == [(0, 7), (0, 7), (0, 8)] + [(0, 10)] * (len(asked) - 3)
+    assert (line.end, line.length, line.measured) == (9, 59, 10)
+
+
+def test_characters_that_share_a_glyph():
+    text, joined = "AffiB", {2, 3}
+    paragraphs = Paragraphs(text, [10, 0, 0, 25, 10], joined=joined)
+    assert paragraphs.line(0, 34).end == 1 and paragraphs.line(0, 35).end == 4
+    assert paragraphs.line(1, 5).end == 4
+    assert paragraphs.line(0, 12, anywhere=True).end == 1
+
+
 def test_breaks_anywhere():
     assert lines("AB BA", 40, anywhere=True) == [("AB B", 40), ("A", 10)]
     assert lines("AB BA", 20, anywhere=True) == [("AB ", 20), ("BA", 20)]
@@ -87,6 +142,6 @@ def test_supported_characters():
     assert SUPPORTED.fullmatch("Grüße, Жук: 12 €")
     for character in "́אا一­​\t":
         assert SIMPLE.fullmatch(character) is None
-    # These have rules of their own only between lines.
-    for character in " –— ":
+    # Others can be drawn on a single line only.
+    for character in "\f\u2028":
         assert SIMPLE.fullmatch(character) and SUPPORTED.fullmatch(character) is None

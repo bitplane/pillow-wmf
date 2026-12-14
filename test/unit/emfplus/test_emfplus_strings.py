@@ -5,22 +5,36 @@ and a space 0.3. At 20 pixels per em the A is a box of 10 by 14 pixels.
 """
 
 import math
+from io import BytesIO
+from pathlib import Path
 
 import pytest
+from fontTools.ttLib import TTFont, newTable
+from fontTools.ttLib.tables import otTables
 from PIL import Image, ImageChops
 
 from pillow_wmf import FontCollection, FontFace
 from pillow_wmf.emfplus import Graphics, Writer, fixed, play
-from pillow_wmf.emfplus.constants import FontStyle, HotkeyPrefix, StringAlignment, StringTrimming, TextRenderingHint
+from pillow_wmf.emfplus.constants import (
+    DigitSubstitution,
+    FontStyle,
+    HotkeyPrefix,
+    StringAlignment,
+    StringTrimming,
+    TextRenderingHint,
+)
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
 from pillow_wmf.emfplus.objects import Font, StringFormat
-from pillow_wmf.emfplus.shaped_glyphs import Features
+from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.validation import NO_OBJECT
 from pillow_wmf.mapping import ReferenceDevice
 
 FAMILY = "Pillow WMF Test"
+FONTS = Path(__file__).resolve().parents[2] / "fonts"
+with TTFont(FONTS / "kerning.ttf") as font:
+    GLYPHS = font.getGlyphOrder()
 FITTED, UNFITTED = TextRenderingHint.SINGLE_BIT_PER_PIXEL_GRID_FIT, TextRenderingHint.SINGLE_BIT_PER_PIXEL
 NEAR, CENTER, FAR = StringAlignment.NEAR, StringAlignment.CENTER, StringAlignment.FAR
 PLAIN = {"leading_margin": 0.0, "trailing_margin": 0.0, "tracking": 1.0}
@@ -215,7 +229,7 @@ def test_hotkeys(fonts):
     ("text", "format", "reason"),
     [
         ("א", {}, "these characters are not yet supported in several lines of text"),
-        ("A–B\nA", {}, "these characters are not yet supported in several lines of text"),
+        ("A\u2028B\nA", {}, "these characters are not yet supported in several lines of text"),
         ("xyz", {}, "font fallback is not yet supported"),
         ("A", {"flags": Flag.DIRECTION_RIGHT_TO_LEFT}, "right-to-left text is not yet supported"),
         (
@@ -236,6 +250,31 @@ def test_omissions(fonts, text, format, reason):
     assert ink(image) is None and reasons == [reason]
 
 
+@pytest.mark.parametrize(
+    ("digits", "language"),
+    [
+        (DigitSubstitution.USER, 0x0401),
+        (DigitSubstitution.NONE, 0x0401),
+        (DigitSubstitution.NATIONAL, 0x0409),
+        (DigitSubstitution.TRADITIONAL, 0x0407),
+        (DigitSubstitution.NATIONAL, 0),
+    ],
+)
+def test_digits_that_stay(digits, language):
+    """Only a few languages have other digits, and only two kinds of substitution ask for them."""
+    sans = FontFace.bundled_sans()
+    fonts, options = FontCollection([sans]), {"family": sans.family, "digit_language": language}
+    plain = drawn(fonts, "a 12\n3", (2, 2, 0, 0), family=sans.family)
+    margins = {"leading_margin": 1 / 6, "trailing_margin": 1 / 6, "tracking": 1.03}
+    image = drawn(fonts, "a 12\n3", (2, 2, 0, 0), digit_substitution=digits, **options, **margins)
+    assert spans(image) == spans(plain)
+    # Arabic has some, though not for text without digits.
+    other = {"digit_substitution": DigitSubstitution.NATIONAL, "digit_language": 0x0401, "family": sans.family}
+    assert (
+        playing(fonts, "a 12\n3", (2, 2, 0, 0), **other)[1] and not playing(fonts, "a b\nc", (2, 2, 0, 0), **other)[1]
+    )
+
+
 def test_fonts_of_east_asia(face):
     """Their characters have other classes, which only those of ASCII share."""
     eastern = FontFace(face.data)
@@ -248,18 +287,105 @@ def test_fonts_of_east_asia(face):
         assert playing(FontCollection([eastern]), text, (0, 0, 0, 0), **options)[1] == reasons
 
 
-def test_ligatures_and_kerning():
-    """Nothing but a line of its own goes without them."""
-    sans = FontFace.bundled_sans()
-    fonts = FontCollection([sans])
-    options = {"family": sans.family}
-    assert drawn(fonts, "To office", (0, 0, 0, 0), **options)
-    assert drawn(fonts, "Hamburg 12\nmin", (0, 0, 0, 0), **options)
-    for text in "a\noffice", "a\nTo":
-        assert playing(fonts, text, (0, 0, 0, 0), **options)[1] == ["ligatures and kerning are not yet supported"]
-    features = Features(sans, 1)
-    glyphs = lambda text: [sans.cmap[ord(character)] for character in text]  # noqa: E731
-    assert features.change(glyphs("ffi")) and features.change(glyphs("AV")) and not features.change(glyphs("if HA"))
+# Ligatures and kerning
+
+
+@pytest.fixture
+def kerned():
+    return FontFace.from_path(FONTS / "kerning.ttf")
+
+
+def test_kerning_font_is_reproducible(load_script):
+    assert load_script("kerning_font.py")["font_bytes"]() == (FONTS / "kerning.ttf").read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("text", "script", "names", "clusters"),
+    [
+        ("affio", 1, ["a", "ffi", "o"], [0, 1, 1, 1, 2]),
+        ("xxx", 1, ["x.alt", "x.alt", "x"], [0, 1, 2]),
+        ("o\u00e6o", 1, ["o", "a.half", "e.half", "o"], [0, 1, 3]),
+        # Nothing of other languages or by choice alone, and Latin features without those of the script.
+        ("Boo", 1, ["B", "o", "o"], [0, 1, 2]),
+        ("ffi", 4, ["ffi"], [0, 0, 0]),
+    ],
+)
+def test_substitutions(kerned, text, script, names, clusters):
+    order = GLYPHS
+    run = Shaping().shape(kerned, [kerned.cmap.get(ord(character), 0) for character in text], script)
+    assert run.clusters == clusters
+    assert [order[index] for index in run.glyphs] == [name if name in order else ".notdef" for name in names]
+
+
+@pytest.mark.parametrize(
+    ("text", "script", "advances", "offsets"),
+    [
+        ("To", 1, [-180, 0], None),
+        ("TA", 1, [-90, -20], [(0, 0), (-30, 40)]),
+        ("VAV", 1, [-170, -170, 0], None),
+        ("ll", 1, [0, 0], [(0, 120), (0, 0)]),
+        ("\u0413\u0414", 4, [-230, 0], None),
+        # The table ``kern`` has -300 for these, and no script but Cyrillic has the last two.
+        ("AB", 1, None, None),
+        ("\u0413\u0414", 1, None, None),
+    ],
+)
+def test_kerning(kerned, text, script, advances, offsets):
+    run = Shaping().shape(kerned, [kerned.cmap[ord(character)] for character in text], script)
+    if advances is None:
+        assert run.entries is None
+        return
+    count = len(run.glyphs)
+    assert run.positioned(0, count, [0] * count, 1000) == (advances, offsets or [(0, 0)] * count)
+    # Whole pixels are rounded one by one, and halves to the right and up.
+    assert run.positioned(0, count, [5] * count, 10)[0] == [5 + math.floor(value / 100 + 0.5) for value in advances]
+
+
+def test_kerning_in_blocks(kerned):
+    fonts, options = FontCollection([kerned]), {"family": kerned.family, "flags": Flag.NO_CLIP, **PLAIN}
+    # A line of its own goes without kerning, and a block has it: 180, 90 and 20 thousandths of an em.
+    for text, less in ("To", 9), ("TA", 6), ("AB", 0):
+        line, block = (spans(drawn(fonts, text + end, (2, 2, 0, 0), 50.0, **options)) for end in ("", "\n "))
+        last = -1 if text != "TA" else None
+        assert [line[0][0], line[last or -1][1] - less] == [block[0][0], block[last or -1][1]]
+    # The offset of the A after a T goes up too.
+    assert ink(drawn(fonts, "A\n ", (2, 2, 0, 0), 50.0, **options))[3] == 45
+    assert ink(drawn(fonts, "TA\n ", (2, 2, 0, 0), 50.0, **options))[3] == 43
+
+
+def test_kerning_makes_room(kerned):
+    """VAVAV is 3.1 em wide without kerning and 2.42 with it, but the first line ends before what is not measured."""
+    fonts, options = FontCollection([kerned]), {"family": kerned.family, **PLAIN}
+    rows = lambda width: len(spans(drawn(fonts, "VAVAV", (2, 2, width, 120), 20.0, **options), axis=1))  # noqa: E731
+    assert rows(49) < rows(48)
+
+
+def test_ligatures_stay_together(kerned):
+    fonts, options = FontCollection([kerned]), {"family": kerned.family, **PLAIN, "flags": Flag.NO_FONT_FALLBACK}
+    # A line that is too narrow for the ligature has all of it.
+    assert ink(drawn(fonts, "ffi\nA", (2, 2, 6, 120), 20.0, **options, trimming=StringTrimming.NONE))[2] == 8
+    wide = drawn(fonts, "offi", (2, 2, 14, 60), 20.0, **options)
+    assert len(spans(wide, axis=1)) == 2
+    # A hotkey in its middle underlines all of it.
+    marked = drawn(fonts, "f&fi\n ", (2, 2, 0, 0), 20.0, hotkey_prefix=HotkeyPrefix.SHOW, **options)
+    plain = drawn(fonts, "ffi\n ", (2, 2, 0, 0), 20.0, **options)
+    assert ink(ImageChops.difference(marked, plain).point(lambda value: 255 - value)) == (2, 21, 19, 22)
+
+
+def test_combining_marks_by_class(kerned):
+    """A character that the font has as a mark needs the rules for marks."""
+    data = BytesIO()
+    with TTFont(FONTS / "kerning.ttf") as font:
+        table = font["GDEF"] = newTable("GDEF")
+        table.table = definitions = otTables.GDEF()
+        definitions.Version = 0x10000
+        definitions.AttachList = definitions.LigCaretList = definitions.MarkAttachClassDef = None
+        definitions.GlyphClassDef = otTables.GlyphClassDef()
+        definitions.GlyphClassDef.classDefs = {"o": 3}
+        font.save(data)
+    fonts = FontCollection([FontFace(data.getvalue())])
+    reasons = playing(fonts, "Ao\nB", (2, 2, 0, 0), family="Pillow WMF Kerning")[1]
+    assert reasons == ["combining marks are not yet supported"]
 
 
 # Extreme values

@@ -7,13 +7,16 @@ Without a place to break, the line ends before that character.
 
 A character is one UTF-16 code unit here. The classes are those for fonts
 without a code page of East Asia. Only characters that GDI+ lays out one by one
-are supported: no combining marks, and no scripts that need shaping. The widths
-are whole numbers in any unit.
+are supported: no combining marks, and no scripts that need shaping. Dashes and
+some spaces have rules of their own, as ``DASHES``, ``UNBROKEN`` and ``WIDE``
+say. The widths are whole numbers in any unit. Where they depend on the
+characters around, as with kerning, GDI+ measures a little more than what fits,
+and what it measures is what counts.
 """
 
 import re
 from bisect import bisect_right
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Container, Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import accumulate
@@ -25,12 +28,17 @@ SIMPLE = re.compile(
     "\u1e00-\u200a\u2010-\u2028\u202f-\u2069\u2070-\u20a9\u20ab-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c"
     "\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd]*"
 )
-# The same without dashes and spaces of a certain width, which have breaking rules of their own.
+# The same without form feeds and spaces for ideographs.
 SUPPORTED = re.compile(
-    "[\u0020-~\u00a1-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff"
-    "\u1680-\u16ff\u1e00-\u2001\u2004-\u2008\u200a\u2010\u2012\u2015-\u2027\u202f-\u2069\u2070-\u20a9\u20ab-\u20cf"
-    "\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd]*"
+    "[\u0020-~\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
+    "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20a9\u20ab-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c"
+    "\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd]*"
 )
+# A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
+DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011", "\u2002\u2003\u2009"
+# Each of them, or several of the same, is shaped and placed by itself.
+SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE))
+BLANKS = " " + WIDE
 LATIN, CONTROL = 1, 44
 SCRIPTS = {
     script: re.compile(f"[{characters}]")
@@ -108,6 +116,7 @@ PAIRS = (
 )
 # For blanks at the begin of a line, and for text before a tab.
 NEVER_FIRST, ALWAYS_LAST = (2, 3, 4), (8, 13)
+INCH = 1440  # The resolution that GDI+ gives to Line Services, in units of its own.
 HIDDEN = "\uffff"  # What GDI+ puts in the place of a hotkey's ampersand. It has no width.
 
 
@@ -170,20 +179,35 @@ class Line:
 
     start: int
     end: int
-    # Where each character begins, and where the last one ends.
+    # Where each character begins, and where the last one ends. Those of one glyph begin with the first one.
     positions: Sequence[int]
     # Without and with the blanks at its end.
     length: int
     full: int
     # Whether it ends where the paragraph does, and not at a break.
     complete: bool
+    # How far the characters have been measured.
+    measured: int
 
 
 class Paragraphs:
-    """A text with the width of each character but its tabs, whose lines can be asked for one after the other."""
+    """A text with the width of each character but its tabs, whose lines can be asked for one after the other.
 
-    def __init__(self, text: str, widths: Sequence[int], tabs: Tabs = Tabs()):  # noqa: B008 - it cannot change
-        self.text, self.widths, self.tabs = text, widths, tabs
+    ``measure`` gives the widths of the characters between two places where
+    they are not just ``widths``. A character in ``joined`` shares a glyph with
+    the one before it, and the last one of them has the width.
+    """
+
+    def __init__(
+        self,
+        text: str,
+        widths: Sequence[int],
+        tabs: Tabs = Tabs(),  # noqa: B008 - it cannot change
+        measure: Callable[[int, int], Sequence[int]] | None = None,
+        joined: Container[int] = (),
+    ):
+        self.text, self.widths, self.tabs, self.measure, self.joined = text, widths, tabs, measure, joined
+        self.blanks = [blank for blank in BLANKS if blank in text]
         self._found: dict[str, tuple[int, int]] = {}
 
     def _class(self, at: int, *, anywhere: bool) -> int:
@@ -204,21 +228,44 @@ class Paragraphs:
             self._found[character] = start, at
         return at
 
+    def _last_blank(self, first: int, end: int) -> int:
+        return max((self.text.rfind(blank, first, end) for blank in self.blanks), default=-1)
+
+    def _reach(self, at: int, end: int, limit: int) -> int:
+        """How far GDI+ measures: to the first character beyond a limit, though not to a blank."""
+        position = 0
+        for place in range(at, end):
+            position += self.widths[place]
+            if position > limit and self.text[place] not in BLANKS:
+                return place + 1
+        return end
+
     def line(self, start: int, margin: int, *, anywhere: bool = False) -> Line:
         """The line that begins at a character. With ``anywhere`` it can end at any other."""
         text = self.text
         last = self._next("\n", start)
         positions = [0]
-        at, through = start, False
+        at, through, more, measured = start, False, 1, start
         while at < last and positions[-1] <= margin:
             end = min(self._next("\t", at), last)
-            # In pieces, as a line may be short and the text long.
-            piece = at
-            while piece < end and positions[-1] <= margin:
-                step = min(piece + 256, end)
-                positions += list(accumulate(self.widths[piece:step], initial=positions.pop()))
-                piece = step
-            at = piece
+            if self.measure is None:
+                # In pieces, as a line may be short and the text long.
+                piece = at
+                while piece < end and positions[-1] <= margin:
+                    step = min(piece + 256, end)
+                    positions += list(accumulate(self.widths[piece:step], initial=positions.pop()))
+                    piece = step
+                at = piece
+            else:
+                begin, origin = at, positions[-1]
+                while at < end and positions[-1] <= margin:
+                    # First a thirty-second more than the margin, and then twice as much each time.
+                    beyond = margin + max(margin >> 5, 1) * more if margin > 0 else INCH * (7 * more - 6)
+                    at = self._reach(begin, end, beyond - origin)
+                    del positions[begin - start + 1 :]
+                    positions += list(accumulate(self.measure(begin, at), initial=positions.pop()))
+                    more *= 2 if at < end and positions[-1] <= margin else 1
+            measured = at
             if at == end < last and positions[-1] <= margin:
                 position, user = self.tabs.after(positions[-1])
                 if user and positions[-1] < margin <= position:
@@ -227,6 +274,8 @@ class Paragraphs:
                 at += 1
         if positions[-1] > margin:
             crossing = start + bisect_right(positions, margin) - 1
+            while crossing > start and crossing in self.joined:
+                crossing -= 1
             end = self._break(start, crossing, last, anywhere=anywhere, through=through)
         else:
             end = None
@@ -238,9 +287,9 @@ class Paragraphs:
         while len(positions) <= visible - start:
             # Blanks beyond the margin that end a paragraph.
             positions.append(positions[-1] + self.widths[start + len(positions) - 1])
-        length = positions[len(text[start:visible].rstrip(" "))]
+        length = positions[len(text[start:visible].rstrip(BLANKS))]
         # A line end is one unit wide.
-        return Line(start, end, positions, length, positions[-1] + complete, complete)
+        return Line(start, end, positions, length, positions[-1] + complete, complete, max(measured, visible))
 
     def _break(self, start: int, crossing: int, last: int, *, anywhere: bool, through: bool) -> int | None:
         """The end of a line whose margin runs through a character, or None if only blanks follow it.
@@ -250,27 +299,47 @@ class Paragraphs:
         text = self.text
         classified = lambda at: self._class(at, anywhere=anywhere)  # noqa: E731
         forced = max(crossing, start + 1)
+        while forced in self.joined:
+            forced += 1
+
+        def allowed(before: int) -> bool:
+            """Whether a line can end right after a character."""
+            if text[before] in DASHES:
+                return True
+            if before + 1 in self.joined or text[before] in UNBROKEN or text[before + 1] in UNBROKEN:
+                return False
+            return directly(classified(before), classified(before + 1))
+
         at, end = crossing, last
+        if text[at] in DASHES + UNBROKEN:
+            at -= 1  # GDI+ does not look at what is right before one of them.
+            if at < start or text[at] == "\t":
+                return forced
         while text[at] != "\t":
             first = text.rfind("\t", start, at) + 1 or start
             while at >= first:
                 # Back to the last blank first, then before that.
-                blank = text.rfind(" ", first, at + 1)
-                for before in range(at - 1, max(blank, first - 1), -1):
-                    if directly(classified(before), classified(before + 1)):
+                blank = self._last_blank(first, at + 1)
+                behind = at if text[at] in DASHES + UNBROKEN else at - 1
+                for before in range(behind, max(blank, first - 1), -1):
+                    if allowed(before):
                         return before + 1
                 if blank < 0:
                     break
                 at, after = self._around(blank, first, end)
                 if after == last:
                     return None
-                if text[after] == "\t":
-                    allowed = at < first or classified(at) != OPENING
-                elif at < first:
-                    allowed = classified(after) not in NEVER_FIRST
+                # What is before the blanks counts only if it has no say of its own.
+                kind = None if at < first or text[at] in DASHES else classified(at)
+                if (at >= first and text[at] in UNBROKEN) or text[after] in UNBROKEN:
+                    fits = False
+                elif text[after] == "\t":
+                    fits = kind != OPENING
+                elif kind is None:
+                    fits = classified(after) not in NEVER_FIRST
                 else:
-                    allowed = across(classified(at), classified(after))
-                if allowed:
+                    fits = across(kind, classified(after))
+                if fits:
                     return after
             at = first - 1
             if at < start:
@@ -284,8 +353,10 @@ class Paragraphs:
                 return forced
             end = at + 1
             at, _ = self._around(end, text.rfind("\t", start, end) + 1 or start, end)
-            kind = classified(at) if at >= start and text[at] != "\t" else None
-            if kind is None or kind in ALWAYS_LAST or kind != OPENING and at < end - 1:
+            if at < start or text[at] == "\t" or text[at] in DASHES:
+                return end
+            kind = classified(at)
+            if text[at] not in UNBROKEN and (kind in ALWAYS_LAST or kind != OPENING and at < end - 1):
                 return end
         # A line can end before a tab that does not begin it.
         return at if at > start else forced
@@ -294,8 +365,8 @@ class Paragraphs:
         """The characters before and after some blanks, or just beyond the limits without any."""
         text = self.text
         before, after = blank, blank
-        while before >= first and (before == end or text[before] == " "):
+        while before >= first and (before == end or text[before] in BLANKS):
             before -= 1
-        while after < end and text[after] == " ":
+        while after < end and text[after] in BLANKS:
             after += 1
         return before, after

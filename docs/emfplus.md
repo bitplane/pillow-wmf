@@ -1391,11 +1391,37 @@ across and in whole pixels down, also for unsmoothed text
 (`glyphs.CompatibleMeasures`). Otherwise the font's own bearings count, with those
 of a simulated italic moved by its lean.
 
+A block is shaped by DirectWrite, and a line is not, whatever the font. GDI+ asks for
+no features and names no language, so that `shaped_glyphs` applies what DirectWrite
+does by default:
+
+| Table | Features |
+| --- | --- |
+| GSUB, once for each run | `locl`, `ccmp`, `rlig`, `rclt`, `calt`, `liga`, `clig` and `rvrn` |
+| GPOS, for each part that is placed by itself | `kern`, `mark`, `mkmk` and `dist` |
+
+They come from the default language of the run's script, or of `latn` or `DFLT` where
+the font does not have it. A `kern` table outside GPOS has no effect. The tables
+themselves are read and applied by the code that also serves GDI's Arabic text,
+`substitution` and `positioning`. Kerning is in units of the font for
+the length of a line, and in whole pixels with grid fitting. It does not reach
+across the begin of a line, nor across a dash or space with rules of its own.
+Characters that share a glyph are never separated, and a hotkey in a ligature
+underlines all of it.
+
+How much of a line has been measured matters where kerning moves the margin: GDI+
+first adds up advances without kerning until they are a thirty-second longer than
+the line, and looks further only if they are too short with it. The last character
+it looks at has no kerning with the next.
+
 `line_breaking` breaks a block into lines. GDI+ has a class for each character and a
 table of the pairs between which a line can end. A line that has no such place
 ends before the first character that crosses the margin, but has at least one.
 Blanks can cross the margin. A tab that does not fit begins a new line, and a tab
-stop beyond the margin moves the margin for its line. The text's last stop
+stop beyond the margin moves the margin for its line. A line can always end after an
+en or em dash, and never beside a no-break space (U+00A0) or hyphen (U+2011), not
+even at the blanks next to it. En, em and thin spaces (U+2002, U+2003 and U+2009) are
+blanks like U+0020. All of these are placed as runs of their own. The text's last stop
 distance repeats after the last stop; without stops it is the first offset, and
 without a format four ems. A line feed ends a line, and a carriage return before it
 has no effect.
@@ -1420,14 +1446,13 @@ text is drawn:
   combining marks and control characters;
 - font fallback: characters that the face lacks, unless it is a symbol font or the
   format has `NO_FONT_FALLBACK`, which draws glyph 0;
-- in a block, text for which the font has ligatures, kerning or other
-  substitutions that Windows applies by default, as `shaped_glyphs` finds out. A
-  line never has any;
-- in a block, dashes and spaces of a fixed width (U+00A0, U+2002, U+2003, U+2009,
-  U+2011, U+2013 and U+2014), which have breaking rules of their own, and text
-  beyond ASCII in fonts with a code page of East Asia;
+- in a block, form feeds and U+2028, characters that the font has as combining marks,
+  and text beyond ASCII in fonts with a code page of East Asia;
 - the ellipsis within a path, where the text does not fit;
-- digits of other scripts by `digit_substitution`.
+- digits of other scripts: `digit_substitution` by `NATIONAL` or `TRADITIONAL` for a
+  `digit_language` that has some, if the text of a block has digits. `NONE`, other
+  languages and `USER`, which is taken for that of an English Windows, leave digits
+  as they are.
 
 ### Limits and cost
 
