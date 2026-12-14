@@ -43,33 +43,17 @@ graphics.image.save("drawing.png")
 ```
 
 Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
-[shapes](#shapes) and [`DrawDriverString`](#text) do so yet. These are
-omissions with a reason instead, if a shape or text is drawn with them:
-
-- any brush but a solid one, also that of a pen;
-- a [custom line cap](#line-caps) with a stroked path on a pen without a width;
-- a font that the collection cannot supply or replace.
-
-A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
-at all. WMF files, which have no EMF+, play in both modes: see
-[WMF files](#wmf-files).
-
-Of the EMF+ records that draw, `Clear`, `FillRegion` and those of
-[shapes](#shapes) and [images](#images) do so yet. These are omissions with a
-reason instead, if something is drawn with them:
-
 [shapes](#shapes) and [images](#images) and [`DrawDriverString`](#text) do so
 yet. These are omissions with a reason instead, if something is drawn with them:
 
-- any brush but a solid one, also that of a pen, and custom line caps;
-- `SourceCopy`, a `Clear` with a translucent colour, and with gamma correction
-  translucent colours, any anti-aliasing and images;
+- any brush but a solid one, also that of a pen;
+- a [custom line cap](#line-caps) with a stroked path on a pen without a width;
 - an image effect, and a turned or mirrored metafile;
 - a font that the collection cannot supply or replace.
 
-A record that needs two of them, such as `StrokeFillPath`, is drawn whole or
-not at all. So is a metafile that an image record plays. WMF files, which have
-no EMF+, play in both modes: see [WMF files](#wmf-files).
+A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
+at all. So is a metafile that an image record plays. WMF files, which have no
+EMF+, play in both modes: see [WMF files](#wmf-files).
 
 ### Which records play
 
@@ -146,7 +130,9 @@ and one plane, and all its bits in the record.
 If the size of the source rectangle is not that of the destination in pixels,
 GDI+ draws the bitmap as an [image](#images) on one of 24 bits in the final
 size, which GDI then gets (`dib_scaling`). Both edges of the source rectangle
-lose a pixel for that, and what lies beyond the bitmap mirrors it. The mode is
+lose a pixel for that, and what lies beyond the bitmap mirrors it. An average
+of many pixels can come to slightly less than full opacity and is then darker,
+since a bitmap without opacity stores colours with theirs multiplied in. The mode is
 the interpolation mode that the target has before the file plays, so
 `BILINEAR`; for a metafile in a file it is the mode of the outer one. GDI
 scales the bitmap instead if that is `NEAREST_NEIGHBOR`, if the source has one
@@ -865,126 +851,6 @@ GDI+'s 32-bit error terms overflow in edges of more than a million pixels in
 height, which moves them by one or two samples. The rasteriser is exact there
 instead.
 
-## Text
-
-`DrawDriverString` places glyphs one by one. `DrawString`, which lays text out
-itself, is an omission.
-
-```python
-from pillow_wmf import SystemFontCollection
-from pillow_wmf.emfplus.driver_strings import TextEngine, TextMode
-
-engine = TextEngine(SystemFontCollection())
-layers = engine.layers(record, font, 0xFF000000, stage, TextMode(hint=4))
-graphics.paint_text(layers)
-```
-
-`stage` gives the transform in force, the clip box and the resolution. Each
-layer has runs of pixels in one colour, so that a clip can still cut them.
-
-Layout, sizes, advances and the choice of faces follow GDI+. So do the pixels
-of unsmoothed text in a font without instructions. Those of a font with
-instructions come from FreeType, and smoothed edges only have to look right:
-neither is compared pixel by pixel.
-
-### Fonts
-
-Fonts come from the `fonts` of `Graphics`, as for GDI text, and a
-`SystemFontCollection` reports substitutes in the same way. Other than for GDI
-text:
-
-- GDI+ uses outline fonts only, and takes "Microsoft Sans Serif", "Arial" or
-  "Tahoma" for any family that is not installed. A `FontCollection` does that if
-  it has one of them, and refuses the text otherwise.
-- A character that the face lacks is its glyph 0; no other font is linked. Each
-  UTF-16 code unit is looked up by itself. Glyph index 0xFFFF is no glyph.
-- A face is bold from a weight above 500. Other faces are emboldened for bold
-  text: each glyph repeats its pixels once along the baseline up to 50 pixels
-  per em, and has a wider outline above that or with unequal axes.
-- GDI+ draws no text in an underlined or struck out font, nor without a font
-  size or with an em below about a fourteenth of a pixel. None of this is an
-  omission.
-
-### Size and position
-
-- The em size is in world units for the units world, display and pixel. A
-  physical unit is converted with the horizontal resolution of the file, divided
-  by the pixels of a page unit.
-- The record's matrix applies to the glyphs and their advances, before the
-  transform in force. It does not affect the positions, and its translation has
-  no effect at all.
-- `REALIZED_ADVANCE` uses the first position alone. The others follow from the
-  advances of the font, which the hints with grid fitting round to whole pixels,
-  in whole font units again. Simulated bold adds a pixel then, and a fiftieth of
-  the em otherwise.
-- The whole pixels come from the font's `hdmx` table if it has the size. Otherwise
-  the advance is scaled, with the pixels per unit cut to a 65536th, so that exact
-  halves are rounded down. Only for a font whose `head` flags say that
-  instructions change advances is the glyph itself measured, below the size in
-  its `LTSH` table.
-- `VERTICAL` turns the glyphs clockwise, and moves them by half the difference of
-  the font's ascent and descent, so that they are centred. Characters of East
-  Asian scripts stay upright in such text; they are an omission. With glyph
-  indices everything is turned.
-- A glyph begins at the pixel nearest to its position, a half one to the right
-  and down. Smoothed text has four positions in a pixel on both axes, and
-  ClearType six across.
-
-### Rendering hints
-
-| `SetTextRenderingHint` | Smoothing | Advances |
-| --- | --- | --- |
-| 0, system default | As 5, the default of Windows | Rounded |
-| 1, single bit, grid fit, and undefined values | None | Rounded |
-| 2, single bit | None | The font's own |
-| 3, anti-alias, grid fit | 16 samples, unless the font's `gasp` table says otherwise for the em size. Without the table, 9 to 17 units are not smoothed if the face is not bold | Rounded |
-| 4, anti-alias | 16 samples | The font's own |
-| 5, ClearType | 6 samples across for each channel, a third of a pixel apart | Rounded |
-
-Every hint but 2 fits glyphs to the grid if the device axes stay axes. The em
-is then rounded to whole pixels, if both axes have the same scale. A font can ask
-for whole pixels in its `head` flags: then hint 2 rounds in the same way, and
-grid fitting also rounds unequal axes, each by itself. An em of less than two
-pixels is enlarged to two.
-
-`SetTextContrast` sets a contrast *c* from 0 to 12, 4 by default. A higher value
-has no effect. Gray text has the coverage 1 - (1 - coverage)^(1 / (1 + *c* / 10)),
-for dark and light text alike. ClearType instead raises the values of the colour
-and the picture to the power of 1 + *c* / 10, mixes them by coverage and alpha,
-and takes the root of the result. A translucent colour is therefore lighter or
-darker than elsewhere, also inside a glyph. The contrast that Windows has for GDI
-plays no part. The glyphs of one record blend once where they overlap.
-
-`SetTSGraphics` sets any contrast. Above 12, ClearType takes 12 and gray text 4.
-
-Text follows the [compositing](#compositing) mode and quality, except where its
-kind has rules of its own:
-
-- `SourceCopy` with ClearType is an error in GDI+, and nothing is drawn. The hint
-  decides that, also for a font without bitmaps.
-- `SourceCopy` with gray smoothing draws one glyph after the other, each with its
-  whole box: pixels in it without coverage become transparent, those of an
-  earlier glyph too. If any glyph is not wholly within the clip, or a clip of
-  several rectangles does not enclose the text in one of them, only pixels with
-  coverage are copied.
-- `SourceCopy` without smoothing draws only pieces of the glyphs. GDI+ has a bit
-  for each pixel of a glyph, in rows of (*width* + 31) / 8 whole bytes. What copies
-  them expects (*width* + 7) / 8 bytes to a row, and so reads the unused end of one
-  row as the next.
-- ClearType has no gamma correction. It mixes with the colours below multiplied by
-  their opacity, as if they were on black, and makes every pixel it touches opaque.
-- In `SourceOver` GDI+ blends the whole box around the text, as a transparent colour
-  where there is no glyph. Over translucent pixels that can be seen.
-
-A font has no bitmaps once the box around all its glyphs is larger than 800
-pixels, 200 with gray smoothing, or 100 in height with ClearType. Its glyphs are
-then filled as one path. Only the hints 3 and 4 anti-alias that, with 8 by 4
-samples.
-
-Work follows the visible glyphs and pixels. Glyphs outside the clip are not
-realized, and masks are kept up to a limit for the sizes used last.
-
-
 ## Images
 
 `emfplus.image_drawing.draw_image` draws a bitmap as GDI+'s `DrawImage` and
@@ -1074,8 +940,13 @@ fixture sets. `covered_rows` is the one place that decides it.
 
 Colours above their alpha, which premultiplied formats can hold, carry into the
 next channel, and from red into the alpha. The bitmap can become translucent
-there. `render` returns RGB all the same, with the opacity in
-`info["wmf_alpha"]`.
+there.
+
+Images follow the [compositing](#compositing) mode and quality like shapes. Both
+only decide how the samples combine with the bitmap, and not which ones there
+are: no filter works in linear light. All pixels that the destination covers
+take part, also where the source rectangle is larger than the image. A copy
+therefore makes the bitmap transparent there.
 
 ### Attributes
 
@@ -1110,6 +981,10 @@ units of a WMF:
 - Nothing is drawn beyond the destination or the clip that the record finds. An
   EMF+ file starts in a container with that clip. For GDI records it is the
   meta region of the device context, so that none of them can reach beyond it.
+
+The compositing mode and quality do not reach a metafile. EMF+ records start in
+a container, which resets both, and what GDI draws is copied to the bitmap as it
+is. The same holds for bitmaps of GDI records that GDI+ [scales](#changes-to-gdi-records).
 
 A half-pixel offset mode moves the metafile with everything else by half a
 pixel. A bitmap gets a correction on top, which moves the samples back: its
@@ -1248,6 +1123,27 @@ and the picture to the power of 1 + *c* / 10, mixes them by coverage and alpha,
 and takes the root of the result. A translucent colour is therefore lighter or
 darker than elsewhere, also inside a glyph. The contrast that Windows has for GDI
 plays no part. The glyphs of one record blend once where they overlap.
+
+`SetTSGraphics` sets any contrast. Above 12, ClearType takes 12 and gray text 4.
+
+Text follows the [compositing](#compositing) mode and quality, except where its
+kind has rules of its own:
+
+- `SourceCopy` with ClearType is an error in GDI+, and nothing is drawn. The hint
+  decides that, also for a font without bitmaps.
+- `SourceCopy` with gray smoothing draws one glyph after the other, each with its
+  whole box: pixels in it without coverage become transparent, those of an
+  earlier glyph too. If any glyph is not wholly within the clip, or a clip of
+  several rectangles does not enclose the text in one of them, only pixels with
+  coverage are copied.
+- `SourceCopy` without smoothing draws only pieces of the glyphs. GDI+ has a bit
+  for each pixel of a glyph, in rows of (*width* + 31) / 8 whole bytes. What copies
+  them expects (*width* + 7) / 8 bytes to a row, and so reads the unused end of one
+  row as the next.
+- ClearType has no gamma correction. It mixes with the colours below multiplied by
+  their opacity, as if they were on black, and makes every pixel it touches opaque.
+- In `SourceOver` GDI+ blends the whole box around the text, as a transparent colour
+  where there is no glyph. Over translucent pixels that can be seen.
 
 A font has no bitmaps once the box around all its glyphs is larger than 800
 pixels, 200 with gray smoothing, or 100 in height with ClearType. Its glyphs are
@@ -1402,15 +1298,12 @@ reported as missing, and `test_emfplus_gdi_records.py` the calls that GDI gets.
 `test_emfplus_clipping.py` compares regions and clips with those that GDI+
 recorded for GDI in dual files.
 `test_emfplus_shapes.py` and `test_emfplus_antialias.py` test the rules of shapes
-one at a time, the latter also by counting the samples one by one. The
-`emfplus-shapes-` and `emfplus-antialias-` fixtures compare them with Windows.
-`test_emfplus_caps.py` and the `emfplus-custom-` fixtures are for custom line caps.
-
 one at a time, the latter also by counting the samples one by one, and
 `test_emfplus_images.py` those of images. `test_emfplus_image_records.py` and
 `test_emfplus_metafile_images.py` test image records in playback. The
 `emfplus-shapes-`, `emfplus-antialias-` and `emfplus-images-` fixtures compare all
 of them with Windows.
+`test_emfplus_caps.py` and the `emfplus-custom-` fixtures are for custom line caps.
 `test_emfplus_coordinates.py` and the `emfplus-coordinates-` fixtures do this for
 transforms and states. Its first test has corners that GDI+ itself calculated
 for the GDI half of a dual file.
