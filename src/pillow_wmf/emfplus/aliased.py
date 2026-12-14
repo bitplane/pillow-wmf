@@ -50,8 +50,9 @@ class Stage:
 
     ``matrix`` takes the record's coordinates to pixels. Under the half-pixel
     offset modes it includes the translation by -0.5. ``clip`` is the box of
-    the clip region within the target, and ``dpi`` the resolution that pens
-    in physical units use.
+    the clip region within the target. ``dpi`` is the horizontal resolution,
+    which pens in physical units use on both axes. Only the bounds of drawn
+    rectangles also depend on the vertical one, ``dpi_y``.
 
     A region that is not all of its box also gives ``encloses``, which tells
     whether a box of pixels is wholly inside it. GDI+ finds that only for a
@@ -66,6 +67,7 @@ class Stage:
     dpi: float = 96.0
     encloses: Callable[[Clip], bool] | None = None
     grid: Grid | None = None
+    dpi_y: float = 0.0
 
 
 FILLS = (
@@ -251,7 +253,8 @@ def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = Fal
             # Invisible dashes are left out before they are widened.
             reach = pen.reach(matrix, stage.dpi, 3) + 2
             left, top, right, bottom = stage.clip
-            mapped = matrix.mapper()
+            # Only a pen in world units is cut in world coordinates.
+            mapped = (matrix if pen.world else IDENTITY).mapper()
 
             def keep(dash):
                 xs, ys = zip(*(mapped(x, y) for x, y in dash), strict=True)
@@ -355,7 +358,9 @@ def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage, *, op
         add(max(add(y, height) for _, y, _, height in rects), edge),
         stage.matrix,
     )
-    edge = RECTANGLE_MARGIN + (0.0 if pen.world else device_length(pen.width, pen.unit, stage.dpi))
+    edge = 0.0 if pen.world else device_length(pen.width, pen.unit, max(stage.dpi, stage.dpi_y))
+    x, y, width, height = sub(x, edge), sub(y, edge), add(add(width, edge), edge), add(add(height, edge), edge)
+    edge = RECTANGLE_MARGIN
     box = sub(x, edge), sub(y, edge), add(width, 2 * edge), add(height, 2 * edge)
     if not _visible(box, stage):
         return

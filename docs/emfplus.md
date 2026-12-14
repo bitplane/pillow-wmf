@@ -45,7 +45,7 @@ graphics.image.save("drawing.png")
 Of the EMF+ records that draw, `Clear` and those of [shapes](#shapes) do so
 yet. These are omissions with a reason instead, if a shape is drawn with them:
 
-- a clip, a transform, a page unit or a half-pixel offset;
+- a clip;
 - any brush but a solid one, also that of a pen, and custom line caps;
 - `SourceCopy`, a `Clear` with a translucent colour, and with gamma correction
   translucent colours and any anti-aliasing.
@@ -179,6 +179,8 @@ error, as in GDI+.
 | `gdi_records` | `GdiRecords`, the `emf.player.Playback` with GDI+'s changes |
 | `graphics` | `Graphics`, the target bitmap, and the bitmap for GDI |
 | `placement` | The rectangle for GDI and the transform for EMF+ |
+| `coordinates` | `Coordinates`, the page, world and container transforms of a state |
+| `saves` | `SavedStates`, the states that records save and restore |
 | `wmf_picture` | `play_wmf`, and the choice and conversion of a WMF |
 | `wmf_records` | `WmfRecords`, the `wmf.player.Playback` with GDI+'s changes |
 | `display_recorder` | `DisplayRecorder`, the recording DC for the conversion |
@@ -387,6 +389,87 @@ Pass these functions an interpreted record or object, since they take an
 opaque one as malformed. Whether GDI+ can decode a compressed image, find a
 font or play an embedded metafile is not checked.
 
+## Coordinates
+
+`coordinates.Coordinates` holds the transforms in force, and its `matrix` maps
+the coordinates of a record to pixels of the target. It is a value: each
+transform record gives a new one. A player state has it as
+`State.coordinates`, and everything that depends on the transform, such as
+shapes, clips and images, uses its `matrix` at that moment.
+
+A point goes through these steps:
+
+1. The world transform.
+2. The page: the scale and unit of `SetPageTransform`, in pixels.
+3. Minus half a pixel on both axes in the pixel offset modes `HIGH_QUALITY` and
+   `HALF`. Every other number shifts nothing.
+4. The container. Its matrix contains steps 1 to 3 of the state that it began
+   in, and that state's container. The outermost container is the metafile's
+   [placement](#placement).
+
+An offset of half a pixel outside a container therefore stays within it, and one
+set within it is scaled and turned with it.
+
+### Page units
+
+The resolution in the EMF+ header, not that of the target, gives units their
+size, separately for both axes. The `DISPLAY` unit, which every file starts
+with, is a pixel if the header says that the device is a display, and then the
+page's scale does not apply. On another device it is 1/100 inch.
+
+Pens in physical units use the horizontal resolution on both axes. The page and
+the world transform apply only to pens in world units.
+
+### World transform
+
+A record applies its change before the transform there is, or with `append`
+after it. If the result has no inverse, GDI+ keeps the old transform. Numbers
+that are not finite count as that too. `TranslateWorldTransform` is the
+exception: it is never checked, so an infinite offset makes everything
+invisible until the transform is set or reset. Multiplications cannot repair
+it, since their result has no inverse either.
+
+The determinant is calculated in single precision. One too large for that
+passes the check, and a matrix whose determinant comes to zero does not.
+
+`SetPageTransform` has no effect with a unit out of its range, or with a scale
+below 1e-9 or above 1e9. It accepts a scale that is not a number, with which
+nothing is drawn.
+
+Angles are in degrees, clockwise on the picture. Sines and cosines are rounded
+down like everything else, so quarter turns are not exact. GDI+ takes a matrix
+for the identity, or for a scale without a rotation, if it differs by less than
+0.0006. Shapes then leave out the parts of the transform that this neglects, and
+a container of this kind is left out altogether.
+
+### Containers
+
+`BeginContainerNoParams` keeps the coordinates of the page: one pixel of the
+container's page is one of the outer page. `BeginContainer` fits its source
+rectangle, in the unit of its flags, into its destination rectangle, in world
+coordinates outside. A number that is no unit stands for 1/100 inch. Nothing
+begins if the source has no width or height.
+
+A container starts with the identity, a page in `DISPLAY` units and the default
+of every mode. It keeps the rendering origin. It also keeps the clip, which no
+record within it can extend, `ResetClip` included.
+
+### Saved states
+
+`Save` and both kinds of container put the state on one stack. Their index
+refers to it through a table:
+
+- An index stands for the last state saved with it, by `Save` or a container.
+- `Restore` finds only those of `Save`, and `EndContainer` only those of
+  containers. The index stands for nothing afterwards, whether or not a state
+  was found.
+- Restoring a state discards all later ones, containers included.
+- A container that does not begin still takes its index.
+- The table has 16 entries. An index less than 16 beyond its end makes it 16
+  entries longer. A state saved with a higher one cannot be restored by it.
+
+`Limits.max_saved_states` bounds the stack.
+
 ## Shapes
 
 `emfplus.aliased` computes the pixels that the shape records cover, as GDI+
@@ -412,7 +495,8 @@ for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
   the pixels that `Clear` replaces.
 - The records and objects must have passed `validation`.
 - `Stage.matrix` maps the record's coordinates to pixels in single precision.
-  It includes the translation by -0.5 of the half-pixel offset modes.
+  It includes the translation by -0.5 of the half-pixel offset modes, as
+  `Coordinates.matrix` does.
 - `Stage.grid` is the grid of the smoothing mode, from `antialias.grid_of`.
 - `Stage.clip` is the box of the clip region within the target. The caller
   intersects the spans with a region that is not a rectangle.
@@ -628,7 +712,7 @@ A file therefore draws at 1:1 on 128 pixels if its frame has 127. Frames are in
 pixels to the millimetre, for which a pixel is 25 units.
 
 The resolution in the EMF+ header does not affect the placement. It sets the
-size of physical page units, in pixels of the frame.
+size of [page units](#page-units), in pixels of the frame.
 
 `render_wmf_plus` does the same with a WMF, which it loads from a file with
 `GdipCreateMetafileFromFile`, as .NET's `new Metafile(path)` does.
@@ -644,7 +728,9 @@ preflight and the comparisons.
 Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), sheets of
 shapes to [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py) or, with
 anti-aliasing, [`emfplus_antialias_fixtures.py`](../scripts/emfplus_antialias_fixtures.py),
-and GDI records that GDI+ plays to
+transforms and states to
+[`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py), and
+GDI records that GDI+ plays to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
 `python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
 name of a file without EMF+ starts with `emfplus-plain-`. WMF fixtures are in
@@ -675,3 +761,6 @@ reported as missing, and `test_emfplus_gdi_records.py` the calls that GDI gets.
 `test_emfplus_shapes.py` and `test_emfplus_antialias.py` test the rules of shapes
 one at a time, the latter also by counting the samples one by one. The
 `emfplus-shapes-` and `emfplus-antialias-` fixtures compare them with Windows.
+`test_emfplus_coordinates.py` and the `emfplus-coordinates-` fixtures do this for
+transforms and states. Its first test has corners that GDI+ itself calculated
+for the GDI half of a dual file.

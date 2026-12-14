@@ -8,6 +8,7 @@ Unlike a file played by GDI, the EMF+ in it is never ignored in silence: what
 cannot be drawn exactly is an omission, as in ``emf.player``.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
 
@@ -18,25 +19,25 @@ from ..emf.records import ENVELOPE_SIZE
 from ..emf.records import record_type as emf_record_type
 from ..gdi import UnsupportedOperation
 from ..playback import Omission, PlaybackError
-from ..world import Transform
 from . import aliased, fixed, system
 from .antialias import grid_of
 from .brushes import Brush, SolidBrush
-from .constants import CompositingMode, CompositingQuality, PixelOffsetMode, RecordType, SmoothingMode, UnitType
+from .constants import CompositingMode, CompositingQuality, RecordType, SmoothingMode
+from .coordinates import Coordinates, Device
 from .gdi_records import GdiRecords
 from .graphics import Graphics
 from .paths import Path
 from .pens import Pen
 from .placement import Rect, emf_plus_transform, gdi_rectangle
 from .records import Record, UnknownRecord, interpret_record, record_type
+from .saves import SavedStates
+from .single import Matrix
 from .stream import IDENTIFIER, Payload
 from .table import ObjectTable
 from .validation import accepted, file_header
 from .writer import DRAWING
 
-IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 VERSION_1_1_REVISION = 0xDBC01002  # Older files store whether to anti-alias, not the mode.
-UNSHIFTED = (PixelOffsetMode.DEFAULT, PixelOffsetMode.HIGH_SPEED, PixelOffsetMode.NONE)
 # Compositing without gamma correction.
 PLAIN_QUALITY = (CompositingQuality.DEFAULT, CompositingQuality.HIGH_SPEED, CompositingQuality.ASSUME_LINEAR)
 
@@ -47,16 +48,18 @@ def opaque(argb: int) -> bool:
 
 @dataclass(frozen=True)
 class State:
-    """What EMF+ records save and restore. None stands for a transform that playback does not follow yet."""
+    """What EMF+ records save and restore.
 
+    A container begins with everything at its default but the clip, which it
+    cannot reset to more than it began with.
+    """
+
+    coordinates: Coordinates = Coordinates()
     smoothing: int = SmoothingMode.DEFAULT
-    pixel_offset: int = PixelOffsetMode.DEFAULT
     compositing: int = CompositingMode.SOURCE_OVER
     quality: int = CompositingQuality.DEFAULT
-    unit: int = UnitType.DISPLAY
-    scale: float = 1.0
-    world: Transform | None = IDENTITY
     clipped: bool = False
+    container_clipped: bool = False
 
 
 class Player:
@@ -73,10 +76,12 @@ class Player:
         self.gdi = GdiRecords(metafile, self.context, strict=strict, limits=self.limits, rect=gdi_rectangle(self.rect))
         self.omissions = self.gdi.omissions
         self.header = file_header(metafile)
-        self.transform = emf_plus_transform(metafile.header, self.rect) if self.header is not None else None
         self.objects = ObjectTable(self.limits)
         self.state = State()
-        self.saved: list[tuple[int, bool, State]] = []
+        if self.header is not None:
+            placement = emf_plus_transform(metafile.header, self.rect)
+            self.state = State(Coordinates(Device.of(self.header), placement))
+        self.saved: SavedStates[State] = SavedStates(self.limits)
         # Whether GDI records play, and whether one has since the last copy.
         self.lent = self.header is None
         self.drawn = False
@@ -136,29 +141,34 @@ class Player:
 
     def play_emf_plus(self, index: int, kind: int, record: Record) -> None:
         if isinstance(record, (fixed.Save, fixed.BeginContainer, fixed.BeginContainerNoParams)):
-            if len(self.saved) >= self.limits.max_saved_states:
+            if self.saved.full:
                 raise PlaybackError(f"Record {index}: saved-state limit exceeded")
-            container = not isinstance(record, fixed.Save)
-            self.saved.append((record.stack_index, container, self.state))
-            if container:
-                self.state = State(world=None, clipped=self.state.clipped)
+            if isinstance(record, fixed.Save):
+                self.saved.save(record.stack_index, self.state, container=False)
+            else:
+                self.begin_container(record)
         elif isinstance(record, (fixed.Restore, fixed.EndContainer)):
-            self.restore(record.stack_index, isinstance(record, fixed.EndContainer))
+            container = isinstance(record, fixed.EndContainer)
+            self.state = self.saved.restore(record.stack_index, container=container) or self.state
         elif (change := STATE_CHANGES.get(type(record))) is not None:
             self.state = replace(self.state, **change(self, record))
         elif isinstance(record, fixed.GetDC):
             self.lent = True
-        elif record.kind in DRAWING or isinstance(record, MORE_DRAWING):
-            if reason := self.draw(record):
-                self.omissions.omit(index, kind, f"EMF+ {record.kind.name}: {reason}")
+        elif (record.kind in DRAWING or isinstance(record, MORE_DRAWING)) and (reason := self.draw(record)):
+            self.omissions.omit(index, kind, f"EMF+ {record.kind.name}: {reason}")
 
-    def restore(self, stack_index: int, container: bool) -> None:
-        """Back to the state saved last under this index; without one the record has no effect."""
-        for position in reversed(range(len(self.saved))):
-            if self.saved[position][:2] == (stack_index, container):
-                self.state = self.saved[position][2]
-                del self.saved[position:]
-                return
+    def begin_container(self, record: fixed.BeginContainer | fixed.BeginContainerNoParams) -> None:
+        coordinates = self.state.coordinates
+        if isinstance(record, fixed.BeginContainer):
+            inner = coordinates.contain_rectangle(record.destination, record.source, record.unit)
+        else:
+            inner = coordinates.contain()
+        if inner is None:
+            self.saved.forget(record.stack_index)
+            return
+        self.saved.save(record.stack_index, self.state, container=True)
+        clipped = self.state.clipped
+        self.state = State(inner, clipped=clipped, container_clipped=clipped)
 
     def draw(self, record: Record) -> str | None:
         """Draw a record, or return why it cannot be drawn exactly yet. One without its objects has no effect."""
@@ -196,7 +206,11 @@ class Player:
         surface = self.graphics.surface
         left, top, right, bottom = self.rect
         clip = max(left, 0), max(top, 0), min(right, surface.width), min(bottom, surface.height)
-        return aliased.Stage(self.transform, clip, float(self.header.dpi_x), grid=grid_of(self.state.smoothing))
+        coordinates = self.state.coordinates
+        device = coordinates.device
+        return aliased.Stage(
+            coordinates.matrix, clip, device.dpi_x, grid=grid_of(self.state.smoothing), dpi_y=device.dpi_y
+        )
 
     def paint(self, stage: aliased.Stage, work) -> str | None:
         """Paint (pixels of a stage, colour) pairs, all or none of them."""
@@ -225,12 +239,6 @@ class Player:
             return "compositing quality is not yet supported"
         if state.clipped:
             return "clipping is not yet supported"
-        # A display's unit is the pixel, whatever the scale.
-        pixels = state.unit == UnitType.DISPLAY and self.header.device_flags & 1
-        if not pixels and (state.unit, state.scale) != (UnitType.PIXEL, 1.0):
-            return "page units are not yet supported"
-        if state.world != IDENTITY or state.pixel_offset not in UNSHIFTED:
-            return "transforms are not yet supported"
         return None
 
     def smoothing(self, record: fixed.SetAntiAliasMode) -> dict:
@@ -238,34 +246,36 @@ class Player:
         mode = SmoothingMode.NONE + record.anti_alias if old else record.mode
         return {"smoothing": mode}
 
-    def page_transform(self, record: fixed.SetPageTransform) -> dict:
-        valid = UnitType.DISPLAY <= record.unit <= UnitType.MILLIMETER and 1e-9 <= record.scale <= 1e9
-        return {"unit": record.unit, "scale": record.scale} if valid else {}
-
 
 def _clip(player: Player, record: Record) -> dict:
     return {"clipped": True}
 
 
-def _transform(player: Player, record: Record) -> dict:
-    return {"world": None}
+def _coordinates(change: Callable[[Coordinates, Record], Coordinates]) -> Callable[[Player, Record], dict]:
+    return lambda player, record: {"coordinates": change(player.state.coordinates, record)}
 
 
 # Records that change the state. Others that set a mode matter only to drawing
 # that is an omission anyway.
 STATE_CHANGES = {
     fixed.SetAntiAliasMode: Player.smoothing,
-    fixed.SetPixelOffsetMode: lambda player, record: {"pixel_offset": record.mode},
     fixed.SetCompositingMode: lambda player, record: {"compositing": record.mode},
     fixed.SetCompositingQuality: lambda player, record: {"quality": record.quality},
-    fixed.SetPageTransform: Player.page_transform,
-    fixed.SetWorldTransform: lambda player, record: {"world": record.matrix},
-    fixed.ResetWorldTransform: lambda player, record: {"world": IDENTITY},
-    fixed.MultiplyWorldTransform: _transform,
-    fixed.TranslateWorldTransform: _transform,
-    fixed.ScaleWorldTransform: _transform,
-    fixed.RotateWorldTransform: _transform,
-    fixed.ResetClip: lambda player, record: {"clipped": False},
+    fixed.SetPixelOffsetMode: _coordinates(lambda old, record: replace(old, pixel_offset=record.mode)),
+    fixed.SetPageTransform: _coordinates(lambda old, record: old.with_page(record.unit, record.scale)),
+    fixed.SetWorldTransform: _coordinates(lambda old, record: old.with_world(Matrix(*record.matrix))),
+    fixed.ResetWorldTransform: _coordinates(lambda old, record: old.with_world(Matrix())),
+    fixed.MultiplyWorldTransform: _coordinates(
+        lambda old, record: old.multiply(Matrix(*record.matrix), append=record.append)
+    ),
+    fixed.TranslateWorldTransform: _coordinates(
+        lambda old, record: old.translate(record.dx, record.dy, append=record.append)
+    ),
+    fixed.ScaleWorldTransform: _coordinates(
+        lambda old, record: old.scale_world(record.sx, record.sy, append=record.append)
+    ),
+    fixed.RotateWorldTransform: _coordinates(lambda old, record: old.rotate(record.angle, append=record.append)),
+    fixed.ResetClip: lambda player, record: {"clipped": player.state.container_clipped},
     fixed.SetClipRect: _clip,
     fixed.SetClipPath: _clip,
     fixed.SetClipRegion: _clip,

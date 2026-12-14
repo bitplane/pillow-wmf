@@ -254,13 +254,8 @@ def test_state_that_changes_nothing_is_accepted():
 @pytest.mark.parametrize(
     "change,reason",
     [
-        (fixed.SetPixelOffsetMode(mode=PixelOffsetMode.HALF), "transforms"),
-        (fixed.TranslateWorldTransform(1.0, 0.0), "transforms"),
-        (fixed.SetPageTransform(1.0, unit=UnitType.INCH), "page units"),
-        (fixed.SetPageTransform(2.0, unit=UnitType.PIXEL), "page units"),
         (fixed.SetClipRect((0.0, 0.0, 1.0, 1.0), combine=0), "clipping"),
         (fixed.SetCompositingMode(mode=CompositingMode.SOURCE_COPY), "compositing"),
-        (fixed.BeginContainerNoParams(1), "transforms"),
     ],
 )
 def test_fills_in_other_states_are_omitted(change, reason):

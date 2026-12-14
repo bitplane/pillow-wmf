@@ -122,9 +122,13 @@ class Matrix:
     @cached_property
     def kind(self) -> int:
         """Bits: 1 translates, 2 scales, 4 does anything else."""
-        m11, m12, m21, m22 = self.m11, self.m12, self.m21, self.m22
-        near = f32(max(map(abs, (m11, m12, m21, m22))) * TOLERANCE)
-        if abs(m12) < near and abs(m21) < near:
+        m11, m22 = self.m11, self.m22
+        across, down, turn, skew = abs(m11), abs(m22), abs(self.m12), abs(self.m21)
+        # Written so that a value that is not a number has the same effect as in GDI+.
+        straight = across if across > down else down
+        crossed = turn if turn > skew else skew
+        near = f32((straight if straight > crossed else crossed) * TOLERANCE)
+        if turn < near and skew < near:
             unit = abs(sub(m11, 1)) < TOLERANCE and abs(sub(m22, 1)) < TOLERANCE
             kind = 0 if unit else SCALES
         else:
@@ -168,6 +172,37 @@ class Matrix:
     def times(self, factor: float) -> "Matrix":
         """Every element multiplied, as GDI+ does for fixed-point output."""
         return Matrix(*(f32(value * factor) for value in (self.m11, self.m12, self.m21, self.m22, self.dx, self.dy)))
+
+    def scaled(self, across: float, down: float, *, append: bool) -> "Matrix":
+        """With a scale before this transform, or after it."""
+        m11, m12, m21, m22, dx, dy = self.m11, self.m12, self.m21, self.m22, self.dx, self.dy
+        if append:
+            across_12, down_21 = down, across
+            dx, dy = f32(across * dx), f32(down * dy)
+        else:
+            across_12, down_21 = across, down
+        return Matrix(f32(m11 * across), f32(m12 * across_12), f32(m21 * down_21), f32(m22 * down), dx, dy)
+
+    def rotated(self, cosine: float, sine: float, *, append: bool) -> "Matrix":
+        """With a rotation before this transform, or after it."""
+        m11, m12, m21, m22, dx, dy = self.m11, self.m12, self.m21, self.m22, self.dx, self.dy
+        if not append:
+            return Matrix(
+                add(f32(m11 * cosine), f32(m21 * sine)),
+                add(f32(m22 * sine), f32(m12 * cosine)),
+                sub(f32(m21 * cosine), f32(m11 * sine)),
+                sub(f32(m22 * cosine), f32(m12 * sine)),
+                dx,
+                dy,
+            )
+        return Matrix(
+            sub(f32(m11 * cosine), f32(m12 * sine)),
+            add(f32(m11 * sine), f32(m12 * cosine)),
+            sub(f32(m21 * cosine), f32(m22 * sine)),
+            add(f32(m22 * cosine), f32(m21 * sine)),
+            sub(f32(dx * cosine), f32(dy * sine)),
+            add(f32(dx * sine), f32(dy * cosine)),
+        )
 
     def linear(self) -> "Matrix":
         return Matrix(self.m11, self.m12, self.m21, self.m22)
