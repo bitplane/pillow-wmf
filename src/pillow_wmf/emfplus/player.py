@@ -62,9 +62,9 @@ def opaque(argb: int) -> bool:
 class State:
     """What EMF+ records save and restore.
 
-    A container begins with everything at its default but the clip and the rendering origin. Images and
-    text are clipped by ``clip.area`` as well: its ``box`` and ``runs`` are
-    all that a source of pixels needs.
+    A container begins with everything at its default but the clip and the
+    rendering origin. Images and text are clipped by ``clip.area`` as well: its
+    ``box`` and ``runs`` are all that a source of pixels needs.
     """
 
     coordinates: Coordinates = Coordinates()
@@ -238,7 +238,7 @@ class Player:
             self.state = State(inner, clip=self.state.clip.contain(), origin=self.state.origin)
 
     def draw(self, record: Record) -> str | None:
-        """Draw a record, or return why it cannot be drawn exactly yet. One without its objects has no effect."""
+        """Draw a record, or return why it cannot be drawn exactly. One without its objects has no effect."""
         if isinstance(record, fixed.Clear):
             return self.paint(
                 replace(self.stage(), grid=None), [(aliased.clear, SolidBrush(record.color))], SOURCE_COPY
@@ -442,8 +442,7 @@ def _coordinates(change: Callable[[Coordinates, Record], Coordinates]) -> Callab
     return lambda player, record: {"coordinates": change(player.state.coordinates, record)}
 
 
-# Records that change the state. Others that set a mode matter only to drawing
-# that is an omission anyway.
+# Records that change the state, besides those that save and restore it.
 STATE_CHANGES = {
     fixed.SetAntiAliasMode: Player.smoothing,
     fixed.SetInterpolationMode: lambda player, record: {"interpolation": record.mode},

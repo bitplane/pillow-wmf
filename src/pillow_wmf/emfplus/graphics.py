@@ -34,10 +34,9 @@ MIXED_PIXEL_WORK = 130
 class Graphics:
     """A 32-bit bitmap, opaque at first, drawn on as by a ``Graphics`` of GDI+.
 
-    ``fonts`` is for the text of GDI records and of EMF+ ones. ``geometry`` is
-    the allowance of points that EMF+ shapes may generate, of image pixels that
-    may be read and of pixels that all of EMF+ may paint; all GDI records have
-    one of their own.
+    ``fonts`` is for the text of GDI records and of EMF+ ones. The limits are
+    for all that is drawn on it, once for the EMF+ records and once for the GDI
+    ones. ``geometry`` holds what is left of those for EMF+.
 
     ``alpha`` is None while the bitmap is opaque. A translucent ``Clear``,
     drawing with ``SourceCopy`` and images whose colours exceed their alpha can
