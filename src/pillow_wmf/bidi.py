@@ -33,6 +33,11 @@ Other combining marks, joiners at the start of a run
 or after a neutral, explicit embeddings, other boundary neutrals and
 mirrored characters without a partner in the single-byte code pages at a
 right-to-left level are refused; the paired ones take their partner's glyph.
+
+One sequence is known to differ: between an Arabic number and a terminator
+before a European number, with no right-to-left letter before them, Uniscribe
+raises a common separator to level 2 with its neighbours. Here it keeps the
+paragraph's level.
 """
 
 import unicodedata
