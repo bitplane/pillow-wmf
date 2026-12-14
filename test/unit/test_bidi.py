@@ -108,6 +108,17 @@ def test_glyph_runs_side_by_side_share_a_part():
     assert [part for _, _, part in read("A|B\u05d0", False, apart=glyphs)[0]] == [0, 0]
 
 
+def test_a_parts_first_run_tells_which_end_of_their_cells_its_glyphs_take():
+    def glyphs(text, backward, control):
+        return False
+
+    # Drawn in one call from a run read left to right, or each run alone.
+    text = "A(\u05d0B)\u05d1"
+    assert [run.far for run in visual_runs(text, False, apart=glyphs)[0]] == [False] * 4
+    assert [run.far for run in visual_runs(text, False)[0]] == [False, True, False, True]
+    assert [run.glyphs for run in visual_runs(text, False)[0]] == [False, True, False, True]
+
+
 def test_one_call_draws_runs_that_follow_the_first_rightward():
     assert read("AB")[1]
     assert read("||")[1]
@@ -137,8 +148,8 @@ def test_mirrored_characters_take_their_partners():
 
 
 def test_formatting_characters_have_no_width():
-    assert all(zero_width(character) for character in "\u200b\u200d\u200e\u202b\u202c\u2060\u206a\ufeff")
-    assert not any(zero_width(character) for character in "A \n\x7f\x80\xad\u2066")
+    assert all(zero_width(character) for character in "\u200b\u200d\u200e\u202b\u202c\u2061\u206a\ufeff")
+    assert not any(zero_width(character) for character in "A \n\x7f\x80\xad\u2060\u2066")
 
 
 def test_marks_join_clusters():

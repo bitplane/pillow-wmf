@@ -80,3 +80,10 @@ def test_monochrome_centres_on_an_internal_outline_follow_edge_ownership():
     inner_edge = {(x, y) for x in range(1, 4) for y in range(1, 4) if (x, y) != (2, 2)}
     assert scan_outline([outer, inner], closed=True, dropout=False) == filled
     assert scan_outline([outer, inner], closed=False, dropout=False) == filled - inner_edge
+
+
+def test_dropout_fills_a_narrow_edge_on_a_centre_line():
+    # A bar 20/64 pixel wide, between pixel centres; its ends lie on row
+    # centres. The column to its left lies outside the glyph bitmap.
+    bar = [(40, 32), (60, 32), (60, 160), (40, 160)]
+    assert scan_outline([bar], closed=True) == {(1, 0), (1, 1), (1, 2)}

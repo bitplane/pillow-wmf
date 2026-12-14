@@ -687,10 +687,13 @@ def reorders(characters, reversed_reading):
 
 
 def zero_width(character):
-    """Whether Uniscribe draws a character as the font's blank glyph without its advance, whatever glyph it has."""
+    """Whether Uniscribe draws a character as the font's blank glyph without its advance, whatever glyph it has.
+
+    The word joiner belongs to the text beside it and draws its own glyph.
+    """
     if character in _ZERO_WIDTH:
         return True
-    return character >= "\xa0" and bool(KINDS[kind_of(ord(character))].traits & Trait.CONTROL)
+    return character >= "\xa0" and character != "\u2060" and bool(KINDS[kind_of(ord(character))].traits & Trait.CONTROL)
 
 
 def combining(character):

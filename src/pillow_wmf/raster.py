@@ -3063,12 +3063,12 @@ class RasterContext(ExecutionContext[DrawingState]):
 
         A vector face takes GetCharWidth's widths. Otherwise the language
         pack places each run whole, not item by item as ScriptStringAnalyse
-        does. A run read left to right takes the differences of the extents
-        GDI reports along it: GDI converts device widths to logical units
-        through the single-precision inverse of the page scale, rounded half
-        away from zero.
+        does. A run it passes to GDI as characters takes the differences of
+        the extents GDI reports along it: GDI converts device widths to
+        logical units through the single-precision inverse of the page scale,
+        rounded half away from zero.
 
-        A run read right to left takes Uniscribe's own placement. It caches
+        A run it passes as glyphs takes Uniscribe's own placement. It caches
         each glyph's logical width from GDI's ABC widths, converted as GDI
         converts them: a TrueType glyph's advance, truncated; a raster
         glyph's cell, the advance plus the font's overhang (the italic slant

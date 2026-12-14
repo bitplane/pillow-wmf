@@ -92,8 +92,6 @@ TEXTS = (
 )
 def test_no_run_is_refused(fonts, family, options, advances):
     for text in TEXTS:
-        if family != TRUETYPE and any(ord(character) < 0x20 or 0x7F <= ord(character) < 0xA0 for character in text):
-            continue  # Raster and vector faces leave control characters to a fallback face.
         for reading in (0, RTL):
             steps = tuple(range(9, 9 + len(text))) if advances else ()
             draw(fonts, text, family=family, options=reading, advances=steps, **options)
@@ -112,7 +110,7 @@ def test_symmetric_swapping_can_be_stopped(fonts):
 def test_formatting_characters_have_no_width(fonts):
     for options in (0, RTL):
         plain = draw(fonts, "A|", options=options)
-        assert draw(fonts, "A\u2060|", options=options).tobytes() == plain.tobytes()
+        assert draw(fonts, "A\u2061|", options=options).tobytes() == plain.tobytes()
         assert draw(fonts, "A\u200d|", options=options).tobytes() == plain.tobytes()
 
 

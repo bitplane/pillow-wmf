@@ -303,8 +303,9 @@ Text records play through the font collection's faces:
   - a character read right to left its mirrored partner's glyph in every kind
     of face, or its own where it has no partner;
   - a formatting character (the marks, joiners, embeddings and other
-    zero-width characters) no glyph and no width, but its explicit advance: a
-    joiner passes that on to the next character of its run;
+    zero-width characters, but not the word joiner) no glyph and no width, but
+    its explicit advance: a joiner passes that on to the next character of its
+    run;
   - a combining mark its own width, with explicit advances taken from the
     advance it shares with the character before it;
   - double-byte characters the sum of their bytes' explicit advances.
@@ -312,10 +313,15 @@ Text records play through the font collection's faces:
   The run is drawn in parts placed by their share of its measured length, also
   under a transform: each run of one level is a part, but runs side by side in
   logical order join where Uniscribe passes them to GDI as glyphs (read right
-  to left, or western text in a face with a `latn` OpenType script).
+  to left, or western text in a face with a `latn` OpenType script). Glyphs
+  with explicit advances lie at the far ends of their cells in a part whose
+  logically first run reads right to left, else at the near ends.
+
   Directional OpenType substitutions (`rtlm`), composed accents, Hebrew point
-  placement and the fallback faces for characters a face lacks are not
-  modelled.
+  placement and Uniscribe's fallback faces are not modelled. Besides the
+  characters a face lacks, Uniscribe draws from a fallback face a character
+  before a joiner the face lacks, digits in a face with OpenType tables but
+  not all ten digits, and mathematical symbols in a face without a `b`.
 - A face whose OS/2 code pages lack the requested charset gives way, as in
   Windows' mapper, to Wingdings (SYMBOL_CHARSET), MS PGothic (128), Gulim
   (129), Nirmala UI Semilight (130), SimSun (134), PMingLiU (136), Leelawadee

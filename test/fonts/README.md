@@ -56,8 +56,9 @@ Bidi Raster") and `bidi-vector.fon` (face "Pillow WMF Bidi Vector") have
 original marker geometry, dedicated to the public domain under CC0 1.0. The
 TrueType face draws bars as the reading face does, for its characters and for
 separators, the paired signs U+2208 and U+220B, the unpaired U+2211, `<`
-without its partner, a control character with a glyph and a combining grave;
-its GSUB table has a `latn` script without features, which
+without its partner, a control character with a glyph and a combining grave.
+It holds all ten digits, `b` and the joiners because Uniscribe otherwise draws
+digits, symbols and joined characters from a fallback face. Its GSUB table has a `latn` script without features, which
 changes how Uniscribe passes western text to GDI. The raster and vector faces
 have HEBREW_CHARSET, distinct brackets and two Hebrew letters. The generator
 is [`scripts/bidi_font.py`](../../scripts/bidi_font.py), the runs

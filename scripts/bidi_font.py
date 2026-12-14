@@ -43,6 +43,23 @@ GLYPHS = {
     "contains": ("\u220b", 500, (-150, 50)),
     "summation": ("\u2211", 700, (-100, 600)),
     "gravecomb": ("\u0300", 200, (650, 800)),
+    # Uniscribe takes digits from a fallback face unless a face holds all ten,
+    # symbols unless it holds b, and a character before a joiner unless it
+    # holds the joiner.
+    "zero": ("0", 600, (-200, 100)),
+    "three": ("3", 600, (-150, 150)),
+    "four": ("4", 600, (-100, 200)),
+    "five": ("5", 600, (50, 350)),
+    "six": ("6", 600, (100, 400)),
+    "seven": ("7", 600, (150, 450)),
+    "eight": ("8", 600, (350, 650)),
+    "nine": ("9", 600, (400, 700)),
+    "b": ("b", 550, (0, 750)),
+    # Drawn blank, whatever the glyph.
+    "zwnj": ("\u200c", 250, (-200, 800)),
+    "zwj": ("\u200d", 250, (-200, 800)),
+    # Drawn like any character.
+    "wordjoiner": ("\u2060", 250, (150, 500)),
     "alef": ("\u05d0", 600, (200, 550)),
     "bet": ("\u05d1", 450, (-100, 250)),
 }
