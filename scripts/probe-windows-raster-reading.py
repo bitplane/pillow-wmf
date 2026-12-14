@@ -37,6 +37,15 @@ ROWS = (
     "AAA",
     "A|",
     "|A",
+    "A|B",
+    "A B",
+    "A |B",
+    "A| B",
+    "AB|AB",
+    "A  B",
+    "A.B",
+    "A1B",
+    "A||B",
 )
 # Window over viewport extents, and the font's weight and italic flag.
 SETUPS = (
