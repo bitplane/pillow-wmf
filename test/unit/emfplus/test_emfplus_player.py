@@ -14,7 +14,7 @@ from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf.text import ExtTextOutW
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW
 from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, fixed, play
-from pillow_wmf.emfplus.brushes import SolidBrush, TextureBrush
+from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush, TextureBrush
 from pillow_wmf.emfplus.constants import (
     ObjectType,
     PixelFormat,
@@ -393,6 +393,19 @@ def test_a_terminal_matrix_holds_until_the_coordinates_change():
     image, omissions = drawn(finish(writer))
     assert not omissions
     assert box(image, RED) == (2, 2, 6, 6) and box(image, GREEN) == (0, 8, 2, 10) and box(image, BLUE) == (4, 8, 6, 10)
+
+
+def test_terminal_graphics_set_the_rendering_origin():
+    def hatched(*records):
+        writer = Writer()
+        writer.define(0, HatchBrush(4, 0xFFFF0000, 0xFF0000FF))
+        writer.add(*records, FillRects(0, ((0, 0, 16, 16),)))
+        return drawn(finish(writer))[0].tobytes()
+
+    matrix = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    terminal = hatched(SetTSGraphics(0, 0, 0, 0, (3, 5), 0, 0, 0, matrix))
+    assert terminal == hatched(SetTSGraphics(0, 0, 0, 0, (0, 0), 0, 0, 0, matrix), fixed.SetRenderingOrigin(3, 5))
+    assert terminal != hatched()
 
 
 def test_shapes_use_objects_by_slot_and_type():

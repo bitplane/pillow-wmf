@@ -421,8 +421,8 @@ class Player:
         GDI+ stores all values without the checks of the records for one mode.
         """
         matrix = Matrix(*record.matrix)
-        # It also sets the rendering origin, ``origin``, which goes here when the state has it.
         return {
+            "origin": record.origin,
             "interpolation": record.filter_type,
             "coordinates": replace(self.state.coordinates, pixel_offset=record.pixel_offset_mode, direct=matrix),
             "smoothing": record.smoothing_mode,
