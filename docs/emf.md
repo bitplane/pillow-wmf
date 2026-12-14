@@ -622,7 +622,9 @@ winding rule. `Rectangle` overrides the round joins of a wide `CreatePen` pen
 with miters, the exception described under transforms; a geometric pen keeps
 its own joins there. The box is walked from its right-top corner through the
 left-top one, or under `AD_CLOCKWISE` from the right-bottom corner through the
-left-bottom one, which decides how round corners rasterize.
+left-bottom one, which decides how round corners rasterize. In `GM_ADVANCED`
+those are the corners of the logical box, so a mirroring transform turns the
+walk with it.
 
 `ExtCreatePen` accepts a zero width only for a solid geometric pen, which
 draws like a geometric pen of width one with its caps and joins; a styled

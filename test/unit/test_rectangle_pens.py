@@ -8,9 +8,11 @@ from pillow_wmf.emf import Metafile, Recorder
 PS_GEOMETRIC, PS_JOIN_MITER = 0x00010000, 0x2000
 
 
-def drawn(pen, *, mode=1, clockwise=False, box=(3, 3, 11, 11)):
+def drawn(pen, *, mode=1, clockwise=False, box=(3, 3, 11, 11), world=None):
     context = RasterContext(14, 14, background=(255, 255, 255), trace_calls=False)
     context.set_graphics_mode(mode)
+    if world:
+        context.set_world_transform(*world)
     context.select_object(pen(context))
     if clockwise:
         context.set_arc_direction(2)
@@ -53,6 +55,18 @@ def test_clockwise_rectangles_start_from_the_opposite_edge():
     turned = drawn(geometric(width=2), mode=2, clockwise=True)
     assert turned != drawn(geometric(width=2), mode=2)
     assert drawn(lambda context: context.create_pen(0, 3, 0x0000FF), mode=2, clockwise=True) == SQUARE
+
+
+def test_a_mirroring_transform_turns_the_walk():
+    # Windows' own pixels.
+    assert drawn(geometric(width=4), mode=2, world=(-1, 0, 0, 1, 14, 0)) == [
+        "....########",
+        *["..###########"] * 2,
+        ".############",
+        *[".####....####"] * 4,
+        *[".############"] * 3,
+        "..###########",
+    ]
 
 
 def test_recorded_bounds_take_the_miter_limit_only_for_mitred_frames():

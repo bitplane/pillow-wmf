@@ -1952,7 +1952,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 # Hairline rectangles use the integer box, except in paths.
                 if drawing_bounds and not (pen.cosmetic and advanced_bounds and not self._state.recording_path):
                     bounds = drawing_bounds
-                x0, y0, x1, y1 = bounds
+                # GM_ADVANCED walks the logical box, so a mirroring transform turns the walk.
+                x0, y0, x1, y1 = oriented_bounds if bounds is advanced_bounds else bounds
                 lt, rt, rb, lb = corners or ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
                 # AD_CLOCKWISE walks the box from its other side, as a right-to-left layout does.
                 clockwise = self.mapping.rtl != (self._state.arc_direction == 2)
