@@ -365,6 +365,9 @@ class FontCollection:
             )
         return replacement
 
+    def report_missing(self, request, face):
+        """A face lacks characters that are drawn with its glyph 0. That is no substitution in supplied fonts."""
+
     def arabic_fallback(self, request, characters):
         """The face that draws Arabic text the selected face cannot, or None to draw its nominal glyphs.
 

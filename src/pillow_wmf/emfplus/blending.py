@@ -102,3 +102,17 @@ def paint(image: Image.Image, spans: Iterable[Coverage], color: int, grid: Grid)
                 r, g, b = pixels[x, y]
                 pixels[x, y] = red + remains[r], green + remains[g], blue + remains[b]
     flush()
+
+
+def paint_channels(image: Image.Image, spans: Iterable[tuple[int, int, int, bytes]], color: int) -> None:
+    """Blend a colour into an RGB picture with a coverage of 0 to 255 for each channel of a span, as ClearType has."""
+    alpha, *channels = color.to_bytes(4)
+    pixels = image.load()
+    for y, start, end, coverage in spans:
+        charge_painting(end - start)
+        shares = [divide_255(alpha * value) for value in coverage]
+        for x in range(start, end):
+            pixels[x, y] = tuple(
+                divide_255(channel * share + value * (255 - share))
+                for channel, share, value in zip(channels, shares, pixels[x, y], strict=True)
+            )

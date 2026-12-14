@@ -12,7 +12,8 @@ from ..surface import Surface
 from ..text import FontCollection
 from .aliased import Drawn
 from .antialias import WHOLE_PIXELS, Grid
-from .blending import paint
+from .blending import paint, paint_channels
+from .driver_strings import Layer, TextEngine
 
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
 # still has this colour for one that GDI has not drawn.
@@ -22,7 +23,7 @@ UNTOUCHED = (0x0D, 0x0B, 0x0C)
 class Graphics:
     """An opaque 32-bit bitmap, drawn on as by a ``Graphics`` of GDI+.
 
-    ``fonts`` is for the text of GDI records. ``geometry`` is the allowance of
+    ``fonts`` is for the text of GDI records and of EMF+ ones. ``geometry`` is the allowance of
     points that EMF+ shapes may generate and of pixels they may paint; GDI
     records have one of their own.
     """
@@ -42,6 +43,7 @@ class Graphics:
     ):
         self.surface = Surface(width, height, background)
         self.fonts = fonts if fonts is not None else FontCollection()
+        self.text = TextEngine(self.fonts)
         self.geometry = GeometryBudget(max_geometry_points, painting=max_painted_pixels)
         self._options = {
             "max_bitmap_pixels": max_bitmap_pixels,
@@ -85,3 +87,12 @@ class Graphics:
             spans, grid = ((*span, 1) for span in spans), WHOLE_PIXELS
         with self.geometry.activate():
             paint(self.image, spans, color, grid)
+
+    def paint_text(self, layers: Iterable[Layer]) -> None:
+        """Blend the layers of a text over the picture in turn."""
+        with self.geometry.activate():
+            for layer in layers:
+                if layer.clear_type:
+                    paint_channels(self.image, layer.runs, layer.color)
+                else:
+                    self.paint(layer.runs, layer.color, layer.grid)

@@ -42,13 +42,14 @@ omissions = play(emf.Metafile.from_bytes(data), graphics)
 graphics.image.save("drawing.png")
 ```
 
-Of the EMF+ records that draw, `Clear`, `FillRegion` and those of
-[shapes](#shapes) do so yet. These are omissions with a reason instead, if a
-shape is drawn with them:
+Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
+[shapes](#shapes) and [`DrawDriverString`](#text) do so yet. These are
+omissions with a reason instead, if a shape or text is drawn with them:
 
 - any brush but a solid one, also that of a pen, and custom line caps;
 - `SourceCopy`, a `Clear` with a translucent colour, and with gamma correction
-  translucent colours and any anti-aliasing.
+  translucent colours and any anti-aliasing;
+- a font that the collection cannot supply or replace.
 
 A record that needs two of them, such as `StrokeFillPath`, is drawn whole or
 not at all. WMF files, which have no EMF+, play in both modes: see
@@ -188,6 +189,7 @@ error, as in GDI+.
 | `display_recorder` | `DisplayRecorder`, the recording DC for the conversion |
 | `table` | `ObjectTable`, the objects that records name |
 | `aliased` | The pixels of [shapes](#shapes), which `Graphics.paint` colours |
+| `driver_strings`, `glyphs` | The pixels of [text](#text), which `Graphics.paint_text` colours |
 
 `play` takes the target rectangle in pixels as `rect`, for a metafile within a
 picture. It must not be turned or mirrored: GDI+ then draws the GDI records
@@ -306,6 +308,7 @@ data = metafile.to_bytes()
 | `writer` | `Writer` |
 | `validation` | What GDI+ accepts |
 | `aliased`, `antialias`, `blending` | The pixels of fills and strokes, with and without anti-aliasing; see [Shapes](#shapes) |
+| `driver_strings`, `glyphs` | Text at given positions; see [Text](#text) |
 | `constants` | Enumerations and flags |
 
 `RECORD_CLASSES` maps every record type from 0x4001 to 0x403A to its class,
@@ -750,6 +753,93 @@ GDI+'s 32-bit error terms overflow in edges of more than a million pixels in
 height, which moves them by one or two samples. The rasteriser is exact there
 instead.
 
+## Text
+
+`DrawDriverString` places glyphs one by one. `DrawString`, which lays text out
+itself, is an omission.
+
+```python
+from pillow_wmf import SystemFontCollection
+from pillow_wmf.emfplus.driver_strings import TextEngine, TextMode
+
+engine = TextEngine(SystemFontCollection())
+layers = engine.layers(record, font, 0xFF000000, stage, TextMode(hint=4))
+graphics.paint_text(layers)
+```
+
+`stage` gives the transform in force, the clip box and the resolution. Each
+layer has runs of pixels in one colour, so that a clip can still cut them.
+
+Layout, sizes, advances and the choice of faces follow GDI+. So do the pixels
+of unsmoothed text in a font without instructions. Those of a font with
+instructions come from FreeType, and smoothed edges only have to look right:
+neither is compared pixel by pixel.
+
+### Fonts
+
+Fonts come from the `fonts` of `Graphics`, as for GDI text, and a
+`SystemFontCollection` reports substitutes in the same way. Other than for GDI
+text:
+
+- GDI+ uses outline fonts only, and takes "Microsoft Sans Serif", "Arial" or
+  "Tahoma" for any family that is not installed. A `FontCollection` does that if
+  it has one of them, and refuses the text otherwise.
+- A character that the face lacks is its glyph 0; no other font is linked. Each
+  UTF-16 code unit is looked up by itself. Glyph index 0xFFFF is no glyph.
+- A face is bold from a weight above 500. Other faces are emboldened for bold
+  text: each glyph repeats its pixels once along the baseline up to 50 pixels
+  per em, and has a wider outline above that or with unequal axes.
+- GDI+ draws no text in an underlined or struck out font, nor without a font
+  size or with an em below about a fourteenth of a pixel. None of this is an
+  omission.
+
+### Size and position
+
+- The em size is in world units for the units world, display and pixel. A
+  physical unit is converted with the horizontal resolution of the file, divided
+  by the pixels of a page unit.
+- The record's matrix applies to the glyphs and their advances, before the
+  transform in force. It does not affect the positions, and its translation has
+  no effect at all.
+- `REALIZED_ADVANCE` uses the first position alone. The others follow from the
+  advances of the font, which the hints with grid fitting round to whole pixels,
+  in whole font units again. Simulated bold adds a pixel then, and a fiftieth of
+  the em otherwise.
+- `VERTICAL` turns the glyphs clockwise, and moves them by half the difference of
+  the font's ascent and descent, so that they are centred. Characters of East
+  Asian scripts stay upright in such text; they are an omission. With glyph
+  indices everything is turned.
+- A glyph begins at the pixel nearest to its position, a half one to the right
+  and down. Smoothed text has four positions in a pixel on both axes, and
+  ClearType six across.
+
+### Rendering hints
+
+| `SetTextRenderingHint` | Smoothing | Advances |
+| --- | --- | --- |
+| 0, system default | As 5, the default of Windows | Rounded |
+| 1, single bit, grid fit, and undefined values | None | Rounded |
+| 2, single bit | None | The font's own |
+| 3, anti-alias, grid fit | 16 samples, unless the font's `gasp` table says otherwise for the em size. Without the table, 9 to 17 units are not smoothed if the face is not bold | Rounded |
+| 4, anti-alias | 16 samples | The font's own |
+| 5, ClearType | 6 samples across for each channel, a third of a pixel apart | Rounded |
+
+Every hint but 2 fits glyphs to the grid if the device axes stay axes. The em
+is then rounded to whole pixels, if both axes have the same scale. An em of less
+than two pixels is enlarged to two.
+
+The coverage is adjusted by `SetTextContrast`, 4 by default. A contrast of *c*
+makes 1 - (1 - coverage)^(1 / (1 + *c* / 10)) of it, for dark and light text
+alike. The glyphs of one record blend once where they overlap.
+
+A font has no bitmaps once the box around all its glyphs is larger than 800
+pixels, 200 with gray smoothing, or 100 in height with ClearType. Its glyphs are
+then filled as one path. Only the hints 3 and 4 anti-alias that, with 8 by 4
+samples.
+
+Work follows the visible glyphs and pixels. Glyphs outside the clip are not
+realized, and masks are kept up to a limit for the sizes used last.
+
 ## Native references
 
 The reference for EMF+ is what GDI+ draws on a bitmap of its own, which is how
@@ -867,3 +957,4 @@ one at a time, the latter also by counting the samples one by one. The
 `test_emfplus_coordinates.py` and the `emfplus-coordinates-` fixtures do this for
 transforms and states. Its first test has corners that GDI+ itself calculated
 for the GDI half of a dual file.
+`test_emfplus_text.py` does the same for the rules of text.

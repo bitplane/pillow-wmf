@@ -489,6 +489,14 @@ class FontFace:
                 self._layout_scripts = script_tags(font, "GSUB") | script_tags(font, "GPOS")
         return self._layout_scripts
 
+    @property
+    def grayscale_ranges(self) -> dict[int, int]:
+        """The ``gasp`` flags up to each size in pixels per em, read on first use; empty without the table."""
+        if not hasattr(self, "_grayscale_ranges"):
+            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+                self._grayscale_ranges = dict(font["gasp"].gaspRange) if "gasp" in font else {}
+        return self._grayscale_ranges
+
     def __setstate__(self, state):
         vars(self).update(state)
         self._sizes = {}
