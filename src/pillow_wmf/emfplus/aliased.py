@@ -31,7 +31,7 @@ from .pens import Pen
 from .penstyle import PenStyle
 from .pixel_outlines import pixel_outlines
 from .records import Record
-from .scan import Clip, Rows, Span, ceiling, flattened, polygons, union
+from .scan import Clip, Rows, Span, ceiling, flattened, polygons
 from .scan import fill as whole_pixels
 from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, device_length, f32, floor_int, sub
 from .widening import widen
@@ -270,9 +270,9 @@ def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = Fal
 
 
 def _inner_pixels(figures: Outline, area: Outline, stage: Stage) -> list[Polygon]:
-    """The pixels of a wide stroke inside its figures, as an outline to anti-alias, in sixteenths.
+    """The pixels of a wide stroke inside its figures, as outlines in sixteenths.
 
-    It depends on all pixels of the stroke, also on those outside the clip, which
+    They depend on all pixels of the stroke, also on those outside the clip, which
     therefore count as generated geometry.
     """
     matrix, clip = stage.matrix, stage.clip
@@ -293,24 +293,17 @@ def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
     """An inset pen draws the inner half of twice its width, but only along closed figures."""
     centered = replace(pen, inset=False, centered=True)
     doubled = replace(centered, width=f32(pen.width * 2))
-    inside = None
-    parts = []
+    # All parts are one path for the winding rule, so that those which turn in opposite ways can cancel out.
+    parts: list[Polygon] = []
     for part in figures.figures():
         area = _widened(figures.figure(part), doubled if part.closed else centered, stage, inset=part.closed)
         if area is None:
             return ()
-        if stage.grid is not None:
-            if part.closed:
-                parts += _inner_pixels(figures, area, stage)
-            else:
-                parts += [vertices for vertices, _ in polygons(area, IDENTITY, stage.clip)]
-            continue
-        spans = _fill_outline(area, IDENTITY, stage)
         if part.closed:
-            inside = inside or Rows(_fill_outline(figures, stage.matrix, stage))
-            spans = inside.intersection(spans)
-        parts.append(spans)
-    return union(parts) if stage.grid is None else _fill_figures(parts, True, stage)
+            parts += _inner_pixels(figures, area, stage)
+        else:
+            parts += [vertices for vertices, _ in polygons(area, IDENTITY, stage.clip)]
+    return _fill_figures(parts, True, stage)
 
 
 def _wide(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:

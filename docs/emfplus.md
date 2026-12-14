@@ -45,10 +45,10 @@ graphics.image.save("drawing.png")
 Of the EMF+ records that draw, `Clear` and those of [shapes](#shapes) do so
 yet. These are omissions with a reason instead, if a shape is drawn with them:
 
-- a clip, a transform, a page unit, a half-pixel offset or anti-aliasing;
+- a clip, a transform, a page unit or a half-pixel offset;
 - any brush but a solid one, also that of a pen, and custom line caps;
-- `SourceCopy`, a `Clear` with a translucent colour, and translucent colours
-  with gamma correction.
+- `SourceCopy`, a `Clear` with a translucent colour, and with gamma correction
+  translucent colours and any anti-aliasing.
 
 A record that needs two of them, such as `StrokeFillPath`, is drawn whole or
 not at all. WMF files, which have no EMF+, play in both modes: see
@@ -483,6 +483,10 @@ are unexpected:
 - An inset pen draws the inner half of twice its width, but only along closed
   figures. GDI+ intersects whole pixels for that. The inside of `DrawLines`
   follows the winding rule, that of a path object its fill mode.
+- GDI+ makes a path of those pixels again, one for all figures, and fills it
+  with the winding rule. Where an open figure crosses the stroke of a closed
+  one, or strokes turn in opposite ways, they can cancel each other out.
+  Holes are found by the boxes around outlines, so in odd shapes some fill up.
 - A line drawn as a walk stops at the row of its last point only if its record
   reaches beyond the clip. A clip region that is not a rectangle decides that
   with `Stage.encloses`.
@@ -524,12 +528,8 @@ never overlap, so every pixel of it blends once.
   shapes without anti-aliasing, and so are the rules for what is inside.
 - `Clear` always fills whole pixels.
 
-An inset pen first takes the whole pixels of its stroke that are inside the
-figure, as without anti-aliasing. GDI+ turns them into a path again, and cuts
-the corners of steps that are one pixel long. That path is then anti-aliased.
-Open figures of the same path are added to it as outlines, and the winding rule
-applies to the sum: where an open figure crosses the stroke of a closed one,
-they can cancel each other out.
+The path of an inset pen has the corners of steps that are one pixel long cut
+off, which anti-aliasing shows.
 
 `blending` holds the arithmetic of `SourceOver` without gamma correction. The
 colour gets its alpha multiplied in, all four channels are multiplied by the
@@ -560,8 +560,8 @@ Generated points count against `GeometryBudget`. Playback has one for the whole
 file, set by `Graphics(max_geometry_points=...)`; a caller of `aliased` without
 one gets a default for each figure. Exceeding it raises `ResourceLimitError`. A
 figure with more dashes than the budget allows is refused before any is cut.
-The corners that GDI+ cuts from an inset pen's stroke depend on all of its
-pixels, so with anti-aliasing the rows outside the clip count as well.
+The path of an inset pen depends on all pixels of its stroke, so there the
+rows outside the clip count as well.
 
 GDI+'s 32-bit error terms overflow in edges of more than a million pixels in
 height, which moves them by one or two samples. The rasteriser is exact there

@@ -94,17 +94,3 @@ class Rows:
             starts, ends = self.rows.get(y, ((), ()))
             for index in range(bisect_right(ends, start), bisect_left(starts, end)):
                 yield y, max(start, starts[index]), min(end, ends[index])
-
-
-def union(parts: Iterable[Iterable[Span]]) -> Iterator[Span]:
-    """All pixels of several span lists once, ordered."""
-    pending = None
-    for y, start, end in sorted(span for part in parts for span in part):
-        if pending and pending[0] == y and start <= pending[2]:
-            pending = y, pending[1], max(pending[2], end)
-            continue
-        if pending:
-            yield pending
-        pending = y, start, end
-    if pending:
-        yield pending

@@ -3,7 +3,7 @@
 An inset pen draws within its figure, for which GDI+ intersects the pixels of
 two areas and turns the result back into a path. It does not only follow the
 pixels: where an outline goes in steps of one pixel, it cuts their corners.
-Whole pixels do not show that, but anti-aliasing does.
+Only anti-aliasing shows that.
 """
 
 from collections.abc import Iterable, Iterator

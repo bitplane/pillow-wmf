@@ -10,6 +10,7 @@ import pytest
 
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emfplus import Points, aliased, drawing, fixed
+from pillow_wmf.emfplus.antialias import WHOLE_PIXELS
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import DashCap, LineCap, LineJoin, LineStyle, PenAlignment, UnitType
 from pillow_wmf.emfplus.paths import CustomLineCap, Path
@@ -404,3 +405,28 @@ def test_lines_make_a_winding_path():
     covered = pixels(aliased.stroke(fixed.DrawPath(0, path=0), inset, PLACE, opaque=True, path=path))
     assert (20, 22) not in covered
     assert lines(star, inset, closed=True) == polygon(star, winding=True)
+
+
+def test_inset_strokes_of_one_path_can_cancel_out():
+    pen = wide(3.0, alignment=PenAlignment.INSET)
+    square = [(4, 4), (24, 4), (24, 24), (4, 24)]
+
+    def stroked(points, types):
+        record = fixed.DrawPath(0, path=0)
+        return pixels(aliased.stroke(record, pen, PLACE, opaque=False, path=Path.create(points, types)))
+
+    closed = (0, 1, 1, 0x81)
+    alone = stroked(square, closed)
+    line = stroked([(0, 14), (30, 14)], (0, 1))
+    both = stroked([*square, (0, 14), (30, 14)], (*closed, 0, 1))
+    assert alone == block(4, 4, 24, 24) - block(7, 7, 21, 21)
+    assert both == alone ^ line
+    # Whole pixels are the same as with one sample in each.
+    smooth = aliased.stroke(
+        fixed.DrawPath(0, path=0),
+        pen,
+        replace(PLACE, grid=WHOLE_PIXELS),
+        opaque=False,
+        path=Path.create([*square, (0, 14), (30, 14)], (*closed, 0, 1)),
+    )
+    assert both == pixels(span[:3] for span in smooth)
