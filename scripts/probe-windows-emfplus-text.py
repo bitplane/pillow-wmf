@@ -33,7 +33,11 @@ import windows_wmf_render as native
 from windows_wmf_render import HANDLE_OUT
 
 ROOT = Path(__file__).resolve().parents[1]
-FONTS = [ROOT / "test/fonts/layout.ttf", ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf"]
+FONTS = [
+    ROOT / "test/fonts/layout.ttf",
+    ROOT / "test/fonts/kerning.ttf",
+    ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf",
+]
 SIZE = 128, 128
 API = {"GdipGetGenericFontFamilySansSerif": (HANDLE_OUT,)}
 

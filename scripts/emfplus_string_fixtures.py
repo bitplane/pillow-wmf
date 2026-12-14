@@ -1,11 +1,13 @@
 """EMF+ fixtures for text that GDI+ lays out, ``DrawString``, without smoothing.
 
 The font is that of emfplus_text_fixtures.py: A is 0.6 em wide, B 0.45 and a
-space 0.3. Most cells show their layout rectangle by its corners.
+space 0.3. Sheets about ligatures, kerning, dashes and spaces use that of
+kerning_font.py. Most cells show their layout rectangle by its corners.
 """
 
 from emfplus_fixtures import picture
 from emfplus_text_fixtures import BLACK, BOLD, FITTED, HALF_BLUE, HALF_RED, ITALIC, RED, UNFITTED, Sheet, turn
+from kerning_font import FAMILY as KERNED
 from test_font import FAMILY
 
 from pillow_wmf.emfplus.constants import FontStyle, HotkeyPrefix, StringAlignment, StringTrimming
@@ -220,6 +222,69 @@ def ranges(sheet):
             sheet.string("BAB ABBA AB", rect, size, ranges=parts, alignment=column)
 
 
+def kerning(sheet):
+    """Kerning counts at every size, for whole pixels by itself, and with the offsets of some glyphs.
+
+    Without it, or with that of the ``kern`` table, A and B would be further apart or overlap.
+    """
+    texts = "TAToA\nVAVA B", "AVA\nlll BoB", "To AB\n\u0413\u0414 TA"
+    for row, size in enumerate((6.3, 7.5, 8.6, 10.4)):
+        for column, text in enumerate(texts):
+            sheet.hint(HINTS[(row + column) % 2])
+            rect = (2 + 42 * column, 2 + 30 * row, 39, 27)
+            sheet.string(text, rect, size, family=KERNED, alignment=column, corners=False)
+
+
+def ligatures(sheet):
+    """One glyph for several characters, several for one, and others in some places."""
+    for row, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        for index, text in enumerate(
+            ("affi fi ff\nfif", "oxxxo\nxx x", "\u00e6\u00e6 o\u00e6\nVo\u00e6", "ooffio\nAfi")
+        ):
+            rect = (2 + 64 * (index % 2), 2 + 64 * row + 31 * (index // 2), 59, 28)
+            text = text.replace("a", "A")
+            style = UNDERLINE if index % 2 else 0
+            sheet.string(text, rect, 9.3, family=KERNED, alignment=index % 3, style=style)
+
+
+def dashes(sheet):
+    """Lines end after dashes, never beside no-break spaces and hyphens, and at spaces of any width."""
+    cells = (
+        "AB\u2013BA\u2014AB",
+        "AB\u2014\u2014\u2014BA",
+        "AB \u2013 BA \u2014",
+        "A B\u00a0A\u00a0B A",
+        "A\u2011B A\u2011B",
+        "AB\u2003BA\u2002AB",
+        "AB\u2009\u2009BA\u2009 AB",
+        "ToV\u00a0V\u2014B\u2014VA",
+    )
+    for index, text in enumerate(cells):
+        for row, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + index % 4 * 32, 2 + 64 * row + index // 4 * 32, 27, 29)
+            sheet.string(text, rect, 6.7, family=KERNED, alignment=(NEAR, FAR, CENTER)[index % 3])
+
+
+def shaped_lines(sheet):
+    """Kerned words that just fit or do not, ligatures at the end of a line, and an ellipsis within them."""
+    flags = Flag.NO_FONT_FALLBACK
+    for index in range(6):
+        sheet.hint(HINTS[index % 2])
+        sheet.string("VAVAV AVAVA Vo", (2 + 21 * index, 2, 33 + 1.2 * index - 16, 30), 6.1, family=KERNED, flags=flags)
+        sheet.string("ofofifofi", (2 + 21 * index, 35, 11.5 + 1.3 * index, 30), 7.2, family=KERNED, flags=flags)
+    for index, trimming in enumerate((StringTrimming.CHARACTER, StringTrimming.ELLIPSIS_CHARACTER)):
+        for column in range(4):
+            sheet.hint(HINTS[column % 2])
+            rect = (2 + 32 * column, 69 + 16 * index, 20 + 2.5 * column, 10)
+            sheet.string("TAffiVAToB", rect, 7.0, family=KERNED, flags=flags | Flag.NO_WRAP, trimming=trimming)
+    for index, text in enumerate(("T&AB&A V", "o&ffi&fi", "VA&&VAV&", "T&o\u2014&B")):
+        sheet.hint(HINTS[index % 2])
+        options = {"hotkey_prefix": HotkeyPrefix.SHOW, "ranges": ((0, 2), (3, 2)) if index > 1 else ()}
+        sheet.string(text + "\nA", (2 + 32 * index, 102, 29, 24), 7.8, family=KERNED, flags=flags, **options)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -234,6 +299,10 @@ SHEETS = {
     "transforms": transforms,
     "large": large,
     "ranges": ranges,
+    "kerning": kerning,
+    "ligatures": ligatures,
+    "dashes": dashes,
+    "shaped-lines": shaped_lines,
 }
 
 
