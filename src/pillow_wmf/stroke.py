@@ -127,6 +127,13 @@ def ellipse_pen(first: Point, second: Point) -> PenGeometry:
     return PenGeometry(tuple(half + [(-x, -y) for x, y in half]), False, expanded=True)
 
 
+def turns_left(first: Point, second: Point) -> bool:
+    """Whether a direction lies to the left of another one on the screen. Collinear ones do not."""
+    if (second[0] ^ first[0] ^ second[1] ^ first[1]) < 0:
+        return (first[0] < 0) != (second[1] < 0)
+    return first[0] * second[1] < second[0] * first[1]
+
+
 def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> PenGeometry:
     """Realize a pen under a rotating or shearing world transform.
 
@@ -154,10 +161,12 @@ def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> 
         diameter = fixed(abs(value))
         return (1 if value >= 0 else -1) * ((diameter + 1) // 2)
 
-    return ellipse_pen(
-        (radius(width * m11), radius(width * m12)),
-        (radius(-width * m21), radius(-width * m22)),
-    )
+    first = radius(width * m11), radius(width * m12)
+    second = radius(-width * m21), radius(-width * m22)
+    if not turns_left(first, second):
+        # Under a mirroring transform. The vertices of a pen always run the same way round.
+        second = -second[0], -second[1]
+    return ellipse_pen(first, second)
 
 
 def wrapped_frame(width, height):

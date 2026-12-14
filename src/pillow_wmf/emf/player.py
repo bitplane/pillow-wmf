@@ -817,12 +817,21 @@ def culled(record, box) -> bool:
     return right < box[0] or box[2] < left or bottom < box[1] or box[3] < top
 
 
+def whole_pixels(offset) -> int:
+    """The translation of ExtCreateRegion's transform, which GDI rounds before it scales it to 28.4."""
+    magnitude = abs(offset)
+    if not magnitude < CONVERSION_LIMIT:
+        return 0
+    magnitude = math.floor(magnitude + 0.5)
+    return -magnitude if offset < 0 else magnitude
+
+
 def fitted_rectangles(rectangles, fit):
-    """Region rectangles are reference-device pixels; fit them like points."""
+    """Region rectangles are reference-device pixels; fit them like points, but with a whole translation."""
     scale_x, _, _, scale_y, origin_x, origin_y = fit
 
     def edge(value, scale, origin):
-        return (to_fixed(float32(value * scale)) + to_fixed(origin) + 8) // 16
+        return (to_fixed(float32(value * scale)) + 16 * whole_pixels(origin) + 8) // 16
 
     result = []
     for left, top, right, bottom in rectangles:
@@ -835,10 +844,18 @@ def fitted_rectangles(rectangles, fit):
 def turned_rectangles(rectangles, fit, size):
     """Region rectangles under a fit that turns or shears: their transformed outline, filled like a polygon.
 
+    Each corner goes to a whole pixel first.
+
     The result ends ``CLIP_MARGIN`` pixels beyond a surface of ``size``, or beyond the origin if there is none.
     """
-    mapping = Mapping(mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=GM_ADVANCED, world=fit)
-    contours = tuple([mapping.fixed_point(*point) for point in loop] for loop in region_outlines(rectangles))
+    world = *fit[:4], *map(float, map(whole_pixels, fit[4:]))
+    mapping = Mapping(
+        mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=GM_ADVANCED, world=world
+    )
+    contours = tuple(
+        [tuple(16 * value for value in mapping.device_point(*point)) for point in loop]
+        for loop in region_outlines(rectangles)
+    )
     if not contours:
         return ()
     edges = []

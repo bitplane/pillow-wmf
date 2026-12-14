@@ -73,6 +73,7 @@ from .ellipse import (
 )
 from .execution import CREATED_KINDS, ExecutionContext
 from .font import default_em_height, driver_matrix
+from .font_scaler import fix
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from .gdi_math import angle_arc
 from .geometry import (
@@ -3442,18 +3443,22 @@ class RasterContext(ExecutionContext[DrawingState]):
         advance_matrix = (
             notional_matrix(request.escapement, text_rotation) if orientation != request.escapement else None
         )
+        # An entry that vanishes in the font driver's 16.16 is none, so that a
+        # quarter turn that is not quite exact still lies along the device axes.
+        matrix = tuple(value if fix(value) else 0 for value in matrix)
         matrix, enlargement, blank = driver_matrix(matrix, upem)
         if advance_matrix and enlargement != 1:
             advance_matrix = tuple(value * enlargement for value in advance_matrix)
         sine, cosine = text_rotation(request.escapement)
+        upright, quarter = not (matrix[1] or matrix[2]), not (matrix[0] or matrix[3])
         font = TransformedFont(
             face.data,
             face.index,
             matrix,
             upem,
-            # Vertical alignment takes the cell for scale-only transforms and
-            # the font-wide outline bounds for rotating or shearing ones.
-            *(face.outline_cell if matrix[1] or matrix[2] else (face.ascent, face.descent)),
+            # Vertical alignment takes the Windows cell along the device axes,
+            # and the font-wide outline bounds off them.
+            *((face.ascent, face.descent) if upright or quarter else face.outline_cell),
             face.design_advances,
             quality=request.quality,
             ink_spans=face.ink_spans,
@@ -3463,9 +3468,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             embolden=request.weight >= 700 > face.weight,
             blank=blank,
             # A quarter turn bounds its bitmaps by the Windows cell.
-            bounds=face.bounds
-            if matrix[0] or matrix[3]
-            else (face.bounds[0], -face.descent, face.bounds[2], face.ascent),
+            bounds=(face.bounds[0], -face.descent, face.bounds[2], face.ascent) if quarter else face.bounds,
             outlined=fills_outlines(device_box(face.bounds, matrix), request.quality),
         )
         if glyph_indices is None:
