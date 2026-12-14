@@ -271,6 +271,9 @@ GDIPLUS_API = {
     "GdipBitmapLockBits": (HANDLE, HANDLE, UINT, INT, ctypes.POINTER(GdiplusBitmapData)),
     "GdipBitmapUnlockBits": (HANDLE, ctypes.POINTER(GdiplusBitmapData)),
     "GdipDisposeImage": (HANDLE,),
+    "GdipCreateFontFamilyFromName": (ctypes.c_wchar_p, HANDLE, HANDLE_OUT),
+    "GdipGetFamilyName": (HANDLE, HANDLE, ctypes.c_ushort),
+    "GdipDeleteFontFamily": (HANDLE,),
 }
 
 
@@ -384,16 +387,33 @@ def gdiplus_render(
         return gdiplus_bitmap_pixels(gdiplus, bitmap, width, height)
 
 
+def check_gdiplus_family(gdiplus, family: str) -> None:
+    """Raise unless GDI+ finds a font family by its name, and not another one in its place."""
+    with gdiplus.created("GdipCreateFontFamilyFromName", family, None, delete="GdipDeleteFontFamily") as handle:
+        name = ctypes.create_unicode_buffer(32)  # LF_FACESIZE
+        gdiplus("GdipGetFamilyName", handle, name, 0)
+        if name.value != family:
+            raise RuntimeError(f"GDI+ takes the font family {name.value!r} for {family!r}")
+
+
 def render_emf_plus(
-    source: bytes, width: int, height: int, *, version: int = GDIPLUS_VERSION, load=gdiplus_metafile, **target
+    source: bytes,
+    width: int,
+    height: int,
+    *,
+    version: int = GDIPLUS_VERSION,
+    load=gdiplus_metafile,
+    families=(),
+    **target,
 ) -> Image.Image:
     """Render EMF bytes as ``Graphics.DrawImage(metafile, new Rectangle(0, 0, width, height))`` in .NET.
 
     GDI+ draws into a 32-bit ARGB bitmap at 96 DPI that was cleared to opaque
     white, with the settings of a new Graphics. Its source rectangle is the
     header frame in pixels of the header's device, plus one on both axes; see
-    docs/emfplus.md. ``load`` makes the GDI+ image. ``version`` and ``target``
-    exist for probes.
+    docs/emfplus.md. ``load`` makes the GDI+ image. GDI+ must find each of
+    ``families``, for text in EMF+ records. ``version`` and ``target`` exist for
+    probes.
 
     Unlike .NET, which ignores the failure of a metafile to draw, this raises
     on every failed call: a partial picture must not become a reference.
@@ -405,6 +425,8 @@ def render_emf_plus(
     if not source:
         raise ValueError("Expected nonempty metafile bytes")
     with gdiplus_session(version) as gdiplus, load(gdiplus, source) as metafile:
+        for family in families:
+            check_gdiplus_family(gdiplus, family)
 
         def draw(graphics):
             gdiplus("GdipDrawImageRectI", graphics, metafile, 0, 0, width, height)

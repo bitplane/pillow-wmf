@@ -1,0 +1,461 @@
+"""``DrawDriverString``: glyphs at given positions, as GDI+ draws them on a bitmap.
+
+GDI+ realizes the font for the transform in force and places bitmaps of its
+glyphs. A font whose glyphs would be too large is filled as a path instead.
+Layout, sizes, advances and the choice of a face follow GDI+ exactly, and so do
+the pixels of unsmoothed text in a font without instructions. Smoothed edges
+only look like Windows'.
+"""
+
+import re
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass, replace
+from functools import cached_property
+from math import cos, floor, isfinite, nan, pi, sin, sqrt
+
+from PIL import Image, ImageChops
+
+from ..font import FontFace, Glyph
+from ..font_scaler import fix
+from ..gdi import UnsupportedOperation
+from ..geometry import charge_painting
+from ..numeric import float32
+from ..objects import FontRequest
+from ..text import OUT_TT_ONLY_PRECIS, FontCollection
+from . import aliased
+from .antialias import EIGHT_BY_FOUR, Grid
+from .blending import SAMPLES, divide_255
+from .constants import DriverStringOption, FontStyle, TextRenderingHint, UnitType
+from .drawing import DrawDriverString
+from .glyphs import (
+    GlyphSource,
+    Realization,
+    Smoothing,
+    compatible_advances,
+    design_advance,
+    design_outline,
+    realize,
+)
+from .objects import Font
+from .outline import Outline
+from .single import Matrix, PointF, add, divide, f32, root, sub
+
+DEFAULT_CONTRAST, HIGHEST_CONTRAST = 4, 12
+NO_GLYPH = 0xFFFF
+# What GDI+ takes for a family that is not installed, in this order.
+GENERIC_FAMILIES = ("Microsoft Sans Serif", "Arial", "Tahoma")
+PER_INCH = {UnitType.POINT: 72.0, UnitType.INCH: 1.0, UnitType.DOCUMENT: 300.0, UnitType.MILLIMETER: float32(25.4)}
+# UTF-16 code units that stay upright in vertical text: those of East Asian scripts.
+UPRIGHT = (
+    *(range(0x1100, 0x1200), range(0x2460, 0x2500), range(0x25A0, 0x2800), range(0x2E80, 0x2FE0)),
+    *(range(0x3000, 0x31C0), range(0x3200, 0xA4D0), range(0xAC00, 0xD7B0), range(0xD840, 0xD8C0)),
+    *(range(0xDB80, 0xDC00), range(0xE000, 0xFB00), range(0xFE30, 0xFE50), range(0xFF00, 0xFF60)),
+    range(0xFFE0, 0xFFF0),
+)
+REACH = 2**30  # Pixels from the origin within which anything is drawn.
+SOURCES = 16  # Realized sizes that stay in memory.
+LEVELS = 15  # The whole coverage of a pixel with gray smoothing, though it has 16 samples.
+
+type Run = tuple[int, int, int, int]  # Row, first pixel, end, and coverage up to 255.
+type ClearTypeRun = tuple[int, int, int, bytes]  # The same, with a coverage up to 6 for each of red, green and blue.
+
+
+@dataclass(frozen=True)
+class Layer:
+    """Pixels of one colour, 0xAARRGGBB, to blend before those of the next layer.
+
+    The runs are those of a shape, with ``grid`` as in ``Graphics.paint``. With a
+    ``contrast`` they are of ClearType, which has a coverage for each channel.
+    """
+
+    runs: Iterable
+    color: int
+    grid: Grid | None = None
+    contrast: int | None = None
+
+
+@dataclass(frozen=True)
+class TextMode:
+    """The state of a ``Graphics`` that is for text alone."""
+
+    hint: int = TextRenderingHint.SYSTEM_DEFAULT
+    contrast: int = DEFAULT_CONTRAST
+
+    @property
+    def smoothing(self) -> Smoothing:
+        match self.hint:
+            case TextRenderingHint.SYSTEM_DEFAULT | TextRenderingHint.CLEAR_TYPE_GRID_FIT:
+                return Smoothing.CLEAR_TYPE  # Windows comes with ClearType turned on.
+            case TextRenderingHint.ANTIALIAS_GRID_FIT | TextRenderingHint.ANTIALIAS:
+                return Smoothing.GRAY
+        return Smoothing.NONE
+
+    def with_contrast(self, contrast: int) -> "TextMode":
+        """GDI+ refuses a contrast above 12, and keeps the one before."""
+        return replace(self, contrast=contrast) if contrast <= HIGHEST_CONTRAST else self
+
+    @property
+    def smooth(self) -> bool:
+        return self.smoothing is not Smoothing.NONE
+
+    @property
+    def fitted(self) -> bool:
+        """Whether advances are whole pixels."""
+        return self.hint not in (TextRenderingHint.SINGLE_BIT_PER_PIXEL, TextRenderingHint.ANTIALIAS)
+
+
+def font_scale(unit: int, dpi: float, page: float = 1.0) -> float:
+    """World units to one unit of a font. ``page`` is the pixels to a page unit, across."""
+    per_inch = PER_INCH.get(unit)
+    if per_inch is None:
+        return 1.0
+    return divide(dpi if per_inch == 1 else divide(dpi, per_inch), page)
+
+
+def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
+    """The face for a font object. A family that is missing gives way to the generic one, whatever it is."""
+    request = FontRequest(
+        weight=700 if font.style & FontStyle.BOLD else 400,
+        italic=bool(font.style & FontStyle.ITALIC),
+        charset=1,
+        out_precision=OUT_TT_ONLY_PRECIS,
+        # GDI+ cuts a name off here.
+        face_name=font.family.split("\0", 1)[0][:31],
+    )
+    refused = None
+    for family in (request.face_name, *GENERIC_FAMILIES):
+        try:
+            face = fonts.resolve(replace(request, face_name=family))
+        except UnsupportedOperation as error:
+            refused = refused or error
+            continue
+        if isinstance(face, FontFace):
+            return request, face
+    raise refused or UnsupportedOperation(f"Font face unavailable: {font.family!r}")
+
+
+def contrast_alpha(coverage: int, full: int, contrast: int) -> int:
+    """What the coverage of gray text becomes by the text contrast, up to 255."""
+    return floor(255 * (1 - (1 - coverage / full) ** (1 / (1 + contrast / 10))) + 0.5)
+
+
+class _Text:
+    """One record being drawn."""
+
+    def __init__(self, record: DrawDriverString, font: Font, face: FontFace, glyphs, stage: aliased.Stage, scale):
+        self.face, self.glyphs, self.stage = face, glyphs, stage
+        self.options = record.options
+        self.positions: Sequence[PointF] = record.positions.coordinates
+        self.size = f32(scale * font.em_size) if scale != 1 else font.em_size
+        self.bold = bool(font.style & FontStyle.BOLD) and face.weight <= 500
+        self.italic = bool(font.style & FontStyle.ITALIC) and not face.italic
+        self.vertical = bool(self.options & DriverStringOption.VERTICAL)
+        self.unit = divide(self.size, float(face.units_per_em)) if self.size > 0 else 0.0
+        # The record's own matrix turns the glyphs but not their positions, and cannot move them.
+        self.shape = Matrix(*record.matrix[:4]) if record.matrix is not None else None
+
+    @cached_property
+    def baseline(self) -> Matrix:
+        """Font units to pixels for horizontal text, without a translation."""
+        matrix = self.stage.matrix
+        values = matrix.m11, matrix.m12, matrix.m21, matrix.m22
+        matrix = Matrix(*(f32(self.unit * value) for value in values))
+        return (self.shape @ matrix).linear() if self.shape is not None else matrix
+
+    @cached_property
+    def turned(self) -> Matrix:
+        """The same for the glyphs, which vertical text turns clockwise."""
+        return _quarter_turn(self.baseline) if self.vertical else self.baseline
+
+    @cached_property
+    def offset(self) -> PointF:
+        """What centres the glyphs of vertical text on their positions, in world units."""
+        if not self.vertical:
+            return 0.0, 0.0
+        x = f32(f32((self.face.descent - self.face.ascent) * self.unit) * 0.5)
+        return _vector(self.shape, x, 0.0) if self.shape is not None else (x, 0.0)
+
+    def drawn(self) -> bool:
+        """Whether GDI+ draws text of this size through these transforms at all."""
+        matrix = self.baseline
+        if not self.size > 0 or self.stage.matrix.inverse() is None or not isfinite(self.size):
+            return False
+        x, y = (add(matrix.m21, matrix.m11), add(matrix.m22, matrix.m12)) if matrix.kind else (1.0, 1.0)
+        units = self.face.units_per_em
+        return f32(add(f32(y * y), f32(x * x)) * units * units) >= 0.01
+
+    def origins(self, realization: Realization) -> list[PointF]:
+        """Where each glyph begins, in pixels."""
+        (dx, dy), mapped = self.offset, self.stage.matrix.mapper()
+        if self.vertical:
+            mapped = lambda x, y, whole=mapped: whole(add(dx, x), add(dy, y))  # noqa: E731
+        if not self.options & DriverStringOption.REALIZED_ADVANCE:
+            return [mapped(x, y) for x, y in self.positions]
+        matrix = self.baseline
+        along, down = (matrix.m21, matrix.m22) if self.vertical else (matrix.m11, matrix.m12)
+        length = sqrt(along * along + down * down)
+        along, down = (along / length, down / length) if length else (nan, nan)
+        x, y = mapped(*self.positions[0])
+        result = [(x, y)]
+        for advance in self.advances(realization):
+            x, y = add(f32(advance * along), x), add(f32(advance * down), y)
+            result.append((x, y))
+        return result
+
+    def advances(self, realization: Realization) -> Iterator[float]:
+        """The advances in pixels of all glyphs but the last."""
+        turned = self.turned
+        linear = turned.m11, turned.m12, turned.m21, turned.m22
+        length = root(add(f32(turned.m12 * turned.m12), f32(turned.m11 * turned.m11)))
+        if realization.compatible:
+            per_unit = divide(float(self.face.units_per_em), self.size)
+            scaled = tuple(f32(per_unit * value) for value in linear)
+            width = compatible_advances(self.face, self.size, scaled, embolden=self.bold)
+        else:
+            width = lambda index: design_advance(self.face, index, embolden=self.bold)  # noqa: E731
+        widths: dict[int, float] = {NO_GLYPH: 0.0}
+        for index in self.glyphs[:-1]:
+            if index not in widths:
+                widths[index] = f32(width(index) * length)
+            yield widths[index]
+
+    def visible(self, index: int, matrix: Matrix, origin: PointF) -> bool:
+        """Whether the ink of a glyph can reach the clip. One without ink cannot."""
+        span, height = self.face.ink_spans.get(index), self.face.ink_heights.get(index)
+        if span is None or height is None:
+            return False
+        (left, right), (bottom, top) = span, height
+        lean = 0.34 * max(abs(top), abs(bottom)) if self.italic else 0
+        thick = self.face.units_per_em / 40 if self.bold else 0
+        corners = [(x, y) for x in (left - lean - thick, right + lean + thick) for y in (-top - thick, thick - bottom)]
+        clip = self.stage.clip
+        for axis, (across, down) in enumerate(((matrix.m11, matrix.m21), (matrix.m12, matrix.m22))):
+            edges = [origin[axis] + x * across + y * down for x, y in corners]
+            if not (min(edges) - 3 < clip[axis + 2] and max(edges) + 3 > clip[axis]):
+                return False
+        return True
+
+
+def _quarter_turn(matrix: Matrix) -> Matrix:
+    """A clockwise quarter turn before a transform. Its cosine is not quite zero."""
+    angle = float32(pi / 2)
+    cosine, sine = float32(cos(angle)), float32(sin(angle))
+    m11, m12, m21, m22 = matrix.m11, matrix.m12, matrix.m21, matrix.m22
+    return Matrix(
+        add(f32(m11 * cosine), f32(m21 * sine)),
+        add(f32(m22 * sine), f32(m12 * cosine)),
+        sub(f32(m21 * cosine), f32(m11 * sine)),
+        sub(f32(m22 * cosine), f32(m12 * sine)),
+    )
+
+
+def _vector(matrix: Matrix, x: float, y: float) -> PointF:
+    if not matrix.kind:
+        return x, y
+    return add(f32(y * matrix.m21), f32(x * matrix.m11)), add(f32(y * matrix.m22), f32(x * matrix.m12))
+
+
+class TextEngine:
+    """Draws the driver strings of one picture. Keeps the font sizes it used last."""
+
+    def __init__(self, fonts: FontCollection):
+        self.fonts = fonts
+        self._sources: dict[tuple, GlyphSource] = {}
+        self._designs: dict[tuple, GlyphSource] = {}
+
+    def layers(
+        self,
+        record: DrawDriverString,
+        font: Font,
+        color: int,
+        stage: aliased.Stage,
+        mode: TextMode = TextMode(),  # noqa: B008 - it cannot change
+        *,
+        page: float = 1.0,
+    ) -> list[Layer]:
+        """What a record paints, or ``UnsupportedOperation`` for text that cannot be drawn.
+
+        ``stage`` gives the transform in force, the clip and the horizontal
+        resolution; ``mode`` and not its grid decides about anti-aliasing.
+        ``page`` is the pixels to a page unit, across.
+        """
+        if font.style & (FontStyle.UNDERLINE | FontStyle.STRIKEOUT):
+            return []  # GDI+ refuses the record.
+        left, top, right, bottom = stage.clip
+        if left >= right or top >= bottom:
+            return []
+        request, face = resolve(self.fonts, font)
+        glyphs = self._glyphs(record, request, face)
+        text = _Text(record, font, face, glyphs, stage, font_scale(font.unit, stage.dpi, page))
+        if not text.drawn():
+            return []
+        realization = realize(
+            face, text.size, text.turned, mode.smoothing, mode.fitted, bold=text.bold, italic=text.italic
+        )
+        if realization is None:
+            return []
+        if realization.source is None:
+            return self._paths(text, realization, color)
+        return self._bitmaps(text, self._shared(realization), color, mode.contrast)
+
+    def _glyphs(self, record: DrawDriverString, request: FontRequest, face: FontFace) -> tuple[int, ...]:
+        if not record.options & DriverStringOption.CMAP_LOOKUP:
+            return record.glyphs
+        symbolic = self.fonts.symbolic(face)
+        if record.options & DriverStringOption.VERTICAL and not symbolic:
+            for unit in set(record.glyphs):
+                if any(unit in upright for upright in UPRIGHT):
+                    raise UnsupportedOperation("upright characters in vertical text are not yet supported")
+        codes = record.glyphs
+        if symbolic:
+            codes = map(ord, self.fonts.symbol_text(face, "".join(map(chr, codes))))
+        # GDI+ looks up each UTF-16 code unit by itself, and links no other font.
+        glyphs = tuple(face.cmap.get(code, 0) for code in codes)
+        if 0 in glyphs:
+            self.fonts.report_missing(request, face)
+        return glyphs
+
+    def _shared(self, realization: Realization) -> Realization:
+        """With the source that was used before for the same glyphs, as it has their masks."""
+        new = realization.source
+        key = id(new.data), new.index, new.em, new.pixels, new.fitted, new.smoothing, new.oblique, new.embolden
+        source = self._sources.pop(key, new)
+        self._sources[key] = source
+        while len(self._sources) > SOURCES:
+            self._sources.pop(next(iter(self._sources)))
+        return replace(realization, source=source)
+
+    # Bitmaps
+
+    def _bitmaps(self, text: _Text, realization: Realization, color: int, contrast: int) -> list[Layer]:
+        source, smoothing = realization.source, realization.smoothing
+        left, top, right, bottom = text.stage.clip
+        limit = 4 * (right - left) * (bottom - top) + (1 << 22)
+        placed: list[tuple[int, int, Glyph]] = []
+        for index, origin in zip(text.glyphs, text.origins(realization), strict=True):
+            if index == NO_GLYPH or not all(abs(value) < REACH for value in origin):
+                continue
+            if not text.visible(index, text.turned, origin):
+                continue
+            x, y = floor(origin[0] * smoothing.across + 0.5), floor(origin[1] * smoothing.down + 0.5)
+            (x, across), (y, down) = divmod(x, smoothing.across), divmod(y, smoothing.down)
+            mask = source.mask(index, across, down, limit)
+            if mask.pixels:
+                placed.append((x + mask.bearing[0], y + mask.bearing[1], mask))
+        groups = [[glyph] for glyph in placed] if realization.separate else [placed]
+        layers = []
+        for group in groups:
+            if (merged := _merge(group, text.stage.clip, smoothing)) is not None:
+                layers += _layers(merged, smoothing, color, contrast)
+        return [replace(layer, runs=text.stage.visible(iter(layer.runs))) for layer in layers]
+
+    # Paths
+
+    def _paths(self, text: _Text, realization: Realization, color: int) -> list[Layer]:
+        """Glyphs as one path in world units, anti-aliased if the hint smooths other than by ClearType."""
+        design = self._design(text)
+        origins = self._world_origins(text, realization)
+        matrix = Matrix()
+        if text.vertical:
+            matrix = _quarter_turn(matrix)
+        unit = text.unit
+        values = matrix.m11, matrix.m12, matrix.m21, matrix.m22
+        matrix = Matrix(*(f32(value * unit) for value in values))
+        if text.shape is not None:
+            matrix = (matrix @ text.shape).linear()
+        mapped, to_pixels = matrix.mapper(), text.stage.matrix.mapper()
+        points, types = [], bytearray()
+        figures: dict[int, Outline] = {}
+        for index, (x, y) in zip(text.glyphs, origins, strict=True):
+            if index == NO_GLYPH or not isfinite(x + y) or not text.visible(index, text.turned, to_pixels(x, y)):
+                continue
+            if index not in figures:
+                figures[index] = design_outline(design, index, mapped)
+            outline = figures[index]
+            charge_painting(len(outline.points))
+            points += [(add(x, u), add(y, v)) for u, v in outline.points]
+            types += outline.types
+        grid = EIGHT_BY_FOUR if realization.smoothing is Smoothing.GRAY else None
+        stage = replace(text.stage, grid=grid)
+        return [Layer(aliased.fill_shape(Outline(tuple(points), bytes(types), True), stage), color, grid)]
+
+    @staticmethod
+    def _world_origins(text: _Text, realization: Realization) -> list[PointF]:
+        dx, dy = text.offset
+        if not text.options & DriverStringOption.REALIZED_ADVANCE:
+            return [(add(dx, x), add(dy, y)) for x, y in text.positions]
+        # Back from the pixels, by the offset there and forth again.
+        back = text.stage.matrix.inverse().mapper()
+        points = (back(*point) for point in text.origins(realization))
+        return [(add(dx, sub(x, dx)), add(dy, sub(y, dy))) for x, y in points]
+
+    def _design(self, text: _Text) -> GlyphSource:
+        """The face's outlines at one pixel per font unit."""
+        face = text.face
+        key = id(face.data), face.index, text.bold, text.italic
+        if key not in self._designs:
+            whole = fix(face.units_per_em)
+            options = {"fitted": False, "oblique": text.italic, "embolden": text.bold}
+            self._designs[key] = GlyphSource.create(face, (whole, 0, 0, whole), **options)
+        return self._designs[key]
+
+
+def _merge(glyphs, clip, smoothing: Smoothing) -> tuple[int, int, Image.Image] | None:
+    """The glyphs within the clip as one mask, with its left and top. Where they overlap, they blend once."""
+    if not glyphs:
+        return None
+    left = max(clip[0], min(x for x, _, _ in glyphs))
+    top = max(clip[1], min(y for _, y, _ in glyphs))
+    right = min(clip[2], max(x + mask.size[0] for x, _, mask in glyphs))
+    bottom = min(clip[3], max(y + mask.size[1] for _, y, mask in glyphs))
+    if left >= right or top >= bottom:
+        return None
+    charge_painting((right - left) * (bottom - top))
+    mode = "RGB" if smoothing is Smoothing.CLEAR_TYPE else "L"
+    join = ImageChops.add if smoothing is Smoothing.CLEAR_TYPE else ImageChops.lighter
+    merged = Image.new(mode, (right - left, bottom - top))
+    for x, y, mask in glyphs:
+        box = max(x, left), max(y, top), min(x + mask.size[0], right), min(y + mask.size[1], bottom)
+        if box[0] >= box[2] or box[1] >= box[3]:
+            continue
+        charge_painting((box[2] - box[0]) * (box[3] - box[1]))
+        tile = Image.frombytes(mode, mask.size, mask.pixels).crop((box[0] - x, box[1] - y, box[2] - x, box[3] - y))
+        box = box[0] - left, box[1] - top, box[2] - left, box[3] - top
+        merged.paste(join(merged.crop(box), tile), box)
+    return left, top, merged
+
+
+_RUNS = re.compile(rb"([^\0])\1*", re.DOTALL)
+_PIXELS = re.compile(rb"(?!\0\0\0)(...)\1*", re.DOTALL)
+
+
+def _layers(merged: tuple[int, int, Image.Image], smoothing: Smoothing, color: int, contrast: int) -> list[Layer]:
+    left, top, image = merged
+    width, data = image.width * len(image.getbands()), image.tobytes()
+    rows = [data[start : start + width] for start in range(0, len(data), width)]
+    if smoothing is Smoothing.CLEAR_TYPE:
+        samples = bytes((value * SAMPLES + 127) // 255 for value in range(256))
+        runs = []
+        for y, row in enumerate(rows, top):
+            # A match could begin within a pixel, so the search goes from one pixel to the next.
+            at = 0
+            while at < width:
+                if (match := _PIXELS.match(row, at)) is None:
+                    at += 3
+                    continue
+                runs.append((y, left + at // 3, left + match.end() // 3, match[1].translate(samples)))
+                at = match.end()
+        return [Layer(runs, color, contrast=contrast)]
+    levels: dict[int, list[tuple[int, int, int]]] = {}
+    for y, row in enumerate(rows, top):
+        for match in _RUNS.finditer(row):
+            level = min((match[1][0] * 16 + 127) // 255, LEVELS)
+            if level:
+                levels.setdefault(level, []).append((y, left + match.start(), left + match.end()))
+    if smoothing is Smoothing.NONE:
+        return [Layer(runs, color) for runs in levels.values()]
+    alpha = color >> 24
+    return [
+        Layer(runs, divide_255(contrast_alpha(level, LEVELS, contrast) * alpha) << 24 | color & 0xFFFFFF)
+        for level, runs in sorted(levels.items())
+    ]

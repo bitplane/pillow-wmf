@@ -379,6 +379,32 @@ def default_em_height(m21, m22) -> Fraction:
     return Fraction(rounded(abs(value)) or 24)
 
 
+@dataclass(frozen=True)
+class ScaledWidths:
+    """What a font says about whole pixels: those of its em, and those of its advances without its instructions."""
+
+    # Whether the em is always to be rounded, by the flags of ``head``.
+    whole_pixels: bool
+
+    # Whether instructions may change advances, by the same flags.
+    instructed: bool
+    # ``LTSH``: the pixels per em from which a glyph's advance is the scaled one all the same.
+    linear_from: dict[int, int]
+    # ``hdmx``: the pixels per em, and the pixels of each glyph there.
+    device: dict[int, dict[int, int]]
+
+    @classmethod
+    def read(cls, font: TTFont) -> "ScaledWidths":
+        index = font.getGlyphID
+        linear = {index(name): size for name, size in font["LTSH"].yPels.items()} if "LTSH" in font else {}
+        device = {}
+        if "hdmx" in font:
+            for pixels, widths in font["hdmx"].hdmx.items():
+                device[pixels] = {index(name): width for name, width in widths.items()}
+        flags = font["head"].flags
+        return cls(bool(flags & 8), bool(flags & 0x14), linear, device)
+
+
 class FontFace:
     """A pinned font face with its Windows metrics, not Pillow's metrics.
 
@@ -488,6 +514,22 @@ class FontFace:
             with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._layout_scripts = script_tags(font, "GSUB") | script_tags(font, "GPOS")
         return self._layout_scripts
+
+    @property
+    def grayscale_ranges(self) -> dict[int, int]:
+        """The ``gasp`` flags up to each size in pixels per em, read on first use; empty without the table."""
+        if not hasattr(self, "_grayscale_ranges"):
+            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+                self._grayscale_ranges = dict(font["gasp"].gaspRange) if "gasp" in font else {}
+        return self._grayscale_ranges
+
+    @property
+    def scaled_widths(self) -> "ScaledWidths":
+        """What the font says about its advances in whole pixels, read on first use."""
+        if not hasattr(self, "_scaled_widths"):
+            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+                self._scaled_widths = ScaledWidths.read(font)
+        return self._scaled_widths
 
     def __setstate__(self, state):
         vars(self).update(state)

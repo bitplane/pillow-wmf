@@ -438,6 +438,10 @@ class SystemFontCollection(FontCollection):
         self._report(request, self._text_face, "bundled font")
         return self._text_face
 
+    def report_missing(self, request, face):
+        """Record that a face lacks characters that are drawn with its glyph 0."""
+        self._report(request, face, "missing glyph")
+
     def arabic_fallback(self, request, characters):
         """Uniscribe's fallback face when installed, else the best ranked one with OpenType Arabic layout."""
         family = self._name(request).casefold()

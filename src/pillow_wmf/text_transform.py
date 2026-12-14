@@ -211,7 +211,7 @@ class TransformedFont:
         wa, wb, wc, wd = self.matrix
         pixels = scan_outline(contours, closed=closed, dropout=self._scaler().pixels_per_em <= 32)
         if self._smeared():
-            strength = _strength(_ppem(wb, wd, self.units_per_em))
+            strength = self._strength()
             pixels = _spread(pixels, (_sign(wa), _sign(wc)), strength + 1)
             pixels = _spread(pixels, (_sign(wb), _sign(wd)), strength)
         if self.bounds is not None and (wb or wc):
@@ -222,6 +222,15 @@ class TransformedFont:
         """Whether the scaler emboldens the finished bitmap instead of the outline: along the device axes."""
         a, b, c, d = self.matrix
         return self.embolden and (not (b or c) or not (a or d))
+
+    def _strength(self) -> int:
+        """The whole pixels simulated bold adds vertically; it adds one more horizontally."""
+        _, b, _, d = self.matrix
+        return _strength(_ppem(b, d, self.units_per_em))
+
+    def _grid_fitted(self) -> bool:
+        """Whether simulated bold puts the odd pixel of its strength on the right and top."""
+        return True
 
     def _outline(self, index):
         """The glyph as 28.4 polygons, which only the pixels they show on cost anything to draw."""
@@ -257,15 +266,14 @@ class TransformedFont:
             # The points are emboldened between the two steps of their scaling.
             # The strength is 20 per mille of the em on both axes: the
             # horizontal one keeps a minimum pixel, the vertical one does not.
-            _, b, _, d = self.matrix
-            strength = _strength(_ppem(b, d, self.units_per_em))
+            strength = self._strength()
             stage = [[(*scale.scale(*point), on) for point, on in contour] for contour in raw]
             if arcs and outline.flags & ft.FT_OUTLINE_REVERSE_FILL:
                 # PostScript outlines run the other way round, and would thin.
                 stage = [contour[::-1] for contour in stage]
             # A glyph filled as an outline has no bitmap to embolden.
             if arcs or not self._smeared():
-                stage = embolden(stage, strength + 1, max(0, strength), grid_fitted=True)
+                stage = embolden(stage, strength + 1, max(0, strength), grid_fitted=self._grid_fitted())
             mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
         else:
             mapped = [[(scale(*point), on) for point, on in contour] for contour in raw]

@@ -194,6 +194,58 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
     assert calls[7:] == [("wmf+", b"wmf+-input", 128, 128)]
 
 
+def test_updater_draws_emf_plus_text_in_a_process_of_its_own(monkeypatch, tmp_path):
+    """Their fonts are installed there, after everything that GDI draws."""
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import emfplus_fonts
+    import emfplus_text_fixtures
+
+    events = []
+
+    class Output:
+        def save(self, path, *, format):
+            path.write_bytes(b"new-reference")
+
+    def render(source, width, height, **options):
+        events.append((source[:4], options))
+        return Output()
+
+    @contextmanager
+    def fonts(kind, paths):
+        events.append((kind, [path.name for path in paths if path.name == "layout.ttf" or kind == "installed"]))
+        yield {"Pillow WMF Test"}
+        events.append((kind, "gone"))
+
+    def child(command, check):
+        assert check and command[:2] == [sys.executable, str(SCRIPTS / "update-goldens.py")]
+        events.append("child")
+        assert main(command[2:]) == 0
+
+    names = ("render_wmf", "render_emf", "render_emf_plus", "render_wmf_plus")
+    renderer = SimpleNamespace(private_fonts=lambda paths: fonts("private", paths), **dict.fromkeys(names, render))
+    monkeypatch.setitem(sys.modules, "windows_wmf_render", renderer)
+    monkeypatch.setattr(emfplus_fonts, "installed_fonts", lambda paths: fonts("installed", paths))
+    main = runpy.run_path(str(SCRIPTS / "update-goldens.py"))["main"]
+    monkeypatch.setitem(main.__globals__, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setitem(main.__globals__, "subprocess", SimpleNamespace(run=child))
+    (tmp_path / "emfplus-text.emf").write_bytes(dict(emfplus_text_fixtures.cases())["emfplus-text-units"].to_bytes())
+    (tmp_path / "plain.wmf").write_bytes(b"wmf-input")
+    assert main(["--root", str(tmp_path), "--size", "128x128"]) == 0
+    assert events == [
+        ("private", ["layout.ttf"]),
+        (b"wmf-", {"require_success": False}),
+        ("private", "gone"),
+        "child",
+        ("installed", ["layout.ttf"]),
+        ("private", ["layout.ttf"]),
+        (b"\x01\0\0\0", {"families": ["Pillow WMF Test"]}),
+        ("private", "gone"),
+        ("installed", "gone"),
+    ]
+    assert (tmp_path / "128x128/emfplus-text.png").is_file()
+    assert main(["--root", str(tmp_path), "--size", "128x128"]) == 0 and events.count("child") == 1
+
+
 def test_explicit_pair_uses_png_dimensions_not_directory_label(tmp_path):
     source = tmp_path / "input.wmf"
     recorder = Recorder()

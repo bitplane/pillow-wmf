@@ -19,15 +19,17 @@ from ..emf.records import ENVELOPE_SIZE
 from ..emf.records import record_type as emf_record_type
 from ..gdi import UnsupportedOperation
 from ..playback import Omission, PlaybackError
-from . import aliased, fixed, system
+from . import aliased, drawing, fixed, system
 from .antialias import grid_of
 from .areas import EMPTY, Area
 from .brushes import Brush, SolidBrush
 from .clipping import Clipping
 from .constants import CompositingMode, CompositingQuality, RecordType, SmoothingMode
 from .coordinates import Coordinates, Device
+from .driver_strings import TextMode
 from .gdi_records import GdiRecords
 from .graphics import Graphics
+from .objects import Font
 from .paths import Path
 from .pens import Pen
 from .placement import Rect, emf_plus_transform, gdi_rectangle
@@ -63,6 +65,7 @@ class State:
     compositing: int = CompositingMode.SOURCE_OVER
     quality: int = CompositingQuality.DEFAULT
     clip: Clipping = Clipping.within(EMPTY)
+    text: TextMode = TextMode()
 
 
 class Player:
@@ -183,6 +186,8 @@ class Player:
             if not opaque(record.color):
                 return "compositing is not yet supported"
             return self.paint(replace(self.stage(), grid=None), [(aliased.clear, record.color)])
+        if isinstance(record, drawing.DrawDriverString):
+            return self.draw_driver_string(record)
         fills = isinstance(record, (*aliased.FILLS, fixed.StrokeFillPath))
         strokes = isinstance(record, (*aliased.STROKES, fixed.StrokeFillPath))
         if not fills and not strokes:
@@ -202,6 +207,23 @@ class Player:
             if reason := self.unsupported(brush):
                 return reason
         return self.paint(self.stage(), [(pixels, brush.color) for pixels, brush in work])
+
+    def draw_driver_string(self, record: drawing.DrawDriverString) -> str | None:
+        brush, font = self.brush(record), self.objects.get(record.font, Font)
+        if brush is None or font is None:
+            return None
+        mode = self.state.text
+        if reason := self.unsupported(brush, smooth=mode.smooth):
+            return reason
+        coordinates = self.state.coordinates
+        page, _ = coordinates.device.page(coordinates.unit, coordinates.scale)
+        with self.graphics.geometry.activate():
+            try:
+                layers = self.graphics.text.layers(record, font, brush.color, self.stage(), mode, page=page)
+            except UnsupportedOperation as error:
+                return str(error)
+            self.graphics.paint_text(layers)
+        return None
 
     def brush(self, record: Record) -> Brush | None:
         if getattr(record, "color_brush", False):
@@ -236,15 +258,19 @@ class Player:
                 self.graphics.paint(spans, color, stage.grid)
         return None
 
-    def unsupported(self, brush: Brush) -> str | None:
-        """Why shapes cannot be drawn exactly in this state yet, or None if they can."""
+    def unsupported(self, brush: Brush, *, smooth: bool | None = None) -> str | None:
+        """Why shapes cannot be drawn exactly in this state yet, or None if they can.
+
+        ``smooth`` tells whether edges blend, where the smoothing mode does not decide it.
+        """
         state = self.state
         if not isinstance(brush, SolidBrush):
             return "only solid brushes are supported yet"
         if state.compositing != CompositingMode.SOURCE_OVER:
             return "compositing is not yet supported"
         # With anti-aliasing, partly covered pixels blend in any colour.
-        blends = not opaque(brush.color) or grid_of(state.smoothing) is not None
+        smooth = grid_of(state.smoothing) is not None if smooth is None else smooth
+        blends = smooth or not opaque(brush.color)
         if blends and state.quality not in PLAIN_QUALITY:
             return "compositing quality is not yet supported"
         return None
@@ -302,6 +328,8 @@ STATE_CHANGES = {
     fixed.SetClipPath: Player.clip_path,
     fixed.SetClipRegion: Player.clip_region,
     fixed.OffsetClip: Player.offset_clip,
+    fixed.SetTextRenderingHint: lambda player, record: {"text": replace(player.state.text, hint=record.hint)},
+    fixed.SetTextContrast: lambda player, record: {"text": player.state.text.with_contrast(record.contrast)},
 }
 # Records beside DRAWING that matter to the picture.
 MORE_DRAWING = (
