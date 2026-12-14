@@ -151,6 +151,7 @@ PROBES = {
     "degenerate-shapes": Probe("probe-windows-degenerate-shapes.py", output="degenerate-shapes"),
     "current-position": Probe("probe-windows-current-position.py", output="current-position"),
     "corpus-boundaries": Probe("probe-windows-corpus-boundaries.py", output="corpus-boundaries"),
+    "emfplus-reference": Probe("probe-windows-emfplus-reference.py", output="emfplus-reference"),
     "embedded-emf": Probe("probe-windows-embedded-emf.py", output="embedded-emf"),
     "raster-reading": Probe("probe-windows-raster-reading.py", ("--output", "raster-reading"), "raster-reading"),
     **_family("probe-windows-font-edges.py", "font-edges", {"font-edges": (), "font-links": ("--links",)}),

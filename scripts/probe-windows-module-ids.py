@@ -5,7 +5,10 @@ build, and the CodeView record names its PDB, so the same files can be
 fetched from Microsoft's public symbol server for offline analysis. The
 module bytes themselves are not copied or uploaded.
 
-    module path stamp=XXXXXXXX image=XXXXX pdb=NAME guid=GUIDAGE
+    module NAME stamp=XXXXXXXX image=XXXXX pdb=NAME guid=GUIDAGE
+
+GDI+ also exists in side-by-side copies, so the one that a process loads by
+name, as the reference renderer does, is reported by its path.
 """
 
 import os
@@ -13,7 +16,7 @@ import platform
 import struct
 from pathlib import Path
 
-from windows_wmf_render import module_versions
+from windows_wmf_render import loaded_path, module_versions
 
 SYSTEM = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
 MODULES = (
@@ -27,6 +30,9 @@ MODULES = (
     "fontdrvhost.exe",
     "ttfd.dll",
     "umpdc.dll",
+    # GDI+, and the text engine it uses.
+    "gdiplus.dll",
+    "DWrite.dll",
 )
 
 
@@ -68,6 +74,8 @@ def main():
     for name in MODULES:
         path = SYSTEM / name
         print(f"module {name} {identity(path) if path.is_file() else 'missing'}")
+    path = loaded_path("gdiplus")
+    print(f"loaded {path} {identity(Path(path))}")
 
 
 if __name__ == "__main__":
