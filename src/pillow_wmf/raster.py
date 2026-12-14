@@ -2161,20 +2161,16 @@ class RasterContext(ExecutionContext[DrawingState]):
         backward = runs is not None and any(reverse for reverse, _ in runs)
         transformed = bool(turns) or self.mapping.rotated or (not vector and self._general_text(request))
         upright_parts = runs is not None and len(runs) > 1 and not oriented and not transformed
-        raster_face = isinstance(face, BitmapFontFace) and not getattr(face, "vector", False)
-        if backward and raster_face and not advances and not upright_parts and not transformed:
-            # Uniscribe places a raster run read right to left by its own advances.
-            advances = tuple(self._raster_reading_widths(request, face, characters, runs))
+        if backward and not vector and not advances and not upright_parts and not transformed:
+            # Uniscribe places a run read right to left by its own advances.
+            advances = tuple(self._reading_widths(request, face, characters, runs))
         if backward and not upright_parts and (advances and not oriented or oriented and language_pack):
             # Glyphs read right to left in a lone part, drawn in one call
             # under the run's own alignment, or in a vector run whose parts
             # line up along its baseline.
             if transformed and not vector:
                 raise UnsupportedOperation("Right-to-left reading with explicit advances under a transform")
-            if raster_face:
-                font_widths = self._raster_reading_widths(request, face, characters, runs)
-            else:
-                font_widths = self._character_widths(request, face, characters)
+            font_widths = self._reading_widths(request, face, characters, runs)
             if oriented and not explicit:
                 advances = tuple(font_widths)
             leftward = [False] * len(characters)
@@ -2197,19 +2193,14 @@ class RasterContext(ExecutionContext[DrawingState]):
             # Right alignment starts the run the end before the reference
             # point and leaves the current position there; centring starts
             # half of it, truncated, before and leaves the position.
-            if raster_face:
-                widths = self._raster_reading_widths(request, face, characters, runs)
-            else:
-                widths = self._character_widths(request, face, characters)
+            widths = self._reading_widths(request, face, characters, runs)
             cells = advances or tuple(widths)
             total = sum(cells)
-            sx = abs(Fraction(self.mapping.linear_scale[0]))
-            if raster_face:
-                # A raster space ends on a whole device pixel, its advance
-                # truncated, read back in logical units with halves rounded down.
-                end = math.ceil(math.floor(total * sx) / sx - Fraction(1, 2))
-            else:
-                end = math.floor(Fraction(math.floor(total * sx * 16), 16) / sx)
+            # The language pack measures the end by drawing a space of
+            # advance W from the logical origin under TA_UPDATECP and
+            # reading back the current position.
+            device_end = self.mapping.fixed_point(total, 0)[0] >> 4
+            end = self.mapping.page_logical_point(device_end, 0)[0]
             pens, offset = [], 0
             for reverse, run in runs:
                 shift, pen = _mul_div(offset, end, total) if total else 0, 0
@@ -2610,39 +2601,27 @@ class RasterContext(ExecutionContext[DrawingState]):
             position = self._language_pack_position(request, face, origin, alignment, total)
         return TextLayout(tuple(glyphs), background, position=position, decorations=decorations)
 
-    def _character_widths(self, request, face, characters):
-        """Each character's logical advance as the language pack places it: GetCharWidth's, or a glyph's own."""
-        if getattr(face, "vector", False):
-            return self._vector_character_widths(request, face, characters)
-        sx, sy = self.mapping.linear_scale
-        font = self.fonts.layout_font(
-            replace(request, escapement=0, orientation=0),
-            face,
-            (1, 1) if isinstance(request, StockFont) else (abs(sx), abs(sy)),
-            characters=characters,
-            advanced=self.mapping.graphics_mode == GM_ADVANCED,
-            aspect=self._font_aspect(),
-        )
-        scale = abs(Fraction(sx))
-        return [rounded(Fraction(glyph.advance) / scale) for glyph in font.shape(characters, self.max_bitmap_pixels)]
+    def _reading_widths(self, request, face, characters, runs):
+        """Each character's logical advance as Uniscribe places the language pack's runs, by visual position.
 
-    def _raster_reading_widths(self, request, face, characters, runs):
-        """Each character's logical advance as Uniscribe places a raster face's runs, by visual position.
-
-        The language pack places each run whole, not item by item as
-        ScriptStringAnalyse does. A run read left to right takes the differences of the extents GDI
-        reports along it. GDI converts device widths to logical units through
-        the single-precision inverse of the page scale, rounded half away
-        from zero.
+        A vector face takes GetCharWidth's widths. Otherwise the language
+        pack places each run whole, not item by item as ScriptStringAnalyse
+        does. A run read left to right takes the differences of the extents
+        GDI reports along it: GDI converts device widths to logical units
+        through the single-precision inverse of the page scale, rounded half
+        away from zero.
 
         A run read right to left takes Uniscribe's own placement. It caches
-        each glyph's logical width from its ABC widths: the cell, the advance
-        plus the font's overhang (the italic slant and the bold pixel), less
-        the overhang, each converted as GDI converts them. Along the run, in
-        reading order, it maps the running total of those widths to whole
-        device pixels and back to logical units, rounded half up; the
+        each glyph's logical width from GDI's ABC widths, converted as GDI
+        converts them: a TrueType glyph's advance, truncated; a raster
+        glyph's cell, the advance plus the font's overhang (the italic slant
+        and the bold pixel), rounded, less the overhang rounded. Along the
+        run, in reading order, it maps the running total of those widths to
+        whole device pixels and back to logical units, each by MulDiv; the
         advances are the differences.
         """
+        if getattr(face, "vector", False):
+            return self._vector_character_widths(request, face, characters)
         sx, sy = self.mapping.linear_scale
         font = self.fonts.layout_font(
             replace(request, escapement=0, orientation=0),
@@ -2656,18 +2635,21 @@ class RasterContext(ExecutionContext[DrawingState]):
         inverse = float32(1 / float32(float(scale)))
 
         def logical(device):
-            return _round_away(float32(device * inverse))
+            return _round_away(float32(float(device) * inverse))
 
         advances = [glyph.advance for glyph in font.shape(characters, self.max_bitmap_pixels)]
-        overhang = sum(font.background_overhang)
-        cached = [logical(advance + overhang) - logical(overhang) for advance in advances]
+        if isinstance(face, BitmapFontFace):
+            overhang = sum(font.background_overhang)
+            cached = [logical(advance + overhang) - logical(overhang) for advance in advances]
+        else:
+            cached = [math.trunc(float32(float(advance) * inverse)) for advance in advances]
         widths = [0] * len(characters)
         for backward, run in runs:
             total = placed = 0
             for index in reversed(run) if backward else run:
                 if backward:
                     total += cached[index]
-                    end = math.floor(Fraction(math.floor(total * scale + Fraction(1, 2))) / scale + Fraction(1, 2))
+                    end = _round_away(_round_away(total * scale) / scale)
                 else:
                     total += advances[index]
                     end = logical(total)

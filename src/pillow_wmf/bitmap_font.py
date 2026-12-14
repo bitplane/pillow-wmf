@@ -70,10 +70,11 @@ charset. GDI realizes it as follows:
   device pixels and back to logical units, rounded half up; the advances are
   the differences. On a page scaled by two thirds two upright 3 pixel bars
   advance 5 and 6 logical units, italic ones 5 and 3. The parts lie from the
-  run's start by MulDiv(offset, end, W), as in every face, but the end the
-  run's width W leaves is a whole device pixel: W in device pixels
-  truncated, read back in logical units with halves rounded down. A run
-  read right to left in one part takes the same advances.
+  run's start by MulDiv(offset, end, W), as in every face. The end is
+  where a space of advance W leaves the current position: a whole device
+  pixel, read back through GDI's single-precision inverse of the page,
+  whose halves round up at four sevenths but down at two thirds and four
+  fifths. A run read right to left in one part takes the same advances.
 
 Byte codes are glyph codes: text reaches them through the font's charset
 code page, glyph indices name them directly, and codes outside the font draw

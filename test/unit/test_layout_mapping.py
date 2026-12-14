@@ -75,6 +75,23 @@ def test_native_transform_coefficients(wx, vx, extent, origin):
     assert translation == origin
 
 
+@pytest.mark.parametrize(
+    ("window", "pixels", "expected"),
+    [
+        # Halves round up at four sevenths, down at two thirds and four fifths.
+        (224, (26, 14, 22, 1), (46, 25, 39, 2)),
+        (192, (1, 35, 3), (1, 52, 4)),
+        (160, (42, 2, 6), (52, 2, 7)),
+        (176, (37, 8), (51, 11)),
+        (128, (0, 1, 79), (0, 1, 79)),
+        (65, (31, 33), (16, 17)),
+    ],
+)
+def test_page_logical_point_inverts_the_float_page_scale(window, pixels, expected):
+    mapping = Mapping(window_extent=(window, window), viewport_extent=(128, 128))
+    assert tuple(mapping.page_logical_point(pixel, 0)[0] for pixel in pixels) == expected
+
+
 def test_native_lp_to_dp_samples_at_fractional_scale():
     mapping = Mapping(window_origin=(3, -2), viewport_origin=(7, 4), window_extent=(64, 128), viewport_extent=(96, 128))
     mapping.set_layout(1)

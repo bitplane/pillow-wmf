@@ -333,6 +333,25 @@ class Mapping:
             return (x * m22 - y * m21) / det, (y * m11 - x * m12) / det
         return tuple((value - origin) / scale for value, (scale, origin) in zip((x, y), self._transform(), strict=True))
 
+    def page_logical_point(self, x: int, y: int) -> tuple[int, int]:
+        """GDI's device-to-logical mapping of a pixel on an unrotated page.
+
+        GDI inverts the 28.4 world-to-device scale m in float32 as
+        m / (m * m), which is not always the nearest float32 to 1 / m. This
+        is why halves round up at four sevenths but down at two thirds and
+        four fifths. The pixel's 28.4 value times that inverse, plus the
+        inverted translation, are each rounded half away from zero.
+        GetCurrentPositionEx maps the current position this way after text
+        moves it.
+        """
+        result = []
+        for value, (scale, origin) in zip((x, y), self._transform(), strict=True):
+            forward = float32(scale * 16)
+            inverse = float32(forward / float32(forward * forward))
+            shift = _round_half_away(-float32(inverse * float32(origin * 16)))
+            result.append(_round_half_away(float32(float32(value * 16) * inverse)) + shift)
+        return tuple(result)
+
     def logical_point(self, x, y) -> tuple[int, int]:
         """DPtoLP: the nearest logical point to a device point."""
         return tuple(
