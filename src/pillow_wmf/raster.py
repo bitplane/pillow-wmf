@@ -2357,10 +2357,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             )
             return layout, rectangle
         if turns:
-            if vertical_advances:
-                raise UnsupportedOperation("Paired advances with raster text under a turned transform")
             layout = self._turned_raster_text(
-                request, face, data, decoded, glyph_indices, origin, turns, alignment, advances
+                request, face, data, decoded, glyph_indices, origin, turns, alignment, advances, vertical_advances
             )
         elif not vector and self._general_text(request):
             layout = self._transformed_text(
@@ -2847,7 +2845,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             scale = 1
         return [rounded(Fraction(strike.advance(width)) / scale) for width in strike.design_widths(characters)]
 
-    def _turned_raster_text(self, request, face, data, decoded, glyph_indices, origin, turns, alignment, advances):
+    def _turned_raster_text(
+        self, request, face, data, decoded, glyph_indices, origin, turns, alignment, advances, vertical_advances
+    ):
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""
         m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
         scale = (abs(m11 or m12), abs(m21 or m22))
@@ -2875,6 +2875,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             byte_lengths=decoded.byte_lengths if decoded is not None else (),
             byte_indexed_advances=decoded.byte_indexed_advances if decoded is not None else True,
             glyph_indices=glyph_indices,
+            vertical_advances=vertical_advances,
+            vertical_scale=scale[1],
             # So does a run turned to read down the device.
             extra_pixel_after=turns == 3,
         )

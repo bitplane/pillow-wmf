@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontCollection, FontFace
+from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Metafile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -11,6 +12,12 @@ EMF_ROOT = Path(__file__).parent / "emf"
 compare_reference = runpy.run_path(str(ROOT / "scripts" / "reference_compare.py"))["compare_reference"]
 discover_pairs = runpy.run_path(str(ROOT / "scripts" / "reference_cases.py"))["discover_pairs"]
 PAIRS = discover_pairs(EMF_ROOT)
+
+
+def test_generated_font_modules_are_reproducible() -> None:
+    script = runpy.run_path(str(ROOT / "scripts" / "font_edge_fixtures.py"))
+    for name, data in script["font_modules"]().items():
+        assert (ROOT / "test/fonts" / name).read_bytes() == data
 
 
 def test_generated_fixtures_are_reproducible_and_playable() -> None:
@@ -29,7 +36,10 @@ def test_generated_fixtures_are_reproducible_and_playable() -> None:
 @pytest.fixture(scope="module")
 def fonts():
     # The controlled faces the reference workflow installs on the oracle.
-    return FontCollection(FontFace.from_path(path) for path in sorted((ROOT / "test/fonts").glob("*.ttf")))
+    faces = [FontFace.from_path(path) for path in sorted((ROOT / "test/fonts").glob("*.ttf"))]
+    for path in sorted((ROOT / "test/fonts").glob("*.fon")):
+        faces += BitmapFontFace.from_path(path)
+    return FontCollection(faces)
 
 
 @pytest.mark.parametrize("source_path,png_path", PAIRS, ids=[png.relative_to(EMF_ROOT).as_posix() for _, png in PAIRS])

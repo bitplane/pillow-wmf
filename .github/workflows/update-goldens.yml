@@ -102,6 +102,7 @@ on:
           - corpus-boundaries
           - embedded-emf
           - raster-reading
+          - font-edges
           - clip-box
           - arabic
           - bidi

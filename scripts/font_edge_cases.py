@@ -1,0 +1,363 @@
+"""Raster and vector font cases at the edges of GDI's mapper, loader and text output.
+
+``modules`` builds the font modules, each loaded on its own because Windows
+may refuse it, and ``cases`` what is drawn with them. A case is JSON data:
+
+- ``font``: LOGFONT fields, on top of weight 400; ``face`` names the face.
+- ``lines``: what to draw, from (24, 24) down by ``step`` pixels: bytes as a
+  list of codes for ExtTextOutA, a string for ExtTextOutW, or a dictionary
+  with ``glyphs`` for glyph indices.
+- ``options``, ``advances``, ``align``, ``extra``, ``justify``, ``update``
+  and ``opaque`` (default true): ExtTextOut's options and advances and the
+  DC's state; ``update`` draws each line twice from the current position.
+- ``zoom`` (viewport over window extent), ``world`` (a GM_ADVANCED transform
+  about the surface's centre, where the text then starts) and ``flip``.
+- ``mapper_flags``: SetMapperFlags before the font is selected.
+- ``record``: also describe the records a metafile DC makes of the text.
+
+``metafiles`` are played instead of drawn.
+"""
+
+from raster_font import (
+    FAMILY,
+    STRIKES,
+    emf_text_bytes,
+    fnt_bytes,
+    fon_bytes,
+    font_bytes,
+    pe_bytes,
+    strike_glyphs,
+    variant_modules,
+)
+from vector_font import DESCRIPTION, vector_fnt_bytes
+
+SIZE, SMALL = (640, 240), (200, 60)
+CODE_HEIGHT, CODE_ASCENT, CODE_WIDTH = 12, 10, 9
+# A byte code font's charsets: OEM, Macintosh, undefined, DEFAULT, SYMBOL,
+# East Asian, Thai, Cyrillic, Greek and UTF-8.
+CHARSETS = (0, 255, 77, 5, 1, 2, 128, 129, 130, 134, 136, 222, 204, 161, 254)
+
+
+def code_glyphs(first=0, last=255):
+    """Byte code -> a bar with the code's bits beside it, high bit first, in two columns."""
+    glyphs = {}
+    for code in range(first, last + 1):
+        ink = {(0, y) for y in range(1, CODE_ASCENT)}
+        ink |= {(3 + 2 * (bit // 4), 2 + 2 * (bit % 4)) for bit in range(8) if code & 0x80 >> bit}
+        glyphs[code] = ["".join("#" if (x, y) in ink else "." for x in range(CODE_WIDTH)) for y in range(CODE_HEIGHT)]
+    return glyphs
+
+
+def code_font(face, charset=0, first=0, last=255):
+    return fnt_bytes(
+        code_glyphs(first, last),
+        face=face,
+        ascent=CODE_ASCENT,
+        internal_leading=1,
+        charset=charset,
+        first=first,
+        last=last,
+        default=first + 0x1F,
+        break_char=0x20,
+    )
+
+
+def strike(face, height, ascent, leading, **options):
+    return fnt_bytes(
+        strike_glyphs(height, ascent, leading), face=face, ascent=ascent, internal_leading=leading, **options
+    )
+
+
+def average(font, value):
+    """The font with another dfAvgWidth."""
+    return font[:91] + value.to_bytes(2, "little") + font[93:]
+
+
+def fixed_pitch(font, value):
+    """The font with another dfPixWidth, its glyphs unchanged."""
+    return font[:86] + value.to_bytes(2, "little") + font[88:]
+
+
+def modules():
+    """Font module file name -> bytes."""
+
+    def vector(face, *fonts):
+        return fon_bytes(list(fonts), module=face, description=DESCRIPTION % face.encode())
+
+    uneven, equal, pitch, narrow = "PWE Uneven", "PWE Equal", "PWE Pitch", "PWE Narrow"
+    result = {
+        "raster.fon": font_bytes(),
+        "uneven.fon": fon_bytes([strike(uneven, height, height - 1, 0) for height in (8, 22)], module=uneven),
+        "small.fon": fon_bytes([strike("PWE Small", 8, 7, 0)], module="PWE Small"),
+        "ten.fon": fon_bytes([strike("PWE Ten", 10, 8, 0)], module="PWE Ten"),
+        "equal-a.fon": fon_bytes([strike(equal + " A", 14, 11, 2), strike(equal + " A", 14, 12, 4)], module=equal),
+        "equal-b.fon": fon_bytes([strike(equal + " B", 14, 12, 4), strike(equal + " B", 14, 11, 2)], module=equal),
+        "pitch.fon": fon_bytes(
+            [
+                fixed_pitch(strike(pitch, 14, 10, 2, pitch_and_family=0x30), 10),
+                strike(pitch, 14, 11, 2, pitch_and_family=0x11),
+                strike(pitch, 14, 12, 2),
+                strike(pitch, 14, 13, 2, pitch_and_family=0x01),
+            ],
+            module=pitch,
+        ),
+        "narrow.fon": fon_bytes(
+            [average(strike(narrow, 14, 11, 2), 0), strike(narrow, 22, 18, 3)],
+            module=narrow,
+        ),
+        "narrowest.fon": fon_bytes([average(strike("PWE Narrowest", 14, 11, 2), 0)], module="PWE Narrowest"),
+        "weights.fon": fon_bytes(
+            [strike("PWE Weights", 14, 11, 2), strike("PWE Weights", 20, 16, 3, weight=700)], module="PWE Weights"
+        ),
+        "ega.fon": variant_modules()["variants.fon"],
+        "abc.fon": variant_modules()["abc.fon"],
+        "ascii.fon": fon_bytes([code_font("PWE ASCII", first=0x20, last=0x7F)], module="PWE ASCII"),
+        "pe.fon": pe_bytes([strike("PWE PE", *metrics) for metrics in STRIKES]),
+        "pe64.fon": pe_bytes([strike("PWE PE64", *metrics) for metrics in STRIKES], plus=True),
+        "pe-order.fon": pe_bytes(
+            [strike("PWE PE Order", 14, 11, 2), strike("PWE PE Order", 14, 12, 4)], identifiers=(20, 10)
+        ),
+        "pe-vector.fon": pe_bytes([vector_fnt_bytes(face="PWE PE Vector")]),
+        "mixed.fon": fon_bytes(
+            [strike("PWE Mixed Raster", 14, 11, 2), vector_fnt_bytes(face="PWE Mixed Vector")], module="PWE Mixed"
+        ),
+        "vector.fon": vector("PWE Vector", vector_fnt_bytes(face="PWE Vector", unique=True, empty=b"")),
+        "vector-average.fon": vector("PWE Vector Average", vector_fnt_bytes(face="PWE Vector Average", average=0)),
+    }
+    for charset in CHARSETS:
+        result[f"code-{charset}.fon"] = fon_bytes([code_font(f"PWE Code {charset}", charset)], module="PWE Code")
+    for charset in (255, 128, 2):
+        face = f"PWE Vector {charset}"
+        result[f"vector-{charset}.fon"] = vector(
+            face, vector_fnt_bytes(face=face, charset=charset, unique=True, empty=b"")
+        )
+    for order in ("ab", "ba"):
+        face = f"PWE Several {order.upper()}"
+        fonts = {
+            "a": vector_fnt_bytes(face=face, unique=True, empty=b""),
+            "b": vector_fnt_bytes(face=face, special=False, empty=b"", wide=False),
+        }
+        fixed = vector_fnt_bytes(face=face, fixed=True)
+        result[f"several-{order}.fon"] = vector(face, *(fonts[key] for key in order), fixed)
+    return result
+
+
+def _strike_cases(add):
+    run = ["AB| \xc0B"]
+
+    def strikes(name, face, height, **font):
+        add(name, {"face": face, "height": height, **font}, run)
+
+    for height, width in ((114, 6), (114, 12), (114, 30), (84, 3), (133, 20), (-127, 10), (30, 40), (14, 9), (14, 8)):
+        strikes(f"strike-{height}x{width}", FAMILY, height, width=width)
+    for height in (217, 218):
+        strikes(f"strike-{height}", FAMILY, height)
+    for height in (40, 57, 58, 60, 62, 75, 130):
+        strikes(f"uneven-{height}", "PWE Uneven", height)
+    for height in (48, 56, 58, 70):
+        strikes(f"small-{height}", "PWE Small", height)
+        strikes(f"ten-{height}", "PWE Ten", height)
+    for order in "AB":
+        strikes(f"equal-{order.lower()}", f"PWE Equal {order}", 14)
+        strikes(f"equal-{order.lower()}-character", f"PWE Equal {order}", -11)
+    for pitch in (0, 1, 2, 0x10, 0x12, 0x20, 0x30, 0x31, 0x50):
+        strikes(f"pitch-{pitch}", "PWE Pitch", 14, pitch_and_family=pitch)
+    for width in (0, 5, 8):
+        strikes(f"narrow-{width}", "PWE Narrow", 14, width=width)
+        strikes(f"narrowest-{width}", "PWE Narrowest", 14, width=width)
+    # The mapper weighs a height against a weight across a family's faces.
+    for height in (14, 16, 17, 18, 20, 24):
+        for weight in (400, 700):
+            strikes(f"weights-{height}-{weight}", "PWE Weights", height, weight=weight)
+    for flags in (0, 1):
+        add(f"mapper-flags-{flags}", {"face": "Pillow WMF Raster EGA", "height": 14}, run, mapper_flags=flags)
+        add(f"mapper-flags-{flags}-square", {"face": FAMILY, "height": 14}, run, mapper_flags=flags)
+    add("abc", {"face": "Pillow WMF Raster ABC", "height": 14}, [*run, "".join(map(chr, range(0x20, 0x7F)))])
+    for face in ("PWE PE", "PWE PE64", "PWE PE Order", "PWE PE Vector", "PWE Mixed Raster", "PWE Mixed Vector"):
+        strikes(f"module-{face[4:].lower().replace(' ', '-')}", face, 14)
+
+
+def _charset_cases(add):
+    printable = [list(range(0x20, 0x50)), list(range(0x50, 0x7F))]
+    high = [list(range(0xA0, 0xD0)), list(range(0xD0, 0x100))]
+    unicode_text = "A\xc4€─фΩあｱB"
+    for charset in CHARSETS:
+        face = {"face": f"PWE Code {charset}", "height": CODE_HEIGHT}
+        for requested in dict.fromkeys((charset, 1)):
+            add(f"code-{charset}-as-{requested}", {**face, "charset": requested}, printable + high)
+        add(f"code-{charset}-wide", {**face, "charset": charset}, [unicode_text])
+        add(f"code-{charset}-glyphs", {**face, "charset": charset}, [{"glyphs": [0x41, 0xC4, 0x81, 0x100]}])
+        add(f"code-{charset}-c1", {**face, "charset": charset}, [list(range(0x80, 0xA0))])
+        for requested in {0, 255, 254} - {charset}:
+            add(f"code-{charset}-as-{requested}", {**face, "charset": requested}, ["AB"])
+    for charset in (128, 129, 130, 134, 136):
+        add(
+            f"code-{charset}-pairs",
+            {"face": f"PWE Code {charset}", "height": CODE_HEIGHT, "charset": charset},
+            [[0x41, 0x88, 0x9F, 0x42, 0xB0, 0xA1, 0x43]],
+        )
+        add(
+            f"code-{charset}-vertical",
+            {"face": f"@PWE Code {charset}", "height": CODE_HEIGHT, "charset": charset},
+            [list(range(0x20, 0x7F, 3))],
+        )
+    for charset in (0, 255, 128, 2):
+        face = {"face": f"PWE Vector {charset}" if charset else "PWE Vector", "height": 20, "charset": charset}
+        add(f"vector-{charset}", face, [list(range(0x30, 0x50)), list(range(0xA0, 0xD0, 2)), unicode_text])
+
+
+def _control_cases(add):
+    faces = {
+        "all": {"face": "PWE Code 0", "height": CODE_HEIGHT},
+        "ascii": {"face": "PWE ASCII", "height": CODE_HEIGHT},
+        "vector": {"face": "PWE Vector", "height": 20},
+    }
+    for key, font in faces.items():
+        for code in (*range(0x20), 0x7F, 0x80, 0x81, 0x85, 0x8D, 0x9F, 0xAD):
+            add(f"control-{key}-{code:02x}", font, [f"A{chr(code)}B"], size=SMALL, record=True)
+        for code in (0x01, 0x09, 0x1B, 0x7F, 0x81):
+            add(f"control-{key}-ansi-{code:02x}", font, [[0x41, code, 0x42]], size=SMALL, record=True)
+        for name, text in {
+            "alone": "\x01",
+            "pair": "A\x01\x02B",
+            "mixed": "A\x01\x7f\x81B",
+            "tab-run": "\t\tA",
+            "letters": "AB\x01AB C\x7fA",
+        }.items():
+            add(f"control-{key}-{name}", font, [text], size=SMALL, record=True)
+        for name, state in {
+            "advances": {"advances": [12, 9, 15]},
+            "extra": {"extra": 2},
+            "glyph-index": {},
+            "ignore-language": {"options": 0x1000},
+            "paired": {"options": 0x2000, "advances": [12, 3, 9, -2, 15, 0]},
+            "zoom-3-2": {"zoom": [3, 2]},
+            "update": {"update": True},
+            "right": {"align": 2},
+            "bold-italic": {},
+        }.items():
+            styled = {**font, "weight": 700, "italic": 1} if name == "bold-italic" else font
+            line = {"glyphs": [0x41, 0x01, 0x42]} if name == "glyph-index" else "A\x01B"
+            add(f"control-{key}-{name}", styled, [line], size=SMALL, **state)
+
+
+def _vector_cases(add):
+    run = ["AB|CZ "]
+    for order in ("AB", "BA"):
+        for pitch in (0, 1, 2, 0x10, 0x20, 0x31):
+            font = {"face": f"PWE Several {order}", "height": 40, "pitch_and_family": pitch}
+            add(f"several-{order.lower()}-{pitch}", font, run)
+    for width in (0, 9):
+        add(f"vector-average-{width}", {"face": "PWE Vector Average", "height": 40, "width": width}, run)
+    # A run read right to left in several parts, turned apart from its
+    # escapement: advances that sum to nothing or less.
+    font = {"face": "PWE Vector", "height": 30, "escapement": 300}
+    text = "AB! C|"
+    for name, advances in {
+        "positive": [20, 20, 12, 10, 24, 8],
+        "zero": [20, 20, -40, 10, 24, -34],
+        "negative": [-20, -20, -12, -10, -24, -8],
+        "mostly-negative": [20, -30, -12, 10, -24, 8],
+    }.items():
+        for align in (0, 2, 6):
+            add(f"parts-{name}-{align}", font, [text], advances=advances, options=0x80, align=align)
+        add(f"parts-{name}-advanced", font, [text], advances=advances, options=0x80, world=[1, 0, 0, 1])
+        add(f"parts-{name}-update", font, [text], advances=advances, options=0x80, update=True)
+        add(f"parts-{name}-transparent", font, [text], advances=advances, options=0x80, opaque=False)
+        add(f"parts-{name}-underline", {**font, "underline": 1}, [text], advances=advances, options=0x80)
+
+
+def _paired_cases(add):
+    font = {"face": FAMILY, "height": 14}
+    advances = [12, 3, 10, -4, 6, 0, 9, 5, 11, -7]
+    text = ["AB| B"]
+    turns = {
+        "upright": None,
+        "identity": [1, 0, 0, 1],
+        "90": [0, 1, -1, 0],
+        "180": [-1, 0, 0, -1],
+        "270": [0, -1, 1, 0],
+        "90-tall": [0, 2, -1, 0],
+        "90-wide": [0, 1, -2, 0],
+        "180-scaled": [-1.5, 0, 0, -1.25],
+        "270-scaled": [0, -1, 3, 0],
+    }
+    for name, world in turns.items():
+        place = {"world": world} if world else {}
+        for align in (0, 2, 6, 8, 24):
+            add(f"paired-{name}-{align}", font, text, advances=advances, options=0x2000, align=align, **place)
+        add(f"paired-{name}-update", font, text, advances=advances, options=0x2000, update=True, **place)
+        styled = {**font, "weight": 700, "italic": 1, "underline": 1, "strikeout": 1}
+        add(f"paired-{name}-styled", styled, text, advances=advances, options=0x2000, **place)
+        add(f"paired-{name}-extra", font, text, advances=advances, options=0x2000, extra=3, **place)
+
+
+def cases():
+    result = {}
+
+    def add(name, font, lines, **state):
+        if name in result:
+            raise ValueError(f"Repeated case {name}")
+        result[name] = {"font": font, "lines": lines, **state}
+
+    for section in (_strike_cases, _charset_cases, _control_cases, _vector_cases, _paired_cases):
+        section(add)
+    return result
+
+
+# Faces GDI is asked to link, as (base face, linked font file, its face or
+# None): raster and vector faces with an outline one behind them, and outline
+# faces with a raster and a vector one.
+LINKS = (
+    ("PWE Link Raster", "dbcs.ttf", None),
+    ("PWE Link Vector", "dbcs.ttf", None),
+    ("Pillow WMF Test", "raster.fon", None),
+    ("Pillow WMF CP932", "link-vector.fon", None),
+    ("Pillow WMF Encoding", "symbols.ttf", None),
+)
+LINK_TEXT = "A|\u3042\uf041\uf0e9B"
+
+
+def link_modules():
+    """The font modules of ``LINKS`` that ``test/fonts`` does not hold."""
+    vector = {"unique": True, "empty": b""}
+    return {
+        "link-raster.fon": fon_bytes([code_font("PWE Link Raster", first=0x20, last=0x7B)], module="PWE Link Raster"),
+        "link-base.fon": fon_bytes(
+            [vector_fnt_bytes(face="PWE Link Vector", **vector)],
+            module="PWE Link Vector",
+            description=DESCRIPTION % b"PWE Link Vector",
+        ),
+        "link-vector.fon": fon_bytes(
+            [vector_fnt_bytes(face="PWE Linked", **vector)],
+            module="PWE Linked",
+            description=DESCRIPTION % b"PWE Linked",
+        ),
+    }
+
+
+def link_cases():
+    """Runs in each base face of ``LINKS``, whose missing characters the links may draw."""
+    result = {}
+    for base, linked, _ in LINKS:
+        key = f"link-{base[4 if base.startswith('PWE') else 11 :].lower().replace(' ', '-')}-{linked.split('.')[0]}"
+        for name, font in {
+            "cell": {"height": 24},
+            "character": {"height": -24},
+            "width": {"height": 24, "width": 14},
+            "styled": {"height": 24, "weight": 700, "italic": 1, "underline": 1},
+        }.items():
+            result[f"{key}-{name}"] = {"font": {"face": base, **font}, "lines": [LINK_TEXT], "step": 60}
+        result[f"{key}-zoom"] = {"font": {"face": base, "height": 24}, "lines": [LINK_TEXT], "zoom": [3, 2]}
+    return result
+
+
+def metafiles():
+    """EMF name -> bytes: raster text records whose font is turned, which playback's font transform may honour."""
+    result = {}
+    for escapement, orientation in ((0, 0), (900, 900), (450, 450), (450, 0), (0, 450), (1800, 1800)):
+        font = {"height": 14, "escapement": escapement, "orientation": orientation}
+        result[f"turned-{escapement}-{orientation}"] = emf_text_bytes(font)
+        result[f"turned-{escapement}-{orientation}-zoom"] = emf_text_bytes(font, zoom=2)
+    result["wide-tall"] = emf_text_bytes({"height": 114, "width": 12})
+    return result

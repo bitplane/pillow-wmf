@@ -79,3 +79,14 @@ Reference images are rendered with it installed beside the TrueType faces, so
 the compatibility fixtures can draw in a raster face; the `reading-raster-*`
 runs, from [`scripts/reading_cases.py`](../../scripts/reading_cases.py), read
 right to left in its 14 pixel strike.
+
+`edges.fon` and `vector.fon` are NE font modules for the `emf-font-*`
+fixtures, with the same CC0 geometry. `edges.fon` holds raster faces whose
+strikes make GDI's mapper weigh uneven scaling (Uneven, 8 and 22 pixel cells),
+a non-square aspect (Aspect) and equal cells (Equal), and an OEM face whose
+glyphs show their byte codes as bits beside a bar. `vector.fon` holds a vector
+face with three fonts (Several: two proportional ones and a fixed-pitch one)
+and one whose header gives no average width (Narrow). Regenerate them with
+`.venv/bin/python scripts/font_edge_fixtures.py`; the cases the `font-edges`
+probe draws with further modules are in
+[`scripts/font_edge_cases.py`](../../scripts/font_edge_cases.py).

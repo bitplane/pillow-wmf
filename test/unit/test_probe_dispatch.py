@@ -205,6 +205,7 @@ EXPECTED = {
         True,
         True,
     ),
+    "font-edges": ("scripts/probe-windows-font-edges.py --output font-edges", "font-edges", True, True),
     "clip-box": ("scripts/probe-windows-clip-box.py", "clip-box", True, True),
     "arabic": ("scripts/probe-windows-arabic.py --output arabic", "arabic", True, True),
     "bidi": ("scripts/probe-windows-bidi.py", "bidi", True, True),
