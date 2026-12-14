@@ -41,8 +41,7 @@ def play(
 
     for index, record in enumerate(metafile.records):
         if isinstance(record, UnknownRecord):
-            omit(index, record.function, "Unknown record")
-            continue
+            continue  # Native playback ignores functions it does not dispatch.
         if record.kind == RecordType.EOF:
             break
         if record.kind == RecordType.SETRELABS:

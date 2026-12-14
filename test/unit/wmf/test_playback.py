@@ -159,16 +159,24 @@ def test_save_restore_ids_and_limits():
         recorder.restore_dc(-1)
 
 
-def test_unknown_records_reported_and_reserved_record_ignored():
-    file = Metafile.build([UnknownRecord(0x12FE, b""), fixed.SetRelAbs(), fixed.MoveTo(2, 1)])
+@pytest.mark.parametrize("function", [0x0100, 0xFF00, 0x002F, 0x0044, 0x12FE, 0xFFFE])
+def test_unknown_and_reserved_records_are_ignored(function):
+    file = Metafile.build([UnknownRecord(function, b"\xff\x7f"), fixed.SetRelAbs(), fixed.MoveTo(2, 1)])
     trace = TraceContext()
-    omissions = play(file, trace)
-    assert len(omissions) == 1
-    assert omissions[0].record_index == 0
+    assert play(Metafile.from_bytes(file.to_bytes()), trace, strict=True) == ()
     assert trace.calls == [Call.make("move_to", x=1, y=2)]
-    with pytest.raises(UnsupportedOperation, match="Unknown"):
-        play(file, TraceContext(), strict=True)
-    assert play(Metafile.build([fixed.SetRelAbs()]), TraceContext(), strict=True) == ()
+
+
+@pytest.mark.parametrize("function", [0x0024, 0x0524, 0xFF24, 0x0025, 0x0425, 0xFF25])
+def test_polygons_and_polylines_play_only_for_their_exact_function_words(function):
+    payload = bytes.fromhex("0200 0100 0200 0300 0400")
+    exact = 0x0300 | function & 0xFF
+    data = Metafile.build([UnknownRecord(function, payload), UnknownRecord(exact, payload)]).to_bytes()
+    file = Metafile.from_bytes(data)
+    assert file.to_bytes() == data
+    trace = TraceContext()
+    assert play(file, trace, strict=True) == ()
+    assert [call.name for call in trace.calls] == ["polygon" if exact == 0x0324 else "polyline"]
 
 
 def test_unimplemented_backend_reports_omissions():

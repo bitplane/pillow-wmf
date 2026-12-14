@@ -13,6 +13,7 @@ from .constants import RecordType
 
 RECORD_CLASSES: dict[RecordType, type["Record"]] = {}
 RECORD_TYPES_BY_LOW_BYTE = {int(kind) & 0xFF: kind for kind in RecordType}
+EXACT_FUNCTIONS = frozenset({RecordType.EOF, RecordType.POLYGON, RecordType.POLYLINE})
 
 
 def register(cls):
@@ -77,9 +78,10 @@ class UnknownRecord:
 
 def decode_record(function: int, payload: bytes, limits: Limits) -> Record | UnknownRecord:
     # Most function high bytes are advisory. Bitmap variants inspect the actual
-    # word and record size themselves. EOF is explicitly the full word 0x0000.
+    # word and record size themselves. Native playback ends only at the full word
+    # 0x0000, and draws polygons and polylines only for their exact words.
     kind = RECORD_TYPES_BY_LOW_BYTE.get(function & 0xFF)
-    if kind is None or (kind == RecordType.EOF and function != 0):
+    if kind is None or (kind in EXACT_FUNCTIONS and function != kind):
         return UnknownRecord(function, payload)
     cls = RECORD_CLASSES[kind]
     try:

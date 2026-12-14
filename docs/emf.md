@@ -751,6 +751,16 @@ chooses. The cases and native observations are in
 [`scripts/embedded_emf_cases.py`](../scripts/embedded_emf_cases.py) and
 [`test/unit/wmf/test_embedded_emf.py`](../test/unit/wmf/test_embedded_emf.py).
 
+### Unknown WMF functions
+
+`PlayMetaFile` dispatches on the low byte of a record's function word and
+discards each record's result, so a function it does not know has no effect
+and playback continues, even in strict mode. The high byte, nominally the
+parameter count, selects the layout of bitmap transfers; otherwise it matters in two places: only the full word `0x0000`
+ends playback, and polygons and polylines draw only for exactly `0x0324` and
+`0x0325`. Any other word with those low bytes is an unknown function. The codec
+keeps such records as `UnknownRecord`, byte for byte.
+
 ## Rotated and sheared transforms
 
 A world transform that mixes the axes needs an identity page mapping, as EMF
