@@ -217,6 +217,12 @@ Text records play through the font collection's faces:
   its centre, along the escapement, to an ellipse through the half advance
   and the whole-pixel ink top or bottom widened by a sixteenth of the font's
   ascent.
+- The outline font driver realizes no em shorter than 2 pixels, in any mode.
+  Where the vertical pixels per em (along the matrix's y column) round below
+  that, it enlarges the whole matrix to it, so squashed text grows wider in
+  proportion, advances included. Glyphs whose em is then at most half a
+  pixel wide are blank. See `driver_matrix` in
+  [`font.py`](../src/pillow_wmf/font.py).
 - A zero font height takes the device's default 16 pixel em, converted to a
   whole number of logical units along the world y axis, on every text path.
 - Under a non-uniform positive GM_ADVANCED scale, glyphs round from the

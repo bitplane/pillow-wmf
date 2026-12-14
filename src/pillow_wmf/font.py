@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from importlib.resources import files
 from io import BytesIO
-from math import ceil, floor
+from math import ceil, floor, isqrt
 from pathlib import Path
 from threading import Lock, RLock
 
@@ -128,6 +128,8 @@ class RasterFont:
     # rules (and simulated styles by the scaler's emboldening): a transformed
     # font supplies the mask.
     scan_masks: object = None
+    # Too narrow a font has glyphs without ink.
+    blank: bool = False
     _glyphs: dict[int, Glyph] = field(default_factory=GlyphCache)
     # One FreeType face has one glyph slot: glyph realization is serialized.
     # Copies made with dataclasses.replace share the face, cache and lock.
@@ -217,7 +219,9 @@ class RasterFont:
                 (ink_bounds.xMin // 64, ceil(Fraction(ink_bounds.xMax, 64))) if self.escapement % 900 else ink_span
             )
             size, bearing = (bitmap.width // channels, bitmap.rows), (slot.bitmap_left, -slot.bitmap_top)
-            if self.scan_masks is not None:
+            if self.blank:
+                size, bearing, pixels = (0, 0), (0, 0), b""
+            elif self.scan_masks is not None:
                 styled = self.scan_masks.glyph(index, max_pixels)
                 size, bearing, pixels = styled.size, styled.bearing, styled.pixels
             glyph = Glyph(
@@ -261,6 +265,44 @@ def whole_em(size, units_per_em) -> int:
     16.16, times the em square, rounded."""
     per_unit = Fraction(floor(Fraction(size) * 65536 / units_per_em + Fraction(1, 2)), 65536)
     return floor(per_unit * units_per_em + Fraction(1, 2))
+
+
+def driver_matrix(matrix, units_per_em) -> tuple[tuple, Fraction, bool]:
+    """The notional-to-device matrix GDI's font driver realizes for a requested one.
+
+    Returns the matrix, how far it is enlarged and whether the font's glyphs
+    are blank. The driver realizes no em shorter than 2 pixels: where the
+    vertical scale rounds below that, it enlarges the whole matrix to it, so
+    that text squashed flat grows wider in proportion. Glyphs whose em is
+    then at most half a pixel wide are blank.
+    """
+    a, b, c, d = (_signed_round(Fraction(value) * 65536) for value in matrix)
+
+    def em(x, y):
+        """The 16.16 pixels per em along a matrix column."""
+        square = x * x + y * y
+        return (isqrt(square - 1) + 1 if square else 0) * units_per_em
+
+    height, enlargement = em(b, d), Fraction(1)
+    if not height:
+        return matrix, enlargement, True  # Nothing is left to enlarge.
+    if (height + 0x8000) >> 16 < 2:
+        if b or c:
+            enlargement = Fraction(_signed_round(Fraction(2 << 32, height)), 65536)
+            a, b, c, d = (_signed_round(value * enlargement) for value in (a, b, c, d))
+        else:
+            # A scale keeps the exact ratio of its axes.
+            vertical = _signed_round(Fraction(2 << 16, units_per_em))
+            enlargement = Fraction(vertical, abs(d))
+            a, d = _signed_round(a * enlargement), vertical if d > 0 else -vertical
+        matrix = tuple(Fraction(value, 65536) for value in (a, b, c, d))
+    return matrix, enlargement, em(a, c) <= 0x8000
+
+
+def _signed_round(value: Fraction) -> int:
+    """To the nearest integer, halves away from zero."""
+    magnitude = floor(abs(value) + Fraction(1, 2))
+    return magnitude if value >= 0 else -magnitude
 
 
 def default_em_height(m21, m22) -> Fraction:
@@ -519,6 +561,12 @@ class FontFace:
             raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
         if size <= 0:
             raise ValueError("Font pixel size must be positive")
+        across = size if width is None else width
+        (across, _, _, down), enlargement, blank = driver_matrix(
+            (Fraction(across) / self.units_per_em, 0, 0, -Fraction(size) / self.units_per_em), self.units_per_em
+        )
+        if enlargement != 1:
+            size, width = -down * self.units_per_em, None if width is None else across * self.units_per_em
         mask_width = whole_em(size, self.units_per_em) if width is None else width
         width = size if width is None else width
         escapement %= 3600
@@ -593,6 +641,7 @@ class FontFace:
                     synthetic_bold=synthetic_bold,
                     synthetic_italic=synthetic_italic,
                     scan_masks=self._scan_masks(size, width, quality, escapement, synthetic_bold, synthetic_italic),
+                    blank=blank,
                     decorations=tuple(
                         (
                             rounded(position * size / self.units_per_em),

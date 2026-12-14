@@ -71,7 +71,7 @@ from .ellipse import (
     round_rect_figure,
 )
 from .execution import CREATED_KINDS, ExecutionContext
-from .font import default_em_height
+from .font import default_em_height, driver_matrix
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from .geometry import DEFAULT_MAX_GEOMETRY_POINTS, DevicePath, GeometryBudget, Polygon, coverage_spans
 from .gradient import mesh_triangles
@@ -3324,6 +3324,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         orientation = request.escapement if compatible else request.orientation
         matrix = notional_matrix(orientation)
         advance_matrix = notional_matrix(request.escapement) if orientation != request.escapement else None
+        matrix, enlargement, blank = driver_matrix(matrix, upem)
+        if advance_matrix and enlargement != 1:
+            advance_matrix = tuple(value * enlargement for value in advance_matrix)
         sine, cosine = text_rotation(request.escapement)
         font = TransformedFont(
             face.data,
@@ -3340,6 +3343,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             advance_matrix=advance_matrix,
             oblique=bool(request.italic) and not face.italic,
             embolden=request.weight >= 700 > face.weight,
+            blank=blank,
         )
         if glyph_indices is None:
             indices = []

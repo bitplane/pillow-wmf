@@ -61,6 +61,8 @@ def cases():
     recorder.ext_text_out(0, 0, b"", options=2, rectangle=(110, 110, 123, 122))
     yield "text-layout-and-clip", recorder
 
+    yield "text-minimum-em", minimum_em()
+
     namespace = runpy.run_path(str(Path(__file__).with_name("text_layout_cases.py")))
     promoted = {
         "layout-cell21-PillowWMFTest": "text-cell-height",
@@ -100,3 +102,34 @@ def cases():
         recorder.text_out(5, 18 + row * 40, b"A" + control + b"B")
         recorder.ext_text_out(5, 35 + row * 40, b"A" + control + b"B", advances=(17, 19, 23))
     yield "text-blank-controls", recorder
+
+
+def minimum_em():
+    """Text squashed below the font driver's 2 pixel em, which it enlarges, and to glyphs too narrow to draw."""
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_viewport_extent(128, 128)
+    recorder.set_text_color(0xAA2200)
+    recorder.set_background_color(0xAADDEE)
+    regular, bold, both = {}, {"weight": 700}, {"weight": 700, "italic": 1}
+    # (window width and height, font height and width, styles, background mode)
+    rows = (
+        ((160, 12000), -24, 0, (regular, bold, both), 2),  # A quarter of a pixel.
+        ((160, 6000), 24, 0, (regular, bold, both), 2),
+        ((128, 128), -1, 0, (regular, bold, both), 2),
+        ((128, 12000), -24, 1, (regular, bold, both), 2),  # An explicit width is enlarged too.
+        ((128, 2060), -24, 6, (regular, bold, both), 2),  # Either side of 1.5 pixels.
+        ((128, 2030), -24, 6, (regular, bold, both), 2),
+        ((32000, 128), -12, 40, (regular, bold, both), 1),  # Under half a pixel wide: blank.
+        ((32000, 128), -12, 100, (regular, bold, both), 1),
+        ((32000, 12000), -24, 40, (regular, bold, both), 1),  # Wide enough once enlarged.
+        ((128, 12000), -24, 1, ({"underline": 1}, {"strikeout": 1}, {"underline": 1, "strikeout": 1}), 2),
+    )
+    for row, ((width, height), em, average, styles, mode) in enumerate(rows):
+        recorder.set_window_extent(width, height)
+        recorder.set_background_mode(mode)
+        for column, style in enumerate(styles):
+            fields = {"weight": 400, "quality": 3, "face_name": b"Pillow WMF Test".ljust(32, b"\0")} | style
+            recorder.select_object(recorder.create_font(Font(height=em, width=average, **fields)))
+            recorder.text_out((2 + 42 * column) * width // 128, (2 + 12 * row) * height // 128, b"AB A")
+    return recorder

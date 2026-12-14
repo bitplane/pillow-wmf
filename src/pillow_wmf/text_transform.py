@@ -64,6 +64,8 @@ class TransformedFont:
     # ink by a pixel along the baseline and adds a pixel to each advance.
     oblique: bool = False
     embolden: bool = False
+    # Too narrow a font has glyphs without ink.
+    blank: bool = False
     _frame: object = field(default=None, repr=False)
     _glyphs: dict = field(default_factory=dict, repr=False)
     _lock: Lock = field(default_factory=Lock, repr=False, compare=False)
@@ -98,6 +100,8 @@ class TransformedFont:
         return (a, b, c, d * whole / em) if whole else self.matrix
 
     def _render(self, index, max_pixels):
+        if self.blank:
+            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
         if self.quality == 3:
             return self._scan(index, max_pixels)
         face = self._ft_face()

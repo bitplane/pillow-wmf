@@ -1557,6 +1557,33 @@ def arabic_numbers(d):
             d.add(ext_text_w(d, x, y + d.u(14), string, options=options, advances=advances))
 
 
+def text_minimum_em(d):
+    """Text a transform squashes below the font driver's 2 pixel em, and to glyphs too narrow to draw."""
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkColor(0xC0E0F0))
+    regular, bold, both = {}, {"weight": 700}, {"weight": 700, "italic": 1}
+    escaped, turned = {"escapement": 300}, {"escapement": 300, "orientation": 300}
+    rows = (
+        ((0.25, 0.0, 0.0, 0.03), (regular, bold, both), 2),
+        ((0.8, 0.0, 0.0, 0.1495), (regular, bold, both), 2),  # Either side of 1.5 pixels.
+        ((0.8, 0.0, 0.0, 0.1515), (regular, bold, both), 2),
+        ((-0.25, 0.0, 0.0, 0.03), (regular, bold, both), 2),
+        ((0.25, 0.0, 0.0, -0.03), (regular, bold, both), 2),
+        ((0.4, 0.2, -0.02, 0.04), (regular, bold, both), 1),
+        ((0.1, 0.02, 0.06, 0.05), (regular, bold, both), 1),
+        ((0.12, 0.0, 0.0, 0.04), (escaped, turned, turned | bold), 1),
+        ((0.04, 0.0, 0.0, 1.0), (regular, bold, both), 1),  # Under half a pixel wide: blank.
+        ((0.02, 0.01, -0.02, 0.06), (regular, bold, both), 1),  # Wide enough once enlarged.
+    )
+    for row, (matrix, styles, background) in enumerate(rows):
+        d.add(fixed.SetBkMode(background))
+        for column, style in enumerate(styles):
+            text_font(d, -d.u(10), **style)
+            x = 3 + 42 * column + (34 if matrix[0] < 0 else 0)
+            d.add(fixed.SetWorldTransform(*matrix, float(d.u(x)), float(d.u(4 + 12 * row))))
+            d.add(ext_text_a(d, 0, 0, b"AB A", mode=2, scales=(0.0, 0.0)))
+            d.add(fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1))
+
+
 def scale_extents(d):
     """ScaleWindowExtEx and ScaleViewportExtEx: anisotropic, isotropic, mirrored, and ignored in MM_TEXT."""
     d.brush(BS_SOLID, 0x00A000)
@@ -1865,6 +1892,7 @@ FEATURES = (
     ("arabic-record-transforms", arabic_record_transforms, (128, 51)),
     ("arabic-transform-styles", arabic_transform_styles, (128, 51)),
     ("arabic-numbers", arabic_numbers, (128, 51)),
+    ("text-minimum-em", text_minimum_em, (128,)),
     ("scale-extents", scale_extents, (128, 51)),
     ("dib-variants", dib_variants, (128,)),
     ("dib-usages", dib_usages, (128,)),
