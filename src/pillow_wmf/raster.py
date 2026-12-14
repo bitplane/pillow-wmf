@@ -10,10 +10,10 @@ from itertools import accumulate
 
 from .bidi import JOINERS, MIRRORS, reorders, right_to_left_runs
 from .binary import FormatError, ResourceLimitError
-from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, read_dib
+from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, read_dib
 from .bitmap16 import read_bitmap16
 from .bitmap_font import BitmapFontFace, quarter_turns, transformed_run
-from .blit import StretchAxis
+from .blit import EdgeStretchAxis, StretchAxis
 from .clip import RegionMask, region_outlines
 from .color_adjustment import ColorAdjustment
 from .constants import (
@@ -71,6 +71,7 @@ from .font import default_em_height
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from .geometry import DEFAULT_MAX_GEOMETRY_POINTS, DevicePath, GeometryBudget, Polygon, coverage_spans
 from .gradient import mesh_triangles
+from .halftone_alpha import HalftoneBlend, alpha_blend, constant_blend, unpremultiplied
 from .limits import DEFAULT_LIMITS
 from .mapping import IDENTITY_TRANSFORM, Mapping, _int32, rounded
 from .numeric import float32
@@ -1291,10 +1292,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         operation, flags, constant, alpha_format = (a["blend"] >> shift & 255 for shift in (0, 8, 16, 24))
         if operation != 0 or alpha_format not in (0, 1):
             raise InvalidOperation("Unsupported BLENDFUNCTION")
-        # BlendFlags bits other than bit 0 are ignored; applications write 0x80.
-        # Bit 0 leaves an unstretched blend unchanged. With a stretched source
-        # native results differ from nearest sampling by one level in places.
-        flag_bit_0 = bool(flags & 1)
         layout = read_dib(a["source"], max_pixels=self.max_bitmap_pixels)
         alpha = None
         if alpha_format:
@@ -1307,8 +1304,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             ]
             alpha = b"".join(rows if layout.top_down else reversed(rows))
         if self.mapping.rotated:
-            if flag_bit_0:
-                raise UnsupportedOperation("AlphaBlend BlendFlags bit 0 with a stretched source")
             transfer = self._prepare_rotated_transfer("dib_stretch_blt", {**a, "rop": SRCCOPY})
             width = transfer.source.width
 
@@ -1318,11 +1313,67 @@ class RasterContext(ExecutionContext[DrawingState]):
             return replace(transfer, blend=blend), None, None
         preparation = replace(self._transfer_preparation(), stretch_mode=COLORONCOLOR)
         transfer = preparation.prepare_dib("dib_stretch_blt", {**a, "rop": SRCCOPY})
-        if flag_bit_0 and isinstance(transfer, SourceTransfer) and transfer.stretched:
-            raise UnsupportedOperation("AlphaBlend BlendFlags bit 0 with a stretched source")
+        # BlendFlags bit 0 sends a stretched source through the HALFTONE
+        # engine; applications write 0x80, and the other bits are ignored. A
+        # mirroring transform, like a rotating one, samples the source onto
+        # the device pixels first and then blends those unstretched.
+        if isinstance(transfer, SourceTransfer) and transfer.stretched:
+            extents = (a["width"], a["height"], a["src_width"], a["src_height"])
+            mirrored = transfer.horizontal.mirrored or transfer.vertical.mirrored
+            if mirrored and min(extents) >= 0 and not self.mapping.rtl:
+                horizontal, vertical = (
+                    EdgeStretchAxis(**vars(axis)) for axis in (transfer.horizontal, transfer.vertical)
+                )
+                transfer = replace(transfer, horizontal=horizontal, vertical=vertical)
+            elif flags & 1:
+                return self._prepare_halftone_blend(a, transfer, layout, alpha, constant)
         return transfer, alpha, constant
 
+    def _prepare_halftone_blend(self, a, nearest, layout, alpha, constant):
+        """Stretch a blend's colours as a HALFTONE copy with a neutral colour adjustment.
+
+        Both rectangles are ordered, so a right-to-left layout does not mirror
+        the source. Under a partial constant the source's own alpha is ignored.
+        """
+        x, y, width, height = source = tuple(a[key] for key in ("src_x", "src_y", "src_width", "src_height"))
+        inside = x >= 0 and y >= 0 and x + width <= layout.width and y + height <= layout.height
+        if min(a["width"], a["height"], width, height) < 0 or not inside:
+            return NATIVE_FAILURE
+        per_pixel = alpha is not None and constant == 255
+        bitmap = a["source"]
+        if per_pixel:
+            bitmap = encode_dib24(unpremultiplied(layout.decode(), alpha))
+        across, down = nearest.horizontal, nearest.vertical
+        device = Mapping(mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), surface_width=self.surface.width)
+        destination = (across.destination, down.destination, across.length, down.length)
+        transfer = replace(
+            self._transfer_preparation(), mapping=device, stretch_mode=HALFTONE, color_adjustment=ColorAdjustment()
+        ).prepare_dib(
+            "dib_stretch_blt",
+            dict(zip(("x", "y", "width", "height"), destination, strict=True))
+            | dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True))
+            | {"source": bitmap, "rop": SRCCOPY},
+        )
+        if not isinstance(transfer, SourceTransfer):
+            return transfer, None, None
+        if not per_pixel:
+            return HalftoneBlend(transfer, constant_blend(constant))
+        blend = alpha_blend(transfer, alpha, layout.width, source, destination, self._state.clip, self.surface)
+        return blend or (TransferAction.NOOP, None, None)
+
     def _apply_alpha_blend(self, call, prepared, result):
+        if isinstance(prepared, HalftoneBlend):
+            transfer = prepared.transfer
+            self._painter().source_blt(
+                transfer.bitmap,
+                transfer.horizontal,
+                transfer.vertical,
+                SRCCOPY,
+                pad_bounds=transfer.pad_bounds,
+                mode=HALFTONE,
+                blend=prepared.blend,
+            )
+            return
         transfer, alpha, constant = prepared
         if isinstance(transfer, ParallelogramTransfer):
             self._apply_plg_blt(call, transfer, result)

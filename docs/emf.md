@@ -439,7 +439,7 @@ the codec and reference columns against the code and fixtures.
 | `COLORCORRECTPALETTE` | typed | full | yes | No effect on a bitmap DC. |
 | `SETICMPROFILEA` | typed | full | yes | No effect on a bitmap DC. |
 | `SETICMPROFILEW` | typed | full | yes | No effect on a bitmap DC. |
-| `ALPHABLEND` | typed | partial | yes | Constant and per-pixel alpha with nearest sampling, using GDI's blend arithmetic: an opaque sample under a partial constant mixes with one rounding, and the per-pixel sum carries between packed channels. BlendFlags bits other than bit 0 (applications write `0x80`) are ignored. Bit 0 leaves unscaled blends unchanged; a stretched blend with bit 0 is reported as an omission. |
+| `ALPHABLEND` | typed | full | yes | Constant and per-pixel alpha with nearest sampling, using GDI's blend arithmetic: an opaque sample under a partial constant mixes with one rounding, and the per-pixel sum carries between packed channels. BlendFlags bits other than bit 0 (applications write `0x80`) are ignored. Bit 0 sends a stretched source through the HALFTONE engine; see [AlphaBlend with bit 0](#alphablend-with-bit-0). |
 | `SETLAYOUT` | typed | full | yes | Mirrors the playback transform about the reference device width; the DC layout is unchanged. |
 | `TRANSPARENTBLT` | typed | full | yes | Stretches without combining samples, skipping the key colour. |
 | `GRADIENTFILL` | typed | full | yes | Rectangle records reserve twelve bytes per mesh; without it native playback stops. |
@@ -723,6 +723,53 @@ stretch's centre-phase step, and:
 
 The source's storage orientation does not matter.
 
+## AlphaBlend with bit 0
+
+Bit 0 of BlendFlags, documented as reserved, makes GDI blend a stretched
+source through its HALFTONE engine
+([`halftone_alpha.py`](../src/pillow_wmf/halftone_alpha.py)). Unstretched
+blends are unchanged, and so are those under a mirroring or rotating
+transform. The DC's stretch mode and colour adjustment never apply.
+
+A mirroring transform, with or without bit 0, samples the source onto the
+device pixels first: pixel `i` of `length` reads source pixel
+`floor(i * source / length)` on both axes, counted from the far side on a
+mirrored one. Other blends sample at pixel centres.
+
+Colours stretch as in a neutral `HALFTONE` copy: replicated, filtered or
+reduced by the same rules. A blend that stretches draws nothing when its
+source rectangle leaves the bitmap or an extent is negative.
+
+- A constant below 255 ignores per-pixel alpha. With `k = (65280 * constant +
+  127) // 255`, a channel is the sum of `(source * k + 127) // 255` and
+  `(destination * (65280 - k) + 127) // 255`, shifted right by 8.
+- A constant of 255 without per-pixel alpha is a plain copy.
+- With per-pixel alpha, each source pixel is first divided by its alpha
+  `a`: a channel becomes `(channel * r + 2^23) >> 24` in wrapping 32-bit
+  arithmetic, where `r` is 255 * 2^24 / a rounded up. A transparent pixel
+  becomes black. The stretched colour then mixes with the destination by
+  `d + (((s - d) * 257 * a + 2^15) >> 16)`.
+
+Alpha itself is never filtered. Enlarged axes replicate it and reduced ones
+average it: along a row, each sample of a run is averaged with the result so
+far, rounding up. Reduced rows average likewise only while columns are
+reduced too, and otherwise keep the run's last row. When only columns are
+reduced, each source row read is averaged with the output row before it,
+starting from zero.
+
+A clip moves alpha against the colours of a filtered blend. The colour filter
+starts reading before the first visible output's source pixel, and alpha is
+read from that same start as if it were the first visible one:
+
+- the fast enlargement filter starts up to two pixels early, and its first
+  column of alpha lasts a whole run however much of it is clipped;
+- the general enlargement filter starts one pixel before the first it weighs;
+- reduction starts with the pixels of the output before the first.
+
+The first visible output is the low corner of the clip's extent within the
+destination, or of the whole clip's extent cut to the destination when more
+than nine of its rectangles meet the destination.
+
 ## Right-to-left layout
 
 Playback never sets the DC's layout. A `SETLAYOUT` with `LAYOUT_RTL`
@@ -940,8 +987,5 @@ source pixel. A mask bit of 1 copies the source pixel.
 - EMF+ (GDI+) drawing, which native GDI playback does not draw either.
 - Synthetic bold italic above 50 pixels per em under an identity transform
   differs from native along slanted edges.
-- `AlphaBlend` with bit 0 of BlendFlags set and a stretched source: native
-  results then differ from nearest-sample blending by one level in some
-  channels. Such blends are omissions.
 - EMF `SetDIBitsToDevice` with a zero-height DIB draws whatever native
   playback's uninitialised conversion buffer holds; the player draws nothing.

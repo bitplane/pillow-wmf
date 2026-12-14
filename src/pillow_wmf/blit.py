@@ -80,8 +80,9 @@ class StretchAxis:
             # HALFTONE's replication path builds the inverse enlargement's
             # run lengths and keeps the final source scan in each run. It is
             # not COLORONCOLOR's centre sample (e.g. 7 -> 5 keeps 0,2,3,5,6).
-            last = (2 * (index + 1) * self.source_length - self.length - 1) // (2 * self.length)
-            first = 0 if index == 0 else (2 * index * self.source_length - self.length - 1) // (2 * self.length) + 1
+            # A scan on an exact tie belongs to the earlier run (9 -> 6 keeps 1,2,4,5,7,8).
+            last = (2 * (index + 1) * self.source_length - self.length) // (2 * self.length)
+            first = (2 * index * self.source_length + self.length) // (2 * self.length)
             # Keep the last available scan of a partially clipped run.
             last = min(last, self.limit - self.source - 1)
             if last < first:
@@ -96,3 +97,15 @@ class StretchAxis:
             low, high = max(0, self.source), min(self.limit, self.source + self.source_length)
             return (low + high - 1 - value for value in values if low <= value < high)
         return values
+
+
+class EdgeStretchAxis(StretchAxis):
+    """A stretch sampled at each device pixel's leading edge, as a mirrored blend is."""
+
+    def samples(self, coordinate, mode):
+        index = coordinate - self.destination
+        if not 0 <= index < self.length:
+            return ()
+        offset = index * self.source_length // self.length
+        value = self.source + (self.source_length - 1 - offset if self.mirrored else offset)
+        return (value,) if 0 <= value < self.limit else ()
