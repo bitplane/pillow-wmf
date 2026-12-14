@@ -66,6 +66,7 @@ def all_cases():
     yield from runpy.run_path(str(Path(__file__).with_name("bitmap16_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("palette_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("dib_format_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("dib_malformed_cases.py")))["cases"]()
     yield from halftone_cases()
     yield from dib_stretch_cases()
     yield from dib_transfer_cases()

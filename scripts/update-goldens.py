@@ -35,8 +35,10 @@ def main(argv=None) -> int:
     fonts = sorted((ROOT / "test/fonts").glob("*.ttf")) + [ROOT / "test/fonts/raster.fon"]
     with private_fonts(fonts):
         for fixture, png, size in missing:
-            render = render_emf if fixture.suffix.lower() == ".emf" else render_wmf
-            image = render(fixture.read_bytes(), *size)
+            if fixture.suffix.lower() == ".emf":
+                image = render_emf(fixture.read_bytes(), *size)
+            else:
+                image = render_wmf(fixture.read_bytes(), *size, require_success=False)
             png.parent.mkdir(parents=True, exist_ok=True)
             image.save(png, format="PNG")
             print(f"rendered: {png}")

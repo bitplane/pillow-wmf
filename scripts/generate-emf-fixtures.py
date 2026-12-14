@@ -342,6 +342,8 @@ def cases():
             yield f"emf-{content}-{scale}", drawing.metafile()
     yield from page_cases()
     yield from runpy.run_path(str(Path(__file__).with_name("emf_feature_fixtures.py")))["cases"](Drawing)
+    yield from runpy.run_path(str(Path(__file__).with_name("dib_malformed_cases.py")))["emf_cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("alpha_flag_cases.py")))["emf_cases"]()
 
 
 def main(argv=None):

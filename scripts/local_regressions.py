@@ -247,6 +247,13 @@ dib-stretch-ratios-dib-0-3
 dib-stretch-signs-blt-1-96
 dib-brush-state-restore
 dib-brush-live-colors-3-2
+dib-malformed-stretch_dib
+dib-malformed-dib_stretch_blt
+dib-malformed-dib_stretch_blt-srcinvert
+dib-malformed-dib_bit_blt
+dib-malformed-set_dib_to_device
+dib-malformed-stretch_dib-halftone
+dib-malformed-brush
 """
 
 # Classification boundaries and scan history need whole-image native oracles.

@@ -123,7 +123,7 @@ def leading_comment_data(source: bytes) -> bytes:
     return b"".join(pieces)
 
 
-def render_wmf(source: bytes, width: int, height: int) -> Image.Image:
+def render_wmf(source: bytes, width: int, height: int, *, require_success: bool = True) -> Image.Image:
     """Render WMF bytes as SetWinMetaFileBits chooses the picture.
 
     When SetWinMetaFileBits returns exactly the EMF embedded in the leading
@@ -131,6 +131,8 @@ def render_wmf(source: bytes, width: int, height: int) -> Image.Image:
     ``render_emf`` does. Otherwise PlayMetaFile plays the records, which may
     change the initial 1:1 mapping. The optional 22-byte placeable wrapper is
     not passed to GDI; its suggested bounds do not override the DC profile.
+    Probes use ``require_success`` to report a failed PlayMetaFile; reference
+    images keep whatever playback drew, as ``render_emf`` does.
     """
     if source.startswith(bytes.fromhex("d7cdc69a")):
         if len(source) < 22:
@@ -149,7 +151,9 @@ def render_wmf(source: bytes, width: int, height: int) -> Image.Image:
         source_buffer = ctypes.create_string_buffer(source)
         metafile = check(set_bits(len(source), source_buffer), "SetMetaFileBitsEx")
         try:
-            check(play(dc, metafile), "PlayMetaFile")
+            played = play(dc, metafile)
+            if require_success:
+                check(played, "PlayMetaFile")
             check(flush(), "GdiFlush")
             pixels = ctypes.string_at(bits, width * height * 4)
             return Image.frombytes("RGB", (width, height), pixels, "raw", "BGRX")

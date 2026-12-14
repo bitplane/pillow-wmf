@@ -107,7 +107,9 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             assert format == "PNG"
             path.write_bytes(b"new-reference")
 
-    def render(source, width, height):
+    def render(source, width, height, *, require_success):
+        # References keep whatever native playback drew, even after a failed record.
+        assert not require_success
         assert [path.name for path in installed] == [
             "arabic.ttf",
             "cp932.ttf",
