@@ -8,10 +8,14 @@ to 32 bits, so that a large outline lies up to a few sixteenths of a pixel
 from its exact place, and an em of 32768 pixels or more overflows.
 """
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from fractions import Fraction
 from math import isqrt
 
 DPI = 96
+# The 16.16 share of y that a simulated italic shears x by.
+OBLIQUE = 0x5700
 
 
 def _wrapped(value):
@@ -30,7 +34,7 @@ def _divide(dividend, divisor):
 
 def _fix_mul(a, b):
     product = a * b
-    return _saturated((product + 0x8000 - (product < 0)) >> 16)
+    return _saturated((product + 0x8000 - (product < 0)) // 65536)
 
 
 def _fix_div(a, b):
@@ -73,11 +77,41 @@ def _axis(scale, units_per_em):
     return lambda value: _divide(value * numerator, denominator)
 
 
-def device_mapper(matrix, units_per_em, *, oblique=0):
-    """A map from notional points, y up, to 26.6 device ones, y down; None for a matrix the driver cannot scale by.
+@dataclass(frozen=True)
+class Scaler:
+    """The two steps from notional points to 26.6 device ones, between which an outline is emboldened."""
 
-    ``matrix`` is as for ``text_transform.TransformedFont``; ``oblique`` is
-    the 16.16 shear of a simulated italic.
+    across: Callable
+    up: Callable
+    turn: tuple[int, int, int, int]
+    # The pixels per em that choose dropout control: those of the y axis's larger component.
+    pixels_per_em: int
+
+    def scale(self, u, v):
+        """A notional point, y up, along each axis by itself."""
+        return self.across(u), self.up(v)
+
+    def place(self, x, y):
+        """A scaled point through what is left of the matrix, y down."""
+        xx, xy, yx, yy = self.turn
+        return _saturated(_fix_mul(xx, x) + _fix_mul(yx, y)), -_saturated(_fix_mul(xy, x) + _fix_mul(yy, y))
+
+    def __call__(self, u, v):
+        return self.place(self.across(u), self.up(v))
+
+
+def _reduced(value):
+    """An entry in pixels per em, less about a fiftieth of its whole pixels, in whole pixels."""
+    pixels = (abs(value) >> 16) * 0x51E & 0xFFFF0000
+    return value + pixels if value < 0 else value - pixels
+
+
+def scaler(matrix, units_per_em, *, oblique=False, embolden=False) -> Scaler | None:
+    """How the driver scales through a notional-to-device matrix; None where it cannot.
+
+    ``matrix`` is as for ``text_transform.TransformedFont``. ``oblique``
+    shears for a simulated italic, and ``embolden`` makes room for simulated
+    bold above 50 pixels per em.
     """
     a, b, c, d = matrix
     xx, xy, yx, yy = fix(a), -fix(c), fix(b), -fix(d)
@@ -104,19 +138,18 @@ def device_mapper(matrix, units_per_em, *, oblique=0):
                 per_em = _divide((upem << 16) * 72, DPI * whole)
             rest = [_fix_mul(value, _wrapped(per_em)) for value in (xx, xy, yx, yy)]
     if oblique:
-        rest[2] += _fix_mul(rest[0], oblique)
-        rest[3] += _fix_mul(rest[1], oblique)
+        rest[2] += _fix_mul(rest[0], OBLIQUE)
+        rest[3] += _fix_mul(rest[1], OBLIQUE)
     em = _wrapped(_divide(points * DPI, 72))
     rest = [_fix_mul(value, em) for value in rest]
+    if embolden and em + 0x8000 >> 16 > 50:
+        rest = [_reduced(value) for value in rest]
     scale_x, scale_y = max(map(abs, rest[:2])), max(map(abs, rest[2:]))
     if not scale_x or not scale_y:
         return None
-    across, up = _axis(scale_x, upem), _axis(scale_y, upem)
-    xx, xy = (_fix_div(value, scale_x) for value in rest[:2])
-    yx, yy = (_fix_div(value, scale_y) for value in rest[2:])
-
-    def mapped(u, v):
-        x, y = across(u), up(v)
-        return _saturated(_fix_mul(xx, x) + _fix_mul(yx, y)), -_saturated(_fix_mul(xy, x) + _fix_mul(yy, y))
-
-    return mapped
+    return Scaler(
+        _axis(scale_x, upem),
+        _axis(scale_y, upem),
+        (*(_fix_div(value, scale_x) for value in rest[:2]), *(_fix_div(value, scale_y) for value in rest[2:])),
+        scale_y + 0x8000 >> 16,
+    )

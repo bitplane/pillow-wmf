@@ -196,17 +196,16 @@ Text records play through the font collection's faces:
 - A GM_COMPATIBLE record plays with GM_COMPATIBLE text rules and its font
   transform scales, which size the font in place of the page scale.
 - Under rotating or shearing transforms glyphs are scan-converted from the
-  outline through the full notional-to-device matrix by the TrueType rules
-  (each axis scaled by its column's larger component in 16.16 per unit, then
-  the remaining matrix, the driver's 16.16 matrix divided by those scales;
-  a scale-only matrix holds its x scale in 16.16 unless it is uniform and
-  unmirrored). At 32 pixels per em and below, dropout control fills the
-  pixel to the left or below, or the other neighbour when that falls outside
-  the glyph bitmap (the pixels whose centres lie within the outline's
+  outline through the full notional-to-device matrix, in the font driver's
+  fixed-point arithmetic ([`font_scaler.py`](../src/pillow_wmf/font_scaler.py)):
+  each axis scaled by its column's larger component, then the remaining
+  matrix. Where the y column's larger component, with any italic shear, is
+  32 pixels per em or less, dropout control fills the pixel to the left or
+  below, or the other neighbour when that falls outside the glyph bitmap (the pixels whose centres lie within the outline's
   extent), unless either of them is already covered. Glyph bitmaps are cut
   off at the font-wide box: the bounds below, through the matrix and rounded
-  out to pixels, without room for simulated bold. The cell spans the head table's bounds
-  widened by 1/64 em, rounded out to pixels along the ascender; opaque cells,
+  out to pixels, without room for simulated bold. The cell spans the head
+  table's bounds widened by 1/64 em, rounded out to pixels along the ascender; opaque cells,
   underline and strikeout are parallelograms along the baseline. A logical
   unit along the baseline spans `1 / |W⁻¹d|` device units, for the world
   transform `W` and the font's unit device baseline `d`. Without explicit
@@ -257,15 +256,12 @@ Text records play through the font collection's faces:
   Italic shears the outline by 0x5700/65536. Bold adds a device pixel to each
   advance (and its logical equivalent to each logical extent); under rotating
   or shearing transforms the outline is emboldened as the TrueType scaler
-  does it ([`embolden.py`](../src/pillow_wmf/embolden.py)): in the scaler's
-  first stage (each axis scaled by its column's larger component, 16.16 per
-  unit), before the remaining matrix. The strengths are 20 per mille of the
-  pixels per em along the y column, plus one pixel horizontally; a
-  one-pixel strength moves right-facing edges right. Once the vertical scale
-  gives a vertical strength, the outline is first scaled down by that many
-  pixels per em: along x by the world's vertical scale, along y by the
-  vertical scale including the italic shear, leaving the cross terms
-  whole. Horizontal monochrome text of an unhinted face takes the same
+  does it ([`embolden.py`](../src/pillow_wmf/embolden.py)): between the two
+  steps of its scaling. The strengths are 20 per mille of the pixels per em
+  along the y column, plus one pixel horizontally; a one-pixel strength moves
+  right-facing edges right. Above 50 pixels per em each entry of the matrix
+  first loses a fiftieth of its whole pixels per em, in whole pixels.
+  Horizontal monochrome text of an unhinted face takes the same
   TrueType scan rules. Along the device axes (a scale or a quarter turn)
   monochrome bold spreads the finished bitmap instead of the outline, by the
   same strengths: forward along the baseline and up. An advance that rounds

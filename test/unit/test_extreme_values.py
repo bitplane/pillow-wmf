@@ -19,7 +19,7 @@ from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
 from pillow_wmf.clip import region_outlines
 from pillow_wmf.emf import Metafile, UnknownRecord, fixed
 from pillow_wmf.emf.player import Fails, _complete_dib
-from pillow_wmf.font_scaler import device_mapper
+from pillow_wmf.font_scaler import scaler
 from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.gdi_math import ArcEnd, angle_arc
 from pillow_wmf.geometry import coverage_spans
@@ -199,8 +199,8 @@ def test_glyphs_of_any_size_fill_their_outline_where_it_shows(fonts, em, transfo
 
 
 def test_the_font_driver_overflows_at_an_em_of_32768_pixels(fonts):
-    assert device_mapper((32.767, 0, 0, -32.767), 1000)(250, 200) == (524272, -419418)
-    assert device_mapper((32.768, 0, 0, -32.768), 1000) is None
+    assert scaler((32.767, 0, 0, -32.767), 1000)(250, 200) == (524272, -419418)
+    assert scaler((32.768, 0, 0, -32.768), 1000) is None
     # The font is realized, so its background shows.
     dc = draw_text(fonts, -40_000, at=(8 - 10_000, 8 + 8000), opaque=(3, 3, 13, 13))
     assert ink(dc) == {(x, y) for x in range(3, 13) for y in range(3, 13)}
