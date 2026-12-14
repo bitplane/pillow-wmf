@@ -433,7 +433,8 @@ slightly less than 7. Signs and the order of operations therefore matter, and
 a caller that builds a `Matrix` must use the functions of `single` as well.
 
 The placement of a file follows the same rule. A frame of 127 pixels on a
-bitmap of 128 has the scale 1 - 2^-23 and an offset of 2^-17, not an identity.
+bitmap of 128 has the scale 1 - 2^-23 and an offset just below 2^-17, not an
+identity. That it is below shows: adding it and taking it off again loses more.
 
 ### Fills
 
@@ -613,7 +614,9 @@ origin and size are those of the EMF header's frame in pixels of the header's
 device, with one pixel added to the width and the height. One pixel is then
 taken off the width and height of both rectangles. A frame that is *f* pixels
 wide thus has the scale (*width* - 1) / *f* on a bitmap of *width* pixels, and
-its left edge is at 0. `PlayEnhMetaFile` fits the frame in another way, so GDI
+its left edge is at 0. GDI+ computes this transform from three corners of the
+rectangles, with the sizes of both axes in every product. The rounding of one
+axis therefore depends on the other. `PlayEnhMetaFile` fits the frame in another way, so GDI
 and GDI+ place the same file differently.
 
 GDI records get the same scale: GDI+ gives GDI the bitmap less one row and

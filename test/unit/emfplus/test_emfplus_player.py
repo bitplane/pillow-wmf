@@ -27,6 +27,7 @@ from pillow_wmf.emfplus.drawing import DrawLines, FillEllipse, FillRects
 from pillow_wmf.emfplus.graphics import UNTOUCHED
 from pillow_wmf.emfplus.paths import CustomLineCap, Path
 from pillow_wmf.emfplus.pens import Pen
+from pillow_wmf.emfplus.placement import emf_plus_transform
 from pillow_wmf.emfplus.system import Header, MultiFormatStart, Object
 from pillow_wmf.emfplus.validation import DEFAULT_OBJECT, NO_OBJECT
 from pillow_wmf.mapping import ReferenceDevice
@@ -460,3 +461,22 @@ def test_painting_the_picture_again_and_again_is_limited():
     graphics = Graphics(16, 16, max_painted_pixels=4 * 16 * 16)
     with pytest.raises(ResourceLimitError, match="Painted pixel limit"):
         play(finish(writer), graphics)
+
+
+def test_placement_comes_from_three_corners():
+    def matrix(frame, rect=(0, 0, 128, 128)):
+        picture = emf.Metafile.build(
+            (), bounds=(0, 0, 9, 9), frame=frame, device=ReferenceDevice((1280, 1024), (320, 256))
+        )
+        return emf_plus_transform(picture.header, rect)
+
+    unit = matrix((0, 0, 3175, 3175))
+    assert (unit.m11, unit.m12, unit.m21, unit.m22) == (1 - 2.0**-23, 0, 0, 1 - 2.0**-23)
+    assert unit.dx == unit.dy == 2.0**-17 - 2.0**-41
+    # The other axis takes part in the rounding.
+    assert matrix((0, 0, 3175, 1250)).m11 == 1 - 3 * 2.0**-24
+    placed = matrix((200, -100, 2575, 2275), (10, 20, 138, 148))
+    (left, top), (right, bottom) = placed.transform(((8.0, -4.0), (103.0, 91.0)))
+    assert (left, top, right, bottom) == pytest.approx((10, 20, 137, 147), abs=1e-4)
+    # A picture one pixel wide keeps its whole size.
+    assert matrix((0, 0, 3175, 3175), (0, 0, 1, 128)).m11 == pytest.approx(1 / 128)
