@@ -3,7 +3,8 @@
 ``fixed``, ``drawing`` and ``system`` hold the record classes, ``brushes``,
 ``pens``, ``paths``, ``regions``, ``images`` and ``objects`` the object
 classes, ``effects`` the image effects, ``encodings`` the encoded points and
-path types, and ``validation`` what GDI+ accepts.
+path types, and ``validation`` what GDI+ accepts. ``Writer`` builds whole
+files.
 """
 
 from ..binary import FormatError, Limits, ResourceLimitError
@@ -27,6 +28,7 @@ from .encodings import ClipRects, PathTypes, PointEncoding, Points
 from .objects import OBJECT_CLASSES, GraphicsObject, UnknownObject, decode_object, interpret_object
 from .records import RECORD_CLASSES, Record, UnknownRecord, decode_record, interpret_record, record_type
 from .stream import ObjectAssembler, Payload, assemble, payloads
+from .writer import Writer
 
 __all__ = [
     "OBJECT_CLASSES",
@@ -46,6 +48,7 @@ __all__ = [
     "ResourceLimitError",
     "UnknownObject",
     "UnknownRecord",
+    "Writer",
     "assemble",
     "brushes",
     "constants",
