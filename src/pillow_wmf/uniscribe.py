@@ -21,6 +21,9 @@ its natural widths, though the run still advances by the explicit total.
 
 from dataclasses import dataclass
 
+from .geometry import charge_geometry_points
+from .limits import KASHIDA_WORK
+
 BLANK, CHARACTER = 1, 2
 NORMAL, KASHIDA, ALEF, HA, RA, BA, BARA, SEEN, SEEN_M = 7, 8, 9, 10, 11, 12, 13, 14, 15
 # How poorly a kashida sits beside a glyph of each class; 8 is never.
@@ -240,10 +243,9 @@ def justify(item, extra):
             result[index] += step
             extra -= step
             rest -= rest > 0
-        while extra > 0:
-            for index in spaces[:extra]:
-                result[index] += 1
-            extra -= len(spaces)
+        share, rest = divmod(max(0, extra), len(spaces))
+        for place, index in enumerate(spaces):
+            result[index] += share + (place < rest)
         return result
     if extra < kashida:
         # Too little for a kashida: every glyph widens, from the last.
@@ -285,6 +287,7 @@ def insert_kashidas(item, blank):
     spans = [after - before for before, after in zip(item.advances, item.justified, strict=True)]
     widened = [span for span, glyph in zip(spans, item.glyphs, strict=True) if span > 0 and glyph != blank]
     limit = len(item.glyphs) + len(widened) + sum(widened) // width
+    charge_geometry_points(KASHIDA_WORK * (limit - len(item.glyphs)))
     placed = []
     for index, (glyph, span) in enumerate(zip(item.glyphs, spans, strict=True)):
         if len(placed) >= limit:

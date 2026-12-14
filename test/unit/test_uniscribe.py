@@ -4,6 +4,8 @@ from dataclasses import replace
 
 import pytest
 
+from pillow_wmf.binary import ResourceLimitError
+from pillow_wmf.geometry import GeometryBudget
 from pillow_wmf.uniscribe import (
     ALEF,
     BA,
@@ -133,6 +135,16 @@ def test_kashidas_fill_from_the_left():
     run.justified = [10, 23]
     assert insert_kashidas(run, 2)[:2] == ([1, 2], [10, 23])
     assert insert_kashidas(replace(run, kashida=Kashida()), 32)[:2] == ([1, 2], [10, 23])
+
+
+def test_enormous_justification_is_bounded():
+    run = item([10, 10], [ALEF, 0])
+    run.justified = [10, 2**31]
+    with pytest.raises(ResourceLimitError), GeometryBudget(1000).activate():
+        insert_kashidas(run, 32)
+    # Spaces share what is left over, the last taking the odd unit.
+    spaced = item([10, 5, 5, 10], [0, BLANK, BLANK, 0])
+    assert justify(spaced, 2**31 + 1) == [10, 2**30 + 5, 2**30 + 6, 10]
 
 
 def test_glyph_output():

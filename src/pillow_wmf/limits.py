@@ -38,6 +38,8 @@ SAMPLED_PIXEL_WORK = 64
 DEFAULT_MAX_PAINTED_PIXELS = 1 << 28
 SOLID_RUN = 64
 FILTERED_PAINT = 8
+# Geometry points that each kashida filling a justified Arabic run counts as.
+KASHIDA_WORK = 16
 # A region's outline is traced over the grid its edges form.
 MAX_OUTLINE_CELLS = 1 << 20
 # A clip built from a polygon is kept this many pixels beyond the surface, for
