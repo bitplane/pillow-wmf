@@ -79,10 +79,6 @@ def fill(figures: Iterable[Polygon], winding: bool, clip: Clip) -> Iterator[Span
     return coverage_spans(tuple(figures), *clip, fill_mode=WINDING if winding else ALTERNATE)
 
 
-def fill_outline(outline: Outline, matrix: Matrix, clip: Clip) -> Iterator[Span]:
-    return fill([vertices for vertices, _ in polygons(outline, matrix, clip)], outline.winding, clip)
-
-
 class Rows:
     """Spans that were ordered and without overlaps, to look up by row."""
 

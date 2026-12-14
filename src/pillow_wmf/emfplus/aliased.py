@@ -1,10 +1,13 @@
-"""Aliased fills and strokes of the EMF+ shape records, as GDI+ draws them on a bitmap.
+"""Fills and strokes of the EMF+ shape records, as GDI+ draws them on a bitmap.
 
 ``fill`` and ``stroke`` take one drawing record and return the pixels that it
 covers, as spans in painting order. The caller chooses the objects that the
 record names, clips the spans to its region and paints them. Nothing here
 depends on a colour except whether a pen is an opaque solid one, because GDI+
 then draws thin lines in another way.
+
+That is without anti-aliasing. A stage with a ``grid`` has it: the spans then
+tell how much of their pixels is covered, as a fourth item.
 
 Spans of one record overlap only where GDI+ paints twice, as for overlapping
 rectangles, so a translucent colour blends once for each span. All geometry
@@ -16,18 +19,20 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 
 from ..gdi import UnsupportedOperation
-from ..geometry import bounded_geometry
+from ..geometry import Polygon, bounded_geometry, charge_geometry_points
 from ..numeric import float32
 from . import drawing, fixed, hairline, outline
 from .anchors import anchored
+from .antialias import Coverage, Grid, coverage
 from .dashes import dashed
 from .outline import Outline, beziers, bounds, polyline, rectangle, spline, transformed_box
 from .paths import Path
 from .pens import Pen
 from .penstyle import PenStyle
+from .pixel_outlines import pixel_outlines
 from .records import Record
-from .scan import Clip, Rows, Span, ceiling, fill_outline, flattened, union
-from .scan import fill as fill_polygons
+from .scan import Clip, Rows, Span, ceiling, flattened, polygons, union
+from .scan import fill as whole_pixels
 from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, device_length, f32, floor_int, sub
 from .widening import widen
 
@@ -35,6 +40,8 @@ DISPLAY_DPI = 96.0  # Of the reference. Files for a much finer device get smalle
 LIMIT = 2.0**30  # GDI+ draws nothing that reaches further, in pixels.
 # What GDI+ adds to the bounds of drawn rectangles.
 RECTANGLE_MARGIN = float32(1.001)
+
+type Drawn = Span | Coverage
 
 
 @dataclass(frozen=True)
@@ -50,12 +57,15 @@ class Stage:
     whether a box of pixels is wholly inside it. GDI+ finds that only for a
     box within one span of one band of the region's rectangles. It affects
     where thin lines end.
+
+    ``grid`` turns anti-aliasing on; see ``antialias.grid_of``.
     """
 
     matrix: Matrix
     clip: Clip
     dpi: float = 96.0
     encloses: Callable[[Clip], bool] | None = None
+    grid: Grid | None = None
 
 
 FILLS = (
@@ -144,6 +154,17 @@ def _enclosed(box: RectF, stage: Stage) -> bool:
     return clip[0] <= left and clip[1] <= top and right <= clip[2] and bottom <= clip[3]
 
 
+def _fill_figures(figures: list[Polygon], winding: bool, stage: Stage) -> Iterator[Drawn]:
+    if stage.grid is None:
+        return whole_pixels(figures, winding, stage.clip)
+    return coverage(figures, winding, stage.clip, stage.grid)
+
+
+def _fill_outline(outline: Outline, matrix: Matrix, stage: Stage) -> Iterator[Drawn]:
+    figures = [vertices for vertices, _ in polygons(outline, matrix, stage.clip)]
+    return _fill_figures(figures, outline.winding, stage)
+
+
 def _pixels(corners: tuple[PointF, PointF], stage: Stage) -> Iterator[Span]:
     """The pixels of an upright rectangle. GDI+ rounds its edges coarser than those of an outline."""
     (x1, y1), (x2, y2) = stage.matrix.transform(corners)
@@ -154,7 +175,7 @@ def _pixels(corners: tuple[PointF, PointF], stage: Stage) -> Iterator[Span]:
             yield y, start, end
 
 
-def fill_rectangles(rects: Iterable[RectF], stage: Stage) -> Iterator[Span]:
+def fill_rectangles(rects: Iterable[RectF], stage: Stage) -> Iterator[Drawn]:
     boxes = [(x, y, width, height) for x, y, width, height in rects if x <= add(x, width) and y <= add(y, height)]
     if not boxes:
         return
@@ -165,7 +186,7 @@ def fill_rectangles(rects: Iterable[RectF], stage: Stage) -> Iterator[Span]:
         max(add(y, height) for _, y, _, height in boxes),
         stage.matrix,
     )
-    if stage.matrix.simple:
+    if stage.matrix.simple and stage.grid is None:
         if _within(area):
             for x, y, width, height in boxes:
                 if width > 0 and height > 0:
@@ -173,7 +194,7 @@ def fill_rectangles(rects: Iterable[RectF], stage: Stage) -> Iterator[Span]:
     elif _visible(area, stage):
         for box in boxes:
             if box[2] > EPSILON and box[3] > EPSILON:
-                yield from fill_outline(rectangle(box), stage.matrix, stage.clip)
+                yield from _fill_outline(rectangle(box), stage.matrix, stage)
 
 
 def _upright(points: tuple[PointF, ...], matrix: Matrix) -> bool:
@@ -190,16 +211,17 @@ def _upright(points: tuple[PointF, ...], matrix: Matrix) -> bool:
     return a[0] == b[0] and c[0] == d[0] and a[1] == d[1] and b[1] == c[1]
 
 
-def fill_shape(figures: Outline, stage: Stage) -> Iterator[Span]:
+def fill_shape(figures: Outline, stage: Stage) -> Iterator[Drawn]:
     points, matrix = figures.points, stage.matrix
     if len(points) < 3:
         return iter(())
-    if matrix.simple and not figures.curved and _upright(points, matrix) and len(list(figures.figures())) == 1:
+    upright = stage.grid is None and matrix.simple and not figures.curved and _upright(points, matrix)
+    if upright and len(list(figures.figures())) == 1:
         return fill_rectangles((bounds(points, IDENTITY),), stage)
     if not _visible(bounds(points, matrix), stage):
         return iter(())
     with bounded_geometry():
-        return fill_outline(figures, matrix, stage.clip)
+        return _fill_outline(figures, matrix, stage)
 
 
 def _grown(box: RectF, by: float) -> RectF:
@@ -247,11 +269,28 @@ def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = Fal
     return anchors.transformed(matrix)
 
 
-def _wide(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Span]:
-    if not pen.inset:
-        area = _widened(figures, pen, stage)
-        return () if area is None else fill_outline(area, IDENTITY, stage.clip)
-    # An inset pen draws the inner half of twice its width, but only along closed figures.
+def _inner_pixels(figures: Outline, area: Outline, stage: Stage) -> list[Polygon]:
+    """The pixels of a wide stroke inside its figures, as an outline to anti-alias, in sixteenths.
+
+    It depends on all pixels of the stroke, also on those outside the clip, which
+    therefore count as generated geometry.
+    """
+    matrix, clip = stage.matrix, stage.clip
+    inside = [vertices for vertices, _ in polygons(figures, matrix)]
+    stroked = [vertices for vertices, _ in polygons(area, IDENTITY)]
+    if not inside or not stroked:
+        return []
+    xs, ys = zip(*(point for vertices in inside for point in vertices), strict=True)
+    box = min(xs) >> 4, min(ys) >> 4, (max(xs) >> 4) + 1, (max(ys) >> 4) + 1
+    visible = max(min(box[3], clip[3]) - max(box[1], clip[1]), 0)
+    charge_geometry_points(8 * (box[3] - box[1] - visible))  # About what a row takes.
+    rows = Rows(whole_pixels(inside, figures.winding, box))
+    outlines = pixel_outlines(rows.intersection(whole_pixels(stroked, area.winding, box)))
+    return [[(16 * x, 16 * y) for x, y in outline] for outline in outlines]
+
+
+def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
+    """An inset pen draws the inner half of twice its width, but only along closed figures."""
     centered = replace(pen, inset=False, centered=True)
     doubled = replace(centered, width=f32(pen.width * 2))
     inside = None
@@ -260,21 +299,35 @@ def _wide(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Span]:
         area = _widened(figures.figure(part), doubled if part.closed else centered, stage, inset=part.closed)
         if area is None:
             return ()
-        spans = fill_outline(area, IDENTITY, stage.clip)
+        if stage.grid is not None:
+            if part.closed:
+                parts += _inner_pixels(figures, area, stage)
+            else:
+                parts += [vertices for vertices, _ in polygons(area, IDENTITY, stage.clip)]
+            continue
+        spans = _fill_outline(area, IDENTITY, stage)
         if part.closed:
-            inside = inside or Rows(fill_outline(figures, stage.matrix, stage.clip))
+            inside = inside or Rows(_fill_outline(figures, stage.matrix, stage))
             spans = inside.intersection(spans)
         parts.append(spans)
-    return union(parts)
+    return union(parts) if stage.grid is None else _fill_figures(parts, True, stage)
 
 
-def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF, *, opaque: bool) -> Iterable[Span]:
+def _wide(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
+    if pen.inset:
+        return _inset(figures, pen, stage)
+    area = _widened(figures, pen, stage)
+    return () if area is None else _fill_outline(area, IDENTITY, stage)
+
+
+def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF, *, opaque: bool) -> Iterable[Drawn]:
     """The spans of one figure. ``box`` is the bounds that GDI+ has found for the whole record."""
     matrix, clip = stage.matrix, stage.clip
+    walked = opaque and stage.grid is None
     if not (pen.plain_caps and pen.hairline(matrix, stage.dpi)):
         return _wide(figures, pen, stage)
     if pen.dashed:
-        if not opaque:
+        if not walked:
             return _wide(figures, pen, stage)
         # Cut in the coordinates of the path, where a dash unit is at least one.
         dashes = dashed(flattened(figures, IDENTITY), pen, IDENTITY, stage.dpi, caps=False)
@@ -282,12 +335,12 @@ def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF, *, opaque
             return ()
         cut = not _enclosed(bounds(figures.points, matrix), stage)
         return hairline.lines(dashes, matrix, clip, cut=cut, joined=False)
-    if opaque and not figures.curved:
+    if walked and not figures.curved:
         return hairline.lines(figures, matrix, clip, cut=not _enclosed(box, stage))
-    return fill_polygons(hairline.outlines(figures, matrix, clip), True, clip)
+    return _fill_figures(hairline.outlines(figures, matrix, clip), True, stage)
 
 
-def stroke_shape(figures: Outline, pen: PenStyle, stage: Stage, *, opaque: bool) -> Iterator[Span]:
+def stroke_shape(figures: Outline, pen: PenStyle, stage: Stage, *, opaque: bool) -> Iterator[Drawn]:
     """Stroke an outline with a pen whose brush is one solid, ``opaque`` colour or anything else."""
     count = len(figures.points)
     box = _grown(bounds(figures.points, stage.matrix), pen.reach(stage.matrix, stage.dpi, count))
@@ -297,7 +350,7 @@ def stroke_shape(figures: Outline, pen: PenStyle, stage: Stage, *, opaque: bool)
         return iter(_stroke(figures, pen, stage, box, opaque=opaque))
 
 
-def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage, *, opaque: bool) -> Iterator[Span]:
+def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage, *, opaque: bool) -> Iterator[Drawn]:
     rects = tuple(rects)
     if not rects:
         return
@@ -320,7 +373,7 @@ def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage, *, op
             yield from spans
 
 
-def fill(record: Record, stage: Stage, path: Path | None = None) -> Iterator[Span]:
+def fill(record: Record, stage: Stage, path: Path | None = None) -> Iterator[Drawn]:
     """The pixels that a filling record paints with its brush. ``path`` is the object that it names."""
     match record:
         case fixed.FillPath() | fixed.StrokeFillPath():
@@ -330,11 +383,11 @@ def fill(record: Record, stage: Stage, path: Path | None = None) -> Iterator[Spa
     return fill_shape(shape(record), stage)
 
 
-def stroke(record: Record, pen: Pen, stage: Stage, *, opaque: bool, path: Path | None = None) -> Iterator[Span]:
+def stroke(record: Record, pen: Pen, stage: Stage, *, opaque: bool, path: Path | None = None) -> Iterator[Drawn]:
     """The pixels that a drawing record paints with the brush of its pen.
 
-    ``opaque`` tells whether that brush is a solid colour with an alpha of 255
-    and anti-aliasing is off. Raises ``UnsupportedOperation`` for custom caps.
+    ``opaque`` tells whether that brush is a solid colour with an alpha of 255,
+    which makes no difference with anti-aliasing. Raises ``UnsupportedOperation`` for custom caps.
     """
     style = PenStyle.of(pen)
     match record:
