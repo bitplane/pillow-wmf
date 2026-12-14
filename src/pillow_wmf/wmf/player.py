@@ -7,7 +7,7 @@ from ..constants import ETO_PDY
 from ..execution import REFERENCES
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
 from ..playback import Omission as Omission
-from ..playback import Omissions, PlaybackError, SaveLevels
+from ..playback import Omissions, PlaybackError, PlaybackLimitError, SaveLevels
 from .binary import Limits
 from .bindings import BY_KIND
 from .constants import RecordType
@@ -29,7 +29,7 @@ class Playback:
     def __init__(self, metafile: Metafile, backend: GDI, *, strict: bool = False, limits: Limits | None = None):
         self.limits = limits if limits is not None else Limits()
         if metafile.header.object_count > self.limits.max_objects or len(metafile.records) > self.limits.max_records:
-            raise PlaybackError("Playback resource limit exceeded")
+            raise PlaybackLimitError("Playback resource limit exceeded")
         self.metafile = metafile
         self.backend = backend
         self.strict = strict
@@ -54,7 +54,7 @@ class Playback:
             return True  # Required-ignore, even in strict mode.
         name, binding = BY_KIND[record.kind]
         if name == "save_dc" and self.levels.depth >= self.limits.max_saved_states:
-            raise PlaybackError(f"Record {index}: saved-state limit exceeded")
+            raise PlaybackLimitError(f"Record {index}: saved-state limit exceeded")
         if name == "restore_dc":
             level = record.saved_dc
             native_saved = self.levels.restore(level)

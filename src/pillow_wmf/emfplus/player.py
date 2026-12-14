@@ -18,7 +18,7 @@ from ..emf.file import Metafile
 from ..emf.records import ENVELOPE_SIZE
 from ..emf.records import record_type as emf_record_type
 from ..gdi import UnsupportedOperation
-from ..playback import Omission, PlaybackError
+from ..playback import Omission, PlaybackError, PlaybackLimitError
 from . import aliased, drawing, fixed, system
 from .antialias import grid_of
 from .areas import EMPTY, Area
@@ -204,7 +204,7 @@ class Player:
     def play_emf_plus(self, index: int, kind: int, record: Record) -> None:
         if isinstance(record, (fixed.Save, fixed.BeginContainer, fixed.BeginContainerNoParams)):
             if self.saved.full:
-                raise PlaybackError(f"Record {index}: saved-state limit exceeded")
+                raise PlaybackLimitError(f"Record {index}: saved-state limit exceeded")
             if isinstance(record, fixed.Save):
                 self.saved.save(record.stack_index, self.state, container=False)
             else:

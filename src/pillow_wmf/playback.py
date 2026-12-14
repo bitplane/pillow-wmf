@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
+from .binary import ResourceLimitError
 from .gdi import UnsupportedOperation
 
 
@@ -15,6 +16,10 @@ class PlaybackMode(StrEnum):
 
 class PlaybackError(ValueError):
     """A stream's handle references or backend results are invalid."""
+
+
+class PlaybackLimitError(ResourceLimitError, PlaybackError):
+    """A stream needs more records, objects or saved states than the limits allow."""
 
 
 class DrawingError(PlaybackError, RuntimeError):

@@ -78,12 +78,13 @@ def test_render_honors_increased_saved_state_limit():
 
 @pytest.mark.parametrize("limit", [0, 1, 1024])
 def test_render_rejects_save_beyond_configured_limit(limit):
-    from pillow_wmf import PlaybackError
+    from pillow_wmf import PlaybackError, PlaybackLimitError
 
+    assert issubclass(PlaybackLimitError, PlaybackError) and issubclass(PlaybackLimitError, ResourceLimitError)
     source = Recorder(max_saved_states=limit + 1)
     for _ in range(limit + 1):
         source.save_dc()
-    with pytest.raises(PlaybackError, match="saved-state limit"):
+    with pytest.raises(PlaybackLimitError, match="saved-state limit"):
         render(source.to_bytes(), (1, 1), limits=Limits(max_saved_states=limit))
 
 
