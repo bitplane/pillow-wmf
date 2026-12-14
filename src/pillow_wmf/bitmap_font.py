@@ -75,14 +75,18 @@ charset. GDI realizes it as follows:
   whose halves round up at four sevenths but down at two thirds and four
   fifths. A run read right to left in one part takes the same advances.
 
-Byte codes are glyph codes: text reaches them through the font's charset
-code page, glyph indices name them directly, and codes outside the font draw
-its default character. Control characters are drawn with a system fallback
+Byte codes are glyph codes: text reaches them through the code page of the
+font's charset, glyph indices name them directly, and codes outside the font
+draw its default character. A font of an OEM or undefined charset decodes
+text and codes alike through the ANSI code page, so bytes name its glyphs
+whatever they mean there. GDI's mapper takes such a face for its own charset
+or DEFAULT_CHARSET only, and the face's charset decodes the text. A font of
+an East Asian charset draws its single-byte characters, and its default
+character for the others; it loads a second face whose name starts with @. Control characters are drawn with a system fallback
 face, which also moves the run's other glyphs under a fractional scale, so
 they are refused, as are paired (ETO_PDY) advances under a quarter turn.
 Windows loads no font from version 1.0 or colour version
-3.0 resources; ABC-spaced version 3.0 fonts load natively but are refused
-here.
+3.0 resources.
 """
 
 from __future__ import annotations
@@ -92,11 +96,19 @@ from fractions import Fraction
 from pathlib import Path
 
 from .binary import ResourceLimitError
+from .dbcs import LEAD_RANGES
 from .font import Glyph, GlyphCache
 from .gdi import UnsupportedOperation
 from .mapping import rounded
 from .numeric import float32
-from .text_encoding import SINGLE_BYTE_CHARSETS, decode_single_byte, glyph_code_character
+from .text_encoding import (
+    TEXT_CHARSETS,
+    UNMAPPED,
+    UTF8_CODEPAGE,
+    decode_codepage,
+    decode_single_byte,
+    glyph_code_character,
+)
 from .winfnt import FntFont, read_fonts
 
 # GDI scales a strike's height at most eight times and its width at most five.
@@ -115,9 +127,55 @@ FF_SWISS = 0x20
 PROOF_QUALITY = 2
 # A face simulates bold for weights more than this above its own.
 BOLD_SIMULATION = 150
-# Charsets whose bytes the environment's OEM code page decodes.
 OEM_CHARSET, SYMBOL_CHARSET = 255, 2
+VERTICAL_CHARSETS = {128, 129, 134, 136}
 OEM_COVERAGE_BIT = 30
+
+
+def font_codepage(charset, ansi=1252):
+    """The code page a raster or vector font's bytes decode through, text's as well as its own.
+
+    OEM and undefined charsets take the ANSI code page, so that a byte of
+    text reaches the glyph of the same code; a double-byte or UTF-8 ANSI
+    environment takes Windows-1252 instead.
+    """
+    if charset == 254:
+        return UTF8_CODEPAGE
+    if charset in TEXT_CHARSETS:
+        return TEXT_CHARSETS[charset][0]
+    return 1252 if ansi in LEAD_RANGES or ansi == UTF8_CODEPAGE else ansi
+
+
+def font_characters(font, codepage, symbol=False):
+    """Character -> one-based position in the font's code range.
+
+    Each byte code stands for its character; a double-byte page leaves its
+    lead bytes out. A symbol font answers to its codes' ANSI characters and,
+    from 0x20, to U+F000 plus the code.
+    """
+    codes = range(font.first_char, font.last_char + 1)
+    if codepage in (932, 936, 949, 950):
+        characters = [glyph_code_character(code, codepage) for code in codes]
+    else:
+        # Windows converts the whole range at once, as one string.
+        characters = decode_codepage(bytes(codes), codepage).text
+    cmap = {}
+    for position, character in enumerate(characters, 1):
+        if character != UNMAPPED:
+            cmap.setdefault(ord(character), position)
+    if symbol:
+        for position, code in enumerate(codes, 1):
+            if code >= 0x20:
+                cmap.setdefault(0xF000 | code, position)
+    return cmap
+
+
+def font_break_character(font, codepage, symbol=False):
+    """The character whose advances justification stretches."""
+    code = font.first_char + font.break_char & 0xFF
+    if symbol:
+        return 0xF000 | code
+    return ord(decode_codepage(bytes((code,)), codepage).text)
 
 
 def device_pixels(length, scale):
@@ -201,6 +259,10 @@ def _strike_cost(font, height, width, character, scaling):
     return cost, vertical, horizontal
 
 
+class UnrealizedFont(UnsupportedOperation):
+    """A font GDI selects but cannot realize; text in it draws nothing."""
+
+
 class BitmapFontFace:
     """The strikes of one raster face; a ``FontCollection`` face like ``FontFace``."""
 
@@ -223,8 +285,6 @@ class BitmapFontFace:
                 first.charset,
             ):
                 raise ValueError("Raster strikes of one face share its name, weight, slant and charset")
-        if first.charset not in SINGLE_BYTE_CHARSETS and first.charset not in (OEM_CHARSET, SYMBOL_CHARSET):
-            raise UnsupportedOperation(f"Raster font charset {first.charset}")
         # In module order: GDI's mapper breaks ties by the order fonts loaded.
         self.strikes = fonts
         self.family = decode_single_byte(first.face, 1252)
@@ -238,12 +298,15 @@ class BitmapFontFace:
         elif first.charset == OEM_CHARSET:
             self.codepages = 1 << OEM_COVERAGE_BIT
         else:
-            self.codepages = 1 << SINGLE_BYTE_CHARSETS[first.charset][1]
+            self.codepages = 1 << TEXT_CHARSETS.get(first.charset, (None, 0))[1]
         self._sizes = {}
 
     @classmethod
     def from_bytes(cls, data):
-        """Every raster and vector face of a ``.fon`` module or ``.fnt`` file, in resource order."""
+        """Every raster and vector face of a ``.fon`` module or ``.fnt`` file, in resource order.
+
+        A raster face of an East Asian charset also loads as ``@`` and its name.
+        """
         from .vector_font import VectorFontFace
 
         groups = {}
@@ -251,12 +314,9 @@ class BitmapFontFace:
             groups.setdefault((font.face, font.weight, font.italic, font.charset, font.vector), []).append(font)
         faces = []
         for (*_, vector), fonts in groups.items():
-            if not vector:
-                faces.append(cls(fonts))
-            elif len(fonts) > 1:
-                raise UnsupportedOperation("Several vector fonts of one face")
-            else:
-                faces.append(VectorFontFace(fonts[0]))
+            faces.append((VectorFontFace if vector else cls)(fonts))
+            if not vector and fonts[0].charset in VERTICAL_CHARSETS:
+                faces.append(cls(replace(font, face=b"@" + font.face) for font in fonts))
         return tuple(faces)
 
     @classmethod
@@ -280,25 +340,25 @@ class BitmapFontFace:
                     best = cost, font, *offer[1:]
         return best and best[1:]
 
-    def realize(self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1, codepage=None):
-        """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's)."""
-        if missing_glyph not in ("error", "notdef"):
-            raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
-        # A metafile text record's font transform (``aspect``) does not
-        # change a raster realization.
+    def choose(self, request, scale):
+        """The strike and factors for a request at a device scale, as ``select`` gives them."""
+        # A metafile text record's font transform does not change a raster
+        # realization, and the default height is a device cell height,
+        # whatever the mapping.
         sx, sy = scale
-        if request.height:
-            height = device_pixels(request.height, sy)
-        else:
-            # The default height is a device cell height, whatever the mapping.
-            height = DEFAULT_HEIGHT
-        choice = self.select(
-            height,
+        return self.select(
+            device_pixels(request.height, sy) if request.height else DEFAULT_HEIGHT,
             device_pixels(request.width, sx) if request.width else None,
             character=request.height < 0,
             scaling=request.quality != PROOF_QUALITY,
             pitch_and_family=request.pitch_and_family,
         )
+
+    def realize(self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1, codepage=None):
+        """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's)."""
+        if missing_glyph not in ("error", "notdef"):
+            raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
+        choice = self.choose(request, scale)
         if choice is None:
             raise UnsupportedOperation(
                 f"Font face unavailable: no strike of raster face {self.family!r} suits the request;"
@@ -306,13 +366,11 @@ class BitmapFontFace:
             )
         font, vertical, horizontal = choice
         if codepage is None:
-            codepage = SINGLE_BYTE_CHARSETS.get(self.charset, (None,))[0]
-            if codepage is None and not self.symbol:
-                raise UnsupportedOperation("Raster OEM font without an OEM code page")
+            codepage = font_codepage(self.charset)
         bold = request.weight - self.weight > BOLD_SIMULATION
         italic = bool(request.italic) and not self.italic
         key = (
-            font.pixel_height,
+            id(font),
             vertical,
             horizontal,
             bold,
@@ -401,12 +459,8 @@ class BitmapRaster:
         symbol,
         missing_glyph,
     ):
-        cmap = {}
-        for code in range(font.first_char, font.last_char + 1):
-            character = 0xF000 | code if symbol else ord(glyph_code_character(code, codepage))
-            cmap.setdefault(character, code - font.first_char + 1)
-        break_code = font.first_char + font.break_char
-        break_character = 0xF000 | break_code if symbol else ord(glyph_code_character(break_code & 0xFF, codepage))
+        cmap = font_characters(font, codepage, symbol)
+        break_character = font_break_character(font, codepage, symbol)
         thickness, underline_offset, strikeout_offset = font_decorations(font)
         decorations = []
         if underline:

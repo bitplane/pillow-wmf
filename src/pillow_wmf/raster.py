@@ -12,7 +12,7 @@ from .bidi import JOINERS, MIRRORS, reorders, right_to_left_runs
 from .binary import FormatError, ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, read_dib
 from .bitmap16 import read_bitmap16
-from .bitmap_font import BitmapFontFace, quarter_turns, transformed_run
+from .bitmap_font import BitmapFontFace, UnrealizedFont, quarter_turns, transformed_run
 from .blit import EdgeStretchAxis, StretchAxis
 from .clip import RegionMask, region_outlines
 from .color_adjustment import ColorAdjustment
@@ -2083,6 +2083,12 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._painter().flood_fill(seed, color, mode)
 
     def _prepare_text(self, args):
+        try:
+            return self._prepare_realized_text(args)
+        except UnrealizedFont:
+            return TextLayout(), None  # GDI fails text output in a font it cannot realize.
+
+    def _prepare_realized_text(self, args):
         options = args.get("options", 0)
         # Reading order and numeral substitution do not alter our supported
         # left-to-right code pages. Arabic/Hebrew remain explicit boundaries.
@@ -2143,6 +2149,15 @@ class RasterContext(ExecutionContext[DrawingState]):
                     turns = None
             elif sx < 0 or sy < 0:
                 turns = 0
+        if isinstance(face, BitmapFontFace) and not face.vector:
+            scale = abs(sx), abs(sy)
+            if turns:
+                m11, m12, m21, m22 = self._linear_transform()
+                scale = abs(m11 or m12), abs(m21 or m22)
+            if face.choose(request, (1, 1) if isinstance(request, StockFont) else scale) is None:
+                # Nor does GDI's mapper keep a face with no strike near the request.
+                face = self.fonts.resolve(request, outline=True)
+                turns = None
         if isinstance(face, BitmapFontFace) and not face.vector:
             # Raster text is never rotated by escapement or orientation.
             request = replace(request, escapement=0, orientation=0)
@@ -2667,25 +2682,37 @@ class RasterContext(ExecutionContext[DrawingState]):
         start by MulDiv(offset, end, W), where offset is the advance of the
         parts before it, in logical units. ``explicit`` says whether the
         advances were given to the call rather than measured.
+
+        Where W is zero every part starts at the run's start. Where it is
+        negative the space instead covers the glyph cells: from the pen
+        before the last glyph, if that lies behind the start, to the
+        furthest cell end.
         """
         vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
         total, widths = self._language_pack_width(request, face, characters, runs, advances, explicit, vertical)
-        if total <= 0:
-            raise UnsupportedOperation("Vector text in parts without a positive width")
         end_x, end_y = self._language_pack_end(request, face, total, vertical)
+        if not end_x and not end_y:
+            # GDI takes a vanishing end for a run along the x axis.
+            end_x = total
+        font_widths = self._vector_character_widths(request, face, characters) if explicit else ()
         start_x, start_y = origin
         if alignment & 6 == 2:
             start_x, start_y = start_x - end_x, start_y - end_y
         elif alignment & 6 == 6:
             start_x, start_y = start_x - int(end_x / 2), start_y - int(end_y / 2)
         # The space under the run carries its background and its rules.
-        space = self._oriented_vector_text(request, face, " ", None, fixed_origin, alignment, (total,))
+        cell, space_origin = total, fixed_origin
+        if total < 0:
+            pens = list(accumulate(advances, initial=0))[:-1]
+            behind = min(0, pens[-1])
+            cell = max(pen + width for pen, width in zip(pens, font_widths, strict=True)) - behind
+            if not alignment & TA_UPDATECP:
+                space_origin = self.mapping.fixed_point(origin[0] + behind, origin[1])
+        space = self._oriented_vector_text(request, face, " ", None, space_origin, alignment, (cell,))
         background, decorations = space.background, space.decorations
         mode, self._state.background_mode = self._state.background_mode, TRANSPARENT
         glyphs, offset = [], 0
         try:
-            if explicit:
-                font_widths = self._vector_character_widths(request, face, characters)
             for backward, run in runs:
                 text = "".join(characters[index] for index in run)
                 steps = [widths[index] for index in run]
@@ -2693,8 +2720,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                     lead, steps = _reading_steps(steps, [font_widths[index] for index in run], [True] * len(run))
                     if lead:
                         text, steps = " " + text, [lead, *steps]
-                x = start_x + _mul_div(offset, end_x, total)
-                y = start_y + _mul_div(offset, end_y, total)
+                x = start_x + (_mul_div(offset, end_x, total) if total else 0)
+                y = start_y + (_mul_div(offset, end_y, total) if total else 0)
                 part = self._oriented_vector_text(
                     request, face, text, None, self.mapping.fixed_point(x, y), vertical, tuple(steps)
                 )

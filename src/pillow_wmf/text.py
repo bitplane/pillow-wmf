@@ -6,6 +6,7 @@ from itertools import groupby
 from threading import Lock
 
 from .bitmap_font import BitmapFontFace as BitmapFontFace
+from .bitmap_font import font_codepage
 from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
 from .font import FontFace as FontFace
@@ -211,7 +212,7 @@ class FontCollection:
         if isinstance(face, BitmapFontFace):
             if self.fallbacks.get(face.family.casefold()):
                 raise UnsupportedOperation("Font linking from a raster face")
-            codepage = None if face.symbol else self._encoding_for(face.charset)[0]
+            codepage = font_codepage(face.charset, self.ansi_codepage)
             return FontRun(
                 face.realize(
                     request,
@@ -348,6 +349,8 @@ class FontCollection:
 
     def _covers(self, face, charset):
         """Whether Windows lists ``charset`` among the face's own."""
+        if isinstance(face, BitmapFontFace):
+            return charset in (1, face.charset)  # Raster and vector fonts have one charset.
         if charset == 254:
             return True  # The UTF-8 extension keeps any face.
         if charset == 1:
@@ -447,6 +450,9 @@ class FontCollection:
 
     def decode_run(self, request, face, data):
         """The characters that select the face's glyphs: symbol codes on a symbol face, else Unicode text."""
+        if isinstance(face, BitmapFontFace) and not face.symbol:
+            # The realized face's charset decodes the text.
+            return decode_codepage(data, font_codepage(face.charset, self.ansi_codepage))
         charset = self._realized_charset(request, face)
         if charset == 2:
             return DecodedText.single_byte(self.symbol_text(face, data.decode("latin-1")))

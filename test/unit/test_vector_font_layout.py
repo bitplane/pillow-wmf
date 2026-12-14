@@ -307,12 +307,29 @@ def script():
         sys.path.remove(scripts)
 
 
-def test_a_module_may_hold_one_vector_font_per_face(script):
-    fonts = [script["vector_fnt_bytes"](), script["vector_fnt_bytes"](fixed=True)]
-    with pytest.raises(UnsupportedOperation, match="Several vector fonts of one face"):
-        BitmapFontFace.from_bytes(script["fon_bytes"](fonts))
+def test_vector_fonts_of_one_face_go_by_pitch_family_and_order(script):
+    fonts = [
+        script["vector_fnt_bytes"](),
+        script["vector_fnt_bytes"](fixed=True),
+        script["vector_fnt_bytes"](wide=False),
+    ]
+    (face,) = BitmapFontFace.from_bytes(script["fon_bytes"](fonts))
+    proportional, fixed, _ = face.strikes
+    assert face.font_for() is face.font_for(0x20) is face.font_for(2) is proportional
+    assert face.font_for(0x31) is face.font_for(0x30) is fixed
+    (reversed_face,) = BitmapFontFace.from_bytes(script["fon_bytes"](fonts[::-1]))
+    assert reversed_face.font_for() is reversed_face.strikes[0]
     (face, italic) = BitmapFontFace.from_bytes(script["fon_bytes"]([fonts[0], script["vector_fnt_bytes"](italic=True)]))
     assert isinstance(face, VectorFontFace) and isinstance(italic, VectorFontFace) and italic.italic
+
+
+def test_a_width_over_a_zero_average_width_draws_nothing(script):
+    (face,) = BitmapFontFace.from_bytes(script["vector_fnt_bytes"](average=0))
+    for width, drawn in ((0, True), (9, False)):
+        dc = RasterContext(120, 60, fonts=FontCollection([face]))
+        dc.select_object(dc.create_font(Font(height=40, width=width, face_name=face.family.encode())))
+        dc.text_out(4, 4, b"A|")
+        assert (dc.image.convert("L").getextrema() != (255, 255)) is drawn
 
 
 def _ink(glyph):

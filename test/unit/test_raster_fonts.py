@@ -26,8 +26,10 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation, render
-from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.binary import FormatError
+from pillow_wmf.bitmap_font import BitmapFontFace, font_codepage
 from pillow_wmf.text_encoding import UNMAPPED, glyph_code_character
+from pillow_wmf.winfnt import fon_resources
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -178,9 +180,14 @@ def test_requested_widths_and_limits(raster, height, width, chosen):
     assert (choice and (choice[0].pixel_height, *choice[1:])) == chosen
 
 
-def test_heights_no_strike_suits_take_a_substitute_face(raster):
+def test_heights_no_strike_suits_take_a_substitute_face(raster, face):
     with pytest.raises(UnsupportedOperation, match="Font face unavailable: no strike"):
+        raster.realize(Font(height=219), (1, 1))
+    with pytest.raises(UnsupportedOperation, match="substitutes 'Arial'"):
         draw(raster, {"height": 219})
+    fonts = FontCollection([raster, face], aliases={"Arial": "Pillow WMF Test"})
+    substitute = draw(raster, {"height": 219, "face_name": b"Pillow WMF Test"}, fonts=fonts)
+    assert draw(raster, {"height": 219}, fonts=fonts).tobytes() == substitute.tobytes()
 
 
 def fnt(script, height, **options):
@@ -288,27 +295,100 @@ def test_other_requests_keep_the_raster_face(raster, fields):
     assert FontCollection([raster]).resolve(request) is raster
 
 
-def test_symbol_and_oem_strikes_decode_through_their_charset(load_script):
-    script = load_script("raster_font.py")
+def charset_face(script, charset, **options):
     glyphs = script["strike_glyphs"](11, 9, 2)
-    for charset, codepages in ((2, 0), (255, 1 << 30)):
-        fnt = script["fnt_bytes"](glyphs, face="Charset", ascent=9, internal_leading=2, charset=charset)
-        (face,) = BitmapFontFace.from_bytes(fnt)
-        assert (face.charset, face.symbol, face.codepages) == (charset, charset == 2, codepages)
-        if charset == 2:
-            realized = face.realize(Font(height=11), (1, 1))
-            assert realized.cmap[0xF041] == 0x41 - 0x20 + 1
-            assert realized.break_character == 0xF020
-        else:
-            with pytest.raises(UnsupportedOperation, match="OEM code page"):
-                face.realize(Font(height=11), (1, 1))
-            realized = face.realize(Font(height=11), (1, 1), codepage=437)
-            assert realized.cmap[ord("A")] == 0x41 - 0x20 + 1
-            # Under a double-byte page a lead byte alone stands for no character.
-            realized = face.realize(Font(height=11), (1, 1), codepage=932)
-            assert realized.cmap[ord("A")] == 0x41 - 0x20 + 1
-            assert glyph_code_character(0xB1, 932) == "\uff71"
-            assert glyph_code_character(0x81, 932) == UNMAPPED
+    fnt = script["fnt_bytes"](glyphs, face="Charset", ascent=9, internal_leading=2, charset=charset, **options)
+    return BitmapFontFace.from_bytes(fnt)[0]
+
+
+@pytest.mark.parametrize(
+    "charset,ansi,codepage",
+    [
+        (0, 1250, 1252),
+        (204, 1252, 1251),
+        (128, 1252, 932),
+        (130, 1252, 1361),
+        # OEM, Macintosh, default and undefined charsets take the ANSI page.
+        (255, 1252, 1252),
+        (255, 1251, 1251),
+        (77, 1252, 1252),
+        (1, 1250, 1250),
+        (5, 1252, 1252),
+        # A double-byte ANSI environment takes Windows-1252 instead.
+        (255, 932, 1252),
+        (254, 1252, 65001),
+    ],
+)
+def test_the_font_charset_decodes_its_codes_and_text(load_script, charset, ansi, codepage):
+    assert font_codepage(charset, ansi) == codepage
+    face = charset_face(load_script("raster_font.py"), charset)
+    fonts = FontCollection([face], ansi_codepage=ansi)
+    for requested in {charset, 1}:
+        request = Font(height=11, charset=requested, face_name=b"Charset")
+        assert fonts.resolve(request) is face
+        realized = fonts.realize(request, face, (1, 1))
+        for byte in b"AB| ":
+            (character,) = fonts.decode(request, face, bytes((byte,)))
+            assert realized.glyph(character, 10000) is realized.glyph_index(byte, 10000)
+    other = Font(height=11, charset=0 if charset else 204, face_name=b"Charset")
+    with pytest.raises(UnsupportedOperation, match="lacks charset"):
+        fonts.resolve(other)
+
+
+def test_bytes_of_an_oem_font_name_its_glyphs(load_script):
+    script = load_script("raster_font.py")
+    glyphs = dict.fromkeys(range(256), script["strike_glyphs"](11, 9, 2)[0x20])
+    fnt = script["fnt_bytes"](
+        glyphs, face="Charset", ascent=9, internal_leading=2, charset=255, first=0, last=255, default=0
+    )
+    (face,) = BitmapFontFace.from_bytes(fnt)
+    fonts = FontCollection([face])
+    request = Font(height=11, charset=255, face_name=b"Charset")
+    realized = fonts.realize(request, face, (1, 1)).primary
+    text = fonts.decode(request, face, bytes(range(256)))
+    assert [realized.cmap[ord(character)] - 1 for character in text] == list(range(256))
+
+
+def test_symbol_strikes_answer_to_codes_and_the_private_use_area(load_script):
+    face = charset_face(load_script("raster_font.py"), 2)
+    assert (face.symbol, face.codepages) == (True, 0)
+    realized = face.realize(Font(height=11), (1, 1))
+    assert realized.cmap[0xF041] == realized.cmap[0x41] == 0x41 - 0x20 + 1
+    assert realized.break_character == 0xF020
+
+
+def test_east_asian_strikes_draw_single_bytes_and_load_a_vertical_face(load_script):
+    script = load_script("raster_font.py")
+    glyphs = dict.fromkeys(range(256), script["strike_glyphs"](11, 9, 2)[0x20])
+    fnt = script["fnt_bytes"](
+        glyphs, face="Charset", ascent=9, internal_leading=2, charset=128, first=0, last=255, default=0
+    )
+    face, vertical = BitmapFontFace.from_bytes(fnt)
+    assert (face.family, vertical.family) == ("Charset", "@Charset")
+    cmap = face.realize(Font(height=11), (1, 1), codepage=932).cmap
+    assert cmap[ord("A")] == 0x42 and cmap[0xFF71] == 0xB2
+    # A lead byte alone stands for no character.
+    assert not {0x82, 0xE1} & {position - 1 for position in cmap.values()}
+    assert glyph_code_character(0xB1, 932) == "\uff71"
+    assert glyph_code_character(0x81, 932) == UNMAPPED
+
+
+@pytest.mark.parametrize("plus", [False, True])
+def test_pe_modules_hold_raster_fonts(raster, load_script, plus):
+    script = load_script("raster_font.py")
+    fonts = fon_resources((ROOT / "test/fonts/raster.fon").read_bytes())
+    (face,) = BitmapFontFace.from_bytes(script["pe_bytes"](fonts, plus=plus))
+    assert face.strikes == raster.strikes
+    # Resources load by ascending identifier.
+    data = script["pe_bytes"](fonts, identifiers=(30, 20, 10), plus=plus)
+    (face,) = BitmapFontFace.from_bytes(data)
+    assert face.strikes == raster.strikes[::-1]
+    for end in (0x80, 0x1F0, 0x210, len(data) - 0x400):
+        with pytest.raises(FormatError):
+            BitmapFontFace.from_bytes(data[:end])
+    vector = load_script("vector_font.py")["vector_fnt_bytes"]()
+    with pytest.raises(UnsupportedOperation, match="PE module holding vector"):
+        BitmapFontFace.from_bytes(script["pe_bytes"]([fonts[0], vector], plus=plus))
 
 
 def test_mixed_strikes_are_not_one_face(load_script):
@@ -318,8 +398,6 @@ def test_mixed_strikes_are_not_one_face(load_script):
     fonts = [BitmapFontFace.from_bytes(regular)[0].strikes[0]]
     with pytest.raises(ValueError, match="share"):
         BitmapFontFace([*fonts, replace(fonts[0], weight=700, pixel_height=12)])
-    with pytest.raises(UnsupportedOperation, match="charset 128"):
-        BitmapFontFace([replace(fonts[0], charset=128)])
     with pytest.raises(UnsupportedOperation, match="Vector font glyphs"):
         BitmapFontFace([replace(fonts[0], type=1, glyphs=None)])
 

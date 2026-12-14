@@ -61,8 +61,8 @@ REFUSED = {
     "advanced-rotate-30": OUTLINE,
     "advanced-shear": OUTLINE,
 }
-# Modules native GDI loads no font from, or whose fonts are refused here.
-UNLOADED = {"v1.fon", "v1fixed.fon", "colour.fon", "abc.fon"}
+# Modules native GDI loads no font from.
+UNLOADED = {"v1.fon", "v1fixed.fon", "colour.fon"}
 
 
 @pytest.fixture(scope="module")
@@ -189,8 +189,6 @@ def test_modules_native_gdi_does_not_load_are_refused(load_script_module):
         ("v1.fon", "Version 1.0"),
         ("v1fixed.fon", "Version 1.0"),
         ("colour.fon", "flags 0x00000022"),
-        # Native GDI loads ABC-spaced fonts; how it spaces them is not modelled.
-        ("abc.fon", "flags 0x00000018"),
     ):
         with pytest.raises(UnsupportedOperation, match=match):
             BitmapFontFace.from_bytes(modules[name])

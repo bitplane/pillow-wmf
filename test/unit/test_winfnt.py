@@ -145,11 +145,22 @@ def module(raster):
     return bytearray(raster["fon_bytes"]([strike(raster)]))
 
 
-def test_pe_modules_are_not_supported(raster):
+def test_malformed_pe_modules_are_rejected(raster):
     data = module(raster)
     data[64:66] = b"PE"
-    with pytest.raises(UnsupportedOperation, match="PE font modules"):
+    with pytest.raises(FormatError, match="PE optional header"):
         read_fon(bytes(data))
+
+
+def test_abc_spaced_fonts_read_as_plain_version_3_entries(raster):
+    # Each 18 byte entry reads as three of six bytes: the glyph's own, an
+    # empty one, and its width again over the resource's first bytes.
+    glyphs = raster["strike_glyphs"](11, 9, 2)
+    font = read_fnt(raster["fnt_bytes"](glyphs, ascent=9, internal_leading=2, version=0x300, flags=0x18))
+    plain = read_fnt(raster["fnt_bytes"](glyphs, ascent=9, internal_leading=2, version=0x300))
+    assert font.glyphs[0] == plain.glyphs[0] and font.glyphs[3] == plain.glyphs[1]
+    assert font.glyphs[1].width == 0
+    assert font.glyphs[2].width == plain.glyphs[0].width and font.glyphs[2].rows[0] == 0x00
 
 
 @pytest.mark.parametrize(
