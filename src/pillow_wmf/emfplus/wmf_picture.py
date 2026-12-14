@@ -10,8 +10,6 @@ GDI+ has two ways to draw a WMF:
 """
 
 import struct
-from functools import reduce
-from operator import xor
 
 from ..binary import FormatError, Limits
 from ..constants import MM_ANISOTROPIC
@@ -29,19 +27,8 @@ from .graphics import Graphics
 from .metafile_images import Placement, confine
 from .placement import Rect
 from .player import play
+from .validation import placeable_bounds
 from .wmf_records import WmfRecords
-
-
-def placeable_bounds(data: bytes) -> tuple[int, int, int, int] | None:
-    """Left, top, width and height of valid placeable bounds. GDI+ accepts reversed ones, but not empty ones."""
-    if not data.startswith(wmf_loader.PLACEABLE_KEY) or len(data) < wmf_loader.PLACEABLE_SIZE:
-        return None
-    if reduce(xor, struct.unpack_from("<11H", data)):
-        return None
-    left, top, right, bottom = struct.unpack_from("<4h", data, 6)
-    if left == right or top == bottom:
-        return None
-    return min(left, right), min(top, bottom), abs(right - left), abs(bottom - top)
 
 
 def embedded_emf(source: bytes, metafile: Metafile) -> bytes | None:
@@ -108,15 +95,6 @@ def _embedded(source: bytes, metafile: Metafile, limits: Limits) -> EnhancedMeta
         return None
 
 
-def enhanced(
-    data: bytes, metafile: Metafile, graphics: Graphics, limits: Limits, strict: bool
-) -> tuple[EnhancedMetafile, tuple[Omission, ...]]:
-    """The EMF that plays for a WMF without valid bounds, and the omissions of making it."""
-    source = data[wmf_loader.PLACEABLE_SIZE :] if data.startswith(wmf_loader.PLACEABLE_KEY) else data
-    picture = _embedded(source, metafile, limits)
-    return (picture, ()) if picture is not None else converted(metafile, graphics, limits, strict)
-
-
 def play_placeable(
     metafile: Metafile,
     graphics: Graphics,
@@ -168,5 +146,9 @@ def play_wmf(
         return play_placeable(
             metafile, graphics, bounds=bounds, placement=Placement.whole(graphics, rect), strict=strict, limits=limits
         )
-    picture, omissions = enhanced(data, metafile, graphics, limits, strict)
+    source = data[wmf_loader.PLACEABLE_SIZE :] if data.startswith(wmf_loader.PLACEABLE_KEY) else data
+    omissions = ()
+    picture = _embedded(source, metafile, limits)
+    if picture is None:
+        picture, omissions = converted(metafile, graphics, limits, strict)
     return omissions + play(picture, graphics, strict=strict, limits=limits, rect=rect)

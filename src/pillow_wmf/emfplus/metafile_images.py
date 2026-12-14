@@ -24,9 +24,10 @@ from .image_drawing import placement, reaches
 from .image_geometry import Rect as Extent
 from .image_geometry import bounding_box, onto, rounded
 from .image_records import destination
-from .images import PLACEABLE_HEADER_SIZE, MetafileImage
+from .images import MetafileImage
 from .placement import Rect, source_axis
 from .single import Matrix, add, divide, f32, root, sub
+from .validation import placeable_bounds
 
 MAX_NESTED_METAFILES = 8
 RGN_AND = 1
@@ -170,17 +171,11 @@ def play_metafile_image(
 
     nesting = nesting.deeper()
     nesting.charge(size=len(image.data))
-    omissions: tuple[Omission, ...] = ()
     window = None
     metafile = image.metafile(limits)
     nesting.charge(records=len(metafile.records))
     if image.metafile_type == MetafileType.WMF_PLACEABLE:
-        data = image.placeable[:PLACEABLE_HEADER_SIZE] + image.data
-        window = wmf_picture.placeable_bounds(data)
-        if window is None:
-            metafile, omissions = wmf_picture.enhanced(data, metafile, graphics, limits, strict=False)
-            nesting.charge(records=len(metafile.records))
-    if window is not None:
+        window = placeable_bounds(image.placeable)  # Otherwise the object was not accepted.
         inch = int.from_bytes(image.placeable[PLACEABLE_INCH], "little", signed=True)
         dpi = (float(inch if inch > 0 else DEFAULT_WMF_INCH),) * 2
         bounds = Extent(*map(float, window))
@@ -198,4 +193,4 @@ def play_metafile_image(
     if window is not None:
         # The window is the source rectangle, whichever part of the file that is.
         return wmf_picture.play_placeable(metafile, graphics, bounds=tuple(map(rounded, area)), **options)
-    return omissions + player.Player(metafile, graphics, nesting=nesting, **options).run()
+    return player.Player(metafile, graphics, nesting=nesting, **options).run()

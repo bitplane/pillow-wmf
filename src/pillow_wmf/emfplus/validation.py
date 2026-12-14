@@ -18,9 +18,12 @@ without a typed reading.
 """
 
 from collections.abc import Callable
+from functools import reduce
 from math import isfinite
+from operator import xor
 from struct import unpack_from
 
+from ..wmf import loader as wmf_loader
 from .brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
 from .constants import (
     VERSION_SIGNATURE,
@@ -203,6 +206,25 @@ def _bitmap(bitmap: Bitmap) -> bool:
     return bits <= MAX_ROW_BITS and size <= MAX_BITMAP_SIZE and size <= len(bitmap.data)
 
 
+def placeable_bounds(data: bytes) -> tuple[int, int, int, int] | None:
+    """Left, top, width and height of valid placeable bounds. GDI+ accepts reversed ones, but not empty ones."""
+    if not data.startswith(wmf_loader.PLACEABLE_KEY) or len(data) < wmf_loader.PLACEABLE_SIZE:
+        return None
+    if reduce(xor, unpack_from("<11H", data)):
+        return None
+    left, top, right, bottom = unpack_from("<4h", data, 6)
+    if left == right or top == bottom:
+        return None
+    return min(left, right), min(top, bottom), abs(right - left), abs(bottom - top)
+
+
+def _metafile(image: MetafileImage) -> bool:
+    """GDI decides about an EMF itself. A WMF needs valid bounds here, though a file without them plays."""
+    if image.metafile_type == MetafileType.WMF_PLACEABLE:
+        return placeable_bounds(image.placeable) is not None
+    return image.metafile_type != MetafileType.WMF
+
+
 def _line_cap(cap: CustomLineCap) -> bool:
     if cap.join not in LINE_JOINS:
         return False
@@ -228,8 +250,7 @@ OBJECT_CHECKS: dict[type[GraphicsObject], Callable[[GraphicsObject], bool]] = {
     Path: _path,
     Region: _region,
     Bitmap: _bitmap,
-    # GDI then decides about the metafile itself.
-    MetafileImage: lambda image: image.metafile_type != MetafileType.WMF,
+    MetafileImage: _metafile,
     StringFormat: lambda format: isfinite(format.tracking) and format.tracking >= 0,
     CustomLineCap: _line_cap,
     AdjustableArrowCap: lambda cap: cap.join in LINE_JOINS,

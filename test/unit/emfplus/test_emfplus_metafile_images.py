@@ -104,13 +104,18 @@ def test_a_placeable_wmf_fills_the_destination():
     assert drawn(inches)[0].tobytes() == nested.tobytes()
 
 
-def test_a_wmf_without_bounds_becomes_an_emf():
+@pytest.mark.parametrize("change", [{"right": 0}, {"bottom": 0}, {"checksum": 1}])
+def test_a_wmf_without_valid_bounds_is_no_image(change):
+    """A file like this becomes an EMF first."""
     dc = Recorder()
     dc.select_object(dc.create_brush(0, 0xFF0000, 0))
     dc.rectangle(100, 100, 300, 200)
-    image = MetafileImage.from_placeable(dc.to_bytes(placeable=PlaceableHeader(5, 0, 5, 400)))
-    nested, omissions = drawn(holding(image, (8.0, 4.0, 16.0, 16.0), (100.0, 100.0, 200.0, 100.0)))
-    assert not omissions and box(nested, BLUE)[0] >= 8 and box(nested, BLUE)[2] <= 24
+    data = dc.to_bytes(placeable=replace(PlaceableHeader(0, 0, 400, 400), **change))
+    nested, omissions = drawn(holding(MetafileImage.from_placeable(data), (8.0, 4.0, 16.0, 16.0), (0, 0, 400, 400)))
+    assert not omissions and set(nested.get_flattened_data()) == {WHITE}
+    alone = Graphics(SIZE, SIZE)
+    play_wmf(data, alone)
+    assert box(alone.image, BLUE)
 
 
 def test_part_of_a_metafile_fills_the_destination_and_ends_there():
