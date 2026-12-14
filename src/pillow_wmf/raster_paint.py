@@ -775,12 +775,17 @@ class RasterPainter:
             pixels.update(self._figure_pixels(path.segments, path.closed, miter=miter))
         return pixels
 
+    @cached_property
+    def _dash_reach(self):
+        """How far a dash can mark pixels beyond its line, for its width, caps and miters."""
+        reach = max(abs(value) for vertex in self.realized_pen.vertices for value in vertex)
+        return reach * max(2, self.state.miter_limit) + 64
+
     def _reaches_surface(self, segments) -> bool:
-        """Whether a dash could mark the surface, allowing for its width, caps and miters."""
+        """Whether a dash could mark the surface."""
         xs = [x for segment in segments for x in (segment.start[0], segment.end[0])]
         ys = [y for segment in segments for y in (segment.start[1], segment.end[1])]
-        reach = max(abs(value) for vertex in self.realized_pen.vertices for value in vertex)
-        reach = reach * max(2, self.state.miter_limit) + 64
+        reach = self._dash_reach
         return (
             max(xs) + reach >= 0
             and max(ys) + reach >= 0
