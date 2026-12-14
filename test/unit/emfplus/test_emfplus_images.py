@@ -1,6 +1,7 @@
 """EMF+ images: decoding, filters and placement, one rule at a time."""
 
 import runpy
+from contextlib import suppress
 from math import inf, nan
 from pathlib import Path
 from struct import pack
@@ -223,6 +224,13 @@ def test_jpeg_files_of_untested_kinds_are_refused(encoders):
     assert load(data[:2] + adobe + b"\1" + data[2:])[1] == load(data)[1]
     with pytest.raises(UnsupportedOperation):
         load(data[:2] + adobe + b"\0" + data[2:])
+
+
+def test_gif_files_cut_anywhere_raise_only_known_errors(encoders):
+    data = encoders["gif"](frames=2)
+    for size in range(13, len(data)):
+        with suppress(FormatError, UnsupportedOperation):
+            load(data[:size])
 
 
 def test_gif_frames_that_are_no_animation_are_refused(encoders):

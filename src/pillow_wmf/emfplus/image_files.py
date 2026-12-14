@@ -60,7 +60,7 @@ def load_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> Stored
 
 
 # What Pillow raises for damaged files.
-DAMAGED = (OSError, SyntaxError, TypeError, ValueError, struct.error)
+DAMAGED = (EOFError, IndexError, OSError, SyntaxError, TypeError, ValueError, struct.error)
 
 
 def _open(data: bytes, name: str, limit: int) -> Image.Image:
