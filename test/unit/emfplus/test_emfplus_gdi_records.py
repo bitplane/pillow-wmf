@@ -201,6 +201,13 @@ def test_scaled_bitmaps_are_filtered_first():
     assert not omissions and source_of(found[-1][1]) == (0, 0, 8, 6)
 
 
+def test_averages_of_wide_bitmaps_are_stored_with_their_opacity():
+    """White comes to 254, with an opacity of 254 that a bitmap of 24 bits has no place for."""
+    info = struct.pack("<IiiHHIIiiII", 40, 600, 12, 1, 1, 0, 0, 0, 0, 2, 0) + bytes(4) + b"\xff\xff\xff\0"
+    (arguments,) = calls(stretch_dib((info, b"\xff" * 76 * 12), (0, 0, 600, 12), size=(4, 9)), name="stretch_dib")
+    assert set(arguments["source"].data[40:]) == {254}
+
+
 def test_bitmaps_that_gdi_scales():
     """Four-bit runs, unusual masks and too many pixels are GDI's, as every bitmap is in the mode without a filter."""
     masks = struct.pack("<III", 0xF000, 0x0F00, 0x00F0)

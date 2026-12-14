@@ -21,7 +21,16 @@ from PIL import Image
 from pillow_wmf.emf import Metafile, fixed
 from pillow_wmf.emfplus import Points, Writer
 from pillow_wmf.emfplus import fixed as state
-from pillow_wmf.emfplus.constants import CombineMode, MetafileType, PixelFormat, PixelOffsetMode, UnitType, WrapMode
+from pillow_wmf.emfplus.constants import (
+    CombineMode,
+    CompositingMode,
+    CompositingQuality,
+    MetafileType,
+    PixelFormat,
+    PixelOffsetMode,
+    UnitType,
+    WrapMode,
+)
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillEllipse, FillRects
 from pillow_wmf.emfplus.fixed import ResetWorldTransform, SetInterpolationMode, SetPixelOffsetMode, SetWorldTransform
@@ -808,6 +817,68 @@ def clips():
     return sheet.finished()
 
 
+def averaged_emf():
+    """White bitmaps so wide that GDI+ averages them, to a little less than white."""
+    info = gdi.header(600, 12, 1, 2) + bytes(4) + b"\xff\xff\xff\0"
+    source = info, b"\xff" * (76 * 12)
+    records = [gdi.dib_bits(2 + 10 * index, 4, 7 + index, 30, source, (0, 0, 600, 12)) for index in range(3)]
+    box = (0, 0, NESTED[0] - 1, NESTED[1] - 1)
+    frame = tuple(edge * FRAME_UNITS_PER_PIXEL for edge in box)
+    return Metafile.build((*gdi_drawing(), *records), bounds=box, frame=frame, device=DEVICE)
+
+
+def composited():
+    """Images in each mode and quality, over opaque pixels and over translucent ones with stripes of each opacity."""
+    writer = Writer()
+    writer.add(state.Clear(0xFF8090A0), state.SetCompositingMode(mode=CompositingMode.SOURCE_COPY))
+    for row in range(1, 6, 2):
+        stripes = [
+            ((x * 9 + 3) % 256 << 24 | 0x60C0F0 - x * 0x010203, (4.0 * x, row * 21.0, 4.0, 21.0)) for x in range(32)
+        ]
+        writer.add(*(FillRects(color, (rect,), color_brush=True) for color, rect in stripes))
+    # What gamma correction leaves changes even under transparent pixels.
+    writer.add(
+        state.SetCompositingMode(mode=CompositingMode.SOURCE_OVER),
+        state.SetCompositingQuality(quality=CompositingQuality.GAMMA_CORRECTED),
+        *(FillRects(0x40E03010, ((0.0, 21.0 * row + 4, 128.0, 6.0),), color_brush=True) for row in range(6)),
+    )
+    image, clear = writer.define(1, argb(9, 8)), writer.define(2, argb(9, 8, lambda *at: bytes(4)))
+    above = writer.define(3, packed(9, 7, PixelFormat.PARGB_32BPP))
+    border = writer.define(4, ImageAttributes(WrapMode.CLAMP, 0x60204030))
+    nested = writer.define(5, embedded(averaged_emf())), writer.define(6, embedded(plus_emf()))
+    states = (
+        (CompositingMode.SOURCE_OVER, CompositingQuality.DEFAULT),
+        (CompositingMode.SOURCE_OVER, CompositingQuality.GAMMA_CORRECTED),
+        (CompositingMode.SOURCE_COPY, CompositingQuality.GAMMA_CORRECTED),
+    )
+    whole, plain = (0.0, 0.0, 9.0, 8.0), NO_OBJECT
+
+    def draw(mode, image, source, place, attributes=plain):
+        writer.add(SetInterpolationMode(mode=mode))
+        if len(place) == 4:
+            writer.add(DrawImage(attributes, UnitType.PIXEL, source, place, image=image))
+        else:
+            writer.add(DrawImagePoints(attributes, UnitType.PIXEL, source, Points.floats(place), image=image))
+
+    for row in range(6):
+        mode, quality = states[row // 2]
+        writer.add(
+            state.SetCompositingMode(mode=mode),
+            state.SetCompositingQuality(quality=quality),
+            SetWorldTransform((1.0, 0.0, 0.0, 1.0, 0.0, 21.0 * row)),
+        )
+        draw(Mode.NEAREST_NEIGHBOR, image, whole, (1.0, 1.0, 18.0, 19.0))
+        # The source rectangle is larger than the image, and a copy stores what is beside it.
+        draw(Mode.BILINEAR, image, (-2.0, -2.0, 12.0, 12.0), (21.0, 1.0, 19.0, 19.0))
+        draw(Mode.BICUBIC, image, whole, ((47.0, 0.5), (61.0, 6.0), (42.0, 13.0)))
+        draw(Mode.HIGH_QUALITY_BICUBIC, image, (-1.0, -1.0, 11.0, 10.0), (63.0, 1.0, 19.0, 19.0), border)
+        draw(Mode.BILINEAR, image, whole, (84.0, 1.0, 9.0, 8.0))
+        draw(Mode.BILINEAR, above, (0.0, 0.0, 9.0, 7.0), (94.0, 1.0, 9.0, 7.0))
+        draw(Mode.BILINEAR, clear, whole, (84.0, 10.0, 19.0, 10.0))
+        draw(Mode.BILINEAR, nested[row % 2], (0.0, 0.0, *map(float, NESTED)), (105.0, 1.0, 22.0, 19.0))
+    return picture(writer)
+
+
 def cases():
     yield "emfplus-images-formats", formats()
     yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
@@ -822,3 +893,4 @@ def cases():
     yield "emfplus-images-metafiles", metafiles()
     yield "emfplus-images-coordinates", coordinates()
     yield "emfplus-images-clips", clips()
+    yield "emfplus-images-compositing", composited()
