@@ -29,8 +29,9 @@ REFERENCES = {
     "select_palette": {"handle": {"palette"}},
     "select_clip_region": {"region": {"region"}},
     "ext_select_clip_region": {"region": {"region"}},
-    "fill_region": {"region": {"region"}, "brush": {"brush"}},
-    "frame_region": {"region": {"region"}, "brush": {"brush"}},
+    # A pen is a brush to GDI's region fills, though not to SelectObject.
+    "fill_region": {"region": {"region"}, "brush": {"brush", "pen"}},
+    "frame_region": {"region": {"region"}, "brush": {"brush", "pen"}},
     "paint_region": {"region": {"region"}},
     "invert_region": {"region": {"region"}},
 }

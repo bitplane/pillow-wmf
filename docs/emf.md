@@ -343,7 +343,7 @@ the codec and reference columns against the code and fixtures.
 | `MODIFYWORLDTRANSFORM` | typed | partial | yes | As SETWORLDTRANSFORM. |
 | `SELECTOBJECT` | typed | full | yes | Stock brushes, pens, palette and fonts. |
 | `CREATEPEN` | typed | full | yes |  |
-| `CREATEBRUSHINDIRECT` | typed | full | yes | Solid, null and hatched brushes. |
+| `CREATEBRUSHINDIRECT` | typed | full | yes | Solid, null and hatched brushes. Hatches 6 and 7 are solid in the brush colour, 8 and 9 in the text colour, 10 and 11 in the background colour. |
 | `DELETEOBJECT` | typed | full | yes |  |
 | `ANGLEARC` | typed | full | yes | Sweeps of a full turn or more repeat the circle. |
 | `ELLIPSE` | typed | full | yes |  |
@@ -751,15 +751,51 @@ chooses. The cases and native observations are in
 [`scripts/embedded_emf_cases.py`](../scripts/embedded_emf_cases.py) and
 [`test/unit/wmf/test_embedded_emf.py`](../test/unit/wmf/test_embedded_emf.py).
 
-### Unknown WMF functions
+### Unknown and malformed WMF records
 
 `PlayMetaFile` dispatches on the low byte of a record's function word and
-discards each record's result, so a function it does not know has no effect
-and playback continues, even in strict mode. The high byte, nominally the
-parameter count, selects the layout of bitmap transfers; otherwise it matters in two places: only the full word `0x0000`
-ends playback, and polygons and polylines draw only for exactly `0x0324` and
-`0x0325`. Any other word with those low bytes is an unknown function. The codec
-keeps such records as `UnknownRecord`, byte for byte.
+discards each record's result. A function it does not know, or a record whose
+counts or fixed fields do not fit its size, has no effect and playback
+continues, even in strict mode. The codec keeps such records as
+`UnknownRecord`, byte for byte. Configured resource limits still raise, as do
+broken framing and a missing EOF record, which GDI also refuses to load.
+
+The high byte of the function word, nominally the parameter count, matters
+for these records:
+
+- Only the full word `0x0000` ends playback, and polygons and polylines draw
+  only for exactly `0x0324` and `0x0325`.
+- `0x0922` and `0x0940` read the BitBlt layout; any other word with the same
+  low byte reads the stretching one. Any word with low byte `0x37` except
+  `0x0037` animates the palette instead of setting its entries.
+- A transfer has no source bitmap when its high byte equals its payload size
+  in words.
+
+Some irregular records do draw:
+
+- TextOut takes its position from the record's last two words, wherever the
+  text ends; the text may even run into them.
+- ExtTextOut uses one advance per byte (two for `ETO_PDY`). Further words are
+  ignored; with too few, none are used, and `ETO_PDY` output then fails.
+- CreateRegion ignores the object type, an unpaired scan endpoint and the
+  repeated endpoint count, but requires room for one scan and a declared size
+  at least 12 bytes more than its scans take. No scans make an empty region.
+- SetLayout needs only its first word.
+- CreateBrushIndirect makes a solid black brush for any style above
+  `BS_HATCHED`.
+
+A creation that fails takes no object slot. An index outside the table, an
+empty slot or an object of the wrong type leaves the DC unchanged, except that
+selecting an empty slot as a clip region clears the clip.
+
+The cases are in
+[`scripts/malformed_record_cases.py`](../scripts/malformed_record_cases.py),
+with references in
+[`test/compatibility/wmf/malformed-records`](../test/compatibility/wmf/malformed-records).
+
+One case is not modelled: a source-less `0x0A22` or `0x0A40` record of exactly
+ten payload words, whose stretching layout GDI completes with the first word
+of the next record. It has no effect here.
 
 ## Rotated and sheared transforms
 

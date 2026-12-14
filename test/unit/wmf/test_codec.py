@@ -5,7 +5,7 @@ import pytest
 
 from pillow_wmf import FormatError, Limits, Metafile, PlaceableHeader
 from pillow_wmf.wmf import RECORD_CLASSES, RecordType, UnknownRecord, bitmaps, fixed, variable
-from pillow_wmf.wmf.binary import Reader
+from pillow_wmf.wmf.binary import Reader, ResourceLimitError
 from pillow_wmf.wmf.objects import BitmapData, Font, Palette, Region, Scan
 from pillow_wmf.wmf.records import FixedRecord
 
@@ -173,15 +173,18 @@ def test_object_capacity_limit():
         Metafile.from_bytes(file.to_bytes(), limits=Limits(max_objects=0))
 
 
-def test_variable_count_exceeds_record():
-    file = Metafile.build([UnknownRecord(RecordType.POLYGON, bytes.fromhex("ff7f"))])
-    with pytest.raises(FormatError, match="point count"):
-        Metafile.from_bytes(file.to_bytes())
+def assert_opaque(function, payload):
+    """The record decodes without effect, round-trips, and hides nothing after it."""
+    data = Metafile.build([UnknownRecord(function, payload), fixed.MoveTo(1, 2)]).to_bytes()
+    parsed = Metafile.from_bytes(data)
+    assert parsed.records[0] == UnknownRecord(function, payload)
+    assert (parsed.records[1].y, parsed.records[1].x) == (1, 2)
+    assert parsed.to_bytes() == data
 
 
 def test_polygon_resource_limit():
     file = Metafile.build([variable.Polygon(((0, 0), (1, 1)))])
-    with pytest.raises(FormatError, match="point count"):
+    with pytest.raises(ResourceLimitError, match="point count"):
         Metafile.from_bytes(file.to_bytes(), limits=Limits(max_points=1))
 
 
@@ -198,15 +201,15 @@ def test_short_polygon_is_structurally_valid_and_round_trips(payload):
 
 
 @pytest.mark.parametrize("payload", [bytes.fromhex("ffff"), bytes.fromhex("0100 0300")])
-def test_polygon_still_rejects_negative_counts_and_incomplete_points(payload):
-    data = Metafile.build([UnknownRecord(RecordType.POLYGON, payload)]).to_bytes()
-    with pytest.raises(FormatError, match="point count"):
-        Metafile.from_bytes(data)
+def test_polygon_with_missing_points_has_no_effect(payload):
+    assert_opaque(RecordType.POLYGON, payload)
 
 
-def test_scan_counts_must_match():
-    with pytest.raises(FormatError, match="counts disagree"):
-        Scan.read(Reader(bytes.fromhex("0200 0000 0100 0000 0100 0400")), Limits())
+def test_scan_ignores_its_repeated_count_and_an_unpaired_endpoint():
+    assert Scan.read(Reader(bytes.fromhex("0200 0000 0100 0000 0100 0400")), Limits()) == Scan(0, 1, (0, 1))
+    assert Scan.read(Reader(bytes.fromhex("0300 0000 0100 0000 0100 0900 0300")), Limits()) == Scan(0, 1, (0, 1))
+    with pytest.raises(FormatError, match="endpoint count"):
+        Scan.read(Reader(bytes.fromhex("0280 0000 0100 0000 0100 0280")), Limits())
 
 
 def test_missing_eof():
@@ -259,21 +262,86 @@ def test_independent_record_layouts(record, hex_bytes):
         (0x0A32, bytes.fromhex("0000 0000 0000 0200")),  # Missing opaque rectangle.
         (0x0538, bytes.fromhex("0200 0100")),  # Missing polygon count.
         (0x0626, bytes.fromhex("7777 ffff")),  # Escape exceeds envelope.
-        (0x06FF, bytes(22)),  # Invalid region kind.
+        (0x06FF, bytes(22)),  # No room for a scan.
     ],
 )
-def test_malformed_record_payloads(function, payload):
-    encoded = Metafile.build([UnknownRecord(function, payload)]).to_bytes()
-    with pytest.raises(FormatError):
-        Metafile.from_bytes(encoded)
+def test_malformed_payloads_have_no_effect(function, payload):
+    assert_opaque(function, payload)
 
 
 @pytest.mark.parametrize("cls", [cls for cls in RECORD_CLASSES.values() if issubclass(cls, FixedRecord) and cls.fields])
 def test_fixed_records_cannot_consume_the_next_record(cls):
     payload = cls(**dict.fromkeys(cls.fields, 0)).payload()[:-2]
-    encoded = Metafile.build([UnknownRecord(cls.kind, payload), fixed.MoveTo(1, 2)]).to_bytes()
-    with pytest.raises(FormatError, match="Truncated"):
-        Metafile.from_bytes(encoded)
+    if cls is fixed.SetLayout:  # Playback needs only the layout word.
+        data = Metafile.build([UnknownRecord(cls.kind, payload)]).to_bytes()
+        parsed = Metafile.from_bytes(data)
+        assert parsed.records[0] == fixed.SetLayout(0, None, wire_function=int(cls.kind))
+        assert parsed.to_bytes() == data
+    else:
+        assert_opaque(cls.kind, payload)
+
+
+@pytest.mark.parametrize(
+    ("payload", "text"),
+    [
+        ("0200 4142 0900 0900 0300 0400", b"AB"),  # Words between the text and its position.
+        ("0300 4142 0300 0400", b"AB\x03"),  # Text running into its position.
+        ("0000 0400", b""),  # The count doubles as y.
+    ],
+)
+def test_text_position_is_the_last_two_words(payload, text):
+    payload = bytes.fromhex(payload)
+    data = Metafile.build([UnknownRecord(0x0521, payload)]).to_bytes()
+    record = Metafile.from_bytes(data).records[0]
+    assert (record.text, record.y, record.x) == (text, 3 if text else 0, 4)
+    assert Metafile.from_bytes(data).to_bytes() == data
+
+
+def region_payload(*scan, size=34, count=1, kind=6, extra=b""):
+    return (
+        struct.pack("<HhIHHh4h", 0, kind, 0, size, count, 2, 0, 0, 9, 9) + struct.pack(f"<{len(scan)}H", *scan) + extra
+    )
+
+
+@pytest.mark.parametrize(
+    ("payload", "scans"),
+    [
+        (region_payload(2, 1, 5, 1, 5, 2, kind=5), (Scan(1, 5, (1, 5)),)),
+        (region_payload(2, 1, 5, 1, 5, 9), (Scan(1, 5, (1, 5)),)),
+        (region_payload(3, 1, 5, 1, 5, 7, 3), (Scan(1, 5, (1, 5)),)),
+        (region_payload(count=0, extra=bytes(12)), (Scan(0, 0, ()),)),  # An empty region.
+    ],
+)
+def test_irregular_regions_that_playback_accepts(payload, scans):
+    data = Metafile.build([UnknownRecord(RecordType.CREATEREGION, payload)]).to_bytes()
+    parsed = Metafile.from_bytes(data)
+    assert parsed.records[0].region.scans == scans
+    assert parsed.to_bytes() == data
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        region_payload(2, 1, 5, 1, 5, 2, size=23),  # The size must exceed the scans by 12 bytes.
+        region_payload(2, 1, 5, 1, 5, 2, count=2),
+        region_payload(count=0, extra=bytes(10)),
+    ],
+)
+def test_regions_that_playback_refuses(payload):
+    assert_opaque(RecordType.CREATEREGION, payload)
+
+
+@pytest.mark.parametrize(
+    ("function", "cls"),
+    [(0x0022, bitmaps.StretchBlt), (0x0540, bitmaps.DibStretchBlt), (0x0137, variable.AnimatePalette)],
+)
+def test_inexact_function_words_play_as_the_paired_record(function, cls):
+    record = next(case for case in CASES if type(case) is cls and getattr(case, "source", True))
+    data = Metafile.build([UnknownRecord(function, record.payload())]).to_bytes()
+    parsed = Metafile.from_bytes(data)
+    assert type(parsed.records[0]) is cls
+    assert parsed.records[0].payload() == record.payload()
+    assert parsed.to_bytes() == data
 
 
 BLITS = (bitmaps.BitBlt, bitmaps.DibBitBlt, bitmaps.StretchBlt, bitmaps.DibStretchBlt)
@@ -284,6 +352,11 @@ BLITS = (bitmaps.BitBlt, bitmaps.DibBitBlt, bitmaps.StretchBlt, bitmaps.DibStret
 def test_sourceless_blit_trailing_words_survive_canonical_output(cls, trailing):
     # Readers infer a missing source from the function word's size byte.
     record = cls(1, 2, 3, 4, 5, 6, 0x00F00021, reserved=0xABCD, trailing=trailing)
+    if trailing and not cls.stretch:
+        # Counting the extra words would turn the function word into a stretch.
+        with pytest.raises(ValueError, match="change type"):
+            record.to_bytes()
+        return
     built = Metafile.build([record])
     for data in (built.to_bytes(), built.to_bytes(canonical=True), Metafile.from_bytes(built.to_bytes()).to_bytes()):
         parsed = Metafile.from_bytes(data).records[0]
@@ -304,6 +377,6 @@ def test_blit_function_word_cannot_misstate_source_presence(cls):
     source = DIB if cls.bitmap_format == "dib" else BitmapData("bitmap16", bytes(12))
     sourced = cls(1, 2, 3, 4, 5, 6, 0x00CC0020, source)
     size = len(sourced.payload()) // 2
-    with pytest.raises(ValueError, match="source presence"):
+    with pytest.raises(ValueError, match="source presence|record type"):
         replace(sourced, wire_function=size << 8 | int(cls.kind) & 0xFF).to_bytes()
     assert Metafile.from_bytes(Metafile.build([sourced]).to_bytes(canonical=True)).records[0].source == source

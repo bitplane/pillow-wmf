@@ -1,6 +1,6 @@
 import pytest
 
-from pillow_wmf import Metafile, RasterContext, Recorder, play
+from pillow_wmf import Metafile, RasterContext, Recorder, RegionGeometry, play
 from pillow_wmf.ellipse import ellipse_path
 from pillow_wmf.stroke import cosmetic_line, dash_is_foreground
 
@@ -198,7 +198,29 @@ def test_nonstandard_background_mode_is_retained() -> None:
 
 def test_invalid_hatch_creates_a_null_object() -> None:
     context = RasterContext(8, 8)
-    assert context.is_null_object(context.create_brush(2, 0, 6))
+    assert context.is_null_object(context.create_brush(2, 0, 12))
+
+
+@pytest.mark.parametrize(
+    ("hatch", "color"),
+    [(6, (255, 0, 0)), (7, (255, 0, 0)), (8, (0, 255, 0)), (9, (0, 255, 0)), (10, (0, 0, 255)), (11, (0, 0, 255))],
+)
+def test_internal_hatches_are_solid_in_the_brush_text_or_background_colour(hatch, color) -> None:
+    context = RasterContext(8, 8)
+    context.set_background_mode(1)
+    context.select_object(context.create_brush(2, 0x0000FF, hatch))
+    context.set_text_color(0x00FF00)
+    context.set_background_color(0xFF0000)
+    context.pat_blt(0, 0, 8, 8, 0xF00021)
+    assert set(context.image.get_flattened_data()) == {color}
+
+
+@pytest.mark.parametrize(("style", "color"), [(0, (255, 0, 0)), (2, (255, 0, 0)), (5, (255, 255, 255))])
+def test_region_fills_accept_a_pen_as_their_brush(style, color) -> None:
+    context = RasterContext(8, 8)
+    region = context.create_region(RegionGeometry(((0, 0, 8, 8),)))
+    context.fill_region(region, context.create_pen(style, 3, 0x0000FF))
+    assert set(context.image.get_flattened_data()) == {color}
 
 
 def test_hatch_background_mode_and_color_are_saved_and_restored() -> None:
