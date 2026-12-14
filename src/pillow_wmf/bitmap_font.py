@@ -3,27 +3,26 @@
 A raster face is the set of FNT strikes sharing one family, weight, slant and
 charset. GDI realizes it as follows:
 
-* **Strike and scale.** Each strike offers its cell at every whole multiple
-  up to eight. A positive height compares cells with the request (in device
-  pixels); a negative height compares character heights (cell less internal
-  leading). The mapper takes the least cost: the pixels an offer falls short,
-  or four plus the pixels it overshoots, plus a penalty for a multiple past
-  five, then the smaller multiple, then the smaller strike. The default
-  (zero) height is a 16 pixel device cell, whatever the mapping. At
-  PROOF_QUALITY only the strikes themselves are offered, unscaled in either
-  direction; other qualities scale.
-* **Width.** The vertical factor also scales glyphs horizontally, up to five
-  times, unless a width is requested: then the horizontal factor is that
-  width over the strike's average width, rounded half up, from one to five.
-  Native choices bound the penalties for multiples of six, seven and eight
-  (``UNEVEN_PENALTIES``); a choice they leave open is refused, as is a
-  multiple past five with a requested width. Scaling replicates each pixel.
-* **Resolution.** Strikes of one square resolution are chosen alike whatever
-  it is. GDI weighs a strike digitized for non-square pixels by the aspect it
-  realizes (its horizontal factor is the vertical one times its vertical
-  over horizontal resolution, rounded down), and the strikes of faces mixing
-  resolutions; neither choice is modelled, so such faces are refused, as are
-  two strikes of one cell height.
+* **Strike and scale.** Each strike offers one scale. A positive height
+  compares cells with the request (in device pixels, through 28.4); a
+  negative height compares character heights (cell less internal leading). A
+  strike under four sevenths of the request scales by the request plus a
+  quarter of the strike over the strike, rounded down, at most eight times;
+  one no more than two pixels taller than its own scale is passed over.
+  Without a requested width the horizontal factor is the vertical one, up to
+  five times; for strikes digitized for non-square pixels it instead restores
+  the square aspect as closely as a whole factor can. With a requested width
+  it is that width, in device pixels, over the strike's average width,
+  rounded half up, from one to five, and it never narrows the strike. The
+  mapper takes the least cost (``_strike_cost``): the height and width
+  differences, taller costing more than shorter, plus a price for scaling at
+  all, for each factor, and for factors that differ. Equal costs go to the
+  first strike in the font module. A strike 66 pixels short of the request
+  after scaling is no candidate, nor is one with no average width when a
+  width is requested; where none is left GDI substitutes another face. The
+  default (zero) height is a 16 pixel device cell, whatever the mapping. At
+  PROOF_QUALITY strikes are offered unscaled in either direction. Scaling
+  replicates each pixel.
 * **Bold.** A weight more than 150 above the face's ORs each glyph with a
   copy one device pixel to the right and widens every advance by one pixel.
 * **Italic.** Device row ``y`` of a cell ``h`` pixels high shifts right by
@@ -90,47 +89,28 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from math import floor
 from pathlib import Path
 
 from .binary import ResourceLimitError
 from .font import Glyph, GlyphCache
 from .gdi import UnsupportedOperation
 from .mapping import rounded
+from .numeric import float32
 from .text_encoding import SINGLE_BYTE_CHARSETS, decode_single_byte, glyph_code_character
 from .winfnt import FntFont, read_fonts
 
 # GDI scales a strike's height at most eight times and its width at most five.
 MAX_VERTICAL_SCALE, MAX_HORIZONTAL_SCALE = 8, 5
-# Costs the mapper adds, in pixels of height difference, for a multiple of
-# six, seven or eight, past the width limit. Native choices bound them to
-# 6 <= f6 < 7, f6 + 3 <= f7 < f6 + 4 and f6 + 5 <= f8 < f6 + 6; against
-# whole-pixel differences, these points behave as every point of that region.
-UNEVEN_PENALTIES = tuple(
-    tuple(Fraction(value) for value in point.split())
-    for point in (
-        "13/2 19/2 23/2",
-        "6 9 11",
-        "25/4 37/4 95/8",
-        "6 9 23/2",
-        "25/4 79/8 95/8",
-        "6 19/2 23/2",
-        "25/4 75/8 47/4",
-        "6 37/4 95/8",
-        "27/4 39/4 97/8",
-        "13/2 19/2 12",
-        "13/2 39/4 49/4",
-        "25/4 79/8 12",
-        "27/4 81/8 97/8",
-        "13/2 10 12",
-        "27/4 83/8 25/2",
-        "27/4 10 97/8",
-    )
-)
-# An offer taller than the request costs this much more than its overshoot.
-OVERSHOOT = 4
+# The mapper's costs: per pixel of height and of width difference, a strike
+# taller than the request counting four pixels more, and the cost at which a
+# height difference rules a strike out.
+HEIGHT_COST, WIDTH_COST, TALLER_PIXELS, HEIGHT_LIMIT = 150, 50, 4, 10000
+# Aspect ratios compare in percent; each percent apart costs this much.
+ASPECT_COST = 30
 # The cell height of the default (zero) request, in device pixels.
 DEFAULT_HEIGHT = 16
+# The family an unspecified request maps as.
+FF_SWISS = 0x20
 # A request quality that disables raster scaling.
 PROOF_QUALITY = 2
 # A face simulates bold for weights more than this above its own.
@@ -138,6 +118,87 @@ BOLD_SIMULATION = 150
 # Charsets whose bytes the environment's OEM code page decodes.
 OEM_CHARSET, SYMBOL_CHARSET = 255, 2
 OEM_COVERAGE_BIT = 30
+
+
+def device_pixels(length, scale):
+    """The whole device pixels GDI's mapper gives a logical font height or width, through 28.4."""
+    return rounded(Fraction(rounded(abs(float32(length * float32(scale * 16)))), 16))
+
+
+def character_height(font):
+    """A font's cell height less its internal leading, where it has any."""
+    return font.pixel_height - max(0, font.internal_leading)
+
+
+def pitch_family_cost(font, requested):
+    """The mapper's cost of a font's pitch and family against a request's lfPitchAndFamily.
+
+    An unspecified pitch barely prefers a variable one and FIXED_PITCH all but
+    requires a fixed one; an unspecified family means FF_SWISS unless the
+    font declares none.
+    """
+    if font.vector:
+        fixed = not font.pitch_and_family & 0x0F
+    else:
+        fixed = bool(font.pixel_width)
+    pitch, family, wanted = requested & 3, font.pitch_and_family & 0x70, requested & 0x70
+    cost = int(fixed) if not pitch else 15000 * (not fixed) if pitch == 1 else 350 * fixed
+    if not wanted and family:
+        wanted = FF_SWISS
+    if wanted != family:
+        cost += 8000 if not family else 9000 + 50 * ((wanted > 0x30) != (family > 0x30))
+    return cost
+
+
+def _strike_cost(font, height, width, character, scaling):
+    """GDI's mapper's cost of one strike and the factors it would scale by, or None to rule it out."""
+    size = character_height(font) if character else font.pixel_height
+    vertical = horizontal = 1
+    cost = 0
+    if scaling and size * 7 // 4 < height:
+        if not size:
+            return None
+        vertical = min((size // 4 + height) // size, MAX_VERTICAL_SCALE)
+        if vertical > 1:
+            if size <= vertical + 2:
+                return None
+            size *= vertical
+            # As the mapper combines the two prices: bitwise.
+            cost = (vertical - 1) * 5 | vertical * 20
+    cost += (height - size if size <= height else size - height + TALLER_PIXELS) * HEIGHT_COST
+    if cost >= HEIGHT_LIMIT:
+        return None
+    if width is not None:
+        average = min(font.average_width, font.maximum_width)
+        if scaling and average < width:
+            if not average:
+                return None
+            horizontal = min((width - (average + 1) // 2) // average + 1, MAX_HORIZONTAL_SCALE)
+            if horizontal > 1:
+                cost += horizontal * 20 | horizontal - 1
+        cost += abs(width - average * horizontal) * WIDTH_COST
+    elif scaling:
+        across, down = font.horizontal_resolution or 1, font.vertical_resolution or 1
+        aspect = across * 100 // down
+        if across == down:
+            if vertical > 1:
+                horizontal = min(vertical, MAX_HORIZONTAL_SCALE)
+                cost += horizontal * 20
+        else:
+            scaled = aspect // vertical
+            if scaled * 3 // 2 < 100:
+                if not scaled:
+                    return None
+                horizontal = min(100 // scaled, MAX_HORIZONTAL_SCALE)
+                cost += horizontal * 20
+        if across != down or horizontal != vertical:
+            cost += abs(100 - aspect * horizontal // vertical) * ASPECT_COST
+    if horizontal > 1 or vertical > 1:
+        cost += 50
+        if horizontal != vertical:
+            less, more = sorted((horizontal, vertical))
+            cost += 4 * ((less // 2 + more * 100) // less if less > 1 else more * 100)
+    return cost, vertical, horizontal
 
 
 class BitmapFontFace:
@@ -162,20 +223,10 @@ class BitmapFontFace:
                 first.charset,
             ):
                 raise ValueError("Raster strikes of one face share its name, weight, slant and charset")
-        # GDI loads these faces, but how it chooses among their strikes is
-        # not modelled: realizing them is refused.
-        self.refusal = None
-        if self.vector:
-            pass
-        elif any(font.vertical_resolution != font.horizontal_resolution for font in fonts):
-            self.refusal = "Raster strikes digitized for non-square pixels"
-        elif len({font.vertical_resolution for font in fonts}) > 1:
-            self.refusal = "Raster strikes of several resolutions"
-        elif len({font.pixel_height for font in fonts}) != len(fonts):
-            self.refusal = "Several raster strikes of one cell height"
         if first.charset not in SINGLE_BYTE_CHARSETS and first.charset not in (OEM_CHARSET, SYMBOL_CHARSET):
             raise UnsupportedOperation(f"Raster font charset {first.charset}")
-        self.strikes = tuple(sorted(fonts, key=lambda font: font.pixel_height))
+        # In module order: GDI's mapper breaks ties by the order fonts loaded.
+        self.strikes = fonts
         self.family = decode_single_byte(first.face, 1252)
         self.weight = first.weight or 400
         self.italic = first.italic
@@ -212,49 +263,22 @@ class BitmapFontFace:
     def from_path(cls, path):
         return cls.from_bytes(Path(path).read_bytes())
 
-    def select(self, height, *, width=False, scaling=True):
-        """The strike and vertical factor for a nonzero device-pixel height.
+    def select(self, height, width=None, *, character=False, scaling=True, pitch_and_family=0):
+        """The strike and its vertical and horizontal factors for a device-pixel height and width.
 
-        Every strike offers its cell at factors one to eight. The mapper takes
-        the least shortfall, or overshoot plus ``OVERSHOOT``, plus past five
-        the penalty for a width that stops scaling; ties go to the smaller
-        factor, then the smaller strike. A choice the bounded penalties leave
-        open is refused, as is a factor past five with a requested ``width``.
+        The height is the cell's, or with ``character`` the cell's less its
+        internal leading; ``width`` is None unless the font requests one.
         Without ``scaling`` (PROOF_QUALITY) only whole strikes are offered.
+        None means GDI's mapper rules every strike out.
         """
-        if self.refusal:
-            raise UnsupportedOperation(self.refusal)
-        target = abs(height)
-
-        def size(font):
-            return font.pixel_height if height > 0 else font.pixel_height - font.internal_leading
-
-        strikes = sorted(self.strikes, key=lambda font: font.pixel_height)
-        offers = [
-            (target - size(font) * factor, factor, index)
-            for index, font in enumerate(strikes)
-            for factor in range(1, (MAX_VERTICAL_SCALE if scaling else 1) + 1)
-        ]
-        choices = set()
-        for penalties in UNEVEN_PENALTIES:
-            choices.add(
-                min(
-                    offers,
-                    key=lambda offer: (
-                        (offer[0] if offer[0] >= 0 else OVERSHOOT - offer[0])
-                        + (penalties[offer[1] - 6] if offer[1] > MAX_HORIZONTAL_SCALE else 0),
-                        offer[1],
-                        offer[2],
-                    ),
-                )[1:]
-            )
-        if len(choices) > 1:
-            raise UnsupportedOperation("Raster strike choice between uneven and even scaling")
-        ((factor, index),) = choices
-        font = strikes[index]
-        if factor > MAX_HORIZONTAL_SCALE and width:
-            raise UnsupportedOperation("Raster height scaled more than five times with a requested width")
-        return font, factor
+        best = None
+        for font in self.strikes:
+            offer = _strike_cost(font, height, width, character, scaling)
+            if offer is not None:
+                cost = offer[0] + pitch_family_cost(font, pitch_and_family)
+                if best is None or cost < best[0]:
+                    best = cost, font, *offer[1:]
+        return best and best[1:]
 
     def realize(self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1, codepage=None):
         """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's)."""
@@ -262,22 +286,25 @@ class BitmapFontFace:
             raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
         # A metafile text record's font transform (``aspect``) does not
         # change a raster realization.
-        sx, sy = (Fraction(value) for value in scale)
+        sx, sy = scale
         if request.height:
-            height = rounded(abs(request.height) * sy) * (1 if request.height > 0 else -1)
-            if not height:
-                height = 1 if request.height > 0 else -1
+            height = device_pixels(request.height, sy)
         else:
             # The default height is a device cell height, whatever the mapping.
             height = DEFAULT_HEIGHT
-        scaling = request.quality != PROOF_QUALITY
-        font, vertical = self.select(height, width=bool(request.width), scaling=scaling)
-        horizontal = vertical
-        if request.width and scaling:
-            if font.average_width <= 0:
-                raise UnsupportedOperation("Raster font has no usable average width")
-            horizontal = max(1, floor(abs(request.width) * sx / font.average_width + Fraction(1, 2)))
-        horizontal = min(horizontal, MAX_HORIZONTAL_SCALE)
+        choice = self.select(
+            height,
+            device_pixels(request.width, sx) if request.width else None,
+            character=request.height < 0,
+            scaling=request.quality != PROOF_QUALITY,
+            pitch_and_family=request.pitch_and_family,
+        )
+        if choice is None:
+            raise UnsupportedOperation(
+                f"Font face unavailable: no strike of raster face {self.family!r} suits the request;"
+                " Windows substitutes another face"
+            )
+        font, vertical, horizontal = choice
         if codepage is None:
             codepage = SINGLE_BYTE_CHARSETS.get(self.charset, (None,))[0]
             if codepage is None and not self.symbol:

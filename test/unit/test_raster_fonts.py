@@ -106,7 +106,7 @@ def test_module_groups_strikes_into_one_face(raster):
         (38, 19, 2),
         (42, 14, 3),
         (95, 19, 5),
-        # Past five the height costs a penalty for the width that stops scaling.
+        # Past five the width stops scaling, at a cost for the differing factors.
         (66, 11, 6),
         (84, 14, 6),
         (88, 14, 6),
@@ -132,8 +132,8 @@ def test_module_groups_strikes_into_one_face(raster):
     ],
 )
 def test_strike_choice_matches_native(raster, height, cell, factor):
-    font, scale = raster.select(height)
-    assert (font.pixel_height, scale) == (cell, factor)
+    font, vertical, horizontal = raster.select(abs(height), character=height < 0)
+    assert (font.pixel_height, vertical, horizontal) == (cell, factor, min(factor, 5))
 
 
 def test_metrics_scale_with_the_strike(raster):
@@ -159,30 +159,76 @@ def test_characters_outside_the_font_draw_the_default_character(raster):
 
 
 @pytest.mark.parametrize(
-    "font,setup,match",
+    "height,width,chosen",
     [
-        ({"height": 114, "width": 6}, None, "more than five times with a requested width"),
+        # The width cost decides between strikes as well as factors.
+        (114, 6, (19, 6, 1)),
+        (114, 30, (19, 6, 3)),
+        (30, 40, (14, 2, 5)),
+        # A width is compared in whole device pixels, and halves round up.
+        (14, 8, (14, 1, 1)),
+        (14, 9, (14, 1, 2)),
+        # 65 pixels past eight times the tallest strike still draws.
+        (217, None, (19, 8, 5)),
+        (218, None, None),
     ],
 )
-def test_unvalidated_realizations_are_refused(raster, font, setup, match):
-    with pytest.raises(UnsupportedOperation, match=match):
-        draw(raster, font, setup)
+def test_requested_widths_and_limits(raster, height, width, chosen):
+    choice = raster.select(height, width)
+    assert (choice and (choice[0].pixel_height, *choice[1:])) == chosen
 
 
-def test_strike_choice_left_open_by_the_penalty_bounds_is_refused(load_script):
-    # 8x7 falls 2 pixels short of 58 and 22x3 overshoots by 8: which costs
-    # less depends on the penalty for seven times, which native runs bound only
-    # to between 9 and 11 pixels.
+def test_heights_no_strike_suits_take_a_substitute_face(raster):
+    with pytest.raises(UnsupportedOperation, match="Font face unavailable: no strike"):
+        draw(raster, {"height": 219})
+
+
+def fnt(script, height, **options):
+    leading = options.pop("internal_leading", 0)
+    glyphs = script["strike_glyphs"](height, height, leading)
+    data = script["fnt_bytes"](glyphs, face="Open", ascent=height, internal_leading=leading, **options)
+    return BitmapFontFace.from_bytes(data)[0].strikes[0]
+
+
+def test_uneven_scaling_is_priced_against_even_scaling(load_script):
+    # 22x3 overshoots 58 by eight pixels; 8x7 falls two short but scales its
+    # width only five times.
     script = load_script("raster_font.py")
-    strikes = [
-        script["fnt_bytes"](script["strike_glyphs"](height, height, 0), face="Open", ascent=height, internal_leading=0)
-        for height in (8, 22)
-    ]
-    (face,) = BitmapFontFace.from_bytes(script["fon_bytes"](strikes, module="Open"))
-    assert [font.pixel_height for font in face.strikes] == [8, 22]
-    assert face.select(57) == (face.strikes[0], 7)
-    with pytest.raises(UnsupportedOperation, match="uneven and even"):
-        face.select(58)
+    small, large = (fnt(script, height) for height in (8, 22))
+    face = BitmapFontFace([small, large])
+    assert face.select(57) == (large, 2, 2)
+    assert face.select(62) == (large, 3, 3)
+    # Seven and more times a strike of nine pixels or less are passed over.
+    assert BitmapFontFace([small]).select(58) is None
+    assert BitmapFontFace([fnt(script, 10)]).select(70)[1:] == (7, 5)
+
+
+def test_equal_strikes_take_the_first_in_the_module(load_script):
+    script = load_script("raster_font.py")
+    first, second = fnt(script, 14), fnt(script, 14, internal_leading=4)
+    for strikes in ((first, second), (second, first)):
+        assert BitmapFontFace(strikes).select(14)[0] is strikes[0]
+
+
+def test_strikes_prefer_the_requested_pitch_and_family(load_script):
+    script = load_script("raster_font.py")
+    swiss, roman = fnt(script, 14), fnt(script, 14, pitch_and_family=0x11)
+    fixed = replace(swiss, pixel_width=8)
+    face = BitmapFontFace([fixed, roman, swiss])
+    assert face.select(14)[0] is swiss
+    assert face.select(14, pitch_and_family=1)[0] is fixed
+    assert face.select(14, pitch_and_family=0x10)[0] is roman
+
+
+def test_strikes_without_an_average_width(load_script):
+    script = load_script("raster_font.py")
+    narrow = replace(fnt(script, 14), average_width=0)
+    # Drawn unscaled unless a width is requested, which rules the strike out.
+    assert BitmapFontFace([narrow]).select(14) == (narrow, 1, 1)
+    assert BitmapFontFace([narrow]).select(14, 5) is None
+    assert BitmapFontFace([narrow]).select(14, 0) == (narrow, 1, 1)
+    wide = fnt(script, 22)
+    assert BitmapFontFace([narrow, wide]).select(14, 5)[0] is wide
 
 
 def test_control_characters_are_refused(raster):
@@ -272,17 +318,6 @@ def test_mixed_strikes_are_not_one_face(load_script):
     fonts = [BitmapFontFace.from_bytes(regular)[0].strikes[0]]
     with pytest.raises(ValueError, match="share"):
         BitmapFontFace([*fonts, replace(fonts[0], weight=700, pixel_height=12)])
-    # GDI loads these faces; choosing among their strikes is refused.
-    for strikes, match in (
-        ([*fonts, fonts[0]], "one cell height"),
-        ([replace(fonts[0], vertical_resolution=72)], "non-square pixels"),
-        (
-            [*fonts, replace(fonts[0], pixel_height=14, vertical_resolution=120, horizontal_resolution=120)],
-            "several resolutions",
-        ),
-    ):
-        with pytest.raises(UnsupportedOperation, match=match):
-            BitmapFontFace(strikes).select(11)
     with pytest.raises(UnsupportedOperation, match="charset 128"):
         BitmapFontFace([replace(fonts[0], charset=128)])
     with pytest.raises(UnsupportedOperation, match="Vector font glyphs"):
