@@ -10,6 +10,7 @@ from pillow_wmf import FontCollection, FontFace, SystemFontCollection
 from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, play
 from pillow_wmf.emfplus.brushes import HatchBrush
 from pillow_wmf.emfplus.constants import (
+    CombineMode,
     CompositingQuality,
     DriverStringOption,
     FontStyle,
@@ -216,6 +217,48 @@ def test_record_matrix_turns_glyphs_but_moves_nothing(fonts):
 def test_realized_advances_follow_the_matrix(fonts):
     image = text(fonts, "AA", (30, 4), 20.0, options=CHARACTERS | ADVANCE, matrix=(0, 1, -1, 0, 0, 0))
     assert ink(image) == (30, 5, 44, 4 + 12 + 11)
+
+
+@pytest.mark.parametrize("hint", [FITTED, TextRenderingHint.ANTIALIAS_GRID_FIT, TextRenderingHint.CLEAR_TYPE_GRID_FIT])
+@pytest.mark.parametrize("em", [20.0, 300.0])
+def test_clips_cut_whole_pixels_from_text(fonts, hint, em):
+    """Outside a clip of two steps the picture stays white, and inside it is that of the whole text."""
+    steps = (8, 8, 20, 18), (14, 18, 24, 20)
+    pictures = []
+    for clipped in (False, True):
+        writer = sheet(hint=hint)
+        font = writer.define(0, Font(em, UnitType.WORLD, 0, FAMILY))
+        if clipped:
+            for mode, (x, y, width, height) in zip((CombineMode.REPLACE, CombineMode.UNION), steps, strict=True):
+                writer.add(fixed.SetClipRect((x, y, width, height), combine=mode))
+        writer.add(string("AB", (6, 34), font, step=(16.0, 0.0)))
+        image, reasons = draw(writer, fonts)
+        assert reasons == []
+        pictures.append(image)
+    whole, cut = pictures
+    expected = Image.new(whole.mode, whole.size, WHITE)
+    for x, y, width, height in steps:
+        box = x, y, x + width, y + height
+        expected.paste(whole.crop(box), box)
+    assert ink(expected) and expected.tobytes() != whole.tobytes()
+    assert cut.tobytes() == expected.tobytes()
+
+
+def test_page_scale_enlarges_fonts_in_world_units_only(fonts):
+    """A point stays 1/72 inch, as the page scale is taken out of the font's unit again."""
+
+    def height(unit, em, scale):
+        writer = sheet()
+        font = writer.define(0, Font(em, unit, 0, FAMILY))
+        writer.add(fixed.SetPageTransform(scale, unit=UnitType.PIXEL))
+        writer.add(string("A", (8 / scale, 40 / scale), font))
+        image, reasons = draw(writer, fonts)
+        assert reasons == []
+        _, top, _, bottom = ink(image)
+        return bottom - top
+
+    assert height(UnitType.WORLD, 10.0, 2.0) == height(UnitType.WORLD, 20.0, 1.0)
+    assert height(UnitType.POINT, 15.0, 2.0) == height(UnitType.POINT, 15.0, 1.0) == height(UnitType.WORLD, 20.0, 1.0)
 
 
 def test_vertical_text_is_turned_and_centred(fonts):
