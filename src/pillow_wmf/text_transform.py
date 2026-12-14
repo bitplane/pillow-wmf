@@ -260,6 +260,8 @@ class TransformedFont:
         units = self.design_advances.get(index, 0)
         length = float32(sqrt(float(a) ** 2 + float(c) ** 2) * 16)
         width = _round_half_away(float32(units * length))
+        if not a and not matrix[3]:
+            width = 16 * int(width / 16 + 0.5)  # A quarter turn keeps whole pixels.
         vector = tuple(int(Fraction(units) * Fraction(float32(16 * value))) for value in (a, c))
         return width, vector
 
@@ -366,12 +368,14 @@ class TransformedFont:
         return tuple(((_round_half_away(16 * float32(units * value)) >> 3) + 1) >> 1 for value in (b, d))
 
     def thickness(self, units: int) -> tuple[int, int]:
-        """A decoration's thickness vector; a scale-only cell keeps at least one pixel."""
-        _, b, c, d = (float32(value) for value in self._device_matrix())
+        """A decoration's thickness vector; an upright or quarter-turned cell keeps at least one pixel."""
+        a, b, c, d = (float32(value) for value in self._device_matrix())
         if not b and not c:
             scale = _y_scale(d)
             pixels = (scale * units >> 15) + 1 >> 1
             return (0, pixels or (1 if scale >= 1 else -1))
+        if not a and not d:
+            return (self.offset(-units)[0] or (1 if b < 0 else -1), 0)
         return self.offset(-units)
 
     def ink(self, index: int) -> tuple[int, int]:
@@ -585,6 +589,22 @@ def _escapement_positions(font, indices, advances, baseline, extra, break_extra,
     return positions
 
 
+def escapement_extents(font, indices, baseline):
+    """Each character's 28.4 reach along an escapement that differs from the glyph orientation."""
+    ux, uy, _ = baseline
+    frame = font.frame()
+    (bx, by), (sx, sy) = _unit(*_column(font, 0))[1], frame.side
+    cross = bx * sy - by * sx
+    alpha = float32((ux * sy - uy * sx) / cross)
+    beta = float32((bx * uy - by * ux) / cross)
+    reach, extents = 0, []
+    for index in indices:
+        width, _ = font.glyph_advance(index)
+        reach += sum(_gen_widths(alpha, beta, width, *font.ink_extent(index), frame.ascent))
+        extents.append(reach)
+    return extents
+
+
 def _q16(value) -> Fraction:
     return Fraction(_round_half_away(Fraction(value) * 65536), 65536)
 
@@ -633,7 +653,7 @@ def _round_product(value, factor) -> int:
 
 
 def opaque_area(
-    font: TransformedFont, run: TransformedRun, indices, *, explicit=False, drawn=False, recorded_scale=None
+    font: TransformedFont, run: TransformedRun, indices, *, explicit=False, drawn=False, recorded_scale=None, spacing=0
 ):
     """The 28.4 corners of the cell parallelogram an opaque run fills.
 
@@ -668,11 +688,12 @@ def opaque_area(
         # A recorded run without explicit advances spans its whole logical
         # length: the run's notional width through the matrix's x column,
         # each component rounded to 28.4, measured, and rounded to logical
-        # units of ``recorded_scale`` (28.4 per logical unit).
+        # units of ``recorded_scale`` (28.4 per logical unit), plus the
+        # run's logical character ``spacing``.
         a, _, c, _ = font._device_matrix()
         units = sum(font.design_advances.get(index, 0) for index in indices)
         vector = tuple(_round_half_away(Fraction(units) * Fraction(float32(16 * value))) for value in (a, c))
-        logical = _round_half_away(Fraction(along(vector)) / Fraction(recorded_scale))
+        logical = _round_half_away(Fraction(along(vector)) / Fraction(recorded_scale)) + spacing
         length = _round_half_away(float32(logical * recorded_scale))
     if drawn and run.offsets:
         length = max(

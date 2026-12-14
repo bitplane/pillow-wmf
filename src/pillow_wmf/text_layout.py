@@ -29,6 +29,8 @@ class TextLayout:
     size: tuple[int, int] | None = None
     # Each glyph's exact logical advance, where a general transform draws the run.
     widths: tuple[Fraction, ...] = ()
+    # The exact logical ascent and descent of the font's cell there.
+    cell: tuple[Fraction, Fraction] | None = None
 
 
 def _horizontal_script_offsets(characters, glyphs, offsets):
@@ -80,7 +82,7 @@ def layout_text(
     byte_indexed_advances=True,
     device_run=False,
     measured=False,
-    precise_advances=False,
+    reflected=False,
 ):
     """Place independently realized glyphs; explicit advances replace metrics."""
     if characters is None and glyph_indices is None:
@@ -182,7 +184,7 @@ def layout_text(
                 # The accumulated device advance uses nearest-even ties before
                 # conversion to logical coordinates, whose rounding is distinct.
                 device_offset = round(Fraction(total, 65536))
-                mapped_offsets.append(rounded(device_offset / scale) * scale)
+                mapped_offsets.append(rounded(float32(device_offset * float32(1 / float32(float(scale))))) * scale)
         offsets.append(
             mapped_offsets[-1] if getattr(font, "fractional_advances", False) else rounded(mapped_offsets[-1])
         )
@@ -232,9 +234,24 @@ def layout_text(
     )
     if position is not None:
         position = project(*position, snap=False)
-    if precise_advances and advances and precise_origin is not None and horizontal == 0:
-        # Each glyph rounds from the precise reference point by its logical offset.
-        offsets = [rounded(precise_origin[0] + mapped) - origin_x for mapped in mapped_offsets]
+    if advances and precise_origin is not None and not escapement % 3600:
+        # Explicit advances: each glyph's pixel comes of the precise reference
+        # point and its 28.4 offset. Alignment moves the run back by its 28.4
+        # width (half of it toward zero for TA_CENTER): before the pixel is taken
+        # through a transform that reflects an axis, otherwise by that width in whole pixels.
+        steps = [int(abs(step) * 16 + Fraction(1, 2)) * (-1 if step < 0 else 1) for step in mapped_offsets]
+        back = steps[-1] if horizontal == 2 else int(steps[-1] / 2) if horizontal == 6 else 0
+        start = floor(precise_origin[0] * 16) + 8
+        if reflected:
+            start, back = start - back, 0
+        origin_x = (start >> 4) - ((back + 8) >> 4)
+        kept = [offset - rounded(mapped) for offset, mapped in zip(offsets, mapped_offsets, strict=True)]
+        offsets = [((start + step) >> 4) - (start >> 4) + extra for step, extra in zip(steps, kept, strict=True)]
+        if vertical_advances:
+            # Each rise likewise comes of the precise reference point.
+            start = floor(precise_origin[1] * 16) + 8
+            steps = [int(abs(step) * 16 + Fraction(1, 2)) * (-1 if step < 0 else 1) for step in vertical_offsets]
+            vertical_offsets = [((start + step) >> 4) - (start >> 4) for step in steps]
     if device_run and not advances and precise_origin is not None and horizontal == 0:
         # Each glyph rounds from the precise reference point.
         start = precise_origin[0]
@@ -485,6 +502,9 @@ def layout_text(
         right += 1 - run_overhang
         top += min(map(rounded, vertical_offsets[:-1]), default=0)
         bottom += max(map(rounded, vertical_offsets[:-1]), default=0)
+    elif covers_ink and cell is None and reflected and not escapement % 900:
+        # Through a transform that reflects an axis the opaque cell covers its far edge.
+        right += 1
     # A turned or transformed vector run's opaque box keeps 28.4 corners.
     precise_box = cell is not None and (bool(escapement % 900) or placement is not None)
 

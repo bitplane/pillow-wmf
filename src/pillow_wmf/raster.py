@@ -98,6 +98,7 @@ from .text_transform import (
     TransformedFont,
     baseline_vector,
     decoration_areas,
+    escapement_extents,
     opaque_area,
     place_run,
 )
@@ -2249,7 +2250,14 @@ class RasterContext(ExecutionContext[DrawingState]):
                 options,
                 steps,
             )
-            return (run.measure() if self._measuring else run.layout()), rectangle
+            if not self._measuring:
+                return run.layout(), rectangle
+            layout = run.measure()
+            if not steps and options & (ETO_RTLREADING | ETO_NUMERICSLOCAL | ETO_NUMERICSLATIN):
+                # The recorded advances are GetTextExtentExPoint's, which knows no options.
+                plain, _ = self._prepare_text({**args, "options": 0, "rectangle": None})
+                layout = replace(layout, extents=plain.extents)
+            return layout, rectangle
         if oriented:
             for character in characters or ():
                 flag = language_flags(character)
@@ -2495,8 +2503,8 @@ class RasterContext(ExecutionContext[DrawingState]):
     ):
         """Lay out a run as mapped: no turn, or upright on a reflected page (``turns`` zero).
 
-        ``parts`` places each glyph from the precise start by its logical
-        offset, as the language pack's left-aligned parts are.
+        ``parts`` marks a part of a run, which the language pack does not
+        open with a space as it does a whole one.
         """
         sx, sy = self.mapping.linear_scale
         characters = decoded.text if decoded is not None else None
@@ -2520,12 +2528,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             aspect=self._font_aspect(),
             compatible=compatible,
         )
-        unspaced = (
-            vertical_advances
-            and isinstance(face, BitmapFontFace)
-            and not face.vector
-            and self.mapping.graphics_mode == GM_ADVANCED
-        )
         lay = partial(
             layout_text,
             font,
@@ -2535,8 +2537,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             opaque=self._state.background_mode == OPAQUE,
             max_pixels=self.max_bitmap_pixels,
             scale=abs(sx),
-            # GM_ADVANCED passes a raster run's paired advances on without the extra.
-            extra=0 if unspaced else self._state.text_state.character_extra,
+            extra=self._character_extra(advances),
             justification=self._state.text_state.justification,
             escapement=request.escapement,
             vertical_advances=vertical_advances,
@@ -2547,7 +2548,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             # an odd width with its extra pixel after the reference point.
             extra_pixel_after=turns == 0 and sx < 0,
             precise_origin=precise_origin,
-            precise_advances=parts,
+            reflected=sx < 0 or sy < 0,
             reference=reference,
             device_run=(
                 self.mapping.graphics_mode == GM_ADVANCED
@@ -3021,6 +3022,10 @@ class RasterContext(ExecutionContext[DrawingState]):
             return True, reading != self.mapping.rtl
         return False, False
 
+    def _character_extra(self, advances):
+        """The character extra a run takes: GM_ADVANCED adds none to explicit advances."""
+        return 0 if advances and not self._compatible_text() else self._state.text_state.character_extra
+
     def _vector_transform(self):
         """The transform a vector run is laid out through, if any, and whether it keeps GM_COMPATIBLE's aspect.
 
@@ -3038,10 +3043,14 @@ class RasterContext(ExecutionContext[DrawingState]):
         """GM_ADVANCED text whose font transform is not a positive scale takes general placement.
 
         So does escaped GM_COMPATIBLE text under a world transform left from
-        GM_ADVANCED, which the mode switch keeps.
+        GM_ADVANCED, which the mode switch keeps, and every escaped part of a
+        run the language pack has laid out.
         """
         if self.mapping.graphics_mode != GM_ADVANCED:
-            return bool(request.escapement % 3600 and self.mapping.world[:4] != IDENTITY_TRANSFORM[:4])
+            return bool(
+                request.escapement % 3600
+                and (self._plain_face is not None or self.mapping.world[:4] != IDENTITY_TRANSFORM[:4])
+            )
         m11, m12, m21, m22 = self._linear_transform()
         return bool(m12 or m21 or m11 < 0 or m22 < 0 or request.escapement % 3600)
 
@@ -3057,6 +3066,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         compatible = self._font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED
         upem = face.units_per_em
         m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
+        if self.mapping.graphics_mode != GM_ADVANCED and self.mapping.world[:4] == IDENTITY_TRANSFORM[:4]:
+            # A reflected page or a mirrored DC turns a GM_COMPATIBLE run the
+            # other way, which its escapement already allows for.
+            m11, m22 = abs(m11), abs(m22)
         if request.height < 0:
             em_height = Fraction(-request.height)
         elif request.height > 0:
@@ -3155,8 +3168,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         )
         side = baseline_vector((matrix[1], 0, matrix[3], 0), world_side)
         scale = baseline[2]
-        extra = _round_half_away(float32(text_state.character_extra * scale))
-        break_count, break_total = text_state.justification
+        extra = _round_half_away(float32(self._character_extra(advances) * scale))
+        # Explicit advances take no break extra.
+        break_count, break_total = (0, 0) if explicit_advances else text_state.justification
         break_extra = int(_round_half_away(float32(break_total * scale)) / break_count) if break_count > 0 else 0
         breaks = tuple(
             number for number, index in enumerate(indices) if index and index == face.cmap.get(face.break_character)
@@ -3220,6 +3234,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                     explicit=bool(explicit_advances) and not self._measuring,
                     drawn=not self._measuring,
                     recorded_scale=scale if self._measuring and not explicit_advances and rotating else None,
+                    spacing=text_state.character_extra * len(indices),
                 )
             )
             if self._state.background_mode == OPAQUE
@@ -3239,16 +3254,44 @@ class RasterContext(ExecutionContext[DrawingState]):
             position = self.mapping.logical_from_fixed(*fixed_position)
         # Logical extents follow the notional widths at the logical em, rounded
         # half up. Rotated text records its accumulated fxD in logical units instead.
-        total, extents, device = 0, [], 0
-        for index in indices:
-            total += face.design_advances.get(index, 0)
+        total, extents, device, bold = 0, [], 0, Fraction(0)
+        reaches = escapement_extents(font, indices, baseline) if advance_matrix is not None else None
+        for place, index in enumerate(indices):
+            units = face.design_advances.get(index, 0)
+            total += units
             device += font.glyph_advance(index)[0]
-            if rotating:
-                extents.append(math.floor(Fraction(device) / Fraction(scale) + Fraction(1, 2)))
+            if font.embolden and units and (rotating or not compatible):
+                # Simulated bold widens each glyph by a device pixel, which a whole-pixel advance holds already.
+                bold += 16 / Fraction(scale)
+            if reaches is not None:
+                extent = Fraction(reaches[place]) / Fraction(scale)
+            elif rotating or compatible:
+                extent = Fraction(device) / Fraction(scale)
             else:
-                extents.append(math.floor(Fraction(total) * extent_em / upem + Fraction(1, 2)))
-        widths = tuple(Fraction(font.glyph_advance(index)[0]) / Fraction(scale) for index in indices)
-        return TextLayout(run.glyphs, background, position, decorations, fixed_position, tuple(extents), widths=widths)
+                extent = Fraction(total) * extent_em / upem
+            spacing = text_state.character_extra * (len(extents) + 1)
+            extents.append(math.floor(extent + bold + Fraction(1, 2)) + spacing)
+        glyph_scale = scale
+        if advance_matrix is not None:
+            # Widths follow the glyphs' own baseline, not the escapement.
+            glyph_scale = math.hypot(float(matrix[0]), float(matrix[2])) * 16 * upem / float(em_width)
+        widths = tuple(
+            Fraction(font.glyph_advance(index)[0] + (16 if rotating and font.embolden else 0)) / Fraction(glyph_scale)
+            for index in indices
+        )
+        # GM_COMPATIBLE converts the cell by the page's y scale, however the font turns.
+        paged = self.mapping.graphics_mode != GM_ADVANCED and not self.mapping.rotated
+        frame, upright = font.frame(), Fraction(16 * abs(m22) if paged else side[2] or 1)
+        return TextLayout(
+            run.glyphs,
+            background,
+            position,
+            decorations,
+            fixed_position,
+            tuple(extents),
+            widths=widths,
+            cell=(frame.ascent / upright, frame.descent / upright),
+        )
 
     def measure_text(self, args):
         """What a recording DC derives from text output.
@@ -3283,8 +3326,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             vector = getattr(self.fonts.resolve(request), "vector", False)
             # A vector run under a turning or shearing transform counts as
             # a parallelogram even where its box lies square on the device.
-            parallelogram = len(set(xs)) > 2 or len(set(ys)) > 2 or self.mapping.rotated
-            if layout.glyphs and (self._general_text(request) or (vector and parallelogram)):
+            square = len(set(xs)) <= 2 and len(set(ys)) <= 2
+            parallelogram = not square or (vector and self.mapping.rotated)
+            if layout.glyphs and parallelogram:
                 # A parallelogram counts its 28.4 bounds widened by two pixels.
                 box = (
                     math.floor(min(xs)) - 2,
