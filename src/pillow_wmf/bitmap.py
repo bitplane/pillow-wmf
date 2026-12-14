@@ -417,8 +417,8 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
         _, width, signed_height, planes, depth, compression, image_size, _, _, colors, _ = unpack_from(
             "<IiiHHIIiiII", data
         )
-    if width <= 0 or signed_height == 0:
-        raise RejectedBitmap("Invalid DIB dimensions")
+    if width <= 0 or signed_height == 0 or not planes:
+        raise RejectedBitmap("Invalid DIB dimensions or plane count")
     if (
         depth not in (0, 1, 2, 4, 8, 16, 24, 32, 64)
         or compression not in (0, 1, 2, 3, 4, 5, 6, 11, 12, 13)
@@ -431,6 +431,8 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
         or (compression == 12 and depth != 8)
         or (compression == 13 and depth != 4)
         or (header_size == 12 and depth not in (1, 4, 8, 24))
+        # Channel masks follow a 40-byte header or lie within a V2 or later one.
+        or (compression in (3, 6) and 40 < header_size < 52)
     ):
         raise RejectedBitmap(f"DIB depth {depth}, compression {compression}")
     height = abs(signed_height)

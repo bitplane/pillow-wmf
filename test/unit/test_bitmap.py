@@ -57,7 +57,7 @@ def test_truncated_header_or_pixels(length):
         decode_dib(BitmapData("dib", source[:length]))
 
 
-@pytest.mark.parametrize("offset,fmt,value", ((4, "i", 0), (4, "i", -1), (8, "i", 0), (12, "H", 2)))
+@pytest.mark.parametrize("offset,fmt,value", ((4, "i", 0), (4, "i", -1), (8, "i", 0), (12, "H", 0), (12, "H", 2)))
 def test_invalid_header_fields(offset, fmt, value):
     data = bytearray(encode_dib24(RGBBitmap(1, 1, bytes(3))).data)
     pack_into("<" + fmt, data, offset, value)

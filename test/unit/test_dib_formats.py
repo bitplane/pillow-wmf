@@ -239,3 +239,15 @@ def test_source_fixup_and_replication_are_separate_native_decisions(depth, size)
     assert classify_content(bitmap, 0, 0, size, size, depth=depth) == HalftoneContent(
         fixup=depth in (1, 4) or size == 7, replicate=True
     )
+
+
+@pytest.mark.parametrize("size,rejected", ((40, False), (44, True), (51, True), (52, False)))
+def test_bitfield_masks_need_a_40_byte_or_v2_header(size, rejected):
+    masks = pack("<III", 0x7C00, 0x03E0, 0x001F)
+    header = pack("<IiiHHIIiiII", size, 1, 1, 1, 16, 3, 4, 0, 0, 0, 0) + masks[: max(0, size - 40)]
+    data = header.ljust(size, b"\0") + (masks if size == 40 else b"") + pack("<HH", 0x7C00, 0)
+    if rejected:
+        with pytest.raises(RejectedBitmap):
+            read_dib(BitmapData("dib", data))
+    else:
+        assert read_dib(BitmapData("dib", data)).decode().pixels == bytes((255, 0, 0))

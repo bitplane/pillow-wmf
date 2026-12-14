@@ -191,17 +191,29 @@ def _round_half_up(value):
     return math.floor(value + 0.5)
 
 
-def _info_header(info: bytes) -> bytes:
-    """A core header for 16 or 32 bits per pixel, widened to a BITMAPINFOHEADER.
+def _info_header(info: bytes, usage: int = DIB_RGB_COLORS) -> bytes:
+    """A core header widened to a BITMAPINFOHEADER, as EMF playback converts it.
 
-    The playback of StretchDIBits, the source blits and DIB pattern brushes
-    converts such a header; SetDIBitsToDevice and WMF playback reject it.
+    StretchDIBits, the source blits and DIB pattern brushes convert a core
+    header, expanding an RGB table's triples to quads; SetDIBitsToDevice and
+    WMF playback reject it. A table shorter than the depth needs is left for
+    the reader to reject.
     """
-    if len(info) >= 12 and struct.unpack_from("<I", info)[0] == 12:
-        width, height, planes, depth = struct.unpack_from("<HHHH", info, 4)
-        if depth in (16, 32):
-            return struct.pack("<IiiHHIIiiII", 40, width, height, planes, depth, 0, 0, 0, 0, 0, 0) + info[12:]
-    return info
+    if len(info) < 12 or struct.unpack_from("<I", info)[0] != 12:
+        return info
+    width, height, planes, depth = struct.unpack_from("<HHHH", info, 4)
+    table = info[12:]
+    if depth <= 8:
+        count = 1 << depth
+        entry = 3 if usage == DIB_RGB_COLORS else 2
+        if len(table) < count * entry:
+            return info
+        table = table[: count * entry]
+        if usage == DIB_RGB_COLORS:
+            table = b"".join(table[i : i + 3] + b"\0" for i in range(0, len(table), 3))
+    else:
+        table = b""
+    return struct.pack("<IiiHHIIiiII", 40, width, height, planes, depth, 0, 0, 0, 0, 0, 0) + table
 
 
 def _compression(info: bytes) -> int:
@@ -356,7 +368,7 @@ def _stretch_dib(record):
         "src_height": record.src_height,
         "rop": record.rop,
         "color_usage": record.usage,
-        "source": _complete_dib(_dib(record, _info_header(record.bitmap_info)), record.usage),
+        "source": _complete_dib(_dib(record, _info_header(record.bitmap_info, record.usage)), record.usage),
     }
 
 
@@ -702,7 +714,7 @@ TRANSLATIONS: dict[type, Callable] = {
         {
             "style": BS_DIBPATTERN,
             "color_usage": r.usage,
-            "bitmap": BitmapData("dib", _info_header(r.bitmap_info) + r.bits),
+            "bitmap": BitmapData("dib", _info_header(r.bitmap_info, r.usage) + r.bits),
         },
     ),
     bitmaps.ExtCreatePen: _ext_create_pen,

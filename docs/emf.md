@@ -146,9 +146,11 @@ Defective bitmaps, in WMF and EMF alike, are drawn or rejected as GDI does:
 - A DIB header is 12 bytes or 40 to 248 bytes. A colour count past the
   depth's maximum is clamped, and the bits follow the full table. Indexes
   past a short table are black. Compression 0 allows 1, 4, 8, 16, 24 and 32
-  bits; bit fields need 16 or 32, RLE8 needs 8 and RLE4 needs 4. Any other
-  combination, a zero width or height, a negative width, a zero channel mask,
-  or a truncated header, table or pixel array fails the call.
+  bits; bit fields need 16 or 32, RLE8 needs 8 and RLE4 needs 4. Bit-field
+  masks follow a 40-byte header or lie within one of 52 bytes or more. Any
+  other combination, a zero width, height or plane count, a negative width, a
+  zero channel mask, or a truncated header, table or pixel array fails the
+  call.
 - Planes multiply the row size that a record must hold. EMF `StretchDIBits`
   instead copies short bits into a zero-filled buffer of the full size, so
   truncated or multi-plane DIBs still draw there.
@@ -164,8 +166,9 @@ Defective bitmaps, in WMF and EMF alike, are drawn or rejected as GDI does:
   unsized stream draws index 0. EMF `SetDIBitsToDevice` sizes an unsized
   stream from its bits and rejects a top-down one. The other transfers reject
   both, and EMF `BitBlt` and `StretchBlt` reject RLE sources entirely.
-- A 16- or 32-bpp core header is read as an info header by EMF
-  `StretchDIBits`, `StretchBlt` and DIB brushes. Other records reject it.
+- EMF `StretchDIBits`, `StretchBlt` and DIB brushes convert a core header
+  to an info header, widening an RGB table's triples. Other records reject
+  core headers.
 - A WMF Bitmap16 is sized from its width and its planes times bits per pixel,
   with WORD-aligned rows. Transfers with too few bits, or no bits, do
   nothing. `CreateBitmap` rounds planes times depth up to 1, 4, 8, 16, 24 or
