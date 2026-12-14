@@ -877,8 +877,7 @@ brush's transform and then that of the drawing.
 - With gamma correction the table is made in linear light with an exponent of
   2.2. The colours between its entries are mixed as they are.
 - One blend factor alone is an exponent of the position. More than one have no
-  effect unless their positions go from 0 to 1. A vertical blend has no effect but
-  to remove preset colours.
+  effect unless their positions go from 0 to 1. A vertical blend has no effect.
 - Factors beyond 0 and 1 give numbers that run over into other channels, opacity
   included.
 - A rectangle with a negative size, or a wrap mode that does not exist, gives

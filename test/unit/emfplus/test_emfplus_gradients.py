@@ -97,10 +97,11 @@ def test_blends_follow_gdi_plus_rules():
     assert Blend().with_factors(soft).adjust(1.5) == 1.5
 
 
-def test_a_vertical_blend_only_removes_preset_colours():
+@pytest.mark.parametrize("fields", [{}, {"preset_colors": BlendColors((0.0, 1.0), (RED, BLUE))}])
+def test_a_vertical_blend_has_no_effect(fields):
     vertical = BlendFactors((0.0, 1.0), (1.0, 0.0))
-    both = GRAY((0.0, 0.0, 16.0, 4.0), preset_colors=BlendColors((0.0, 1.0), (RED, BLUE)), vertical_blend=vertical)
-    plain = GRAY((0.0, 0.0, 16.0, 4.0))
+    both = GRAY((0.0, 0.0, 16.0, 4.0), vertical_blend=vertical, **fields)
+    plain = GRAY((0.0, 0.0, 16.0, 4.0), **fields)
     assert colors(linear_gradient(both, IDENTITY), 0, 0, 16) == colors(linear_gradient(plain, IDENTITY), 0, 0, 16)
 
 

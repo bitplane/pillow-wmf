@@ -89,8 +89,7 @@ def _ends(positions: Sequence[float]) -> bool:
 class Blend:
     """How the colours or their proportions run along a gradient, as GDI+ keeps it in a brush.
 
-    ``count`` stays that of preset colours when a vertical blend has removed
-    them. One factor alone is an exponent.
+    One factor alone is an exponent.
     """
 
     count: int = 1
@@ -241,11 +240,8 @@ class LinearGradient:
 
 
 def linear_blend(brush: LinearGradientBrush) -> Blend:
-    blend = Blend().with_colors(brush.preset_colors).with_factors(brush.horizontal_blend)
-    if brush.vertical_blend is not None and brush.vertical_blend.factors:
-        # It has no effect of its own on two colours, but removes preset ones.
-        blend = replace(blend, colors=())
-    return blend
+    """A linear gradient takes no notice of a vertical blend, although a file can hold one."""
+    return Blend().with_colors(brush.preset_colors).with_factors(brush.horizontal_blend)
 
 
 class InvisibleBrush(Exception):
