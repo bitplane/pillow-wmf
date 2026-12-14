@@ -3,10 +3,11 @@
 Uniscribe shapes Arabic only from a face whose GSUB table has an ``arab``
 script; GDI draws Arabic from another face otherwise. Within a run of one
 bidirectional level, in logical order, each character takes its cmap glyph
-and the joiners ZWJ and ZWNJ the font's blank glyph. The Unicode joining
+and the joiners and other zero-width characters the font's blank glyph. The Unicode joining
 analysis then gives each joining letter its isolated, initial, medial or
 final form feature. ZWJ and the tatweel join; ZWNJ, non-joining characters
-and run ends break joining; transparent marks are passed over.
+and run ends break joining; marks of the Arabic and Syriac blocks and a few
+generic ones (``attaches``) are passed over.
 
 The script's default language system supplies the lookups. Features apply in
 stages, each finished before the next begins: ccmp and locl; the joining
@@ -27,7 +28,7 @@ combining class, with the hamzas and other modifier marks that begin the
 marks below the letter, then those above it, moved to the front. A combining
 grapheme joiner keeps the marks on its two sides apart.
 
-A combining character belongs to the cluster of the letter before it. Each
+Such a mark belongs to the cluster of the letter before it. Each
 cluster's first glyph carries its character's justification class
 (``uniscribe.justification_class``); other glyphs do not stretch.
 """
@@ -37,6 +38,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from itertools import groupby, takewhile
 
+from .bidi import zero_width
 from .joining import joining_type
 from .opentype import MARK, Entry, OpenTypeLayout
 from .positioning import ArabicPositioner
@@ -44,13 +46,14 @@ from .uniscribe import SEEN, justification_class
 
 STAGES = (("ccmp", "locl"), ("isol", "fina", "medi", "init"), ("rlig", "rclt", "calt", "liga", "mset"))
 _GLOBAL = frozenset(("ccmp", "locl", "rlig", "rclt", "calt", "liga", "mset"))
-JOINERS = frozenset("‌‍")
 
 
 _JOINER = "\u034f"
 # Combining marks that modify their letter, by UTR #53.
 _MODIFIERS = frozenset(map(chr, (0x654, 0x655, 0x658, 0x6DC, 0x6E3, 0x6E7, 0x6E8, 0x8CA, 0x8CB, 0x8CD, 0x8CE, 0x8CF)))
 _MODIFIERS |= frozenset("\u08d3\u08f3")
+# The generic marks Uniscribe's Arabic engine knows, from their use in Syriac.
+_TRANSPARENT = frozenset("\u0303\u0304\u0307\u0308\u030a\u0323\u0324\u0325\u032d\u032e\u0330\u0331\u034f")
 _SHADDA, _BELOW, _ABOVE = 33, 220, 230
 
 
@@ -76,9 +79,26 @@ class ShapedGlyph:
         return self.mark_class == MARK
 
 
+def attaches(character):
+    """Whether a character is a mark that joins the cluster before it and lets letters join across it.
+
+    Of the characters outside the Arabic and Syriac blocks Uniscribe counts
+    only these few: other combining marks and the zero-width spaces break
+    joining.
+    """
+    if joining_type(character) != "T":
+        return False
+    return 0x600 <= ord(character) < 0x780 or 0x870 <= ord(character) < 0x900 or character in _TRANSPARENT
+
+
+def _joining(character):
+    kind = joining_type(character)
+    return "U" if kind == "T" and not attaches(character) else kind
+
+
 def joining_forms(text):
     """Each character's form feature from its neighbours' joining types, or None where it takes none."""
-    types = [joining_type(character) for character in text]
+    types = [_joining(character) for character in text]
     forms = [None] * len(text)
     previous = None
     for index, kind in enumerate(types):
@@ -128,7 +148,7 @@ def clusters(text, shaped):
         for member in glyph.members:
             starts[member] = index
     for index, character in enumerate(text):
-        if index and joining_type(character) == "T":
+        if index and attaches(character):
             starts[index] = starts[index - 1]
     return starts
 
@@ -195,7 +215,7 @@ class ArabicShaper(OpenTypeLayout):
         forms = joining_forms(text)
         buffer = []
         for index, character in enumerate(text):
-            glyph = blank if character in JOINERS else cmap.get(ord(character), 0)
+            glyph = blank if zero_width(character) else cmap.get(ord(character), 0)
             features = _GLOBAL | ({forms[index]} if forms[index] else set())
             buffer.append(Entry(glyph, index, frozenset(features), self.glyph_class(glyph, character), (index,)))
         for stage in STAGES:
@@ -212,7 +232,7 @@ class ArabicShaper(OpenTypeLayout):
                 entry.glyph,
                 entry.cluster,
                 entry.features,
-                entry.mark_class != MARK and text[entry.cluster] not in JOINERS,
+                entry.mark_class != MARK and not zero_width(text[entry.cluster]),
                 entry.members,
                 entry.mark_class,
                 self._kind(entry, text, forms),
@@ -223,7 +243,7 @@ class ArabicShaper(OpenTypeLayout):
     @staticmethod
     def _kind(entry, text, forms):
         """The justification class of a glyph; only a cluster's first stretches."""
-        if not entry.members or (entry.cluster and joining_type(text[entry.cluster]) == "T"):
+        if not entry.members or (entry.cluster and attaches(text[entry.cluster])):
             return 0
         kind = justification_class(text[entry.cluster], forms[entry.cluster])
         return 0 if kind == SEEN and len(entry.members) > 1 else kind

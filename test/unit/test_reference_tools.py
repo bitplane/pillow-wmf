@@ -113,6 +113,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
         assert [path.name for path in installed] == [
             "arabic-marks.ttf",
             "arabic.ttf",
+            "bidi.ttf",
             "charsets.ttf",
             "cp932.ttf",
             "dbcs.ttf",
@@ -123,6 +124,8 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "reading.ttf",
             "symbols.ttf",
             "utf8.ttf",
+            "bidi-raster.fon",
+            "bidi-vector.fon",
             "edges.fon",
             "narrow.fon",
             "raster.fon",

@@ -276,7 +276,7 @@ box edges by fractions of a pixel from where the run's own pen would
 put them. Any other run draws as on a left-to-right DC, mirrored.
 
 The language pack lays the run out as one paragraph, right to left where
-mirroring and reading order differ (``bidi.right_to_left_runs``):
+mirroring and reading order differ (``bidi.visual_runs``):
 trailing and enclosed neutrals take the paragraph's direction and the
 run is reordered. An upright run in several parts is placed as in any
 face: each part from the run's start by MulDiv(offset, end, W). Glyphs read right to left advance by their character

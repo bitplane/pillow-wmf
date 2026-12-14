@@ -51,6 +51,18 @@ code page range adds Windows-1255, so runs that read right to left show where
 each glyph lies and which glyph a mirrored bracket takes. The generator is
 [`scripts/reading_cases.py`](../../scripts/reading_cases.py).
 
+`bidi.ttf` (family "Pillow WMF Bidi"), `bidi-raster.fon` (face "Pillow WMF
+Bidi Raster") and `bidi-vector.fon` (face "Pillow WMF Bidi Vector") have
+original marker geometry, dedicated to the public domain under CC0 1.0. The
+TrueType face draws bars as the reading face does, for its characters and for
+separators, the paired signs U+2208 and U+220B, the unpaired U+2211, `<`
+without its partner, a control character with a glyph and a combining grave;
+its GSUB table has a `latn` script without features, which
+changes how Uniscribe passes western text to GDI. The raster and vector faces
+have HEBREW_CHARSET, distinct brackets and two Hebrew letters. The generator
+is [`scripts/bidi_font.py`](../../scripts/bidi_font.py), the runs
+[`scripts/bidi_cases.py`](../../scripts/bidi_cases.py).
+
 `arabic.ttf` (family "Pillow WMF Arabic") has original marker geometry,
 dedicated to the public domain under CC0 1.0. Each glyph is a bar at its
 origin with its own vertical span or width and its own advance: Arabic alef,

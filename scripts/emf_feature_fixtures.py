@@ -6,7 +6,9 @@ non-integer frame scale.
 """
 
 import math
+import runpy
 import struct
+from pathlib import Path
 
 from pillow_wmf.emf import Metafile, bitmaps, fixed, system, text, variable
 from pillow_wmf.emf.objects import LogFont
@@ -1873,6 +1875,7 @@ FEATURES = (
     ("color-adjustment-combos", color_adjustment_combos, (128,)),
     ("background-mode-values", background_mode_values, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
+    *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )
 SCALE_NAMES = {128: "unit", 51: "up-2-5"}
 

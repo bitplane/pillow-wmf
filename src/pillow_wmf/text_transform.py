@@ -924,8 +924,8 @@ def scan_outline(contours, *, closed, dropout=True):
     rule. A centre exactly on the outline is covered when ``closed`` (the
     font's own orientation) and not when the outline is mirrored. Dropout
     control then fills, along every row and column centre line, each stretch
-    of interior that holds no pixel centre (including vertices that only
-    touch the line): the pixel to the left or below, or the other neighbour
+    of interior that holds no pixel centre (including edges and vertices that
+    only touch the line): the pixel to the left or below, or the other neighbour
     when that one lies outside the glyph bitmap. ``dropout`` false skips that
     step.
     """
@@ -979,14 +979,18 @@ def scan_outline(contours, *, closed, dropout=True):
 
 
 def _dropout_spans(contours, segments, value, axis):
-    """Interior stretches along a centre line, with vertices that only touch it as empty stretches."""
+    """Interior stretches along a centre line, with edges and vertices that only touch it; a vertex's is empty."""
     found = _spans(_crossings(segments, value, axis))
     other = 1 - axis
     for contour in contours:
         for index, point in enumerate(contour):
             if point[axis] != value:
                 continue
-            before, after = contour[index - 1][axis], contour[(index + 1) % len(contour)][axis]
+            following = contour[(index + 1) % len(contour)]
+            before, after = contour[index - 1][axis], following[axis]
+            end = point
+            if after == value and len(contour) > 2:
+                end, after = following, contour[(index + 2) % len(contour)][axis]
             if (before - value) * (after - value) > 0:
-                found.append((point[other], point[other]))
+                found.append(tuple(sorted((point[other], end[other]))))
     return found

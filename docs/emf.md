@@ -289,12 +289,33 @@ Text records play through the font collection's faces:
   and runs whose glyphs turn by an orientation apart from the escapement:
   spaced, with paired advances, bold, italic, underlined or struck out,
   opaque, updating the current position, on anisotropic pages or under
-  world transforms, drawn or recorded into a metafile. Such runs laid out
-  right to left are refused.
+  world transforms, drawn or recorded into a metafile.
   Outline-only precisions give way to the same substitutes as for raster
   faces.
   `test_vector_font_layout.py` compares whole native surfaces drawn with
   the controlled faces of [`vector_font.py`](../scripts/vector_font.py).
+- Runs GDI hands the language pack (complex characters, or neutrals read
+  against the DC's mirroring) are analysed as Uniscribe does
+  ([`bidi.py`](../src/pillow_wmf/bidi.py)): control and formatting
+  characters, brackets, embeddings, marks and joiners included. A symbol, OEM
+  or double-byte raster or vector face is read left to right whatever it
+  holds. Uniscribe gives
+  - a character read right to left its mirrored partner's glyph in every kind
+    of face, or its own where it has no partner;
+  - a formatting character (the marks, joiners, embeddings and other
+    zero-width characters) no glyph and no width, but its explicit advance: a
+    joiner passes that on to the next character of its run;
+  - a combining mark its own width, with explicit advances taken from the
+    advance it shares with the character before it;
+  - double-byte characters the sum of their bytes' explicit advances.
+
+  The run is drawn in parts placed by their share of its measured length, also
+  under a transform: each run of one level is a part, but runs side by side in
+  logical order join where Uniscribe passes them to GDI as glyphs (read right
+  to left, or western text in a face with a `latn` OpenType script).
+  Directional OpenType substitutions (`rtlm`), composed accents, Hebrew point
+  placement and the fallback faces for characters a face lacks are not
+  modelled.
 - A face whose OS/2 code pages lack the requested charset gives way, as in
   Windows' mapper, to Wingdings (SYMBOL_CHARSET), MS PGothic (128), Gulim
   (129), Nirmala UI Semilight (130), SimSun (134), PMingLiU (136), Leelawadee

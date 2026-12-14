@@ -18,6 +18,7 @@ from .binary import ResourceLimitError
 from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
 from .numeric import efloat_sqrt, float32
+from .opentype import script_tags
 from .symbol import WINDOWS_SYMBOL_BYTES
 from .text_math import text_rotation
 
@@ -374,6 +375,14 @@ class FontFace:
 
             self._arabic_shaper = ArabicShaper.from_bytes(self.data, self.index)
         return self._arabic_shaper
+
+    @property
+    def layout_scripts(self):
+        """The OpenType scripts the face's GSUB and GPOS tables cover, read on first use."""
+        if not hasattr(self, "_layout_scripts"):
+            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+                self._layout_scripts = script_tags(font, "GSUB") | script_tags(font, "GPOS")
+        return self._layout_scripts
 
     def __setstate__(self, state):
         vars(self).update(state)
