@@ -465,7 +465,10 @@ class GdiRecords(Playback):
         surface = getattr(self.backend, "surface", None)
         x, y = record.x, record.y
         corners = (x, y), (x + record.width, y), (x, y + record.height)
-        (left, top), across, down = self._device_points(*corners)
+        try:
+            (left, top), across, down = self._device_points(*corners)
+        except (ArithmeticError, ValueError):
+            return None
         a, b, c, d = across[0] - left, across[1] - top, down[0] - left, down[1] - top
         area = a * d - b * c
         if not area or surface is None:
