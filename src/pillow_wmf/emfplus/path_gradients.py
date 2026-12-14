@@ -11,7 +11,7 @@ as one.
 """
 
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import dataclass, fields, replace
 from math import copysign, frexp, hypot, inf, isfinite, ldexp, nan
 
 from ..geometry import charge_geometry_points, charge_painting
@@ -22,7 +22,7 @@ from .gradients import Blend, Color, between, brush_matrix, light, nearest, pixe
 from .outline import Outline, path_outline
 from .paths import Path
 from .scan import ceiling, flattened
-from .single import EPSILON, IDENTITY, Matrix, PointF, add, divide, f32, root, sub
+from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, divide, f32, root, sub
 
 WHITE = 0xFFFFFFFF
 LONGEST = 2.0**31 - 128  # The length of a table is a 32-bit integer, and anything longer becomes 1.
@@ -115,6 +115,18 @@ def extent(points) -> tuple[float, float, float, float]:
     return min(xs), min(ys), sub(max(xs), min(xs)), sub(max(ys), min(ys))
 
 
+@dataclass(frozen=True, kw_only=True)
+class ScaledBrush(PathGradientBrush):
+    """A brush whose rectangle was scaled by itself, which rounds in another way than its points."""
+
+    bounds: RectF
+
+
+def brush_bounds(brush: PathGradientBrush) -> RectF:
+    """The rectangle that a brush covers before its own transform."""
+    return brush.bounds if isinstance(brush, ScaledBrush) else extent(boundary_outline(brush).points)
+
+
 class Steps:
     """The sums of 0 and a number of equal steps, each rounded down.
 
@@ -146,7 +158,7 @@ class Ramp(dict):
     """The pixels of a table from the centre to the boundary, calculated when they are first used."""
 
     def __init__(self, brush: PathGradientBrush, matrix: Matrix, inner: int, outer: int):
-        x, y, width, height = extent(boundary_outline(brush).points)
+        x, y, width, height = brush_bounds(brush)
         linear = matrix.linear() if matrix.kind else IDENTITY
         corners = ((0.0, 0.0), (width, 0.0), (width, height), (0.0, height))
         a, b, c, d = (
@@ -545,15 +557,23 @@ class ManyColorsPathGradient:
         return start, b"".join(pixels)
 
 
-def scaled_brush(brush: PathGradientBrush, scale: Matrix) -> PathGradientBrush:
-    """A brush with its boundary and centre scaled, as GDI+ does before it fills a path under such a transform."""
-    boundary, center = brush.boundary, scale.transform((brush.center,))[0]
+def scaled_brush(brush: PathGradientBrush, scale: Matrix) -> ScaledBrush:
+    """A brush with its boundary, its rectangle and its centre scaled.
+
+    GDI+ does this before it fills a path under such a transform. It multiplies every
+    number but the points of a path, for which a scale of almost 1 has no effect.
+    """
+    scaled = lambda point: (f32(point[0] * scale.m11), f32(point[1] * scale.m22))  # noqa: E731
+    x, y, width, height = brush_bounds(brush)
+    bounds = *scaled((x, y)), *scaled((width, height))
+    boundary, center = brush.boundary, scaled(brush.center)
     if isinstance(boundary, Path):
         points = Points.floats(scale.transform(boundary.points.coordinates))
         boundary = replace(boundary, points=points, points_padding=None)
     else:
-        boundary = Points.floats(scale.transform(boundary.coordinates))
-    return replace(brush, boundary=boundary, center=center)
+        boundary = Points.floats(map(scaled, boundary.coordinates))
+    changed = {"boundary": boundary, "center": center, "bounds": bounds}
+    return ScaledBrush(**{field.name: getattr(brush, field.name) for field in fields(PathGradientBrush)} | changed)
 
 
 def path_gradient(brush: PathGradientBrush, matrix: Matrix) -> OneColorPathGradient | ManyColorsPathGradient:

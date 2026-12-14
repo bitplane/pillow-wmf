@@ -27,8 +27,8 @@ from .outline import transformed_box, upright_rectangle
 from .path_gradients import (
     ManyColorsPathGradient,
     boundary_outline,
+    brush_bounds,
     corner_colors,
-    extent,
     path_gradient,
     reversed_blend,
     scaled_brush,
@@ -113,7 +113,7 @@ class Ink:
             scale, matrix = scaled
             brush = scaled_brush(brush, scale)
         repeats = isinstance(brush, PathGradientBrush) and brush.wrap_mode != WrapMode.CLAMP
-        repeats = repeats and (box is None or not _within(box, matrix, extent(boundary_outline(brush).points)))
+        repeats = repeats and (box is None or not _within(box, matrix, brush_bounds(brush)))
         key = brush, matrix, repeats
         if self._prepared is None or self._prepared[0] != key or isinstance(self.source, ManyColorsPathGradient):
             self._prepared = key, self._source(brush, matrix, repeats)

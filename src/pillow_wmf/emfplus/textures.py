@@ -17,7 +17,7 @@ from .constants import WrapMode
 from .gradients import InvisibleBrush, brush_matrix, nearest
 from .image_geometry import Rect, between, onto, translated_first, whole_translation
 from .images import INDEXED
-from .path_gradients import boundary_outline, extent, path_gradient
+from .path_gradients import brush_bounds, path_gradient
 from .pixels import REFERENCE_DPI, PixelSource
 from .sampling import BilinearSampler, CopySampler, Tiles
 from .single import IDENTITY, Matrix, add, divide, sub
@@ -92,7 +92,7 @@ class _PaintedRows:
 
 
 def repeated_path_gradient(brush: PathGradientBrush, matrix: Matrix, *, centered: bool) -> Texture:
-    bounds = Rect(*extent(boundary_outline(brush).points))
+    bounds = Rect(*brush_bounds(brush))
     first, second, _, third = bounds.corners
     corners = tuple(brush_matrix(brush.transform, IDENTITY).transform((first, second, third)))
     sizes = []

@@ -2,6 +2,7 @@
 
 import math
 import random
+from dataclasses import replace
 from functools import partial
 
 import pytest
@@ -11,10 +12,17 @@ from pillow_wmf.emfplus.brushes import BlendColors, BlendFactors, LinearGradient
 from pillow_wmf.emfplus.compositing import divide_255
 from pillow_wmf.emfplus.constants import PathPointType, WrapMode
 from pillow_wmf.emfplus.gradients import Blend, InvisibleBrush, linear_gradient
-from pillow_wmf.emfplus.path_gradients import Steps, Triangle, boundary_outline, path_gradient, scaled_brush
+from pillow_wmf.emfplus.path_gradients import (
+    Steps,
+    Triangle,
+    boundary_outline,
+    brush_bounds,
+    path_gradient,
+    scaled_brush,
+)
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.scan import ceiling, fill
-from pillow_wmf.emfplus.single import IDENTITY, Matrix, add, divide, f32
+from pillow_wmf.emfplus.single import IDENTITY, Matrix, add, divide, f32, sub
 
 RED, GREEN, BLUE, WHITE, BLACK = 0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0xFFFFFFFF, 0xFF000000
 GRAY = partial(LinearGradientBrush.create, start=BLACK, end=WHITE)
@@ -220,6 +228,23 @@ def test_a_scaled_brush_moves_boundary_and_centre_only():
     scaled = scaled_brush(brush, Matrix(0.5, 0.0, 0.0, 0.25))
     assert list(scaled.boundary.coordinates) == [(0, 0), (8, 0), (8, 4), (0, 4)]
     assert scaled.center == (4, 2) and scaled.transform == brush.transform
+
+
+def test_a_scaled_brush_has_a_rectangle_of_its_own():
+    """GDI+ scales the sides of the rectangle, not its edges, so that they need not fit the scaled points."""
+    points = Points.floats([(67.4, 97.3), (89.3, 97.3), (89.3, 125.1), (67.4, 125.1)])
+    brush = replace(around(), boundary=points)
+    scaled = scaled_brush(brush, Matrix(1 - 2.0**-23, 0.0, 0.0, 1 - 2.0**-23))
+    x, y, width, height = brush_bounds(scaled)
+    assert (x, y) == min(scaled.boundary.coordinates)
+    corner = max(scaled.boundary.coordinates)
+    assert (width, height) != (sub(corner[0], x), sub(corner[1], y))
+    assert all(after < before for after, before in zip(scaled.center, brush.center, strict=True))
+    # Such a scale is none for the points of a path.
+    path = Path.create(points.coordinates, (0, 1, 1, 0x81))
+    scaled = scaled_brush(replace(brush, boundary=path), Matrix(1 - 2.0**-23, 0.0, 0.0, 1 - 2.0**-23))
+    assert scaled.boundary.points.coordinates == path.points.coordinates
+    assert brush_bounds(scaled) == (x, y, width, height)
 
 
 def test_translucent_ends_are_premultiplied_before_they_mix():
