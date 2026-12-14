@@ -41,7 +41,8 @@ YELLOW = (255, 224, 0)
 FONT = File(__file__).resolve().parents[2] / "fonts/layout.ttf"
 NULL_PEN = gdi.SelectObject(0x80000008)
 COMMENT = emf.RecordType.COMMENT
-TEXTURE = TextureBrush(0, Bitmap.create(1, 1, PixelFormat.ARGB_32BPP, bytes(4)))
+# A texture in no format that GDI+ would read is not known to be unreadable.
+TEXTURE = TextureBrush(0, replace(Bitmap.create(1, 1, PixelFormat.ARGB_32BPP, b"????"), bitmap_type=1))
 
 
 def fill(*rects, color=RED):
@@ -264,8 +265,8 @@ def test_drawing_that_is_omitted_leaves_the_rest():
     assert box(image, RED) == (8, 0, 12, 4)
     ((index, kind, text),) = [(item.record_index, item.function, item.reason) for item in omissions]
     assert (index, kind) == (1, COMMENT)
-    assert "FILLRECTS" in text and "brushes" in text
-    with pytest.raises(UnsupportedOperation, match="brushes"):
+    assert "FILLRECTS" in text and "Texture brushes" in text
+    with pytest.raises(UnsupportedOperation, match="Texture brushes"):
         drawn(metafile, strict=True)
 
 
@@ -313,10 +314,10 @@ def test_drawing_that_is_not_supported_is_always_reported():
     )
     image, omissions = drawn(finish(writer))
     assert [tuple(item.reason.removeprefix("EMF+ ").split(": ")) for item in omissions] == [
-        ("FILLELLIPSE", "texture brushes are not yet supported"),
-        ("DRAWLINES", "texture brushes are not yet supported"),
+        ("FILLELLIPSE", "Texture brushes with an image file of unknown format are not yet supported"),
+        ("DRAWLINES", "Texture brushes with an image file of unknown format are not yet supported"),
         ("DRAWLINES", "Stroked caps of lines without a width are not yet supported"),
-        ("STROKEFILLPATH", "texture brushes are not yet supported"),
+        ("STROKEFILLPATH", "Texture brushes with an image file of unknown format are not yet supported"),
     ]
     assert set(image.get_flattened_data()) == {WHITE}
 

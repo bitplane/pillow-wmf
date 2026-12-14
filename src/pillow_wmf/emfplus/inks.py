@@ -15,11 +15,14 @@ from functools import cached_property, lru_cache
 from typing import Protocol
 
 from ..gdi import UnsupportedOperation
+from . import textures
 from .antialias import Grid
-from .brushes import Brush, HatchBrush, LinearGradientBrush, PathGradientBrush
+from .brushes import Brush, HatchBrush, LinearGradientBrush, PathGradientBrush, TextureBrush
 from .constants import WrapMode
 from .gradients import InvisibleBrush, brush_colors, linear_blend, linear_gradient
 from .hatches import Hatch
+from .image_files import load_image
+from .images import Bitmap
 from .outline import transformed_box, upright_rectangle
 from .path_gradients import (
     ManyColorsPathGradient,
@@ -30,7 +33,9 @@ from .path_gradients import (
     reversed_blend,
     scaled_brush,
 )
+from .pixels import REFERENCE_DPI, PixelSource, UnreadableImage
 from .single import EPSILON, IDENTITY, Matrix, RectF, add, divide, f32, floor_int
+from .textures import repeated_path_gradient, texture
 
 type Run = tuple[int, bytes]
 
@@ -57,8 +62,22 @@ class Ink:
     spans that follow are for ``source``.
     """
 
-    def __init__(self, brush: Brush, matrix: Matrix, origin: tuple[int, int] = (0, 0)):
+    def __init__(
+        self,
+        brush: Brush,
+        matrix: Matrix,
+        origin: tuple[int, int] = (0, 0),
+        *,
+        centered: bool = False,
+        dpi: tuple[float, float] = REFERENCE_DPI,
+        load: Callable[[Bitmap], PixelSource | None] = load_image,
+    ):
+        """``origin`` is for hatches. The others are for textures: whether the half-pixel
+        offset modes are on, the file's resolution, and what decodes a bitmap, or
+        returns None for one that GDI+ cannot read.
+        """
         self.brush, self.matrix, self.origin = brush, matrix, origin
+        self.centered, self.dpi, self._load = centered, dpi, load
         self.source: Source = NOTHING
         self.whole = False
         self._prepared: tuple[object, Source] | None = None
@@ -66,7 +85,10 @@ class Ink:
     @property
     def numbered(self) -> bool:
         """Whether pixels depend on where GDI+ starts a run."""
-        return isinstance(self.brush, PathGradientBrush) and len(self.brush.surround_colors) != 1
+        match self.brush:
+            case PathGradientBrush():
+                return len(self.brush.surround_colors) != 1 or self.brush.wrap_mode != WrapMode.CLAMP
+        return isinstance(self.brush, TextureBrush)
 
     @cached_property
     def opaque(self) -> bool:
@@ -85,27 +107,41 @@ class Ink:
         if path and isinstance(brush, PathGradientBrush) and (scaled := shrinking(matrix)) is not None:
             scale, matrix = scaled
             brush = scaled_brush(brush, scale)
-        key = brush, matrix
-        if self._prepared is None or self._prepared[0] != key or isinstance(self.source, ManyColorsPathGradient):
-            self._prepared = key, self._source(brush, matrix)
-        self.source = self._prepared[1]
         repeats = isinstance(brush, PathGradientBrush) and brush.wrap_mode != WrapMode.CLAMP
-        if repeats and not _within(box, matrix, extent(boundary_outline(brush).points)):
-            raise UnsupportedOperation("Path gradients repeated beyond their bounds")
+        repeats = repeats and not _within(box, matrix, extent(boundary_outline(brush).points))
+        key = brush, matrix, repeats
+        if self._prepared is None or self._prepared[0] != key or isinstance(self.source, ManyColorsPathGradient):
+            self._prepared = key, self._source(brush, matrix, repeats)
+        self.source = self._prepared[1]
         return scaled
 
-    def _source(self, brush: Brush, matrix: Matrix) -> Source:
+    def _source(self, brush: Brush, matrix: Matrix, repeats: bool) -> Source:
         try:
             match brush:
                 case HatchBrush():
                     return Hatch(brush, self.origin)
                 case LinearGradientBrush():
                     return linear_gradient(brush, matrix)
+                case PathGradientBrush() if repeats:
+                    return repeated_path_gradient(brush, matrix, centered=self.centered)
                 case PathGradientBrush():
                     return path_gradient(brush, matrix)
+                case TextureBrush():
+                    return texture(brush, self._image(brush), matrix, centered=self.centered, dpi=self.dpi)
         except InvisibleBrush:
             return NOTHING
         raise TypeError(f"{type(brush).__name__} has no source of pixels")
+
+    def _image(self, brush: TextureBrush) -> PixelSource:
+        try:
+            image = self._load(brush.image)
+        except UnreadableImage:
+            image = None
+        except UnsupportedOperation as error:
+            raise UnsupportedOperation(f"Texture brushes with {error}") from error
+        if image is None:
+            raise InvisibleBrush
+        return image
 
 
 def is_opaque(brush: Brush) -> bool:
@@ -120,6 +156,8 @@ def is_opaque(brush: Brush) -> bool:
             colors = brush.center_color, *(reversed_blend(brush).colors or corner_colors(brush, len(points)))
             if not upright_rectangle(points, IDENTITY):
                 return False
+        case TextureBrush():
+            return textures.is_opaque(brush)
         case _:
             return False
     return getattr(brush, "wrap_mode", None) != WrapMode.CLAMP and all(color >> 24 == 255 for color in colors)

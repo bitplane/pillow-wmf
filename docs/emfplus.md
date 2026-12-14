@@ -44,16 +44,16 @@ graphics.image.save("drawing.png")
 
 Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
 [shapes](#shapes) and [images](#images) and [`DrawDriverString`](#text) do so
-yet. These are omissions with a reason instead:
+yet, shapes with any [brush](#brushes) or a pen of it. These are omissions with a
+reason instead:
 
-- a shape with a texture brush, or with a path gradient that repeats beyond its
-  boundary;
+- a texture from an image file that is not supported;
 - a [custom line cap](#line-caps) with a stroked path on a pen without a width;
 - a turned or mirrored metafile, and two rare cases of [effects](#effects);
 - a font that the collection cannot supply or replace.
 - an image effect, and a turned or mirrored metafile;
-- text with any [brush](#brushes) but a solid one, or with a font that the
-  collection cannot supply or replace.
+- text with any brush but a solid one, or with a font that the collection cannot
+  supply or replace.
 
 A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
 at all. So is a metafile that an image record plays. WMF files, which have no
@@ -330,7 +330,7 @@ data = metafile.to_bytes()
 | `validation` | What GDI+ accepts |
 | `aliased`, `antialias`, `blending`, `compositing` | The pixels of fills and strokes, with and without anti-aliasing; see [Shapes](#shapes) |
 | `driver_strings`, `glyphs` | Text at given positions; see [Text](#text) |
-| `inks`, `hatches`, `gradients`, `path_gradients` | The pixels of [brushes](#brushes) |
+| `inks`, `hatches`, `gradients`, `path_gradients`, `textures` | The pixels of [brushes](#brushes) |
 | `constants` | Enumerations and flags |
 
 `RECORD_CLASSES` maps every record type from 0x4001 to 0x403A to its class,
@@ -913,11 +913,30 @@ The points of all figures of a path are one boundary.
 - `FillPath`, and all shapes that GDI+ turns into a path, first apply a transform
   that makes the drawing smaller without turning it to the path and the boundary.
   The brush's own transform is not scaled, and has a larger effect therefore.
-- In any mode but `CLAMP` a gradient repeats if the shape reaches beyond the
-  rectangle around its boundary.
+- In any mode but `CLAMP` a gradient repeats if the shape's box reaches beyond the
+  rectangle around its boundary, with a pixel added on the right and below. GDI+
+  then paints that rectangle on a bitmap, at its size on the device but at most
+  1000 pixels wide and high, and uses that as a texture. A shape with the boundary
+  itself does reach beyond it, and its gradient is a little less sharp therefore.
 
 Blend factors and preset colours run from the boundary to the centre, and follow
 the rules of linear gradients otherwise.
+
+### Textures
+
+A texture is sampled in the same way whatever the interpolation mode: copied if
+it is moved by whole pixels in the modes `TILE` and `CLAMP`, and otherwise from
+four neighbours with weights of 1/2048. It is not filtered for reductions. Nothing
+lies beyond it in the `CLAMP` mode, and in one that does not exist.
+
+- The samples are half a pixel further in the half-pixel offset modes, unless the
+  texture is copied.
+- With `do_not_transform` the transform of the drawing does not apply to the
+  brush. Only a scale by the resolution in the EMF+ header does, in whole steps
+  of 100 pixels to the inch and rounded to the nearest one.
+- GDI+ knows a bitmap to be opaque only from its palette. In the `CLAMP` mode such
+  a texture stores the transparent pixels around it as well, where it is copied.
+- A bitmap in a format that GDI+ does not convert draws nothing.
 
 ### Structure and cost
 
@@ -933,7 +952,7 @@ the rules of linear gradients otherwise.
 | `compositing` | The arithmetic of every [mode and quality](#compositing) |
 | `hairline` | One-pixel strokes |
 | `inks` | `Ink`, the source of pixels for a [brush](#brushes), and the runs that it paints |
-| `hatches`, `gradients`, `path_gradients` | The pixels of each kind of brush |
+| `hatches`, `gradients`, `path_gradients`, `textures` | The pixels of each kind of brush |
 
 The geometry does not depend on how an outline is filled: `scan.polygons`
 gives the fixed-point figures to both rasterisers. Coverage does not depend on
@@ -1421,7 +1440,7 @@ custom line caps to
 [`emfplus_cap_fixtures.py`](../scripts/emfplus_cap_fixtures.py),
 records that only other programs than GDI+ could write to
 [`emfplus_record_fixtures.py`](../scripts/emfplus_record_fixtures.py),
-hatches and gradients to
+hatches, gradients and textures to
 [`emfplus_brush_fixtures.py`](../scripts/emfplus_brush_fixtures.py), and
 GDI records that GDI+ plays to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run

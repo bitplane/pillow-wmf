@@ -1,18 +1,27 @@
 """Hatches, and how the pixels of any brush reach the picture."""
 
 import random
+from dataclasses import replace
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops
 
 from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, play
 from pillow_wmf.emfplus.antialias import EIGHT_BY_FOUR, coverage
 from pillow_wmf.emfplus.blending import blend_run
-from pillow_wmf.emfplus.brushes import BlendColors, HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush
+from pillow_wmf.emfplus.brushes import (
+    BlendColors,
+    HatchBrush,
+    LinearGradientBrush,
+    PathGradientBrush,
+    SolidBrush,
+    TextureBrush,
+)
 from pillow_wmf.emfplus.compositing import SOURCE_OVER
-from pillow_wmf.emfplus.constants import HatchStyle, SmoothingMode, WrapMode
+from pillow_wmf.emfplus.constants import BitmapType, HatchStyle, PixelFormat, PixelOffsetMode, SmoothingMode, WrapMode
 from pillow_wmf.emfplus.drawing import DrawLines, FillEllipse, FillRects
 from pillow_wmf.emfplus.hatches import PATTERNS, Hatch
+from pillow_wmf.emfplus.images import Bitmap, Palette
 from pillow_wmf.emfplus.inks import Ink, is_opaque, paint, shrinking
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.single import IDENTITY, Matrix
@@ -236,13 +245,89 @@ def test_only_transforms_that_shrink_are_applied_first():
     assert scale == Matrix(0.5, 0.0, 0.0, 4.0) and rest == Matrix(-1.0, 0.0, 0.0, 1.0, 3.0, 2.0)
 
 
-@pytest.mark.parametrize("wrap", [WrapMode.TILE, WrapMode.TILE_FLIP_XY])
-def test_path_gradients_that_repeat_need_textures(wrap):
-    corners = Points.floats([(2.0, 2.0), (12.0, 2.0), (12.0, 12.0), (2.0, 12.0)])
-    brushes = [PathGradientBrush(wrap, WHITE, (7.0, 7.0), (BLUE,), corners)]
+# Textures
+
+
+CHECKS = Bitmap.create(
+    3,
+    2,
+    PixelFormat.ARGB_32BPP,
+    b"".join(color.to_bytes(4, "little") for color in (RED, GREEN, BLUE, WHITE, 0xFF000000, 0)),
+)
+COLORS = [[(255, 0, 0), (0, 255, 0), (0, 0, 255)], [(255, 255, 255), (0, 0, 0), None]]
+
+
+def test_a_texture_that_whole_pixels_move_is_copied():
+    image = picture(everything(), brushes=[TextureBrush(0, CHECKS, (1.0, 0.0, 0.0, 1.0, 2.0, 1.0))])
+    for x in range(16):
+        for y in range(16):
+            assert image.getpixel((x, y)) == (COLORS[(y - 1) % 2][(x - 2) % 3] or (255, 255, 255))
+
+
+def test_flips_and_edges_of_a_texture():
+    flipped = picture(everything(), brushes=[TextureBrush(WrapMode.TILE_FLIP_X, CHECKS)])
+    assert [flipped.getpixel((x, 0)) for x in range(6)] == COLORS[0] + COLORS[0][::-1]
+    clamped = picture(everything(), brushes=[TextureBrush(WrapMode.CLAMP, CHECKS)])
+    assert box_of_drawn(clamped) == (0, 0, 3, 2)
+    unknown = picture(everything(), brushes=[TextureBrush(9, CHECKS)])
+    assert unknown.tobytes() == clamped.tobytes()
+
+
+def box_of_drawn(image):
+    return ImageChops.difference(image, Image.new("RGB", image.size, "white")).getbbox()
+
+
+def test_textures_ignore_the_interpolation_mode_and_may_ignore_the_transform():
+    brush = TextureBrush(0, CHECKS)
+    double = fixed.ScaleWorldTransform(2.0, 2.0)
+    plain = picture(double, everything(size=8), brushes=[brush])
+    nearest = picture(fixed.SetInterpolationMode(mode=5), double, everything(size=8), brushes=[brush])
+    assert plain.tobytes() == nearest.tobytes()
+    kept = picture(double, everything(size=8), brushes=[replace(brush, do_not_transform=True)])
+    assert kept.tobytes() == picture(everything(), brushes=[brush]).tobytes()
+
+
+def test_half_pixel_offsets_move_samples_with_the_shape():
+    """Enlarged under an offset, the texture keeps its place on the shape."""
+    half = fixed.SetPixelOffsetMode(mode=PixelOffsetMode.HALF)
+    image = picture(half, fixed.ScaleWorldTransform(4.0, 4.0), everything(size=4), brushes=[TextureBrush(1, CHECKS)])
+    # Symmetric about the edge where the texture is mirrored.
+    assert [image.getpixel((12 + x, 0)) for x in range(4)] == [image.getpixel((11 - x, 0)) for x in range(4)]
+
+
+def test_gdi_plus_takes_only_palettes_for_opaque():
+    def bitmap(pixel_format, *palette):
+        return Bitmap.create(1, 1, pixel_format, bytes(4), Palette(palette) if palette else None)
+
+    assert is_opaque(TextureBrush(4, bitmap(PixelFormat.INDEXED_8BPP, RED, BLUE)))
+    assert not is_opaque(TextureBrush(0, bitmap(PixelFormat.INDEXED_8BPP, RED, 0xFE0000FF)))
+    assert not is_opaque(TextureBrush(0, bitmap(PixelFormat.RGB_24BPP)))
+
+
+def test_textures_that_cannot_be_read():
+    nothing = Bitmap.create(1, 1, PixelFormat.GRAYSCALE_16BPP, bytes(4))
+    assert set(picture(everything(), brushes=[TextureBrush(0, nothing)]).get_flattened_data()) == {(255, 255, 255)}
+    unknown = replace(CHECKS, data=b"????", bitmap_type=BitmapType.COMPRESSED)
+    _, omissions = drawn(everything(), brushes=[TextureBrush(0, unknown)])
+    assert omissions == ["EMF+ FILLRECTS: Texture brushes with an image file of unknown format are not yet supported"]
+
+
+@pytest.mark.parametrize("colors", [(BLUE,), (BLUE, RED, GREEN)])
+def test_a_path_gradient_repeats_as_a_texture(colors):
+    corners = Points.floats([(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)])
+    once = picture(everything(), brushes=[PathGradientBrush(4, WHITE, (3.0, 5.0), colors, corners)])
+    tiled = picture(everything(), brushes=[PathGradientBrush(0, WHITE, (3.0, 5.0), colors, corners)])
+    tile = once.crop((0, 0, 8, 8))
+    for x in (0, 8):
+        for y in (0, 8):
+            assert tiled.crop((x, y, x + 8, y + 8)).tobytes() == tile.tobytes()
+
+
+def test_a_path_gradient_is_not_a_texture_within_its_bounds():
+    corners = Points.floats([(2.0, 2.0), (12.3, 2.0), (12.3, 12.6), (2.0, 12.6)])
     inside = FillEllipse(0, (4.0, 4.0, 6.0, 6.0))
-    clamped = picture(inside, brushes=[PathGradientBrush(WrapMode.CLAMP, WHITE, (7.0, 7.0), (BLUE,), corners)])
-    assert picture(inside, brushes=brushes).tobytes() == clamped.tobytes()
-    image, omissions = drawn(everything(), brushes=brushes)
-    assert len(omissions) == 1 and "repeated beyond their bounds" in omissions[0]
-    assert set(image.get_flattened_data()) == {(255, 255, 255)}
+    clamped, repeated = (
+        picture(inside, brushes=[PathGradientBrush(wrap, WHITE, (7.0, 7.0), (BLUE,), corners)])
+        for wrap in (WrapMode.CLAMP, WrapMode.TILE)
+    )
+    assert clamped.tobytes() == repeated.tobytes()

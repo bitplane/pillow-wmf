@@ -22,11 +22,11 @@ from ..playback import Omission, PlaybackError
 from . import aliased, drawing, fixed, system
 from .antialias import grid_of
 from .areas import EMPTY, Area
-from .brushes import Brush, SolidBrush, TextureBrush
+from .brushes import Brush, SolidBrush
 from .clipping import Clipping
 from .compositing import SOURCE_COPY, Compositing
 from .constants import CompositingMode, CompositingQuality, InterpolationMode, RecordType, SmoothingMode
-from .coordinates import Coordinates, Device
+from .coordinates import SHIFTED, Coordinates, Device
 from .driver_strings import TextMode
 from .encodings import ClipRects
 from .gdi_records import GdiRecords
@@ -254,9 +254,6 @@ class Player:
         if strokes and (pen := self.objects.get(record.pen, Pen)) is not None:
             is_opaque = isinstance(pen.brush, SolidBrush) and opaque(pen.brush.color)
             work.append((partial(aliased.stroke, record, pen, opaque=is_opaque, path=path), pen.brush))
-        for _, brush in work:
-            if reason := self.unsupported(brush):
-                return reason
         compositing = Compositing.of(self.state.compositing, self.state.quality)
         return self.paint(self.stage(), work, compositing)
 
@@ -333,7 +330,7 @@ class Player:
         return missing if isinstance(missing, str) else f"in its metafile, {missing[0].reason}"
 
     def stage(self) -> aliased.Stage:
-        """Where and how shapes draw in the current state, which ``unsupported`` limits."""
+        """Where and how shapes draw in the current state."""
         area = self.state.clip.area
         coordinates = self.state.coordinates
         device = coordinates.device
@@ -359,7 +356,7 @@ class Player:
                         paint = partial(self.graphics.paint, color=brush.color)
                         painted.append((paint, pixels(stage)))
                     else:
-                        ink = Ink(brush, stage.matrix, self.state.origin)
+                        ink = self.ink(brush, stage.matrix)
                         painted.append((partial(self.graphics.paint_ink, ink=ink), pixels(replace(stage, ink=ink))))
                 for paint, spans in painted:
                     paint(spans, grid=stage.grid, compositing=compositing)
@@ -367,11 +364,16 @@ class Player:
                 return f"{error} are not yet supported"
         return None
 
-    def unsupported(self, brush: Brush) -> str | None:
-        """Why shapes cannot be drawn exactly with this brush yet, or None if they can."""
-        if isinstance(brush, TextureBrush):
-            return "texture brushes are not yet supported"
-        return None
+    def ink(self, brush: Brush, matrix: Matrix) -> Ink:
+        coordinates = self.state.coordinates
+        return Ink(
+            brush,
+            matrix,
+            self.state.origin,
+            centered=coordinates.pixel_offset in SHIFTED,
+            dpi=(coordinates.device.dpi_x, coordinates.device.dpi_y),
+            load=self.images.pixels,
+        )
 
     def smoothing(self, record: fixed.SetAntiAliasMode) -> dict:
         old = self.header.version < VERSION_1_1_REVISION

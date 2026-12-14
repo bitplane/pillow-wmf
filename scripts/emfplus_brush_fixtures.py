@@ -1,9 +1,10 @@
-"""EMF+ fixtures for hatches and gradients, in fills, regions and pens.
+"""EMF+ fixtures for hatches, gradients and textures, in fills, regions and pens.
 
 Each cell of a sheet has a brush of its own, so that one picture compares
 dozens of them.
 """
 
+from dataclasses import replace
 from math import cos, pi, sin
 
 from emfplus_antialias_fixtures import EIGHT_ROWS, FOUR_ROWS, smooth
@@ -18,10 +19,12 @@ from pillow_wmf.emfplus.brushes import (
     HatchBrush,
     LinearGradientBrush,
     PathGradientBrush,
+    TextureBrush,
 )
 from pillow_wmf.emfplus.constants import (
     HatchStyle,
     LineStyle,
+    PixelFormat,
     PixelOffsetMode,
     SmoothingMode,
     UnitType,
@@ -36,7 +39,9 @@ from pillow_wmf.emfplus.fixed import (
     FillRegion,
     ResetWorldTransform,
     Restore,
+    RotateWorldTransform,
     Save,
+    ScaleWorldTransform,
     SetClipRect,
     SetCompositingMode,
     SetCompositingQuality,
@@ -46,6 +51,7 @@ from pillow_wmf.emfplus.fixed import (
     SetWorldTransform,
     TranslateWorldTransform,
 )
+from pillow_wmf.emfplus.images import Bitmap, Palette
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.regions import Region
@@ -428,6 +434,114 @@ def path_scales(sheet):
         sheet.add(Restore(0))
 
 
+def path_wraps(sheet):
+    """Path gradients that repeat: within their bounds, where the mode makes no difference, and beyond them."""
+    transforms = None, (0.7, 0.2, -0.3, 0.8, 3.0, 2.0)
+    for x, y, wrap, row in sheet.cells(WrapMode, range(5)):
+        size = 25.6
+        corners = [(2.2, 1.1), (9.3, 2.4), (8.1, 10.2), (3.7, 8.6)]
+        colors = COLORS if row % 2 else COLORS[:1]
+        brush = shaded(corners, (6.1, 5.2), colors, wrap=wrap, inner=0xC0FFFF80, transform=transforms[row == 2])
+        sheet.add(Save(0), TranslateWorldTransform(x, y))
+        if row == 4:
+            sheet.add(ScaleWorldTransform(1.7, 1.4), smooth(FOUR_ROWS))
+            sheet.add(sheet.ellipse(brush, (0.0, 0.0, 14.0, 16.0)))
+        elif row == 3:
+            sheet.add(FillPolygon(sheet.brush(brush), Points.floats(corners)))
+            # Wholly inside, so that it does not repeat.
+            inside = sheet.rect(brush, (3.5, 3.0, 4.0, 4.5))
+            sheet.add(TranslateWorldTransform(13.0, 0.0), inside, TranslateWorldTransform(-13.0, 0.0))
+            sheet.add(RotateWorldTransform(20.0), sheet.rect(brush, (10.0, 8.0, 12.0, 8.0)))
+        else:
+            sheet.add(sheet.rect(brush, (0.0, 0.0, size - 1, size - 1)))
+        sheet.add(Restore(0))
+
+
+# Textures
+
+
+PALETTE = Palette((0xFFFF0000, 0xFF00C000, 0xFF0000FF, 0xFFFFFF00))
+
+
+def picture_of(width, height, pixel_format=PixelFormat.ARGB_32BPP, palette=None):
+    """A bitmap without symmetry, with an opaque frame around translucent pixels."""
+    data = b""
+    for y in range(height):
+        row = b""
+        for x in range(width):
+            alpha = 255 if x in (0, width - 1) or y in (0, height - 1) else 60 + 37 * (x + 2 * y) % 190
+            color = bytes((255 * x // width, 255 * y // height, 200 if (x // 2 + y) % 2 else 20))
+            if palette is not None:
+                row += bytes(((x + y * y) % len(palette.colors),))
+            else:
+                row += color if pixel_format == PixelFormat.RGB_24BPP else color + bytes((alpha,))
+        data += row.ljust(-(-len(row) // 4) * 4, b"\0")
+    return Bitmap.create(width, height, pixel_format, data, palette)
+
+
+def textures(sheet):
+    """Every wrap mode of a texture that is moved, scaled and turned."""
+    transforms = [
+        None,
+        (1.0, 0.0, 0.0, 1.0, 5.0, -3.0),
+        (1.0, 0.0, 0.0, 1.0, 2.4, 1.7),
+        (0.6, 0.0, 0.0, 0.8, 1.0, 1.0),
+        (2.3, 0.0, 0.0, 1.9, 3.0, 2.0),
+        turned(30, 9.0, 2.0, 1.2),
+    ]
+    image = picture_of(7, 9)
+    for x, y, transform, wrap in sheet.cells(transforms, (*WrapMode, 6)):
+        place = TranslateWorldTransform(float(round(x)), float(round(y)))
+        sheet.add(Save(0), place, sheet.rect(TextureBrush(wrap, image, transform), (0.0, 0.0, 20.0, 20.0)), Restore(0))
+
+
+def texture_states(sheet):
+    """Textures in every kind of drawing, under the states that matter to them."""
+    image, small = picture_of(8, 8), picture_of(5, 4)
+    opaque = picture_of(6, 5, PixelFormat.RGB_24BPP)
+    indexed = picture_of(6, 5, PixelFormat.INDEXED_8BPP, PALETTE)
+    moved = 1.0, 0.0, 0.0, 1.0, 4.0, 5.0
+    for x, y, column, row in sheet.cells(range(5), range(5)):
+        x, y = round(x), round(y)
+        path = polygon(star(13, 13, 12))
+        brush = TextureBrush((0, 3, 1, 0, 4)[column], (image, small, opaque, image, small)[column], moved)
+        sheet.add(Save(0), TranslateWorldTransform(float(x), float(y)))
+        match row:
+            case 0:
+                sheet.add(smooth((NONE, FOUR_ROWS, EIGHT_ROWS, FOUR_ROWS, FOUR_ROWS)[column]), sheet.shape(brush, path))
+            case 1:
+                offset = PixelOffsetMode.HALF if column % 2 else PixelOffsetMode.HIGH_QUALITY
+                sheet.add(SetPixelOffsetMode(mode=offset), smooth(FOUR_ROWS if column > 2 else NONE))
+                brush = replace(brush, transform=(moved, (1.5, 0.0, 0.0, 1.2, 3.0, 1.0))[column % 2])
+                sheet.add(sheet.rect(brush, (1.0, 1.0, 22.0, 22.0)))
+            case 2:
+                pen = sheet.stroke(brush, (1.0, 6.0, 1.0, 4.0, 3.0)[column])
+                sheet.add(smooth(FOUR_ROWS if column > 1 else NONE), DrawEllipse((2.2, 3.1, 20.0, 17.0), pen=pen))
+            case 3:
+                # What an opaque bitmap does not reach in the CLAMP mode.
+                brush = TextureBrush(4, (indexed, opaque, image, indexed, indexed)[column], moved)
+                if column == 4:
+                    brush = replace(brush, image=picture_of(6, 5, PixelFormat.INDEXED_8BPP, Palette((0x80FF0000, RED))))
+                sheet.add(smooth(FOUR_ROWS if column == 3 else NONE), sheet.rect(brush, (1.0, 1.0, 21.0, 21.0)))
+            case 4:
+                match column:
+                    case 0:
+                        sheet.add(ScaleWorldTransform(0.45, 0.55), sheet.shape(brush, polygon(star(26, 22, 23))))
+                    case 1:
+                        sheet.add(
+                            ScaleWorldTransform(1.6, 1.3), smooth(FOUR_ROWS), sheet.rect(brush, (0.5, 0.5, 14.0, 17.0))
+                        )
+                    case 2:
+                        brush = replace(brush, do_not_transform=True)
+                        sheet.add(ScaleWorldTransform(2.0, 2.0), sheet.rect(brush, (0.0, 0.0, 12.0, 12.0)))
+                    case 3:
+                        sheet.add(sheet.by_path(comb(0.0, 0.0, 25.0, 4.0)), RotateWorldTransform(12.0))
+                        sheet.add(sheet.rect(brush, (3.0, 0.0, 20.0, 20.0)))
+                    case 4:
+                        sheet.add(sheet.region(replace(brush, wrap_mode=0), Region.path(path)))
+        sheet.add(Restore(0))
+
+
 SHEETS = {
     "hatches": (hatches, (1, 1)),
     "hatch-states": (hatch_states, (4, 4)),
@@ -439,6 +553,9 @@ SHEETS = {
     "path-colors": (path_colors, (5, 5)),
     "path-runs": (path_runs, (4, 4)),
     "path-scales": (path_scales, (5, 5)),
+    "path-wraps": (path_wraps, (5, 5)),
+    "textures": (textures, (6, 6)),
+    "texture-states": (texture_states, (5, 5)),
 }
 
 

@@ -39,7 +39,7 @@ class ImagePainter:
         self._graphics = graphics
         self._decoded: OrderedDict[int, tuple[Bitmap, PixelSource | None]] = OrderedDict()
 
-    def _pixels(self, bitmap: Bitmap) -> PixelSource | None:
+    def pixels(self, bitmap: Bitmap) -> PixelSource | None:
         """The decoded image; None if GDI+ cannot read it either."""
         key = id(bitmap)  # Objects are replaced, never changed, and the entry keeps this one.
         if key in self._decoded:
@@ -73,7 +73,7 @@ class ImagePainter:
         """Draw a record, or return why it cannot be drawn exactly."""
         with self._graphics.geometry.activate():
             try:
-                image = self._pixels(bitmap)
+                image = self.pixels(bitmap)
                 if image is not None:
                     draw_image(
                         _Target(self._graphics, compositing),
