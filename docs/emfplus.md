@@ -1,8 +1,8 @@
 # EMF+ records
 
 `pillow_wmf.emfplus` decodes and encodes EMF+ (GDI+) records, which EMF files
-carry in comment records. It covers records only: playback does not use them
-yet, and files with EMF+ draw as [docs/emf.md](emf.md) describes.
+carry in comment records, and builds files from them. Playback does not use
+them yet: files with EMF+ draw as [docs/emf.md](emf.md) describes.
 
 The published format is [MS-EMFPLUS](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-emfplus/).
 Where it is ambiguous, or GDI+ reads or writes something else, the package
@@ -64,6 +64,46 @@ Fields in flags are keyword arguments, and colours are 0xAARRGGBB integers.
 Padding defaults to zeros. `Object.split` divides an object that a comment
 cannot hold as GDI+ does; give each part a comment of its own.
 
+## Writing files
+
+`Writer` builds a whole EMF file. It writes the header and end-of-file records
+and groups the others into comments as GDI+'s recorder does:
+
+```python
+from pillow_wmf import emf
+from pillow_wmf.emfplus import Writer, fixed
+from pillow_wmf.emfplus.brushes import SolidBrush
+from pillow_wmf.emfplus.drawing import FillEllipse, FillRects
+from pillow_wmf.mapping import ReferenceDevice
+
+writer = Writer(dual=True)  # Without dual, the file is EMF+ only.
+brush = writer.define(0, SolidBrush(0x8000FF00))
+writer.add(
+    fixed.TranslateWorldTransform(5.0, 5.0),
+    FillRects(0xFFFF0000, ((10, 10, 50, 40),), compressed=True, color_brush=True),
+)
+writer.gdi(emf.fixed.Rectangle(15, 15, 65, 55))  # What GDI draws instead.
+writer.add(FillEllipse(brush, (40, 40, 60, 60)))
+writer.gdi(emf.fixed.Ellipse(45, 45, 105, 105))
+metafile = writer.metafile(
+    bounds=(0, 0, 127, 127),
+    frame=(0, 0, 3175, 3175),
+    device=ReferenceDevice((1280, 1024), (320, 256)),
+)
+data = metafile.to_bytes()
+```
+
+- A comment holds at most 0xFDFC bytes of records. One that does not fit
+  starts the next comment, and an object larger than that is split. Only
+  objects can be.
+- The header, a `GetDC` and the last record before the end of the file end
+  their comments. In a dual file so does every drawing record, so that its GDI
+  fallback follows it directly.
+- `gdi` appends EMF records, which GDI+ skips. `get_dc` writes `GetDC` before
+  them, and then GDI+ plays them too, up to the next EMF+ comment.
+- GDI+'s recorder also writes a `BITBLT` without effect before the end of the
+  file, to give GDI the bounds. The writer does not.
+
 ## Contents
 
 | Module | Classes |
@@ -78,6 +118,7 @@ cannot hold as GDI+ does; give each part a comment of its own.
 | `effects` | The parameters of the eleven image effects |
 | `encodings` | `Points`, `PathTypes`, `ClipRects` |
 | `stream` | `Payload`, `payloads`, `ObjectAssembler`, `assemble` |
+| `writer` | `Writer` |
 | `validation` | What GDI+ accepts |
 | `constants` | Enumerations and flags |
 
@@ -162,6 +203,74 @@ change what decodes.
 Pass these functions an interpreted record or object, since they take an
 opaque one as malformed. Whether GDI+ can decode a compressed image, find a
 font or play an embedded metafile is not checked.
+
+## Native references
+
+The reference for EMF+ is what GDI+ draws on a bitmap of its own, which is how
+.NET and similar programs convert an EMF:
+
+```csharp
+var bitmap = new Bitmap(width, height);  // 32-bit ARGB
+var graphics = Graphics.FromImage(bitmap);
+graphics.Clear(Color.White);
+graphics.DrawImage(metafile, new Rectangle(0, 0, width, height));
+```
+
+`render_emf_plus` in
+[`scripts/windows_wmf_render.py`](../scripts/windows_wmf_render.py) makes the
+same calls through the flat API: `GdipCreateMetafileFromEmf`,
+`GdipCreateBitmapFromScan0` with `PixelFormat32bppARGB`,
+`GdipGetImageGraphicsContext`, `GdipGraphicsClear` and `GdipDrawImageRectI`.
+The other settings of the `Graphics` keep their defaults. Three things are
+fixed or stricter:
+
+- The bitmap has 96 DPI. A new one has the display's resolution.
+- Every failure is an error. .NET ignores a metafile's failure to draw.
+- `GdiplusStartup` asks for version 1. This is the default in the Windows
+  headers and what .NET Framework and .NET Core 3 use, but .NET 5 and later
+  ask for 2. The version changes what is drawn: only version 2 anti-aliases
+  the edges of images. It can also select other code for blending and scaling,
+  depending on the configuration of Windows.
+
+A reference that is not opaque everywhere keeps its alpha, which a comparison
+then includes.
+
+The [`emfplus-reference` probe](../scripts/probe-windows-emfplus-reference.py)
+shows what the result depends on. It varies the format and the resolution of
+the bitmap, and compares the result with .NET's and with version 2.
+
+### Placement
+
+`DrawImage` maps a source rectangle of the metafile onto the destination. Its
+origin and size are those of the EMF header's frame in pixels of the header's
+device, with one pixel added to the width and the height. One pixel is then
+taken off the width and height of both rectangles. A frame that is *f* pixels
+wide thus has the scale (*width* - 1) / *f* on a bitmap of *width* pixels, and
+its left edge is at 0. `PlayEnhMetaFile` fits the frame in another way, so GDI
+and GDI+ place the same file differently.
+
+A file therefore draws at 1:1 on 128 pixels if its frame has 127. Frames are in
+0.01 mm, and few devices make 127 pixels exact. The fixtures use one with 4
+pixels to the millimetre, for which a pixel is 25 units.
+
+The resolution in the EMF+ header does not affect the placement. It sets the
+size of physical page units, in pixels of the frame.
+
+### Fixtures
+
+An EMF under `test/compatibility` whose name starts with `emfplus-` has a GDI+
+reference. Everything else has a GDI one, even if it contains EMF+ records.
+[`reference_cases.py`](../scripts/reference_cases.py) holds this rule for the
+[reference workflow](../.github/workflows/update-goldens.yml), its Linux
+preflight and the comparisons.
+
+Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), run
+`python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG.
+
+`reference_compare.py` compares these fixtures only in a GDI+ playback mode,
+never with the GDI fallback. Until the player has one, the compatibility tests
+expect exactly that error from them. A missing PNG or a different pixel fails
+as usual, and so does the expectation itself once the mode exists.
 
 ## Limits
 

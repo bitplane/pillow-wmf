@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image
+from reference_cases import discover_pairs, uses_gdiplus
 
 from pillow_wmf import FontCollection, FontFace, render
 
@@ -26,19 +27,29 @@ def comparison_status(differing_pixels, substitutions=()):
     return "different" if differing_pixels else "exact"
 
 
+def render_as_gdiplus(source, size, *, fonts):
+    """Play an EMF as GDI+ draws it, for comparison with a GDI+ reference.
+
+    Drawing its GDI fallback instead would compare two different pictures.
+    """
+    raise NotImplementedError("Playback has no GDI+ mode")
+
+
 def compare_reference(source_path, png_path, *, fonts=None):
+    """Compare a file with its reference, in the playback mode that its name selects."""
     source_path = Path(source_path)
     png_path = Path(png_path)
     with Image.open(png_path) as reference:
-        expected = reference.convert("RGB")
+        # A GDI+ reference that is not opaque has alpha, which must match too.
+        expected = reference.convert("RGBA" if "A" in reference.getbands() else "RGB")
     # Without supplied fonts, text is refused rather than drawn with the host's.
     fonts = fonts if fonts is not None else FontCollection()
-    actual_image = render(source_path.read_bytes(), expected.size, fonts=fonts)
+    draw = render_as_gdiplus if uses_gdiplus(source_path) else render
+    actual_image = draw(source_path.read_bytes(), expected.size, fonts=fonts)
     differing_pixels = differing_channels = largest = 0
     first = None
-    for index, (actual, native) in enumerate(
-        zip(actual_image.get_flattened_data(), expected.get_flattened_data(), strict=True)
-    ):
+    actual_pixels = actual_image.convert(expected.mode).get_flattened_data()
+    for index, (actual, native) in enumerate(zip(actual_pixels, expected.get_flattened_data(), strict=True)):
         if actual == native:
             continue
         differing_pixels += 1
@@ -75,8 +86,6 @@ def run_comparisons(pairs, *, fonts=None):
 
 
 def main(argv=None):
-    from reference_cases import discover_pairs
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roots", nargs="+", type=Path, help="One or more corpus directories")
     parser.add_argument(
