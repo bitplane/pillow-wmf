@@ -1484,6 +1484,11 @@ is no analysis. What it finds has these effects:
 | Places of glyphs | The right end of each one is an advance to the left of the one before. The glyph's left end is an advance further. This one is the font's at the size, without kerning or what has been added to fill the line |
 | Kerning offsets | Move glyphs to the same side as in other text |
 
+Hebrew's shaping engine hides joiners and direction marks by their glyphs, in fonts
+with a GSUB table. A font that lacks one of these four characters has glyph 0 for
+it, and then everything that is missing in a run of Hebrew is hidden and has no
+width, and needs no font fallback.
+
 Arabic has the forms, ligatures and cursive joins that `shaping` finds for GDI, from
 the script `arab` or `DFLT`. With grid fitting or not, its glyphs have whole pixels. If
 a run without blanks is too short, the rest goes to its two ends and not between

@@ -672,12 +672,9 @@ class _Block(_Layout):
         shown = text
         if found and not self.face.symbol:
             shown = "".join(MIRRORS.get(c, c) if level & 1 else c for c, level in zip(text, found, strict=True))
-        glyphs = self.cmap(shown)
-        if self.fallback and any(not index and c not in "\t\n" + HIDDEN for c, index in zip(text, glyphs, strict=True)):
-            raise UnsupportedOperation("font fallback is not yet supported")
         self.runs = [_Run(*run, found[run[0]] if found else 0) for run in runs(text, found)]
         self.starts, self.known = [run.start for run in self.runs], {}
-        self._shape(glyphs, shaping)
+        self._shape(self.cmap(shown), shaping)
         self.tracking = format.tracking
         self.widths, kerned = self._character_widths(), bool(self.kerned)
         self.paragraphs = Paragraphs(
@@ -711,7 +708,10 @@ class _Block(_Layout):
             shaped = shaping.shape(
                 self.face, [characters[at] for at in shown], run.script, "".join(text[at] for at in shown)
             )
+            if self.fallback and any(not glyph and at not in shaped.hidden for at, glyph in enumerate(shaped.glyphs)):
+                raise UnsupportedOperation("font fallback is not yet supported")
             self.glyphs += shaped.glyphs
+            self.empty.update(base + at for at in shaped.hidden)
             if shaped.entries is not None:
                 self.kerned[run.start] = base, shaped
             # A hidden ampersand belongs to the next character, or has a glyph of its own if there is none.

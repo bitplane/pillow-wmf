@@ -983,15 +983,18 @@ def _arc_polygon(raw):
     return polygon
 
 
-def _crossings(segments, value, axis):
-    """Where segments cross the line ``axis == value``, with their winding directions."""
+def _crossings(segments, value, axis, *, below=False):
+    """Where segments cross the line ``axis == value``, with their winding directions.
+
+    A segment has its lower end and not its upper one, or with ``below`` the other way round.
+    """
     other = 1 - axis
     found = []
     for p, q in segments:
         if p[axis] == q[axis]:
             continue
         low, high = sorted((p[axis], q[axis]))
-        if low <= value < high:
+        if low < value <= high if below else low <= value < high:
             position = p[other] + Fraction(value - p[axis]) * (q[other] - p[other]) / (q[axis] - p[axis])
             found.append((position, 1 if q[axis] > p[axis] else -1))
     return found
@@ -1016,9 +1019,10 @@ def scan_outline(contours, *, closed, dropout=True):
     rule. A centre exactly on the outline is covered when ``closed`` (the
     font's own orientation) and not when the outline is mirrored. Dropout
     control then fills, along every row and column centre line, each stretch
-    of interior that holds no pixel centre (including edges and vertices that
-    only touch the line): the pixel to the left or below, or the other neighbour
-    when that one lies outside the glyph bitmap. A stretch beside a pixel
+    of interior that holds no pixel centre (including vertices that only touch
+    the line, and edges that do so unless the outline is mirrored): the pixel to
+    the left or below, or the other neighbour when that one lies outside the
+    glyph bitmap. A stretch beside a pixel
     already covered is left alone; rows go first, then each column from the
     top. ``dropout`` false skips that step.
     """
@@ -1060,21 +1064,34 @@ def scan_outline(contours, *, closed, dropout=True):
     # frame): a choice outside it takes the other neighbour instead.
     left, bottom = (min(xs) + 31) // 64, (max(ys) + 32) // 64 - 1
     for row in rows:
-        for start, end in sorted(_dropout_spans(contours, segments, 64 * row + 32, 1)):
+        for start, end in sorted(_dropout_spans(contours, segments, 64 * row + 32, 1, closed=closed)):
             first = -((32 - start) // 64)  # the first pixel whose centre is at or after the start
             if first * 64 + 32 > end and not covered & {(first - 1, row), (first, row)}:
                 covered.add((first - 1 if first - 1 >= left else first, row))  # the pixel to the left
     for column in columns:
-        for start, end in sorted(_dropout_spans(contours, segments, 64 * column + 32, 0)):
+        for start, end in sorted(_dropout_spans(contours, segments, 64 * column + 32, 0, closed=closed)):
             first = -((32 - start) // 64)
             if first * 64 + 32 > end and not covered & {(column, first - 1), (column, first)}:
                 covered.add((column, first if first <= bottom else first - 1))  # the pixel below
     return covered
 
 
-def _dropout_spans(contours, segments, value, axis):
-    """Interior stretches along a centre line, with edges and vertices that only touch it; a vertex's is empty."""
+def _dropout_spans(contours, segments, value, axis, *, closed):
+    """Interior stretches along a centre line, with vertices and ``closed`` edges that only touch it.
+
+    A vertex's stretch is empty.
+    """
     found = _spans(_crossings(segments, value, axis))
+    if not closed:
+        # What is on one side of the line only has an edge on it.
+        others = _spans(_crossings(segments, value, axis, below=True))
+        if others != found:
+            found = [
+                (max(start, first), min(end, last))
+                for start, end in found
+                for first, last in others
+                if max(start, first) <= min(end, last)
+            ]
     other = 1 - axis
     for contour in contours:
         for index, point in enumerate(contour):
@@ -1084,6 +1101,8 @@ def _dropout_spans(contours, segments, value, axis):
             before, after = contour[index - 1][axis], following[axis]
             end = point
             if after == value and len(contour) > 2:
+                if not closed:
+                    continue
                 end, after = following, contour[(index + 2) % len(contour)][axis]
             if (before - value) * (after - value) > 0:
                 found.append(tuple(sorted((point[other], end[other]))))

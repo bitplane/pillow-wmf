@@ -9,6 +9,11 @@ of the run's script, or else of ``latn`` or ``DFLT``. A ``kern`` table outside
 GPOS has no effect. Arabic has the engine that it has in GDI, see
 ``pillow_wmf.shaping``, and its features come from ``arab`` or ``DFLT`` only.
 
+Hebrew has an engine that hides joiners and direction marks by their glyphs, if
+the font has a GSUB table. Where it lacks any of these four characters, theirs is
+the glyph for everything that is missing. So this is hidden, too, and no other
+font is asked for such a character.
+
 Runs are in the order of the text, also those that are read from right to left.
 """
 
@@ -25,11 +30,12 @@ from ..opentype import MARK, Entry
 from ..positioning import ArabicPositioner, Positions
 from ..shaping import STAGES, ArabicShaper, joining_forms
 from ..substitution import Substitutions
-from .line_breaking import ARABIC
+from .line_breaking import ARABIC, HEBREW
 
 # The scripts of ``line_breaking`` and what fonts call them. Characters without a script of their own are Latin.
 TAGS = {1: "latn", 3: "grek", 4: "cyrl", 5: "armn", 6: "hebr", 24: "geor", 28: "ogam", 29: "runr", 32: "brai"}
 EVERY = frozenset(("any",))
+FORMATTING = "\u200c\u200d\u200e\u200f"
 
 
 class _Substitutions(Substitutions):
@@ -53,10 +59,19 @@ class ShapedRun:
     # What positioning needs to know, or None where it changes nothing.
     entries: list[Entry] | None = None
     shaper: "ScriptShaper | None" = None
+    # The places of glyphs that became blanks without a width.
+    hidden: frozenset[int] = frozenset()
 
     def positioned(self, start: int, end: int, advances: Sequence[int], size: int):
         """Advances and offsets to the right and up of some of the glyphs, at a number of units to the em."""
-        return self.shaper.positioned(self.entries[start:end], advances, size)
+        hidden = [at - start for at in self.hidden if start <= at < end]
+        advances = list(advances)
+        for at in hidden:
+            advances[at] = 0
+        advances, offsets = self.shaper.positioned(self.entries[start:end], advances, size)
+        for at in hidden:
+            advances[at] = 0
+        return advances, offsets
 
     def positioned_backward(self, start: int, end: int, advances: Sequence[int], size: int):
         """The same with offsets to the left, for text from right to left.
@@ -153,6 +168,7 @@ class Shaping:
 
     def __init__(self):
         self._shapers: dict[tuple[int, int, int], ScriptShaper | None] = {}
+        self._formatting: dict[tuple[int, int], frozenset[int]] = {}
 
     def shape(self, face: FontFace, glyphs: Sequence[int], script: int, text: str = "") -> ShapedRun:
         """The glyphs of a run for those of its single characters."""
@@ -163,4 +179,21 @@ class Shaping:
         if script == ARABIC and not (shaper and shaper.substitutions) and any(joining_forms(text)):
             # The shaping library looks for the characters of Arabic presentation forms then.
             raise UnsupportedOperation("Arabic is not yet supported in fonts without OpenType forms")
-        return shaper.shape(glyphs, text) if shaper else ShapedRun(list(glyphs), list(range(len(glyphs))))
+        run = shaper.shape(glyphs, text) if shaper else ShapedRun(list(glyphs), list(range(len(glyphs))))
+        if script == HEBREW:
+            self._hide(run, face)
+        return run
+
+    def _hide(self, run: ShapedRun, face: FontFace) -> None:
+        """What the engine for Hebrew hides. Without a GSUB table, or alef and bet, it is another one that does not."""
+        key = id(face.data), face.index
+        if key not in self._formatting:
+            with TTFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
+                found = "GSUB" in font and 0x5D0 in face.cmap and 0x5D1 in face.cmap
+            self._formatting[key] = frozenset(face.cmap.get(ord(c), 0) for c in FORMATTING) if found else frozenset()
+        formatting = self._formatting[key]
+        run.hidden = frozenset(at for at, glyph in enumerate(run.glyphs) if glyph in formatting)
+        for at in run.hidden:
+            run.glyphs[at] = face.cmap.get(0x20, 0)
+            if run.entries is not None:
+                run.entries[at].glyph = run.glyphs[at]

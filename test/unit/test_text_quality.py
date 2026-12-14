@@ -87,3 +87,13 @@ def test_dropout_fills_a_narrow_edge_on_a_centre_line():
     # centres. The column to its left lies outside the glyph bitmap.
     bar = [(40, 32), (60, 32), (60, 160), (40, 160)]
     assert scan_outline([bar], closed=True) == {(1, 0), (1, 1), (1, 2)}
+
+
+def test_dropout_at_the_edges_of_a_mirrored_outline():
+    """A thin bar from one row of centres to another has both rows only in the font's own orientation."""
+    bar = [(70, 32), (90, 32), (90, 224), (70, 224)]
+    assert scan_outline([bar], closed=True) == {(1, 0), (1, 1), (1, 2), (1, 3)}
+    assert scan_outline([bar[::-1]], closed=False) == {(1, 1), (1, 2)}
+    # A vertex that only touches a row counts in both.
+    tip = [(70, 32), (90, 224), (50, 224)]
+    assert (1, 0) in scan_outline([tip], closed=True) & scan_outline([tip[::-1]], closed=False)

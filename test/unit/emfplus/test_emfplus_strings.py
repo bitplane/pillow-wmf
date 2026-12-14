@@ -448,6 +448,22 @@ def test_decoration_from_right_to_left(hebrew):
     assert spans(image.crop((0, 56, 128, 60))) == [(49, 79), (80, 110)]
 
 
+def test_hebrew_hides_what_is_missing():
+    """A GSUB table without one of four formatting characters makes glyph 0 one of them, in Hebrew only."""
+    for name, hidden in (("bidi.ttf", True), ("reading.ttf", False)):
+        face = FontFace.from_path(FONTS / name)
+        fonts, rect = FontCollection([face]), (10, 10, 100, 40)
+        options = {**PLAIN, "family": face.family, "em": 30.0}
+        plain = drawn(fonts, ALEF, rect, flags=0, **options)
+        image = drawn(fonts, f"{ALEF}*", rect, flags=Flag.NO_FONT_FALLBACK | Flag.DIRECTION_RIGHT_TO_LEFT, **options)
+        right = drawn(fonts, ALEF, rect, flags=Flag.DIRECTION_RIGHT_TO_LEFT, **options)
+        assert (spans(image) == spans(right)) == hidden
+        _, reasons = playing(fonts, f"{ALEF}*", rect, flags=Flag.DIRECTION_RIGHT_TO_LEFT, **options)
+        assert reasons == ([] if hidden else ["font fallback is not yet supported"])
+        # Latin text shows the glyph or looks for another font.
+        assert spans(plain) and playing(fonts, "A*\n", rect, flags=0, **options)[1]
+
+
 def test_arabic_forms():
     """The letters join as in GDI's text."""
     face = FontFace.from_path(FONTS / "arabic.ttf")
