@@ -6,7 +6,8 @@ slant, print the font's overhang and, for each row, the widths GDI reports
 advances, glyph offsets and levels Uniscribe gives the run: item by item
 through ScriptItemize, ScriptShape and ScriptPlace, and as a whole through
 ScriptStringAnalyse, as the language pack analyses it. Every value is in the
-DC's logical units.
+DC's logical units. First print the items ScriptItemize splits each printable
+character of the Western code page into between two Latin letters.
 """
 
 import argparse
@@ -136,6 +137,19 @@ def main():
     logical_widths = bind(usp, "ScriptStringGetLogicalWidths", hresult, ptr, ptr)
     cp_to_x = bind(usp, "ScriptStringCPtoX", hresult, ptr, integer, wintypes.BOOL, ptr)
     string_free = bind(usp, "ScriptStringFree", hresult, ptr)
+    # Uniscribe's item for each printable character of the Western code
+    # page between two Latin letters.
+    for code in range(0x20, 0x100):
+        try:
+            character = bytes((code,)).decode("cp1252")
+        except UnicodeDecodeError:
+            continue
+        text = f"A{character}A"
+        items = (ScriptItem * 6)()
+        found = integer()
+        status = itemize(text, 3, 5, None, None, items, ctypes.byref(found))
+        found_items = [(items[index].position, items[index].analysis & 0x3FF) for index in range(found.value)]
+        print(f"item {code:02x} U+{ord(character):04X} {found_items} {status:#x}", flush=True)
     with private_fonts([FONT_PATH]):
         for (window, viewport), weight, italic in SETUPS:
             with reference_surface(128, 128) as (gdi, dc, _):
