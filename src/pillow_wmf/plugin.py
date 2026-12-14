@@ -9,7 +9,8 @@ from PIL import Image, ImageFile, WmfImagePlugin
 
 from .emf import loader as emf_loader
 from .gdi import UnsupportedOperation
-from .raster import RasterContext
+from .playback import PlaybackMode
+from .render import draw
 from .system_fonts import SystemFontCollection
 from .wmf import FormatError, Limits
 from .wmf import loader as wmf_loader
@@ -50,7 +51,7 @@ class WmfImageFile(ImageFile.ImageFile):
                 del self.info["dpi"]
         self._mode = "RGB"
 
-    def load(self, *, size=None, dpi=None, fonts=None):
+    def load(self, *, size=None, dpi=None, fonts=None, playback=None):
         """Rasterize once; choose size or placement DPI before the first load.
 
         Files without a declared placement have no physical size and use a
@@ -58,9 +59,11 @@ class WmfImageFile(ImageFile.ImageFile):
         Opening validates only the headers; records are read and parsed here,
         so malformed records, like unsupported drawing, raise OSError rather
         than returning partial art. Invalid caller options raise ValueError.
+        ``playback`` is "gdi", the default, or "gdi+", as in ``render``;
+        ``info["wmf_playback"]`` then says which drew the image.
         """
         if self._im is not None:
-            if size is not None or dpi is not None or fonts is not None:
+            if any(option is not None for option in (size, dpi, fonts, playback)):
                 raise ValueError("WMF is already loaded; reopen it to change rendering options")
             return Image.Image.load(self)
         if size is not None and dpi is not None:
@@ -82,19 +85,19 @@ class WmfImageFile(ImageFile.ImageFile):
         target = tuple(target)
         Image._decompression_bomb_check(target)
         fonts = SystemFontCollection() if fonts is None else fonts
-        context = RasterContext(*target, fonts=fonts, trace_calls=False)
+        playback = PlaybackMode.GDI if playback is None else PlaybackMode(playback)
         try:
             # Bound the read before parsing; header sizes are only advisory.
             self.fp.seek(0)
-            self._loader.play_into(context, self.fp.read(Limits().max_bytes + 1), self._placement)
+            data = self.fp.read(Limits().max_bytes + 1)
+            image = draw(self._loader, data, target, playback, placement=self._placement, fonts=fonts)
         except (UnsupportedOperation, PlaybackError, FormatError) as error:
             raise OSError(f"Cannot render WMF: {error}") from error
-        self._im = context.image.im
+        self._im = image.im
         self._size = target
         if dpi is not None:
             self.info["dpi"] = dpi
-        if isinstance(fonts, SystemFontCollection):
-            self.info["wmf_font_substitutions"] = tuple(fonts.substitutions)
+        self.info.update(image.info)
         if self._exclusive_fp:
             self.fp.close()
         self.fp = None

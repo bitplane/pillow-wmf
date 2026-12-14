@@ -140,10 +140,11 @@ malformed bitmaps, masks that are not 1-bpp) fail without effect here too, and
 a created object that fails leaves its slot empty; record types playback does
 not know are ignored, as natively; [malformed records](#malformed-emf-records)
 of known types end playback or have no effect. The player reports EMF+ drawing
-without a GDI fallback, and text in a face a strict `FontCollection` is not
-supplied with (font-limited), as omissions. `render()` and the Pillow plugin
-raise on these rather than return partial art; a font missing from the host is
-not among them ([Missing fonts](#missing-fonts)).
+without a GDI fallback, which only the [GDI+ mode](emfplus.md#playback) plays,
+and text in a face a strict `FontCollection` is not supplied with
+(font-limited), as omissions. `render()` and the Pillow plugin raise on these
+rather than return partial art; a font missing from the host is not among them
+([Missing fonts](#missing-fonts)).
 
 Defective bitmaps, in WMF and EMF alike, are drawn or rejected as GDI does:
 
@@ -517,7 +518,7 @@ the codec and reference columns against the code and fixtures.
 | `WIDENPATH` | typed | full | yes | `CreatePen` styles widen as solid; cosmetic `ExtCreatePen` pens fail, keeping the path. |
 | `SELECTCLIPPATH` | typed | full | yes | The path interior becomes a region by its fill coverage. |
 | `ABORTPATH` | typed | full | yes |  |
-| `COMMENT` | typed | partial | yes | GDIC multi-format comments play their embedded EMF; EMF+ is not rendered. [docs/emfplus.md](emfplus.md) covers its records. |
+| `COMMENT` | typed | partial | yes | GDIC multi-format comments play their embedded EMF; EMF+ plays only [as GDI+ draws it](emfplus.md#playback). |
 | `FILLRGN` | typed | full | yes | Region corners take the ceiling of their 28.4 position. |
 | `FRAMERGN` | typed | full | yes | As FILLRGN. |
 | `INVERTRGN` | typed | full | yes | As FILLRGN. |
@@ -1166,6 +1167,5 @@ source pixel. A mask bit of 1 copies the source pixel.
 
 ## Playback behaviours not yet modelled
 
-- EMF+ (GDI+) drawing, which native GDI playback does not draw either.
 - EMF `SetDIBitsToDevice` with a zero-height DIB draws whatever native
   playback's uninitialised conversion buffer holds; the player draws nothing.

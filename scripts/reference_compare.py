@@ -32,7 +32,7 @@ def render_as_gdiplus(source, size, *, fonts):
 
     Drawing its GDI fallback instead would compare two different pictures.
     """
-    raise NotImplementedError("Playback has no GDI+ mode")
+    return render(source, size, fonts=fonts, playback="gdi+")
 
 
 def compare_reference(source_path, png_path, *, fonts=None):

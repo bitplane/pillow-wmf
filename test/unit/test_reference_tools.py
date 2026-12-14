@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from pillow_wmf import Font, Recorder
+from pillow_wmf import Font, Recorder, render
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
@@ -385,15 +385,15 @@ def test_gdiplus_references_are_never_compared_with_the_gdi_fallback(load_script
     script = load_script("reference_compare.py")
     compare = script["compare_reference"]
     source = (ROOT / "test/compatibility/emf/emfplus-dual-differing.emf").read_bytes()
-    for name in ("emf-fill", "emfplus-fill"):
-        Image.new("RGB", (2, 1), "white").save(tmp_path / f"{name}.png")
+    for name, playback in (("emf-fill", "gdi"), ("emfplus-fill", "gdi+")):
+        render(source, (128, 128), playback=playback).save(tmp_path / f"{name}.png")
         (tmp_path / f"{name}.emf").write_bytes(source)
-    assert compare(tmp_path / "emf-fill.emf", tmp_path / "emf-fill.png").pixels == 2
-    with pytest.raises(NotImplementedError, match="no GDI\\+ mode"):
-        compare(tmp_path / "emfplus-fill.emf", tmp_path / "emfplus-fill.png")
+        assert compare(tmp_path / f"{name}.emf", tmp_path / f"{name}.png").differing_pixels == 0
+    assert (tmp_path / "emf-fill.png").read_bytes() != (tmp_path / "emfplus-fill.png").read_bytes()
 
-    # Once there is a mode, the alpha of a reference counts as well.
+    # The alpha of a reference counts as well.
     drawn = Image.new("RGB", (2, 1), "white")
+    drawn.save(tmp_path / "emfplus-fill.png")
     monkeypatch.setitem(compare.__globals__, "render_as_gdiplus", lambda source, size, *, fonts: drawn)
     assert compare(tmp_path / "emfplus-fill.emf", tmp_path / "emfplus-fill.png").differing_pixels == 0
     Image.new("RGBA", (2, 1), (255, 255, 255, 128)).save(tmp_path / "emfplus-fill.png")

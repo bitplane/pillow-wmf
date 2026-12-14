@@ -1,12 +1,133 @@
 # EMF+ records
 
 `pillow_wmf.emfplus` decodes and encodes EMF+ (GDI+) records, which EMF files
-carry in comment records, and builds files from them. Playback does not use
-them yet: files with EMF+ draw as [docs/emf.md](emf.md) describes.
+carry in comment records, builds files from them, and plays files as GDI+
+does. By default files with EMF+ draw as [docs/emf.md](emf.md) describes, as
+GDI ignores EMF+.
 
 The published format is [MS-EMFPLUS](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-emfplus/).
 Where it is ambiguous, or GDI+ reads or writes something else, the package
 follows GDI+; see [Differences from the specification](#differences-from-the-specification).
+
+## Playback
+
+Windows has two ways to draw an EMF, with different results:
+
+| Mode | Windows API | EMF+ records | GDI records |
+| --- | --- | --- | --- |
+| `"gdi"`, the default | `PlayEnhMetaFile` | Ignored | All |
+| `"gdi+"` | GDI+'s `Graphics::DrawImage`, on a bitmap | All | After `GetDC`; all in a file without EMF+ |
+
+```python
+from PIL import Image
+from pillow_wmf import render
+
+picture = render(data, (640, 480), playback="gdi+")
+print(picture.info["wmf_playback"])  # "gdi+"
+
+with Image.open("drawing.emf") as image:
+    image.load(playback="gdi+")
+```
+
+Both raise `UnsupportedOperation` (in Pillow, `OSError`) if anything cannot be
+drawn exactly. `emfplus.play` draws what it can and returns an `Omission` for
+the rest; that of an EMF+ record has the index of the comment it is in:
+
+```python
+from pillow_wmf import SystemFontCollection, emf
+from pillow_wmf.emfplus import Graphics, play
+
+graphics = Graphics(640, 480, fonts=SystemFontCollection())
+omissions = play(emf.Metafile.from_bytes(data), graphics)
+graphics.image.save("drawing.png")
+```
+
+Of the EMF+ records that draw, only `FillRects` does so yet: with opaque
+colours in the record, without clip, transform, page unit or anti-aliasing.
+Records that set the state are followed, and matter only to what is drawn with
+it. WMF files have only the GDI mode.
+
+### Which records play
+
+- A file plays as EMF+ if `validation.file_header` finds its header, whether
+  it is dual or not. Its GDI records are passed over: a dual file's are a
+  second picture of the same drawing, for GDI.
+- After a `GetDC` record GDI records play, until the next comment with the
+  EMF+ identifier, even an empty one. Records after `GetDC` in its own comment
+  still play as EMF+ first.
+- Records that were passed over leave nothing behind, such as objects or
+  mapping. What the records after one `GetDC` select or set is still there
+  after the next.
+- A file without an EMF+ header plays all its GDI records, and none of its EMF+
+  comments.
+- Playback ends at an EMF+ record with wrong sizes, and at a malformed GDI
+  record that GDI gets to see. What was drawn stays. Windows reports failure.
+
+### GDI records on a bitmap
+
+A bitmap of GDI+ has no device context, so GDI draws the records on a second
+bitmap of the same size. That is filled with the colour (13, 11, 12) before the
+first GDI record after a `GetDC`. At the next EMF+ comment, or the end, every
+pixel with another colour is copied to the picture. Therefore:
+
+- GDI does not see the picture. Raster operations, smoothed text and
+  `AlphaBlend` combine with the colour (13, 11, 12) instead, so that smoothed
+  text has a dark edge on any background.
+- Drawing in exactly that colour is lost, and uncovers the picture.
+- The EMF+ clip, transform and modes have no effect on GDI records.
+
+GDI gets the destination less its last row and column to fit the frame to
+(see [Placement](#placement)), and the whole destination as its clip. A
+destination one pixel wide or high draws nothing.
+
+### Changes to GDI records
+
+GDI+ passes most records on to GDI, which plays them as `PlayEnhMetaFile`
+does. These it changes first, or carries out with other calls:
+
+| Record | GDI+ |
+| --- | --- |
+| `Rectangle` | Draws the polygon of the four corners |
+| `CreatePen` | Creates an extended pen, so that wide pens keep their dashes. A pen at most one pixel wide is cosmetic, any other geometric |
+| `ExtCreatePen` | A pen at most one pixel wide becomes cosmetic, and keeps only its line style. With a hatch or a pattern it cannot be created |
+| Fonts | Only TrueType faces, also for the stock fonts and the initial font |
+| Colours | Always RGB. A palette index is looked up in the selected palette when the record plays, as are those of bitmaps and pattern brushes |
+| `SelectPalette`, `RealizePalette` | Not passed on |
+| `RestoreDC` | An absolute level restores the last one saved, and a level that was never saved the first |
+| `BitBlt`, `StretchBlt`, `StretchDIBits` | With a source bitmap, see below. Any operation 0xAAxxxx is skipped |
+
+Whether a pen is at most a pixel wide is measured over 128 pixels of a row,
+with the transform at its creation.
+
+A transfer with a source bitmap becomes a `StretchDIBits` in `HALFTONE` mode
+for `SRCCOPY`, else in `COLORONCOLOR`; the mode stays selected. The source
+rectangle is first cut to the bitmap, while the destination keeps its size, so
+that a rectangle beyond the bitmap is stretched. `BitBlt` gives the row of the
+source rectangle as it is, though `StretchDIBits` counts from the last row of
+a bottom-up bitmap: part of a bitmap comes from the wrong rows. `StretchBlt`
+does not have this error. The bitmap must have a header of at least 40 bytes
+and one plane, and all its bits in the record.
+
+If the size of the source rectangle is not that of the destination in pixels,
+GDI+ scales the bitmap itself, in the interpolation mode of the target. That
+is not supported yet and is an omission. A source of one row or column, a
+result of more than 0x7FFFFF pixels, and a monochrome bitmap with another
+operation than `SRCCOPY` are left to GDI and drawn. `AlphaBlend`,
+`TransparentBlt`, `MaskBlt`, `PlgBlt` and `SetDIBitsToDevice` are always
+GDI's.
+
+### Structure
+
+| Module | Holds |
+| --- | --- |
+| `player` | Which records play, the EMF+ state and the EMF+ records |
+| `gdi_records` | `GdiRecords`, the `emf.player.Playback` with GDI+'s changes |
+| `graphics` | `Graphics`, the target bitmap, and the bitmap for GDI |
+| `placement` | The rectangle for GDI and the transform for EMF+ |
+
+`play` takes the target rectangle in pixels as `rect`, for a metafile within a
+picture. It must not be turned or mirrored: GDI+ then draws the GDI records
+upright and draws the result as an image.
 
 ## Reading
 
@@ -254,6 +375,10 @@ wide thus has the scale (*width* - 1) / *f* on a bitmap of *width* pixels, and
 its left edge is at 0. `PlayEnhMetaFile` fits the frame in another way, so GDI
 and GDI+ place the same file differently.
 
+GDI records get the same scale: GDI+ gives GDI the bitmap less one row and
+column as the rectangle for the frame. With coordinates rounded by GDI, they
+still need not meet EMF+ drawing at the same coordinates.
+
 A file therefore draws at 1:1 on 128 pixels if its frame has 127. Frames are in
 0.01 mm, and few devices make 127 pixels exact. The fixtures use one with 4
 pixels to the millimetre, for which a pixel is 25 units.
@@ -269,13 +394,14 @@ reference. Everything else has a GDI one, even if it contains EMF+ records.
 [reference workflow](../.github/workflows/update-goldens.yml), its Linux
 preflight and the comparisons.
 
-Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), run
-`python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG.
+Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), or to
+[`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py) for GDI records
+that GDI+ plays, run `python scripts/generate-emf-fixtures.py` and commit the
+EMF without a PNG. The name of a file without EMF+ starts with
+`emfplus-plain-`.
 
-`reference_compare.py` compares these fixtures only in a GDI+ playback mode,
-never with the GDI fallback. Until the player has one, the compatibility tests
-expect exactly that error from them. A missing PNG or a different pixel fails
-as usual, and so does the expectation itself once the mode exists.
+`reference_compare.py` plays these fixtures in the GDI+ mode, so a fixture
+must not need anything that is an omission.
 
 ## Limits
 
@@ -292,3 +418,5 @@ nesting itself.
 hand, and round-trips truncated, extended and damaged variants of each, and
 every EMF in the test suite. The external corpus of [real
 files](emfplus-corpus.md) has a survey that checks the same.
+`test/unit/emfplus/test_emfplus_player.py` specifies which records play and what is
+reported as missing, and `test_emfplus_gdi_records.py` the calls that GDI gets.

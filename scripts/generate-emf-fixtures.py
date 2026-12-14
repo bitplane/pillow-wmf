@@ -5,7 +5,7 @@ picture of ``extent`` reference-device pixels. The header frame covers that
 picture, so native playback onto the 128-pixel canvas scales it by
 128 / ``extent``: 1:1 (where the frame fit snaps to an exact unit scale),
 up, down, and up by a non-integer factor. The ``emfplus-`` fixtures, which
-GDI+ draws, come from emfplus_fixtures.py.
+GDI+ draws, come from emfplus_fixtures.py and emfplus_gdi_fixtures.py.
 """
 
 import argparse
@@ -349,6 +349,7 @@ def cases():
     yield from runpy.run_path(str(Path(__file__).with_name("font_edge_fixtures.py")))["cases"](Drawing)
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("extreme_emf_cases.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_gdi_fixtures.py")))["cases"]()
 
 
 def main(argv=None):
