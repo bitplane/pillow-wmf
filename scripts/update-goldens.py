@@ -1,9 +1,15 @@
-"""Render WMF and EMF fixtures missing a Windows reference image."""
+"""Render WMF and EMF fixtures missing a Windows reference image.
+
+Fixtures with EMF+ text come last, in a process of their own, as their fonts
+are installed for the user while it runs. See emfplus_fonts.py.
+"""
 
 from __future__ import annotations
 
 import argparse
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 from reference_cases import image_size, reference_cases, uses_gdiplus
@@ -12,11 +18,38 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "test" / "compatibility"
 
 
+def with_emf_plus_text(source: Path) -> bool:
+    """Whether GDI+ draws the fixture with fonts that it looks up itself."""
+    if source.suffix.lower() != ".emf" or not uses_gdiplus(source):
+        return False
+    from emfplus_fonts import metafile_families
+
+    return bool(metafile_families(source.read_bytes()))
+
+
+def save(image, png: Path) -> None:
+    png.parent.mkdir(parents=True, exist_ok=True)
+    image.save(png, format="PNG")
+    print(f"rendered: {png}", flush=True)
+
+
+def render_emf_plus_text(cases, fonts) -> None:
+    from emfplus_fonts import fonts_for, installed_fonts, required_families
+    from windows_wmf_render import private_fonts, render_emf_plus
+
+    sources = {fixture: fixture.read_bytes() for fixture, _, _ in cases}
+    with installed_fonts(fonts_for(sources.values(), fonts)) as available, private_fonts(fonts):
+        for fixture, png, size in cases:
+            source = sources[fixture]
+            save(render_emf_plus(source, *size, families=required_families(source, available)), png)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=FIXTURES)
     parser.add_argument("--size", type=image_size, help="Create a WIDTHxHEIGHT reference directory")
     parser.add_argument("--check", action="store_true", help="Linux-safe missing-reference preflight")
+    parser.add_argument("--emf-plus-text", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     cases = list(reference_cases(args.root, args.size))
     if not cases:
@@ -33,18 +66,27 @@ def main(argv=None) -> int:
     from windows_wmf_render import private_fonts, render_emf, render_emf_plus, render_wmf, render_wmf_plus
 
     fonts = [path for suffix in ("ttf", "fon") for path in sorted((ROOT / "test/fonts").glob(f"*.{suffix}"))]
+    text = [case for case in missing if with_emf_plus_text(case[0])]
+    if args.emf_plus_text:
+        render_emf_plus_text(text, fonts)
+        return 0
     with private_fonts(fonts):
         for fixture, png, size in missing:
             enhanced = fixture.suffix.lower() == ".emf"
+            if (fixture, png, size) in text:
+                continue
             if uses_gdiplus(fixture):
                 image = (render_emf_plus if enhanced else render_wmf_plus)(fixture.read_bytes(), *size)
             elif enhanced:
                 image = render_emf(fixture.read_bytes(), *size)
             else:
                 image = render_wmf(fixture.read_bytes(), *size, require_success=False)
-            png.parent.mkdir(parents=True, exist_ok=True)
-            image.save(png, format="PNG")
-            print(f"rendered: {png}")
+            save(image, png)
+    if text:
+        command = [sys.executable, __file__, "--emf-plus-text", "--root", str(args.root)]
+        if args.size:
+            command += ["--size", "{}x{}".format(*args.size)]
+        subprocess.run(command, check=True)
     print(f"Updated {len(missing)} of {len(cases)} reference images")
     return 0
 

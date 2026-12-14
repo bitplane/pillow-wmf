@@ -1,0 +1,232 @@
+"""EMF+ fixtures for text at given positions, ``DrawDriverString``, without smoothing.
+
+The font is test/fonts/layout.ttf, which has no instructions. GDI+ finds it
+only where emfplus_fonts.py has installed it. Its glyphs are the space (1), A (2)
+and B (3); every other character is the rectangle of glyph 0. Smoothed
+text is for probe-windows-emfplus-text.py, as its edges are reviewed by eye.
+"""
+
+from math import cos, radians, sin
+
+from emfplus_fixtures import picture
+from test_font import FAMILY
+
+from pillow_wmf.emfplus import Points, Writer
+from pillow_wmf.emfplus.constants import DriverStringOption, FontStyle, TextRenderingHint, UnitType
+from pillow_wmf.emfplus.drawing import DrawDriverString
+from pillow_wmf.emfplus.fixed import SetTextRenderingHint
+from pillow_wmf.emfplus.objects import Font
+
+BLACK, RED, HALF_BLUE, HALF_RED = 0xFF000000, 0xFFFF0000, 0x800000FF, 0x80FF0000
+CHARACTERS, VERTICAL, ADVANCE = (
+    DriverStringOption.CMAP_LOOKUP,
+    DriverStringOption.VERTICAL,
+    DriverStringOption.REALIZED_ADVANCE,
+)
+FITTED, UNFITTED = TextRenderingHint.SINGLE_BIT_PER_PIXEL_GRID_FIT, TextRenderingHint.SINGLE_BIT_PER_PIXEL
+BOLD, ITALIC = FontStyle.BOLD, FontStyle.ITALIC
+
+
+class Sheet(Writer):
+    """A drawing whose fonts are defined where they are first used."""
+
+    def __init__(self, hint=FITTED, **options):
+        super().__init__(**options)
+        self.fonts = {}
+        self.hint(hint)
+
+    def hint(self, hint):
+        self.add(SetTextRenderingHint(hint=hint))
+
+    def font(self, size, unit=UnitType.WORLD, style=0, family=FAMILY):
+        key = size, unit, style, family
+        if key not in self.fonts:
+            self.fonts[key] = self.define(len(self.fonts), Font(size, unit, style, family))
+        return self.fonts[key]
+
+    def text(self, text, at, size, *, options=CHARACTERS | ADVANCE, color=BLACK, matrix=None, step=(0, 0), **font):
+        """Characters, or glyph indices, each ``step`` further if the options do not set the advance."""
+        if isinstance(text, str):
+            data = text.encode("utf-16-le", "surrogatepass")
+            text = memoryview(data).cast("H")
+        glyphs = tuple(text)
+        (x, y), (dx, dy) = at, step
+        positions = Points.floats([(x + index * dx, y + index * dy) for index in range(len(glyphs))])
+        index = self.font(size, **font)
+        self.add(DrawDriverString(color, options, glyphs, positions, matrix, font=index, color_brush=True))
+
+
+def sizes(sheet):
+    """Grid fitting rounds the em to whole pixels, and the advances with it. Fonts below 2 pixels are enlarged."""
+    y = 0.0
+    for size in (0.4, 1.3, 2.5, 4.0, 5.49, 5.5, 7.25, 9.5, 10.51, 12.0, 14.75):
+        y += 4 + size * 0.75
+        for x, hint in ((2, FITTED), (66, UNFITTED)):
+            sheet.hint(hint)
+            sheet.text("ABBA A", (x, y), size)
+
+
+def units(sheet):
+    """A physical unit has the horizontal resolution of the file, here 120 to the inch by 60."""
+    rows = (
+        (UnitType.WORLD, 11.0),
+        (UnitType.DISPLAY, 11.0),
+        (UnitType.PIXEL, 11.0),
+        (UnitType.POINT, 6.6),
+        (UnitType.INCH, 0.09),
+        (UnitType.DOCUMENT, 27.0),
+        (UnitType.MILLIMETER, 2.3),
+        (7, 11.0),
+    )
+    for row, (unit, size) in enumerate(rows):
+        for x, hint in ((2, FITTED), (66, UNFITTED)):
+            sheet.hint(hint)
+            sheet.text("ABBA", (x, 12 + 15.5 * row), size, unit=unit)
+
+
+def positions(sheet):
+    """Each glyph goes to the pixel nearest to its position, a half one upwards and to the left last."""
+    for row in range(8):
+        sheet.hint((FITTED, UNFITTED)[row % 2])
+        across, down = row / 8, (7 - row) / 8
+        sheet.text("ABAB", (2 + across, 10 + 11 * row + down), 9.0, options=CHARACTERS, step=(12.25, 0.125))
+        # The same by glyph index. 0xFFFF is no glyph, and 0 the one for missing characters.
+        sheet.text((3, 0xFFFF, 2, 0), (64 + across, 10 + 11 * row + down), 9.0, options=0, step=(10.5, 0.25))
+    # Glyphs of one record that overlap blend once, those of two records twice.
+    for x, color in ((4, HALF_RED), (9, HALF_BLUE)):
+        sheet.text("BBB", (x, 112), 22.0, options=CHARACTERS, color=color, step=(11, 3))
+    # A character that the font lacks, and the halves of a pair.
+    sheet.text("AЖB😀", (64, 118), 11.0)
+
+
+def advances(sheet):
+    """Only the first position counts. Each hint rounds the advances in its own way."""
+    for row, size in enumerate((6.3, 7.0, 8.45, 9.55, 11.2)):
+        for column, hint in enumerate((FITTED, UNFITTED)):
+            sheet.hint(hint)
+            y = 11 + 12 * row
+            sheet.text("AB BAB", (2 + 63 * column, y), size, step=(50, 40))
+    for row, (style, size) in enumerate(((BOLD, 7.4), (ITALIC, 9.3), (BOLD | ITALIC, 10.6))):
+        for column, hint in enumerate((FITTED, UNFITTED)):
+            sheet.hint(hint)
+            sheet.text("BA BA", (2 + 63 * column, 76 + 14 * row), size, style=style)
+    sheet.text((2, 0xFFFF, 1, 3), (8, 122), 13.0, options=ADVANCE | DriverStringOption.LIMIT_SUBPIXEL)
+
+
+def turn(degrees, scale=1.0):
+    cosine, sine = cos(radians(degrees)) * scale, sin(radians(degrees)) * scale
+    return cosine, sine, -sine, cosine, 0.0, 0.0
+
+
+MATRICES = (
+    (1.0, 0.0, 0.0, 1.0, 9.0, -7.0),  # A translation has no effect.
+    (2.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+    (0.7, 0.0, 0.0, 1.6, 0.0, 0.0),
+    (1.0, 0.0, 0.6, 1.0, 0.0, 0.0),
+    (1.0, 0.45, 0.0, 1.0, 0.0, 0.0),
+    (-1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+    (1.0, 0.0, 0.0, -1.0, 0.0, 0.0),
+    turn(90),
+    turn(180, 1.3),
+    turn(-90, 0.8),
+    turn(30),
+    turn(-45, 1.2),
+    turn(200),
+    (0.9, 0.5, 0.4, -0.8, 0.0, 0.0),
+    (1.0, 0.0, 0.0, 1.0001, 0.0, 0.0),  # Not quite equal axes keep their fractions.
+)
+
+
+def matrices(sheet):
+    """The record's matrix turns the glyphs and their advances, but not the positions."""
+    for index, matrix in enumerate(MATRICES):
+        x, y = 16 + 32 * (index % 4), 18 + 32 * (index // 4)
+        sheet.hint((FITTED, UNFITTED)[index % 2])
+        sheet.text("AB", (x, y), 12.0, matrix=matrix)
+        sheet.text("B", (x - 8, y + 10), 9.5, matrix=matrix, color=RED, options=CHARACTERS, step=(5, 5))
+
+
+def turned_advances(sheet):
+    """Realized advances along oblique baselines, with every style."""
+    for index, degrees in enumerate((15, 75, 130, 190, 250, 300)):
+        style = (0, BOLD, ITALIC, BOLD | ITALIC)[index % 4]
+        sheet.hint((FITTED, UNFITTED)[index // 2 % 2])
+        sheet.text("ABA", (64 + 8 * cos(radians(degrees)), 64 + 8 * sin(radians(degrees))), 17.0, style=style,
+                   matrix=turn(degrees), color=(BLACK, RED)[index % 2])  # fmt: skip
+    sheet.text("ABAB", (4, 14), 9.5, matrix=(1.4, 0.0, 0.5, 1.0, 0.0, 0.0))
+    sheet.text("ABAB", (92, 100), 8.5, matrix=(0.8, 0.35, 0.0, 1.0, 0.0, 0.0))
+
+
+def vertical(sheet):
+    """Glyphs turn clockwise, and are centred on their positions by the ascent and descent of the font."""
+    for column, hint in enumerate((FITTED, UNFITTED)):
+        sheet.hint(hint)
+        x = 12 + 64 * column
+        sheet.text("ABBA", (x, 4), 14.0, options=CHARACTERS | VERTICAL | ADVANCE)
+        sheet.text((2, 3, 2), (x + 15, 4), 11.5, options=VERTICAL, step=(0, 12.5))
+        sheet.text("BAB", (x + 30.5, 4), 12.6, options=CHARACTERS | VERTICAL | ADVANCE, style=BOLD)
+        sheet.text("AB", (x + 8, 62), 13.0, options=CHARACTERS | VERTICAL | ADVANCE, matrix=turn(-30))
+        sheet.text("AB", (x + 34, 60), 13.0, options=CHARACTERS | VERTICAL | ADVANCE, style=ITALIC)
+        sheet.text("AB", (x, 94), 13.0, options=CHARACTERS | VERTICAL, matrix=(1.5, 0, 0, 1, 0, 0), step=(9, 12))
+
+
+def styles(sheet):
+    """Bold and italic made from the regular face. Bold changes its way above 50 pixels per em."""
+    for row, (size, text) in enumerate(((9.0, "ABBA"), (16.0, "AB"))):
+        for column, style in enumerate((BOLD, ITALIC, BOLD | ITALIC)):
+            for half, hint in enumerate((FITTED, UNFITTED)):
+                sheet.hint(hint)
+                sheet.text(text, (3 + 42 * column, 9 + 11 * half + row * (26 + 6 * half)), size, style=style)
+    for column, (size, style) in enumerate(((50.0, BOLD), (51.0, BOLD), (52.0, BOLD | ITALIC))):
+        sheet.hint((FITTED, UNFITTED)[column % 2])
+        sheet.text("B", (6 + 40 * column, 101), size, style=style, color=(BLACK, RED)[column % 2])
+    sheet.hint(UNFITTED)
+    sheet.text("AB", (84, 124), 14.0, style=BOLD, matrix=(1.3, 0, 0, 0.8, 0, 0))
+    sheet.hint(FITTED)
+    sheet.text("AB", (4, 124), 14.0, style=BOLD, matrix=(1.3, 0, 0, 0.8, 0, 0))
+
+
+def large(sheet):
+    """Glyphs too large for bitmaps are paths in world units, placed and filled as other shapes are."""
+    sheet.text("A", (-115.3, 200.2), 700.0, color=HALF_RED)
+    sheet.text("BA", (-28.6, 30.7), 790.0, color=HALF_BLUE, style=BOLD)
+    sheet.hint(UNFITTED)
+    sheet.text("AA", (-237.4, 456.2), 1200.0, color=HALF_RED, matrix=turn(-20), style=ITALIC)
+    sheet.text((2,), (190.2, -135.7), 900.0, options=VERTICAL, color=0x40000000)
+
+
+def refused(sheet):
+    """GDI+ draws no text that is underlined or struck out, that is too small, or whose size is none."""
+    for row, style in enumerate((FontStyle.UNDERLINE, FontStyle.STRIKEOUT, BOLD | FontStyle.UNDERLINE)):
+        sheet.text("AB", (4, 20 + 20 * row), 14.0, style=style, color=RED)
+    for row, size in enumerate((0.0, -14.0, 0.06)):
+        sheet.text("AB", (44, 20 + 20 * row), size, color=RED)
+    sheet.text("AB", (84, 20), 14.0, matrix=(0, 0, 0, 0, 0, 0), color=RED)
+    # The smallest text that is drawn, and bits of the style without a meaning.
+    sheet.text("AB", (84, 40), 0.08)
+    sheet.text("AB", (84, 60), 14.0, style=0x40)
+    # What follows still draws.
+    sheet.hint(9)  # No hint at all, which counts as the first one.
+    sheet.text("AB", (4, 100), 14.0)
+
+
+SHEETS = {
+    "sizes": sizes,
+    "units": units,
+    "positions": positions,
+    "advances": advances,
+    "matrices": matrices,
+    "turned-advances": turned_advances,
+    "vertical": vertical,
+    "styles": styles,
+    "large": large,
+    "refused": refused,
+}
+OPTIONS = {"units": {"dpi": (120, 60)}}
+
+
+def cases():
+    for name, draw in SHEETS.items():
+        sheet = Sheet(**OPTIONS.get(name, {}))
+        draw(sheet)
+        yield f"emfplus-text-{name}", picture(sheet)

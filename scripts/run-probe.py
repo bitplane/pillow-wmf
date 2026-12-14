@@ -160,6 +160,7 @@ PROBES = {
     "arabic-layout": Probe("probe-windows-arabic-layout.py", ("--output", "arabic-layout"), "arabic-layout"),
     "bidi": Probe("probe-windows-bidi.py", output="bidi"),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
+    "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
 }
 
 

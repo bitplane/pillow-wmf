@@ -872,9 +872,24 @@ fixed or stricter:
 A reference that is not opaque everywhere keeps its alpha, which a comparison
 then includes.
 
-GDI+ does not find fonts that only the process has added, such as the test fonts
-that the GDI references use. It draws their text in a font of the system
-instead, so text in these references is not evidence about glyphs.
+GDI+ takes the fonts of a metafile from DirectWrite's system collection, which
+has those that the registry lists for the machine and the user. Fonts that only
+the process has added, as for the GDI references, are not in it, and GDI+ then
+draws in another font without saying so. `installed_fonts` in
+[`scripts/emfplus_fonts.py`](../scripts/emfplus_fonts.py) therefore lists the test
+fonts for the user while the references with EMF+ text are drawn:
+
+- It writes registry values that name the files in `test/fonts`, has DirectWrite
+  read them, and deletes them at the end. No file is copied. GDI reads the list
+  only at logon, so it is not affected.
+- It is an error if DirectWrite finds no font of the family or one with other
+  bytes, if GDI+ finds another family, or if the file names a family that is not
+  among the test fonts.
+- `update-goldens.py` draws these references last, in a process of their own.
+
+The [`emfplus-text` probe](../scripts/probe-windows-emfplus-text.py) shows whether
+that works and that nothing stays behind. It also draws smoothed text for
+comparison by eye.
 
 The [`emfplus-reference` probe](../scripts/probe-windows-emfplus-reference.py)
 shows what the result depends on. It varies the format and the resolution of
@@ -920,8 +935,9 @@ anti-aliasing, [`emfplus_antialias_fixtures.py`](../scripts/emfplus_antialias_fi
 transforms and states to
 [`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py),
 clips and regions to
-[`emfplus_clipping_fixtures.py`](../scripts/emfplus_clipping_fixtures.py), and
-GDI records that GDI+ plays to
+[`emfplus_clipping_fixtures.py`](../scripts/emfplus_clipping_fixtures.py), unsmoothed
+text in the controlled font to
+[`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py), and GDI records that GDI+ plays to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
 `python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
 name of a file without EMF+ starts with `emfplus-plain-`. WMF fixtures are in
@@ -957,4 +973,5 @@ one at a time, the latter also by counting the samples one by one. The
 `test_emfplus_coordinates.py` and the `emfplus-coordinates-` fixtures do this for
 transforms and states. Its first test has corners that GDI+ itself calculated
 for the GDI half of a dual file.
-`test_emfplus_text.py` does the same for the rules of text.
+`test_emfplus_text.py` does the same for the rules of text, with the
+`emfplus-text-` fixtures.

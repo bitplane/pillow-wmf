@@ -37,6 +37,7 @@ class StubWindows:
     def __init__(self, api, pixel=b"\x10\x20\x30\xff"):
         self.api, self.pixel = api, pixel
         self.calls, self.failing, self.alive, self.kept, self.violations = [], {}, {}, [], []
+        self.family = "Family".ljust(31, "\0")
         self.next_handle = 0x1_0000_0000  # Beyond 32 bits, as handles of a 64-bit process are.
 
     def names(self):
@@ -88,6 +89,8 @@ class StubWindows:
             token, options, output = args
             self.startup = options[0].version, options[0].suppress_background_thread, output
             token[0] = 77
+        elif name == "GdipGetFamilyName":
+            ctypes.memmove(args[1], ctypes.create_unicode_buffer(self.family), 64)
         elif name == "GdipGetMetafileHeaderFromMetafile":
             ctypes.memset(args[1], 0, 140)
         elif name in DELETED_BY:
@@ -209,6 +212,19 @@ def test_a_wmf_is_loaded_from_a_file_as_dotnet_loads_it(windows):
     windows.failing["GdipCreateMetafileFromFile"] = 1
     with pytest.raises(native.GdiplusError, match="GdipCreateMetafileFromFile"):
         native.render_wmf_plus(b"drawing", WIDTH, HEIGHT)
+
+
+def test_fonts_are_checked_before_drawing(windows):
+    native.render_emf_plus(b"metafile", WIDTH, HEIGHT, families=["Family"])
+    names = windows.names()
+    assert names.index("GdipGetFamilyName") < names.index("GdipDrawImageRectI") and not windows.alive
+    windows.calls.clear()
+    with pytest.raises(RuntimeError, match="'Family' for 'Another'"):
+        native.render_emf_plus(b"metafile", WIDTH, HEIGHT, families=["Another"])
+    windows.failing["GdipCreateFontFamilyFromName"] = 14
+    with pytest.raises(native.GdiplusError, match="status 14"):
+        native.render_emf_plus(b"metafile", WIDTH, HEIGHT, families=["Family"])
+    assert "GdipDrawImageRectI" not in windows.names() and not windows.alive
 
 
 def test_structures_have_their_native_layout():
