@@ -2629,7 +2629,8 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _raster_reading_widths(self, request, face, characters, runs):
         """Each character's logical advance as Uniscribe places a raster face's runs, by visual position.
 
-        A run read left to right takes the differences of the extents GDI
+        The language pack places each run whole, not item by item as
+        ScriptStringAnalyse does. A run read left to right takes the differences of the extents GDI
         reports along it. GDI converts device widths to logical units through
         the single-precision inverse of the page scale, rounded half away
         from zero.

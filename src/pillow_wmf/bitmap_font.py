@@ -57,7 +57,8 @@ charset. GDI realizes it as follows:
 * **Metafiles.** A text record's font transform does not change the
   realization.
 * **Right to left.** A run the language pack draws in parts takes the
-  advances Uniscribe gives each part. A part read left to right takes the
+  advances Uniscribe gives each part, placed whole rather than split into
+  Uniscribe's script items. A part read left to right takes the
   differences of GDI's extents along it; GDI converts device widths to
   logical units through the single-precision inverse of the page scale,
   rounded half away from zero, so halves round down on a page scaled by
