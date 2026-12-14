@@ -40,9 +40,15 @@ def main():
             "hhea": ("ascent", "descent", "lineGap"),
         }.items():
             print(tag, {f: getattr(font[tag], f, None) for f in fields}, flush=True)
+        cmap = next(t.cmap for t in font["cmap"].tables if t.platformID == 3 and t.platEncID == 0)
+        # The missing glyph and the logo, which has no Unicode identity.
+        for name in (font.getGlyphOrder()[0], cmap.get(0xF0FF)):
+            if name is not None:
+                glyph = font["glyf"][name]
+                box = tuple(getattr(glyph, key, 0) for key in ("xMin", "yMin", "xMax", "yMax"))
+                print("unencoded", name, font["hmtx"][name][0], box, flush=True)
         if args.metadata_only:
             return
-        cmap = next(t.cmap for t in font["cmap"].tables if t.platformID == 3 and t.platEncID == 0)
         for codepoint, name in sorted(cmap.items()):
             glyph = font["glyf"][name]
             print(
