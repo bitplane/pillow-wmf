@@ -9,6 +9,7 @@ import pytest
 from fontTools.ttLib import TTFont
 
 from pillow_wmf import FontCollection, FontFace, Metafile, RasterContext, Recorder, UnsupportedOperation, play
+from pillow_wmf.text_encoding import BLANK_CONTROLS, UNMAPPED
 from pillow_wmf.wingdings import FALLBACK_FAMILY, decode_wingdings
 from pillow_wmf.wmf.objects import Font
 
@@ -20,11 +21,41 @@ def test_mapping_character_identities_and_byte_boundaries():
     assert decode_wingdings(b"\x80\x8b\xfe") == "\U0001f10b\U0001f10c\U0001f5f9"
     assert decode_wingdings(b"") == ""
     for byte in range(256):
-        if byte < 32 or byte in (127, 255):
-            with pytest.raises(UnsupportedOperation, match=f"0x{byte:02X}"):
-                decode_wingdings(bytes([byte]))
-        else:
-            assert len(decode_wingdings(bytes([byte]))) == 1
+        character = decode_wingdings(bytes([byte]))
+        assert len(character) == 1
+        blank = chr(byte) in BLANK_CONTROLS
+        assert (character == UNMAPPED) == (byte in (127, 255) or byte < 32 and not blank)
+    assert decode_wingdings(b"A\t\nA\t\x01") == "\u270c\t\n\u270c" + UNMAPPED * 2
+
+
+def test_unmapped_bytes_draw_the_missing_glyph():
+    fonts = FontCollection(wingdings_fallback=True)
+    face = fonts.resolve(REQUEST)
+    run = fonts.layout_font(REQUEST, face, (1, 1))
+    missing = run.glyph_index(0, 10000)
+    assert missing.advance and any(missing.pixels)
+    glyphs = run.shape(fonts.decode(REQUEST, face, b"A\x7f\xff\x01\t"), 10000)
+    assert [glyph.index for glyph in glyphs][1:] == [0, 0, 0, 0]
+    assert run.shape("\t", 10000)[0].advance == 0
+
+
+def test_unicode_codes_reach_the_fallback_as_bytes_do():
+    fonts = FontCollection(wingdings_fallback=True)
+    face = fonts.resolve(REQUEST)
+    expected = fonts.decode(REQUEST, face, b"AEF")
+    assert fonts.symbol_text(face, "AEF") == fonts.symbol_text(face, "\uf041\uf045\uf046") == expected
+    assert fonts.decode(replace(REQUEST, charset=254), face, b"AEF") == expected
+    # A metafile records the code page's characters, not the fallback's identities.
+    assert fonts.recorded_text(REQUEST, face, b"\tA\xff") == "\t\uf041\uf0ff"
+
+
+def test_undefined_charset_keeps_the_fallback_unless_the_hints_name_another_family():
+    fonts = FontCollection(wingdings_fallback=True)
+    for charset in (3, 77, 160, 253):
+        request = replace(REQUEST, charset=charset)
+        assert fonts.decode(request, fonts.resolve(request), b"A") == "\u270c"
+        with pytest.raises(UnsupportedOperation, match=f"lacks charset {charset}; Windows substitutes 'Arial'"):
+            fonts.resolve(replace(request, pitch_and_family=0x31))
 
 
 def test_fallback_is_opt_in_and_retains_physical_identity():

@@ -2117,10 +2117,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         text = args["text"]
         glyph_indices = text.indices if isinstance(text, GlyphIndices) else None
         unicode = text.text if isinstance(text, UnicodeText) else None
-        if unicode is not None and face.symbol:
-            # The symbol cmap places its glyphs at U+F020-U+F0FF; character
-            # codes below U+0100 reach them as ANSI bytes do.
-            unicode = "".join(chr(0xF000 | ord(c)) if ord(c) < 0x100 else c for c in unicode)
+        if unicode is not None and self.fonts.symbolic(face):
+            unicode = self.fonts.symbol_text(face, unicode)
         # Unicode text has one advance per code unit; stand-in bytes keep the
         # layout's one-byte-per-character spans.
         data = text.data if isinstance(text, EncodedText) else bytes(len(unicode or ""))
@@ -2169,7 +2167,9 @@ class RasterContext(ExecutionContext[DrawingState]):
                 advances = tuple(b - a for a, b in zip((0, *measured.extents), measured.extents, strict=False))
         runs = None
         # A recording DC records the run in its logical order.
-        if language_pack and not self._measuring and reorders(characters, reversed_reading):
+        # Uniscribe draws symbol codes in their logical order whatever the reading.
+        reads = language_pack and not self._measuring and not self.fonts.symbolic(face)
+        if reads and reorders(characters, reversed_reading):
             runs = right_to_left_runs(characters, reversed_reading)
             mirrored = {index for backward, run in runs if backward for index in run if characters[index] in MIRRORS}
             if mirrored:
@@ -3083,7 +3083,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         text = args["text"]
         if isinstance(text, EncodedText):
             request = self._current_font()
-            characters = self.fonts.decode_run(request, self.fonts.resolve(request), text.data).text
+            characters = self.fonts.recorded_text(request, self.fonts.resolve(request), text.data)
         elif isinstance(text, UnicodeText):
             characters = text.text
         else:

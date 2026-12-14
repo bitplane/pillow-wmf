@@ -14,12 +14,12 @@ from .font import RasterFont as RasterFont
 from .gdi import UnsupportedOperation
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .objects import EncodedFaceName, FontRequest
+from .text_encoding import BLANK_CONTROLS, SYMBOL_CODEPAGE, UTF8_CODEPAGE
 from .text_encoding import C1_CONTROLS as C1_CONTROLS
 from .text_encoding import CODEPAGE_BITS as CODEPAGE_BITS
 from .text_encoding import SINGLE_BYTE_CHARSETS as SINGLE_BYTE_CHARSETS
 from .text_encoding import TEXT_CHARSETS as TEXT_CHARSETS
 from .text_encoding import UNDEFINED_BYTE_MAPPINGS as UNDEFINED_BYTE_MAPPINGS
-from .text_encoding import UTF8_CODEPAGE
 from .text_encoding import decode_codepage as decode_codepage
 from .text_encoding import decode_single_byte as decode_single_byte
 from .text_layout import TextLayout as TextLayout
@@ -39,6 +39,44 @@ NATIVE_SUBSTITUTES = {
     136: "PMingLiU",
     222: "Leelawadee UI",
 }
+# The order in which Windows' TrueType driver lists a face's charsets, after
+# the system's own; text in a charset the face lacks takes the list's first.
+DRIVER_CHARSETS = (0, 128, 129, 130, 134, 136, 177, 178, 161, 162, 186, 238, 204, 222, 163)
+# The system charsets the driver does not list first: Hebrew, Arabic and Thai.
+UNPROMOTED_CHARSETS = (177, 178, 222)
+
+
+def symbol_substitute(pitch_and_family):
+    """The symbol face Windows substitutes for a SYMBOL_CHARSET request, from its pitch and family hints."""
+    hint = pitch_and_family & 0xF0
+    if pitch_and_family & 3 == 1 and hint in (0, 0x10):
+        return "Webdings"
+    return "Symbol" if hint == 0x10 else NATIVE_SUBSTITUTES[2]
+
+
+def keeps_family(requested, installed, *, first=False):
+    """Whether an installed face keeps a request in a charset Windows does not define.
+
+    Both arguments are pitch and family bytes. No face has such a charset, so
+    the mapper's last pass weighs every installed face: the named face against
+    the hinted family's default, which its name costs 9000. The mapper counts
+    a missing family hint as Swiss, unless the face itself has no family. A tie
+    goes to the face listed ``first``, as Arial is.
+    """
+
+    def cost(pitch, family):
+        hint = requested & 0x70
+        if not hint and family:
+            hint = 0x20
+        penalty = {0: pitch & 1, 1: 15000 if pitch & 2 else 0}.get(requested & 3, 0 if pitch & 2 else 350)
+        if hint != family:
+            penalty += 9000 + 50 * ((hint > 0x30) != (family > 0x30)) if family else 8000
+        return penalty
+
+    # Arial, Times New Roman and Courier New.
+    defaults = ((2, 0x20), (2, 0x10), (1, 0x30))
+    named, default = cost(installed & 3, installed & 0x70), min(9000 + cost(*default) for default in defaults)
+    return named < default or (first and named == default)
 
 
 @dataclass(frozen=True)
@@ -203,26 +241,8 @@ class FontCollection:
         family = self.aliases.get(family, family)
         key = family, request.weight or 400, bool(request.italic)
         face = self._select_face(key)
-        if (
-            face is None
-            and self.wingdings_fallback
-            and family == "wingdings"
-            and (key[1:] == (400, False) or self.synthesize_styles and key[1] in (400, 700))
-        ):
-            with self._lock:
-                if self._wingdings_face is None:
-                    self._wingdings_face = FontFace.bundled_wingdings()
-            face = self._wingdings_face
-        if (
-            face is None
-            and self.symbol_fallback
-            and family == "symbol"
-            and (key[1:] == (400, False) or self.synthesize_styles and key[1] in (400, 700))
-        ):
-            with self._lock:
-                if self._symbol_face is None:
-                    self._symbol_face = FontFace.bundled_symbol()
-            face = self._symbol_face
+        if face is None and (key[1:] == (400, False) or self.synthesize_styles and key[1] in (400, 700)):
+            face = self._bundled_face(family)
         if face is None:
             raise UnsupportedOperation(f"Font face unavailable: {family!r}, weight={key[1]}, italic={key[2]}")
         if isinstance(face, BitmapFontFace) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
@@ -235,34 +255,74 @@ class FontCollection:
                 raise UnsupportedOperation(
                     f"Font face unavailable: {family!r} is a raster face; Windows substitutes {substitute!r}"
                 )
-        charset = self._charset(request)
-        if self._covers(face, charset):
+        if self._keeps(request, face):
             return face
-        substitute = NATIVE_SUBSTITUTES.get(charset, "Arial")
+        substitute = self._substitute(request)
         replacement = self._select_face((self.aliases.get(substitute.casefold(), substitute.casefold()), *key[1:]))
-        if replacement is None and charset == 2 and self.wingdings_fallback:
-            with self._lock:
-                if self._wingdings_face is None:
-                    self._wingdings_face = FontFace.bundled_wingdings()
-            replacement = self._wingdings_face
+        if replacement is None:
+            replacement = self._bundled_face(substitute.casefold())
         if replacement is None:
             raise UnsupportedOperation(
-                f"Font face unavailable: {family!r} lacks charset {charset}; Windows substitutes {substitute!r}"
+                f"Font face unavailable: {family!r} lacks charset {self._charset(request)}; "
+                f"Windows substitutes {substitute!r}"
             )
         return replacement
 
+    def _bundled_face(self, family):
+        """The packaged stand-in for a Windows symbol family, where the collection enables it."""
+        with self._lock:
+            if family == "wingdings" and self.wingdings_fallback:
+                if self._wingdings_face is None:
+                    self._wingdings_face = FontFace.bundled_wingdings()
+                return self._wingdings_face
+            if family == "symbol" and self.symbol_fallback:
+                if self._symbol_face is None:
+                    self._symbol_face = FontFace.bundled_symbol()
+                return self._symbol_face
+        return None
+
+    def symbolic(self, face):
+        """Whether the face's characters are symbol codes, not text."""
+        return face.symbol or face is self._wingdings_face
+
+    def _undefined(self, charset):
+        """Whether the charset is a value Windows gives no meaning."""
+        return charset not in TEXT_CHARSETS and charset not in (1, 2, 254, 255) and self._mac_page(charset) is None
+
+    def _mac_page(self, charset):
+        return self.mac_codepage if charset == 77 else None
+
+    def _substitute(self, request):
+        """The face Windows' mapper turns to when the requested one lacks the charset."""
+        charset = self._charset(request)
+        if charset == 2:
+            return symbol_substitute(request.pitch_and_family)
+        return NATIVE_SUBSTITUTES.get(charset, "Arial")
+
+    def _keeps(self, request, face):
+        """Whether the mapper keeps ``face`` for the request's charset rather than substituting."""
+        charset = self._charset(request)
+        if self._covers(face, charset):
+            return True
+        # Windows overlooks the charset of families named Symbol, and keeps
+        # an installed symbol face for a charset it does not define.
+        return self.face_name(request).casefold().startswith("symbol") or (
+            face is self._wingdings_face and self._undefined(charset) and keeps_family(request.pitch_and_family, 2)
+        )
+
     def _covers(self, face, charset):
-        """Whether the mapper keeps ``face`` for ``charset`` rather than substituting."""
+        """Whether Windows lists ``charset`` among the face's own."""
         if charset == 254:
             return True  # The UTF-8 extension keeps any face.
-        if face.symbol or face is self._wingdings_face:
-            return charset in (1, 2)
+        if charset == 1:
+            return True  # DEFAULT_CHARSET takes whatever the face has.
+        if self.symbolic(face):
+            return charset == 2
         if charset == 2:
             return False
-        try:
-            codepage, bit = self._encoding_for(charset)
-        except UnsupportedOperation:
+        if self._undefined(charset):
             return False
+        codepage, bit = self._encoding_for(charset)
         coverage = 1 << bit
         if charset == 255:
             page_bit = OEM_COVERAGE_BITS.get(codepage, CODEPAGE_BITS.get(codepage))
@@ -270,21 +330,34 @@ class FontCollection:
                 coverage |= 1 << page_bit
         return bool(face.codepages & coverage)
 
+    def _first_charset(self, face):
+        """The charset the face's own list starts with: the system's where the face has it."""
+        if self.symbolic(face):
+            return 2
+        if isinstance(face, BitmapFontFace):
+            return face.charset
+        system = next(charset for charset, (page, _) in TEXT_CHARSETS.items() if page == self.ansi_codepage)
+        listed = DRIVER_CHARSETS if system in UNPROMOTED_CHARSETS else (system, *DRIVER_CHARSETS)
+        # A face that lists none takes the system code page.
+        return next((charset for charset in listed if face.codepages >> TEXT_CHARSETS[charset][1] & 1), 1)
+
     def _realized_charset(self, request, face):
-        """The charset text decodes in: the request's, or what its substitute realizes."""
+        """The charset text decodes in: the request's, or the one the selected face realizes instead."""
         charset = self._charset(request)
-        if self._covers(face, charset):
-            return charset
-        substitute = NATIVE_SUBSTITUTES.get(charset, "Arial").casefold()
-        if face is not self._wingdings_face and self.aliases.get(face.family.casefold(), face.family.casefold()) != (
+        if self._keeps(request, face):
+            if charset == 1:
+                covered = face.codepages >> CODEPAGE_BITS[self.ansi_codepage] & 1 and not self.symbolic(face)
+            else:
+                covered = self._covers(face, charset)
+            return charset if covered else self._first_charset(face)
+        substitute = self._substitute(request).casefold()
+        if face is not self._bundled_face(substitute) and face.family.casefold() != (
             self.aliases.get(substitute, substitute)
         ):
             raise UnsupportedOperation("Font does not advertise the requested charset; explicit selection is required")
-        if charset in TEXT_CHARSETS or charset in (1, 2, 255):
-            return charset
-        if charset == 77 and self.mac_codepage is not None:
-            return charset
-        return 0  # Undefined charsets realize ANSI.
+        if charset == 2 or self.symbolic(face) or self._undefined(charset):
+            return self._first_charset(face)
+        return charset
 
     def __getstate__(self):
         return {key: value for key, value in vars(self).items() if key != "_lock"}
@@ -307,7 +380,7 @@ class FontCollection:
         return face
 
     def _charset(self, request):
-        # GDI forces SYMBOL_CHARSET for the legacy family named Symbol, not
+        # GDI realizes SYMBOL_CHARSET for the legacy family named Symbol, not
         # for arbitrary symbol-cmap fonts (including Wingdings).
         family = self.face_name(request)
         return 2 if family.casefold() == "symbol" and request.charset != 254 else request.charset
@@ -320,15 +393,12 @@ class FontCollection:
         data = name.data if isinstance(name, EncodedFaceName) else name
         return decode_codepage(data.split(b"\0", 1)[0], self.ansi_codepage).text
 
-    def _encoding(self, request):
-        return self._encoding_for(self._charset(request))
-
     def _encoding_for(self, charset):
         if charset == 1:
             return self.ansi_codepage, CODEPAGE_BITS[self.ansi_codepage]
         if charset == 255:
             return self.oem_codepage, 30
-        if charset == 77 and self.mac_codepage is not None:
+        if self._mac_page(charset) is not None:
             return self.mac_codepage, 29
         if charset == 254:
             return UTF8_CODEPAGE, None  # The Windows UTF-8 extension.
@@ -340,22 +410,28 @@ class FontCollection:
         return self.decode_run(request, face, data).text
 
     def decode_run(self, request, face, data):
+        """The characters that select the face's glyphs: symbol codes on a symbol face, else Unicode text."""
         charset = self._realized_charset(request, face)
-        if charset == 254 and (face.symbol or face is self._wingdings_face):
-            # Symbol faces map UTF-8 text's Latin-1 range to their F0xx glyphs.
-            decoded = decode_codepage(data, UTF8_CODEPAGE)
-            text = "".join(chr(0xF000 | ord(c)) if 0x20 <= ord(c) <= 0xFF else c for c in decoded.text)
-            return replace(decoded, text=text)
-        if face is self._wingdings_face:
-            if charset not in (1, 2):
-                raise UnsupportedOperation("Unsupported Wingdings fallback charset request")
-            return DecodedText.single_byte(decode_wingdings(data))
-        if face.symbol:
-            if charset not in (1, 2):
-                raise UnsupportedOperation("Unsupported symbol font charset request")
-            return DecodedText.single_byte("".join(chr(0xF000 | byte) for byte in data))
-        codepage, _ = self._encoding_for(charset)
-        return decode_codepage(data, codepage)
+        if charset == 2:
+            return DecodedText.single_byte(self.symbol_text(face, data.decode("latin-1")))
+        decoded = decode_codepage(data, self._encoding_for(charset)[0])
+        return replace(decoded, text=self.symbol_text(face, decoded.text)) if self.symbolic(face) else decoded
+
+    def symbol_text(self, face, text):
+        """Characters as a symbol face's own: codes below U+0100 reach the glyphs at U+F000-U+F0FF."""
+        if face is not self._wingdings_face:
+            return "".join(chr(0xF000 | ord(c)) if ord(c) < 0x100 else c for c in text)
+        characters = []
+        for symbols, group in groupby(text, lambda c: ord(c) < 0x100 or 0xF000 <= ord(c) <= 0xF0FF):
+            run = "".join(group)
+            characters.append(decode_wingdings(bytes(ord(c) & 0xFF for c in run)) if symbols else run)
+        return "".join(characters)
+
+    def recorded_text(self, request, face, data):
+        """The Unicode text a metafile records for ANSI bytes: the code page's, not the face's, on a symbol face."""
+        if self.symbolic(face):
+            return decode_codepage(data, UTF8_CODEPAGE if self._charset(request) == 254 else SYMBOL_CODEPAGE).text
+        return self.decode_run(request, face, data).text
 
 
 @dataclass(frozen=True)
@@ -431,7 +507,9 @@ class FontRun:
         bypassing the control-run shaper without disabling font linking.
         """
         if self.primary.symbol:
-            return self.primary.shape(characters, max_pixels)
+            if raw or not isinstance(self.primary, RasterFont):
+                return self.primary.shape(characters, max_pixels)
+            return self._symbol_glyphs(characters, max_pixels)
         if raw:
             return tuple(self._linked_glyph(c, max_pixels) for c in characters)
         glyphs = []
@@ -462,6 +540,22 @@ class FontRun:
                     for c in run
                 )
         return tuple(glyphs)
+
+    def _symbol_glyphs(self, characters, max_pixels):
+        """Shape a symbol face's run: separators take no room, and other control codes without a glyph one em."""
+        em = round(self.primary.em_width) or self.primary.font.size.y_ppem
+
+        def glyph(character):
+            code = ord(character) & 0xFF if 0xF000 <= ord(character) < 0xF100 else ord(character)
+            if code >= 0x20:
+                return self.primary.glyph(character, max_pixels)
+            if chr(code) in BLANK_CONTROLS:
+                return Glyph((0, 0), (0, 0), b"", 0)
+            if self.primary.cmap.get(0xF000 | code):
+                return self.primary.glyph(character, max_pixels)
+            return Glyph((0, 0), (0, 0), b"", em)
+
+        return tuple(map(glyph, characters))
 
     def _linked_glyph(self, character, max_pixels, *, replacement=None):
         codepoint = ord(character)
@@ -496,4 +590,4 @@ def _text_run_kind(character):
 
 
 def _blank_control(character):
-    return character in "\t\n\r\x1c\x1d\x1e\x1f" or 0x80 <= ord(character) <= 0x9F
+    return character in BLANK_CONTROLS or 0x80 <= ord(character) <= 0x9F

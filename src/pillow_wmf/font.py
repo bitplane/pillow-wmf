@@ -83,6 +83,20 @@ class GlyphCache(dict):
             self.size -= len(super().pop(next(iter(self))).pixels)
 
 
+def implied_codepages(cmap):
+    """OS/2 code page bits for a face whose table predates them: as in Windows, the letters it maps imply them."""
+    implied = {
+        1: (0x148, 0x10C),
+        2: (0x451, 0x42F),
+        3: (0x3CB, 0x3A9),
+        4: (0x130,),
+        5: (0x5D0,),
+        7: (0x173,),
+        30: (0x2592,),
+    }
+    return 1 | sum(1 << bit for bit, letters in implied.items() if any(cmap.get(letter) for letter in letters))
+
+
 @dataclass
 class RasterFont:
     """Glyph generation is independent of GDI alignment and DC state."""
@@ -329,9 +343,10 @@ class FontFace:
                 self.break_character |= 0xF000
             mapping = symbol_map if self.symbol else font.getBestCmap() or {}
             self.cmap = {codepoint: font.getGlyphID(name) for codepoint, name in mapping.items()}
-            self.codepages = getattr(font["OS/2"], "ulCodePageRange1", 0) | (
-                getattr(font["OS/2"], "ulCodePageRange2", 0) << 32
-            )
+            if font["OS/2"].version:
+                self.codepages = font["OS/2"].ulCodePageRange1 | font["OS/2"].ulCodePageRange2 << 32
+            else:
+                self.codepages = implied_codepages(self.cmap)
             self.device_metrics = {}
             if "VDMX" in font:
                 table = font["VDMX"]

@@ -13,6 +13,12 @@ for a few cases the drawn run of those bytes:
 
     draw FACE charset=C
     row Y X0 MASK                 (# marks a changed pixel)
+
+Installed families go through a last mapper pass that private ones do not.
+For each at each pitch-and-family hint, it prints what charsets the family
+may lack or Windows does not define realize:
+
+    installed FACE hint=H charset=C selected=NAME realized=R
 """
 
 import ctypes
@@ -29,7 +35,22 @@ FACES = {
     "Pillow WMF Symbols": "symbols.ttf",
     "Pillow WMF DBCS": "dbcs.ttf",
     "Pillow WMF UTF8": "utf8.ttf",
+    "Pillow WMF Charsets": "charsets.ttf",
+    "Pillow WMF Legacy": "legacy.ttf",
 }
+INSTALLED = (
+    "Arial",
+    "Times New Roman",
+    "Courier New",
+    "Tahoma",
+    "Georgia",
+    "Consolas",
+    "Wingdings",
+    "Webdings",
+    "Symbol",
+)
+HINTS = (0, 0x12, 0x22, 0x31)
+INSTALLED_CHARSETS = (0, 2, 3, 77, 204, 255)
 CHARSETS = (
     0,
     1,
@@ -101,9 +122,9 @@ def main():
         bind(gdi, "SetBkMode", integer, ptr, integer)(dc, 1)
         bind(gdi, "SetTextAlign", wintypes.UINT, ptr, wintypes.UINT)(dc, 24)
 
-        def realize(face, charset):
+        def realize(face, charset, hint=0):
             font = check(
-                create_font(ctypes.byref(LogFont(-20, 0, 0, 0, 400, 0, 0, 0, charset, 0, 0, 3, 0, face))), "font"
+                create_font(ctypes.byref(LogFont(-20, 0, 0, 0, 400, 0, 0, 0, charset, 0, 0, 3, hint, face))), "font"
             )
             return font, select(dc, font)
 
@@ -123,6 +144,16 @@ def main():
                 )
                 select(dc, previous)
                 delete(font)
+        for face in INSTALLED:
+            for hint in HINTS:
+                for charset in INSTALLED_CHARSETS:
+                    font, previous = realize(face, charset, hint)
+                    name = ctypes.create_unicode_buffer(64)
+                    text_face(dc, 64, name)
+                    realized = charset_info(dc, None, 0)
+                    print(f"installed {face} hint={hint} charset={charset} selected={name.value} realized={realized}")
+                    select(dc, previous)
+                    delete(font)
         for face, charset in DRAWN:
             font, previous = realize(face, charset)
             for offset in range(SIZE * SIZE):

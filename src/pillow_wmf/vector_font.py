@@ -329,7 +329,7 @@ from .gdi_math import sincos_degrees
 from .mapping import rounded
 from .numeric import efloat_sqrt, float32
 from .stroke import cosmetic_line
-from .text_encoding import SINGLE_BYTE_CHARSETS, decode_single_byte
+from .text_encoding import SINGLE_BYTE_CHARSETS, glyph_code_character
 
 # The underline's top, in design units below the baseline.
 UNDERLINE_DEPTH = 2
@@ -612,12 +612,10 @@ class VectorStrike:
     ):
         cmap = {}
         for code in range(font.first_char, font.last_char + 1):
-            character = 0xF000 | code if symbol else ord(decode_single_byte(bytes((code,)), codepage))
+            character = 0xF000 | code if symbol else ord(glyph_code_character(code, codepage))
             cmap.setdefault(character, code - font.first_char + 1)
         break_code = font.first_char + font.break_char
-        break_character = (
-            0xF000 | break_code if symbol else ord(decode_single_byte(bytes((break_code & 0xFF,)), codepage))
-        )
+        break_character = 0xF000 | break_code if symbol else ord(glyph_code_character(break_code & 0xFF, codepage))
         thickness = 1 + int(bold)
         decorations, rules = [], []
         if underline:

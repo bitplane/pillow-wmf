@@ -37,6 +37,12 @@ test characters and their ANSI byte interpretations, distinguishing direct GDI
 encoding from WMF's charset normalization without system font substitution.
 The byte generator is [`scripts/utf8_cases.py`](../../scripts/utf8_cases.py).
 
+`charsets.ttf` (family "Pillow WMF Charsets") and `legacy.ttf` ("Pillow WMF
+Legacy") reuse the CC0 geometry too. The first covers the Greek and Cyrillic
+code pages but not Windows-1252; the second has a version 0 OS/2 table, which
+names no code pages. Byte 0xDF draws a different glyph in each page they
+cover. The generator is [`scripts/charset_cases.py`](../../scripts/charset_cases.py).
+
 `reading.ttf` (family "Pillow WMF Reading") has original marker geometry,
 dedicated to the public domain under CC0 1.0. Each glyph is a bar under a
 pixel wide at its origin with its own vertical span: A, B, the neutral `|`,

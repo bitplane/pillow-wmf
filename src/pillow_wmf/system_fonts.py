@@ -17,8 +17,16 @@ from .bitmap_font import BitmapFontFace
 from .font import FontFace
 from .gdi import UnsupportedOperation
 from .objects import FontRequest
-from .text import DEFAULT_FONT, FF_SWISS, RASTER_PRECISION_SUBSTITUTES, FontCollection, FontRun
-from .text_encoding import SINGLE_BYTE_CHARSETS, TEXT_CHARSETS, decode_codepage, decode_single_byte
+from .text import (
+    DEFAULT_FONT,
+    FF_SWISS,
+    RASTER_PRECISION_SUBSTITUTES,
+    FontCollection,
+    FontRun,
+    keeps_family,
+    symbol_substitute,
+)
+from .text_encoding import SINGLE_BYTE_CHARSETS, decode_codepage, glyph_code_character
 
 # Windows raster font modules and bare raster fonts.
 RASTER_SUFFIXES = {".fon", ".fnt"}
@@ -134,7 +142,7 @@ def _raster_faces(path):
         if face.symbol:
             coverage = Coverage(0xF000 | code for code in codes)
         else:
-            coverage = Coverage(ord(decode_single_byte(bytes((code,)), codepage)) for code in codes)
+            coverage = Coverage(ord(glyph_code_character(code, codepage)) for code in codes)
         yield InstalledFace(path, index, face.family, face.weight, face.italic, face.symbol, category, coverage, True)
 
 
@@ -342,29 +350,35 @@ class SystemFontCollection(FontCollection):
         return face
 
     def _report_charset(self, request, effective, face):
-        encoding = {2: "Symbol", 255: "OEM"}.get(effective.charset, "ANSI")
+        encoding = {0: "ANSI", 1: "ANSI", 2: "Symbol", 255: "OEM"}.get(effective.charset)
+        if encoding is None:
+            encoding = f"code page {self._encoding_for(effective.charset)[0]}"
         self._report(request, face, f"charset {request.charset} fallback to {encoding}")
 
     def _selection_request(self, request):
-        """Model unsupported-charset font selection before choosing bytes.
+        """Model the mapper's response to a charset the family lacks, before choosing bytes.
 
-        Native GDI discards the requested ordinary family, selecting the default
-        from pitch/family hints. An explicitly named symbol face keeps its symbol
-        encoding. MAC_CHARSET follows this path unless the caller opts into a
-        legacy Macintosh decoding environment. Charset 254 is the UTF-8
-        extension, decoded as UTF-8.
+        Windows' mapper discards a symbol family requested in a text charset,
+        and any family requested in a charset Windows does not define, for the
+        default its pitch and family hints name. An installed family near
+        enough those hints keeps text in an undefined charset, which decodes
+        as ANSI. MAC_CHARSET is undefined unless the caller opts into a legacy
+        Macintosh decoding environment. Charset 254 is the UTF-8 extension,
+        decoded as UTF-8 with any face.
         """
         charset = self._charset(request)
         name = self._name(request).casefold()
-        unknown = charset not in TEXT_CHARSETS and charset not in (1, 2, 254, 255)
-        if charset == 77 and self.mac_codepage is not None:
-            unknown = False
-        if unknown:
-            symbol = name in {"wingdings", "symbol", "webdings"} or any(
-                entry.symbol and entry.family.casefold() == name for entry in self.inventory
-            )
-            return replace(request, charset=2) if symbol else replace(request, face_name=b"", charset=1)
-        if charset == 255 and name in {"wingdings", "webdings"}:
+        installed = next((entry for entry in self.inventory if entry.family.casefold() == name), None)
+        symbol = name in {"wingdings", "symbol", "webdings"} or installed is not None and installed.symbol
+        if self._undefined(charset):
+            if name == "symbol" or symbol and keeps_family(request.pitch_and_family, 0x12 if name == "webdings" else 2):
+                return replace(request, charset=2)
+            if installed is not None and not symbol:
+                family = {"mono": 0x31, "serif": 0x12}.get(installed.category, 0x22)
+                if keeps_family(request.pitch_and_family, family, first=name == "arial"):
+                    return replace(request, charset=1)
+            return replace(request, face_name=b"", charset=1)
+        if charset not in (1, 2, 254) and name in {"wingdings", "webdings"}:
             return replace(request, face_name=b"")
         return request
 
@@ -377,12 +391,12 @@ class SystemFontCollection(FontCollection):
                 continue
             # Symbol encodings have font-specific byte meanings, not ordinary
             # Unicode coverage. Only an exact family or a bundled fallback works.
-            if entry.symbol and charset not in (1, 2):
+            if entry.symbol and charset not in (1, 2, 254) and not name.startswith("symbol"):
                 continue
-            # The Windows Symbol face is a symbol-cmap font. A host face that
-            # merely shares its name cannot decode SYMBOL_CHARSET bytes; use
-            # the bundled face as when Symbol is not installed.
-            if name == "symbol" and not entry.symbol:
+            # A face without a symbol cmap cannot decode SYMBOL_CHARSET bytes:
+            # the mapper turns to a symbol face. Symbol itself has one, so a
+            # host face that merely shares its name counts as not installed.
+            if (charset == 2 or name == "symbol") and not entry.symbol:
                 continue
             if (entry.symbol or charset == 2 or name in {"wingdings", "symbol", "webdings"}) and (
                 entry.family.casefold() != name
@@ -405,15 +419,10 @@ class SystemFontCollection(FontCollection):
             # Native missing-family selection keeps the symbol encoding and
             # uses LOGFONT's pitch/family hints. This is a reported substitute, not an alias
             # asserting that the unavailable font used the same glyphs.
-            hint = request.pitch_and_family & 0xF0
-            fixed_pitch = request.pitch_and_family & 3 == 1
-            if fixed_pitch and hint in (0, 0x10):
-                family = b"Webdings"
-            else:
-                family = b"Symbol" if hint == 0x10 else b"Wingdings"
-            if name == family.decode().casefold():
-                raise UnsupportedOperation(f"Native symbol fallback {family.decode()!r} is not installed")
-            face = self.resolve(replace(request, face_name=family.ljust(32, b"\0")))
+            family = symbol_substitute(request.pitch_and_family)
+            if name == family.casefold():
+                raise UnsupportedOperation(f"Native symbol fallback {family!r} is not installed")
+            face = self.resolve(replace(request, face_name=family.encode().ljust(32, b"\0")))
             self._report(request, face, "symbol charset fallback")
             return face
         raise UnsupportedOperation(f"No usable installed font for {self._name(request)!r}")
@@ -423,12 +432,17 @@ class SystemFontCollection(FontCollection):
         if effective != request:
             self._report_charset(request, effective, face)
         request = effective
-        if face.symbol or face is self._wingdings_face:
-            return super().decode_run(request, face, data)
-        codepage, _ = self._encoding(request)
+        if self.symbolic(face):
+            # Whatever the request, a symbol face draws its own codes.
+            return super().decode_run(replace(request, charset=254 if self._charset(request) == 254 else 2), face, data)
+        charset = self._charset(request)
+        if charset in (1, 2) and face.family.casefold() == self._name(request).casefold():
+            charset = self._realized_charset(replace(request, charset=1), face)
+        elif charset == 2:
+            charset = 1
         # Decode the requested encoding before testing actual glyph coverage;
         # a substitute's OS/2 charset flags must not reinterpret the input.
-        return decode_codepage(data, codepage)
+        return decode_codepage(data, self._encoding_for(charset)[0])
 
     def layout_font(self, request, face, scale, *, characters=None, advanced=False, aspect=1, compatible=False):
         if isinstance(face, BitmapFontFace):

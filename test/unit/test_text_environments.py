@@ -155,6 +155,46 @@ def test_direct_gdi_utf8_charset_decodes_utf8():
     assert decoded.byte_lengths == (1, 2, 3, 1)
 
 
+def test_face_charsets_follow_the_driver_s_order_not_the_coverage_bits():
+    face = FontFace.from_path(FONT.with_name("charsets.ttf"))  # Greek and Cyrillic.
+    request = Font(face_name=face.family.encode(), charset=1)
+    for ansi, expected in ((1252, "\u03af"), (1251, "\u042f"), (1253, "\u03af"), (1256, "\u03af")):
+        fonts = FontCollection([face], ansi_codepage=ansi)
+        assert fonts.resolve(request) is face
+        assert fonts.decode(request, face, b"\xdf") == expected
+    with pytest.raises(UnsupportedOperation, match="lacks charset 0; Windows substitutes 'Arial'"):
+        FontCollection([face]).resolve(replace(request, charset=0))
+
+
+def test_undefined_charset_takes_the_substitute_s_first_charset():
+    faces = [FontFace.from_path(FONT.with_name(name)) for name in ("layout.ttf", "charsets.ttf")]
+    request = Font(face_name=faces[0].family.encode(), charset=77)
+    for ansi, target, expected in (
+        (1252, faces[0], "\xdf"),
+        (1252, faces[1], "\u03af"),
+        (1251, faces[0], "\xdf"),
+        (1251, faces[1], "\u042f"),
+    ):
+        fonts = FontCollection(faces, aliases={"arial": target.family}, ansi_codepage=ansi)
+        face = fonts.resolve(request)
+        assert face is target
+        assert fonts.decode(request, face, b"\xdf") == expected
+
+
+def test_version_0_os2_table_takes_its_charsets_from_the_letters_it_maps():
+    face = FontFace.from_path(FONT.with_name("legacy.ttf"))
+    assert face.codepages == 1 | 1 << 2
+    fonts = FontCollection([face])
+    for charset, expected in ((0, "\xdf"), (1, "\xdf"), (204, "\u042f")):
+        request = Font(face_name=face.family.encode(), charset=charset)
+        assert fonts.decode(request, fonts.resolve(request), b"\xdf") == expected
+
+
+@pytest.mark.parametrize("legacy,filename", [(False, "charsets.ttf"), (True, "legacy.ttf")])
+def test_charset_fonts_are_reproducible(load_script, legacy, filename):
+    assert load_script("charset_cases.py")["font_bytes"](legacy=legacy) == FONT.with_name(filename).read_bytes()
+
+
 def test_charset_extension_font_is_reproducible(load_script):
     assert load_script("utf8_cases.py")["font_bytes"]() == FONT.with_name("utf8.ttf").read_bytes()
 

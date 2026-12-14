@@ -97,7 +97,7 @@ from .binary import ResourceLimitError
 from .font import Glyph, GlyphCache
 from .gdi import UnsupportedOperation
 from .mapping import rounded
-from .text_encoding import SINGLE_BYTE_CHARSETS, decode_single_byte
+from .text_encoding import SINGLE_BYTE_CHARSETS, decode_single_byte, glyph_code_character
 from .winfnt import FntFont, read_fonts
 
 # GDI scales a strike's height at most eight times and its width at most five.
@@ -376,12 +376,10 @@ class BitmapRaster:
     ):
         cmap = {}
         for code in range(font.first_char, font.last_char + 1):
-            character = 0xF000 | code if symbol else ord(decode_single_byte(bytes((code,)), codepage))
+            character = 0xF000 | code if symbol else ord(glyph_code_character(code, codepage))
             cmap.setdefault(character, code - font.first_char + 1)
         break_code = font.first_char + font.break_char
-        break_character = (
-            0xF000 | break_code if symbol else ord(decode_single_byte(bytes((break_code & 0xFF,)), codepage))
-        )
+        break_character = 0xF000 | break_code if symbol else ord(glyph_code_character(break_code & 0xFF, codepage))
         thickness, underline_offset, strikeout_offset = font_decorations(font)
         decorations = []
         if underline:
