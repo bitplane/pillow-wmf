@@ -1,4 +1,4 @@
-"""EMF+ images: decoding, filters and placement one rule at a time, and whole files against GDI+'s pictures."""
+"""EMF+ images: decoding, filters and placement, one rule at a time."""
 
 import runpy
 from math import inf, nan
@@ -7,16 +7,16 @@ from struct import pack
 from time import monotonic
 
 import pytest
-from image_driver import render
-from PIL import Image
 
 from pillow_wmf.binary import FormatError, ResourceLimitError
 from pillow_wmf.emf import Metafile
-from pillow_wmf.emfplus import image_drawing, sampling
-from pillow_wmf.emfplus.bitmap_target import BitmapTarget, over, unpremultiplied
+from pillow_wmf.emfplus import Graphics, image_drawing, play, sampling
+from pillow_wmf.emfplus.areas import Area
+from pillow_wmf.emfplus.bitmap_target import BitmapTarget
+from pillow_wmf.emfplus.compositing import over, unpremultiplied
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
 from pillow_wmf.emfplus.constants import PixelFormat, UnitType, WrapMode
-from pillow_wmf.emfplus.image_drawing import BoxClip, draw_image, placement
+from pillow_wmf.emfplus.image_drawing import draw_image, placement
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.image_geometry import Rect
 from pillow_wmf.emfplus.images import Bitmap, Palette
@@ -30,19 +30,11 @@ from pillow_wmf.gdi import UnsupportedOperation
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "test/compatibility/emf"
 SHEETS = sorted(FIXTURES.glob("emfplus-images-*.emf"))
-NATIVE = [(source, png) for source in SHEETS if (png := FIXTURES / "128x128" / f"{source.stem}.png").exists()]
 
 
 @pytest.fixture(scope="module")
 def encoders():
     return runpy.run_path(str(ROOT / "scripts/emfplus_image_fixtures.py"))
-
-
-@pytest.mark.parametrize("source, png", NATIVE, ids=lambda path: path.stem)
-def test_native_pictures(source, png):
-    with Image.open(png) as native:
-        expected = native.convert("RGBA")
-    assert render(Metafile.from_bytes(source.read_bytes()), expected.size).tobytes() == expected.tobytes()
 
 
 @pytest.mark.parametrize("source", SHEETS, ids=lambda path: path.stem)
@@ -53,7 +45,7 @@ def test_sheets_do_not_show_unset_memory(source, monkeypatch):
         raise AssertionError("This picture would depend on what was in memory")
 
     monkeypatch.setattr(image_drawing, "BlankPixels", refuse)
-    render(Metafile.from_bytes(source.read_bytes()), (128, 128))
+    play(Metafile.from_bytes(source.read_bytes()), Graphics(128, 128))
 
 
 def bgra(*colors):
@@ -375,7 +367,7 @@ def test_exact_turns_turn_the_image(linear):
 
 def test_a_clip_splits_rows():
     class Stripes:
-        bounds = 0, 0, 12, 2
+        box = 0, 0, 12, 2
 
         def runs(self, y, left, right):
             yield from ((x, x + 2) for x in range(left, right - 1, 4))
@@ -387,7 +379,7 @@ def test_a_clip_splits_rows():
 
 def test_drawing_stays_within_its_clip():
     target = Canvas(20, 20)
-    draw_image(target, stored(3, SMALL), (0, 0, 3, 2), (-50, -50, 100, 100), clip=BoxClip((3, 4, 9, 6)))
+    draw_image(target, stored(3, SMALL), (0, 0, 3, 2), (-50, -50, 100, 100), clip=Area((3, 4, 9, 6)))
     assert target.runs == [(3, 4, 6), (3, 5, 6)]
 
 

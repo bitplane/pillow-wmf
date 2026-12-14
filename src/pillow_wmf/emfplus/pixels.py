@@ -11,11 +11,13 @@ from functools import cached_property, lru_cache
 from typing import Protocol
 
 from ..binary import FormatError, ResourceLimitError
+from ..geometry import charge_bitmap_work
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS
+from . import compositing
+from .compositing import LIMITS, LINEAR_ONE, OPAQUE
 from .constants import PixelFormat
 from .images import Bitmap
 
-OPAQUE = 0xFF
 TRANSPARENT_PIXEL = bytes(4)
 ROW_CACHE = 64
 REFERENCE_DPI = (96.0, 96.0)
@@ -35,22 +37,7 @@ class UnreadableImage(FormatError):
     """GDI+ cannot convert this image either, and draws nothing in its place."""
 
 
-def divide_255(value: int) -> int:
-    """Rounded division of a product of two bytes."""
-    value += 128
-    return value + (value >> 8) >> 8
-
-
-@lru_cache(maxsize=256)
-def _alpha_table(alpha: int) -> bytes:
-    return bytes(divide_255(value * alpha) for value in range(256))
-
-
-@lru_cache(maxsize=65536)
-def premultiplied(pixel: bytes) -> bytes:
-    """One straight BGRA pixel with its colour multiplied by its alpha."""
-    alpha = pixel[3]
-    return pixel[:3].translate(_alpha_table(alpha)) + pixel[3:]
+premultiplied = lru_cache(maxsize=65536)(compositing.premultiplied)
 
 
 def premultiply(row: bytes) -> bytes:
@@ -66,30 +53,17 @@ def color_bytes(color: int) -> bytes:
     return (color & 0xFFFFFFFF).to_bytes(4, "little")
 
 
-# 16-bit channels hold linear light, with 1.0 at 0x2000. These are the largest
-# values of each 8-bit level: the conversion picks the first level that reaches a value.
-LINEAR_ONE = 0x2000
-
-
-def _linear_light(level: float) -> float:
-    value = level / 255
-    return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
-
-
-_LEVEL_LIMITS = tuple(int(LINEAR_ONE * _linear_light(level + 0.5)) for level in range(255))
-
-
 def _signed(value: int) -> int:
     return value - 0x10000 if value & 0x8000 else value
 
 
 @lru_cache(maxsize=65536)
 def _level(value: int) -> int:
-    """The 8-bit sRGB level of a linear 16-bit channel."""
+    """The 8-bit sRGB level of a 16-bit channel, which holds linear light."""
     value = _signed(value)
     if value < 1:
         return 0
-    return bisect_left(_LEVEL_LIMITS, value) if value < LINEAR_ONE else 255
+    return bisect_left(LIMITS, value) if value < LINEAR_ONE else 255
 
 
 def _pixel64(blue: int, green: int, red: int, alpha: int) -> bytes:
@@ -208,6 +182,7 @@ class StoredPixels:
 
         @lru_cache(maxsize=ROW_CACHE)
         def row(y: int) -> bytes:
+            charge_bitmap_work(width)
             return convert(data[y * stride : (y + 1) * stride], width)
 
         self.row = row
@@ -263,6 +238,7 @@ class TurnedPixels:
 
     @cached_property
     def _columns(self) -> list[bytes]:
+        charge_bitmap_work(self.width * self.height)
         rows = [self._source.row(y) for y in range(self._source.height)]
         return [b"".join(row[at : at + 4] for row in rows) for at in range(0, 4 * self._source.width, 4)]
 

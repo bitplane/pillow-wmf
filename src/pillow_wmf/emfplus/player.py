@@ -25,13 +25,15 @@ from .areas import EMPTY, Area
 from .brushes import Brush, SolidBrush
 from .clipping import Clipping
 from .compositing import SOURCE_COPY, Compositing
-from .constants import CompositingMode, CompositingQuality, RecordType, SmoothingMode
+from .constants import CompositingMode, CompositingQuality, InterpolationMode, RecordType, SmoothingMode
 from .coordinates import Coordinates, Device
 from .driver_strings import TextMode
 from .encodings import ClipRects
 from .gdi_records import GdiRecords
 from .graphics import Graphics
-from .objects import Font
+from .image_records import IMAGES, ImagePainter
+from .images import Bitmap, Image
+from .objects import Font, ImageAttributes
 from .paths import Path
 from .pens import Pen
 from .placement import Rect, emf_plus_transform, gdi_rectangle
@@ -63,6 +65,7 @@ class State:
 
     coordinates: Coordinates = Coordinates()
     smoothing: int = SmoothingMode.DEFAULT
+    interpolation: int = InterpolationMode.BILINEAR
     compositing: int = CompositingMode.SOURCE_OVER
     quality: int = CompositingQuality.DEFAULT
     clip: Clipping = Clipping.within(EMPTY)
@@ -84,6 +87,8 @@ class Player:
         self.omissions = self.gdi.omissions
         self.header = file_header(metafile)
         self.objects = ObjectTable(self.limits)
+        self.images = ImagePainter(graphics)
+        self.effect = False  # Whether an image effect waits for the next DrawImagePoints.
         self.state = State()
         if self.header is not None:
             placement = emf_plus_transform(metafile.header, self.rect)
@@ -172,6 +177,8 @@ class Player:
         elif (change := STATE_CHANGES.get(type(record))) is not None:
             with self.graphics.geometry.activate():
                 self.state = replace(self.state, **change(self, record))
+        elif isinstance(record, system.SerializableObject):
+            self.effect = record.effect(self.limits) is not None
         elif isinstance(record, fixed.GetDC):
             self.lent = True
         elif isinstance(record, system.MultiFormatStart):
@@ -198,6 +205,8 @@ class Player:
             return self.paint(replace(self.stage(), grid=None), [(aliased.clear, record.color)], SOURCE_COPY)
         if isinstance(record, drawing.DrawDriverString):
             return self.draw_driver_string(record)
+        if isinstance(record, IMAGES):
+            return self.draw_image(record)
         fills = isinstance(record, (*aliased.FILLS, fixed.StrokeFillPath))
         strokes = isinstance(record, (*aliased.STROKES, fixed.StrokeFillPath))
         if not fills and not strokes:
@@ -242,6 +251,31 @@ class Player:
         if getattr(record, "color_brush", False):
             return SolidBrush(record.brush)
         return self.objects.get(record.brush, Brush)
+
+    def draw_image(self, record: Record) -> str | None:
+        effect = getattr(record, "effect", False) and self.effect
+        if hasattr(record, "effect"):
+            self.effect = False
+        image = self.objects.get(record.image, Image)
+        if image is None:
+            return None
+        if effect:
+            return "image effects are not yet supported"
+        if not isinstance(image, Bitmap):
+            return "metafiles as images are not yet supported"
+        clip = self.state.clip.area
+        if clip.empty:
+            return None
+        return self.images.draw(
+            record,
+            image,
+            self.objects.get(record.attributes, ImageAttributes),
+            world_to_device=self.state.coordinates.matrix,
+            interpolation=self.state.interpolation,
+            pixel_offset=self.state.coordinates.pixel_offset,
+            compositing=Compositing.of(self.state.compositing, self.state.quality),
+            clip=clip,
+        )
 
     def stage(self) -> aliased.Stage:
         """Where and how shapes draw in the current state, which ``unsupported`` limits."""
@@ -303,9 +337,9 @@ class Player:
         GDI+ stores all values without the checks of the records for one mode.
         """
         matrix = Matrix(*record.matrix)
-        # It also sets the interpolation mode, ``filter_type``, and the rendering origin, ``origin``,
-        # which go here when the state has them.
+        # It also sets the rendering origin, ``origin``, which goes here when the state has it.
         return {
+            "interpolation": record.filter_type,
             "coordinates": replace(self.state.coordinates, pixel_offset=record.pixel_offset_mode, direct=matrix),
             "smoothing": record.smoothing_mode,
             "compositing": record.compositing_mode,
@@ -328,6 +362,7 @@ def _coordinates(change: Callable[[Coordinates, Record], Coordinates]) -> Callab
 # that is an omission anyway.
 STATE_CHANGES = {
     fixed.SetAntiAliasMode: Player.smoothing,
+    fixed.SetInterpolationMode: lambda player, record: {"interpolation": record.mode},
     fixed.SetCompositingMode: lambda player, record: {"compositing": record.mode},
     fixed.SetCompositingQuality: lambda player, record: {"quality": record.quality},
     fixed.SetPixelOffsetMode: _coordinates(lambda old, record: old.with_pixel_offset(record.mode)),

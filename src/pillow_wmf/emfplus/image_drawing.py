@@ -15,6 +15,7 @@ from typing import Protocol
 from ..binary import ResourceLimitError
 from ..geometry import coverage_spans
 from ..numeric import float32
+from .areas import Area
 from .constants import InterpolationMode, PixelOffsetMode, UnitType, WrapMode
 from .image_geometry import (
     Corners,
@@ -91,23 +92,11 @@ class Target(Protocol):
 
 
 class Clip(Protocol):
-    """The visible region. The edges of its ``bounds`` can change how the rows near them are filtered."""
+    """The visible region, as an ``Area`` is. The edges of its ``box`` can change how the rows near them are filtered."""
 
-    bounds: Box  # Left, top, right, bottom.
+    box: Box  # Left, top, right, bottom.
 
     def runs(self, y: int, left: int, right: int) -> Iterable[tuple[int, int]]: ...
-
-
-class BoxClip:
-    """A clip of one rectangle."""
-
-    def __init__(self, bounds: Box):
-        self.bounds = bounds
-
-    def runs(self, y: int, left: int, right: int) -> Iterator[tuple[int, int]]:
-        left, right = max(left, self.bounds[0]), min(right, self.bounds[2])
-        if left < right and self.bounds[1] <= y < self.bounds[3]:
-            yield left, right
 
 
 def draw_image(
@@ -132,11 +121,11 @@ def draw_image(
     pixels that GDI+ adds. ``interpolation`` is the mode as the record has it.
     """
     area, matrix = placement(source, destination, unit, image.dpi)
-    clip = clip or BoxClip((0, 0, target.width, target.height))
-    preparation = _Preparation(clip.bounds, world_to_device, interpolation, pixel_offset in CENTERED)
+    clip = clip if clip is not None else Area((0, 0, target.width, target.height))
+    preparation = _Preparation(clip.box, world_to_device, interpolation, pixel_offset in CENTERED)
     drawing = preparation.prepare(image, area, matrix, attributes)
     if drawing is not None:
-        for y, left, right in drawing.rows(clip.bounds):
+        for y, left, right in drawing.rows(clip.box):
             for begin, end in clip.runs(y, left, right):
                 target.blend(begin, y, drawing.sampler.span(y, begin, end))
 

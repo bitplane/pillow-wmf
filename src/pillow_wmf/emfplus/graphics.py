@@ -6,7 +6,7 @@ from PIL import Image, ImageChops
 
 from ..bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from ..geometry import DEFAULT_MAX_GEOMETRY_POINTS, GeometryBudget, charge_painting
-from ..limits import DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS, FILTERED_PAINT
+from ..limits import BITMAP_WORK_FACTOR, DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS, FILTERED_PAINT
 from ..raster import RasterContext
 from ..surface import Surface
 from ..text import FontCollection
@@ -24,13 +24,15 @@ UNTOUCHED = (0x0D, 0x0B, 0x0C)
 class Graphics:
     """A 32-bit bitmap, opaque at first, drawn on as by a ``Graphics`` of GDI+.
 
-    ``fonts`` is for the text of GDI records and of EMF+ ones. ``geometry`` is the allowance of
-    points that EMF+ shapes may generate and of pixels they may paint; GDI
-    records have one of their own.
+    ``fonts`` is for the text of GDI records and of EMF+ ones. ``geometry`` is
+    the allowance of points that EMF+ shapes may generate, of image pixels that
+    may be read and of pixels that all of EMF+ may paint; GDI records have one
+    of their own.
 
-    ``alpha`` is None while the bitmap is opaque. A translucent ``Clear`` or
-    drawing with ``SourceCopy`` can end that, and it then holds the opacity of
-    every pixel. The colours in ``image`` are never multiplied by it.
+    ``alpha`` is None while the bitmap is opaque. A translucent ``Clear``,
+    drawing with ``SourceCopy`` and images whose colours exceed their alpha can
+    end that, and it then holds the opacity of every pixel. The colours in
+    ``image`` are never multiplied by it.
     """
 
     def __init__(
@@ -50,7 +52,10 @@ class Graphics:
         self.alpha: Image.Image | None = None
         self.fonts = fonts if fonts is not None else FontCollection()
         self.text = TextEngine(self.fonts)
-        self.geometry = GeometryBudget(max_geometry_points, painting=max_painted_pixels)
+        self.max_bitmap_pixels = max_bitmap_pixels
+        self.geometry = GeometryBudget(
+            max_geometry_points, BITMAP_WORK_FACTOR * max_bitmap_pixels, painting=max_painted_pixels
+        )
         self._options = {
             "max_bitmap_pixels": max_bitmap_pixels,
             "max_geometry_points": max_geometry_points,
@@ -58,6 +63,14 @@ class Graphics:
             "max_objects": max_objects,
             "max_saved_states": max_saved_states,
         }
+
+    @property
+    def width(self) -> int:
+        return self.surface.width
+
+    @property
+    def height(self) -> int:
+        return self.surface.height
 
     @property
     def image(self) -> Image.Image:
@@ -93,8 +106,8 @@ class Graphics:
     ) -> None:
         """Draw a colour, 0xAARRGGBB, on the pixels of each span in turn.
 
-        This is the one place where EMF+ shapes reach the bitmap. ``grid`` is
-        that of the stage which the spans come from.
+        This is where EMF+ shapes reach the bitmap, and ``blend`` where images
+        do. ``grid`` is that of the stage which the spans come from.
         """
         if grid is None:
             spans, grid = ((*span, 1) for span in spans), WHOLE_PIXELS
@@ -126,16 +139,21 @@ class Graphics:
         count = len(pixels) // 4
         with self.geometry.activate():
             charge_painting(count * FILTERED_PAINT)
-        box = x, y, x + count, y + 1
-        under = self.image.crop(box).convert("RGBA")
-        if self.alpha is not None:
-            under.putalpha(self.alpha.crop(box))
-        under = under.tobytes("raw", "BGRA")
-        combined = compositing.combined
-        pixels = b"".join(
-            [combined(pixels[index : index + 4], under[index : index + 4]) for index in range(0, len(pixels), 4)]
-        )
-        alphas = pixels[3::4]
+        box, alphas = (x, y, x + count, y + 1), pixels[3::4]
+        # In every mode and quality, opaque pixels replace what is under them, and
+        # transparent ones leave opaque pixels as they are unless they are copied.
+        if self.alpha is None and not compositing.copy and not any(alphas):
+            return
+        if alphas.count(OPAQUE) != count:
+            under = self.image.crop(box).convert("RGBA")
+            if self.alpha is not None:
+                under.putalpha(self.alpha.crop(box))
+            under = under.tobytes("raw", "BGRA")
+            combined = compositing.combined
+            pixels = b"".join(
+                [combined(pixels[index : index + 4], under[index : index + 4]) for index in range(0, len(pixels), 4)]
+            )
+            alphas = pixels[3::4]
         self.image.paste(Image.frombytes("RGB", (count, 1), pixels, "raw", "BGRX"), box)
         if self.alpha is None and alphas.count(OPAQUE) != count:
             self.alpha = Image.new("L", self.image.size, OPAQUE)

@@ -15,6 +15,8 @@ from functools import lru_cache
 from math import sumprod
 from typing import Protocol
 
+from ..geometry import charge_bitmap_work
+from ..limits import FILTERED_PIXEL_WORK
 from .constants import WrapMode
 from .image_geometry import Rect, rounded
 from .pixels import ROW_CACHE, TRANSPARENT_PIXEL, PixelSource
@@ -141,6 +143,7 @@ class BicubicSampler(_SteppedSampler):
 
     def span(self, y: int, left: int, right: int) -> bytes:
         tiles = self._tiles
+        charge_bitmap_work((right - left) * 16 * FILTERED_PIXEL_WORK)
         rows = lru_cache(maxsize=8)(tiles.row)
         pixels = []
         for at_x, at_y in self.positions(y, left, right):
@@ -182,6 +185,7 @@ class BilinearSampler:
     def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
         """The pixels ``begin`` to ``end`` of the run from ``left`` to ``right``."""
         tiles, count = self._tiles, right - left
+        charge_bitmap_work((end - begin) * 4 * FILTERED_PIXEL_WORK)
         start, stop = self._inverse.transform(((float(left), float(y)), (float(right), float(y))))
         across, down = (
             _bilinear_positions(first, divide(sub(last, first), count), begin - left, end - left)
@@ -247,6 +251,11 @@ class _Axis:
         self.support = max(support, kernel.radius * ONE)
         self.scale = rounded(f32(divide(ONE, f32(self.support)) * ONE))
         self.kernel = kernel
+
+    @property
+    def taps(self) -> int:
+        """About how many source pixels lie under the filter."""
+        return (2 * self.support >> 16) + 1
 
     @property
     def valid(self) -> bool:
@@ -411,7 +420,8 @@ class StretchSampler:
                 self._rows.popitem(last=False)
         pixels, known = entry
         begin, end = left - self.left, right - self.left
-        if known.count(1, begin, end) < end - begin:
+        if missing := end - begin - known.count(1, begin, end):
+            charge_bitmap_work(missing * self._across.taps * FILTERED_PIXEL_WORK)
             data = self._tiles.source.row(line)
             if self._tiles.width > MAX_STRETCHED_WIDTH:
                 data = bytes(len(data))
@@ -455,5 +465,6 @@ class StretchSampler:
 
     def _blended(self, window: list[tuple[int, int]], rows: list[bytes]) -> bytes:
         weights = [weight for _, weight in window]
+        charge_bitmap_work(len(weights) * len(rows[0]) // 4 * FILTERED_PIXEL_WORK)
         sums = [sumprod(weights, column) + HALF >> 16 for column in zip(*rows, strict=True)]
         return b"".join(self._limited(sums[at : at + 4]) for at in range(0, len(sums), 4))

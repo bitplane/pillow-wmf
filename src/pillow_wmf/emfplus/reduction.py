@@ -9,6 +9,8 @@ from fractions import Fraction
 from functools import lru_cache
 from math import floor, inf, nextafter, sumprod
 
+from ..geometry import charge_bitmap_work
+from ..limits import FILTERED_PIXEL_WORK
 from .image_geometry import rounded
 from .pixels import ROW_CACHE, PixelSource
 from .single import f32
@@ -66,6 +68,7 @@ class ReducedRows:
         row, columns = self._source.row(min(self._top + line, self._source.height - 1)), self._columns
         if columns.equal:
             return row
+        charge_bitmap_work(self._source.width * FILTERED_PIXEL_WORK)
         planes = [row[channel::4] for channel in range(4)]
         result = bytearray()
         for x in range(self.width):
@@ -79,6 +82,7 @@ class ReducedRows:
         if lines.equal:
             return self._narrowed(y)
         first, shares = lines.shares(y)
+        charge_bitmap_work(self.width * len(shares) * FILTERED_PIXEL_WORK)
         totals = [0] * (4 * self.width)
         for at, share in enumerate(shares, first):
             totals = [total + share * value for total, value in zip(totals, self._narrowed(at), strict=True)]
