@@ -110,15 +110,32 @@ def test_tabs_in_a_right_to_left_paragraph(text, levels):
 
 
 @pytest.mark.parametrize(
+    ("text", "left", "right"),
+    [
+        ("١", [2], [2]),
+        ("A١", [0, 2], [2, 2]),
+        ("ب١!ب", [1, 2, 1, 1], [1, 2, 1, 1]),
+        # Neutrals after an Arabic number take the direction of the letter before it.
+        ("١+ב", [2, 0, 1], [2, 1, 1]),
+        ("A١!A", [0, 2, 0, 0], [2, 2, 2, 2]),
+        # One directly before a European number counts as European.
+        ("%١1", [2, 2, 2], [2, 2, 2]),
+        ("١,1", [2, 0, 2], [2, 1, 2]),
+    ],
+)
+def test_arabic_numbers(text, left, right):
+    assert resolved_levels(text, False) == left
+    assert resolved_levels(text, True) == right
+
+
+@pytest.mark.parametrize(
     "text",
     [
         # Other boundary neutrals, joiners after neutrals or at the start,
-        # Arabic-Indic digits and combining marks outside the right-to-left
-        # scripts.
+        # and combining marks outside the right-to-left scripts.
         "ب\xadب",
         "‍ب",
         "ب ‍ب",
-        "ب١",
         "א!̀",
     ],
 )
