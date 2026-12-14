@@ -288,6 +288,7 @@ data = metafile.to_bytes()
 | `stream` | `Payload`, `payloads`, `ObjectAssembler`, `assemble` |
 | `writer` | `Writer` |
 | `validation` | What GDI+ accepts |
+| `aliased` | The pixels of fills and strokes; see [Shapes](#shapes) |
 | `constants` | Enumerations and flags |
 
 `RECORD_CLASSES` maps every record type from 0x4001 to 0x403A to its class,
@@ -373,6 +374,108 @@ Pass these functions an interpreted record or object, since they take an
 opaque one as malformed. Whether GDI+ can decode a compressed image, find a
 font or play an embedded metafile is not checked.
 
+## Shapes
+
+`emfplus.aliased` computes the pixels that the shape records cover without
+anti-aliasing, as GDI+ draws them on a bitmap. It does not paint, and playback
+does not use it yet.
+
+```python
+from pillow_wmf.emfplus import aliased
+from pillow_wmf.emfplus.single import Matrix
+
+stage = aliased.Stage(Matrix(1.0, 0.0, 0.0, 1.0, 10.0, 0.0), clip=(0, 0, 128, 128))
+for y, start, end in aliased.fill(record, stage, path):
+    ...  # Blend the brush into pixels start to end - 1 of row y.
+for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
+    ...
+```
+
+- `fill` takes `FillRects`, `FillPolygon`, `FillEllipse`, `FillPie`,
+  `FillClosedCurve`, `FillPath` and `StrokeFillPath`. `stroke` takes
+  `DrawRects`, `DrawLines`, `DrawEllipse`, `DrawPie`, `DrawArc`,
+  `DrawClosedCurve`, `DrawCurve`, `DrawBeziers`, `DrawPath` and
+  `StrokeFillPath`. `path` is the object that the record names. `clear` gives
+  the pixels that `Clear` replaces.
+- The records and objects must have passed `validation`.
+- `Stage.matrix` maps the record's coordinates to pixels in single precision.
+  It includes the translation by -0.5 of the half-pixel offset modes.
+- `Stage.clip` is the box of the clip region within the target. The caller
+  intersects the spans with a region that is not a rectangle.
+- `opaque` tells whether the pen's brush is a solid colour with an alpha of
+  255. GDI+ draws thin lines differently then.
+- Spans come in painting order. Except for `opaque` strokes they overlap only
+  where GDI+ blends twice, as for the rectangles of one record.
+- A pen with a custom line cap raises `UnsupportedOperation`.
+
+### Fills
+
+Coordinates become sixteenths of a pixel: they are rounded to a 256th and then
+up. Curves are flattened in that unit. A pixel is inside if its position is,
+with positions on an edge belonging to the left and the upper side, and pixels
+at whole coordinates.
+
+Upright rectangles take another way, in `FillRects` and also as a polygon or
+path of one figure with four points, or five with the first repeated. Their
+edges are rounded to a 16th and then up to a pixel. An edge up to a 32nd of a
+pixel beyond a whole coordinate is therefore on it for a rectangle, but not
+for any other shape. A transform that turns the axes makes outlines of
+rectangles.
+
+### Strokes
+
+A pen is one pixel wide if its width times the larger scale of the transform
+is at most 1.5. The pen's own transform does not count. Anchors and custom
+caps make any pen a wide one. For one-pixel pens,
+
+- an `opaque` pen without dashes draws straight figures with a Bresenham walk
+  from one end to the other, both included;
+- an `opaque` pen with dashes first flattens and cuts the figure in world
+  coordinates, with a dash unit of at least 1, and then walks each dash without
+  its last pixel;
+- other pens without dashes fill the area of a diamond moved along the figure,
+  in runs of 32 vertices;
+- other pens with dashes are widened like wide ones.
+
+Wide strokes are the area of an outline, filled with the winding rule. It is
+built in the pen's space, or in pixels where the width would be below one,
+which is then the width. `widening` describes the joins and caps. Some rules
+are unexpected:
+
+- A `MITER` join beyond the limit has its tip cut off. Only `MITER_CLIPPED`
+  becomes a bevel.
+- Dash caps replace the pen's caps at the ends of dashes, except where the
+  first or last dash of an open figure ends within half a width of the figure.
+  They take their length from the dash.
+- A pen with dashes so long that a figure falls into a gap draws it solid if
+  it is wide and not at all if it is thin.
+- A compound pen narrower than half a pixel is a single line.
+- An inset pen draws the inner half of twice its width, but only along closed
+  figures. GDI+ intersects whole pixels for that.
+- A wide pen in physical units has no width, because GDI+ widens it without
+  a resolution. One-pixel pens are not affected.
+- Nothing is drawn if the bounds of a shape exceed 2^30 pixels, or if they are
+  empty before the pen's width is added.
+
+### Structure and cost
+
+| Module | Contents |
+| --- | --- |
+| `single` | Single-precision arithmetic and `Matrix` |
+| `outline` | Figures, and the geometry of arcs, ellipses and splines |
+| `penstyle`, `dashes`, `anchors`, `widening` | From a pen and an outline to the outline of the stroke |
+| `scan` | Fixed-point polygons, and their spans |
+| `hairline` | One-pixel strokes |
+
+The geometry does not depend on how an outline is filled: `scan.polygons`
+gives the fixed-point figures to any rasteriser.
+
+Work follows the visible pixels and the number of points. Curves outside the
+clip are not flattened for fills, and dashes outside it are not widened.
+Generated points count against `GeometryBudget`, of which a caller without one
+gets a default for each figure; exceeding it raises `ResourceLimitError`. A
+figure with more dashes than the budget allows is refused before any is cut.
+
 ## Native references
 
 The reference for EMF+ is what GDI+ draws on a bitmap of its own, which is how
@@ -445,9 +548,10 @@ GDI+ reference. Everything else has a GDI one, even if it contains EMF+ records.
 [reference workflow](../.github/workflows/update-goldens.yml), its Linux
 preflight and the comparisons.
 
-Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), or to
-[`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py) for GDI records
-that GDI+ plays, run `python scripts/generate-emf-fixtures.py` and commit the
+Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), sheets of
+shapes to [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py), and
+GDI records that GDI+ plays to
+[`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run `python scripts/generate-emf-fixtures.py` and commit the
 EMF without a PNG. The name of a file without EMF+ starts with
 `emfplus-plain-`. WMF fixtures are in
 [`emfplus_wmf_fixtures.py`](../scripts/emfplus_wmf_fixtures.py), for
@@ -474,3 +578,4 @@ every EMF in the test suite. The external corpus of [real
 files](emfplus-corpus.md) has a survey that checks the same.
 `test/unit/emfplus/test_emfplus_player.py` specifies which records play and what is
 reported as missing, and `test_emfplus_gdi_records.py` the calls that GDI gets.
+`test_emfplus_shapes.py` tests the rules of shapes one at a time.
