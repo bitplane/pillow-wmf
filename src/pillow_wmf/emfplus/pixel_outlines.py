@@ -10,7 +10,7 @@ from collections.abc import Iterable, Iterator
 from itertools import groupby, pairwise
 
 from ..binary import ResourceLimitError
-from ..geometry import Point, Polygon
+from ..geometry import Point, Polygon, charge_painting
 from ..limits import DEFAULT_MAX_GEOMETRY_POINTS
 from .scan import Span
 
@@ -173,7 +173,11 @@ def _cut(points: Polygon) -> Polygon:
 
 
 def _turned(figures: list[Polygon]) -> list[Polygon]:
-    """Reverse holes, for the winding rule. GDI+ finds them by the boxes around the figures."""
+    """Reverse holes, for the winding rule. GDI+ finds them by the boxes around the figures.
+
+    The figures come in the order of their upper edges, so only those that reach
+    down to the next one can contain it, or be in it.
+    """
     boxes = []
     for figure in figures:
         xs, ys = zip(*figure, strict=True)
@@ -183,12 +187,16 @@ def _turned(figures: list[Polygon]) -> list[Polygon]:
         return outer[0] <= inner[0] and outer[1] <= inner[1] and inner[2] <= outer[2] and inner[3] <= outer[3]
 
     hole = [False] * len(figures)
+    active: list[int] = []
     for index, box in enumerate(boxes):
-        for other in range(index):
+        active = [other for other in active if boxes[other][3] > box[1]]
+        charge_painting(len(active))
+        for other in active:
             if contains(box, boxes[other]):
                 hole[other] = not hole[other]
             elif contains(boxes[other], box):
                 hole[index] = not hole[index]
+        active.append(index)
     return [figure[::-1] if turn else figure for figure, turn in zip(figures, hole, strict=True)]
 
 

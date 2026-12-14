@@ -178,15 +178,19 @@ def _round_join(corner: Corner, left: float, right: float, *, loops: bool) -> li
         Corner(corner.point, before, middle, first, normal),
         Corner(corner.point, middle, after, normal, second),
     )
-    for half in halves:
-        turn = _cross(half.before, half.after)
-        for side, (points, curved) in enumerate(
-            _round_parts(half, left, right, turn, inner=False, outer=True, loops=loops)
-        ):
-            if curved:
-                joined = sides[side][0]
-                sides[side] = (joined[:-1] if sides[side][1] else joined) + points, True
-    return sides
+    curves = [
+        _round_parts(half, left, right, _cross(half.before, half.after), inner=False, outer=True, loops=loops)
+        for half in halves
+    ]
+    result: list[Side] = []
+    for (points, _), (start, _), (end, _) in zip(sides, *curves, strict=True):
+        # The second curve replaces the end of the first. In a half turn, rounding can put them on different
+        # sides. GDI+ then draws lines through what is left of the first, and counts the points of the second
+        # from the beginning, where those of the inner side may be.
+        points = points + start[:-1]
+        count = len(start[:-1]) + len(end)
+        result.append(((points + end)[:count], True) if end else (points, False))
+    return result
 
 
 class _Track:

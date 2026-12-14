@@ -430,3 +430,12 @@ def test_inset_strokes_of_one_path_can_cancel_out():
         path=Path.create([*square, (0, 14), (30, 14)], (*closed, 0, 1)),
     )
     assert both == pixels(span[:3] for span in smooth)
+
+
+def test_round_joins_whose_halves_lie_on_different_sides():
+    # The directions there and back are not quite opposite, after rounding. The stroke is visible at its near end.
+    stage = replace(PLACE, matrix=Matrix(-1.0, 0.0, 0.0, 1.0, 90.0, 0.0), clip=(0, 0, 64, 160))
+    points = Points.floats([(-134941952.0, 71.83720397949219), (43.605979919433594, 102.26929473876953)])
+    pen = wide(float32(1.4), join=LineJoin.ROUND, end_cap=LineCap.ARROW_ANCHOR, alignment=PenAlignment.INSET)
+    record = drawing.DrawLines(points, pen=0, closed=True)
+    assert pixels(aliased.stroke(record, pen, stage, opaque=False)) <= block(0, 0, 64, 160)
