@@ -15,8 +15,8 @@ from io import BytesIO
 
 FAMILY = "Pillow WMF Arabic"
 BAR = 40
-# Glyph name: (code point or None, advance, bottom of the bar). Every bar is
-# 150 units tall.
+# Glyph name: (code point or None, advance, bottom of the bar), and the bar's
+# width where it is not BAR. Every bar is 150 units tall.
 GLYPHS = {
     "space": (0x20, 300, None),
     "A": (0x41, 600, -250),
@@ -42,6 +42,9 @@ GLYPHS = {
     "two": (0x662, 410, 750),
     "comma": (0x60C, 250, 800),
     "digit1": (0x31, 430, 850),
+    "digit2": (0x32, 450, 850, 120),
+    "plus": (0x2B, 470, 900),
+    "percent": (0x25, 490, -300),
     "zwnj": (0x200C, 0, None),
     "zwj": (0x200D, 0, None),
 }
@@ -60,7 +63,7 @@ feature rlig {
 } rlig;
 table GDEF {
     GlyphClassDef [A alef alef.fina beh beh.fina beh.init beh.medi lam lam.fina lam.init lam.medi
-        heh heh.fina heh.init heh.medi tatweel one two comma digit1 space zwnj zwj], [lamalef lamalef.fina],
+        heh heh.fina heh.init heh.medi tatweel one two comma digit1 digit2 plus percent space zwnj zwj], [lamalef lamalef.fina],
         [fatha], ;
 } GDEF;
 """
@@ -74,20 +77,21 @@ def font_bytes():
     family = FAMILY
     builder = FontBuilder(1000, isTTF=True)
     builder.setupGlyphOrder([".notdef", *GLYPHS])
-    builder.setupCharacterMap({code: name for name, (code, _, _) in GLYPHS.items() if code is not None})
+    builder.setupCharacterMap({code: name for name, (code, *_) in GLYPHS.items() if code is not None})
     glyphs, metrics = {}, {".notdef": (500, 0)}
     pen = TTGlyphPen(None)
     for x, y in ((0, 0), (0, 500), (400, 500), (400, 0)):
         (pen.lineTo if x or y else pen.moveTo)((x, y))
     pen.closePath()
     glyphs[".notdef"] = pen.glyph()
-    for name, (_, advance, bottom) in GLYPHS.items():
+    for name, (_, advance, bottom, *rest) in GLYPHS.items():
         pen = TTGlyphPen(None)
+        width = rest[0] if rest else BAR
         if bottom is not None:
             pen.moveTo((0, bottom))
             pen.lineTo((0, bottom + HEIGHT))
-            pen.lineTo((BAR, bottom + HEIGHT))
-            pen.lineTo((BAR, bottom))
+            pen.lineTo((width, bottom + HEIGHT))
+            pen.lineTo((width, bottom))
             pen.closePath()
         glyphs[name] = pen.glyph()
         metrics[name] = (advance, 0)

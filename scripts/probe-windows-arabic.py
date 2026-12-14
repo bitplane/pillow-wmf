@@ -13,8 +13,13 @@ run, read left to right and right to left (ETO_RTLREADING):
   and offsets from ScriptShape and ScriptPlace.
 
 Runs that Windows-1256 can encode are also drawn with ExtTextOutA from the
-same font created with ARABIC_CHARSET. Every value is in device pixels on an
-unscaled DC.
+same font created with ARABIC_CHARSET.
+
+Then, for how the language pack resolves numbers, the ink of runs of digits
+with separators, terminators and right-to-left letters, read both ways: in
+the Arabic face with and without ARABIC_CHARSET, and in the reading face
+(``test/fonts/reading.ttf``) with Hebrew and without HEBREW_CHARSET. Every
+value is in device pixels on an unscaled DC.
 """
 
 import argparse
@@ -59,6 +64,29 @@ RUNS = (
     "1" + BEH,
 )
 ARABIC_CHARSET = 178
+HEBREW_CHARSET = 177
+READING_PATH = Path(__file__).resolve().parents[1] / "test/fonts/reading.ttf"
+READING_FAMILY = "Pillow WMF Reading"
+HEBREW_ALEF = "\u05d0"
+# Numbers at the start of a run, between letters, and joined by separators
+# and terminators.
+NUMBER_RUNS = (
+    (FAMILY, "1" + BEH),
+    (FAMILY, "1+2" + BEH),
+    (FAMILY, "1%" + BEH),
+    (FAMILY, "%1" + BEH),
+    (FAMILY, "1 A" + BEH),
+    (FAMILY, "A1" + BEH),
+    (FAMILY, BEH + "1+2"),
+    (FAMILY, BEH + "1%"),
+    (FAMILY, BEH + " 12"),
+    (FAMILY, "A " + BEH + " 1+2 A"),
+    (READING_FAMILY, "1" + HEBREW_ALEF),
+    (READING_FAMILY, "12" + HEBREW_ALEF),
+    (READING_FAMILY, "1 " + HEBREW_ALEF),
+    (READING_FAMILY, "A1" + HEBREW_ALEF),
+    (READING_FAMILY, HEBREW_ALEF + "1 2"),
+)
 
 
 class LogFont(ctypes.Structure):
@@ -107,7 +135,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     path = output / "arabic.ttf"
     path.write_bytes(font_bytes())
-    paths = [path]
+    paths = [path, READING_PATH]
     usp = ctypes.WinDLL("usp10", use_last_error=True)
     ptr, integer, hresult = ctypes.c_void_p, ctypes.c_int, ctypes.c_long
     itemize = bind(usp, "ScriptItemize", hresult, ctypes.c_wchar_p, integer, integer, ptr, ptr, ptr, ptr)
@@ -256,6 +284,57 @@ def main():
                             free_cache(ctypes.byref(cache))
                     select(dc, previous)
                     delete(font)
+        print_numbers()
+
+
+def print_numbers():
+    """The ink of each number run in its face, read left to right and right to left."""
+    for family, charset in (
+        (FAMILY, 1),
+        (FAMILY, ARABIC_CHARSET),
+        (READING_FAMILY, 1),
+        (READING_FAMILY, HEBREW_CHARSET),
+    ):
+        with reference_surface(WIDTH, HEIGHT) as (gdi, dc, bits):
+            ptr, integer = ctypes.c_void_p, ctypes.c_int
+            create = bind(gdi, "CreateFontIndirectW", ptr, ctypes.POINTER(LogFont))
+            select = bind(gdi, "SelectObject", ptr, ptr, ptr)
+            delete = bind(gdi, "DeleteObject", wintypes.BOOL, ptr)
+            face = bind(gdi, "GetTextFaceW", integer, ptr, integer, ctypes.c_wchar_p)
+            set_align = bind(gdi, "SetTextAlign", wintypes.UINT, ptr, wintypes.UINT)
+            set_mode = bind(gdi, "SetBkMode", integer, ptr, integer)
+            text_out_w = bind(
+                gdi,
+                "ExtTextOutW",
+                wintypes.BOOL,
+                ptr,
+                integer,
+                integer,
+                wintypes.UINT,
+                ptr,
+                ctypes.c_wchar_p,
+                wintypes.UINT,
+                ptr,
+            )
+            font = check(
+                create(ctypes.byref(LogFont(height=-50, weight=400, charset=charset, quality=3, face=family))), "font"
+            )
+            previous = select(dc, font)
+            selected = ctypes.create_unicode_buffer(64)
+            face(dc, 64, selected)
+            print(f"[numbers {family!r} charset {charset}] face={selected.value!r}", flush=True)
+            set_align(dc, 24)
+            set_mode(dc, 1)
+            for run_family, run in NUMBER_RUNS:
+                if run_family != family:
+                    continue
+                codes = " ".join(f"{ord(c):04X}" for c in run)
+                for options in (0, 0x80):
+                    ctypes.memset(bits, 255, WIDTH * HEIGHT * 4)
+                    check(text_out_w(dc, START, BASELINE, options, None, run, len(run), None), "ExtTextOutW")
+                    print(f"number {codes} options={options:#x} ink {ink(bits)}", flush=True)
+            select(dc, previous)
+            delete(font)
 
 
 if __name__ == "__main__":
