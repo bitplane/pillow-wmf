@@ -76,6 +76,12 @@ def test_render_honors_increased_saved_state_limit():
     assert image.getpixel((1, 1)) == (255, 255, 255)
 
 
+def test_the_default_mode_is_that_of_gdi():
+    source = Recorder().to_bytes()
+    for options in ({}, {"playback": None}, {"playback": "gdi"}):
+        assert render(source, (2, 2), **options).info["wmf_playback"] == "gdi"
+
+
 @pytest.mark.parametrize("limit", [0, 1, 1024])
 def test_render_rejects_save_beyond_configured_limit(limit):
     from pillow_wmf import PlaybackError, PlaybackLimitError

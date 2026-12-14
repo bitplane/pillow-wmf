@@ -39,7 +39,7 @@ def render(
     data: bytes,
     size: tuple[int, int],
     *,
-    playback: PlaybackMode | str = PlaybackMode.GDI,
+    playback: PlaybackMode | str | None = None,
     fonts: FontCollection | None = None,
     background=(255, 255, 255),
     limits: Limits | None = None,
@@ -62,7 +62,7 @@ def render(
     ``FontCollection`` draws with the supplied faces only and refuses other
     text.
 
-    ``playback`` "gdi" draws what GDI would, which ignores EMF+ records;
+    ``playback`` "gdi", the default, draws what GDI would, which ignores EMF+ records;
     "gdi+" draws what GDI+ would, with them. That also changes plain files:
     for one, the placeable bounds of a WMF then fill the canvas. The image's
     ``info["wmf_playback"]`` says which it was. Its ``info["wmf_alpha"]`` is
@@ -84,7 +84,7 @@ def render(
         loader,
         data,
         size,
-        PlaybackMode(playback),
+        PlaybackMode.GDI if playback is None else PlaybackMode(playback),
         limits=limits,
         fonts=fonts,
         background=background,
