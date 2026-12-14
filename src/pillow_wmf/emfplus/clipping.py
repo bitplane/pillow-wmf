@@ -274,6 +274,11 @@ class Clipping:
     def reset(self) -> "Clipping":
         return Clipping.within(self.outer)
 
+    def limit(self, area: Area) -> "Clipping":
+        """Leave only these pixels of the target, also to the records that follow."""
+        area &= self.area
+        return replace(self, outer=area, area=area)
+
     def _with(self, shape: Shape, inner: Area) -> "Clipping":
         return Clipping(self.outer, inner & self.outer, shape, inner)
 

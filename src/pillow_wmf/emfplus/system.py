@@ -79,7 +79,7 @@ class Comment(Record):
 @register
 @dataclass(frozen=True)
 class MultiFormatStart(Record):
-    """The graphics versions of the sections that follow; GDI+ plays only one section.
+    """The graphics versions of the sections that follow, none of which GDI+ then plays.
 
     The specification reserves this record and the two related ones. GDI+
     reads them but never writes them.

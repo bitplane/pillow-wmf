@@ -46,7 +46,8 @@ Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
 [shapes](#shapes) and [`DrawDriverString`](#text) do so yet. These are
 omissions with a reason instead, if a shape or text is drawn with them:
 
-- any brush but a solid one, also that of a pen, and custom line caps;
+- any brush but a solid one, also that of a pen;
+- a [custom line cap](#line-caps) with a stroked path on a pen without a width;
 - text in another compositing mode or quality, and over translucent pixels;
 - a font that the collection cannot supply or replace.
 
@@ -71,6 +72,11 @@ at all. WMF files, which have no EMF+, play in both modes: see
   has another type, it uses the default object of the type, which an object
   record with the identifier 0xFF sets. Without one the record has no effect.
   An object that GDI+ refuses empties its slot.
+- `Comment` records draw nothing, whatever is in them.
+- Nothing plays after a `MultiFormatStart` with a whole list of versions but
+  the GDI records after a `GetDC`. GDI+ chooses a section by its version, but
+  then skips all records until that section begins, and with them the record
+  that begins it. Sections without a start have no effect.
 - Playback ends at an EMF+ record with wrong sizes, and at a malformed GDI
   record that GDI gets to see. What was drawn stays. Windows reports failure.
 
@@ -356,7 +362,7 @@ Each part has the `continued` flag and starts with the size of the whole.
 | `Comment` flags | Arbitrary, 0 to 3 | The number of padding bytes |
 | Last part of an object | Never has the continuation flag | Has it; the total size decides |
 | `StrokeFillPath` | Named, not defined | Pen, brush and effect indexes; the path is in the flags |
-| Multi-format records | Reserved | A list of versions starts them, and one section plays |
+| Multi-format records | Reserved | A list of versions starts them, and [none of the sections plays](#which-records-play) |
 | `SetTSGraphics` | 36 bytes and a palette object | A DWORD of flags first, and a 256-byte palette map |
 | `SetTSClip` | Uncompressed rectangles of 8 bytes; top relative to the previous top | 16 bytes; top relative to the previous bottom |
 | `PixelFormat64bppPARGB` | 0x001A400E | 0x001C400E; the published value is refused |
@@ -446,6 +452,11 @@ for the identity, or for a scale without a rotation, if it differs by less than
 0.0006. Shapes then leave out the parts of the transform that this neglects, and
 a container of this kind is left out altogether.
 
+`SetTSGraphics` sets the smoothing, compositing, text and pixel offset modes, and a
+matrix straight to pixels of the target in place of all steps. The next record
+that changes the world transform, the page or the pixel offset mode brings the
+others back. Its palette is for targets that have one.
+
 ### Containers
 
 `BeginContainerNoParams` keeps the coordinates of the page: one pixel of the
@@ -533,6 +544,12 @@ pixels before they are combined.
 and finds the pixels again, so fractions add up and no pixel is lost that was
 outside the target.
 
+`SetTSClip` limits the clip to rectangles in pixels of the target, whatever the
+transform, and so all clips after it, as if a container began. They must be in
+rows from top to bottom, and from left to right in a row, whose height is that
+of its first one. GDI+ leaves out a rectangle that is not in this order. A
+record without rectangles, or without the data of all, leaves no pixels.
+
 A container starts without a clip of its own, but nothing in it draws outside
 the clip that it began with. `ResetClip`, `UNION` and the others therefore reach
 no further than that. The outermost such limit is the rectangle of the picture.
@@ -600,7 +617,8 @@ for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
   255. GDI+ draws thin lines differently then.
 - Spans come in painting order. Except for `opaque` strokes they overlap only
   where GDI+ blends twice, as for the rectangles of one record.
-- A custom line cap at the end of an open figure raises `UnsupportedOperation`.
+- A custom line cap with a stroked path raises `UnsupportedOperation` at the end
+  of an open figure if the pen's width is zero.
 - Geometry is computed before `fill` or `stroke` returns, so they raise before
   anything is painted.
 
@@ -650,8 +668,6 @@ built in the pen's space, or in pixels where the width would be below one,
 which is then the width. `widening` describes the joins and caps. Some rules
 are unexpected:
 
-- An anchor is at least as large as that of a pen two pixels wide, or one pixel
-  if the file's resolution is more than 192 dpi.
 - A `MITER` join beyond the limit has its tip cut off. Only `MITER_CLIPPED`
   becomes a bevel.
 - Dash caps replace the pen's caps at the ends of dashes, except where the
@@ -679,6 +695,39 @@ are unexpected:
   a resolution. One-pixel pens are not affected.
 - Nothing is drawn if the bounds of a shape exceed 2^30 pixels, or if they are
   empty before the pen's width is added.
+
+### Line caps
+
+`linecaps.CapShape` is the form of the anchors and of custom caps: a filled and a
+stroked outline in units of the pen width, with the y axis along the line and
+its end at the origin. `anchors` puts them on a line, and cuts the line off
+where they begin. The cap and the line are one area, filled with the winding
+rule. A filled cap that turns against the line therefore leaves a hole where
+they overlap.
+
+- The line ends at the base inset, along the line from where it leaves a circle
+  around its end. The circle's radius is how far the cap's outline reaches down
+  the y axis. The cap points from that place to the end of the line, so on
+  curves it does not follow the last segment.
+- A filled cap is at least as large as that of a pen two pixels wide, or one
+  pixel if the file's resolution is more than 192 dpi. A stroked one has no
+  least size, but its lines are at least one pixel wide.
+- A cap with both outlines shows the stroked one. The line is cut off for the
+  filled one first, and then for the stroked one.
+- An `AdjustableArrowCap` is a triangle, whose base moves towards the tip by the
+  middle inset if it is filled. The line ends where the arrow is as wide. An
+  arrow that is not filled is two stroked lines.
+- The stroke has the cap's joins and caps, but the miter limit is always 10. The
+  pen's transform applies to it twice. Anchors as its caps are flat ones.
+- A hot spot moves a cap against its direction: by its coordinates times the
+  cap's size less one, and times the size again for a stroked cap or the least
+  size for a filled one. The base cap has no effect.
+- A pen whose transform mirrors turns its custom caps round each time that it
+  strokes a figure in sight, closed ones included, and does not turn them back.
+  Every other stroke can therefore have holes where the one before had none.
+- Whether anything is drawn depends on an estimate of how far a stroke reaches.
+  That of a stroked cap takes only the left and upper edges of its box, so a
+  line outside the clip can be missing with a cap that would reach into it.
 
 ### Anti-aliasing
 
@@ -766,7 +815,7 @@ translucent pixel also loses a little opacity each time.
 | --- | --- |
 | `single` | Single-precision arithmetic and `Matrix` |
 | `outline` | Figures, and the geometry of arcs, ellipses and splines |
-| `penstyle`, `dashes`, `anchors`, `widening` | From a pen and an outline to the outline of the stroke |
+| `penstyle`, `dashes`, `linecaps`, `anchors`, `widening` | From a pen and an outline to the outline of the stroke |
 | `scan` | Fixed-point polygons, and their spans |
 | `antialias` | The same polygons' coverage |
 | `pixel_outlines` | The path around the pixels of an inset pen |
@@ -881,6 +930,8 @@ and takes the root of the result. A translucent colour is therefore lighter or
 darker than elsewhere, also inside a glyph. The contrast that Windows has for GDI
 plays no part. The glyphs of one record blend once where they overlap.
 
+`SetTSGraphics` sets any contrast. Above 12, ClearType takes 12 and gray text 4.
+
 A font has no bitmaps once the box around all its glyphs is larger than 800
 pixels, 200 with gray smoothing, or 100 in height with ClearType. Its glyphs are
 then filled as one path. Only the hints 3 and 4 anti-alias that, with 8 by 4
@@ -990,7 +1041,11 @@ clips and regions to
 modes, qualities and opacity to
 [`emfplus_compositing_fixtures.py`](../scripts/emfplus_compositing_fixtures.py),
 unsmoothed text in the controlled font to
-[`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py), and
+[`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py),
+custom line caps to
+[`emfplus_cap_fixtures.py`](../scripts/emfplus_cap_fixtures.py),
+records that only other programs than GDI+ could write to
+[`emfplus_record_fixtures.py`](../scripts/emfplus_record_fixtures.py), and
 GDI records that GDI+ plays to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
 `python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
@@ -1024,6 +1079,7 @@ recorded for GDI in dual files.
 `test_emfplus_shapes.py` and `test_emfplus_antialias.py` test the rules of shapes
 one at a time, the latter also by counting the samples one by one. The
 `emfplus-shapes-` and `emfplus-antialias-` fixtures compare them with Windows.
+`test_emfplus_caps.py` and the `emfplus-custom-` fixtures are for custom line caps.
 `test_emfplus_coordinates.py` and the `emfplus-coordinates-` fixtures do this for
 transforms and states. Its first test has corners that GDI+ itself calculated
 for the GDI half of a dual file.

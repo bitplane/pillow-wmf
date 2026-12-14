@@ -91,7 +91,7 @@ class TextMode:
         return Smoothing.NONE
 
     def with_contrast(self, contrast: int) -> "TextMode":
-        """GDI+ refuses a contrast above 12, and keeps the one before."""
+        """``SetTextContrast`` refuses a contrast above 12, and keeps the one before."""
         return replace(self, contrast=contrast) if contrast <= HIGHEST_CONTRAST else self
 
     @property
@@ -445,7 +445,7 @@ def _layers(merged: tuple[int, int, Image.Image], smoothing: Smoothing, color: i
                     continue
                 runs.append((y, left + at // 3, left + match.end() // 3, match[1].translate(samples)))
                 at = match.end()
-        return [Layer(runs, color, contrast=contrast)]
+        return [Layer(runs, color, contrast=min(contrast, HIGHEST_CONTRAST))]
     levels: dict[int, list[tuple[int, int, int]]] = {}
     for y, row in enumerate(rows, top):
         for match in _RUNS.finditer(row):
@@ -454,6 +454,8 @@ def _layers(merged: tuple[int, int, Image.Image], smoothing: Smoothing, color: i
                 levels.setdefault(level, []).append((y, left + match.start(), left + match.end()))
     if smoothing is Smoothing.NONE:
         return [Layer(runs, color) for runs in levels.values()]
+    if contrast > HIGHEST_CONTRAST:
+        contrast = DEFAULT_CONTRAST  # Only SetTSGraphics can set one.
     alpha = color >> 24
     return [
         Layer(runs, divide_255(contrast_alpha(level, LEVELS, contrast) * alpha) << 24 | color & 0xFFFFFF)

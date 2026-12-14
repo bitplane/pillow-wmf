@@ -22,11 +22,14 @@ from pillow_wmf.emfplus.constants import (
     UnitType,
 )
 from pillow_wmf.emfplus.drawing import DrawLines, FillEllipse, FillRects
+from pillow_wmf.emfplus.encodings import ClipRects
 from pillow_wmf.emfplus.graphics import UNTOUCHED
 from pillow_wmf.emfplus.paths import CustomLineCap, Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.placement import emf_plus_transform
-from pillow_wmf.emfplus.system import Header, MultiFormatStart, Object
+from pillow_wmf.emfplus.records import UnknownRecord
+from pillow_wmf.emfplus.system import Comment as PrivateComment
+from pillow_wmf.emfplus.system import Header, MultiFormatStart, Object, SetTSClip, SetTSGraphics
 from pillow_wmf.emfplus.validation import DEFAULT_OBJECT, NO_OBJECT
 from pillow_wmf.mapping import ReferenceDevice
 
@@ -298,36 +301,95 @@ def test_drawing_that_is_not_supported_is_always_reported():
     writer.define(2, Pen(1.0, hatch))
     writer.define(3, Path.create([(0, 0), (9, 0), (9, 9)], (0, 1, 1)))
     cap = CustomLineCap(0, 0.0, line_path=Path.create([(0, 0), (1, 1)], (0, 1)))
-    writer.define(4, Pen(2.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
+    writer.define(4, Pen(0.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
     line = Points.floats([(0, 0), (9, 9)])
     writer.add(
         FillEllipse(1, (0, 0, 4, 4)),
         DrawLines(line, pen=2),
         DrawLines(line, pen=4),
         fixed.StrokeFillPath(4, 1, NO_OBJECT, path=3),
-        MultiFormatStart((0xDBC01002,)),
     )
     image, omissions = drawn(finish(writer))
     assert [tuple(item.reason.removeprefix("EMF+ ").split(": ")) for item in omissions] == [
         ("FILLELLIPSE", "only solid brushes are supported yet"),
         ("DRAWLINES", "only solid brushes are supported yet"),
-        ("DRAWLINES", "Custom line caps are not yet supported"),
+        ("DRAWLINES", "Stroked caps of lines without a width are not yet supported"),
         ("STROKEFILLPATH", "only solid brushes are supported yet"),
-        ("MULTIFORMATSTART", "not yet supported"),
     ]
     assert set(image.get_flattened_data()) == {WHITE}
 
 
 def test_a_record_is_drawn_whole_or_not_at_all():
-    """The fill alone would be possible here, but not the custom cap of the stroke."""
+    """The fill alone would be possible here, but not the cap of the stroke."""
     writer = Writer()
     writer.define(0, SolidBrush(0xFFFF0000))
     writer.define(1, Path.create([(0, 0), (9, 0), (9, 9)], (0, 1, 1)))
     cap = CustomLineCap(0, 0.0, line_path=Path.create([(0, 0), (1, 1)], (0, 1)))
-    writer.define(2, Pen(2.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
+    writer.define(2, Pen(0.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
     writer.add(fixed.StrokeFillPath(2, 0, NO_OBJECT, path=1))
     image, omissions = drawn(finish(writer))
     assert len(omissions) == 1 and set(image.get_flattened_data()) == {WHITE}
+
+
+def test_comments_draw_nothing():
+    writer = Writer()
+    writer.add(fill((0, 0, 4, 4)), PrivateComment.create(fill((8, 8, 4, 4)).to_bytes()), fill((4, 0, 4, 4)))
+    image, omissions = drawn(finish(writer))
+    assert not omissions and box(image, RED) == (0, 0, 8, 4)
+
+
+@pytest.mark.parametrize("versions", [(0xDBC01002,), (0xDBC01003, 0xDBC01002), (7, 8)])
+def test_a_choice_of_formats_ends_all_but_what_gdi_draws(versions):
+    """GDI+ also skips the record that begins the section it has chosen."""
+    writer = Writer()
+    writer.add(fixed.MultiFormatSection(), fixed.MultiFormatEnd(), fill((0, 0, 4, 4)), MultiFormatStart(versions))
+    for _ in range(3):
+        writer.add(fixed.MultiFormatSection(), fill((4, 0, 4, 4)))
+    writer.add(fixed.MultiFormatEnd(), fill((8, 0, 4, 4)))
+    writer.get_dc(*square(0, 8))
+    writer.add(fill((12, 0, 4, 4)))
+    writer.gdi(*square(8, 8))
+    image, omissions = drawn(finish(writer))
+    assert not omissions
+    assert box(image, RED) == (0, 0, 4, 4) and box(image, BLUE) == (0, 8, 4, 12)
+
+
+def test_a_terminal_clip_holds_for_the_clips_after_it():
+    writer = Writer()
+    writer.add(fixed.Save(0), fixed.TranslateWorldTransform(5, 5))
+    writer.add(SetTSClip(ClipRects.integers([(2, 2, 10, 6)])), fill((-9, -9, 40, 40)))
+    writer.add(fixed.ResetClip(), fixed.ResetWorldTransform(), fill((0, 0, 16, 16)))
+    writer.add(fixed.SetClipRect((8, 0, 8, 8), combine=0), fill((0, 0, 16, 16), color=GREEN))
+    writer.add(fixed.Restore(0), fill((0, 12, 4, 4), color=BLUE))
+    image, omissions = drawn(finish(writer))
+    assert not omissions
+    assert box(image, RED) == (2, 2, 8, 6) and box(image, GREEN) == (8, 2, 10, 6) and box(image, BLUE) == (0, 12, 4, 16)
+
+
+@pytest.mark.parametrize(
+    "record",
+    [SetTSClip(ClipRects.integers(())), UnknownRecord(0x403A, 2, bytes(16)), UnknownRecord(0x403A, 0x8001, b"\x80")],
+)
+def test_a_terminal_clip_without_its_rectangles_leaves_nothing(record):
+    writer = Writer()
+    writer.add(record, fill((0, 0, 9, 9)), fixed.ResetClip(), fill((0, 0, 9, 9)))
+    image, omissions = drawn(finish(writer))
+    assert not omissions and set(image.get_flattened_data()) == {WHITE}
+
+
+def test_a_terminal_matrix_holds_until_the_coordinates_change():
+    def graphics(matrix, offset=0):
+        return SetTSGraphics(0, 0, 0, 0, (0, 0), 0, 0, offset, matrix, palette=bytes(256))
+
+    writer = Writer()
+    writer.add(fixed.TranslateWorldTransform(0, 8), graphics((2, 0, 0, 2, 2, 2), offset=3))
+    # The same mode is no change.
+    writer.add(fixed.SetPixelOffsetMode(mode=3), fill((0, 0, 2, 2)))
+    writer.add(fixed.SetPixelOffsetMode(mode=0), fill((0, 0, 2, 2), color=GREEN))
+    writer.add(graphics((1, 0, 0, 1, 12, 0)), fixed.TranslateWorldTransform(4, 0), fill((0, 0, 2, 2), color=BLUE))
+    image, omissions = drawn(finish(writer))
+    assert not omissions
+    assert box(image, RED) == (2, 2, 6, 6) and box(image, GREEN) == (0, 8, 2, 10) and box(image, BLUE) == (4, 8, 6, 10)
 
 
 def test_shapes_use_objects_by_slot_and_type():
@@ -445,8 +507,9 @@ def test_render_and_pillow_select_and_report_the_mode():
 
 def test_render_refuses_a_partial_picture():
     writer = Writer(dual=True)
-    writer.add(MultiFormatStart((0xDBC01002,)))
-    with pytest.raises(UnsupportedOperation, match="MULTIFORMATSTART"):
+    writer.define(1, HatchBrush(0, 0xFF000000, 0xFFFFFFFF))
+    writer.add(FillEllipse(1, (0, 0, 4, 4)))
+    with pytest.raises(UnsupportedOperation, match="FILLELLIPSE"):
         render(finish(writer).to_bytes(), (16, 16), playback="gdi+")
 
 
