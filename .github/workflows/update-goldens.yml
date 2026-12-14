@@ -103,6 +103,7 @@ on:
           - raster-reading
           - clip-box
           - arabic
+          - bidi
   push:
     branches: [master]
     paths:
