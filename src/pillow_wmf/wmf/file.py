@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from functools import reduce
 from operator import xor
 
-from .binary import FormatError, Limits, Reader, pack
+from .binary import FormatError, Limits, Reader, ResourceLimitError, pack
 from .constants import RecordType
 from .fixed import Eof
 from .records import Record, UnknownRecord, decode_record
@@ -184,8 +184,8 @@ class Metafile:
             payload = reader.take(size * 2 - 6)
             try:
                 record = decode_record(function, payload, limits)
-            except FormatError as error:
-                raise FormatError(f"Record at byte {offset}: {error}") from error
+            except ResourceLimitError as error:
+                raise ResourceLimitError(f"Record at byte {offset}: {error}") from error
             records.append(record)
             if isinstance(record, Eof):
                 return cls(header, tuple(records), placeable, reader.rest())

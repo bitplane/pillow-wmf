@@ -1,19 +1,34 @@
 """Record envelopes and the explicit typed-record registry.
 
-Unknown records stay opaque. Known records retain their original function word
-and any uninterpreted trailing bytes independently of their decoded fields.
+Records without native effect stay opaque. Others retain their original function
+word and any uninterpreted trailing bytes independently of their decoded fields.
 """
 
 from dataclasses import dataclass
 from typing import ClassVar
 
 from .._values import freeze_fields
-from .binary import FormatError, Limits, Reader, pack
+from .binary import FormatError, Limits, Reader, ResourceLimitError, pack
 from .constants import RecordType
 
 RECORD_CLASSES: dict[RecordType, type["Record"]] = {}
 RECORD_TYPES_BY_LOW_BYTE = {int(kind) & 0xFF: kind for kind in RecordType}
 EXACT_FUNCTIONS = frozenset({RecordType.EOF, RecordType.POLYGON, RecordType.POLYLINE})
+# Native playback selects these only by their documented word; any other word
+# with the same low byte plays as the paired record.
+INEXACT_KINDS = {
+    RecordType.BITBLT: RecordType.STRETCHBLT,
+    RecordType.DIBBITBLT: RecordType.DIBSTRETCHBLT,
+    RecordType.SETPALENTRIES: RecordType.ANIMATEPALETTE,
+}
+
+
+def dispatched_kind(function: int) -> RecordType | None:
+    """The record type native playback plays for a function word, or None."""
+    kind = RECORD_TYPES_BY_LOW_BYTE.get(function & 0xFF)
+    if kind is None or function == kind:
+        return kind
+    return None if kind in EXACT_FUNCTIONS else INEXACT_KINDS.get(kind, kind)
 
 
 def register(cls):
@@ -37,7 +52,7 @@ class Record:
 
     def function(self, canonical: bool = False) -> int:
         if not canonical and self.wire_function is not None:
-            if self.wire_function & 0xFF != self.kind & 0xFF:
+            if dispatched_kind(self.wire_function) != self.kind:
                 raise ValueError("Function word does not match the record type")
             return self.wire_function
         return int(self.kind)
@@ -64,6 +79,8 @@ class FixedRecord(Record):
 
 @dataclass(frozen=True)
 class UnknownRecord:
+    """A record without native effect: an unknown function or a payload playback refuses."""
+
     function: int
     data: bytes
 
@@ -77,14 +94,17 @@ class UnknownRecord:
 
 
 def decode_record(function: int, payload: bytes, limits: Limits) -> Record | UnknownRecord:
-    # Most function high bytes are advisory. Bitmap variants inspect the actual
-    # word and record size themselves. Native playback ends only at the full word
-    # 0x0000, and draws polygons and polylines only for their exact words.
-    kind = RECORD_TYPES_BY_LOW_BYTE.get(function & 0xFF)
-    if kind is None or (kind in EXACT_FUNCTIONS and function != kind):
+    """Decode a payload as native playback reads it.
+
+    Playback skips a record whose counts or fixed fields do not fit its size,
+    so such a record stays opaque rather than failing the file.
+    """
+    kind = dispatched_kind(function)
+    if kind is None:
         return UnknownRecord(function, payload)
-    cls = RECORD_CLASSES[kind]
     try:
-        return cls.read(Reader(payload), function, limits)
-    except FormatError as error:
-        raise FormatError(f"{kind.name}: {error}") from error
+        return RECORD_CLASSES[kind].read(Reader(payload), function, limits)
+    except ResourceLimitError as error:
+        raise ResourceLimitError(f"{kind.name}: {error}") from error
+    except FormatError:
+        return UnknownRecord(function, payload)

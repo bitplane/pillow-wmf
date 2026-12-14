@@ -3,6 +3,8 @@
 import heapq
 from dataclasses import replace
 
+from ..constants import ETO_PDY
+from ..execution import REFERENCES
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
 from ..playback import Omission as Omission
 from ..playback import Omissions, PlaybackError, SaveLevels
@@ -59,33 +61,35 @@ def play(
                 continue
         elif name == "save_dc":
             levels.save()
-        if name in {"select_object", "delete_object"} and record.object_index >= len(slots):
+        if any(
+            not 0 <= getattr(record, field) < len(slots) and not (name == "select_clip_region" and record.region == 0)
+            for _, field in binding.references
+        ):
             continue  # A failed native object lookup leaves the DC unchanged.
         if name in {"fill_region", "frame_region", "invert_region", "paint_region"} and any(
-            not 0 <= (value := getattr(record, field)) < len(slots) or slots[value] is empty
-            for _, field in binding.references
+            slots[getattr(record, field)] is empty for _, field in binding.references
         ):
             continue  # Native region painting fails locally on null handles.
         references = dict(binding.references)
         arguments = {}
-        missing = False
+        missing = wrong_kind = False
         for parameter in binding.parameters:
             value = getattr(record, references.get(parameter, parameter))
             if parameter in references:
                 if name == "select_clip_region" and value == 0:
                     arguments[parameter] = None
                     continue
-                if value >= len(slots) or value < 0:
-                    raise PlaybackError(f"Record {index}: invalid object index {value}")
                 if slots[value] is empty:
-                    if name not in {"select_clip_region", "select_object", "select_palette", "delete_object"}:
-                        raise PlaybackError(f"Record {index}: invalid object index {value}")
                     arguments[parameter] = None
                     continue
                 if slots[value] is unavailable:
                     missing = True
                 value = slots[value]
+                if isinstance(value, Handle) and value.kind not in REFERENCES[name][parameter]:
+                    wrong_kind = True
             arguments[parameter] = value
+        if wrong_kind:
+            continue  # GDI rejects another object's handle without changing the DC.
 
         for parameter in binding.signed_words:
             value = arguments[parameter]
@@ -96,6 +100,16 @@ def play(
             # it does not preserve the direct GDI font API's UTF-8 request.
             # Our explicit ANSI environments are all legacy code pages.
             arguments["font"] = replace(arguments["font"], charset=1)
+
+        if name == "ext_text_out" and arguments["text"]:
+            # Playback uses exactly one advance (or pair) per byte, or none at all.
+            count = len(arguments["text"]) * (2 if arguments["options"] & ETO_PDY else 1)
+            advances = arguments["advances"]
+            arguments["advances"] = advances[:count] if len(advances) >= count else ()
+
+        if name == "create_brush" and arguments["style"] > 2:
+            # WMF playback turns bitmap and unknown brush styles into solid black.
+            arguments |= {"style": 0, "color": 0}
 
         if name == "restore_dc":
             arguments["saved_dc"] = levels.backend_level(native_saved, level)

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
+from .binary import Limits, Reader, pack
 from .constants import RecordType
 from .records import FixedRecord, register
 
@@ -635,7 +636,16 @@ class SetLayout(FixedRecord):
         "reserved",
     )
     layout: int
-    reserved: int
+    reserved: int | None = 0  # None when absent: playback needs only the layout.
+
+    def payload(self) -> bytes:
+        return super().payload() if self.reserved is not None else pack("H", self.layout)
+
+    @classmethod
+    def read(cls, reader: Reader, function: int, limits: Limits):
+        if reader.remaining == 2:
+            return cls(reader.unpack("H")[0], None, wire_function=function)
+        return super().read(reader, function, limits)
 
 
 @register

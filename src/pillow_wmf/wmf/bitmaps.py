@@ -6,7 +6,7 @@ from typing import ClassVar
 from .binary import FormatError, Limits, Reader, pack
 from .constants import RecordType
 from .objects import BitmapData
-from .records import Record, register
+from .records import Record, dispatched_kind, register
 
 
 @dataclass(frozen=True)
@@ -52,7 +52,11 @@ class Blit(Record):
             if self.source is None:
                 if words > 0xFF:
                     raise ValueError("Source-less blit payload is too long for its function word")
-                return words << 8 | function & 0xFF
+                function = words << 8 | int(self.kind) & 0xFF
+                if dispatched_kind(function) != self.kind:
+                    raise ValueError(
+                        "Source-less blit cannot carry trailing words: its function word would change type"
+                    )
             return function
         if (function >> 8 == words) != (self.source is None):
             raise ValueError("Function word does not match the blit's source presence")
@@ -210,6 +214,8 @@ class StretchDib(Record):
 
     @classmethod
     def read(cls, reader: Reader, function: int, limits: Limits):
+        if reader.remaining < 30:  # Playback's minimum, beyond the 22 fixed bytes.
+            raise FormatError("Truncated StretchDIB record")
         rop, usage, src_height, src_width, src_y, src_x, height, width, y, x = reader.unpack("IH8h")
         return cls(
             x,

@@ -881,11 +881,13 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _prepare_create_brush(self, a):
         if a["style"] not in (BS_SOLID, BS_NULL, BS_HATCHED) or (
-            a["style"] == BS_HATCHED and a["hatch"] not in range(6)
+            a["style"] == BS_HATCHED and a["hatch"] not in range(12)
         ):
             # Bitmap brushes need a bitmap handle a LOGBRUSH cannot carry here,
-            # and other hatches do not exist: creation fails.
+            # and GDI has twelve hatches: creation fails.
             return None
+        if a["style"] == BS_HATCHED and a["hatch"] in (6, 7):
+            return Brush(logical_color(a["color"]))  # GDI's internal solid and dithered hatches.
         return Brush(logical_color(a["color"]), a["style"], a["hatch"])
 
     _apply_create_brush = _store_object
@@ -1704,6 +1706,13 @@ class RasterContext(ExecutionContext[DrawingState]):
             )
         self._state.clip = self._state.clip.offset(dx, dy)
 
+    def _region_brush(self, handle):
+        """The brush a region fill uses: a pen fills with its own colour or brush."""
+        brush = self._objects[handle]
+        if isinstance(brush, Pen):
+            return brush.brush or Brush(brush.color, BS_NULL if brush.style == PS_NULL else BS_SOLID)
+        return brush
+
     def _apply_fill_region(self, call, prepared, result):
         name = call.name
         a = call.kwargs
@@ -1716,7 +1725,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             mask = self._polygon_mask(contours)
             if name == "frame_region":
                 mask = self._rotated_frame(contours, mask, abs(a["width"]), abs(a["height"]))
-            brush = self._objects[a["brush"]] if "brush" in a else self._state.brush
+            brush = self._region_brush(a["brush"]) if "brush" in a else self._state.brush
             for left, top, right, bottom in mask.rectangles():
                 if name == "invert_region":
                     for y in range(max(0, top), min(self.surface.height, bottom)):
@@ -1736,7 +1745,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                 )
             else:
                 region = region.transformed(self._region_point)
-            brush = self._objects[a["brush"]] if "brush" in a else self._state.brush
+            brush = self._region_brush(a["brush"]) if "brush" in a else self._state.brush
             for left, top, right, bottom in region.rectangles():
                 if name == "invert_region":
                     for y in range(max(0, top), min(self.surface.height, bottom)):
@@ -2049,6 +2058,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 rectangle = rectangle[0] + 1, rectangle[1], rectangle[2] + 1, rectangle[3]
         if not args["text"]:
             return TextLayout(), rectangle
+        if options & ETO_PDY and not args.get("advances"):
+            return TextLayout(), None  # GDI fails paired output without its advances.
         request = self._current_font()
         face = self.fonts.resolve(request)
         # Quarter turns of a raster run, zero for a reflected compatible page;

@@ -5,37 +5,48 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace, Metafile, PlaybackError, RasterContext, play
+from pillow_wmf import FontCollection, FontFace, Metafile, RasterContext, play
 from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.wmf import fixed, variable
 from pillow_wmf.wmf.objects import Font
 
+FONT = Font(height=-24, quality=3, face_name=b"Pillow WMF Test".ljust(32, b"\0"))
+
+
+def play_records(*records):
+    fonts = FontCollection([FontFace.from_path(Path(__file__).parents[1] / "fonts/layout.ttf")])
+    dc = RasterContext(64, 32, fonts=fonts)
+    metafile = Metafile.build([*records, fixed.SetPixel(255, 31, 63)])
+    assert play(Metafile.from_bytes(metafile.to_bytes()), dc, strict=True) == ()
+    assert dc.image.getpixel((63, 31)) == (255, 0, 0)
+    return dc
+
 
 @pytest.mark.parametrize(
-    "records,reason",
-    [
-        ([fixed.CreatePenIndirect(0, 3, 0, 0), fixed.InvertRegion(0)], "Wrong object type"),
-        (
-            [
-                variable.CreateFontIndirect(Font(height=-24, quality=3, face_name=b"Pillow WMF Test".ljust(32, b"\0"))),
-                fixed.SelectObject(0),
-                variable.ExtTextOut(0, 0, b"ABA", advances=(10,)),
-            ],
-            "advance count",
-        ),
-    ],
+    "record",
+    [fixed.InvertRegion(0), fixed.SelectClipRegion(0x10), fixed.SelectPalette(0), fixed.FillRegion(0, 0)],
 )
-def test_rejected_record_does_not_abort_tolerant_playback(records, reason):
-    fonts = FontCollection([FontFace.from_path(Path(__file__).parents[1] / "fonts/layout.ttf")])
-    metafile = Metafile.from_bytes(Metafile.build([*records, fixed.SetPixel(255, 2, 3)]).to_bytes())
-    dc = RasterContext(16, 16, fonts=fonts)
-    omissions = play(metafile, dc)
-    assert len(omissions) == 1
-    assert reason in omissions[0].reason
-    assert dc.image.getpixel((3, 2)) == (255, 0, 0)
-    assert len(dc.calls) == len(records)
-    with pytest.raises(PlaybackError, match=reason):
-        play(metafile, RasterContext(16, 16, fonts=fonts), strict=True)
+def test_references_to_the_wrong_object_have_no_effect(record):
+    dc = play_records(fixed.CreatePenIndirect(0, 3, 0, 0), record)
+    assert [call.name for call in dc.calls] == ["create_pen", "set_pixel"]
+
+
+@pytest.mark.parametrize(
+    ("options", "advances", "used"),
+    [(0, (10,), ()), (0, (10, 9, 8, 7), (10, 9, 8)), (0x2000, (10, 0, 9, 0, 8), ())],
+)
+def test_text_uses_exactly_one_advance_per_byte_or_none(options, advances, used):
+    text = variable.ExtTextOut(0, 0, b"ABA", options, advances=advances)
+    dc = play_records(variable.CreateFontIndirect(FONT), fixed.SelectObject(0), text)
+    assert dc.calls[-2].kwargs["advances"] == used
+    drew = any(pixel != (255, 255, 255) for pixel in dc.image.crop((0, 0, 60, 30)).get_flattened_data())
+    assert drew == (options == 0)  # Paired output fails without its advances.
+
+
+def test_unusable_brush_styles_play_as_solid_black():
+    dc = play_records(fixed.CreateBrushIndirect(3, 255, 0), fixed.SelectObject(0), fixed.Rectangle(20, 20, 2, 2))
+    assert dc.calls[0].kwargs == {"style": 0, "color": 0, "hatch": 0}
+    assert dc.image.getpixel((10, 10)) == (0, 0, 0)
 
 
 def test_prepare_rejection_leaves_context_usable(monkeypatch):

@@ -25,6 +25,15 @@ def test_record_boundary_references_are_reproducible(load_script):
         assert source.read_bytes() == programs[source.stem].to_bytes()
 
 
+def test_malformed_record_references_are_reproducible(load_script):
+    programs = dict(load_script("malformed_record_cases.py")["cases"]())
+    root = Path(__file__).parents[1] / "compatibility/wmf/malformed-records"
+    assert {path.stem for path in root.glob("*.wmf")} == set(programs)
+    for source in root.glob("*.wmf"):
+        data = source.read_bytes()
+        assert data == programs[source.stem].to_bytes() == Metafile.from_bytes(data).to_bytes()
+
+
 @pytest.mark.parametrize("mode", (0, 65535))
 def test_nontransparent_background_values_remain_opaque_and_saved(mode):
     dc = RasterContext(16, 16)

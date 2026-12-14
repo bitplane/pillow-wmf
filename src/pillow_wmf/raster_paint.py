@@ -791,7 +791,12 @@ class RasterPainter:
                     self.state.background_color if color == (255, 255, 255) else self.state.text_color
                 )
             return color
-        # The six GDI hatches tile in device space. These phase offsets are
+        if brush.hatch >= 8:
+            # GDI's internal hatches 8 to 11 are solid in the current text or background colour.
+            return self.state.palette.colorref(
+                self.state.text_color if brush.hatch < 10 else self.state.background_color
+            )
+        # The six public hatches tile in device space. These phase offsets are
         # shared by all shapes, mapping modes and brush selections.
         horizontal = y % 8 == 3
         vertical = x % 8 == 4
