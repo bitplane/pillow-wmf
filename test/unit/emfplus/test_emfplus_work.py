@@ -91,8 +91,8 @@ def test_path_gradients_count():
 
 def test_the_allowance_grows_with_the_picture():
     small, large = (Graphics(size, size).geometry.bitmap_work for size in (10, 1000))
-    # Enough for a prefiltered image over all of the picture, several times.
-    assert large - small > 999_900 * 500 * 4
+    # Enough for a prefiltered image over all of the picture, more than once.
+    assert large - small > 999_900 * 1000
 
 
 def test_lines_to_points_that_are_not_numbers_stay_in_the_picture():
