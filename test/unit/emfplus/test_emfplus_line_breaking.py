@@ -10,6 +10,7 @@ from pillow_wmf.emfplus.line_breaking import (
     HEBREW,
     HIDDEN,
     LATIN,
+    NUMBER,
     SIMPLE,
     SUPPORTED,
     Paragraphs,
@@ -216,6 +217,14 @@ def test_runs():
 )
 def test_runs_of_marks(text, expected):
     assert list(runs(text)) == expected
+
+
+def test_runs_of_numbers():
+    """Signs belong to a number, and separators only between digits."""
+    text = "a -1,2.5% (3) -(-4"
+    assert list(runs(text)) == [(0, len(text), LATIN)]
+    expected = [(0, 2, LATIN), (2, 9, NUMBER), (9, 11, LATIN), (11, 12, NUMBER), (12, 17, LATIN), (17, 18, NUMBER)]
+    assert list(runs(text, numbers=True)) == expected
 
 
 def test_runs_of_directions():

@@ -55,7 +55,7 @@ DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u20
 # Each of them, or several of the same, is shaped and placed by itself.
 SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE) + "|[\u200c\u200d]")
 BLANKS = " " + WIDE
-LATIN, HEBREW, ARABIC, CONTROL, BRACKETS = 1, 6, 7, 44, 65
+LATIN, HEBREW, ARABIC, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 44, 65, 66
 SCRIPTS = {
     script: re.compile(f"[{characters}]")
     for script, characters in {
@@ -94,6 +94,15 @@ PAIRED = re.compile(
     "\u226e-\u228c\u228f-\u2292\u2298\u22a2\u22a3\u22a6-\u22b8\u22be\u22bf\u22c9-\u22cd\u22d0\u22d1\u22d6-\u22ed\u22f0\u22f1"
     "\u2308-\u230b\u2320\u2321\u2329\u232a]+"
 )
+# Digits with signs beside them, and separators between two of them. They are runs of their own where the format
+# asks for the digits of another script.
+_DIGITS = "0-9\u00b2\u00b3\u00b9\u06f0-\u06f9\u2070\u2074-\u2079\u2080-\u2089\u2460-\u249b\u24ea\uff10-\uff19"
+_SIGNS = (
+    "#-%+\\-\u00a2-\u00a5\u00b0\u00b1\u066a\u2030-\u2034\u207a\u207b\u208a\u208b\u20a0-\u20b1\u212e\u2212\u2213\ufb29"
+)
+_SIGN = re.compile(f"[{_SIGNS}]")
+_SEPARATORS = ",.:\u00a0\u060c"
+NUMBERS = re.compile(f"[{_SIGNS}]*[{_DIGITS}](?:[{_DIGITS}{_SIGNS}]|[{_SEPARATORS}](?=[{_DIGITS}]))*")
 ANY, OPENING, ORDINARY, BLANK = 0, 1, 11, 21  # ``ANY`` is the class of everything where lines can end at any character.
 CLASSES = {
     number: re.compile(f"[{characters}]")
@@ -170,14 +179,20 @@ def line_class(character: str) -> int:
     return next((number for number, characters in CLASSES.items() if characters.match(character)), ORDINARY)
 
 
-def runs(text: str, levels: Sequence[int] | None = None) -> Iterator[tuple[int, int, int]]:
-    """The runs of one script and level: start, end and script. Tabs and line ends are runs of their own."""
-    if levels is None:
-        yield from _scripts(text)
-        return
-    edges = {at for at in range(1, len(text)) if levels[at] != levels[at - 1]}
-    paired = {at for found in PAIRED.finditer(text) for at in range(*found.span()) if levels[at] & 1}
-    edges |= {edge for at in paired for edge in (at, at + 1) if not (edge in paired and edge - 1 in paired)}
+def runs(text: str, levels: Sequence[int] | None = None, *, numbers: bool = False) -> Iterator[tuple[int, int, int]]:
+    """The runs of one script and level: start, end and script. Tabs and line ends are runs of their own.
+
+    With ``numbers`` they are, too.
+    """
+    edges, own = set(), {}
+    if levels is not None:
+        edges = {at for at in range(1, len(text)) if levels[at] != levels[at - 1]}
+        for found in PAIRED.finditer(text):
+            own.update((at, BRACKETS) for at in range(*found.span()) if levels[at] & 1)
+    for start, end in _numbers(text) if numbers else ():
+        own.update((at, NUMBER) for at in range(start, end))
+        edges.update((start, end))
+    edges |= {at + step for at in own for step in (0, 1) if own.get(at + step) != own.get(at + step - 1)}
     edges = sorted(edges | {len(text)})
     number = 0
     for start, end, current in _scripts(text):
@@ -185,8 +200,20 @@ def runs(text: str, levels: Sequence[int] | None = None) -> Iterator[tuple[int, 
             while edges[number] <= start:
                 number += 1
             edge = min(end, edges[number])
-            yield start, edge, BRACKETS if start in paired else current
+            yield start, edge, own.get(start, current)
             start = edge
+
+
+def _numbers(text: str) -> Iterator[tuple[int, int]]:
+    """Where numbers begin and end with the signs beside them."""
+    last = -1
+    for found in NUMBERS.finditer(text):
+        start, end = found.span()
+        if start and _SIGN.match(text, start):
+            # GDI+ loses one sign after a bracket, or after a separator that has ended a number.
+            start += bool(PAIRED.match(text[start - 1]) or (last == start - 1 and text[last] in _SEPARATORS))
+        yield start, end
+        last = end
 
 
 def _scripts(text: str) -> Iterator[tuple[int, int, int]]:

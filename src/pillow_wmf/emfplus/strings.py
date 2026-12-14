@@ -50,6 +50,7 @@ from .line_breaking import (
     CONTROL,
     HIDDEN,
     LATIN,
+    NUMBER,
     RIGHT_TO_LEFT,
     SIMPLE,
     SPECIAL,
@@ -79,6 +80,8 @@ STRING_WORK, CHARACTER_WORK, PLACED_WORK = 30_000, 400, 1500
 OTHER_DIGITS = frozenset(
     (0x01, 0x1E, 0x20, 0x29, 0x39, *range(0x45, 0x52), 0x54, *range(0x57, 0x5A), *range(0x5F, 0x64))
 )
+
+ARABIC_DIGITS = frozenset((0x01, 0x20, 0x5F, 0x60, 0x63))
 
 
 def _rounded(value: float) -> int:
@@ -666,21 +669,28 @@ class _Block(_Layout):
             text = text.replace("\r\n", "\n")
         self.seams = seams
         self.hotkeys: list[int] = []
+        self.hotkey_prefix = format.hotkey_prefix
         if format.hotkey_prefix:
             text = self._hide(text, format.hotkey_prefix)
         plain = text.replace(HIDDEN, " ").replace("\t", " ").replace("\n", " ")
         if SUPPORTED.fullmatch(plain) is None or (self.face.codepages & EAST_ASIA and not plain.isascii()):
             raise UnsupportedOperation("these characters are not yet supported in several lines of text")
         charge_painting(len(text))
+        self.tracking, self.shaping = format.tracking, shaping
+        # What an ellipsis has taken the place of: where it begins and ends.
+        self.hidden: dict[int, int] = {}
+        self._analyse(text)
+
+    def _analyse(self, text: str) -> None:
         self.characters = text
         found = levels(text, right_to_left=self.backward) if self.backward or RIGHT_TO_LEFT.search(text) else None
         shown = text
         if found and not self.face.symbol:
             shown = "".join(MIRRORS.get(c, c) if level & 1 else c for c, level in zip(text, found, strict=True))
-        self.runs = [_Run(*run, found[run[0]] if found else 0) for run in runs(text, found)]
+        numbers = _substitutes_digits(self.format, text)
+        self.runs = [_Run(*run, found[run[0]] if found else 0) for run in runs(text, found, numbers=numbers)]
         self.starts, self.known = [run.start for run in self.runs], {}
-        self._shape(shown, shaping)
-        self.tracking = format.tracking
+        self._shape(shown, self.shaping)
         self.widths, kerned = self._character_widths(), bool(self.kerned)
         self.paragraphs = Paragraphs(
             text,
@@ -719,8 +729,10 @@ class _Block(_Layout):
                     self.glyphs.append(glyph)
                 continue
             shown = [at for at in places if text[at] != HIDDEN]
-            visible = "".join(characters[at] for at in shown)
-            shaped = shaping.shape(self.face, visible, run.script, self.cmap, backward=bool(run.level & 1))
+            visible, script = "".join(characters[at] for at in shown), run.script
+            if script == NUMBER and self.format.digit_language & 0x3FF in ARABIC_DIGITS:
+                script = ARABIC
+            shaped = shaping.shape(self.face, visible, script, self.cmap, backward=bool(run.level & 1))
             if self.fallback and 0 in shaped.glyphs:
                 raise UnsupportedOperation("font fallback is not yet supported")
             self.glyphs += shaped.glyphs
@@ -747,6 +759,9 @@ class _Block(_Layout):
                 edges.update(found.span())
         if not edges.isdisjoint(self.joined):
             raise UnsupportedOperation("marks on dashes, joiners and no-break spaces are not yet supported")
+        for start, end in self.hidden.items():
+            edges.update((start, end))
+            self.empty.update(range(self.clusters[start], self._glyphs_before(end)))
         self.parts = sorted(edges)
 
     @cached_property
@@ -926,7 +941,7 @@ class _Block(_Layout):
         if self.parts[at := bisect_left(self.parts, start)] != start:
             self.parts.insert(at, start)
         width = _rounded(f32(self.across * self.scale))
-        if width < 1 or (self.flags & Flag.NO_WRAP and not trimming):
+        if width < 1 or trimming == StringTrimming.ELLIPSIS_PATH or (self.flags & Flag.NO_WRAP and not trimming):
             margin = ENDLESS
         else:
             margin = max(width - self.leading - self.trailing, 0)
@@ -934,9 +949,7 @@ class _Block(_Layout):
         anywhere = trimming in (StringTrimming.CHARACTER, StringTrimming.ELLIPSIS_CHARACTER)
         line = self.paragraphs.line(start, margin, anywhere=anywhere)
         trimmed, ellipsis = False, None
-        if trimming == StringTrimming.ELLIPSIS_PATH and (last or not line.complete):
-            raise UnsupportedOperation("the ellipsis for paths is not yet supported")
-        if trimming and not (line.complete and not last):
+        if trimming not in (StringTrimming.NONE, StringTrimming.ELLIPSIS_PATH) and not (line.complete and not last):
             _, advances = self.ellipsis
             if trimming in (StringTrimming.ELLIPSIS_CHARACTER, StringTrimming.ELLIPSIS_WORD):
                 trimmed = True
@@ -956,6 +969,59 @@ class _Block(_Layout):
                 left = _quotient(left, 2)
         pieces = list(self._pieces(line.start, line.measured))
         return _Placed(line, left + self.leading, length, pieces, trimmed, ellipsis)
+
+    def _shorten(self, lines: list[_Placed]) -> bool:
+        """Put an ellipsis into lines that are too long, before the last backslash if there is one and it fits."""
+        room = _rounded(f32(self.across * self.scale))
+        if room < 1:
+            return False
+        room -= self.leading + self.trailing
+        glyphs, advances = self.ellipsis
+        mark = ELLIPSIS if len(glyphs) == 1 else DOTS
+        free = room - sum(advances)
+        result = self.characters
+        for placed in lines:
+            if free <= 0 or placed.length <= room:
+                continue
+            if self.backward or any(run.level for run in self.runs):
+                raise UnsupportedOperation("the ellipsis for paths is not yet supported in right-to-left text")
+            line = placed.line
+            count = line.end - line.start - (result[line.end - 1] == "\n")
+            found = max(self.characters.rfind("\\", line.start, line.start + count) - line.start, 0)
+            size, taken = line.positions[found], 0
+            limit = size - placed.length + free
+            if limit < 1:
+                # In the middle then, with as much before it as after it.
+                found = self._boundary(line, count // 2, 1)
+                size, limit = line.positions[found], _quotient(free, 2)
+                after = placed.length - size
+                while found < count and (limit < after or taken < len(mark)):
+                    following = self._boundary(line, found + 1, 1)
+                    taken, found = taken + following - found, following
+                    after = placed.length - line.positions[found]
+                limit = free - limit
+            first, least = found - taken, taken + len(mark)
+            while first > 0 and (limit < size or found - first < least):
+                first = self._boundary(line, first - 1, -1)
+                size = line.positions[first]
+            while first > 0 and self.hotkey_prefix and self.characters[line.start + first - 1] == HIDDEN:
+                first -= 1
+            if found - first < len(mark):
+                continue
+            begin, end = line.start + first, line.start + found
+            result = result[:begin] + "." * (end - begin - len(mark)) + mark + result[end:]
+            if end - begin > len(mark):
+                self.hidden[begin] = end - len(mark)
+        changed = result != self.characters
+        if changed:
+            self._analyse(result)
+        return changed
+
+    def _boundary(self, line: Line, at: int, step: int) -> int:
+        """The next place on a line, from one on, that is not between characters of one glyph."""
+        while line.start + at in self.joined:
+            at += step
+        return at
 
     def _alignment(self, *, swapped: bool) -> int:
         """Which side of a line is fixed, counted from the other one for text that begins there."""
@@ -984,6 +1050,8 @@ class _Block(_Layout):
         # GDI+ gives up where it reaches a run that is too long for its tables.
         too_long = min((run.start for run in self.runs if (run.end - run.start) * 3 // 2 + 16 > 0xFFFF), default=None)
         lines, total = self._lines()
+        if self.trimming == StringTrimming.ELLIPSIS_PATH and self._shorten(lines):
+            lines, total = self._lines()
         if not lines or (too_long is not None and lines[-1].line.end > too_long):
             return []
         self.realization = self.realize(self.text)
@@ -1030,6 +1098,8 @@ class _Block(_Layout):
             end = min(measured, line.end)
             if start >= end:
                 break
+            if start in self.hidden:
+                continue
             run = self.runs[bisect_right(self.starts, start) - 1]
             part = self._part(line, start, run.level, parts)
             if run.script == CONTROL:
@@ -1534,8 +1604,6 @@ def string_layers(
     if result is not None:
         drawn, clip = result
     else:
-        if _substitutes_digits(format, record.text):
-            raise UnsupportedOperation("the digits of other scripts are not yet supported")
         text.vertical = bool(flags & Flag.DIRECTION_VERTICAL)
         layout = _Block(*parts, shaping=engine.shaping)
         drawn, clip = layout.draw(), clips
@@ -1573,7 +1641,11 @@ def _reaches(rect: tuple[float, float, float, float], stage: aliased.Stage) -> b
 
 
 def _substitutes_digits(format: StringFormat | None, characters: str) -> bool:
-    """Whether the format asks for other digits. The user's own choice is that of an English Windows."""
+    """Whether the format asks for other digits. The user's own choice is that of an English Windows.
+
+    GDI+ only tells DirectWrite of another script for the numbers, and this
+    leaves their digits as they are.
+    """
     if format is None or format.digit_substitution not in (DigitSubstitution.NATIONAL, DigitSubstitution.TRADITIONAL):
         return False
     return format.digit_language & 0x3FF in OTHER_DIGITS and any(c in "0123456789" for c in characters)

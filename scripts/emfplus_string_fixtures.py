@@ -563,6 +563,30 @@ def points(sheet):
         sheet.string(text, (32 + 48 * index, 84, 42, 41), 9.7, family=JOINED, flags=LEFTWARD * index)
 
 
+def paths(sheet):
+    """An ellipsis before the last backslash or in the middle, and numbers for which a format asks for other digits.
+
+    The fonts have no backslash and show glyph 0 for it.
+    """
+    flags = Flag.NO_FONT_FALLBACK
+    texts = "AB\\BABA\\BA", "ABABBABAB", "AB\\BABABABB", "B A\\B\nAA\\BABAAB\\A"
+    for row, text in enumerate(texts):
+        for column, (width, options) in enumerate(((37, {}), (30, {"alignment": FAR}), (24, {"style": UNDERLINE}))):
+            for line, wrap in enumerate((Flag.NO_WRAP, 0)):
+                if row == 3 and line:
+                    continue  # Two lines take the room of both.
+                sheet.hint(HINTS[(row + column + line) % 2])
+                rect = (2 + 42 * column, 1 + 21 * row + 10 * line, width, 18 if row == 3 else 8)
+                options = {"trimming": StringTrimming.ELLIPSIS_PATH, "flags": flags | wrap, **options}
+                sheet.string(text, rect, 6.1 + 0.4 * row, family=BIDI if row == 1 else FAMILY, **options)
+    for index, (kind, language) in enumerate(((2, 0x0401), (3, 0x041E), (2, 0x0439), (1, 0x0401))):
+        options = {"digit_substitution": kind, "digit_language": language, "flags": LEFTWARD * (index % 2)}
+        for line, text in enumerate(("A12+3.4 B", "(+1,2, \u05d0 5)\nB")):
+            sheet.hint(HINTS[line])
+            rect = (2 + 64 * (index % 2), 86 + 20 * (index // 2) + 9 * line, 59, 8)
+            sheet.string(text, rect, 7.3, family=BIDI, **options)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -592,6 +616,7 @@ SHEETS = {
     "formatting": formatting,
     "marks": marks,
     "points": points,
+    "paths": paths,
 }
 
 

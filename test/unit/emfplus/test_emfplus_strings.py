@@ -209,6 +209,30 @@ def test_trimming(fonts):
     assert ink(image)[2] <= 80
 
 
+@pytest.mark.parametrize(
+    ("text", "width", "expected"),
+    [
+        ("C:\\\\AAA\\\\B.t", 400, "C:\\\\AAA\\\\B.t"),
+        # As much of the begin as there is room for: 60 or 30, as the end takes 30 and the ellipsis 20.
+        ("C:\\\\AAAAAA\\\\B.t", 110, "C:\\\\AA\u2026\\\\B.t"),
+        ("C:\\\\AAAAAA\\\\B.t", 80, "C:\\\\\u2026\\\\B.t"),
+        # Without a backslash, or with too much behind it, both sides have the same room.
+        ("AAAAAAAAAA", 80, "AA\u2026AA"),
+        ("A\\\\AAAAAAAAA", 80, "A\\\\\u2026AA"),
+        # None where the ellipsis does not fit.
+        ("AAAAAAAAAA", 15, "AAAAAAAAAA"),
+    ],
+)
+def test_ellipsis_in_paths(text, width, expected):
+    """In Liberation Sans at 20 pixels an A is 13.3 wide, a dot and a backslash 5.6, and C 14.4."""
+    text, expected = (value.replace("\\\\", "\\") for value in (text, expected))
+    sans = FontFace.bundled_sans()
+    options = {"family": sans.family, **PLAIN, "flags": Flag.NO_WRAP | Flag.NO_CLIP, "size": 256}
+    fonts, rect = FontCollection([sans]), (2, 2, width, 40)
+    image = drawn(fonts, text, rect, trimming=StringTrimming.ELLIPSIS_PATH, **options)
+    assert spans(image) == spans(drawn(fonts, expected, (2, 2, 400, 40), **options))
+
+
 def test_decoration(fonts):
     """Lines under text are as long as it is, and at least one pixel wide."""
     plain = drawn(fonts, "AB", (10, 10, 60, 40))
@@ -249,12 +273,6 @@ def test_hotkeys(fonts):
             {"flags": Flag.DIRECTION_VERTICAL},
             "upright characters in vertical text are not yet supported",
         ),
-        ("A AAAAAA A", {"flags": Flag.NO_WRAP, "trimming": 5}, "the ellipsis for paths is not yet supported"),
-        (
-            "1",
-            {"digit_substitution": 2, "digit_language": 0x401, "flags": Flag.NO_FONT_FALLBACK, "ranges": ((0, 1),)},
-            "the digits of other scripts are not yet supported",
-        ),
     ],
 )
 def test_omissions(fonts, text, format, reason):
@@ -270,21 +288,18 @@ def test_omissions(fonts, text, format, reason):
         (DigitSubstitution.NATIONAL, 0x0409),
         (DigitSubstitution.TRADITIONAL, 0x0407),
         (DigitSubstitution.NATIONAL, 0),
+        (DigitSubstitution.NATIONAL, 0x0401),
+        (DigitSubstitution.TRADITIONAL, 0x041E),
     ],
 )
 def test_digits_that_stay(digits, language):
-    """Only a few languages have other digits, and only two kinds of substitution ask for them."""
+    """DirectWrite draws the digits of the text in any case, though some are in runs of their own then."""
     sans = FontFace.bundled_sans()
     fonts, options = FontCollection([sans]), {"family": sans.family, "digit_language": language}
     plain = drawn(fonts, "a 12\n3", (2, 2, 0, 0), family=sans.family)
     margins = {"leading_margin": 1 / 6, "trailing_margin": 1 / 6, "tracking": 1.03}
     image = drawn(fonts, "a 12\n3", (2, 2, 0, 0), digit_substitution=digits, **options, **margins)
     assert spans(image) == spans(plain)
-    # Arabic has some, though not for text without digits.
-    other = {"digit_substitution": DigitSubstitution.NATIONAL, "digit_language": 0x0401, "family": sans.family}
-    assert (
-        playing(fonts, "a 12\n3", (2, 2, 0, 0), **other)[1] and not playing(fonts, "a b\nc", (2, 2, 0, 0), **other)[1]
-    )
 
 
 def test_fonts_of_east_asia(face):
