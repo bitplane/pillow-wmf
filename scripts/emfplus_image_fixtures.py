@@ -12,15 +12,17 @@ from math import cos, radians, sin
 
 import emfplus_gdi_fixtures as gdi
 import emfplus_wmf_fixtures as wmf
+from emfplus_clipping_fixtures import polygon
 from emfplus_fixtures import DEVICE, FRAME_UNITS_PER_PIXEL, picture
 from emfplus_lossy_images import FILES as LOSSY_FILES
+from emfplus_shape_fixtures import star
 from PIL import Image
 
 from pillow_wmf.emf import Metafile, fixed
 from pillow_wmf.emfplus import Points, Writer
 from pillow_wmf.emfplus import fixed as state
+from pillow_wmf.emfplus.constants import CombineMode, MetafileType, PixelFormat, PixelOffsetMode, UnitType, WrapMode
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
-from pillow_wmf.emfplus.constants import MetafileType, PixelFormat, PixelOffsetMode, UnitType, WrapMode
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillEllipse, FillRects
 from pillow_wmf.emfplus.fixed import ResetWorldTransform, SetInterpolationMode, SetPixelOffsetMode, SetWorldTransform
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage, Palette, row_size
@@ -753,6 +755,59 @@ def coordinates():
     return sheet.finished()
 
 
+def clips():
+    """Each kind of sampling under a rectangular and a ragged clip, upright and turned, and each kind of metafile."""
+    sheet = Sheet()
+    add, whole = sheet.writer.add, (0, 0, *NESTED)
+    ragged = sheet.define(polygon(star(10.5, 10.25, 10.5), winding=True))
+    large = sheet.define(polygon(star(21.0, 15.75, 19.0, 7, 3), winding=False))
+    image, small = sheet.define(argb(9, 8)), sheet.define(argb(5, 4))
+    border = sheet.define(ImageAttributes(WrapMode.CLAMP, 0xFF00A000))
+    metafiles = tuple(
+        sheet.define(embedded(metafile))
+        for metafile in (plain_emf(), plus_emf(mixed=True), placeable_wmf((10, 10, 140, 120)))
+    )
+    sampled = (
+        Mode.NEAREST_NEIGHBOR,
+        Mode.BILINEAR,
+        Mode.BICUBIC,
+        Mode.HIGH_QUALITY_BILINEAR,
+        Mode.HIGH_QUALITY_BICUBIC,
+    )
+    for row in range(3):
+        for column, mode in enumerate((*sampled, None)):
+            add(state.Save(1), state.TranslateWorldTransform(column * 21.0, row * 21.0))
+            if row:
+                add(state.SetClipPath(path=ragged, combine=CombineMode.REPLACE))
+            else:
+                add(state.SetClipRect((3.4, 2.6, 13.0, 15.0), combine=CombineMode.REPLACE))
+            if mode is None:
+                # Copied pixels, then a border that the clip hides in part.
+                sheet.mode(Mode.HIGH_QUALITY_BICUBIC)
+                if row < 2:
+                    sheet.image(image, (0, 0, 9, 8), (1, 1, 9, 8))
+                sheet.image(
+                    small, (-1, -1, 7, 6), (1, 9 if row < 2 else 1, 19, 11 if row < 2 else 19), attributes=border
+                )
+            else:
+                sheet.mode(mode, PixelOffsetMode.HALF if column % 2 else PixelOffsetMode.DEFAULT)
+                points = (0.5, 0.25, 20, 20) if row < 2 else ((5, -1), (22, 5), (-1, 15))
+                sheet.image(image, (0, 0, 9, 8), points)
+            add(state.Restore(1))
+    sheet.mode(Mode.BILINEAR)
+    for row in range(2):
+        for column, metafile in enumerate(metafiles):
+            add(state.Save(1), state.TranslateWorldTransform(column * 42.5, 64.0 + row * 32.0))
+            if row:
+                add(state.SetClipPath(path=large, combine=CombineMode.REPLACE))
+            else:
+                add(state.SetClipRect((5.0, 3.0, 29.5, 21.0), combine=CombineMode.REPLACE))
+            source = (10, 10, 130, 110) if column == 2 else whole
+            sheet.image(metafile, source, (1, 1, 40, 30))
+            add(state.Restore(1))
+    return sheet.finished()
+
+
 def cases():
     yield "emfplus-images-formats", formats()
     yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
@@ -766,3 +821,4 @@ def cases():
     yield "emfplus-images-codecs", files_of_windows()
     yield "emfplus-images-metafiles", metafiles()
     yield "emfplus-images-coordinates", coordinates()
+    yield "emfplus-images-clips", clips()
