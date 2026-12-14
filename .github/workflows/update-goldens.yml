@@ -112,6 +112,7 @@ on:
           - emfplus-recording
           - emfplus-text
           - emfplus-codecs
+          - emfplus-dc-target
   push:
     branches: [master]
     paths:

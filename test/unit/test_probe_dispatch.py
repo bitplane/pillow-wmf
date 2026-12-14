@@ -220,6 +220,7 @@ EXPECTED = {
     "emfplus-recording": ("scripts/probe-windows-emfplus-recording.py", "emfplus-recording", True, True),
     "emfplus-text": ("scripts/probe-windows-emfplus-text.py", "emfplus-text", True, True),
     "emfplus-codecs": ("scripts/probe-windows-emfplus-codecs.py", "emfplus-codecs", True, True),
+    "emfplus-dc-target": ("scripts/probe-windows-emfplus-dc-target.py", "emfplus-dc-target", True, True),
 }
 
 

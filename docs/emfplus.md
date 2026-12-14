@@ -1632,6 +1632,10 @@ The [`emfplus-reference` probe](../scripts/probe-windows-emfplus-reference.py)
 shows what the result depends on. It varies the format and the resolution of
 the bitmap, and compares the result with .NET's and with version 2.
 
+The [`emfplus-dc-target` probe](../scripts/probe-windows-emfplus-dc-target.py)
+draws pictures on device contexts too, as `Graphics.FromHdc` does, and shows where
+the result is another than on a bitmap. GDI can draw on the picture itself there.
+
 ### Fixtures
 
 A metafile under `test/compatibility` whose name starts with `emfplus-` has a
