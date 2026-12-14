@@ -540,9 +540,13 @@ no further than that. The outermost such limit is the rectangle of the picture.
 A region object is a tree of rectangles, paths, everything and nothing, combined
 by the same modes. Its leaves follow the rules above, with one difference: in
 `FillRegion` a rectangle with a negative width or height is empty, while a clip
-puts it in order if there is a transform. Where a node has a number that is no
-mode, the left side remains. With a leaf of an unknown type `FillRegion` paints
-nothing, and `SetClipRegion` leaves no clip at all.
+puts it in order if there is a transform.
+
+Where a node has a number that is no mode, the left side remains. If it is the
+root, `FillRegion` paints that side only if the first pixel of the target is in
+the clip, because GDI+ takes the region for an empty one there when it checks
+whether anything is visible. With a leaf of an unknown type, however deep,
+`FillRegion` paints nothing, and `SetClipRegion` leaves no clip at all.
 
 `FillRegion` paints whole pixels, also with anti-aliasing.
 

@@ -250,7 +250,9 @@ def region_nodes(sheet):
             *(Region.combined(mode, whole, third) for mode in MODES),
             *(Region.combined(mode, third, whole) for mode in MODES),
             *(Region.combined(mode, second, nothing) for mode in MODES),
-            Region.combined(7, first, second),  # Not a way to combine: the first side is left.
+            Region.combined(
+                7, first, second
+            ),  # Not a way to combine: a clip is the first side, and a fill is not drawn here.
             Region.rect(x + 12.3, y + 11.2, -8.4, -7.1),  # Reversed: empty for a fill, but not for a clip.
             nested,
             chain,
@@ -268,6 +270,51 @@ def region_nodes(sheet):
         y += half
         cover = FillRects(HALF_BLUE, ((x, y, half, half),), color_brush=True)
         sheet.cell(sheet.by_region(trees(x, y)[index]), cover)
+
+
+def unknown_nodes(sheet):
+    """Nodes of unknown types at every depth, filled and as clips.
+
+    Whether a region with such a root is filled depends on the pixel at the
+    origin of the picture, which is in the clip of all cells but the second.
+    """
+    leaf = Region((RegionNode(RegionNodeType.RECT + 9),))
+
+    def unknown(first, second, kind=7):
+        return Region((RegionNode(kind), *first.nodes, *second.nodes))
+
+    def trees(x, y):
+        first, second = Region.rect(x + 1.3, y + 2.2, 9.1, 7.4), Region.path(polygon(star(x + 8.4, y + 8.1, 7.0)))
+        third, whole, nothing = Region.path(curve(x + 3.2, y + 4.4, 10.6)), Region.infinite(), Region.empty()
+        return [
+            unknown(first, second),
+            unknown(first, second),
+            unknown(second, first, 0),
+            unknown(third, first, 0x20000005),
+            Region.combined(UNION, unknown(first, second), third),
+            Region.combined(UNION, third, unknown(first, second)),
+            Region.combined(EXCLUDE, second, unknown(first, third)),
+            unknown(unknown(second, first), third),
+            Region.combined(INTERSECT, unknown(first, second), third),
+            unknown(first, leaf),
+            Region.combined(UNION, first, Region.combined(XOR, leaf, second)),
+            Region.combined(XOR, Region.combined(UNION, leaf, first), second),
+            unknown(whole, first),
+            unknown(nothing, first),
+            Region.combined(COMPLEMENT, unknown(first, second), whole),
+            leaf,
+        ]
+
+    for x, y, column, row in sheet.cells(range(8), range(4)):
+        index = column + 8 * (row // 2)
+        region = trees(x, y)[index]
+        if row % 2:
+            cover = FillRects(HALF_BLUE, ((x, y, 16.0, 32.0),), color_brush=True)
+            sheet.cell(sheet.by_region(region), cover)
+        else:
+            origin = SetClipRect((float(index == 1), 0.0, 1.0, 1.0), combine=UNION)
+            cell = SetClipRect((x, y, 16.0, 32.0), combine=REPLACE)
+            sheet.cell(cell, origin, sheet.filled(region))
 
 
 def region_fills(sheet):
@@ -587,6 +634,7 @@ SHEETS = {
     "transforms": (transforms, (8, 8)),
     "edges": (edges, (16, 4)),
     "region-nodes": (region_nodes, (8, 8)),
+    "unknown-nodes": (unknown_nodes, (8, 4)),
     "region-fills": (region_fills, (4, 4)),
     "containers": (containers, (4, 4)),
     "offsets": (offsets, (8, 8)),

@@ -321,6 +321,27 @@ def test_drawing_is_clipped():
         assert covered(drawn(*change, region, objects=[Region.rect(5.5, 5.5, 4, 4)])) == block(6, 6, 10, 10)
 
 
+def test_fills_of_unknown_combinations_need_the_first_pixel():
+    """GDI+ takes a box of one pixel at the origin for the region when it checks the clip."""
+    left, right = Region.rect(4, 4, 6, 5), Region.rect(8, 4, 9, 9)
+    unknown = Region((RegionNode(7), *left.nodes, *right.nodes))
+    fill = fixed.FillRegion(0xFFFF0000, region=0, color_brush=True)
+    origin = fixed.SetClipRect((0.0, 0.0, 1.0, 1.0), combine=UNION)
+    for clip, seen in ((), True), ((CLIP,), False), ((CLIP, origin), True), ((CLIP, HOLE), False):
+        expected = block(4, 4, 10, 9) if seen else set()
+        assert covered(drawn(*clip, fill, objects=[unknown])) == expected & (
+            SEEN | block(4, 4, 7, 7) if clip else expected
+        )
+    # As a clip, or below a known combination, it is always its left side.
+    use = fixed.SetClipRegion(region=0, combine=INTERSECT)
+    assert covered(drawn(CLIP, use, COVER, objects=[unknown])) == block(4, 4, 10, 9)
+    for tree in Region.combined(UNION, unknown, left), Region.combined(UNION, left, unknown):
+        assert covered(drawn(CLIP, fill, objects=[tree])) == block(4, 4, 10, 9)
+    broken = Region((RegionNode(UNION), *left.nodes, RegionNode(XOR), RegionNode(0x10000009), *right.nodes))
+    assert covered(drawn(fill, objects=[broken])) == set()
+    assert covered(drawn(CLIP, use, COVER, objects=[broken])) == block(*WINDOW)
+
+
 def test_coverage_is_found_before_clipping():
     """A clip cuts whole pixels off, and changes none of the others."""
     ellipse = FillEllipse(0xFFFF0000, (1.3, 1.6, 20.0, 17.0), color_brush=True)

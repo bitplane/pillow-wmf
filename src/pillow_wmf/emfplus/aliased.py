@@ -24,7 +24,7 @@ from ..numeric import float32
 from . import drawing, fixed, hairline, outline
 from .anchors import anchored
 from .antialias import Coverage, Grid, coverage
-from .areas import Area
+from .areas import KEEPS, Area
 from .clipping import UnknownNode, region_area
 from .constants import RegionNodeType
 from .dashes import dashed
@@ -375,6 +375,10 @@ def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage, *, op
 def fill_region(region: Region, stage: Stage) -> Iterator[Drawn]:
     """The pixels of a region, whole ones even with anti-aliasing."""
     root = region.nodes[0]
+    if not root.leaf and root.type not in KEEPS and not any((stage.region or Area(stage.clip)).runs(0, 0, 1)):
+        # GDI+ measures a tree with such a root as if it were empty, and draws nothing if that box is
+        # clipped. The box reaches a pixel further than it should, which is the first one of the target.
+        return iter(())
     if root.type == RegionNodeType.RECT:
         x, y, width, height = root.value
         box = transformed_box(x, y, add(x, width), add(y, height), stage.matrix)
