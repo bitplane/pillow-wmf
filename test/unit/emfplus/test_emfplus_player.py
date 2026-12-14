@@ -3,13 +3,15 @@
 import math
 from dataclasses import replace
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from pillow_wmf import FontCollection, PlaybackError, Recorder, UnsupportedOperation, emf, render
+from pillow_wmf import FontCollection, FontFace, PlaybackError, Recorder, UnsupportedOperation, emf, render
 from pillow_wmf.emf import fixed as gdi
-from pillow_wmf.emf.variable import Comment
+from pillow_wmf.emf.text import ExtTextOutW
+from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW
 from pillow_wmf.emfplus import Graphics, Payload, Writer, fixed, play
 from pillow_wmf.emfplus.constants import CompositingMode, PixelOffsetMode, SmoothingMode, UnitType
 from pillow_wmf.emfplus.drawing import FillEllipse, FillRects
@@ -19,6 +21,8 @@ from pillow_wmf.mapping import ReferenceDevice
 
 DEVICE = ReferenceDevice((1280, 1024), (320, 256))  # Four pixels, or 25 frame units each, to the millimetre.
 WHITE, RED, GREEN, BLUE, BLACK = (255, 255, 255), (255, 0, 0), (0, 255, 0), (0, 0, 255), (0, 0, 0)
+YELLOW = (255, 224, 0)
+FONT = Path(__file__).resolve().parents[2] / "fonts/layout.ttf"
 NULL_PEN = gdi.SelectObject(0x80000008)
 COMMENT = emf.RecordType.COMMENT
 
@@ -57,6 +61,31 @@ def box(image, color):
     mask = Image.new("L", image.size)
     mask.putdata([255 * (pixel == color) for pixel in image.get_flattened_data()])
     return mask.getbbox()
+
+
+def test_smoothed_text_blends_with_the_bitmap_of_gdi():
+    """The edges of white text show the colour GDI draws on, not the yellow picture they are copied to."""
+    fonts = FontCollection([FontFace.from_path(FONT)])
+    face = "Pillow WMF Test".encode("utf-16-le").ljust(64, b"\0")
+    font = emf.LogFont(height=-13, weight=400, quality=4, face_name=face)
+    string = ExtTextOutW(
+        (0, 0, -1, -1), 2, 1.0, 1.0, 1, 1, 1, 76, 0, (0, 0, -1, -1), 0, "A".encode("utf-16-le") + bytes(2)
+    )
+    writer = Writer()
+    writer.add(fill((0, 0, 16, 16), color=YELLOW))
+    writer.get_dc(
+        ExtCreateFontIndirectW(1, font, bytes(228)),
+        gdi.SelectObject(1),
+        gdi.SetBkMode(1),
+        gdi.SetTextColor(0xFFFFFF),
+        string,
+    )
+    graphics = Graphics(16, 16, fonts=fonts)
+    assert not play(finish(writer), graphics)
+    edges = {pixel for pixel in graphics.image.get_flattened_data() if pixel not in (YELLOW, WHITE)}
+    assert edges
+    # White over (13, 11, 12) is gray; over yellow, red would stay at 255.
+    assert all(max(pixel) - min(pixel) <= 2 and max(pixel) < 255 for pixel in edges)
 
 
 @pytest.mark.parametrize("dual", [False, True])

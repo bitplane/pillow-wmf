@@ -26,6 +26,7 @@ PS_DASH, PS_DOT, PS_DASHDOT, PS_DASHDOTDOT, PS_INSIDEFRAME, PS_ALTERNATE = 1, 2,
 PS_GEOMETRIC, PS_ENDCAP_FLAT = 0x10000, 0x200
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 BOUNDS = (0, 0, 127, 127)
+NONANTIALIASED_QUALITY = 3
 FACE = "Pillow WMF Test".encode("utf-16-le").ljust(64, b"\0")  # test/fonts/layout.ttf
 
 
@@ -279,11 +280,14 @@ def saved(writer):
 
 
 def words(writer):
-    """Smoothed text has the colour of GDI+'s bitmap behind it, unless its background is opaque."""
+    """Text with and without an opaque background, over the picture and beside it.
+
+    It is not smoothed: how much of an edge pixel a smoothed glyph covers is not exact.
+    """
     writer.add(fill(YELLOW, (0, 0, 128, 64)))
     records = []
-    for slot, (quality, y) in enumerate(((3, 4), (4, 36), (0, 68)), 1):
-        font = LogFont(height=-24, weight=400, quality=quality, face_name=FACE)
+    for slot, (height, y) in enumerate(((-24, 4), (-17, 36), (-24, 68)), 1):
+        font = LogFont(height=height, weight=400, quality=NONANTIALIASED_QUALITY, face_name=FACE)
         extension = bytes(256) + struct.pack("<II", 0x08007664, 0)
         records += (
             variable.ExtCreateFontIndirectW(slot, font, extension),
