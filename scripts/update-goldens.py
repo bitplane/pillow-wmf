@@ -67,6 +67,7 @@ def main(argv=None) -> int:
     from windows_wmf_render import private_fonts, render_emf, render_emf_plus, render_wmf, render_wmf_plus
 
     fonts = [path for suffix in ("ttf", "fon") for path in sorted((ROOT / "test/fonts").glob(f"*.{suffix}"))]
+    fonts.append(ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf")  # One with instructions.
     text = [case for case in missing if with_emf_plus_text(case[0])]
     if args.emf_plus_text:
         render_emf_plus_text(text, fonts)

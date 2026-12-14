@@ -132,6 +132,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "narrow.fon",
             "raster.fon",
             "vector.fon",
+            "LiberationSans-Regular.ttf",
         ]
         calls.append((source, width, height))
         return Output()

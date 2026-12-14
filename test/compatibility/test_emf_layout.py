@@ -48,7 +48,7 @@ def fonts():
     faces = [FontFace.from_path(path) for path in sorted((ROOT / "test/fonts").glob("*.ttf"))]
     for path in sorted((ROOT / "test/fonts").glob("*.fon")):
         faces += BitmapFontFace.from_path(path)
-    return FontCollection(faces)
+    return FontCollection([*faces, FontFace.bundled_sans()])
 
 
 @pytest.mark.parametrize("source_path,png_path", PAIRS, ids=[png.relative_to(EMF_ROOT).as_posix() for _, png in PAIRS])

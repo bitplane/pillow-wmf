@@ -265,7 +265,10 @@ Text records play through the font collection's faces:
   whole logical units.
 - A character the face lacks draws the face's glyph 0 (`.notdef`), as
   natively; `FontCollection(missing_glyph="error")` refuses such text.
-- A missing weight or slant is simulated from the family's nearest face.
+- A missing weight or slant is simulated from the family's nearest face. A
+  face gets simulated bold if it is not bold itself and more than 150 below the
+  requested weight, which counts as 120 nearer to it: regular and bold faces
+  serve a request for 600 with the regular one, emboldened.
   Italic shears the outline by 0x5700/65536. Bold adds a device pixel to each
   advance (and its logical equivalent to each logical extent); under rotating
   or shearing transforms the outline is emboldened as the TrueType scaler
@@ -443,6 +446,15 @@ a variable face draws its default instance, and FreeType rasterizes CFF
 glyphs, with no attempt to match the native OpenType driver. Glyph-index text
 draws the indices in whichever face was realized, as natively, even when
 that face substitutes for the requested one (the substitution is reported).
+
+Smoothed text is as wide as text that is not: whatever the quality, characters
+advance by the whole pixels that the font's instructions give them without
+smoothing. Only CLEARTYPE_NATURAL_QUALITY has widths of its own, and so has a font
+whose whole pixels per em differ across and down. ANTIALIASED_QUALITY does not smooth
+at sizes where the font's `gasp` table does not ask for it, nor at 9 to 17 pixels
+per em without that table. The opaque cell of ClearType text reaches a pixel further
+at both ends. The `emf-text-widths-` fixtures show widths by the cells of text in
+the colour of its background, which has no smoothed pixels to compare.
 
 Layout, metrics and face selection follow native GDI, but antialiased glyph
 coverage is FreeType's (gray for ANTIALIASED_QUALITY, LCD filtering for the

@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.objects import EncodedText
@@ -69,6 +70,49 @@ def test_grayscale_coverage_is_composited_not_thresholded():
     dc.text_out(10, 10, b"A")
     pixels = set(dc.image.get_flattened_data())
     assert any(0 < r < 255 and r == g == b for r, g, b in pixels)
+
+
+@pytest.mark.parametrize("em", [11, 13, 16])
+def test_smoothed_text_keeps_the_widths_of_text_that_is_not(em):
+    face = FontFace.bundled_sans()
+    widths = lambda quality, **options: [  # noqa: E731
+        face.at_size(em, quality=quality, **options).glyph(character, 1 << 16).advance for character in "Hamburg Wux"
+    ]
+    plain, natural = widths(3), widths(6)
+    assert all(widths(quality) == plain for quality in (0, 1, 2, 4, 5))
+    assert natural != plain
+    # Unequal scales have the widths that instructions do not change.
+    assert widths(0, width=2 * em) == widths(6, width=2 * em)
+
+
+def test_widths_of_smoothed_text_are_those_on_windows():
+    """Measured there: "Blue text" at 16 pixels per em, in default quality and with natural widths."""
+    face = FontFace.bundled_sans()
+    for quality, width in ((0, 59), (6, 62)):
+        font = face.at_size(16, quality=quality)
+        assert sum(font.glyph(character, 1 << 16).advance for character in "Blue text") == width
+
+
+def test_fonts_choose_the_sizes_that_are_smoothed_in_gray():
+    plain, with_table = FontFace.from_path(ROOT / "test/fonts/layout.ttf"), FontFace.bundled_sans()
+    assert with_table.grayscale_ranges == {8: 2, 17: 1, 65535: 3}
+    for face in (plain, with_table):
+        for em in (8, 9, 17, 18):
+            glyph, unsmoothed = (face.at_size(em, quality=quality).glyph("A", 10000) for quality in (4, 3))
+            assert (glyph.pixels == unsmoothed.pixels) == (9 <= em <= 17)
+
+
+def test_clear_type_cells_reach_a_pixel_further():
+    """Text in the colour of its background leaves just the cell."""
+    cells = []
+    for quality in (3, 5):
+        dc = RasterContext(80, 40, fonts=FontCollection([FontFace.bundled_sans()]))
+        dc.select_object(dc.create_font(Font(height=-16, quality=quality, face_name=b"Liberation Sans")))
+        dc.set_background_color(0)
+        dc.text_out(10, 5, b"Hm")
+        cells.append(ImageChops.invert(dc.image.convert("L")).getbbox())
+    (left, top, right, bottom), clear_type = cells
+    assert clear_type == (left - 1, top, right + 1, bottom)
 
 
 def test_monochrome_centres_on_an_internal_outline_follow_edge_ownership():
