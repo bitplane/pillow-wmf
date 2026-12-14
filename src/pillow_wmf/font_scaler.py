@@ -5,7 +5,7 @@ divides a whole em (of points, at 96 to the inch) out of it, folds the em back
 in, scales each axis by the larger entry of its matrix column, rounding to
 26.6, and maps the result through what is left of the matrix. Each step rounds
 to 32 bits, so that a large outline lies up to a few sixteenths of a pixel
-from its exact place, and an em of 32768 pixels or more overflows.
+from its exact place. An em of 32768 pixels or more wraps.
 """
 
 from collections.abc import Callable
@@ -119,13 +119,13 @@ def scaler(matrix, units_per_em, *, oblique=False, embolden=False) -> Scaler | N
     if not xy and not yx:
         pixels = abs(_fix_mul(yy, upem))
         points = _wrapped(_divide(_wrapped(pixels << 16) * 72, DPI))
-        if not pixels or points <= 0:
+        if not pixels:
             return None
         one = 0x10000 if yy > 0 else -0x10000
         rest = [one if xx == yy else _fix_mul(xx, _wrapped(_divide(upem << 16, pixels))), 0, 0, one]
     else:
         points = _wrapped(hypotenuse(*(_wrapped(_divide(value * upem * 72, DPI)) for value in (yx, yy))))
-        if points <= 0:
+        if not points:
             return None
         whole = ((points >> 15) + 1) >> 1
         if not xx and not yy and xy == -yx:

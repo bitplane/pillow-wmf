@@ -964,8 +964,9 @@ no effect where GDI's call fails, or raises a documented error.
   realized: one of the device pixels per font design unit, held in 16.16,
   reaches 32768 or is not finite, all of them along an axis round to zero, or
   a bitmap of the font's bounding box would take 4 GB. A text record's NaN or
-  infinite font scales do the same. An unturned font of an em of 32768 pixels
-  or more is realized, so an opaque background shows, but its glyphs do not.
+  infinite font scales do the same. The font driver's em wraps at 32768
+  pixels: a larger font is realized, so an opaque background shows, but its
+  glyphs take the wrapped em, turned half round where that is negative.
 - A font whose bounding box is taller than 800 pixels or wider than 1600 (half
   that when smoothed) draws its glyphs as filled outlines, unsmoothed, instead
   of through bitmaps. Their points come from the font driver's fixed-point

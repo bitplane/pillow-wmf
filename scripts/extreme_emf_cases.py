@@ -1,4 +1,4 @@
-"""EMF records of the right size that hold extreme values, one embedded EMF per cell.
+"""EMF records of the right size that hold extreme or reflecting values, one embedded EMF per cell.
 
 Each cell draws a red dot, the records under test under a world transform of
 their own, and a blue dot: the blue dot shows that playback went on. Figures
@@ -202,8 +202,92 @@ def slanted_font_cases():
             yield [*records[:-1], raw(R.EXTTEXTOUTW, bytes(data))]
 
 
+def text_run(string, x, y, height, scales, *, mode=1, advances=(), align=TA_BASELINE, escapement=0, underline=0):
+    """A font, the alignment and a run of it, in that order of records."""
+    data = string.encode("utf-16-le")
+    data += bytes(-len(data) % 4)
+    font = (1, height, 0, escapement, escapement, 400, 0, underline, 0, 0, 0, 0, 3, 0)
+    record = words(*BOUNDS) + struct.pack("<Iff", mode, *scales) + words(x, y, len(string), 0x4C, 0, 0, 0, -1, -1)
+    return [
+        raw(R.EXTCREATEFONTINDIRECTW, struct.pack("<I5i8B", *font) + FACE + bytes(228)),
+        fixed.SelectObject(1),
+        fixed.SetTextAlign(align),
+        raw(R.EXTTEXTOUTW, record + words(0x4C + len(data) if advances else 0) + data + words(*advances)),
+    ]
+
+
+def twice(string, x, first, second, height, scales, **options):
+    """A run drawn plain on one baseline and opaque on another."""
+    return [
+        fixed.SetBkColor(0x00FFFF),
+        fixed.SetBkMode(1),
+        *text_run(string, x, first, height, scales, **options),
+        fixed.SetBkMode(2),
+        *text_run(string, x, second, height, scales, **options)[2:],
+    ]
+
+
+# The em, its turn and where the font driver's 16.16 em, which wraps at
+# 32768 pixels, puts the inner corner of the A from its origin.
+WRAPPED = (
+    (33000, 0, -8134, 6507),
+    (70000, 0, 1116, -893),
+    (33000, 100, -6884, 7825),
+    (43000, 100, -4770, 5422),
+    (50000, 100, -7020, 8018),
+    (33000, 900, 6507, 8134),
+    (43000, 900, 4507, 5634),
+    (50000, 900, 5631, 7039),
+)
+
+
+def wrapped_fonts(sizes):
+    """Four sizes to a cell, each in a quarter of its own."""
+    for index, (em, turn, dx, dy) in enumerate(sizes):
+        left, top = index % 2 * 16, index // 2 * 16
+        yield from (
+            fixed.SaveDC(),
+            fixed.IntersectClipRect(left, top, left + 15, top + 15),
+            fixed.SetBkMode(1),
+            *text_run("A", left + 8 - dx, top + 8 - dy, -em, (1.0, 1.0), escapement=turn),
+            fixed.RestoreDC(-1),
+        )
+
+
+def reflected_cases():
+    """Text whose font scales and mapping reflect, then what else the other sheets leave open."""
+    up, across = (1, 0, 0, -1, 0, 32), (-1, 0, 0, 1, 32, 0)
+    for scales in ((-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)):
+        yield twice("AB", 12, 12, 26, -10, scales)
+    yield under(up, twice("AB", 8, 20, 6, -10, (1.0, -1.0)))
+    yield under(across, twice("AB", 24, 12, 26, -10, (-1.0, 1.0)))
+    yield under(up, twice("AB", 8, 20, 6, -10, (0.0, 0.0), mode=2))
+    yield twice("AB", 8, 12, 26, -10, (-1.0, -1.0), mode=2)
+    yield under(up, twice("AB", 8, 18, 4, -10, (1.0, -1.0), escapement=200, underline=1))
+    # As recorded in MM_LOMETRIC, MM_ANISOTROPIC and a right-to-left DC.
+    metric = {"advances": (16, 11)}
+    low, aniso = fixed.SetMapMode(2), [fixed.SetMapMode(8), fixed.SetWindowExtEx(100, 100)]
+    low_scales = 10.003691673278809, -9.990157127380371
+    yield [low, *twice("AB", 20, -32, -68, -26, low_scales, **metric)]
+    yield [low, *twice("AB", 20, -4, -44, -26, low_scales, align=0, **metric)]
+    aniso.append(fixed.SetViewportExtEx(50, -50))
+    yield [*aniso, *twice("AB", 16, -24, -52, -20, (0.0, 0.0), mode=2, advances=(12, 8))]
+    mirrored = raw(R.SETLAYOUT, words(1))
+    yield [mirrored, *twice("AB", 1012, 12, 26, -10, (-26.46484375, 26.43229103088379), advances=(6, 4))]
+    yield [*wrapped_fonts(WRAPPED[:4])]
+    yield [*wrapped_fonts(WRAPPED[4:])]
+    arcs = ((22, 5, 13, 60.0, 60.0), (7, 21, 10, 150.0, 80.0), (22, 20, 7, 330.0, 60.0), (12, 17, 4, 200.0, -89.0))
+    yield [record for x, y, *arc in arcs for record in (fixed.MoveToEx(x, y), fixed.AngleArc(16, 16, *arc))]
+    figure = points(R.POLYGON, (4, 2), (24, 5), (10, 22))
+    near = [(0.8, 0.6, -0.601, 0.801, 11, -6), (0.8, 0.6, -0.66, 0.88, 20, 2)]
+    yield [
+        record for transform in near for record in under(transform, [pen(0x10000, 2), fixed.SelectObject(1), figure])
+    ]
+
+
 def cases():
     yield "emf-extreme-transforms", sheet(16, transform_cases())
     yield "emf-extreme-values", sheet(16, value_cases())
     yield "emf-extreme-fonts", sheet(16, font_cases())
     yield "emf-extreme-fonts-turned", sheet(32, slanted_font_cases())
+    yield "emf-extreme-reflected", sheet(32, reflected_cases())
