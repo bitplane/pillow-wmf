@@ -3,14 +3,14 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
+from reference_cases import discover_pairs
+from reference_compare import compare_reference
 
 from pillow_wmf import FontCollection, FontFace, Metafile, TraceContext, play
 from pillow_wmf.bitmap_font import BitmapFontFace
 
 ROOT = Path(__file__).resolve().parents[2]
 WMF_ROOT = Path(__file__).parent / "wmf"
-compare_reference = runpy.run_path(str(ROOT / "scripts" / "reference_compare.py"))["compare_reference"]
-discover_pairs = runpy.run_path(str(ROOT / "scripts" / "reference_cases.py"))["discover_pairs"]
 PAIRS = discover_pairs(WMF_ROOT)
 
 

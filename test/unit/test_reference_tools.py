@@ -134,10 +134,16 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
         calls.append(("emf", source, width, height))
         return Output()
 
+    def render_emf_plus(source, width, height):
+        calls.append(("emf+", source, width, height))
+        return Output()
+
     monkeypatch.setitem(
         sys.modules,
         "windows_wmf_render",
-        SimpleNamespace(render_wmf=render, render_emf=render_emf, private_fonts=private_fonts),
+        SimpleNamespace(
+            render_wmf=render, render_emf=render_emf, render_emf_plus=render_emf_plus, private_fonts=private_fonts
+        ),
     )
     script = runpy.run_path(str(SCRIPTS / "update-goldens.py"))
     main = script["main"]
@@ -166,6 +172,11 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
     assert main([]) == 0
     assert calls[3:] == [("emf", b"emf-input", 128, 128), ("emf", b"emf-input", 257, 193)]
     assert (profile / "picture.png").read_bytes() == b"new-reference"
+    # GDI+ draws the EMF inputs whose name says so, and no others.
+    (tmp_path / "emfplus-picture.emf").write_bytes(b"emf+-input")
+    (tmp_path / "emf-with-emfplus-comment.emf").write_bytes(b"emf-input")
+    assert main(["--size", "128x128"]) == 0
+    assert calls[5:] == [("emf", b"emf-input", 128, 128), ("emf+", b"emf+-input", 128, 128)]
 
 
 def test_explicit_pair_uses_png_dimensions_not_directory_label(tmp_path):
@@ -345,3 +356,42 @@ def test_native_surface_cleanup(monkeypatch, failure, placeable):
     assert names.count("DeleteMetaFile") == (failure in {None, "PlayMetaFile", "GdiFlush"})
     if failure not in {"CreateCompatibleDC", "CreateDIBSection"}:
         assert calls[names.index("DeleteObject") - 1] == ("SelectObject", (1, 3))
+
+
+def test_file_names_route_emf_files_to_gdiplus():
+    uses_gdiplus = runpy.run_path(str(SCRIPTS / "reference_cases.py"))["uses_gdiplus"]
+    assert uses_gdiplus(Path("emfplus-fill.emf")) and uses_gdiplus("a/emfplus-fill.EMF")
+    for name in ("emf-fill.emf", "emf-emfplus-comment.emf", "emfplus-fill.wmf", "emfplus-/fill.emf"):
+        assert not uses_gdiplus(name), name
+
+
+def test_preflight_counts_gdiplus_references(load_script, monkeypatch, tmp_path, capsys):
+    script = load_script("update-goldens.py")
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    (tmp_path / "emfplus-fill.emf").touch()
+    assert script["main"](["--root", str(tmp_path), "--size", "128x128", "--check"]) == 0
+    assert capsys.readouterr().out.startswith("1 missing")
+    (tmp_path / "128x128").mkdir()
+    (tmp_path / "128x128/emfplus-fill.png").touch()
+    assert script["main"](["--root", str(tmp_path), "--size", "128x128", "--check"]) == 0
+    assert capsys.readouterr().out.startswith("0 missing")
+
+
+def test_gdiplus_references_are_never_compared_with_the_gdi_fallback(load_script, monkeypatch, tmp_path):
+    script = load_script("reference_compare.py")
+    compare = script["compare_reference"]
+    source = (ROOT / "test/compatibility/emf/emfplus-dual-differing.emf").read_bytes()
+    for name in ("emf-fill", "emfplus-fill"):
+        Image.new("RGB", (2, 1), "white").save(tmp_path / f"{name}.png")
+        (tmp_path / f"{name}.emf").write_bytes(source)
+    assert compare(tmp_path / "emf-fill.emf", tmp_path / "emf-fill.png").pixels == 2
+    with pytest.raises(NotImplementedError, match="no GDI\\+ mode"):
+        compare(tmp_path / "emfplus-fill.emf", tmp_path / "emfplus-fill.png")
+
+    # Once there is a mode, the alpha of a reference counts as well.
+    drawn = Image.new("RGB", (2, 1), "white")
+    monkeypatch.setitem(compare.__globals__, "render_as_gdiplus", lambda source, size, *, fonts: drawn)
+    assert compare(tmp_path / "emfplus-fill.emf", tmp_path / "emfplus-fill.png").differing_pixels == 0
+    Image.new("RGBA", (2, 1), (255, 255, 255, 128)).save(tmp_path / "emfplus-fill.png")
+    result = compare(tmp_path / "emfplus-fill.emf", tmp_path / "emfplus-fill.png")
+    assert (result.differing_pixels, result.differing_channels, result.largest_error) == (2, 2, 127)

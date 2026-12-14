@@ -6,7 +6,7 @@ import argparse
 import os
 from pathlib import Path
 
-from reference_cases import image_size, reference_cases
+from reference_cases import image_size, reference_cases, uses_gdiplus
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "test" / "compatibility"
@@ -30,12 +30,14 @@ def main(argv=None) -> int:
         return 0
     if os.name != "nt":
         raise SystemExit("Native reference rendering requires Windows")
-    from windows_wmf_render import private_fonts, render_emf, render_wmf
+    from windows_wmf_render import private_fonts, render_emf, render_emf_plus, render_wmf
 
     fonts = [path for suffix in ("ttf", "fon") for path in sorted((ROOT / "test/fonts").glob(f"*.{suffix}"))]
     with private_fonts(fonts):
         for fixture, png, size in missing:
-            if fixture.suffix.lower() == ".emf":
+            if uses_gdiplus(fixture):
+                image = render_emf_plus(fixture.read_bytes(), *size)
+            elif fixture.suffix.lower() == ".emf":
                 image = render_emf(fixture.read_bytes(), *size)
             else:
                 image = render_wmf(fixture.read_bytes(), *size, require_success=False)

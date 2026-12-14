@@ -100,6 +100,7 @@ on:
           - degenerate-shapes
           - current-position
           - corpus-boundaries
+          - emfplus-reference
           - embedded-emf
           - raster-reading
           - font-edges

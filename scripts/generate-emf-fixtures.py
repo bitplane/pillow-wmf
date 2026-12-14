@@ -4,7 +4,8 @@ Each drawing is laid out on a 128-unit design grid and scaled to a logical
 picture of ``extent`` reference-device pixels. The header frame covers that
 picture, so native playback onto the 128-pixel canvas scales it by
 128 / ``extent``: 1:1 (where the frame fit snaps to an exact unit scale),
-up, down, and up by a non-integer factor.
+up, down, and up by a non-integer factor. The ``emfplus-`` fixtures, which
+GDI+ draws, come from emfplus_fixtures.py.
 """
 
 import argparse
@@ -346,6 +347,7 @@ def cases():
     yield from runpy.run_path(str(Path(__file__).with_name("alpha_flag_cases.py")))["emf_cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("malformed_emf_cases.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("font_edge_fixtures.py")))["cases"](Drawing)
+    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_fixtures.py")))["cases"]()
 
 
 def main(argv=None):

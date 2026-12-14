@@ -1,4 +1,8 @@
-"""Minimal native metafile oracle: PlayMetaFile or PlayEnhMetaFile into a top-down 32-bit DIB."""
+"""Minimal native metafile oracle.
+
+``render_wmf`` and ``render_emf`` play with GDI into a top-down 32-bit DIB.
+``render_emf_plus`` draws with GDI+ into a GDI+ bitmap.
+"""
 
 from __future__ import annotations
 
@@ -210,27 +214,205 @@ def render_emf(source: bytes, width: int, height: int) -> Image.Image:
             delete_meta(metafile)
 
 
+# GDI+, through its flat API. Every function below returns a status; GdiplusShutdown returns nothing.
+HANDLE, INT, UINT, REAL = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_float
+HANDLE_OUT = ctypes.POINTER(HANDLE)
+PIXEL_FORMAT_24BPP_RGB = 0x00021808
+PIXEL_FORMAT_32BPP_RGB = 0x00022009
+PIXEL_FORMAT_32BPP_ARGB = 0x0026200A
+PIXEL_FORMAT_32BPP_PARGB = 0x000E200B
+IMAGE_LOCK_MODE_READ = 1
+OPAQUE_WHITE = 0xFFFFFFFF
+
+# The version that GDI+ is started as. 1 is the default of GdiplusStartupInput
+# in the Windows headers, and what .NET Framework and .NET Core 3 use; .NET 5
+# and later start version 2. The choice affects pixels: only version 2 smooths
+# the edges of images, and it may use other arithmetic for blending and
+# scaling. Once a process has started version 2, its settings outlast
+# GdiplusShutdown, so one process must never mix the two.
+GDIPLUS_VERSION = 1
+
+
+class GdiplusStartupInput(ctypes.Structure):
+    """GdiplusStartupInput, with the last field of GdiplusStartupInputEx, which only version 2 reads."""
+
+    _fields_ = [
+        ("version", UINT),
+        ("debug_event_callback", HANDLE),
+        ("suppress_background_thread", INT),
+        ("suppress_external_codecs", INT),
+        ("startup_parameters", INT),
+    ]
+
+
+class GdiplusBitmapData(ctypes.Structure):
+    _fields_ = [
+        ("width", UINT),
+        ("height", UINT),
+        ("stride", INT),
+        ("pixel_format", INT),
+        ("scan0", HANDLE),
+        ("reserved", ctypes.c_size_t),
+    ]
+
+
+GDIPLUS_API = {
+    "GdiplusStartup": (ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(GdiplusStartupInput), HANDLE),
+    "GdipCreateMetafileFromEmf": (HANDLE, INT, HANDLE_OUT),
+    "GdipCreateBitmapFromScan0": (INT, INT, INT, INT, HANDLE, HANDLE_OUT),
+    "GdipBitmapSetResolution": (HANDLE, REAL, REAL),
+    "GdipGetImageGraphicsContext": (HANDLE, HANDLE_OUT),
+    "GdipGraphicsClear": (HANDLE, UINT),
+    "GdipDrawImageRectI": (HANDLE, HANDLE, INT, INT, INT, INT),
+    "GdipDeleteGraphics": (HANDLE,),
+    "GdipBitmapLockBits": (HANDLE, HANDLE, UINT, INT, ctypes.POINTER(GdiplusBitmapData)),
+    "GdipBitmapUnlockBits": (HANDLE, ctypes.POINTER(GdiplusBitmapData)),
+    "GdipDisposeImage": (HANDLE,),
+}
+
+
+class GdiplusError(OSError):
+    def __init__(self, name, status):
+        # Status 7, Win32Error, leaves the reason in the thread's last error.
+        reason = f" (Windows error {ctypes.get_last_error()})" if status == 7 else ""
+        super().__init__(f"{name} failed with GDI+ status {status}{reason}")
+        self.status = status
+
+
+class Gdiplus:
+    """Calls into gdiplus.dll that check the status. Probes pass further signatures as ``api``."""
+
+    def __init__(self, api=None):
+        self.api = GDIPLUS_API | (api or {})
+        self.dll = ctypes.WinDLL("gdiplus", use_last_error=True)
+
+    def __call__(self, name, *args):
+        status = bind(self.dll, name, INT, *self.api[name])(*args)
+        if status:
+            raise GdiplusError(name, status)
+
+    @contextmanager
+    def created(self, name, *args, delete):
+        """The handle that ``name`` returns through its last parameter, deleted afterwards."""
+        handle = HANDLE()
+        self(name, *args, ctypes.byref(handle))
+        check(handle, name)
+        try:
+            yield handle
+        finally:
+            self(delete, handle)
+
+
+@contextmanager
+def gdiplus_session(version: int = GDIPLUS_VERSION, api=None):
+    """GDI+ started as .NET starts it, and shut down after everything inside has been deleted."""
+    gdiplus = Gdiplus(api)
+    shutdown = bind(gdiplus.dll, "GdiplusShutdown", None, ctypes.c_size_t)
+    token = ctypes.c_size_t()
+    gdiplus("GdiplusStartup", ctypes.byref(token), ctypes.byref(GdiplusStartupInput(version)), None)
+    try:
+        yield gdiplus
+    finally:
+        shutdown(token)
+
+
+@contextmanager
+def gdiplus_metafile(gdiplus, source: bytes):
+    """A GDI+ image of EMF bytes, loaded as GDI+ loads an EMF stream or file."""
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    set_bits = bind(gdi, "SetEnhMetaFileBits", HANDLE, UINT, HANDLE)
+    delete_meta = bind(gdi, "DeleteEnhMetaFile", INT, HANDLE)
+    handle = check(set_bits(len(source), ctypes.create_string_buffer(source)), "SetEnhMetaFileBits")
+    try:
+        # FALSE: the handle stays ours. GDI+ uses it until the image is disposed.
+        with gdiplus.created("GdipCreateMetafileFromEmf", handle, False, delete="GdipDisposeImage") as metafile:
+            yield metafile
+    finally:
+        check(delete_meta(handle), "DeleteEnhMetaFile")
+
+
+def gdiplus_bitmap_pixels(gdiplus, bitmap, width: int, height: int) -> Image.Image:
+    """The pixels as RGB, or as RGBA if any is not opaque, so that a comparison cannot overlook alpha."""
+    data = GdiplusBitmapData()
+    gdiplus(
+        "GdipBitmapLockBits", bitmap, None, IMAGE_LOCK_MODE_READ, PIXEL_FORMAT_32BPP_ARGB, ctypes.byref(data)
+    )  # No rectangle: the whole bitmap.
+    try:
+        if (data.width, data.height, data.stride) != (width, height, 4 * width):
+            raise RuntimeError(f"Unexpected bitmap layout {data.width}x{data.height}, stride {data.stride}")
+        pixels = ctypes.string_at(data.scan0, data.stride * height)
+    finally:
+        gdiplus("GdipBitmapUnlockBits", bitmap, ctypes.byref(data))
+    image = Image.frombytes("RGBA", (width, height), pixels, "raw", "BGRA")
+    return image.convert("RGB") if image.getextrema()[3] == (255, 255) else image
+
+
+def gdiplus_render(
+    gdiplus, width: int, height: int, draw, *, pixel_format: int = PIXEL_FORMAT_32BPP_ARGB, dpi: float | None = 96
+) -> Image.Image:
+    """What ``draw(graphics)`` draws with the default state on a new opaque white GDI+ bitmap.
+
+    Without a ``dpi`` the bitmap keeps the display's, as one made by .NET does.
+    """
+    with gdiplus.created(
+        "GdipCreateBitmapFromScan0", width, height, 0, pixel_format, None, delete="GdipDisposeImage"
+    ) as bitmap:
+        if dpi is not None:
+            # The graphics takes the resolution when it is created.
+            gdiplus("GdipBitmapSetResolution", bitmap, dpi, dpi)
+        with gdiplus.created("GdipGetImageGraphicsContext", bitmap, delete="GdipDeleteGraphics") as graphics:
+            gdiplus("GdipGraphicsClear", graphics, OPAQUE_WHITE)
+            draw(graphics)
+        # Deleting the graphics finishes its drawing.
+        return gdiplus_bitmap_pixels(gdiplus, bitmap, width, height)
+
+
+def render_emf_plus(source: bytes, width: int, height: int, *, version: int = GDIPLUS_VERSION, **target) -> Image.Image:
+    """Render EMF bytes as ``Graphics.DrawImage(metafile, new Rectangle(0, 0, width, height))`` in .NET.
+
+    GDI+ draws into a 32-bit ARGB bitmap at 96 DPI that was cleared to opaque
+    white, with the settings of a new Graphics. Its source rectangle is the
+    header frame in pixels of the header's device, plus one on both axes; see
+    docs/emfplus.md. ``version`` and ``target`` exist for probes.
+
+    Unlike .NET, which ignores the failure of a metafile to draw, this raises
+    on every failed call: a partial picture must not become a reference.
+    """
+    if os.name != "nt":
+        raise RuntimeError("Native GDI+ rendering requires Windows")
+    if width < 1 or height < 1:
+        raise ValueError("Expected positive dimensions")
+    if not source:
+        raise ValueError("Expected nonempty EMF bytes")
+    with gdiplus_session(version) as gdiplus, gdiplus_metafile(gdiplus, source) as metafile:
+
+        def draw(graphics):
+            gdiplus("GdipDrawImageRectI", graphics, metafile, 0, 0, width, height)
+
+        return gdiplus_render(gdiplus, width, height, draw, **target)
+
+
 def module_versions(names=("gdi32.dll", "gdi32full.dll", "win32u.dll", "gdiplus.dll")) -> dict[str, str]:
     """File versions of the native graphics modules, to notice oracle changes."""
     version = ctypes.WinDLL("version", use_last_error=True)
     size_of = bind(version, "GetFileVersionInfoSizeW", wintypes.DWORD, ctypes.c_wchar_p, ctypes.c_void_p)
     info_of = bind(
-        version, "GetFileVersionInfoW", wintypes.BOOL, ctypes.c_wchar_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p
+        version, "GetFileVersionInfoW", INT, ctypes.c_wchar_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p
     )
     query = bind(
         version,
         "VerQueryValueW",
-        wintypes.BOOL,
+        INT,
         ctypes.c_void_p,
         ctypes.c_wchar_p,
         ctypes.POINTER(ctypes.c_void_p),
-        ctypes.POINTER(wintypes.UINT),
+        ctypes.POINTER(UINT),
     )
     result = {}
     for name in names:
         size = size_of(name, None)
         buffer = ctypes.create_string_buffer(size)
-        value, length = ctypes.c_void_p(), wintypes.UINT()
+        value, length = ctypes.c_void_p(), UINT()
         if (
             not size
             or not info_of(name, 0, size, buffer)
@@ -242,3 +424,12 @@ def module_versions(names=("gdi32.dll", "gdi32full.dll", "win32u.dll", "gdiplus.
         ms, ls = ctypes.cast(value, ctypes.POINTER(wintypes.DWORD))[2:4]
         result[name] = f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
     return result
+
+
+def loaded_path(name: str) -> str:
+    """The file that a module is loaded from; several copies of a module may be installed."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    file_name = bind(kernel, "GetModuleFileNameW", wintypes.DWORD, HANDLE, ctypes.c_wchar_p, wintypes.DWORD)
+    buffer = ctypes.create_unicode_buffer(1024)
+    check(file_name(ctypes.WinDLL(name)._handle, buffer, len(buffer)), "GetModuleFileNameW")
+    return buffer.value
