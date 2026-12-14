@@ -13,7 +13,7 @@ from .binary import FormatError, ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, read_dib
 from .bitmap16 import read_bitmap16
 from .bitmap_font import BitmapFontFace, quarter_turns, transformed_run
-from .blit import StretchAxis
+from .blit import EdgeStretchAxis, StretchAxis
 from .clip import RegionMask, region_outlines
 from .color_adjustment import ColorAdjustment
 from .constants import (
@@ -1317,10 +1317,15 @@ class RasterContext(ExecutionContext[DrawingState]):
         # engine; applications write 0x80, and the other bits are ignored. A
         # mirroring transform, like a rotating one, samples the source onto
         # the device pixels first and then blends those unstretched.
-        if flags & 1 and isinstance(transfer, SourceTransfer) and transfer.stretched:
+        if isinstance(transfer, SourceTransfer) and transfer.stretched:
             extents = (a["width"], a["height"], a["src_width"], a["src_height"])
             mirrored = transfer.horizontal.mirrored or transfer.vertical.mirrored
-            if min(extents) < 0 or self.mapping.rtl or not mirrored:
+            if mirrored and min(extents) >= 0 and not self.mapping.rtl:
+                horizontal, vertical = (
+                    EdgeStretchAxis(**vars(axis)) for axis in (transfer.horizontal, transfer.vertical)
+                )
+                transfer = replace(transfer, horizontal=horizontal, vertical=vertical)
+            elif flags & 1:
                 return self._prepare_halftone_blend(a, transfer, layout, alpha, constant)
         return transfer, alpha, constant
 

@@ -706,8 +706,12 @@ Bit 0 of BlendFlags, documented as reserved, makes GDI blend a stretched
 source through its HALFTONE engine
 ([`halftone_alpha.py`](../src/pillow_wmf/halftone_alpha.py)). Unstretched
 blends are unchanged, and so are those under a mirroring or rotating
-transform, which samples the source onto the device pixels first. The DC's
-stretch mode and colour adjustment never apply.
+transform. The DC's stretch mode and colour adjustment never apply.
+
+A mirroring transform, with or without bit 0, samples the source onto the
+device pixels first: pixel `i` of `length` reads source pixel
+`floor(i * source / length)` on both axes, counted from the far side on a
+mirrored one. Other blends sample at pixel centres.
 
 Colours stretch as in a neutral `HALFTONE` copy: replicated, filtered or
 reduced by the same rules. A blend that stretches draws nothing when its

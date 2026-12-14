@@ -97,3 +97,15 @@ class StretchAxis:
             low, high = max(0, self.source), min(self.limit, self.source + self.source_length)
             return (low + high - 1 - value for value in values if low <= value < high)
         return values
+
+
+class EdgeStretchAxis(StretchAxis):
+    """A stretch sampled at each device pixel's leading edge, as a mirrored blend is."""
+
+    def samples(self, coordinate, mode):
+        index = coordinate - self.destination
+        if not 0 <= index < self.length:
+            return ()
+        offset = index * self.source_length // self.length
+        value = self.source + (self.source_length - 1 - offset if self.mirrored else offset)
+        return (value,) if 0 <= value < self.limit else ()

@@ -10,8 +10,6 @@ averaged beside the filtered colours, with a phase that depends on the clip.
 
 import struct
 
-from emf_feature_fixtures import region_data
-
 from pillow_wmf.emf import Metafile, bitmaps, fixed, variable
 from pillow_wmf.mapping import REFERENCE_DEVICE
 
@@ -35,6 +33,15 @@ def dib24(width, height, pixel):
         for y in range(height - 1, -1, -1)
     )
     return header, b"".join(rows)
+
+
+def region_data(rectangles):
+    """A RegionData object (MS-EMF 2.2.24) around ``rectangles``."""
+    lefts, tops, rights, bottoms = zip(*rectangles, strict=True)
+    header = struct.pack(
+        "<4I4i", 32, 1, len(rectangles), 16 * len(rectangles), min(lefts), min(tops), max(rights), max(bottoms)
+    )
+    return header + b"".join(struct.pack("<4i", *rectangle) for rectangle in rectangles)
 
 
 def _bgra(rgba):
@@ -190,6 +197,24 @@ def _transformed_cases():
     yield "transformed", [*records, fixed.RestoreDC(-1)]
 
 
+def _mirrored_cases():
+    """Mirrored blends with and without bit 0, enlarged and reduced on either axis."""
+    size = (20, 16)
+    noise = dib32(*size, textured)
+    records = [fixed.SaveDC()]
+    for row, flags in enumerate((0, 1)):
+        for column, (xx, yy) in enumerate(((-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0))):
+            for half, extent in enumerate(((33, 27), (13, 11), (13, 27))):
+                left = column * 42 + (2 if half < 1 else 2 + (half - 1) * 18)
+                top = row * 64 + (2 if half == 0 else 32)
+                offset = (left + extent[0] if xx < 0 else left, top + extent[1] if yy < 0 else top)
+                records += [
+                    fixed.SetWorldTransform(xx, 0.0, 0.0, yy, *map(float, offset)),
+                    *_stretch(noise, size, (0, 0, *extent), flags=flags),
+                ]
+    yield "mirrored", [*records, fixed.RestoreDC(-1)]
+
+
 def _rejected_cases():
     """A source rectangle outside the bitmap and reversed extents draw nothing."""
     size = (20, 16)
@@ -215,6 +240,6 @@ def emf_cases():
     records = [_background(), _blend(*small, 0, 0, SIZE, 64, 0, 32, 16, 255, True)]
     records.append(_blend(*small, 0, 64, SIZE, 64, 16, 32, 16, 160, True))
     yield "emf-alphablend-flag1-stretched", _metafile(records)
-    groups = (_filtered_cases, _replicated_cases, _constant_cases, _transformed_cases, _rejected_cases)
+    groups = (_filtered_cases, _replicated_cases, _constant_cases, _transformed_cases, _mirrored_cases, _rejected_cases)
     for name, records in (case for group in groups for case in group()):
         yield f"emf-alphablend-flag1-{name}", _metafile([_background(), *records])
