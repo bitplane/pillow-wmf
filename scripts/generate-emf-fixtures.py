@@ -6,8 +6,8 @@ picture, so native playback onto the 128-pixel canvas scales it by
 128 / ``extent``: 1:1 (where the frame fit snaps to an exact unit scale),
 up, down, and up by a non-integer factor. The ``emfplus-`` fixtures, which
 GDI+ draws, come from emfplus_fixtures.py, emfplus_gdi_fixtures.py,
-emfplus_shape_fixtures.py, emfplus_antialias_fixtures.py and
-emfplus_coordinate_fixtures.py.
+emfplus_shape_fixtures.py, emfplus_antialias_fixtures.py,
+emfplus_coordinate_fixtures.py and emfplus_clipping_fixtures.py.
 """
 
 import argparse
@@ -355,6 +355,7 @@ def cases():
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_shape_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_antialias_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_coordinate_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_clipping_fixtures.py")))["cases"]()
 
 
 def main(argv=None):
