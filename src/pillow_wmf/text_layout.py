@@ -69,6 +69,7 @@ def layout_text(
     glyph_indices=None,
     vertical_advances=(),
     vertical_scale=1,
+    language_pack=True,
     mirrored_layout=False,
     extra_pixel_after=False,
     precise_origin=None,
@@ -136,8 +137,9 @@ def layout_text(
         raise InvalidOperation("Text advance count must match the byte count")
     if vertical_advances and len(vertical_advances) != count:
         raise InvalidOperation("Vertical advance count must match the glyph count")
+    raw = bool(vertical_advances) or not language_pack
     glyphs = (
-        font.shape(characters, max_pixels, raw=bool(vertical_advances))
+        font.shape(characters, max_pixels, raw=raw)
         if glyph_indices is None
         else tuple(font.glyph_index(index, max_pixels) for index in glyph_indices)
     )
@@ -263,7 +265,7 @@ def layout_text(
         # sum of the font driver's 32.32 advance vectors rounded half up;
         # alignment moves every glyph back by the rounded sum (half of it
         # toward zero for TA_CENTER), and each position rounds to a pixel.
-        driver_widths = strike.design_widths(characters, glyph_indices)
+        driver_widths = strike.design_widths(characters, glyph_indices, raw=raw)
         breaks = (
             [ord(character) == font.break_character for character in characters]
             if glyph_indices is None
@@ -291,7 +293,7 @@ def layout_text(
         placed_start = int(reference[0] * 16), int(reference[1] * 16)
         unit = strike.baseline_unit(transform)
         placed_origins, placed_box = strike.placed_layout(
-            strike.design_widths(characters, glyph_indices),
+            strike.design_widths(characters, glyph_indices, raw=raw),
             ([advance + extra for advance in advances], unit),
             alignment,
             escapement,
@@ -352,7 +354,7 @@ def layout_text(
         if driver_run and not vertical_advances:
             # Under a turning or shearing transform the driver's sums
             # convert by a logical unit's length along the device baseline.
-            widths = strike.design_widths(characters, glyph_indices)
+            widths = strike.design_widths(characters, glyph_indices, raw=raw)
             breaks = (
                 [ord(character) == font.break_character for character in characters]
                 if glyph_indices is None
@@ -366,13 +368,13 @@ def layout_text(
             # A slanted run reports the driver's summed advances.
             least = Fraction(scale) / Fraction(strike.slant[0]) if strike.slant is not None else Fraction(scale)
             return strike.driver_extents(
-                strike.design_widths(characters, glyph_indices), escapement, least * device, spacing
+                strike.design_widths(characters, glyph_indices, raw=raw), escapement, least * device, spacing
             )
         return tuple(rounded(offset / scale) for offset in mapped_offsets[1:])
 
     if laid_out:
         # Each glyph lies at its 28.4 origin rounded half up to a whole pixel.
-        widths = strike.design_widths(characters, glyph_indices)
+        widths = strike.design_widths(characters, glyph_indices, raw=raw)
         centres = None
         if vertical_advances:
             # GDI places paired advances as it places glyphs turned apart
@@ -439,7 +441,8 @@ def layout_text(
             + [
                 ceil(origin_x + offset + glyph.bearing[0] + glyph.size[0])
                 if covers_ink
-                else ceil(origin_x + offset + glyph.advance) + cell_overhang
+                else ceil(origin_x + offset + max(glyph.advance, (glyph.background_ink_span or (0, 0))[1]))
+                + cell_overhang
                 for glyph, offset in zip(glyphs, mapped_offsets[:-1], strict=True)
             ]
         )
@@ -476,7 +479,8 @@ def layout_text(
         # cell strip. Horizontal bounds include the run origin and final
         # advance, plus protruding ink; GDI includes the rightmost column.
         left = min([left] + [origin_x + dx + glyph.bearing[0] for glyph, dx in zip(glyphs, offsets[:-1], strict=True)])
-        right += 1
+        # A raster run's cells already hold bold's pixel.
+        right += 1 - run_overhang
         top += min(map(rounded, vertical_offsets[:-1]), default=0)
         bottom += max(map(rounded, vertical_offsets[:-1]), default=0)
     # A turned or transformed vector run's opaque box keeps 28.4 corners.
@@ -538,7 +542,11 @@ def layout_text(
         )
     decoration_spans = (
         tuple(
-            (origin_x + dx + glyph.ink_span[0], baseline + rounded(dy), glyph.ink_span[1] - glyph.ink_span[0])
+            (
+                origin_x + dx + glyph.ink_span[0],
+                baseline + rounded(dy),
+                glyph.ink_span[1] - glyph.ink_span[0] + cell_overhang,
+            )
             for glyph, dx, dy in zip(glyphs, offsets[:-1], vertical_offsets[:-1], strict=True)
         )
         if vertical_advances
@@ -560,7 +568,7 @@ def layout_text(
     if laid_out and vertical_advances and strike.rules:
         # Paired advances draw each glyph's rules from its pixel origin.
         rules = []
-        widths = strike.design_widths(characters, glyph_indices)
+        widths = strike.design_widths(characters, glyph_indices, raw=raw)
         for (px, py), glyph_rules in zip(pixels, strike.oriented_rules(widths), strict=True):
             for (ox, oy), (ax, ay), (tx, ty) in glyph_rules:
                 cx, cy = px * 16 + ox, py * 16 + oy
@@ -576,7 +584,7 @@ def layout_text(
             device, matrix = (transform[0], None) if scaled else (1, transform)
         rules = []
         for (sx, sy), (ax, ay), (tx, ty) in strike.slanted_rules(
-            strike.design_widths(characters, glyph_indices),
+            strike.design_widths(characters, glyph_indices, raw=raw),
             escapement,
             device,
             matrix,

@@ -316,6 +316,9 @@ LINKS = (
     ("Pillow WMF CP932", "link-vector.fon", None),
     ("Pillow WMF Encoding", "symbols.ttf", None),
 )
+# The language pack takes ``LINK_TEXT``, and its own fallback comes before any
+# link. It leaves these runs, with a character only the link has, to GDI.
+PLAIN_LINK_TEXT = {"PWE Link Raster": "A\u0393B", "PWE Link Vector": "A\u0393B", "Pillow WMF CP932": "ACB"}
 LINK_TEXT = "A|\u3042\uf041\uf0e9B"
 
 
@@ -349,7 +352,15 @@ def link_cases():
             "styled": {"height": 24, "weight": 700, "italic": 1, "underline": 1},
         }.items():
             result[f"{key}-{name}"] = {"font": {"face": base, **font}, "lines": [LINK_TEXT], "step": 60}
+            if base in PLAIN_LINK_TEXT:
+                result[f"{key}-plain-{name}"] = {
+                    "font": {"face": base, **font},
+                    "lines": [PLAIN_LINK_TEXT[base]],
+                    "step": 60,
+                }
         result[f"{key}-zoom"] = {"font": {"face": base, "height": 24}, "lines": [LINK_TEXT], "zoom": [3, 2]}
+        if base in PLAIN_LINK_TEXT:
+            result[f"{key}-plain-zoom"] = {**result[f"{key}-zoom"], "lines": [PLAIN_LINK_TEXT[base]]}
     return result
 
 

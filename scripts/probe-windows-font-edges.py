@@ -273,23 +273,24 @@ def load_links(results, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--links", action="store_true", help="Only link faces and draw the linked runs")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     results = Results(args.output)
     failed = False
     try:
-        for name, data in modules().items():
+        for name, data in () if args.links else modules().items():
             path = args.output / name
             path.write_bytes(data)
             digest = hashlib.sha256(data).hexdigest()
             results.data["modules"][name] = [add_font(path, FR_PRIVATE), digest]
-        for name, case in cases().items():
+        for name, case in () if args.links else cases().items():
             try:
                 run(results, name, case)
             except OSError as error:
                 failed = True
                 print(f"{name}: {error}", flush=True)
-        for name, data in metafiles().items():
+        for name, data in () if args.links else metafiles().items():
             image = render_emf(data, *SIZE)
             results.data["metafiles"][name] = [results.image(f"emf-{name}", image), hashlib.sha256(data).hexdigest()]
             dark = image.convert("L").point(lambda v: 255 if v < 128 else 0)

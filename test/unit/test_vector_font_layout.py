@@ -63,7 +63,7 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation
+from pillow_wmf import FontCollection, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import GlyphIndices, UnicodeText
@@ -79,12 +79,10 @@ TEXT = b"AB|C \xc0Z"
 WHITE, GREY = (255, 255, 255), (192, 192, 192)
 
 
-def refusal(case):
-    """The refusal this renderer gives a native run, or None."""
+def undrawn(case):
+    """Whether native GDI drew part of a run in a system fallback face, which its data then leaves out."""
     setup = case["setup"]
-    if any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup):
-        return "Control characters"
-    return None
+    return any(kind == "text" and any(c < " " or "\x7f" <= c < "\xa0" for c in value) for kind, value in setup)
 
 
 @pytest.fixture(scope="module")
@@ -233,11 +231,9 @@ def expected(native):
 @pytest.mark.parametrize("name", sorted(NATIVE["cases"]))
 def test_drawn_surface_matches_native(fonts, name):
     case = NATIVE["cases"][name]
-    reason = refusal(case)
-    if reason:
+    if undrawn(case):
         assert case["image"] is None
-        with pytest.raises(UnsupportedOperation, match=reason):
-            draw(fonts, case)
+        draw(fonts, case)
         return
     native = expected(NATIVE["images"][case["image"]])
     pixels = draw(fonts, case).load()
@@ -249,7 +245,7 @@ def test_drawn_surface_matches_native(fonts, name):
 def test_current_position_matches_native(fonts, name):
     """TA_UPDATECP runs leave the native logical current position."""
     case = NATIVE["cases"][name]
-    if refusal(case):
+    if undrawn(case):
         case = {**case, "setup": [*case["setup"], ["transparent", 0]]}
     assert play(fonts, case)._state.position == tuple(case["position"])
 
@@ -274,11 +270,6 @@ def recorded(data):
 def test_recording_matches_native(fonts, name):
     """A metafile DC records the run's bounds, advances and current position as native GDI does."""
     case = NATIVE["recordings"][name]
-    reason = refusal(case)
-    if reason:
-        with pytest.raises(UnsupportedOperation, match=reason):
-            play(fonts, case, Recorder(fonts=fonts))
-        return
     recorder = play(fonts, case, Recorder(fonts=fonts))
     header, records = recorded(recorder.to_bytes())
     assert records == case["records"]

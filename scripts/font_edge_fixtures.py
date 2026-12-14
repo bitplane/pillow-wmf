@@ -2,13 +2,19 @@
 
 ``python scripts/font_edge_fixtures.py`` writes ``test/fonts/edges.fon``
 (raster strikes that mix scales, aspects and equal cells, and an OEM face
-whose glyphs show their byte codes) and ``test/fonts/vector.fon`` (vector
-fonts of one face) and ``test/fonts/narrow.fon`` (one without an average width). Their geometry is that
-of ``raster_font.py`` and ``vector_font.py``.
+whose glyphs show their byte codes), ``test/fonts/vector.fon`` (several vector
+fonts of one face) and ``test/fonts/narrow.fon`` (a vector font without an
+average width). Their geometry is that of ``raster_font.py`` and
+``vector_font.py``.
 """
 
 import struct
+import sys
 from pathlib import Path
+
+# Generators run by path; the scripts beside this one are imported by name.
+if str(Path(__file__).parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).parent))
 
 from emf_feature_fixtures import ext_text_a, ext_text_w
 from font_edge_cases import CODE_HEIGHT, code_font, strike

@@ -53,8 +53,28 @@ charset. GDI realizes it as follows:
   substitute. A reflected GM_COMPATIBLE page draws the run upright. A centred
   odd-width run puts its extra pixel before the reference point, except on a
   horizontally reflected page or turned to read down the device.
+* **Paired advances.** Upright, an ETO_PDY run's rules follow each glyph and
+  reach over its italic slant. Turned by quarters it is placed by
+  ``paired_turn``. Under GM_ADVANCED it takes no character extra.
+* **Faces of a family.** The mapper weighs the strikes of all the family's
+  faces together, a weight or slant against a height (``cost``), so a bold
+  request near a regular strike's size takes that strike, emboldened.
+  SetMapperFlags(1) leaves only strikes digitized for square pixels.
 * **Metafiles.** A text record's font transform does not change the
-  realization.
+  realization. Where playback scales the world, an orientation off the right
+  angles then rules a raster face out.
+* **Control characters.** The language pack shapes runs that hold them, in
+  faces of a single-byte or UTF-8 charset; in others, and past it, the font
+  draws each as any character. It finds a code's character from the font's
+  first code to 0xFF, but none at U+0010 to U+001F nor any whose code is the
+  font's default character. U+0080 to U+009F draw the font's space without
+  its advance. Tabs, line ends and U+001C to U+001F it does not find draw
+  nothing. Any other such control, and text it does not find outside the
+  private use area, takes a system face natively: here a link supplied in
+  ``FontCollection(fallbacks=...)``, scaled to the strike's ascent and
+  descent, or else the font's default character. A run of control and other
+  characters opens with a space as wide as the run, which paints the
+  background and carries the rules.
 * **Right to left.** A run the language pack draws in parts takes the
   advances Uniscribe gives each part, placed whole rather than split into
   Uniscribe's script items. A part read left to right takes the
@@ -82,17 +102,18 @@ text and codes alike through the ANSI code page, so bytes name its glyphs
 whatever they mean there. GDI's mapper takes such a face for its own charset
 or DEFAULT_CHARSET only, and the face's charset decodes the text. A font of
 an East Asian charset draws its single-byte characters, and its default
-character for the others; it loads a second face whose name starts with @. Control characters are drawn with a system fallback
-face, which also moves the run's other glyphs under a fractional scale, so
-they are refused, as are paired (ETO_PDY) advances under a quarter turn.
-Windows loads no font from version 1.0 or colour version
-3.0 resources.
+character for the others; it loads a second face whose name starts with @.
+A glyph index that stands for no character, as a lead byte does not, draws
+the default character. A font of fixed pitch advances by its cell whatever a
+glyph's width. Windows loads no font from version 1.0 or colour version 3.0
+resources, nor from a module that mixes raster and vector fonts.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
+from functools import cached_property
 from pathlib import Path
 
 from .binary import ResourceLimitError
@@ -102,13 +123,15 @@ from .gdi import UnsupportedOperation
 from .mapping import rounded
 from .numeric import float32
 from .text_encoding import (
+    BLANK_CONTROLS,
+    SINGLE_BYTE_CHARSETS,
     TEXT_CHARSETS,
-    UNMAPPED,
     UTF8_CODEPAGE,
     decode_codepage,
     decode_single_byte,
     glyph_code_character,
 )
+from .text_layout import TextLayout
 from .winfnt import FntFont, read_fonts
 
 # GDI scales a strike's height at most eight times and its width at most five.
@@ -149,24 +172,31 @@ def font_codepage(charset, ansi=1252):
 def font_characters(font, codepage, symbol=False):
     """Character -> one-based position in the font's code range.
 
-    Each byte code stands for its character; a double-byte page leaves its
-    lead bytes out. A symbol font answers to its codes' ANSI characters and,
-    from 0x20, to U+F000 plus the code.
+    Each byte code stands for its character; a double-byte page's lead bytes
+    stand for none. Johab and UTF-8 convert the whole range as one string, and
+    the codes past its end then stand for NUL: sorted before the others, they
+    push each character of the first run onto an earlier character's code. A
+    symbol font answers to its codes' ANSI characters and, from 0x20, to
+    U+F000 plus the code.
     """
     codes = range(font.first_char, font.last_char + 1)
     if codepage in (932, 936, 949, 950):
-        characters = [glyph_code_character(code, codepage) for code in codes]
+        characters = [ord(glyph_code_character(code, codepage)) for code in codes]
     else:
-        # Windows converts the whole range at once, as one string.
-        characters = decode_codepage(bytes(codes), codepage).text
-    cmap = {}
-    for position, character in enumerate(characters, 1):
-        if character != UNMAPPED:
-            cmap.setdefault(ord(character), position)
+        characters = [ord(character) for character in decode_codepage(bytes(codes), codepage).text]
+        characters += [0] * (len(codes) - len(characters))
+    pairs = [(character, position) for position, character in enumerate(characters, 1)]
     if symbol:
-        for position, code in enumerate(codes, 1):
-            if code >= 0x20:
-                cmap.setdefault(0xF000 | code, position)
+        pairs += [(0xF000 | code, position) for position, code in enumerate(codes, 1) if code >= 0x20]
+    pairs.sort(key=lambda pair: pair[0])
+    # The driver lists runs of consecutive characters, repeats included, and
+    # reads each run's codes off from its start.
+    cmap, start = {}, 0
+    for index in range(1, len(pairs) + 1):
+        if index == len(pairs) or pairs[index][0] > pairs[index - 1][0] + 1:
+            first, last = pairs[start][0], pairs[index - 1][0]
+            cmap.update((first + offset, pairs[start + offset][1]) for offset in range(last - first + 1))
+            start = index
     return cmap
 
 
@@ -293,6 +323,8 @@ class BitmapFontFace:
         self.charset = first.charset
         self.family_bits = first.pitch_and_family & 0xF0
         self.symbol = first.charset == SYMBOL_CHARSET
+        # The language pack leaves runs in other charsets to the font.
+        self.scripted = first.charset in SINGLE_BYTE_CHARSETS or first.charset == 254
         if self.symbol:
             self.codepages = 0
         elif first.charset == OEM_CHARSET:
@@ -331,6 +363,10 @@ class BitmapFontFace:
         Without ``scaling`` (PROOF_QUALITY) only whole strikes are offered.
         None means GDI's mapper rules every strike out.
         """
+        best = self._cheapest(height, width, character, scaling, pitch_and_family)
+        return best and best[1:]
+
+    def _cheapest(self, height, width, character, scaling, pitch_and_family):
         best = None
         for font in self.strikes:
             offer = _strike_cost(font, height, width, character, scaling)
@@ -338,20 +374,46 @@ class BitmapFontFace:
                 cost = offer[0] + pitch_family_cost(font, pitch_and_family)
                 if best is None or cost < best[0]:
                     best = cost, font, *offer[1:]
-        return best and best[1:]
+        return best
+
+    def squared(self):
+        """The face with only its strikes for square pixels, or None."""
+        fonts = tuple(font for font in self.strikes if font.horizontal_resolution == font.vertical_resolution)
+        return self if len(fonts) == len(self.strikes) else type(self)(fonts) if fonts else None
+
+    def cost(self, request, scale):
+        """The mapper's cost of the face for a request: its best strike's, its slant's and its weight's; None if ruled out.
+
+        A weight difference costs 73/256 of itself, 120 less where bold is
+        simulated; a request naming no weight counts 19/128 of the
+        difference from a regular one.
+        """
+        best = self._cheapest(*self._requested(request, scale))
+        if best is None:
+            return None
+        slant = 0 if bool(request.italic) == self.italic else 1 if request.italic else 4
+        difference = self.weight - (request.weight or 400)
+        if not request.weight:
+            return best[0] + slant + (abs(difference) * 19 >> 7)
+        simulated = 120 if difference < -BOLD_SIMULATION else 0
+        return best[0] + slant + ((abs(difference) - simulated) * 73 >> 8)
 
     def choose(self, request, scale):
         """The strike and factors for a request at a device scale, as ``select`` gives them."""
+        best = self._cheapest(*self._requested(request, scale))
+        return best and best[1:]
+
+    def _requested(self, request, scale):
         # A metafile text record's font transform does not change a raster
         # realization, and the default height is a device cell height,
         # whatever the mapping.
         sx, sy = scale
-        return self.select(
+        return (
             device_pixels(request.height, sy) if request.height else DEFAULT_HEIGHT,
             device_pixels(request.width, sx) if request.width else None,
-            character=request.height < 0,
-            scaling=request.quality != PROOF_QUALITY,
-            pitch_and_family=request.pitch_and_family,
+            request.height < 0,
+            request.quality != PROOF_QUALITY,
+            request.pitch_and_family,
         )
 
     def realize(self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1, codepage=None):
@@ -395,11 +457,9 @@ class BitmapFontFace:
                 codepage=codepage,
                 symbol=self.symbol,
                 missing_glyph=missing_glyph,
+                scripted=self.scripted,
             )
         return realized
-
-    def at_size(self, *args, **kwargs):
-        raise UnsupportedOperation("Raster faces are not font-linking fallbacks")
 
     def __getstate__(self):
         return {key: value for key, value in vars(self).items() if key != "_sizes"}
@@ -422,8 +482,119 @@ def font_decorations(font):
     return thickness, -min(thickness // 2 + 1, descent - 1), -(-(font.ascent - font.internal_leading) // 3)
 
 
+def is_control(character):
+    """Whether the language pack shapes a character as a control; the form feed counts as text."""
+    return character < " " and character != "\f" or "\x7f" <= character <= "\x9f"
+
+
+BLANK = Glyph((0, 0), (0, 0), b"", 0)
+
+
+class CodedGlyphs:
+    """The glyphs of a realized raster or vector strike, by character or byte code.
+
+    ``scripted`` says that the language pack shapes the face's runs; of the
+    other faces it draws every character through the font.
+    """
+
+    @property
+    def default_code(self):
+        """The code drawn for characters and glyph indices the font does not map.
+
+        GDI looks the default character up as any other, through the ANSI
+        code page.
+        """
+        font = self.font
+        code = font.first_char + font.default_char
+        slot = self.cmap.get(ord(decode_single_byte(bytes((code & 0xFF,)), 1252)))
+        return font.first_char + slot - 1 if slot else code
+
+    def character_code(self, character):
+        """The byte code of the character's glyph, or None where the font maps none."""
+        slot = self.cmap.get(ord(character), 0)
+        return self.font.first_char + slot - 1 if slot else None
+
+    def language_pack_code(self, character):
+        """The byte code the language pack finds for a character, or None to fall back to another face.
+
+        It converts every code from the font's first to 0xFF, whatever the
+        font's last, finds nothing at U+0010 to U+001F, and takes the code
+        of the font's default character, unless a space, as missing.
+        """
+        if "\x10" <= character <= "\x1f":
+            return None
+        if self._language_pack_codes is None:
+            codes = range(self.font.first_char, 0x100)
+            text = decode_codepage(bytes(codes), self.codepage).text
+            self._language_pack_codes = dict(zip(text, codes, strict=False))
+        code = self._language_pack_codes.get(character)
+        default = self.font.first_char + self.font.default_char & 0xFF
+        return None if code == default != 0x20 else code
+
+    def finds(self, character, *, raw=False):
+        """Whether the character's glyph comes from this strike rather than a fallback face."""
+        if raw or not self.scripted:
+            return self.character_code(character) is not None
+        return self.language_pack_code(character) is not None
+
+    def splits(self, characters):
+        """Whether the language pack draws a run as several items, control characters apart from text."""
+        return self.scripted and len({is_control(character) for character in characters}) > 1
+
+    def shape(self, characters, max_pixels, *, raw=False):
+        """A run's glyphs; ``raw`` bypasses the language pack.
+
+        The language pack draws U+0080 to U+009F as the font's space without
+        its advance, and separators the font lacks as nothing. Other control
+        characters the font lacks take a system fallback face natively;
+        without one they draw the font's default character.
+        """
+        if raw or not self.scripted:
+            return tuple(self.glyph(character, max_pixels) for character in characters)
+        glyphs = []
+        for character in characters:
+            code = self.language_pack_code(character) if is_control(character) else None
+            if not is_control(character):
+                glyphs.append(self.glyph(character, max_pixels))
+            elif character >= "\x80":
+                glyphs.append(replace(self.glyph(" ", max_pixels), advance=0) if code is not None else BLANK)
+            elif code is None and character in BLANK_CONTROLS:
+                glyphs.append(BLANK)
+            elif code is None:
+                glyphs.append(self.glyph(character, max_pixels))
+            else:
+                glyphs.append(self._code_glyph(code, max_pixels))
+        return tuple(glyphs)
+
+    def glyph(self, character, max_pixels):
+        code = self.character_code(character)
+        if code is None and self.missing_glyph == "error":
+            raise UnsupportedOperation(f"Missing glyph for U+{ord(character):04X}")
+        return self._code_glyph(self.default_code if code is None else code, max_pixels)
+
+    def index_code(self, index):
+        """A glyph index is a byte code; one that stands for no character draws the default character."""
+        return index if index - self.font.first_char + 1 in self._slots else self.default_code
+
+    def glyph_index(self, index, max_pixels):
+        return self._code_glyph(self.index_code(index), max_pixels)
+
+    @cached_property
+    def _slots(self):
+        return frozenset(self.cmap.values())
+
+    def _code_glyph(self, code, max_pixels):
+        glyph = self._glyphs.lookup(code)
+        if glyph is None:
+            glyph = self._render(self.font.glyph(code), max_pixels)
+            self._glyphs.store(code, glyph)
+        if glyph.size[0] * glyph.size[1] > max_pixels:
+            raise ResourceLimitError("Glyph pixel limit exceeded")
+        return glyph
+
+
 @dataclass
-class BitmapRaster:
+class BitmapRaster(CodedGlyphs):
     """A realized raster strike, drawn like ``RasterFont`` but without FreeType.
 
     ``cmap`` maps characters to one-based positions in the strike's code
@@ -442,7 +613,10 @@ class BitmapRaster:
     italic: bool = False
     symbol: bool = False
     missing_glyph: str = "notdef"
+    codepage: int = 1252
+    scripted: bool = False
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
+    _language_pack_codes: dict[str, int] | None = field(default=None, repr=False)
 
     @classmethod
     def build(
@@ -458,6 +632,7 @@ class BitmapRaster:
         codepage,
         symbol,
         missing_glyph,
+        scripted=False,
     ):
         cmap = font_characters(font, codepage, symbol)
         break_character = font_break_character(font, codepage, symbol)
@@ -484,11 +659,22 @@ class BitmapRaster:
             italic,
             symbol,
             missing_glyph,
+            codepage,
+            scripted,
         )
 
     @property
     def background_cell(self):
         return self.ascent, self.descent
+
+    @cached_property
+    def cell_width(self):
+        """A fixed-pitch font's width, at least its widest glyph's; None for a proportional one."""
+        font = self.font
+        if not font.pixel_width:
+            return None
+        stated = font.pixel_width if font.pixel_width == font.average_width else font.maximum_width
+        return max(stated, *(glyph.width for glyph in font.glyphs))
 
     @property
     def italic_overhang(self):
@@ -509,41 +695,16 @@ class BitmapRaster:
         """
         return self.italic_overhang, int(self.bold)
 
-    def shape(self, characters, max_pixels, *, raw=False):
-        return tuple(self.glyph(character, max_pixels) for character in characters)
-
-    def glyph(self, character, max_pixels):
-        if ord(character) < 0x20 or 0x7F <= ord(character) < 0xA0:
-            raise UnsupportedOperation("Control characters are drawn with a system fallback face")
-        index = self.cmap.get(ord(character), 0)
-        if not index and self.missing_glyph == "error":
-            raise UnsupportedOperation(f"Missing glyph for U+{ord(character):04X}")
-        return self._glyph(index, max_pixels)
-
-    def glyph_index(self, index, max_pixels):
-        """A raster glyph index is a byte code; one outside the font draws its default character."""
-        font = self.font
-        return self._glyph(index - font.first_char + 1 if font.first_char <= index <= font.last_char else 0, max_pixels)
-
-    def _glyph(self, index, max_pixels):
-        font = self.font
-        code = font.first_char + index - 1 if index else font.first_char + font.default_char
-        glyph = self._glyphs.lookup(code)
-        if glyph is None:
-            glyph = self._render(font.glyph(code), max_pixels)
-            self._glyphs.store(code, glyph)
-        if glyph.size[0] * glyph.size[1] > max_pixels:
-            raise ResourceLimitError("Glyph pixel limit exceeded")
-        return glyph
-
     def _render(self, source, max_pixels):
         vertical, horizontal, bold = self.vertical, self.horizontal, int(self.bold)
         height = source.height * vertical
         # Simulated bold italic on a scaled strike moves one pixel further right.
         lead = int(bold and (horizontal > 1 or vertical > 1)) if self.italic else 0
         overhang = (height - 1) // 2 + lead if self.italic else 0
-        advance = source.width * horizontal + bold
-        width = advance + overhang
+        # A fixed-pitch font advances by its cell whatever the glyph's width.
+        cell = self.cell_width or source.width
+        advance = cell * horizontal + bold
+        width = source.width * horizontal + bold + overhang
         if width * height > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         pixels = bytearray(width * height)
@@ -567,7 +728,8 @@ class BitmapRaster:
             bytes(pixels),
             advance,
             ink_span=(0, advance),
-            background_ink_span=(0, advance),
+            # GDI gives a glyph without width a cell one pixel wide.
+            background_ink_span=(0, advance if source.width else 1),
         )
 
 
@@ -612,7 +774,7 @@ def transformed_run(layout, bold, turns, x, y):
     Glyph pixels turn as unit squares. The opaque cell spans the advances and
     the italic overhang, not bold's extra pixel, and takes one more pixel at
     the device end of the run axis. A rule turned upside down along the
-    cross axis moves one pixel along it. With no turn this is a reflected
+    cross axis moves by its thickness along it. With no turn this is a reflected
     page mapping, which draws the run upright.
     """
     glyphs = []
@@ -641,11 +803,9 @@ def transformed_run(layout, bold, turns, x, y):
     for contour in layout.decorations:
         box = _turned_box(contour, turns, x, y)
         if down[0] < 0:
-            box[0] += 1
-            box[2] += 1
+            box[0], box[2] = box[2], 2 * box[2] - box[0]
         if down[1] < 0:
-            box[1] += 1
-            box[3] += 1
+            box[1], box[3] = box[3], 2 * box[3] - box[1]
         decorations.append(_box(*box))
     position = layout.position
     if position is not None:
@@ -655,3 +815,47 @@ def transformed_run(layout, bold, turns, x, y):
     return replace(
         layout, glyphs=tuple(glyphs), background=background, decorations=tuple(decorations), position=position
     )
+
+
+def paired_turn(strike, glyphs, pens, turns, start, alignment, opaque):
+    """Place a raster run with paired advances turned by quarters.
+
+    ``pens`` are the 28.4 device lengths of the run before each glyph and
+    after the last, along the run and down across it, and ``start`` the
+    reference point's 28.4 position. Glyphs lie at their turned pens, rounded
+    half up to a pixel; TA_RIGHT moves the run back by its whole end vector
+    and TA_CENTER by half of it, rounded toward zero. The box bounds the glyph
+    cells about the start's nearest pixel, a quarter pixel wider at each end
+    of the run, filling whole pixels and one more at the run's far end. Each glyph carries its own rules.
+    """
+    end = _turn(turns, *pens[-1])
+    if alignment & 6 == 2:
+        start = start[0] - end[0], start[1] - end[1]
+    elif alignment & 6 == 6:
+        start = start[0] - int(Fraction(end[0], 2)), start[1] - int(Fraction(end[1], 2))
+    baseline = 0 if alignment & 24 == 24 else -strike.descent if alignment & 8 else strike.ascent
+    slant = strike.italic_overhang
+    placed, decorations = [], []
+    for glyph, pen in zip(glyphs, pens, strict=False):
+        dx, dy = _turn(turns, *pen)
+        x, y = (start[0] + dx + 8) >> 4, (start[1] + dy + 8) >> 4
+        rules = [
+            _box(x + shift, y + baseline - above, x + shift + glyph.advance + slant, y + baseline - above + thickness)
+            for above, thickness, shift in ((*decoration, 0)[:3] for decoration in strike.decorations)
+        ]
+        upright = TextLayout(((x, y + baseline + glyph.bearing[1], glyph),), decorations=tuple(rules))
+        turned = transformed_run(upright, False, turns, x, y)
+        placed += turned.glyphs
+        decorations += turned.decorations
+    background = None
+    if opaque and glyphs:
+        left = min(u for u, _ in pens[:-1]) - 4
+        right = max(u + (glyph.advance + slant) * 16 for glyph, (u, _) in zip(glyphs, pens, strict=False)) + 4
+        top = min(v for _, v in pens[:-1]) + (baseline - strike.ascent) * 16
+        bottom = max(v for _, v in pens[:-1]) + (baseline + strike.descent) * 16
+        box = _turned_box(((left, top), (right, bottom)), turns, 0, 0)
+        x, y = (start[0] + 8) >> 4, (start[1] + 8) >> 4
+        box = [x + box[0] // 16, y + box[1] // 16, x - (-box[2] // 16), y - (-box[3] // 16)]
+        box[2 if turns % 2 == 0 else 3] += 1
+        background = _box(*box)
+    return TextLayout(tuple(placed), background, decorations=tuple(decorations)), end

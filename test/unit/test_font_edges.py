@@ -1,0 +1,168 @@
+"""Raster and vector fonts at the edges of GDI's mapper, loader and text output.
+
+``font_edges.json`` holds what ``probe-windows-font-edges.py`` observed for
+the cases and modules of ``scripts/font_edge_cases.py``: ``modules`` the
+fonts GDI loaded from each module and the module's digest, ``cases`` each
+drawn surface and current position, and ``images`` the surfaces as colour ->
+rectangles, white left out. ``substituted`` names the system face GDI drew
+other cases in. ``fallback`` lists the cases it drew partly in a system
+fallback face and ``thai`` those its Thai shaper changed; neither has its
+pixels here.
+"""
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageChops
+
+from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation, render
+from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.objects import GlyphIndices, UnicodeText
+from pillow_wmf.text_encoding import BLANK_CONTROLS, language_flags
+from pillow_wmf.wmf.objects import Font
+
+ROOT = Path(__file__).resolve().parents[2]
+NATIVE = json.loads(Path(__file__).with_name("font_edges.json").read_text())
+
+
+@pytest.fixture(scope="module")
+def script():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import font_edge_cases  # noqa: PLC0415 - needs the scripts directory
+
+        yield font_edge_cases
+    finally:
+        sys.path.remove(str(ROOT / "scripts"))
+
+
+@pytest.fixture(scope="module")
+def cases(script):
+    return script.cases()
+
+
+@pytest.fixture(scope="module")
+def fonts(script):
+    faces = []
+    for name, data in script.modules().items():
+        count, digest = NATIVE["modules"][name]
+        assert hashlib.sha256(data).hexdigest() == digest
+        if not count:
+            with pytest.raises(UnsupportedOperation, match="Windows loads no font"):
+                BitmapFontFace.from_bytes(data)
+            continue
+        loaded = BitmapFontFace.from_bytes(data)
+        assert sum(len(face.strikes) for face in loaded) == count
+        faces += loaded
+    return FontCollection(faces)
+
+
+def draw(fonts, case):
+    """Draw a case as the probe does; the surface and the current position after each output."""
+    width, height = case.get("size", (640, 240))
+    dc = RasterContext(width, height, fonts=fonts)
+    dc.set_map_mode(8)
+    x, y = 24, 24
+    if world := case.get("world"):
+        x, y = width // 2, height // 2
+        m11, m12, m21, m22 = world
+        dc.set_graphics_mode(2)
+        dc.set_world_transform(m11, m12, m21, m22, x - (m11 * x + m21 * y), y - (m12 * x + m22 * y))
+    elif case.get("align", 0) & 6:
+        x = width // 2
+    if zoom := case.get("zoom"):
+        numerator, denominator = zoom
+        dc.set_window_extent(width * denominator, height * denominator)
+        dc.set_viewport_extent(width * numerator, height * numerator)
+        x, y = x * denominator // numerator, y * denominator // numerator
+    dc.set_mapper_flags(case.get("mapper_flags", 0))
+    fields = {"weight": 400, **case["font"]}
+    dc.select_object(dc.create_font(Font(face_name=fields.pop("face").encode(), **fields)))
+    dc.set_background_color(0xC0C0C0)
+    dc.set_background_mode(2 if case.get("opaque", True) else 1)
+    dc.set_text_character_extra(case.get("extra", 0))
+    update = case.get("update", False)
+    dc.set_text_alignment(case.get("align", 0) | update)
+    positions = []
+    for index, line in enumerate(case["lines"]):
+        top, options = y + index * 36, case.get("options", 0)
+        if isinstance(line, dict):
+            line, options = GlyphIndices(tuple(line["glyphs"])), options | 0x10
+        else:
+            line = UnicodeText(line) if isinstance(line, str) else bytes(line)
+        if update:
+            dc.move_to(x, top)
+        for _ in range(2 if update else 1):
+            dc.ext_text_out(x, top, line, options=options, advances=tuple(case.get("advances", ())))
+            positions.append(list(dc._state.position))
+    return dc.image.convert("RGB"), positions if update else []
+
+
+def native_image(key, size):
+    image = Image.new("RGB", tuple(size), "white")
+    for colour, rectangles in NATIVE["images"][key].items():
+        for rectangle in rectangles:
+            image.paste(tuple(bytes.fromhex(colour)), tuple(rectangle))
+    return image
+
+
+@pytest.mark.parametrize("name", sorted(NATIVE["cases"]))
+def test_drawn_surface_matches_native(fonts, cases, name):
+    case, native = cases[name], NATIVE["cases"][name]
+    image, positions = draw(fonts, case)
+    assert ImageChops.difference(image, native_image(native["image"], image.size)).getbbox() is None
+    assert positions == native.get("positions", [])
+
+
+def falls_back(fonts, case):
+    """Whether a case's run has a character the language pack looks for in another face."""
+    request = Font(face_name=case["font"]["face"].encode(), height=case["font"]["height"])
+    face = fonts._faces.get((case["font"]["face"].casefold(), 400, False))
+    if face is None or not face.scripted or case.get("options", 0) & 0x3000 or case.get("extra"):
+        return False
+    strike = face.realize(request, (1, 1), codepage=1252 if face.charset == 0 else None)
+    for line in case["lines"]:
+        text = line if isinstance(line, str) else fonts.decode(request, face, bytes(line)) if type(line) is list else ""
+        if any(language_flags(character) in (None, 1) for character in text) and any(
+            not strike.finds(character)
+            for character in text
+            if character not in BLANK_CONTROLS and not "\x80" <= character <= "\x9f" and not character >= ""
+        ):
+            return True
+    return False
+
+
+def test_language_pack_falls_back_where_native_does(fonts, cases):
+    expected = set(NATIVE["fallback"])
+    drawn = expected | set(NATIVE["cases"])
+    assert {name for name in drawn if falls_back(fonts, cases[name])} == expected
+
+
+@pytest.mark.parametrize("name", sorted(NATIVE["fallback"]))
+def test_runs_native_gdi_finishes_in_a_system_face_still_draw(fonts, cases, name):
+    image, _ = draw(fonts, cases[name])
+    assert image.getcolors(3) is not None
+
+
+@pytest.mark.parametrize("name", sorted(NATIVE["substituted"]))
+def test_native_substitutions_are_refused_without_the_system_face(fonts, cases, name):
+    with pytest.raises(UnsupportedOperation, match="Font face unavailable"):
+        draw(fonts, cases[name])
+
+
+@pytest.mark.parametrize("name", sorted(NATIVE["metafiles"]))
+def test_metafile_records_match_native(script, fonts, name):
+    key, digest = NATIVE["metafiles"][name]
+    data = script.metafiles()[name]
+    assert hashlib.sha256(data).hexdigest() == digest
+    if key not in NATIVE["images"]:
+        # A system face: where playback scales, the record's font transform
+        # honours an orientation that raster fonts cannot take.
+        with pytest.raises(UnsupportedOperation, match="substitutes 'Arial'"):
+            render(data, script.SIZE, fonts=fonts)
+        return
+    image = render(data, script.SIZE, fonts=fonts).convert("RGB")
+    assert ImageChops.difference(image, native_image(key, script.SIZE)).getbbox() is None

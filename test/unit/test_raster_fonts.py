@@ -25,9 +25,10 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation, render
+from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, render
 from pillow_wmf.binary import FormatError
 from pillow_wmf.bitmap_font import BitmapFontFace, font_codepage
+from pillow_wmf.font import Glyph
 from pillow_wmf.text_encoding import UNMAPPED, glyph_code_character
 from pillow_wmf.winfnt import fon_resources
 from pillow_wmf.wmf.objects import Font
@@ -238,10 +239,17 @@ def test_strikes_without_an_average_width(load_script):
     assert BitmapFontFace([narrow, wide]).select(14, 5)[0] is wide
 
 
-def test_control_characters_are_refused(raster):
-    for text in (b"A\x7f", b"\x01"):
-        with pytest.raises(UnsupportedOperation, match="Control characters"):
-            draw(raster, {"height": 14}, text=text)
+def test_control_characters_shape_as_the_language_pack_does(raster):
+    realized = raster.realize(Font(height=14), (1, 1))
+    space, default = realized.glyph(" ", 10000), realized.glyph("\xc0", 10000)
+    # Separators the font lacks take no room; C1 controls draw its space, without an advance.
+    assert [glyph.advance for glyph in realized.shape("\t\x1c\x81", 10000)] == [0, 0, 0]
+    assert realized.shape("\x81", 10000)[0].pixels == space.pixels
+    # Others take a fallback face natively; without one, the default character.
+    assert realized.shape("\x01", 10000) == (default,)
+    assert [realized.finds(c) for c in "\x01\x10\x81\x80A\xc0"] == [False, False, True, False, True, True]
+    # Past the language pack every character is the font's to draw.
+    assert realized.shape("\t\x81", 10000, raw=True) == (default, default)
 
 
 def test_glyph_indices_are_byte_codes(raster):
@@ -252,14 +260,45 @@ def test_glyph_indices_are_byte_codes(raster):
         assert realized.glyph_index(index, 10000) is realized.glyph("\xc0", 10000)
 
 
-def test_font_links_are_refused(raster, face):
-    linked = FontCollection([raster, face], fallbacks={"Pillow WMF Raster": ["Pillow WMF Test"]})
-    with pytest.raises(UnsupportedOperation, match="Font linking from a raster face"):
-        draw(raster, {"height": 14}, fonts=linked)
-    reverse = FontCollection([raster, face], fallbacks={"Pillow WMF Test": ["Pillow WMF Raster"]})
+def test_links_fill_what_a_raster_face_lacks(raster):
+    link = FontFace.from_path(ROOT / "test/fonts/dbcs.ttf")
+    collection = FontCollection([raster, link], fallbacks={"Pillow WMF Raster": [link.family]})
+    request = Font(height=14, face_name=FAMILY)
+    run = collection.realize(request, raster, (1, 1))
+    # The link's cell is as high as the strike's ascent; its control glyphs fit the strike's cell.
+    assert (run.fallbacks[0].ascent + run.fallbacks[0].descent, run.ascent) == (11, 11)
+    assert run.shape("\u0393", 10000, raw=True) == (run.fallbacks[0].glyph("\u0393", 10000),)
+    assert run.shape("A\x01\t", 10000) == (
+        run.primary.glyph("A", 10000),
+        run.control_fallback.primary.glyph("\x01", 10000),
+        Glyph((0, 0), (0, 0), b"", 0),
+    )
+
+
+def test_gdi_links_no_raster_face(raster, face):
     request = Font(height=14, face_name=b"Pillow WMF Test")
-    with pytest.raises(UnsupportedOperation, match="raster face cannot be a Unicode fallback"):
-        reverse.realize(request, face, (1, 1))
+    alone = FontCollection([raster, face]).realize(request, face, (1, 1))
+    linked = FontCollection([raster, face], fallbacks={"Pillow WMF Test": ["Pillow WMF Raster"]})
+    run = linked.realize(request, face, (1, 1))
+    assert not run.fallbacks
+    assert run.shape("|\x01", 10000) == alone.shape("|\x01", 10000)
+
+
+def test_symbol_and_vector_links_are_as_high_as_the_base_em(load_script):
+    root = ROOT / "test/fonts"
+    base, symbols = (FontFace.from_path(root / name) for name in ("encoding.ttf", "symbols.ttf"))
+    (vector,) = BitmapFontFace.from_path(root / "vector.fon")
+    fonts = FontCollection(
+        [base, symbols, vector], fallbacks={base.family: ["Pillow WMF Symbols", "Pillow WMF Several"]}
+    )
+    for height, em, advances in ((24, 20, (10, 7)), (-24, 24, (12, 9))):
+        run = fonts.realize(Font(height=height, quality=3, face_name=base.family.encode()), base, (1, 1))
+        assert [link.ascent + link.descent for link in run.fallbacks] == [em, em]
+        # What native GDI drew with symbols.ttf linked to encoding.ttf.
+        assert tuple(glyph.advance for glyph in run.shape("\uf041\uf0e9", 10000)) == advances
+        assert run.shape("|", 10000) == (run.fallbacks[1].glyph("|", 10000),)
+        # Neither stands in for a control character.
+        assert run.shape("\x01", 10000) == (run.primary.glyph("\x01", 10000),)
 
 
 @pytest.mark.parametrize(
@@ -387,8 +426,11 @@ def test_pe_modules_hold_raster_fonts(raster, load_script, plus):
         with pytest.raises(FormatError):
             BitmapFontFace.from_bytes(data[:end])
     vector = load_script("vector_font.py")["vector_fnt_bytes"]()
-    with pytest.raises(UnsupportedOperation, match="PE module holding vector"):
-        BitmapFontFace.from_bytes(script["pe_bytes"]([fonts[0], vector], plus=plus))
+    with pytest.raises(UnsupportedOperation, match="PE module of vector"):
+        BitmapFontFace.from_bytes(script["pe_bytes"]([vector], plus=plus))
+    for module in (script["pe_bytes"], script["fon_bytes"]):
+        with pytest.raises(UnsupportedOperation, match="mixing raster and vector"):
+            BitmapFontFace.from_bytes(module([fonts[0], vector]))
 
 
 def test_mixed_strikes_are_not_one_face(load_script):

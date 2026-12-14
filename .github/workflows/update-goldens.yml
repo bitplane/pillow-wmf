@@ -103,6 +103,7 @@ on:
           - embedded-emf
           - raster-reading
           - font-edges
+          - font-links
           - clip-box
           - arabic
           - bidi

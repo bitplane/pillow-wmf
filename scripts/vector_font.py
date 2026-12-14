@@ -240,8 +240,9 @@ VARIANTS = {
 }
 
 
-# GDI refuses a proportional font whose glyph data is as small or repetitive as
-# these shapes make it; with this padding it loads.
+# GDI's driver counts a character table's entries twice over: it refuses a
+# proportional font smaller than its header and sixteen bytes for each
+# character, which these few strokes are. With this padding the font loads.
 LOADABLE = VARIANTS["Pillow WMF Vector Padded"]
 
 

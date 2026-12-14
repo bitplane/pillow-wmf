@@ -6,18 +6,20 @@ import math
 import unicodedata
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from functools import partial
 from itertools import accumulate
 
 from .bidi import JOINERS, MIRRORS, reorders, right_to_left_runs
 from .binary import FormatError, ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, read_dib
 from .bitmap16 import read_bitmap16
-from .bitmap_font import BitmapFontFace, UnrealizedFont, quarter_turns, transformed_run
+from .bitmap_font import BitmapFontFace, CodedGlyphs, UnrealizedFont, paired_turn, quarter_turns, transformed_run
 from .blit import EdgeStretchAxis, StretchAxis
 from .clip import RegionMask, region_outlines
 from .color_adjustment import ColorAdjustment
 from .constants import (
     ALTERNATE,
+    ASPECT_FILTERING,
     BLACKONWHITE,
     BS_HATCHED,
     BS_NULL,
@@ -26,6 +28,7 @@ from .constants import (
     COLORONCOLOR,
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
+    ETO_IGNORELANGUAGE,
     ETO_NUMERICSLATIN,
     ETO_NUMERICSLOCAL,
     ETO_OPAQUE,
@@ -55,7 +58,7 @@ from .constants import (
     WHITEONBLACK,
     WINDING,
 )
-from .dbcs import DecodedText
+from .dbcs import DecodedText, collapse_advances
 from .ellipse import (
     advanced_arc,
     advanced_ellipse_cubics,
@@ -208,6 +211,26 @@ class _PaddedSource:
 def _mul_div(number, numerator, denominator):
     """Windows MulDiv: the product over the denominator, rounded half away from zero."""
     return _round_away(Fraction(number * numerator, denominator))
+
+
+def _opened_by_space(layout, lay, font, characters, advances, scale):
+    """A raster or vector run the language pack draws item by item, its box and rules those of a space before it.
+
+    The space is as wide as the run and opens it where the background is
+    opaque or the font has rules. Only control characters split such a run
+    here.
+    """
+    strike = font.primary
+    if not isinstance(strike, CodedGlyphs) or not strike.splits(characters):
+        return layout
+    total = sum(advances) or rounded(
+        sum(glyph.advance for glyph in font.shape(characters, DEFAULT_MAX_BITMAP_PIXELS)) / Fraction(scale)
+    )
+    if total <= 0:
+        return layout
+    space = lay(text=b" ", advances=(total,), characters=" ", byte_lengths=(1,))
+    glyphs = space.glyphs if space.background is not None or space.decorations else ()
+    return replace(layout, glyphs=glyphs + layout.glyphs, background=space.background, decorations=space.decorations)
 
 
 def _reading_steps(advances, widths, backward):
@@ -2099,6 +2122,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             | ETO_NUMERICSLOCAL
             | ETO_NUMERICSLATIN
             | ETO_GLYPH_INDEX
+            | ETO_IGNORELANGUAGE
             | ETO_PDY
         ):
             # GDI fails text output with options it neither uses nor ignores.
@@ -2154,7 +2178,14 @@ class RasterContext(ExecutionContext[DrawingState]):
             if turns:
                 m11, m12, m21, m22 = self._linear_transform()
                 scale = abs(m11 or m12), abs(m21 or m22)
-            if face.choose(request, (1, 1) if isinstance(request, StockFont) else scale) is None:
+            if isinstance(request, StockFont):
+                scale = 1, 1
+            square = bool(self._state.text_state.mapper_flags & ASPECT_FILTERING)
+            face = self.fonts.nearest_strikes(request, face, scale, square=square)
+            if self._font_xform is not None and request.orientation % 900 and not self._world_identity():
+                # A metafile record's font transform keeps the orientation where the world scales.
+                face = None
+            if face is None:
                 # Nor does GDI's mapper keep a face with no strike near the request.
                 face = self.fonts.resolve(request, outline=True)
                 turns = None
@@ -2205,7 +2236,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if oriented:
             for character in characters or ():
                 flag = language_flags(character)
-                # Control characters are refused where the run is laid out.
+                # The language pack's fallback draws control characters, not its shapers.
                 if (flag is None or flag & COMPLEX) and unicodedata.category(character) != "Cc":
                     raise UnsupportedOperation(
                         "Complex-script characters in vector text turned apart from its escapement"
@@ -2356,10 +2387,36 @@ class RasterContext(ExecutionContext[DrawingState]):
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, vertical_advances
             )
             return layout, rectangle
+        # An outline face shapes its control characters with character extra too.
+        shaped_run = language_pack or not isinstance(face, BitmapFontFace)
         if turns:
             layout = self._turned_raster_text(
-                request, face, data, decoded, glyph_indices, origin, turns, alignment, advances, vertical_advances
+                request,
+                face,
+                data,
+                decoded,
+                glyph_indices,
+                origin,
+                fixed_origin,
+                turns,
+                alignment,
+                advances,
+                vertical_advances,
+                shaped_run,
             )
+            if layout.position is not None:
+                # The current position is the turned run's end on the page.
+                moved = tuple(
+                    start + math.floor((end - pixel) * 16)
+                    for start, end, pixel in zip(
+                        fixed_origin,
+                        layout.position,
+                        [Fraction(value, 16) for value in fixed_origin] if vertical_advances else origin,
+                        strict=True,
+                    )
+                )
+                position = tuple(map(math.floor, self.mapping.logical_from_fixed(*moved)))
+                return replace(layout, position=position, fixed_position=moved), rectangle
         elif not vector and self._general_text(request):
             layout = self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
@@ -2379,6 +2436,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                 turns,
                 precise_origin,
                 parts,
+                shaped_run,
             )
         if parts and start is not None:
             return replace(layout, position=start, fixed_position=self.mapping.fixed_point(*start)), rectangle
@@ -2414,6 +2472,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         turns,
         precise_origin,
         parts=False,
+        language_pack=True,
     ):
         """Lay out a run as mapped: no turn, or upright on a reflected page (``turns`` zero).
 
@@ -2442,24 +2501,28 @@ class RasterContext(ExecutionContext[DrawingState]):
             aspect=self._font_aspect(),
             compatible=compatible,
         )
-        layout = layout_text(
+        unspaced = (
+            vertical_advances
+            and isinstance(face, BitmapFontFace)
+            and not face.vector
+            and self.mapping.graphics_mode == GM_ADVANCED
+        )
+        lay = partial(
+            layout_text,
             font,
-            data,
-            *origin,
-            alignment,
-            advances,
+            x=origin[0],
+            y=origin[1],
+            alignment=alignment,
             opaque=self._state.background_mode == OPAQUE,
             max_pixels=self.max_bitmap_pixels,
             scale=abs(sx),
-            extra=self._state.text_state.character_extra,
+            # GM_ADVANCED passes a raster run's paired advances on without the extra.
+            extra=0 if unspaced else self._state.text_state.character_extra,
             justification=self._state.text_state.justification,
-            characters=characters,
-            byte_lengths=decoded.byte_lengths if decoded is not None else (),
-            byte_indexed_advances=decoded.byte_indexed_advances if decoded is not None else True,
             escapement=request.escapement,
-            glyph_indices=glyph_indices,
             vertical_advances=vertical_advances,
             vertical_scale=abs(sy),
+            language_pack=language_pack,
             mirrored_layout=self.mapping.rtl,
             # An upright raster run on a horizontally reflected page centres
             # an odd width with its extra pixel after the reference point.
@@ -2475,6 +2538,16 @@ class RasterContext(ExecutionContext[DrawingState]):
             ),
             measured=self._measuring,
         )
+        layout = lay(
+            text=data,
+            advances=advances,
+            characters=characters,
+            byte_lengths=decoded.byte_lengths if decoded is not None else (),
+            byte_indexed_advances=decoded.byte_indexed_advances if decoded is not None else True,
+            glyph_indices=glyph_indices,
+        )
+        if language_pack and not parts and glyph_indices is None:
+            layout = _opened_by_space(layout, lay, font, characters, advances, abs(sx))
         if turns == 0:
             # A reflected page draws raster text upright, but its cell as a turned run's.
             layout = transformed_run(layout, font.primary.bold, 0, *origin)
@@ -2507,8 +2580,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         )
         strike = font.primary
         limit = self.max_bitmap_pixels
+        raw = bool(vertical_advances or text_state.character_extra)
         if glyph_indices is None:
-            glyphs = strike.shape(characters, limit)
+            glyphs = strike.shape(characters, limit, raw=raw)
         else:
             glyphs = tuple(strike.glyph_index(index, limit) for index in glyph_indices)
         # Spacing scales as for upright text, explicit advances and character
@@ -2537,7 +2611,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                     added += step
                 spacing.append(Fraction(added, 4096))
         rises = [value * scale * 16 for value in vertical_advances] if vertical_advances else None
-        widths = strike.design_widths(characters, glyph_indices)
+        widths = strike.design_widths(characters, glyph_indices, raw=raw)
         frame = []
         origins, advance = strike.oriented_origins(
             widths, alignment, spacing=spacing, steps=steps, rises=rises, frame=frame
@@ -2561,7 +2635,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         clip = box[0] + box[2] if all(isinstance(value, int) for corner in box for value in corner) else None
         x, y = fixed_origin
         placed, decorations = [], []
-        rules = strike.oriented_rules(strike.design_widths(characters, glyph_indices)) if strike.rules else ()
+        rules = strike.oriented_rules(widths) if strike.rules else ()
         for index, (glyph, (dx, dy)) in enumerate(zip(glyphs, origins, strict=True)):
             left, top = (x + dx + 8) >> 4, (y + dy + 8) >> 4
             placed.append(_clipped(left + glyph.bearing[0], top + glyph.bearing[1], glyph, clip))
@@ -2703,7 +2777,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         if total < 0:
             pens = list(accumulate(advances, initial=0))[:-1]
             behind = min(0, pens[-1])
-            cell = max(pen + width for pen, width in zip(pens, font_widths, strict=True)) - behind
+            # Native boxes reach one unit past the glyphs' character widths.
+            cell = max(pen + width for pen, width in zip(pens, font_widths, strict=True)) - behind + 1
             if not alignment & TA_UPDATECP:
                 space_origin = self.mapping.fixed_point(origin[0] + behind, origin[1])
         space = self._oriented_vector_text(request, face, " ", None, space_origin, alignment, (cell,))
@@ -2846,7 +2921,19 @@ class RasterContext(ExecutionContext[DrawingState]):
         return [rounded(Fraction(strike.advance(width)) / scale) for width in strike.design_widths(characters)]
 
     def _turned_raster_text(
-        self, request, face, data, decoded, glyph_indices, origin, turns, alignment, advances, vertical_advances
+        self,
+        request,
+        face,
+        data,
+        decoded,
+        glyph_indices,
+        origin,
+        fixed_origin,
+        turns,
+        alignment,
+        advances,
+        vertical_advances,
+        language_pack,
     ):
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""
         m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
@@ -2860,26 +2947,56 @@ class RasterContext(ExecutionContext[DrawingState]):
             advanced=True,
             aspect=self._font_aspect(),
         )
-        layout = layout_text(
+        if vertical_advances:
+            if glyph_indices is None:
+                glyphs = font.shape(characters, self.max_bitmap_pixels, raw=True)
+            else:
+                glyphs = [font.glyph_index(index, self.max_bitmap_pixels) for index in glyph_indices]
+            lengths = decoded.byte_lengths if decoded is not None else (1,) * len(glyphs)
+            indexed = decoded.byte_indexed_advances if decoded is not None else True
+            across, down = (
+                accumulate(collapse_advances(values, lengths, byte_indexed=indexed), initial=0)
+                for values in (advances, vertical_advances)
+            )
+            pens = [
+                (rounded(u * scale[0] * 16), rounded(-v * scale[1] * 16)) for u, v in zip(across, down, strict=True)
+            ]
+            opaque = self._state.background_mode == OPAQUE
+            layout, end = paired_turn(font.primary, glyphs, pens, turns, fixed_origin, alignment, opaque)
+            if not alignment & TA_UPDATECP or alignment & 6 == 6:
+                return layout
+            sign = -1 if alignment & 6 else 1
+            return replace(
+                layout,
+                position=tuple(
+                    Fraction(value + sign * step, 16) for value, step in zip(fixed_origin, end, strict=True)
+                ),
+            )
+        lay = partial(
+            layout_text,
             font,
-            data,
-            *origin,
-            alignment,
-            advances,
+            x=origin[0],
+            y=origin[1],
+            alignment=alignment,
             opaque=self._state.background_mode == OPAQUE,
             max_pixels=self.max_bitmap_pixels,
             scale=scale[0],
             extra=self._state.text_state.character_extra,
             justification=self._state.text_state.justification,
+            language_pack=language_pack,
+            # So does a run turned to read down the device.
+            extra_pixel_after=turns == 3,
+        )
+        layout = lay(
+            text=data,
+            advances=advances,
             characters=characters,
             byte_lengths=decoded.byte_lengths if decoded is not None else (),
             byte_indexed_advances=decoded.byte_indexed_advances if decoded is not None else True,
             glyph_indices=glyph_indices,
-            vertical_advances=vertical_advances,
-            vertical_scale=scale[1],
-            # So does a run turned to read down the device.
-            extra_pixel_after=turns == 3,
         )
+        if language_pack and glyph_indices is None:
+            layout = _opened_by_space(layout, lay, font, characters, advances, scale[0])
         return transformed_run(layout, font.primary.bold, turns, *origin)
 
     def _current_font(self):
@@ -2892,6 +3009,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             return self.mapping.device_world[:4]
         (sx, _), (sy, _) = self.mapping._transform()
         return (sx, 0.0, 0.0, sy)
+
+    def _world_identity(self):
+        return tuple(self.mapping.world[:4]) == (1, 0, 0, 1)
 
     def _compatible_text(self):
         """Whether text lays out as in GM_COMPATIBLE: in that mode, or from a compatible metafile record."""
@@ -2906,7 +3026,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         when the DC's mirroring differs from the reading order. The language
         pack reads the run right to left exactly when those two differ.
         """
-        if not characters or options & (ETO_GLYPH_INDEX | ETO_PDY) or self._state.text_state.character_extra:
+        if (
+            not characters
+            or options & (ETO_GLYPH_INDEX | ETO_IGNORELANGUAGE | ETO_PDY)
+            or self._state.text_state.character_extra
+        ):
             return False, False
         reading = bool(options & ETO_RTLREADING or self._state.text_state.alignment & TA_RTLREADING)
         tested = (

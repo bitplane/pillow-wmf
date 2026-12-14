@@ -153,7 +153,7 @@ PROBES = {
     "corpus-boundaries": Probe("probe-windows-corpus-boundaries.py", output="corpus-boundaries"),
     "embedded-emf": Probe("probe-windows-embedded-emf.py", output="embedded-emf"),
     "raster-reading": Probe("probe-windows-raster-reading.py", ("--output", "raster-reading"), "raster-reading"),
-    "font-edges": Probe("probe-windows-font-edges.py", ("--output", "font-edges"), "font-edges"),
+    **_family("probe-windows-font-edges.py", "font-edges", {"font-edges": (), "font-links": ("--links",)}),
     "clip-box": Probe("probe-windows-clip-box.py", output="clip-box"),
     "arabic": Probe("probe-windows-arabic.py", ("--output", "arabic"), "arabic"),
     "bidi": Probe("probe-windows-bidi.py", output="bidi"),

@@ -13,7 +13,8 @@ ABC-spaced font's longer entries yield glyphs of odd widths and bits.
 
 A ``.fon`` file is a 16-bit NE module, or a PE module, whose ``RT_FONT``
 resources are FNT fonts; a bare ``.fnt`` file is a single font. Windows
-loads a PE module's fonts only if every one is a raster font.
+loads a PE module's fonts only if every one is a raster font, and no module
+that mixes raster and vector fonts.
 """
 
 from __future__ import annotations
@@ -382,8 +383,11 @@ def _pe_resources(data, pe):
 def read_fon(data: bytes) -> tuple[FntFont, ...]:
     """Every font resource of a font module, in resource-table order."""
     fonts = tuple(read_fnt(font) for font in fon_resources(data))
-    if data[unpack_from("<I", data, 0x3C)[0] :][:2] == b"PE" and any(font.vector for font in fonts):
-        raise UnsupportedOperation("Windows loads no font from a PE module holding vector fonts")
+    vectors = {font.vector for font in fonts}
+    if len(vectors) > 1:
+        raise UnsupportedOperation("Windows loads no font from a module mixing raster and vector fonts")
+    if vectors == {True} and data[unpack_from("<I", data, 0x3C)[0] :][:2] == b"PE":
+        raise UnsupportedOperation("Windows loads no font from a PE module of vector fonts")
     return fonts
 
 
