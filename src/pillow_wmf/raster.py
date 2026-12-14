@@ -2204,10 +2204,10 @@ class RasterContext(ExecutionContext[DrawingState]):
             cells = advances or tuple(widths)
             total = sum(cells)
             sx = abs(Fraction(self.mapping.linear_scale[0]))
-            if raster_face and not advances:
-                # Uniscribe passes a raster run's own advances without a
-                # requested width, so its parts lie at their offsets.
-                end = total
+            if raster_face:
+                # A raster space ends on a whole device pixel, its advance
+                # truncated, read back in logical units with halves rounded down.
+                end = math.ceil(math.floor(total * sx) / sx - Fraction(1, 2))
             else:
                 end = math.floor(Fraction(math.floor(total * sx * 16), 16) / sx)
             pens, offset = [], 0
