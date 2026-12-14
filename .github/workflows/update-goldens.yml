@@ -101,6 +101,7 @@ on:
           - corpus-boundaries
           - embedded-emf
           - raster-reading
+          - clip-box
   push:
     branches: [master]
     paths:

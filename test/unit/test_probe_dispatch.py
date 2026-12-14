@@ -204,6 +204,7 @@ EXPECTED = {
         True,
         True,
     ),
+    "clip-box": ("scripts/probe-windows-clip-box.py", "clip-box", True, True),
 }
 
 
