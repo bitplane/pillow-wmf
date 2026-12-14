@@ -1,8 +1,10 @@
 """Measure how the language pack places right-to-left runs in the controlled raster and reading faces.
 
-On a DC whose page scales the raster face's strike, or the TrueType reading
-face, in each weight and slant, print the page's transforms, where a space
-of each advance leaves the current position, the font's overhang and, for each row, the widths GDI reports
+First, for many page scales, print the device-to-world factor GDI stores and
+where DPtoLP maps each device pixel. Then, on a DC whose page scales the
+raster face's strike, or the TrueType reading face, in each weight and slant,
+print the page's transforms, where a space of each advance leaves the current
+position, the font's overhang and, for each row, the widths GDI reports
 (GetCharWidth32W and the prefix extents of GetTextExtentExPointW) and the
 advances, glyph offsets and levels Uniscribe gives the run: item by item
 through ScriptItemize, ScriptShape and ScriptPlace, and as a whole through
@@ -140,7 +142,7 @@ def print_positions(gdi, dc):
         ptr,
     )
     to_logical = bind(gdi, "DPtoLP", wintypes.BOOL, ptr, ctypes.POINTER(wintypes.POINT), integer)
-    for name, mode in (("world-to-device", 0x203), ("device-to-world", 0x204)):
+    for name, mode in (("world-to-device", 0x204), ("device-to-world", 0x402)):
         form = XForm()
         check(get_transform(dc, mode, ctypes.byref(form)), "GetTransform")
         values = " ".join(f"{field}={getattr(form, field).hex()}" for field, _ in XForm._fields_)
@@ -159,6 +161,27 @@ def print_positions(gdi, dc):
     points = (wintypes.POINT * 81)(*((x, 0) for x in range(81)))
     check(to_logical(dc, points, 81), "DPtoLP")
     print("DPtoLP " + " ".join(f"{x}:{point.x}" for x, point in enumerate(points)), flush=True)
+
+
+def print_page_inverses():
+    """Print, for many page scales, the device-to-world factor GDI stores and
+    the logical point DPtoLP gives each device pixel."""
+    ptr, integer = ctypes.c_void_p, ctypes.c_int
+    for viewport in (128, 100, 96, 81, 64):
+        for window in (*range(viewport // 2, viewport), *range(viewport + 1, 3 * viewport, 3)):
+            with reference_surface(16, 16) as (gdi, dc, _):
+                get_transform = bind(gdi, "GetTransform", wintypes.BOOL, ptr, wintypes.DWORD, ctypes.POINTER(XForm))
+                set_window = bind(gdi, "SetWindowExtEx", wintypes.BOOL, ptr, integer, integer, ptr)
+                set_viewport = bind(gdi, "SetViewportExtEx", wintypes.BOOL, ptr, integer, integer, ptr)
+                to_logical = bind(gdi, "DPtoLP", wintypes.BOOL, ptr, ctypes.POINTER(wintypes.POINT), integer)
+                check(set_window(dc, window, window, None), "SetWindowExtEx")
+                check(set_viewport(dc, viewport, viewport, None), "SetViewportExtEx")
+                form = XForm()
+                check(get_transform(dc, 0x402, ctypes.byref(form)), "GetTransform")
+                points = (wintypes.POINT * 120)(*((x, 0) for x in range(120)))
+                check(to_logical(dc, points, 120), "DPtoLP")
+                logical = ",".join(str(point.x) for point in points)
+                print(f"page {window}/{viewport} m11={form.m11.hex()} dptolp={logical}", flush=True)
 
 
 def main():
@@ -195,6 +218,7 @@ def main():
     logical_widths = bind(usp, "ScriptStringGetLogicalWidths", hresult, ptr, ptr)
     cp_to_x = bind(usp, "ScriptStringCPtoX", hresult, ptr, integer, wintypes.BOOL, ptr)
     string_free = bind(usp, "ScriptStringFree", hresult, ptr)
+    print_page_inverses()
     with private_fonts([FONT_PATH, READING_PATH]):
         for family, height, (window, viewport), weight, italic in SETUPS:
             with reference_surface(128, 128) as (gdi, dc, _):
