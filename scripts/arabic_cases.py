@@ -139,7 +139,8 @@ def cases():
         ("arabic-turned-quarter", 900, (BEH * 3, SPACED[0], b"A " + BEH * 2)),
         ("arabic-turned-spaced", 3300, (SPACED[3], SPACED_MIXED[0], SPACED_MIXED[1])),
     ):
-        r = _recorder(escapement=escapement, orientation=escapement)
+        # At this size no slanted edge lies within a 64th of a pixel centre.
+        r = _recorder(height=-27 if escapement == 300 else -24, escapement=escapement, orientation=escapement)
         r.set_text_alignment(24)
         r.set_background_mode(1 + (escapement == 3300))
         for row, text in enumerate(rows):
