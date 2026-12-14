@@ -18,6 +18,7 @@ from ..palette import DEFAULT_COLORS
 from ..text import OUT_TT_ONLY_PRECIS, STOCK_FONTS
 from ..wmf import RecordType, UnknownRecord, bitmaps, fixed, variable
 from ..wmf.player import Playback
+from .constants import InterpolationMode
 from .gdi_records import (
     SYSTEM_FONT,
     Dib,
@@ -76,8 +77,16 @@ def _int16(value: int) -> int:
 class WmfRecords(Playback):
     """Plays the records of a WMF whose ``bounds`` (left, top, width, height) fill ``rect``."""
 
-    def __init__(self, *args, rect: Rect, bounds: tuple[int, int, int, int], **options):
+    def __init__(
+        self,
+        *args,
+        rect: Rect,
+        bounds: tuple[int, int, int, int],
+        interpolation: int = InterpolationMode.BILINEAR,
+        **options,
+    ):
         super().__init__(*args, **options)
+        self.interpolation = interpolation
         self.bounds = bounds
         left, top, right, bottom = rect
         # The viewport that the file's own is mapped to, once it has set an
@@ -102,6 +111,7 @@ class WmfRecords(Playback):
     create_font = GdiRecords.create_font
     resolve_palette = GdiRecords.resolve_palette
     _draw_dib = GdiRecords._draw_dib
+    _scale_dib = GdiRecords._scale_dib
     _stretch_dib = GdiRecords._stretch_dib
 
     def invoke(self, index, kind, name, arguments):

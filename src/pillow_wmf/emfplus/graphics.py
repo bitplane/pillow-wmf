@@ -6,7 +6,7 @@ from PIL import Image, ImageChops
 
 from ..bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from ..geometry import DEFAULT_MAX_GEOMETRY_POINTS, GeometryBudget, charge_painting
-from ..limits import DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS, FILTERED_PAINT
+from ..limits import BITMAP_WORK_FACTOR, DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS, FILTERED_PAINT
 from ..raster import RasterContext
 from ..surface import Surface
 from ..text import FontCollection
@@ -19,18 +19,22 @@ from .driver_strings import ClearTypeRun, Layer, TextEngine
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
 # still has this colour for one that GDI has not drawn.
 UNTOUCHED = (0x0D, 0x0B, 0x0C)
+# Pixels of a bitmap for GDI that cost as much as one that is painted.
+CONTEXT_PIXELS = 16
 
 
 class Graphics:
     """A 32-bit bitmap, opaque at first, drawn on as by a ``Graphics`` of GDI+.
 
-    ``fonts`` is for the text of GDI records and of EMF+ ones. ``geometry`` is the allowance of
-    points that EMF+ shapes may generate and of pixels they may paint; GDI
-    records have one of their own.
+    ``fonts`` is for the text of GDI records and of EMF+ ones. ``geometry`` is
+    the allowance of points that EMF+ shapes may generate, of image pixels that
+    may be read and of pixels that all of EMF+ may paint; all GDI records have
+    one of their own.
 
-    ``alpha`` is None while the bitmap is opaque. A translucent ``Clear`` or
-    drawing with ``SourceCopy`` can end that, and it then holds the opacity of
-    every pixel. The colours in ``image`` are never multiplied by it.
+    ``alpha`` is None while the bitmap is opaque. A translucent ``Clear``,
+    drawing with ``SourceCopy`` and images whose colours exceed their alpha can
+    end that, and it then holds the opacity of every pixel. The colours in
+    ``image`` are never multiplied by it.
     """
 
     def __init__(
@@ -50,7 +54,11 @@ class Graphics:
         self.alpha: Image.Image | None = None
         self.fonts = fonts if fonts is not None else FontCollection()
         self.text = TextEngine(self.fonts)
-        self.geometry = GeometryBudget(max_geometry_points, painting=max_painted_pixels)
+        self.max_bitmap_pixels = max_bitmap_pixels
+        self.geometry = GeometryBudget(
+            max_geometry_points, BITMAP_WORK_FACTOR * max_bitmap_pixels, painting=max_painted_pixels
+        )
+        self._gdi_geometry: GeometryBudget | None = None  # What all contexts for GDI share.
         self._options = {
             "max_bitmap_pixels": max_bitmap_pixels,
             "max_geometry_points": max_geometry_points,
@@ -60,6 +68,14 @@ class Graphics:
         }
 
     @property
+    def width(self) -> int:
+        return self.surface.width
+
+    @property
+    def height(self) -> int:
+        return self.surface.height
+
+    @property
     def image(self) -> Image.Image:
         """The live canvas."""
         return self.surface.image
@@ -67,7 +83,29 @@ class Graphics:
     def gdi_context(self) -> RasterContext:
         """A device context for GDI records, on a bitmap of its own in the colour ``UNTOUCHED``."""
         size = self.surface.width, self.surface.height
-        return RasterContext(*size, background=UNTOUCHED, fonts=self.fonts, trace_calls=False, **self._options)
+        context = RasterContext(
+            *size,
+            background=UNTOUCHED,
+            fonts=self.fonts,
+            trace_calls=False,
+            geometry=self._gdi_geometry,
+            **self._options,
+        )
+        self._gdi_geometry = context.geometry
+        return context
+
+    def charge_context(self) -> None:
+        """Charge for a further ``gdi_context``, for a metafile within the picture."""
+        with self.geometry.activate():
+            charge_painting(self.width * self.height // CONTEXT_PIXELS)
+
+    def snapshot(self) -> tuple[Image.Image, Image.Image | None]:
+        """The pixels, for ``restore``."""
+        return self.image.copy(), self.alpha.copy() if self.alpha is not None else None
+
+    def restore(self, saved: tuple[Image.Image, Image.Image | None]) -> None:
+        image, self.alpha = saved
+        self.image.paste(image)
 
     def composite(self, context: RasterContext) -> None:
         """Copy what GDI has drawn since the last call, and clear it from the context's bitmap.
@@ -93,8 +131,8 @@ class Graphics:
     ) -> None:
         """Draw a colour, 0xAARRGGBB, on the pixels of each span in turn.
 
-        This is the one place where EMF+ shapes reach the bitmap. ``grid`` is
-        that of the stage which the spans come from.
+        This is where EMF+ shapes reach the bitmap, and ``blend`` where images
+        do. ``grid`` is that of the stage which the spans come from.
         """
         if grid is None:
             spans, grid = ((*span, 1) for span in spans), WHOLE_PIXELS
@@ -126,16 +164,26 @@ class Graphics:
         count = len(pixels) // 4
         with self.geometry.activate():
             charge_painting(count * FILTERED_PAINT)
-        box = x, y, x + count, y + 1
-        under = self.image.crop(box).convert("RGBA")
-        if self.alpha is not None:
-            under.putalpha(self.alpha.crop(box))
-        under = under.tobytes("raw", "BGRA")
-        combined = compositing.combined
-        pixels = b"".join(
-            [combined(pixels[index : index + 4], under[index : index + 4]) for index in range(0, len(pixels), 4)]
-        )
-        alphas = pixels[3::4]
+        box, alphas = (x, y, x + count, y + 1), pixels[3::4]
+        # In every mode and quality, opaque pixels replace what is under them, and
+        # transparent ones leave opaque pixels as they are unless they are copied.
+        if self.alpha is None and not compositing.copy and not any(alphas):
+            return
+        if alphas.count(OPAQUE) != count:
+            under = self.image.crop(box).convert("RGBA")
+            if self.alpha is not None:
+                under.putalpha(self.alpha.crop(box))
+            under = under.tobytes("raw", "BGRA")
+            combined = compositing.combined
+            pixels = b"".join(
+                [
+                    pixels[index : index + 4]
+                    if pixels[index + 3] == OPAQUE
+                    else combined(pixels[index : index + 4], under[index : index + 4])
+                    for index in range(0, len(pixels), 4)
+                ]
+            )
+            alphas = pixels[3::4]
         self.image.paste(Image.frombytes("RGB", (count, 1), pixels, "raw", "BGRX"), box)
         if self.alpha is None and alphas.count(OPAQUE) != count:
             self.alpha = Image.new("L", self.image.size, OPAQUE)

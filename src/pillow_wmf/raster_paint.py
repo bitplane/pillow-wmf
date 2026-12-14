@@ -418,8 +418,7 @@ class RasterPainter:
             # when the figure retraces itself. Keep multiplicity in each pass.
             passes = (
                 (False, True)
-                if (self.state.pen.style in range(1, 5) or self.state.pen.pattern)
-                and self.state.background_mode == OPAQUE
+                if (self.state.pen.style in range(1, 5) or self.state.pen.pattern) and self._opaque_gaps
                 else (True,)
             )
             fragments = self._cosmetic_fragments((path,))
@@ -597,9 +596,15 @@ class RasterPainter:
             pen.width,
         )
 
+    @property
+    def _opaque_gaps(self) -> bool:
+        """Whether the gaps of a style get the background colour. Those of an ExtCreatePen pen never do."""
+        return self.state.background_mode == OPAQUE and not self.state.pen.cosmetic
+
     def _cosmetic_fragments(self, paths):
         if self.state.pen.style == PS_NULL:
             return
+        opaque_gaps = self._opaque_gaps
         for path in paths:
             # A figure starts at phase zero on its first emitted GIQ pixel,
             # not at the floor of its fractional geometric starting point.
@@ -625,7 +630,7 @@ class RasterPainter:
                     phase = position + span.step * (pixel[major] - span.start)
                     if self._cosmetic_mark(phase):
                         yield pixel, True
-                    elif self.state.background_mode == OPAQUE:
+                    elif opaque_gaps:
                         yield pixel, False
                 position += len(span)
 

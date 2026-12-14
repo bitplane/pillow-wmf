@@ -335,6 +335,7 @@ emfplus-wmf-mapping
 emfplus-wmf-viewport
 emfplus-wmf-state
 emfplus-wmf-transfers
+emfplus-wmf-scales
 emfplus-wmf-brushes
 emfplus-wmf-text
 emfplus-wmf-window

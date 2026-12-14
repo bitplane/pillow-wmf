@@ -1832,6 +1832,26 @@ STATE_RECORDS = {
 
 
 # (name, draw, extents): 128 plays 1:1, 51 at a non-integer 2.5x.
+def pen_gaps(d):
+    """Opaque gaps in the styles of CreatePen pens, and none in those of ExtCreatePen pens."""
+    d.add(fixed.SetBkMode(2), fixed.SetBkColor(0x00FFFF))
+    d.brush(BS_SOLID, 0xC08040)
+    styles = (PS_DASH, PS_DOT, PS_ALTERNATE, PS_USERSTYLE)
+    for row, style in enumerate(styles):
+        for column, extended in enumerate((False, True)):
+            if extended:
+                entries = (4, 2) if style == PS_USERSTYLE else ()
+                d.select(
+                    lambda slot, style=style, entries=entries: bitmaps.ExtCreatePen(
+                        slot, 0, 0, 0, 0, style, 1, 0, 0x000080, 0, entries
+                    )
+                )
+            else:
+                d.pen(PS_SOLID if style in (PS_ALTERNATE, PS_USERSTYLE) else style, 0, 0x000080)
+            box = 6 + 62 * column, 5 + 31 * row, 60 + 62 * column, 29 + 31 * row
+            d.add((fixed.Rectangle if row % 2 else fixed.Ellipse)(*d.rect(*box)))
+
+
 FEATURES = (
     ("background", background_modes, (128, 51)),
     ("fill-modes", fill_modes, (128, 51)),
@@ -1902,6 +1922,7 @@ FEATURES = (
     ("invalid-modes", invalid_modes, (128,)),
     ("color-adjustment-combos", color_adjustment_combos, (128,)),
     ("background-mode-values", background_mode_values, (128,)),
+    ("pen-gaps", pen_gaps, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )

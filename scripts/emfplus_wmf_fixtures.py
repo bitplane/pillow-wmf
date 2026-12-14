@@ -2,8 +2,8 @@
 
 A WMF with placeable bounds plays record by record into them. Without, GDI+
 first makes an EMF of it. Each fixture has one part of that, and fails if the
-records were played as PlayMetaFile plays them. No bitmap changes its size,
-since GDI+ scales bitmaps by itself.
+records were played as PlayMetaFile plays them. Only ``scales`` has bitmaps that
+change their size, which GDI+ filters by itself.
 """
 
 from types import SimpleNamespace
@@ -142,6 +142,23 @@ def transfers(dc):
     dc.dib_stretch_blt(32, 92, 36, 30, 0, 0, 24, 20, SRCCOPY, black_white)  # GDI stretches this one.
 
 
+def scales(dc):
+    """Bitmaps that change their size, which GDI+ interpolates, in units of a canvas and of the bounds."""
+    rgb, mono = bitmap(rgb_dib(24, 20)), bitmap(mono_dib(24, 20))
+    dc.brush(COLORREF_GREEN)
+    dc.pat_blt(0, 72, 128, 56, PATCOPY)
+    dc.dib_stretch_blt(2, 2, 40, 30, 0, 0, 24, 20, SRCCOPY, rgb)
+    dc.dib_stretch_blt(44, 2, 30, 30, 4, 3, 15, 12, SRCCOPY, rgb)
+    dc.stretch_dib(76, 2, 50, 30, 4, 3, 15, 12, SRCCOPY, 0, rgb)
+    dc.stretch_dib(42, 34, -40, 34, 0, 0, 24, 20, SRCCOPY, 0, rgb)
+    dc.stretch_dib(44, 34, 40, 34, 0, 0, 24, 20, SRCCOPY, 0, mono)
+    dc.dib_stretch_blt(86, 34, 11, 9, 0, 0, 24, 20, SRCCOPY, rgb)
+    dc.dib_stretch_blt(2, 76, 40, 30, 0, 0, 24, 20, SRCPAINT, rgb)
+    dc.set_window_extent(192, 160)
+    dc.dib_bit_blt(80, 100, 24, 20, 0, 0, SRCCOPY, rgb)
+    dc.dib_bit_blt(120, 100, 24, 20, 0, 0, SRCINVERT, rgb)
+
+
 def brushes(dc):
     """Pattern brushes. One of 32 bits fails before it takes a slot, so the next object gets its number."""
     info, bits = mono_dib(8, 8)
@@ -205,6 +222,7 @@ def cases():
         ("viewport", viewport, CANVAS),
         ("state", state, CANVAS),
         ("transfers", transfers, CANVAS),
+        ("scales", scales, CANVAS),
         ("brushes", brushes, CANVAS),
         ("text", words, CANVAS),
         ("window", window, None),

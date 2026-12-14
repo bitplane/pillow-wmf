@@ -34,16 +34,21 @@ class Palette:
         return cls(reader.unpack(f"{count}I"), flags)
 
 
+class Image(GraphicsObject):
+    """What the image records draw: a ``Bitmap`` or a ``MetafileImage``."""
+
+    object_type: ClassVar[ObjectType] = ObjectType.IMAGE
+
+
 @register
 @dataclass(frozen=True)
-class Bitmap(GraphicsObject):
+class Bitmap(Image):
     """EmfPlusBitmap: pixels, or a compressed image file in ``data``.
 
     The fixed fields mean nothing for a compressed image. ``data`` runs to the
     end of the object, with any padding.
     """
 
-    object_type: ClassVar[ObjectType] = ObjectType.IMAGE
     variant: ClassVar[int] = ImageType.BITMAP
     width: int
     height: int
@@ -103,7 +108,7 @@ def row_size(width: int, pixel_format: int) -> int:
 
 @register
 @dataclass(frozen=True)
-class MetafileImage(GraphicsObject):
+class MetafileImage(Image):
     """EmfPlusMetafile: a WMF with a placeable header, or an EMF, which may contain EMF+ again.
 
     ``data`` is the metafile and ``placeable`` the 24-byte structure that
@@ -112,7 +117,6 @@ class MetafileImage(GraphicsObject):
     WMF of type ``WMF``.
     """
 
-    object_type: ClassVar[ObjectType] = ObjectType.IMAGE
     variant: ClassVar[int] = ImageType.METAFILE
     metafile_type: int
     data: bytes

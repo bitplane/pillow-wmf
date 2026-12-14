@@ -2,8 +2,8 @@
 
 GDI+ draws them on a bitmap of its own and copies what GDI has changed. Each
 fixture has one part of that, and fails if the records were played as
-PlayEnhMetaFile plays them. No bitmap changes its size, since GDI+ scales
-bitmaps by itself.
+PlayEnhMetaFile plays them. Only ``scales`` has bitmaps that change their size,
+which GDI+ filters by itself.
 """
 
 import struct
@@ -256,6 +256,59 @@ def blits(writer):
     )
 
 
+def masked_dib(width, height):
+    """The colours of ``rgb_dib`` in 5, 6 and 5 bits."""
+    rows = []
+    for y in reversed(range(height)):
+        values = [
+            (x * 23 & 255) >> 3 << 11 | (y * 17 & 255) >> 2 << 5 | (255 - x * 11 & 255) >> 3 for x in range(width)
+        ]
+        rows.append(struct.pack(f"<{width}H", *values).ljust((width * 2 + 3) // 4 * 4, b"\0"))
+    info = header(width, height, 16)
+    return info[:16] + struct.pack("<I", 3) + info[20:] + struct.pack("<III", 0xF800, 0x07E0, 0x001F), b"".join(rows)
+
+
+def run_dib(width, height):
+    """Run-length encoded stripes of four colours."""
+    table = bytes((40, 40, 200, 0, 60, 160, 40, 0, 220, 60, 60, 0, 250, 250, 210, 0))
+    bits = (
+        b"".join(bytes((width // 2, y % 4, width - width // 2, (y + 1) % 4, 0, 0)) for y in range(height)) + b"\0\1\0\0"
+    )
+    info = header(width, height, 8, 4)
+    return info[:16] + struct.pack("<II", 1, len(bits)) + info[24:] + table, bits
+
+
+def scales(writer):
+    """Bitmaps that change their size, which GDI+ interpolates: larger, smaller, mirrored, in part and by a transform."""
+    rgb, mono = rgb_dib(24, 20), mono_dib(24, 20)
+    c, s = cos(radians(30)), sin(radians(30))
+    # The mode of the file does not count, but that of the target.
+    writer.add(fill(GREEN, (0, 72, 128, 56)), state.SetInterpolationMode(mode=5))
+    writer.get_dc(
+        dib_bits(2, 2, 40, 30, rgb, (0, 0, 24, 20)),
+        dib_bits(44, 2, 13, 11, rgb, (0, 0, 24, 20)),
+        dib_bits(44, 16, 30, 14, rgb, (3, 2, 9, 6)),
+        dib_bits(106, 2, -28, 24, rgb, (0, 0, 24, 20)),
+        dib_bits(108, 2, 18, 30, rgb, (20, 18, -12, -15)),
+        # A rectangle beyond the bitmap is cut before it is scaled.
+        dib_bits(2, 34, 30, 34, rgb, (-4, 6, 20, 20)),
+        blit(34, 34, 30, 34, SRCCOPY, rgb, (4, 3), stretch=(15, 12)),
+        fixed.SetWorldTransform(1.5, 0.0, 0.0, 1.25, 66.0, 34.0),
+        blit(0, 0, 16, 12, SRCCOPY, rgb, (4, 3)),
+        fixed.SetWorldTransform(*IDENTITY),
+        dib_bits(94, 34, 32, 15, mono, (0, 0, 24, 20)),
+        dib_bits(94, 51, 15, 18, masked_dib(12, 10), (0, 0, 12, 10)),
+        dib_bits(111, 51, 15, 18, run_dib(10, 12), (0, 0, 10, 12)),
+        # Large enough to be averaged before it is filtered.
+        dib_bits(2, 76, 58, 18, mono_dib(440, 36), (0, 0, 440, 36)),
+        blit(2, 98, 36, 26, SRCPAINT, rgb, stretch=(24, 20)),
+        blit(40, 98, 20, 26, SRCINVERT, rgb, stretch=(24, 20)),
+        fixed.SetWorldTransform(c, s, -s, c, 84.0, 74.0),
+        dib_bits(0, 0, 40, 32, rgb, (0, 0, 24, 20)),
+        fixed.SetWorldTransform(*IDENTITY),
+    )
+
+
 def saved(writer):
     """Any absolute level restores the last one, and a level beyond the first restores the first."""
     writer.get_dc(
@@ -360,6 +413,7 @@ def cases():
         ("rectangles", rectangles, picture),
         ("colors", colors, picture),
         ("blits", blits, picture),
+        ("scales", scales, picture),
         ("saved", saved, picture),
         ("text", words, picture),
         ("scaled", scaled, lambda writer: picture(writer, 51)),

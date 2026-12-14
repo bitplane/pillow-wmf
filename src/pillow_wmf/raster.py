@@ -433,11 +433,13 @@ class RasterContext(ExecutionContext[DrawingState]):
         max_saved_states: int = DEFAULT_LIMITS.max_saved_states,
         trace_calls: bool = True,
         fonts: FontCollection | None = None,
+        geometry: GeometryBudget | None = None,
     ):
         super().__init__(max_objects=max_objects, max_saved_states=max_saved_states, trace_calls=trace_calls)
         if max_bitmap_pixels < 0:
             raise ValueError("Bitmap pixel limit must be nonnegative")
-        self._geometry_budget = GeometryBudget(
+        # Contexts of one picture can share an allowance, which then replaces the limits given here.
+        self._geometry_budget = geometry or GeometryBudget(
             max_geometry_points, BITMAP_WORK_FACTOR * max_bitmap_pixels, max_painted_pixels
         )
         self.surface = Surface(width, height, background)
@@ -452,6 +454,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._font_xform = None
         self._measuring = False  # Set while a recording DC measures text.
         self._plain_face = None  # The face of a part of a run the language pack has laid out.
+
+    @property
+    def geometry(self) -> GeometryBudget:
+        """What drawing may still cost, for work that a caller does on behalf of this context."""
+        return self._geometry_budget
 
     @property
     def image(self):

@@ -178,18 +178,51 @@ def test_one_row_or_column_is_left_to_gdi():
     assert source_of(arguments) == (2, 0, 1, 6) and arguments["width"] == 20
 
 
-def test_scaled_bitmaps_are_omitted():
-    """GDI+ interpolates them itself. The scale is that on the device."""
+def test_scaled_bitmaps_are_filtered_first():
+    """GDI gets 24 bits in the final size. That has a pixel less of the source, and the scale is the device's."""
     source = dib(8, 6)
     for records in (
-        [stretch_dib(source, (0, 0, 8, 6), size=(16, 6))],
-        [scale(2.0), blit(source, (0, 0), (8, 6))],
+        [stretch_dib(source, (0, 0, 8, 6), size=(14, 10))],
+        [scale(0.5), blit(source, (0, 0), (28, 20), stretch=(8, 6))],
     ):
-        found, omissions = play(*records, strict=False)
-        assert "stretch_dib" not in [name for name, _ in found]
-        assert len(omissions) == 1 and "scales this bitmap" in omissions[0].reason
+        mode, transfer = calls(*records)[-2:]
+        assert mode == ("set_stretch_mode", {"mode": HALFTONE})
+        arguments = transfer[1]
+        assert source_of(arguments) == (0, 0, 14, 10)
+        data = arguments["source"].data
+        assert struct.unpack_from("<IiiHH", data) == (40, 14, -10, 1, 24)
+        rows = [data[40 + at : 40 + at + 42] for at in range(0, 44 * 10, 44)]
+        original = [source[1][at : at + 24] for at in range(0, 24 * 6, 24)]
+        for y in range(5):
+            assert [rows[2 * y][6 * x : 6 * x + 3] for x in range(7)] == [
+                original[5 - y][3 * x : 3 * x + 3] for x in range(7)
+            ]
     found, omissions = play(scale(0.5), stretch_dib(source, (0, 0, 8, 6), size=(16, 12)))
-    assert not omissions and found[-1][0] == "stretch_dib"
+    assert not omissions and source_of(found[-1][1]) == (0, 0, 8, 6)
+
+
+def test_averages_of_wide_bitmaps_are_stored_with_their_opacity():
+    """White comes to 254, with an opacity of 254 that a bitmap of 24 bits has no place for."""
+    info = struct.pack("<IiiHHIIiiII", 40, 600, 12, 1, 1, 0, 0, 0, 0, 2, 0) + bytes(4) + b"\xff\xff\xff\0"
+    (arguments,) = calls(stretch_dib((info, b"\xff" * 76 * 12), (0, 0, 600, 12), size=(4, 9)), name="stretch_dib")
+    assert set(arguments["source"].data[40:]) == {254}
+
+
+def test_bitmaps_that_gdi_scales():
+    """Four-bit runs, unusual masks and too many pixels are GDI's, as every bitmap is in the mode without a filter."""
+    masks = struct.pack("<III", 0xF000, 0x0F00, 0x00F0)
+    for source in (dib(8, 6, 4, compression=2, usage_table=bytes(64)), dib(8, 6, 16, compression=3, usage_table=masks)):
+        info, bits = source
+        source = info[:20] + struct.pack("<I", len(bits)) + info[24:], bits
+        (arguments,) = calls(stretch_dib(source, (0, 0, 8, 6), size=(16, 12)), name="stretch_dib")
+        assert source_of(arguments) == (0, 0, 8, 6)
+    (arguments,) = calls(stretch_dib(dib(8, 6), (0, 0, 8, 6), size=(8000, 8000)), name="stretch_dib")
+    assert source_of(arguments) == (0, 0, 8, 6)
+
+
+def test_what_remains_of_a_scaled_bitmap_must_have_two_rows_and_columns():
+    _, omissions = play(stretch_dib(dib(8, 6), (7, 0, 8, 6), size=(16, 12)), strict=False)
+    assert "one row or column" in omissions[0].reason
 
 
 def test_raster_operations():

@@ -221,9 +221,12 @@ def test_black_and_white_bitmaps_go_to_gdi():
     assert found.named("set_text_color")[-1] == {"color": 0x010203}
 
 
-def test_scaled_transfers_are_omitted():
+def test_scaled_transfers_are_filtered_first():
     found = calls(transfer(dib(8, 6), size=(16, 12), stretch=(8, 6)))
-    assert found.names == [] and "scales this bitmap" in found.omissions[0].reason
+    assert not found.omissions and found.names == ["set_stretch_mode", "stretch_dib"]
+    arguments = found.named("stretch_dib")[0]
+    assert [arguments[name] for name in ("width", "height", "src_width", "src_height")] == [16, 12, 16, 12]
+    assert struct.unpack_from("<IiiHH", arguments["source"].data) == (40, 16, -12, 1, 24)
 
 
 def test_pattern_brushes():
@@ -340,8 +343,8 @@ def test_render_and_pillow_accept_wmfs():
     with Image.open(BytesIO(data)) as opened:
         opened.load(size=(64, 64), fonts=FontCollection(), playback="gdi+")
         assert opened.tobytes() == image.tobytes() and opened.info["wmf_playback"] == "gdi+"
-    dc.dib_stretch_blt(0, 0, 60, 60, 0, 0, 8, 6, SRCCOPY, dib(8, 6))
-    with pytest.raises(UnsupportedOperation, match="scales this bitmap"):
+    dc.dib_stretch_blt(0, 0, 60, 60, 7, 0, 8, 6, SRCCOPY, dib(8, 6))
+    with pytest.raises(UnsupportedOperation, match="one row or column"):
         render(dc.to_bytes(placeable=BOUNDS), (64, 64), playback="gdi+")
 
 
