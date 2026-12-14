@@ -235,6 +235,10 @@ fixed or stricter:
 A reference that is not opaque everywhere keeps its alpha, which a comparison
 then includes.
 
+GDI+ does not find fonts that only the process has added, such as the test fonts
+that the GDI references use. It draws their text in a font of the system
+instead, so text in these references is not evidence about glyphs.
+
 The [`emfplus-reference` probe](../scripts/probe-windows-emfplus-reference.py)
 shows what the result depends on. It varies the format and the resolution of
 the bitmap, and compares the result with .NET's and with version 2.
