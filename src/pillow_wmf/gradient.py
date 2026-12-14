@@ -117,9 +117,19 @@ def triangle_spans(corners, top_limit, bottom_limit):
         error = dy - (start - offset * dy) - 1
         colours = colour_at(x0, y0)
         row_steps = [step_y + step * step_x for step_x, step_y, _ in gradient]
-        index = y0 - first_row
-        for _ in range(count):
-            if 0 <= index < len(rows):
+        # Rows above the first one drawn are stepped over together: the error
+        # term carries into x once for every multiple of dy it passes.
+        skipped = min(count, max(0, first_row - y0))
+        if skipped:
+            carries, error = divmod(error - skipped * remainder, dy)
+            x += skipped * step - carries
+            colours = [
+                value + skipped * delta - carries * step_x
+                for value, delta, (step_x, _, _) in zip(colours, row_steps, gradient, strict=True)
+            ]
+        index = y0 - first_row + skipped
+        for _ in range(min(count - skipped, len(rows) - index)):
+            if index >= 0:
                 entry = rows[index]
                 if x < entry[0]:
                     entry[0], entry[2] = x, list(colours)

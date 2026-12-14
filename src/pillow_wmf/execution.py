@@ -5,6 +5,7 @@ import inspect
 from .binary import ResourceLimitError
 from .gdi import GDI, OPERATION_NAMES, Call, Handle, InvalidOperation, PreparedCall, UnsupportedOperation
 from .limits import DEFAULT_LIMITS
+from .playback import DrawingError
 
 CREATED_KINDS = {
     "create_pen": "pen",
@@ -169,7 +170,7 @@ class ExecutionContext[SavedState](GDI):
             raise
         except Exception as error:
             self._failed = True
-            raise RuntimeError(f"Failed drawing effect: {prepared.call.name}") from error
+            raise DrawingError(f"Failed drawing effect: {prepared.call.name}") from error
         self._revision += 1
         return result
 

@@ -7,12 +7,15 @@ import weakref
 from dataclasses import dataclass
 from enum import Enum, auto
 from functools import lru_cache, partial
-from itertools import repeat
+from itertools import pairwise, repeat
+from operator import mul
 
 from .bitmap import RGBBitmap
 from .gdi import UnsupportedOperation
+from .geometry import charge_bitmap_work
 from .halftone_power import FD6, round_ratio, tent_power
 from .halftone_scan import ExpansionSamples, ExpansionWindow, ReductionScanReader, has_source
+from .limits import FILTERED_PIXEL_WORK, SAMPLED_PIXEL_WORK
 from .limits import MAX_FILTER_TAPS as MAX_FILTER_TAPS
 
 SCALE = 8192
@@ -67,10 +70,20 @@ def classify_content(bitmap, x, y, width, height, *, depth=24):
     limit = 20 if stride == 6 else remaining >> 3
     colours = set()
     replicate = False
+    row_bytes = _rgb_row_reader(bitmap, x, width)
+    previous = None
     for sy in range(y, y + height, stride):
         before = len(colours)
-        for sx in range(x, x + width):
-            colour = bitmap.pixel(sx, sy)
+        row = row_bytes(sy) if row_bytes else None
+        if row is None:
+            samples = (bitmap.pixel(sx, sy) for sx in range(x, x + width))
+        elif row == previous:
+            charge_bitmap_work(width + SAMPLED_PIXEL_WORK)
+            samples = ()  # A repeated row adds no colours.
+        else:
+            samples = _row_colours(row)
+        previous = row
+        for colour in samples:
             if colour[0] == colour[2]:
                 colour = tuple(c & 252 for c in colour)
             colours.add(colour)
@@ -86,6 +99,22 @@ def classify_content(bitmap, x, y, width, height, *, depth=24):
             break
     count = len(colours)
     return HalftoneContent(count <= 20 and (limit == 20 or count > limit), replicate or count < 20)
+
+
+def _row_colours(row):
+    """A row's colours: its first pixels, which often settle the census, then the distinct ones of the rest."""
+    yield from zip(row[0:192:3], row[1:192:3], row[2:192:3], strict=True)
+    if len(row) > 192:
+        charge_bitmap_work(len(row) // 3 * FILTERED_PIXEL_WORK)
+        yield from dict.fromkeys(zip(row[192::3], row[193::3], row[194::3], strict=True))
+
+
+def _rgb_row_reader(bitmap, x, width):
+    """A reader of rows of a plain RGB bitmap as bytes, from column ``x``; None for other sources."""
+    if type(bitmap) is not RGBBitmap:
+        return None
+    pixels, stride = bitmap.pixels, 3 * bitmap.width
+    return lambda y: pixels[y * stride + 3 * x : y * stride + 3 * (x + width)]
 
 
 def replication_content(bitmap, x, y, width, height):
@@ -329,19 +358,47 @@ class HalftoneExpansion:
             )
 
 
-def area_weights(source_length, destination_length, index):
+def _cell_weights(source_length, destination_length, index, first, stop):
+    left, right = index * source_length, (index + 1) * source_length
+    start, end = left // destination_length, (right - 1) // destination_length + 1
+    low = min(max(start, first), end)
+    high = max(min(end, stop), low)
+
+    def boundary(scan):
+        return min(right, max(left, scan * destination_length)) * SCALE // source_length
+
+    edges = [boundary(scan) for scan in range(low, high + 1)]
+    weights = [after - before for before, after in pairwise(edges)]
+    return range(low, high), weights, edges[0] - boundary(start), boundary(end) - edges[-1]
+
+
+_small_cell_weights = lru_cache(maxsize=1024)(_cell_weights)
+
+
+def cell_weights(source_length, destination_length, index, first, stop):
     """Integrate source cells using quantized *cumulative* boundaries.
 
     Taking differences after quantization carries the division remainder across
     contributions. Rounding independently computed overlap weights does not.
     Coordinates use the common integer grid: source cells are D units wide,
     destination cells S units wide. Each output's weights sum to exactly 8192.
+
+    Returns the range of cells the bitmap holds, from ``first`` up to
+    ``stop``, the list of their weights, and the summed weights of the cells
+    before and after them, however many there are.
     """
-    left, right = index * source_length, (index + 1) * source_length
-    for source in range(left // destination_length, (right - 1) // destination_length + 1):
-        start = max(left, source * destination_length)
-        end = min(right, (source + 1) * destination_length)
-        yield source, end * SCALE // source_length - start * SCALE // source_length
+    # Only cells of few samples are worth keeping, or cheap to keep.
+    few = min(source_length // destination_length, stop - first) <= 4096
+    return (_small_cell_weights if few else _cell_weights)(source_length, destination_length, index, first, stop)
+
+
+def _weighted_slice(pixels, start, stop, step, weights):
+    """``weighted`` over RGB pixels ``start`` to ``stop``, ``step`` apart."""
+    return tuple(sum(map(mul, pixels[3 * start + channel : 3 * stop : 3 * step], weights)) for channel in range(3))
+
+
+def _add(value, color, weight):
+    return tuple(v + c * weight for v, c in zip(value, color, strict=True))
 
 
 def weighted(samples):
@@ -382,6 +439,7 @@ class HalftoneReduction:
         self.shrink_x, self.shrink_y = width < source_width, height < source_height
         self.both = self.shrink_x and self.shrink_y
         self.reader = ReductionScanReader(bitmap, x, y, source_height, height, fixup=fixup)
+        self.plain = bitmap.pixels if type(bitmap) is RGBBitmap else None
         self.horizontal = _instance_cache(self, type(self)._horizontal)
         self.area = _instance_cache(self, type(self)._area)
 
@@ -389,23 +447,45 @@ class HalftoneReduction:
         # The native horizontal accumulator starts at zero and closes a
         # trailing partial cell without filling its missing contribution.
         # The vertical scan loader, in contrast, repeats its final row.
-        value = weighted(
-            (self.reader.pixel(sx, y, closing_horizontal=self.shrink_x), weight)
-            for sx, weight in area_weights(self.source_width, self.width, x)
-        )
+        if not self.shrink_x:
+            return tuple(channel * SCALE for channel in self.reader.pixel(x, y))
+        scans, weights, before, _ = cell_weights(self.source_width, self.width, x, -self.x, self.bitmap.width - self.x)
+        if self.plain and y is not None and len(scans) > 4:
+            charge_bitmap_work(len(scans) * FILTERED_PIXEL_WORK)
+            row = max(0, min(self.bitmap.height - 1, self.y + y)) * self.bitmap.width + self.x
+            value = _weighted_slice(self.plain, row + scans.start, row + scans.stop, 1, weights)
+        else:
+            charge_bitmap_work(len(scans) * SAMPLED_PIXEL_WORK)
+            value = weighted((self.reader.pixel(sx, y), weight) for sx, weight in zip(scans, weights, strict=True))
+        if before:
+            value = _add(value, self.reader.pixel(scans.start - 1, y), before)
         # Only the two-axis reducer materializes horizontal results as bytes.
         return tuple((v + SCALE // 2) >> 13 for v in value) if self.both else value
 
     def _area(self, x, y):
         if not self.shrink_y:
             return self.horizontal(x, y)
-        return weighted(
-            (
-                self.horizontal(x, self.reader.row(sy)) if self.both else self.reader.pixel(x, self.reader.row(sy)),
-                weight,
-            )
-            for sy, weight in area_weights(self.source_height, self.height, y)
-        )
+        height, width = self.bitmap.height, self.bitmap.width
+        scans, weights, before, after = cell_weights(self.source_height, self.height, y, -self.y, height - self.y)
+
+        def sample(scan):
+            row = self.reader.row(scan)
+            return self.horizontal(x, row) if self.both else self.reader.pixel(x, row)
+
+        replayed = self.reader.replay and self.reader.first in scans
+        if self.plain and not self.both and len(scans) > 4 and not replayed:
+            charge_bitmap_work(len(scans) * FILTERED_PIXEL_WORK)
+            column = max(0, min(width - 1, self.x + x))
+            first, stop = (column + (self.y + scan) * width for scan in (scans.start, scans.stop))
+            value = _weighted_slice(self.plain, first, stop, width, weights)
+        else:
+            charge_bitmap_work(len(scans) * SAMPLED_PIXEL_WORK)
+            value = weighted((sample(sy), weight) for sy, weight in zip(scans, weights, strict=True))
+        if before:
+            value = _add(value, sample(scans.start - 1), before)
+        if after:
+            value = _add(value, sample(scans.stop), after)
+        return value
 
     @property
     def virtual_rows(self):

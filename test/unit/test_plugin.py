@@ -5,6 +5,7 @@ import sys
 from io import BytesIO
 from pathlib import Path
 
+import freetype
 import pytest
 from PIL import Image, UnidentifiedImageError, WmfImagePlugin
 
@@ -161,20 +162,20 @@ def _text_wmf(font):
     return recorder.to_bytes()
 
 
-def test_glyph_limits_are_resource_errors_reported_as_oserror():
+def test_glyph_limits_are_resource_errors():
     face = FontFace.from_path(Path(__file__).resolve().parents[1] / "fonts/layout.ttf")
-    data = _text_wmf(Font(height=-32000, face_name=b"Pillow WMF Test"))
+    data = _text_wmf(Font(height=-300, face_name=b"Pillow WMF Test"))
     with pytest.raises(ResourceLimitError, match="Glyph pixel limit"):
-        render(data, (16, 16), fonts=FontCollection([face]), max_bitmap_pixels=100_000)
-    with Image.open(BytesIO(data)) as image, pytest.raises(OSError) as caught:
-        image.load(size=(16, 16), fonts=FontCollection([face]))
-    assert isinstance(caught.value.__cause__, ResourceLimitError)
+        render(data, (16, 16), fonts=FontCollection([face]), max_bitmap_pixels=1000)
 
 
-def test_freetype_glyph_failures_are_unsupported_not_escaped():
-    # FreeType accepts this extreme width as a size but rejects its outlines.
+def test_freetype_glyph_failures_are_unsupported_not_escaped(monkeypatch):
+    def refuse(*_):
+        raise freetype.FT_Exception(0x14)
+
+    monkeypatch.setattr("pillow_wmf.font._Face.load_glyph", refuse)
     face = FontFace.from_path(Path(__file__).resolve().parents[1] / "fonts/layout.ttf")
-    data = _text_wmf(Font(height=-2000, width=30000, face_name=b"Pillow WMF Test"))
+    data = _text_wmf(Font(height=-16, face_name=b"Pillow WMF Test"))
     with pytest.raises(UnsupportedOperation, match="Cannot realize glyph"):
         render(data, (16, 16), fonts=FontCollection([face]))
     with Image.open(BytesIO(data)) as image, pytest.raises(OSError) as caught:

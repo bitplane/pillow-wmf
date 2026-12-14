@@ -11,7 +11,7 @@ from pillow_wmf.halftone import (
     HalftoneMode,
     HalftoneReduction,
     RunExpansionAxis,
-    area_weights,
+    cell_weights,
     halftone_bitmap,
     replication_candidate,
     replication_content,
@@ -21,17 +21,19 @@ from pillow_wmf.halftone_scan import ExpansionWindow, ReductionScanReader
 
 
 def test_weights_carry_remainders_between_source_contributions():
-    assert list(area_weights(9, 5, 0)) == [(0, 4551), (1, 3641)]
-    assert list(area_weights(9, 5, 1)) == [(1, 910), (2, 4551), (3, 2731)]
+    assert cell_weights(9, 5, 0, 0, 9) == (range(2), [4551, 3641], 0, 0)
+    assert cell_weights(9, 5, 1, 0, 9) == (range(1, 4), [910, 4551, 2731], 0, 0)
+    assert cell_weights(9, 5, 1, 2, 3) == (range(2, 3), [4551], 910, 2731)
 
 
 def test_weights_partition_every_destination_cell_exactly():
     for source in range(1, 33):
         for destination in range(1, source + 1):
             for index in range(destination):
-                weights = list(area_weights(source, destination, index))
-                assert sum(weight for _, weight in weights) == 8192
-                assert all(0 <= scan < source and weight >= 0 for scan, weight in weights)
+                scans, weights, *outside = cell_weights(source, destination, index, 0, source)
+                assert sum(weights) == 8192 and outside == [0, 0]
+                assert 0 <= scans.start < scans.stop <= source and len(scans) == len(weights)
+                assert min(weights) >= 0
 
 
 def test_fractional_accumulators_survive_until_sharpening():

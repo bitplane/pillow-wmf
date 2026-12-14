@@ -4,7 +4,11 @@ from PIL import Image
 
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .emf import loader as emf_loader
+from .emfplus import Graphics, play_wmf
+from .emfplus import play as play_gdi_plus
 from .geometry import DEFAULT_MAX_GEOMETRY_POINTS
+from .limits import DEFAULT_MAX_PAINTED_PIXELS
+from .playback import PlaybackMode
 from .raster import RasterContext
 from .system_fonts import SystemFontCollection
 from .text import FontCollection
@@ -12,15 +16,34 @@ from .wmf import Limits
 from .wmf import loader as wmf_loader
 
 
+def draw(loader, data: bytes, size, playback: PlaybackMode, *, placement=None, limits=None, fonts, **options):
+    """The complete picture of a file that ``loader`` accepts, for ``render`` and the Pillow plugin."""
+    if playback == PlaybackMode.GDI_PLUS:
+        target = Graphics(*size, fonts=fonts, **options)
+        if loader is emf_loader:
+            play_gdi_plus(emf_loader.read(data, limits), target, strict=True, limits=limits)
+        else:
+            play_wmf(data, target, strict=True, limits=limits)
+    else:
+        target = RasterContext(*size, fonts=fonts, trace_calls=False, **options)
+        loader.play_into(target, data, placement, limits)
+    target.image.info["wmf_playback"] = playback.value
+    if isinstance(fonts, SystemFontCollection):
+        target.image.info["wmf_font_substitutions"] = tuple(fonts.substitutions)
+    return target.image
+
+
 def render(
     data: bytes,
     size: tuple[int, int],
     *,
+    playback: PlaybackMode | str = PlaybackMode.GDI,
     fonts: FontCollection | None = None,
     background=(255, 255, 255),
     limits: Limits | None = None,
     max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
     max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
+    max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
 ) -> Image.Image:
     """Render to an RGB image, raising if any record cannot be rendered.
 
@@ -35,23 +58,30 @@ def render(
     missing font is drawn with a substitute, listed in the image's
     ``info["wmf_font_substitutions"]`` and logged as a warning. A
     ``FontCollection`` draws with the supplied faces only and refuses other
-    text. For partial rendering with diagnostics, use
+    text.
+
+    ``playback`` "gdi" draws what GDI would, which ignores EMF+ records;
+    "gdi+" draws what GDI+ would, with them. That also changes plain files:
+    for one, the placeable bounds of a WMF then fill the canvas. The image's
+    ``info["wmf_playback"]`` says which it was.
+
+    For partial rendering with diagnostics, use
     ``play(metafile, context, strict=False)`` and inspect its omissions instead.
     """
     fonts = fonts if fonts is not None else SystemFontCollection()
     limits = limits if limits is not None else Limits()
     loader = emf_loader if emf_loader.accepts(data[: emf_loader.HEADER_BYTES]) else wmf_loader
-    context = RasterContext(
-        *size,
-        background=background,
+    return draw(
+        loader,
+        data,
+        size,
+        PlaybackMode(playback),
+        limits=limits,
         fonts=fonts,
+        background=background,
         max_bitmap_pixels=max_bitmap_pixels,
         max_geometry_points=max_geometry_points,
+        max_painted_pixels=max_painted_pixels,
         max_objects=limits.max_objects,
         max_saved_states=limits.max_saved_states,
-        trace_calls=False,
     )
-    loader.play_into(context, data, None, limits)
-    if isinstance(fonts, SystemFontCollection):
-        context.image.info["wmf_font_substitutions"] = tuple(fonts.substitutions)
-    return context.image

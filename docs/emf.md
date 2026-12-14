@@ -68,12 +68,14 @@ Playback follows `PlayEnhMetaFile` on the reference oracle:
   ended there; like any compressed source, it skips unwritten pixels only
   when copied directly from the DIB origin, and otherwise realizes them as
   index 0.
-- `AngleArc` builds its arc from the start and end angles directly, each in
-  the quadrant of its angle's floor, with the arc constructions of `Arc`.
-  A sweep of a turn or more draws the remainder (the sweep less its whole
-  turns) and then, for each turn, the arc from the remainder's end round to
-  the start followed by the remainder again; a zero remainder is one
-  zero-length Bezier. The current position ends at the final angle.
+- `AngleArc` builds its arc from the start and end angles directly
+  ([`angle_arc`](../src/pillow_wmf/gdi_math.py)), with the arc constructions
+  of `Arc`. Each end lies in the quadrant of its sine and cosine; a sweep of
+  less than 90 degrees is one Bezier, even across an axis. A sweep of a turn
+  or more draws the remainder (the sweep less its whole turns) and then, for
+  each turn, the arc from the remainder's end round to the start followed by
+  the remainder again; a zero remainder is one zero-length Bezier. The
+  current position ends at the final angle.
 - After `ArcTo` and `AngleArc` the DC keeps the arc's exact 28.4 end, and
   the next `LineTo`, `PolylineTo` or `PolyBezierTo` starts from it, so a
   path figure continues across the arc. Drawing starts from it as it is in
@@ -138,10 +140,11 @@ malformed bitmaps, masks that are not 1-bpp) fail without effect here too, and
 a created object that fails leaves its slot empty; record types playback does
 not know are ignored, as natively; [malformed records](#malformed-emf-records)
 of known types end playback or have no effect. The player reports EMF+ drawing
-without a GDI fallback, and text in a face a strict `FontCollection` is not
-supplied with (font-limited), as omissions. `render()` and the Pillow plugin
-raise on these rather than return partial art; a font missing from the host is
-not among them ([Missing fonts](#missing-fonts)).
+without a GDI fallback, which only the [GDI+ mode](emfplus.md#playback) plays,
+and text in a face a strict `FontCollection` is not supplied with
+(font-limited), as omissions. `render()` and the Pillow plugin raise on these
+rather than return partial art; a font missing from the host is not among them
+([Missing fonts](#missing-fonts)).
 
 Defective bitmaps, in WMF and EMF alike, are drawn or rejected as GDI does:
 
@@ -178,6 +181,12 @@ Defective bitmaps, in WMF and EMF alike, are drawn or rejected as GDI does:
   even stored pitch that holds a row. Its packed rows are copied as one block
   into rows of the device depth. A zero width or height gives the stock 1x1
   monochrome bitmap.
+- A WMF `DibCreatePatternBrush` of style `BS_PATTERN` turns its bitmap into a
+  monochrome one, which takes the text and background colours current when it
+  paints. Pixels with a colour of their own get the background colour if they
+  are exactly white. Of a colour table, only one entry gets it: the first
+  white one, or else the first of those nearest to white by the sum of the
+  squares, where entries missing from a short table count as black.
 
 ## Text
 
@@ -194,17 +203,16 @@ Text records play through the font collection's faces:
 - A GM_COMPATIBLE record plays with GM_COMPATIBLE text rules and its font
   transform scales, which size the font in place of the page scale.
 - Under rotating or shearing transforms glyphs are scan-converted from the
-  outline through the full notional-to-device matrix by the TrueType rules
-  (each axis scaled by its column's larger component in 16.16 per unit, then
-  the remaining matrix, the driver's 16.16 matrix divided by those scales;
-  a scale-only matrix holds its x scale in 16.16 unless it is uniform and
-  unmirrored). At 32 pixels per em and below, dropout control fills the
-  pixel to the left or below, or the other neighbour when that falls outside
-  the glyph bitmap (the pixels whose centres lie within the outline's
+  outline through the full notional-to-device matrix, in the font driver's
+  fixed-point arithmetic ([`font_scaler.py`](../src/pillow_wmf/font_scaler.py)):
+  each axis scaled by its column's larger component, then the remaining
+  matrix. Where the y column's larger component, with any italic shear, is
+  32 pixels per em or less, dropout control fills the pixel to the left or
+  below, or the other neighbour when that falls outside the glyph bitmap (the pixels whose centres lie within the outline's
   extent), unless either of them is already covered. Glyph bitmaps are cut
   off at the font-wide box: the bounds below, through the matrix and rounded
-  out to pixels, without room for simulated bold. The cell spans the head table's bounds
-  widened by 1/64 em, rounded out to pixels along the ascender; opaque cells,
+  out to pixels, without room for simulated bold. The cell spans the head
+  table's bounds widened by 1/64 em, rounded out to pixels along the ascender; opaque cells,
   underline and strikeout are parallelograms along the baseline. A logical
   unit along the baseline spans `1 / |W⁻¹d|` device units, for the world
   transform `W` and the font's unit device baseline `d`. Without explicit
@@ -227,15 +235,29 @@ Text records play through the font collection's faces:
   [`font.py`](../src/pillow_wmf/font.py).
 - GM_COMPATIBLE text in an outline face ignores its requested width, and
   follows its height, when the average character at that height rounds to no
-  device pixels or is over 256 times narrower than requested.
+  device pixels or is 256 times narrower than requested, or more.
+- A font's rotation takes its sine and cosine from a table of 32 steps a
+  quadrant, interpolated, which leaves turned glyphs up to 0.03% small; the
+  baseline is a unit vector.
+- A record's font transform holds its page scales, and their signs reflect the
+  glyphs about their origins: text recorded in a mapping mode whose y axis
+  points up stays upright when that mapping is played. Where the signs do not
+  cancel the mapping's, the run keeps its direction. Those signs, and not the
+  world transform's, also decide which way an escapement turns the run:
+  opposite ones turn it the other way.
+- GDI draws text within a box: the bounds of the run's opaque cell, taking in
+  the glyphs along the baseline, and two pixels more all round where the run
+  follows neither device axis. Only reflected glyphs and ones past the font
+  driver's em are cut off there.
 - A zero font height takes the device's default 16 pixel em, converted to a
   whole number of logical units along the world y axis, on every text path.
 - Glyphs placed without explicit advances round from the precise reference
   point. Under a non-uniform positive GM_ADVANCED scale TA_CENTER halves the device advance and TA_RIGHT
   subtracts the run's logical width converted back to whole device pixels.
 - Current-position text continues from the 28.4 device point the previous run
-  left. An opaque cell widens over ink protruding past the advances, and, with
-  explicit advances, to the left of the origin. Under rotation or shear the
+  left. An opaque cell widens over ink protruding past the advances and to the
+  left of the origin; a metafile's recorded bounds widen to the left only with
+  explicit advances. Under rotation or shear the
   drawn cell also reaches each glyph's ink end rounded up to a whole pixel;
   a metafile's recorded bounds keep the unrounded cell, and without explicit
   advances span the run's notional width through the x column of the
@@ -247,15 +269,12 @@ Text records play through the font collection's faces:
   Italic shears the outline by 0x5700/65536. Bold adds a device pixel to each
   advance (and its logical equivalent to each logical extent); under rotating
   or shearing transforms the outline is emboldened as the TrueType scaler
-  does it ([`embolden.py`](../src/pillow_wmf/embolden.py)): in the scaler's
-  first stage (each axis scaled by its column's larger component, 16.16 per
-  unit), before the remaining matrix. The strengths are 20 per mille of the
-  pixels per em along the y column, plus one pixel horizontally; a
-  one-pixel strength moves right-facing edges right. Once the vertical scale
-  gives a vertical strength, the outline is first scaled down by that many
-  pixels per em: along x by the world's vertical scale, along y by the
-  vertical scale including the italic shear, leaving the cross terms
-  whole. Horizontal monochrome text of an unhinted face takes the same
+  does it ([`embolden.py`](../src/pillow_wmf/embolden.py)): between the two
+  steps of its scaling. The strengths are 20 per mille of the pixels per em
+  along the y column, plus one pixel horizontally; a one-pixel strength moves
+  right-facing edges right. Above 50 pixels per em each entry of the matrix
+  first loses a fiftieth of its whole pixels per em, in whole pixels.
+  Horizontal monochrome text of an unhinted face takes the same
   TrueType scan rules. Along the device axes (a scale or a quarter turn)
   monochrome bold spreads the finished bitmap instead of the outline, by the
   same strengths: forward along the baseline and up. An advance that rounds
@@ -478,7 +497,7 @@ the codec and reference columns against the code and fixtures.
 | `CREATEPEN` | typed | full | yes |  |
 | `CREATEBRUSHINDIRECT` | typed | full | yes | Solid, null and hatched brushes. Hatches 6 and 7 are solid in the brush colour, 8 and 9 in the text colour, 10 and 11 in the background colour. |
 | `DELETEOBJECT` | typed | full | yes |  |
-| `ANGLEARC` | typed | full | yes | Sweeps of a full turn or more repeat the circle. |
+| `ANGLEARC` | typed | full | yes | Sweeps of a full turn or more repeat the circle, eight times at most. |
 | `ELLIPSE` | typed | full | yes |  |
 | `RECTANGLE` | typed | full | yes |  |
 | `ROUNDRECT` | typed | full | yes |  |
@@ -506,7 +525,7 @@ the codec and reference columns against the code and fixtures.
 | `WIDENPATH` | typed | full | yes | `CreatePen` styles widen as solid; cosmetic `ExtCreatePen` pens fail, keeping the path. |
 | `SELECTCLIPPATH` | typed | full | yes | The path interior becomes a region by its fill coverage. |
 | `ABORTPATH` | typed | full | yes |  |
-| `COMMENT` | typed | partial | yes | GDIC multi-format comments play their embedded EMF; EMF+ is not rendered. [docs/emfplus.md](emfplus.md) covers its records. |
+| `COMMENT` | typed | partial | yes | GDIC multi-format comments play their embedded EMF; EMF+ plays only [as GDI+ draws it](emfplus.md#playback). |
 | `FILLRGN` | typed | full | yes | Region corners take the ceiling of their 28.4 position. |
 | `FRAMERGN` | typed | full | yes | As FILLRGN. |
 | `INVERTRGN` | typed | full | yes | As FILLRGN. |
@@ -763,8 +782,8 @@ geometric pen of zero width fails to create.
 clip region; ROP2 does not apply:
 
 - Rectangles shade from the corner nearer the leading edge, whichever index
-  holds it. Each 16-bit channel advances by a floored 16.16 step per pixel
-  and keeps its top 8 bits. The far column or row is not drawn.
+  holds it. Each 16-bit channel advances by a floored step of 40 fractional
+  bits per pixel and keeps its top 8 bits. The far column or row is not drawn.
 - Triangles ([`gradient.py`](../src/pillow_wmf/gradient.py)) clamp their
   vertex channels to 0xff00 and cover rows from the top vertex to the row
   before the bottom vertex; each row runs from the ceiling of its left edge
@@ -939,6 +958,62 @@ The codec keeps a record whose fields do not fit its size as `UnknownRecord`,
 byte for byte. Configured resource limits still raise. The cases are in
 [`scripts/malformed_emf_cases.py`](../scripts/malformed_emf_cases.py).
 
+### Extreme values
+
+A record of the right size can hold any value. Each draws as GDI draws it, has
+no effect where GDI's call fails, or raises a documented error.
+
+- GDI accepts a world transform holding NaN or infinity, because such a matrix
+  does not test as singular; only a product whose offsets do not convert
+  leaves the old transform. Single-precision results convert to integers only
+  below 2^32. A coordinate whose 28.4 product is larger, infinite or NaN keeps
+  the last one converted on its axis in the same call, zero at first, and only
+  the translation is added. In a polyline drawn with a solid cosmetic pen it is
+  zero instead. A source transform that leaves a bitmap no width or height
+  makes `ALPHABLEND` blend black, and other transfers draw nothing.
+- A page scale is the viewport extent's 28.4 value, in 32 bits that wrap, over
+  the window extent; equal extents give a unit scale.
+- Text draws nothing, not even its opaque rectangle, in a font that cannot be
+  realized: one of the device pixels per font design unit, held in 16.16,
+  reaches 32768 or is not finite, all of them along an axis round to zero, or
+  a bitmap of the font's bounding box would take 4 GB. A text record's NaN or
+  infinite font scales do the same. The font driver's em wraps at 32768
+  pixels: a larger font is realized, so an opaque background shows, but its
+  glyphs take the wrapped em, turned half round where that is negative, and
+  show only within the cell of the em asked for.
+- A font whose bounding box is taller than 800 pixels or wider than 1600 (half
+  that when smoothed) draws its glyphs as filled outlines, unsmoothed, instead
+  of through bitmaps. Their points come from the font driver's fixed-point
+  scaler ([`font_scaler.py`](../src/pillow_wmf/font_scaler.py)), each
+  coordinate then losing its two lowest bits to 28.4.
+- `ANGLEARC` draws at most eight whole turns, and none where the sweep's
+  quadrants do not convert to an integer. An angle that is not finite, or too
+  large for the sine table, counts as zero, and one beyond ten turns is taken
+  back from its sine and cosine. A cosmetic user-style pen needs entries of 1
+  to 0x3FFF whose sum is below 0x4000; a geometric one needs a positive sum
+  and no negative entry.
+- GDI makes a region from a path in less than 2 GB, 24 bytes a row for one
+  convex outline and at least 32 for others, and region coordinates are
+  27-bit. Past either limit `FILLRGN` and its kin draw nothing, unless the
+  region needs no mapping, and `INTERSECTCLIPRECT` and `EXCLUDECLIPRECT`
+  under rotation or shear leave the clip as it was. `FRAMERGN` doubles its
+  sizes in 32 bits, where they wrap.
+
+Work follows the pixels that show, not the size of a figure, glyph or source
+rectangle. What GDI would generate regardless of the surface counts against the
+limits in [`limits.py`](../src/pillow_wmf/limits.py): curve, pen and dash
+points (`max_geometry_points`), traced region outlines, and the pixels read
+from source bitmaps, which a few compressed or omitted bytes can declare by the
+million (a multiple of `max_bitmap_pixels`). `max_painted_pixels` bounds the
+pixels visited in all, since every record can cover the surface and a header
+can ask for a large one. Passing a limit raises `ResourceLimitError`. A drawing
+effect that fails for any other reason raises `DrawingError`, a
+`PlaybackError`; `Image.load()` turns both into `OSError`. A clip made from a
+turned rectangle is kept for 4096 pixels around the surface, for later offsets
+to bring into view. The cases are in
+[`scripts/extreme_emf_cases.py`](../scripts/extreme_emf_cases.py) and
+[`test_extreme_values.py`](../test/unit/test_extreme_values.py).
+
 `EXTFLOODFILL` fills no further than the metafile's picture frame.
 
 ### EMFs embedded in WMFs
@@ -1025,8 +1100,11 @@ products plus the 28.4 translation.
   constructions as their special case: edge midpoints take floored halves,
   the circle-constant insets round per device component, and the lower half
   reflects the upper through the right-top and left-bottom corners.
-- Under a uniform rotation (orthogonal axes of equal length) a pen within
-  the small-pen table keeps its device-aligned shape. Each device axis
+  With a null pen each edge of such a box moves out by a quarter pixel if its
+  corners are whole pixels, so that the fill reaches the edges.
+- Under a uniform rotation (the images of the pen's two diameters, rounded to
+  28.4, are equal and at right angles) a pen within the small-pen table keeps
+  its device-aligned shape. Each device axis
   rounds the logical width vector along it to 28.4 and truncates its length,
   so a pen narrows slightly at oblique angles.
 - Wider pens, and every pen under a transform that does not keep circles
@@ -1070,9 +1148,8 @@ products plus the 28.4 translation.
 - A direct `SetDIBitsToDevice` maps only its origin, rounded to a device
   pixel, and copies the scan lines unscaled and unrotated.
 - `GradientFill` maps its vertices to whole device pixels. A rectangle is
-  shaded as two triangles (left-top, right-top, right-bottom and left-top,
-  right-bottom, left-bottom) whose corners take the colour of the edge they
-  lie on.
+  shaded as a mesh of two triangles, each of one vertex and the two corners
+  the rectangle does not name, which take the colour of the edge they lie on.
 - `AngleArc` and `ArcTo` strokes follow the curve constructions above.
 - Clip rectangles become filled parallelograms: `IntersectClipRect` rounds
   the transformed corners to device pixels first, `ExcludeClipRect` keeps
@@ -1099,6 +1176,5 @@ source pixel. A mask bit of 1 copies the source pixel.
 
 ## Playback behaviours not yet modelled
 
-- EMF+ (GDI+) drawing, which native GDI playback does not draw either.
 - EMF `SetDIBitsToDevice` with a zero-height DIB draws whatever native
   playback's uninitialised conversion buffer holds; the player draws nothing.

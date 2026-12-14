@@ -7,6 +7,8 @@ order. Border lookahead reflects the adjacent row/pixel, not the edge itself.
 """
 
 from .bitmap import RGBBitmap
+from .geometry import charge_bitmap_work
+from .limits import SAMPLED_PIXEL_WORK
 
 
 def fixup_bitmap(bitmap, left=0, top=0, right=None, bottom=None):
@@ -36,7 +38,13 @@ def fixup_bitmap(bitmap, left=0, top=0, right=None, bottom=None):
         offset = (y * bitmap.width + x) * 3
         put(x, y, tuple((12 * pixels[offset + c] + sum(n[c] for n in neighbours) + 8) >> 4 for c in range(3)))
 
+    stride, width = 3 * bitmap.width, 3 * (right - left)
+    above = bitmap.pixels[top * stride + 3 * left :][:width]
     for y in range(top + 1, bottom):
+        upper, above = above, bitmap.pixels[y * stride + 3 * left : y * stride + 3 * left + width]
+        if upper == above or upper[3:] == upper[:-3]:
+            continue  # Neither a repeated row nor a row of one colour alternates.
+        charge_bitmap_work((right - left) * SAMPLED_PIXEL_WORK)
         for x in range(left, right - 1):
             a, b = raw(x, y - 1), raw(x + 1, y - 1)
             c, d = raw(x, y), raw(x + 1, y)

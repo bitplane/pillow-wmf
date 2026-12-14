@@ -33,6 +33,8 @@ from functools import cache, lru_cache
 from struct import iter_unpack
 
 from .bitmap import RGBBitmap
+from .geometry import charge_bitmap_work
+from .limits import SAMPLED_PIXEL_WORK
 
 ONE = 1_000_000
 
@@ -449,6 +451,7 @@ class MappedBitmap:
     def row(self, y: int) -> bytes:
         cached = self.rows.get(y)
         if cached is None:
+            charge_bitmap_work((self.width + 4) * SAMPLED_PIXEL_WORK)
             source = max(0, min(self.height - 1, y))
             pixels = self.bitmap.pixels[source * self.width * 3 : (source + 1) * self.width * 3]
             cached = self.rows[y] = _map_row(

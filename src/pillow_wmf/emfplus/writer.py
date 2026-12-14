@@ -19,16 +19,17 @@ class Writer:
     records between them share a comment until one does not fit, a GetDC, the
     end of the file or, in a dual file, the next drawing record, which is the
     last of its comment. ``dpi`` is the resolution of the device that the file
-    is recorded for, which physical units of the drawing refer to.
+    is recorded for, which physical units of the drawing refer to. The unit of
+    a page is a pixel if that device is a ``display``, else 1/100 inch.
 
     GDI+ also records a GDI operation without effect before the end of the
     file, to make GDI find the bounds of the drawing. This writer leaves it
     out; give ``metafile`` the bounds.
     """
 
-    def __init__(self, *, dual: bool = False, dpi: tuple[int, int] = (96, 96)):
+    def __init__(self, *, dual: bool = False, dpi: tuple[int, int] = (96, 96), display: bool = True):
         self.dual = dual
-        self._records = [self._encode(Header(dpi_x=dpi[0], dpi_y=dpi[1], dual=dual))]
+        self._records = [self._encode(Header(device_flags=int(display), dpi_x=dpi[0], dpi_y=dpi[1], dual=dual))]
         self._pending: list[Record | UnknownRecord] = []
         self._size = 0
 

@@ -1,7 +1,7 @@
 """Minimal native metafile oracle.
 
 ``render_wmf`` and ``render_emf`` play with GDI into a top-down 32-bit DIB.
-``render_emf_plus`` draws with GDI+ into a GDI+ bitmap.
+``render_emf_plus`` and ``render_wmf_plus`` draw with GDI+ into a GDI+ bitmap.
 """
 
 from __future__ import annotations
@@ -9,8 +9,10 @@ from __future__ import annotations
 import ctypes
 import os
 import struct
+import tempfile
 from contextlib import contextmanager
 from ctypes import wintypes
+from pathlib import Path
 
 from PIL import Image
 
@@ -259,6 +261,7 @@ class GdiplusBitmapData(ctypes.Structure):
 GDIPLUS_API = {
     "GdiplusStartup": (ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(GdiplusStartupInput), HANDLE),
     "GdipCreateMetafileFromEmf": (HANDLE, INT, HANDLE_OUT),
+    "GdipCreateMetafileFromFile": (ctypes.c_wchar_p, HANDLE_OUT),
     "GdipCreateBitmapFromScan0": (INT, INT, INT, INT, HANDLE, HANDLE_OUT),
     "GdipBitmapSetResolution": (HANDLE, REAL, REAL),
     "GdipGetImageGraphicsContext": (HANDLE, HANDLE_OUT),
@@ -331,6 +334,20 @@ def gdiplus_metafile(gdiplus, source: bytes):
         check(delete_meta(handle), "DeleteEnhMetaFile")
 
 
+@contextmanager
+def gdiplus_wmf(gdiplus, source: bytes):
+    """A GDI+ image of a WMF file, loaded as .NET's ``new Metafile("drawing.wmf")`` does.
+
+    GDI+ reads the placeable header itself, and decides by it whether the file
+    stays a WMF or becomes an EMF.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "drawing.wmf"
+        path.write_bytes(source)
+        with gdiplus.created("GdipCreateMetafileFromFile", str(path), delete="GdipDisposeImage") as metafile:
+            yield metafile
+
+
 def gdiplus_bitmap_pixels(gdiplus, bitmap, width: int, height: int) -> Image.Image:
     """The pixels as RGB, or as RGBA if any is not opaque, so that a comparison cannot overlook alpha."""
     data = GdiplusBitmapData()
@@ -367,13 +384,16 @@ def gdiplus_render(
         return gdiplus_bitmap_pixels(gdiplus, bitmap, width, height)
 
 
-def render_emf_plus(source: bytes, width: int, height: int, *, version: int = GDIPLUS_VERSION, **target) -> Image.Image:
+def render_emf_plus(
+    source: bytes, width: int, height: int, *, version: int = GDIPLUS_VERSION, load=gdiplus_metafile, **target
+) -> Image.Image:
     """Render EMF bytes as ``Graphics.DrawImage(metafile, new Rectangle(0, 0, width, height))`` in .NET.
 
     GDI+ draws into a 32-bit ARGB bitmap at 96 DPI that was cleared to opaque
     white, with the settings of a new Graphics. Its source rectangle is the
     header frame in pixels of the header's device, plus one on both axes; see
-    docs/emfplus.md. ``version`` and ``target`` exist for probes.
+    docs/emfplus.md. ``load`` makes the GDI+ image. ``version`` and ``target``
+    exist for probes.
 
     Unlike .NET, which ignores the failure of a metafile to draw, this raises
     on every failed call: a partial picture must not become a reference.
@@ -383,13 +403,18 @@ def render_emf_plus(source: bytes, width: int, height: int, *, version: int = GD
     if width < 1 or height < 1:
         raise ValueError("Expected positive dimensions")
     if not source:
-        raise ValueError("Expected nonempty EMF bytes")
-    with gdiplus_session(version) as gdiplus, gdiplus_metafile(gdiplus, source) as metafile:
+        raise ValueError("Expected nonempty metafile bytes")
+    with gdiplus_session(version) as gdiplus, load(gdiplus, source) as metafile:
 
         def draw(graphics):
             gdiplus("GdipDrawImageRectI", graphics, metafile, 0, 0, width, height)
 
         return gdiplus_render(gdiplus, width, height, draw, **target)
+
+
+def render_wmf_plus(source: bytes, width: int, height: int, **options) -> Image.Image:
+    """Render WMF bytes, with any placeable header, as ``render_emf_plus`` renders an EMF."""
+    return render_emf_plus(source, width, height, load=gdiplus_wmf, **options)
 
 
 def module_versions(names=("gdi32.dll", "gdi32full.dll", "win32u.dll", "gdiplus.dll")) -> dict[str, str]:

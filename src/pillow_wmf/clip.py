@@ -11,6 +11,9 @@ from functools import cached_property
 from itertools import pairwise
 from math import ceil, floor
 
+from .binary import ResourceLimitError
+from .limits import MAX_OUTLINE_CELLS
+
 type Rectangle = tuple[int, int, int, int]
 
 
@@ -367,6 +370,8 @@ def region_outlines(rectangles) -> list[list[tuple[int, int]]]:
     xs = sorted({value for r in rectangles for value in (r[0], r[2])})
     ys = sorted({value for r in rectangles for value in (r[1], r[3])})
     column, row = {x: i for i, x in enumerate(xs)}, {y: i for i, y in enumerate(ys)}
+    if sum((column[r[2]] - column[r[0]]) * (row[r[3]] - row[r[1]]) for r in rectangles) > MAX_OUTLINE_CELLS:
+        raise ResourceLimitError("Region outline limit exceeded")
     cells = set()
     for left, top, right, bottom in rectangles:
         for i in range(column[left], column[right]):

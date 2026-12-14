@@ -1,12 +1,24 @@
 """Playback bookkeeping shared by metafile players, independent of record formats."""
 
 from dataclasses import dataclass
+from enum import StrEnum
 
 from .gdi import UnsupportedOperation
 
 
+class PlaybackMode(StrEnum):
+    """Which Windows API a picture is drawn like; see docs/emfplus.md."""
+
+    GDI = "gdi"  # PlayMetaFile and PlayEnhMetaFile, which ignore EMF+ records.
+    GDI_PLUS = "gdi+"  # GDI+'s Graphics::DrawImage, which plays them.
+
+
 class PlaybackError(ValueError):
     """A stream's handle references or backend results are invalid."""
+
+
+class DrawingError(PlaybackError, RuntimeError):
+    """Drawing failed part way through; the context holds partial art and cannot be used again."""
 
 
 @dataclass(frozen=True)

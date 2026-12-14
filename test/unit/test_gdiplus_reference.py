@@ -22,6 +22,7 @@ WIDTH, HEIGHT = 3, 2
 # What deletes the handles that a function returns.
 DELETED_BY = {
     "GdipCreateMetafileFromEmf": "GdipDisposeImage",
+    "GdipCreateMetafileFromFile": "GdipDisposeImage",
     "GdipCreateBitmapFromScan0": "GdipDisposeImage",
     "GdipGetImageGraphicsContext": "GdipDeleteGraphics",
     "GdipCreateFontFamilyFromName": "GdipDeleteFontFamily",
@@ -90,6 +91,9 @@ class StubWindows:
         elif name == "GdipGetMetafileHeaderFromMetafile":
             ctypes.memset(args[1], 0, 140)
         elif name in DELETED_BY:
+            if name == "GdipCreateMetafileFromFile":
+                self.file = Path(args[0])
+                self.loaded = self.file.name, self.file.read_bytes()
             args[-1][0] = self.create(name)
         elif name == "GdipNewPrivateFontCollection":
             args[0][0] = self.create(name)
@@ -192,6 +196,19 @@ def test_a_picture_that_is_not_opaque_keeps_its_alpha(windows):
     windows.pixel = b"\x10\x20\x30\x80"
     image = native.render_emf_plus(b"metafile", WIDTH, HEIGHT)
     assert image.mode == "RGBA" and image.getpixel((0, 0)) == (0x30, 0x20, 0x10, 0x80)
+
+
+def test_a_wmf_is_loaded_from_a_file_as_dotnet_loads_it(windows):
+    image = native.render_wmf_plus(b"drawing", WIDTH, HEIGHT)
+    assert image.size == (WIDTH, HEIGHT)
+    # GDI+ goes by the suffix first. The file is gone afterwards, and so is everything else.
+    assert windows.loaded == ("drawing.wmf", b"drawing")
+    assert not windows.file.exists() and not windows.alive
+    calls = [name for name in CALLS if "EnhMetaFile" not in name and name != "GdipCreateMetafileFromEmf"]
+    assert windows.names() == [calls[0], "GdipCreateMetafileFromFile", *calls[1:]]
+    windows.failing["GdipCreateMetafileFromFile"] = 1
+    with pytest.raises(native.GdiplusError, match="GdipCreateMetafileFromFile"):
+        native.render_wmf_plus(b"drawing", WIDTH, HEIGHT)
 
 
 def test_structures_have_their_native_layout():

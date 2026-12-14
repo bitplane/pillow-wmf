@@ -53,35 +53,41 @@ def test_face_without_usable_vertical_metrics_is_rejected(changes, tmp_path):
     assert fonts.resolve(request).family == "Liberation Sans"
 
 
-@pytest.mark.parametrize("height,scale", [(-200, 30000), (-32767, 64)])
-def test_unrealizable_font_size_in_both_playback_modes(face, height, scale):
+@pytest.mark.parametrize(
+    ("height", "scale", "drawn"), [(-200, 100, True), (-200, 30000, False), (-32767, 64, False), (-32767, 32767, False)]
+)
+def test_extreme_font_sizes_draw_or_do_nothing_in_both_playback_modes(face, height, scale, drawn):
     fonts = FontCollection([face])
     recorder = Recorder()
     recorder.set_window_extent(1, 1)
     recorder.set_viewport_extent(1, scale)
-    recorder.select_object(recorder.create_font(Font(height=height, face_name=face.family.encode().ljust(32, b"\0"))))
-    recorder.text_out(0, 0, b"A")
+    recorder.select_object(
+        recorder.create_font(Font(height=height, width=40, face_name=face.family.encode().ljust(32, b"\0")))
+    )
+    recorder.set_text_alignment(24)
+    recorder.text_out(0, 1, b"A")
     recorder.set_pixel(0, 0, 255)
     data = recorder.to_bytes()
     metafile = Metafile.from_bytes(data)
-
-    context = RasterContext(16, 16, fonts=fonts)
-    omissions = play(metafile, context, strict=False)
-    assert len(omissions) == 1
-    assert "Cannot realize font" in omissions[0].reason
-    assert context.image.getpixel((0, 0)) == (255, 0, 0)
-    with pytest.raises(UnsupportedOperation, match="Cannot realize font"):
-        play(metafile, RasterContext(16, 16, fonts=fonts), strict=True)
-    with Image.open(BytesIO(data)) as image, pytest.raises(OSError, match="Cannot realize font"):
+    for strict in (False, True):
+        context = RasterContext(16, 16, fonts=fonts)
+        assert play(metafile, context, strict=strict) == ()
+        assert context.image.getpixel((0, 0)) == (255, 0, 0)
+        assert ((0, 0, 0) in {color for _, color in context.image.getcolors()}) == drawn
+    with Image.open(BytesIO(data)) as image:
         image.load(size=(16, 16), fonts=fonts)
-    assert not face._sizes
     assert face.at_size(16) is not None
 
 
-def test_freetype_error_retains_cause(face):
-    with pytest.raises(UnsupportedOperation) as caught:
-        face.at_size(6_000_000)
+def test_freetype_error_retains_cause(face, monkeypatch):
+    def refuse(*_):
+        raise ft.FT_Exception(0x17)
+
+    monkeypatch.setattr("pillow_wmf.font._Face.set_char_size", refuse)
+    with pytest.raises(UnsupportedOperation, match="Cannot realize font") as caught:
+        face.at_size(40)
     assert isinstance(caught.value.__cause__, ft.FT_Exception)
+    assert not face._sizes
 
 
 def test_realized_size_cache_evicts_least_recently_used(face):

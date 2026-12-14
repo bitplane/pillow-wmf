@@ -80,8 +80,8 @@ class ReductionScanReader:
             return self.previous
         return scan
 
-    def pixel(self, x, y, *, closing_horizontal=False):
-        if y is None or (closing_horizontal and self.x + x >= self.bitmap.width):
+    def pixel(self, x, y):
+        if y is None:
             return (0, 0, 0)
         return self.bitmap.pixel(
             max(0, min(self.bitmap.width - 1, self.x + x)), max(0, min(self.bitmap.height - 1, self.y + y))

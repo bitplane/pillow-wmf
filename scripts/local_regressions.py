@@ -329,4 +329,21 @@ patblt-tables-0-0-2
 rop2-fill-and-outline
 """
 
-LOCAL_CASES = frozenset((MAPPING + CURVES + STATE + LAYOUT_PALETTE + BITMAP16 + DIB + HALFTONE + FILL).split())
+# What GDI+ changes about a WMF, or about the EMF that it makes of one.
+GDIPLUS = """
+emfplus-wmf-mapping
+emfplus-wmf-viewport
+emfplus-wmf-state
+emfplus-wmf-transfers
+emfplus-wmf-brushes
+emfplus-wmf-text
+emfplus-wmf-window
+emfplus-wmf-bounds
+emfplus-wmf-unscaled
+emfplus-wmf-embedded
+emfplus-wmf-embedded-placeable
+"""
+
+LOCAL_CASES = frozenset(
+    (MAPPING + CURVES + STATE + LAYOUT_PALETTE + BITMAP16 + DIB + HALFTONE + FILL + GDIPLUS).split()
+)

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from pillow_wmf import Font, Recorder
+from pillow_wmf import Font, Recorder, render
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
@@ -142,11 +142,19 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
         calls.append(("emf+", source, width, height))
         return Output()
 
+    def render_wmf_plus(source, width, height):
+        calls.append(("wmf+", source, width, height))
+        return Output()
+
     monkeypatch.setitem(
         sys.modules,
         "windows_wmf_render",
         SimpleNamespace(
-            render_wmf=render, render_emf=render_emf, render_emf_plus=render_emf_plus, private_fonts=private_fonts
+            render_wmf=render,
+            render_emf=render_emf,
+            render_emf_plus=render_emf_plus,
+            render_wmf_plus=render_wmf_plus,
+            private_fonts=private_fonts,
         ),
     )
     script = runpy.run_path(str(SCRIPTS / "update-goldens.py"))
@@ -181,6 +189,9 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
     (tmp_path / "emf-with-emfplus-comment.emf").write_bytes(b"emf-input")
     assert main(["--size", "128x128"]) == 0
     assert calls[5:] == [("emf", b"emf-input", 128, 128), ("emf+", b"emf+-input", 128, 128)]
+    (tmp_path / "emfplus-drawing.wmf").write_bytes(b"wmf+-input")
+    assert main(["--size", "128x128"]) == 0
+    assert calls[7:] == [("wmf+", b"wmf+-input", 128, 128)]
 
 
 def test_explicit_pair_uses_png_dimensions_not_directory_label(tmp_path):
@@ -362,10 +373,11 @@ def test_native_surface_cleanup(monkeypatch, failure, placeable):
         assert calls[names.index("DeleteObject") - 1] == ("SelectObject", (1, 3))
 
 
-def test_file_names_route_emf_files_to_gdiplus():
+def test_file_names_route_files_to_gdiplus():
     uses_gdiplus = runpy.run_path(str(SCRIPTS / "reference_cases.py"))["uses_gdiplus"]
     assert uses_gdiplus(Path("emfplus-fill.emf")) and uses_gdiplus("a/emfplus-fill.EMF")
-    for name in ("emf-fill.emf", "emf-emfplus-comment.emf", "emfplus-fill.wmf", "emfplus-/fill.emf"):
+    assert uses_gdiplus("emfplus-wmf-fill.wmf")
+    for name in ("emf-fill.emf", "emf-emfplus-comment.emf", "fill.wmf", "emfplus-/fill.emf"):
         assert not uses_gdiplus(name), name
 
 
@@ -385,15 +397,15 @@ def test_gdiplus_references_are_never_compared_with_the_gdi_fallback(load_script
     script = load_script("reference_compare.py")
     compare = script["compare_reference"]
     source = (ROOT / "test/compatibility/emf/emfplus-dual-differing.emf").read_bytes()
-    for name in ("emf-fill", "emfplus-fill"):
-        Image.new("RGB", (2, 1), "white").save(tmp_path / f"{name}.png")
+    for name, playback in (("emf-fill", "gdi"), ("emfplus-fill", "gdi+")):
+        render(source, (128, 128), playback=playback).save(tmp_path / f"{name}.png")
         (tmp_path / f"{name}.emf").write_bytes(source)
-    assert compare(tmp_path / "emf-fill.emf", tmp_path / "emf-fill.png").pixels == 2
-    with pytest.raises(NotImplementedError, match="no GDI\\+ mode"):
-        compare(tmp_path / "emfplus-fill.emf", tmp_path / "emfplus-fill.png")
+        assert compare(tmp_path / f"{name}.emf", tmp_path / f"{name}.png").differing_pixels == 0
+    assert (tmp_path / "emf-fill.png").read_bytes() != (tmp_path / "emfplus-fill.png").read_bytes()
 
-    # Once there is a mode, the alpha of a reference counts as well.
+    # The alpha of a reference counts as well.
     drawn = Image.new("RGB", (2, 1), "white")
+    drawn.save(tmp_path / "emfplus-fill.png")
     monkeypatch.setitem(compare.__globals__, "render_as_gdiplus", lambda source, size, *, fonts: drawn)
     assert compare(tmp_path / "emfplus-fill.emf", tmp_path / "emfplus-fill.png").differing_pixels == 0
     Image.new("RGBA", (2, 1), (255, 255, 255, 128)).save(tmp_path / "emfplus-fill.png")

@@ -1,9 +1,12 @@
 """Uniscribe's spacing of an item's glyphs."""
 
+import signal
 from dataclasses import replace
 
 import pytest
 
+from pillow_wmf.binary import ResourceLimitError
+from pillow_wmf.geometry import GeometryBudget
 from pillow_wmf.uniscribe import (
     ALEF,
     BA,
@@ -133,6 +136,28 @@ def test_kashidas_fill_from_the_left():
     run.justified = [10, 23]
     assert insert_kashidas(run, 2)[:2] == ([1, 2], [10, 23])
     assert insert_kashidas(replace(run, kashida=Kashida()), 32)[:2] == ([1, 2], [10, 23])
+
+
+def test_enormous_justification_is_bounded():
+    run = item([10, 10], [ALEF, 0])
+    run.justified = [10, 2**16]
+    with pytest.raises(ResourceLimitError), GeometryBudget(1000).activate():
+        insert_kashidas(run, 32)
+
+
+def test_spaces_share_what_is_left_over_at_once():
+    def late(*_):
+        raise AssertionError("handed out a unit at a time")
+
+    spaced = item([10, 5, 5, 10], [0, BLANK, BLANK, 0])
+    previous = signal.signal(signal.SIGALRM, late)
+    signal.alarm(2)
+    try:
+        # The last one takes the odd unit.
+        assert justify(spaced, 2**40 + 1) == [10, 2**39 + 5, 2**39 + 6, 10]
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def test_glyph_output():

@@ -40,6 +40,7 @@ def all_cases():
     escape = runpy.run_path(str(Path(__file__).with_name("escape_cases.py")))
     yield "escape-rgb-device", escape["drawing"]((code, data) for _, code, data in escape["escapes"]())
     yield from runpy.run_path(str(Path(__file__).with_name("embedded_emf_cases.py")))["fixtures"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_wmf_fixtures.py")))["cases"]()
     placement = runpy.run_path(str(Path(__file__).with_name("text_option_cases.py")))["placement_cases"]
     for name, recorder in placement():
         if name in {

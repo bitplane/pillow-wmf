@@ -28,6 +28,7 @@ from ..constants import (
 )
 from ..dib_rle import truncate_rle
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
+from ..mapping import CONVERSION_LIMIT
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import (
@@ -41,8 +42,8 @@ from ..objects import (
     UnicodeText,
 )
 from ..palette import DEFAULT_COLORS
+from ..playback import DrawingError, Omissions, PlaybackError, SaveLevels
 from ..playback import Omission as Omission
-from ..playback import Omissions, PlaybackError, SaveLevels
 from . import bitmaps, fixed, system, text, variable
 from .constants import CREATION_TYPES, CommentIdentifier, RecordType
 from .file import Metafile
@@ -183,13 +184,15 @@ def _source_rectangle(record, x, y, width, height):
         return x, y, width, height
     if m12 or m21:
         return None
-    left, top = _round_half_up(m11 * x + dx), _round_half_up(m22 * y + dy)
-    right, bottom = _round_half_up(m11 * (x + width) + dx), _round_half_up(m22 * (y + height) + dy)
+    left, top = _source_edge(m11, x, dx), _source_edge(m22, y, dy)
+    right, bottom = _source_edge(m11, x + width, dx), _source_edge(m22, y + height, dy)
     return left, top, right - left, bottom - top
 
 
-def _round_half_up(value):
-    return math.floor(value + 0.5)
+def _source_edge(scale, value, offset):
+    """An edge mapped and rounded half up; a term GDI cannot convert to 28.4 counts as zero."""
+    product, offset = (term if abs(term) * 16 < CONVERSION_LIMIT else 0.0 for term in (scale * value, offset))
+    return math.floor(product + offset + 0.5)
 
 
 def _info_header(info: bytes, usage: int = DIB_RGB_COLORS) -> bytes:
@@ -279,6 +282,18 @@ def _alpha_blend(record):
     source = _source_rectangle(record, record.src_x, record.src_y, record.src_width, record.src_height)
     if source is None:
         return None, None
+    bitmap = _source_dib(record)
+    height = _dib_height(record.bitmap_info)
+    if not (source[2] and source[3]) and record.src_width and record.src_height and height is not None:
+        # The stretch of a source the transform leaves no pixels of paints
+        # nothing into the buffer it blends from, which stays black.
+        constant, alpha = record.blend >> 16 & 255, record.blend >> 24
+        (width,) = struct.unpack_from("<i", _info_header(record.bitmap_info), 4)
+        inside = 0 <= source[0] <= width and 0 <= source[1] <= abs(height)
+        if record.blend & 0x100 or not inside or (constant == 255 and not alpha):
+            return None, None
+        source = 0, 0, 1, 1
+        bitmap = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 32, 0, 0, 0, 0, 0, 0) + bytes(4))
     return "alpha_blend", {
         "x": record.x,
         "y": record.y,
@@ -286,7 +301,7 @@ def _alpha_blend(record):
         "height": record.height,
         **dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)),
         "blend": record.blend,
-        "source": _source_dib(record),
+        "source": bitmap,
     }
 
 
@@ -374,13 +389,27 @@ def _stretch_dib(record):
 def _complete_dib(bitmap: BitmapData, usage: int) -> BitmapData:
     """StretchDIBits playback copies short bits into a zero-filled buffer of the full size.
 
-    That size counts every plane, so a plane count above one also draws.
+    That size counts every plane, so a plane count above one also draws; a
+    size past 32 bits fails. Only the zeros that decoding can read are added:
+    the first plane's scan lines, or an end of line for every row of a
+    compressed stream, whose last command they may also complete.
     """
     try:
         layout = read_dib(bitmap, color_usage=usage if usage in (0, 1, 2) else 0)
     except (FormatError, UnsupportedOperation, ResourceLimitError):
         return bitmap
-    return BitmapData("dib", bitmap.data.ljust(layout.offset + layout.bits_size, b"\0"))
+    if layout.complete:
+        return bitmap
+    if layout.bits_size >= 2**32 - 1:
+        raise Fails  # The largest 32-bit value is the size function's error.
+    data, stored = bytearray(bitmap.data), len(bitmap.data) - layout.offset
+    if layout.compression in (1, 2):
+        size = min(layout.bits_size, stored + 2 * layout.height + 256)
+        struct.pack_into("<I", data, 20, size)
+    else:
+        size = layout.stride * layout.height
+        struct.pack_into("<H", data, 8 if layout.header_size == 12 else 12, 1)
+    return BitmapData("dib", bytes(data.ljust(layout.offset + size, b"\0")))
 
 
 def _dib_height(info: bytes) -> int | None:
@@ -840,6 +869,351 @@ def embedded_metafile(record: variable.Comment):
     return None
 
 
+class Playback:
+    """One enhanced metafile playing into a DC, with the state that lasts between its records.
+
+    ``run`` plays it as PlayEnhMetaFile does. A player that takes the records
+    itself, as EnumEnhMetaFile callers do, calls ``begin`` and then
+    ``play_record`` for those it wants played.
+    """
+
+    # Distinguishes an object the backend could not create from an empty slot.
+    UNAVAILABLE = object()
+
+    def __init__(
+        self,
+        metafile: Metafile,
+        backend: GDI,
+        *,
+        strict: bool = False,
+        limits: Limits | None = None,
+        rect: tuple[int, int, int, int] | None = None,
+        comment: Callable[[int, variable.Comment], None] | None = None,
+        parent: tuple[float, float, float, float, float, float] | None = None,
+        depth: int = 0,
+    ):
+        self.limits = limits if limits is not None else Limits()
+        if metafile.header.handle_count > self.limits.max_objects or len(metafile.records) > self.limits.max_records:
+            raise PlaybackError("Playback resource limit exceeded")
+        self.metafile = metafile
+        self.backend = backend
+        self.strict = strict
+        self.comment = comment
+        self.depth = depth
+        # Slot 0 refers to the metafile itself and is never an object.
+        self.slots: list[object] = [None] * metafile.header.handle_count
+        self.stock: dict[int, Handle] = {}
+        self.omissions = Omissions(strict=strict)
+        self.levels = SaveLevels()
+        self.transform = PlaybackTransform(
+            metafile.header, rect if rect is not None else (0, 0, *natural_size(metafile.header)), parent=parent
+        )
+        self.selected_palette = None  # None is the stock default palette the DC starts with.
+        self.cull = None  # The culling box, once ``begin`` knows the clip.
+
+    def invoke(self, index, kind, name, arguments):
+        """Whether the call took effect, and its result or the slot value that replaces it."""
+        try:
+            return True, self.backend.invoke(Call.make(name, **arguments))
+        except InvalidOperation:
+            return False, None  # GDI fails the call, and playback continues.
+        except UnsupportedOperation as error:
+            self.omissions.omit(index, kind, str(error))
+            return False, self.UNAVAILABLE
+
+    def lookup(self, index, kind, object_index):
+        """The backend object for a file reference; None when the lookup fails natively."""
+        if object_index & STOCK_OBJECT:
+            # EMF has no record to change the DC brush or pen colour, so those
+            # stock objects keep their default colours.
+            if object_index not in self.stock:
+                ok, handle = self.invoke(index, kind, "get_stock_object", {"index": object_index & ~STOCK_OBJECT})
+                if not ok:
+                    return self.UNAVAILABLE
+                self.stock[object_index] = handle
+            return self.stock[object_index]
+        if not 0 < object_index < len(self.slots) or self.slots[object_index] is None:
+            return None
+        return self.slots[object_index]
+
+    def set_transform(self, index, kind):
+        matrix = self.transform.device
+        names = ("m11", "m12", "m21", "m22", "dx", "dy")
+        self.invoke(index, kind, "set_world_transform", dict(zip(names, matrix, strict=True)))
+
+    def edit_palette(self, index, kind, record):
+        """EMF names the palette to edit; the shared calls edit the selected one."""
+        target = self.lookup(index, kind, record.object_index)
+        if target is None or target is self.UNAVAILABLE or target.kind != "palette":
+            return  # Native palette functions fail on other objects.
+        if isinstance(record, variable.SetPaletteEntries):
+            name, arguments = "set_palette_entries", {"palette": PaletteUpdate(record.start, record.entries)}
+        else:
+            name, arguments = "resize_palette", {"count": record.count}
+        previous = self.selected_palette
+        if target is not previous:
+            self.invoke(index, kind, "select_palette", {"handle": target})
+        self.invoke(index, kind, name, arguments)
+        if target is not previous:
+            if previous is None:
+                previous = self.lookup(index, kind, STOCK_OBJECT | 15)
+            self.invoke(index, kind, "select_palette", {"handle": previous})
+
+    def paint_region(self, index, kind, record):
+        """Region painting records carry their region; the brush is a file slot."""
+        try:
+            geometry = RegionGeometry(region_rectangles(record.region))
+        except FormatError:
+            return  # GDI cannot create the region.
+        arguments = {}
+        if isinstance(record, (variable.FillRgn, variable.FrameRgn)):
+            brush = self.lookup(index, kind, record.brush)
+            if brush is None or brush is self.UNAVAILABLE:
+                if brush is self.UNAVAILABLE:
+                    self.omissions.omit(index, kind, "Object creation was unsupported")
+                return  # A missing brush fails natively.
+            arguments["brush"] = brush
+        if isinstance(record, variable.FrameRgn):
+            arguments |= {"width": record.width, "height": record.height}
+        name = {
+            variable.FillRgn: "fill_region",
+            variable.FrameRgn: "frame_region",
+            variable.InvertRgn: "invert_region",
+            variable.PaintRgn: "paint_region",
+        }[type(record)]
+        ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
+        if ok:
+            self.invoke(index, kind, name, {"region": region, **arguments})
+            self.invoke(index, kind, "delete_object", {"handle": region})
+
+    def flood_fill(self, index, kind, record):
+        """A flood stays within the metafile's picture frame."""
+        ok, _ = self.invoke(index, kind, "save_dc", {})
+        if not ok:
+            return
+        names = ("m11", "m12", "m21", "m22", "dx", "dy")
+        self.invoke(index, kind, "set_world_transform", dict(zip(names, self.transform.fit, strict=True)))
+        left, top, right, bottom = frame_pixels(self.metafile.header)
+        box = {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
+        self.invoke(index, kind, "intersect_clip_rect", box)
+        self.set_transform(index, kind)
+        fields = ("x", "y", "color", "mode")
+        self.invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
+        self.invoke(index, kind, "restore_dc", {"saved_dc": -1})
+
+    def play_embedded(self, index, kind, output, data):
+        if self.depth >= MAX_EMBEDDED_DEPTH:
+            self.omissions.omit(index, kind, "Embedded metafiles nest too deeply")
+            return
+        try:
+            nested = Metafile.from_bytes(data, limits=self.limits)
+        except (FormatError, PlaybackError) as error:
+            self.omissions.omit(index, kind, f"Embedded metafile: {error}")
+            return
+        ok, saved = self.invoke(index, kind, "save_dc", {})
+        if not ok:
+            return
+        try:
+            inner = play(
+                nested,
+                self.backend,
+                strict=self.strict,
+                limits=self.limits,
+                rect=output,
+                comment=None,
+                parent=self.transform.device,
+                depth=self.depth + 1,
+            )
+        except DrawingError:
+            raise
+        except PlaybackError as error:
+            inner = (Omission(index, kind, f"Embedded metafile: {error}"),)
+        for omission in inner:
+            self.omissions.omit(index, kind, f"Embedded metafile: {omission.reason}")
+        self.invoke(index, kind, "restore_dc", {"saved_dc": -1})
+        self.set_transform(index, kind)
+
+    def begin(self) -> bool:
+        """Prepare the DC before the first record; False when nothing is visible, and so no record plays."""
+        # Attributed to the header record, which native playback starts from.
+        self.invoke(-1, RecordType.HEADER, "set_graphics_mode", {"mode": GM_ADVANCED})
+        self.set_transform(-1, RecordType.HEADER)
+        self.invoke(-1, RecordType.HEADER, "set_meta_region", {})
+        for stock_index, name in ((0, "select_object"), (7, "select_object"), (15, "select_palette")):
+            handle = self.lookup(-1, RecordType.HEADER, STOCK_OBJECT | stock_index)
+            if handle is not None and handle is not self.UNAVAILABLE:
+                self.invoke(-1, RecordType.HEADER, name, {"handle": handle})
+        for name, arguments in RESET_ATTRIBUTES:
+            self.invoke(-1, RecordType.HEADER, name, arguments)
+        try:
+            box = self.backend.get_clip_box()
+        except UnsupportedOperation:
+            return True
+        if box is None:
+            return False  # Nothing is visible; native playback plays no records.
+        self.cull = culling_box(box, self.metafile.header)
+        return True
+
+    def play_record(self, index: int, record) -> bool:
+        """Play one record; False where native playback ends."""
+        kind = record_type(record)
+        if kind == RecordType.EOF:
+            return False
+        if not accepted(record, self.transform.page.mode):
+            return False  # Native playback stops here; earlier drawing remains.
+        if isinstance(record, UnknownRecord):
+            # Native playback ignores types it does not know, and fails valid
+            # records whose contents it cannot use.
+            record = interpret_record(kind, record.data, self.limits)
+            if record is None:
+                return True
+        if isinstance(record, NO_OP_RECORDS):
+            return True
+        if isinstance(record, system.ColorMatchToTargetW):
+            return True  # Colour matching has no effect on a bitmap DC.
+        if isinstance(record, variable.Comment):
+            if self.comment is not None:
+                self.comment(index, record)
+            if emf_plus_dual(record) is False:
+                self.omissions.omit(index, kind, "EMF+ drawing without a GDI fallback is not rendered")
+            embedded = embedded_metafile(record)
+            if embedded is not None:
+                self.play_embedded(index, kind, *embedded)
+            return True
+        if isinstance(record, fixed.SaveDC):
+            if self.levels.depth >= self.limits.max_saved_states:
+                raise PlaybackError(f"Record {index}: saved-state limit exceeded")
+            self.levels.save()
+            self.transform.save()
+            ok, result = self.invoke(index, kind, "save_dc", {})
+            if ok and not self.levels.saved(result):
+                raise PlaybackError(f"Record {index}: save did not return a valid saved DC identifier")
+            return True
+        if isinstance(record, fixed.RestoreDC):
+            level = record.saved_dc
+            if level >= 0:
+                return True  # Native playback ignores absolute levels.
+            native_saved = self.levels.restore(level)
+            if native_saved is not SaveLevels.MISSING:
+                self.transform.restore(level)
+            if native_saved is SaveLevels.MISSING:
+                return True  # A failed native restore leaves the DC unchanged.
+            if native_saved is None:
+                self.omissions.omit(index, kind, "Saved DC was unsupported")
+                return True
+            ok, _ = self.invoke(index, kind, "restore_dc", {"saved_dc": self.levels.backend_level(native_saved, level)})
+            if ok:
+                self.levels.restored(native_saved)
+            return True
+        if isinstance(record, (fixed.SelectObject, fixed.SelectPalette)):
+            handle = self.lookup(index, kind, record.object_index)
+            if handle is None or handle is self.UNAVAILABLE:
+                if handle is self.UNAVAILABLE and not record.object_index & STOCK_OBJECT:
+                    self.omissions.omit(index, kind, "Object creation was unsupported")
+                return True
+            name = "select_palette" if isinstance(record, fixed.SelectPalette) else "select_object"
+            ok, _ = self.invoke(index, kind, name, {"handle": handle})
+            if ok and name == "select_palette":
+                self.selected_palette = handle
+            return True
+        if isinstance(record, (variable.SetPaletteEntries, fixed.ResizePalette)):
+            self.edit_palette(index, kind, record)
+            return True
+        if isinstance(record, fixed.DeleteObject):
+            if record.object_index & STOCK_OBJECT or not 0 < record.object_index < len(self.slots):
+                return True  # Stock objects are never deleted; bad slots fail natively.
+            handle = self.slots[record.object_index]
+            self.slots[record.object_index] = None
+            if isinstance(handle, Handle):
+                self.invoke(index, kind, "delete_object", {"handle": handle})
+            return True
+        if isinstance(record, PlaybackTransform.MAPPING_RECORDS):
+            before = self.transform.device
+            self.transform.apply(record)
+            if self.transform.device != before:
+                self.set_transform(index, kind)
+            return True
+        if isinstance(record, variable.ExtSelectClipRgn):
+            if not record.region:
+                if record.mode == RGN_COPY:
+                    self.invoke(index, kind, "ext_select_clip_region", {"region": None, "mode": RGN_COPY})
+                return True  # Native playback rejects other modes without a region.
+            try:
+                geometry = RegionGeometry(
+                    fitted_rectangles(region_rectangles(record.region, transformed=True), self.transform.fit)
+                )
+            except FormatError:
+                return True  # GDI cannot create the region.
+            # ExtSelectClipRgn copies the region, so a temporary one suffices.
+            ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
+            if ok:
+                self.invoke(index, kind, "ext_select_clip_region", {"region": region, "mode": record.mode})
+                self.invoke(index, kind, "delete_object", {"handle": region})
+            return True
+        if self.cull is not None and isinstance(record, CULLED_RECORDS) and culled(record, self.cull):
+            return True
+        if isinstance(record, variable.RegionRecord):
+            self.paint_region(index, kind, record)
+            return True
+        if isinstance(record, fixed.ExtFloodFill):
+            self.flood_fill(index, kind, record)
+            return True
+        translate = TRANSLATIONS.get(type(record))
+        creation = kind in CREATION_TYPES
+        if creation and not 0 < record.object_index < len(self.slots):
+            return True  # Native playback cannot store the object.
+        try:
+            if translate is None:
+                raise Unsupported(f"{record_name(kind)} is not yet supported")
+            name, arguments = translate(record)
+        except ResourceLimitError:
+            raise
+        except (Fails, FormatError):
+            # FormatError: offset-addressed data lies outside the record.
+            if creation:
+                self.slots[record.object_index] = None
+            return True
+        except Unsupported as reason:
+            if creation:
+                self.slots[record.object_index] = self.UNAVAILABLE
+            self.omissions.omit(index, kind, str(reason))
+            return True
+        if name is None:
+            return True  # The record fails natively without drawing.
+        font_xform = isinstance(record, TEXT_RECORDS) and record.graphics_mode != GM_ADVANCED
+        if font_xform:
+            # Native playback sizes a GM_COMPATIBLE record's font by the
+            # scales it was recorded with, then clears them.
+            self.invoke(index, kind, "set_font_xform", {"x_scale": record.ex_scale, "y_scale": record.ey_scale})
+        if name == "poly_text_out":
+            ok, result = True, None
+            for call in arguments:
+                self.invoke(index, kind, "ext_text_out", call)
+        else:
+            ok, result = self.invoke(index, kind, name, arguments)
+        if font_xform:
+            self.invoke(index, kind, "set_font_xform", {"x_scale": None, "y_scale": None})
+        if creation:
+            if ok and not isinstance(result, Handle):
+                raise PlaybackError(f"Record {index}: object creation did not return a handle")
+            # Replacing an occupied slot leaves the earlier object alive, as natively.
+            self.slots[record.object_index] = result
+        return True
+
+    def run(self) -> tuple[Omission, ...]:
+        """Play every record; return diagnostics for unsupported work."""
+        records = enumerate(self.metafile.records)
+        if self.begin() and all(self.play_record(index, record) for index, record in records):
+            self.stopped()
+        return self.omissions.result()
+
+    def stopped(self) -> None:
+        """Report an invalid record size that ends the file early; earlier drawing remains."""
+        if self.metafile.stopped_at is not None:
+            message = f"Invalid record size at byte {self.metafile.stopped_at}; playback stops"
+            self.omissions.omit(len(self.metafile.records), 0, message)
+
+
 def play(
     metafile: Metafile,
     backend: GDI,
@@ -867,305 +1241,13 @@ def play(
     rectangle in this metafile's logical units, under the current world
     transform (``parent``), inside a saved DC.
     """
-    limits = limits if limits is not None else Limits()
-    if metafile.header.handle_count > limits.max_objects or len(metafile.records) > limits.max_records:
-        raise PlaybackError("Playback resource limit exceeded")
-    unavailable = object()
-    # Slot 0 refers to the metafile itself and is never an object.
-    slots: list[object] = [None] * metafile.header.handle_count
-    stock: dict[int, Handle] = {}
-    omissions = Omissions(strict=strict)
-    levels = SaveLevels()
-    transform = PlaybackTransform(
-        metafile.header, rect if rect is not None else (0, 0, *natural_size(metafile.header)), parent=parent
-    )
-
-    def invoke(index, kind, name, arguments):
-        """Whether the call took effect, and its result or the slot value that replaces it."""
-        try:
-            return True, backend.invoke(Call.make(name, **arguments))
-        except InvalidOperation:
-            return False, None  # GDI fails the call, and playback continues.
-        except UnsupportedOperation as error:
-            omissions.omit(index, kind, str(error))
-            return False, unavailable
-
-    def lookup(index, kind, object_index):
-        """The backend object for a file reference; None when the lookup fails natively."""
-        if object_index & STOCK_OBJECT:
-            # EMF has no record to change the DC brush or pen colour, so those
-            # stock objects keep their default colours.
-            if object_index not in stock:
-                ok, handle = invoke(index, kind, "get_stock_object", {"index": object_index & ~STOCK_OBJECT})
-                if not ok:
-                    return unavailable
-                stock[object_index] = handle
-            return stock[object_index]
-        if not 0 < object_index < len(slots) or slots[object_index] is None:
-            return None
-        return slots[object_index]
-
-    def set_transform(index, kind):
-        matrix = transform.device
-        names = ("m11", "m12", "m21", "m22", "dx", "dy")
-        invoke(index, kind, "set_world_transform", dict(zip(names, matrix, strict=True)))
-
-    selected_palette = [None]  # None is the stock default palette the DC starts with.
-
-    def edit_palette(index, kind, record):
-        """EMF names the palette to edit; the shared calls edit the selected one."""
-        target = lookup(index, kind, record.object_index)
-        if target is None or target is unavailable or target.kind != "palette":
-            return  # Native palette functions fail on other objects.
-        if isinstance(record, variable.SetPaletteEntries):
-            name, arguments = "set_palette_entries", {"palette": PaletteUpdate(record.start, record.entries)}
-        else:
-            name, arguments = "resize_palette", {"count": record.count}
-        previous = selected_palette[0]
-        if target is not previous:
-            invoke(index, kind, "select_palette", {"handle": target})
-        invoke(index, kind, name, arguments)
-        if target is not previous:
-            if previous is None:
-                previous = lookup(index, kind, STOCK_OBJECT | 15)
-            invoke(index, kind, "select_palette", {"handle": previous})
-
-    def paint_region(index, kind, record):
-        """Region painting records carry their region; the brush is a file slot."""
-        try:
-            geometry = RegionGeometry(region_rectangles(record.region))
-        except FormatError:
-            return  # GDI cannot create the region.
-        arguments = {}
-        if isinstance(record, (variable.FillRgn, variable.FrameRgn)):
-            brush = lookup(index, kind, record.brush)
-            if brush is None or brush is unavailable:
-                if brush is unavailable:
-                    omissions.omit(index, kind, "Object creation was unsupported")
-                return  # A missing brush fails natively.
-            arguments["brush"] = brush
-        if isinstance(record, variable.FrameRgn):
-            arguments |= {"width": record.width, "height": record.height}
-        name = {
-            variable.FillRgn: "fill_region",
-            variable.FrameRgn: "frame_region",
-            variable.InvertRgn: "invert_region",
-            variable.PaintRgn: "paint_region",
-        }[type(record)]
-        ok, region = invoke(index, kind, "create_region", {"region": geometry})
-        if ok:
-            invoke(index, kind, name, {"region": region, **arguments})
-            invoke(index, kind, "delete_object", {"handle": region})
-
-    def flood_fill(index, kind, record):
-        """A flood stays within the metafile's picture frame."""
-        ok, _ = invoke(index, kind, "save_dc", {})
-        if not ok:
-            return
-        names = ("m11", "m12", "m21", "m22", "dx", "dy")
-        invoke(index, kind, "set_world_transform", dict(zip(names, transform.fit, strict=True)))
-        left, top, right, bottom = frame_pixels(metafile.header)
-        box = {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
-        invoke(index, kind, "intersect_clip_rect", box)
-        set_transform(index, kind)
-        fields = ("x", "y", "color", "mode")
-        invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
-        invoke(index, kind, "restore_dc", {"saved_dc": -1})
-
-    def play_embedded(index, kind, output, data):
-        if depth >= MAX_EMBEDDED_DEPTH:
-            omissions.omit(index, kind, "Embedded metafiles nest too deeply")
-            return
-        try:
-            nested = Metafile.from_bytes(data, limits=limits)
-        except (FormatError, PlaybackError) as error:
-            omissions.omit(index, kind, f"Embedded metafile: {error}")
-            return
-        ok, saved = invoke(index, kind, "save_dc", {})
-        if not ok:
-            return
-        try:
-            inner = play(
-                nested,
-                backend,
-                strict=strict,
-                limits=limits,
-                rect=output,
-                comment=None,
-                parent=transform.device,
-                depth=depth + 1,
-            )
-        except PlaybackError as error:
-            inner = (Omission(index, kind, f"Embedded metafile: {error}"),)
-        for omission in inner:
-            omissions.omit(index, kind, f"Embedded metafile: {omission.reason}")
-        invoke(index, kind, "restore_dc", {"saved_dc": -1})
-        set_transform(index, kind)
-
-    # Attributed to the header record, which native playback starts from.
-    invoke(-1, RecordType.HEADER, "set_graphics_mode", {"mode": GM_ADVANCED})
-    set_transform(-1, RecordType.HEADER)
-    invoke(-1, RecordType.HEADER, "set_meta_region", {})
-    for stock_index, name in ((0, "select_object"), (7, "select_object"), (15, "select_palette")):
-        handle = lookup(-1, RecordType.HEADER, STOCK_OBJECT | stock_index)
-        if handle is not None and handle is not unavailable:
-            invoke(-1, RecordType.HEADER, name, {"handle": handle})
-    for name, arguments in RESET_ATTRIBUTES:
-        invoke(-1, RecordType.HEADER, name, arguments)
-    try:
-        box = backend.get_clip_box()
-    except UnsupportedOperation:
-        box = None
-        cull = None
-    else:
-        if box is None:
-            return omissions.result()  # Nothing is visible; native playback plays no records.
-        cull = culling_box(box, metafile.header)
-    for index, record in enumerate(metafile.records):
-        kind = record_type(record)
-        if kind == RecordType.EOF:
-            break
-        if not accepted(record, transform.page.mode):
-            break  # Native playback stops here; earlier drawing remains.
-        if isinstance(record, UnknownRecord):
-            # Native playback ignores types it does not know, and fails valid
-            # records whose contents it cannot use.
-            record = interpret_record(kind, record.data, limits)
-            if record is None:
-                continue
-        if isinstance(record, NO_OP_RECORDS):
-            continue
-        if isinstance(record, system.ColorMatchToTargetW):
-            continue  # Colour matching has no effect on a bitmap DC.
-        if isinstance(record, variable.Comment):
-            if comment is not None:
-                comment(index, record)
-            if emf_plus_dual(record) is False:
-                omissions.omit(index, kind, "EMF+ drawing without a GDI fallback is not rendered")
-            embedded = embedded_metafile(record)
-            if embedded is not None:
-                play_embedded(index, kind, *embedded)
-            continue
-        if isinstance(record, fixed.SaveDC):
-            if levels.depth >= limits.max_saved_states:
-                raise PlaybackError(f"Record {index}: saved-state limit exceeded")
-            levels.save()
-            transform.save()
-            ok, result = invoke(index, kind, "save_dc", {})
-            if ok and not levels.saved(result):
-                raise PlaybackError(f"Record {index}: save did not return a valid saved DC identifier")
-            continue
-        if isinstance(record, fixed.RestoreDC):
-            level = record.saved_dc
-            if level >= 0:
-                continue  # Native playback ignores absolute levels.
-            native_saved = levels.restore(level)
-            if native_saved is not SaveLevels.MISSING:
-                transform.restore(level)
-            if native_saved is SaveLevels.MISSING:
-                continue  # A failed native restore leaves the DC unchanged.
-            if native_saved is None:
-                omissions.omit(index, kind, "Saved DC was unsupported")
-                continue
-            ok, _ = invoke(index, kind, "restore_dc", {"saved_dc": levels.backend_level(native_saved, level)})
-            if ok:
-                levels.restored(native_saved)
-            continue
-        if isinstance(record, (fixed.SelectObject, fixed.SelectPalette)):
-            handle = lookup(index, kind, record.object_index)
-            if handle is None or handle is unavailable:
-                if handle is unavailable and not record.object_index & STOCK_OBJECT:
-                    omissions.omit(index, kind, "Object creation was unsupported")
-                continue
-            name = "select_palette" if isinstance(record, fixed.SelectPalette) else "select_object"
-            ok, _ = invoke(index, kind, name, {"handle": handle})
-            if ok and name == "select_palette":
-                selected_palette[0] = handle
-            continue
-        if isinstance(record, (variable.SetPaletteEntries, fixed.ResizePalette)):
-            edit_palette(index, kind, record)
-            continue
-        if isinstance(record, fixed.DeleteObject):
-            if record.object_index & STOCK_OBJECT or not 0 < record.object_index < len(slots):
-                continue  # Stock objects are never deleted; bad slots fail natively.
-            handle = slots[record.object_index]
-            slots[record.object_index] = None
-            if isinstance(handle, Handle):
-                invoke(index, kind, "delete_object", {"handle": handle})
-            continue
-        if isinstance(record, PlaybackTransform.MAPPING_RECORDS):
-            before = transform.device
-            transform.apply(record)
-            if transform.device != before:
-                set_transform(index, kind)
-            continue
-        if isinstance(record, variable.ExtSelectClipRgn):
-            if not record.region:
-                if record.mode == RGN_COPY:
-                    invoke(index, kind, "ext_select_clip_region", {"region": None, "mode": RGN_COPY})
-                continue  # Native playback rejects other modes without a region.
-            try:
-                geometry = RegionGeometry(
-                    fitted_rectangles(region_rectangles(record.region, transformed=True), transform.fit)
-                )
-            except FormatError:
-                continue  # GDI cannot create the region.
-            # ExtSelectClipRgn copies the region, so a temporary one suffices.
-            ok, region = invoke(index, kind, "create_region", {"region": geometry})
-            if ok:
-                invoke(index, kind, "ext_select_clip_region", {"region": region, "mode": record.mode})
-                invoke(index, kind, "delete_object", {"handle": region})
-            continue
-        if cull is not None and isinstance(record, CULLED_RECORDS) and culled(record, cull):
-            continue
-        if isinstance(record, variable.RegionRecord):
-            paint_region(index, kind, record)
-            continue
-        if isinstance(record, fixed.ExtFloodFill):
-            flood_fill(index, kind, record)
-            continue
-        translate = TRANSLATIONS.get(type(record))
-        creation = kind in CREATION_TYPES
-        if creation and not 0 < record.object_index < len(slots):
-            continue  # Native playback cannot store the object.
-        try:
-            if translate is None:
-                raise Unsupported(f"{record_name(kind)} is not yet supported")
-            name, arguments = translate(record)
-        except (Fails, FormatError):
-            # FormatError: offset-addressed data lies outside the record.
-            if creation:
-                slots[record.object_index] = None
-            continue
-        except Unsupported as reason:
-            if creation:
-                slots[record.object_index] = unavailable
-            omissions.omit(index, kind, str(reason))
-            continue
-        if name is None:
-            continue  # The record fails natively without drawing.
-        font_xform = isinstance(record, TEXT_RECORDS) and record.graphics_mode != GM_ADVANCED
-        if font_xform:
-            # Native playback sizes a GM_COMPATIBLE record's font by the
-            # scales it was recorded with, then clears them.
-            invoke(index, kind, "set_font_xform", {"x_scale": record.ex_scale, "y_scale": record.ey_scale})
-        if name == "poly_text_out":
-            ok, result = True, None
-            for call in arguments:
-                invoke(index, kind, "ext_text_out", call)
-        else:
-            ok, result = invoke(index, kind, name, arguments)
-        if font_xform:
-            invoke(index, kind, "set_font_xform", {"x_scale": None, "y_scale": None})
-        if creation:
-            if ok and not isinstance(result, Handle):
-                raise PlaybackError(f"Record {index}: object creation did not return a handle")
-            # Replacing an occupied slot leaves the earlier object alive, as natively.
-            slots[record.object_index] = result
-    else:
-        if metafile.stopped_at is not None:
-            # Native playback stops at the invalid record; earlier drawing remains.
-            omissions.omit(
-                len(metafile.records), 0, f"Invalid record size at byte {metafile.stopped_at}; playback stops"
-            )
-    return omissions.result()
+    return Playback(
+        metafile,
+        backend,
+        strict=strict,
+        limits=limits,
+        rect=rect,
+        comment=comment,
+        parent=parent,
+        depth=depth,
+    ).run()

@@ -14,17 +14,6 @@ ROOT = Path(__file__).resolve().parents[2]
 EMF_ROOT = Path(__file__).parent / "emf"
 PAIRS = discover_pairs(EMF_ROOT)
 
-# Only the missing playback mode is an expected failure, and only for GDI+
-# references. A missing PNG still fails, and once reference_compare.py has the
-# mode, so does this mark: delete it then, and every pixel counts.
-GDIPLUS = pytest.mark.xfail(raises=NotImplementedError, strict=True, reason="Playback has no GDI+ mode")
-
-
-def reference_params():
-    for source, png in PAIRS:
-        name = png.relative_to(EMF_ROOT).as_posix()
-        yield pytest.param(source, png, id=name, marks=[GDIPLUS] if uses_gdiplus(source) else [])
-
 
 def test_generated_font_modules_are_reproducible() -> None:
     script = runpy.run_path(str(ROOT / "scripts" / "font_edge_fixtures.py"))
@@ -45,11 +34,12 @@ def test_generated_fixtures_are_reproducible_and_playable() -> None:
     assert committed == generated, f"Stale generated fixtures: {sorted(committed - generated)}"
 
 
-def test_gdiplus_fixtures_play_as_emf_plus() -> None:
+def test_gdiplus_fixtures_play_as_their_names_say() -> None:
     sources = {source for source, _ in PAIRS if uses_gdiplus(source)}
     assert sources
     for source in sources:
-        assert file_header(Metafile.from_bytes(source.read_bytes())) is not None, source.name
+        header = file_header(Metafile.from_bytes(source.read_bytes()))
+        assert (header is None) == source.name.startswith("emfplus-plain-"), source.name
 
 
 @pytest.fixture(scope="module")
@@ -61,7 +51,7 @@ def fonts():
     return FontCollection(faces)
 
 
-@pytest.mark.parametrize("source_path,png_path", list(reference_params()))
+@pytest.mark.parametrize("source_path,png_path", PAIRS, ids=[png.relative_to(EMF_ROOT).as_posix() for _, png in PAIRS])
 def test_windows_pixels(source_path: Path, png_path: Path, fonts) -> None:
     assert png_path.is_file(), f"Missing Windows reference: {png_path.name}"
     result = compare_reference(source_path, png_path, fonts=fonts)

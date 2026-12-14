@@ -15,61 +15,66 @@ from .file import CREATION_TYPES, Metafile
 from .records import UnknownRecord
 
 
-def play(
-    metafile: Metafile, backend: GDI, *, strict: bool = False, limits: Limits | None = None
-) -> tuple[Omission, ...]:
-    """Play into a supplied context; return diagnostics for unsupported work.
+class Playback:
+    """One WMF playing into a DC, with the state that lasts between its records.
 
-    The caller owns the backend and its initial state. No implicit drawing-state
-    reset, object deletion, or source-byte rewrite is inserted into the trace.
-    Unsupported creations occupy their WMF slots to prevent handle aliasing.
+    ``run`` plays it as PlayMetaFile does. A player that takes the records
+    itself, as EnumMetaFile callers do, calls ``play_record`` for each.
     """
-    limits = limits if limits is not None else Limits()
-    if metafile.header.object_count > limits.max_objects or len(metafile.records) > limits.max_records:
-        raise PlaybackError("Playback resource limit exceeded")
-    empty = object()
-    unavailable = object()
-    slots = [empty] * metafile.header.object_count
-    free = list(range(len(slots)))
-    free_slots = set(free)
-    omissions = Omissions(strict=strict)
-    omit = omissions.omit
-    levels = SaveLevels()
 
-    def release(slot):
-        if slot not in free_slots:
-            heapq.heappush(free, slot)
-            free_slots.add(slot)
+    EMPTY = object()
+    # Distinguishes an object the backend could not create from an empty slot.
+    UNAVAILABLE = object()
 
-    for index, record in enumerate(metafile.records):
+    def __init__(self, metafile: Metafile, backend: GDI, *, strict: bool = False, limits: Limits | None = None):
+        self.limits = limits if limits is not None else Limits()
+        if metafile.header.object_count > self.limits.max_objects or len(metafile.records) > self.limits.max_records:
+            raise PlaybackError("Playback resource limit exceeded")
+        self.metafile = metafile
+        self.backend = backend
+        self.strict = strict
+        self.slots: list[object] = [self.EMPTY] * metafile.header.object_count
+        self.free = list(range(len(self.slots)))
+        self.free_slots = set(self.free)
+        self.omissions = Omissions(strict=strict)
+        self.levels = SaveLevels()
+
+    def release(self, slot):
+        if slot not in self.free_slots:
+            heapq.heappush(self.free, slot)
+            self.free_slots.add(slot)
+
+    def play_record(self, index: int, record) -> bool:
+        """Play one record; False where native playback ends."""
         if isinstance(record, UnknownRecord):
-            continue  # Native playback ignores functions it does not dispatch.
+            return True  # Native playback ignores functions it does not dispatch.
         if record.kind == RecordType.EOF:
-            break
+            return False
         if record.kind == RecordType.SETRELABS:
-            continue  # Required-ignore, even in strict mode.
+            return True  # Required-ignore, even in strict mode.
         name, binding = BY_KIND[record.kind]
-        if name == "save_dc" and levels.depth >= limits.max_saved_states:
+        if name == "save_dc" and self.levels.depth >= self.limits.max_saved_states:
             raise PlaybackError(f"Record {index}: saved-state limit exceeded")
         if name == "restore_dc":
             level = record.saved_dc
-            native_saved = levels.restore(level)
+            native_saved = self.levels.restore(level)
             if native_saved is SaveLevels.MISSING:
-                continue  # Native WMF ignores failed RestoreDC without popping.
+                return True  # Native WMF ignores failed RestoreDC without popping.
             if native_saved is None:
-                omit(index, record.function(), "Saved DC was unsupported")
-                continue
+                self.omissions.omit(index, record.function(), "Saved DC was unsupported")
+                return True
         elif name == "save_dc":
-            levels.save()
+            self.levels.save()
         if any(
-            not 0 <= getattr(record, field) < len(slots) and not (name == "select_clip_region" and record.region == 0)
+            not 0 <= getattr(record, field) < len(self.slots)
+            and not (name == "select_clip_region" and record.region == 0)
             for _, field in binding.references
         ):
-            continue  # A failed native object lookup leaves the DC unchanged.
+            return True  # A failed native object lookup leaves the DC unchanged.
         if name in {"fill_region", "frame_region", "invert_region", "paint_region"} and any(
-            slots[getattr(record, field)] is empty for _, field in binding.references
+            self.slots[getattr(record, field)] is self.EMPTY for _, field in binding.references
         ):
-            continue  # Native region painting fails locally on null handles.
+            return True  # Native region painting fails locally on null handles.
         references = dict(binding.references)
         arguments = {}
         missing = wrong_kind = False
@@ -79,17 +84,17 @@ def play(
                 if name == "select_clip_region" and value == 0:
                     arguments[parameter] = None
                     continue
-                if slots[value] is empty:
+                if self.slots[value] is self.EMPTY:
                     arguments[parameter] = None
                     continue
-                if slots[value] is unavailable:
+                if self.slots[value] is self.UNAVAILABLE:
                     missing = True
-                value = slots[value]
+                value = self.slots[value]
                 if isinstance(value, Handle) and value.kind not in REFERENCES[name][parameter]:
                     wrong_kind = True
             arguments[parameter] = value
         if wrong_kind:
-            continue  # GDI rejects another object's handle without changing the DC.
+            return True  # GDI rejects another object's handle without changing the DC.
 
         for parameter in binding.signed_words:
             value = arguments[parameter]
@@ -112,47 +117,66 @@ def play(
             arguments |= {"style": 0, "color": 0}
 
         if name == "restore_dc":
-            arguments["saved_dc"] = levels.backend_level(native_saved, level)
+            arguments["saved_dc"] = self.levels.backend_level(native_saved, level)
 
         slot = None
         if record.kind in CREATION_TYPES:
-            if not free:
-                continue  # Excess creations cannot enter the native handle table.
-            slot = heapq.heappop(free)
-            free_slots.remove(slot)
-            slots[slot] = unavailable
+            if not self.free:
+                return True  # Excess creations cannot enter the native handle table.
+            slot = heapq.heappop(self.free)
+            self.free_slots.remove(slot)
+            self.slots[slot] = self.UNAVAILABLE
         if missing:
-            omit(index, record.function(), "Object creation was unsupported")
+            self.omissions.omit(index, record.function(), "Object creation was unsupported")
             # A deletion still releases the file slot of an unsupported object.
             if record.kind == RecordType.DELETEOBJECT:
-                slots[record.object_index] = empty
-                release(record.object_index)
-            continue
+                self.slots[record.object_index] = self.EMPTY
+                self.release(record.object_index)
+            return True
         if name == "delete_object" and arguments["handle"] is None:
-            continue  # An empty slot has no backend resource to delete.
+            return True  # An empty slot has no backend resource to delete.
         try:
-            result = backend.invoke(Call.make(name, **arguments))
+            result = self.backend.invoke(Call.make(name, **arguments))
         except (UnsupportedOperation, InvalidOperation) as error:
-            if strict and isinstance(error, InvalidOperation):
+            if self.strict and isinstance(error, InvalidOperation):
                 raise PlaybackError(f"Record {index}: {error}") from error
-            omit(index, record.function(), str(error))
+            self.omissions.omit(index, record.function(), str(error))
             # File-slot lifetime is independent of backend resource cleanup.
             if record.kind == RecordType.DELETEOBJECT:
-                slots[record.object_index] = empty
-                release(record.object_index)
-            continue
+                self.slots[record.object_index] = self.EMPTY
+                self.release(record.object_index)
+            return True
         if slot is not None:
             if not isinstance(result, Handle):
                 raise PlaybackError(f"Record {index}: object creation did not return a handle")
-            slots[slot] = result
-            if backend.is_null_object(result):
-                release(slot)
+            self.slots[slot] = result
+            if self.backend.is_null_object(result):
+                self.release(slot)
         if name == "save_dc":
-            if not levels.saved(result):
+            if not self.levels.saved(result):
                 raise PlaybackError(f"Record {index}: save did not return a valid saved DC identifier")
         elif name == "restore_dc":
-            levels.restored(native_saved)
+            self.levels.restored(native_saved)
         if record.kind == RecordType.DELETEOBJECT:
-            slots[record.object_index] = empty
-            release(record.object_index)
-    return omissions.result()
+            self.slots[record.object_index] = self.EMPTY
+            self.release(record.object_index)
+        return True
+
+    def run(self) -> tuple[Omission, ...]:
+        """Play every record; return diagnostics for unsupported work."""
+        for index, record in enumerate(self.metafile.records):
+            if not self.play_record(index, record):
+                break
+        return self.omissions.result()
+
+
+def play(
+    metafile: Metafile, backend: GDI, *, strict: bool = False, limits: Limits | None = None
+) -> tuple[Omission, ...]:
+    """Play into a supplied context; return diagnostics for unsupported work.
+
+    The caller owns the backend and its initial state. No implicit drawing-state
+    reset, object deletion, or source-byte rewrite is inserted into the trace.
+    Unsupported creations occupy their WMF slots to prevent handle aliasing.
+    """
+    return Playback(metafile, backend, strict=strict, limits=limits).run()

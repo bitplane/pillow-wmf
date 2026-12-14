@@ -28,11 +28,11 @@ def comparison_status(differing_pixels, substitutions=()):
 
 
 def render_as_gdiplus(source, size, *, fonts):
-    """Play an EMF as GDI+ draws it, for comparison with a GDI+ reference.
+    """Play a metafile as GDI+ draws it, for comparison with a GDI+ reference.
 
     Drawing its GDI fallback instead would compare two different pictures.
     """
-    raise NotImplementedError("Playback has no GDI+ mode")
+    return render(source, size, fonts=fonts, playback="gdi+")
 
 
 def compare_reference(source_path, png_path, *, fonts=None):

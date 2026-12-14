@@ -18,10 +18,9 @@ without a typed reading.
 """
 
 from collections.abc import Callable
-from math import copysign, inf, isfinite
+from math import isfinite
 from struct import unpack_from
 
-from ..numeric import float32
 from .brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
 from .constants import (
     VERSION_SIGNATURE,
@@ -50,6 +49,7 @@ from .paths import AdjustableArrowCap, CustomLineCap, Path
 from .pens import Pen
 from .records import Record
 from .regions import Region
+from .single import add, divide, f32, sub
 from .system import Header
 
 OBJECT_SLOTS = 64
@@ -147,13 +147,6 @@ def path_types_accepted(types: bytes) -> bool:
         start = position
 
 
-def _single(value: float) -> float:
-    try:
-        return float32(value)
-    except OverflowError:
-        return copysign(inf, value)
-
-
 def cap_length(path: Path) -> float:
     """How far a line cap's path reaches below the origin along the y axis."""
     points = path.points.coordinates
@@ -162,11 +155,11 @@ def cap_length(path: Path) -> float:
     previous = points[-1] if path.types.values[-1] & PathPointFlag.CLOSE else points[0]
     lowest = 0.0
     for x, y in points:
-        run = _single(previous[0] - x)
+        run = sub(previous[0], x)
         if abs(run) >= EPSILON:
-            part = _single(-x / run)
-            if part >= -EPSILON and _single(part - 1) <= EPSILON:
-                lowest = min(lowest, _single(_single(_single(previous[1] - y) * part) + y))
+            part = divide(-x, run)
+            if part >= -EPSILON and sub(part, 1) <= EPSILON:
+                lowest = min(lowest, add(f32(sub(previous[1], y) * part), y))
         previous = x, y
     return -lowest
 

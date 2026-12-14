@@ -1,0 +1,157 @@
+"""GDI+'s anti-aliased rasteriser: how much of each pixel an outline covers.
+
+Every pixel has a grid of samples, 8 across and 4 or 8 down, and its coverage
+is the number of them inside the outline. Samples follow the rules of whole
+pixels in ``scan``, on coordinates moved by half a pixel: a pixel whose
+position is whole reaches half a pixel to each side of it.
+
+``coverage`` gives counts, never colours or alpha values; ``blending`` turns
+them into pixels.
+"""
+
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+
+from ..geometry import Polygon, charge_painting
+from .constants import SmoothingMode
+from .scan import Clip, fill
+
+type Coverage = tuple[int, int, int, int]  # Row, first pixel, end, and how many samples are covered.
+type Edge = list[int]  # Negated crossing with the next row, its divisor and step, direction, last row's end.
+
+
+@dataclass(frozen=True)
+class Grid:
+    """The samples of one pixel."""
+
+    columns: int
+    rows: int
+
+    @property
+    def full(self) -> int:
+        """The coverage of a pixel that is wholly inside."""
+        return self.columns * self.rows
+
+
+EIGHT_BY_FOUR, EIGHT_BY_EIGHT = Grid(8, 4), Grid(8, 8)
+# One sample at the pixel's own position, as without anti-aliasing.
+WHOLE_PIXELS = Grid(1, 1)
+
+
+def grid_of(mode: int) -> Grid | None:
+    """The grid of a smoothing mode, or None for the modes that turn anti-aliasing off.
+
+    A mode that does not exist, which a file can have, samples whole pixels
+    but draws shapes in the ways that belong to anti-aliasing.
+    """
+    match mode:
+        case SmoothingMode.DEFAULT | SmoothingMode.HIGH_SPEED | SmoothingMode.NONE:
+            return None
+        case SmoothingMode.HIGH_QUALITY | SmoothingMode.ANTI_ALIAS_8X4:
+            return EIGHT_BY_FOUR
+        case SmoothingMode.ANTI_ALIAS_8X8:
+            return EIGHT_BY_EIGHT
+    return WHOLE_PIXELS
+
+
+def _edges(figures: Iterable[Polygon], first: int, end: int, grid: Grid) -> list[tuple[int, Edge]]:
+    """The edges that cross the sample rows from ``first`` to ``end``, with the row where each starts."""
+    across, down = grid.columns, grid.rows
+    edges = []
+    for polygon in figures:
+        x1, y1 = polygon[-1]
+        x1, y1 = (x1 + 8) * across, (y1 + 8) * down
+        for x, y in polygon:
+            x2, y2 = (x + 8) * across, (y + 8) * down
+            if y1 < y2:
+                left, low, high, direction = x1, y1, y2, 1
+            else:
+                left, low, high, direction = x2, y2, y1, -1
+            start, stop = max(low + 15 >> 4, first), min(high + 15 >> 4, end)
+            if start < stop:
+                rise, run = high - low, (x2 - x1) * direction
+                at = left * rise + (16 * start - low) * run
+                edges.append((start, [-at, 16 * rise, 16 * run, direction, stop]))
+            x1, y1 = x2, y2
+    edges.sort(key=lambda edge: edge[0])
+    return edges
+
+
+def _inside(crossings: list[tuple[int, int]]) -> Iterator[tuple[int, int]]:
+    """The parts of a row inside by the winding rule, between crossings that are in order."""
+    winding = start = 0
+    for x, direction in crossings:
+        if not winding:
+            start = x
+        winding += direction
+        if not winding and start < x:
+            yield start, x
+
+
+def coverage(figures: Iterable[Polygon], winding: bool, clip: Clip, grid: Grid) -> Iterator[Coverage]:
+    """Runs of pixels with one coverage, by row and column. Pixels without any are left out."""
+    if grid == WHOLE_PIXELS:
+        yield from ((*span, 1) for span in fill(figures, winding, clip))
+        return
+    left, top, right, bottom = clip
+    if left >= right:
+        return
+    down = grid.rows
+    low, high = left * 8, right * 8
+    pending = _edges(figures, top * down, bottom * down, grid)
+    pending.reverse()
+    active: list[Edge] = []
+    runs: list[tuple[int, int, int]] = []
+    row = steady = top * down  # The runs stay the same for rows of samples before ``steady``.
+    while active or pending:
+        if not active:
+            row = max(row, pending[-1][0] // down * down)
+        if row + down > steady:
+            # How the covered part of a pixel differs from that of the one before.
+            changes: dict[int, int] = {}
+            sample = row
+            while sample < row + down:
+                active = [edge for edge in active if edge[4] > sample]
+                while pending and pending[-1][0] == sample:
+                    active.append(pending.pop()[1])
+                charge_painting(len(active))
+                count = 1
+                if not any(edge[2] for edge in active):
+                    # Nothing but upright edges: the next rows are like this one.
+                    same = min((edge[4] for edge in active), default=row + down)
+                    if pending:
+                        same = min(same, pending[-1][0])
+                    count = min(same, row + down) - sample
+                    if count == down:
+                        steady = same
+                if winding and len(active) > 2:
+                    parts = _inside(sorted((-(edge[0] // edge[1]), edge[3]) for edge in active))
+                else:
+                    ends = sorted([-(edge[0] // edge[1]) for edge in active])
+                    parts = zip(ends[::2], ends[1::2], strict=True)
+                for start, end in parts:
+                    start, end = max(start, low), min(end, high)
+                    if start < end:
+                        pixel, part = start >> 3, (start & 7) * count
+                        changes[pixel] = changes.get(pixel, 0) + 8 * count - part
+                        changes[pixel + 1] = changes.get(pixel + 1, 0) + part
+                        pixel, part = end >> 3, (end & 7) * count
+                        changes[pixel] = changes.get(pixel, 0) - 8 * count + part
+                        changes[pixel + 1] = changes.get(pixel + 1, 0) - part
+                for edge in active:
+                    edge[0] -= edge[2]
+                sample += count
+            runs = []
+            covered = start = 0
+            for pixel in sorted(changes):
+                if change := changes[pixel]:
+                    if covered:
+                        runs.append((start, pixel, covered))
+                    covered += change
+                    start = pixel
+        y = row // down
+        for start, end, covered in runs:
+            yield y, start, end, covered
+        row += down
+        if row >= steady:
+            active = [edge for edge in active if edge[4] > row]

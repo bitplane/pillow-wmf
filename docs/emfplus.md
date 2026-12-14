@@ -1,12 +1,195 @@
 # EMF+ records
 
 `pillow_wmf.emfplus` decodes and encodes EMF+ (GDI+) records, which EMF files
-carry in comment records, and builds files from them. Playback does not use
-them yet: files with EMF+ draw as [docs/emf.md](emf.md) describes.
+carry in comment records, builds files from them, and plays files as GDI+
+does. By default files with EMF+ draw as [docs/emf.md](emf.md) describes, as
+GDI ignores EMF+.
 
 The published format is [MS-EMFPLUS](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-emfplus/).
 Where it is ambiguous, or GDI+ reads or writes something else, the package
 follows GDI+; see [Differences from the specification](#differences-from-the-specification).
+
+## Playback
+
+Windows has two ways to draw a metafile, with different results. For an EMF:
+
+| Mode | Windows API | EMF+ records | GDI records |
+| --- | --- | --- | --- |
+| `"gdi"`, the default | `PlayEnhMetaFile` | Ignored | All |
+| `"gdi+"` | GDI+'s `Graphics::DrawImage`, on a bitmap | All | After `GetDC`; all in a file without EMF+ |
+
+```python
+from PIL import Image
+from pillow_wmf import render
+
+picture = render(data, (640, 480), playback="gdi+")
+print(picture.info["wmf_playback"])  # "gdi+"
+
+with Image.open("drawing.emf") as image:
+    image.load(playback="gdi+")
+```
+
+Both raise `UnsupportedOperation` (in Pillow, `OSError`) if anything cannot be
+drawn exactly. `emfplus.play` draws what it can and returns an `Omission` for
+the rest; that of an EMF+ record has the index of the comment it is in:
+
+```python
+from pillow_wmf import SystemFontCollection, emf
+from pillow_wmf.emfplus import Graphics, play
+
+graphics = Graphics(640, 480, fonts=SystemFontCollection())
+omissions = play(emf.Metafile.from_bytes(data), graphics)
+graphics.image.save("drawing.png")
+```
+
+Of the EMF+ records that draw, `Clear` and those of [shapes](#shapes) do so
+yet. These are omissions with a reason instead, if a shape is drawn with them:
+
+- a clip;
+- any brush but a solid one, also that of a pen, and custom line caps;
+- `SourceCopy`, a `Clear` with a translucent colour, and with gamma correction
+  translucent colours and any anti-aliasing.
+
+A record that needs two of them, such as `StrokeFillPath`, is drawn whole or
+not at all. WMF files, which have no EMF+, play in both modes: see
+[WMF files](#wmf-files).
+
+### Which records play
+
+- A file plays as EMF+ if `validation.file_header` finds its header, whether
+  it is dual or not. Its GDI records are passed over: a dual file's are a
+  second picture of the same drawing, for GDI.
+- After a `GetDC` record GDI records play, until the next comment with the
+  EMF+ identifier, even an empty one. Records after `GetDC` in its own comment
+  still play as EMF+ first.
+- Records that were passed over leave nothing behind, such as objects or
+  mapping. What the records after one `GetDC` select or set is still there
+  after the next.
+- A file without an EMF+ header plays all its GDI records, and none of its EMF+
+  comments.
+- A drawing record uses the object in the slot it names. If that is empty or
+  has another type, it uses the default object of the type, which an object
+  record with the identifier 0xFF sets. Without one the record has no effect.
+  An object that GDI+ refuses empties its slot.
+- Playback ends at an EMF+ record with wrong sizes, and at a malformed GDI
+  record that GDI gets to see. What was drawn stays. Windows reports failure.
+
+### GDI records on a bitmap
+
+A bitmap of GDI+ has no device context, so GDI draws the records on a second
+bitmap of the same size. That is filled with the colour (13, 11, 12) before the
+first GDI record after a `GetDC`. At the next EMF+ comment, or the end, every
+pixel with another colour is copied to the picture. Therefore:
+
+- GDI does not see the picture. Raster operations, smoothed text and
+  `AlphaBlend` combine with the colour (13, 11, 12) instead, so that smoothed
+  text without an opaque background of its own has a dark edge. How much of an
+  edge pixel a smoothed glyph covers is
+  [not exact](emf.md#text), as in GDI's own playback.
+- Drawing in exactly that colour is lost, and uncovers the picture.
+- The EMF+ clip, transform and modes have no effect on GDI records.
+
+GDI gets the destination less its last row and column to fit the frame to
+(see [Placement](#placement)), and the whole destination as its clip. A
+destination one pixel wide or high draws nothing.
+
+### Changes to GDI records
+
+GDI+ passes most records on to GDI, which plays them as `PlayEnhMetaFile`
+does. These it changes first, or carries out with other calls:
+
+| Record | GDI+ |
+| --- | --- |
+| `Rectangle` | Draws the polygon of the four corners |
+| `CreatePen` | Creates an extended pen, so that wide pens keep their dashes. A pen at most one pixel wide is cosmetic, any other geometric |
+| `ExtCreatePen` | A pen at most one pixel wide becomes cosmetic, and keeps only its line style. With a hatch or a pattern it cannot be created |
+| Fonts | Only TrueType faces, also for the stock fonts and the initial font |
+| Colours | Always RGB. A palette index is looked up in the selected palette when the record plays, as are those of bitmaps and pattern brushes |
+| `SelectPalette`, `RealizePalette` | Not passed on |
+| `RestoreDC` | An absolute level restores the last one saved, and a level that was never saved the first |
+| `BitBlt`, `StretchBlt`, `StretchDIBits` | With a source bitmap, see below. Any operation 0xAAxxxx is skipped |
+
+Whether a pen is at most a pixel wide is measured over 128 pixels of a row,
+with the transform at its creation.
+
+A transfer with a source bitmap becomes a `StretchDIBits` in `HALFTONE` mode
+for `SRCCOPY`, else in `COLORONCOLOR`; the mode stays selected. The source
+rectangle is first cut to the bitmap, while the destination keeps its size, so
+that a rectangle beyond the bitmap is stretched. `BitBlt` gives the row of the
+source rectangle as it is, though `StretchDIBits` counts from the last row of
+a bottom-up bitmap: part of a bitmap comes from the wrong rows. `StretchBlt`
+does not have this error. The bitmap must have a header of at least 40 bytes
+and one plane, and all its bits in the record.
+
+If the size of the source rectangle is not that of the destination in pixels,
+GDI+ scales the bitmap itself, in the interpolation mode of the target. That
+is not supported yet and is an omission. A source of one row or column, a
+result of more than 0x7FFFFF pixels, and a monochrome bitmap with another
+operation than `SRCCOPY` are left to GDI and drawn. `AlphaBlend`,
+`TransparentBlt`, `MaskBlt`, `PlgBlt` and `SetDIBitsToDevice` are always
+GDI's.
+
+### WMF files
+
+GDI+ draws a WMF in one of two ways, for which `emfplus.play_wmf` takes the
+bytes of the whole file.
+
+**With valid placeable bounds**, the bounds fill the destination, all of it,
+and the records play one by one into the second bitmap described above. Valid
+means a correct checksum, and neither width nor height zero; reversed bounds
+are put in order. An embedded EMF is ignored. The records reach GDI with other
+changes than those of an EMF:
+
+| Record | GDI+ |
+| --- | --- |
+| `SetWindowExt` | Sets the window origin to zero first, unless the file has set one |
+| `SetViewportOrg`, `SetViewportExt` | The first of each have no effect: the viewport they make stands for the destination. Later ones are moved and scaled with it |
+| `Rectangle`, pens | Not changed, so that wide pens are solid |
+| Fonts, colours, palettes, `RestoreDC` | As in an EMF |
+| `CreatePatternBrush` | Solid black, unless its bitmap is monochrome |
+| `DibCreatePatternBrush` | With a bitmap whose data does not fit the record there is no object, and the next one takes its number |
+| `DibBitBlt`, `DibStretchBlt`, `StretchDib` | As in an EMF, but with the right rows. A black and white bitmap goes to GDI at any scale. Without a header of 40 bytes, the first two end the playback |
+| `RealizePalette`, and any unusual function word | Dropped |
+
+GDI+ takes a bitmap of 16 or 32 bits with a header of 40 bytes to have three
+masks after it, even if its format has none. The bitmap then seems too long for
+its record, and nothing is drawn.
+
+**Without such bounds** the file becomes an EMF first, which then plays like
+any other, pens and rectangles included:
+
+- An EMF in the file's first comments, as `GetWinMetaFileBits` embeds it, is
+  used if the words of the file add up to zero and the first comment has no
+  flags.
+- Otherwise GDI records the file on the display. The frame is the box of what
+  is drawn, so that the drawing fills the destination. A window that the file
+  sets stands for the whole display. It scales the recording, and the frame
+  with it, but does not place the drawing.
+
+The recording depends on the display. `DisplayRecorder` assumes
+`REFERENCE_DEVICE`, 1024 x 768 pixels on 271 x 203 mm. Omissions in drawing the
+EMF have the index of the EMF's record. An empty file without bounds is an
+error, as in GDI+.
+
+### Structure
+
+| Module | Holds |
+| --- | --- |
+| `player` | Which records play, the EMF+ state and the EMF+ records |
+| `gdi_records` | `GdiRecords`, the `emf.player.Playback` with GDI+'s changes |
+| `graphics` | `Graphics`, the target bitmap, and the bitmap for GDI |
+| `placement` | The rectangle for GDI and the transform for EMF+ |
+| `coordinates` | `Coordinates`, the page, world and container transforms of a state |
+| `saves` | `SavedStates`, the states that records save and restore |
+| `wmf_picture` | `play_wmf`, and the choice and conversion of a WMF |
+| `wmf_records` | `WmfRecords`, the `wmf.player.Playback` with GDI+'s changes |
+| `display_recorder` | `DisplayRecorder`, the recording DC for the conversion |
+| `table` | `ObjectTable`, the objects that records name |
+| `aliased` | The pixels of [shapes](#shapes), which `Graphics.paint` colours |
+
+`play` takes the target rectangle in pixels as `rect`, for a metafile within a
+picture. It must not be turned or mirrored: GDI+ then draws the GDI records
+upright and draws the result as an image.
 
 ## Reading
 
@@ -120,6 +303,7 @@ data = metafile.to_bytes()
 | `stream` | `Payload`, `payloads`, `ObjectAssembler`, `assemble` |
 | `writer` | `Writer` |
 | `validation` | What GDI+ accepts |
+| `aliased`, `antialias`, `blending` | The pixels of fills and strokes, with and without anti-aliasing; see [Shapes](#shapes) |
 | `constants` | Enumerations and flags |
 
 `RECORD_CLASSES` maps every record type from 0x4001 to 0x403A to its class,
@@ -205,6 +389,268 @@ Pass these functions an interpreted record or object, since they take an
 opaque one as malformed. Whether GDI+ can decode a compressed image, find a
 font or play an embedded metafile is not checked.
 
+## Coordinates
+
+`coordinates.Coordinates` holds the transforms in force, and its `matrix` maps
+the coordinates of a record to pixels of the target. It is a value: each
+transform record gives a new one. A player state has it as
+`State.coordinates`, and everything that depends on the transform, such as
+shapes, clips and images, uses its `matrix` at that moment.
+
+A point goes through these steps:
+
+1. The world transform.
+2. The page: the scale and unit of `SetPageTransform`, in pixels.
+3. Minus half a pixel on both axes in the pixel offset modes `HIGH_QUALITY` and
+   `HALF`. Every other number shifts nothing.
+4. The container. Its matrix contains steps 1 to 3 of the state that it began
+   in, and that state's container. The outermost container is the metafile's
+   [placement](#placement).
+
+An offset of half a pixel outside a container therefore stays within it, and one
+set within it is scaled and turned with it.
+
+### Page units
+
+The resolution in the EMF+ header, not that of the target, gives units their
+size, separately for both axes. The `DISPLAY` unit, which every file starts
+with, is a pixel if the header says that the device is a display, and then the
+page's scale does not apply. On another device it is 1/100 inch.
+
+Pens in physical units use the horizontal resolution on both axes. The page and
+the world transform apply only to pens in world units.
+
+### World transform
+
+A record applies its change before the transform there is, or with `append`
+after it. If the result has no inverse, GDI+ keeps the old transform. Numbers
+that are not finite count as that too. `TranslateWorldTransform` is the
+exception: it is never checked, so an infinite offset makes everything
+invisible until the transform is set or reset. Multiplications cannot repair
+it, since their result has no inverse either.
+
+The determinant is calculated in single precision. One too large for that
+passes the check, and a matrix whose determinant comes to zero does not.
+
+`SetPageTransform` has no effect with a unit out of its range, or with a scale
+below 1e-9 or above 1e9. It accepts a scale that is not a number, with which
+nothing is drawn.
+
+Angles are in degrees, clockwise on the picture. Sines and cosines are rounded
+down like everything else, so quarter turns are not exact. GDI+ takes a matrix
+for the identity, or for a scale without a rotation, if it differs by less than
+0.0006. Shapes then leave out the parts of the transform that this neglects, and
+a container of this kind is left out altogether.
+
+### Containers
+
+`BeginContainerNoParams` keeps the coordinates of the page: one pixel of the
+container's page is one of the outer page. `BeginContainer` fits its source
+rectangle, in the unit of its flags, into its destination rectangle, in world
+coordinates outside. A number that is no unit stands for 1/100 inch. Nothing
+begins if the source has no width or height.
+
+A container starts with the identity, a page in `DISPLAY` units and the default
+of every mode. It keeps the rendering origin. It also keeps the clip, which no
+record within it can extend, `ResetClip` included.
+
+### Saved states
+
+`Save` and both kinds of container put the state on one stack. Their index
+refers to it through a table:
+
+- An index stands for the last state saved with it, by `Save` or a container.
+- `Restore` finds only those of `Save`, and `EndContainer` only those of
+  containers. The index stands for nothing afterwards, whether or not a state
+  was found.
+- Restoring a state discards all later ones, containers included.
+- A container that does not begin still takes its index.
+- The table has 16 entries. An index less than 16 beyond its end makes it 16
+  entries longer. A state saved with a higher one cannot be restored by it.
+
+`Limits.max_saved_states` bounds the stack.
+
+## Shapes
+
+`emfplus.aliased` computes the pixels that the shape records cover, as GDI+
+draws them on a bitmap, without anti-aliasing unless the stage asks for
+[it](#anti-aliasing). Playback paints them; the module can also be used alone:
+
+```python
+from pillow_wmf.emfplus import aliased
+from pillow_wmf.emfplus.single import Matrix
+
+stage = aliased.Stage(Matrix(1.0, 0.0, 0.0, 1.0, 10.0, 0.0), clip=(0, 0, 128, 128))
+for y, start, end in aliased.fill(record, stage, path):
+    ...  # Blend the brush into pixels start to end - 1 of row y.
+for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
+    ...
+```
+
+- `fill` takes `FillRects`, `FillPolygon`, `FillEllipse`, `FillPie`,
+  `FillClosedCurve`, `FillPath` and `StrokeFillPath`. `stroke` takes
+  `DrawRects`, `DrawLines`, `DrawEllipse`, `DrawPie`, `DrawArc`,
+  `DrawClosedCurve`, `DrawCurve`, `DrawBeziers`, `DrawPath` and
+  `StrokeFillPath`. `path` is the object that the record names. `clear` gives
+  the pixels that `Clear` replaces.
+- The records and objects must have passed `validation`.
+- `Stage.matrix` maps the record's coordinates to pixels in single precision.
+  It includes the translation by -0.5 of the half-pixel offset modes, as
+  `Coordinates.matrix` does.
+- `Stage.grid` is the grid of the smoothing mode, from `antialias.grid_of`.
+- `Stage.clip` is the box of the clip region within the target. The caller
+  intersects the spans with a region that is not a rectangle.
+- `opaque` tells whether the pen's brush is a solid colour with an alpha of
+  255. GDI+ draws thin lines differently then.
+- Spans come in painting order. Except for `opaque` strokes they overlap only
+  where GDI+ blends twice, as for the rectangles of one record.
+- A custom line cap at the end of an open figure raises `UnsupportedOperation`.
+- Geometry is computed before `fill` or `stroke` returns, so they raise before
+  anything is painted.
+
+### Arithmetic
+
+GDI+ computes in single precision and rounds every operation towards minus
+infinity, not to the nearest value. `single` does the same. Points that are
+placed exactly between two pixels depend on it: nine steps of 7/9 come to
+slightly less than 7. Signs and the order of operations therefore matter, and
+a caller that builds a `Matrix` must use the functions of `single` as well.
+
+The placement of a file follows the same rule. A frame of 127 pixels on a
+bitmap of 128 has the scale 1 - 2^-23 and an offset just below 2^-17, not an
+identity. That it is below shows: adding it and taking it off again loses more.
+
+### Fills
+
+Coordinates become sixteenths of a pixel: they are rounded to a 256th and then
+up. Curves are flattened in that unit. A pixel is inside if its position is,
+with positions on an edge belonging to the left and the upper side, and pixels
+at whole coordinates.
+
+Upright rectangles take another way, in `FillRects` and also as a polygon or
+path of one figure with four points, or five with the first repeated. Their
+edges are rounded to a 16th and then up to a pixel. An edge up to a 32nd of a
+pixel beyond a whole coordinate is therefore on it for a rectangle, but not
+for any other shape. A transform that turns the axes makes outlines of
+rectangles.
+
+### Strokes
+
+A pen is one pixel wide if its width times the larger scale of the transform
+is at most 1.5. The pen's own transform does not count. Anchors and custom
+caps make any pen a wide one. For one-pixel pens,
+
+- an `opaque` pen without dashes draws straight figures with a Bresenham walk
+  from one end to the other, both included;
+- an `opaque` pen with dashes first flattens and cuts the figure in world
+  coordinates, with a dash unit of at least 1, and then walks each dash without
+  its last pixel;
+- other pens without dashes fill the area of a diamond moved along the figure,
+  in runs of 32 vertices;
+- other pens with dashes are widened like wide ones.
+
+Wide strokes are the area of an outline, filled with the winding rule. It is
+built in the pen's space, or in pixels where the width would be below one,
+which is then the width. `widening` describes the joins and caps. Some rules
+are unexpected:
+
+- An anchor is at least as large as that of a pen two pixels wide, or one pixel
+  if the file's resolution is more than 192 dpi.
+- A `MITER` join beyond the limit has its tip cut off. Only `MITER_CLIPPED`
+  becomes a bevel.
+- Dash caps replace the pen's caps at the ends of dashes, except where the
+  first or last dash of an open figure ends within half a width of the figure.
+  They take their length from the dash.
+- A pen with dashes so long that a figure falls into a gap draws it solid if
+  it is wide and not at all if it is thin.
+- A compound pen narrower than half a pixel is a single line.
+- An inset pen draws the inner half of twice its width, but only along closed
+  figures. GDI+ intersects whole pixels for that. The inside of `DrawLines`
+  follows the winding rule, that of a path object its fill mode.
+- GDI+ makes a path of those pixels again, one for all figures, and fills it
+  with the winding rule. Where an open figure crosses the stroke of a closed
+  one, or strokes turn in opposite ways, they can cancel each other out.
+  Holes are found by the boxes around outlines, so in odd shapes some fill up.
+- A line drawn as a walk stops at the row of its last point only if its record
+  reaches beyond the clip. A clip region that is not a rectangle decides that
+  with `Stage.encloses`.
+- A wide pen in physical units has no width, because GDI+ widens it without
+  a resolution. One-pixel pens are not affected.
+- Nothing is drawn if the bounds of a shape exceed 2^30 pixels, or if they are
+  empty before the pen's width is added.
+
+### Anti-aliasing
+
+```python
+from pillow_wmf.emfplus import antialias, blending
+from pillow_wmf.emfplus.constants import SmoothingMode
+
+grid = antialias.grid_of(SmoothingMode.ANTI_ALIAS_8X4)  # None: not anti-aliased.
+stage = aliased.Stage(matrix, clip=(0, 0, 128, 128), grid=grid)
+blending.paint(image, aliased.fill(record, stage, path), 0x80FF0000, grid)
+```
+
+With a `grid`, `fill` and `stroke` return runs of (row, first pixel, end,
+coverage). Coverage counts samples, up to `grid.full`. Runs of one outline
+never overlap, so every pixel of it blends once.
+
+| Smoothing mode | Samples of a pixel |
+| --- | --- |
+| `DEFAULT`, `HIGH_SPEED`, `NONE` | No anti-aliasing |
+| `HIGH_QUALITY`, `ANTI_ALIAS_8X4` | 8 across, 4 down |
+| `ANTI_ALIAS_8X8` | 8 across, 8 down |
+| 6 to 15, which a file can have | One, but with the first three rules below |
+
+- Rectangles have no rounding of their own. All are filled as outlines.
+- Thin lines are never walked. An opaque pen draws like a translucent one.
+- A colour that is opaque still blends, as the coverage reduces its alpha.
+- Samples are placed as if every coordinate were half a pixel larger. A pixel
+  therefore reaches half a pixel to each side of its whole coordinate, and a
+  rectangle with whole coordinates has edges of half coverage. Under the
+  half-pixel offset modes both shifts cancel, and the same rectangle is sharp.
+- Flattening, widening and rounding to sixteenths of a pixel are those of
+  shapes without anti-aliasing, and so are the rules for what is inside.
+- `Clear` always fills whole pixels.
+
+The path of an inset pen has the corners of steps that are one pixel long cut
+off, which anti-aliasing shows.
+
+`blending` holds the arithmetic of `SourceOver` without gamma correction. The
+colour gets its alpha multiplied in, all four channels are multiplied by the
+coverage and divided by `grid.full`, and the result is blended over the
+picture. Each step rounds to the nearest value. `blending.covered` is the
+second step, which applies to the pixels of any brush.
+
+### Structure and cost
+
+| Module | Contents |
+| --- | --- |
+| `single` | Single-precision arithmetic and `Matrix` |
+| `outline` | Figures, and the geometry of arcs, ellipses and splines |
+| `penstyle`, `dashes`, `anchors`, `widening` | From a pen and an outline to the outline of the stroke |
+| `scan` | Fixed-point polygons, and their spans |
+| `antialias` | The same polygons' coverage |
+| `pixel_outlines` | The path around the pixels of an inset pen |
+| `blending` | A solid colour over an opaque picture |
+| `hairline` | One-pixel strokes |
+
+The geometry does not depend on how an outline is filled: `scan.polygons`
+gives the fixed-point figures to both rasterisers. Coverage does not depend on
+the colour, and `blending` not on the shape.
+
+Work follows the visible pixels and the number of points. Curves outside the
+clip are not flattened for fills, and dashes outside it are not widened.
+Generated points count against `GeometryBudget`. Playback has one for the whole
+file, set by `Graphics(max_geometry_points=...)`; a caller of `aliased` without
+one gets a default for each figure. Exceeding it raises `ResourceLimitError`. A
+figure with more dashes than the budget allows is refused before any is cut.
+The path of an inset pen depends on all pixels of its stroke, so there the
+rows outside the clip count as well.
+
+GDI+'s 32-bit error terms overflow in edges of more than a million pixels in
+height, which moves them by one or two samples. The rasteriser is exact there
+instead.
+
 ## Native references
 
 The reference for EMF+ is what GDI+ draws on a bitmap of its own, which is how
@@ -230,8 +676,9 @@ fixed or stricter:
 - `GdiplusStartup` asks for version 1. This is the default in the Windows
   headers and what .NET Framework and .NET Core 3 use, but .NET 5 and later
   ask for 2. The version changes what is drawn: only version 2 anti-aliases
-  the edges of images. It can also select other code for blending and scaling,
-  depending on the configuration of Windows.
+  the edges of images, and guesses the frame of a WMF without bounds from the
+  window that the file sets. It can also select other code for blending and
+  scaling, depending on the configuration of Windows.
 
 A reference that is not opaque everywhere keeps its alpha, which a comparison
 then includes.
@@ -251,31 +698,48 @@ origin and size are those of the EMF header's frame in pixels of the header's
 device, with one pixel added to the width and the height. One pixel is then
 taken off the width and height of both rectangles. A frame that is *f* pixels
 wide thus has the scale (*width* - 1) / *f* on a bitmap of *width* pixels, and
-its left edge is at 0. `PlayEnhMetaFile` fits the frame in another way, so GDI
+its left edge is at 0. GDI+ computes this transform from three corners of the
+rectangles, with the sizes of both axes in every product. The rounding of one
+axis therefore depends on the other. `PlayEnhMetaFile` fits the frame in another way, so GDI
 and GDI+ place the same file differently.
+
+GDI records get the same scale: GDI+ gives GDI the bitmap less one row and
+column as the rectangle for the frame. With coordinates rounded by GDI, they
+still need not meet EMF+ drawing at the same coordinates.
 
 A file therefore draws at 1:1 on 128 pixels if its frame has 127. Frames are in
 0.01 mm, and few devices make 127 pixels exact. The fixtures use one with 4
 pixels to the millimetre, for which a pixel is 25 units.
 
 The resolution in the EMF+ header does not affect the placement. It sets the
-size of physical page units, in pixels of the frame.
+size of [page units](#page-units), in pixels of the frame.
+
+`render_wmf_plus` does the same with a WMF, which it loads from a file with
+`GdipCreateMetafileFromFile`, as .NET's `new Metafile(path)` does.
 
 ### Fixtures
 
-An EMF under `test/compatibility` whose name starts with `emfplus-` has a GDI+
-reference. Everything else has a GDI one, even if it contains EMF+ records.
+A metafile under `test/compatibility` whose name starts with `emfplus-` has a
+GDI+ reference. Everything else has a GDI one, even if it contains EMF+ records.
 [`reference_cases.py`](../scripts/reference_cases.py) holds this rule for the
 [reference workflow](../.github/workflows/update-goldens.yml), its Linux
 preflight and the comparisons.
 
-Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), run
-`python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG.
+Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), sheets of
+shapes to [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py) or, with
+anti-aliasing, [`emfplus_antialias_fixtures.py`](../scripts/emfplus_antialias_fixtures.py),
+transforms and states to
+[`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py), and
+GDI records that GDI+ plays to
+[`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
+`python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
+name of a file without EMF+ starts with `emfplus-plain-`. WMF fixtures are in
+[`emfplus_wmf_fixtures.py`](../scripts/emfplus_wmf_fixtures.py), for
+`python scripts/generate-wmf-fixtures.py`, with their names in
+[`local_regressions.py`](../scripts/local_regressions.py).
 
-`reference_compare.py` compares these fixtures only in a GDI+ playback mode,
-never with the GDI fallback. Until the player has one, the compatibility tests
-expect exactly that error from them. A missing PNG or a different pixel fails
-as usual, and so does the expectation itself once the mode exists.
+`reference_compare.py` plays these fixtures in the GDI+ mode, so a fixture
+must not need anything that is an omission.
 
 ## Limits
 
@@ -292,3 +756,11 @@ nesting itself.
 hand, and round-trips truncated, extended and damaged variants of each, and
 every EMF in the test suite. The external corpus of [real
 files](emfplus-corpus.md) has a survey that checks the same.
+`test/unit/emfplus/test_emfplus_player.py` specifies which records play and what is
+reported as missing, and `test_emfplus_gdi_records.py` the calls that GDI gets.
+`test_emfplus_shapes.py` and `test_emfplus_antialias.py` test the rules of shapes
+one at a time, the latter also by counting the samples one by one. The
+`emfplus-shapes-` and `emfplus-antialias-` fixtures compare them with Windows.
+`test_emfplus_coordinates.py` and the `emfplus-coordinates-` fixtures do this for
+transforms and states. Its first test has corners that GDI+ itself calculated
+for the GDI half of a dual file.

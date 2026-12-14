@@ -91,6 +91,8 @@ def _pen_record(pen: PenGeometry) -> list[Point]:
             break
     else:
         half = vertices[: len(vertices) // 2 + 1]
+    if len(half) == 1:
+        half *= 2  # The pen collapsed to a point.
     return [(-half[-2][0], -half[-2][1]), *half]
 
 

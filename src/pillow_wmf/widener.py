@@ -21,7 +21,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from math import sqrt
 
-from .geometry import Point, StrokeSegment, flatten_cubic
+from .geometry import Point, StrokeSegment, charge_geometry_points, flatten_cubic
 from .numeric import float32
 from .widen import (
     CAP_FLAT,
@@ -36,6 +36,10 @@ from .widen import (
 )
 from .widen import square_vector as _square_vector
 
+# Joints and dashed figures count as generated geometry only past these sizes,
+# which a large pen or a style that never advances soon reaches.
+ORDINARY_JOINT_POINTS = 64
+ORDINARY_DASH_STEPS = 1024
 # A figure as WidenPath reads it: start point, commands (a line's end point,
 # or a Bézier's three control points) and whether it is closed.
 Figure = tuple[Point, tuple, bool]
@@ -368,7 +372,11 @@ class _Widener:
         front = 0
         for index, ((vertex, line, curve), (_, previous, _)) in enumerate(zip(lines[1:], lines, strict=False), 1):
             self.vertex = vertex
+            size = len(self.left) + len(self.right)
             self.join(previous, line, curve and index != seam)
+            added = len(self.left) + len(self.right) - size
+            if added > ORDINARY_JOINT_POINTS:
+                charge_geometry_points(added)
             if index == seam:
                 front = len(self.right)
         if closed:
@@ -486,7 +494,7 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
         return [(tuple(figure), closed, 0, False)]
     f = float32
     entries = [f(value) for value in pattern]
-    index, remaining, drawing = 0, entries[0], True
+    index, remaining, drawing, steps = 0, entries[0], True, 0
     finished: list[list[StrokeSegment]] = []
     current: list[StrokeSegment] = []
     cursor, joint = lines[0].start, False
@@ -497,6 +505,9 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
         if drawing:
             cursor, joint = line.start, line.curve and bool(current)
         while True:
+            steps += 1
+            if steps > ORDINARY_DASH_STEPS:
+                charge_geometry_points()
             if drawing:
                 if remaining <= left:
                     left, distance = f(left - remaining), f(distance + remaining)

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from importlib.resources import files
 from io import BytesIO
-from math import ceil, floor, isqrt
+from math import ceil, floor
 from pathlib import Path
 from threading import Lock, RLock
 
@@ -15,12 +15,13 @@ from fontTools.ttLib import TTFont
 from PIL import Image
 
 from .binary import ResourceLimitError
+from .font_scaler import fix, hypotenuse
 from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
 from .numeric import efloat_sqrt, float32
 from .opentype import script_tags
 from .symbol import WINDOWS_SYMBOL_BYTES
-from .text_math import text_rotation
+from .text_math import glyph_rotation
 
 # freetype-py shares one FT_Library, whose face list is not thread-safe:
 # creating and destroying faces is serialized. Faces are destroyed by the
@@ -44,11 +45,47 @@ class Glyph:
     channels: int = 1
     ink_span: tuple[int, int] = (0, 0)
     background_ink_span: tuple[int, int] = (0, 0)
-    # The exact left edge of the black box, in pixels from the origin.
-    ink_left: Fraction = Fraction(0)
+    # The first column of GDI's bitmap for the glyph, from the origin.
+    first_column: int = 0
     # How far an opaque run's background must reach past this glyph's
     # advance; None measures the mask.
     overflow: int | None = None
+    # A glyph too large for a bitmap: 28.4 polygons from its origin, filled
+    # by winding where they show; ``pixels`` is then empty.
+    outline: tuple | None = None
+    # The outline holds open lines, drawn one pixel wide, instead of polygons.
+    stroked: bool = False
+    # The device box the glyph shows in, where it may leave it.
+    clip: tuple[int, int, int, int] | None = None
+    # The transformed font that drew the mask or outline, which can draw its reflection.
+    source: object = field(default=None, repr=False, compare=False)
+
+    @property
+    def cost(self) -> int:
+        """Roughly the bytes held for drawing."""
+        return len(self.pixels) + 64 * sum(map(len, self.outline or ()))
+
+    def reflected(self, across, down):
+        """The glyph reflected about its origin along either axis.
+
+        The scan rules are not symmetric, so a glyph they drew is drawn anew.
+        """
+        if self.source is not None:
+            drawn = self.source.reflected(across, down).glyph(self.index, 4 * self.size[0] * self.size[1] + 1024)
+            return replace(
+                self, size=drawn.size, bearing=drawn.bearing, pixels=drawn.pixels, outline=drawn.outline, source=None
+            )
+        (width, height), (left, top) = self.size, self.bearing
+        pitch = max(1, width * self.channels)
+        rows = [self.pixels[start : start + pitch] for start in range(0, len(self.pixels), pitch)]
+        if across:
+            left, rows = -left - width, [row[::-1] for row in rows]
+        if down:
+            top, rows = -top - height, rows[::-1]
+        outline = self.outline and tuple(
+            [(-x if across else x, -y if down else y) for x, y in polygon] for polygon in self.outline
+        )
+        return replace(self, bearing=(left, top), pixels=b"".join(rows), outline=outline)
 
 
 GLYPH_CACHE_BYTES = 4 << 20
@@ -77,11 +114,11 @@ class GlyphCache(dict):
     def store(self, index, glyph):
         previous = super().pop(index, None)
         if previous is not None:
-            self.size -= len(previous.pixels)
+            self.size -= previous.cost
         super().__setitem__(index, glyph)
-        self.size += len(glyph.pixels)
+        self.size += glyph.cost
         while self.size > self.limit and len(self) > 1:
-            self.size -= len(super().pop(next(iter(self))).pixels)
+            self.size -= super().pop(next(iter(self))).cost
 
 
 def implied_codepages(cmap):
@@ -130,6 +167,9 @@ class RasterFont:
     scan_masks: object = None
     # Too narrow a font has glyphs without ink.
     blank: bool = False
+    # A font too large for glyph bitmaps draws each glyph from this
+    # transformed font's outlines instead.
+    outlines: object = None
     _glyphs: dict[int, Glyph] = field(default_factory=GlyphCache)
     # One FreeType face has one glyph slot: glyph realization is serialized.
     # Copies made with dataclasses.replace share the face, cache and lock.
@@ -165,6 +205,9 @@ class RasterFont:
         if not 0 <= index < self.font.num_glyphs:
             index = 0
         glyph = self._glyphs.lookup(index)
+        if glyph is None and self.outlines is not None:
+            glyph = self._outline(index)
+            self._glyphs.store(index, glyph)
         if glyph is None:
             # Honour TrueType instructions without inventing auto-hints for
             # unhinted glyphs. Keep bitmap strikes outside this outline slice.
@@ -191,7 +234,7 @@ class RasterFont:
                 ft.FT_Outline_Transform(byref(slot.outline._FT_Outline), byref(shear))
             ink_bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS)
             if self.escapement:
-                sine, cosine = text_rotation(self.escapement)
+                sine, cosine = glyph_rotation(self.escapement)
                 matrix = ft.Matrix(
                     rounded(cosine * 65536),
                     rounded(-sine * 65536),
@@ -231,14 +274,34 @@ class RasterFont:
                 advance,
                 index,
                 channels,
+                source=self.scan_masks,
                 ink_span=ink_span,
                 background_ink_span=background_ink_span,
-                ink_left=Fraction(ink_bounds.xMin, 64),
+                # GDI's monochrome bitmap starts at the first pixel centre
+                # that the ink strictly covers, FreeType's may start earlier.
+                first_column=(ink_bounds.xMin + 32) // 64 if self.quality == 3 else bearing[0],
             )
             self._glyphs.store(index, glyph)
-        if glyph.size[0] * glyph.size[1] > max_pixels:
+        if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         return glyph
+
+    def _outline(self, index):
+        glyph = self.outlines.glyph(index, 0)
+        advance = self.design_advances[index] * (
+            Fraction(self.advance_scale) if self.escapement % 900 else self.advance_fixed
+        )
+        advance = advance if self.escapement % 900 else rounded(advance)
+        start, end = (Fraction(self.advance_scale) * value for value in self.outlines.ink_spans.get(index, (0, 0)))
+        ink_span = rounded(start), rounded(end)
+        return replace(
+            glyph,
+            advance=advance + bool(self.synthetic_bold and advance),
+            ink_span=ink_span,
+            background_ink_span=(floor(start), ceil(end)) if self.escapement % 900 else ink_span,
+            first_column=floor(start + Fraction(1, 2)),
+            source=self.outlines,
+        )
 
 
 def _unpack_bitmap(bitmap, *, mono):
@@ -276,12 +339,11 @@ def driver_matrix(matrix, units_per_em) -> tuple[tuple, Fraction, bool]:
     that text squashed flat grows wider in proportion. Glyphs whose em is
     then at most half a pixel wide are blank.
     """
-    a, b, c, d = (_signed_round(Fraction(value) * 65536) for value in matrix)
+    a, b, c, d = (fix(value) for value in matrix)
 
     def em(x, y):
         """The 16.16 pixels per em along a matrix column."""
-        square = x * x + y * y
-        return (isqrt(square - 1) + 1 if square else 0) * units_per_em
+        return hypotenuse(x, y) * units_per_em
 
     height, enlargement = em(b, d), Fraction(1)
     if not height:
@@ -314,7 +376,7 @@ def default_em_height(m21, m22) -> Fraction:
     if not length:
         return Fraction(24)
     value = float32(float32(1 / length) * 256)
-    return Fraction(int(abs(value) + 0.5) or 24)
+    return Fraction(rounded(abs(value)) or 24)
 
 
 class FontFace:
@@ -501,7 +563,7 @@ class FontFace:
         """Whether GM_COMPATIBLE drops the requested width and lets it follow the height.
 
         It does where the average character, as wide as the height makes it,
-        rounds to no device pixels, or is over 256 times narrower than requested.
+        rounds to no device pixels, or is 256 times narrower than requested, or more.
         """
         sx, sy = scale
         height = abs(request.height or default_em_height(0, sy))
@@ -533,6 +595,34 @@ class FontFace:
             quality=3,
             oblique=italic,
             embolden=bold,
+        )
+
+    def _outlines(self, size, width, quality, escapement, bold, italic, blank):
+        """The font as filled outlines, at sizes where GDI makes no glyph bitmaps; otherwise None."""
+        from .text_transform import TransformedFont, device_box, fills_outlines  # noqa: PLC0415 - as _scan_masks
+
+        sine, cosine = glyph_rotation(escapement)
+        across, down = Fraction(width) / self.units_per_em, Fraction(size) / self.units_per_em
+        matrix = (across, 0, 0, -down)
+        if escapement:
+            sine, cosine = Fraction(sine), Fraction(cosine)
+            matrix = (cosine * across, -sine * down, -sine * across, -cosine * down)
+        if not fills_outlines(device_box(self.bounds, matrix), quality):
+            return None
+        return TransformedFont(
+            self.data,
+            self.index,
+            matrix,
+            self.units_per_em,
+            self.ascent,
+            self.descent,
+            self.design_advances,
+            quality=quality,
+            ink_spans=self.ink_spans,
+            oblique=italic,
+            embolden=bold,
+            blank=blank,
+            outlined=True,
         )
 
     def _em_for_cell(self, height):
@@ -605,13 +695,15 @@ class FontFace:
                 # Bound the cache independently of the number of WMF font objects.
                 if len(self._sizes) >= 32:
                     self._sizes.pop(next(iter(self._sizes)))
+                outlines = self._outlines(size, width, quality, escapement, synthetic_bold, synthetic_italic, blank)
                 try:
                     with _FREETYPE:
                         font = _Face.from_bytes(self.data, index=self.index)
                     # Glyph IDs come from the selected cmap; FreeType only rasterizes.
-                    font.set_char_size(
-                        max(1, int(mask_width * 64)), max(1, whole_em(size, self.units_per_em) * 64), 72, 72
-                    )
+                    if outlines is None:
+                        font.set_char_size(
+                            max(1, int(mask_width * 64)), max(1, whole_em(size, self.units_per_em) * 64), 72, 72
+                        )
                 except ft.FT_Exception as error:
                     raise UnsupportedOperation(
                         f"Cannot realize font {self.family!r} at {size} pixels: {error}"
@@ -657,6 +749,7 @@ class FontFace:
                     synthetic_italic=synthetic_italic,
                     scan_masks=self._scan_masks(size, width, quality, escapement, synthetic_bold, synthetic_italic),
                     blank=blank,
+                    outlines=outlines,
                     decorations=tuple(
                         (
                             rounded(position * size / self.units_per_em),

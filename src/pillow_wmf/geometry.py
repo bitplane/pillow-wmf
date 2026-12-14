@@ -9,6 +9,7 @@ from functools import cached_property
 from itertools import pairwise
 
 from .binary import ResourceLimitError
+from .limits import BITMAP_WORK_FACTOR, DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_PAINTED_PIXELS
 from .limits import DEFAULT_MAX_GEOMETRY_POINTS as DEFAULT_MAX_GEOMETRY_POINTS
 from .limits import MAX_CURVE_POINTS as MAX_CURVE_POINTS
 
@@ -17,13 +18,17 @@ _active_budget = ContextVar("geometry_budget", default=None)
 
 @dataclass
 class GeometryBudget:
-    """Cumulative generated geometry allowance owned by one raster context."""
+    """Cumulative allowances owned by one raster context: generated points, source pixels read and pixels painted."""
 
     remaining: int
+    bitmap_work: int = BITMAP_WORK_FACTOR * DEFAULT_MAX_BITMAP_PIXELS
+    painting: int = DEFAULT_MAX_PAINTED_PIXELS
 
     def __post_init__(self):
         if self.remaining < 0:
             raise ValueError("Geometry point limit must be nonnegative")
+        if self.painting < 0:
+            raise ValueError("Painted pixel limit must be nonnegative")
 
     @contextmanager
     def activate(self):
@@ -46,6 +51,42 @@ def charge_geometry_points(count=1):
         if count > budget.remaining:
             raise ResourceLimitError("Generated geometry point limit exceeded")
         budget.remaining -= count
+
+
+def charge_bitmap_work(units: int):
+    """Charge reading source pixels: one unit to decode a pixel, more to filter it.
+
+    A few bytes can declare or compress to millions of pixels, which a
+    file can then transfer again and again.
+    """
+    budget = _active_budget.get()
+    if budget is not None:
+        if units > budget.bitmap_work:
+            raise ResourceLimitError("Bitmap work limit exceeded")
+        budget.bitmap_work -= units
+
+
+def charge_painting(pixels: int):
+    """Charge a row of pixels before visiting each of them.
+
+    A short record can cover the whole surface, and a short header ask for
+    a very large one.
+    """
+    budget = _active_budget.get()
+    if budget is not None:
+        if pixels > budget.painting:
+            raise ResourceLimitError("Painted pixel limit exceeded")
+        budget.painting -= pixels
+
+
+@contextmanager
+def bounded_geometry():
+    """Charge the active allowance, or a default one for a caller that has none."""
+    if _active_budget.get() is not None:
+        yield
+    else:
+        with GeometryBudget(DEFAULT_MAX_GEOMETRY_POINTS).activate():
+            yield
 
 
 type Point = tuple[int, int]
@@ -247,7 +288,18 @@ def _flatten_large_cubic(control: Cubic) -> Polygon:
     return points
 
 
-def flatten_cubic(control: Cubic) -> Polygon:
+@dataclass(frozen=True)
+class CurveRules:
+    """What differs between GDI's and GDI+'s versions of one curve walk."""
+
+    initial_error: int = _INITIAL_CURVE_ERROR
+    small_span: int = _SMALL_CURVE_SPAN
+
+
+GDI_CURVES = CurveRules()
+
+
+def flatten_cubic(control: Cubic, rules: CurveRules = GDI_CURVES) -> Polygon:
     """Flatten using GDI's integer adaptive curve walk; see gdi-curves.md.
 
     Arithmetic shifts during step changes are observable. Exact recursive
@@ -255,12 +307,12 @@ def flatten_cubic(control: Cubic) -> Polygon:
     Each curve is limited to MAX_CURVE_POINTS generated vertices, including
     off-screen geometry; exceeding this allocation policy aborts rendering.
     """
-    if any(max(p[axis] for p in control) - min(p[axis] for p in control) >= _SMALL_CURVE_SPAN for axis in (0, 1)):
+    if any(max(p[axis] for p in control) - min(p[axis] for p in control) >= rules.small_span for axis in (0, 1)):
         return _flatten_large_cubic(control)
     x, y = (_CurveAxis.from_controls(*(point[axis] for point in control)) for axis in (0, 1))
     deferred_shift = 0
     steps = 1
-    while max(x.error, y.error) > (_INITIAL_CURVE_ERROR << deferred_shift):
+    while max(x.error, y.error) > (rules.initial_error << deferred_shift):
         deferred_shift += 2
         x.halve_initial(deferred_shift)
         y.halve_initial(deferred_shift)
@@ -273,7 +325,7 @@ def flatten_cubic(control: Cubic) -> Polygon:
         if len(points) >= MAX_CURVE_POINTS:
             raise ResourceLimitError("Curve point limit exceeded")
         charge_geometry_points()
-        steps = _advance_curve(x, y, steps, _CURVE_ERROR)
+        steps = _advance_curve(x, y, steps, rules.initial_error << (_CURVE_PRECISION - _INITIAL_CURVE_PRECISION))
         points.append((x.rounded_position, y.rounded_position))
     return points
 
@@ -330,6 +382,7 @@ def coverage_spans(polygons: tuple[Polygon, ...], left: int, top: int, right: in
             if pending == len(edges):
                 return
             continue
+        charge_painting(len(active))
         cutoffs = sorted((-((-(base + py * run)) // scale), direction) for _, _, base, run, scale, direction in active)
         winding = sum(direction for _, direction in cutoffs)
         start = None

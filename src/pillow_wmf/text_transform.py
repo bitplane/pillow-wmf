@@ -18,9 +18,9 @@ and each origin then rounds to a pixel, ``(p + 8) >> 4``.
 """
 
 from ctypes import byref
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from math import floor, sqrt
+from math import floor, isfinite, sqrt
 from threading import Lock
 
 import freetype as ft
@@ -28,13 +28,51 @@ import freetype as ft
 from .binary import ResourceLimitError
 from .embolden import embolden
 from .font import _FREETYPE, Glyph, _Face, _unpack_bitmap, whole_em
+from .font_scaler import OBLIQUE as SHEAR
+from .font_scaler import scaler
 from .gdi import UnsupportedOperation
+from .geometry import charge_painting, flatten_cubic
 from .numeric import efloat_sqrt, float32
 
 
 def _round_half_away(value) -> int:
     magnitude = int(abs(value) + Fraction(1, 2)) if isinstance(value, Fraction) else int(abs(value) + 0.5)
     return magnitude if value >= 0 else -magnitude
+
+
+def device_box(bounds, matrix) -> tuple[float, float]:
+    """The device width and height of a font's notional bounding box (left, bottom, right, top) through a matrix."""
+    left, bottom, right, top = bounds
+    a, b, c, d = (abs(float(value)) for value in matrix)
+    width, height = right - left, top - bottom
+    return width * a + height * b, width * c + height * d
+
+
+def fills_outlines(box, quality) -> bool:
+    """Whether GDI fills a font's glyphs as outlines instead of caching bitmaps of them.
+
+    It does once the font-wide box is more than 800 pixels tall or 1600
+    wide, or half that where the glyphs would be smoothed. Outlines are
+    never smoothed.
+    """
+    limit = 800 if quality == 3 else 400
+    return box[1] > limit or box[0] > 2 * limit
+
+
+def realizes(bounds, matrix) -> bool:
+    """Whether the font driver realizes a notional-to-device matrix; text in a font it refuses draws nothing.
+
+    Device pixels per notional unit are 16.16: each must lie below 32768,
+    and they must not all round away along either axis. The bitmap of the
+    font-wide box must also stay below 4 GB at one bit per pixel.
+    """
+    if any(not isfinite(value) or abs(value) >= 32768 for value in matrix):
+        return False
+    a, b, c, d = (abs(value) >= 2**-16 for value in matrix)
+    if not ((a or b) and (c or d) and (a or c) and (b or d)):
+        return False
+    width, height = device_box(bounds, matrix)
+    return width * height < 2**35
 
 
 @dataclass
@@ -69,8 +107,11 @@ class TransformedFont:
     # The notional (left, bottom, right, top) that bounds the font's bitmaps
     # off a plain scale.
     bounds: tuple | None = None
+    # Filled as outlines, at sizes GDI makes no glyph bitmaps for.
+    outlined: bool = False
     _frame: object = field(default=None, repr=False)
     _glyphs: dict = field(default_factory=dict, repr=False)
+    _reflections: dict = field(default_factory=dict, repr=False)
     _lock: Lock = field(default_factory=Lock, repr=False, compare=False)
     _face: object = field(default=None, repr=False)
 
@@ -80,12 +121,28 @@ class TransformedFont:
                 self._face = _Face.from_bytes(self.data, index=self.index)
         return self._face
 
+    def reflected(self, across: bool, down: bool) -> "TransformedFont":
+        """The font with its glyphs reflected in the device about their origins."""
+        key = across, down
+        with self._lock:
+            if key not in self._reflections:
+                a, b, c, d = self.matrix
+                matrix = (-a if across else a, -b if across else b, -c if down else c, -d if down else d)
+                self._reflections[key] = replace(
+                    self, matrix=matrix, _frame=None, _glyphs={}, _lock=Lock(), _reflections={}
+                )
+            return self._reflections[key]
+
     def glyph(self, index: int, max_pixels: int) -> Glyph:
         with self._lock:
             glyph = self._glyphs.get(index)
             if glyph is None:
-                glyph = self._glyphs[index] = self._render(index, max_pixels)
-        if glyph.size[0] * glyph.size[1] > max_pixels:
+                if self.blank:
+                    glyph = Glyph((0, 0), (0, 0), b"", 0, index, 1)
+                else:
+                    glyph = self._outline(index) if self.outlined else self._render(index, max_pixels)
+                self._glyphs[index] = glyph
+        if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         return glyph
 
@@ -103,8 +160,6 @@ class TransformedFont:
         return (a, b, c, d * whole / em) if whole else self.matrix
 
     def _render(self, index, max_pixels):
-        if self.blank:
-            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
         if self.quality == 3:
             return self._scan(index, max_pixels)
         face = self._ft_face()
@@ -144,6 +199,48 @@ class TransformedFont:
 
     def _scan(self, index, max_pixels):
         """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""
+        index, contours, closed = self._device_contours(index)
+        if not contours:
+            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
+        xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
+        if (max(xs) - min(xs)) * (max(ys) - min(ys)) > max_pixels << 12:
+            # The scan holds every pixel the glyph covers.
+            raise ResourceLimitError("Glyph pixel limit exceeded")
+        # The rasterizer's default scan control keeps dropout control to 32
+        # pixels per em and below.
+        wa, wb, wc, wd = self.matrix
+        pixels = scan_outline(contours, closed=closed, dropout=self._scaler().pixels_per_em <= 32)
+        if self._smeared():
+            strength = _strength(_ppem(wb, wd, self.units_per_em))
+            pixels = _spread(pixels, (_sign(wa), _sign(wc)), strength + 1)
+            pixels = _spread(pixels, (_sign(wb), _sign(wd)), strength)
+        if self.bounds is not None and (wb or wc):
+            pixels = self._cropped(pixels)
+        return self._mask(pixels, index, max_pixels)
+
+    def _smeared(self) -> bool:
+        """Whether the scaler emboldens the finished bitmap instead of the outline: along the device axes."""
+        a, b, c, d = self.matrix
+        return self.embolden and (not (b or c) or not (a or d))
+
+    def _outline(self, index):
+        """The glyph as 28.4 polygons, which only the pixels they show on cost anything to draw."""
+        index, contours, _ = self._device_contours(index, arcs=True)
+        polygons = tuple(polygon for polygon in map(_arc_polygon, contours) if polygon)
+        points = [point for polygon in polygons for point in polygon]
+        if not points:
+            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
+        xs, ys = [x for x, _ in points], [y for _, y in points]
+        left, top = min(xs) >> 4, min(ys) >> 4
+        size = ((max(xs) + 15) >> 4) - left, ((max(ys) + 15) >> 4) - top
+        return Glyph(size, (left, top), b"", 0, index, 1, outline=polygons)
+
+    def _device_contours(self, index, *, arcs=False):
+        """The glyph drawn, its contours in 26.6 device units, and whether they keep the font's orientation.
+
+        Arcs become eight lines each. With ``arcs`` they stay, in contours
+        of (point, on-curve) pairs.
+        """
         face = self._ft_face()
         if not 0 <= index < face.num_glyphs:
             index = 0
@@ -152,91 +249,36 @@ class TransformedFont:
         except ft.FT_Exception as error:
             raise UnsupportedOperation(f"Cannot realize glyph {index}: {error}") from error
         outline = face.glyph.outline
-        a, b, c, d = self._device_matrix()
-        if self.oblique:
-            b, d = b + OBLIQUE * a, d + OBLIQUE * c
-
-        ma, _, _, md = self.matrix
-        exact_x = Fraction(ma) > 0 > Fraction(md) and Fraction(ma) == -Fraction(md)
-
-        # The italic shear is added exactly to the driver's 16.16 world matrix.
-        world = self._device_matrix() if self.oblique else None
-
-        # A mirroring transform reverses the outline's orientation.
-        closed = Fraction(a) * Fraction(d) - Fraction(b) * Fraction(c) < 0
-        wa, wb, wc, wd = self._device_matrix()
-        # Along the device axes the scaler emboldens the finished bitmap instead of the outline.
-        smeared = self.embolden and (not (wb or wc) or not (wa or wd))
+        scale = self._scaler()
+        if scale is None or not outline.n_contours:
+            return index, [], True
+        raw = list(_raw_contours(outline, 64 if arcs else 8))
         if self.embolden:
-            # The scaler's first stage scales each axis by its matrix column's
-            # larger component (16.16 per unit), where it emboldens the
-            # points; the remaining 16.16 matrix (the world part rounded to
-            # 16.16, plus the exact italic shear) then maps them and the arcs
-            # are flattened in device space.
-            sx = _q16(max(abs(Fraction(a)), abs(Fraction(c))))
-            sy = _q16(max(abs(Fraction(b)), abs(Fraction(d))))
-            if exact_x and not wb and not wc:
-                sx = abs(Fraction(wa))  # as for the plain outline
-            # The driver asks for 20 per mille on both axes: the horizontal
-            # strength keeps a minimum pixel, the vertical one does not.
-            # The strength follows the unsheared y column's length in pixels.
-            strength = (EMBOLDEN_PER_MILLE * _ppem(wb, wd, self.units_per_em) - 10) // 1000
-            # Once the vertical scale asks for a vertical strength, the outline
-            # is realized that many pixels per em smaller: along x by the
-            # world's vertical scale, along y by the vertical scale with the
-            # italic shear (the cross terms keep their full size).
-
-            def reduced(scale, vertical):
-                em = _ppem(0, vertical, self.units_per_em)
-                pixels = (EMBOLDEN_PER_MILLE * em - 10) // 1000
-                return scale * Fraction(em - pixels, em) if pixels > 0 else scale
-
-            rx = reduced(sx, wd)
-            ry = reduced(sy, Fraction(wd) + (OBLIQUE * Fraction(wc) if self.oblique else 0))
-            stage = [
-                [(_round_half_away(64 * rx * u), _round_half_away(64 * ry * v), on) for (u, v), on in contour]
-                for contour in _raw_contours(outline)
-            ]
-            moved = stage if smeared else embolden(stage, strength + 1, max(0, strength), grid_fitted=True)
-            ma, mb, mc, md = (_q16(value) for value in (wa, wb, wc, wd))
-            if self.oblique:
-                mb, md = mb + OBLIQUE * ma, md + OBLIQUE * mc
-            qa, qb, qc, qd = (
-                _round_half_away(Fraction(m) / scale * 65536) for m, scale in ((ma, sx), (mb, ry), (mc, rx), (md, sy))
-            )
-            flat = (
-                _flatten(
-                    [
-                        (
-                            (
-                                ((x * qa + 0x8000) >> 16) + ((y * qb + 0x8000) >> 16),
-                                ((x * qc + 0x8000) >> 16) + ((y * qd + 0x8000) >> 16),
-                            ),
-                            on,
-                        )
-                        for x, y, on in contour
-                    ],
-                    half=lambda value: Fraction(value, 2),
-                )
-                for contour in moved
-            )
-            contours = [contour for contour in flat if contour is not None]
+            # The points are emboldened between the two steps of their scaling.
+            # The strength is 20 per mille of the em on both axes: the
+            # horizontal one keeps a minimum pixel, the vertical one does not.
+            _, b, _, d = self.matrix
+            strength = _strength(_ppem(b, d, self.units_per_em))
+            stage = [[(*scale.scale(*point), on) for point, on in contour] for contour in raw]
+            if arcs and outline.flags & ft.FT_OUTLINE_REVERSE_FILL:
+                # PostScript outlines run the other way round, and would thin.
+                stage = [contour[::-1] for contour in stage]
+            # A glyph filled as an outline has no bitmap to embolden.
+            if arcs or not self._smeared():
+                stage = embolden(stage, strength + 1, max(0, strength), grid_fitted=True)
+            mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
         else:
-            contours = []
-            device = None
-            for contour in _contours(outline):
-                if device is None:
-                    device = _device_mapper(a, b, c, d, exact_x=exact_x, world=world)
-                contours.append([device(u, v) for u, v in contour])
-        # The rasterizer's default scan control keeps dropout control to 32
-        # pixels per em and below.
-        pixels = scan_outline(contours, closed=closed, dropout=_ppem(wb, wd, self.units_per_em) <= 32)
-        if smeared:
-            pixels = _spread(pixels, (_sign(wa), _sign(wc)), strength + 1)
-            pixels = _spread(pixels, (_sign(wb), _sign(wd)), strength)
-        if self.bounds is not None and (wb or wc):
-            pixels = self._cropped(pixels)
-        return self._mask(pixels, index, max_pixels)
+            mapped = [[(scale(*point), on) for point, on in contour] for contour in raw]
+        # A mirroring transform reverses the outline's orientation.
+        a, b, c, d = (Fraction(value) for value in self.matrix)
+        closed = a * d - b * c < 0
+        if arcs:
+            return index, mapped, closed
+        flat = (_flatten(contour, half=lambda value: Fraction(value, 2)) for contour in mapped)
+        return index, [contour for contour in flat if contour is not None], closed
+
+    def _scaler(self):
+        return scaler(self.matrix, self.units_per_em, oblique=self.oblique, embolden=self.embolden)
 
     def _cropped(self, pixels):
         """The pixels within the font-wide bitmap, which leaves no room for simulated bold.
@@ -427,6 +469,11 @@ class TransformedFont:
         return _round_half_away(float32(left * length)), _round_half_away(float32(right * length))
 
 
+def _strength(em) -> int:
+    """The whole pixels an em emboldens by vertically; it does by one more horizontally."""
+    return (EMBOLDEN_PER_MILLE * em - 10) // 1000
+
+
 def _sign(value) -> int:
     return (value > 0) - (value < 0)
 
@@ -453,7 +500,7 @@ def _y_scale(d) -> int:
 
 
 # The driver's simulated italic shears x by this much of y (0x5700 in 16.16).
-OBLIQUE = Fraction(0x5700, 0x10000)
+OBLIQUE = Fraction(SHEAR, 0x10000)
 # The horizontal emboldening strength, per mille of the em: a whole pixel
 # up to 50 pixels per em.
 EMBOLDEN_PER_MILLE = 20
@@ -704,44 +751,6 @@ def escapement_extents(font, indices, baseline, spacing):
     return extents, max(ends) - min(starts)
 
 
-def _q16(value) -> Fraction:
-    return Fraction(_round_half_away(Fraction(value) * 65536), 65536)
-
-
-def _device_mapper(a, b, c, d, *, exact_x=False, world=None):
-    """Prepare the scaler's mapping from notional points to 26.6 device coordinates.
-
-    A rotating or shearing matrix is applied in two stages: each axis first
-    scales by the larger component of its matrix column, held in 16.16 per
-    notional unit, and rounds; the remaining matrix (the driver's 16.16
-    matrix divided by those scales, rounded to 16.16) then maps the scaled
-    point with each product rounded; ``world``, given for italic, is that
-    matrix before the exact italic shear joins it. A scale-only matrix holds its x scale in
-    16.16, except an unmirrored uniform one (``exact_x``), whose products
-    round from the exact scale.
-    """
-    if b or c:
-        sx = _q16(max(abs(Fraction(a)), abs(Fraction(c))))
-        sy = _q16(max(abs(Fraction(b)), abs(Fraction(d))))
-        ma, mb, mc, md = (_q16(m) for m in (world if world is not None else (a, b, c, d)))
-        if world is not None:
-            mb, md = mb + OBLIQUE * ma, md + OBLIQUE * mc
-        qa, qb, qc, qd = (_round_half_away(m / scale * 65536) for m, scale in ((ma, sx), (mb, sy), (mc, sx), (md, sy)))
-        scale_x, scale_y = 64 * sx, 64 * sy
-
-        def transform(u, v):
-            x, y = _round_half_away(scale_x * u), _round_half_away(scale_y * v)
-            return (
-                ((x * qa + 0x8000) >> 16) + ((y * qb + 0x8000) >> 16),
-                ((x * qc + 0x8000) >> 16) + ((y * qd + 0x8000) >> 16),
-            )
-
-        return transform
-    scale_x = 64 * (a if exact_x else _q16(a))
-    scale_y = 64 * d
-    return lambda u, v: (_round_half_away(scale_x * u), _round_half_away(scale_y * v))
-
-
 def _column(font, column):
     a, b, c, d = font._device_matrix()
     return (float32(a) * 16, float32(c) * 16) if column == 0 else (float32(b) * 16, float32(d) * 16)
@@ -867,10 +876,10 @@ def baseline_vector(matrix, world_baseline):
     return ux, uy, scale
 
 
-def _raw_contours(outline):
+def _raw_contours(outline, pieces=8):
     """Contours of notional (point, on-curve) pairs as the font stores them.
 
-    CFF outlines' cubic arcs become eight on-curve lines each, so that every
+    CFF outlines' cubic arcs become ``pieces`` on-curve lines each, so that every
     later stage sees TrueType's quadratic contours.
     """
     points, tags, ends = outline.points, outline.tags, outline.contours
@@ -879,13 +888,13 @@ def _raw_contours(outline):
         raw = [(points[i], tags[i] & 3) for i in range(start, end + 1)]
         start = end + 1
         if any(tag == 2 for _, tag in raw):
-            raw = _cubic_lines(raw)
+            raw = _cubic_lines(raw, pieces)
         if raw:
             yield [(point, tag & 1) for point, tag in raw]
 
 
-def _cubic_lines(raw):
-    """A contour of (point, tag) with each cubic arc (tag 2 controls) replaced by eight lines."""
+def _cubic_lines(raw, pieces=8):
+    """A contour of (point, tag) with each cubic arc (tag 2 controls) replaced by ``pieces`` lines."""
     first = next((i for i, (_, tag) in enumerate(raw) if tag == 1), None)
     if first is None:
         return []
@@ -896,8 +905,8 @@ def _cubic_lines(raw):
         point, tag = raw[i % len(raw)]
         if tag == 2:
             p0, p1, p2, p3 = contour[-1][0], point, raw[(i + 1) % len(raw)][0], raw[(i + 2) % len(raw)][0]
-            for step in range(1, 9):
-                t = Fraction(step, 8)
+            for step in range(1, pieces + 1):
+                t = Fraction(step, pieces)
                 s = 1 - t
                 contour.append(
                     (
@@ -915,9 +924,8 @@ def _cubic_lines(raw):
     return contour
 
 
-def _flatten(raw, half=lambda value: value / 2):
-    """A contour of (point, on-curve) pairs with quadratic arcs approximated by eight lines each."""
-    # Begin at an on-curve point, inserting implied midpoints between offs.
+def _from_on_curve(raw, half):
+    """A contour of (point, on-curve) pairs from an on-curve point, with the midpoints implied between offs."""
     expanded = []
     for i, (point, on) in enumerate(raw):
         previous, previous_on = raw[i - 1]
@@ -925,9 +933,14 @@ def _flatten(raw, half=lambda value: value / 2):
             expanded.append(((half(point[0] + previous[0]), half(point[1] + previous[1])), 1))
         expanded.append((point, on))
     first = next((i for i, (_, on) in enumerate(expanded) if on), None)
-    if first is None:
+    return None if first is None else expanded[first:] + expanded[:first]
+
+
+def _flatten(raw, half=lambda value: value / 2):
+    """A contour of (point, on-curve) pairs with quadratic arcs approximated by eight lines each."""
+    expanded = _from_on_curve(raw, half)
+    if expanded is None:
         return None
-    expanded = expanded[first:] + expanded[:first]
     contour = []
     for i, (point, on) in enumerate(expanded):
         if on:
@@ -940,12 +953,23 @@ def _flatten(raw, half=lambda value: value / 2):
     return contour
 
 
-def _contours(outline):
-    """Contours of notional points, with quadratic arcs approximated by eight lines each."""
-    for raw in _raw_contours(outline):
-        contour = _flatten(raw)
-        if contour is not None:
-            yield contour
+def _arc_polygon(raw):
+    """A 26.6 contour of (point, on-curve) pairs as a 28.4 polygon, its arcs flattened as a path's curves are.
+
+    The driver drops the two lowest bits of each coordinate, y pointing up,
+    and turns arcs into cubic curves in integers that truncate toward zero.
+    """
+    points = [((x >> 2, -(-y >> 2)), on) for (x, y), on in raw]
+    expanded = _from_on_curve(points, lambda value: int((value + 1) / 2))
+    polygon = []
+    for i, (point, on) in enumerate(expanded or ()):
+        if on:
+            polygon.append(point)
+            continue
+        ends = expanded[i - 1][0], expanded[(i + 1) % len(expanded)][0]
+        controls = (tuple(int((2 * point[k] + end[k] + 2) / 3) for k in (0, 1)) for end in ends)
+        polygon += flatten_cubic((ends[0], *controls, ends[1]))[:-1]
+    return polygon
 
 
 def _crossings(segments, value, axis):
@@ -994,6 +1018,7 @@ def scan_outline(contours, *, closed, dropout=True):
     ys = [p[1] for p, _ in segments]
     columns = range(min(xs) // 64 - 1, max(xs) // 64 + 2)
     rows = range(min(ys) // 64 - 1, max(ys) // 64 + 2)
+    charge_painting(len(rows) * len(segments) // 4)
     covered = set()
     # Exact edge centres are owned according to orientation, even on an edge
     # inside another contour. Record them independently of the winding spans.
