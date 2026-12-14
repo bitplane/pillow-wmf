@@ -24,7 +24,7 @@ def destination(record: DrawImage | DrawImagePoints):
     return record.points.coordinates if isinstance(record, DrawImagePoints) else record.rect
 
 
-class _Target:
+class Target:
     """The bitmap of a ``Graphics`` under one mode and quality."""
 
     def __init__(self, graphics: Graphics, compositing: Compositing):
@@ -76,7 +76,7 @@ class ImagePainter:
                 image = self.pixels(bitmap)
                 if image is not None:
                     draw_image(
-                        _Target(self._graphics, compositing),
+                        Target(self._graphics, compositing),
                         image,
                         record.source,
                         destination(record),

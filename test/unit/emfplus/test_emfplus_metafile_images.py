@@ -1,5 +1,6 @@
 """Metafiles as images of a file: each kind, its placement, and the limits on nesting."""
 
+import struct
 from dataclasses import replace
 
 import pytest
@@ -7,11 +8,15 @@ import pytest
 from pillow_wmf import PlaceableHeader, Recorder, emf, wmf
 from pillow_wmf.binary import Limits, ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
+from pillow_wmf.emf import variable
 from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, metafile_images, play, play_wmf
 from pillow_wmf.emfplus.brushes import TextureBrush
 from pillow_wmf.emfplus.constants import BitmapType, MetafileType, PixelFormat, PixelOffsetMode, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillEllipse, FillRects
+from pillow_wmf.emfplus.image_geometry import Rect
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
+from pillow_wmf.emfplus.metafile_bitmap import MetafileBitmap, world_pixel
+from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.emfplus.validation import NO_OBJECT
 from pillow_wmf.mapping import ReferenceDevice
 
@@ -224,19 +229,121 @@ def test_state_stays_in_its_own_file():
     assert not omissions and box(image, RED) == (4, 4, 8, 8)
 
 
+def placeable(*rect):
+    dc = Recorder()
+    dc.select_object(dc.create_brush(0, 0xFF0000, 0))
+    dc.select_object(dc.create_pen(5, 0, 0))
+    dc.rectangle(*rect)
+    return MetafileImage.from_placeable(dc.to_bytes(placeable=PlaceableHeader(0, 0, 16, 16)))
+
+
+MIRRORED = (24.0, 8.0), (8.0, 8.0), (24.0, 24.0)
+EXCHANGED = (8.0, 8.0), (8.0, 24.0), (24.0, 8.0)
+QUARTER = (24.0, 8.0), (24.0, 24.0), (8.0, 8.0)
+HALF_TURN = (24.0, 24.0), (8.0, 24.0), (24.0, 8.0)
+
+
 @pytest.mark.parametrize(
-    "points",
-    [
-        ((20.0, 4.0), (4.0, 4.0), (20.0, 20.0)),
-        ((4.0, 4.0), (20.0, 8.0), (2.0, 20.0)),
-        ((20.0, 4.0), (20.0, 20.0), (4.0, 4.0)),
-    ],
+    ("points", "quarter"),
+    [(MIRRORED, (16, 8)), (EXCHANGED, (8, 8)), (QUARTER, (16, 8)), (HALF_TURN, (16, 16))],
+    ids=("mirrored", "exchanged", "quarter", "half"),
 )
-def test_turned_and_mirrored_metafiles_are_omissions(points):
-    image, omissions = drawn(holding(image_of(plain()), points))
-    assert "turned or mirrored" in omissions[0].reason and box(image, BLUE) is None
-    upright, omissions = drawn(holding(image_of(plain()), ((4.0, 4.0), (20.0, 4.0), (4.0, 20.0))))
-    assert not omissions and box(upright, BLUE)
+@pytest.mark.parametrize(
+    "image",
+    [
+        image_of(plain(*square(0, 0, 8, 8))),
+        image_of(plus(get_dc=square(0, 0, 8, 8))),
+        image_of(plus(fill(0.0, 0.0, 8.0, 8.0, color=0xFF0000FF))),
+        placeable(0, 0, 8, 8),
+    ],
+    ids=("emf", "get-dc", "plus", "wmf"),
+)
+def test_turned_and_mirrored_metafiles(image, points, quarter):
+    """The first quarter of the metafile goes where the points say, give or take the pixel that GDI+ takes off."""
+    picture, omissions = drawn(holding(image, points))
+    assert not omissions
+    left, top, right, bottom = box(picture, BLUE)
+    x, y = quarter
+    assert all(abs(edge - wanted) <= 2 for edge, wanted in zip((left, top), quarter, strict=True))
+    assert abs(right - x - 8) <= 2 and abs(bottom - y - 8) <= 2
+
+
+def ways(image, points, **options):
+    """Whether the GDI records play on a bitmap of their own, whose edges are smooth when it is drawn."""
+    colors = set(drawn(holding(image, points, **options))[0].get_flattened_data())
+    return bool(colors - {WHITE, BLUE})
+
+
+def test_the_way_depends_on_the_kind_and_the_transform():
+    emf_image, wmf_image = image_of(plain(*square(3, 3, 12, 9))), placeable(3, 3, 12, 9)
+    skewed = (4.3, 4.0), (24.0, 9.0), (2.0, 22.0)
+    skewed_mirror = (24.0, 4.0), (4.3, 9.0), (26.0, 22.0)
+    upright_mirror = (24.4, 8.3), (8.0, 8.3), (24.4, 24.0)
+    assert not ways(emf_image, skewed) and not ways(emf_image, skewed_mirror)
+    assert ways(emf_image, upright_mirror) and ways(wmf_image, upright_mirror)
+    assert ways(wmf_image, skewed)
+
+
+@pytest.mark.parametrize("points", [((6.0, 4.0), (26.0, 10.0), (2.0, 24.0)), MIRRORED])
+def test_a_part_that_is_turned_ends_at_its_edges(points):
+    everything = image_of(plain(*square(-50, -50, 80, 80)))
+    picture, omissions = drawn(holding(everything, points, (4.0, 4.0, 8.0, 8.0)))
+    last = tuple(second + third - first for first, second, third in zip(*points, strict=True))
+    xs, ys = zip(*points, last, strict=True)
+    left, top, right, bottom = box(picture, BLUE)
+    assert not omissions
+    assert left >= min(xs) - 2 and top >= min(ys) - 2 and right <= max(xs) + 2 and bottom <= max(ys) + 2
+    assert (right - left) * (bottom - top) >= 0.7 * (max(xs) - min(xs)) * (max(ys) - min(ys))
+
+
+def test_pixels_that_gdi_leaves_alone_are_transparent_unless_the_bitmap_is_copied():
+    image = image_of(plain(*square(4, 4, 12, 12)))
+    before = (fill(0.0, 0.0, 32.0, 32.0),)
+    over, _ = drawn(holding(image, MIRRORED, before=before))
+    assert over.getpixel((9, 9)) == RED and over.getpixel((16, 16)) == BLUE
+    writer, graphics = Writer(), Graphics(SIZE, SIZE)
+    writer.define(0, image)
+    writer.add(*before, fixed.SetCompositingMode(mode=1))
+    writer.add(DrawImagePoints(NO_OBJECT, UnitType.PIXEL, (0, 0, 16, 16), Points.floats(MIRRORED), image=0))
+    assert not play(writer.metafile(**frame(SIZE), device=DEVICE), graphics)
+    assert graphics.alpha.getpixel((9, 9)) == 0 and graphics.alpha.getpixel((16, 16)) == 255
+    assert graphics.alpha.getpixel((2, 2)) == 255
+
+
+def test_an_emf_plus_file_draws_the_bitmap_in_its_own_state():
+    """The clip of its EMF+ records cuts the bitmap, but not GDI records that play under a transform."""
+    clipped = Writer()
+    clipped.add(fixed.SetClipRect((0.0, 0.0, 4.0, 16.0), combine=0))
+    clipped.get_dc(*square(0, 0, 16, 16))
+    image = image_of(clipped.metafile(**frame(16), device=DEVICE))
+    mirrored, turned = (box(drawn(holding(image, points))[0], BLUE) for points in (MIRRORED, QUARTER))
+    assert mirrored[2] - mirrored[0] <= 5 and turned[2] - turned[0] >= 14
+
+
+def test_the_size_of_the_bitmap():
+    identity = Matrix()
+
+    def size(width, height, matrix=identity):
+        bitmap = MetafileBitmap.of(Rect(3.0, 5.0, width, height), matrix)
+        return None if bitmap is None else bitmap.size
+
+    assert size(40.4, 7.5) == (40, 8) and size(0.4, 9.0) is None
+    assert size(30.0, 10.0, Matrix(0.0, 2.0, -1.0, 0.0)) == (60, 10)
+    # One side of at most 1024 pixels, and then the other one in proportion down to 512.
+    assert size(2048.0, 1500.0) == (1024, 750) and size(1500.0, 2048.0) == (750, 1024)
+    assert size(4096.0, 600.0) == (1024, 512) and size(4096.0, 300.0) == (1024, 300)
+
+
+def test_the_pixel_of_a_turned_transform():
+    assert world_pixel(Matrix()) == (1.0, 1.0) and world_pixel(Matrix(2.0, 0.0, 0.0, -4.0)) == (0.5, 0.25)
+    assert world_pixel(Matrix(1.0, 1.0, -1.0, 1.0)) == (1.0, 0.0)
+
+
+def test_the_region_of_a_record_turns_with_the_metafile():
+    region = struct.pack("<8I4i", 32, 1, 1, 16, 0, 0, 8, 16, 0, 0, 8, 16)
+    records = variable.ExtSelectClipRgn(5, region), *square(0, 0, 16, 16)
+    left, top, right, bottom = box(drawn(holding(image_of(plain(*records)), QUARTER))[0], BLUE)
+    assert right - left >= 14 and 6 <= bottom - top <= 9 and top <= 10
 
 
 def test_a_metafile_is_drawn_whole_or_not_at_all():

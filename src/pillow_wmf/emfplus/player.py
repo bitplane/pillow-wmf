@@ -9,7 +9,7 @@ cannot be drawn exactly is an omission, as in ``emf.player``.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import astuple, dataclass, replace
 from functools import partial
 
 from ..binary import FormatError, Limits, ResourceLimitError
@@ -35,7 +35,7 @@ from .image_effects import WaitingEffect
 from .image_records import IMAGES, ImagePainter
 from .images import Image, MetafileImage
 from .inks import Ink
-from .metafile_images import Nesting, Placement, confine, play_metafile_image
+from .metafile_images import Nesting, Placement, play_metafile_image
 from .objects import Font, ImageAttributes, StringFormat
 from .paths import Path
 from .pens import Pen
@@ -89,13 +89,14 @@ class Player:
         limits: Limits | None,
         rect: Rect | None = None,
         placement: Placement | None = None,
-        interpolation: int = InterpolationMode.BILINEAR,
+        outer: State | None = None,
         nesting: Nesting | None = None,
     ):
-        """``placement`` takes the place of ``rect`` for a metafile in another file, with that file's ``interpolation``.
+        """``placement`` takes the place of ``rect`` for a metafile in another file, whose state is ``outer``.
 
         The rectangle for GDI and the clip can differ then.
         """
+        outer = outer if outer is not None else State()
         self.limits = limits if limits is not None else Limits()
         self.metafile = metafile
         self.graphics = graphics
@@ -108,39 +109,42 @@ class Player:
                 coordinates = Coordinates(container=emf_plus_transform(metafile.header, rect))
             placement = Placement.whole(graphics, rect, coordinates)
         self.clip = placement.clip.area  # Of the GDI records. The state has that of EMF+.
-        self.context = graphics.gdi_context()
+        self.bitmap = placement.bitmap
+        self.context = placement.context(graphics)
+        world = placement.world
         self.gdi = GdiRecords(
             metafile,
             self.context,
             strict=strict,
             limits=self.limits,
             rect=gdi_rectangle(placement.rect),
-            interpolation=interpolation,
+            parent=astuple(world) if world is not None else None,
+            interpolation=outer.interpolation,
         )
         self.omissions = self.gdi.omissions
         self.objects = ObjectTable(self.limits)
         self.images = ImagePainter(graphics)
         self.effect = WaitingEffect()
-        self.state = State()
+        self.state = replace(outer, clip=placement.clip)
         if self.header is not None:
             coordinates = replace(placement.coordinates, device=Device.of(self.header))
             self.state = State(coordinates, clip=placement.clip.contain())
         self.saved: SavedStates[State] = SavedStates(self.limits)
         # Whether GDI records play, and whether one has since the last copy.
         self.lent = self.header is None
-        self.drawn = False
+        # A bitmap is drawn even if it stays empty, unless EMF+ records choose when.
+        self.drawn = self.lent and self.bitmap is not None
         # GDI+ ignores all records after the start of a choice of formats, also those that would choose one.
         self.choosing = False
 
     def run(self) -> tuple[Omission, ...]:
         if self.clip.empty:
             return ()
-        confine(self.context, self.clip)
         if self.gdi.begin():
             records = enumerate(self.metafile.records)
             if all(self.play_record(index, record) for index, record in records):
                 self.gdi.stopped()
-            self.release_dc()
+        self.release_dc()
         return self.omissions.result()
 
     def play_record(self, index: int, record) -> bool:
@@ -165,7 +169,10 @@ class Player:
     def release_dc(self) -> None:
         """Copy what GDI has drawn to the picture."""
         if self.drawn:
-            self.graphics.composite(self.context)
+            if self.bitmap is not None:
+                self.bitmap.draw(self.graphics, self.context, self.state)
+            else:
+                self.graphics.composite(self.context)
             self.drawn = False
 
     # EMF+ records
@@ -299,7 +306,7 @@ class Player:
         if clip.empty:
             return None
         if isinstance(image, MetafileImage):
-            return self.draw_metafile(record, image, self.state.clip)
+            return self.draw_metafile(record, image)
         return self.images.draw(
             record,
             image,
@@ -312,7 +319,7 @@ class Player:
             effect=effect,
         )
 
-    def draw_metafile(self, record: Record, image: MetafileImage, clip: Clipping) -> str | None:
+    def draw_metafile(self, record: Record, image: MetafileImage) -> str | None:
         """Play a metafile where an image would go. If anything is missing from it, nothing is drawn."""
         self.graphics.charge_context()
         before = self.graphics.snapshot()
@@ -323,9 +330,7 @@ class Player:
                 self.graphics,
                 limits=self.limits,
                 nesting=self.nesting,
-                coordinates=self.state.coordinates,
-                clip=clip,
-                interpolation=self.state.interpolation,
+                state=self.state,
             )
         except ResourceLimitError:
             raise

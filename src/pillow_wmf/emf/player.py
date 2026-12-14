@@ -16,6 +16,7 @@ from collections.abc import Callable
 from ..binary import FormatError, Limits, ResourceLimitError
 from ..bitmap import read_dib
 from ..bitmap16 import encode_bitmap16
+from ..clip import region_outlines
 from ..constants import (
     ALTERNATE,
     BLACKONWHITE,
@@ -23,12 +24,15 @@ from ..constants import (
     ETO_GLYPH_INDEX,
     ETO_OPAQUE,
     GM_ADVANCED,
+    MM_TEXT,
     OPAQUE,
     R2_COPYPEN,
 )
 from ..dib_rle import truncate_rle
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
-from ..mapping import CONVERSION_LIMIT
+from ..geometry import coverage_spans
+from ..limits import CLIP_MARGIN
+from ..mapping import CONVERSION_LIMIT, Mapping
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import (
@@ -828,6 +832,24 @@ def fitted_rectangles(rectangles, fit):
     return tuple(result)
 
 
+def turned_rectangles(rectangles, fit, size):
+    """Region rectangles under a fit that turns or shears: their transformed outline, filled like a polygon.
+
+    The result ends ``CLIP_MARGIN`` pixels beyond a surface of ``size``, or beyond the origin if there is none.
+    """
+    mapping = Mapping(mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=GM_ADVANCED, world=fit)
+    contours = tuple([mapping.fixed_point(*point) for point in loop] for loop in region_outlines(rectangles))
+    if not contours:
+        return ()
+    edges = []
+    for axis in range(2):
+        values = [point[axis] for contour in contours for point in contour]
+        edges.append((max(min(values) // 16, -CLIP_MARGIN), min(max(values) // 16 + 1, size[axis] + CLIP_MARGIN)))
+    (left, right), (top, bottom) = edges
+    spans = coverage_spans(contours, left, top, right, bottom, fill_mode=ALTERNATE)
+    return tuple((start, y, end, y + 1) for y, start, end in spans)
+
+
 def record_name(kind: int) -> str:
     try:
         return RecordType(kind).name
@@ -1139,9 +1161,14 @@ class Playback:
                     self.invoke(index, kind, "ext_select_clip_region", {"region": None, "mode": RGN_COPY})
                 return True  # Native playback rejects other modes without a region.
             try:
-                geometry = RegionGeometry(
-                    fitted_rectangles(region_rectangles(record.region, transformed=True), self.transform.fit)
-                )
+                rectangles, fit = region_rectangles(record.region, transformed=True), self.transform.fit
+                if fit[1] or fit[2]:
+                    surface = getattr(self.backend, "surface", None)
+                    size = (surface.width, surface.height) if surface is not None else (0, 0)
+                    rectangles = turned_rectangles(rectangles, fit, size)
+                else:
+                    rectangles = fitted_rectangles(rectangles, fit)
+                geometry = RegionGeometry(rectangles)
             except FormatError:
                 return True  # GDI cannot create the region.
             # ExtSelectClipRgn copies the region, so a temporary one suffices.

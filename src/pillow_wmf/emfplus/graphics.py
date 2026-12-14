@@ -82,9 +82,12 @@ class Graphics:
         """The live canvas."""
         return self.surface.image
 
-    def gdi_context(self) -> RasterContext:
-        """A device context for GDI records, on a bitmap of its own in the colour ``UNTOUCHED``."""
-        size = self.surface.width, self.surface.height
+    def gdi_context(self, size: tuple[int, int] | None = None) -> RasterContext:
+        """A device context for GDI records, on a bitmap of its own in the colour ``UNTOUCHED``.
+
+        ``size`` is that of the picture, unless another is given.
+        """
+        size = size or (self.surface.width, self.surface.height)
         context = RasterContext(
             *size,
             background=UNTOUCHED,
@@ -96,10 +99,11 @@ class Graphics:
         self._gdi_geometry = context.geometry
         return context
 
-    def charge_context(self) -> None:
+    def charge_context(self, size: tuple[int, int] | None = None) -> None:
         """Charge for a further ``gdi_context``, for a metafile within the picture."""
+        width, height = size or (self.width, self.height)
         with self.geometry.activate():
-            charge_painting(self.width * self.height // CONTEXT_PIXELS)
+            charge_painting(width * height // CONTEXT_PIXELS)
 
     def snapshot(self) -> tuple[Image.Image, Image.Image | None]:
         """The pixels, for ``restore``."""
@@ -115,14 +119,27 @@ class Graphics:
         GDI never sees the picture itself, so whatever combines with the
         destination, such as a raster operation, combines with ``UNTOUCHED``.
         """
-        drawn = context.image
-        empty = Image.new(drawn.mode, drawn.size, UNTOUCHED)
-        red, green, blue = ImageChops.difference(drawn, empty).split()
-        mask = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda value: 255 if value else 0)
+        drawn, mask = context.image, self._touched(context)
         self.image.paste(drawn, mask=mask)
         if self.alpha is not None:
             self.alpha.paste(OPAQUE, mask=mask)
-        drawn.paste(empty)
+        drawn.paste(UNTOUCHED, (0, 0, *drawn.size))
+
+    @staticmethod
+    def _touched(context: RasterContext) -> Image.Image:
+        """The pixels that GDI has drawn, as a mask."""
+        drawn = context.image
+        empty = Image.new(drawn.mode, drawn.size, UNTOUCHED)
+        red, green, blue = ImageChops.difference(drawn, empty).split()
+        return ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda value: 255 if value else 0)
+
+    def taken(self, context: RasterContext) -> bytes:
+        """What GDI has drawn, as BGRA pixels that are opaque or nothing, and cleared from the context's bitmap."""
+        drawn, mask = context.image, self._touched(context)
+        pixels = Image.new("RGBA", drawn.size)
+        pixels.paste(drawn.convert("RGBA"), mask=mask)
+        drawn.paste(UNTOUCHED, (0, 0, *drawn.size))
+        return pixels.tobytes("raw", "BGRA")
 
     def paint(
         self,

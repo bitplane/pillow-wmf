@@ -182,7 +182,7 @@ class GdiRecords(Playback):
     def __init__(self, *args, interpolation: int = InterpolationMode.BILINEAR, **options):
         super().__init__(*args, **options)
         self.interpolation = interpolation
-        self.rect = options["rect"]
+        self.rect, self.parent = options["rect"], options.get("parent")
         self.true_type_stock: dict[int, object] = {}
         # GDI+ looks colours up in the selected palette, but never selects it
         # into the DC. Each slot's entries are shared, as palettes are.
@@ -192,11 +192,15 @@ class GdiRecords(Playback):
         self.background, self.foreground = 0xFFFFFF, 0  # As recorded, whatever RestoreDC does.
 
     def begin(self) -> bool:
-        if not self.transform.fit[0] or not self.transform.fit[3]:
+        m11, m12, m21, m22 = self.transform.fit[:4]
+        if m11 * m22 == m12 * m21:
             return False  # GDI cannot set the transform for a picture one pixel wide, which GDI+ makes empty.
         if not super().begin():
             return False
-        self.invoke(-1, RecordType.HEADER, "set_brush_origin", {"x": self.rect[0], "y": self.rect[1]})
+        x, y = self.rect[:2]
+        if self.parent is not None:
+            x, y = self._mapped(self.parent).device_point(x, y)
+        self.invoke(-1, RecordType.HEADER, "set_brush_origin", {"x": x, "y": y})
         self._select(-1, RecordType.HEADER, self._stock_font(-1, RecordType.HEADER, SYSTEM_FONT))
         return True
 
@@ -305,15 +309,15 @@ class GdiRecords(Playback):
         if 0 < record.object_index < len(self.slots):
             self.slots[record.object_index] = self.invoke(index, record.kind, name, arguments)[1]
 
+    @staticmethod
+    def _mapped(world) -> Mapping:
+        return Mapping(
+            mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=GM_ADVANCED, world=world
+        )
+
     @property
     def _mapping(self) -> Mapping:
-        return Mapping(
-            mode=MM_TEXT,
-            window_extent=(1, 1),
-            viewport_extent=(1, 1),
-            graphics_mode=GM_ADVANCED,
-            world=self.transform.device,
-        )
+        return self._mapped(self.transform.device)
 
     def cosmetic(self, width: int) -> bool:
         """Whether a pen is at most one pixel wide, measured over 128 pixels of a row."""

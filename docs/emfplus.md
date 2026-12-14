@@ -47,7 +47,7 @@ Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
 [brush](#brushes) or a pen of it. These are omissions with a reason instead:
 
 - an image or a texture from a file of a kind that is [not supported](#images);
-- a turned or mirrored metafile, and two rare cases of [effects](#effects);
+- two rare cases of [effects](#effects);
 - a [custom line cap](#line-caps) with a stroked path on a pen without a width;
 - text with any brush but a solid one, or with a font that the collection cannot
   supply or replace;
@@ -206,13 +206,14 @@ error, as in GDI+.
 | `image_effects` | `WaitingEffect`, the [effect](#effects) that a record sets for a later one |
 | `image_records` | `ImagePainter`, which draws [image](#images) records with `Graphics.blend` |
 | `metafile_images` | Where a metafile in an image record plays, and the limits on nesting |
+| `metafile_bitmap` | `MetafileBitmap`, which some of these play on |
 | `dib_scaling` | The bitmaps of GDI records that GDI+ scales |
 | `driver_strings`, `glyphs` | The pixels of [text](#text), which `Graphics.paint_text` colours |
 | `strings`, `line_breaking`, `shaped_glyphs` | The layout of [strings](#strings) |
 
 `play` takes the target rectangle in pixels as `rect`, for a metafile within a
-picture. It must not be turned or mirrored: GDI+ then draws the GDI records
-upright and draws the result as an image.
+picture. For a turned or mirrored one, put the file into an
+[image record](#metafiles).
 
 ## Reading
 
@@ -1168,10 +1169,32 @@ pixel. A bitmap gets a correction on top, which moves the samples back: its
 source rectangle starts half a pixel earlier. That counts only in the state
 that has the mode, and not in a container that began in it.
 
-A turned or mirrored metafile is an omission yet. GDI+ has three ways for
-those. It turns the GDI records of an EMF by the world transform of its device
-context, and clips to a parallelogram. It draws those of a WMF, and of any
-mirrored metafile, on a bitmap of 32 bits, which it then draws as an image.
+EMF+ records follow their transform wherever it leads. The GDI records of a
+metafile play in one of three ways:
+
+| Destination | EMF, and GDI records of an EMF+ file | WMF |
+| --- | --- | --- |
+| Upright | Into a rectangle of whole pixels | The same |
+| Upright, but mirrored on an axis or both, as by a half turn | On a bitmap | On a bitmap |
+| Turned or sheared, also by a quarter | Under a world transform of the device context | On a bitmap |
+
+- The transform fits the frame to the source rectangle, in whole units and
+  less the last one, and takes that to the target. The clip is a parallelogram.
+- The bitmap is as large as the metafile on the target, but at most 1024 pixels
+  on a side. GDI plays upright on it. Pixels that keep the colour it is filled
+  with are transparent, and all others opaque.
+- The bitmap is then drawn as an image with a transparent margin of a pixel, so
+  that its edges are smooth. It gets the modes and the clip in force: those of
+  the outer file, or those that the EMF+ records before it have set. Only
+  `NEAREST_NEIGHBOR` gives way to `BILINEAR`. An EMF+ file draws it wherever the
+  next EMF+ record follows.
+- The clip of a part that is turned or mirrored is wider by a pixel on each side.
+  GDI+ measures that pixel by its diagonal, so that it can have no width. A whole
+  metafile on a bitmap has no clip of its own, and EMF+ records in it can draw
+  beyond the destination.
+
+GDI+ also finds pixels that were drawn in the very colour of the filling, unless
+the file uses raster operations. Here they stay transparent.
 
 ### Formats
 
@@ -1557,6 +1580,8 @@ anti-aliasing, [`emfplus_antialias_fixtures.py`](../scripts/emfplus_antialias_fi
 images to [`emfplus_image_fixtures.py`](../scripts/emfplus_image_fixtures.py),
 image effects to
 [`emfplus_effect_fixtures.py`](../scripts/emfplus_effect_fixtures.py),
+turned and mirrored metafiles to
+[`emfplus_turned_fixtures.py`](../scripts/emfplus_turned_fixtures.py),
 transforms and states to
 [`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py),
 clips and regions to
@@ -1612,7 +1637,7 @@ recorded for GDI in dual files.
 one at a time, the latter also by counting the samples one by one, and
 `test_emfplus_images.py` those of images. `test_emfplus_image_records.py` and
 `test_emfplus_metafile_images.py` test image records in playback. The
-`emfplus-shapes-`, `emfplus-antialias-` and `emfplus-images-` fixtures compare all
+`emfplus-shapes-`, `emfplus-antialias-`, `emfplus-images-` and `emfplus-turned-` fixtures compare all
 of them with Windows.
 `test_emfplus_effects.py` and the `emfplus-effects-` fixtures are for image effects.
 `test_emfplus_caps.py` and the `emfplus-custom-` fixtures are for custom line caps.
