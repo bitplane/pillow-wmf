@@ -269,22 +269,24 @@ class Player:
         brush, font = self.brush(record), self.objects.get(record.font, Font)
         if brush is None or font is None:
             return None
-        if not isinstance(brush, SolidBrush):
-            return "only solid brushes are supported yet"
         compositing = Compositing.of(self.state.compositing, self.state.quality)
         mode = self.state.text
         coordinates = self.state.coordinates
         page, _ = coordinates.device.page(coordinates.unit, coordinates.scale)
         with self.graphics.geometry.activate():
             engine, stage = self.graphics.text, self.stage()
-            how = {"page": page, "copy": compositing.copy}
+            solid = isinstance(brush, SolidBrush)
+            color, ink = (brush.color, None) if solid else (0, self.ink(brush, stage.matrix))
+            how = {"page": page, "copy": compositing.copy, "ink": ink}
             try:
+                if ink is not None:
+                    ink.begin(None)  # Here a texture is refused, before anything is painted.
                 if isinstance(record, drawing.DrawString):
                     format = self.objects.get(record.format, StringFormat)
                     how["clipped"] = self.stage_within
-                    layers = string_layers(engine, record, format, font, brush.color, stage, mode, **how)
+                    layers = string_layers(engine, record, format, font, color, stage, mode, **how)
                 else:
-                    layers = engine.layers(record, font, brush.color, stage, mode, **how)
+                    layers = engine.layers(record, font, color, stage, mode, **how)
             except UnsupportedOperation as error:
                 return str(error)
             self.graphics.paint_text(layers, compositing)

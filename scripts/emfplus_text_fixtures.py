@@ -4,6 +4,7 @@ The font is test/fonts/layout.ttf, which has no instructions. GDI+ finds it
 only where emfplus_fonts.py has installed it. Its glyphs are the space (1), A (2)
 and B (3); every other character is the rectangle of glyph 0. Smoothed
 text is for probe-windows-emfplus-text.py, as its edges are reviewed by eye.
+Only ``brushes`` has some, clipped to the insides of strokes.
 """
 
 from math import cos, radians, sin
@@ -12,10 +13,31 @@ from emfplus_fixtures import picture
 from test_font import FAMILY
 
 from pillow_wmf.emfplus import Points, Writer
-from pillow_wmf.emfplus.constants import DriverStringOption, FontStyle, TextRenderingHint, UnitType
-from pillow_wmf.emfplus.drawing import DrawDriverString
-from pillow_wmf.emfplus.fixed import SetTextRenderingHint
+from pillow_wmf.emfplus.brushes import BlendColors, HatchBrush, LinearGradientBrush, PathGradientBrush, TextureBrush
+from pillow_wmf.emfplus.constants import (
+    DriverStringOption,
+    FontStyle,
+    HatchStyle,
+    PixelFormat,
+    RegionNodeType,
+    TextRenderingHint,
+    UnitType,
+)
+from pillow_wmf.emfplus.drawing import DrawDriverString, FillRects
+from pillow_wmf.emfplus.fixed import (
+    Restore,
+    Save,
+    SetClipRect,
+    SetClipRegion,
+    SetCompositingMode,
+    SetCompositingQuality,
+    SetRenderingOrigin,
+    SetTextContrast,
+    SetTextRenderingHint,
+)
+from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.objects import Font
+from pillow_wmf.emfplus.regions import Region, RegionNode
 
 BLACK, RED, HALF_BLUE, HALF_RED = 0xFF000000, 0xFFFF0000, 0x800000FF, 0x80FF0000
 CHARACTERS, VERTICAL, ADVANCE = (
@@ -24,6 +46,7 @@ CHARACTERS, VERTICAL, ADVANCE = (
     DriverStringOption.REALIZED_ADVANCE,
 )
 FITTED, UNFITTED = TextRenderingHint.SINGLE_BIT_PER_PIXEL_GRID_FIT, TextRenderingHint.SINGLE_BIT_PER_PIXEL
+SMOOTH, CLEAR = TextRenderingHint.ANTIALIAS, TextRenderingHint.CLEAR_TYPE_GRID_FIT
 BOLD, ITALIC = FontStyle.BOLD, FontStyle.ITALIC
 
 
@@ -44,7 +67,9 @@ class Sheet(Writer):
             self.fonts[key] = self.define(len(self.fonts), Font(size, unit, style, family))
         return self.fonts[key]
 
-    def text(self, text, at, size, *, options=CHARACTERS | ADVANCE, color=BLACK, matrix=None, step=(0, 0), **font):
+    def text(
+        self, text, at, size, *, options=CHARACTERS | ADVANCE, color=BLACK, matrix=None, step=(0, 0), brush=None, **font
+    ):
         """Characters, or glyph indices, each ``step`` further if the options do not set the advance."""
         if isinstance(text, str):
             data = text.encode("utf-16-le", "surrogatepass")
@@ -52,8 +77,8 @@ class Sheet(Writer):
         glyphs = tuple(text)
         (x, y), (dx, dy) = at, step
         positions = Points.floats([(x + index * dx, y + index * dy) for index in range(len(glyphs))])
-        index = self.font(size, **font)
-        self.add(DrawDriverString(color, options, glyphs, positions, matrix, font=index, color_brush=True))
+        fields = {"font": self.font(size, **font), "color_brush": brush is None}
+        self.add(DrawDriverString(color if brush is None else brush, options, glyphs, positions, matrix, **fields))
 
 
 def sizes(sheet):
@@ -195,6 +220,62 @@ def large(sheet):
     sheet.text((2,), (190.2, -135.7), 900.0, options=VERTICAL, color=0x40000000)
 
 
+def stroke_clip(x, y):
+    """The insides of both strokes of an L that is 10 pixels wide, drawn twice."""
+    return Region(
+        (
+            RegionNode(RegionNodeType.OR),
+            RegionNode(RegionNodeType.RECT, (x + 10, y + 2, 5, 27)),
+            RegionNode(RegionNodeType.RECT, (x + 10, y + 23, 16, 6)),
+        )
+    )
+
+
+def brushes(sheet):
+    """Text in a hatch, a gradient, the colours of several corners and a texture, smoothed in each way."""
+    stops = BlendColors((0.0, 0.4, 1.0), (RED, 0x60FFFF00, 0xFF0000A0))
+    pixels = b"".join(
+        bytes((40 * x, 60 * y, 250 - 20 * x * y, 255 - 45 * (x + y) % 200)) for y in range(4) for x in range(5)
+    )
+    image = Bitmap.create(5, 4, PixelFormat.ARGB_32BPP, pixels)
+    for row, hint in enumerate((UNFITTED, SMOOTH, CLEAR, FITTED)):
+        sheet.hint(hint)
+        for column in range(4):
+            x, y = 32.0 * column, 32.0 * row
+            # Several colours end within the text, where GDI+'s runs get shorter.
+            corners = [(x + 5.2, y + 1.3), (x + 23.1, y + 6.4), (x + 25.3, y + 29.1), (x + 3.4, y + 22.2)]
+            brush = [
+                HatchBrush(HatchStyle.DIAGONAL_CROSS, 0xE0C02000, 0x8000A0FF),
+                LinearGradientBrush.create((0.0, 0.0, 13.0, 9.0), 0, 0, preset_colors=stops, transform=turn(35)),
+                PathGradientBrush(
+                    4, 0xFFFFFFFF, (x + 12.0, y + 15.0), (RED, HALF_BLUE, 0xFF00A000, BLACK), Points.floats(corners)
+                ),
+                TextureBrush(1, image, (1.7, 0.2, -0.1, 1.4, x, y)),
+            ][column]
+            index = sheet.define(60, brush)
+            sheet.add(Save(0), SetRenderingOrigin(row, column), SetTextContrast(contrast=(4, 4, 0, 12)[column]))
+            if row == 0:
+                # Overlapping glyphs blend twice, also in SourceCopy, which is not cut to pieces here.
+                sheet.add(SetCompositingMode(mode=column % 2))
+                sheet.text("AAB", (x + 1, y + 26), 29.0, options=CHARACTERS, step=(5, 2), brush=index)
+            elif row == 3:
+                sheet.add(SetClipRect((x + 1, y + 1, 30, 30), combine=0))
+                sheet.text("A", (x - 215.4, y + 160.3), 880.0, brush=index)
+            else:
+                sheet.add(SetClipRegion(region=sheet.define(61, stroke_clip(x, y)), combine=0))
+                if column == 3:
+                    sheet.add(
+                        SetCompositingMode(mode=1), FillRects(0x9040C080, ((x, y, 32.0, 32.0),), color_brush=True)
+                    )
+                    sheet.add(SetCompositingMode(mode=0))
+                if column == 1:
+                    sheet.add(SetCompositingQuality(quality=2))
+                if hint == SMOOTH and column == 0:
+                    sheet.add(SetCompositingMode(mode=1))
+                sheet.text("AA", (x + 4.2, y + 31), 50.0, options=CHARACTERS, step=(2, 0), brush=index)
+            sheet.add(Restore(0))
+
+
 def refused(sheet):
     """GDI+ draws no text that is underlined or struck out, that is too small, or whose size is none."""
     for row, style in enumerate((FontStyle.UNDERLINE, FontStyle.STRIKEOUT, BOLD | FontStyle.UNDERLINE)):
@@ -221,6 +302,7 @@ SHEETS = {
     "styles": styles,
     "large": large,
     "refused": refused,
+    "brushes": brushes,
 }
 OPTIONS = {"units": {"dpi": (120, 60)}}
 

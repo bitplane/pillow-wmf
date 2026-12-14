@@ -14,7 +14,8 @@ from fontTools.ttLib.tables import otTables
 from PIL import Image, ImageChops
 
 from pillow_wmf import FontCollection, FontFace
-from pillow_wmf.emfplus import Graphics, Writer, fixed, play
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, play
+from pillow_wmf.emfplus.brushes import HatchBrush, PathGradientBrush
 from pillow_wmf.emfplus.constants import (
     DigitSubstitution,
     FontStyle,
@@ -22,9 +23,10 @@ from pillow_wmf.emfplus.constants import (
     StringAlignment,
     StringTrimming,
     TextRenderingHint,
+    WrapMode,
 )
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
-from pillow_wmf.emfplus.drawing import DrawString
+from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
@@ -45,13 +47,16 @@ def fonts(face):
     return FontCollection([face])
 
 
-def playing(fonts, text, rect, em=20.0, *, records=(), hint=UNFITTED, style=0, size=128, family=FAMILY, **format):
+def playing(
+    fonts, text, rect, em=20.0, *, records=(), hint=UNFITTED, style=0, size=128, family=FAMILY, brush=None, **format
+):
     """The picture of one string, and the reasons for what is missing."""
     writer = Writer()
     writer.add(fixed.SetTextRenderingHint(hint=hint))
     font = writer.define(0, Font(em, 0, style, family))
     index = writer.define(1, StringFormat(**format)) if format else NO_OBJECT
-    writer.add(*records, DrawString(0xFF000000, index, rect, text, font=font, color_brush=True))
+    paint = 0xFF000000 if brush is None else writer.define(2, brush)
+    writer.add(*records, DrawString(paint, index, rect, text, font=font, color_brush=brush is None))
     far, device = size - 1, ReferenceDevice((1280, 1024), (320, 256))
     metafile = writer.metafile(bounds=(0, 0, far, far), frame=(0, 0, 25 * far, 25 * far), device=device)
     graphics = Graphics(size, size, fonts=fonts)
@@ -417,3 +422,34 @@ def test_extreme_values_stay_within_the_picture(fonts, hint):
 def test_long_text_is_laid_out_once(fonts):
     text = "AB B" * 6000
     assert ink(drawn(fonts, text, (0, 0, 1, 0), 1.0, size=16, flags=Flag.NO_CLIP))
+
+
+# Brushes
+
+
+@pytest.mark.parametrize("hint", [FITTED, TextRenderingHint.ANTIALIAS, TextRenderingHint.CLEAR_TYPE_GRID_FIT])
+@pytest.mark.parametrize("rect", [(10, 10, 0, 0), (10, 10, 60, 50)])
+def test_patterns_have_the_glyphs_and_lines_of_a_solid_colour(fonts, hint, rect):
+    """Both for one line and for a block, which the rectangle clips."""
+    options = {"hint": hint, "style": FontStyle.STRIKEOUT, "tracking": 1.5}  # Edges that meet blend twice.
+    solid = drawn(fonts, "AB BA", rect, **options)
+    black = drawn(fonts, "AB BA", rect, brush=HatchBrush(0, 0xFF000000, 0xFF000000), **options)
+    assert max(high for _, high in ImageChops.difference(solid, black).getextrema()) <= 1  # Coverage rounds twice.
+    assert ink(black) == ink(solid)
+
+
+def test_lines_are_strokes_of_the_pattern(fonts):
+    """Unlike glyphs they tell a path gradient their bounds, so that it need not go through a bitmap."""
+    corners = Points.floats([(-900.5, -800.0), (1200.2, -790.0), (1100.0, 1200.5), (-700.0, 900.0)])
+    gradient = PathGradientBrush(WrapMode.TILE, 0xFF00FF00, (60.3, 40.6), (0xFFFF0000,), corners)
+    options = {"em": 80.0, "brush": gradient, **PLAIN}
+    both = drawn(fonts, "A", (4, 4, 0, 0), style=FontStyle.UNDERLINE, **options)
+    glyph = drawn(fonts, "A", (4, 4, 0, 0), **options)
+    whole = [FillRects(2, ((0, 0, 128, 128),))]
+    filled = drawn(fonts, " ", (4, 4, 0, 0), records=whole, **options)
+    left, top, right, bottom = ink(glyph)
+    under = (ink(both)[0], bottom, *ink(both)[2:])
+    assert under[0] < left and under[3] > bottom
+    assert both.crop(under).tobytes() == filled.crop(under).tobytes()
+    stem = left, top, left + 9, top + 30
+    assert both.crop(stem).tobytes() == glyph.crop(stem).tobytes() != filled.crop(stem).tobytes()

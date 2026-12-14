@@ -49,8 +49,7 @@ Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
 - an image or a texture from a file of a kind that is [not supported](#images);
 - two rare cases of [effects](#effects);
 - a [custom line cap](#line-caps) with a stroked path on a pen without a width;
-- text with any brush but a solid one, or with a font that the collection cannot
-  supply or replace;
+- text with a font that the collection cannot supply or replace;
 - [strings](#strings) that need one of GDI+'s engines for complex text.
 
 A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
@@ -1266,7 +1265,7 @@ graphics.paint_text(layers)
 ```
 
 `stage` gives the transform in force, the clip box and the resolution. Each
-layer has runs of pixels in one colour, so that a clip can still cut them.
+layer has runs of pixels in one colour, or in the pixels of an `ink`.
 
 Layout, sizes, advances and the choice of faces follow GDI+. So do the pixels
 of unsmoothed text in a font without instructions. Those of a font with
@@ -1366,6 +1365,24 @@ kind has rules of its own:
 - In `SourceOver` GDI+ blends the whole box around the text, as a transparent colour
   where there is no glyph. Over translucent pixels that can be seen.
 
+Text in any [brush](#brushes) but a solid one has the same glyphs, but GDI+ draws
+them in another way:
+
+- Without smoothing it asks the brush for each piece of a row of a glyph, and with
+  gray smoothing for each piece of equal coverage. Glyphs that overlap blend
+  twice, and there is no box around them. In `SourceCopy` only covered pixels are
+  copied, and unsmoothed glyphs are whole.
+- The coverage of gray text has the same contrast, and the brush's pixels are
+  multiplied by it.
+- ClearType does not fall back to gray. It asks the brush for whole rows of the
+  box around the glyphs, and takes the colours with their opacity multiplied in,
+  so that translucent ones are darker than in a solid brush. It copies nothing
+  either in `SourceCopy`.
+- GDI+ does not tell the brush any bounds. A path gradient in another mode than
+  `CLAMP` therefore always goes through a bitmap. No brush is copied as an opaque
+  one, whatever its colours are.
+- Glyphs that are filled as a path are a fill like any other.
+
 A font has no bitmaps once the box around all its glyphs is larger than 800
 pixels, 200 with gray smoothing, or 100 in height with ClearType. Its glyphs are
 then filled as one path. Only the hints 3 and 4 anti-alias that, with 8 by 4
@@ -1460,6 +1477,10 @@ follow the [compositing](#compositing) mode and are anti-aliased if gray text
 without grid fitting is. In a block every run and tab has its own, and a strikeout
 that is not between ascent and descent is not drawn. `hotkey_prefix` removes
 ampersands, and can underline the character after one.
+
+In any [brush](#brushes) but a solid one the glyphs follow the rules above for such
+[text](#text). Underlines and strikeouts are strokes with a pen of the brush,
+which tell it their bounds as any shape does.
 
 Not everything can be drawn exactly yet. These are omissions, and no part of such a
 text is drawn:
@@ -1588,7 +1609,7 @@ clips and regions to
 [`emfplus_clipping_fixtures.py`](../scripts/emfplus_clipping_fixtures.py),
 modes, qualities and opacity to
 [`emfplus_compositing_fixtures.py`](../scripts/emfplus_compositing_fixtures.py),
-unsmoothed text in the controlled font to
+text in the controlled font, unsmoothed or clipped to the insides of strokes, to
 [`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py) or, if GDI+ lays it
 out, [`emfplus_string_fixtures.py`](../scripts/emfplus_string_fixtures.py),
 custom line caps to

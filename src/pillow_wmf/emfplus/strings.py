@@ -14,6 +14,7 @@ bidirectional algorithm or a second font raises ``UnsupportedOperation``.
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Container, Iterable, Iterator, Sequence
+from copy import copy as copied
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache, reduce
 from itertools import accumulate, pairwise
@@ -41,6 +42,7 @@ from .glyphs import (
     design_advance,
     font_box,
 )
+from .inks import Ink
 from .line_breaking import CONTROL, HIDDEN, SIMPLE, SPECIAL, SUPPORTED, Line, Paragraphs, Tabs, runs
 from .objects import Font, StringFormat
 from .outline import polyline, transformed_box
@@ -1260,6 +1262,7 @@ def string_layers(
     *,
     page: float = 1.0,
     copy: bool = False,
+    ink: Ink | None = None,
     clipped: Callable[[tuple[float, float, float, float]], aliased.Stage],
 ) -> list[Layer]:
     """What a record paints, or ``UnsupportedOperation`` for text that cannot be drawn.
@@ -1308,13 +1311,15 @@ def string_layers(
     layers = []
     grid = EIGHT_BY_FOUR if _smooth_rules(layout, mode) else None
     for item in drawn:
+        own = copied(ink)  # A brush is prepared for each shape, before any of them is painted.
         if isinstance(item, PlacedText):
             item.stage = stage
-            layers += engine.draw(item, layout.realization, color, mode.contrast, copy=copy)
+            layers += engine.draw(item, layout.realization, color, mode.contrast, copy=copy, ink=own)
         else:
             pen = PenStyle.of(Pen(item.width, SolidBrush(color), UnitType.PIXEL))
-            line, ruled = polyline((item.start, item.end)), replace(stage, grid=grid)
-            layers.append(Layer(aliased.stroke_shape(line, pen, ruled, opaque=color >> 24 == 255), color, grid))
+            line, ruled = polyline((item.start, item.end)), replace(stage, grid=grid, ink=own)
+            runs = aliased.stroke_shape(line, pen, ruled, opaque=color >> 24 == 255)
+            layers.append(Layer(runs, color, grid, ink=own))
     return layers
 
 

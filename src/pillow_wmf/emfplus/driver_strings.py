@@ -37,6 +37,7 @@ from .glyphs import (
     design_outline,
     realize,
 )
+from .inks import Ink
 from .objects import Font
 from .outline import Outline
 from .shaped_glyphs import Shaping
@@ -56,6 +57,9 @@ UPRIGHT = (
 )
 REACH = 2**30  # Pixels from the origin within which anything is drawn.
 SOURCES = 16  # Realized sizes that stay in memory.
+GRAY_LEVELS = [min((value * 16 + 127) // 255, 15) for value in range(256)]  # Of a mask.
+CHANNEL_SAMPLES = bytes((value * SAMPLES + 127) // 255 for value in range(256))
+TEXT_COVERAGE = Grid(255, 1)  # What gray text in a brush is covered by, with its contrast.
 LEVELS = 15  # The whole coverage of a pixel with gray smoothing, though it has 16 samples.
 
 type Run = tuple[int, int, int, int]  # Row, first pixel, end, and coverage up to 255.
@@ -72,12 +76,16 @@ class Layer:
     GDI+ blends the whole box around the glyphs of a text. A layer without
     opacity has the pixels of it that no glyph covers. They can change over a
     translucent picture.
+
+    With an ``ink`` the pixels are those of that brush. The runs are the ones that
+    GDI+ asks it for, and have a coverage for each pixel in ClearType.
     """
 
     runs: Iterable
     color: int
     grid: Grid | None = None
     contrast: int | None = None
+    ink: Ink | None = None
 
 
 @dataclass(frozen=True)
@@ -310,12 +318,14 @@ class TextEngine:
         *,
         page: float = 1.0,
         copy: bool = False,
+        ink: Ink | None = None,
     ) -> list[Layer]:
         """What a record paints, or ``UnsupportedOperation`` for text that cannot be drawn.
 
         ``stage`` gives the transform in force, the clip and the horizontal
         resolution; ``mode`` and not its grid decides about anti-aliasing.
-        ``page`` is the pixels to a page unit, across. ``copy`` is for the mode ``SourceCopy``.
+        ``page`` is the pixels to a page unit, across. ``copy`` is for the mode ``SourceCopy``,
+        and ``ink`` a brush that takes the place of the colour.
         """
         if copy and mode.smoothing is Smoothing.CLEAR_TYPE:
             return []  # GDI+ refuses the record, whatever the font.
@@ -330,7 +340,9 @@ class TextEngine:
         if not text.drawn():
             return []
         realization = self.realize(text, mode)
-        return [] if realization is None else self.draw(text, realization, color, mode.contrast, copy=copy)
+        if realization is None:
+            return []
+        return self.draw(text, realization, color, mode.contrast, copy=copy, ink=ink)
 
     def realize(self, text: Text, mode: TextMode) -> Realization | None:
         """How the glyphs of a text are drawn, or None if not at all."""
@@ -339,10 +351,12 @@ class TextEngine:
         )
         return realization and self._shared(realization)
 
-    def draw(self, text: Text, realization: Realization, color: int, contrast: int, *, copy: bool) -> list[Layer]:
+    def draw(
+        self, text: Text, realization: Realization, color: int, contrast: int, *, copy: bool, ink: Ink | None = None
+    ) -> list[Layer]:
         if realization.source is None:
-            return self._paths(text, realization, color)
-        return self._bitmaps(text, realization, color, contrast, copy=copy)
+            return self._paths(text, realization, color, ink)
+        return self._bitmaps(text, realization, color, contrast, copy=copy, ink=ink)
 
     def _glyphs(self, record: DrawDriverString, request: FontRequest, face: FontFace) -> tuple[int, ...]:
         if not record.options & DriverStringOption.CMAP_LOOKUP:
@@ -377,7 +391,9 @@ class TextEngine:
 
     # Bitmaps
 
-    def _bitmaps(self, text: Text, realization: Realization, color: int, contrast: int, *, copy: bool) -> list[Layer]:
+    def _bitmaps(
+        self, text: Text, realization: Realization, color: int, contrast: int, *, copy: bool, ink: Ink | None
+    ) -> list[Layer]:
         source, smoothing = realization.source, realization.smoothing
         area = text.stage.region or Area(text.stage.clip)
         hidden = False  # Whether any glyph with pixels is wholly outside the clip.
@@ -393,12 +409,19 @@ class TextEngine:
             x, y = floor(origin[0] * smoothing.across + 0.5), floor(origin[1] * smoothing.down + 0.5)
             (x, across), (y, down) = divmod(x, smoothing.across), divmod(y, smoothing.down)
             mask = source.mask(index, across, down, limit)
-            if copy and smoothing is Smoothing.NONE:
+            if copy and ink is None and smoothing is Smoothing.NONE:
                 mask = _misread(mask)
             if mask.pixels:
                 placed.append((x + mask.bearing[0], y + mask.bearing[1], mask))
         layers = []
-        for batch in [[glyph] for glyph in placed] if realization.separate else [placed]:
+        batches = [[glyph] for glyph in placed] if realization.separate else [placed]
+        if ink is not None:
+            contrast = _limited(contrast, smoothing)
+            return [
+                _inked([glyph for glyph in batch if area.overlaps(_box([glyph]))], area, smoothing, contrast, ink)
+                for batch in batches
+            ]
+        for batch in batches:
             groups, boxed = [[glyph for glyph in batch if area.overlaps(_box([glyph]))]], not copy
             if copy and smoothing is not Smoothing.NONE:
                 # One glyph after the other replaces what is there: with its whole box if GDI+
@@ -412,7 +435,7 @@ class TextEngine:
 
     # Paths
 
-    def _paths(self, text: Text, realization: Realization, color: int) -> list[Layer]:
+    def _paths(self, text: Text, realization: Realization, color: int, ink: Ink | None) -> list[Layer]:
         """Glyphs as one path in world units, anti-aliased if the hint smooths other than by ClearType."""
         design = self._design(text)
         origins = text.world_origins(realization)
@@ -437,8 +460,8 @@ class TextEngine:
             points += [(add(x, u), add(y, v)) for u, v in outline.points]
             types += outline.types
         grid = EIGHT_BY_FOUR if realization.smoothing is Smoothing.GRAY else None
-        stage = replace(text.stage, grid=grid)
-        return [Layer(aliased.fill_shape(Outline(tuple(points), bytes(types), True), stage), color, grid)]
+        stage = replace(text.stage, grid=grid, ink=ink)
+        return [Layer(aliased.fill_shape(Outline(tuple(points), bytes(types), True), stage), color, grid, ink=ink)]
 
     def _design(self, text: Text) -> GlyphSource:
         """The face's outlines at one pixel per font unit."""
@@ -515,22 +538,75 @@ def _blanks(image: Image.Image, left: int, top: int) -> Iterator[tuple[int, int,
             yield y + top, match.start() - y * image.width + left, match.end() - y * image.width + left
 
 
+def _limited(contrast: int, smoothing: Smoothing) -> int:
+    """What text takes for a contrast that is too high. Only ``SetTSGraphics`` can set one."""
+    if contrast <= HIGHEST_CONTRAST:
+        return contrast
+    return HIGHEST_CONTRAST if smoothing is Smoothing.CLEAR_TYPE else DEFAULT_CONTRAST
+
+
+def _inked(glyphs, area: Area, smoothing: Smoothing, contrast: int, ink: Ink) -> Layer:
+    """Glyphs in the pixels of a brush that is not a solid one, which GDI+ draws in another way.
+
+    Without smoothing it asks for each piece of a row of a glyph, and with gray
+    smoothing for each with the same coverage, one glyph after the other.
+    Where glyphs overlap they blend twice, and there is no box around them.
+    ClearType is the same as for a colour, and asks for whole rows of the box.
+    """
+    if smoothing is Smoothing.CLEAR_TYPE:
+        return Layer(_rows_of_box(_merge(glyphs, area.box, smoothing), area, ink), 0, contrast=contrast, ink=ink)
+    spans = []
+    for x, top, mask in glyphs:
+        width, pixels = mask.size[0], mask.pixels
+        if smoothing is Smoothing.GRAY:
+            pixels = pixels.translate(bytes(GRAY_LEVELS))
+        charge_painting(len(pixels))
+        for row in range(max(area.box[1] - top, 0), min(area.box[3] - top, mask.size[1])):
+            for match in _RUNS.finditer(pixels, row * width, (row + 1) * width):
+                at = x - row * width
+                for start, end in area.runs(top + row, match.start() + at, match.end() + at):
+                    spans.append((top + row, start, end, match[1][0]))
+    if smoothing is Smoothing.NONE:
+        # The rows of all glyphs take turns.
+        spans = sorted((span[:3] for span in spans), key=lambda span: span[0])
+        return Layer(_begun(spans, ink), 0, ink=ink)
+    shares = [contrast_alpha(level, LEVELS, contrast) for level in range(LEVELS + 1)]
+    spans = [(y, start, end, shares[level], number) for number, (y, start, end, level) in enumerate(spans)]
+    return Layer(_begun(spans, ink), 0, TEXT_COVERAGE, ink=ink)
+
+
+def _begun(spans: Iterable, ink: Ink) -> Iterator:
+    """Spans for which GDI+ prepares the brush anew. It stays so until the last one."""
+    ink.begin(None)
+    yield from spans
+
+
+def _rows_of_box(merged: tuple[int, int, Image.Image] | None, area: Area, ink: Ink) -> Iterator[ClearTypeRun]:
+    ink.begin(None)
+    if merged is None:
+        return
+    left, top, image = merged
+    samples, width = image.tobytes().translate(CHANNEL_SAMPLES), 3 * image.width
+    for row in range(image.height):
+        for start, end in area.runs(top + row, left, left + image.width):
+            at = row * width - 3 * left
+            yield top + row, start, end, samples[at + 3 * start : at + 3 * end]
+
+
 def _layers(
     merged: tuple[int, int, Image.Image], smoothing: Smoothing, color: int, contrast: int, *, boxed: bool
 ) -> list[Layer]:
     """``boxed`` adds the pixels that no glyph covers."""
     left, top, image = merged
-    if contrast > HIGHEST_CONTRAST:  # Only SetTSGraphics can set one.
-        contrast = HIGHEST_CONTRAST if smoothing is Smoothing.CLEAR_TYPE else DEFAULT_CONTRAST
+    contrast = _limited(contrast, smoothing)
     if smoothing is not Smoothing.CLEAR_TYPE:
-        image = image.point([min((value * 16 + 127) // 255, LEVELS) for value in range(256)])
+        image = image.point(GRAY_LEVELS)
     # Those of ClearType blend by its own rules, too.
     of_text = contrast if smoothing is Smoothing.CLEAR_TYPE else None
     blank = [Layer(_blanks(image, left, top), 0, contrast=of_text)] if boxed else []
     width, data = image.width * len(image.getbands()), image.tobytes()
     rows = [data[start : start + width] for start in range(0, len(data), width)]
     if smoothing is Smoothing.CLEAR_TYPE:
-        samples = bytes((value * SAMPLES + 127) // 255 for value in range(256))
         runs = []
         for y, row in enumerate(rows, top):
             # A match could begin within a pixel, so the search goes from one pixel to the next.
@@ -539,7 +615,7 @@ def _layers(
                 if (match := _PIXELS.match(row, at)) is None:
                     at += 3
                     continue
-                runs.append((y, left + at // 3, left + match.end() // 3, match[1].translate(samples)))
+                runs.append((y, left + at // 3, left + match.end() // 3, match[1].translate(CHANNEL_SAMPLES)))
                 at = match.end()
         return [*blank, Layer(runs, color, contrast=contrast)]
     levels: dict[int, list[tuple[int, int, int]]] = {}
