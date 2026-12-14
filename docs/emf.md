@@ -261,7 +261,12 @@ Text records play through the font collection's faces:
   transform other text does, and is recorded with the advances Uniscribe
   measures. Text the selected face cannot shape comes from Microsoft Sans
   Serif, as natively; supply that face, or an alias for it, to a
-  `FontCollection`. `ETO_NUMERICSLOCAL` draws digits as they are, as a system
+  `FontCollection`; a `SystemFontCollection` takes another installed Arabic
+  face, or with none draws the selected face's nominal glyphs. Uniscribe
+  shares a font's glyph widths between the world transforms its text metrics
+  agree under, in the order a process meets them, which can move kashidas
+  and letters a logical unit; here each transform has its own widths.
+  `ETO_NUMERICSLOCAL` draws digits as they are, as a system
   whose locale uses European digits does.
 - Windows raster faces (`.fon` modules, NE or PE, `BitmapFontFace`) follow the
   rules documented in [`bitmap_font.py`](../src/pillow_wmf/bitmap_font.py):

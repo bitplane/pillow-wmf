@@ -1,18 +1,24 @@
 """Runs holding Arabic letters, laid out as Uniscribe's ScriptString functions do for the language pack.
 
-GDI hands the language pack the whole run. It breaks the run into items, one
-per bidirectional level (``bidi``), with digits of the Arabic scripts and
-characters the face cannot draw in items of their own. Each item is shaped
-and placed whole:
+GDI hands the language pack the whole run. It breaks the run into items by
+bidirectional level (``bidi``) and script (``itemize``), with characters the
+face cannot draw in items of their own. Each item is shaped and placed
+whole:
 
 * an Arabic item through the face's OpenType layout (``shaping``), its
-  glyphs advancing by their cached widths;
-* any other item read right to left by cached widths too, mapped along the
-  run to whole device pixels and back;
+  glyphs advancing by their cached widths; Arabic punctuation read left to
+  right is shaped reversed;
+* any other item read right to left, digits of the Arabic scripts and marks
+  on other letters by cached widths too, mapped along the run to whole
+  device pixels and back;
 * an item read left to right by GDI's own extents, break extra included.
 
 A cached width is the sum of a glyph's single-precision ABC widths in
-logical units, truncated. Marks and joiners have none.
+logical units, truncated. Marks and joiners have none. Uniscribe keeps a
+font's widths for as long as the process lives and for every DC where its
+text metrics and the page extents agree, so a file that draws one size of a
+font under several world transforms takes there the widths of whichever came
+first, perhaps in another file. Here each transform has its own.
 
 An item the face cannot draw falls back to Microsoft Sans Serif, scaled so
 that neither its ascent nor its descent falls short of the face's: the same
@@ -28,8 +34,11 @@ opaque, then each item transparently. It measures the run's end vector as
 the current position that space leaves from the logical origin, rounded to
 logical units, and draws each item left aligned from the run's start by
 MulDiv(offset, end, width), where offset is the advance of the items before
-it and width the run's. Right alignment starts the run its end before the
-reference point and centring half of it, truncated.
+it and width the run's. Neighbouring items drawn by glyph index that are not
+Arabic go to GDI in one call, in which the first decides whether a glyph lies
+at the start of its cell or, read right to left, at the end. Right alignment
+starts the run its end before the reference point and centring half of it,
+truncated.
 
 Every glyph goes to GDI by index with explicit steps, so any transform the
 text of an ordinary run follows serves here too.
@@ -43,6 +52,7 @@ from functools import cached_property
 
 from .bidi import MIRRORS, right_to_left_runs
 from .constants import ETO_OPAQUE, GM_ADVANCED, OPAQUE, TA_RTLREADING, TA_UPDATECP, TRANSPARENT
+from .joining import joining_type
 from .mapping import rounded
 from .numeric import float32
 from .objects import GlyphIndices, UnicodeText
@@ -53,21 +63,124 @@ from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kas
 
 FALLBACK_FACE = "Microsoft Sans Serif"
 ARABIC_CHARSET = 178
-_DIGITS = tuple("".join(map(chr, range(zero, zero + 10))) for zero in (0x0660, 0x06F0))
+# The scripts items are told apart by; others go by their Unicode names.
+ARABIC, NUMBER, NEUTRAL, COMMON, CONTROL = "ARABIC", "number", "neutral", "common", "control"
+_DIGITS = {
+    name: "".join(map(chr, range(zero, zero + 10))) for name, zero in (("arabic-indic", 0x660), ("extended", 0x6F0))
+}
 
 
-def _is_arabic(character):
-    """Whether a character belongs to an Arabic item: a letter, or a mark of the Arabic blocks."""
-    kind = unicodedata.bidirectional(character)
-    return kind == "AL" or (kind == "NSM" and ("\u0600" <= character < "\u0780" or "\u0870" <= character < "\u0900"))
+def _script(character):
+    """The script Uniscribe itemizes a character by."""
+    code, category = ord(character), unicodedata.category(character)
+    for name, digits in _DIGITS.items():
+        if character in digits:
+            return name
+    if unicodedata.bidirectional(character) == "AN":
+        return "arabic-indic"
+    if 0x600 <= code < 0x780 or 0x870 <= code < 0x900 or 0xFB50 <= code < 0xFE00 or 0xFE70 <= code < 0xFEFF:
+        return ARABIC
+    if category == "Cc":
+        return CONTROL
+    if "0" <= character <= "9":
+        return NUMBER
+    if category[0] in "LM":
+        return unicodedata.name(character, "LATIN").split()[0]
+    return NEUTRAL
 
 
 def has_arabic(characters):
-    """Whether a run holds an Arabic letter or mark, or a digit of an Arabic script."""
-    return any(
-        _is_arabic(character) or unicodedata.bidirectional(character) == "AN" or character in _DIGITS[1]
-        for character in characters
-    )
+    """Whether a run holds a character of the Arabic scripts."""
+    return any(_script(character) in (ARABIC, *_DIGITS) for character in characters)
+
+
+def itemize(characters, indices):
+    """The items of one level's characters, in logical order: each its script and its characters' indices.
+
+    Spaces, punctuation and European digits join the item before them, or
+    failing one the item after, except that no digits join those of another
+    script. Between two scripts they divide after the last space, if
+    anything follows it. A mark keeps to the item of its script's letters or
+    digits before it; on any other letters the two are an item of common
+    text.
+    """
+    tokens = []
+    for index in indices:
+        script = _script(characters[index])
+        if joining_type(characters[index]) == "T":
+            script = ARABIC if script == ARABIC else COMMON
+            before, members = tokens[-1] if tokens else (None, ())
+            if before in (ARABIC, "HEBREW", COMMON, CONTROL, *_DIGITS):
+                members.append(index)
+                continue
+            if members and not characters[members[-1]].isspace():
+                # A letter's whole word, or one other character, is common text with its marks.
+                start = len(members) - 1 if before in (NEUTRAL, NUMBER) else 0
+                cluster = [*members[start:], index]
+                del members[start:]
+                if not members:
+                    tokens.pop()
+                tokens.append((COMMON, cluster))
+                continue
+        elif (
+            script == ARABIC
+            and tokens
+            and tokens[-1][0] == NUMBER
+            and unicodedata.bidirectional(characters[index]) == "CS"
+        ):
+            # An Arabic comma at the level of the digits before it separates them.
+            script = NUMBER
+        elif script in (NUMBER, "extended") and tokens and tokens[-1][0] == "arabic-indic":
+            # Arabic-Indic digits right before others count with them.
+            tokens[-1] = (script, [*tokens[-1][1], index])
+            continue
+        elif characters[index] in JOINERS and tokens:
+            tokens[-1][1].append(index)
+            continue
+        if tokens and tokens[-1][0] == script:
+            tokens[-1][1].append(index)
+        else:
+            tokens.append((script, [index]))
+    items = []
+    for position, (script, members) in enumerate(tokens):
+        after = tokens[position + 1][0] if position + 1 < len(tokens) else None
+        if items:
+            before, owner = items[-1]
+            joined = _joined(before, script)
+            if joined is not None:
+                if (
+                    script == NEUTRAL
+                    and before != NEUTRAL
+                    and after not in (None, before)
+                    and _joined(before, after) is None
+                    and _joined(script, after)
+                    and not characters[members[-1]].isspace()
+                ):
+                    # Punctuation after the last space belongs to what follows.
+                    spaces = [place for place, index in enumerate(members) if characters[index].isspace()]
+                    if spaces:
+                        owner += members[: spaces[-1] + 1]
+                        items.append((script, members[spaces[-1] + 1 :]))
+                        continue
+                owner += members
+                items[-1] = (joined, owner)
+                continue
+        items.append((script, list(members)))
+    return items
+
+
+def _joined(before, after):
+    """The script of two adjoining items that make one, or None where they stay apart."""
+    if before == after:
+        return None if before == CONTROL else before
+    if CONTROL in (before, after):
+        return None
+    weak = (NEUTRAL, NUMBER)
+    if NUMBER in (before, after) and (before in _DIGITS or after in _DIGITS):
+        return None
+    if before in weak:
+        return after if before == NEUTRAL or after not in weak else before
+    return before if after in weak else None
 
 
 def _mul_div(number, numerator, denominator):
@@ -140,6 +253,11 @@ class _Strike:
         pixels = font.ascent + font.descent
         height, leading = (rounded(value / sy) for value in (pixels, pixels - font.font.size.y_ppem))
         window, viewport = context.mapping.window_extent, context.mapping.viewport_extent
+        if context._general_text(request) and request.height:
+            # A turned or sheared cell's leading leaves the em as requested.
+            units = self.face.ascent + self.face.descent
+            size = -request.height if request.height < 0 else Fraction(request.height * self.face.units_per_em, units)
+            height, leading = rounded(size), 0
         vertical = abs(_mul_div(viewport[1], height - leading, window[1]))
         if not request.width:
             return vertical, vertical
@@ -185,9 +303,15 @@ class _Strike:
         return Kashida(glyphs[0], min(map(self.width, glyphs)), self.pixels([self.width(glyphs[0])])[0])
 
     def cell(self):
-        """The logical ascent and descent TEXTMETRIC reports."""
-        scale = abs(Fraction(self.context.mapping.linear_scale[1]))
-        return tuple(math.floor(value / scale + Fraction(1, 2)) for value in (self.font.ascent, self.font.descent))
+        """The logical ascent and descent TEXTMETRIC reports, the descent as what its height leaves."""
+        spans = None
+        if self.request.escapement % 3600 or self.context._general_text(self.request):
+            spans = self.context._plain_text((0, 0), GlyphIndices((self.blank,)), self, 24).cell
+        if spans is None:
+            inverse = float32(1 / float32(16 * float(abs(Fraction(self.context.mapping.linear_scale[1])))))
+            spans = tuple(16 * value * inverse for value in (self.font.ascent, self.font.descent))
+        ascent, height = (math.floor(value + Fraction(1, 2)) for value in (spans[0], sum(spans)))
+        return ascent, height - ascent
 
 
 class ArabicRun:
@@ -209,58 +333,77 @@ class ArabicRun:
             for item in self.items:
                 space_item(item, [self.explicit[index] for index in item.characters])
         self.total = sum(item.width for item in self.items)
+        self._join_generic()
+
+    def _join_generic(self):
+        """Give each item of a group drawn in one call the reading of the group's first item.
+
+        Uniscribe draws neighbouring items in one call where neither is
+        Arabic, falls back or is drawn as characters; whether glyphs lie at
+        the far ends of their cells then follows from the first in logical
+        order.
+        """
+        order = sorted(range(len(self.items)), key=lambda place: self.items[place].characters[0])
+        before = None
+        for place in order:
+            item = self.items[place]
+            if item.arabic or item.text is not None or item.strike is not self.strike:
+                before = None
+                continue
+            if before is not None and abs(before - place) == 1:
+                item.trailing = self.items[before].trailing
+            before = place
 
     def _items(self, backward, indices):
         """The items of one level, in visual order."""
-        pieces, previous = [], None
-        for index in indices:
-            kind = self._kind(index)
-            if kind is None and previous is not None and kind != previous[0]:
-                kind = previous[0]  # A mark or a joiner stays with its base.
-            if previous is None or kind != previous[0]:
-                previous = (kind, [])
-                pieces.append(previous)
-            previous[1].append(index)
-        items = [self._shape(backward, *piece) for piece in pieces]
+        items = []
+        for script, members in itemize(self.characters, indices):
+            pieces = []
+            for index in members:
+                missing = self._missing(script, index)
+                if pieces and missing in (None, pieces[-1][0]):
+                    pieces[-1][1].append(index)
+                else:
+                    pieces.append((bool(missing), [index]))
+            items += [self._shape(backward, script, *piece) for piece in pieces]
         return items[::-1] if backward else items
 
-    def _kind(self, index):
-        """How a character is drawn: the script of its digits or "text", and whether by the fallback face."""
+    def _missing(self, script, index):
+        """Whether the fallback face draws a character; None where it goes with the one before it."""
         character = self.characters[index]
-        digits = next((digits for digits in _DIGITS if character in digits), None)
-        if digits is not None:
-            return digits, not all(self.strike.cmap.get(ord(digit)) for digit in digits)
-        if index and (character in JOINERS or unicodedata.category(character) == "Mn"):
+        if script in _DIGITS:
+            return not all(self.strike.cmap.get(ord(digit)) for digit in _DIGITS[script])
+        if joining_type(character) == "T" or character in JOINERS:
             return None
-        if ord(character) < 32 or character in JOINERS:
-            return "text", False
-        return "text", not self.strike.cmap.get(ord(character))
+        return script != CONTROL and not self.strike.cmap.get(ord(character))
 
-    def _shape(self, backward, kind, indices):
-        script, missing = kind or ("text", False)
+    def _shape(self, backward, script, missing, indices):
         text = "".join(self.characters[index] for index in indices)
-        arabic = script == "text" and any(map(_is_arabic, text))
         strike = self.strike
+        arabic = script == ARABIC
         if arabic and strike.shaper is None:
             missing = True
-        raw = False
+        nominal = False
         if missing:
             fallback = self.fallback
-            raw = fallback is None or (arabic and fallback.shaper is None)
+            nominal = fallback is None or (arabic and fallback.shaper is None)
             strike = fallback or strike
         if backward:
             text = "".join(MIRRORS.get(character, character) for character in text)
-        if arabic and not raw:
+        if arabic and not nominal:
             return self._shape_arabic(strike, text, indices, backward)
-        if backward:
-            return self._shape_plain(strike, text, indices)
+        if backward or script in (COMMON, *_DIGITS):
+            return self._shape_plain(strike, text, indices, backward)
         return self._shape_raw(strike, text, indices)
 
     def _shape_arabic(self, strike, text, indices, backward):
-        shaped = strike.shaper.shape(text, strike.cmap, strike.blank)
+        if backward:
+            shaped = strike.shaper.shape(text, strike.cmap, strike.blank)
+            starts = clusters(text, shaped)
+        else:
+            shaped, starts = self._shape_leftward(strike, text)
         glyphs = [glyph.glyph for glyph in shaped]
-        widths = [strike.width(glyph.glyph) for glyph in shaped]
-        starts, offsets = clusters(text, shaped), None
+        widths, offsets = [strike.width(glyph) for glyph in glyphs], None
         if strike.shaper.positioner is None:
             advances = [width if glyph.advances else 0 for glyph, width in zip(shaped, widths, strict=True)]
         else:
@@ -287,22 +430,60 @@ class ArabicRun:
             width=sum(advances),
         )
 
-    def _shape_plain(self, strike, text, indices):
-        """An item read right to left whose characters take their nominal glyphs."""
+    @staticmethod
+    def _shape_leftward(strike, text):
+        """The glyphs of Arabic punctuation read left to right, and the glyph each character's cluster starts at.
+
+        Uniscribe shapes such an item as if it read the other way, marks
+        after their letters, and reverses the glyphs: a mark then comes
+        before what it sits on. It looks for the joiners that take a blank
+        glyph without undoing the reversal, so a joiner also blanks the
+        character as far from the item's other end.
+        """
+        groups = []
+        for index, character in enumerate(text):
+            if groups and joining_type(character) == "T":
+                groups[-1].append(index)
+            else:
+                groups.append([index])
+        order = [index for group in reversed(groups) for index in group]
+        source = "".join(text[index] for index in order)
+        shaped = strike.shaper.shape(source, strike.cmap, strike.blank)
+        last = len(text) - 1
+        for glyph in shaped:
+            if source[last - glyph.cluster] in JOINERS:
+                glyph.glyph, glyph.advances = strike.blank, False
+        heads = clusters(source, shaped)
+        ends = [min((start for start in heads if start > head), default=len(shaped)) for head in heads]
+        starts = [0] * len(text)
+        for position, index in enumerate(order):
+            starts[index] = len(shaped) - ends[position]
+        shaped.reverse()
+        for glyph in shaped:
+            glyph.cluster = last - glyph.cluster
+            glyph.members = tuple(last - member for member in reversed(glyph.members))
+        return shaped, starts
+
+    def _shape_plain(self, strike, text, indices, backward):
+        """An item whose characters take their nominal glyphs and cached widths."""
         glyphs = [strike.blank if c in JOINERS else strike.cmap.get(ord(c), 0) for c in text]
         marks = [unicodedata.category(character) == "Mn" for character in text]
         widths = strike.units(strike.pixels([strike.width(glyph) for glyph in glyphs]))
         widths = [0 if mark or c in JOINERS else width for width, mark, c in zip(widths, marks, text, strict=True)]
         kinds = [0 if mark else CHARACTER for mark in marks]
-        count = len(text)
+        starts = list(range(len(text)))
+        if backward:
+            starts.reverse()
+            for column in (glyphs, widths, kinds, marks):
+                column.reverse()
         return Item(
-            True,
+            backward,
             indices,
-            glyphs[::-1],
-            widths[::-1],
-            kinds[::-1],
-            marks[::-1],
-            [count - 1 - index for index in range(count)],
+            glyphs,
+            widths,
+            kinds,
+            marks,
+            starts,
             strike=strike,
             width=sum(widths),
         )
@@ -371,7 +552,7 @@ class ArabicRun:
             return self.context._plain_text(point, UnicodeText(item.text), strike, alignment, item.drawn)
         glyphs, widths, advances = item.glyphs, item.advances, item.drawn
         offsets = item.offsets or [(0, 0)] * len(glyphs)
-        backward = item.backward
+        backward = item.trailing
         if item.arabic and item.justified is not None:
             # Kashidas fill the space before the glyphs, which stay at the start of their cells.
             glyphs, advances, offsets = insert_kashidas(item, strike.blank)
@@ -493,6 +674,9 @@ class ArabicRun:
         for item in self.items:
             step, count = (-1 if item.backward else 1), len(item.glyphs)
             heads = set(item.clusters)
+            if item.arabic and not item.backward:
+                # A mark's letter follows it here, and starts a cluster no character has.
+                heads |= {glyph for glyph, mark in enumerate(item.marks) if not mark}
             position = 0
             while position < len(item.characters):
                 head = item.clusters[position]
