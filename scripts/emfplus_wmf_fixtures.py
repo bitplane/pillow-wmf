@@ -176,20 +176,27 @@ def words(dc):
 
 
 def scene(dc):
-    """The same drawing for the two kinds of EMF that GDI+ makes of a file without bounds."""
+    """A drawing that does not reach the edges of the canvas. The dashed pen is solid unless it plays in an EMF."""
     dc.brush(BLUE)
     dc.rectangle(20, 20, 70, 60)
-    dc.pen(1, 3, RED)  # As a pen of an EMF, this one is dashed.
+    dc.pen(1, 3, RED)
     dc.ellipse(50, 40, 130, 110)
-    dc.stretch_dib(30, 80, 12, 10, 0, 0, 12, 10, SRCCOPY, 0, bitmap(rgb_dib(12, 10)))
 
 
 def window(dc):
-    """The window that the file sets becomes the frame of the EMF."""
+    """A window scales the recording, but the frame is still the box of what is drawn."""
     dc.set_map_mode(8)
     dc.set_window_origin(10, 10)
     dc.set_window_extent(128, 128)
     scene(dc)
+
+
+def unscaled(dc):
+    """The drawing is as large as the target, so that the bitmap keeps its size in spite of the window."""
+    dc.set_window_extent(128, 128)
+    dc.brush(COLORREF_ORANGE)
+    dc.rectangle(0, 0, 128, 128)
+    dc.stretch_dib(20, 30, 48, 40, 0, 0, 48, 40, SRCCOPY, 0, bitmap(rgb_dib(48, 40)))
 
 
 def cases():
@@ -201,17 +208,13 @@ def cases():
         ("brushes", brushes, CANVAS),
         ("text", words, CANVAS),
         ("window", window, None),
+        # The same drawing without a window.
+        ("bounds", scene, None),
+        ("unscaled", unscaled, None),
     ):
         dc = Drawing(bounds)
         draw(dc)
         yield f"emfplus-wmf-{name}", dc
-    # The frame is the box of the drawing, without any bitmap, whose scale would not be 1.
-    dc = Drawing()
-    dc.brush(BLUE)
-    dc.rectangle(20, 20, 70, 60)
-    dc.pen(1, 3, RED)
-    dc.ellipse(50, 40, 130, 110)
-    yield "emfplus-wmf-bounds", dc
     # An embedded EMF replaces the records, unless the file has placeable bounds.
     wrapped = embedded.wmf([*embedded.chunks(embedded.emf()), embedded.red_square])
     yield "emfplus-wmf-embedded", wrapped

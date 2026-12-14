@@ -339,6 +339,7 @@ emfplus-wmf-brushes
 emfplus-wmf-text
 emfplus-wmf-window
 emfplus-wmf-bounds
+emfplus-wmf-unscaled
 emfplus-wmf-embedded
 emfplus-wmf-embedded-placeable
 """

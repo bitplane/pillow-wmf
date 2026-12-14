@@ -10,7 +10,7 @@ from PIL import Image
 from pillow_wmf import FontCollection, PlaceableHeader, PlaybackError, Recorder, UnsupportedOperation, emf, render, wmf
 from pillow_wmf.binary import Limits
 from pillow_wmf.emfplus import Graphics, play_wmf
-from pillow_wmf.emfplus.wmf_picture import converted, embedded_emf, placeable_bounds, window
+from pillow_wmf.emfplus.wmf_picture import converted, embedded_emf, placeable_bounds
 from pillow_wmf.emfplus.wmf_records import WmfRecords
 from pillow_wmf.mapping import Mapping
 from pillow_wmf.objects import BitmapData, PaletteEntries
@@ -250,34 +250,13 @@ def recorded(*records):
     return wmf.Metafile.build(records)
 
 
-def test_window_of_a_file():
-    f, b = wmf.fixed, wmf.bitmaps
-    org, ext, line, blit = f.SetWindowOrg(2, 1), f.SetWindowExt(-40, 30), f.LineTo(5, 5), b.StretchBlt
-    assert window(recorded(org, ext, line)) == (1, 2, 30, 40)
-    assert window(recorded(ext, line)) == (0, 0, 30, 40)
-    assert window(recorded(org, line)) is None
-    assert window(recorded(line)) is None
-    assert window(recorded(f.SetWindowExt(0, 5))) is None
-    # The last before drawing counts, or the first after it.
-    other = f.SetWindowExt(7, 8)
-    assert window(recorded(other, ext, line, other))[2:] == (30, 40)
-    assert window(recorded(line, other, ext))[2:] == (8, 7)
-    assert window(recorded(f.SetTextAlign(0), other, f.SaveDC(), ext))[2:] == (8, 7)
-    one = blit(5, 6, -7, 8, 0, 0, SRCCOPY, BitmapData("bitmap16", bytes(10)), src_width=1, src_height=1)
-    assert window(recorded(one)) == (5, 6, -7, 8)
-    assert window(recorded(one, one)) is None
-    assert window(recorded(org, one)) is None
-
-
 def test_files_without_bounds_become_an_emf():
     dc = Recorder()
-    dc.set_window_extent(64, 64)
-    square(dc, 0, 0, 32)
+    square(dc, 100, 200, 40)
     metafile = wmf.Metafile.from_bytes(dc.to_bytes())
     picture, omissions = converted(metafile, Graphics(8, 8), Limits(), strict=True)
     assert not omissions
-    # 63 pixels of a display with 1024 x 768 on 271 x 203 mm.
-    assert picture.header.frame == (0, 0, 1667, 1665)
+    assert picture.header.bounds == (100, 200, 139, 239)
     assert picture.header.device == (1024, 768)
     assert [type(record).__name__ for record in picture.records[:5]] == [
         "SetMapMode",
@@ -286,11 +265,19 @@ def test_files_without_bounds_become_an_emf():
         "SetWindowOrgEx",
         "SetWindowExtEx",
     ]
-    image, _ = drawn(dc.to_bytes())
-    assert box(image) == (0, 0, 32, 32)
-    # Without a window the drawing fills the target.
+    image, omissions = drawn(dc.to_bytes())
+    assert not omissions and box(image) == (0, 0, 64, 64)
+
+
+def test_a_window_does_not_place_the_drawing():
+    """It scales the recording, and the frame with it."""
     dc = Recorder()
-    square(dc, 100, 200, 40)
+    dc.set_window_origin(10, 10)
+    dc.set_window_extent(64, 64)
+    square(dc, 20, 30, 8)
+    picture, _ = converted(wmf.Metafile.from_bytes(dc.to_bytes()), Graphics(8, 8), Limits(), strict=True)
+    # 16 pixels of the display to a unit across, and 12 down.
+    assert picture.header.bounds == (160, 240, 287, 335)
     image, omissions = drawn(dc.to_bytes())
     assert not omissions and box(image) == (0, 0, 64, 64)
 
@@ -360,10 +347,9 @@ def test_render_and_pillow_accept_wmfs():
 
 def test_palettes_of_the_recorder_reach_the_emf():
     dc = Recorder()
-    dc.set_window_extent(64, 64)
     dc.select_palette(dc.create_palette(PaletteEntries(((0, 0, 255, 0),))))
     square(dc, 0, 0, 8, 0x01000000)
-    assert box(drawn(dc.to_bytes())[0]) == (0, 0, 8, 8)
+    assert box(drawn(dc.to_bytes())[0]) == (0, 0, 64, 64)
 
 
 def test_failed_brushes_paint_nothing_in_the_recording():

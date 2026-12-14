@@ -150,11 +150,10 @@ any other, pens and rectangles included:
 - An EMF in the file's first comments, as `GetWinMetaFileBits` embeds it, is
   used if the words of the file add up to zero and the first comment has no
   flags.
-- Otherwise GDI records the file on the display. If the file sets a window
-  extent, that window is the frame: the origin and extent set last before the
-  first drawing, or else first after it. A file without either and with a single
-  `StretchBlt` has the destination of that. In all others the frame is the box
-  of what is drawn, so that the drawing fills the destination.
+- Otherwise GDI records the file on the display. The frame is the box of what
+  is drawn, so that the drawing fills the destination. A window that the file
+  sets stands for the whole display. It scales the recording, and the frame
+  with it, but does not place the drawing.
 
 The recording depends on the display. `DisplayRecorder` assumes
 `REFERENCE_DEVICE`, 1024 x 768 pixels on 271 x 203 mm. Omissions in drawing the
@@ -399,8 +398,9 @@ fixed or stricter:
 - `GdiplusStartup` asks for version 1. This is the default in the Windows
   headers and what .NET Framework and .NET Core 3 use, but .NET 5 and later
   ask for 2. The version changes what is drawn: only version 2 anti-aliases
-  the edges of images. It can also select other code for blending and scaling,
-  depending on the configuration of Windows.
+  the edges of images, and guesses the frame of a WMF without bounds from the
+  window that the file sets. It can also select other code for blending and
+  scaling, depending on the configuration of Windows.
 
 A reference that is not opaque everywhere keeps its alpha, which a comparison
 then includes.
