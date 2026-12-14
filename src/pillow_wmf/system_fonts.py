@@ -5,6 +5,7 @@ import os
 import struct
 import subprocess
 import sys
+import unicodedata
 from array import array
 from bisect import bisect_right
 from dataclasses import dataclass, replace
@@ -436,6 +437,20 @@ class SystemFontCollection(FontCollection):
             self._text_face = FontFace.bundled_sans()
         self._report(request, self._text_face, "bundled font")
         return self._text_face
+
+    def arabic_fallback(self, request, characters):
+        """Uniscribe's fallback face when installed, else the best ranked one with OpenType Arabic layout."""
+        family = self._name(request).casefold()
+        arabic = [ord(c) for c in characters if unicodedata.bidirectional(c) in ("AL", "AN")]
+        for entry in self._ranked(request):
+            if entry.raster or entry.symbol or not all(codepoint in entry.coverage for codepoint in arabic):
+                continue
+            face = self._load(entry)
+            if face is not None and face.arabic_shaper is not None:
+                if entry.family.casefold() != family:
+                    self._report(request, face, "Arabic layout")
+                return face
+        return None
 
     def decode_run(self, request, face, data):
         effective = self._selection_request(request)

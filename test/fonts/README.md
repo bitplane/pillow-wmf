@@ -61,6 +61,13 @@ fina substitute them and rlig joins lam and alef. Its code page range adds
 Windows-1256, so the pixels show which form Uniscribe drew and where. The
 generator is [`scripts/arabic_font.py`](../../scripts/arabic_font.py).
 
+`arabic-marks.ttf` (family "Pillow WMF Arabic Marks"), from the same
+generator and under the same terms, adds kasra, shadda and all ten
+Arabic-Indic digits, a contextual substitution, and a GPOS table with every
+kind of lookup Arabic uses: cursive joins between the forms of heh, pair and
+contextual kerning, and marks on letters, on the two halves of a lam-alef and
+on other marks. Its underline is thick enough to show at any size.
+
 `cff.otf` (family "Pillow WMF CFF") repeats the layout font's A and B as
 unhinted CFF charstrings and adds a cubic-arc ring (C), thin strokes (D), a
 hairline frame (E) and a narrow wedge (F), so PostScript-outline faces can be

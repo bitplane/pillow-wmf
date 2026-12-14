@@ -27,6 +27,8 @@ class TextLayout:
     # The run's logical size as GetTextExtentExPoint reports it, where it
     # differs from the last partial extent.
     size: tuple[int, int] | None = None
+    # Each glyph's exact logical advance, where a general transform draws the run.
+    widths: tuple[Fraction, ...] = ()
 
 
 def _horizontal_script_offsets(characters, glyphs, offsets):

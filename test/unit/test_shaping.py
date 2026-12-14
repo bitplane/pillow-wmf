@@ -7,14 +7,17 @@ import pytest
 from fontTools.ttLib import TTFont
 
 from pillow_wmf.joining import joining_type
-from pillow_wmf.shaping import ArabicShaper, joining_forms
+from pillow_wmf.shaping import ArabicShaper, clusters, joining_forms, ordered_text
 
 FONT = Path(__file__).resolve().parents[1] / "fonts/arabic.ttf"
+MARKS_FONT = FONT.with_name("arabic-marks.ttf")
 BEH, ALEF, LAM, FATHA, ZWJ, ZWNJ = "ب", "ا", "ل", "َ", "‍", "‌"
 
 
-def test_arabic_font_is_reproducible(load_script):
-    assert load_script("arabic_font.py")["font_bytes"]() == FONT.read_bytes()
+def test_arabic_fonts_are_reproducible(load_script):
+    script = load_script("arabic_font.py")
+    assert script["font_bytes"]() == FONT.read_bytes()
+    assert script["marks_font_bytes"]() == MARKS_FONT.read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -44,13 +47,22 @@ def test_joining_forms(text, forms):
     assert joining_forms(text) == forms
 
 
-@pytest.fixture(scope="module")
-def font():
-    data = FONT.read_bytes()
+def load(path):
+    data = path.read_bytes()
     with TTFont(BytesIO(data)) as font:
         order = font.getGlyphOrder()
         cmap = {code: font.getGlyphID(name) for code, name in font.getBestCmap().items()}
     return ArabicShaper.from_bytes(data), order, cmap
+
+
+@pytest.fixture(scope="module")
+def font():
+    return load(FONT)
+
+
+@pytest.fixture(scope="module")
+def marks_font():
+    return load(MARKS_FONT)
 
 
 # Uniscribe's glyphs for runs in the marker face, in visual order.
@@ -89,3 +101,83 @@ def test_ligatures_take_their_first_character(font):
 def test_faces_without_arabic_layout_have_no_shaper():
     layout = FONT.with_name("layout.ttf").read_bytes()
     assert ArabicShaper.from_bytes(layout) is None
+
+
+SHADDA, KASRA, HEH, COMMA = "\u0651", "\u0650", "ه", "،"
+
+
+@pytest.mark.parametrize(
+    ("text", "ordered"),
+    [
+        # Shadda goes before a vowel mark however they were typed.
+        (BEH + FATHA + SHADDA, BEH + SHADDA + FATHA),
+        (BEH + FATHA + BEH + SHADDA, BEH + FATHA + BEH + SHADDA),
+        # A hamza that modifies its letter comes first; a joiner splits the marks.
+        (BEH + FATHA + "\u0654", BEH + "\u0654" + FATHA),
+        (BEH + FATHA + "\u0654\u0655", BEH + "\u0655\u0654" + FATHA),
+        (BEH + FATHA + "\u034f" + SHADDA, BEH + FATHA + "\u034f" + SHADDA),
+    ],
+)
+def test_marks_take_their_shaping_order(text, ordered):
+    assert ordered_text(text) == ordered
+
+
+def test_marks_join_the_cluster_of_their_letter(font):
+    shaper, _, cmap = font
+    text = BEH + LAM + FATHA + ALEF + FATHA
+    assert clusters(text, shaper.shape(text, cmap, cmap[32])) == [0, 1, 1, 3, 3]
+    # The letters a ligature joins share its glyph.
+    text = BEH + LAM + ALEF + FATHA
+    assert clusters(text, shaper.shape(text, cmap, cmap[32])) == [0, 1, 1, 1]
+
+
+def test_justification_classes_follow_the_native_shapes(font):
+    """The classes ScriptShape reports for the marker face's forms."""
+    shaper, _, cmap = font
+    for text, kinds in (
+        (BEH * 3, [0, 12, 9]),
+        (HEH + BEH + HEH, [0, 12, 10]),
+        (BEH + " " + BEH, [0, 1, 0]),
+        (BEH + "ـ" + BEH, [0, 8, 9]),
+        (BEH + FATHA + ALEF, [0, 0, 9]),
+        (BEH + LAM + ALEF, [0, 7]),
+    ):
+        assert [glyph.kind for glyph in shaper.shape(text, cmap, cmap[32])] == kinds
+
+
+def test_contextual_substitution(marks_font):
+    shaper, order, cmap = marks_font
+    assert [order[glyph.glyph] for glyph in shaper.shape(BEH + HEH, cmap, cmap[32])] == ["beh.alt", "heh.fina"]
+
+
+@pytest.mark.parametrize(
+    ("text", "advances", "offsets"),
+    [
+        # Cursive joins move each later letter to the exit of the one before;
+        # right to left, the earlier letters follow the last one's height.
+        (HEH * 3, [440, 280, 480], [(0, -450), (0, -300), (0, 0)]),
+        # A pair, with the first letter moved too, and a contextual advance.
+        (ALEF + BEH, [180, 500], [(-60, 0), (0, 0)]),
+        (COMMA + BEH, [450, 500], [(0, 0), (0, 0)]),
+        # Marks on a letter and on each other, and on the halves of a ligature.
+        (BEH + SHADDA + FATHA, [500, 0, 0], [(0, 0), (190, 100), (250, 400)]),
+        (BEH + KASRA, [500, 0], [(0, 0), (100, -100)]),
+        (LAM + FATHA + ALEF, [400, 0, 320], [(0, 0), (0, 0), (0, 0)]),
+        (LAM + ALEF + FATHA, [560, 0], [(0, 0), (100, 250)]),
+    ],
+)
+def test_positioning(marks_font, text, advances, offsets):
+    """At a pixel a unit, the advances and offsets in logical order."""
+    shaper, order, cmap = marks_font
+    with TTFont(MARKS_FONT) as source:
+        widths = [source["hmtx"][name][0] for name in order]
+    shaped = shaper.shape(text, cmap, cmap[32])
+    result = shaper.positioner.position(shaped, [widths[glyph.glyph] for glyph in shaped], (1000, 1000))
+    assert result == (advances, offsets)
+
+
+def test_positions_round_to_pixels_a_half_up(marks_font):
+    shaper, _, cmap = marks_font
+    shaped = shaper.shape(BEH + SHADDA, cmap, cmap[32])
+    # 250 and 60 units at 10 pixels an em are 2.5 and 0.6: 3 less 1.
+    assert shaper.positioner.position(shaped, [5, 2], (10, 10)) == ([5, 0], [(0, 0), (2, 1)])

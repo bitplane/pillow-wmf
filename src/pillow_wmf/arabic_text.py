@@ -1,0 +1,522 @@
+"""Runs holding Arabic letters, laid out as Uniscribe's ScriptString functions do for the language pack.
+
+GDI hands the language pack the whole run. It breaks the run into items, one
+per bidirectional level (``bidi``), with digits of the Arabic scripts and
+characters the face cannot draw in items of their own. Each item is shaped
+and placed whole:
+
+* an Arabic item through the face's OpenType layout (``shaping``), its
+  glyphs advancing by their cached widths;
+* any other item read right to left by cached widths too, mapped along the
+  run to whole device pixels and back;
+* an item read left to right by GDI's own extents, break extra included.
+
+A cached width is the sum of a glyph's single-precision ABC widths in
+logical units, truncated. Marks and joiners have none.
+
+An item the face cannot draw falls back to Microsoft Sans Serif, scaled so
+that neither its ascent nor its descent falls short of the face's: the same
+ratio that brings either to the face's, the smaller one, at least three
+quarters, and only when it differs from one by more than about a fortieth.
+A face without OpenType Arabic layout, or without all ten digits of an
+Arabic script, cannot draw its items.
+
+Explicit advances fit each item to its characters' (``uniscribe``). A run of
+one item is drawn in one call under the run's own alignment. Otherwise the
+language pack draws a space as wide as the run where the background is
+opaque, then each item transparently. It measures the run's end vector as
+the current position that space leaves from the logical origin, rounded to
+logical units, and draws each item left aligned from the run's start by
+MulDiv(offset, end, width), where offset is the advance of the items before
+it and width the run's. Right alignment starts the run its end before the
+reference point and centring half of it, truncated.
+
+Every glyph goes to GDI by index with explicit steps, so any transform the
+text of an ordinary run follows serves here too.
+"""
+
+import math
+import unicodedata
+from dataclasses import replace
+from fractions import Fraction
+from functools import cached_property
+
+from .bidi import MIRRORS, right_to_left_runs
+from .constants import ETO_OPAQUE, GM_ADVANCED, OPAQUE, TA_RTLREADING, TA_UPDATECP, TRANSPARENT
+from .mapping import rounded
+from .numeric import float32
+from .objects import GlyphIndices, UnicodeText
+from .shaping import JOINERS, clusters
+from .text import StockFont
+from .text_layout import TextLayout
+from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kashidas, space_item
+
+FALLBACK_FACE = "Microsoft Sans Serif"
+ARABIC_CHARSET = 178
+_DIGITS = tuple("".join(map(chr, range(zero, zero + 10))) for zero in (0x0660, 0x06F0))
+
+
+def _is_arabic(character):
+    """Whether a character belongs to an Arabic item: a letter, or a mark of the Arabic blocks."""
+    kind = unicodedata.bidirectional(character)
+    return kind == "AL" or (kind == "NSM" and ("\u0600" <= character < "\u0780" or "\u0870" <= character < "\u0900"))
+
+
+def has_arabic(characters):
+    """Whether a run holds an Arabic letter or mark, or a digit of an Arabic script."""
+    return any(
+        _is_arabic(character) or unicodedata.bidirectional(character) == "AN" or character in _DIGITS[1]
+        for character in characters
+    )
+
+
+def _mul_div(number, numerator, denominator):
+    """Windows MulDiv: the product over the denominator, rounded half away from zero; -1 over zero."""
+    if not denominator:
+        return -1
+    value = abs(number * numerator)
+    quotient = (value + abs(denominator) // 2) // abs(denominator)
+    return quotient if number * numerator * denominator >= 0 else -quotient
+
+
+class _Strike:
+    """A face realized for the run: cached glyph widths and whole-pixel metrics."""
+
+    def __init__(self, context, request, face):
+        self.context, self.request, self.face = context, request, face
+        self.shaper = getattr(face, "arabic_shaper", None)
+        self._widths = {}
+
+    @cached_property
+    def font(self):
+        sx, sy = self.context.mapping.linear_scale
+        return self.context.fonts.layout_font(
+            self.request,
+            self.face,
+            (1, 1) if isinstance(self.request, StockFont) else (abs(sx), abs(sy)),
+            characters="",
+            advanced=self.context.mapping.graphics_mode == GM_ADVANCED,
+            aspect=self.context._font_aspect(),
+        )
+
+    @cached_property
+    def cmap(self):
+        # A raster or vector face maps characters once realized.
+        return getattr(self.face, "cmap", None) or self.font.primary.cmap
+
+    @cached_property
+    def blank(self):
+        return self.cmap.get(32, 0)
+
+    def width(self, glyph):
+        """A glyph's cached logical width."""
+        if glyph not in self._widths:
+            if self.context._general_text(self.request):
+                layout = self.context._plain_text((0, 0), GlyphIndices((glyph,)), self, 24)
+                self._widths[glyph] = math.trunc(float32((layout.widths or layout.extents)[0]))
+            else:
+                # The ABC widths convert from 28.4 pixels one by one.
+                mask = self.font.glyph_index(glyph, self.context.max_bitmap_pixels)
+                scale = float32(1 / float32(float(abs(Fraction(self.context.mapping.linear_scale[0]))))) / 16
+                start = mask.bearing[0] if mask.size[0] else 0
+                end = start + mask.size[0]
+                a, b, c = (float32(float(span) * 16 * scale) for span in (start, end - start, mask.advance - end))
+                self._widths[glyph] = math.trunc(float32(float32(b + a) + c))
+        return self._widths[glyph]
+
+    def pixels(self, widths):
+        """Cached widths as whole device pixels, rounded along the run."""
+        return self._along(widths, self.context.mapping.viewport_extent[0], self.context.mapping.window_extent[0])
+
+    def units(self, pixels):
+        """Device pixels back in logical units, rounded along the run."""
+        return self._along(pixels, self.context.mapping.window_extent[0], self.context.mapping.viewport_extent[0])
+
+    @cached_property
+    def em(self):
+        """The em in pixels that GPOS values scale to, from the logical TEXTMETRIC height and widths."""
+        context, font, request = self.context, self.font.primary, self.request
+        sy = abs(Fraction(context.mapping.linear_scale[1]))
+        pixels = font.ascent + font.descent
+        height, leading = (rounded(value / sy) for value in (pixels, pixels - font.font.size.y_ppem))
+        window, viewport = context.mapping.window_extent, context.mapping.viewport_extent
+        vertical = abs(_mul_div(viewport[1], height - leading, window[1]))
+        if not request.width:
+            return vertical, vertical
+        natural = self.context.fonts.layout_font(replace(request, width=0), self.face, (sy, sy), characters="").primary
+        average = self.face.average_width
+        wide, plain = (rounded(average * strike.advance_fixed / sy) for strike in (font, natural))
+        return abs(_mul_div(wide, vertical, plain)) if plain else vertical, vertical
+
+    def positioned(self, shaped, widths):
+        """The logical advances and offsets the face's GPOS table gives shaped glyphs of cached ``widths``."""
+        advances, offsets = self.shaper.positioner.position(shaped, self.pixels(widths), self.em)
+        for index, glyph in enumerate(shaped):
+            if not glyph.advances:
+                advances[index] = 0
+        window, viewport = self.context.mapping.window_extent, self.context.mapping.viewport_extent
+        scaled = [
+            tuple(
+                value if abs(size) == abs(scale) else _mul_div(abs(size), value, abs(scale))
+                for value, size, scale in zip(offset, window, viewport, strict=True)
+            )
+            for offset in offsets
+        ]
+        return self.units(advances), scaled
+
+    @staticmethod
+    def _along(widths, numerator, denominator):
+        numerator, denominator = abs(numerator), abs(denominator)
+        if numerator == denominator:
+            return list(widths)
+        result, total, placed = [], 0, 0
+        for width in widths:
+            total += width
+            end = _mul_div(numerator, total, denominator)
+            result.append(end - placed)
+            placed = end
+        return result
+
+    @cached_property
+    def kashida(self):
+        glyphs = self.shaper.extenders or tuple(filter(None, (self.cmap.get(0x640, 0),)))
+        if not glyphs:
+            return Kashida()
+        return Kashida(glyphs[0], min(map(self.width, glyphs)), self.pixels([self.width(glyphs[0])])[0])
+
+    def cell(self):
+        """The logical ascent and descent TEXTMETRIC reports."""
+        scale = abs(Fraction(self.context.mapping.linear_scale[1]))
+        return tuple(math.floor(value / scale + Fraction(1, 2)) for value in (self.font.ascent, self.font.descent))
+
+
+class ArabicRun:
+    """One ExtTextOut call whose characters hold Arabic; ``context`` is the raster context drawing it."""
+
+    def __init__(self, context, request, face, characters, reversed_reading, origin, alignment, options, advances):
+        self.context = context
+        self.characters = characters
+        self.origin = origin
+        # The reading order is spent; the rest goes to GDI.
+        self.alignment = alignment & ~TA_RTLREADING
+        self.opaque = bool(options & ETO_OPAQUE)
+        self.explicit = list(advances)
+        self.strike = _Strike(context, request, face)
+        self._fallback = None
+        runs = right_to_left_runs(characters, reversed_reading)
+        self.items = [item for backward, run in runs for item in self._items(backward, sorted(run))]
+        if self.explicit:
+            for item in self.items:
+                space_item(item, [self.explicit[index] for index in item.characters])
+        self.total = sum(item.width for item in self.items)
+
+    def _items(self, backward, indices):
+        """The items of one level, in visual order."""
+        pieces, previous = [], None
+        for index in indices:
+            kind = self._kind(index)
+            if kind is None and previous is not None and kind != previous[0]:
+                kind = previous[0]  # A mark or a joiner stays with its base.
+            if previous is None or kind != previous[0]:
+                previous = (kind, [])
+                pieces.append(previous)
+            previous[1].append(index)
+        items = [self._shape(backward, *piece) for piece in pieces]
+        return items[::-1] if backward else items
+
+    def _kind(self, index):
+        """How a character is drawn: the script of its digits or "text", and whether by the fallback face."""
+        character = self.characters[index]
+        digits = next((digits for digits in _DIGITS if character in digits), None)
+        if digits is not None:
+            return digits, not all(self.strike.cmap.get(ord(digit)) for digit in digits)
+        if index and (character in JOINERS or unicodedata.category(character) == "Mn"):
+            return None
+        if ord(character) < 32 or character in JOINERS:
+            return "text", False
+        return "text", not self.strike.cmap.get(ord(character))
+
+    def _shape(self, backward, kind, indices):
+        script, missing = kind or ("text", False)
+        text = "".join(self.characters[index] for index in indices)
+        arabic = script == "text" and any(map(_is_arabic, text))
+        strike = self.strike
+        if arabic and strike.shaper is None:
+            missing = True
+        raw = False
+        if missing:
+            fallback = self.fallback
+            raw = fallback is None or (arabic and fallback.shaper is None)
+            strike = fallback or strike
+        if backward:
+            text = "".join(MIRRORS.get(character, character) for character in text)
+        if arabic and not raw:
+            return self._shape_arabic(strike, text, indices, backward)
+        if backward:
+            return self._shape_plain(strike, text, indices)
+        return self._shape_raw(strike, text, indices)
+
+    def _shape_arabic(self, strike, text, indices, backward):
+        shaped = strike.shaper.shape(text, strike.cmap, strike.blank)
+        glyphs = [glyph.glyph for glyph in shaped]
+        widths = [strike.width(glyph.glyph) for glyph in shaped]
+        starts, offsets = clusters(text, shaped), None
+        if strike.shaper.positioner is None:
+            advances = [width if glyph.advances else 0 for glyph, width in zip(shaped, widths, strict=True)]
+        else:
+            advances, offsets = strike.positioned(shaped, widths)
+        kinds = [glyph.kind for glyph in shaped]
+        marks = [glyph.mark for glyph in shaped]
+        if backward:
+            last = len(shaped) - 1
+            starts = [last - start for start in starts]
+            for column in (glyphs, advances, kinds, marks, offsets or []):
+                column.reverse()
+        return Item(
+            backward,
+            indices,
+            glyphs,
+            advances,
+            kinds,
+            marks,
+            starts,
+            offsets=offsets,
+            arabic=True,
+            strike=strike,
+            kashida=strike.kashida,
+            width=sum(advances),
+        )
+
+    def _shape_plain(self, strike, text, indices):
+        """An item read right to left whose characters take their nominal glyphs."""
+        glyphs = [strike.blank if c in JOINERS else strike.cmap.get(ord(c), 0) for c in text]
+        marks = [unicodedata.category(character) == "Mn" for character in text]
+        widths = strike.units(strike.pixels([strike.width(glyph) for glyph in glyphs]))
+        widths = [0 if mark or c in JOINERS else width for width, mark, c in zip(widths, marks, text, strict=True)]
+        kinds = [0 if mark else CHARACTER for mark in marks]
+        count = len(text)
+        return Item(
+            True,
+            indices,
+            glyphs[::-1],
+            widths[::-1],
+            kinds[::-1],
+            marks[::-1],
+            [count - 1 - index for index in range(count)],
+            strike=strike,
+            width=sum(widths),
+        )
+
+    def _shape_raw(self, strike, text, indices):
+        """An item read left to right, which GDI measures and draws as characters."""
+        layout = self.context._plain_text((0, 0), UnicodeText(text), strike, 24)
+        extents = layout.extents
+        widths = [after - before for before, after in zip((0, *extents), extents, strict=False)]
+        count = len(text)
+        return Item(
+            False,
+            indices,
+            [strike.cmap.get(ord(character), 0) for character in text],
+            widths,
+            [BLANK if character == " " else CHARACTER for character in text],
+            [False] * count,
+            list(range(count)),
+            text=text,
+            strike=strike,
+            width=extents[-1] if layout.size is None else layout.size[0],
+        )
+
+    @property
+    def fallback(self):
+        """The strike of the face Uniscribe falls back to, scaled to the run's; None where there is none."""
+        if self._fallback is None:
+            request = self.strike.request
+            request = replace(
+                request, face_name=FALLBACK_FACE, charset=ARABIC_CHARSET, underline=False, strikeout=False
+            )
+            face = self.context.fonts.arabic_fallback(request, self.characters)
+            if face is None:
+                self._fallback = ()
+            else:
+                strike = _Strike(self.context, request, face)
+                ratio = self._fallback_ratio(strike)
+                if ratio != 1024:
+                    request = replace(
+                        request, height=int(request.height * ratio / 1024), width=int(request.width * ratio / 1024)
+                    )
+                    strike = _Strike(self.context, request, face)
+                self._fallback = strike
+        return self._fallback or None
+
+    def _fallback_ratio(self, strike):
+        """The fallback's size over the face's, in 1024ths."""
+        (ascent, descent), (own_ascent, own_descent) = self.strike.cell(), strike.cell()
+        if own_ascent <= 0 or own_descent <= 0:
+            return 1024
+        up, down = ascent * 1024 // own_ascent, descent * 1024 // own_descent
+        if up != down:
+            # The cells may trade one unit between ascent and descent.
+            step = 1 if up < down else -1
+            up = (ascent + step) * 1024 // own_ascent
+            down = (descent - step) * 1024 // own_descent
+        ratio = min(up, down)
+        if 1000 <= ratio <= 1048:
+            return 1024
+        return max(ratio, 768)
+
+    def _draw(self, item, point, alignment):
+        """Lay out one item at a logical point."""
+        strike = item.strike
+        if item.text is not None:
+            return self.context._plain_text(point, UnicodeText(item.text), strike, alignment, item.drawn)
+        glyphs, widths, advances = item.glyphs, item.advances, item.drawn
+        offsets = item.offsets or [(0, 0)] * len(glyphs)
+        backward = item.backward
+        if item.arabic and item.justified is not None:
+            # Kashidas fill the space before the glyphs, which stay at the start of their cells.
+            glyphs, advances, offsets = insert_kashidas(item, strike.blank)
+            widths, backward = advances, False
+        glyphs, steps, rises = glyph_output(glyphs, widths, advances, offsets, backward, strike.blank)
+        return self._glyphs(point, glyphs, steps, rises, strike, alignment)
+
+    def _glyphs(self, point, glyphs, steps, rises, strike, alignment):
+        request, layouts = strike.request, []
+        context = self.context
+        if (request.underline or request.strikeout) and request.escapement == request.orientation:
+            # A space as wide as the glyphs carries the rules and the background.
+            layouts.append(context._plain_text(point, UnicodeText(" "), strike, alignment, (sum(steps),)))
+            plain = replace(request, underline=False, strikeout=False)
+            strike = _Strike(context, plain, strike.face)
+        layouts.append(context._plain_text(point, GlyphIndices(tuple(glyphs)), strike, alignment, steps, rises))
+        return _merged(layouts)
+
+    def _end(self):
+        """The run's end vector in whole logical units: where a space of its width leaves the current position."""
+        layout = self.context._plain_text(
+            (0, 0), UnicodeText(" "), self.strike, self.alignment & ~6 | TA_UPDATECP, (self.total,)
+        )
+        end = self.context.mapping.device_logical_point(*(value >> 4 for value in layout.fixed_position))
+        return (self.total, 0) if end == (0, 0) else end
+
+    def layout(self):
+        """The run's glyphs, background, rules and the current position it leaves."""
+        context, items = self.context, self.items
+        base = self.strike.cell()[0]
+        update = bool(self.alignment & TA_UPDATECP)
+        if len(items) == 1 and items[0].strike.cell()[0] == base:
+            alignment = self.alignment
+            layout = self._draw(items[0], self.origin, alignment)
+            return layout if update else replace(layout, position=None, fixed_position=None)
+        layouts = []
+        request = self.strike.request
+        fallen = any(item.strike is not self.strike for item in items)
+        transparent = context._state.background_mode != OPAQUE and not self.opaque
+        if not transparent or (fallen and (request.underline or request.strikeout)):
+            x, width = self._span()
+            space = context._plain_text(
+                (x, self.origin[1]), UnicodeText(" "), self.strike, self.alignment & ~TA_UPDATECP, (width,)
+            )
+            layouts.append(space)
+        horizontal, mirrored = self.alignment & 6, context.mapping.rtl
+        end = self._end() if self.total else (0, 0)
+        start = self.origin
+        if horizontal == 2:
+            start = start[0] - end[0], start[1] - end[1]
+        elif horizontal == 6:
+            start = start[0] - int(end[0] / 2), start[1] - int(end[1] / 2)
+        position = None
+        if update and horizontal != 6:
+            # Drawing leaves the current position in logical units.
+            position = start if horizontal == 2 else (start[0] + end[0], start[1] + end[1])
+        alignment = self.alignment & ~(6 | TA_UPDATECP)
+        if mirrored:
+            # On a mirrored DC each item is right aligned from the run's end.
+            start, end = (start[0] + end[0], start[1] + end[1]), (-end[0], -end[1])
+            alignment |= 2
+        offset, mode = 0, context._state.background_mode
+        context._state.background_mode = TRANSPARENT
+        try:
+            for item in items:
+                x, y = start
+                if self.total:
+                    x += _mul_div(offset, end[0], self.total)
+                    y += _mul_div(offset, end[1], self.total)
+                    drop = base - item.strike.cell()[0]
+                    drop -= (drop > 0) - (drop < 0)
+                    if drop and self.total > 0:
+                        # A fallback item shifts by what its ascent still lacks, less a unit.
+                        if (context.mapping.window_extent[1] < 0) != (context.mapping.viewport_extent[1] < 0):
+                            drop = -drop
+                        y += _mul_div(drop, -end[0] if mirrored else end[0], self.total)
+                        x += _mul_div(drop, -end[1], self.total)
+                layouts.append(self._draw(item, (x, y), alignment))
+                offset += sum(item.drawn)
+        finally:
+            context._state.background_mode = mode
+        fixed = None if position is None else context.mapping.fixed_point(*position)
+        return replace(_merged(layouts), position=position, fixed_position=fixed)
+
+    def _span(self):
+        """Where the space under the run starts and its advance; a run of negative width covers its furthest reach."""
+        x, total = self.origin[0], self.total
+        if total >= 0 or not self.explicit:
+            return x, total
+        widths = [width for item in self.items for width in item.advances]
+        steps = [step for item in self.items for step in item.drawn]
+        pen, reach = steps[0], widths[0]
+        for width, step in zip(widths[1:-1], steps[1:-1], strict=True):
+            reach = max(reach, pen + width)
+            pen += step
+        left = min(x, x + pen)
+        return left, max(reach, pen + widths[-1]) - left + x
+
+    def measure(self):
+        """What a recording DC derives: the run's partial extents, its bounds and the current position.
+
+        Such a DC draws only the font's blank glyph, the run's width its
+        advance, under the run's own alignment.
+        """
+        layout = self.context._plain_text(
+            self.origin, GlyphIndices((self.strike.blank,)), self.strike, self.alignment, (self.total,)
+        )
+        extents, total = [], 0
+        for width in self._logical_widths():
+            total += width
+            extents.append(total)
+        if not self.alignment & TA_UPDATECP:
+            layout = replace(layout, position=None, fixed_position=None)
+        return replace(layout, extents=tuple(extents))
+
+    def _logical_widths(self):
+        """Each character's share of its cluster's advance, the remainder going to the cluster's last characters."""
+        widths = [0] * len(self.characters)
+        for item in self.items:
+            step, count = (-1 if item.backward else 1), len(item.glyphs)
+            heads = set(item.clusters)
+            position = 0
+            while position < len(item.characters):
+                head = item.clusters[position]
+                end = position
+                while end < len(item.characters) and item.clusters[end] == head:
+                    end += 1
+                width, glyph = item.drawn[head], head + step
+                while 0 <= glyph < count and glyph not in heads:
+                    width += item.drawn[glyph]
+                    glyph += step
+                for index in range(position, end):
+                    share = int(width / (end - index))
+                    widths[item.characters[index]] = share
+                    width -= share
+                position = end
+        return widths
+
+
+def _merged(layouts):
+    """Layouts drawn one after another as one: at most the first has a background."""
+    return TextLayout(
+        tuple(glyph for layout in layouts for glyph in layout.glyphs),
+        layouts[0].background,
+        layouts[-1].position,
+        tuple(rule for layout in layouts for rule in layout.decorations),
+        layouts[-1].fixed_position,
+    )

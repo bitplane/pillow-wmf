@@ -111,6 +111,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
         # References keep whatever native playback drew, even after a failed record.
         assert not require_success
         assert [path.name for path in installed] == [
+            "arabic-marks.ttf",
             "arabic.ttf",
             "charsets.ttf",
             "cp932.ttf",

@@ -1,0 +1,294 @@
+"""Arabic glyph positioning by a face's GPOS table, as Uniscribe applies it.
+
+The features curs, kern, mark, mkmk and dist, and the language system's
+required one, apply together in lookup list order to the glyphs of a run in
+logical order. Values and anchors are whole device pixels at the realized
+em, a half rounded up; a device table adds its correction at that size.
+
+Text runs right to left. A cursive join moves a glyph's advance so that its
+entry anchor meets the exit anchor of the one before, and levels the two:
+the later glyph follows the earlier, or under the RightToLeft flag the
+earlier follows the later along with every glyph already joined to it. A
+mark takes no advance and lies from its base by their anchors.
+"""
+
+from .opentype import MARK, OpenTypeLayout
+
+FEATURES = frozenset(("curs", "kern", "mark", "mkmk", "dist"))
+
+
+class ArabicPositioner(OpenTypeLayout):
+    """The face's Arabic GPOS lookups."""
+
+    TAG, EXTENSION, RULE, RECORD = "GPOS", 9, "Pos", "PosLookupRecord"
+
+    def __init__(self, font):
+        super().__init__(font)
+        self.units_per_em = font["head"].unitsPerEm
+
+    def _subtable(self, kind, table):
+        ids = self._glyph
+        if kind in (7, 8):
+            return self._context_table(kind == 8, table)
+        if kind == 1:
+            values = table.Value if table.Format == 2 else [table.Value] * len(table.Coverage.glyphs)
+            return {ids(name): _value(value) for name, value in zip(table.Coverage.glyphs, values, strict=False)}
+        if kind == 2:
+            return self._pairs(table)
+        if kind == 3:
+            return {
+                ids(name): (_anchor(record.EntryAnchor), _anchor(record.ExitAnchor))
+                for name, record in zip(table.Coverage.glyphs, table.EntryExitRecord, strict=False)
+            }
+        if kind not in (4, 5, 6):
+            raise ValueError(f"GPOS lookup type {kind}")
+        if kind == 4:
+            marks, mark_array = table.MarkCoverage, table.MarkArray
+            bases = [record.BaseAnchor for record in table.BaseArray.BaseRecord]
+            targets = table.BaseCoverage
+        elif kind == 5:
+            marks, mark_array = table.MarkCoverage, table.MarkArray
+            bases = [
+                [component.LigatureAnchor for component in attach.ComponentRecord]
+                for attach in table.LigatureArray.LigatureAttach
+            ]
+            targets = table.LigatureCoverage
+        else:
+            marks, mark_array = table.Mark1Coverage, table.Mark1Array
+            bases = [record.Mark2Anchor for record in table.Mark2Array.Mark2Record]
+            targets = table.Mark2Coverage
+        nested = kind == 5
+        return (
+            {
+                ids(name): (record.Class, _anchor(record.MarkAnchor))
+                for name, record in zip(marks.glyphs, mark_array.MarkRecord, strict=False)
+            },
+            {
+                ids(name): [list(map(_anchor, part)) for part in anchors] if nested else list(map(_anchor, anchors))
+                for name, anchors in zip(targets.glyphs, bases, strict=False)
+            },
+        )
+
+    def _pairs(self, table):
+        ids = self._glyph
+        covered = [ids(name) for name in table.Coverage.glyphs]
+        both = bool(table.ValueFormat2)
+        if table.Format == 1:
+            return (
+                both,
+                {
+                    first: {
+                        ids(record.SecondGlyph): (_value(record.Value1), _value(record.Value2))
+                        for record in pairs.PairValueRecord
+                    }
+                    for first, pairs in zip(covered, table.PairSet, strict=False)
+                },
+                None,
+            )
+        firsts = self._ids_of(table.ClassDef1.classDefs)
+        seconds = self._ids_of(table.ClassDef2.classDefs)
+        rows = [
+            [(_value(record.Value1), _value(record.Value2)) for record in row.Class2Record]
+            for row in table.Class1Record
+        ]
+        return both, {first: rows[firsts.get(first, 0)] for first in covered}, seconds
+
+    def position(self, entries, advances, size):
+        """The advances and (right, up) offsets of shaped glyphs, in pixels.
+
+        ``advances`` are the glyphs' whole-pixel ones in logical order and
+        ``size`` the em's width and height in pixels.
+        """
+        run = _Run(entries, advances, size, self.units_per_em)
+        enabled = set(self.required)
+        for tag in FEATURES:
+            enabled |= self.features.get(tag, set())
+        for index in sorted(enabled):
+            lookup, position = self.lookups[index], 0
+            while position < len(entries):
+                following = None
+                if not self._ignored(entries[position], lookup):
+                    following = self._apply_at(run, position, lookup, None)
+                position = following if following is not None else position + 1
+        return run.settled()
+
+    def _apply_at(self, run, position, lookup, features):
+        """Apply the first subtable of ``lookup`` that positions the glyph; the position after, or None."""
+        apply = {1: self._single, 2: self._pair, 3: self._cursive, 4: self._mark, 5: self._mark, 6: self._mark}.get(
+            lookup.kind, self._contextual
+        )
+        for table in lookup.subtables:
+            following = apply(run, position, lookup, table)
+            if following is not None:
+                return following
+        return None
+
+    def _contextual(self, run, position, lookup, table):
+        return self._apply_context(run, position, lookup, None, table)
+
+    def _single(self, run, position, lookup, table):
+        if run[position].glyph not in table:
+            return None
+        run.adjust(position, table[run[position].glyph])
+        return position + 1
+
+    def _pair(self, run, position, lookup, table):
+        both, pairs, seconds = table
+        second = self._step(run, position, lookup, 1)
+        if run[position].glyph not in pairs or second is None:
+            return None
+        values, glyph = pairs[run[position].glyph], run[second].glyph
+        if seconds is None:
+            if glyph not in values:
+                return None
+            values = values[glyph]
+        else:
+            values = values[seconds.get(glyph, 0)]
+        run.adjust(position, values[0])
+        run.adjust(second, values[1])
+        return second + 1 if both else position + 1
+
+    def _cursive(self, run, position, lookup, table):
+        if run[position].glyph not in table:
+            return None
+        follows = lookup.flag & 1
+        other = self._step(run, position, lookup, 1 if follows else -1)
+        if other is None or run[other].glyph not in table:
+            return None
+        earlier, later = (position, other) if follows else (other, position)
+        leaving, entering = table[run[earlier].glyph][1], table[run[later].glyph][0]
+        if leaving is None or entering is None:
+            return None
+        run.join(earlier, later, leaving, entering, position)
+        return position + 1
+
+    def _mark(self, run, position, lookup, table):
+        marks, bases = table
+        if run[position].mark_class != MARK or run[position].glyph not in marks:
+            return None
+        base, component = run.base(position)
+        if lookup.kind == 6:
+            other = self._step(run, position, lookup, -1)
+            if other is None or run[other].mark_class != MARK or run.base(other) != (base, component):
+                return None
+            base = other
+        if base is None or run[base].glyph not in bases:
+            return None
+        group, anchor = marks[run[position].glyph]
+        anchors = bases[run[base].glyph]
+        if lookup.kind == 5:
+            if component >= len(anchors):
+                return None
+            anchors = anchors[component]
+        if group >= len(anchors) or anchors[group] is None or anchor is None:
+            return None
+        run.attach(position, base, anchors[group], anchor)
+        return position + 1
+
+
+class _Run(list):
+    """Glyphs being positioned, with their pixel advances and placements."""
+
+    def __init__(self, entries, advances, size, units_per_em):
+        super().__init__(entries)
+        self.advances = [
+            0 if entry.mark_class == MARK else width for entry, width in zip(entries, advances, strict=True)
+        ]
+        self.places = [[0, 0] for _ in entries]
+        self.size, self.units_per_em = size, units_per_em
+        self.joined = {}
+        self.owners = {member: index for index, entry in enumerate(entries) for member in entry.members}
+
+    def _pixels(self, value, axis):
+        units, device = value
+        size, em = self.size[axis], self.units_per_em
+        product = units * size + (em // 2 if units >= 0 else 1 - em // 2)
+        return (product // em if product >= 0 else -(-product // em)) + _correction(device, size)
+
+    def _anchor(self, anchor):
+        return tuple(self._pixels(value, axis) for axis, value in enumerate(anchor))
+
+    def base(self, position):
+        """The glyph a mark sits on, and which of its components: the last letter before the mark."""
+        for character in range(self[position].cluster, -1, -1):
+            index = self.owners.get(character)
+            if index is not None and self[index].mark_class != MARK:
+                return index, self[index].members.index(character)
+        return None, 0
+
+    def adjust(self, position, value):
+        if value is not None:
+            right, up, advance = value
+            self.places[position][0] += self._pixels(right, 0)
+            self.places[position][1] += self._pixels(up, 1)
+            self.advances[position] += self._pixels(advance, 0)
+
+    def join(self, earlier, later, leaving, entering, moving):
+        """Meet the later glyph's entry with the earlier one's exit; ``moving`` levels with the other."""
+        leaving, entering = self._anchor(leaving), self._anchor(entering)
+        still = later if moving == earlier else earlier
+        between = sum(self.advances[earlier + 1 : later])
+        self.advances[later] = (
+            entering[0] - leaving[0] - between + (self.places[still][0] if still == later else -self.places[still][0])
+        )
+        before = self.places[moving][1]
+        level = leaving[1] - entering[1]
+        self.places[moving][1] = self.places[still][1] + (level if moving == later else -level)
+        if moving == earlier:
+            # Glyphs already joined to the moving one keep to it.
+            follower, shift = self.joined.get(moving), self.places[moving][1] - before
+            while follower is not None:
+                self.places[follower][1] += shift
+                follower = self.joined.get(follower)
+        self.joined[later] = earlier
+
+    def attach(self, mark, base, target, anchor):
+        target, anchor = self._anchor(target), self._anchor(anchor)
+        between = sum(self.advances[base + 1 : mark])
+        right, up = self.places[base]
+        self.places[mark] = [
+            self.advances[mark] - anchor[0] + right + target[0] + between,
+            up + target[1] - anchor[1],
+        ]
+
+    def settled(self):
+        """The advances and offsets, marks left without an advance."""
+        reach = 0
+        for index, entry in enumerate(self):
+            if entry.mark_class != MARK:
+                reach = 0
+                continue
+            reach += self.advances[index]
+            self.places[index][0] -= reach
+            self.advances[index] = 0
+        return self.advances, [tuple(place) for place in self.places]
+
+
+def _value(record):
+    """A value record's placement right and up and its advance, each with its device table."""
+    if record is None:
+        return None
+    return tuple(
+        (getattr(record, name, 0) or 0, getattr(record, device, None))
+        for name, device in (
+            ("XPlacement", "XPlaDevice"),
+            ("YPlacement", "YPlaDevice"),
+            ("XAdvance", "XAdvDevice"),
+        )
+    )
+
+
+def _anchor(anchor):
+    if anchor is None:
+        return None
+    return (
+        (anchor.XCoordinate, getattr(anchor, "XDeviceTable", None)),
+        (anchor.YCoordinate, getattr(anchor, "YDeviceTable", None)),
+    )
+
+
+def _correction(device, size):
+    """A device table's pixel correction at an em of ``size`` pixels; variation indices correct nothing."""
+    if device is None or device.DeltaFormat not in (1, 2, 3) or not device.StartSize <= size <= device.EndSize:
+        return 0
+    return device.DeltaValue[size - device.StartSize]

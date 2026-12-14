@@ -365,6 +365,14 @@ class FontCollection:
             )
         return replacement
 
+    def arabic_fallback(self, request, characters):
+        """The face that draws Arabic text the selected face cannot, or None to draw its nominal glyphs.
+
+        ``request`` names the face Uniscribe falls back to; ``characters``
+        is the run. A controlled collection draws only with that face.
+        """
+        return self.resolve(request)
+
     def _bundled_face(self, family):
         """The packaged stand-in for a Windows symbol family, where the collection enables it."""
         with self._lock:
