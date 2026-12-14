@@ -406,7 +406,8 @@ def nested_metafiles(gp, g):
 
 
 def text(gp, g):
-    font = gp.make("CreateFont", gp.make("CreateFontFamilyFromName", "Arial", None), 12.0, 5, PIXEL)
+    family = gp.make("CreateFontFamilyFromName", "Arial", None)
+    font = gp.make("CreateFont", family, 12.0, 5, PIXEL)
     brush = gp.solid(BLACK)
     gp("DrawString", g, "Plain text", -1, font, floats((4.0, 4.0, 0.0, 0.0)), None, brush)
     format = gp.make("CreateStringFormat", 0x1800, 0x0407)
@@ -416,6 +417,7 @@ def text(gp, g):
     gp("DrawString", g, "a\tb\tcentred &words", -1, font, floats((4.0, 30.0, 110.0, 40.0)), format, brush)
     characters = (ctypes.c_uint16 * 5)(*map(ord, "Drive"))
     positions = floats((10.0, 90.0, 22.0, 90.0, 30.0, 92.0, 36.0, 90.0, 46.0, 88.0))
+    font = gp.make("CreateFont", family, 12.0, 1, PIXEL)  # DrawDriverString refuses underlined fonts.
     gp("DrawDriverString", g, characters, 5, font, brush, positions, 1, None)
     slanted = gp.matrix(1.0, 0.1, -0.2, 1.0, 0.0, 0.0)
     gp("DrawDriverString", g, characters, 5, font, gp.solid(GLASS), positions, 5, slanted)
