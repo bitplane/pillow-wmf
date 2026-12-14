@@ -8,14 +8,17 @@ language system for Turkish, a feature that nobody asks for and a ``kern`` table
 outside GPOS would all be plain to see if Windows applied them. DirectWrite
 applies none of the three by default.
 
-FontTools is a development dependency; native probes use the committed TTF.
+A second font has Hebrew letters with ink outside their advances, brackets that
+differ, and kerning that moves glyphs to either side.
+
+FontTools is a development dependency; native probes use the committed TTFs.
 """
 
 from io import BytesIO
 from pathlib import Path
 
-FAMILY = "Pillow WMF Kerning"
-FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/kerning.ttf"
+FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
+FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
 GLYPHS = {
@@ -47,6 +50,7 @@ GLYPHS = {
     "Ghe": (0x413, 560, (40, 0, 200, 700)),
     "De": (0x414, 640, (20, 0, 600, 300)),
 }
+# These are for Basic Latin, Latin-1, Cyrillic and general punctuation, in Windows-1252 and Windows-1251.
 FEATURES = """
 languagesystem DFLT dflt;
 languagesystem latn dflt;
@@ -78,8 +82,40 @@ feature kern {
 feature dist { script latn; pos l' <0 120 0 0> l; } dist;
 """
 
+HEBREW_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "parenleft": (0x28, 360, (120, -100, 300, 750)),
+    "parenright": (0x29, 320, (20, 150, 200, 500)),
+    "period": (0x2E, 250, (60, 0, 180, 120)),
+    "one": (0x31, 520, (160, 0, 360, 650)),
+    "two": (0x32, 520, (40, 300, 480, 650)),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "B": (0x42, 540, (-60, 0, 460, 700)),
+    "endash": (0x2013, 500, (0, 250, 500, 330)),
+    "ellipsis": (0x2026, 900, (60, 0, 840, 120)),
+    "alef": (0x5D0, 600, (-80, 0, 520, 600)),
+    "bet": (0x5D1, 560, (40, 0, 640, 140)),
+    "gimel": (0x5D2, 440, (60, 0, 360, 450)),
+    "vav": (0x5D5, 260, (80, 0, 200, 600)),
+    "lamed": (0x5DC, 540, (40, 350, 480, 850)),
+    "aleflamed": (None, 900, (20, 0, 840, 300)),
+}
+HEBREW_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem hebr dflt;
+feature liga { script hebr; sub alef lamed by aleflamed; } liga;
+feature kern {
+    script hebr;
+    pos bet gimel -160;
+    pos gimel <0 0 -90 0> vav <-60 80 -30 0>;
+    pos vav <90 0 0 0> bet;
+} kern;
+"""
 
-def font_bytes():
+
+def font_bytes(family=FAMILY, glyphs=GLYPHS, features=FEATURES, *, unicode=0b11 | 1 << 9 | 1 << 31, pages=0b101):
+    """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages."""
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
@@ -87,10 +123,11 @@ def font_bytes():
     from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
 
     builder = FontBuilder(1000, isTTF=True)
-    builder.setupGlyphOrder(list(GLYPHS))
-    builder.setupCharacterMap({code: name for name, (code, _, _) in GLYPHS.items() if code is not None})
+    shapes = glyphs
+    builder.setupGlyphOrder(list(shapes))
+    builder.setupCharacterMap({code: name for name, (code, _, _) in shapes.items() if code is not None})
     glyphs, metrics = {}, {}
-    for name, (_, advance, box) in GLYPHS.items():
+    for name, (_, advance, box) in shapes.items():
         pen = TTGlyphPen(None)
         if box is not None:
             left, bottom, right, top = box
@@ -104,17 +141,16 @@ def font_bytes():
     builder.setupHorizontalHeader(ascent=850, descent=-150, lineGap=0)
     builder.setupNameTable(
         {
-            "familyName": FAMILY,
+            "familyName": family,
             "styleName": "Regular",
-            "uniqueFontIdentifier": "PillowWMFKerning-Regular-1",
-            "fullName": FAMILY,
-            "psName": "PillowWMFKerning-Regular",
+            "uniqueFontIdentifier": family.replace(" ", "") + "-Regular-1",
+            "fullName": family,
+            "psName": family.replace(" ", "") + "-Regular",
             "version": "Version 1.000",
             "licenseDescription": "Original test geometry dedicated to the public domain under CC0 1.0.",
             "licenseInfoURL": "https://creativecommons.org/publicdomain/zero/1.0/",
         }
     )
-    # Basic Latin, Latin-1, Cyrillic and general punctuation; Windows-1252 and Windows-1251.
     builder.setupOS2(
         sTypoAscender=850,
         sTypoDescender=-150,
@@ -123,12 +159,12 @@ def font_bytes():
         usWinDescent=150,
         fsType=0,
         fsSelection=0x40,
-        ulUnicodeRange1=0b11 | 1 << 9 | 1 << 31,
-        ulCodePageRange1=0b101,
+        ulUnicodeRange1=unicode,
+        ulCodePageRange1=pages,
         ulCodePageRange2=0,
     )
     builder.setupPost(underlinePosition=-80, underlineThickness=50)
-    addOpenTypeFeaturesFromString(builder.font, FEATURES)
+    addOpenTypeFeaturesFromString(builder.font, features)
     legacy = KernTable_format_0()
     legacy.version, legacy.coverage, legacy.tupleIndex, legacy.kernTable = 0, 1, None, {("A", "B"): -300}
     builder.font["kern"] = kern = newTable("kern")
@@ -139,6 +175,11 @@ def font_bytes():
     return stream.getvalue()
 
 
+def hebrew_font_bytes():
+    return font_bytes(HEBREW, HEBREW_GLYPHS, HEBREW_FEATURES, unicode=0b1 | 1 << 11 | 1 << 31, pages=0b100001)
+
+
 if __name__ == "__main__":
-    FONT_PATH.write_bytes(font_bytes())
-    print(FONT_PATH)
+    for name, data in (("kerning.ttf", font_bytes()), ("hebrew.ttf", hebrew_font_bytes())):
+        (FONTS / name).write_bytes(data)
+        print(FONTS / name)

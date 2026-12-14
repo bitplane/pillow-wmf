@@ -89,6 +89,11 @@ kerning by glyphs and by classes, and offsets. A `kern` table, a language system
 for Turkish and an optional feature are there to have no effect. The generator
 is [`scripts/kerning_font.py`](../../scripts/kerning_font.py).
 
+`hebrew.ttf` (family "Pillow WMF Hebrew"), from the same generator and under the
+same terms, has five Hebrew letters, two of them with ink outside their advance,
+brackets that differ from each other, and a few other characters. A ligature,
+kerning and offsets to either side show how text from right to left is shaped.
+
 `cff.otf` (family "Pillow WMF CFF") repeats the layout font's A and B as
 unhinted CFF charstrings and adds a cubic-arc ring (C), thin strokes (D), a
 hairline frame (E) and a narrow wedge (F), so PostScript-outline faces can be

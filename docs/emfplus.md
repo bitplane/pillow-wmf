@@ -208,7 +208,7 @@ error, as in GDI+.
 | `metafile_bitmap` | `MetafileBitmap`, which some of these play on |
 | `dib_scaling` | The bitmaps of GDI records that GDI+ scales |
 | `driver_strings`, `glyphs` | The pixels of [text](#text), which `Graphics.paint_text` colours |
-| `strings`, `line_breaking`, `shaped_glyphs` | The layout of [strings](#strings) |
+| `strings`, `line_breaking`, `directions`, `shaped_glyphs` | The layout of [strings](#strings) |
 
 `play` takes the target rectangle in pixels as `rect`, for a metafile within a
 picture. For a turned or mirrored one, put the file into an
@@ -330,7 +330,7 @@ data = metafile.to_bytes()
 | `aliased`, `antialias`, `blending`, `compositing` | The pixels of fills and strokes, with and without anti-aliasing; see [Shapes](#shapes) |
 | `driver_strings`, `glyphs` | Text at given positions; see [Text](#text) |
 | `inks`, `hatches`, `gradients`, `path_gradients`, `textures` | The pixels of [brushes](#brushes) |
-| `strings`, `line_breaking`, `shaped_glyphs` | Text in a rectangle; see [Strings](#strings) |
+| `strings`, `line_breaking`, `directions`, `shaped_glyphs` | Text in a rectangle; see [Strings](#strings) |
 | `constants` | Enumerations and flags |
 
 `RECORD_CLASSES` maps every record type from 0x4001 to 0x403A to its class,
@@ -1466,6 +1466,30 @@ distance repeats after the last stop; without stops it is the first offset, and
 without a format four ems. A line feed ends a line, and a carriage return before it
 has no effect.
 
+Text with Hebrew or Arabic letters, or with `DIRECTION_RIGHT_TO_LEFT`, is always a
+block. GDI+ has a bidirectional analysis of its own, that of Unicode before version
+6.3. It is in `directions`, which also tells where its levels are not those of GDI's
+text in `pillow_wmf.bidi`. Without right-to-left letters and without the flag there
+is no analysis. What it finds has these effects:
+
+| Property | Rule |
+| --- | --- |
+| Runs | End where the level changes. Brackets and other characters with a mirror image are runs of their own where they are read from right to left, and take the glyph of the other one |
+| `DIRECTION_RIGHT_TO_LEFT` | Lines begin on the right, and near and far alignment change places. The margins keep their sides. The ellipsis is on the left, and tab stops count from the right |
+| The same in vertical text | The first line is on the right. Nothing else changes, and the analysis begins from left to right |
+| Text of the other direction | Is an object in its line with a line of its own, and can hold others. GDI+ looks for the last place to end the line inside of it and then before it |
+| A line end at its edge | Needs a blank, a slash or a full-width digit there, and cannot be next to an opening bracket or before a closing one |
+| No place to end a line | It ends before the object that crosses the margin, or within an object that begins the line |
+| Blanks where an object goes on in the next line | Count for alignment and stay beside the next text. They have no width if the object begins the line |
+| Places of glyphs | The right end of each one is an advance to the left of the one before. The glyph's left end is an advance further. This one is the font's at the size, without kerning or what has been added to fill the line |
+| Kerning offsets | Move glyphs to the same side as in other text |
+
+Arabic has the forms, ligatures and cursive joins that `shaping` finds for GDI, from
+the script `arab` or `DFLT`. With grid fitting or not, its glyphs have whole pixels. If
+a run without blanks is too short, the rest goes to its two ends and not between
+the letters, and GDI+ never stretches them with a kashida. Presentation forms are
+drawn as they are.
+
 Lines are left out when less than a quarter of their height is free, or with
 `LINE_LIMIT` any of it. The last line before that is filled up by `trimming`: with
 characters, or with an ellipsis. With `NO_WRAP` every line is trimmed instead. An
@@ -1485,9 +1509,9 @@ which tell it their bounds as any shape does.
 Not everything can be drawn exactly yet. These are omissions, and no part of such a
 text is drawn:
 
-- right-to-left text: `DIRECTION_RIGHT_TO_LEFT`, and Hebrew, Arabic and the like;
-- characters that need an engine for their script, among them all of East Asia,
-  combining marks and control characters;
+- characters that need an engine for their script other than that of Arabic, among
+  them all of East Asia, combining marks, and control and formatting characters;
+- Arabic in fonts without OpenType features for its forms;
 - font fallback: characters that the face lacks, unless it is a symbol font or the
   format has `NO_FONT_FALLBACK`, which draws glyph 0;
 - in a block, form feeds and U+2028, characters that the font has as combining marks,
@@ -1671,3 +1695,4 @@ for the GDI half of a dual file.
 `test_emfplus_text.py` does the same for the rules of text, with the
 `emfplus-text-` fixtures, and `test_emfplus_strings.py` and
 `test_emfplus_line_breaking.py` for layout, with the `emfplus-string-` fixtures.
+`test_emfplus_directions.py` tests the bidirectional analysis.

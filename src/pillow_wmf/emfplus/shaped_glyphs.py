@@ -6,23 +6,29 @@ but its generic engine: that applies ``SUBSTITUTIONS`` in one pass over the
 glyphs of a run, and ``POSITIONS`` later, for each part of the run that is on a
 line and at each size by itself. The features are those of the default language
 of the run's script, or else of ``latn`` or ``DFLT``. A ``kern`` table outside
-GPOS has no effect.
+GPOS has no effect. Arabic has the engine that it has in GDI, see
+``pillow_wmf.shaping``, and its features come from ``arab`` or ``DFLT`` only.
+
+Runs are in the order of the text, also those that are read from right to left.
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from io import BytesIO
+from itertools import chain
 
 from fontTools.ttLib import TTFont
 
 from ..font import FontFace
 from ..gdi import UnsupportedOperation
 from ..opentype import MARK, Entry
-from ..positioning import Positions
+from ..positioning import ArabicPositioner, Positions
+from ..shaping import STAGES, ArabicShaper, joining_forms
 from ..substitution import Substitutions
+from .line_breaking import ARABIC
 
 # The scripts of ``line_breaking`` and what fonts call them. Characters without a script of their own are Latin.
-TAGS = {1: "latn", 3: "grek", 4: "cyrl", 5: "armn", 24: "geor", 28: "ogam", 29: "runr", 32: "brai"}
+TAGS = {1: "latn", 3: "grek", 4: "cyrl", 5: "armn", 6: "hebr", 24: "geor", 28: "ogam", 29: "runr", 32: "brai"}
 EVERY = frozenset(("any",))
 
 
@@ -32,6 +38,10 @@ class _Substitutions(Substitutions):
 
 class _Positions(Positions):
     FEATURES = frozenset(("kern", "mark", "mkmk", "dist"))
+
+
+class _ArabicSubstitutions(ArabicShaper):
+    FEATURES = frozenset(chain(*STAGES))
 
 
 @dataclass
@@ -48,26 +58,38 @@ class ShapedRun:
         """Advances and offsets to the right and up of some of the glyphs, at a number of units to the em."""
         return self.shaper.positioned(self.entries[start:end], advances, size)
 
+    def positioned_backward(self, start: int, end: int, advances: Sequence[int], size: int):
+        """The same with offsets to the left, for text from right to left.
+
+        What draws such glyphs puts them an advance before their right ends, but takes the one without kerning.
+        DirectWrite has the difference in the offsets.
+        """
+        moved, offsets = self.positioned(start, end, advances, size)
+        found = [
+            (after - before - right, up) for before, after, (right, up) in zip(advances, moved, offsets, strict=True)
+        ]
+        return moved, found
+
 
 @dataclass
 class ScriptShaper:
     """The tables of a face for one script."""
 
-    substitutions: _Substitutions | None
-    positions: _Positions | None
+    substitutions: _Substitutions | ArabicShaper | None
+    positions: _Positions | ArabicPositioner | None
     _covered: dict[tuple[str, int], frozenset[int]] = field(default_factory=dict, repr=False)
 
     @classmethod
     def create(cls, face: FontFace, script: int) -> "ScriptShaper | None":
         """None for a face without any features for the script."""
         scripts = TAGS.get(script, "DFLT"), "latn", "DFLT"
+        layouts = _Substitutions, _Positions
+        if script == ARABIC:
+            scripts, layouts = ("arab", "DFLT"), (_ArabicSubstitutions, ArabicPositioner)
         if face.layout_scripts.isdisjoint(scripts):
             return None
         with TTFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
-            found = [
-                layout(font, scripts) if layout.supports(font, scripts) else None
-                for layout in (_Substitutions, _Positions)
-            ]
+            found = [layout(font, scripts) if layout.supports(font, scripts) else None for layout in layouts]
         found = [layout if layout and layout.enabled() else None for layout in found]
         return cls(*found) if any(found) else None
 
@@ -82,10 +104,15 @@ class ScriptShaper:
             self._covered[key] = frozenset().union(*(_first_glyphs(table) for table in lookup.subtables))
         return self._covered[key]
 
-    def shape(self, glyphs: Sequence[int]) -> ShapedRun:
+    def shape(self, glyphs: Sequence[int], text: str = "") -> ShapedRun:
+        """The glyphs for those of single characters. ``text`` is needed for Arabic."""
         layout = self.substitutions or self.positions
-        buffer = [Entry(glyph, at, EVERY, layout.glyph_class(glyph), (at,)) for at, glyph in enumerate(glyphs)]
-        if self.substitutions:
+        arabic = isinstance(self.substitutions, ArabicShaper)
+        if arabic:
+            buffer = self.substitutions.substituted(text, glyphs, joining_forms(text))
+        else:
+            buffer = [Entry(glyph, at, EVERY, layout.glyph_class(glyph), (at,)) for at, glyph in enumerate(glyphs)]
+        if self.substitutions and not arabic:
             present = set(glyphs)
             for index in sorted(self.substitutions.enabled()):
                 if not self._coverage(self.substitutions, index).isdisjoint(present):
@@ -101,7 +128,8 @@ class ScriptShaper:
         if self.positions and self._touching(self.positions, set(result.glyphs)):
             # Where a font moves nothing in the whole run, it does not in a part of it.
             advances, offsets = self.positioned(buffer, [0] * len(buffer), self.positions.units_per_em)
-            if any(advances) or any(map(any, offsets)):
+            # A cursive join can take away an advance.
+            if arabic or any(advances) or any(map(any, offsets)):
                 result.entries, result.shaper = buffer, self
         return result
 
@@ -126,10 +154,13 @@ class Shaping:
     def __init__(self):
         self._shapers: dict[tuple[int, int, int], ScriptShaper | None] = {}
 
-    def shape(self, face: FontFace, glyphs: Sequence[int], script: int) -> ShapedRun:
-        """The glyphs for those of single characters."""
+    def shape(self, face: FontFace, glyphs: Sequence[int], script: int, text: str = "") -> ShapedRun:
+        """The glyphs of a run for those of its single characters."""
         key = id(face.data), face.index, script
         if key not in self._shapers:
             self._shapers[key] = ScriptShaper.create(face, script)
         shaper = self._shapers[key]
-        return shaper.shape(glyphs) if shaper else ShapedRun(list(glyphs), list(range(len(glyphs))))
+        if script == ARABIC and not (shaper and shaper.substitutions) and any(joining_forms(text)):
+            # The shaping library looks for the characters of Arabic presentation forms then.
+            raise UnsupportedOperation("Arabic is not yet supported in fonts without OpenType forms")
+        return shaper.shape(glyphs, text) if shaper else ShapedRun(list(glyphs), list(range(len(glyphs))))

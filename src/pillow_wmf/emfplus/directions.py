@@ -22,7 +22,19 @@ count as left to right, and U+00A0 is a separator of numbers.
 from bisect import bisect_right
 from enum import IntEnum
 
+from ..bidi_mirrors import MIRRORS as _MIRRORS
 from .line_breaking import HIDDEN
+
+# The pairs of characters whose glyphs change places in text from right to left. Those of Uniscribe
+# are exact mirror images; DirectWrite, which shapes for GDI+, also takes what Unicode calls the best fit.
+_BEST_FIT = """221F-2BFE 2220-29A3 2221-299B 2222-29A0 2224-2AEE 2245-224C 22B8-27DC 27CB-27CD 29A4-29A5 29A8-29A9
+29AA-29AB 29AC-29AD 29AE-29AF 29E8-29E9 2A7B-2A7C 2A85-2A86 2A87-2A88 2A89-2A8A 2A8D-2A8E 2A8F-2A90 2A9D-2A9E
+2A9F-2AA0 2AB1-2AB2 2AB5-2AB6 2AB7-2AB8 2AB9-2ABA 2AC7-2AC8 2AC9-2ACA 2ACB-2ACC 2E55-2E56 2E57-2E58 2E59-2E5A
+2E5B-2E5C"""
+MIRRORS = dict(_MIRRORS)
+for _pair in _BEST_FIT.split():
+    _low, _high = (chr(int(code, 16)) for code in _pair.split("-"))
+    MIRRORS[_low], MIRRORS[_high] = _high, _low
 
 
 class Kind(IntEnum):

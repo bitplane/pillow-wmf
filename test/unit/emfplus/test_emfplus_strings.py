@@ -28,6 +28,7 @@ from pillow_wmf.emfplus.constants import (
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
+from pillow_wmf.emfplus.line_breaking import ARABIC
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.validation import NO_OBJECT
@@ -233,10 +234,15 @@ def test_hotkeys(fonts):
 @pytest.mark.parametrize(
     ("text", "format", "reason"),
     [
-        ("א", {}, "these characters are not yet supported in several lines of text"),
+        ("\u05b0", {}, "these characters are not yet supported in several lines of text"),
         ("A\u2028B\nA", {}, "these characters are not yet supported in several lines of text"),
         ("xyz", {}, "font fallback is not yet supported"),
-        ("A", {"flags": Flag.DIRECTION_RIGHT_TO_LEFT}, "right-to-left text is not yet supported"),
+        ("\u05d0", {}, "font fallback is not yet supported"),
+        (
+            "\u0628",
+            {"flags": Flag.NO_FONT_FALLBACK},
+            "Arabic is not yet supported in fonts without OpenType forms",
+        ),
         (
             "一",
             {"flags": Flag.DIRECTION_VERTICAL},
@@ -300,8 +306,10 @@ def kerned():
     return FontFace.from_path(FONTS / "kerning.ttf")
 
 
-def test_kerning_font_is_reproducible(load_script):
-    assert load_script("kerning_font.py")["font_bytes"]() == (FONTS / "kerning.ttf").read_bytes()
+def test_kerning_fonts_are_reproducible(load_script):
+    script = load_script("kerning_font.py")
+    assert script["font_bytes"]() == (FONTS / "kerning.ttf").read_bytes()
+    assert script["hebrew_font_bytes"]() == (FONTS / "hebrew.ttf").read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -375,6 +383,86 @@ def test_ligatures_stay_together(kerned):
     marked = drawn(fonts, "f&fi\n ", (2, 2, 0, 0), 20.0, hotkey_prefix=HotkeyPrefix.SHOW, **options)
     plain = drawn(fonts, "ffi\n ", (2, 2, 0, 0), 20.0, **options)
     assert ink(ImageChops.difference(marked, plain).point(lambda value: 255 - value)) == (2, 21, 19, 22)
+
+
+# Right-to-left text. In its font alef has a box from -0.08 to 0.52 in an advance of 0.6 em, vav one from 0.08 to 0.2
+# in 0.26, gimel one from 0.06 to 0.36 in 0.44, and A one from 0.02 to 0.56 in 0.62.
+
+HEBREW = "Pillow WMF Hebrew"
+ALEF, GIMEL, VAV = "\u05d0\u05d2\u05d5"
+RIGHTWARD = {**PLAIN, "flags": 0}
+LEFTWARD = {**PLAIN, "flags": Flag.DIRECTION_RIGHT_TO_LEFT}
+
+
+@pytest.fixture(scope="module")
+def hebrew():
+    return FontCollection([FontFace.from_path(FONTS / "hebrew.ttf")])
+
+
+def hebrew_spans(fonts, text, rect=(10, 10, 100, 60), **options):
+    return spans(drawn(fonts, text, rect, 50.0, family=HEBREW, **options))
+
+
+@pytest.mark.parametrize(
+    ("text", "from_left", "from_right"),
+    [
+        # The text is 58 wide. Alef begins at 10 + 28 or at 80, and vav at 10 or at 52.
+        (f"{ALEF} {VAV}", [(14, 20), (34, 64)], [(56, 62), (76, 106)]),
+        (f"A {ALEF}", [(11, 38), (52, 82)], [(30, 60), (80, 107)]),
+        # The bracket belongs to the direction of the paragraph, and to the other side it is another glyph.
+        (f"{ALEF}(A", [(10, 36), (46, 55), (59, 86)], [(34, 61), (65, 74), (76, 106)]),
+        # Vav is 0.09 em closer to gimel, 0.06 further to the left, and the line is 0.12 shorter.
+        (f"{GIMEL}{VAV}", [(11, 17), (24, 39)], [(82, 88), (95, 110)]),
+    ],
+)
+def test_places_from_right_to_left(hebrew, text, from_left, from_right):
+    assert hebrew_spans(hebrew, text, **RIGHTWARD) == from_left
+    assert hebrew_spans(hebrew, text, **LEFTWARD) == from_right
+
+
+def test_lines_from_right_to_left(hebrew):
+    """The blank at the end of a line stays beside text that goes on, but not on a line of its own."""
+    options = {**RIGHTWARD, "flags": Flag.NO_CLIP}
+    image = drawn(hebrew, f"A {ALEF} {ALEF}", (10, 10, 100, 60), 50.0, family=HEBREW, **options)
+    # The second alef is 45 before the end of the first line, which is 91 long with its blank.
+    assert spans(image.crop((0, 0, 128, 60))) == [(11, 38), (67, 97)]
+    image = drawn(hebrew, f"{ALEF} {ALEF}", (10, 10, 50, 60), 50.0, family=HEBREW, **options)
+    assert spans(image) == [(6, 36)]
+
+
+def test_vertical_lines_from_the_right(hebrew):
+    """A column is 50 wide, and the baseline of the first one 0.15 em from its left or 0.85 from its right."""
+    rect, vertical = (10, 10, 100, 100), {**PLAIN, "flags": Flag.DIRECTION_VERTICAL}
+    for flags, first, second in ((0, 17, 67), (Flag.DIRECTION_RIGHT_TO_LEFT, 67, 17)):
+        options = {**vertical, "flags": vertical["flags"] | flags}
+        image = drawn(hebrew, "B\nA", rect, 50.0, family=HEBREW, **options)
+        assert spans(image) == sorted([(first, first + 35), (second, second + 10)])
+
+
+def test_decoration_from_right_to_left(hebrew):
+    shown = lambda **options: hebrew_spans(hebrew, f"{ALEF}&{VAV}", hotkey_prefix=HotkeyPrefix.SHOW, **options)  # noqa: E731
+    # The line under vav begins at 110 - 42.99.
+    assert shown(**LEFTWARD) == [(68, 106)]
+    image = drawn(hebrew, f"A{ALEF} ", (10, 10, 100, 60), 50.0, style=FontStyle.UNDERLINE, family=HEBREW, **LEFTWARD)
+    # A has a line of its own, and begins a unit too early as all text within other text does.
+    assert spans(image.crop((0, 56, 128, 60))) == [(49, 79), (80, 110)]
+
+
+def test_arabic_forms():
+    """The letters join as in GDI's text."""
+    face = FontFace.from_path(FONTS / "arabic.ttf")
+    text = "\u0628\u0628\u0644\u0627\u0661"
+    shaped = Shaping().shape(face, [face.cmap[ord(character)] for character in text], ARABIC, text)
+    with TTFont(FONTS / "arabic.ttf") as font:
+        names = font.getGlyphOrder()
+    assert [names[index] for index in shaped.glyphs] == ["beh.init", "beh.medi", "lamalef.fina", "one"]
+    assert shaped.clusters == [0, 1, 2, 2, 3]
+
+
+def test_reading_direction_turns_alignment(hebrew):
+    shown = lambda alignment, options: hebrew_spans(hebrew, "A", alignment=alignment, **options)  # noqa: E731
+    for before, after in ((NEAR, FAR), (CENTER, CENTER), (FAR, NEAR)):
+        assert shown(before, LEFTWARD) == shown(after, RIGHTWARD)
 
 
 def test_combining_marks_by_class(kerned):

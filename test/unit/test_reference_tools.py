@@ -119,6 +119,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "dbcs.ttf",
             "encoding.ttf",
             "environment.ttf",
+            "hebrew.ttf",
             "kerning.ttf",
             "layout.ttf",
             "legacy.ttf",

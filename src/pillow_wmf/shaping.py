@@ -186,20 +186,7 @@ class ArabicShaper(Substitutions):
         """The glyphs of one run of logical ``text`` in logical order."""
         text = ordered_text(text)
         forms = joining_forms(text)
-        buffer = []
-        for index, character in enumerate(text):
-            glyph = blank if zero_width(character) else cmap.get(ord(character), 0)
-            features = _GLOBAL | ({forms[index]} if forms[index] else set())
-            buffer.append(Entry(glyph, index, frozenset(features), self.glyph_class(glyph, character), (index,)))
-        for stage in STAGES:
-            enabled = {}
-            for tag in stage:
-                for lookup in self.features.get(tag, ()):
-                    enabled.setdefault(lookup, set()).add(tag)
-            for lookup in self.required:
-                enabled.setdefault(lookup, set()).update(_GLOBAL)
-            for lookup in sorted(enabled):
-                self.apply(buffer, lookup, frozenset(enabled[lookup]))
+        glyphs = [blank if zero_width(character) else cmap.get(ord(character), 0) for character in text]
         return [
             ShapedGlyph(
                 entry.glyph,
@@ -210,8 +197,25 @@ class ArabicShaper(Substitutions):
                 entry.mark_class,
                 self._kind(entry, text, forms),
             )
-            for entry in buffer
+            for entry in self.substituted(text, glyphs, forms)
         ]
+
+    def substituted(self, text, glyphs, forms):
+        """What becomes of the glyphs of single characters, which take the given forms."""
+        buffer = []
+        for index, (character, glyph, form) in enumerate(zip(text, glyphs, forms, strict=True)):
+            features = _GLOBAL | ({form} if form else set())
+            buffer.append(Entry(glyph, index, frozenset(features), self.glyph_class(glyph, character), (index,)))
+        for stage in STAGES:
+            enabled = {}
+            for tag in stage:
+                for lookup in self.features.get(tag, ()):
+                    enabled.setdefault(lookup, set()).add(tag)
+            for lookup in self.required:
+                enabled.setdefault(lookup, set()).update(_GLOBAL)
+            for lookup in sorted(enabled):
+                self.apply(buffer, lookup, frozenset(enabled[lookup]))
+        return buffer
 
     @staticmethod
     def _kind(entry, text, forms):
