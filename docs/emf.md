@@ -249,8 +249,9 @@ Text records play through the font collection's faces:
   point. Under a non-uniform positive GM_ADVANCED scale TA_CENTER halves the device advance and TA_RIGHT
   subtracts the run's logical width converted back to whole device pixels.
 - Current-position text continues from the 28.4 device point the previous run
-  left. An opaque cell widens over ink protruding past the advances, and, with
-  explicit advances, to the left of the origin. Under rotation or shear the
+  left. An opaque cell widens over ink protruding past the advances and to the
+  left of the origin; a metafile's recorded bounds widen to the left only with
+  explicit advances. Under rotation or shear the
   drawn cell also reaches each glyph's ink end rounded up to a whole pixel;
   a metafile's recorded bounds keep the unrounded cell, and without explicit
   advances span the run's notional width through the x column of the
@@ -1093,6 +1094,8 @@ products plus the 28.4 translation.
   constructions as their special case: edge midpoints take floored halves,
   the circle-constant insets round per device component, and the lower half
   reflects the upper through the right-top and left-bottom corners.
+  With a null pen each edge of such a box moves out by a quarter pixel if its
+  corners are whole pixels, so that the fill reaches the edges.
 - Under a uniform rotation (the images of the pen's two diameters, rounded to
   28.4, are equal and at right angles) a pen within the small-pen table keeps
   its device-aligned shape. Each device axis

@@ -72,7 +72,9 @@ pixel with another colour is copied to the picture. Therefore:
 
 - GDI does not see the picture. Raster operations, smoothed text and
   `AlphaBlend` combine with the colour (13, 11, 12) instead, so that smoothed
-  text has a dark edge on any background.
+  text without an opaque background of its own has a dark edge. How much of an
+  edge pixel a smoothed glyph covers is
+  [not exact](emf.md#text), as in GDI's own playback.
 - Drawing in exactly that colour is lost, and uncovers the picture.
 - The EMF+ clip, transform and modes have no effect on GDI records.
 

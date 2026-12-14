@@ -45,8 +45,8 @@ class Glyph:
     channels: int = 1
     ink_span: tuple[int, int] = (0, 0)
     background_ink_span: tuple[int, int] = (0, 0)
-    # The exact left edge of the black box, in pixels from the origin.
-    ink_left: Fraction = Fraction(0)
+    # The first column of GDI's bitmap for the glyph, from the origin.
+    first_column: int = 0
     # How far an opaque run's background must reach past this glyph's
     # advance; None measures the mask.
     overflow: int | None = None
@@ -277,7 +277,9 @@ class RasterFont:
                 source=self.scan_masks,
                 ink_span=ink_span,
                 background_ink_span=background_ink_span,
-                ink_left=Fraction(ink_bounds.xMin, 64),
+                # GDI's monochrome bitmap starts at the first pixel centre
+                # that the ink strictly covers, FreeType's may start earlier.
+                first_column=(ink_bounds.xMin + 32) // 64 if self.quality == 3 else bearing[0],
             )
             self._glyphs.store(index, glyph)
         if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
@@ -297,7 +299,7 @@ class RasterFont:
             advance=advance + bool(self.synthetic_bold and advance),
             ink_span=ink_span,
             background_ink_span=(floor(start), ceil(end)) if self.escapement % 900 else ink_span,
-            ink_left=start,
+            first_column=floor(start + Fraction(1, 2)),
             source=self.outlines,
         )
 

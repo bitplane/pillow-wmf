@@ -68,6 +68,7 @@ from .ellipse import (
     corner_ellipse_cubics,
     ellipse_cubics,
     inside_frame_bounds,
+    null_pen_corners,
     round_rect_figure,
 )
 from .execution import CREATED_KINDS, ExecutionContext
@@ -1979,6 +1980,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             covered = width > min(logical_right - logical_left, logical_bottom - logical_top)
             if self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic and not covered:
                 lt, rt, lb = self.mapping.inside_frame_corners(lt, rt, lb, width)
+            if self._state.pen.style == PS_NULL and name != "rectangle":
+                lt, rt, lb = null_pen_corners(lt, rt, lb)
             rb = (rt[0] + lb[0] - lt[0], rt[1] + lb[1] - lt[1])
             corners = (lt, rt, rb, lb) if self.mapping.rotated else None
             (x0, y0), (x1, y1) = lt, rb

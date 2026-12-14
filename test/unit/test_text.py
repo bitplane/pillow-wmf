@@ -56,7 +56,18 @@ class MetricFont:
     ascent, descent = 9, 3
 
     def glyph(self, character, max_pixels):
-        return Glyph((1, 1), (-1, -7), b"\xff", 5, ink_left=Fraction(-1))
+        return Glyph((1, 1), (-1, -7), b"\xff", 5, first_column=-1)
+
+
+def test_opaque_cell_covers_ink_left_of_the_origin():
+    """With and without explicit advances; a recording DC only sees the former."""
+
+    def left(advances, **options):
+        result = layout_text(MetricFont(), b"A B", 30, 30, 0, advances, opaque=True, max_pixels=10, **options)
+        return result.background[0][0]
+
+    assert left((9, 3, 7)) == left(()) == left((9, 3, 7), measured=True) == 29
+    assert left((), measured=True) == 30
 
 
 @pytest.mark.parametrize("horizontal,origin_x", [(0, 30), (2, 11), (6, 20)])

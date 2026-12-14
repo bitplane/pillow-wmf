@@ -498,14 +498,14 @@ def layout_text(
             default=0,
         )
         right = max(right, origin_x + background_width + overflow)
-    # With explicit advances the cell also widens left to the first pixel
-    # whose centre protruding ink strictly covers, from the glyph's pixel origin.
+    # The cell also widens left over protruding ink, to the glyph bitmap's
+    # first column. A recording DC bounds only a run with explicit advances so.
     left = min(
         [origin_x]
         + [
-            origin_x + rounded(offset) + floor(glyph.ink_left - Fraction(1, 2)) + 1
+            origin_x + rounded(offset) + glyph.first_column
             for glyph, offset in zip(glyphs, mapped_offsets[:-1], strict=True)
-            if advances and glyph.size[0] and covers_ink
+            if glyph.size[0] and covers_ink and (advances or not measured)
         ]
     )
     cell = getattr(font, "opaque_cell", None)

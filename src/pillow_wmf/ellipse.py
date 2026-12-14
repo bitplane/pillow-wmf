@@ -98,6 +98,18 @@ def corner_axes(corners):
     return _sub(right, _half(_sub(rt, lt))), horizontal, tuple(-value for value in _half(_sub(lb, lt)))
 
 
+def null_pen_corners(lt, rt, lb):
+    """Three corners of a transformed GM_ADVANCED box for a null pen: a quarter pixel further out.
+
+    Only a box whose corners are all whole pixels grows.
+    """
+    if any(value & 15 for value in (*rt, *lb)):
+        return lt, rt, lb
+    x = 4 if rt[0] > lb[0] else -4
+    y = 4 if lb[1] > rt[1] else -4
+    return (lt[0] - x, lt[1] - y), (rt[0] + x, rt[1] - y), (lb[0] - x, lb[1] + y)
+
+
 def _ellipse_bounds(left, top, right, bottom, *, null_pen=False):
     # Native compatible-mode paths with PS_NULL move the center by -1/2
     # pixel and reduce each radius by 1/4 pixel. This is path geometry,
@@ -481,6 +493,8 @@ def advanced_arc(
     lt, rt, lb = (mapping.fixed_point(*point) for point in ((left, top), (right, top), (left, bottom)))
     if inside_frame:
         lt, rt, lb = mapping.inside_frame_corners(lt, rt, lb, inside_frame)
+    if null_pen and sweep is None:
+        lt, rt, lb = null_pen_corners(lt, rt, lb)
     rb = (rt[0] + lb[0] - lt[0], rt[1] + lb[1] - lt[1])
     if direction == 2:
         # The mirror image swaps the box's top and bottom corners.
