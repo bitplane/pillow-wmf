@@ -102,7 +102,9 @@ class WmfRecords(Playback):
     create_font = GdiRecords.create_font
     resolve_palette = GdiRecords.resolve_palette
     _draw_dib = GdiRecords._draw_dib
+    _scale_dib = GdiRecords._scale_dib
     _stretch_dib = GdiRecords._stretch_dib
+    interpolation = GdiRecords.interpolation
 
     def invoke(self, index, kind, name, arguments):
         """Whether a call beside the file's own took effect, and its result."""

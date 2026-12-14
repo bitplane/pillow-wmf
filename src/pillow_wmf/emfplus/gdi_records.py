@@ -9,6 +9,7 @@ device context is a memory DC.
 
 import math
 import struct
+from contextlib import nullcontext
 from dataclasses import dataclass, fields, replace
 
 from ..constants import COLORONCOLOR, GM_ADVANCED, HALFTONE, MM_TEXT, PS_ALTERNATE, PS_INSIDEFRAME, PS_NULL
@@ -16,18 +17,21 @@ from ..emf import bitmaps, fixed, variable
 from ..emf.constants import RecordType
 from ..emf.player import BS_DIBPATTERN, BS_NULL, SRCCOPY, STOCK_OBJECT, Playback
 from ..emf.records import ENVELOPE_SIZE, UnknownRecord, interpret_record, record_type
+from ..gdi import UnsupportedOperation
 from ..mapping import Mapping, _int32
 from ..numeric import float32 as single
 from ..objects import BitmapData, FontRequest
 from ..palette import DEFAULT_COLORS
 from ..text import OUT_TT_ONLY_PRECIS, STOCK_FONTS
+from . import dib_scaling
+from .constants import InterpolationMode
 
 DEFAULT_PALETTE = STOCK_OBJECT | 15
 SYSTEM_FONT = 13
 PALETTEINDEX = 1  # The high byte of a COLORREF that names a palette entry.
 PS_GEOMETRIC = 0x10000
 PS_DASHDOTDOT = 4
-# GDI stretches anything larger itself.
+# GDI stretches bitmaps that become larger.
 MAX_SCALED_PIXELS = 0x7FFFFF
 
 # Records that GDI+ reads itself do nothing if they are shorter than this,
@@ -169,7 +173,13 @@ def read_packed_dib(record) -> Dib | None:
 
 
 class GdiRecords(Playback):
-    """Plays the records that GDI+ leaves to GDI. ``rect`` is GDI+'s, less its last row and column."""
+    """Plays the records that GDI+ leaves to GDI. ``rect`` is GDI+'s, less its last row and column.
+
+    ``interpolation`` is the mode of the target when playback starts. GDI+
+    scales bitmaps in it.
+    """
+
+    interpolation = InterpolationMode.BILINEAR
 
     def __init__(self, *args, **options):
         super().__init__(*args, **options)
@@ -463,11 +473,33 @@ class GdiRecords(Playback):
         if extent is not None:
             x, width = _clamp(x, width, dib.width)
             y, height = _clamp(y, height, rows)
-        if extent not in (None, size) and min(size) > 1 and 0 < extent[0] * extent[1] <= MAX_SCALED_PIXELS:
-            message = "GDI+ scales this bitmap itself, which is not yet supported"
-            self.omissions.omit(index, kind, message)
+        if (
+            extent not in (None, size)
+            and min(size) > 1
+            and 0 < extent[0] * extent[1] <= MAX_SCALED_PIXELS
+            and self.interpolation != dib_scaling.LEFT_TO_GDI
+            and dib_scaling.readable(resolved.header, resolved.table)
+        ):
+            flips = math.copysign(1, source[2]), math.copysign(1, source[3])
+            self._scale_dib(index, record, resolved, (x, rows - y - height, width, height), flips, extent)
             return
         self._stretch_dib(index, record, resolved, (x, y, width, height))
+
+    def _scale_dib(self, index, record, dib, source, flips, size):
+        """Draw the bitmap as an image of the size that it has on the device."""
+        if abs(source[2]) < 2 or abs(source[3]) < 2:
+            self.omissions.omit(index, record.kind, "Scaling one row or column that remains of a bitmap")
+            return
+        # Recording backends have no allowance.
+        budget = getattr(self.backend, "geometry", None)
+        with budget.activate() if budget is not None else nullcontext():
+            try:
+                image = dib_scaling.read(dib.header, dib.table, dib.bits)
+            except UnsupportedOperation as error:
+                self.omissions.omit(index, record.kind, str(error))
+                return
+            header, bits = dib_scaling.scaled(image, source, flips, size, self.interpolation)
+        self._stretch_dib(index, record, Dib(header, b"", bits, 0), (0, 0, *size))
 
     def _stretch_dib(self, index, record, dib, source):
         mode = HALFTONE if record.rop == SRCCOPY else COLORONCOLOR

@@ -190,7 +190,7 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
     check_size(width, abs(height), limit)
     stride = (width * bits + 31) // 32 * 4
     if compression == BMP_RUNS:
-        pixels = _bmp_runs(data, offset, width, height)
+        pixels = bmp_runs(data, offset, width, height)
     else:
         pixels = data[offset : offset + stride * abs(height)]
     if len(pixels) < stride * abs(height):
@@ -207,7 +207,7 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
     return StoredPixels(width, abs(height), stride, pixels, convert, _dots_per_inch(across, down))
 
 
-def _bmp_runs(data: bytes, at: int, width: int, height: int) -> bytes:
+def bmp_runs(data: bytes, at: int, width: int, height: int) -> bytes:
     """Rows of run-length encoded indexes with their padding. Runs that leave pixels out are refused."""
     if height < 0:
         raise UnsupportedOperation("a run-length encoded BMP image from top to bottom")

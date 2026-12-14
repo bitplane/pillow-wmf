@@ -454,6 +454,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._plain_face = None  # The face of a part of a run the language pack has laid out.
 
     @property
+    def geometry(self) -> GeometryBudget:
+        """What drawing may still cost, for work that a caller does on behalf of this context."""
+        return self._geometry_budget
+
+    @property
     def image(self):
         """The live canvas owned by ``surface``."""
         return self.surface.image
