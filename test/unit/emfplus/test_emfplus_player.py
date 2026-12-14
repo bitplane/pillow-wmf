@@ -254,7 +254,6 @@ def test_state_that_changes_nothing_is_accepted():
 @pytest.mark.parametrize(
     "change,reason",
     [
-        (fixed.SetClipRect((0.0, 0.0, 1.0, 1.0), combine=0), "clipping"),
         (fixed.SetCompositingMode(mode=CompositingMode.SOURCE_COPY), "compositing"),
     ],
 )
@@ -321,7 +320,6 @@ def test_drawing_that_is_not_supported_is_always_reported():
     writer.define(4, Pen(2.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
     line = Points.floats([(0, 0), (9, 9)])
     writer.add(
-        fixed.FillRegion(0xFF000000, region=0, color_brush=True),
         FillEllipse(1, (0, 0, 4, 4)),
         DrawLines(line, pen=2),
         DrawLines(line, pen=4),
@@ -333,7 +331,6 @@ def test_drawing_that_is_not_supported_is_always_reported():
     )
     image, omissions = drawn(finish(writer))
     assert [tuple(item.reason.removeprefix("EMF+ ").split(": ")) for item in omissions] == [
-        ("FILLREGION", "not yet supported"),
         ("FILLELLIPSE", "only solid brushes are supported yet"),
         ("DRAWLINES", "only solid brushes are supported yet"),
         ("DRAWLINES", "Custom line caps are not yet supported"),
@@ -472,8 +469,8 @@ def test_render_and_pillow_select_and_report_the_mode():
 
 def test_render_refuses_a_partial_picture():
     writer = Writer(dual=True)
-    writer.add(fixed.FillRegion(0xFF000000, region=0, color_brush=True))
-    with pytest.raises(UnsupportedOperation, match="FILLREGION"):
+    writer.add(MultiFormatStart((0xDBC01002,)))
+    with pytest.raises(UnsupportedOperation, match="MULTIFORMATSTART"):
         render(finish(writer).to_bytes(), (16, 16), playback="gdi+")
 
 

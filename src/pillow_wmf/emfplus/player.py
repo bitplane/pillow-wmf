@@ -21,7 +21,9 @@ from ..gdi import UnsupportedOperation
 from ..playback import Omission, PlaybackError
 from . import aliased, fixed, system
 from .antialias import grid_of
+from .areas import EMPTY, Area
 from .brushes import Brush, SolidBrush
+from .clipping import Clipping
 from .constants import CompositingMode, CompositingQuality, RecordType, SmoothingMode
 from .coordinates import Coordinates, Device
 from .gdi_records import GdiRecords
@@ -30,8 +32,9 @@ from .paths import Path
 from .pens import Pen
 from .placement import Rect, emf_plus_transform, gdi_rectangle
 from .records import Record, UnknownRecord, interpret_record, record_type
+from .regions import Region
 from .saves import SavedStates
-from .single import Matrix
+from .single import IDENTITY, Matrix
 from .stream import IDENTIFIER, Payload
 from .table import ObjectTable
 from .validation import accepted, file_header
@@ -50,16 +53,16 @@ def opaque(argb: int) -> bool:
 class State:
     """What EMF+ records save and restore.
 
-    A container begins with everything at its default but the clip, which it
-    cannot reset to more than it began with.
+    A container begins with everything at its default but the clip. Images and
+    text are clipped by ``clip.area`` as well: its ``box`` and ``runs`` are
+    all that a source of pixels needs.
     """
 
     coordinates: Coordinates = Coordinates()
     smoothing: int = SmoothingMode.DEFAULT
     compositing: int = CompositingMode.SOURCE_OVER
     quality: int = CompositingQuality.DEFAULT
-    clipped: bool = False
-    container_clipped: bool = False
+    clip: Clipping = Clipping.within(EMPTY)
 
 
 class Player:
@@ -80,7 +83,10 @@ class Player:
         self.state = State()
         if self.header is not None:
             placement = emf_plus_transform(metafile.header, self.rect)
-            self.state = State(Coordinates(Device.of(self.header), placement))
+            left, top, right, bottom = self.rect
+            width, height = graphics.surface.width, graphics.surface.height
+            target = Area.rectangle(max(left, 0), max(top, 0), min(right, width), min(bottom, height))
+            self.state = State(Coordinates(Device.of(self.header), placement), clip=Clipping.within(target))
         self.saved: SavedStates[State] = SavedStates(self.limits)
         # Whether GDI records play, and whether one has since the last copy.
         self.lent = self.header is None
@@ -151,7 +157,8 @@ class Player:
             container = isinstance(record, fixed.EndContainer)
             self.state = self.saved.restore(record.stack_index, container=container) or self.state
         elif (change := STATE_CHANGES.get(type(record))) is not None:
-            self.state = replace(self.state, **change(self, record))
+            with self.graphics.geometry.activate():
+                self.state = replace(self.state, **change(self, record))
         elif isinstance(record, fixed.GetDC):
             self.lent = True
         elif (record.kind in DRAWING or isinstance(record, MORE_DRAWING)) and (reason := self.draw(record)):
@@ -167,14 +174,12 @@ class Player:
             self.saved.forget(record.stack_index)
             return
         self.saved.save(record.stack_index, self.state, container=True)
-        clipped = self.state.clipped
-        self.state = State(inner, clipped=clipped, container_clipped=clipped)
+        with self.graphics.geometry.activate():
+            self.state = State(inner, clip=self.state.clip.contain())
 
     def draw(self, record: Record) -> str | None:
         """Draw a record, or return why it cannot be drawn exactly yet. One without its objects has no effect."""
         if isinstance(record, fixed.Clear):
-            if self.state.clipped:
-                return "clipping is not yet supported"
             if not opaque(record.color):
                 return "compositing is not yet supported"
             return self.paint(replace(self.stage(), grid=None), [(aliased.clear, record.color)])
@@ -182,12 +187,14 @@ class Player:
         strokes = isinstance(record, (*aliased.STROKES, fixed.StrokeFillPath))
         if not fills and not strokes:
             return "not yet supported"
-        path = None
+        path = region = None
         if hasattr(record, "path") and (path := self.objects.get(record.path, Path)) is None:
+            return None
+        if hasattr(record, "region") and (region := self.objects.get(record.region, Region)) is None:
             return None
         work = []
         if fills and (brush := self.brush(record)) is not None:
-            work.append((partial(aliased.fill, record, path=path), brush))
+            work.append((partial(aliased.fill, record, path=path, region=region), brush))
         if strokes and (pen := self.objects.get(record.pen, Pen)) is not None:
             is_opaque = isinstance(pen.brush, SolidBrush) and opaque(pen.brush.color)
             work.append((partial(aliased.stroke, record, pen, opaque=is_opaque, path=path), pen.brush))
@@ -203,13 +210,16 @@ class Player:
 
     def stage(self) -> aliased.Stage:
         """Where and how shapes draw in the current state, which ``unsupported`` limits."""
-        surface = self.graphics.surface
-        left, top, right, bottom = self.rect
-        clip = max(left, 0), max(top, 0), min(right, surface.width), min(bottom, surface.height)
+        area = self.state.clip.area
         coordinates = self.state.coordinates
         device = coordinates.device
         return aliased.Stage(
-            coordinates.matrix, clip, device.dpi_x, grid=grid_of(self.state.smoothing), dpi_y=device.dpi_y
+            coordinates.matrix,
+            area.box,
+            device.dpi_x,
+            region=None if area.bands is None else area,
+            grid=grid_of(self.state.smoothing),
+            dpi_y=device.dpi_y,
         )
 
     def paint(self, stage: aliased.Stage, work) -> str | None:
@@ -237,8 +247,6 @@ class Player:
         blends = not opaque(brush.color) or grid_of(state.smoothing) is not None
         if blends and state.quality not in PLAIN_QUALITY:
             return "compositing quality is not yet supported"
-        if state.clipped:
-            return "clipping is not yet supported"
         return None
 
     def smoothing(self, record: fixed.SetAntiAliasMode) -> dict:
@@ -246,9 +254,23 @@ class Player:
         mode = SmoothingMode.NONE + record.anti_alias if old else record.mode
         return {"smoothing": mode}
 
+    def clip_rectangle(self, record: fixed.SetClipRect) -> dict:
+        state = self.state
+        return {"clip": state.clip.set_rectangle(record.rect, record.combine, state.coordinates.matrix)}
 
-def _clip(player: Player, record: Record) -> dict:
-    return {"clipped": True}
+    def clip_path(self, record: fixed.SetClipPath) -> dict:
+        if (path := self.objects.get(record.path, Path)) is None:
+            return {}
+        matrix = IDENTITY if record.device_units else self.state.coordinates.matrix
+        return {"clip": self.state.clip.set_path(path, record.combine, matrix)}
+
+    def clip_region(self, record: fixed.SetClipRegion) -> dict:
+        if (region := self.objects.get(record.region, Region)) is None:
+            return {}
+        return {"clip": self.state.clip.set_region(region, record.combine, self.state.coordinates.matrix)}
+
+    def offset_clip(self, record: fixed.OffsetClip) -> dict:
+        return {"clip": self.state.clip.offset(record.dx, record.dy, self.state.coordinates.matrix)}
 
 
 def _coordinates(change: Callable[[Coordinates, Record], Coordinates]) -> Callable[[Player, Record], dict]:
@@ -275,11 +297,11 @@ STATE_CHANGES = {
         lambda old, record: old.scale_world(record.sx, record.sy, append=record.append)
     ),
     fixed.RotateWorldTransform: _coordinates(lambda old, record: old.rotate(record.angle, append=record.append)),
-    fixed.ResetClip: lambda player, record: {"clipped": player.state.container_clipped},
-    fixed.SetClipRect: _clip,
-    fixed.SetClipPath: _clip,
-    fixed.SetClipRegion: _clip,
-    fixed.OffsetClip: _clip,
+    fixed.ResetClip: lambda player, record: {"clip": player.state.clip.reset()},
+    fixed.SetClipRect: Player.clip_rectangle,
+    fixed.SetClipPath: Player.clip_path,
+    fixed.SetClipRegion: Player.clip_region,
+    fixed.OffsetClip: Player.offset_clip,
 }
 # Records beside DRAWING that matter to the picture.
 MORE_DRAWING = (

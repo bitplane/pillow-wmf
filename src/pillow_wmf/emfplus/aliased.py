@@ -2,9 +2,9 @@
 
 ``fill`` and ``stroke`` take one drawing record and return the pixels that it
 covers, as spans in painting order. The caller chooses the objects that the
-record names, clips the spans to its region and paints them. Nothing here
-depends on a colour except whether a pen is an opaque solid one, because GDI+
-then draws thin lines in another way.
+record names, and paints the spans, which are within the stage's clip already.
+Nothing here depends on a colour except whether a pen is an opaque solid one,
+because GDI+ then draws thin lines in another way.
 
 That is without anti-aliasing. A stage with a ``grid`` has it: the spans then
 tell how much of their pixels is covered, as a fourth item.
@@ -15,7 +15,7 @@ but that of rectangles is done when a function returns, errors included; the
 pixels are found as the spans are read.
 """
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 
 from ..gdi import UnsupportedOperation
@@ -24,13 +24,17 @@ from ..numeric import float32
 from . import drawing, fixed, hairline, outline
 from .anchors import anchored
 from .antialias import Coverage, Grid, coverage
+from .areas import Area
+from .clipping import UnknownNode, region_area
+from .constants import RegionNodeType
 from .dashes import dashed
-from .outline import Outline, beziers, bounds, polyline, rectangle, spline, transformed_box
+from .outline import Outline, beziers, bounds, path_outline, polyline, rectangle, spline, transformed_box
 from .paths import Path
 from .pens import Pen
 from .penstyle import PenStyle
 from .pixel_outlines import pixel_outlines
 from .records import Record
+from .regions import Region
 from .scan import Clip, Rows, Span, ceiling, flattened, polygons
 from .scan import fill as whole_pixels
 from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, device_length, f32, floor_int, sub
@@ -50,14 +54,10 @@ class Stage:
 
     ``matrix`` takes the record's coordinates to pixels. Under the half-pixel
     offset modes it includes the translation by -0.5. ``clip`` is the box of
-    the clip region within the target. ``dpi`` is the horizontal resolution,
-    which pens in physical units use on both axes. Only the bounds of drawn
-    rectangles also depend on the vertical one, ``dpi_y``.
-
-    A region that is not all of its box also gives ``encloses``, which tells
-    whether a box of pixels is wholly inside it. GDI+ finds that only for a
-    box within one span of one band of the region's rectangles. It affects
-    where thin lines end.
+    the clip within the target, and ``region`` the clip itself if it is not all
+    of that box. ``dpi`` is the horizontal resolution, which pens in physical
+    units use on both axes. Only the bounds of drawn rectangles also depend on
+    the vertical one, ``dpi_y``.
 
     ``grid`` turns anti-aliasing on; see ``antialias.grid_of``.
     """
@@ -65,9 +65,13 @@ class Stage:
     matrix: Matrix
     clip: Clip
     dpi: float = 96.0
-    encloses: Callable[[Clip], bool] | None = None
+    region: Area | None = None
     grid: Grid | None = None
     dpi_y: float = 0.0
+
+    def visible(self, spans: Iterator[Drawn]) -> Iterator[Drawn]:
+        """The parts of spans within the box that are also in the region."""
+        return spans if self.region is None else self.region.clip(spans)
 
 
 FILLS = (
@@ -77,6 +81,7 @@ FILLS = (
     drawing.FillPie,
     drawing.FillClosedCurve,
     fixed.FillPath,
+    fixed.FillRegion,
 )
 STROKES = (
     drawing.DrawRects,
@@ -89,10 +94,6 @@ STROKES = (
     drawing.DrawBeziers,
     fixed.DrawPath,
 )
-
-
-def path_outline(path: Path) -> Outline:
-    return Outline(path.points.coordinates, path.types.values, path.winding)
 
 
 def shape(record: Record) -> Outline:
@@ -150,16 +151,16 @@ def _enclosed(box: RectF, stage: Stage) -> bool:
     x, y, width, height = box
     left, top = floor_int(x), floor_int(y)
     right, bottom = 1 - floor_int(-add(x, width)), 1 - floor_int(-add(y, height))
-    if stage.encloses is not None:
-        return stage.encloses((left, top, right, bottom))
+    if stage.region is not None:
+        return stage.region.encloses((left, top, right, bottom))
     clip = stage.clip
     return clip[0] <= left and clip[1] <= top and right <= clip[2] and bottom <= clip[3]
 
 
 def _fill_figures(figures: list[Polygon], winding: bool, stage: Stage) -> Iterator[Drawn]:
     if stage.grid is None:
-        return whole_pixels(figures, winding, stage.clip)
-    return coverage(figures, winding, stage.clip, stage.grid)
+        return stage.visible(whole_pixels(figures, winding, stage.clip))
+    return stage.visible(coverage(figures, winding, stage.clip, stage.grid))
 
 
 def _fill_outline(outline: Outline, matrix: Matrix, stage: Stage) -> Iterator[Drawn]:
@@ -192,7 +193,7 @@ def fill_rectangles(rects: Iterable[RectF], stage: Stage) -> Iterator[Drawn]:
         if _within(area):
             for x, y, width, height in boxes:
                 if width > 0 and height > 0:
-                    yield from _pixels(((x, y), (add(x, width), add(y, height))), stage)
+                    yield from stage.visible(_pixels(((x, y), (add(x, width), add(y, height))), stage))
     elif _visible(area, stage):
         for box in boxes:
             if box[2] > EPSILON and box[3] > EPSILON:
@@ -330,9 +331,9 @@ def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF, *, opaque
         if dashes is None:
             return ()
         cut = not _enclosed(bounds(figures.points, matrix), stage)
-        return hairline.lines(dashes, matrix, clip, cut=cut, joined=False)
+        return hairline.lines(dashes, matrix, clip, stage.region, cut=cut, joined=False)
     if walked and not figures.curved:
-        return hairline.lines(figures, matrix, clip, cut=not _enclosed(box, stage))
+        return hairline.lines(figures, matrix, clip, stage.region, cut=not _enclosed(box, stage))
     return _fill_figures(hairline.outlines(figures, matrix, clip), True, stage)
 
 
@@ -371,9 +372,33 @@ def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage, *, op
             yield from spans
 
 
-def fill(record: Record, stage: Stage, path: Path | None = None) -> Iterator[Drawn]:
-    """The pixels that a filling record paints with its brush. ``path`` is the object that it names."""
+def fill_region(region: Region, stage: Stage) -> Iterator[Drawn]:
+    """The pixels of a region, whole ones even with anti-aliasing."""
+    root = region.nodes[0]
+    if root.type == RegionNodeType.RECT:
+        x, y, width, height = root.value
+        box = transformed_box(x, y, add(x, width), add(y, height), stage.matrix)
+    elif root.type == RegionNodeType.PATH:
+        box = bounds(path_outline(root.value).points, stage.matrix)
+    else:
+        box = 0.0, 0.0, 0.0, 0.0  # GDI+ measures the pixels of the others, which are always within its limits.
+    if not _within(box):
+        return iter(())
+    with bounded_geometry():
+        try:
+            area = region_area(region, stage.matrix, stage.clip) & Area(stage.clip)
+        except UnknownNode:
+            return iter(())
+    if stage.grid is None:
+        return stage.visible(iter(area))
+    return stage.visible((*span, stage.grid.full) for span in area)
+
+
+def fill(record: Record, stage: Stage, path: Path | None = None, region: Region | None = None) -> Iterator[Drawn]:
+    """The pixels that a filling record paints with its brush. ``path`` or ``region`` is the object that it names."""
     match record:
+        case fixed.FillRegion():
+            return fill_region(region, stage)
         case fixed.FillPath() | fixed.StrokeFillPath():
             return fill_shape(path_outline(path), stage)
         case drawing.FillRects():
@@ -398,5 +423,4 @@ def stroke(record: Record, pen: Pen, stage: Stage, *, opaque: bool, path: Path |
 
 def clear(stage: Stage) -> Iterator[Span]:
     """Every pixel of the clip. ``Clear`` replaces them, alpha included, and ignores the transform."""
-    left, top, right, bottom = stage.clip
-    return ((y, left, right) for y in range(top, bottom))
+    return iter(stage.region or Area(stage.clip))

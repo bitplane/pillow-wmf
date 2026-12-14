@@ -388,12 +388,9 @@ def test_only_a_cut_line_stops_at_its_last_row():
     assert max(lines(points)) == (52, 16)
     beside = aliased.Stage(Matrix(), (0, 0, 53, 64))
     assert max(lines(points, stage=beside)) == (51, 15)
-    boxes = []
-    for inside, last in (True, (52, 16)), (False, (51, 15)):
-        region = aliased.Stage(Matrix(), PLACE.clip, encloses=lambda box, inside=inside: boxes.append(box) or inside)
-        assert max(lines(points, stage=region)) == last
     # The line with its pen of at least 1.42 pixels on each side, and a pixel more.
-    assert boxes == [(47, 11, 55, 19)] * 2
+    for clip, last in ((47, 11, 55, 19), (52, 16)), ((47, 11, 55, 18), (51, 15)):
+        assert max(lines(points, stage=aliased.Stage(Matrix(), clip))) == last
 
 
 def test_lines_make_a_winding_path():
