@@ -56,18 +56,23 @@ charset. GDI realizes it as follows:
   horizontally reflected page or turned to read down the device.
 * **Metafiles.** A text record's font transform does not change the
   realization.
-* **Right to left.** A run the language pack draws in parts takes
-  Uniscribe's advances. Uniscribe caches each glyph's logical width: its
-  advance without bold's pixel over the page scale, rounded half up, plus
-  that pixel's logical width truncated. Along each part, in reading order,
-  the running total of those widths maps to whole device pixels and back to
-  logical units, rounded half up; the advances are the differences. On a
-  page scaled by two thirds two 3 pixel bars advance 5 and 6 logical units.
-  The parts lie from the run's start by MulDiv(offset, end, W), as in every
-  face, but the end the run's width W leaves is a whole device pixel: W in
-  device pixels truncated, read back in logical units with halves rounded
-  down. A run read right to left in one part takes the same
-  advances.
+* **Right to left.** A run the language pack draws in parts takes the
+  advances Uniscribe gives each part. A part read left to right takes the
+  differences of GDI's extents along it; GDI converts device widths to
+  logical units through the single-precision inverse of the page scale,
+  rounded half away from zero, so halves round down on a page scaled by
+  four sevenths. A part read right to left takes Uniscribe's own placement.
+  Uniscribe caches each glyph's logical width from its ABC widths: the
+  advance plus the font's overhang (italic's slant and bold's pixel),
+  converted as GDI converts it, less the overhang so converted. Along the
+  part, in reading order, the running total of those widths maps to whole
+  device pixels and back to logical units, rounded half up; the advances are
+  the differences. On a page scaled by two thirds two upright 3 pixel bars
+  advance 5 and 6 logical units, italic ones 5 and 3. The parts lie from the
+  run's start by MulDiv(offset, end, W), as in every face, but the end the
+  run's width W leaves is a whole device pixel: W in device pixels
+  truncated, read back in logical units with halves rounded down. A run
+  read right to left in one part takes the same advances.
 
 Byte codes are glyph codes: text reaches them through the font's charset
 code page, glyph indices name them directly, and codes outside the font draw

@@ -2629,11 +2629,18 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _raster_reading_widths(self, request, face, characters, runs):
         """Each character's logical advance as Uniscribe places a raster face's runs, by visual position.
 
-        Uniscribe caches each glyph's logical width: its advance without the
-        bold pixel over the page scale, rounded half up, plus that pixel's
-        logical width truncated. Along each run, in reading order, it maps
-        the running total of those widths to whole device pixels and back to
-        logical units, rounded half up; the advances are the differences.
+        A run read left to right takes the differences of the extents GDI
+        reports along it. GDI converts device widths to logical units through
+        the single-precision inverse of the page scale, rounded half away
+        from zero.
+
+        A run read right to left takes Uniscribe's own placement. It caches
+        each glyph's logical width from its ABC widths: the cell, the advance
+        plus the font's overhang (the italic slant and the bold pixel), less
+        the overhang, each converted as GDI converts them. Along the run, in
+        reading order, it maps the running total of those widths to whole
+        device pixels and back to logical units, rounded half up; the
+        advances are the differences.
         """
         sx, sy = self.mapping.linear_scale
         font = self.fonts.layout_font(
@@ -2645,19 +2652,25 @@ class RasterContext(ExecutionContext[DrawingState]):
             aspect=self._font_aspect(),
         )
         scale = abs(Fraction(sx))
-        bold = font.background_overhang[1]
-        cached = [
-            math.floor(Fraction(glyph.advance - bold) / scale + Fraction(1, 2)) + math.floor(bold / scale)
-            for glyph in font.shape(characters, self.max_bitmap_pixels)
-        ]
+        inverse = float32(1 / float32(float(scale)))
+
+        def logical(device):
+            return _round_away(float32(device * inverse))
+
+        advances = [glyph.advance for glyph in font.shape(characters, self.max_bitmap_pixels)]
+        overhang = sum(font.background_overhang)
+        cached = [logical(advance + overhang) - logical(overhang) for advance in advances]
         widths = [0] * len(characters)
         for backward, run in runs:
             total = placed = 0
             for index in reversed(run) if backward else run:
-                total += cached[index]
-                device = math.floor(total * scale + Fraction(1, 2))
-                logical = math.floor(device / scale + Fraction(1, 2))
-                widths[index], placed = logical - placed, logical
+                if backward:
+                    total += cached[index]
+                    end = math.floor(Fraction(math.floor(total * scale + Fraction(1, 2))) / scale + Fraction(1, 2))
+                else:
+                    total += advances[index]
+                    end = logical(total)
+                widths[index], placed = end - placed, end
         return widths
 
     def _vector_character_widths(self, request, face, characters):
