@@ -64,7 +64,7 @@ class WmfImageFile(ImageFile.ImageFile):
         """
         if self._im is not None:
             if any(option is not None for option in (size, dpi, fonts, playback)):
-                raise ValueError("WMF is already loaded; reopen it to change rendering options")
+                raise ValueError(f"{self._loader.FORMAT} is already loaded; reopen it to change rendering options")
             return Image.Image.load(self)
         if size is not None and dpi is not None:
             raise ValueError("Specify size or dpi, not both")
@@ -92,7 +92,7 @@ class WmfImageFile(ImageFile.ImageFile):
             data = self.fp.read(Limits().max_bytes + 1)
             image = draw(self._loader, data, target, playback, placement=self._placement, fonts=fonts)
         except (UnsupportedOperation, PlaybackError, FormatError) as error:
-            raise OSError(f"Cannot render WMF: {error}") from error
+            raise OSError(f"Cannot render {self._loader.FORMAT}: {error}") from error
         self._im = image.im
         self._size = target
         if dpi is not None:

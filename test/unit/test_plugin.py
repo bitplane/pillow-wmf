@@ -21,6 +21,8 @@ from pillow_wmf import (
     render,
 )
 from pillow_wmf.binary import ResourceLimitError
+from pillow_wmf.emfplus import Writer
+from pillow_wmf.emfplus.drawing import FillRects
 from pillow_wmf.objects import FontRequest
 from pillow_wmf.plugin import WmfImageFile
 from pillow_wmf.wmf.objects import Font
@@ -138,6 +140,21 @@ def test_pillow_lazy_initialization_cannot_replace_registration():
         ],
         check=True,
     )
+
+
+def test_errors_name_the_format_and_the_mode_that_helps():
+    writer = Writer()
+    writer.add(FillRects(0xFFFF0000, ((0, 0, 9, 9),), color_brush=True))
+    data = writer.metafile(bounds=(0, 0, 9, 9), frame=(0, 0, 250, 250)).to_bytes()
+    with Image.open(BytesIO(data)) as image:
+        with pytest.raises(OSError, match='Cannot render EMF: .*playback="gdi.+"'):
+            image.load()
+        image.load(playback="gdi+")
+        with pytest.raises(ValueError, match="EMF is already loaded"):
+            image.load(playback="gdi")
+    damaged = BytesIO(Recorder().to_bytes()[:-6] + b"\1\0\0\0\0\0")
+    with Image.open(damaged) as image, pytest.raises(OSError, match="Cannot render WMF"):
+        image.load()
 
 
 def test_emf_is_delegated(monkeypatch):

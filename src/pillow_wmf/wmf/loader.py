@@ -10,6 +10,7 @@ from .embedded import enhanced_metafile
 from .file import Header, Metafile
 from .player import play
 
+FORMAT = "WMF"
 PLACEABLE_KEY = b"\xd7\xcd\xc6\x9a"
 PLACEABLE_SIZE = 22
 # Enough to identify the format and read its placement.
