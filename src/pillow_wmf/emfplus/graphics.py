@@ -1,40 +1,22 @@
 """The bitmap that GDI+ draws a metafile on, and the device context it lends to GDI."""
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 
 from PIL import Image, ImageChops
 
 from ..bitmap import DEFAULT_MAX_BITMAP_PIXELS
-from ..geometry import DEFAULT_MAX_GEOMETRY_POINTS, GeometryBudget, charge_painting
+from ..geometry import DEFAULT_MAX_GEOMETRY_POINTS, GeometryBudget
 from ..limits import DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
 from ..raster import RasterContext
 from ..surface import Surface
 from ..text import FontCollection
-from .scan import Span
+from .aliased import Drawn
+from .antialias import WHOLE_PIXELS, Grid
+from .blending import paint
 
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
 # still has this colour for one that GDI has not drawn.
 UNTOUCHED = (0x0D, 0x0B, 0x0C)
-
-
-def blended(under: int, over: int, alpha: int) -> int:
-    """A channel under one that already has its alpha multiplied in. GDI+ divides by 255 in this way."""
-    rest = under * (255 - alpha) + 128
-    return over + (rest + (rest >> 8) >> 8)
-
-
-def boxes(spans: Iterable[Span]) -> Iterator[tuple[int, int, int, int]]:
-    """Spans as half-open rectangles, joined where one has the columns of the row before."""
-    box = None
-    for y, start, end in spans:
-        if box and box[3] == y and box[0] == start and box[2] == end:
-            box = start, box[1], end, y + 1
-            continue
-        if box:
-            yield box
-        box = start, y, end, y + 1
-    if box:
-        yield box
 
 
 class Graphics:
@@ -92,18 +74,14 @@ class Graphics:
         self.image.paste(drawn, mask=mask)
         drawn.paste(empty)
 
-    def paint(self, spans: Iterable[Span], color: int) -> None:
+    def paint(self, spans: Iterable[Drawn], color: int, grid: Grid | None = None) -> None:
         """Blend a colour, 0xAARRGGBB, over the pixels of each span in turn.
 
         This is the one place where EMF+ shapes reach the bitmap. It knows
-        ``SourceOver`` with the default quality and whole pixels.
+        ``SourceOver`` without gamma correction. ``grid`` is that of the stage
+        which the spans come from.
         """
-        alpha, *channels = color.to_bytes(4)
-        # Without gamma, a blend with one colour is a table for each channel.
-        multiplied = [blended(channel, 0, 255 - alpha) for channel in channels]
-        table = [blended(under, over, alpha) for over in multiplied for under in range(256)]
+        if grid is None:
+            spans, grid = ((*span, 1) for span in spans), WHOLE_PIXELS
         with self.geometry.activate():
-            for box in boxes(spans):
-                left, top, right, bottom = box
-                charge_painting((right - left) * (bottom - top))
-                self.image.paste(tuple(channels) if alpha == 255 else self.image.crop(box).point(table), box)
+            paint(self.image, spans, color, grid)

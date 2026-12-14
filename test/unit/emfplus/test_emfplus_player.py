@@ -254,7 +254,6 @@ def test_state_that_changes_nothing_is_accepted():
 @pytest.mark.parametrize(
     "change,reason",
     [
-        (fixed.SetAntiAliasMode(anti_alias=True, mode=SmoothingMode.ANTI_ALIAS_8X4), "anti-aliasing"),
         (fixed.SetPixelOffsetMode(mode=PixelOffsetMode.HALF), "transforms"),
         (fixed.TranslateWorldTransform(1.0, 0.0), "transforms"),
         (fixed.SetPageTransform(1.0, unit=UnitType.INCH), "page units"),
@@ -285,8 +284,36 @@ def test_older_files_store_only_whether_to_anti_alias():
     for smooth, record in modes.items():
         header = Comment(Payload((Header(version=0xDBC01001),)).to_bytes())
         body = Comment(Payload((record, fill((0, 0, 4, 4)))).to_bytes())
-        _, omissions = drawn(plain(header, body))
-        assert bool(omissions) == smooth
+        image, omissions = drawn(plain(header, body))
+        assert not omissions
+        # The corner pixel is covered by a quarter: 8 of 32 samples.
+        assert image.getpixel((0, 0)) == ((255, 191, 191) if smooth else RED)
+
+
+def test_smoothing_is_part_of_the_saved_state():
+    writer = Writer()
+    smooth = fixed.SetAntiAliasMode(anti_alias=True, mode=SmoothingMode.ANTI_ALIAS_8X8)
+    writer.add(fixed.Save(1), smooth, fill((2, 2, 4, 4)), fixed.Restore(1), fill((10, 2, 4, 4)), smooth)
+    writer.add(fixed.Clear(0xFF00FF00))
+    writer.add(fill((2, 2, 4, 4)), fixed.Save(1), fixed.SetAntiAliasMode(mode=SmoothingMode.NONE))
+    writer.add(fill((10, 2, 4, 4)), fixed.Restore(1))
+    image, omissions = drawn(finish(writer))
+    assert not omissions
+    # Clear fills whole pixels in every mode.
+    assert image.getpixel((0, 0)) == (0, 255, 0)
+    assert image.getpixel((2, 3)) == (128, 127, 0) and image.getpixel((10, 3)) == RED
+
+
+def test_gamma_correction_matters_to_every_smoothed_colour():
+    smooth = fixed.SetAntiAliasMode(anti_alias=True, mode=SmoothingMode.HIGH_QUALITY)
+    gamma = fixed.SetCompositingQuality(quality=CompositingQuality.GAMMA_CORRECTED)
+    for records, missing in (((gamma,), 0), ((gamma, smooth), 1), ((smooth,), 0)):
+        writer = Writer()
+        writer.add(*records, fill((0, 0, 4, 4)))
+        _, omissions = drawn(finish(writer))
+        assert [item.reason for item in omissions] == [
+            "EMF+ FILLRECTS: compositing quality is not yet supported"
+        ] * missing
 
 
 def test_drawing_that_is_not_supported_is_always_reported():
@@ -455,10 +482,13 @@ def test_render_refuses_a_partial_picture():
         render(finish(writer).to_bytes(), (16, 16), playback="gdi+")
 
 
-def test_painting_the_picture_again_and_again_is_limited():
+@pytest.mark.parametrize("smooth", (False, True))
+def test_painting_the_picture_again_and_again_is_limited(smooth):
     writer = Writer()
-    writer.add(*[fill((0, 0, 16, 16))] * 5)
-    graphics = Graphics(16, 16, max_painted_pixels=4 * 16 * 16)
+    mode = SmoothingMode.ANTI_ALIAS_8X8 if smooth else SmoothingMode.NONE
+    writer.add(fixed.SetAntiAliasMode(anti_alias=smooth, mode=mode))
+    writer.add(*[fill((-1, -1, 20, 20))] * 5)
+    graphics = Graphics(16, 16, max_painted_pixels=4 * 16 * 18)
     with pytest.raises(ResourceLimitError, match="Painted pixel limit"):
         play(finish(writer), graphics)
 

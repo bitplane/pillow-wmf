@@ -20,6 +20,7 @@ from ..gdi import UnsupportedOperation
 from ..playback import Omission, PlaybackError
 from ..world import Transform
 from . import aliased, fixed, system
+from .antialias import grid_of
 from .brushes import Brush, SolidBrush
 from .constants import CompositingMode, CompositingQuality, PixelOffsetMode, RecordType, SmoothingMode, UnitType
 from .gdi_records import GdiRecords
@@ -35,7 +36,6 @@ from .writer import DRAWING
 
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 VERSION_1_1_REVISION = 0xDBC01002  # Older files store whether to anti-alias, not the mode.
-ALIASED = (SmoothingMode.DEFAULT, SmoothingMode.HIGH_SPEED, SmoothingMode.NONE)
 UNSHIFTED = (PixelOffsetMode.DEFAULT, PixelOffsetMode.HIGH_SPEED, PixelOffsetMode.NONE)
 # Compositing without gamma correction.
 PLAIN_QUALITY = (CompositingQuality.DEFAULT, CompositingQuality.HIGH_SPEED, CompositingQuality.ASSUME_LINEAR)
@@ -167,7 +167,7 @@ class Player:
                 return "clipping is not yet supported"
             if not opaque(record.color):
                 return "compositing is not yet supported"
-            return self.paint([(aliased.clear, record.color)])
+            return self.paint(replace(self.stage(), grid=None), [(aliased.clear, record.color)])
         fills = isinstance(record, (*aliased.FILLS, fixed.StrokeFillPath))
         strokes = isinstance(record, (*aliased.STROKES, fixed.StrokeFillPath))
         if not fills and not strokes:
@@ -184,28 +184,32 @@ class Player:
         for _, brush in work:
             if reason := self.unsupported(brush):
                 return reason
-        return self.paint([(pixels, brush.color) for pixels, brush in work])
+        return self.paint(self.stage(), [(pixels, brush.color) for pixels, brush in work])
 
     def brush(self, record: Record) -> Brush | None:
         if getattr(record, "color_brush", False):
             return SolidBrush(record.brush)
         return self.objects.get(record.brush, Brush)
 
-    def paint(self, work) -> str | None:
-        """Paint (pixels of a stage, colour) pairs, all or none of them."""
+    def stage(self) -> aliased.Stage:
+        """Where and how shapes draw in the current state, which ``unsupported`` limits."""
         surface = self.graphics.surface
         left, top, right, bottom = self.rect
         clip = max(left, 0), max(top, 0), min(right, surface.width), min(bottom, surface.height)
-        if clip[0] >= clip[2] or clip[1] >= clip[3]:
+        return aliased.Stage(self.transform, clip, float(self.header.dpi_x), grid=grid_of(self.state.smoothing))
+
+    def paint(self, stage: aliased.Stage, work) -> str | None:
+        """Paint (pixels of a stage, colour) pairs, all or none of them."""
+        left, top, right, bottom = stage.clip
+        if left >= right or top >= bottom:
             return None
-        stage = aliased.Stage(self.transform, clip, float(self.header.dpi_x))
         with self.graphics.geometry.activate():
             try:
                 painted = [(pixels(stage), color) for pixels, color in work]
             except UnsupportedOperation as error:
                 return f"{error} are not yet supported"
             for spans, color in painted:
-                self.graphics.paint(spans, color)
+                self.graphics.paint(spans, color, stage.grid)
         return None
 
     def unsupported(self, brush: Brush) -> str | None:
@@ -215,12 +219,12 @@ class Player:
             return "only solid brushes are supported yet"
         if state.compositing != CompositingMode.SOURCE_OVER:
             return "compositing is not yet supported"
-        if not opaque(brush.color) and state.quality not in PLAIN_QUALITY:
+        # With anti-aliasing, partly covered pixels blend in any colour.
+        blends = not opaque(brush.color) or grid_of(state.smoothing) is not None
+        if blends and state.quality not in PLAIN_QUALITY:
             return "compositing quality is not yet supported"
         if state.clipped:
             return "clipping is not yet supported"
-        if state.smoothing not in ALIASED:
-            return "anti-aliasing is not yet supported"
         # A display's unit is the pixel, whatever the scale.
         pixels = state.unit == UnitType.DISPLAY and self.header.device_flags & 1
         if not pixels and (state.unit, state.scale) != (UnitType.PIXEL, 1.0):

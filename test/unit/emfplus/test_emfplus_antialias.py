@@ -1,17 +1,14 @@
-"""Anti-aliased EMF+ shapes: GDI+'s rules one at a time, and whole files against its pictures."""
+"""Anti-aliased EMF+ shapes: GDI+'s rules one at a time. The fixtures of test/compatibility hold them together."""
 
 from dataclasses import replace
 from fractions import Fraction
 from math import floor
-from pathlib import Path as File
 from random import Random
 
 import pytest
-from antialias_driver import render
 from PIL import Image
 
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.emf import Metafile
 from pillow_wmf.emfplus import Points, aliased, drawing, fixed
 from pillow_wmf.emfplus.antialias import EIGHT_BY_EIGHT, EIGHT_BY_FOUR, WHOLE_PIXELS, Grid, coverage, grid_of
 from pillow_wmf.emfplus.blending import LONG_RUN, covered, paint, premultiplied
@@ -23,22 +20,9 @@ from pillow_wmf.emfplus.pixel_outlines import pixel_outlines
 from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.geometry import GeometryBudget, coverage_spans
 
-FIXTURES = File(__file__).resolve().parents[2] / "compatibility/emf"
-NATIVE = [
-    (source, png)
-    for source in sorted(FIXTURES.glob("emfplus-antialias-*.emf"))
-    if (png := FIXTURES / "128x128" / f"{source.stem}.png").exists()
-]
 BLACK = SolidBrush(0xFF000000)
 PLACE = aliased.Stage(Matrix(), (0, 0, 64, 64), grid=EIGHT_BY_FOUR)
 GRIDS = EIGHT_BY_FOUR, EIGHT_BY_EIGHT
-
-
-@pytest.mark.parametrize("source, png", NATIVE, ids=lambda path: path.stem)
-def test_native_pictures(source, png):
-    with Image.open(png) as native:
-        expected = native.convert("RGB")
-    assert render(Metafile.from_bytes(source.read_bytes()), expected.size).tobytes() == expected.tobytes()
 
 
 def covers(spans):

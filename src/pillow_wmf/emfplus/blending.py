@@ -10,6 +10,7 @@ from functools import cached_property, lru_cache
 
 from PIL import Image
 
+from ..geometry import charge_painting
 from .antialias import Coverage, Grid
 
 type Premultiplied = tuple[int, int, int, int]  # Alpha, red, green, blue.
@@ -62,7 +63,10 @@ class _Brush:
 
 
 def paint(image: Image.Image, spans: Iterable[Coverage], color: int, grid: Grid) -> None:
-    """Blend a colour, 0xAARRGGBB, into an RGB picture where spans cover it, in their order."""
+    """Blend a colour, 0xAARRGGBB, into an RGB picture where spans cover it, in their order.
+
+    Every pixel of every span counts against the painting limit of the active geometry budget.
+    """
     whole = premultiplied(color)
     pixels = image.load()
     brushes: dict[int, _Brush] = {}
@@ -82,6 +86,7 @@ def paint(image: Image.Image, spans: Iterable[Coverage], color: int, grid: Grid)
         if y < row or (y == row and start < column):
             flush()  # Another outline begins, which may cover the same pixels.
         row, column = y, end
+        charge_painting(end - start)
         if end - start >= LONG_RUN:
             top, bottom = waiting.get((start, end, coverage), (y, y))
             if bottom != y:

@@ -12,7 +12,7 @@ them into pixels.
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
-from ..geometry import Polygon
+from ..geometry import Polygon, charge_painting
 from .constants import SmoothingMode
 from .scan import Clip, fill
 
@@ -114,6 +114,7 @@ def coverage(figures: Iterable[Polygon], winding: bool, clip: Clip, grid: Grid) 
                 active = [edge for edge in active if edge[4] > sample]
                 while pending and pending[-1][0] == sample:
                     active.append(pending.pop()[1])
+                charge_painting(len(active))
                 count = 1
                 if not any(edge[2] for edge in active):
                     # Nothing but upright edges: the next rows are like this one.
