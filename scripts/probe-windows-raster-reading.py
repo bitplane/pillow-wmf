@@ -1,7 +1,8 @@
 """Measure how the language pack places right-to-left runs in the controlled raster and reading faces.
 
 On a DC whose page scales the raster face's strike, or the TrueType reading
-face, in each weight and slant, print the font's overhang and, for each row, the widths GDI reports
+face, in each weight and slant, print the page's transforms, where a space
+of each advance leaves the current position, the font's overhang and, for each row, the widths GDI reports
 (GetCharWidth32W and the prefix extents of GetTextExtentExPointW) and the
 advances, glyph offsets and levels Uniscribe gives the run: item by item
 through ScriptItemize, ScriptShape and ScriptPlace, and as a whole through
@@ -112,6 +113,54 @@ class ABC(ctypes.Structure):
     _fields_ = (("a", ctypes.c_int), ("b", ctypes.c_uint), ("c", ctypes.c_int))
 
 
+class XForm(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_float) for name in ("m11", "m12", "m21", "m22", "dx", "dy")]
+
+
+def print_positions(gdi, dc):
+    """Print the page's transforms, the logical current position a space of
+    advance W leaves under TA_UPDATECP from the origin, as the language pack
+    measures a run, and the logical point each device pixel maps to."""
+    ptr, integer = ctypes.c_void_p, ctypes.c_int
+    get_transform = bind(gdi, "GetTransform", wintypes.BOOL, ptr, wintypes.DWORD, ctypes.POINTER(XForm))
+    set_align = bind(gdi, "SetTextAlign", wintypes.UINT, ptr, wintypes.UINT)
+    move = bind(gdi, "MoveToEx", wintypes.BOOL, ptr, integer, integer, ptr)
+    position = bind(gdi, "GetCurrentPositionEx", wintypes.BOOL, ptr, ctypes.POINTER(wintypes.POINT))
+    text_out = bind(
+        gdi,
+        "ExtTextOutW",
+        wintypes.BOOL,
+        ptr,
+        integer,
+        integer,
+        wintypes.UINT,
+        ptr,
+        ctypes.c_wchar_p,
+        wintypes.UINT,
+        ptr,
+    )
+    to_logical = bind(gdi, "DPtoLP", wintypes.BOOL, ptr, ctypes.POINTER(wintypes.POINT), integer)
+    for name, mode in (("world-to-device", 0x203), ("device-to-world", 0x204)):
+        form = XForm()
+        check(get_transform(dc, mode, ctypes.byref(form)), "GetTransform")
+        values = " ".join(f"{field}={getattr(form, field).hex()}" for field, _ in XForm._fields_)
+        print(f"{name} {values}", flush=True)
+    previous = set_align(dc, 1)
+    ends = []
+    for width in range(1, 121):
+        check(move(dc, 0, 0, None), "MoveToEx")
+        advance = (integer * 1)(width)
+        check(text_out(dc, 0, 0, 0x1000, None, " ", 1, advance), "ExtTextOutW")
+        point = wintypes.POINT()
+        check(position(dc, ctypes.byref(point)), "GetCurrentPositionEx")
+        ends.append(f"{width}:{point.x}")
+    set_align(dc, previous)
+    print("update-cp " + " ".join(ends), flush=True)
+    points = (wintypes.POINT * 81)(*((x, 0) for x in range(81)))
+    check(to_logical(dc, points, 81), "DPtoLP")
+    print("DPtoLP " + " ".join(f"{x}:{point.x}" for x, point in enumerate(points)), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -199,6 +248,7 @@ def main():
                     status = char_abc(dc, ord(character), ord(character), ctypes.byref(value))
                     abc_widths.append(f"{character!r}=({value.a}, {value.b}, {value.c}) {status}")
                 print("GetCharABCWidthsW " + " ".join(abc_widths), flush=True)
+                print_positions(gdi, dc)
                 for row in ROWS:
                     cache = ptr()
                     count = len(row)
