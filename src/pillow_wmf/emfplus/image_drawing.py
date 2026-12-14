@@ -131,28 +131,51 @@ def draw_image(
     pixel offset modes HALF and HIGH_QUALITY, the translation by -0.5 device
     pixels that GDI+ adds. ``interpolation`` is the mode as the record has it.
     """
-    area = Rect(*map(f32, source))
-    if len(destination) == 4:
-        matrix = between(area, Rect(*map(f32, destination)))
-        area = _positive(area)
-    else:
-        matrix = onto(area, tuple((f32(x), f32(y)) for x, y in destination))
+    area, matrix = placement(source, destination, unit, image.dpi)
     clip = clip or BoxClip((0, 0, target.width, target.height))
     preparation = _Preparation(clip.bounds, world_to_device, interpolation, pixel_offset in CENTERED)
-    drawing = preparation.prepare(image, area, matrix, unit, attributes)
+    drawing = preparation.prepare(image, area, matrix, attributes)
     if drawing is not None:
         for y, left, right in drawing.rows(clip.bounds):
             for begin, end in clip.runs(y, left, right):
                 target.blend(begin, y, drawing.sampler.span(y, begin, end))
 
 
-def _positive(rect: Rect) -> Rect:
-    x, y, width, height = rect
-    if width < 0:
-        x, width = rect.right, -width
-    if height < 0:
-        y, height = rect.bottom, -height
-    return Rect(x, y, width, height)
+def placement(
+    source: tuple[float, float, float, float],
+    destination: tuple[float, float, float, float] | tuple[PointF, PointF, PointF],
+    unit: int = UnitType.PIXEL,
+    dpi: tuple[float, float] = REFERENCE_DPI,
+) -> tuple[Rect, Matrix]:
+    """The source rectangle in pixels, with positive sizes, and its transform to world units.
+
+    It places metafiles as well as bitmaps: GDI+ plays an embedded metafile
+    with this transform in front of the world transform, from the source
+    rectangle onto itself.
+    """
+    area = Rect(*map(f32, source))
+    if len(destination) == 4:
+        matrix = between(area, Rect(*map(f32, destination)))
+        x, y, width, height = area
+        if width < 0:
+            x, width = area.right, -width
+        if height < 0:
+            y, height = area.bottom, -height
+        area = Rect(x, y, width, height)
+    else:
+        matrix = onto(area, tuple((f32(x), f32(y)) for x, y in destination))
+    if unit not in (UnitType.WORLD, UnitType.DISPLAY, UnitType.PIXEL):
+        across, down = _units_to_pixels(unit, dpi)
+        x, y, width, height = area
+        area = Rect(f32(x * across), f32(y * down), f32(width * across), f32(height * down))
+        matrix = scaled_first(matrix, divide(1.0, across), divide(1.0, down))
+    if area.width < 0:
+        matrix = scaled_first(translated_first(matrix, -area.width, 0.0), -1.0, 1.0)
+        area = Rect(area.right, area.y, -area.width, area.height)
+    if area.height < 0:
+        matrix = scaled_first(translated_first(matrix, 0.0, -area.height), 1.0, -1.0)
+        area = Rect(area.x, area.bottom, area.width, -area.height)
+    return area, matrix
 
 
 def _border(attributes: ImageAttributes | None) -> tuple[int, bytes]:
@@ -185,6 +208,12 @@ class _Drawing:
         destination = Rect(x0, y0, sub(x1, x0), sub(y1, y0))
         self.sampler = create_sampler(image, area, self._matrix, destination, mode, wrap, border)
 
+    def box(self, width: int, height: int) -> Box:
+        """The pixels that an upright drawing covers on a bitmap of this size."""
+        xs, ys = zip(*_outline(self._matrix, self._area), strict=True)
+        edges = [value + 15 >> 4 for value in (min(xs), min(ys), max(xs), max(ys))]
+        return max(edges[0], 0), max(edges[1], 0), min(edges[2], width), min(edges[3], height)
+
     def rows(self, bounds: Box) -> Iterator[tuple[int, int, int]]:
         return covered_rows(self._matrix, self._area, bounds)
 
@@ -196,21 +225,8 @@ class _Preparation:
         self._clip, self._world_to_device = clip, world_to_device
         self._mode, self._centered = mode, centered
 
-    def prepare(
-        self, image, area: Rect, matrix: Matrix, unit: int, attributes: ImageAttributes | None
-    ) -> _Drawing | None:
+    def prepare(self, image, area: Rect, matrix: Matrix, attributes: ImageAttributes | None) -> _Drawing | None:
         """``matrix`` takes the source rectangle to world units. None if nothing is visible."""
-        if unit not in (UnitType.WORLD, UnitType.DISPLAY, UnitType.PIXEL):
-            across, down = _units_to_pixels(unit, image.dpi)
-            x, y, width, height = area
-            area = Rect(f32(x * across), f32(y * down), f32(width * across), f32(height * down))
-            matrix = scaled_first(matrix, divide(1.0, across), divide(1.0, down))
-        if area.width < 0:
-            matrix = scaled_first(translated_first(matrix, -area.width, 0.0), -1.0, 1.0)
-            area = Rect(area.right, area.y, -area.width, area.height)
-        if area.height < 0:
-            matrix = scaled_first(translated_first(matrix, 0.0, -area.height), 1.0, -1.0)
-            area = Rect(area.x, area.bottom, area.width, -area.height)
         if self._centered:
             area = area.moved(-0.5)
             matrix = replace(
@@ -273,11 +289,13 @@ class _Preparation:
             return None  # GDI+ cannot make a bitmap of this size.
         whole = Rect(0.0, 0.0, f32(width), f32(height))
         upright = _Preparation((0, 0, width, height), IDENTITY, self._mode, centered=False)
-        drawing = upright.prepare(image, area, between(area, whole), UnitType.PIXEL, attributes)
+        drawing = upright.prepare(image, area, between(area, whole), attributes)
         if drawing is None:
             return None
-        scaled = _ScaledImage(drawing.sampler, width, height)
-        return self.prepare(scaled, whole, onto(whole, points), UnitType.PIXEL, None)
+        left, top, right, bottom = self._clip
+        mostly_visible = width * height <= 4 * (right - left) * (bottom - top)
+        scaled = _ScaledImage(drawing.sampler, width, height, drawing.box(width, height), mostly_visible)
+        return self.prepare(scaled, whole, onto(whole, points), None)
 
     def _visible_lines(self, area: Rect, points: Corners, matrix: Matrix, context: Matrix):
         """Leave out source lines that the clip hides, with a margin for the filter."""
@@ -455,9 +473,13 @@ def covered_rows(matrix: Matrix, area: Rect, bounds: Box) -> Iterator[tuple[int,
     1, whatever the smoothing mode. As version 2 it would fill the same
     polygon with the smoothing mode of the drawing.
     """
+    return coverage_spans((_outline(matrix, area),), *bounds)
+
+
+def _outline(matrix: Matrix, area: Rect) -> list[tuple[int, int]]:
+    """The corners in sixteenths of a pixel."""
     corners = matrix.times(16).transform(area.corners)
-    polygon = [tuple(rounded(f32(value * 16)) + 15 >> 4 for value in corner) for corner in corners]
-    return coverage_spans((polygon,), *bounds)
+    return [tuple(rounded(f32(value * 16)) + 15 >> 4 for value in corner) for corner in corners]
 
 
 class _ScaledImage:
@@ -465,33 +487,41 @@ class _ScaledImage:
 
     dpi = REFERENCE_DPI
 
-    def __init__(self, sampler: StretchSampler | BilinearSampler, width: int, height: int):
+    def __init__(self, sampler: StretchSampler | BilinearSampler, width: int, height: int, box: Box, whole: bool):
+        """With ``whole``, calculate and keep more pixels at a time than are looked at."""
         self.width, self.height = width, height
-        self.row = lru_cache(maxsize=ROW_CACHE)(partial(_ScaledRow, sampler, width))
+        if box[2] - box[0] > LONGEST_RUN and isinstance(sampler, BilinearSampler):
+            # Its steps accumulate from the start of the row.
+            raise ResourceLimitError(f"A filtered row of {width} pixels")
+        if whole and isinstance(sampler, StretchSampler):
+            sampler.keep_lines()
+        self.row = lru_cache(maxsize=None if whole else ROW_CACHE)(
+            partial(_ScaledRow, sampler, box, 64 if whole else 8)
+        )
 
 
 class _ScaledRow:
-    """Slices of whole pixels from a row that is calculated in blocks."""
+    """Slices of whole pixels from a row that is calculated in blocks. It is transparent outside of ``box``."""
 
-    BLOCK = 32
-
-    def __init__(self, sampler: StretchSampler | BilinearSampler, width: int, y: int):
-        self._sampler, self._width, self._y = sampler, width, y
+    def __init__(self, sampler: StretchSampler | BilinearSampler, box: Box, size: int, y: int):
+        self._sampler, self._size, self._y = sampler, size, y
+        self._left, self._right = (box[0], box[2]) if box[1] <= y < box[3] else (0, 0)
         self._blocks: dict[int, bytes] = {}
 
     def _block(self, index: int) -> bytes:
         block = self._blocks.get(index)
         if block is None:
-            begin, end = index * self.BLOCK, min((index + 1) * self.BLOCK, self._width)
-            if self._width > LONGEST_RUN and isinstance(self._sampler, BilinearSampler):
-                # Its steps accumulate from the start of the row.
-                raise ResourceLimitError(f"A filtered row of {self._width} pixels")
-            block = self._sampler.part(self._y, 0, self._width, begin, end)
+            begin, end = index * self._size, (index + 1) * self._size
+            first, last = max(begin, self._left), min(end, self._right)
+            block = bytes(4 * self._size)
+            if first < last:
+                pixels = self._sampler.part(self._y, self._left, self._right, first, last)
+                block = bytes(4 * (first - begin)) + pixels + bytes(4 * (end - last))
             self._blocks[index] = block
         return block
 
     def __getitem__(self, pixel: slice) -> bytes:
         begin, end = pixel.start // 4, pixel.stop // 4
-        first, last = begin // self.BLOCK, (end - 1) // self.BLOCK
+        first, last = begin // self._size, (end - 1) // self._size
         blocks = b"".join(self._block(index) for index in range(first, last + 1))
-        return blocks[4 * (begin - first * self.BLOCK) : 4 * (end - first * self.BLOCK)]
+        return blocks[4 * (begin - first * self._size) : 4 * (end - first * self._size)]

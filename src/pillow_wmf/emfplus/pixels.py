@@ -6,7 +6,7 @@ drawing costs what it shows and not what the image holds.
 """
 
 from bisect import bisect_left
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import cached_property, lru_cache
 from typing import Protocol
 
@@ -173,8 +173,8 @@ ROWS: dict[int, Callable[[bytes, int], bytes]] = {
 }
 
 
-def _indexed(bits: int, palette: tuple[int, ...]):
-    """Missing palette entries are opaque black."""
+def indexed_rows(bits: int, palette: Sequence[int]) -> Callable[[bytes, int], bytes]:
+    """The conversion of rows with this palette, whose missing entries are opaque black."""
     colors = [premultiplied(color_bytes(color)) for color in palette[: 1 << bits]]
     colors += [b"\x00\x00\x00\xff"] * ((1 << bits) - len(colors))
     per_byte, mask = 8 // bits, (1 << bits) - 1
@@ -218,7 +218,7 @@ class StoredPixels:
         check_size(bitmap.width, bitmap.height, limit)
         pixel_format = bitmap.pixel_format & 0xFFFFFF
         if pixel_format in INDEX_BITS:
-            convert = _indexed(INDEX_BITS[pixel_format], bitmap.palette.colors)
+            convert = indexed_rows(INDEX_BITS[pixel_format], bitmap.palette.colors)
         else:
             convert = ROWS.get(pixel_format)
         if convert is None:

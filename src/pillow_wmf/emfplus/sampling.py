@@ -17,11 +17,12 @@ from typing import Protocol
 
 from .constants import WrapMode
 from .image_geometry import Rect, rounded
-from .pixels import TRANSPARENT_PIXEL, PixelSource
+from .pixels import ROW_CACHE, TRANSPARENT_PIXEL, PixelSource
 from .single import Matrix, add, divide, f32, floor_int, sub, wrap_int
 
 ONE = 0x10000  # Positions are 16.16 fixed point.
 HALF = 0x8000
+KEPT_BYTES = 1 << 26
 MAX_STRETCHED_WIDTH = 0x8000  # The fixed point ends here, and GDI+ leaves its rows transparent.
 
 
@@ -154,13 +155,17 @@ class BicubicSampler(_SteppedSampler):
         return b"".join(pixels)
 
 
-@lru_cache(maxsize=256)
-def _bilinear_positions(start: float, step: float, count: int) -> list[tuple[int, int]]:
-    """The whole position and the fraction in 1/2048 of each pixel along one axis, stepped in binary32."""
+@lru_cache(maxsize=64)
+def _bilinear_positions(start: float, step: float, begin: int, end: int) -> list[tuple[int, int]]:
+    """Whole position and fraction in 1/2048 of the pixels ``begin`` to ``end`` of a run along one axis.
+
+    The position is stepped in single precision from the start of the run, so errors add up.
+    """
     positions = []
-    for _ in range(count):
-        whole = floor_int(start)
-        positions.append((whole, rounded(f32(sub(start, f32(whole)) * 2048))))
+    for index in range(end if step else end - begin):
+        if index >= begin or not step:
+            whole = floor_int(start)
+            positions.append((whole, rounded(f32(sub(start, f32(whole)) * 2048))))
         start = add(start, step)
     return positions
 
@@ -179,7 +184,7 @@ class BilinearSampler:
         tiles, count = self._tiles, right - left
         start, stop = self._inverse.transform(((float(left), float(y)), (float(right), float(y))))
         across, down = (
-            _bilinear_positions(first, divide(sub(last, first), count), count)[begin - left : end - left]
+            _bilinear_positions(first, divide(sub(last, first), count), begin - left, end - left)
             for first, last in zip(start, stop, strict=True)
         )
         rows = lru_cache(maxsize=4)(tiles.row)
@@ -341,9 +346,9 @@ class StretchSampler:
             start = add(f32(sub(y0 >> 4, destination.y) * f32(step)) / ONE, source.y)
         self._down = _Axis(start, step, source.height, destination.height, kernel)
         self._columns: dict[int, tuple] = {}
-        self._rows: OrderedDict[int, dict[int, bytes]] = OrderedDict()
+        self._rows: OrderedDict[int, tuple[bytearray, bytearray]] = OrderedDict()
         size = 2 * (self._down.support + 0xFFFF >> 16) + 1
-        self._kept = size + 2
+        self._kept = max(size, ROW_CACHE)
         bordered = not tiles.repeats and tiles.border != TRANSPARENT_PIXEL
         self._border_rows = _BorderRows(size, self._down.step < 0) if bordered else None
 
@@ -375,7 +380,7 @@ class StretchSampler:
             self._columns[x] = column = begin, begin + len(run), run, beyond, border
         return column
 
-    def _filtered(self, line: int, x: int, planes) -> bytes:
+    def _filtered(self, x: int, planes: list[bytes]) -> bytes:
         begin, end, run, beyond, border = self._column(x)
         channels = []
         for plane, edge in zip(planes, self._tiles.border, strict=True):
@@ -385,27 +390,37 @@ class StretchSampler:
             channels.append(total + HALF >> 16)
         return self._limited(channels)
 
-    def _limited(self, channels) -> bytes:
+    def _limited(self, channels: list[int]) -> bytes:
+        """As bytes. The cubic filter overshoots, and then no colour may exceed the alpha."""
+        if min(channels) >= 0 and max(channels) <= (channels[3] if self._clamped_alpha else 255) <= 255:
+            return bytes(channels)
         alpha = min(max(channels[3], 0), 255)
         ceiling = alpha if self._clamped_alpha else 255
         return bytes((*(min(max(color, 0), ceiling) for color in channels[:3]), alpha))
 
+    def keep_lines(self) -> None:
+        """Remember as many filtered lines as reasonable, for a caller that does not go from top to bottom."""
+        self._kept = max(self._kept, min(self._tiles.height, KEPT_BYTES // (5 * self.width)))
+
     def _row(self, line: int, left: int, right: int) -> bytes:
         """Device columns ``left`` to ``right`` of one source line."""
-        row = self._rows.get(line)
-        if row is None:
-            self._rows[line] = row = {}
+        entry = self._rows.get(line)
+        if entry is None:
+            self._rows[line] = entry = bytearray(4 * self.width), bytearray(self.width)
             while len(self._rows) > self._kept:
                 self._rows.popitem(last=False)
-        missing = [x for x in range(left, right) if x not in row]
-        if missing:
+        pixels, known = entry
+        begin, end = left - self.left, right - self.left
+        if known.count(1, begin, end) < end - begin:
             data = self._tiles.source.row(line)
             if self._tiles.width > MAX_STRETCHED_WIDTH:
                 data = bytes(len(data))
             planes = [data[channel::4] for channel in range(4)]
-            for x in missing:
-                row[x] = self._filtered(line, x, planes)
-        return b"".join(row[x] for x in range(left, right))
+            for at in range(begin, end):
+                if not known[at]:
+                    pixels[4 * at : 4 * at + 4] = self._filtered(at + self.left, planes)
+            known[begin:end] = b"\1" * (end - begin)
+        return bytes(pixels[4 * begin : 4 * end])
 
     def _beside_border(self, border: int, line: int | None, left: int, right: int) -> bytes:
         """A slot of ``_BorderRows``: ``border`` pixels of its colour from the drawing's left edge, then a line."""

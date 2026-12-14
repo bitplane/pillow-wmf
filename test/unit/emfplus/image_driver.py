@@ -41,6 +41,12 @@ def render(metafile, size, background=0xFFFFFFFF):
                     offset = record.mode
                 case fixed.SetWorldTransform() as record:
                     world = Matrix(*record.matrix)
+                case fixed.ResetWorldTransform():
+                    world = IDENTITY
+                case drawing.FillRects() as record:  # An opaque background in whole pixels.
+                    for left, top, width, height in record.rects:
+                        for y in range(top, top + height):
+                            target.blend(left, y, record.brush.to_bytes(4, "little") * width)
                 case drawing.DrawImage() | drawing.DrawImagePoints() as record:
                     attributes = objects.get(record.attributes)
                     if attributes is not None and attributes.object_type != ObjectType.IMAGE_ATTRIBUTES:

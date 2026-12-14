@@ -307,6 +307,7 @@ data = metafile.to_bytes()
 | `images` | `Bitmap`, `Palette`, `MetafileImage` |
 | `objects` | `Font`, `StringFormat`, `ImageAttributes`, and decoding by object type |
 | `effects` | The parameters of the eleven image effects |
+| `image_drawing` and others | See [Images](#images) |
 | `encodings` | `Points`, `PathTypes`, `ClipRects` |
 | `stream` | `Payload`, `payloads`, `ObjectAssembler`, `assemble` |
 | `writer` | `Writer` |
@@ -958,6 +959,116 @@ samples.
 Work follows the visible glyphs and pixels. Glyphs outside the clip are not
 realized, and masks are kept up to a limit for the sizes used last.
 
+## Images
+
+`emfplus.image_drawing.draw_image` draws a bitmap as GDI+'s `DrawImage` and
+`DrawImagePoints` do. Playback does not call it yet.
+
+```python
+from pillow_wmf.emfplus.bitmap_target import BitmapTarget
+from pillow_wmf.emfplus.constants import InterpolationMode
+from pillow_wmf.emfplus.image_drawing import draw_image
+from pillow_wmf.emfplus.image_files import load_image
+
+target = BitmapTarget(320, 200)
+draw_image(
+    target,
+    load_image(bitmap),  # The Bitmap object of an Object record.
+    record.source,
+    record.rect,  # Or the three points of DrawImagePoints.
+    unit=record.unit,
+    interpolation=InterpolationMode.HIGH_QUALITY_BICUBIC,
+    attributes=attributes,  # An ImageAttributes object or None.
+)
+```
+
+| Module | Does |
+| --- | --- |
+| `pixels`, `image_files` | Decode a `Bitmap` object to rows of premultiplied pixels |
+| `image_drawing` | Places the image, and follows GDI+'s choice of steps and filters |
+| `reduction`, `sampling` | The filters |
+| `bitmap_target` | A 32-bit bitmap with the default blending |
+
+`world_to_device` is the whole transform of the drawing, including the half
+pixel that the pixel offset modes `HALF` and `HIGH_QUALITY` subtract. The mode
+itself is needed too. A target has `width`, `height` and `blend`, which gets
+runs of premultiplied pixels. A clip has `bounds` and `runs`, which divides a
+run of a row at the edges of the region's rectangles. `placement` gives the
+source rectangle and transform of an embedded metafile.
+
+### Arithmetic
+
+GDI+ rounds every result towards minus infinity (`emfplus.single`). Two images
+at the same place can therefore have different pixels if their transforms were
+calculated in another order. The weights of the filters are integers.
+
+GDI+ also has variants of this code for newer processors, which round
+differently. It selects them only if it was started as version 2, and then by
+the configuration of Windows.
+
+### Steps
+
+1. An exact quarter turn or mirroring turns the image itself.
+2. A prefiltered mode with any other turn or shear first scales the image
+   upright, to the lengths of its sides on the device, if both differ from the
+   source by more than a pixel. The result is then drawn without prefilter.
+   GDI+ scales all of it; only the pixels that show are calculated here.
+3. Source lines that the edges of the clip hide are left out. This can change
+   the filter's positions in the lines that remain.
+4. In the modes without prefilter, an image whose source rectangle has 420
+   pixels on a side is first averaged down to the size it is drawn at, or
+   twice that for `BICUBIC`.
+5. The filter samples the lines that are left. A tiled image repeats these
+   lines, not all of its own.
+
+| Mode | Upright | Turned or sheared |
+| --- | --- | --- |
+| `DEFAULT`, `LOW_QUALITY`, `BILINEAR` | Four neighbours | Same |
+| `BICUBIC` | Catmull-Rom over 4x4 pixels | Same |
+| `NEAREST_NEIGHBOR` | Nearest pixel | Same |
+| `HIGH_QUALITY_BILINEAR` | Tent as wide as a device pixel | Step 2, then four neighbours |
+| `HIGH_QUALITY_BICUBIC` | Sharper cubic, twice as wide | Step 2, then Catmull-Rom |
+| `HIGH_QUALITY` | The same | Catmull-Rom without step 2 |
+
+A movement by whole pixels copies the image in every mode. The API replaces
+the first three modes by the ones that they stand for, but a record does not:
+they then load fewer lines around the source rectangle.
+
+The edges of an image are not anti-aliased, whatever the smoothing mode. Only
+version 2 of GDI+ smooths them. `covered_rows` is the one place that decides it.
+
+### Attributes
+
+Only the wrap mode and the colour beyond a clamped image reach a file. GDI+
+applies colour matrices, remap tables, gamma and the other adjustments when it
+records the image. It takes the clamp colour as premultiplied.
+
+If the clip hides the left edge of a stretched image with a coloured clamp, the
+colour does not reach the whole row above and below the image. What shows there
+comes from lines drawn before, as in GDI+.
+
+If a tiled image's source rectangle lies wholly beside the image, GDI+ samples
+memory that it has not set. Nothing is drawn here.
+
+### Formats
+
+All raw formats are supported but 16-bit greyscale and CMYK, which GDI+ does
+not convert either; `UnreadableImage` then means that it draws nothing.
+
+Files are decoded only if there is one possible result: PNG with up to 8 bits
+per channel, GIF with one frame that fills its canvas, BMP without compression
+or bit fields, and lossless TIFF without alpha. Gamma, chromaticities and
+profiles have no effect. `UnsupportedOperation` refuses the rest. JPEG needs
+the inverse cosine transform and the chroma filter of Windows' decoder, where
+decoders differ. The probe `emfplus-codecs` draws these
+files and compares them with Pillow's decoding.
+
+An image has at most `limits.DEFAULT_MAX_BITMAP_PIXELS` pixels, which is
+checked before it is decoded. Drawing raises `ResourceLimitError` only for an
+image that step 2 would scale to rows of over a million pixels outside the
+range of GDI+'s fixed-point filter, because those have to be followed from
+their start.
+
 ## Native references
 
 The reference for EMF+ is what GDI+ draws on a bitmap of its own, which is how
@@ -1068,6 +1179,13 @@ GDI records that GDI+ plays to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
 `python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
 name of a file without EMF+ starts with `emfplus-plain-`. WMF fixtures are in
+
+shapes to [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py), images to
+[`emfplus_image_fixtures.py`](../scripts/emfplus_image_fixtures.py), and
+GDI records that GDI+ plays to
+[`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
+`python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The name of a file without EMF+ starts with
+`emfplus-plain-`. WMF fixtures are in
 [`emfplus_wmf_fixtures.py`](../scripts/emfplus_wmf_fixtures.py), for
 `python scripts/generate-wmf-fixtures.py`, with their names in
 [`local_regressions.py`](../scripts/local_regressions.py).
@@ -1088,7 +1206,8 @@ nesting itself.
 
 `test/unit/emfplus` specifies the bytes of every record and object type by
 hand, and round-trips truncated, extended and damaged variants of each, and
-every EMF in the test suite. The external corpus of [real
+every EMF in the test suite. `test_emfplus_images.py` draws the image fixtures
+with a small driver of its own. The external corpus of [real
 files](emfplus-corpus.md) has a survey that checks the same.
 `test/unit/emfplus/test_emfplus_player.py` specifies which records play and what is
 reported as missing, and `test_emfplus_gdi_records.py` the calls that GDI gets.
