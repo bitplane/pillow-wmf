@@ -43,17 +43,15 @@ graphics.image.save("drawing.png")
 ```
 
 Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
-[shapes](#shapes) and [images](#images) and [`DrawDriverString`](#text) do so
-yet, shapes with any [brush](#brushes) or a pen of it. These are omissions with a
-reason instead:
+[shapes](#shapes), [images](#images) and [text](#text) do so, with any
+[brush](#brushes) or a pen of it. These are omissions with a reason instead:
 
-- a texture from an image file that is not supported;
-- a [custom line cap](#line-caps) with a stroked path on a pen without a width;
+- an image or a texture from a [file](#image-files) that is not supported;
 - a turned or mirrored metafile, and two rare cases of [effects](#effects);
-- a font that the collection cannot supply or replace.
-- an image effect, and a turned or mirrored metafile;
+- a [custom line cap](#line-caps) with a stroked path on a pen without a width;
 - text with any brush but a solid one, or with a font that the collection cannot
-  supply or replace.
+  supply or replace;
+- [strings](#strings) that need one of GDI+'s engines for complex text.
 
 A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
 at all. So is a metafile that an image record plays. WMF files, which have no
@@ -210,6 +208,7 @@ error, as in GDI+.
 | `metafile_images` | Where a metafile in an image record plays, and the limits on nesting |
 | `dib_scaling` | The bitmaps of GDI records that GDI+ scales |
 | `driver_strings`, `glyphs` | The pixels of [text](#text), which `Graphics.paint_text` colours |
+| `strings`, `line_breaking`, `shaped_glyphs` | The layout of [strings](#strings) |
 
 `play` takes the target rectangle in pixels as `rect`, for a metafile within a
 picture. It must not be turned or mirrored: GDI+ then draws the GDI records
@@ -331,6 +330,7 @@ data = metafile.to_bytes()
 | `aliased`, `antialias`, `blending`, `compositing` | The pixels of fills and strokes, with and without anti-aliasing; see [Shapes](#shapes) |
 | `driver_strings`, `glyphs` | Text at given positions; see [Text](#text) |
 | `inks`, `hatches`, `gradients`, `path_gradients`, `textures` | The pixels of [brushes](#brushes) |
+| `strings`, `line_breaking`, `shaped_glyphs` | Text in a rectangle; see [Strings](#strings) |
 | `constants` | Enumerations and flags |
 
 `RECORD_CLASSES` maps every record type from 0x4001 to 0x403A to its class,
@@ -1230,8 +1230,8 @@ their start.
 
 ## Text
 
-`DrawDriverString` places glyphs one by one. `DrawString`, which lays text out
-itself, is an omission.
+`DrawDriverString` places glyphs one by one. GDI+ itself lays out the text of a
+[`DrawString`](#strings), and then draws the glyphs in the same way.
 
 ```python
 from pillow_wmf import SystemFontCollection
@@ -1259,14 +1259,18 @@ text:
 - GDI+ uses outline fonts only, and takes "Microsoft Sans Serif", "Arial" or
   "Tahoma" for any family that is not installed. A `FontCollection` does that if
   it has one of them, and refuses the text otherwise.
-- A character that the face lacks is its glyph 0; no other font is linked. Each
-  UTF-16 code unit is looked up by itself. Glyph index 0xFFFF is no glyph.
+- A character that the face lacks is its glyph 0 in a `DrawDriverString`; no
+  other font is linked. Each UTF-16 code unit is looked up by itself. Glyph index
+  0xFFFF is no glyph.
 - A face is bold from a weight above 500. Other faces are emboldened for bold
   text: each glyph repeats its pixels once along the baseline up to 50 pixels
   per em, and has a wider outline above that or with unequal axes.
-- GDI+ draws no text in an underlined or struck out font, nor without a font
-  size or with an em below about a fourteenth of a pixel. None of this is an
-  omission.
+- GDI+ draws no `DrawDriverString` in an underlined or struck out font, nor
+  without a font size or with an em below about a fourteenth of a pixel. None of
+  this is an omission.
+- The metrics are DirectWrite's, `FontFace.design_metrics`: the typographic ones
+  if the font asks for them, and else those for Windows. A line gap is what the
+  `hhea` table's line spacing has beyond them.
 
 ### Size and position
 
@@ -1343,6 +1347,81 @@ A font has no bitmaps once the box around all its glyphs is larger than 800
 pixels, 200 with gray smoothing, or 100 in height with ClearType. Its glyphs are
 then filled as one path. Only the hints 3 and 4 anti-alias that, with 8 by 4
 samples.
+
+### Strings
+
+`strings.string_layers` returns the layers of a `DrawString`. GDI+ has two ways of
+laying out such text, and so has this module:
+
+- A *line* is text without line ends that fits into the width of the rectangle,
+  under a transform that neither turns nor mirrors it across. It has no characters
+  that need shaping, tabs, vertical flag or measurable ranges. Its ink must not
+  leave the margins, and the em cannot have more pixels than font units.
+- All other text is a *block*, also a single line of it. Its units are 1/2048 em,
+  in whole numbers.
+
+The rules for both, without a format object as with its defaults unless told:
+
+| Property | Rule |
+| --- | --- |
+| Margins | `leading_margin` and `trailing_margin` ems beside the text, a sixth each, within the rectangle |
+| Advances | Those of the font, times `tracking`, 1.03 |
+| Height of a line | Ascent and descent of the font, in a block also its line gap |
+| Vertical alignment | Counts an eighth of the em more than the lines have, if there is a leading margin |
+| Clip | The rectangle if it has both sides and not `NO_CLIP`. A line is clipped only where it reaches out of it |
+| Negative sides, or a rectangle outside the clip | Nothing is drawn |
+| No width or height | No limit on this side. Alignment is relative to the line through the point |
+| Blanks at the end of a line | Do not count for alignment without `MEASURE_TRAILING_SPACES` |
+
+With grid fitting each glyph has whole pixels. GDI+ still makes the line about as
+long as the unrounded advances say. The difference first goes to the side that
+alignment leaves free, up to an em for a line that is too short, and as far as the
+margin has room for one that is too long. Then blanks become wider or narrower, at
+most to double or half their width, and the rest goes between letters.
+`_Line._adjusted` and `_Block._adjust` do this with slightly different results. In
+a block each run of a script does it by itself, as do the parts between the ends
+of measurable ranges. Without grid fitting, and in monospaced fonts, glyphs keep
+the unrounded advances.
+
+`line_breaking` breaks a block into lines. GDI+ has a class for each character and a
+table of the pairs between which a line can end. A line that has no such place
+ends before the first character that crosses the margin, but has at least one.
+Blanks can cross the margin. A tab that does not fit begins a new line, and a tab
+stop beyond the margin moves the margin for its line. The text's last stop
+distance repeats after the last stop; without stops it is the first offset, and
+without a format four ems. A line feed ends a line, and a carriage return before it
+has no effect.
+
+Lines are left out when less than a quarter of their height is free, or with
+`LINE_LIMIT` any of it. The last line before that is filled up by `trimming`: with
+characters, or with an ellipsis. With `NO_WRAP` every line is trimmed instead. An
+ellipsis is the font's own or three dots, and is left out if it needs more than
+half of the line.
+
+Underlines and strikeouts have whole pixels in thickness, and at least one. They
+follow the [compositing](#compositing) mode and are anti-aliased if gray text
+without grid fitting is. In a block every run and tab has its own, and a strikeout
+that is not between ascent and descent is not drawn. `hotkey_prefix` removes
+ampersands, and can underline the character after one.
+
+Not everything can be drawn exactly yet. These are omissions, and no part of such a
+text is drawn:
+
+- right-to-left text: `DIRECTION_RIGHT_TO_LEFT`, and Hebrew, Arabic and the like;
+- characters that need an engine for their script, among them all of East Asia,
+  combining marks and control characters;
+- font fallback: characters that the face lacks, unless it is a symbol font or the
+  format has `NO_FONT_FALLBACK`, which draws glyph 0;
+- in a block, text for which the font has ligatures, kerning or other
+  substitutions that Windows applies by default, as `shaped_glyphs` finds out. A
+  line never has any;
+- in a block, dashes and spaces of a fixed width (U+00A0, U+2002, U+2003, U+2009,
+  U+2011, U+2013 and U+2014), which have breaking rules of their own, and text
+  beyond ASCII in fonts with a code page of East Asia;
+- the ellipsis within a path, where the text does not fit;
+- digits of other scripts by `digit_substitution`.
+
+### Limits and cost
 
 Work follows the visible glyphs and pixels. Glyphs outside the clip are not
 realized, and masks are kept up to a limit for the sizes used last.
@@ -1452,7 +1531,8 @@ clips and regions to
 modes, qualities and opacity to
 [`emfplus_compositing_fixtures.py`](../scripts/emfplus_compositing_fixtures.py),
 unsmoothed text in the controlled font to
-[`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py),
+[`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py) or, if GDI+ lays it
+out, [`emfplus_string_fixtures.py`](../scripts/emfplus_string_fixtures.py),
 custom line caps to
 [`emfplus_cap_fixtures.py`](../scripts/emfplus_cap_fixtures.py),
 records that only other programs than GDI+ could write to
@@ -1510,4 +1590,5 @@ which the `emfplus-brushes-` fixtures compare with Windows.
 The first test of `test_emfplus_coordinates.py` has corners that GDI+ itself calculated
 for the GDI half of a dual file.
 `test_emfplus_text.py` does the same for the rules of text, with the
-`emfplus-text-` fixtures.
+`emfplus-text-` fixtures, and `test_emfplus_strings.py` and
+`test_emfplus_line_breaking.py` for layout, with the `emfplus-string-` fixtures.

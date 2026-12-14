@@ -492,13 +492,13 @@ def test_omissions(fonts):
     hatch = writer.define(1, HatchBrush(1, 0xFF000000, 0xFFFFFFFF))
     plain = string("A", (10, 30), font)
     writer.add(
-        DrawString(0xFF000000, NO_OBJECT, (0, 0, 50, 50), "A", font=font, color_brush=True),
+        DrawString(0xFF000000, NO_OBJECT, (0, 0, 50, 50), "\u05d0", font=font, color_brush=True),
         replace(plain, brush=hatch, color_brush=False),
     )
     image, reasons = draw(writer, fonts)
     assert ink(image) is None
     assert reasons == [
-        "EMF+ DRAWSTRING: not yet supported",
+        "EMF+ DRAWSTRING: these characters are not yet supported in several lines of text",
         "EMF+ DRAWDRIVERSTRING: only solid brushes are supported yet",
     ]
 

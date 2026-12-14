@@ -25,7 +25,7 @@ from .areas import EMPTY, Area
 from .brushes import Brush, SolidBrush
 from .clipping import Clipping
 from .compositing import SOURCE_COPY, Compositing
-from .constants import CompositingMode, CompositingQuality, InterpolationMode, RecordType, SmoothingMode
+from .constants import CombineMode, CompositingMode, CompositingQuality, InterpolationMode, RecordType, SmoothingMode
 from .coordinates import SHIFTED, Coordinates, Device
 from .driver_strings import TextMode
 from .encodings import ClipRects
@@ -36,15 +36,16 @@ from .image_records import IMAGES, ImagePainter
 from .images import Image, MetafileImage
 from .inks import Ink
 from .metafile_images import Nesting, Placement, confine, play_metafile_image
-from .objects import Font, ImageAttributes
+from .objects import Font, ImageAttributes, StringFormat
 from .paths import Path
 from .pens import Pen
 from .placement import Rect, emf_plus_transform, gdi_rectangle
 from .records import Record, UnknownRecord, interpret_record, record_type
 from .regions import Region
 from .saves import SavedStates
-from .single import IDENTITY, Matrix
+from .single import IDENTITY, Matrix, RectF
 from .stream import IDENTIFIER, Payload
+from .strings import string_layers
 from .table import ObjectTable
 from .validation import accepted, file_header
 from .writer import DRAWING
@@ -235,8 +236,8 @@ class Player:
             return self.paint(
                 replace(self.stage(), grid=None), [(aliased.clear, SolidBrush(record.color))], SOURCE_COPY
             )
-        if isinstance(record, drawing.DrawDriverString):
-            return self.draw_driver_string(record)
+        if isinstance(record, (drawing.DrawDriverString, drawing.DrawString)):
+            return self.draw_text(record)
         if isinstance(record, IMAGES):
             return self.draw_image(record)
         fills = isinstance(record, (*aliased.FILLS, fixed.StrokeFillPath))
@@ -257,7 +258,7 @@ class Player:
         compositing = Compositing.of(self.state.compositing, self.state.quality)
         return self.paint(self.stage(), work, compositing)
 
-    def draw_driver_string(self, record: drawing.DrawDriverString) -> str | None:
+    def draw_text(self, record: drawing.DrawDriverString | drawing.DrawString) -> str | None:
         brush, font = self.brush(record), self.objects.get(record.font, Font)
         if brush is None or font is None:
             return None
@@ -268,9 +269,15 @@ class Player:
         coordinates = self.state.coordinates
         page, _ = coordinates.device.page(coordinates.unit, coordinates.scale)
         with self.graphics.geometry.activate():
-            stage, copy = self.stage(), compositing.copy
+            engine, stage = self.graphics.text, self.stage()
+            how = {"page": page, "copy": compositing.copy}
             try:
-                layers = self.graphics.text.layers(record, font, brush.color, stage, mode, page=page, copy=copy)
+                if isinstance(record, drawing.DrawString):
+                    format = self.objects.get(record.format, StringFormat)
+                    how["clipped"] = self.stage_within
+                    layers = string_layers(engine, record, format, font, brush.color, stage, mode, **how)
+                else:
+                    layers = engine.layers(record, font, brush.color, stage, mode, **how)
             except UnsupportedOperation as error:
                 return str(error)
             self.graphics.paint_text(layers, compositing)
@@ -342,6 +349,12 @@ class Player:
             grid=grid_of(self.state.smoothing),
             dpi_y=device.dpi_y,
         )
+
+    def stage_within(self, rect: RectF) -> aliased.Stage:
+        """The same with a clip that is also limited to a rectangle in the record's coordinates."""
+        clip = self.state.clip.set_rectangle(rect, CombineMode.INTERSECT, self.state.coordinates.matrix)
+        area = clip.area
+        return replace(self.stage(), clip=area.box, region=None if area.bands is None else area)
 
     def paint(self, stage: aliased.Stage, work, compositing: Compositing) -> str | None:
         """Paint (pixels of a stage, brush) pairs, all or none of them."""

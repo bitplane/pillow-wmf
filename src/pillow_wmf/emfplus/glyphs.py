@@ -7,9 +7,11 @@ Windows' smoothing without being the same at every edge.
 """
 
 from ctypes import byref
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
+from functools import cached_property
 from math import floor, isfinite
+from threading import Lock
 
 import freetype as ft
 from PIL import Image
@@ -148,6 +150,11 @@ class GlyphSource(TransformedFont):
             **options,
         )
 
+    @cached_property
+    def unsmoothed(self) -> "GlyphSource":
+        fresh = {"_masks": GlyphCache(), "_glyphs": {}, "_reflections": {}, "_lock": Lock()}
+        return replace(self, smoothing=Smoothing.NONE, **fresh)
+
     # The differences from GDI's transformed text
 
     def _scaler(self):
@@ -281,13 +288,23 @@ def design_outline(source: GlyphSource, index: int, place) -> Outline:
     return builder.outline(winding=True)
 
 
-def compatible_advances(face: FontFace, size: float, linear: Linear, *, embolden: bool):
-    """The function from a glyph to its advance in font units, after rounding to pixels as GDI does."""
-    units = face.units_per_em
+def compatible_advances(face: FontFace, size: float, linear: Linear, *, embolden: bool, natural: bool = False):
+    """The function from a glyph to its advance in font units, after rounding to pixels as GDI does.
+
+    ``natural`` gives the widths of ClearType, which do not come from the font's tables.
+    """
+    share = compatible_shares(face, size, linear, embolden=embolden, natural=natural)
+    if share is None:
+        return lambda index: design_advance(face, index, embolden=embolden)
+    return lambda index: face.units_per_em * share(index) + 0x8000 >> 16
+
+
+def compatible_shares(face: FontFace, size: float, linear: Linear, *, embolden: bool, natural: bool = False):
+    """The same advances as parts of the em in 16.16, or None for text at an angle, which keeps the font's own."""
     em, whole = raster_em(size, linear, whole=True)
     if all(em):
-        return lambda index: design_advance(face, index, embolden=embolden)
-    source = GlyphSource.create(face, em)
+        return None
+    source = GlyphSource.create(face, em, smoothing=Smoothing.CLEAR_TYPE if natural else Smoothing.NONE)
     scale = source._scaler()
     xx, xy, yx, yy = (float32(value / 65536) for value in em)
     determinant = float32(float32(yy * xx) - float32(xy * yx))
@@ -295,24 +312,37 @@ def compatible_advances(face: FontFace, size: float, linear: Linear, *, embolden
         return lambda index: 0
     factor = float32(1 / determinant)
     # The em's share of a pixel along the baseline.
-    share = abs(float32(factor * yy)) if abs(xx) > abs(xy) else abs(float32(factor * yx))
+    part = abs(float32(factor * yy)) if abs(xx) > abs(xy) else abs(float32(factor * yx))
 
-    upright = not em[1] and not em[2] and 0 < whole < 256
+    tabled = not natural and not em[1] and not em[2] and 0 < whole < 256
 
-    def advance(index: int) -> int:
+    def share(index: int) -> int:
         width = face.design_advances.get(index, 0)
-        if upright and (pixels := _scaled_width(face, index, whole, abs(em[0]))) is not None:
+        if tabled and (pixels := _scaled_width(face, index, whole, abs(em[0]))) is not None:
             pixels += bool(embolden and pixels)
-            return units * _fix_div(pixels << 16, abs(em[0])) + 0x8000 >> 16
+            return _fix_div(pixels << 16, abs(em[0]))
         if face.hinted and width:
             slot = source._load(index)
             pixels = slot.advance.x + 32 >> 6
         else:
             pixels = scale.across(width) + 32 >> 6
         pixels += bool(embolden and width)
-        return units * floor(float32(pixels * share) * 65536 + 0.5) + 0x8000 >> 16
+        return floor(float32(pixels * part) * 65536 + 0.5)
 
-    return advance
+    return share
+
+
+def ink_box(source: GlyphSource, index: int) -> tuple[int, int]:
+    """Where the pixels of an unsmoothed glyph begin and end along an upright or vertical baseline."""
+    if source.smoothing is not Smoothing.NONE:
+        source = source.unsmoothed
+    mask = source.mask(index, 0, 0, 1 << 24)
+    if not mask.pixels:
+        return 0, 0
+    xx, xy, _, _ = source.em
+    along, direction = (0, xx) if xx else (1, -xy)
+    start, end = mask.bearing[along], mask.bearing[along] + mask.size[along]
+    return (start, end) if direction > 0 else (-end, -start)
 
 
 def _scaled_width(face: FontFace, index: int, pixels: int, em: int) -> int | None:
@@ -362,7 +392,8 @@ def font_box(face: FontFace, linear: Linear, *, oblique: bool) -> tuple[int, int
     """The width and height in pixels that all glyphs of a font need, or None for a font without any."""
     left, bottom, right, top = face.bounds
     straight = _aligned(linear)
-    above, below = (face.ascent, face.descent) if straight else (top, -bottom)
+    metrics = face.design_metrics
+    above, below = (metrics.ascent, metrics.descent) if straight else (top, -bottom)
     if below <= -above:
         return None
     if oblique:
