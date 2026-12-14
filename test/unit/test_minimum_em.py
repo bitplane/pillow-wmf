@@ -1,5 +1,6 @@
 """Text squashed below the 2 pixel em that GDI's font driver realizes at least."""
 
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 
 from pillow_wmf import FontCollection, FontFace, Recorder, render
 from pillow_wmf.font import driver_matrix
+from pillow_wmf.text_transform import TransformedFont, scan_outline
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -82,8 +84,64 @@ def test_squashed_text_draws_as_a_two_pixel_em(fonts, style):
 
 
 def test_an_explicit_width_is_enlarged_with_the_height(fonts):
-    unsquashed, squashed = (ink(fonts, (128, height), -24, width=4) for height in (128, 12000))
-    assert squashed[2] - squashed[0] > 4 * (unsquashed[2] - unsquashed[0])
+    # Either side of an em of 1.5 pixels: the shorter one is enlarged by a third.
+    kept, enlarged = (ink(fonts, (128, height), -24, width=12) for height in (2030, 2060))
+    assert enlarged[2] - enlarged[0] == pytest.approx((kept[2] - kept[0]) * 131 / 98, abs=2)
+
+
+def test_a_width_is_ignored_where_the_height_leaves_characters_none(fonts):
+    for width in (1, 12, 400):
+        assert ink(fonts, (128, 12000), -24, width=width) == ink(fonts, (128, 12000), -24)
+    # Or a 256th of the width requested.
+    face = FontFace.from_path(ROOT / "test/fonts/layout.ttf")
+    request = Font(height=-16, width=1791)
+    assert not face.ignores_width(request, (1, 1))
+    assert face.ignores_width(replace(request, width=1792), (1, 1))
+
+
+def test_bold_widens_a_narrow_glyphs_pixels_but_not_an_advance_of_none():
+    face = FontFace.from_path(ROOT / "test/fonts/layout.ttf")
+    regular, bold = (face.at_size(12, width=Fraction(86, 100), synthetic_bold=bold) for bold in (False, True))
+    for character, advance in (("A", 1), ("B", 0)):
+        plain, heavy = regular.glyph(character, 1000), bold.glyph(character, 1000)
+        assert (plain.advance, heavy.advance) == (advance, advance + bool(advance))
+        assert (plain.size, heavy.size) == ((1, 8), (2, 8))
+        assert set(heavy.pixels) == {255}
+
+
+def test_glyphs_round_from_the_precise_reference_point(fonts):
+    """At 1.6 pixels, B's advance of 0.8 takes it to 2.4 and so to the same pixel as A."""
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_window_extent(160, 12000)
+    recorder.set_viewport_extent(128, 128)
+    recorder.select_object(
+        recorder.create_font(Font(height=-24, weight=400, quality=3, face_name=b"Pillow WMF Test".ljust(32, b"\0")))
+    )
+    recorder.set_background_mode(1)
+    recorder.text_out(2, 200, b"AB A")
+    image = render(recorder.to_bytes(), (128, 128), fonts=fonts).convert("L")
+    assert [x for x in range(128) if any(image.getpixel((x, y)) < 128 for y in range(8))] == [2, 5]
+
+
+def test_dropout_control_leaves_stretches_beside_covered_pixels():
+    # A squashed, rotated bold italic glyph and the pixels Windows draws of it.
+    points = [(56, 28), (361, 83), (649, 227), (431, 188), (766, 355), (679, 339)]
+    assert scan_outline([points], closed=True) == {
+        (1, 0),
+        *((x, 1) for x in (2, 3, 4, 5)),
+        *((x, 2) for x in (5, 6, 7)),
+        *((x, 3) for x in (7, 8, 9)),
+        (9, 4),
+        *((x, 5) for x in (10, 11)),
+    }
+
+
+def test_rotated_bold_is_cut_at_the_fonts_own_box():
+    matrix = tuple(Fraction(value, 65536) for value in (41, 41, 22, -122))
+    font = TransformedFont((ROOT / "test/fonts/layout.ttf").read_bytes(), 0, matrix, 1000, 700, 200, {}, embolden=True)
+    assert font.glyph(2, 1000).size == (2, 1)
+    assert replace(font, bounds=(-50, -200, 550, 700), _glyphs={}).glyph(2, 1000).size == (1, 1)
 
 
 @pytest.mark.parametrize("style", [{}, {"weight": 700}, {"quality": 4}])
