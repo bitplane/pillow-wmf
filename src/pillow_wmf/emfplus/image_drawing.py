@@ -179,7 +179,8 @@ def _units_to_pixels(unit: int, dpi: tuple[float, float]) -> tuple[float, float]
     return divide(f32(dpi[0]), per_inch), divide(f32(dpi[1]), per_inch)
 
 
-def _visible(bounds: Rect, clip: Box) -> bool:
+def reaches(bounds: Rect, clip: Box) -> bool:
+    """Whether an image with these bounds can show. GDI+ draws none that lies too far away."""
     if not all(isfinite(value) and abs(value) <= FARTHEST for value in bounds):
         return False
     left, top = floor_int(bounds.x), floor_int(bounds.y)
@@ -223,7 +224,7 @@ class _Preparation:
                 dx=add(matrix.dx, add(f32(matrix.m21 * 0.5), f32(matrix.m11 * 0.5))),
                 dy=add(matrix.dy, add(f32(matrix.m12 * 0.5), f32(matrix.m22 * 0.5))),
             )
-        if not _visible(bounding_box(matrix @ self._world_to_device, area), self._clip):
+        if not reaches(bounding_box(matrix @ self._world_to_device, area), self._clip):
             return None
         return self._from_points(image, area, _three(matrix.transform(area.corners)), attributes)
 

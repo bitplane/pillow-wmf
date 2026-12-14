@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
 
-from ..binary import Limits
+from ..binary import FormatError, Limits, ResourceLimitError
 from ..emf import RecordType as EmfRecordType
 from ..emf.file import Metafile
 from ..emf.records import ENVELOPE_SIZE
@@ -32,7 +32,8 @@ from .encodings import ClipRects
 from .gdi_records import GdiRecords
 from .graphics import Graphics
 from .image_records import IMAGES, ImagePainter
-from .images import Bitmap, Image
+from .images import Image, MetafileImage
+from .metafile_images import Nesting, Placement, confine, play_metafile_image
 from .objects import Font, ImageAttributes
 from .paths import Path
 from .pens import Pen
@@ -76,26 +77,50 @@ class Player:
     """One metafile playing on a ``Graphics``."""
 
     def __init__(
-        self, metafile: Metafile, graphics: Graphics, *, strict: bool, limits: Limits | None, rect: Rect | None
+        self,
+        metafile: Metafile,
+        graphics: Graphics,
+        *,
+        strict: bool,
+        limits: Limits | None,
+        rect: Rect | None = None,
+        placement: Placement | None = None,
+        interpolation: int = InterpolationMode.BILINEAR,
+        nesting: Nesting | None = None,
     ):
+        """``placement`` takes the place of ``rect`` for a metafile in another file, with that file's ``interpolation``.
+
+        The rectangle for GDI and the clip can differ then.
+        """
         self.limits = limits if limits is not None else Limits()
         self.metafile = metafile
         self.graphics = graphics
-        self.rect = rect if rect is not None else (0, 0, graphics.surface.width, graphics.surface.height)
-        self.context = graphics.gdi_context()
-        self.gdi = GdiRecords(metafile, self.context, strict=strict, limits=self.limits, rect=gdi_rectangle(self.rect))
-        self.omissions = self.gdi.omissions
+        self.nesting = nesting if nesting is not None else Nesting.of(self.limits)
         self.header = file_header(metafile)
+        if placement is None:
+            rect = rect if rect is not None else (0, 0, graphics.surface.width, graphics.surface.height)
+            coordinates = Coordinates()
+            if self.header is not None:
+                coordinates = Coordinates(container=emf_plus_transform(metafile.header, rect))
+            placement = Placement.whole(graphics, rect, coordinates)
+        self.clip = placement.clip.area  # Of the GDI records. The state has that of EMF+.
+        self.context = graphics.gdi_context()
+        self.gdi = GdiRecords(
+            metafile,
+            self.context,
+            strict=strict,
+            limits=self.limits,
+            rect=gdi_rectangle(placement.rect),
+            interpolation=interpolation,
+        )
+        self.omissions = self.gdi.omissions
         self.objects = ObjectTable(self.limits)
         self.images = ImagePainter(graphics)
         self.effect = False  # Whether an image effect waits for the next DrawImagePoints.
         self.state = State()
         if self.header is not None:
-            placement = emf_plus_transform(metafile.header, self.rect)
-            left, top, right, bottom = self.rect
-            width, height = graphics.surface.width, graphics.surface.height
-            target = Area.rectangle(max(left, 0), max(top, 0), min(right, width), min(bottom, height))
-            self.state = State(Coordinates(Device.of(self.header), placement), clip=Clipping.within(target))
+            coordinates = replace(placement.coordinates, device=Device.of(self.header))
+            self.state = State(coordinates, clip=placement.clip.contain())
         self.saved: SavedStates[State] = SavedStates(self.limits)
         # Whether GDI records play, and whether one has since the last copy.
         self.lent = self.header is None
@@ -104,10 +129,9 @@ class Player:
         self.choosing = False
 
     def run(self) -> tuple[Omission, ...]:
-        surface = self.graphics.surface
-        if self.rect != (0, 0, surface.width, surface.height):
-            names = ("left", "top", "right", "bottom")
-            self.context.intersect_clip_rect(**dict(zip(names, self.rect, strict=True)))
+        if self.clip.empty:
+            return ()
+        confine(self.context, self.clip)
         if self.gdi.begin():
             records = enumerate(self.metafile.records)
             if all(self.play_record(index, record) for index, record in records):
@@ -261,11 +285,11 @@ class Player:
             return None
         if effect:
             return "image effects are not yet supported"
-        if not isinstance(image, Bitmap):
-            return "metafiles as images are not yet supported"
         clip = self.state.clip.area
         if clip.empty:
             return None
+        if isinstance(image, MetafileImage):
+            return self.draw_metafile(record, image, self.state.clip)
         return self.images.draw(
             record,
             image,
@@ -276,6 +300,30 @@ class Player:
             compositing=Compositing.of(self.state.compositing, self.state.quality),
             clip=clip,
         )
+
+    def draw_metafile(self, record: Record, image: MetafileImage, clip: Clipping) -> str | None:
+        """Play a metafile where an image would go. If anything is missing from it, nothing is drawn."""
+        self.graphics.charge_context()
+        before = self.graphics.snapshot()
+        try:
+            missing = play_metafile_image(
+                record,
+                image,
+                self.graphics,
+                limits=self.limits,
+                nesting=self.nesting,
+                coordinates=self.state.coordinates,
+                clip=clip,
+                interpolation=self.state.interpolation,
+            )
+        except ResourceLimitError:
+            raise
+        except (FormatError, PlaybackError) as error:
+            missing = f"the metafile in it cannot be played: {error}"
+        if not missing:
+            return None
+        self.graphics.restore(before)
+        return missing if isinstance(missing, str) else f"in its metafile, {missing[0].reason}"
 
     def stage(self) -> aliased.Stage:
         """Where and how shapes draw in the current state, which ``unsupported`` limits."""

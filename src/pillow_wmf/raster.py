@@ -433,11 +433,13 @@ class RasterContext(ExecutionContext[DrawingState]):
         max_saved_states: int = DEFAULT_LIMITS.max_saved_states,
         trace_calls: bool = True,
         fonts: FontCollection | None = None,
+        geometry: GeometryBudget | None = None,
     ):
         super().__init__(max_objects=max_objects, max_saved_states=max_saved_states, trace_calls=trace_calls)
         if max_bitmap_pixels < 0:
             raise ValueError("Bitmap pixel limit must be nonnegative")
-        self._geometry_budget = GeometryBudget(
+        # Contexts of one picture can share an allowance, which then replaces the limits given here.
+        self._geometry_budget = geometry or GeometryBudget(
             max_geometry_points, BITMAP_WORK_FACTOR * max_bitmap_pixels, max_painted_pixels
         )
         self.surface = Surface(width, height, background)

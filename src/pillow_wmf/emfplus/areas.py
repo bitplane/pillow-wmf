@@ -252,6 +252,17 @@ class Area:
             y = bottom
         return Area.of(merged)
 
+    @property
+    def boxes(self) -> tuple[Box, ...]:
+        """The spans of each band, as GDI takes a region."""
+        bands = self._bands
+        rows = ((bands.tops[index], bands.bottoms[index], bands.spans(index)) for index in range(len(bands)))
+        return tuple(
+            (start, top, end, bottom)
+            for top, bottom, spans in rows
+            for start, end in zip(spans[::2], spans[1::2], strict=True)
+        )
+
     # What drawing needs to know
 
     def encloses(self, box: Box) -> bool:

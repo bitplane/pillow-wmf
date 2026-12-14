@@ -23,8 +23,10 @@ from ..wmf import Metafile, RecordType
 from ..wmf import loader as wmf_loader
 from ..wmf.embedded import ENHANCED_METAFILE, HEADER, IDENTIFIER, MFCOMMENT
 from ..wmf.player import play as play_records
+from .constants import InterpolationMode
 from .display_recorder import DisplayRecorder
 from .graphics import Graphics
+from .metafile_images import Placement, confine
 from .placement import Rect
 from .player import play
 from .wmf_records import WmfRecords
@@ -106,6 +108,45 @@ def _embedded(source: bytes, metafile: Metafile, limits: Limits) -> EnhancedMeta
         return None
 
 
+def enhanced(
+    data: bytes, metafile: Metafile, graphics: Graphics, limits: Limits, strict: bool
+) -> tuple[EnhancedMetafile, tuple[Omission, ...]]:
+    """The EMF that plays for a WMF without valid bounds, and the omissions of making it."""
+    source = data[wmf_loader.PLACEABLE_SIZE :] if data.startswith(wmf_loader.PLACEABLE_KEY) else data
+    picture = _embedded(source, metafile, limits)
+    return (picture, ()) if picture is not None else converted(metafile, graphics, limits, strict)
+
+
+def play_placeable(
+    metafile: Metafile,
+    graphics: Graphics,
+    *,
+    bounds: tuple[int, int, int, int],
+    placement: Placement,
+    strict: bool,
+    limits: Limits,
+    interpolation: int = InterpolationMode.BILINEAR,
+) -> tuple[Omission, ...]:
+    """Play the records of a WMF one by one, so that ``bounds`` fill the rectangle of ``placement``."""
+    context = graphics.gdi_context()
+    if placement.clip.area.empty:
+        return ()
+    confine(context, placement.clip.area)
+    player = WmfRecords(
+        metafile,
+        context,
+        strict=strict,
+        limits=limits,
+        rect=placement.rect,
+        bounds=bounds,
+        interpolation=interpolation,
+    )
+    player.begin()
+    omissions = player.run()
+    graphics.composite(context)
+    return omissions
+
+
 def play_wmf(
     data: bytes,
     graphics: Graphics,
@@ -124,18 +165,8 @@ def play_wmf(
     bounds = placeable_bounds(data)
     if bounds is not None:
         rect = rect if rect is not None else (0, 0, graphics.surface.width, graphics.surface.height)
-        context = graphics.gdi_context()
-        left, top, right, bottom = rect
-        context.intersect_clip_rect(left=left, top=top, right=right, bottom=bottom)
-        context.set_meta_region()  # No clip of the file reaches beyond the target.
-        player = WmfRecords(metafile, context, strict=strict, limits=limits, rect=rect, bounds=bounds)
-        player.begin()
-        omissions = player.run()
-        graphics.composite(context)
-        return omissions
-    source = data[wmf_loader.PLACEABLE_SIZE :] if data.startswith(wmf_loader.PLACEABLE_KEY) else data
-    omissions = ()
-    picture = _embedded(source, metafile, limits)
-    if picture is None:
-        picture, omissions = converted(metafile, graphics, limits, strict)
+        return play_placeable(
+            metafile, graphics, bounds=bounds, placement=Placement.whole(graphics, rect), strict=strict, limits=limits
+        )
+    picture, omissions = enhanced(data, metafile, graphics, limits, strict)
     return omissions + play(picture, graphics, strict=strict, limits=limits, rect=rect)

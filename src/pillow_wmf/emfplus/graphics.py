@@ -19,6 +19,8 @@ from .driver_strings import ClearTypeRun, Layer, TextEngine
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
 # still has this colour for one that GDI has not drawn.
 UNTOUCHED = (0x0D, 0x0B, 0x0C)
+# Pixels of a bitmap for GDI that cost as much as one that is painted.
+CONTEXT_PIXELS = 16
 
 
 class Graphics:
@@ -26,8 +28,8 @@ class Graphics:
 
     ``fonts`` is for the text of GDI records and of EMF+ ones. ``geometry`` is
     the allowance of points that EMF+ shapes may generate, of image pixels that
-    may be read and of pixels that all of EMF+ may paint; GDI records have one
-    of their own.
+    may be read and of pixels that all of EMF+ may paint; all GDI records have
+    one of their own.
 
     ``alpha`` is None while the bitmap is opaque. A translucent ``Clear``,
     drawing with ``SourceCopy`` and images whose colours exceed their alpha can
@@ -56,6 +58,7 @@ class Graphics:
         self.geometry = GeometryBudget(
             max_geometry_points, BITMAP_WORK_FACTOR * max_bitmap_pixels, painting=max_painted_pixels
         )
+        self._gdi_geometry: GeometryBudget | None = None  # What all contexts for GDI share.
         self._options = {
             "max_bitmap_pixels": max_bitmap_pixels,
             "max_geometry_points": max_geometry_points,
@@ -80,7 +83,29 @@ class Graphics:
     def gdi_context(self) -> RasterContext:
         """A device context for GDI records, on a bitmap of its own in the colour ``UNTOUCHED``."""
         size = self.surface.width, self.surface.height
-        return RasterContext(*size, background=UNTOUCHED, fonts=self.fonts, trace_calls=False, **self._options)
+        context = RasterContext(
+            *size,
+            background=UNTOUCHED,
+            fonts=self.fonts,
+            trace_calls=False,
+            geometry=self._gdi_geometry,
+            **self._options,
+        )
+        self._gdi_geometry = context.geometry
+        return context
+
+    def charge_context(self) -> None:
+        """Charge for a further ``gdi_context``, for a metafile within the picture."""
+        with self.geometry.activate():
+            charge_painting(self.width * self.height // CONTEXT_PIXELS)
+
+    def snapshot(self) -> tuple[Image.Image, Image.Image | None]:
+        """The pixels, for ``restore``."""
+        return self.image.copy(), self.alpha.copy() if self.alpha is not None else None
+
+    def restore(self, saved: tuple[Image.Image, Image.Image | None]) -> None:
+        image, self.alpha = saved
+        self.image.paste(image)
 
     def composite(self, context: RasterContext) -> None:
         """Copy what GDI has drawn since the last call, and clear it from the context's bitmap.

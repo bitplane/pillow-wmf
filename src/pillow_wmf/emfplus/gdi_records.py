@@ -179,10 +179,9 @@ class GdiRecords(Playback):
     scales bitmaps in it.
     """
 
-    interpolation = InterpolationMode.BILINEAR
-
-    def __init__(self, *args, **options):
+    def __init__(self, *args, interpolation: int = InterpolationMode.BILINEAR, **options):
         super().__init__(*args, **options)
+        self.interpolation = interpolation
         self.rect = options["rect"]
         self.true_type_stock: dict[int, object] = {}
         # GDI+ looks colours up in the selected palette, but never selects it

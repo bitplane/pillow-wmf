@@ -10,17 +10,21 @@ import zlib
 from io import BytesIO
 from math import cos, radians, sin
 
-from emfplus_fixtures import picture
+import emfplus_gdi_fixtures as gdi
+import emfplus_wmf_fixtures as wmf
+from emfplus_fixtures import DEVICE, FRAME_UNITS_PER_PIXEL, picture
 from emfplus_lossy_images import FILES as LOSSY_FILES
 from PIL import Image
 
+from pillow_wmf.emf import Metafile, fixed
 from pillow_wmf.emfplus import Points, Writer
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
-from pillow_wmf.emfplus.constants import PixelFormat, PixelOffsetMode, UnitType, WrapMode
-from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillRects
+from pillow_wmf.emfplus.constants import MetafileType, PixelFormat, PixelOffsetMode, UnitType, WrapMode
+from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillEllipse, FillRects
 from pillow_wmf.emfplus.fixed import ResetWorldTransform, SetInterpolationMode, SetPixelOffsetMode, SetWorldTransform
-from pillow_wmf.emfplus.images import Bitmap, Palette, row_size
+from pillow_wmf.emfplus.images import Bitmap, MetafileImage, Palette, row_size
 from pillow_wmf.emfplus.objects import ImageAttributes
+from pillow_wmf.emfplus.validation import file_header
 
 NO_OBJECT = 0xFFFFFFFF
 MODES = tuple(Mode)
@@ -588,6 +592,106 @@ def files_of_windows():
     return sheet.finished()
 
 
+NESTED = 48, 40  # The size of the metafiles in ``metafiles``, in pixels of their device.
+
+
+def framed(writer, origin=(0, 0)):
+    """The file with a frame of ``NESTED`` pixels from ``origin``."""
+    box = (*origin, *(near + size - 1 for near, size in zip(origin, NESTED, strict=True)))
+    return writer.metafile(bounds=box, frame=tuple(edge * FRAME_UNITS_PER_PIXEL for edge in box), device=DEVICE)
+
+
+def gdi_drawing():
+    """A dashed outline that the frame cuts, a filled shape, and a bitmap that GDI+ scales."""
+    return (
+        *gdi.brush(1, gdi.COLORREF_ORANGE),
+        *gdi.pen(2, gdi.PS_DASH, 1, gdi.COLORREF_BLUE),
+        fixed.Rectangle(2, 2, 24, 18),
+        fixed.Ellipse(20, 14, 56, 36),
+        gdi.dib_bits(4, 21, 14, 17, gdi.rgb_dib(6, 5), (0, 0, 6, 5)),
+    )
+
+
+def plain_emf(origin=(0, 0)):
+    box = (*origin, *(near + size - 1 for near, size in zip(origin, NESTED, strict=True)))
+    frame = tuple(edge * FRAME_UNITS_PER_PIXEL for edge in box)
+    return Metafile.build(gdi_drawing(), bounds=box, frame=frame, device=DEVICE)
+
+
+def nested_records(writer):
+    """Shapes that reach beyond the frame, and an image in an image."""
+    writer.add(
+        FillRects(0xFFFFE000, ((1.0, 1.0, 22.0, 18.0),), color_brush=True),
+        FillEllipse(0x80FF0000, (14.0, 10.0, 40.0, 26.0), color_brush=True),
+    )
+    writer.define(0, argb(5, 4))
+    writer.add(DrawImage(NO_OBJECT, UnitType.PIXEL, (0.0, 0.0, 5.0, 4.0), (3.0, 22.0, 16.0, 15.0), image=0))
+
+
+def plus_emf(*, dual=False, mixed=False, origin=(0, 0)):
+    writer = Writer(dual=dual)
+    nested_records(writer)
+    if dual:
+        writer.gdi(*gdi_drawing())
+    if mixed:
+        writer.get_dc(*gdi_drawing())
+    return framed(writer, origin)
+
+
+def placeable_wmf(bounds):
+    dc = wmf.Drawing(bounds)
+    wmf.scene(dc)
+    return dc.to_bytes()
+
+
+def embedded(metafile):
+    """A metafile as an image object, by its kind."""
+    if isinstance(metafile, bytes):
+        return MetafileImage.from_placeable(metafile)
+    header = file_header(metafile)
+    kind = MetafileType.EMF if header is None else MetafileType.EMF_PLUS_DUAL if header.dual else None
+    return MetafileImage(MetafileType.EMF_PLUS_ONLY if kind is None else kind, metafile.to_bytes())
+
+
+def metafiles():
+    """Every kind of metafile as an image: whole, in part, by points, in inches and two deep."""
+    sheet = Sheet()
+    whole = (0, 0, *NESTED)
+    inner = Sheet()
+    inner.image(inner.define(embedded(plain_emf())), whole, (4, 4, 80, 60))
+    inner.image(inner.define(embedded(plus_emf())), whole, (50, 60, 70, 60))
+    plain, plus = sheet.define(embedded(plain_emf())), sheet.define(embedded(plus_emf()))
+    wmf_file = sheet.define(embedded(placeable_wmf((10, 10, 140, 120))))
+    sheet.mode(Mode.BILINEAR)
+    for index, (image, source, size) in enumerate(
+        (
+            (plain, whole, (40, 30)),
+            (plus, whole, (38.4, 31)),
+            (sheet.define(embedded(plus_emf(dual=True))), whole, (40, 30)),
+            (sheet.define(embedded(plus_emf(mixed=True))), whole, (40.5, 29.3)),
+            (wmf_file, (10, 10, 130, 110), (40, 30)),
+            # Bounds without a size: GDI+ makes an EMF of this one, which has a frame of its own.
+            (sheet.define(embedded(placeable_wmf((10, 10, 10, 120)))), (20, 20, 112, 91), (40, 30)),
+            (plain, (10.5, 8, 24, 20), (40, 30)),
+            (plus, (10.5, 8, 24, 20), (40, 30)),
+            (wmf_file, (40, 30, 60, 50), (40, 30)),
+        )
+    ):
+        x, y = index % 3 * 43, index // 3 * 32
+        sheet.image(image, source, (x + 1, y + 1, *size))
+    # The mode that GDI+ scales the bitmap in, which is not that of the inner file.
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+    sheet.image(plain, whole, ((1, 97), (32, 97), (1, 127)))
+    sheet.mode(Mode.HIGH_QUALITY_BICUBIC)
+    sheet.image(plain, whole, (34, 97, 30, 30))
+    moved = sheet.define(embedded(plus_emf(mixed=True, origin=(8, 6))))
+    per_inch = 1280 / 320 * 25.4
+    inches = tuple(value / per_inch for value in (8, 6, *NESTED))
+    sheet.image(moved, inches, (66, 97, 30, 30), unit=UnitType.INCH)
+    sheet.image(sheet.define(embedded(inner.finished())), (0, 0, 128, 128), (98, 97, 30, 30))
+    return sheet.finished()
+
+
 def cases():
     yield "emfplus-images-formats", formats()
     yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
@@ -599,3 +703,4 @@ def cases():
     yield "emfplus-images-reductions", reductions()
     yield "emfplus-images-files", files()
     yield "emfplus-images-codecs", files_of_windows()
+    yield "emfplus-images-metafiles", metafiles()
