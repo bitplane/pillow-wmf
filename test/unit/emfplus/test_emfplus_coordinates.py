@@ -330,19 +330,6 @@ def test_states_of_a_file():
         assert box(drawn(*records, end, square())) == (left, 0, left + 2, 2)
 
 
-def test_a_container_keeps_the_clip_it_began_with():
-    clip = fixed.SetClipRect((0.0, 0.0, 4.0, 4.0), combine=0)
-    for records, reported in (
-        ((clip, fixed.ResetClip()), False),
-        ((clip, fixed.BeginContainerNoParams(0), fixed.ResetClip()), True),
-        ((fixed.BeginContainerNoParams(0), clip, fixed.ResetClip()), False),
-        ((fixed.BeginContainerNoParams(0), clip, fixed.EndContainer(0)), False),
-    ):
-        writer = Writer()
-        writer.add(*records, square())
-        assert bool(play(finish(writer), Graphics(32, 32))) == reported
-
-
 MATRICES = (
     Matrix(0.8, 0.5, -0.5, 0.8, 20.0, 16.0),
     Matrix(1.0, 0.3, -0.6, 0.8, 20.0, 15.0),

@@ -42,10 +42,10 @@ omissions = play(emf.Metafile.from_bytes(data), graphics)
 graphics.image.save("drawing.png")
 ```
 
-Of the EMF+ records that draw, `Clear` and those of [shapes](#shapes) do so
-yet. These are omissions with a reason instead, if a shape is drawn with them:
+Of the EMF+ records that draw, `Clear`, `FillRegion` and those of
+[shapes](#shapes) do so yet. These are omissions with a reason instead, if a
+shape is drawn with them:
 
-- a clip;
 - any brush but a solid one, also that of a pen, and custom line caps;
 - `SourceCopy`, a `Clear` with a translucent colour, and with gamma correction
   translucent colours and any anti-aliasing.
@@ -181,6 +181,8 @@ error, as in GDI+.
 | `placement` | The rectangle for GDI and the transform for EMF+ |
 | `coordinates` | `Coordinates`, the page, world and container transforms of a state |
 | `saves` | `SavedStates`, the states that records save and restore |
+| `clipping` | `Clipping`, the [clip](#clips-and-regions) of a state, and the pixels of region objects |
+| `areas` | `Area`, the sets of pixels that clips and regions become |
 | `wmf_picture` | `play_wmf`, and the choice and conversion of a WMF |
 | `wmf_records` | `WmfRecords`, the `wmf.player.Playback` with GDI+'s changes |
 | `display_recorder` | `DisplayRecorder`, the recording DC for the conversion |
@@ -451,8 +453,8 @@ coordinates outside. A number that is no unit stands for 1/100 inch. Nothing
 begins if the source has no width or height.
 
 A container starts with the identity, a page in `DISPLAY` units and the default
-of every mode. It keeps the rendering origin. It also keeps the clip, which no
-record within it can extend, `ResetClip` included.
+of every mode. It keeps the rendering origin. It also keeps the
+[clip](#clips-and-regions), which no record within it can extend.
 
 ### Saved states
 
@@ -469,6 +471,97 @@ refers to it through a table:
   entries longer. A state saved with a higher one cannot be restored by it.
 
 `Limits.max_saved_states` bounds the stack.
+
+## Clips and regions
+
+A clip is a set of whole pixels in every smoothing mode. GDI+ finds the
+coverage of each pixel first, and then leaves out the pixels outside the clip.
+`State.clip` is the `clipping.Clipping` in force, a value like `Coordinates`:
+each clip record gives a new one.
+
+```python
+from pillow_wmf.emfplus.areas import Area
+from pillow_wmf.emfplus.clipping import Clipping, region_area
+from pillow_wmf.emfplus.constants import CombineMode
+from pillow_wmf.emfplus.single import Matrix
+
+clip = Clipping.within(Area((0, 0, 128, 128)))  # The target.
+clip = clip.set_rectangle((10.0, 10.0, 50.0, 40.0), CombineMode.REPLACE, matrix)
+clip = clip.set_path(path, CombineMode.EXCLUDE, matrix)
+left, top, right, bottom = clip.area.box
+for start, end in clip.area.runs(y, left, right):
+    ...  # Draw pixels start to end - 1 of row y.
+
+pixels = region_area(region, matrix, clip.area.box)  # Of a region object.
+```
+
+`Clipping.area` is all that drawing needs, whatever it draws. `box` is the box
+around the clip, and `runs` gives the parts of a row that are inside. `clip`
+does the same for a sequence of spans, and keeps what follows the end of a span,
+such as its coverage. Shapes get the area with their
+[`Stage`](#shapes) instead, as it decides how thin lines go.
+
+### From shapes to pixels
+
+- A record transforms its shape to pixels with the transform at that moment.
+  Later changes of the transform do not move the clip. `SetClipPath` with bit
+  0x2000 takes the path in pixels of the target.
+- The sides of a rectangle round to the nearest sixteenth of a pixel, and then
+  up to a pixel, like those of a filled one.
+- A path rounds its points to the nearest sixteenth if it has only straight
+  sides. The points of a path with curves go up to the next sixteenth, as in a
+  fill. Otherwise the pixels inside are those of a fill without anti-aliasing. A
+  clip and a filled shape with the same corners can therefore differ by a pixel.
+- A rectangle becomes a path if the transform turns or shears it.
+- A rectangle that is 2^23 pixels wide or high, or more, has no limits at all:
+  one that is very wide clips nothing above and below either.
+- A rectangle with a negative width or height is put in order, but too late if
+  it replaces the clip without any transform: nothing is visible then until the
+  next change. One without a width or height is empty, as is one with a value
+  that is not a number.
+
+### Combining
+
+`SetClipRect`, `SetClipPath` and `SetClipRegion` combine their shape with the
+clip by a `CombineMode`. `COMPLEMENT` leaves what is in the new shape and not in
+the old one. A mode beyond these changes nothing. Each side is turned into whole
+pixels before they are combined.
+
+`OffsetClip` moves the clip by a vector in world coordinates. It moves the shape
+and finds the pixels again, so fractions add up and no pixel is lost that was
+outside the target.
+
+A container starts without a clip of its own, but nothing in it draws outside
+the clip that it began with. `ResetClip`, `UNION` and the others therefore reach
+no further than that. The outermost such limit is the rectangle of the picture.
+
+### Region objects
+
+A region object is a tree of rectangles, paths, everything and nothing, combined
+by the same modes. Its leaves follow the rules above, with one difference: in
+`FillRegion` a rectangle with a negative width or height is empty, while a clip
+puts it in order if there is a transform.
+
+Where a node has a number that is no mode, the left side remains. If it is the
+root, `FillRegion` paints that side only if the first pixel of the target is in
+the clip, because GDI+ takes the region for an empty one there when it checks
+whether anything is visible. With a leaf of an unknown type, however deep,
+`FillRegion` paints nothing, and `SetClipRegion` leaves no clip at all.
+
+`FillRegion` paints whole pixels, also with anti-aliasing.
+
+### Areas
+
+An `Area` is a rectangle, or bands of rows with the same spans. Spans that touch
+are one, and so are equal bands next to each other. GDI+ keeps regions in the
+same form, and it shows in two places: a source of pixels that takes every run on
+its own gets the runs of this form, and one-pixel lines find their way from band
+to band.
+
+Their work follows the target and not the numbers in the file. A path is turned
+into pixels only within the box of what limits the clip, and a tree of regions
+is walked without recursion. Bands count against the pixels that
+`Graphics(max_painted_pixels=...)` allows.
 
 ## Shapes
 
@@ -488,18 +581,19 @@ for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
 ```
 
 - `fill` takes `FillRects`, `FillPolygon`, `FillEllipse`, `FillPie`,
-  `FillClosedCurve`, `FillPath` and `StrokeFillPath`. `stroke` takes
+  `FillClosedCurve`, `FillPath`, `StrokeFillPath` and `FillRegion`. `stroke` takes
   `DrawRects`, `DrawLines`, `DrawEllipse`, `DrawPie`, `DrawArc`,
   `DrawClosedCurve`, `DrawCurve`, `DrawBeziers`, `DrawPath` and
-  `StrokeFillPath`. `path` is the object that the record names. `clear` gives
-  the pixels that `Clear` replaces.
+  `StrokeFillPath`. `path`, or `region` for `FillRegion`, is the object that the
+  record names. `clear` gives the pixels that `Clear` replaces.
 - The records and objects must have passed `validation`.
 - `Stage.matrix` maps the record's coordinates to pixels in single precision.
   It includes the translation by -0.5 of the half-pixel offset modes, as
   `Coordinates.matrix` does.
 - `Stage.grid` is the grid of the smoothing mode, from `antialias.grid_of`.
-- `Stage.clip` is the box of the clip region within the target. The caller
-  intersects the spans with a region that is not a rectangle.
+- `Stage.clip` is the box of the [clip](#clips-and-regions) within the target, and
+  `Stage.region` its `Area` if that is not all of the box. The spans are clipped
+  to both.
 - `opaque` tells whether the pen's brush is a solid colour with an alpha of
   255. GDI+ draws thin lines differently then.
 - Spans come in painting order. Except for `opaque` strokes they overlap only
@@ -572,8 +666,13 @@ are unexpected:
   one, or strokes turn in opposite ways, they can cancel each other out.
   Holes are found by the boxes around outlines, so in odd shapes some fill up.
 - A line drawn as a walk stops at the row of its last point only if its record
-  reaches beyond the clip. A clip region that is not a rectangle decides that
-  with `Stage.encloses`.
+  reaches beyond the clip. With a clip that is not a rectangle, it does unless
+  the box around it is within one span of one band.
+- Such a clip also affects the walk itself. GDI+ estimates where the line enters
+  and leaves each band, from the line's slope and not from its pixels. At the
+  sides of the clip pixels of the line can therefore be missing. If a step of a
+  mostly horizontal line falls on the end of a span, it comes one pixel late in
+  the next span.
 - A wide pen in physical units has no width, because GDI+ widens it without
   a resolution. One-pixel pens are not affected.
 - Nothing is drawn if the bounds of a shape exceed 2^30 pixels, or if they are
@@ -729,7 +828,9 @@ Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), sheets 
 shapes to [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py) or, with
 anti-aliasing, [`emfplus_antialias_fixtures.py`](../scripts/emfplus_antialias_fixtures.py),
 transforms and states to
-[`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py), and
+[`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py),
+clips and regions to
+[`emfplus_clipping_fixtures.py`](../scripts/emfplus_clipping_fixtures.py), and
 GDI records that GDI+ plays to
 [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
 `python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
@@ -758,6 +859,8 @@ every EMF in the test suite. The external corpus of [real
 files](emfplus-corpus.md) has a survey that checks the same.
 `test/unit/emfplus/test_emfplus_player.py` specifies which records play and what is
 reported as missing, and `test_emfplus_gdi_records.py` the calls that GDI gets.
+`test_emfplus_clipping.py` compares regions and clips with those that GDI+
+recorded for GDI in dual files.
 `test_emfplus_shapes.py` and `test_emfplus_antialias.py` test the rules of shapes
 one at a time, the latter also by counting the samples one by one. The
 `emfplus-shapes-` and `emfplus-antialias-` fixtures compare them with Windows.

@@ -12,6 +12,7 @@ from math import atan2, cos, isfinite, pi, sin
 
 from ..numeric import float32
 from .constants import PathPointFlag, PathPointType
+from .paths import Path
 from .single import EPSILON, TOLERANCE, Matrix, PointF, RectF, add, divide, f32, root, sub, truncate_int
 
 START, LINE, BEZIER = PathPointType.START, PathPointType.LINE, PathPointType.BEZIER
@@ -60,6 +61,10 @@ class Outline:
     def __add__(self, other: "Outline") -> "Outline":
         """Both, with the fill mode of this one."""
         return Outline(self.points + other.points, self.types + other.types, self.winding)
+
+
+def path_outline(path: Path) -> Outline:
+    return Outline(path.points.coordinates, path.types.values, path.winding)
 
 
 class Builder:

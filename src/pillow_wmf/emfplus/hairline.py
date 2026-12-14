@@ -9,6 +9,7 @@ from collections.abc import Iterable, Iterator
 from itertools import pairwise
 
 from ..geometry import Point, Polygon
+from .areas import Area
 from .outline import Outline
 from .scan import Clip, Span, polygons
 from .single import Matrix, add, divide, f32, floor_int, sub, wrap_int
@@ -34,10 +35,19 @@ def batches(outline: Outline, matrix: Matrix, clip: Clip) -> Iterator[tuple[Poly
             yield rest, CLOSED if closed else OPEN
 
 
-def lines(outline: Outline, matrix: Matrix, clip: Clip, *, cut: bool = True, joined: bool = True) -> Iterator[Span]:
+def lines(
+    outline: Outline,
+    matrix: Matrix,
+    clip: Clip,
+    region: Area | None = None,
+    *,
+    cut: bool = True,
+    joined: bool = True,
+) -> Iterator[Span]:
     """The walked pixels of every line. A path that is not ``joined``, as for dashes, omits the last one.
 
-    Without ``cut`` the whole outline is known to lie within ``clip``. That
+    ``clip`` is the box of the ``region``, or all there is to clip with.
+    Without ``cut`` the whole outline is known to lie within them. That
     matters, because only a cut line stops at the row of its last point.
     """
     runs = list(batches(outline, matrix, clip))
@@ -45,11 +55,11 @@ def lines(outline: Outline, matrix: Matrix, clip: Clip, *, cut: bool = True, joi
         span
         for vertices, end in runs
         for start, stop in pairwise(vertices)
-        for span in _line(start, stop, clip, cut=cut, last=joined or end == CLOSED)
+        for span in _line(start, stop, clip, region, cut=cut, last=joined or end == CLOSED)
     )
 
 
-def _line(start: Point, stop: Point, clip: Clip, *, cut: bool, last: bool) -> Iterator[Span]:
+def _line(start: Point, stop: Point, clip: Clip, region: Area | None, *, cut: bool, last: bool) -> Iterator[Span]:
     if start == stop:
         return
     run, rise = stop[0] - start[0], stop[1] - start[1]
@@ -79,7 +89,10 @@ def _line(start: Point, stop: Point, clip: Clip, *, cut: bool, last: bool) -> It
         if line.set_up():
             yield from line.run()
     elif line.clip(*low, *high) and line.set_up():
-        yield from line.pixels(low[0], low[1] - 1, high[0], high[1] - 1)
+        if region is None:
+            yield from line.pixels(low[0], low[1] - 1, high[0], high[1] - 1)
+        else:
+            yield from _through(line, region)
 
 
 class _Walk:
@@ -216,37 +229,127 @@ class _Walk:
             yield row, start, self.major
 
     def pixels(self, low: int, high: int, minor_low: int, minor_high: int) -> Iterator[Span]:
-        """The spans within inclusive bounds."""
+        """The spans within inclusive bounds. The walk can go on from there."""
         while self.major < low:
             self._advance()
         entry, exit_ = (minor_low, minor_high) if self.step == 1 else (minor_high, minor_low)
         missing = (entry - self.minor) * self.step
         while missing > 0 and self.major <= high:
             missing -= self._advance()
-        if (self.minor_end - exit_) * self.step > 0:
+        minor_end, major_end = self.minor_end, min(self.major_end, high)
+        if (minor_end - exit_) * self.step > 0:
             if (self.minor - exit_) * self.step > 0:
                 return
-            self.minor_end = exit_
-        self.major_end = min(self.major_end, high)
+            minor_end = exit_
         if self.step == -1:
-            self.minor = max(self.minor, self.minor_end)
-        steps = (self.minor_end - self.minor) * self.step
-        if self.horizontal:
-            # A run on the first row is drawn even beyond the last one.
-            start, row = self.major, self.minor
-            while self.major <= self.major_end:
-                if self._advance():
-                    yield row, start, self.major
-                    start, row = self.major, self.minor
-                    steps -= 1
-                    if steps < 0:
-                        return
-            if start < self.major:
-                yield row, start, self.major
-        else:
-            while steps >= 0 and self.major <= self.major_end:
+            self.minor = max(self.minor, minor_end)
+        steps = (minor_end - self.minor) * self.step
+        if not self.horizontal:
+            while steps >= 0 and self.major <= major_end:
                 yield self.major, self.minor, self.minor + 1
                 steps -= self._advance()
+            return
+        # A run on the first row is drawn even beyond the last one.
+        start = self.major
+        while self.major <= major_end:
+            self.major += 1
+            self.error += 2 * self.width
+            if self.error <= 0:
+                continue
+            yield self.minor, start, self.major
+            if self.major > major_end:
+                return  # GDI+ forgets the step across here. The walk makes it one pixel late, if it goes on.
+            self.minor += self.step
+            self.error -= 2 * self.length
+            start = self.major
+            steps -= 1
+            if steps < 0:
+                return
+        if start < self.major:
+            yield self.minor, start, self.major
+
+
+def _through(line: _Walk, region: Area) -> Iterator[Span]:
+    """The pixels of a line within a region that is not one rectangle.
+
+    GDI+ goes through the region's bands and estimates where the line enters
+    and leaves each. Where that is within one rectangle, it draws the line
+    through all such bands in one piece, limited by the box around them. Else
+    it draws the part in each rectangle that the line can touch.
+    """
+    horizontal, step = line.horizontal, line.step
+    if horizontal:
+        # Bands are rows, which such a line crosses slowly.
+        at, across, last = line.minor, line.major, line.minor_end
+        along, sideways, slope = step, 1, abs(divide(1.0, line.slope)) if line.slope else 0.0
+    else:
+        at, across, last = line.major, line.minor, line.major_end
+        along, sideways, slope = 1, step, line.slope
+    at, across = f32(float(at)), f32(float(across))
+
+    def ends(near: int, beyond: int, direction: int) -> tuple[float, float]:
+        """The first and the last pixel of a range, in the direction of the line."""
+        first, final = f32(float(near)), f32(float(beyond - 1))
+        return (first, final) if direction == 1 else (final, first)
+
+    def drawn(box: Clip) -> Iterator[Span]:
+        left, top, right, bottom = box
+        bounds = (left, right - 1, top, bottom - 1) if horizontal else (top, bottom - 1, left, right - 1)
+        return line.pixels(*bounds)
+
+    leaving = leaves = None  # Where the line leaves a band: its last row, and the estimate across.
+    whole = None  # The box around the rectangles that contain the line so far.
+    for top, bottom, spans in region.bands_from(floor_int(at), upwards=along == -1, leftwards=sideways == -1):
+        enters, final = ends(top, bottom, along)
+        if leaving is None:
+            if horizontal and not line.width:
+                if not top <= at <= bottom - 1:
+                    return
+                leaves = f32(float(line.major_end))
+            else:
+                if at < top or at > bottom - 1:
+                    across = add(across, f32(sub(enters, at) * slope))
+                    at = enters
+                passed = divide(f32(float(line.error)), f32(float(2 * line.length)))
+                leaves = add(f32(sub(f32(sub(final, at) * along), passed) * slope), across)
+        else:
+            if (enters - last) * along > 0:
+                break
+            if sub(enters, leaving) * along == 1.0:
+                across = leaves
+            else:
+                if whole is not None:
+                    yield from drawn(whole)
+                    if line.major > line.major_end:
+                        return
+                    whole = None
+                across = add(across, f32(f32(sub(enters, at) * along) * slope))
+            at = enters
+            leaves = add(f32(add(f32(sub(final, at) * along), 1.0) * slope), across)
+        leaving = final
+        for index, (left, right) in enumerate(spans):
+            near, far = ends(left, right, sideways)
+            if sub(across, far) * sideways > 0:
+                continue
+            if sub(across, near) * sideways > 0 and sub(far, leaves) * sideways > 0:
+                if whole is None:
+                    whole = left, top, right, bottom
+                else:
+                    whole = min(whole[0], left), min(whole[1], top), max(whole[2], right), max(whole[3], bottom)
+                break
+            if whole is not None:
+                yield from drawn(whole)
+                whole = None
+            for left, right in spans[index:]:
+                near, _ = ends(left, right, sideways)
+                if sub(leaves, near) * sideways < 0:
+                    break
+                yield from drawn((left, top, right, bottom))
+                if line.major > line.major_end:
+                    return
+            break
+    if whole is not None:
+        yield from drawn(whole)
 
 
 # Corners of the thin pen around a vertex, in sixteenths, and which of them leads for each octant.
