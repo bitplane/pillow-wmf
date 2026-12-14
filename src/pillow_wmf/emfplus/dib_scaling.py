@@ -2,11 +2,11 @@
 
 import struct
 
+from ..gdi import UnsupportedOperation
 from ..geometry import charge_painting
 from ..limits import FILTERED_PAINT
 from .constants import InterpolationMode, PixelFormat, WrapMode
 from .image_drawing import draw_image
-from .image_files import bmp_runs
 from .objects import ImageAttributes
 from .pixels import ROWS, StoredPixels, indexed_rows
 
@@ -51,10 +51,39 @@ def read(header: bytes, table: bytes, bits: bytes) -> StoredPixels:
     depth, compression = struct.unpack_from("<HI", header, 14)
     stride, rows = (width * depth + 31) // 32 * 4, abs(height)
     if compression == BI_RLE8:
-        bits = bmp_runs(bits, 0, width, height)
+        bits = _unpacked_runs(bits, width, height)
     if height > 0:
         bits = b"".join(bits[at : at + stride] for at in range(stride * (rows - 1), -1, -stride))
     return StoredPixels(width, rows, stride, bits, _converter(header, table))
+
+
+def _unpacked_runs(data: bytes, width: int, height: int) -> bytes:
+    """Rows of run-length encoded indexes with their padding. Runs that leave pixels out are refused."""
+    if height < 0:
+        raise UnsupportedOperation("a run-length encoded BMP image from top to bottom")
+    padding = bytes(-width % 4)
+    at, rows, row = 0, [], bytearray()
+    while len(rows) < height:
+        pair = data[at : at + 2]
+        if len(pair) < 2:
+            raise UnsupportedOperation("a truncated BMP image")
+        count, value = pair
+        at += 2
+        if count:
+            row += bytes((value,)) * count
+        elif value > 2:
+            row += data[at : at + value]
+            at += value + value % 2
+        elif value < 2 and len(row) == width:
+            rows.append(bytes(row) + padding)
+            row.clear()
+            if value == 1:
+                break
+        else:
+            raise UnsupportedOperation("a run-length encoded BMP image with gaps")
+        if len(row) > width:
+            raise UnsupportedOperation("a run-length encoded BMP image with too long rows")
+    return b"".join(rows)
 
 
 class _Rows:
