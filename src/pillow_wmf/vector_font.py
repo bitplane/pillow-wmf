@@ -332,7 +332,6 @@ from math import ceil, cos, floor, hypot, radians, sin
 
 from .binary import ResourceLimitError
 from .bitmap_font import (
-    BOLD_SIMULATION,
     DEFAULT_HEIGHT,
     BitmapFontFace,
     CodedGlyphs,
@@ -342,7 +341,7 @@ from .bitmap_font import (
     font_codepage,
     pitch_family_cost,
 )
-from .font import Glyph, GlyphCache
+from .font import Glyph, GlyphCache, simulates_bold
 from .gdi_math import sincos_degrees
 from .mapping import rounded
 from .numeric import efloat_sqrt, float32
@@ -458,7 +457,7 @@ class VectorFontFace(BitmapFontFace):
             if sx != 1:
                 page = float32(float(sx))
                 stroke_scale = float32(float32(stroke_scale / page) * page)
-        bold = request.weight - self.weight > BOLD_SIMULATION
+        bold = simulates_bold(self.weight, request.weight, outline=False)
         italic = bool(request.italic) and not self.italic
         decorated = bool(request.underline), bool(request.strikeout)
         escapement = request.escapement % 3600

@@ -15,7 +15,7 @@ from fontTools.ttLib import TTCollection
 
 from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
-from .font import FontFace
+from .font import FontFace, weight_cost
 from .font_tables import FONT_ERRORS, NumberedFont, character_ranges, has_symbol_map, post_header
 from .gdi import UnsupportedOperation
 from .objects import FontRequest
@@ -351,7 +351,7 @@ class SystemFontCollection(FontCollection):
                 preference,
                 face.category != category,
                 face.italic != italic,
-                abs(face.weight - weight),
+                weight_cost(face.weight, weight),
                 name,
                 str(face.path),
                 face.index,

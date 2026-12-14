@@ -72,7 +72,7 @@ from .ellipse import (
     round_rect_figure,
 )
 from .execution import CREATED_KINDS, ExecutionContext
-from .font import default_em_height, driver_matrix
+from .font import default_em_height, driver_matrix, simulates_bold
 from .font_scaler import fix
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from .gdi_math import angle_arc
@@ -3469,7 +3469,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             ink_heights=face.ink_heights,
             advance_matrix=advance_matrix,
             oblique=bool(request.italic) and not face.italic,
-            embolden=request.weight >= 700 > face.weight,
+            embolden=simulates_bold(face.weight, request.weight),
             blank=blank,
             # A quarter turn bounds its bitmaps by the Windows cell.
             bounds=(face.bounds[0], -face.descent, face.bounds[2], face.ascent) if quarter else face.bounds,

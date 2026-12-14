@@ -12,6 +12,7 @@ from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
 from .font import FontFace as FontFace
 from .font import Glyph as Glyph
 from .font import RasterFont as RasterFont
+from .font import simulates_bold, weight_cost
 from .gdi import UnsupportedOperation
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
@@ -245,7 +246,7 @@ class FontCollection:
                     quality=request.quality,
                     missing_glyph=self.missing_glyph,
                     escapement=request.escapement,
-                    synthetic_bold=request.weight >= 700 and f.weight < 700,
+                    synthetic_bold=simulates_bold(f.weight, request.weight),
                     synthetic_italic=bool(request.italic) and not f.italic,
                 )
                 for f in fallback_faces[1:]
@@ -481,14 +482,15 @@ class FontCollection:
 
     def _select_face(self, key):
         """The exact face, else, as GDI's mapper does, the family's nearest
-        face: the requested slant first, then the closest weight. Realization
-        simulates the missing bold or italic."""
+        face: the requested slant first, then the closest weight, where a face
+        that will be emboldened counts as bolder. Realization simulates the
+        missing bold or italic."""
         face = self._faces.get(key)
         if face is None and self.synthesize_styles:
             family, weight, italic = key
             candidates = [k for k in self._faces if k[0] == family]
             if candidates:
-                best = min(candidates, key=lambda k: (k[2] != italic, abs(k[1] - weight), k[1] > weight))
+                best = min(candidates, key=lambda k: (k[2] != italic, weight_cost(k[1], weight), k[1] > weight))
                 face = self._faces[best]
         return face
 

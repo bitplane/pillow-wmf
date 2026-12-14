@@ -328,6 +328,16 @@ def _unpack_bitmap(bitmap, *, mono):
     return b"".join(data[row : row + width] for row in range(0, rows * pitch, pitch))
 
 
+def simulates_bold(weight, requested, *, outline=True) -> bool:
+    """Whether GDI emboldens a face of this weight for a request. It leaves an outline face alone that is bold."""
+    return requested - weight > 150 and not (outline and weight >= 700)
+
+
+def weight_cost(weight, requested, *, outline=True) -> int:
+    """How far GDI's mapper takes a face to be from a requested weight. Simulated bold makes up for 120."""
+    return abs(requested - weight) - 120 * simulates_bold(weight, requested, outline=outline)
+
+
 def whole_em(size, units_per_em) -> int:
     """The scaler's whole-pixel em: the pixels per notional unit held in
     16.16, times the em square, rounded."""
@@ -631,7 +641,7 @@ class FontFace:
             quality=request.quality,
             missing_glyph=missing_glyph,
             escapement=request.escapement,
-            synthetic_bold=request.weight >= 700 and self.weight < 700,
+            synthetic_bold=simulates_bold(self.weight, request.weight),
             synthetic_italic=bool(request.italic) and not self.italic,
             underline=bool(request.underline),
             strikeout=bool(request.strikeout),
