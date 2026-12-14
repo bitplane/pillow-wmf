@@ -96,6 +96,16 @@ def frame_fit(header: Header, rect: tuple[int, int, int, int], parent: Transform
     return tuple(fit)
 
 
+def frame_pixels(header: Header) -> tuple[int, int, int, int]:
+    """The picture frame's edges in header device pixels, halves rounded away from zero."""
+    _check_device(header)
+    result = []
+    for value, pixels, millimetres in zip(header.frame, header.device * 2, header.millimetres * 2, strict=True):
+        size = (2 * abs(value) * pixels + millimetres * 100) // (2 * millimetres * 100)
+        result.append(size if value >= 0 else -size)
+    return tuple(result)
+
+
 def natural_size(header: Header) -> tuple[int, int]:
     """The picture frame in header device pixels, at least one pixel."""
     _check_device(header)

@@ -38,15 +38,15 @@ def test_cases_draw_as_natively(name):
     pixels = {(x, y): image.getpixel((x, y)) for y in range(64) for x in range(64)}
     drawn = {point: red << 16 | green << 8 | blue for point, (red, green, blue) in pixels.items()}
     assert drawn == expected
-    # Native playback reports failure for a pen that cannot be created and
-    # for an invalid record; both are omissions here.
-    assert bool(omissions) != case["played"]
+    # Native playback also returns failure for a pen that cannot be created,
+    # but draws the rest of the picture; only a truncated stream is reported.
+    assert not (omissions and case["played"])
 
 
 def test_zero_width_geometric_pens_are_solid_only():
     assert CASES["zero-width-pen-solid"]["played"] and CASES["zero-width-pen-flat-miter"]["played"]
     _, omissions = played(bytes.fromhex(CASES["zero-width-pen-dash"]["emf"]))
-    assert "positive width" in omissions[0].reason
+    assert not CASES["zero-width-pen-dash"]["played"] and omissions == ()
 
 
 def test_invalid_record_size_stops_playback():

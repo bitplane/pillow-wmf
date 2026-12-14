@@ -4,7 +4,7 @@ import struct
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ..binary import FormatError, Limits, Reader, pack
+from ..binary import FormatError, Limits, Reader, ResourceLimitError, pack
 from .constants import CommentIdentifier, RecordType
 from .objects import LogFont, pack_palette_entries, read_palette_entries
 from .records import ENVELOPE_SIZE, Record, register
@@ -14,8 +14,10 @@ Rect = tuple[int, int, int, int]
 
 
 def read_points(reader: Reader, count: int, point_format: str, limits: Limits) -> tuple[Point, ...]:
-    if count > limits.max_points or count > reader.remaining // struct.calcsize(point_format):
+    if count > reader.remaining // struct.calcsize(point_format):
         raise FormatError("Invalid point count")
+    if count > limits.max_points:
+        raise ResourceLimitError("Point count limit exceeded")
     return tuple(reader.unpack(point_format) for _ in range(count))
 
 
@@ -73,13 +75,16 @@ class PolyPointsRecord(Record):
     @classmethod
     def read(cls, reader: Reader, limits: Limits):
         *bounds, count, total = reader.unpack("4iII")
-        if count > limits.max_points or count > reader.remaining // 4:
+        if count > reader.remaining // 4:
             raise FormatError("Invalid figure count")
         counts = reader.unpack(f"{count}I")
-        if sum(counts) != total:
-            raise FormatError("Figure point counts disagree with the total")
-        if total > limits.max_points or total > reader.remaining // struct.calcsize(cls.point_format):
+        # The figures may leave some of the record's points unused.
+        if sum(counts) > total:
+            raise FormatError("Figures use more points than the total")
+        if total > reader.remaining // struct.calcsize(cls.point_format):
             raise FormatError("Invalid point count")
+        if max(count, total) > limits.max_points:
+            raise ResourceLimitError("Point count limit exceeded")
         figures = tuple(read_points(reader, size, cls.point_format, limits) for size in counts)
         return cls(tuple(bounds), figures, trailing=reader.rest())
 
@@ -108,7 +113,7 @@ class PolyDrawRecord(Record):
     def read(cls, reader: Reader, limits: Limits):
         *bounds, count = reader.unpack("4iI")
         size = struct.calcsize(cls.point_format)
-        if count > limits.max_points or count > reader.remaining // (size + 1):
+        if count > reader.remaining // (size + 1):
             raise FormatError("Invalid point count")
         points = read_points(reader, count, cls.point_format, limits)
         types = reader.take(count)
@@ -388,12 +393,16 @@ class GradientFill(Record):
     @classmethod
     def read(cls, reader: Reader, limits: Limits):
         *bounds, vertex_count, shape_count, mode = reader.unpack("4iIII")
-        if vertex_count > limits.max_points or vertex_count > reader.remaining // 16:
+        if vertex_count > reader.remaining // 16:
             raise FormatError("Invalid vertex count")
+        if vertex_count > limits.max_points:
+            raise ResourceLimitError("Vertex count limit exceeded")
         vertices = tuple(reader.unpack("2i4H") for _ in range(vertex_count))
         size = 12 if mode == GRADIENT_FILL_TRIANGLE else 8
-        if shape_count > limits.max_points or shape_count > reader.remaining // size:
+        if shape_count > reader.remaining // size:
             raise FormatError("Invalid gradient shape count")
+        if shape_count > limits.max_points:
+            raise ResourceLimitError("Gradient shape count limit exceeded")
         shapes = tuple(reader.unpack("3I" if size == 12 else "2I") for _ in range(shape_count))
         # Keep a short reservation as read, so playback can refuse it as native does.
         reserved = 0 if size == 12 else 4 * shape_count

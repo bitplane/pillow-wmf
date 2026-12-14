@@ -47,8 +47,9 @@ from . import bitmaps, fixed, system, text, variable
 from .constants import CREATION_TYPES, CommentIdentifier, RecordType
 from .file import Metafile
 from .objects import region_rectangles
-from .records import RECORD_CLASSES, UnknownRecord, record_type
-from .transform import PlaybackTransform, natural_size
+from .records import UnknownRecord, interpret_record, record_type
+from .transform import PlaybackTransform, frame_pixels, natural_size
+from .validation import accepted
 
 STOCK_OBJECT = 0x80000000
 BS_NULL = 1
@@ -271,8 +272,6 @@ def _transparent_blt(record):
 
 
 def _gradient_fill(record):
-    if record.padding is not None and len(record.padding) != record.reserved:
-        raise Stop("Rectangle gradients without reserved mesh space fail native record validation")
     return "gradient_fill", {"mode": record.mode, "vertices": record.vertices, "meshes": record.shapes}
 
 
@@ -533,10 +532,6 @@ def _ext_create_pen(record):
 TEXT_RECORDS = (text.ExtTextOutA, text.ExtTextOutW, text.PolyTextOutA, text.PolyTextOutW, text.SmallTextOut)
 
 
-class Stop(Exception):
-    """Native playback rejects the record and plays nothing after it."""
-
-
 class Fails(Exception):
     """Native playback fails the record without drawing; an object it creates is not made."""
 
@@ -555,8 +550,6 @@ def _text_arguments(x, y, value, options, rectangle, advances):
 
 
 def _ext_text_out(record):
-    if not record.playable():
-        raise Stop(f"{record_name(record_type(record))} fails native record validation")
     options = record.options
     advances = record.advances
     if isinstance(record, text.ExtTextOutW):
@@ -584,8 +577,6 @@ POLY_TEXT_FAILING_OPTIONS = ~(ETO_OPAQUE | ETO_CLIPPED | 0x3C90) & 0xFFFFFFFF
 
 def _poly_text_out(record):
     """PolyTextOut draws each entry as ExtTextOut, always with its advances."""
-    if not record.playable():
-        raise Stop(f"{record_name(record_type(record))} fails native record validation")
     calls = []
     for index, entry in enumerate(record.texts):
         if entry.options & POLY_TEXT_FAILING_OPTIONS:
@@ -607,9 +598,6 @@ def _poly_text_out(record):
 
 def _small_text_out(record):
     """8-bit SmallTextOut characters widen to UTF-16 code units, not through a code page."""
-    expected = -len(record.text) % 4
-    if record.trailing or (record.padding is not None and len(record.padding) != expected):
-        raise Stop("SMALLTEXTOUT fails native record validation")
     if record.options & text.SMALLTEXT_TYPE_ANSI:
         value = UnicodeText("".join(chr(byte) for byte in record.text))
     else:
@@ -654,7 +642,6 @@ TRANSLATIONS: dict[type, Callable] = {
     fixed.Chord: lambda r: ("chord", _box_points(r)),
     fixed.Pie: lambda r: ("pie", _box_points(r)),
     fixed.RealizePalette: _direct("realize_palette"),
-    fixed.ExtFloodFill: _direct("ext_flood_fill", "x", "y", "color", "mode"),
     fixed.BeginPath: _direct("begin_path"),
     fixed.EndPath: _direct("end_path"),
     fixed.AbortPath: _direct("abort_path"),
@@ -894,13 +881,14 @@ def play(
     )
 
     def invoke(index, kind, name, arguments):
+        """Whether the call took effect, and its result or the slot value that replaces it."""
         try:
             return True, backend.invoke(Call.make(name, **arguments))
-        except (UnsupportedOperation, InvalidOperation) as error:
-            if strict and isinstance(error, InvalidOperation):
-                raise PlaybackError(f"Record {index}: {error}") from error
+        except InvalidOperation:
+            return False, None  # GDI fails the call, and playback continues.
+        except UnsupportedOperation as error:
             omissions.omit(index, kind, str(error))
-            return False, None
+            return False, unavailable
 
     def lookup(index, kind, object_index):
         """The backend object for a file reference; None when the lookup fails natively."""
@@ -946,9 +934,8 @@ def play(
         """Region painting records carry their region; the brush is a file slot."""
         try:
             geometry = RegionGeometry(region_rectangles(record.region))
-        except FormatError as error:
-            omissions.omit(index, kind, str(error))
-            return
+        except FormatError:
+            return  # GDI cannot create the region.
         arguments = {}
         if isinstance(record, (variable.FillRgn, variable.FrameRgn)):
             brush = lookup(index, kind, record.brush)
@@ -969,6 +956,21 @@ def play(
         if ok:
             invoke(index, kind, name, {"region": region, **arguments})
             invoke(index, kind, "delete_object", {"handle": region})
+
+    def flood_fill(index, kind, record):
+        """A flood stays within the metafile's picture frame."""
+        ok, _ = invoke(index, kind, "save_dc", {})
+        if not ok:
+            return
+        names = ("m11", "m12", "m21", "m22", "dx", "dy")
+        invoke(index, kind, "set_world_transform", dict(zip(names, transform.fit, strict=True)))
+        left, top, right, bottom = frame_pixels(metafile.header)
+        box = {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
+        invoke(index, kind, "intersect_clip_rect", box)
+        set_transform(index, kind)
+        fields = ("x", "y", "color", "mode")
+        invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
+        invoke(index, kind, "restore_dc", {"saved_dc": -1})
 
     def play_embedded(index, kind, output, data):
         if depth >= MAX_EMBEDDED_DEPTH:
@@ -1023,17 +1025,17 @@ def play(
         kind = record_type(record)
         if kind == RecordType.EOF:
             break
+        if not accepted(record, transform.page.mode):
+            break  # Native playback stops here; earlier drawing remains.
         if isinstance(record, UnknownRecord):
-            # Native playback ignores record types it does not know; a known
-            # type whose layout the typed fields cannot express is malformed.
-            if kind in RECORD_CLASSES:
-                omissions.omit(index, kind, f"Malformed {record_name(kind)} record")
-            continue
+            # Native playback ignores types it does not know, and fails valid
+            # records whose contents it cannot use.
+            record = interpret_record(kind, record.data, limits)
+            if record is None:
+                continue
         if isinstance(record, NO_OP_RECORDS):
             continue
         if isinstance(record, system.ColorMatchToTargetW):
-            if record.action == CS_ENABLE and not record.name:
-                break  # Native playback stops here; earlier drawing remains.
             continue  # Colour matching has no effect on a bitmap DC.
         if isinstance(record, variable.Comment):
             if comment is not None:
@@ -1103,10 +1105,11 @@ def play(
                     invoke(index, kind, "ext_select_clip_region", {"region": None, "mode": RGN_COPY})
                 continue  # Native playback rejects other modes without a region.
             try:
-                geometry = RegionGeometry(fitted_rectangles(region_rectangles(record.region), transform.fit))
-            except FormatError as error:
-                omissions.omit(index, kind, str(error))
-                continue
+                geometry = RegionGeometry(
+                    fitted_rectangles(region_rectangles(record.region, transformed=True), transform.fit)
+                )
+            except FormatError:
+                continue  # GDI cannot create the region.
             # ExtSelectClipRgn copies the region, so a temporary one suffices.
             ok, region = invoke(index, kind, "create_region", {"region": geometry})
             if ok:
@@ -1118,6 +1121,9 @@ def play(
         if isinstance(record, variable.RegionRecord):
             paint_region(index, kind, record)
             continue
+        if isinstance(record, fixed.ExtFloodFill):
+            flood_fill(index, kind, record)
+            continue
         translate = TRANSLATIONS.get(type(record))
         creation = kind in CREATION_TYPES
         if creation and not 0 < record.object_index < len(slots):
@@ -1126,14 +1132,12 @@ def play(
             if translate is None:
                 raise Unsupported(f"{record_name(kind)} is not yet supported")
             name, arguments = translate(record)
-        except Stop:
-            break
-        except Fails:
+        except (Fails, FormatError):
+            # FormatError: offset-addressed data lies outside the record.
             if creation:
                 slots[record.object_index] = None
             continue
-        except (Unsupported, FormatError) as reason:
-            # FormatError: offset-addressed data lies outside the record.
+        except Unsupported as reason:
             if creation:
                 slots[record.object_index] = unavailable
             omissions.omit(index, kind, str(reason))
@@ -1157,7 +1161,7 @@ def play(
             if ok and not isinstance(result, Handle):
                 raise PlaybackError(f"Record {index}: object creation did not return a handle")
             # Replacing an occupied slot leaves the earlier object alive, as natively.
-            slots[record.object_index] = result if ok else unavailable
+            slots[record.object_index] = result
     else:
         if metafile.stopped_at is not None:
             # Native playback stops at the invalid record; earlier drawing remains.
