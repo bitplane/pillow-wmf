@@ -316,13 +316,6 @@ class Mapping:
             (lb[0] - first[0], lb[1] - first[1]),
         )
 
-    def rotated_logical_point(self, x, y) -> tuple[int, int]:
-        """The nearest logical point to a 28.4 device point under a rotating transform."""
-        m11, m12, m21, m22, dx, dy = self.device_world
-        x, y = x / 16 - dx, y / 16 - dy
-        det = m11 * m22 - m12 * m21
-        return rounded((x * m22 - y * m21) / det), rounded((y * m11 - x * m12) / det)
-
     def logical_from_fixed(self, x: int, y: int) -> tuple[float, float]:
         """The exact logical point a 28.4 device point maps back to."""
         x, y = x / 16, y / 16
@@ -333,29 +326,37 @@ class Mapping:
             return (x * m22 - y * m21) / det, (y * m11 - x * m12) / det
         return tuple((value - origin) / scale for value, (scale, origin) in zip((x, y), self._transform(), strict=True))
 
-    def page_logical_point(self, x: int, y: int) -> tuple[int, int]:
-        """GDI's device-to-logical mapping of a pixel on an unrotated page.
+    def device_logical_point(self, x: int, y: int) -> tuple[int, int]:
+        """GDI's device-to-logical mapping of a whole pixel.
 
-        GDI inverts the 28.4 world-to-device scale m in float32 as
-        m / (m * m), which is not always the nearest float32 to 1 / m. This
-        is why halves round up at four sevenths but down at two thirds and
-        four fifths. The pixel's 28.4 value times that inverse, plus the
-        inverted translation, are each rounded half away from zero.
-        GetCurrentPositionEx maps the current position this way after text
-        moves it.
+        DPtoLP, GetClipBox and GetCurrentPositionEx use it. GDI inverts the
+        world-to-device matrix in float32, in 28.4 units: for a scale alone
+        each axis takes the other's scale over their product, m22 / (m11 m22),
+        which is not always the nearest float32 to 1 / m11. That is why
+        halves round up on a page scaled by four sevenths but down at two
+        thirds and four fifths. The pixel's 28.4 value times the inverse is
+        rounded half away from zero, and so is the inverted translation
+        added to it. A unit scale shifts by the 28.4 translation's whole
+        pixels instead.
         """
-        result = []
-        for value, (scale, origin) in zip((x, y), self._transform(), strict=True):
-            forward = float32(scale * 16)
-            inverse = float32(forward / float32(forward * forward))
-            shift = _round_half_away(-float32(inverse * float32(origin * 16)))
-            result.append(_round_half_away(float32(float32(value * 16) * inverse)) + shift)
-        return tuple(result)
-
-    def logical_point(self, x, y) -> tuple[int, int]:
-        """DPtoLP: the nearest logical point to a device point."""
-        return tuple(
-            rounded((value - origin) / scale) for value, (scale, origin) in zip((x, y), self._transform(), strict=True)
+        f = float32
+        m11, m12, m21, m22, dx, dy = (f(value * 16) for value in self.device_world)
+        x16, y16 = f(x * 16), f(y * 16)
+        if not (m12 or m21):
+            if m11 == m22 == 16:
+                return x - (fixed(dx / 16) >> 4), y - (fixed(dy / 16) >> 4)
+            determinant = f(m11 * m22)
+            i11, i22 = f(m22 / determinant), f(m11 / determinant)
+            tx, ty = _round_half_away(-f(i11 * dx)), _round_half_away(-f(i22 * dy))
+            return _round_half_away(f(x16 * i11)) + tx, _round_half_away(f(y16 * i22)) + ty
+        determinant = f(f(m22 * m11) - f(m21 * m12))
+        i11, i22 = f(m22 / determinant), f(m11 / determinant)
+        i12, i21 = -f(m12 / determinant), -f(m21 / determinant)
+        tx = _round_half_away(-f(f(i21 * dy) + f(i11 * dx)))
+        ty = _round_half_away(-f(f(i22 * dy) + f(i12 * dx)))
+        return (
+            _round_half_away(f(f(x16 * i11) + f(y16 * i21))) + tx,
+            _round_half_away(f(f(x16 * i12) + f(y16 * i22))) + ty,
         )
 
     def clip_displacement(self, x: int, y: int) -> tuple[int, int]:

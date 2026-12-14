@@ -715,13 +715,14 @@ def record_bounds(record):
 
 
 def culling_box(box, header):
-    """The clip box widened by the margin native playback allows for rounding.
+    """The clip box, ordered, widened by the margin native playback allows for rounding.
 
     Each axis widens by one logical unit, or by one more than the whole
     number of reference-display pixels per metafile device pixel when the
     metafile's device is denser.
     """
-    left, top, right, bottom = box
+    left, right = sorted(box[0::2])
+    top, bottom = sorted(box[1::2])
     margins = []
     for axis in range(2):
         density = float32(float32(header.device[axis]) / float32(header.millimetres[axis]))

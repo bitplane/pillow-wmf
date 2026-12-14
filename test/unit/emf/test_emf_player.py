@@ -674,6 +674,41 @@ def test_culling_box_widens_by_the_header_density():
     assert culling_box((0, 0, 128, 128), reference) == (-1, -1, 129, 129)
     # Four reference-display pixels per metafile pixel: one more than four.
     assert culling_box((0, 0, 128, 128), dense) == (-5, -5, 133, 133)
+    # Playback orders a reflected clip box before widening it.
+    assert culling_box((128, 0, -38, 171), reference) == (-39, -1, 129, 172)
+
+
+@pytest.mark.parametrize(
+    ("layout", "window", "world", "clip", "expected"),
+    [
+        # GDI's float32 inverse rounds these halves up.
+        (0, (224, 160), None, (1, 1, 2, 2), (2, 1, 3, 3)),
+        (0, (128, 128), (0.5714286, 0.0, 0.0, 1.75, -0.5, 2.5), (1, 1, 2, 2), (3, 0, 5, 0)),
+        # A reflection keeps the corners' order.
+        (0, (-192, 192), None, None, (0, 0, -192, 192)),
+        (0, (128, 128), (-0.75, 0.0, 0.0, 0.75, 100.0, 0.0), None, (133, 0, -38, 171)),
+        # A rotation bounds the four corners.
+        (0, (192, 192), (0.8, 0.6, -0.6, 0.8, 30.0, 0.0), (3, 5, 77, 91), (-16, -45, 150, 125)),
+        # A mirrored layout moves left and right one unit on, in order.
+        (1, (224, 224), None, None, (-1, 0, 223, 224)),
+        (1, (128, 128), (2.5, 0.0, 0.0, 2.5, 3.0, 0.0), None, (0, 0, 51, 51)),
+    ],
+)
+def test_clip_box_matches_native_rounding(layout, window, world, clip, expected):
+    from pillow_wmf.objects import RegionGeometry
+    from pillow_wmf.raster import RasterContext
+
+    context = RasterContext(128, 128, trace_calls=False)
+    context.set_map_mode(8)
+    context.set_layout(layout)
+    context.set_window_extent(*window)
+    context.set_viewport_extent(128, 128)
+    if world is not None:
+        context.set_graphics_mode(2)
+        context.set_world_transform(*world)
+    if clip is not None:
+        context.select_clip_region(context.create_region(RegionGeometry((clip,))))
+    assert context.get_clip_box() == expected
 
 
 def test_clip_box_maps_the_clip_back_to_logical_units():

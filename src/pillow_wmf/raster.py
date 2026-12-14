@@ -964,9 +964,11 @@ class RasterContext(ExecutionContext[DrawingState]):
     def get_clip_box(self):
         """GetClipBox: the effective clip's bounding box in logical units, or None when empty.
 
-        A rotating or shearing transform maps the box's four corners back and
-        bounds them; otherwise the two corners map back to their nearest
-        logical points.
+        Each corner of the device box maps back as DPtoLP maps a pixel; a
+        rotating or shearing transform bounds all four. A mirrored layout
+        moves an unrotated box's left and right one unit on and orders
+        them, but otherwise the box keeps its corners' order, so a
+        reflecting transform reports left beyond right.
         """
         region = self._state.clip.within((0, 0, self.surface.width, self.surface.height))
         if not region.bands:
@@ -974,12 +976,18 @@ class RasterContext(ExecutionContext[DrawingState]):
         left = min(endpoints[0] for _, _, endpoints in region.bands)
         right = max(endpoints[-1] for _, _, endpoints in region.bands)
         top, bottom = region.bands[0][0], region.bands[-1][1]
+        point = self.mapping.device_logical_point
         if self.mapping.rotated:
-            corners = [self.mapping.rotated_logical_point(x * 16, y * 16) for x in (left, right) for y in (top, bottom)]
+            corners = [point(x, y) for x in (left, right) for y in (top, bottom)]
             xs, ys = [x for x, _ in corners], [y for _, y in corners]
-            return min(xs), min(ys), max(xs), max(ys)
-        (left, top), (right, bottom) = self.mapping.logical_point(left, top), self.mapping.logical_point(right, bottom)
-        return min(left, right), min(top, bottom), max(left, right), max(top, bottom)
+            left, top, right, bottom = min(xs), min(ys), max(xs), max(ys)
+        else:
+            (left, top), (right, bottom) = point(left, top), point(right, bottom)
+            if self.mapping.rtl:
+                left, right = left + 1, right + 1
+        if self.mapping.rtl and left > right:
+            left, right = right, left
+        return left, top, right, bottom
 
     def _apply_set_meta_region(self, call, prepared, result):
         self._state.clip = self._state.clip.with_meta((0, 0, self.surface.width, self.surface.height))
@@ -2200,7 +2208,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             # advance W from the logical origin under TA_UPDATECP and
             # reading back the current position.
             device_end = self.mapping.fixed_point(total, 0)[0] >> 4
-            end = self.mapping.page_logical_point(device_end, 0)[0]
+            end = self.mapping.device_logical_point(device_end, 0)[0]
             pens, offset = [], 0
             for reverse, run in runs:
                 shift, pen = _mul_div(offset, end, total) if total else 0, 0

@@ -87,9 +87,9 @@ def test_native_transform_coefficients(wx, vx, extent, origin):
         (65, (31, 33), (16, 17)),
     ],
 )
-def test_page_logical_point_inverts_the_float_page_scale(window, pixels, expected):
+def test_device_logical_point_inverts_the_float_page_scale(window, pixels, expected):
     mapping = Mapping(window_extent=(window, window), viewport_extent=(128, 128))
-    assert tuple(mapping.page_logical_point(pixel, 0)[0] for pixel in pixels) == expected
+    assert tuple(mapping.device_logical_point(pixel, 0)[0] for pixel in pixels) == expected
 
 
 def test_native_lp_to_dp_samples_at_fractional_scale():

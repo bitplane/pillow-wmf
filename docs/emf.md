@@ -23,7 +23,10 @@ Playback follows `PlayEnhMetaFile` on the reference oracle:
   draws with the System stock font, as natively. Colour adjustment is not
   reset.
 - Native playback reads the clip box, in the metafile's logical units, once
-  before the first record, and widens it on each axis by one unit, or by one
+  before the first record. GetClipBox maps the device box's corners back as
+  DPtoLP does, through GDI's float32 inverse of the world-to-device matrix
+  (a reflection leaves left beyond right); playback orders the box and
+  widens it on each axis by one unit, or by one
   more than the whole number of reference-display pixels per metafile
   device pixel when the header's device is denser than the 1024x768,
   271x203 mm reference display. Transfers (`BitBlt`, `StretchBlt`,
