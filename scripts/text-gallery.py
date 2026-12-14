@@ -59,7 +59,8 @@ def gallery(
             wingdings_fallback=wingdings_fallback,
         )
     entries, blocked = [], []
-    exact = 0
+    exact = substituted = 0
+    substitutions = getattr(fonts, "substitutions", [])
     omitted = 0
     inputs = pairs if pairs is not None else ((p, p.with_suffix(".png")) for p in sorted(source.glob("*.wmf")))
     for index, (wmf, png) in enumerate(inputs):
@@ -70,6 +71,7 @@ def gallery(
             with Image.open(png) as image:
                 native = image.convert("RGB")
             context = RasterContext(*native.size, fonts=fonts)
+            substitutions.clear()
             play(metafile, context, strict=True)
         except (UnsupportedOperation, ValueError, OSError) as error:
             blocked.append(f"{wmf}: {error}")
@@ -77,7 +79,11 @@ def gallery(
         actual = context.image.convert("RGB")
         difference = ImageChops.difference(native, actual)
         if difference.getbbox() is None:
-            exact += 1
+            # Pixels drawn with a substituted font never count as exact.
+            if substitutions:
+                substituted += 1
+            else:
+                exact += 1
             continue
         if limit is not None and len(entries) >= limit:
             omitted += 1
@@ -108,14 +114,19 @@ def gallery(
             note += " Reflected mapping: opaque bounds still need alignment."
         if case_notes and str(wmf) in case_notes:
             note = case_notes[str(wmf)] + " — " + note
+        if substitutions:
+            names = sorted({f"{s.requested} as {s.selected}" for s in substitutions})
+            note += f" Substituted fonts: {'; '.join(names)}."
         entries.append(
             f"<section><h2>{escape(wmf.stem)} — {count} differing pixels</h2>"
-            f"<p>{note}</p><div>{''.join(cells)}</div></section>"
+            f"<p>{escape(note)}</p><div>{''.join(cells)}</div></section>"
         )
-    total = exact + len(entries) + omitted + len(blocked)
+    total = exact + substituted + len(entries) + omitted + len(blocked)
     if not total:
         raise ValueError("No WMF/PNG pairs found")
     summary = f"{total} cases: {exact} exact, {len(entries) + omitted} mismatches, {len(blocked)} blocked."
+    if substituted:
+        summary += f" {substituted} match with substituted fonts, which is not exact evidence."
     if omitted:
         summary += f" Showing {len(entries)} mismatches; {omitted} omitted by review limit."
     page = f"""<!doctype html><meta charset="utf-8"><title>{escape(title)}</title>

@@ -54,7 +54,7 @@ def test_undefined_charset_keeps_the_fallback_unless_the_hints_name_another_fami
     for charset in (3, 77, 160, 253):
         request = replace(REQUEST, charset=charset)
         assert fonts.decode(request, fonts.resolve(request), b"A") == "\u270c"
-        with pytest.raises(UnsupportedOperation, match=f"lacks charset {charset}; Windows substitutes 'Arial'"):
+        with pytest.raises(UnsupportedOperation, match=f"lacks charset {charset}; Windows substitutes 'Courier New'"):
             fonts.resolve(replace(request, pitch_and_family=0x31))
 
 

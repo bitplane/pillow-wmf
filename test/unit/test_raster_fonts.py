@@ -220,6 +220,10 @@ def test_font_links_are_refused(raster, face):
         ({"charset": 128}, "MS PGothic"),
         ({"charset": 204}, "Arial"),
         ({"charset": 255}, "Arial"),
+        # The request's hints name another default face, whatever the face's own family.
+        ({"out_precision": 7, "pitch_and_family": 0x12}, "Times New Roman"),
+        ({"out_precision": 7, "pitch_and_family": 0x31}, "Courier New"),
+        ({"charset": 204, "pitch_and_family": 0x12}, "Times New Roman"),
     ],
 )
 def test_mapper_substitutes_for_raster_faces(raster, face, fields, substitute):

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from pillow_wmf import render
+from pillow_wmf import FontCollection, FontFace, render
 
 
 @dataclass(frozen=True)
@@ -16,6 +16,14 @@ class Comparison:
     differing_channels: int
     largest_error: int
     first: tuple | None
+    substitutions: tuple = ()
+
+
+def comparison_status(differing_pixels, substitutions=()):
+    """How a comparison counts: text drawn with substituted fonts is never evidence of an exact rendering."""
+    if substitutions:
+        return "substituted"
+    return "different" if differing_pixels else "exact"
 
 
 def compare_reference(source_path, png_path, *, fonts=None):
@@ -23,6 +31,8 @@ def compare_reference(source_path, png_path, *, fonts=None):
     png_path = Path(png_path)
     with Image.open(png_path) as reference:
         expected = reference.convert("RGB")
+    # Without supplied fonts, text is refused rather than drawn with the host's.
+    fonts = fonts if fonts is not None else FontCollection()
     actual_image = render(source_path.read_bytes(), expected.size, fonts=fonts)
     differing_pixels = differing_channels = largest = 0
     first = None
@@ -37,7 +47,10 @@ def compare_reference(source_path, png_path, *, fonts=None):
         largest = max(largest, *errors)
         if first is None:
             first = (index % expected.width, index // expected.width, actual, native)
-    return Comparison(expected.width * expected.height, differing_pixels, differing_channels, largest, first)
+    substitutions = actual_image.info.get("wmf_font_substitutions", ())
+    return Comparison(
+        expected.width * expected.height, differing_pixels, differing_channels, largest, first, substitutions
+    )
 
 
 def run_comparisons(pairs, *, fonts=None):
@@ -55,7 +68,9 @@ def run_comparisons(pairs, *, fonts=None):
         )
         if result.first is not None:
             print(f"  first (x, y, actual, Windows): {result.first}")
-        failed |= result.differing_pixels != 0
+        for substitution in result.substitutions:
+            print(f"  not exact evidence: {substitution.requested!r} drawn with {substitution.selected!r}")
+        failed |= comparison_status(result.differing_pixels, result.substitutions) != "exact"
     return int(failed)
 
 
@@ -74,8 +89,6 @@ def main(argv=None):
         if not found:
             parser.error(f"No WMFs found in {root}")
         pairs.extend(found)
-    from pillow_wmf import FontCollection, FontFace
-
     return run_comparisons(pairs, fonts=FontCollection(FontFace.from_path(path) for path in args.font))
 
 

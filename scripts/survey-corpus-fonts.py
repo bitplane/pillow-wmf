@@ -6,12 +6,14 @@ Outputs are ad-hoc reports, never compatibility fixtures or new references.
 
 import argparse
 import json
+import logging
 from collections import Counter
 from dataclasses import asdict, replace
 from html import escape
 from pathlib import Path
 
 from PIL import Image, ImageChops
+from reference_compare import comparison_status
 
 from pillow_wmf import Font, Metafile, SystemFontCollection, TraceContext, play, render
 from pillow_wmf.constants import ETO_GLYPH_INDEX
@@ -160,7 +162,7 @@ def review_images(root, output, groups, fonts, size):
             difference = ImageChops.difference(actual, native)
             item["differing_pixels"] = sum(p != (0, 0, 0) for p in difference.get_flattened_data())
             item["substitutions"] = [asdict(s) for s in fonts.substitutions]
-            item["status"] = "exact" if difference.getbbox() is None else "different"
+            item["status"] = comparison_status(item["differing_pixels"], fonts.substitutions)
         except (ValueError, OSError, RuntimeError) as error:
             item.update(status="blocked", error=str(error))
         results[relative] = item
@@ -187,6 +189,8 @@ def main():
     if args.font_dir:
         paths = [p for root in args.font_dir for p in root.rglob("*") if p.suffix.lower() in {".ttf", ".ttc", ".otf"}]
     fonts = SystemFontCollection(paths=paths)
+    # The report lists every group's and file's substitutions.
+    logging.getLogger("pillow_wmf").setLevel(logging.ERROR)
     checked = [check_group(key, group, fonts) for key, group in sorted(groups.items())]
     report = {
         "inputs": count,

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import runpy
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from pillow_wmf.wmf.variable import CreateFontIndirect, ExtTextOut
 
 
 def select_examples(rows, survey, root, limit):
-    different = {r["file"]: r for r in rows if r["status"] == "different" and r["has_text"]}
+    different = {r["file"]: r for r in rows if r.get("differing_pixels") and r["has_text"]}
     selected = {}
 
     def add(name, reason):
@@ -84,6 +85,8 @@ def main():
         if p.suffix.lower() in {".ttf", ".ttc", ".otf"}
     ]
     fonts = SystemFontCollection(paths=paths)
+    # The gallery lists each case's substitutions.
+    logging.getLogger("pillow_wmf").setLevel(logging.ERROR)
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "selection.json").write_text(json.dumps(selected, indent=2), encoding="utf-8")
     gallery = runpy.run_path(str(Path(__file__).with_name("text-gallery.py")))["gallery"]

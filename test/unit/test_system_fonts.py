@@ -9,7 +9,15 @@ from pathlib import Path
 import pytest
 from fontTools.ttLib import TTCollection, TTFont
 
-from pillow_wmf import Font, FontCollection, Recorder, SystemFontCollection, UnsupportedOperation, render
+from pillow_wmf import (
+    Font,
+    FontCollection,
+    FontSubstitution,
+    Recorder,
+    SystemFontCollection,
+    UnsupportedOperation,
+    render,
+)
 from pillow_wmf.system_fonts import font_paths
 from pillow_wmf.text import keeps_family
 from pillow_wmf.wingdings import FALLBACK_FAMILY
@@ -181,6 +189,20 @@ def test_pitch_family_guides_unknown_names(installed):
     assert fonts.resolve(request("Unavailable", pitch_and_family=1)).family == "Liberation Mono"
 
 
+def test_variable_pitch_overrides_the_modern_family(installed):
+    fonts = SystemFontCollection(paths=[installed("Liberation Sans"), installed("Liberation Mono")])
+    assert fonts.resolve(request("Unavailable", pitch_and_family=0x32)).family == "Liberation Sans"
+    assert fonts.resolve(request("Unavailable", pitch_and_family=0x30)).family == "Liberation Mono"
+
+
+def test_face_without_letters_stands_in_for_no_other_family(installed):
+    fonts = SystemFontCollection(paths=[installed("Icons", keep={66}), installed("Letters")])
+    assert fonts.resolve(request("Unavailable")).family == "Letters"
+    assert fonts.resolve(request("Icons")).family == "Icons"
+    icons = SystemFontCollection(paths=[installed("Icons", keep={66})])
+    assert icons.resolve(request("Unavailable")).family == "Liberation Sans"
+
+
 @pytest.mark.parametrize(
     "hint,target", [(0, "Original"), (0x22, "Original"), (16, "Liberation Serif"), (49, "Liberation Mono")]
 )
@@ -302,11 +324,19 @@ def test_native_missing_symbol_pitch_and_family_selection(installed, hint, pitch
     assert fonts.substitutions[-1].reason == "symbol charset fallback"
 
 
-def test_missing_webdings_fallback_does_not_recurse_or_change_encoding():
+@pytest.mark.parametrize(
+    "hint,target", [(0, FALLBACK_FAMILY), (1, FALLBACK_FAMILY), (0x11, "Symbol"), (0x12, "Symbol")]
+)
+@pytest.mark.parametrize("charset", (1, 2, 254))
+def test_missing_webdings_draws_its_codes_in_a_bundled_symbol_face(hint, target, charset):
     fonts = SystemFontCollection(paths=[])
-    for family in ("Unavailable", "Webdings"):
-        with pytest.raises(UnsupportedOperation, match="Native symbol fallback 'Webdings'"):
-            fonts.resolve(request(family, charset=2, pitch_and_family=17))
+    req = request("Webdings", charset=charset, pitch_and_family=hint)
+    face = fonts.resolve(req)
+    assert face.family == target and fonts.symbolic(face)
+    assert fonts.substitutions[-1] == FontSubstitution("Webdings", target, "symbol charset fallback")
+    assert fonts.decode(req, face, b"a") == fonts.symbol_text(face, "a")
+    if charset == 2:
+        assert fonts.resolve(replace(req, face_name=b"Unavailable")) is face
 
 
 def test_bad_font_inventory_entry_is_ignored(installed, tmp_path):
@@ -348,12 +378,7 @@ def test_substituted_face_draws_glyph_indices(installed):
         assert fonts.layout_font(req, face, (1, 1)) is not None
 
 
-def test_empty_inventory_is_explicit_failure():
-    with pytest.raises(UnsupportedOperation, match="No usable installed font"):
-        SystemFontCollection(paths=[]).resolve(request())
-
-
-def test_render_exposes_substitutions_and_keeps_explicit_api_strict(installed):
+def test_render_exposes_substitutions_and_keeps_explicit_collections_strict(installed):
     recorder = Recorder()
     recorder.text_out(4, 20, b"AB")
     fonts = SystemFontCollection(paths=[installed("Liberation Sans")])
@@ -361,7 +386,7 @@ def test_render_exposes_substitutions_and_keeps_explicit_api_strict(installed):
     assert image.info["wmf_font_substitutions"] == tuple(fonts.substitutions)
     assert any(color != (255, 255, 255) for color in image.get_flattened_data())
     with pytest.raises(UnsupportedOperation):
-        render(recorder.to_bytes(), (64, 32))
+        render(recorder.to_bytes(), (64, 32), fonts=FontCollection())
 
 
 def test_fontconfig_inventory_is_deduplicated(monkeypatch):
@@ -481,8 +506,8 @@ def test_raster_faces_stand_in_for_no_other_family(raster_module, installed):
     collection = SystemFontCollection(paths=[raster_module("Arial Raster"), installed("Liberation Sans")])
     assert collection.resolve(request("Unknown")).family == "Liberation Sans"
     only_raster = SystemFontCollection(paths=[raster_module("Arial Raster")])
-    with pytest.raises(UnsupportedOperation, match="No usable installed font"):
-        only_raster.resolve(request("Unknown"))
+    assert only_raster.resolve(request("Unknown")).family == "Liberation Sans"
+    assert only_raster.substitutions == [FontSubstitution("Unknown", "Liberation Sans", "bundled font")]
 
 
 def test_outline_only_requests_take_an_outline_substitute(raster_module, installed):
@@ -491,9 +516,31 @@ def test_outline_only_requests_take_an_outline_substitute(raster_module, install
     assert face.family == "Liberation Sans"
     assert collection.substitutions[-1].reason == "raster face; Windows substitutes 'Arial'"
     assert collection.resolve(request("Sans Raster"), outline=True).family == "Liberation Sans"
-    roman = SystemFontCollection(paths=[raster_module("Roman Raster", family_bits=0x10), installed("Liberation Sans")])
-    with pytest.raises(UnsupportedOperation, match="outside the Swiss family"):
-        roman.resolve(request("Roman Raster"), outline=True)
+
+
+@pytest.mark.parametrize("family_bits", (0, 0x10, 0x20, 0x30, 0x40, 0x50))
+@pytest.mark.parametrize(
+    "hint,substitute,selected",
+    [
+        (0, "Arial", "Liberation Sans"),
+        (0x22, "Arial", "Liberation Sans"),
+        (0x32, "Arial", "Liberation Sans"),
+        (0x42, "Arial", "Liberation Sans"),
+        (0x12, "Times New Roman", "Liberation Serif"),
+        (0x30, "Courier New", "Liberation Mono"),
+        (0x31, "Courier New", "Liberation Mono"),
+        (1, "Courier New", "Liberation Mono"),
+    ],
+)
+def test_request_hints_choose_the_outline_substitute(raster_module, installed, family_bits, hint, substitute, selected):
+    # The refused face's own family plays no part.
+    paths = [raster_module("Raster", family_bits=family_bits)]
+    paths += [installed(f"Liberation {kind}") for kind in ("Sans", "Serif", "Mono")]
+    for fields, outline in (({}, True), ({"out_precision": 7}, False)):
+        collection = SystemFontCollection(paths=paths)
+        face = collection.resolve(request("Raster", pitch_and_family=hint, **fields), outline=outline)
+        assert face.family == selected
+        assert collection.substitutions[-1].reason == f"raster face; Windows substitutes {substitute!r}"
 
 
 def test_installed_system_face_is_the_default_font(raster_module, installed):

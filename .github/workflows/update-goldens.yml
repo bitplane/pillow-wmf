@@ -95,6 +95,7 @@ on:
           - glyph-transforms
           - compatible-arcs
           - charset-mapping
+          - font-substitution
           - text-samples
           - degenerate-shapes
           - current-position

@@ -28,8 +28,9 @@ from .text_layout import paired_background as paired_background
 from .text_math import text_rotation as text_rotation
 from .wingdings import decode_wingdings
 
-# The faces Windows' mapper substitutes when the requested face lacks the
-# charset; other charsets take Arial. Undefined charsets realize ANSI.
+# The faces Windows' mapper names for a charset; FIXED_SUBSTITUTES' where the
+# hints ask for fixed pitch. Other charsets take default_face's. Undefined
+# charsets realize ANSI.
 NATIVE_SUBSTITUTES = {
     2: "Wingdings",
     128: "MS PGothic",
@@ -39,6 +40,8 @@ NATIVE_SUBSTITUTES = {
     136: "PMingLiU",
     222: "Leelawadee UI",
 }
+FIXED_SUBSTITUTES = {128: "MS Gothic", 129: "GulimChe", 134: "NSimSun", 136: "MingLiU"}
+DEFAULT_FACES = {"sans": "Arial", "serif": "Times New Roman", "mono": "Courier New"}
 # The order in which Windows' TrueType driver lists a face's charsets, after
 # the system's own; text in a charset the face lacks takes the list's first.
 DRIVER_CHARSETS = (0, 128, 129, 130, 134, 136, 177, 178, 161, 162, 186, 238, 204, 222, 163)
@@ -52,6 +55,34 @@ def symbol_substitute(pitch_and_family):
     if pitch_and_family & 3 == 1 and hint in (0, 0x10):
         return "Webdings"
     return "Symbol" if hint == 0x10 else NATIVE_SUBSTITUTES[2]
+
+
+def hinted_category(pitch_and_family, charset=0):
+    """The kind of face a request's pitch and family hints ask Windows' mapper for.
+
+    In the ANSI and DEFAULT charsets, FF_MODERN asks for fixed pitch only
+    where the pitch is left open.
+    """
+    pitch, family = pitch_and_family & 3, pitch_and_family & 0x70
+    if pitch == 1 or family == 0x30 and (not pitch or charset not in (0, 1)):
+        return "mono"
+    return "serif" if family == 0x10 else "sans"
+
+
+def default_face(charset, pitch_and_family):
+    """The face Windows' mapper turns to when it cannot use the requested one.
+
+    The choice depends on the request alone: its charset and its pitch and
+    family hints. The refused face's own family plays no part. For FF_SCRIPT,
+    FF_DECORATIVE and, in the East Asian, Johab and Thai charsets, FF_ROMAN,
+    Windows may instead weigh every installed face; that choice is the host's.
+    """
+    if charset == 2:
+        return symbol_substitute(pitch_and_family)
+    if charset in NATIVE_SUBSTITUTES:
+        fixed = hinted_category(pitch_and_family) == "mono"
+        return (FIXED_SUBSTITUTES if fixed else {}).get(charset, NATIVE_SUBSTITUTES[charset])
+    return DEFAULT_FACES[hinted_category(pitch_and_family, charset)]
 
 
 def keeps_family(requested, installed, *, first=False):
@@ -101,9 +132,10 @@ DEFAULT_FONT = STOCK_FONTS[13]
 
 
 # OUT_TT_ONLY_PRECIS and OUT_PS_ONLY_PRECIS requests never realize a raster
-# face: the mapper substitutes these faces.
-RASTER_PRECISION_SUBSTITUTES = {7: "Arial", 10: "System"}
-FF_SWISS = 0x20
+# face. The first takes the mapper's default face; no default face has
+# PostScript outlines, so the second ends at the System font.
+OUT_TT_ONLY_PRECIS, OUT_PS_ONLY_PRECIS = 7, 10
+OUTLINE_PRECISIONS = {OUT_TT_ONLY_PRECIS, OUT_PS_ONLY_PRECIS}
 
 
 class FontCollection:
@@ -113,8 +145,9 @@ class FontCollection:
     ``BitmapFontFace.from_path`` loading every face of a ``.fon`` module.
 
     A face that lacks the requested charset gives way to the face Windows
-    substitutes (``NATIVE_SUBSTITUTES``, else Arial) when it is supplied, as
-    native GDI's mapper does; otherwise such text is refused.
+    substitutes (``default_face``) when it is supplied, as native GDI's
+    mapper does; otherwise such text is refused. No other face stands in for
+    one that is not supplied: ``SystemFontCollection`` substitutes.
 
     A character the selected face lacks draws its glyph 0 (``.notdef``), as
     native GDI does; ``missing_glyph="error"`` refuses such text instead.
@@ -245,12 +278,12 @@ class FontCollection:
             face = self._bundled_face(family)
         if face is None:
             raise UnsupportedOperation(f"Font face unavailable: {family!r}, weight={key[1]}, italic={key[2]}")
-        if isinstance(face, BitmapFontFace) and (outline or request.out_precision in RASTER_PRECISION_SUBSTITUTES):
+        if isinstance(face, BitmapFontFace) and (outline or request.out_precision in OUTLINE_PRECISIONS):
             # Outline-only precisions refuse raster and vector faces, transforms raster ones.
-            substitute = "Arial" if outline else RASTER_PRECISION_SUBSTITUTES[request.out_precision]
-            if substitute == "Arial" and face.family_bits != FF_SWISS:
-                raise UnsupportedOperation("Outline substitute for a raster face outside the Swiss family")
+            substitute = self._outline_substitute(request, outline)
             face = self._select_face((self.aliases.get(substitute.casefold(), substitute.casefold()), *key[1:]))
+            if face is None:
+                face = self._bundled_face(substitute.casefold())
             if face is None:
                 raise UnsupportedOperation(
                     f"Font face unavailable: {family!r} is a raster face; Windows substitutes {substitute!r}"
@@ -294,10 +327,13 @@ class FontCollection:
 
     def _substitute(self, request):
         """The face Windows' mapper turns to when the requested one lacks the charset."""
-        charset = self._charset(request)
-        if charset == 2:
-            return symbol_substitute(request.pitch_and_family)
-        return NATIVE_SUBSTITUTES.get(charset, "Arial")
+        return default_face(self._charset(request), request.pitch_and_family)
+
+    def _outline_substitute(self, request, outline):
+        """The face Windows' mapper turns to where the transform or the precision rules out a raster one."""
+        if request.out_precision == OUT_PS_ONLY_PRECIS and not outline:
+            return "System"
+        return self._substitute(request)
 
     def _keeps(self, request, face):
         """Whether the mapper keeps ``face`` for the request's charset rather than substituting."""
