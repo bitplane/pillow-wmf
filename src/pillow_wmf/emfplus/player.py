@@ -24,7 +24,7 @@ from .antialias import grid_of
 from .areas import EMPTY, Area
 from .brushes import Brush, SolidBrush
 from .clipping import Clipping
-from .compositing import SOURCE_COPY, SOURCE_OVER, Compositing
+from .compositing import SOURCE_COPY, Compositing
 from .constants import CompositingMode, CompositingQuality, RecordType, SmoothingMode
 from .coordinates import Coordinates, Device
 from .driver_strings import TextMode
@@ -225,17 +225,17 @@ class Player:
             return None
         if reason := self.unsupported(brush):
             return reason
-        if Compositing.of(self.state.compositing, self.state.quality) != SOURCE_OVER or self.graphics.alpha is not None:
-            return "compositing is not yet supported"
+        compositing = Compositing.of(self.state.compositing, self.state.quality)
         mode = self.state.text
         coordinates = self.state.coordinates
         page, _ = coordinates.device.page(coordinates.unit, coordinates.scale)
         with self.graphics.geometry.activate():
+            stage, copy = self.stage(), compositing.copy
             try:
-                layers = self.graphics.text.layers(record, font, brush.color, self.stage(), mode, page=page)
+                layers = self.graphics.text.layers(record, font, brush.color, stage, mode, page=page, copy=copy)
             except UnsupportedOperation as error:
                 return str(error)
-            self.graphics.paint_text(layers)
+            self.graphics.paint_text(layers, compositing)
         return None
 
     def brush(self, record: Record) -> Brush | None:

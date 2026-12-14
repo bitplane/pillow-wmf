@@ -14,7 +14,7 @@ from .aliased import Drawn
 from .antialias import WHOLE_PIXELS, Grid
 from .blending import covered, paint, paint_channels, premultiplied
 from .compositing import OPAQUE, SOURCE_OVER, Compositing
-from .driver_strings import Layer, TextEngine
+from .driver_strings import ClearTypeRun, Layer, TextEngine
 
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
 # still has this colour for one that GDI has not drawn.
@@ -142,11 +142,29 @@ class Graphics:
         if self.alpha is not None:
             self.alpha.paste(Image.frombytes("L", (count, 1), alphas), box)
 
-    def paint_text(self, layers: Iterable[Layer]) -> None:
-        """Blend the layers of a text over the picture in turn."""
+    def paint_text(self, layers: Iterable[Layer], compositing: Compositing = SOURCE_OVER) -> None:
+        """Draw the layers of a text over the picture in turn."""
         with self.geometry.activate():
             for layer in layers:
-                if layer.contrast is not None:
+                if self.alpha is None and not compositing.copy and not layer.color >> 24:
+                    continue  # Nothing changes an opaque pixel that nothing is drawn on.
+                if layer.contrast is None:
+                    self.paint(layer.runs, layer.color, layer.grid, compositing)
+                elif self.alpha is None:
                     paint_channels(self.image, layer.runs, layer.color, layer.contrast)
                 else:
-                    self.paint(layer.runs, layer.color, layer.grid)
+                    self._paint_channels(list(layer.runs), layer.color, layer.contrast)
+
+    def _paint_channels(self, runs: list[ClearTypeRun], color: int, contrast: int) -> None:
+        """ClearType text makes every pixel that it touches opaque, as if the picture were on black."""
+        if not color >> 24:
+            self.paint((run[:3] for run in runs), color)
+            return
+        for y, start, end, _ in runs:
+            charge_painting(end - start)
+            box = start, y, end, y + 1
+            under = Image.merge("RGB", (self.alpha.crop(box),) * 3)
+            # This rounds like GDI+'s multiplication by the alpha.
+            self.image.paste(ImageChops.multiply(self.image.crop(box), under), box)
+            self.alpha.paste(OPAQUE, box)
+        paint_channels(self.image, runs, color, contrast)
