@@ -27,6 +27,7 @@ from emfplus_refused_tiff_fixtures import (
 )
 
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
+from pillow_wmf.emfplus.decoders import PNG_PASSES
 from pillow_wmf.emfplus.drawing import FillRects
 from pillow_wmf.emfplus.images import Bitmap
 
@@ -381,6 +382,50 @@ def rule_files():
     yield cut
 
 
+# Headers of no pixels, and interlaced files whose compressed data ends early.
+def pass_rows(kind, depth, width, height):
+    """The rows of each pass of an interlaced file, each with a filter byte."""
+    passes = []
+    for left, top, across, down in PNG_PASSES:
+        columns = range(left, width, across)
+        lines = b""
+        for y in range(top, height, down) if columns else ():
+            number, count = 0, 0
+            for x in columns:
+                for value in levels(kind, depth, x, y):
+                    number, count = number << depth | value, count + depth
+            lines += b"\0" + (number << -count % 8).to_bytes(-(-count // 8))
+        passes.append(lines)
+    return passes
+
+
+def interlaced_png(kind, passes, extra=0):
+    """An interlaced file whose compressed data ends properly after ``passes`` passes and ``extra`` bytes."""
+    lines = pass_rows(kind, 8, WIDTH, HEIGHT)
+    rows = b"".join(lines[:passes]) + b"".join(lines[passes:])[:extra]
+    header = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, kind, 0, 0, 1)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", stored(rows)) + chunk(b"IEND", b"")
+
+
+def header_files():
+    good = bmp(24)
+    yield good[:18] + struct.pack("<i", 0) + good[22:]  # No width.
+    yield good[:22] + struct.pack("<i", 0) + good[26:]  # No height.
+    rgb = png(2, 8)
+    yield rgb.replace(chunk(b"IHDR", rgb[16:29]), chunk(b"IHDR", bytes(4) + rgb[20:29]))
+    at = rgb.index(b"IDAT")
+    yield rgb[:at] + b"YDAT" + rgb[at + 4 :]  # No pixels, but a chunk of unknown type.
+    text = png(2, 8, before=[(b"tEXt", b"Comment\0text")])
+    at = text.index(b"tEXt") - 4
+    yield text[:at] + struct.pack(">I", 0xFFFFFF00) + text[at + 4 :]  # A chunk longer than the file.
+    jpeg = LOSSY_FILES["jpeg-444"]
+    sof = jpeg.index(b"\xff\xc0")
+    yield jpeg[: sof + 7] + bytes(2) + jpeg[sof + 9 :]  # A frame of no width.
+    for kind, passes, extra in ((2, 1, 0), (2, 2, 0), (2, 4, 0), (2, 5, 20), (6, 3, 0), (2, 0, 2), (2, 4, 0)):
+        yield interlaced_png(kind, passes, extra)
+    yield gif([frame(WHOLE, pattern(WHOLE))], canvas=(0, 0))
+
+
 def cases():
     yield "emfplus-images-unknown-formats", sheet_of(unknown_files())
     yield "emfplus-images-png-damaged", sheet_of(png_files())
@@ -388,3 +433,4 @@ def cases():
     yield "emfplus-images-damaged-others", sheet_of([*tiff_files(), *gif_files(), *bmp_files()])
     yield "emfplus-images-png-damaged-bands", sheet_of(band_files(), size=BAND_SIZE, scale=1, columns=5)
     yield "emfplus-images-damaged-rules", sheet_of(rule_files())
+    yield "emfplus-images-damaged-headers", sheet_of(header_files())
