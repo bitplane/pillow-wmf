@@ -878,16 +878,18 @@ def test_tiff_samples_in_planes_or_through_the_predictor(tiffs):
 
 
 def test_tiff_images_in_jpeg_of_the_old_kind(tiffs):
-    """Only where JPEGInterchangeFormat points, with or without a length."""
+    """Where JPEGInterchangeFormat points, with or without a length, or made of the tables in tags."""
     whole = load(tiffs["LOSSY_FILES"]["jpeg-444"])[1]
     with_start, whole_strip, with_length = (data for data, _ in list(tiffs["layout_files"]())[:3])
     image, rows = load(with_start)
-    assert rows == whole and not image.without_alpha
+    assert rows == whole and not image.without_alpha and image.approximation is None
     for undrawn in (whole_strip, with_length):
         with pytest.raises(UnreadableImage):
             load(undrawn)
-    with pytest.raises(UnsupportedOperation, match="tables in tags"):
-        load(tiffs["old_jpeg_tables"](tiffs["LOSSY_FILES"]["jpeg-444"], (24, 20)))
+    # Windows draws something unexplained for tables in tags; here the picture that they describe, said to differ.
+    image, rows = load(tiffs["old_jpeg_tables"](tiffs["LOSSY_FILES"]["jpeg-444"], (24, 20)))
+    assert rows == whole and not image.without_alpha
+    assert image.approximation == tiff_files.REBUILT_JPEG
 
 
 def test_other_tiff_samples(tiffs):
