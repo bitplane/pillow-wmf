@@ -424,8 +424,8 @@ def turned_axis_cases():
     Each run is drawn plain, underlined, and in an opaque box.
     """
     for style in ({}, {"underline": 1}, {"opaque": True}):
-        # The base, then the side, vanishes; then each is just kept, though
-        # the flat em is under a sixteenth of a pixel tall, which GDI refuses.
+        # The base, then the side, vanishes; then each is just kept, though the
+        # kept base, of 1.4 16.16 units, is too short for the driver.
         yield oriented_text(FLAT, -40, 5, 900, 900, **style)
         yield oriented_text(FLAT, -40, 10, 900, 900, **style)
         yield oriented_text(NARROW, -12, 10, 900, 900, **style)
@@ -449,8 +449,7 @@ def turned_axis_cases():
 
 def narrow_glyph_cases():
     """Opaque runs whose glyphs' base is under half a pixel per em, turned and upright, and turned fonts past 16.16."""
-    for width in (20, 40, 100, 220, 240, 400):
-        yield oriented_text(FLAT, -40, width, 900, 900, opaque=True)
+    yield oriented_text(FLAT, -40, 20, 900, 900, opaque=True)
     upright = (0.01, 0.0, 0.0, 1.0, 0.0, 0.0)
     for width in (1, 10, 20, 25, 40):
         yield oriented_text(upright, -12, width, 0, 0, opaque=True)
@@ -515,8 +514,8 @@ def base_threshold_cases():
 
 
 def fine_threshold_cases():
-    """Opaque boxes, as for ``threshold_cases``, of glyph bases of 3.1 to 3.9 units, and ems near 0.04 pixels
-    tall, upright and turned a quarter with a base of about 14 units."""
+    """Opaque boxes, as for ``threshold_cases``, of glyph bases of 3.1 to 3.9 units, and upright ems near 0.04
+    pixels tall."""
 
     def boxed(transform, height, width, turn, face):
         return oriented_text(transform, height, width, turn, turn, opaque=True, clipped=True, at=(4, 60), face=face)
@@ -525,10 +524,8 @@ def fine_threshold_cases():
         yield boxed((units * 463 / 65536, 0.0, 0.0, 1.0, 0.0, 0.0), -12, 1, 0, FACE)
     for units in (3.25, 3.5, 3.75):
         yield boxed((units * 640 / 65536, 0.0, 0.0, 1.0, 0.0, 0.0), -12, 1, 0, STATE)
-    heights = (0.0385, 0.039, 0.0395, 0.04, 0.0402, 0.0405, 0.0408)
-    for turn, width in ((0, 1), (900, 100)):
-        for pixels in heights:
-            yield boxed((1.0, 0.0, 0.0, pixels / 40, 0.0, 0.0), -40, width, turn, FACE)
+    for pixels in (0.0385, 0.039, 0.0395, 0.04, 0.0402, 0.0405, 0.0408):
+        yield boxed((1.0, 0.0, 0.0, pixels / 40, 0.0, 0.0), -40, 1, 0, FACE)
     for pixels in (0.0395, 0.04, 0.0405):
         yield boxed((1.0, 0.0, 0.0, pixels / 40, 0.0, 0.0), -40, 1, 0, STATE)
 

@@ -114,14 +114,13 @@ from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_
 from .text_layout import TextLayout, layout_text, shown_within
 from .text_math import glyph_rotation, text_rotation
 from .text_transform import (
-    REALIZED_ENTRY,
-    REQUESTED_ENTRY,
     TransformedFont,
     baseline_vector,
     decoration_areas,
     device_box,
     escapement_extents,
     fills_outlines,
+    keeps_base,
     opaque_area,
     pixels_per_em,
     place_run,
@@ -3418,12 +3417,12 @@ class RasterContext(ExecutionContext[DrawingState]):
                 return False
             width = float(min(aspect, CONVERSION_LIMIT)) * height
         matrix = (m11 * width, m21 * height, m12 * width, m22 * height)
-        if math.hypot(matrix[1], matrix[3]) * face.units_per_em < Fraction(1, 16):
-            return False  # GDI realizes no em under a sixteenth of a pixel tall.
-        # Unturned, the matrix asked for is the one the driver realizes.
+        if not realizes(face.bounds, matrix):
+            return False
+        # Unturned, the matrix asked for is the one the driver realizes; a
+        # turned one is judged as it is realized.
         compatible = self._font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED
-        turn = request.escapement if compatible else request.orientation
-        return realizes(face.bounds, matrix, REQUESTED_ENTRY if turn % 3600 else REALIZED_ENTRY)
+        return bool((request.escapement if compatible else request.orientation) % 3600) or keeps_base(matrix)
 
     def _linear_transform(self):
         """The world-to-device linear part (m11, m12, m21, m22), page scaling included."""
@@ -3580,9 +3579,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         # An entry that vanishes in the font driver's 16.16 is none, so that a
         # quarter turn that is not quite exact still lies along the device axes.
         matrix = tuple(value if fix(value) else 0 for value in matrix)
-        if not realizes(face.bounds, matrix, REALIZED_ENTRY):
+        if not realizes(face.bounds, matrix) or not keeps_base(matrix):
             # The driver judges the font again once it is turned: a row or
-            # column of its matrix may be lost, or an entry leave 16.16.
+            # column of its matrix may be lost, an entry leave 16.16, or the
+            # glyphs' base be too short.
             raise UnrealizedFont("The driver cannot realize the turned font")
         matrix, enlargement, blank = driver_matrix(matrix, upem)
         if advance_matrix and enlargement != 1:

@@ -400,7 +400,9 @@ def test_a_run_along_an_escapement_draws_nothing_where_its_glyph_axes_are_parall
     assert not ink(dc)
 
 
-def turned_text(transform, height, width, escapement, orientation, *, underline=0, characters="A"):
+def turned_text(
+    transform, height, width, escapement, orientation, *, underline=0, characters="A", face=FACE, fonts=None
+):
     """A run in an opaque box whose corners the transform maps to (3, 3) and (13, 13)."""
     m11, m12, m21, m22, dx, dy = transform
     determinant = m11 * m22 - m12 * m21
@@ -409,10 +411,11 @@ def turned_text(transform, height, width, escapement, orientation, *, underline=
         x, y = x - dx, y - dy
         return round((m22 * x - m21 * y) / determinant), round((m11 * y - m12 * x) / determinant)
 
-    dc = RasterContext(16, 16, trace_calls=False, fonts=FontCollection([FontFace.from_path(LAYOUT)]))
+    fonts = fonts or FontCollection([FontFace.from_path(LAYOUT)])
+    dc = RasterContext(16, 16, trace_calls=False, fonts=fonts)
     dc.set_graphics_mode(2)
     dc.set_world_transform(*map(float, transform))
-    request = FontRequest(-height, width, escapement, orientation, 400, underline=underline, quality=3, face_name=FACE)
+    request = FontRequest(-height, width, escapement, orientation, 400, underline=underline, quality=3, face_name=face)
     dc.select_object(dc.create_font(request))
     dc.set_text_alignment(24)
     dc.set_background_mode(1)
@@ -452,21 +455,27 @@ def test_a_turned_matrix_without_a_row_or_column_is_not_realized(transform, heig
         assert not ink(turned_text(transform, height, width, escapement, turn, underline=1))
 
 
-def test_the_realized_matrix_needs_entries_of_two_16_16_units():
-    """The matrix GDI asks for keeps an axis on one unit; the one the driver realizes needs two."""
-    # 1.4 units across, then 14: upright, the matrix asked for is the one realized.
-    upright = (0.01, 0, 0, 1, 0, 0)
-    assert not ink(turned_text(upright, 12, 1, 0, 0))
-    assert ink(turned_text(upright, 12, 10, 0, 0)) == BOX
-    # Asked for with 1.4 units across, but turned to 2.6 units across and drawn.
-    assert ink(turned_text(NARROW, 40, 10, 900, 900)) == BOX
+@pytest.mark.parametrize("face", [("layout.ttf", "Pillow WMF Test", 463), ("state.ttf", "Pillow WMF State", 640)])
+def test_the_realized_glyph_base_needs_over_3_75_units(face):
+    """In 16.16 pixels per notional unit, whatever the em or average width; the side needs far less."""
+    name, family, average = face
+    collection = FontCollection([FontFace.from_path(FONTS / name)])
+    for units, drawn in ((3.75, False), (3.8, True)):
+        upright = (units * average / 65536, 0, 0, 1, 0, 0)
+        dc = turned_text(upright, 12, 1, 0, 0, face=family.encode(), fonts=collection)
+        assert (ink(dc) >= BOX) is drawn
+    # Turned a quarter, the base lies down the device, at 2.5 and 4 units.
+    assert not ink(turned_text((1, 0, 0, 0.0001, 0, 0), 1000, 176, 900, 900))
+    assert ink(turned_text((1, 0, 0, 0.0001, 0, 0), 1000, 282, 900, 900)) >= BOX
+    # A side of 1.44 units, which the driver enlarges.
+    assert ink(turned_text(NARROW, 22, 10, 900, 900)) >= BOX
 
 
-@pytest.mark.parametrize("width", [10, 20, 400])
-def test_an_em_under_a_sixteenth_of_a_pixel_tall_is_not_realized(width):
-    """Not even where the orientation turns its height across the device, 40 pixels long."""
-    assert not ink(turned_text(FLAT, 40, width, 900, 900))
-    assert not ink(turned_text(FLAT, 40, width, 2700, 900))
+def test_an_upright_em_is_realized_however_short_while_its_entries_keep_16_16_units():
+    for pixels in (0.0385, 0.041, 0.05):
+        assert ink(turned_text((1, 0, 0, pixels / 40, 0, 0), 40, 1, 0, 0)) >= BOX
+    # 0.79 of a unit down the device rounds away.
+    assert not ink(turned_text((1, 0, 0, 0.001, 0, 0), 12, 600, 0, 0))
 
 
 def test_a_turned_entry_past_16_16_is_not_realized():
