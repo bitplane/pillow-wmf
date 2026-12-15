@@ -22,7 +22,7 @@ import sys
 from ctypes import wintypes
 from pathlib import Path
 
-from font_edge_cases import AVERAGELESS_FACE, LINKS, SIZE, cases, link_cases, link_modules, metafiles, modules
+from font_edge_cases import AVERAGELESS_FACES, LINKS, SIZE, cases, link_cases, link_modules, metafiles, modules
 from windows_wmf_render import bind, check, reference_surface, render_emf
 
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
@@ -256,7 +256,8 @@ def load_links(results, output):
         paths[name].write_bytes(data)
     for name in ("link-raster.fon", "link-base.fon", "layout.ttf", "cp932.ttf", "encoding.ttf", "astral.ttf"):
         add_font(paths[name], 0)
-    add_font(paths[AVERAGELESS_FACE[1]], FR_PRIVATE)
+    for _, name in AVERAGELESS_FACES:
+        add_font(paths[name], FR_PRIVATE)
     system_fonts = Path(os.environ["SYSTEMROOT"]) / "Fonts"
     for base, linked, face in LINKS:
         installed = system_fonts / f"pwe-{linked}"

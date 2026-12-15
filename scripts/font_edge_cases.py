@@ -306,12 +306,16 @@ def cases():
     return result
 
 
-# An outline face linked to one without an average width (broken/zero-average.ttf),
-# whose B only the link has.
-AVERAGELESS_LINK = ("Pillow WMF Astral", "zero-average.ttf", None)
-# A face with a negative average width (broken/below-average.ttf), drawn as
-# the selected font.
-AVERAGELESS_FACE = ("Pillow WMF Below Average", "below-average.ttf")
+# An outline face whose B only its link has, linked to an intact face of
+# test/fonts/broken; ``astral_link_cases`` draws it with others linked.
+ASTRAL_LINK = ("Pillow WMF Astral", "intact.ttf", None)
+# Faces of test/fonts/broken without a positive average width, drawn as the
+# selected font: (family, file).
+AVERAGELESS_FACES = (
+    ("Pillow WMF Zero Average", "zero-average.ttf"),
+    ("Pillow WMF Zero Average Reach", "zero-average-reach.ttf"),
+    ("Pillow WMF Below Average", "below-average.ttf"),
+)
 # Faces GDI is asked to link, as (base face, linked font file, its face or
 # None): raster and vector faces with an outline one behind them, outline
 # faces with a raster and a vector one, and the face above.
@@ -321,7 +325,7 @@ LINKS = (
     ("Pillow WMF Test", "raster.fon", None),
     ("Pillow WMF CP932", "link-vector.fon", None),
     ("Pillow WMF Encoding", "symbols.ttf", None),
-    AVERAGELESS_LINK,
+    ASTRAL_LINK,
 )
 # The language pack takes ``LINK_TEXT``, and its own fallback comes before any
 # link. It leaves these runs, with a character only the link has, to GDI.
@@ -349,10 +353,10 @@ def link_modules():
 
 def link_cases():
     """Runs in each base face of ``LINKS``, whose missing characters the links may draw, and in
-    ``AVERAGELESS_FACE``."""
-    result = averageless_link_cases() | averageless_face_cases()
+    ``AVERAGELESS_FACES``."""
+    result = astral_link_cases() | averageless_face_cases()
     for base, linked, _ in LINKS:
-        if (base, linked, _) == AVERAGELESS_LINK:
+        if (base, linked, _) == ASTRAL_LINK:
             continue
         key = f"link-{base[4 if base.startswith('PWE') else 11 :].lower().replace(' ', '-')}-{linked.split('.')[0]}"
         for name, font in {
@@ -374,11 +378,11 @@ def link_cases():
     return result
 
 
-def averageless_link_cases(linked=AVERAGELESS_LINK[1]):
-    """Whole-pixel runs in the base of ``AVERAGELESS_LINK``, glyphs 24 pixels apart: ABA, whose B only the link
-    has, at an em, in a cell and at a width; and in GM_ADVANCED at an em and at a width, with and without the B.
+def astral_link_cases(linked=ASTRAL_LINK[1]):
+    """Whole-pixel runs in the base of ``ASTRAL_LINK``, glyphs 24 pixels apart: ABA, whose B only the link has,
+    at an em, in a cell and at a width; and in GM_ADVANCED at an em and at a width, with and without the B.
     Their names hold the linked file's."""
-    base = AVERAGELESS_LINK[0]
+    base = ASTRAL_LINK[0]
     em, wide, advanced = {"height": -24}, {"height": -24, "width": 20}, {"world": [1, 0, 0, 1]}
     cases = {
         "character": (em, {}, "ABA"),
@@ -400,18 +404,21 @@ def averageless_link_cases(linked=AVERAGELESS_LINK[1]):
 
 
 def averageless_face_cases():
-    """Whole-pixel runs of AB in ``AVERAGELESS_FACE``, at its natural advances: at an em, in a cell and at a
-    width, and in GM_ADVANCED at a width. The metrics show the average width GDI takes."""
+    """Whole-pixel runs of AB in each of ``AVERAGELESS_FACES``, at their natural advances: at an em, in a cell
+    and at a width, and in GM_ADVANCED at a width; then A at an em of 1000 pixels, whose metrics give the
+    average width GDI takes in design units."""
     em, wide = {"height": -24}, {"height": -24, "width": 20}
-    cases = {"character": (em, {}), "cell": ({"height": 24}, {}), "width": (wide, {})}
-    cases["advanced-width"] = (wide, {"world": [1, 0, 0, 1]})
+    cases = {"character": (em, {}, "AB"), "cell": ({"height": 24}, {}, "AB"), "width": (wide, {}, "AB")}
+    cases["advanced-width"] = (wide, {"world": [1, 0, 0, 1]}, "AB")
+    cases["units"] = ({"height": -1000}, {}, "A")
     return {
-        f"face-{AVERAGELESS_FACE[1].removesuffix('.ttf')}-{name}": {
-            "font": {"face": AVERAGELESS_FACE[0], "quality": 3, **font},
-            "lines": ["AB"],
+        f"face-{file.removesuffix('.ttf')}-{name}": {
+            "font": {"face": family, "quality": 3, **font},
+            "lines": [text],
             **state,
         }
-        for name, (font, state) in cases.items()
+        for family, file in AVERAGELESS_FACES
+        for name, (font, state, text) in cases.items()
     }
 
 

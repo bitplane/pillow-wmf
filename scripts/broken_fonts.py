@@ -105,6 +105,19 @@ def instructions(tag):
     return change
 
 
+def reach(font):
+    """A as wide as the em: an advance of 1000 and a box from 50 to 950."""
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    pen = TTGlyphPen(None)
+    pen.moveTo((50, 0))
+    for point in ((50, 700), (950, 700), (950, 0)):
+        pen.lineTo(point)
+    pen.closePath()
+    font["glyf"]["A"] = pen.glyph()
+    font["hmtx"]["A"] = (1000, 50)
+
+
 # File name -> family and the changes that break it: (table, attribute, value), a table to leave out, or a function
 # that changes the font.
 BROKEN = {
@@ -119,6 +132,7 @@ BROKEN = {
     "negative-average.ttf": ("Pillow WMF Negative Average", (("OS/2", "xAvgCharWidth", -500),)),
     "zero-average.ttf": ("Pillow WMF Zero Average", (("OS/2", "xAvgCharWidth", 0),)),
     "below-average.ttf": ("Pillow WMF Below Average", (("OS/2", "xAvgCharWidth", -500),)),
+    "zero-average-reach.ttf": ("Pillow WMF Zero Average Reach", (reach, ("OS/2", "xAvgCharWidth", 0))),
     "intact.ttf": ("Pillow WMF Intact", ()),
     "damaged-glyph.ttf": ("Pillow WMF Damaged Glyph", (damaged,)),
     "strikes.ttf": ("Pillow WMF Strikes", (strikes(),)),
@@ -133,6 +147,7 @@ BROKEN = {
 MEASURED = (
     "zero-average.ttf",
     "below-average.ttf",
+    "zero-average-reach.ttf",
     "intact.ttf",
     "damaged-glyph.ttf",
     "strikes.ttf",

@@ -7,10 +7,11 @@ drawn surface and current position, and ``images`` the surfaces as colour ->
 rectangles, white left out. ``substituted`` names the system face GDI drew
 other cases in. ``fallback`` lists the cases it drew partly in a system
 fallback face and ``thai`` those its Thai shaper changed; neither has its
-pixels here. ``linked`` holds the runs of ``averageless_link_cases`` after
+pixels here. ``linked`` holds the runs of ``astral_link_cases`` after
 GDI linked a face without an average width (``links`` says it did): the
 face realized, ExtTextOutW's results, GetTextExtentExPointW's extents and
-the surface.
+the surface. ``averageless`` holds the same for the runs of
+``averageless_face_cases``, with the metrics realized.
 """
 
 import hashlib
@@ -175,7 +176,9 @@ def test_metafile_records_match_native(script, fonts, name):
 
 @pytest.fixture(scope="module")
 def averageless_link():
-    base, linked = (FontFace.from_path(ROOT / "test/fonts" / name) for name in ("astral.ttf", "broken/no-average.ttf"))
+    base, linked = (
+        FontFace.from_path(ROOT / "test/fonts" / name) for name in ("astral.ttf", "broken/zero-average.ttf")
+    )
     return FontCollection([base, linked], fallbacks={base.family: [linked.family]})
 
 
@@ -183,9 +186,9 @@ def averageless_link():
 def test_a_link_without_an_average_width_draws_no_glyph(script, averageless_link, name):
     """GDI draws none of its glyphs: a B only it has comes from a system face, for which glyph 0 of the base
     stands in, reported. Everything else is native."""
-    case, native = script.averageless_link_cases("no-average.ttf")[name], NATIVE["linked"][name]
+    case, native = script.astral_link_cases("zero-average.ttf")[name], NATIVE["linked"][name]
     assert native["face"] == case["font"]["face"] and native["returned"] == [1]
-    assert NATIVE["links"]["Pillow WMF Astral > no-average.ttf"] == [[1, 0]]
+    assert NATIVE["links"]["Pillow WMF Astral > zero-average.ttf"] == [[1, 0]]
     with substitutions_drawn() as substitutions:
         image, _ = draw(averageless_link, case)
     difference = ImageChops.difference(image, native_image(native["image"], image.size)).getbbox()

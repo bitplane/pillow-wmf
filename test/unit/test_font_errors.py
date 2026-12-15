@@ -47,6 +47,7 @@ WINDOWS_LOADED = {
     "zero-em.ttf": ("8959b87831b8317a91e8b3b241ef01f66579fe3c67baaa330a4dd3e811d71049", 0),
     "zero-average.ttf": ("a0c18933390d02539725e7ea5d2391d5cba91c6ff309d6b106f6997b3b019538", 1),
     "below-average.ttf": ("405150d1238c4b0c6db176dc3a875ca8ebe58be4bb158a6cbda7637938b56d19", 1),
+    "zero-average-reach.ttf": ("e4b3d4fba972bede5817327bea60c0b2248cce49fa6c12ce2acbe30c68dc95ba", 1),
     "intact.ttf": ("6b1a3d1faf7f1802c399f5e31d9dccf48d96a04dde6465759da6f1092c050f69", 1),
     "damaged-glyph.ttf": ("984f291eefcee9bb9daf87ec8d415640c5db75da64dc2e354254ca5a06e04fbc", 1),
     "fpgm-fault.ttf": ("cb7d3e0b60dede60f10a94682c3d8869ae72d36a7fd475b08fdc9bd30d12e4e5", 1),

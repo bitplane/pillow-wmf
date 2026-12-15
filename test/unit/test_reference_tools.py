@@ -247,6 +247,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "strikes-drawn.ttf",
             "strikes-unlent.ttf",
             "strikes.ttf",
+            "zero-average-reach.ttf",
             "zero-average.ttf",
             "zero-em.ttf",
         ]
