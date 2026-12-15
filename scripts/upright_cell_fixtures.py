@@ -22,9 +22,10 @@ from emf_feature_fixtures import TEXT_FACE, TEXT_SCALES, ext_text_w
 from pillow_wmf.emf import Metafile, fixed, text, variable
 from pillow_wmf.emf.objects import LogFont
 from pillow_wmf.emfplus import Writer
-from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.mapping import REFERENCE_DEVICE, ReferenceDevice
 
 DEVICE_FACE = "Pillow WMF Device Metrics"
+ENCODING_FACE = "Pillow WMF Encoding"
 MM_TEXT, MM_ANISOTROPIC = 1, 8
 NONANTIALIASED = 3
 OPAQUE = 2
@@ -93,7 +94,49 @@ def sheet(fit):
     return records
 
 
+# Runs of the chars sheet: device position, face, text, and whether it is a
+# SmallTextOut with an ETO_OPAQUE rectangle in other colours, as in
+# emf-text-records-up-2-5.
+CHARS = (
+    ((5, 5), TEXT_FACE, "AB", False),
+    ((30, 5), ENCODING_FACE, "AB", False),
+    ((55, 5), ENCODING_FACE, "\u0416\u20ac", False),
+    ((80, 5), ENCODING_FACE, "\u0416B", False),
+    ((105, 5), ENCODING_FACE, "A\u20ac", False),
+    ((5, 30), ENCODING_FACE, "\u00e9B", False),
+    ((30, 30), ENCODING_FACE, "\u20ac\u20ac\u20ac", False),
+    ((80, 30), ENCODING_FACE, "\u20ac\u0416", False),
+    ((5, 55), ENCODING_FACE, "\u0416\u20ac", True),
+    ((40, 55), ENCODING_FACE, "\u0416\u20ac", True),
+    ((80, 55), ENCODING_FACE, "\u0416\u20ac", False),
+    ((5, 80), TEXT_FACE, "AB", True),
+    ((40, 80), ENCODING_FACE, "AB", True),
+)
+
+
+def chars():
+    """Opaque runs of two glyphs, 8 and 6 pixels wide, in the scale and frame of emf-text-records-up-2-5."""
+    scale = 128 / 51
+    records = [fixed.SetBkMode(OPAQUE)]
+    for slot, face in enumerate((TEXT_FACE, ENCODING_FACE), 1):
+        records += font(slot, face, 5)
+    for column, ((x, y), face, run, framed) in enumerate(CHARS):
+        x, y = round(x / scale), round(y / scale)
+        records.append(fixed.SelectObject(1 if face == TEXT_FACE else 2))
+        if framed:
+            records += [fixed.SetTextColor(0x802000), fixed.SetBkColor(0xC0E0F0)]
+            bounds = (x, y, x + 11, y + 5)
+            records.append(text.SmallTextOut(x, y, ETO_OPAQUE, 1, *TEXT_SCALES, bounds, run.encode("utf-16-le")))
+        else:
+            color = COLORS[column % 3]
+            records += [fixed.SetTextColor(color), fixed.SetBkColor(color), ext_text_w(None, x, y, run)]
+    return records
+
+
 def cases():
+    pixels, millimetres = REFERENCE_DEVICE.pixels, REFERENCE_DEVICE.millimetres
+    frame = (0, 0, *(round(51 * size * 100 / count) for size, count in zip(millimetres, pixels, strict=True)))
+    yield "emf-text-upright-cells-chars", Metafile.build(chars(), frame=frame, device=REFERENCE_DEVICE)
     for fit in FITS:
         records = sheet(fit)
         yield (
