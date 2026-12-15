@@ -3,6 +3,7 @@
 import random
 import runpy
 from contextlib import suppress
+from io import BytesIO
 from math import inf, nan
 from pathlib import Path
 from struct import pack
@@ -11,10 +12,11 @@ from types import SimpleNamespace
 from zlib import compressobj, decompress
 
 import pytest
+from PIL import Image
 
 from pillow_wmf.binary import FormatError, ResourceLimitError
 from pillow_wmf.emf import Metafile
-from pillow_wmf.emfplus import Graphics, image_drawing, play, sampling
+from pillow_wmf.emfplus import Graphics, dib_scaling, image_drawing, play, sampling
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.bitmap_target import BitmapTarget
 from pillow_wmf.emfplus.compositing import over, unpremultiplied
@@ -228,9 +230,9 @@ def test_run_length_encoded_bitmaps_have_black_gaps(bits):
     assert rows((9, one, 1, one, 0, 0, 1, one)) == ([red] * 4, [red, black, black, black])  # Too long.
     assert rows((3, one, 0, 3, *(literal if bits == 4 else (1, 2, 1, 0))))[0] == [red, red, red, red]
     assert rows((1, 3 if bits == 8 else 0x33, 0, 1))[0][0] == black  # Beyond the palette.
-    for damage in ((0, 2, 1), (0, 9, 1)):
-        with pytest.raises(UnsupportedOperation):
-            rows(damage)
+    # A step without its offsets, and literal pixels that the data cuts short, end the pixels.
+    for damage in ((1, one, 0, 2, 1), (1, one, 0, 9, 1)):
+        assert rows(damage) == ([red, black, black, black], [black] * 4)
 
 
 @pytest.mark.parametrize("data", ((3, 9, 9, 9), (4, 9, 9, 9, 9), (5, 9, 9, 9, 9, 9, 9)))
@@ -245,8 +247,6 @@ def test_incomplete_jpeg_files_end_in_grey(encoders):
     _, whole = load(files["jpeg-420"])
     _, short = load(files["jpeg-420"][:-60])
     assert short[:8] == whole[:8] and short[-1][-4:] == b"\x80\x80\x80\xff"
-    with pytest.raises(UnsupportedOperation):
-        load(files["jpeg-progressive"][:-60])
 
 
 def test_jpeg_files_without_conversion(encoders):
@@ -664,3 +664,76 @@ def test_clamp_colors_count_as_premultiplied():
 
 def test_palettes_are_not_larger_than_their_bits():
     assert indexed_rows(1, (0xFF000001, 0xFF000002, 0xFF000003))(b"\x40", 2) == bgra(0xFF000001, 0xFF000002)
+
+
+@pytest.fixture(scope="module")
+def bmps():
+    return runpy.run_path(str(ROOT / "scripts/emfplus_refused_bmp_fixtures.py"))
+
+
+def test_bmp_headers_of_other_sizes(bmps):
+    bmp = bmps["bmp"]
+    for bits in (1, 4, 8, 24):
+        assert load(bmp(bits, size=12))[1] == load(bmp(bits))[1]
+    rle = bmp(8, compression=1, pixels=bmps["rle8_rows"]())
+    assert load(bmp(8, size=108, compression=1, pixels=bmps["rle8_rows"]()))[1] == load(rle)[1]
+    for undrawn in (
+        bmp(8, size=64),
+        bmp(2),
+        bmp(64),
+        bmp(0, compression=5, pixels=b"\x89PNG", colors=0),
+        bmp(32, compression=6, masks=(0xFF0000, 0xFF00, 0xFF, 0xFF000000)),
+        bmp(8, compression=2, pixels=bmps["rle8_rows"]()),
+        bmp(16, compression=3, masks=(0, 0, 0)),
+        bmp(24, cut=40),
+    ):
+        with pytest.raises(UnreadableImage):
+            load(undrawn)
+
+
+def test_bmp_bit_fields(bmps):
+    bmp, sample = bmps["bmp"], bmps["sample"]
+
+    def pixel(data, x, y):
+        return load(data)[1][y][4 * x : 4 * x + 4]
+
+    # Six bits repeat their highest two, ten bits keep their highest eight.
+    red = sample(9, 0, 11, 8)[2]
+    six, ten = red * 63 // 255, red * 1023 // 255
+    assert pixel(bmp(16, compression=3, masks=(0xFC00, 0x3E0, 0x1F)), 9, 0)[2] == six << 2 | six >> 4 != red
+    assert pixel(bmp(32, compression=3, masks=(0x3FF00000, 0xFFC00, 0x3FF)), 9, 0)[2] == ten >> 2
+    # Alpha counts in the headers of 108 and 124 bytes only, as straight alpha.
+    masks = (0xFF0000, 0xFF00, 0xFF, 0xFF000000)
+    assert pixel(bmp(32, compression=3, size=124, header_masks=masks), 4, 0)[3] == 0
+    assert pixel(bmp(32, compression=3, size=56, header_masks=masks), 4, 0)[3] == 255
+    # Masks of 24 bits are ignored, and with indexes the palette takes their place.
+    assert load(bmp(24, compression=3, masks=masks[:3]))[1] == load(bmp(24))[1]
+    first = pixel(bmp(8, compression=3, masks=(0xE0, 0x1C, 0x03)), 0, 0)
+    assert first == bytes((0xE0, 0, 0, 255))
+
+
+def test_bmp_runs_that_the_file_cuts_short(bmps):
+    rle, rows = bmps["rle"], bmps["rle8_rows"]
+    whole = load(rle(rows()))[1]
+    assert load(rle(rows()[:-2] + b"\1\5\0\2"))[1] == whole  # A step without its offsets.
+    cut = load(rle(rows(7)[:-2] + b"\0\0\0\x0a\1\2"))[1]  # Literal pixels cut short are left out.
+    assert cut[1:] == whole[1:] and cut[0] == b"\0\0\0\xff" * 11
+
+
+def test_runs_of_gdi_records_that_gdi_plus_scales():
+    runs = dib_scaling._unpacked_runs
+    # A step and an early end leave index 0; a long row is cut off.
+    assert runs(b"\2\5\0\2\1\0\3\7\0\1", 4, 2) == b"\5\5\0\7" + bytes(4)
+    assert runs(b"\6\5\0\0\0\1", 4, -2) == b"\5\5\5\5" + bytes(4)
+    assert runs(b"", 4, 2) is None and runs(b"\4\1\0\0\4\1\0\0\4\1", 4, 2) is None
+
+
+def test_progressive_jpeg_files_that_end_early(encoders):
+    data = encoders["LOSSY_FILES"]["jpeg-progressive"]
+    scans = [at for at in range(len(data) - 1) if data[at : at + 2] == b"\xff\xda"]
+    cut = data[: scans[3]]
+    with Image.open(BytesIO(cut + b"\xff\xd9")) as closed:
+        expected = closed.convert("RGBA").tobytes("raw", "BGRA")
+    assert b"".join(load(cut)[1]) == expected
+    with pytest.raises(UnreadableImage):
+        load(data[: (scans[2] + scans[3]) // 2])

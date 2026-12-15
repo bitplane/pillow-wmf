@@ -152,6 +152,12 @@ def read_dib(record) -> Dib | None:
     return Dib(header, data[table : table + 4 * count], data[bits : bits + size] if size else data[bits:], record.usage)
 
 
+def _compression(record) -> int | None:
+    """The compression in a record's bitmap header, if the header is there."""
+    data, start = record.to_bytes(), record.bitmap_offset
+    return struct.unpack_from("<I", data, start + 16)[0] if start >= 32 and start + 20 <= len(data) else None
+
+
 def read_packed_dib(record) -> Dib | None:
     """The bitmap of a pattern brush, whose table and bits follow its header."""
     data = record.to_bytes()
@@ -416,6 +422,8 @@ class GdiRecords(Playback):
         if no_operation(record.rop):
             return None
         if not record.bits_size or not record.bitmap_size or not uses_source(record.rop):
+            if record.bitmap_size >= 20 and _compression(record) == dib_scaling.BI_RLE8 and uses_source(record.rop):
+                return None  # Runs without any draw nothing.
             return record
         dib = read_dib(record)
         if dib is not None and dib.usage <= 1:
@@ -508,29 +516,25 @@ class GdiRecords(Playback):
             and min(size) > 1
             and 0 < extent[0] * extent[1] <= MAX_SCALED_PIXELS
             and self.interpolation != dib_scaling.LEFT_TO_GDI
-            and dib_scaling.readable(resolved.header, resolved.table)
+            and dib_scaling.readable(resolved.header, resolved.table, resolved.bits)
         ):
             flips = math.copysign(1, source[2]), math.copysign(1, source[3])
-            if self._scale_dib(index, record, resolved, (x, rows - y - height, width, height), flips, extent):
-                return
+            self._scale_dib(index, record, resolved, (x, rows - y - height, width, height), flips, extent)
+            return
         self._stretch_dib(index, record, resolved, (x, y, width, height))
 
-    def _scale_dib(self, index, record, dib, source, flips, size) -> bool:
-        """Draw the bitmap as an image of the size that it has on the device; False if GDI+ cannot read it."""
+    def _scale_dib(self, index, record, dib, source, flips, size):
+        """Draw the bitmap as an image of the size that it has on the device."""
         if abs(source[2]) < 2 or abs(source[3]) < 2:
             self.omissions.omit(index, record.kind, "Scaling one row or column that remains of a bitmap")
-            return True
+            return
         # Recording backends have no allowance.
         budget = getattr(self.backend, "geometry", None)
         with budget.activate() if budget is not None else nullcontext():
-            try:
-                image = dib_scaling.read(dib.header, dib.table, dib.bits)
-            except dib_scaling.Unreadable:
-                return False  # GDI then stretches it, as one of a format that GDI+ does not know.
+            image = dib_scaling.read(dib.header, dib.table, dib.bits)
             shown = self._shown(record, size)
             header, bits = dib_scaling.scaled(image, source, flips, size, self.interpolation, shown)
         self._stretch_dib(index, record, Dib(header, b"", bits, 0), (0, 0, *size))
-        return True
 
     def _stretch_dib(self, index, record, dib, source):
         mode = HALFTONE if record.rop == SRCCOPY else COLORONCOLOR

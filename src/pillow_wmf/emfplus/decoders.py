@@ -6,6 +6,7 @@ from collections.abc import Iterator, Sequence
 from functools import lru_cache
 
 from ..gdi import UnsupportedOperation
+from .pixels import UnreadableImage
 
 Color = tuple[int, int, int, int]  # Red, green, blue and alpha.
 
@@ -123,13 +124,15 @@ def bmp_run_pixels(data: bytes, at: int, width: int, height: int, bits: int, pal
     """Rows of 32-bit pixels from run-length encoded indexes of 4 or 8 bits.
 
     What the runs leave out is black, and what reaches beyond a row is cut off.
+    Literal pixels that the file cuts short are left out, and a step without its
+    offsets ends the pixels as well.
     """
     colors = [(color | 0xFF000000).to_bytes(4, "little") for color in palette[: 1 << bits]]
     colors += [BLACK] * ((1 << bits) - len(colors))
     pixels = bytearray(BLACK * (width * height))
     x = y = 0
     if at > len(data):
-        raise UnsupportedOperation("a run-length encoded BMP image without pixels")
+        raise UnreadableImage("Windows does not open a run-length encoded BMP image whose pixels lie beyond it")
     while y < height and at + 1 < len(data):
         count, value = data[at : at + 2]
         at += 2
@@ -145,7 +148,7 @@ def bmp_run_pixels(data: bytes, at: int, width: int, height: int, bits: int, pal
             break
         elif value == 2:
             if at + 1 >= len(data):
-                raise UnsupportedOperation("a run-length encoded BMP image that ends in a step")
+                break  # A step without its offsets ends the pixels.
             x, y = x + data[at], y + data[at + 1]
             at += 2
         else:
@@ -153,7 +156,7 @@ def bmp_run_pixels(data: bytes, at: int, width: int, height: int, bits: int, pal
             if visible:
                 indexes = data[at : at + size]
                 if len(indexes) < size:
-                    raise UnsupportedOperation("a run-length encoded BMP image that ends in literal pixels")
+                    break  # Windows leaves out literal pixels that the file cuts short, and stops.
                 if bits == 4:
                     indexes = [index for byte in indexes for index in (byte >> 4, byte & 15)]
                 pixels[place : place + 4 * visible] = b"".join(colors[index] for index in indexes[:visible])

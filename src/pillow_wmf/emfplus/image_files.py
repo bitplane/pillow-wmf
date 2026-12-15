@@ -46,6 +46,11 @@ BMP_16BPP_MASKS = {
     (0x7C00, 0x03E0, 0x001F): PixelFormat.RGB555_16BPP,
 }
 BMP_LONG_HEADERS = 56, 108, 124
+BMP_CORE = 12  # BITMAPCOREHEADER.
+BMP_MASK_HEADERS, BMP_ALPHA_HEADERS, BMP_RUN_HEADERS = (40, 56, 108, 124), (108, 124), (40, 108)
+# What Windows does not open: the OS/2 header of 64 bytes, 2 and 64 bits, PNG and masks with alpha.
+BMP_UNDRAWN_HEADERS, BMP_UNDRAWN_BITS, BMP_UNDRAWN_COMPRESSIONS = (64,), (2, 64), (5, 6)
+MASKED_PIXEL_WORK = 64
 BMP_32BPP_MASKS = (0xFF0000, 0xFF00, 0xFF)
 JPEG_END = b"\xff\xd9"
 
@@ -213,7 +218,11 @@ def _load_jpeg(data: bytes, limit: int) -> StoredPixels:
     if image.mode not in ("L", "RGB"):
         raise UnsupportedOperation(f"JPEG images in {image.mode}, {BY_PROFILE}")
     if image.info.get("progressive") and not data.rstrip(b"\0").endswith(JPEG_END):
-        raise UnsupportedOperation("a progressive JPEG image that is not complete")
+        # The scans that are there make the picture, unless the decoder stops in one.
+        try:
+            _decoded(image)
+        except UnsupportedOperation:
+            raise UnreadableImage("Windows does not draw a progressive JPEG image whose decoding stops early") from None
     unit, density = image.info.get("jfif_unit"), image.info.get("jfif_density", (0, 0))
     dpi = REFERENCE_DPI
     if unit in (1, 2) and min(density) > 0:
@@ -242,20 +251,104 @@ def _bmp_pixels_start(offset: int, size: int, bits: int, compression: int, used:
     return offset, used
 
 
+def _from_core(data: bytes) -> bytes:
+    """A file with a BITMAPCOREHEADER, rewritten with the header of 40 bytes that has the same meaning."""
+    try:
+        offset, _, width, height, _, bits = struct.unpack_from("<10xIIHHHH", data)
+    except struct.error:
+        raise UnreadableImage("Truncated BMP header") from None
+    count = 1 << bits if bits <= 8 else 0
+    table = data[14 + BMP_CORE : 14 + BMP_CORE + 3 * count]
+    count = len(table) // 3
+    colors = b"".join(table[at : at + 3] + b"\0" for at in range(0, 3 * count, 3))
+    offset = max(offset, 14 + BMP_CORE + 3 * count)
+    info = struct.pack("<IiiHHIIiiII", 40, width, height, 1, bits, 0, 0, 0, 0, count, 0)
+    start = 14 + len(info) + len(colors)
+    return b"BM" + struct.pack("<IHHI", start + len(data) - offset, 0, 0, start) + info + colors + data[offset:]
+
+
+def _masked(pixels: bytes, width: int, height: int, bits: int, masks: tuple[int, ...]) -> bytes:
+    """Straight BGRA from pixels of bit fields. A narrow field repeats its bits; of a wide one the higher 8 count."""
+
+    def level(mask: int) -> list[int] | None:
+        if not mask:
+            return None
+        shift = (mask & -mask).bit_length() - 1
+        width = (mask >> shift).bit_length()
+        if width >= 8:
+            return None
+        values = []
+        for value in range(1 << width):
+            repeated, filled = 0, 0
+            while filled < 8:
+                repeated = repeated << width | value
+                filled += width
+            values.append(repeated >> filled - 8)
+        return values
+
+    def channel(value: int, mask: int, table: list[int] | None) -> int:
+        if not mask:
+            return 255
+        field = (value & mask) >> (mask & -mask).bit_length() - 1
+        return table[field] if table else field >> (mask >> (mask & -mask).bit_length() - 1).bit_length() - 8
+
+    red, green, blue, alpha = masks
+    tables = [level(mask) for mask in masks]
+    stride = (width * bits + 31) // 32 * 4
+    form = f"<{width}{'H' if bits == 16 else 'I'}"
+    result = bytearray()
+    for y in range(height):
+        for value in struct.unpack_from(form, pixels, y * stride):
+            result += bytes(
+                (
+                    channel(value, blue, tables[2]),
+                    channel(value, green, tables[1]),
+                    channel(value, red, tables[0]),
+                    channel(value, alpha, tables[3]),
+                )
+            )
+    return bytes(result)
+
+
 def _load_bmp(data: bytes, limit: int) -> StoredPixels:
+    try:
+        (size,) = struct.unpack_from("<I", data, 14)
+    except struct.error:
+        raise UnreadableImage("Truncated BMP header") from None
+    if size == BMP_CORE:
+        data = _from_core(data)
     try:
         offset, size, width, height, _, bits, compression, _, across, down, used = struct.unpack_from(
             "<10xIIiiHHIIiiI", data
         )
     except struct.error:
         raise UnreadableImage("Truncated BMP header") from None
+    if size in BMP_UNDRAWN_HEADERS or bits in BMP_UNDRAWN_BITS or compression in BMP_UNDRAWN_COMPRESSIONS:
+        raise UnreadableImage(
+            f"Windows does not open BMP images with {bits} bits, compression {compression} and header size {size}"
+        )
+    if compression in BMP_RUNS and BMP_RUNS[compression] != bits:
+        raise UnreadableImage(f"Windows does not open BMP images of {bits} bits with runs of other indexes")
     pixel_format = {16: PixelFormat.RGB555_16BPP, 24: PixelFormat.RGB_24BPP, 32: PixelFormat.RGB_32BPP}.get(bits)
-    known = compression == 0 and bits in (1, 4, 8, 16, 24, 32) or BMP_RUNS.get(compression) == bits
-    if compression == BMP_MASKS and len(data) >= 66:
-        masks = struct.unpack_from("<III", data, 54)
-        pixel_format = BMP_16BPP_MASKS.get(masks) if bits == 16 else pixel_format
-        known = bits == 16 and pixel_format is not None or bits == 32 and masks == BMP_32BPP_MASKS
-    if size < 40 or compression and size != 40 or not known:
+    masks = None
+    if compression == BMP_MASKS and bits in (8, 24):
+        compression = 0  # Windows ignores the masks; with indexes, their place is the palette's.
+    elif compression == BMP_MASKS and bits in (16, 32) and size in BMP_MASK_HEADERS and len(data) >= 70:
+        masks = (
+            *struct.unpack_from("<III", data, 54),
+            struct.unpack_from("<I", data, 66)[0] if size in BMP_ALPHA_HEADERS else 0,
+        )
+        if not any(masks[:3]):
+            raise UnreadableImage("Windows does not open BMP images whose bit fields are empty")
+        if 0 in masks[:3]:
+            raise UnsupportedOperation("BMP images with a bit field of a colour that is empty")
+        usual = BMP_16BPP_MASKS if bits == 16 else {BMP_32BPP_MASKS: PixelFormat.RGB_32BPP}
+        if not masks[3] and masks[:3] in usual:
+            pixel_format, masks = usual[masks[:3]], None  # Read as before, without bit fields.
+            compression = 0
+    known = compression == 0 and bits in (1, 4, 8, 16, 24, 32) or BMP_RUNS.get(compression) == bits or masks is not None
+    sizes = BMP_MASK_HEADERS if compression == BMP_MASKS else BMP_RUN_HEADERS if compression in BMP_RUNS else None
+    if size < 40 or sizes and size not in sizes or not known:
         raise UnsupportedOperation(f"BMP images with {bits} bits, compression {compression} and header size {size}")
     check_size(width, abs(height), limit)
     offset, used = _bmp_pixels_start(offset, size, bits, compression, used, len(data))
@@ -263,6 +356,7 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
         count = min(used or 1 << bits, 1 << bits)
         table = data[14 + size : 14 + size + 4 * count]
         palette = [0xFF000000 | color for (color,) in struct.iter_unpack("<I", table[: len(table) // 4 * 4])]
+    straight, without_alpha = None, bits == 24
     if compression in BMP_RUNS:
         stride, convert = 4 * width, ROWS[PixelFormat.RGB_32BPP]
         charge_bitmap_work(width * abs(height) + len(data) * RUN_BYTE_WORK)
@@ -271,12 +365,19 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
         stride = (width * bits + 31) // 32 * 4
         convert = indexed_rows(bits, palette) if bits <= 8 else ROWS[pixel_format]
         pixels = data[offset : offset + stride * abs(height)]
-    if len(pixels) < stride * abs(height):
-        raise UnsupportedOperation("a truncated BMP image")
+        if len(pixels) < stride * abs(height):
+            raise UnreadableImage("Windows does not open a truncated BMP image")
+        if masks is not None:
+            charge_bitmap_work(width * abs(height) * MASKED_PIXEL_WORK)
+            pixels, stride = _masked(pixels, width, abs(height), bits, masks), 4 * width
+            convert, straight = ROWS[PixelFormat.ARGB_32BPP], STRAIGHT_ROWS[PixelFormat.ARGB_32BPP]
+            without_alpha = not masks[3]
     if height > 0:
         pixels = b"".join(pixels[at : at + stride] for at in range(len(pixels) - stride, -1, -stride))
     dpi = _dots_per_inch(across, down)
-    return StoredPixels(width, abs(height), stride, pixels, convert, dpi, without_alpha=bits == 24)
+    return StoredPixels(
+        width, abs(height), stride, pixels, convert, dpi, straight=straight, without_alpha=without_alpha
+    )
 
 
 def _with_tags(data: bytes, values: dict[int, int]) -> bytes:

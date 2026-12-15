@@ -246,9 +246,11 @@ the interpolation mode that the target has before the file plays, so
 `BILINEAR`; for a metafile in a file it is the mode of the outer one. GDI
 scales the bitmap instead if that is `NEAREST_NEIGHBOR`, if the source has one
 row or column, the result more than 0x7FFFFF pixels, or the bitmap runs of
-four bits or unusual masks, and if a monochrome bitmap has another operation
-than `SRCCOPY`. So it does with runs of eight bits that GDI+ cannot read: those that
-move past pixels or end a row early, run beyond a row or the data, or go from the top. `AlphaBlend`,
+four bits, runs of eight bits that reach beyond the last row, or unusual masks,
+and if a monochrome bitmap has another operation than `SRCCOPY`. Runs of
+eight bits are read from top to bottom too; what they leave out has the
+index 0, and what reaches beyond a row is cut off. A `StretchDIBits` of such
+runs without any bits draws nothing. `AlphaBlend`,
 `TransparentBlt`, `MaskBlt`, `PlgBlt` and `SetDIBitsToDevice` are always
 GDI's.
 
@@ -1211,9 +1213,9 @@ pixels are known, and raises `UnsupportedOperation` for the others:
 | File | Accepted | Refused |
 | --- | --- | --- |
 | PNG | 1 to 16 bits per channel; files that end early, interlaced ones in their last pass | Interlaced files that end before their last pass; other damage |
-| JPEG | Grey, YCbCr in any sampling, RGB | CMYK; progressive files that end early |
+| JPEG | Grey, YCbCr in any sampling, RGB; progressive files that end early | CMYK and YCCK |
 | GIF | One frame, several, or an animation; indexes beyond the colour table; codes without their end | Files that end inside the data of a frame that is drawn |
-| BMP | 1 to 32 bits; the usual masks of 5-5-5, 5-6-5 and 8-8-8; runs of 4-bit and 8-bit indexes | Other masks and headers |
+| BMP | 1 to 32 bits with headers of 12, 40, 56, 108 or 124 bytes; any masks of colours; runs of 4-bit and 8-bit indexes | Masks of colours with an empty one; masks or runs with other headers |
 | TIFF | Up to 8 bits per sample, lossless, or RGB and YCbCr in JPEG; RGB with alpha | CMYK, several pages |
 
 - Windows converts CMYK with a colour profile of its own, through its colour
@@ -1231,11 +1233,24 @@ pixels are known, and raises `UnsupportedOperation` for the others:
   interlaced file is read so if its data reaches the last pass, whose rows are
   whole ones. If it ends earlier, what Windows shows depends on memory, and
   the file is refused.
-- JPEG has the same pixels as in Pillow. If a file that is not progressive ends
-  early, the rest of it is grey.
+- JPEG has the same pixels as in Pillow, and a colour profile changes nothing.
+  If a file that is not progressive ends early, the rest of it is grey. A
+  progressive one shows what its scans so far make of it, as if the file had
+  been closed properly there; if its decoder stops in a scan, GDI+ draws nothing.
 - What the runs of a BMP leave out is black, and what reaches beyond a row is
-  cut off.
-- A 16-bit BMP repeats the high bits of a channel in the low ones.
+  cut off. Literal pixels that the file cuts short are left out, and decoding
+  stops there, as at a step without its offsets.
+- A BMP with a BITMAPCOREHEADER of 12 bytes has three bytes for each colour of
+  its palette. Windows does not open one with an OS/2 header of 64 bytes, with
+  2 or 64 bits, with PNG or masks with alpha (compression 5 or 6), with runs
+  of other indexes than its bits, cut short, or whose run-length pixels lie
+  beyond the file.
+- Bit fields count for 16 and 32 bits. They follow a header of 40 bytes, and
+  lie in a longer one; the mask of alpha counts in headers of 108 and 124 bytes
+  only, as straight alpha. A field narrower than 8 bits repeats its bits, as in
+  a 16-bit BMP, and of a wider one the highest 8 count. Windows ignores the
+  masks of 24 bits, and in a file of indexes the palette takes their place. It
+  does not open a file whose masks are all empty.
 - GIF is read in [`gif_files.py`](../src/pillow_wmf/emfplus/gif_files.py). An
   animated GIF shows its first frame. Several frames without a delay or a loop
   are no animation, and GDI+ draws all of them over each other from the

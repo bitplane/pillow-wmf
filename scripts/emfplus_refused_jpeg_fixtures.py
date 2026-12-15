@@ -1,9 +1,11 @@
-"""EMF+ sheets of the JPEG files that GDI+ mode refuses: CMYK, YCCK, colour profiles, and progressive files cut short.
+"""EMF+ sheets of JPEG files with colour profiles, and of progressive ones cut short.
 
 The files show ``photograph`` of emfplus_image_fixtures.py in 24x20 pixels. The
-CMYK and progressive ones are fixed, since an encoder's version can change them;
-Pillow made them with quality 80 from ``photograph(24, 20)`` in CMYK or grey.
-The others are changed from them, or from emfplus_lossy_images.py, byte by byte.
+grey progressive one is fixed, since an encoder's version can change it; Pillow
+made it with quality 80 from ``photograph(24, 20)`` in grey. The others are
+changed from it, or from emfplus_lossy_images.py, byte by byte. Windows converts
+CMYK and YCCK by a colour profile of its own, which is not part of this library,
+so there are none here.
 """
 
 import struct
@@ -16,37 +18,6 @@ from pillow_wmf.emfplus.constants import InterpolationMode as Mode
 from pillow_wmf.emfplus.images import Bitmap
 
 FIXED = {
-    "jpeg-cmyk": (
-        "|JeWT01iQ9Z(?NtWB>pF0095n07C!<1O)~K1O^5L1_uWQ2nrAi3JD1c6b=sz5Em2}7#9>478)HT9~v7Y92OQJEFdE$Cn+i^86Pb$"
-        "EhsQ0C@CoazyK5o02BZi1Va%3O%VWD5dcdO0RO}Q9{>OW1pxs80RaI300000000010s{mE1_uZU3Jd?l0JRVR0s#X90t5pE1q1{D"
-        "00Dgg0s{a95d{(<F+m0sQDFxnaTGFvk)a49Lb1UWQqk}vGh%Xr2?`b$7#SKRCMPH<Dl|1VH#j*uLqtVJM@UIZQ&d$}S6EqEV`OD!"
-        "XJ~0^b98lfcX)YvgM@{Khlq)al9QB`mY0~BnxdnmrKYE-sj9NGw6(UkxVgH*!^FkL$H>Xb($mz{*4NnC+Tr5k<mKk)=;`Y5^7Hid"
-        "_V@Vt`v2Mh4g^C0O#oQ{O8@{r0PtT2{{RJefBYgp^w0FKU9iz@EF%P}j91k)^~Zxe17rUH2<D%7*LNoB;@u`BZ3v~8a2UpT$Q^md"
-        "YR8{Wf*ItEqZvjje*<1O;y;Z#zL(;g`x`wsPda_2(?N#bWOYW`PT+6}!6W53$m@<u>ii%46|w&S2#@_U{VQ+8-w+i82;}`}uZKJz"
-        "{1x;^{31W}&-A0j-w+i82;}`}ucG`J;*Di==qyG2pJt6bv{I@{ub^yaj@<FaI#y)g4D{Kq&CIqTrY*Rg%mF^@oPM0wi);Fojpm^("
-        "(%Q%8$otuWIA--Dr#<-QiuC^g3EtbLuLhX1dDq25ymsnl`#34ReBzl9?p{~SE4%n}TG044r_|F=wv11B${FK?i9C=~dikYtBHX;L"
-        "{kywnw`~3$c+*{LR<zR$>va-Nn=WE)sOTL_{Qm&E+@~Nu3GGFEOW^+i;IDB0%(njJad&r9Pa*Rhnk(GAAN&-5W?O%9v~+72W|4fr"
-        "Pvb>(-X*>J2f*!D#gp4xY9C^|mK%K<>O5(q7v=_cfj0Tf`147Wz9h>g%;LP?#uo!m_+hR1j!S!c)w8~y7&NPd{{TQ6Z<+>Yg*N%D"
-        "*z*aHz9jjVZ%X>FNsw9m9JAF7QCuywDHK*Rulg_oQ5h{7<9RsTOP0fOF-3p>*#"
-    ),
-    "jpeg-cmyk-progressive": (
-        "|JeWT01iQ9Z(?NtWB>pF0095n07C!<1O)~K1O^5L1_uWQ2nrAi3JD1c6b=sz5Em2}7#9>478)HT9~v7Y92OQJEFdE$Cn+i^86Pb$"
-        "EhsQ0C@Coa!T=Nq02BZi1Va%3O%VWD5dcdO0RO}Q7ytkR0RaF20000000000000041_uTI+5ip&LjX+xSpZ7_0004khpyE%#N$q@"
-        "j~I4{8Y;0xLvNUs#}v63I`ew5|HJ?r5CH%J0s{a5000000000000aO60}}-j6#v=)2mwO?0R;ja7%Ar*92&E0CF`_saX0C~{{a8Q"
-        "02~ki0R#g900000000000000100ILO1O*fk|Jncu0Zjk_1p?$oFb^W+M_Czg!}dzrt7^=3de8sF02&Yg0s{d7000000000000002"
-        "0|5jD022S&00;qD009L81c*hArmEGQ4zr=pU>gHE>-dUhQV}w#@sIz+02B}b0000000000000000000m|Jncu0ZRY@1p*)c!~i1@"
-        "009C80|fv800000000000s#^L0}&xn1Q0<ZF*0$1|Jncu0Yd-=KLUwn;&BakKzg+;2`;rf4cqS@cbltG8H^=Cl1bC^r*3n8WB<ee"
-        "A`k!p0tEyE0000000000000310s|2tF;N5(GC>d%asS!?2mwt120sF_B1+23ab;JnqHn;gzT?boL2F;J<OojT&Q|X=?SKEo03Q$l"
-        "0R#d90{{R3000000000100ILM5+N}%6JhZG+5iXvSpWt<0#9QjkH*(mwW739b|T7dG2TM^4}#j-WV9WKpu^Xi;eY?c02B}b00000"
-        "00000000000000m|Jncu0ZRY|KLQ{B!~h%+00RL500RL400000000000TDp}Au(Zbf&bb72mwO?0Y4#({8W?}dNg4;;Q|~Va0BtO"
-        "2{Fx&966&#{UQ{(BAojuE&s#-9S{Hl0R#g800000000000003I03k6!VGvQV|Jncu0Zjk_KOvF1VO-U2UEKK&HXzSR#Tg4U=BcV7"
-        "z&ymvkxX`E6#v8k8xR2i0|5a60RR9100000000315g{>Af#Lt!00;qD00BQC=ZSRF-PjuM<Raijz~gmm>kxIw(omLO^m{kRIx;{Z"
-        "eFMJj?El076c7Ob000000000000000001!m+5iXvO8@~sAs_$R01gC008Ic{080P>01z{g^;cj2!~h%+00RI50|5X40000000000"
-        "0TCepF%UsfVgK3y2mwO?0Y4DM$jFF8AQEwby1L~>Yg9wv5zefOSl56YAlz}V&!d&s-N*>_c)2xd)_?!R03Q$l0s#XB0RR9100000"
-        "000015da}!@DMRUae<-#+5iXvO#lHu5WzvvW-koEOcWs)j3@-%m&(985Kti3SZ_K<ui&GIx4@MclGrEz!~h%+0RaF40|5a500000"
-        "000000TBQpF+owGf&bb72mx6D0Y4Bdp)u?tYgA!^#Ws}YY!URpN7FS3ShLYM-+JCEJx}LvaY9$DWmhBx{lHUMbpn_zl(^WL|HJ?k"
-        "5CH%H00000000000000005JdB00;p~00BP`AOG0"
-    ),
     "jpeg-grey-progressive": (
         "|JeWF01!$>Nk#wx0RR9200961|JwjV00smF1_cBL1_cHO2L=cV5DE$j2?`Vr4-60&6c`v66c!d59VH(c8zUSR79cDjBPJ&)Dk&Ks"
         "Eif%8FeNA{DF4C$3kU!d02l!Q5di<h02lxO0|5a50000000000000031O);H|Jncu0RaF200HD*e9Y9vA^!mX!~hx)00RL50RaF2"
@@ -78,22 +49,6 @@ def segments(data):
         (length,) = struct.unpack_from(">H", data, at + 2)
         yield data[at + 1], at, at + 2 + length
         at += 2 + length
-
-
-def without(data, marker):
-    """The file without the segments of a marker."""
-    for kind, start, end in reversed(list(segments(data))):
-        if kind == marker:
-            data = data[:start] + data[end:]
-    return data
-
-
-def adobe_transform(data, transform):
-    """The file with another colour transform in its Adobe segment."""
-    for kind, start, _ in segments(data):
-        if kind == 0xEE:
-            return data[: start + 15] + bytes((transform,)) + data[start + 16 :]
-    raise ValueError("No Adobe segment")
 
 
 def with_profile(data, profile, *, pieces=1):
@@ -221,23 +176,11 @@ def profile_files():
     yield with_profile(grey, grey_profile(1.0))
     yield with_profile(grey, SWAPPED)  # A profile of other colours.
     yield with_profile(DECODER_FILES["jpeg-adobe-rgb"], SWAPPED)  # RGB samples, not YCbCr.
-    yield with_profile(FILES["jpeg-cmyk"], SWAPPED)
-
-
-def cmyk_files():
-    """CMYK and YCCK."""
-    cmyk = FILES["jpeg-cmyk"]
-    yield cmyk  # With an Adobe segment and inverted samples, as Photoshop writes them.
-    yield without(cmyk, 0xEE)
-    yield adobe_transform(cmyk, 2)  # YCCK.
-    yield adobe_transform(cmyk, 1)
-    yield FILES["jpeg-cmyk-progressive"]
-    yield cmyk[:-300]  # Cut short.
 
 
 def progressive_files():
     """Progressive files that end early, and complete ones to compare."""
-    for data in (LOSSY_FILES["jpeg-progressive"], FILES["jpeg-grey-progressive"], FILES["jpeg-cmyk-progressive"]):
+    for data in (LOSSY_FILES["jpeg-progressive"], FILES["jpeg-grey-progressive"]):
         places = scans(data)
         yield data
         yield data[: places[1]]  # The first scan only: the averages of the blocks.
@@ -252,5 +195,4 @@ def progressive_files():
 
 def cases():
     yield "emfplus-images-jpeg-profiles", sheet_of(profile_files())
-    yield "emfplus-images-jpeg-cmyk", sheet_of(cmyk_files())
     yield "emfplus-images-jpeg-progressive", sheet_of(progressive_files())
