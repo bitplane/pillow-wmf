@@ -250,10 +250,11 @@ def load_links(results, output):
     gdi = ctypes.WinDLL("gdi32", use_last_error=True)
     link = bind(gdi, "EudcLoadLinkW", wintypes.BOOL, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int, ctypes.c_int)
     paths = {path.name: path for path in FONTS.iterdir() if path.suffix in (".ttf", ".fon")}
+    paths |= {path.name: path for path in (FONTS / "broken").iterdir()}
     for name, data in link_modules().items():
         paths[name] = output / name
         paths[name].write_bytes(data)
-    for name in ("link-raster.fon", "link-base.fon", "layout.ttf", "cp932.ttf", "encoding.ttf"):
+    for name in ("link-raster.fon", "link-base.fon", "layout.ttf", "cp932.ttf", "encoding.ttf", "astral.ttf"):
         add_font(paths[name], 0)
     system_fonts = Path(os.environ["SYSTEMROOT"]) / "Fonts"
     for base, linked, face in LINKS:

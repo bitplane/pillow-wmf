@@ -770,8 +770,8 @@ class FontFace:
         if not advanced and self.ignores_width(request, scale):
             request = replace(request, width=0)
         if request.width and self.average_width <= 0:
-            # Windows draws no text with such a face; see ``FontFace``.
-            raise UnsupportedOperation("A face without an average width scaled to a width")
+            # Windows draws no glyph of such a face, selected or linked; see ``FontFace``.
+            raise ValueError("Windows realizes no face without an average width")
         width = (
             abs(request.width) * sx * Fraction(self.units_per_em, self.average_width) * device_scale
             if request.width

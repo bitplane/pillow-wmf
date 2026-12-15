@@ -330,6 +330,8 @@ class FontCollection:
             if fallback is None:
                 # As where the registry links a font that is not installed.
                 self._report(request, face, "linked font unavailable", requested=family)
+            elif _averageless(fallback):
+                continue  # GDI draws no glyph of such a link; see ``layout_font``.
             elif getattr(fallback, "vector", True):
                 faces.append(fallback)
         return faces
@@ -372,8 +374,28 @@ class FontCollection:
         return links, FontRun(sized)
 
     def layout_font(self, request, face, scale, *, characters=None, advanced=False, aspect=1, compatible=False):
-        """Prepare a run; controlled fonts never depend on host discovery."""
+        """Prepare a run; controlled fonts never depend on host discovery.
+
+        A linked outline face without a positive average width draws none of
+        its glyphs. Native GDI draws the characters that only it has in a
+        system face instead, which no controlled face stands in for: they draw
+        glyph 0 of the face, and that is reported.
+        """
+        if characters:
+            self._report_averageless_links(request, face, characters)
         return self.realize(request, face, scale, advanced=advanced, aspect=aspect, compatible=compatible)
+
+    def _report_averageless_links(self, request, face, characters):
+        missing = {ord(c) for c in characters if not getattr(face, "cmap", {}).get(ord(c))}
+        if not missing or isinstance(face, BitmapFontFace):
+            return
+        for family in self.fallbacks.get(face.family.casefold(), ()):
+            link = self._select_face((family.casefold(), request.weight or 400, bool(request.italic)))
+            if link is None or not _averageless(link):
+                continue
+            if any(link.cmap.get(codepoint) for codepoint in missing):
+                self._report(request, face, "linked font without an average width; Windows draws a system face")
+            missing -= {codepoint for codepoint in missing if link.cmap.get(codepoint)}
 
     def resolve(self, request, *, outline=False):
         """The face drawing ``request``; ``outline`` when the transform rules out a raster face.
@@ -673,6 +695,11 @@ class FontCollection:
         if self.symbolic(face):
             return decode_codepage(data, UTF8_CODEPAGE if self._charset(request) == 254 else SYMBOL_CODEPAGE).text
         return self.decode_run(request, face, data).text
+
+
+def _averageless(face):
+    """Whether a face is an outline face without a positive average width, with which GDI draws no glyph."""
+    return isinstance(face, FontFace) and face.average_width <= 0
 
 
 def _shapes(face):
