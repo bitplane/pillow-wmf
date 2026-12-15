@@ -3397,6 +3397,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             height = abs(request.height) / font.pixel_height
             width = abs(request.width) / max(1, font.average_width) or height
             return max(abs(m11) * width, abs(m12) * width, abs(m21) * height, abs(m22) * height) < 2**15
+        if not face.draws_text:
+            return False
         if request.height > 0:
             height = request.height / (face.ascent + face.descent)
         elif request.height < 0:
@@ -3609,6 +3611,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 indices.append(index)
         else:
             indices = list(glyph_indices)
+        for index in indices:
+            face.check_outline(index if 0 <= index < len(face.design_advances) else 0)
         # The device baseline is the realized font's x axis; a logical unit
         # along it spans 1 / |W^-1 d| device units for its unit vector d.
         column_x, column_y = (advance_matrix or matrix)[0], (advance_matrix or matrix)[2]

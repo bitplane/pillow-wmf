@@ -1,5 +1,5 @@
-"""TrueType faces with tables that leave no outline, em, cell or average width, that FreeType does not scale
-or hint, or with a damaged glyph, and EMF sheets drawn with them.
+"""TrueType faces with tables that leave no outline, em, cell or average width, or bounds of 0, that FreeType does
+not scale or hint, or with a damaged glyph, and EMF sheets drawn with them.
 
 ``python scripts/broken_fonts.py`` writes the faces to ``test/fonts/broken``,
 where the font globs of the tests do not reach them. The reference workflow

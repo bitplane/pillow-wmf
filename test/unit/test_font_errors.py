@@ -22,6 +22,7 @@ from pillow_wmf import (
     play,
     render,
 )
+from pillow_wmf.objects import FontRequest, GlyphIndices, UnicodeText
 
 LAYOUT = Path(__file__).resolve().parents[1] / "fonts/layout.ttf"
 BROKEN = Path(__file__).resolve().parents[1] / "fonts/broken"
@@ -170,6 +171,64 @@ def test_text_with_a_glyph_whose_outline_cannot_be_read_draws_nothing(quality, e
     blank = [(64 * 64, (255, 255, 255))]
     assert _text(face, b"ABA", quality=quality, escapement=escapement).getcolors() == blank
     assert _text(face, b"AA", quality=quality, escapement=escapement).getcolors() != blank
+
+
+@pytest.mark.parametrize("name", ["zero-box.ttf", "zero-box-span.ttf", "zeroed.ttf", "zero-average-empty.ttf"])
+@pytest.mark.parametrize("quality", [3, 4, 5])
+@pytest.mark.parametrize("escapement", [0, 450, 900])
+def test_faces_whose_box_has_no_width_draw_no_text(name, quality, escapement):
+    """Not even the opaque cell of text without an outline, as Windows' sheets show."""
+    face = FontFace.from_path(BROKEN / name)
+    assert not face.draws_text
+    blank = [(64 * 64, (255, 255, 255))]
+    assert _text(face, b"AB", quality=quality, escapement=escapement).getcolors() == blank
+    assert _text(face, b"  ", quality=quality, escapement=escapement).getcolors() == blank
+
+
+@pytest.mark.parametrize("name", ["zero-box-height.ttf", "zero-advance-max.ttf", "zero-extents.ttf"])
+def test_faces_draw_text_whatever_their_box_height_and_hhea_extents(name):
+    broken, intact = FontFace.from_path(BROKEN / name), FontFace.from_path(BROKEN / "intact.ttf")
+    assert broken.draws_text
+    for escapement in (0, 450, 900):
+        assert not ImageChops.difference(
+            _text(broken, b"ABBA", escapement=escapement), _text(intact, b"ABBA", escapement=escapement)
+        ).getbbox()
+
+
+@pytest.mark.parametrize("name", ["zero-points.ttf", "zero-max-points.ttf", "zero-max-contours.ttf"])
+@pytest.mark.parametrize("quality", [3, 4, 5])
+@pytest.mark.parametrize("escapement", [0, 450, 900])
+def test_text_with_a_glyph_past_maxp_draws_nothing(name, quality, escapement):
+    """Text with an outline draws nothing, not even its opaque cell; text of spaces draws its cell."""
+    face = FontFace.from_path(BROKEN / name)
+    assert face.draws_text
+    assert face.overflowing == {0, 2, 3}  # .notdef, A and B; not the space.
+    blank = [(64 * 64, (255, 255, 255))]
+    assert _text(face, b"AB", quality=quality, escapement=escapement).getcolors() == blank
+    assert _text(face, b"  ", quality=quality, escapement=escapement).getcolors() != blank
+
+
+@pytest.mark.parametrize("glyphs", [False, True])
+def test_text_with_a_glyph_past_maxp_draws_nothing_under_a_turned_world(glyphs):
+    face = FontFace.from_path(BROKEN / "zero-points.ttf")
+    images = []
+    for text in ("AB", "  "):
+        dc = RasterContext(64, 64, fonts=FontCollection([face]))
+        dc.set_graphics_mode(2)
+        dc.set_world_transform(0.8, 0.6, -0.6, 0.8, 16, 8)
+        dc.set_background_mode(2)
+        dc.set_background_color(0xC0C0C0)
+        dc.select_object(dc.create_font(FontRequest(height=-24, quality=3, face_name=face.family)))
+        dc.ext_text_out(0, 0, GlyphIndices([face.cmap[ord(c)] for c in text]) if glyphs else UnicodeText(text))
+        images.append(dc.image.getcolors())
+    assert images[0] == [(64 * 64, (255, 255, 255))]
+    assert images[1] != images[0]
+
+
+def test_zero_average_width_is_half_the_box_width_rounded_down():
+    """The box spans 21 units; Windows' sheet at a requested width shows 10, not 11."""
+    assert FontFace.from_path(BROKEN / "zero-average-odd.ttf").average_width == 10
+    assert FontFace.from_path(BROKEN / "zero-average.ttf").average_width == 250
 
 
 def test_freetype_error_retains_cause(face, monkeypatch):

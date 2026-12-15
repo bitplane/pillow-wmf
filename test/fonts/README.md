@@ -12,8 +12,9 @@ its file name. The Windows reference workflow installs every font here before
 it draws.
 
 `broken/` holds faces whose tables leave no outlines, em, cell or average
-width, faces with bitmap strikes beside empty outlines, a failing font
-program or a damaged glyph, and an intact face to compare them with. The test
+width, faces with head, hhea or maxp bounds of 0, faces with bitmap strikes
+beside empty outlines, a failing font program or a damaged glyph, and an
+intact face to compare them with. The test
 font lists leave them out. The reference workflow installs
 them too, goes on where Windows loads no font from one, and prints how many
 it loaded from each.

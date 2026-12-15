@@ -279,6 +279,8 @@ class RasterFont:
     outlines: object = None
     # The transformed font whose outlines text adds to a path.
     path_outlines: object = None
+    # Glyphs with more points or contours than maxp allows; see ``FontFace``.
+    overflowing: frozenset = frozenset()
     _glyphs: dict[int, Glyph] = field(default_factory=GlyphCache)
     # One FreeType face has one glyph slot: glyph realization is serialized.
     # Copies made with dataclasses.replace share the face, cache and lock.
@@ -312,6 +314,8 @@ class RasterFont:
     def _glyph_index(self, index, max_pixels):
         if not 0 <= index < self.font.num_glyphs:
             index = 0
+        if index in self.overflowing:
+            raise UnrealizedFont(f"Glyph {index} has more points or contours than maxp allows")
         glyph = self._glyphs.lookup(index)
         if glyph is None and self.outlines is not None:
             glyph = replace(self._outline(index), path_source=self.path_outlines)
@@ -703,10 +707,14 @@ class FontFace:
     Windows cell (OS/2 usWinAscent and usWinDescent both zero, whatever the
     hhea table says); such data raises ``FormatError``, and the face is
     missing as it is on Windows. Where OS/2 xAvgCharWidth is 0, Windows takes
-    half the width of head's font-wide box as the average width; where it is
-    negative, Windows ignores a requested width. A face whose empty box
-    leaves the average width 0 ignores it too, though Windows draws no text
-    at all with an empty box, which is not modelled.
+    half the width of head's font-wide box, rounded down, as the average
+    width; where it is not positive, Windows ignores a requested width.
+
+    Windows draws no text at all, not even its opaque cell, with a TrueType
+    face whose font-wide box has no width (head xMax not past xMin; its
+    height does not matter); see ``draws_text``. Text with a glyph that has
+    more points or contours than maxp allows draws nothing; text without
+    one draws.
     """
 
     def __init__(self, data: bytes, *, index=0):
@@ -737,9 +745,14 @@ class FontFace:
             first = font["OS/2"].usFirstCharIndex
             self.break_character = first + 2 if first <= 1 else 32
             self.design_advances = {i: advance for i, (advance, _) in font["hmtx"].metrics.items()}
+            # Glyphs with more points or contours than maxp allows; text with one draws nothing.
+            self.overflowing = frozenset()
             if outlines == "glyf":
                 boxes = TrueTypeBoxes(font)
                 self.hinted = "fpgm" in font or boxes.instructed()
+                maxp = font["maxp"]
+                if maxp.tableVersion >= 0x10000:
+                    self.overflowing = boxes.exceeding(maxp.maxPoints, maxp.maxContours)
             else:
                 boxes = OutlineBoxes(self.data, index)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
@@ -775,6 +788,16 @@ class FontFace:
                         break
         self._sizes = {}
         self._lock = Lock()
+
+    @property
+    def draws_text(self):
+        """Whether Windows draws any text with the face; see ``FontFace``."""
+        return not self.truetype or self.bounds[2] > self.bounds[0]
+
+    def check_outline(self, index):
+        """Raise ``UnrealizedFont`` for a glyph with more points or contours than maxp allows; see ``FontFace``."""
+        if index in self.overflowing:
+            raise UnrealizedFont(f"Glyph {index} has more points or contours than maxp allows")
 
     def __getstate__(self):
         # Realized sizes hold FreeType handles; they are rebuilt on demand.
@@ -1191,6 +1214,7 @@ class FontFace:
                     ),
                     blank=blank,
                     outlines=outlines,
+                    overflowing=self.overflowing,
                     path_outlines=self._path_outlines(
                         size, width, escapement, synthetic_bold, synthetic_italic, blank, outlines
                     ),
