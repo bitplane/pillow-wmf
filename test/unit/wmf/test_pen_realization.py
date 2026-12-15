@@ -204,3 +204,13 @@ def test_adjacent_noncollapsed_pen_retains_native_shoulders(window_x, half):
     # The same run measures the adjacent cubic contours, including reflection.
     pen = realize_pen(8, Fraction(128, window_x), Fraction(128, 1920))
     assert widen_segment(StrokeSegment.line((0, 0), (0, 0)), pen) == [*half, *((-x, -y) for x, y in half)]
+
+
+def test_geometric_pens_are_never_hairlines():
+    """Seen in a GetDC part of GDI+: 3 units at 0.42 across and 0.75 down are 1.25 by 2.25 pixels, not one."""
+    across, down = Fraction(0.4247491657733917), Fraction(0.7514792680740356)
+    assert realize_pen(3, across, down).cosmetic
+    pen = realize_pen(3, across, down, hairline=False)
+    assert not pen.cosmetic and max(x for x, _ in pen.vertices) == 10 and max(y for _, y in pen.vertices) == 18
+    # Otherwise it is realized as a CreatePen pen.
+    assert realize_pen(3, 2, 2, hairline=False) == realize_pen(3, 2, 2)

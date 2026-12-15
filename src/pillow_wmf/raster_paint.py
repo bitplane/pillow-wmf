@@ -681,7 +681,8 @@ class RasterPainter:
         if mapping.rotated:
             pen = realize_transformed_pen(self.state.pen.width, mapping, geometric=self.state.pen.geometric)
         else:
-            pen = realize_pen(self.state.pen.width, *mapping.linear_scale)
+            # A geometric pen is never a hairline, however thin it is across.
+            pen = realize_pen(self.state.pen.width, *mapping.linear_scale, hairline=not self.state.pen.geometric)
         # Geometric pens are widened even below the cosmetic hairline width.
         return replace(pen, cosmetic=False) if self.state.pen.geometric else pen
 

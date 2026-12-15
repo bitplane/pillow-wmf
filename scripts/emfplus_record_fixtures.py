@@ -3,18 +3,28 @@
 Each colour stands for one question, so that a picture answers all of them.
 """
 
-from math import cos, sin
+from math import cos, pi, sin
 
 from emfplus_fixtures import COLORREF_BLUE, picture
-from emfplus_shape_fixtures import BLACK, BLUE, GREEN, HALF_BLUE, HALF_RED, RED, Sheet, star
+from emfplus_image_fixtures import argb
+from emfplus_shape_fixtures import BEZIER, BLACK, BLUE, CLOSE, GREEN, HALF_BLUE, HALF_RED, LINE, RED, START, Sheet, star
 
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emfplus import Points
-from pillow_wmf.emfplus.brushes import HatchBrush
-from pillow_wmf.emfplus.constants import CombineMode, HatchStyle, PixelOffsetMode, RecordType, SmoothingMode
-from pillow_wmf.emfplus.drawing import FillPolygon, FillRects
-from pillow_wmf.emfplus.encodings import ClipRects
+from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
+from pillow_wmf.emfplus.constants import (
+    CombineMode,
+    HatchStyle,
+    PixelOffsetMode,
+    RecordType,
+    SmoothingMode,
+    UnitType,
+)
+from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillPolygon, FillRects
+from pillow_wmf.emfplus.encodings import ClipRects, PathTypes, PointEncoding, pack_delta
 from pillow_wmf.emfplus.fixed import (
+    DrawPath,
+    FillPath,
     MultiFormatEnd,
     MultiFormatSection,
     ResetClip,
@@ -26,8 +36,10 @@ from pillow_wmf.emfplus.fixed import (
     SetRenderingOrigin,
     TranslateWorldTransform,
 )
+from pillow_wmf.emfplus.paths import Path
+from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.records import UnknownRecord
-from pillow_wmf.emfplus.system import Comment, MultiFormatStart, SetTSClip, SetTSGraphics
+from pillow_wmf.emfplus.system import Comment, MultiFormatStart, Object, SetTSClip, SetTSGraphics
 
 
 def fill(sheet, color, *rects):
@@ -155,6 +167,146 @@ SHEETS = {
     "terminal-graphics": (terminal_graphics, (3, 2)),
     "terminal-origins": (terminal_origins, (4, 2)),
 }
+
+
+NO_ATTRIBUTES = 0xFFFFFFFF
+ORANGE, PURPLE, TEAL, OLIVE = 0xFFFF8000, 0xFF8000C0, 0xFF008080, 0xFF808000
+
+
+def parts(object_id, value, sizes, *, total=None, last_continued=True, surplus=b""):
+    """The parts of an object of these sizes, each with the size of the whole, or ``total`` instead."""
+    data, records, start = value.to_bytes(), [], 0
+    kind = int(value.object_type)
+    for number, size in enumerate(sizes):
+        piece = data[start : start + size] + (surplus if number == len(sizes) - 1 else b"")
+        continued = last_continued or number < len(sizes) - 1
+        size_field = (len(data) if total is None else total) if continued else None
+        records.append(Object(piece, size_field, object_id=object_id, object_type=kind, continued=continued))
+        start += size
+    return records
+
+
+def split_objects(sheet):
+    """Solid brushes split into parts, each in a cell of its own: a lost brush leaves its cell empty."""
+    cells = iter([(4 + 32 * column, 4 + 32 * row) for row in range(4) for column in range(4)])
+
+    def fill(object_id):
+        x, y = next(cells)
+        sheet.add(FillRects(object_id, ((x, y, 24, 24),)))
+
+    def brush(color):
+        return SolidBrush(color)
+
+    # Two parts, with the flag on the last one or not, and bytes beyond the size.
+    sheet.add(*parts(1, brush(RED), (5, 7)))
+    fill(1)
+    sheet.add(*parts(2, brush(GREEN), (5, 7), last_continued=False))
+    fill(2)
+    sheet.add(*parts(3, brush(BLUE), (8, 4), surplus=bytes((0x80, 0, 0xFF, 0xFF))))
+    fill(3)
+    sheet.add(*parts(4, brush(ORANGE), (4, 4, 4)))
+    fill(4)
+    # Other records between the parts play as usual. The object takes its place with its last part.
+    sheet.define(5, brush(PURPLE))
+    first, second = parts(5, brush(TEAL), (6, 6))
+    sheet.add(first)
+    fill(5)
+    sheet.add(second)
+    fill(5)
+
+    def clear():
+        """A whole object of a slot that nothing uses, which loses a part that waits for the rest."""
+        sheet.define(40, brush(BLACK))
+
+    # A part of another object, and a whole one, lose themselves and the parts before them.
+    sheet.add(parts(6, brush(RED), (6, 6))[0], parts(7, brush(GREEN), (6, 6))[0], parts(6, brush(RED), (6, 6))[1])
+    clear()
+    fill(6)
+    fill(7)
+    sheet.add(parts(8, brush(BLUE), (6, 6))[0], Object.create(9, brush(OLIVE)), parts(8, brush(BLUE), (6, 6))[1])
+    clear()
+    fill(8)
+    fill(9)
+    # A part as large as the object it declares, with the parts before it.
+    sheet.add(parts(10, brush(ORANGE), (6, 6))[0], *parts(10, brush(ORANGE), (12,), total=12))
+    fill(10)
+    # Only the first part's size counts.
+    first, second = parts(11, brush(PURPLE), (6, 6))
+    sheet.add(first, Object(second.data, 100, object_id=11, object_type=second.object_type, continued=True))
+    fill(11)
+    # A part of the same object and another type.
+    first = parts(12, brush(TEAL), (6, 6))
+    sheet.add(first[0], Object(first[1].data, 12, object_id=12, object_type=2, continued=True))
+    fill(12)
+    # An image larger than one record, as GDI+ splits it.
+    image = argb(110, 100)
+    sheet.define(13, image)
+    x, y = next(cells)
+    sheet.add(DrawImage(NO_ATTRIBUTES, UnitType.PIXEL, (0.0, 0.0, 110.0, 100.0), (x, y, 24.0, 24.0), image=13))
+
+
+def wave(x, y, count, radius=12):
+    return [(x + radius * cos(2 * pi * i / count), y + radius * sin(2 * pi * i / count)) for i in range(count)]
+
+
+def encodings(sheet):
+    """Images placed by 16-bit and relative coordinates, and paths of every encoding of points and types."""
+    image = sheet.define(20, argb(12, 10))
+    source = (0.0, 0.0, 12.0, 10.0)
+    sheet.add(DrawImage(NO_ATTRIBUTES, UnitType.PIXEL, source, (4, 4, 28, 24), compressed=True, image=image))
+    sheet.add(DrawImage(NO_ATTRIBUTES, UnitType.PIXEL, source, (60, 28, -24, -20), compressed=True, image=image))
+    corners = ((68, 4), (92, 10), (62, 26))
+    sheet.add(DrawImagePoints(NO_ATTRIBUTES, UnitType.PIXEL, source, Points.integers(corners), image=image))
+    shifted = [(x + 32, y) for x, y in corners]
+    sheet.add(DrawImagePoints(NO_ATTRIBUTES, UnitType.PIXEL, source, Points.relative(shifted), image=image))
+    pen = sheet.define(21, Pen(1.0, SolidBrush(BLACK), UnitType.WORLD))
+    brushes = (RED, GREEN, BLUE, ORANGE, PURPLE, TEAL, OLIVE, HALF_BLUE)
+    shapes = []
+    # 16-bit and relative points, with steps of one and two bytes, back and forth, and one past 16 bits.
+    triangle = [(4, 40), (28, 40), (16, 60)]
+    shapes.append(Path(Points.integers(triangle), PathTypes.plain((START, LINE, LINE | CLOSE))))
+    shapes.append(
+        Path(
+            Points.relative([(36, 40), (60, 44), (56, 58), (40, 60)]),
+            PathTypes.plain((START, LINE, LINE, LINE | CLOSE)),
+        )
+    )
+    shapes.append(
+        Path(
+            Points.relative([(68, 40), (368, 50), (92, 60), (68, 60)]),
+            PathTypes.plain((START, LINE, LINE, LINE | CLOSE)),
+        )
+    )
+    # Steps that add up beyond 16 bits, which GDI+ keeps in 16 bits.
+    steps = ((100, 112), (16383, 0), (16383, 0), (16383, 4), (16383, 4), (28, 6))
+    wrapped = Points(
+        PointEncoding.RELATIVE, len(steps), b"".join(pack_delta(value) for step in steps for value in step)
+    )
+    shapes.append(Path(wrapped, PathTypes.plain((START, LINE, LINE, LINE, LINE, LINE | CLOSE))))
+    # Run-length types: a run of lines longer than one byte holds, Bezier runs, and single types with flags.
+    ring = wave(16, 84, 70)
+    shapes.append(Path(Points.floats(ring), PathTypes.runs((START, *(LINE,) * 68, LINE | CLOSE))))
+    curve = [(36, 76), (44, 64), (52, 104), (60, 76), (62, 90), (56, 100), (40, 98)]
+    shapes.append(
+        Path(Points.floats(curve), PathTypes.runs((START, BEZIER, BEZIER, BEZIER, BEZIER, BEZIER, BEZIER | CLOSE)))
+    )
+    tokens = bytes((START, 0x40 | 2, LINE | CLOSE, START, 0xC0 | 3, LINE | 0x80))
+    figures = [(68, 72), (92, 72), (92, 84), (68, 84), (70, 88), (80, 110), (90, 80), (94, 104), (72, 104)]
+    shapes.append(Path(Points.floats(figures), PathTypes(9, tokens, True)))
+    # The marker flag, which ends a section of the path, does not change its shape.
+    marked = [(100, 70), (124, 70), (124, 90), (100, 90), (104, 96), (120, 96), (112, 112)]
+    shapes.append(
+        Path(
+            Points.compact(marked),
+            PathTypes.plain((START, LINE, LINE | 0x20, LINE | CLOSE, START, LINE | 0x20, LINE | CLOSE)),
+        )
+    )
+    for index, (path, color) in enumerate(zip(shapes, brushes, strict=True)):
+        slot = sheet.define(22 + index, path)
+        sheet.add(FillPath(color, path=slot, color_brush=True), DrawPath(pen, path=slot))
+
+
+SHEETS = {"split-objects": (split_objects, (4, 4)), "encodings": (encodings, (4, 4)), **SHEETS}
 
 
 def cases():
