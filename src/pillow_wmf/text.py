@@ -1,5 +1,8 @@
 """Explicit font selection, encoding policy and linked glyph runs."""
 
+import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from itertools import groupby
@@ -13,7 +16,6 @@ from .font import FontFace as FontFace
 from .font import Glyph as Glyph
 from .font import RasterFont as RasterFont
 from .font import simulates_bold, weight_cost
-from .gdi import UnsupportedOperation
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
 from .objects import EncodedFaceName, FontRequest
@@ -30,6 +32,8 @@ from .text_layout import layout_text as layout_text
 from .text_layout import paired_background as paired_background
 from .text_math import text_rotation as text_rotation
 from .wingdings import decode_wingdings
+
+logger = logging.getLogger("pillow_wmf")
 
 # The faces Windows' mapper names for a charset; FIXED_SUBSTITUTES' where the
 # hints ask for fixed pitch. Other charsets take default_face's. Undefined
@@ -130,6 +134,8 @@ STOCK_FONTS = {
     16: StockFont(height=15, width=8, weight=400, quality=2, pitch_and_family=0x31, face_name="Fixedsys"),
     17: FontRequest(height=-11, weight=400, face_name="MS Shell Dlg"),
 }
+# The families that bundled faces of their own stand in for.
+BUNDLED_SYMBOLS = ("wingdings", "symbol")
 # A DC starts with the System font.
 DEFAULT_FONT = STOCK_FONTS[13]
 
@@ -141,23 +147,62 @@ OUT_TT_ONLY_PRECIS, OUT_PS_ONLY_PRECIS = 7, 10
 OUTLINE_PRECISIONS = {OUT_TT_ONLY_PRECIS, OUT_PS_ONLY_PRECIS}
 
 
+@dataclass(frozen=True)
+class FontSubstitution:
+    """A face drawn in place of the requested one, or a style or glyphs it lacked."""
+
+    requested: str
+    selected: str
+    reason: str
+
+
+# The substitutions of the picture being drawn, where one is being drawn.
+_drawn_substitutions: ContextVar[list | None] = ContextVar("drawn_substitutions", default=None)
+
+
+@contextmanager
+def substitutions_drawn():
+    """Collect the substitutions that collections report while a picture is drawn, each once."""
+    drawn = []
+    token = _drawn_substitutions.set(drawn)
+    try:
+        yield drawn
+    finally:
+        _drawn_substitutions.reset(token)
+
+
+class _Unavailable(Exception):
+    """The collection has no face that Windows would draw a request with; it would draw ``substitute``."""
+
+    def __init__(self, substitute, reason):
+        super().__init__(substitute, reason)
+        self.substitute, self.reason = substitute, reason
+
+
 class FontCollection:
     """Supplied faces and explicit aliases; never discover faces.
 
     Faces are outline ``FontFace`` objects or Windows raster faces,
     ``BitmapFontFace.from_path`` loading every face of a ``.fon`` module.
 
-    A face that lacks the requested charset gives way to the face Windows
-    substitutes (``default_face``) when it is supplied, as native GDI's
-    mapper does; otherwise such text is refused. No other face stands in for
-    one that is not supplied: ``SystemFontCollection`` substitutes.
+    A face that lacks the requested charset, or a raster face where the
+    precision or the transform asks for outlines, gives way to the face
+    Windows substitutes (``default_face``), as native GDI's mapper does. So
+    does a family the collection lacks; that substitution is reported. Where
+    the collection lacks the substitute too, a bundled face stands in for it
+    and is reported: the Wingdings or Symbol fallback for those faces, and
+    Liberation Sans for the others. A linked family the collection lacks is
+    left out of the links, and reported.
+
+    Each distinct substitution is recorded in ``substitutions`` and logged
+    once, as a warning of the ``pillow_wmf`` logger; ``render`` lists those
+    of a picture in its ``info["wmf_font_substitutions"]``.
 
     A character the selected face lacks draws its glyph 0 (``.notdef``), as
     native GDI does; ``missing_glyph="error"`` refuses such text instead.
 
     Text drawn before any font is selected uses ``default_font``; without
-    one it uses the System stock font, as a native DC does, which needs a
-    face named System.
+    one it uses the System stock font, as a native DC does.
     """
 
     def __init__(
@@ -195,6 +240,8 @@ class FontCollection:
         self._lock = Lock()
         self._wingdings_face = None
         self._symbol_face = None
+        self._text_face = None
+        self.substitutions: list[FontSubstitution] = []
         self.aliases = {name.casefold(): target.casefold() for name, target in (aliases or {}).items()}
         self.fallbacks = {name.casefold(): tuple(targets) for name, targets in (fallbacks or {}).items()}
         self._faces = {}
@@ -203,11 +250,8 @@ class FontCollection:
             if key in self._faces:
                 raise ValueError(f"Ambiguous font face: {face.family}")
             self._faces[key] = face
-        if default_font is not None:
-            try:
-                self.resolve(default_font)
-            except UnsupportedOperation as error:
-                raise ValueError(f"Invalid default font: {error}") from error
+        if default_font is not None and self.supplied_face(default_font) is None:
+            raise ValueError(f"Invalid default font: {self.face_name(default_font)!r} is not supplied")
 
     def realize(self, request, face, scale, *, advanced=False, aspect=1, compatible=False):
         """Realize ``face``; ``compatible`` keeps a vector face's GM_COMPATIBLE aspect under a world transform."""
@@ -284,8 +328,9 @@ class FontCollection:
         for family in self.fallbacks.get(face.family.casefold(), ()):
             fallback = self._select_face((family.casefold(), request.weight or 400, bool(request.italic)))
             if fallback is None:
-                raise UnsupportedOperation(f"Fallback font unavailable: {family!r}")
-            if getattr(fallback, "vector", True):
+                # As where the registry links a font that is not installed.
+                self._report(request, face, "linked font unavailable", requested=family)
+            elif getattr(fallback, "vector", True):
                 faces.append(fallback)
         return faces
 
@@ -331,18 +376,59 @@ class FontCollection:
         return self.realize(request, face, scale, advanced=advanced, aspect=aspect, compatible=compatible)
 
     def resolve(self, request, *, outline=False):
-        """The face drawing ``request``; ``outline`` when the transform rules out a raster face."""
-        request = self.default_font if request is None else request
-        if request is None:
-            raise UnsupportedOperation("Default font resolution")
+        """The face drawing ``request``; ``outline`` when the transform rules out a raster face.
+
+        Where the collection lacks the face Windows would draw with, a
+        bundled face stands in for it, and the substitution is reported.
+        """
+        request = self._request(request)
+        try:
+            return self._supplied(request, outline)
+        except _Unavailable as missing:
+            face = self._stand_in(missing.substitute, request)
+            self._report(request, face, missing.reason)
+            return face
+
+    def supplied_face(self, request, *, outline=False):
+        """The face ``resolve`` draws ``request`` with, where the collection has the requested family.
+
+        None where it lacks the family, or the face Windows would substitute for it, and another stands in.
+        """
+        try:
+            return self._supplied(self._request(request), outline, families=False)
+        except _Unavailable:
+            return None
+
+    def _request(self, request):
+        """The request, or the default for text drawn before any font is selected."""
+        if request is not None:
+            return request
+        return self.default_font if self.default_font is not None else DEFAULT_FONT
+
+    def _supplied(self, request, outline, *, families=True, missing=False):
+        """The supplied face Windows' mapper draws ``request`` with.
+
+        A missing family gives way to the one Windows substitutes, unless
+        ``families`` is false or the family is that substitute (``missing``).
+        Raises ``_Unavailable`` with the face Windows would draw where the
+        collection has none to draw with.
+        """
         family = self.face_name(request).casefold()
         family = self.aliases.get(family, family)
         key = family, request.weight or 400, bool(request.italic)
         face = self._select_face(key)
         if face is None and (key[1:] == (400, False) or self.synthesize_styles and key[1] in (400, 700)):
             face = self._bundled_face(family)
+        if face is None and family in BUNDLED_SYMBOLS:
+            raise _Unavailable(family, "bundled font")
         if face is None:
-            raise UnsupportedOperation(f"Font face unavailable: {family!r}, weight={key[1]}, italic={key[2]}")
+            # The mapper turns to the default its charset and hints name.
+            substitute = self._substitute(request)
+            if not families or missing or self.aliases.get(substitute.casefold(), substitute.casefold()) == family:
+                raise _Unavailable(substitute, "bundled font")
+            face = self._supplied(replace(request, face_name=substitute), outline, missing=True)
+            self._report(request, face, "family")
+            return face
         if isinstance(face, BitmapFontFace) and (outline or request.out_precision in OUTLINE_PRECISIONS):
             # Outline-only precisions refuse raster and vector faces, transforms raster ones.
             substitute = self._outline_substitute(request, outline)
@@ -350,9 +436,7 @@ class FontCollection:
             if face is None:
                 face = self._bundled_face(substitute.casefold())
             if face is None:
-                raise UnsupportedOperation(
-                    f"Font face unavailable: {family!r} is a raster face; Windows substitutes {substitute!r}"
-                )
+                raise _Unavailable(substitute, f"raster face; Windows substitutes {substitute!r}")
         if self._keeps(request, face):
             return face
         substitute = self._substitute(request)
@@ -360,11 +444,41 @@ class FontCollection:
         if replacement is None:
             replacement = self._bundled_face(substitute.casefold())
         if replacement is None:
-            raise UnsupportedOperation(
-                f"Font face unavailable: {family!r} lacks charset {self._charset(request)}; "
-                f"Windows substitutes {substitute!r}"
-            )
+            raise _Unavailable(substitute, f"charset {self._charset(request)}; Windows substitutes {substitute!r}")
         return replacement
+
+    def _stand_in(self, family, request=None):
+        """The bundled face standing in for a family Windows would draw with: a symbol fallback, or Liberation Sans."""
+        family = family.casefold()
+        if family == "webdings":
+            # Only Webdings has no bundled stand-in; the Roman Symbol suits a Roman hint.
+            roman = request is not None and request.pitch_and_family & 0x70 == 0x10
+            family = "symbol" if roman else "wingdings"
+        with self._lock:
+            if family == "wingdings":
+                if self._wingdings_face is None:
+                    self._wingdings_face = FontFace.bundled_wingdings()
+                return self._wingdings_face
+            if family == "symbol":
+                if self._symbol_face is None:
+                    self._symbol_face = FontFace.bundled_symbol()
+                return self._symbol_face
+            if self._text_face is None:
+                self._text_face = FontFace.bundled_sans()
+            return self._text_face
+
+    def _report(self, request, face, reason, *, requested=None):
+        """Record and log a substitution once, and list it with those of the picture being drawn."""
+        record = FontSubstitution(self.face_name(request) if requested is None else requested, face.family, reason)
+        with self._lock:
+            new = record not in self.substitutions
+            if new:
+                self.substitutions.append(record)
+        if new:
+            logger.warning("Font substitution: %r drawn with %r (%s)", record.requested, record.selected, record.reason)
+        drawn = _drawn_substitutions.get()
+        if drawn is not None and record not in drawn:
+            drawn.append(record)
 
     def report_missing(self, request, face):
         """A face lacks characters that are drawn with its glyph 0. That is no substitution in supplied fonts."""
@@ -398,15 +512,8 @@ class FontCollection:
 
     def _bundled_face(self, family):
         """The packaged stand-in for a Windows symbol family, where the collection enables it."""
-        with self._lock:
-            if family == "wingdings" and self.wingdings_fallback:
-                if self._wingdings_face is None:
-                    self._wingdings_face = FontFace.bundled_wingdings()
-                return self._wingdings_face
-            if family == "symbol" and self.symbol_fallback:
-                if self._symbol_face is None:
-                    self._symbol_face = FontFace.bundled_symbol()
-                return self._symbol_face
+        if family == "wingdings" and self.wingdings_fallback or family == "symbol" and self.symbol_fallback:
+            return self._stand_in(family)
         return None
 
     def symbolic(self, face):
@@ -483,11 +590,7 @@ class FontCollection:
             else:
                 covered = self._covers(face, charset)
             return charset if covered else self._first_charset(face)
-        substitute = self._substitute(request).casefold()
-        if face is not self._bundled_face(substitute) and face.family.casefold() != (
-            self.aliases.get(substitute, substitute)
-        ):
-            raise UnsupportedOperation("Font does not advertise the requested charset; explicit selection is required")
+        # The face Windows substitutes, or one standing in for it.
         if charset == 2 or self.symbolic(face) or self._undefined(charset):
             return self._first_charset(face)
         return charset

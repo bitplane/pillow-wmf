@@ -11,6 +11,11 @@ and compare it byte for byte. To find a font's generator, search `scripts/` for
 its file name. The Windows reference workflow installs every font here before
 it draws.
 
+`broken/` holds faces whose tables leave no outlines, em, cell or average
+width. The test font lists leave them out. The reference workflow installs
+them too, goes on where Windows loads no font from one, and prints how many
+it loaded from each.
+
 A new font must also be added to the font lists in
 `scripts/probe-windows-emfplus-text.py`, `test/unit/test_emfplus_fonts.py` and
 `test/unit/test_reference_tools.py`.

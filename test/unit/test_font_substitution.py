@@ -1,4 +1,4 @@
-"""Missing fonts are substituted, recorded and logged once; a strict collection still refuses them."""
+"""Missing fonts are substituted, recorded and logged once, by host and supplied collections alike."""
 
 import hashlib
 import logging
@@ -10,7 +10,7 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
-from pillow_wmf import Font, FontCollection, FontFace, Recorder, SystemFontCollection, UnsupportedOperation, render
+from pillow_wmf import Font, FontCollection, FontFace, Recorder, SystemFontCollection, render
 from pillow_wmf.text import STOCK_FONTS, default_face
 
 SIZE = (160, 48)
@@ -82,8 +82,10 @@ def test_every_request_draws_on_a_host_without_fonts(host_without_fonts, fonts):
         opened.load(size=SIZE)
         assert opened.tobytes() == image.tobytes()
         assert opened.info["wmf_font_substitutions"] == image.info["wmf_font_substitutions"]
-    with pytest.raises(UnsupportedOperation):
-        render(data, SIZE, fonts=FontCollection())
+    # A collection of supplied fonts, here none, ends on the bundled faces too.
+    supplied = render(data, SIZE, fonts=FontCollection())
+    assert supplied.info["wmf_font_substitutions"]
+    assert len(set(supplied.get_flattened_data())) > 1
 
 
 def test_stock_fonts_draw_on_a_host_without_fonts(host_without_fonts):
@@ -180,9 +182,10 @@ def test_comparison_never_counts_a_substituted_font_as_exact(tmp_path, load_scri
     assert "not exact evidence: 'No Such Font' drawn with 'Liberation Sans'" in capsys.readouterr().out
     assert script["comparison_status"](0) == "exact"
     assert script["comparison_status"](3) == "different"
-    # Without supplied fonts the host's are not consulted.
-    with pytest.raises(UnsupportedOperation):
-        script["compare_reference"](source, reference)
+    # Without supplied fonts the host's are not consulted: the bundled face stands in, and does not count as exact.
+    result = script["compare_reference"](source, reference)
+    assert [(s.requested, s.selected) for s in result.substitutions] == [("No Such Font", "Liberation Sans")]
+    assert script["comparison_status"](result.differing_pixels, result.substitutions) == "substituted"
 
 
 # Windows' selections for a missing family.

@@ -6,13 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace, SystemFontCollection
+from pillow_wmf import FontCollection, FontFace, FontSubstitution, SystemFontCollection
 from pillow_wmf.arabic_text import FALLBACK_FACE
 from pillow_wmf.bitmap_font import BitmapFontFace
-from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
-from pillow_wmf.system_fonts import FontSubstitution
 
 ROOT = Path(__file__).resolve().parents[1]
 FONTS = FontCollection(FontFace.from_path(path) for path in sorted((ROOT / "fonts").glob("*.ttf")))
@@ -63,10 +61,11 @@ def test_native_runs(text, extent, spaced, inks):
         assert sum(context().measure_text({"x": 0, "y": 0, "text": UnicodeText(text)})[1]) == extent
 
 
-def test_unspaced_fallbacks_need_their_face():
-    dc = context(face="Pillow WMF Test")
-    with pytest.raises(UnsupportedOperation, match="microsoft sans serif"):
-        dc.ext_text_out(40, 70, UnicodeText("A" + BEH))
+def test_unspaced_fallbacks_without_their_face_take_a_bundled_one():
+    fonts = FontCollection(FontFace.from_path(path) for path in sorted((ROOT / "fonts").glob("*.ttf")))
+    dc = context(face="Pillow WMF Test", fonts=fonts)
+    dc.ext_text_out(40, 70, UnicodeText("A" + BEH))
+    assert fonts.substitutions == [FontSubstitution(FALLBACK_FACE, "Liberation Sans", "bundled font")]
 
 
 @pytest.mark.parametrize(
@@ -118,11 +117,13 @@ def test_installed_fonts_report_the_arabic_fallback_they_draw_instead(paths, sel
 
 def test_digits_need_the_whole_set():
     """The marks face has all ten Arabic-Indic digits; the plain one lacks most and falls back for any of them."""
-    whole, partial = (context(face=face, fonts=FONTS) for face in (MARKS_FACE, FACE))
+    fonts = FontCollection(FontFace.from_path(path) for path in sorted((ROOT / "fonts").glob("*.ttf")))
+    whole, partial = (context(face=face, fonts=fonts) for face in (MARKS_FACE, FACE))
     whole.ext_text_out(40, 70, UnicodeText("١" + BEH))
     assert ink(whole)
-    with pytest.raises(UnsupportedOperation):
-        partial.ext_text_out(40, 70, UnicodeText("١" + BEH))
+    assert not fonts.substitutions
+    partial.ext_text_out(40, 70, UnicodeText("١" + BEH))
+    assert [s.requested for s in fonts.substitutions] == [FALLBACK_FACE]
 
 
 def test_extents_share_a_cluster_among_its_characters():

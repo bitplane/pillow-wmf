@@ -276,21 +276,6 @@ def test_fonts_without_opentype_layout_draw_letters_as_they_are():
 # What is missing
 
 
-@pytest.mark.parametrize(
-    ("text", "format", "reason"),
-    [
-        (
-            "A",
-            {"family": "Pillow WMF Missing"},
-            "Font face unavailable: 'pillow wmf missing', weight=400, italic=False",
-        ),
-    ],
-)
-def test_omissions(fonts, text, format, reason):
-    image, reasons = playing(fonts, text, (10, 10, 50, 50), **format)
-    assert ink(image) is None and reasons == [reason]
-
-
 def upright_marks(text, family, hint=UNFITTED):
     fonts = FontCollection(
         [FontFace.from_path(FONTS / name) for name in ("upright-positions.ttf", "upright-anchors.ttf")]

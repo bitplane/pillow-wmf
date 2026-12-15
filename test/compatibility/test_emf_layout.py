@@ -6,7 +6,7 @@ import pytest
 from reference_cases import comparisons, discover_pairs, playback_of, uses_gdiplus
 from reference_compare import compare_reference
 
-from pillow_wmf import FontCollection, FontFace, UnsupportedOperation
+from pillow_wmf import FontCollection, FontFace, FormatError
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Metafile
 from pillow_wmf.emfplus.validation import file_header
@@ -73,7 +73,7 @@ def fonts():
         faces += BitmapFontFace.from_path(path)
     for path in sorted((ROOT / "test/fonts/broken").glob("*.ttf")):
         # Fonts with broken tables, installed where Windows loads them.
-        with contextlib.suppress(UnsupportedOperation):
+        with contextlib.suppress(FormatError):
             faces.append(FontFace.from_path(path))
     # Linked as the reference workflow links them in Windows' registry.
     links = runpy.run_path(str(ROOT / "scripts" / "kerning_font.py"))["LINKS"]
@@ -85,6 +85,8 @@ def fonts():
 def test_windows_pixels(source_path: Path, png_path: Path, playback: str, fonts) -> None:
     assert png_path.is_file(), f"Missing Windows reference: {png_path.name}"
     result = compare_reference(source_path, png_path, fonts=fonts, playback=playback)
+    # Text in a face standing in for one Windows drew with is never exact evidence.
+    assert not result.substitutions, f"{source_path.name}: {result.substitutions}"
     assert result.differing_pixels == 0, (
         f"{source_path.name}: {result.differing_pixels} pixels differ from Windows; "
         f"first (x, y, actual, Windows): {result.first}"

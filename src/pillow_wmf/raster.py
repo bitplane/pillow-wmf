@@ -72,7 +72,7 @@ from .ellipse import (
     round_rect_figure,
 )
 from .execution import CREATED_KINDS, ExecutionContext
-from .font import default_em_height, driver_matrix, simulates_bold
+from .font import FontFace, default_em_height, driver_matrix, simulates_bold
 from .font_scaler import fix
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from .gdi_math import angle_arc
@@ -3269,7 +3269,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         return all(map(math.isfinite, scales)) and face.ignores_width(request, scales)
 
     def _font_realizes(self, request, face) -> bool:
-        """Whether GDI can realize the font through the current transform; see ``realizes``.
+        """Whether GDI can realize the font, here and through the current transform; see ``realizes``.
 
         A raster font only needs a transform that is finite, and a vector
         font one that its design grid can scale by in 16.16.
@@ -3280,6 +3280,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         if isinstance(request, StockFont):
             return True
         m11, m12, m21, m22 = scales[:4]
+        if isinstance(face, FontFace) and face.average_width <= 0:
+            return False  # Windows draws no text with an outline face without an average width.
         if isinstance(face, BitmapFontFace):
             if not face.vector:
                 return True

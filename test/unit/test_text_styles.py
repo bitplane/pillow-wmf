@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation
+from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.wmf.objects import Font
 
@@ -16,8 +16,10 @@ REQUEST = Font(height=-24, weight=400, quality=3, face_name=b"Pillow WMF Test")
 @pytest.mark.parametrize("bold,italic", [(True, False), (False, True), (True, True)])
 def test_synthetic_glyph_matches_native_controlled_rows(face, bold, italic):
     request = replace(REQUEST, weight=700 if bold else 400, italic=int(italic))
-    with pytest.raises(UnsupportedOperation, match="unavailable"):
-        FontCollection([face], synthesize_styles=False).resolve(request)
+    # Without synthesis, a family lacking the style is a family missing.
+    strict = FontCollection([face], synthesize_styles=False)
+    assert strict.resolve(request).family == "Liberation Sans"
+    assert [substitution.reason for substitution in strict.substitutions] == ["bundled font"]
     fonts = FontCollection([face])
     glyph = fonts.realize(request, fonts.resolve(request), (1, 1)).glyph("A", 10000)
     # Windows monochrome scanlines for the original L-shaped test glyph.

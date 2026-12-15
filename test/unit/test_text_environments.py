@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import Font, FontCollection, FontFace, RasterContext, SystemFontCollection, UnsupportedOperation
+from pillow_wmf import Font, FontCollection, FontFace, RasterContext, SystemFontCollection
 from pillow_wmf.bitmap_font import font_codepage
 from pillow_wmf.environment_codepages import MAC_CODECS, OEM_CODECS
 from pillow_wmf.mac_dbcs import CODECS as MAC_DBCS_CODECS
@@ -92,8 +92,8 @@ def test_oem_and_mac_are_explicit_and_do_not_change_face_name_encoding():
     assert fonts.decode(replace(request, charset=77), face, b"\x80\xe0") == "Аа"
     assert fonts.decode(replace(request, charset=1), face, b"\x80") == "€"
     assert FontCollection([face]).decode(request, face, b"\x80\x82") == "Çé"
-    with pytest.raises(UnsupportedOperation, match="charset"):
-        FontCollection([face]).decode(replace(request, charset=77), face, b"\x80")
+    # Without a Macintosh environment, MAC_CHARSET is undefined and takes the face's first charset.
+    assert FontCollection([face]).decode(replace(request, charset=77), face, b"\x80") == "\u20ac"
 
 
 def test_every_charset_decodes_in_every_accepted_environment():
@@ -135,8 +135,8 @@ def test_oem_coverage_reads_the_second_os2_word():
     face.codepages = 1 << 63  # US OEM coverage without generic OEM bit 30.
     request = Font(face_name=face.family.encode(), charset=255)
     assert FontCollection([face]).decode(request, face, b"\x80") == "Ç"
-    with pytest.raises(UnsupportedOperation, match="advertise"):
-        FontCollection([face], oem_codepage=866).decode(request, face, b"\x80")
+    # A face Windows would not select for the charset decodes as the one it would.
+    assert FontCollection([face], oem_codepage=866).decode(request, face, b"\x80") == "\u0410"
 
 
 @pytest.mark.parametrize("charset", [3, 77, 160, 253])
@@ -186,8 +186,9 @@ def test_face_charsets_follow_the_driver_s_order_not_the_coverage_bits():
         fonts = FontCollection([face], ansi_codepage=ansi)
         assert fonts.resolve(request) is face
         assert fonts.decode(request, face, b"\xdf") == expected
-    with pytest.raises(UnsupportedOperation, match="lacks charset 0; Windows substitutes 'Arial'"):
-        FontCollection([face]).resolve(replace(request, charset=0))
+    fonts = FontCollection([face])
+    assert fonts.resolve(replace(request, charset=0)).family == "Liberation Sans"
+    assert fonts.substitutions[0].reason == "charset 0; Windows substitutes 'Arial'"
 
 
 def test_undefined_charset_takes_the_substitute_s_first_charset():

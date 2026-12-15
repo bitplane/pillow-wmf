@@ -76,16 +76,6 @@ def test_oblique_pens_narrow_by_their_rounded_width_vectors():
     assert context.mapping.rotated_pen_scale(1) == (pytest.approx(39 / 16), pytest.approx(39 / 16))
 
 
-def test_axis_aligned_operations_are_refused_under_rotation():
-    from pillow_wmf.gdi import UnsupportedOperation
-
-    context = RasterContext(8, 8, trace_calls=False)
-    context.set_graphics_mode(2)
-    context.set_world_transform(*FIXTURE)
-    with pytest.raises(UnsupportedOperation):
-        context.text_out(0, 0, b"x")
-
-
 def gradient_dib(width=16, height=12):
     """The fixtures' bottom-up 24-bit source: each pixel's colour names its position."""
     import struct

@@ -7,9 +7,7 @@ def test_package_imports() -> None:
 def test_bundled_wingdings_font_and_license():
     from importlib.resources import files
 
-    import pytest
-
-    from pillow_wmf import FontCollection, FontFace, UnsupportedOperation
+    from pillow_wmf import FontCollection, FontFace
     from pillow_wmf.wmf.objects import Font
 
     face = FontFace.bundled_wingdings()
@@ -20,8 +18,10 @@ def test_bundled_wingdings_font_and_license():
     license_text = files("pillow_wmf").joinpath("fonts", "OFL.txt").read_text()
     assert "Copyright 2018 The Noto Project Authors" in license_text
     assert "SIL OPEN FONT LICENSE Version 1.1" in license_text
-    with pytest.raises(UnsupportedOperation, match="Font face unavailable"):
-        FontCollection([face]).resolve(Font(face_name=b"Wingdings", charset=2))
+    # The face does not answer to Wingdings: a copy stands in for it, and that is reported.
+    fonts = FontCollection([face])
+    assert fonts.resolve(Font(face_name=b"Wingdings", charset=2)) is not face
+    assert [s.reason for s in fonts.substitutions] == ["bundled font"]
     font = face.at_size(24)
     assert any(font.glyph(chr(0x1F322), 10000).pixels)
 

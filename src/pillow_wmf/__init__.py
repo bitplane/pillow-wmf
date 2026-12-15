@@ -17,8 +17,8 @@ from .plugin import register as _register
 from .raster import RasterContext
 from .recording import RecordingContext
 from .render import render
-from .system_fonts import FontSubstitution, SystemFontCollection
-from .text import BitmapFontFace, FontCollection, FontFace
+from .system_fonts import SystemFontCollection
+from .text import BitmapFontFace, FontCollection, FontFace, FontSubstitution
 from .trace import TraceContext
 from .wmf import FormatError, Limits, Metafile, PlaceableHeader
 from .wmf.objects import Font

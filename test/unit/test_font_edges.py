@@ -18,9 +18,10 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageChops
 
-from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation, render
+from pillow_wmf import FontCollection, RasterContext, render
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.objects import GlyphIndices, UnicodeText
+from pillow_wmf.text import substitutions_drawn
 from pillow_wmf.text_encoding import BLANK_CONTROLS, language_flags
 from pillow_wmf.wmf.objects import Font
 
@@ -50,10 +51,6 @@ def fonts(script):
     for name, data in script.modules().items():
         count, digest = NATIVE["modules"][name]
         assert hashlib.sha256(data).hexdigest() == digest
-        if not count:
-            with pytest.raises(UnsupportedOperation, match="Windows loads no font"):
-                BitmapFontFace.from_bytes(data)
-            continue
         loaded = BitmapFontFace.from_bytes(data)
         assert sum(len(face.strikes) for face in loaded) == count
         faces += loaded
@@ -148,9 +145,12 @@ def test_runs_native_gdi_finishes_in_a_system_face_still_draw(fonts, cases, name
 
 
 @pytest.mark.parametrize("name", sorted(NATIVE["substituted"]))
-def test_native_substitutions_are_refused_without_the_system_face(fonts, cases, name):
-    with pytest.raises(UnsupportedOperation, match="Font face unavailable"):
-        draw(fonts, cases[name])
+def test_native_substitutions_are_reported_without_the_system_face(fonts, cases, name):
+    """A bundled face stands in for the system face, and that is reported."""
+    with substitutions_drawn() as substitutions:
+        image, _ = draw(fonts, cases[name])
+    assert {substitution.selected for substitution in substitutions} == {"Liberation Sans"}
+    assert len(image.getcolors(1 << 20)) > 1
 
 
 @pytest.mark.parametrize("name", sorted(NATIVE["metafiles"]))
@@ -161,8 +161,10 @@ def test_metafile_records_match_native(script, fonts, name):
     if key not in NATIVE["images"]:
         # A system face: where playback scales, the record's font transform
         # honours an orientation that raster fonts cannot take.
-        with pytest.raises(UnsupportedOperation, match="substitutes 'Arial'"):
-            render(data, script.SIZE, fonts=fonts)
+        image = render(data, script.SIZE, fonts=fonts)
+        assert {substitution.reason for substitution in image.info["wmf_font_substitutions"]} == {
+            "raster face; Windows substitutes 'Arial'"
+        }
         return
     image = render(data, script.SIZE, fonts=fonts).convert("RGB")
     assert ImageChops.difference(image, native_image(key, script.SIZE)).getbbox() is None

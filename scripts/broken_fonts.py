@@ -1,10 +1,12 @@
-"""TrueType faces with tables that leave no usable outline, cell or average width, and EMF sheets drawn with them.
+"""TrueType faces with tables that leave no outline, em, cell or average width, and EMF sheets drawn with them.
 
 ``python scripts/broken_fonts.py`` writes the faces to ``test/fonts/broken``,
 where the font globs of the tests do not reach them. The reference workflow
-installs them as it installs the other test fonts, and goes on where Windows
-refuses one. Each face's A and B are boxes, unlike any letter of a face that
-might stand in for it, so a sheet shows which face Windows drew.
+installs them as it installs the other test fonts, goes on where Windows
+loads no font from one, and says how many it loaded from each. Each face's A
+and B are boxes, unlike any letter of a face that might stand in for it, so a
+sheet shows which face Windows drew. Only the faces Windows loads have
+sheets: text in another face stands in for those it refuses.
 """
 
 import struct
@@ -132,8 +134,13 @@ def sheet(d, family):
     d.add(fixed.Rectangle(4, 116, 60, 126))
 
 
+# The faces Windows loads, which draw no text.
+SHEETS = ("no-average.ttf", "negative-average.ttf")
+
+
 def cases(drawing):
-    for name, (family, _) in BROKEN.items():
+    for name in SHEETS:
+        family, _ = BROKEN[name]
         d = drawing(128)
         sheet(d, family)
         yield f"emf-font-broken-{name.removesuffix('.ttf')}", d.metafile()

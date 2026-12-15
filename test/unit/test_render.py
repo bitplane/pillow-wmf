@@ -21,10 +21,13 @@ def test_render_returns_rgb_at_requested_size():
 
 def test_render_never_silently_returns_partial_output():
     source = Recorder()
-    source.select_object(source.create_font(Font(height=-12, face_name=b"Unavailable Face".ljust(32, b"\0"))))
-    source.text_out(0, 0, b"x")
-    with pytest.raises(UnsupportedOperation):
-        render(source.to_bytes(), (10, 10), fonts=FontCollection([]))
+    # A kanji, which the face standing in for the missing one lacks, where missing glyphs are refused.
+    source.select_object(
+        source.create_font(Font(height=-12, charset=128, face_name=b"Unavailable Face".ljust(32, b"\0")))
+    )
+    source.text_out(0, 0, "\u4e9c".encode("cp932"))
+    with pytest.raises(UnsupportedOperation, match="Missing glyph"):
+        render(source.to_bytes(), (10, 10), fonts=FontCollection([], missing_glyph="error"))
     with pytest.raises(FormatError):
         render(source.to_bytes(), (10, 10), limits=Limits(max_bytes=1))
 
@@ -43,9 +46,9 @@ def test_configured_default_is_equivalent_to_explicit_font_selection():
         render(implicit.to_bytes(), (60, 40), fonts=fonts).tobytes()
         == render(explicit.to_bytes(), (60, 40), fonts=fonts).tobytes()
     )
-    # With no font selected or configured, GDI draws with the System stock font.
-    with pytest.raises(UnsupportedOperation, match="unavailable: .system."):
-        render(implicit.to_bytes(), (60, 40), fonts=FontCollection([face]))
+    # With no font selected or configured, GDI draws with the System stock font; a bundled face stands in.
+    image = render(implicit.to_bytes(), (60, 40), fonts=FontCollection([face]))
+    assert [(s.requested, s.selected) for s in image.info["wmf_font_substitutions"]] == [("System", "Liberation Sans")]
     with pytest.raises(ValueError, match="Invalid default font"):
         FontCollection(default_font=request)
 

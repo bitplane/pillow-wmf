@@ -381,13 +381,15 @@ def _pe_resources(data, pe):
 
 
 def read_fon(data: bytes) -> tuple[FntFont, ...]:
-    """Every font resource of a font module, in resource-table order."""
+    """Every font resource of a font module that Windows loads, in resource-table order.
+
+    Windows loads no font from a module mixing raster and vector fonts, nor
+    from a PE module of vector fonts.
+    """
     fonts = tuple(read_fnt(font) for font in fon_resources(data))
     vectors = {font.vector for font in fonts}
-    if len(vectors) > 1:
-        raise UnsupportedOperation("Windows loads no font from a module mixing raster and vector fonts")
-    if vectors == {True} and data[unpack_from("<I", data, 0x3C)[0] :][:2] == b"PE":
-        raise UnsupportedOperation("Windows loads no font from a PE module of vector fonts")
+    if len(vectors) > 1 or vectors == {True} and data[unpack_from("<I", data, 0x3C)[0] :][:2] == b"PE":
+        return ()
     return fonts
 
 

@@ -1,6 +1,5 @@
 """Opt-in host font discovery, separate from controlled-font rendering."""
 
-import logging
 import os
 import subprocess
 import sys
@@ -30,8 +29,6 @@ from .text import (
 )
 from .text_encoding import decode_codepage
 
-logger = logging.getLogger("pillow_wmf")
-
 # Windows raster font modules and bare raster fonts.
 RASTER_SUFFIXES = {".fon", ".fnt"}
 
@@ -59,15 +56,6 @@ def font_paths():
     return sorted(
         {p for root in roots for p in root.rglob("*") if p.suffix.lower() in {".ttf", ".ttc", ".otf", *RASTER_SUFFIXES}}
     )
-
-
-@dataclass(frozen=True)
-class FontSubstitution:
-    """A face drawn in place of the requested one, or a style or glyphs it lacked."""
-
-    requested: str
-    selected: str
-    reason: str
 
 
 class Coverage:
@@ -300,8 +288,6 @@ class SystemFontCollection(FontCollection):
         self._paths = None if paths is None else tuple(paths)
         self._loaded = {}
         self._rankings = {}
-        self._text_face = None
-        self.substitutions: list[FontSubstitution] = []
 
     @property
     def default_font(self):
@@ -378,11 +364,9 @@ class SystemFontCollection(FontCollection):
                 self._loaded[entry] = None
         return self._loaded[entry]
 
-    def _report(self, request, face, reason):
-        record = FontSubstitution(self._name(request), face.family, reason)
-        if record not in self.substitutions:
-            self.substitutions.append(record)
-            logger.warning("Font substitution: %r drawn with %r (%s)", record.requested, record.selected, record.reason)
+    def supplied_face(self, request, *, outline=False):
+        """The face ``resolve`` gives: the host's faces and the bundled ones are all supplied."""
+        return self.resolve(request, outline=outline)
 
     def resolve(self, request, *, outline=False):
         request = request or self.default_font
@@ -482,10 +466,9 @@ class SystemFontCollection(FontCollection):
             face = self.resolve(replace(request, face_name=family.encode().ljust(32, b"\0")))
             self._report(request, face, "symbol charset fallback")
             return face
-        if self._text_face is None:
-            self._text_face = FontFace.bundled_sans()
-        self._report(request, self._text_face, "bundled font")
-        return self._text_face
+        face = self._stand_in("Arial")
+        self._report(request, face, "bundled font")
+        return face
 
     def report_missing(self, request, face):
         """Record that a face lacks characters that are drawn with its glyph 0."""

@@ -25,10 +25,11 @@ def test_gallery_omits_exact_cases_keeps_single_channel_differences_and_reports_
     for name in ("exact", "different", "blocked"):
         recorder = Recorder()
         if name == "blocked":
+            # The face standing in for the missing one has no kanji, and the gallery refuses missing glyphs.
             recorder.select_object(
-                recorder.create_font(Font(height=-12, quality=3, face_name=b"Missing".ljust(32, b"\0")))
+                recorder.create_font(Font(height=-12, quality=3, charset=128, face_name=b"Missing".ljust(32, b"\0")))
             )
-            recorder.text_out(0, 0, b"A")
+            recorder.text_out(0, 0, "\u4e9c".encode("cp932"))
         (source / f"{name}.wmf").write_bytes(recorder.to_bytes())
         image = Image.new("RGB", (3, 2), "white")
         if name == "different":

@@ -8,7 +8,16 @@ from pathlib import Path
 import pytest
 from fontTools.ttLib import TTFont
 
-from pillow_wmf import FontCollection, FontFace, Metafile, RasterContext, Recorder, UnsupportedOperation, play
+from pillow_wmf import (
+    FontCollection,
+    FontFace,
+    FontSubstitution,
+    Metafile,
+    RasterContext,
+    Recorder,
+    UnsupportedOperation,
+    play,
+)
 from pillow_wmf.text_encoding import BLANK_CONTROLS, UNMAPPED
 from pillow_wmf.wingdings import FALLBACK_FAMILY, decode_wingdings
 from pillow_wmf.wmf.objects import Font
@@ -54,23 +63,26 @@ def test_undefined_charset_keeps_the_fallback_unless_the_hints_name_another_fami
     for charset in (3, 77, 160, 253):
         request = replace(REQUEST, charset=charset)
         assert fonts.decode(request, fonts.resolve(request), b"A") == "\u270c"
-        with pytest.raises(UnsupportedOperation, match=f"lacks charset {charset}; Windows substitutes 'Courier New'"):
-            fonts.resolve(replace(request, pitch_and_family=0x31))
+        assert fonts.resolve(replace(request, pitch_and_family=0x31)).family == "Liberation Sans"
+        assert fonts.substitutions[-1].reason == f"charset {charset}; Windows substitutes 'Courier New'"
 
 
 def test_fallback_is_opt_in_and_retains_physical_identity():
-    with pytest.raises(UnsupportedOperation, match="unavailable"):
-        FontCollection().resolve(REQUEST)
+    # Without the option, the fallback stands in for Wingdings, and that is reported.
+    reported = FontCollection()
+    assert reported.resolve(REQUEST).family == FALLBACK_FAMILY
+    assert [s.reason for s in reported.substitutions] == ["bundled font"]
     fonts = FontCollection(wingdings_fallback=True)
     face = fonts.resolve(REQUEST)
     assert face.family == FALLBACK_FAMILY
     assert fonts.resolve(replace(REQUEST, face_name=b"WINGDINGS")) is face
     assert fonts.decode(REQUEST, face, b"A") == "\u270c"
-    with pytest.raises(UnsupportedOperation, match="charset"):
-        fonts.decode(replace(REQUEST, charset=0), face, b"A")
+    assert fonts.decode(replace(REQUEST, charset=0), face, b"A") == "\u270c"
+    assert not fonts.substitutions
+    # Other symbol families take Windows' default symbol face, here Wingdings.
     for family in (b"Wingdings 2", b"Wingdings 3", b"Webdings"):
-        with pytest.raises(UnsupportedOperation, match="unavailable"):
-            fonts.resolve(replace(REQUEST, face_name=family))
+        assert fonts.resolve(replace(REQUEST, face_name=family)) is face
+        assert fonts.substitutions[-1] == FontSubstitution(family.decode(), FALLBACK_FAMILY, "family")
     # Bold simulates from the fallback face.
     assert fonts.resolve(replace(REQUEST, weight=700)) is face
 

@@ -333,7 +333,7 @@ class BitmapFontFace:
 
     @classmethod
     def from_bytes(cls, data):
-        """Every raster and vector face of a ``.fon`` module or ``.fnt`` file, in resource order.
+        """Every raster and vector face that Windows loads from a ``.fon`` module or ``.fnt`` file, in resource order.
 
         A raster face of an East Asian charset also loads as ``@`` and its name.
         """

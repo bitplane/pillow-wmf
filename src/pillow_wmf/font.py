@@ -13,7 +13,7 @@ import freetype as ft
 from fontTools.ttLib import TTLibError
 from PIL import Image
 
-from .binary import ResourceLimitError
+from .binary import FormatError, ResourceLimitError
 from .font_queries import answering
 from .font_scaler import fix, hypotenuse
 from .font_tables import Extents, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header
@@ -279,7 +279,8 @@ class RasterFont:
             channels = 1 if self.quality in (3, 4) else 3
             expected_mode = {3: ft.FT_PIXEL_MODE_MONO, 4: ft.FT_PIXEL_MODE_GRAY}.get(self.quality, ft.FT_PIXEL_MODE_LCD)
             if bitmap.pixel_mode != expected_mode:
-                raise UnsupportedOperation("Unexpected glyph bitmap format")
+                # Outlines alone are loaded, and render in the mode asked for.
+                raise RuntimeError(f"FreeType rendered pixel mode {bitmap.pixel_mode}, not {expected_mode}")
             pixels = _unpack_bitmap(bitmap, mono=self.quality == 3)
             ink_span = rounded(Fraction(ink_bounds.xMin, 64)), rounded(Fraction(ink_bounds.xMax, 64))
             # Unhinted oblique realization encloses ink in whole pixels;
@@ -378,7 +379,8 @@ def _unpack_bitmap(bitmap, *, mono):
     if not width or not rows:
         return b""
     if pitch <= 0:
-        raise UnsupportedOperation("Unexpected glyph bitmap format")
+        # FreeType renders outlines downwards.
+        raise RuntimeError(f"FreeType rendered a bitmap with pitch {pitch}")
     data = string_at(bitmap._FT_Bitmap.buffer, rows * pitch)
     if mono:
         return Image.frombytes("1", (width, rows), data, "raw", "1", pitch).convert("L").tobytes()
@@ -568,6 +570,12 @@ class FontFace:
 
     TrueType, CFF and CFF2 outlines are accepted; FreeType rasterizes CFF
     glyphs, and a variable font draws its default instance.
+
+    Windows loads no font without outlines, without an em or without a
+    Windows cell (OS/2 usWinAscent and usWinDescent both zero, whatever the
+    hhea table says); such data raises ``FormatError``, and the face is
+    missing as it is on Windows. Windows loads a face without a positive
+    average width (OS/2 xAvgCharWidth), but draws no text with it.
     """
 
     def __init__(self, data: bytes, *, index=0):
@@ -578,7 +586,7 @@ class FontFace:
             # are rasterized by FreeType like TrueType ones.
             outlines = next((tag for tag in ("glyf", "CFF ", "CFF2") if tag in font), None)
             if outlines is None:
-                raise UnsupportedOperation("Font has no TrueType or CFF outlines")
+                raise FormatError("Windows loads no font without TrueType or CFF outlines")
             self.family = font["name"].getBestFamilyName()
             self.weight = font["OS/2"].usWeightClass
             self.italic = bool(font["OS/2"].fsSelection & 1)
@@ -588,11 +596,10 @@ class FontFace:
             self.bounds = tuple(getattr(font["head"], name) for name in ("xMin", "yMin", "xMax", "yMax"))
             self.ascent = font["OS/2"].usWinAscent
             self.descent = font["OS/2"].usWinDescent
+            if self.units_per_em <= 0:
+                raise FormatError("Windows loads no font without an em")
             if not self.ascent + self.descent:
-                self.ascent, self.descent = font["hhea"].ascent, -font["hhea"].descent
-            # Realization divides by the em square and the Windows cell height.
-            if self.units_per_em <= 0 or self.ascent + self.descent <= 0:
-                raise UnsupportedOperation("Font has no usable vertical metrics")
+                raise FormatError("Windows loads no font without a cell")
             self.average_width = font["OS/2"].xAvgCharWidth
             self.underline_metrics, _ = post_header(font)
             self.strikeout_metrics = font["OS/2"].yStrikeoutPosition, font["OS/2"].yStrikeoutSize
@@ -763,7 +770,8 @@ class FontFace:
         if not advanced and self.ignores_width(request, scale):
             request = replace(request, width=0)
         if request.width and self.average_width <= 0:
-            raise UnsupportedOperation("Font has no usable average-width metric")
+            # Windows draws no text with such a face; see ``FontFace``.
+            raise UnsupportedOperation("A face without an average width scaled to a width")
         width = (
             abs(request.width) * sx * Fraction(self.units_per_em, self.average_width) * device_scale
             if request.width

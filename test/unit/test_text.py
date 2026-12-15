@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import ImageFont
 
-from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation
+from pillow_wmf import FontCollection, FontFace, FontSubstitution, RasterContext, UnsupportedOperation
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.text import Glyph, layout_text
 from pillow_wmf.wmf.objects import Font
@@ -26,14 +26,16 @@ def dc(face):
 def test_resolution_is_explicit_and_case_insensitive(face):
     fonts = FontCollection([face])
     assert fonts.resolve(replace(REQUEST, face_name=b"pillow wmf TEST", weight=0)) is face
-    with pytest.raises(UnsupportedOperation, match="unavailable"):
-        fonts.resolve(replace(REQUEST, face_name=b"Arial"))
+    # A family the collection lacks takes a bundled face, which is reported.
+    assert fonts.resolve(replace(REQUEST, face_name=b"Arial")).family == "Liberation Sans"
+    assert fonts.substitutions == [FontSubstitution("Arial", "Liberation Sans", "bundled font")]
     # Missing styles are simulated from the family's nearest face unless disabled.
     assert fonts.resolve(replace(REQUEST, weight=700)) is face
-    with pytest.raises(UnsupportedOperation, match="unavailable"):
-        FontCollection([face], synthesize_styles=False).resolve(replace(REQUEST, weight=700))
-    with pytest.raises(UnsupportedOperation, match="Default font"):
-        fonts.resolve(None)
+    strict = FontCollection([face], synthesize_styles=False)
+    assert strict.resolve(replace(REQUEST, weight=700)).family == "Liberation Sans"
+    # Text before any font is selected takes the System stock font, for which Liberation Sans stands in.
+    assert fonts.resolve(None).family == "Liberation Sans"
+    assert fonts.substitutions[-1] == FontSubstitution("System", "Liberation Sans", "bundled font")
     with pytest.raises(ValueError, match="Ambiguous"):
         FontCollection([face, FontFace.from_path(FONT_PATH)])
 
@@ -94,16 +96,6 @@ def test_current_position_is_logical_and_saved_independently_of_glyph_cache(dc):
     assert dc._state.position == (34, 25)
     dc.restore_dc(-1)
     assert dc._state.position == (8, 25)
-
-
-@pytest.mark.parametrize("changes", [{"charset": 2}])
-def test_unimplemented_realization_fails_before_painting_or_committing(dc, changes):
-    dc.select_object(dc.create_font(replace(REQUEST, **changes)))
-    image, calls = dc.image.tobytes(), list(dc.calls)
-    with pytest.raises(UnsupportedOperation):
-        dc.ext_text_out(10, 20, b"A", options=2, rectangle=(0, 0, 50, 50))
-    assert dc.image.tobytes() == image
-    assert dc.calls == calls
 
 
 @pytest.mark.parametrize("text", [b"\x80", b"\0", b"C"])

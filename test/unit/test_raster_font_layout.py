@@ -42,6 +42,7 @@ import pytest
 from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation, render
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.objects import GlyphIndices, UnicodeText
+from pillow_wmf.text import substitutions_drawn
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -52,9 +53,9 @@ ORIGIN, CENTRE = (16, 24), (320, 120)
 TEXT = "AB| \xc0B"
 WHITE, GREY, BLACK = (255, 255, 255), (192, 192, 192), (0, 0, 0)
 
-# Native runs this renderer refuses.
+# Native runs in an outline substitute, for which a bundled face stands in.
 OUTLINE = "raster face; Windows substitutes 'Arial'"
-REFUSED = {
+SUBSTITUTED = {
     "advanced-flip-y": OUTLINE,
     "advanced-mirror-x": OUTLINE,
     "advanced-mirror-y": OUTLINE,
@@ -164,10 +165,11 @@ def test_drawn_surface_matches_native(fonts, load_script_module, name):
     if "metafile" in case:
         image = play(fonts, load_script_module, case["metafile"])
     else:
-        refusal = REFUSED.get(name)
-        if refusal:
-            with pytest.raises(UnsupportedOperation, match=refusal):
+        reason = SUBSTITUTED.get(name)
+        if reason:
+            with substitutions_drawn() as substitutions:
                 draw(fonts, case["font"], case["setup"])
+            assert [substitution.reason for substitution in substitutions] == [reason]
             return
         image = draw(fonts, case["font"], case["setup"])
     native = NATIVE["images"][case["image"]]
