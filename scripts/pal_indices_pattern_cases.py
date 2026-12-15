@@ -6,7 +6,8 @@ selected, the right half after selecting a logical palette of four
 entries. In each half the brush cell fills a rectangle and the pen cell
 strokes a line and a mitred corner with a geometric pen. A solid cyan
 control is selected after each cell, so a pattern that is not created draws
-cyan instead. No pattern or palette holds cyan.
+cyan instead. No pattern or palette holds cyan. A second sheet is drawn on
+orange, which no pattern or palette holds either.
 
 The indexed samples are chosen apart: under the default palette of 20
 entries and the logical palette of 4, an index read modulo the palette,
@@ -106,7 +107,8 @@ def _pen(slot, x, y, depth):
     yield fixed.DeleteObject(slot)
 
 
-def sheet():
+def sheet(background=None):
+    """The sheet, on white or first filled with ``background``, which no pattern holds."""
     (pixels_x, pixels_y), (mm_x, mm_y) = REFERENCE_DEVICE.pixels, REFERENCE_DEVICE.millimetres
     frame = (0, 0, round(128 * mm_x * 100 / pixels_x), round(128 * mm_y * 100 / pixels_y))
     records = [
@@ -115,6 +117,15 @@ def sheet():
         fixed.SelectObject(1),
         fixed.SelectObject(2),
     ]
+    if background is not None:
+        records += [
+            fixed.CreateBrushIndirect(5, BS_SOLID, background, 0),
+            fixed.SelectObject(5),
+            fixed.SelectObject(NULL_PEN),
+            fixed.Rectangle(0, 0, 129, 129),
+            fixed.SelectObject(1),
+            fixed.DeleteObject(5),
+        ]
     for half in range(2):
         if half:
             records += [variable.CreatePalette(4, PALETTE), fixed.SelectPalette(4)]
@@ -129,3 +140,5 @@ def sheet():
 
 def emf_cases():
     yield "emf-pal-indices-patterns", sheet()
+    # On orange, a pattern that paints nothing is told from one that paints white.
+    yield "emf-pal-indices-patterns-orange", sheet(0x0080FF)

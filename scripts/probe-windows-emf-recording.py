@@ -12,6 +12,7 @@ images are written.
 
 import ctypes
 import platform
+import runpy
 import struct
 from ctypes import wintypes
 from pathlib import Path
@@ -1820,10 +1821,11 @@ get_text_face = api("GetTextFaceW", integer, ptr, integer, ctypes.c_wchar_p)
 get_path = api("GetPath", integer, ptr, ctypes.POINTER(wintypes.POINT), ctypes.POINTER(ctypes.c_ubyte), integer)
 CURVE_FACE = "Pillow WMF Curves"
 RASTER_FONTS = [Path(__file__).resolve().parents[1] / f"test/fonts/{name}.fon" for name in ("raster", "vector")]
+VECTOR_FACE = "Pillow WMF Several"
 
 
-def drawn_spans(bits, size=128):
-    """Each row's runs of one colour other than white, as y:x0-x1#rrggbb, x1 exclusive."""
+def drawn_spans(bits, size=128, ignore=b"\xff\xff\xff"):
+    """Each row's runs of one colour other than ``ignore`` (white), as y:x0-x1#rrggbb, x1 exclusive."""
     data = ctypes.string_at(bits, size * size * 4)
     rows = []
     for y in range(size):
@@ -1834,7 +1836,7 @@ def drawn_spans(bits, size=128):
             end = x + 1
             while end < size and row[4 * end : 4 * end + 3] == color:
                 end += 1
-            if color != b"\xff\xff\xff":
+            if color != ignore:
                 runs.append(f"{x}-{end}#{color[2]:02x}{color[1]:02x}{color[0]:02x}")
             x = end
         if runs:
@@ -1950,6 +1952,105 @@ def drawing_path_scenarios():
     # The controlled raster and vector faces.
     yield "dib-text-path-raster", None, readback(text(height=14, face="Pillow WMF Raster"), RASTER_FONTS)
     yield "dib-text-path-vector", None, readback(text(height=-20, face="Pillow WMF Vector"), RASTER_FONTS)
+    # The controlled vector face, by its own family name.
+    yield "dib-text-path-several", None, readback(text(height=-20, face=VECTOR_FACE), RASTER_FONTS)
+    yield "dib-text-path-several-opaque", None, readback(text(height=-20, face=VECTOR_FACE, mode=2), RASTER_FONTS)
+    # Underline and strikeout.
+    yield "dib-text-path-decorated", None, readback(text(underline=1, strikeout=1))
+    yield "dib-text-path-decorated-opaque", None, readback(text(mode=2, underline=1, strikeout=1))
+    yield (
+        "dib-text-path-decorated-turned",
+        None,
+        readback(text(x=40, y=100, escapement=900, orientation=900, underline=1, strikeout=1)),
+    )
+
+
+def drawing_followup_scenarios():
+    """DIB_PAL_INDICES patterns, decorated, vector and turned text on the 32bpp reference DIB.
+
+    Each case draws on a fresh DIB DC filled with orange (0x0080FF), which
+    no pattern or palette holds, and reports its calls' results and the
+    pixels that are not orange. Nothing is recorded.
+    """
+    patterns = runpy.run_path(str(Path(__file__).with_name("pal_indices_pattern_cases.py")))
+    orange = 0x0080FF
+
+    def on_orange(build, fonts=()):
+        def draw(_dc):
+            with private_fonts(fonts), reference_surface(128, 128) as (_, target, bits):
+                background = solid_brush(orange)
+                old = select(target, background)
+                pat_blt(target, 0, 0, 128, 128, 0x00F00021)
+                select(target, old)
+                delete(background)
+                built = build(target)
+                return f"calls={built}", "drawn=" + drawn_spans(bits, ignore=bytes((0x00, 0x80, 0xFF)))
+
+        return draw
+
+    def packed(depth):
+        head, bits = patterns["pattern"](depth)
+        return ctypes.create_string_buffer(head + bits)
+
+    def select_palette_of_four(dc):
+        entries = b"".join(bytes((*color, 0)) for color in ((255, 0, 0), (0, 0, 255), (0, 255, 0), (255, 0, 255)))
+        palette = create_palette(ctypes.create_string_buffer(struct.pack("<HH", 0x300, 4) + entries))
+        return bool(select_palette(dc, palette, False))
+
+    def brushes(selected):
+        def build(dc):
+            results = [select_palette_of_four(dc)] if selected else []
+            for row, depth in enumerate(patterns["DEPTHS"]):
+                buffer = packed(depth)
+                brush = dib_pattern_brush(buffer, 2)
+                results.append(bool(brush))
+                select(dc, brush)
+                results.append(pat_blt(dc, 2, 2 + 20 * row, 24, 12, 0x00F00021))
+                select(dc, stock(4))
+                delete(brush)
+            return tuple(results)
+
+        return build
+
+    def pens(selected):
+        def build(dc):
+            results = [select_palette_of_four(dc)] if selected else []
+            for row, depth in enumerate(patterns["DEPTHS"]):
+                buffer = packed(depth)
+                logbrush = LogBrush(6, 2, ctypes.cast(buffer, ctypes.c_void_p).value)
+                pen = ext_create_pen(0x00010000 | 0x200, 6, ctypes.byref(logbrush), 0, None)
+                results.append(bool(pen))
+                select(dc, pen)
+                move_to(dc, 2, 8 + 20 * row, None)
+                results.append(line_to(dc, 40, 8 + 20 * row))
+                select(dc, stock(7))
+                delete(pen)
+            return tuple(results)
+
+        return build
+
+    yield "dib-pal-indices-brushes", None, on_orange(brushes(False))
+    yield "dib-pal-indices-brushes-palette", None, on_orange(brushes(True))
+    yield "dib-pal-indices-pens", None, on_orange(pens(False))
+    yield "dib-pal-indices-pens-palette", None, on_orange(pens(True))
+
+    def quarter(alignment):
+        def build(dc):
+            # Painted, not in a path: a quarter turn from the cell's top or its baseline.
+            font = text_font(dc, -20, escapement=900, orientation=900)
+            set_bk_mode(dc, 1)
+            set_text_color(dc, 0x000000)
+            set_text_align(dc, alignment)
+            result = wide(dc, 40, 100, "AB")
+            face = realized_face(dc)
+            select(dc, stock(13))
+            delete(font)
+            return result, face
+
+        return build
+
+    yield "dib-text-quarter-top", None, on_orange(quarter(0))
+    yield "dib-text-quarter-baseline", None, on_orange(quarter(24))
 
 
 def main():
@@ -1966,6 +2067,7 @@ def main():
         *recorder_gap_scenarios(),
         *inferred_recorder_scenarios(),
         *drawing_path_scenarios(),
+        *drawing_followup_scenarios(),
     ):
         with private_fonts(FONTS), reference_surface(128, 128) as (_, reference, _bits):
             rect = wintypes.RECT(*frame) if frame else None
