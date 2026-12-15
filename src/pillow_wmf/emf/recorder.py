@@ -43,7 +43,7 @@ from ..constants import (
     PS_SOLID,
 )
 from ..ellipse import advanced_arc, arc_figure
-from ..gdi import Call, Handle, InvalidOperation, UnsupportedOperation
+from ..gdi import Call, Handle, InvalidOperation
 from ..geometry import DevicePath, coverage_spans
 from ..limits import DEFAULT_LIMITS, MAX_CLIP_PATH_ROWS
 from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, _round_half_away
@@ -626,7 +626,8 @@ class Recorder(TraceContext):
             return records
         handler = getattr(self, f"_record_{name}", None)
         if handler is None:
-            raise UnsupportedOperation(f"EMF recording of {name} is not yet supported")
+            # Every GDI operation has a recording; preparation rejects other names.
+            raise ValueError(f"No EMF recording for {name}")
         if state.recording_path and state.shadow is not None and name in _PATH_CALLS:
             self._follow_path(call, state)
         handler(a, state, records)
@@ -1407,13 +1408,17 @@ class Recorder(TraceContext):
     def _shadow_pen(self, state: _State) -> None:
         """Select the recording DC's pen into the shadow DC.
 
-        Inside-frame pens inset the shapes a path is built from.
+        Inside-frame pens inset the shapes a path is built from. A path
+        takes only the pen's geometry, so a geometric pattern pen is realized
+        with a solid brush: its bitmap, whatever it holds, shapes nothing.
         """
         shadow, pen = state.shadow, state.pen
         if state.shadow_pen is pen:
             return
         if pen.realize is not None:
             name, arguments = pen.realize
+            if name == "ext_create_pen" and arguments["style"] & 0x00010000 and arguments["bitmap"] is not None:
+                arguments = arguments | {"brush_style": 0, "bitmap": None}
             handle = shadow.invoke(Call.make(name, **arguments))
         else:
             handle = shadow.get_stock_object(pen.stock if pen.stock is not None else BLACK_PEN)
@@ -1456,8 +1461,6 @@ class Recorder(TraceContext):
                 )
             except InvalidOperation:
                 pass  # The call failed before changing the path, as natively.
-            except UnsupportedOperation:
-                state.shadow = None
             return
         if call.name == "angle_arc" and graphics_mode != GM_ADVANCED:
             graphics_mode = GM_ADVANCED
@@ -1475,8 +1478,6 @@ class Recorder(TraceContext):
             shadow.invoke(call)
         except InvalidOperation:
             pass  # The call failed before changing the path, as natively.
-        except UnsupportedOperation:
-            state.shadow = None
 
     def _record_close_figure(self, a, state, records):
         records.append(fixed.CloseFigure())
@@ -1491,9 +1492,6 @@ class Recorder(TraceContext):
         if not state.has_path:
             return
         shadow = state.shadow
-        if shadow is None:
-            state.widened = True
-            return
         try:
             # The shadow DC widens the path with the selected pen, as natively.
             self._shadow_pen(state)
@@ -1503,8 +1501,6 @@ class Recorder(TraceContext):
             shadow.widen_path()
         except InvalidOperation:
             return  # WidenPath failed and left the path as it was.
-        except UnsupportedOperation:
-            state.shadow = None
         state.widened = True
 
     def _clip_path_box(self, state) -> Rect | None:
@@ -1512,16 +1508,17 @@ class Recorder(TraceContext):
 
         A path, widened or not, is filled by the polygon fill mode. None for a
         path without figures, which makes no region and keeps the clip.
+        The shadow DC follows every path from BeginPath, whatever the pen.
         """
         figures = state.figures
-        if figures is None and not state.widened and state.shadow is not None:
+        if state.shadow is None:
+            raise ValueError("A path is followed by its shadow DC until SelectClipPath")
+        if figures is None and not state.widened:
             # Shapes and arcs: the shadow DC's flattened figures, closed.
             figures = [(list(path.flattened().vertices), True) for path in state.shadow._path_figures(close=True)]
         if state.widened:
             # The shadow DC's widened outlines, filled with the DC's polygon
             # fill mode, as any clip path.
-            if state.shadow is None:
-                raise UnsupportedOperation("SelectClipPath of this widened path is not recorded")
             contours = tuple(
                 list(path.flattened().vertices) for path in state.shadow._path_figures(close=True) if path.vertices
             )
@@ -1531,8 +1528,6 @@ class Recorder(TraceContext):
             ys = [y for points in contours for _, y in points]
             left, top, right, bottom = min(xs) // 16 - 1, min(ys) // 16 - 1, max(xs) // 16 + 2, max(ys) // 16 + 2
             return _fill_box(contours, left, top, right, bottom, state.fill_mode)
-        if figures is None:
-            raise UnsupportedOperation("SelectClipPath of this path is not recorded")
         figures = [(points, closed) for points, closed in figures if points]
         if not figures:
             return None

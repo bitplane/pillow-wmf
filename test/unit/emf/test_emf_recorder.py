@@ -1210,12 +1210,79 @@ def test_recordings_play_back():
 
 
 def test_every_call_playback_draws_is_recorded():
-    """Recording refuses only a call no player makes and no drawing context draws."""
+    """Every GDI operation has a recording; preparation rejects any other name first."""
     from pillow_wmf.emf.recorder import _SIMPLE
+    from pillow_wmf.gdi import OPERATION_NAMES, Call, UnsupportedOperation
 
     drawn = {name.removeprefix("_apply_") for name in dir(RasterContext) if name.startswith("_apply_")}
     recorded = {name.removeprefix("_record_") for name in dir(Recorder) if name.startswith("_record_")}
-    assert drawn <= recorded | set(_SIMPLE)
+    assert drawn | OPERATION_NAMES <= recorded | set(_SIMPLE)
+    recorder = Recorder()
+    with pytest.raises(UnsupportedOperation, match="^draw_unicorn$"):
+        recorder.invoke(Call.make("draw_unicorn"))
+    # The recorder's own guard is an internal error, never a refusal.
+    with pytest.raises(ValueError, match="No EMF recording"):
+        recorder._record(Call.make("draw_unicorn"), recorder._state)
+
+
+def _pens(r):
+    """Pens of every kind, including DIB pattern pens whose bitmaps the drawing context rejects."""
+    truncated = BitmapData("dib", PACKED.data[:-6])
+    rle = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 8, 1, 2, 0, 0, 0, 0) + bytes(1024) + bytes(2))
+    yield r.create_pen(0, 1, 0)
+    yield r.create_pen(2, 0, 0)
+    yield r.create_pen(6, 7, 0)
+    yield r.ext_create_pen(0x00012200, 9, 0)
+    yield r.ext_create_pen(0x00010101, 5, 0, brush_style=2, hatch=3)
+    for bitmap in (PACKED, truncated, rle):
+        yield r.ext_create_pen(0x00010000, 6, 0, brush_style=6, bitmap=bitmap)
+
+
+def _path_shapes(r):
+    yield lambda: r.ellipse(10, 12, 50, 40)
+    yield lambda: r.arc_to(10, 12, 50, 40, 0, 0, 60, 60)
+    yield lambda: r.angle_arc(30, 30, 15, 20.0, 200.0)
+    yield lambda: r.pie(10, 12, 50, 40, 0, 0, 60, 60)
+    yield lambda: r.polyline(((5, 5), (40, 9), (20, 50)))
+    yield lambda: r.poly_draw(((5, 5), (40, 9), (20, 50), (9, 9)), bytes((6, 4, 4, 4)))
+
+
+@pytest.mark.parametrize("widen", [False, True])
+def test_select_clip_path_records_every_path_whatever_the_pen(widen):
+    """The shadow DC follows every path, so a clip path is always recorded.
+
+    Neither the pen nor the figures can make SelectClipPath unrecordable.
+    """
+    probe = Recorder()
+    for pen_index, shape_index in ((p, s) for p in range(len(list(_pens(probe)))) for s in range(6)):
+        recorder = Recorder()
+        recorder.select_object(list(_pens(recorder))[pen_index])
+        recorder.begin_path()
+        list(_path_shapes(recorder))[shape_index]()
+        recorder.end_path()
+        if widen:
+            recorder.widen_path()
+        recorder.select_clip_path(1)
+        recorder.rectangle(0, 0, 60, 60)
+        assert type(recorder.records[-2]).__name__ == "SelectClipPath"
+        assert recorder.bounds != (0, 0, 59, 59), (pen_index, shape_index)
+
+
+def test_a_pattern_pen_widens_by_its_geometry_whatever_its_bitmap_holds():
+    def clipped(bitmap):
+        recorder = Recorder()
+        recorder.select_object(recorder.ext_create_pen(0x00010000, 6, 0, brush_style=6, bitmap=bitmap))
+        recorder.begin_path()
+        recorder.ellipse(10, 12, 50, 40)
+        recorder.end_path()
+        recorder.widen_path()
+        recorder.select_clip_path(1)
+        recorder.rectangle(0, 0, 60, 60)
+        return recorder.bounds
+
+    # The recording DC creates the pen from a short bitmap, recording zeros
+    # for the missing samples; the drawing context cannot decode it.
+    assert clipped(BitmapData("dib", PACKED.data[:-6])) == clipped(PACKED) == (7, 10, 51, 41)
 
 
 @pytest.mark.parametrize("widen", [False, True])

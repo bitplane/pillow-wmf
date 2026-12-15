@@ -1469,8 +1469,48 @@ def null_object_scenarios():
         rectangle(dc, 0, 0, 60, 60)
         return results
 
+    def ext_create_pen_outcomes(dc):
+        # Extended pens whose style, brush or user style ExtCreatePen may
+        # refuse; each is selected for one vertical line. The last is valid.
+        packed = ctypes.create_string_buffer(dib_info(2, 2, 24) + bytes(range(16)))
+        pattern = ctypes.cast(packed, ctypes.c_void_p).value
+        pens = (
+            (0x00000000, 1, LogBrush(2, 0x0000FF, 1), ()),  # Cosmetic, hatched.
+            (0x00000000, 1, LogBrush(6, 0, pattern), ()),  # Cosmetic, DIB pattern.
+            (0x00000006, 1, LogBrush(0, 0x0000FF, 0), ()),  # Cosmetic, inside frame.
+            (0x00010008, 6, LogBrush(0, 0x0000FF, 0), ()),  # Geometric, alternate.
+            (0x00000300, 1, LogBrush(0, 0x0000FF, 0), ()),  # End cap 3.
+            (0x00013000, 6, LogBrush(0, 0x0000FF, 0), ()),  # Join 3.
+            (0x00010000, 6, LogBrush(3, 0, 0), ()),  # BS_PATTERN without a bitmap.
+            (0x00010000, 6, LogBrush(5, 0, 0), ()),  # BS_DIBPATTERN without a handle.
+            (0x00010000, 6, LogBrush(4, 0, 0), ()),  # BS_INDEXED.
+            (0x00010000, 6, LogBrush(7, 0, 0), ()),  # BS_PATTERN8X8.
+            (0x00000007, 1, LogBrush(0, 0x0000FF, 0), (0, 3)),  # Cosmetic user style with a zero entry.
+            (0x00010007, 6, LogBrush(0, 0x0000FF, 0), (0, 0)),  # Geometric user style of zeros.
+            (0x00010000, 6, LogBrush(0, 0x0000FF, 0), ()),
+        )
+        created = []
+        for index, (style, width, brush, entries) in enumerate(pens):
+            array = (dword * max(1, len(entries)))(*entries)
+            pen = ext_create_pen(style, width, ctypes.byref(brush), len(entries), ctypes.cast(array, ctypes.c_void_p))
+            created.append(bool(pen))
+            select(dc, pen)
+            move_to(dc, 10 + 8 * index, 10, None)
+            line_to(dc, 10 + 8 * index, 60)
+        return tuple(created)
+
+    def clip_path_inside_bracket(dc):
+        # SelectClipPath while the path is still open, then once it is closed.
+        begin_path(dc)
+        rectangle(dc, 10, 10, 40, 40)
+        results = select_clip_path(dc, 5), end_path(dc), select_clip_path(dc, 1)
+        rectangle(dc, 0, 0, 60, 60)
+        return results
+
     yield "core-dib-patterns", None, core_dib_patterns
     yield "null-objects", None, null_objects
+    yield "ext-create-pen-outcomes", None, ext_create_pen_outcomes
+    yield "clip-path-inside-bracket", None, clip_path_inside_bracket
 
 
 def main():
