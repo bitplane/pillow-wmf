@@ -485,6 +485,30 @@ class SystemFontCollection(FontCollection):
         """Record that a face lacks characters that are drawn with its glyph 0."""
         self._report(request, face, "missing glyph")
 
+    def report_fallback(self, request, face):
+        self._report(request, face, "font fallback")
+
+    def installed_face(self, family, request):
+        """The installed outline face of a family, in the style nearest to a request, or None."""
+        name = family.casefold()
+        for entry in self._ranked(replace(request, face_name=family)):
+            if entry.raster or entry.symbol or entry.family.casefold() != name:
+                continue
+            face = self._load(entry)
+            if isinstance(face, FontFace):
+                return face
+        return None
+
+    def covering_face(self, request, codepoint):
+        """The best ranked installed face with a glyph for a character, as the host may differ from Windows."""
+        for entry in self._ranked(request):
+            if entry.raster or entry.symbol or codepoint not in entry.coverage:
+                continue
+            face = self._load(entry)
+            if isinstance(face, FontFace) and face.cmap.get(codepoint):
+                return face
+        return None
+
     def arabic_fallback(self, request, characters):
         """Uniscribe's fallback face when installed, else the best ranked one with OpenType Arabic layout."""
         family = self._name(request).casefold()

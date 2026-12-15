@@ -26,8 +26,8 @@ from emfplus_text_fixtures import (
     patterns,
     turn,
 )
+from kerning_font import FALLBACK, HEBREW, MARKS, PLAIN_MARKS, UPRIGHT
 from kerning_font import FAMILY as KERNED
-from kerning_font import HEBREW, MARKS, PLAIN_MARKS, UPRIGHT
 from test_font import FAMILY
 
 from pillow_wmf.emfplus.constants import (
@@ -638,6 +638,22 @@ def upright(sheet):
         sheet.text("\u4e00\u3001\u30fc", (x + 30, 104), 6.3, options=glyphs, family=UPRIGHT, step=(0, 7))
 
 
+def fallback(sheet):
+    """Characters that the font lacks come from the fonts that it links to, larger where they are smaller in their
+    cells. Kana come from the first link, the ideograph from the second. A character for private use comes from the
+    first link, one of the range for end-user defined characters is glyph 0. The last cell is vertical.
+    """
+    texts = "A\u3042\u4e00B.", "A\ue000B\ue800.", "\u3042\u4e00\u3042 A\u3042\u3042\u4e00"
+    for column, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        x = 2 + 64 * column
+        for row, text in enumerate(texts):
+            sheet.string(text, (x, 2 + 18 * row, 58 - 24 * (row == 2), 16), 9.3, family=FALLBACK)
+        sheet.string("A\u3042B\u4e00", (x, 58, 58, 16), 10.1, family=FALLBACK, style=BOLD)
+        sheet.string("A\u3042\u4e00B", (x, 78, 14, 46), 8.6, family=FALLBACK, flags=VERTICAL)
+        sheet.string("\u3042A", (x + 20, 78, 30, 16), 12.7, family=FALLBACK, style=ITALIC)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -670,6 +686,7 @@ SHEETS = {
     "paths": paths,
     "east-asia": east_asia,
     "upright": upright,
+    "fallback": fallback,
 }
 
 

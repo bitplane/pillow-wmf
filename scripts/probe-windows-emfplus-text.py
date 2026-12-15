@@ -47,6 +47,7 @@ FONTS = [
             "plain-marks",
             "upright",
             "dbcs",
+            "fallback",
         )
     ),
     ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf",

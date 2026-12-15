@@ -13,6 +13,11 @@ differ, and kerning that moves glyphs to either side. Two more have Latin and
 Hebrew letters with combining marks, the second one without any OpenType layout.
 Their formatting characters have boxes that nothing should show, except for U+202A.
 
+Two more are for font fallback: one with a few Latin letters, and one with
+kana and characters for private use, smaller in its cell. ``LINKS`` makes the
+second and the font for vertical text the links of the first, as Windows'
+registry key ``FontLink\\SystemLink`` does.
+
 The last font has characters of East Asia for vertical text. Some have another
 form there, and all have heights of their own. Its typographic metrics differ
 from those for Windows.
@@ -26,6 +31,9 @@ from pathlib import Path
 FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 UPRIGHT = "Pillow WMF Upright"
+FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
+# The files and families that a family links to, in order.
+LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT))}
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
@@ -215,6 +223,20 @@ UPRIGHT_CELLS = {
     "ideograph": (1000, 450),
     "syllable": (1120, 260),
 }
+FALLBACK_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "period": (0x2E, 250, (60, 0, 180, 120)),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "B": (0x42, 540, (60, 0, 460, 700)),
+}
+FALLBACK_LINK_GLYPHS = {
+    ".notdef": (None, 700, (100, 0, 600, 300)),
+    "space": (0x20, 260, None),
+    "kana": (0x3042, 960, (80, -120, 420, 640)),
+    "private": (0xE000, 820, (100, 400, 700, 560)),
+    "enduser": (0xE800, 900, (120, 0, 780, 200)),
+}
 UPRIGHT_FEATURES = """
 languagesystem DFLT dflt;
 languagesystem latn dflt;
@@ -233,6 +255,7 @@ def font_bytes(
     pages=0b101,
     typographic=(850, -150),
     cells=None,
+    windows=(850, 150),
 ):
     """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages.
 
@@ -278,8 +301,8 @@ def font_bytes(
         sTypoAscender=typographic[0],
         sTypoDescender=typographic[1],
         sTypoLineGap=0,
-        usWinAscent=850,
-        usWinDescent=150,
+        usWinAscent=windows[0],
+        usWinDescent=windows[1],
         fsType=0,
         fsSelection=0x40,
         ulUnicodeRange1=unicode,
@@ -326,12 +349,23 @@ def upright_font_bytes():
     return font_bytes(UPRIGHT, UPRIGHT_GLYPHS, UPRIGHT_FEATURES, **options)
 
 
+def fallback_font_bytes():
+    return font_bytes(FALLBACK, FALLBACK_GLYPHS, "", unicode=0b1, pages=0b1)
+
+
+def fallback_link_font_bytes():
+    options = {"unicode": 0b1, "pages": 1 | 1 << 17, "windows": (760, 180)}
+    return font_bytes(FALLBACK_LINK, FALLBACK_LINK_GLYPHS, "", **options)
+
+
 FILES = {
     "kerning.ttf": font_bytes,
     "hebrew.ttf": hebrew_font_bytes,
     "marks.ttf": marks_font_bytes,
     "plain-marks.ttf": plain_marks_font_bytes,
     "upright.ttf": upright_font_bytes,
+    "fallback.ttf": fallback_font_bytes,
+    "fallback-link.ttf": fallback_link_font_bytes,
 }
 
 
