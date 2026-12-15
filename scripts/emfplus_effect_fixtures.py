@@ -8,7 +8,7 @@ from itertools import product
 from math import hypot
 
 from emfplus_fixtures import picture
-from emfplus_image_fixtures import NO_OBJECT, argb, opaque, sample
+from emfplus_image_fixtures import HEIGHT, NO_OBJECT, WIDTH, argb, gif, opaque, png, sample, tiff
 
 from pillow_wmf.emfplus import Points, Writer, effects
 from pillow_wmf.emfplus.constants import InterpolationMode, PixelFormat, PixelOffsetMode, UnitType, WrapMode
@@ -304,6 +304,105 @@ def red_eyes():
     return picture(sheet)
 
 
+def pale_eye(center, radius, *, glint=None, hole=0, ring=4):
+    """An overexposed pupil: pale but slightly red, in a red ring, with a darker iris and skin around it.
+
+    Pixels nearer than ``hole`` to the centre are transparent.
+    """
+
+    def color(x, y, *_):
+        distance = hypot(x - center[0], y - center[1])
+        shade = (3 * x + 5 * y) % 5
+        if distance < hole:
+            return 0, 0, 0, 0
+        if glint and hypot(x - glint[0], y - glint[1]) < 2.1:
+            return 255, 255, 255, 255
+        if distance < radius:
+            return 205 - shade, 207 - shade, 214 - shade, 255
+        if distance < radius + ring:
+            return 40 + shade, 30 + 2 * shade, 200 - 3 * shade, 255
+        if distance < radius + ring + 4:
+            return 60 + shade, 50 + shade, 40 + shade, 255
+        return 150 - 2 * shade, 170 - 2 * shade, 220 - shade, 255
+
+    return color
+
+
+def red_eye_shapes():
+    """Overexposed pupils of several sizes, with and without a reflection, and areas that GDI+ passes over.
+
+    The last two cells are the same: a red pupil in an area that is mostly
+    black, where GDI+ leaves some of its measurements unset.
+    """
+    size = 40, 40
+    black = argb(*size, lambda x, y, *_: (0, 0, 0, 255) if hypot(x - 20, y - 20) > 8 else (30, 20, 200, 255))
+    white = argb(*size, lambda x, y, *_: (255, 255, 255, 255) if x < 26 else (40, 30, 200, 255))
+    images = (
+        argb(*size, pale_eye((20, 20), 12)),
+        argb(*size, pale_eye((20, 20), 12, glint=(21, 21))),
+        argb(*size, pale_eye((19, 21), 11, glint=(13, 24), ring=6)),
+        argb(*size, pale_eye((20, 20), 5, ring=3)),
+        argb(*size, pale_eye((20, 20), 12, hole=12)),
+        white,
+        black,
+    )
+    sheet = Sheet(*images)
+    whole = (0, 0, *size)
+    areas = (
+        (0, (whole,)),
+        (1, (whole,)),
+        (2, ((3, 5, 35, 37),)),
+        (0, ((6, 18, 34, 23),)),
+        (3, ((8, 8, 32, 32),)),
+        (4, (whole,)),
+        (5, ((0, 0, 24, 40), (20, 0, 40, 40))),
+        (6, (whole,)),
+        (6, (whole,)),
+    )
+    for index, (image, boxes) in enumerate(areas):
+        sheet.effect(effects.RedEyeCorrection(boxes))
+        sheet.image(whole, (1 + 42 * (index % 3), 1 + 42 * (index // 3)), image=image)
+    return picture(sheet)
+
+
+def limits():
+    """Colour curves of unknown adjustments, blurs much wider than tiny images, and tables for alpha.
+
+    The tables for alpha are on image files whose decoders may give GDI+ pixels
+    without alpha: a PNG without alpha, a GIF and a TIFF without a mask.
+    """
+    sheet = Sheet(argb(16, 16, grays), argb(1, 2, opaque), argb(3, 1, opaque), argb(9, 1, opaque), background=False)
+    curves = (
+        effects.ColorCurve(8, 0, 50),
+        effects.ColorCurve(9, 1, -50),
+        effects.ColorCurve(0xFFFFFFFF, 0, 100),
+        effects.ColorCurve(5, 0, 100),
+        effects.ColorCurve(5, 0, -100),
+        effects.ColorCurve(2, 0, 100),
+        effects.ColorCurve(3, 0, -100),
+        effects.ColorCurve(4, 0, 100),
+    )
+    for index, value in enumerate(curves):
+        sheet.effect(value)
+        sheet.image((0, 0, 16, 16), (index * 16, 0))
+    blurs = ((1, (0, 0, 1, 2), 20.0), (2, (0, 0, 3, 1), 40.0), (3, (0, 0, 9, 1), 255.0), (1, (0, 0, 1, 2), 80.0))
+    for index, (image, box, radius) in enumerate(blurs):
+        for row, expand in enumerate((False, True)):
+            sheet.effect(effects.Blur(radius, int(expand)))
+            sheet.image(box, (4 + index * 16, 24 + 12 * row), image=image, size=(10, 8))
+    files = (png(2, 8), png(3, 4), gif(), tiff(2, 8, 2), png(6, 8))
+    up = bytes(range(256))
+    half = bytes(value // 2 for value in range(256))
+    for index, data in enumerate(files):
+        sheet.define(10 + index, Bitmap.from_file(data))
+        for row, table in enumerate(
+            (effects.ColorLookupTable(up, up, up, half), effects.ColorLookupTable(half, up, up, up))
+        ):
+            sheet.effect(table)
+            sheet.image((0, 0, WIDTH, HEIGHT), (4 + 24 * index, 64 + 12 * row), image=10 + index)
+    return picture(sheet)
+
+
 def waiting():
     """Which record uses an effect, in which part of an image, and what comes after it."""
     sheet = Sheet(argb(16, 16, opaque), argb(30, 12, spots))
@@ -362,6 +461,8 @@ SHEETS = (
     blurs,
     sharpened,
     red_eyes,
+    red_eye_shapes,
+    limits,
     waiting,
 )
 

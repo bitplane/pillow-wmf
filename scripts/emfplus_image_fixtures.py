@@ -7,6 +7,7 @@ probe-windows-emfplus-codecs.py, some of which the library refuses.
 
 import struct
 import zlib
+from dataclasses import replace
 from io import BytesIO
 from math import cos, radians, sin
 
@@ -21,6 +22,7 @@ from PIL import Image
 from pillow_wmf.emf import Metafile, fixed
 from pillow_wmf.emfplus import Points, Writer
 from pillow_wmf.emfplus import fixed as state
+from pillow_wmf.emfplus.brushes import TextureBrush
 from pillow_wmf.emfplus.constants import (
     CombineMode,
     CompositingMode,
@@ -1066,6 +1068,209 @@ def bmp_offsets():
     return sheet.finished()
 
 
+def icon(entries):
+    """An ICO file of ``(width, height, data)`` entries: PNG files or DIBs, whose height counts the mask too."""
+    head = struct.pack("<HHH", 0, 1, len(entries))
+    offset, table, body = 6 + 16 * len(entries), b"", b""
+    for width, height, data in entries:
+        bits = 32 if data.startswith(b"\x89PNG") else struct.unpack_from("<H", data, 14)[0]
+        table += struct.pack("<BBBBHHII", width % 256, height % 256, 0, 0, 1, bits, len(data), offset + len(body))
+        body += data
+    return head + table + body
+
+
+def icon_dib(width, height, bits, *, mask=lambda x, y: (x + y) % 5 == 0):
+    """A DIB of an icon: colours from ``sample``, and an AND mask that leaves out some pixels."""
+    colors = [sample(x, y, width, height) for y in range(height) for x in range(width)]
+    table = b""
+    if bits <= 8:
+        palette = [(i * 37 % 256, i * 91 % 256, i * 53 % 256, 0) for i in range(1 << bits)]
+        table = b"".join(bytes(entry) for entry in palette)
+        colors = [(x + 3 * y) % (1 << bits) for y in range(height) for x in range(width)]
+    rows = []
+    for y in reversed(range(height)):
+        line = colors[y * width : (y + 1) * width]
+        match bits:
+            case 32:
+                data = b"".join(bytes(pixel) for pixel in line)
+            case 24:
+                data = b"".join(bytes(pixel[:3]) for pixel in line)
+            case _:
+                value = 0
+                for index in line:
+                    value = value << bits | index
+                value <<= -width * bits % 8
+                data = value.to_bytes((width * bits + 7) // 8, "big")
+        rows.append(data.ljust(-(-len(data) // 4) * 4, b"\0"))
+    for y in reversed(range(height)):
+        value = 0
+        for x in range(width):
+            value = value << 1 | mask(x, y)
+        value <<= -width % 8
+        data = value.to_bytes((width + 7) // 8, "big")
+        rows.append(data.ljust(-(-len(data) // 4) * 4, b"\0"))
+    header = struct.pack("<IiiHHIIiiII", 40, width, 2 * height, 1, bits, 0, 0, 0, 0, 0, 0)
+    return header + table + b"".join(rows)
+
+
+def exif(jpeg, *, dpi=None, orientation=None, jfif=True):
+    """A JPEG file with an Exif segment of a resolution and an orientation, and with or without its JFIF one."""
+    entries = []
+    if dpi is not None:
+        entries += [(0x011A, 5, 1, "x"), (0x011B, 5, 1, "y"), (0x0128, 3, 1, 2)]
+    if orientation is not None:
+        entries.append((0x0112, 3, 1, orientation))
+    entries.sort()
+    start = 8 + 2 + 12 * len(entries) + 4
+    ifd, extra = struct.pack("<H", len(entries)), b""
+    for tag, kind, count, value in entries:
+        if kind == 5:
+            ifd += struct.pack("<HHII", tag, kind, count, start + len(extra))
+            extra += struct.pack("<II", dpi[value == "y"], 1)
+        else:
+            ifd += struct.pack("<HHIHH", tag, kind, count, value, 0)
+    tiff = b"II*\0" + struct.pack("<I", 8) + ifd + struct.pack("<I", 0) + extra
+    segment = b"\xff\xe1" + struct.pack(">H", 2 + 6 + len(tiff)) + b"Exif\0\0" + tiff
+    rest = jpeg[2:]
+    if not jfif:
+        rest = rest[2 + struct.unpack_from(">H", rest, 2)[0] :]
+    return jpeg[:2] + segment + rest
+
+
+def options():
+    """Object clamps, palette flags, icons and Exif files.
+
+    The first two rows enlarge the middle of an image, and a source larger than
+    it, with each object clamp. The third has indexed images with each palette
+    flag, and the last icons and JPEG files with Exif data, drawn without a scale.
+    """
+    sheet = Sheet()
+    image = sheet.define(argb(8, 6))
+    clamps = [sheet.define(ImageAttributes(WrapMode.CLAMP, 0xC0209040, object_clamp)) for object_clamp in (0, 1, 2)]
+    tiled = sheet.define(ImageAttributes(WrapMode.TILE_FLIP_X, 0, 1))
+    inner, outer = (2, 1.5, 4, 3), (-2, -2, 12, 10)
+    cells = (
+        (Mode.BILINEAR, inner, clamps[0]),
+        (Mode.BILINEAR, inner, clamps[1]),
+        (Mode.HIGH_QUALITY_BICUBIC, inner, clamps[0]),
+        (Mode.HIGH_QUALITY_BICUBIC, inner, clamps[1]),
+        (Mode.BILINEAR, outer, clamps[0]),
+        (Mode.HIGH_QUALITY_BILINEAR, outer, clamps[1]),
+        (Mode.BILINEAR, outer, tiled),
+        (Mode.BICUBIC, inner, clamps[2]),
+    )
+    for index, (mode, source, attributes) in enumerate(cells):
+        x, y = index % 4 * 32, index // 4 * 32
+        sheet.mode(mode)
+        sheet.image(image, source, (x + 2, y + 2, 28, 26), attributes=attributes)
+    for column, flags in enumerate((1, 2, 4, 7)):
+        formats = PixelFormat.INDEXED_1BPP, PixelFormat.INDEXED_4BPP, PixelFormat.INDEXED_8BPP
+        for row, pixel_format in enumerate(formats):
+            bitmap = packed(9, 9, pixel_format)
+            bitmap = sheet.define(replace(bitmap, palette=replace(bitmap.palette, flags=flags)))
+            sheet.mode(Mode.NEAREST_NEIGHBOR)
+            sheet.image(bitmap, (0, 0, 9, 9), (column * 32 + 2 + 10 * row, 66, 9, 9))
+            if row:
+                sheet.mode(Mode.HIGH_QUALITY_BICUBIC)
+                sheet.image(bitmap, (0, 0, 9, 9), (column * 32 + 15 * row - 13, 77, 14, 17))
+    icons = (
+        icon([(14, 14, icon_dib(14, 14, 32, mask=lambda x, y: 0))]),
+        icon([(14, 14, icon_dib(14, 14, 24))]),
+        icon([(14, 14, icon_dib(14, 14, 8))]),
+        icon([(14, 14, icon_dib(14, 14, 4))]),
+        icon([(14, 14, icon_dib(14, 14, 1))]),
+        icon([(WIDTH, HEIGHT, png(6, 8)), (14, 14, icon_dib(14, 14, 32))]),
+    )
+    for index, data in enumerate(icons):
+        file = sheet.define(Bitmap.from_file(data))
+        sheet.image(file, (0, 0, 14, 14), (index * 16 + 1, 97, 14, 14))
+    jpeg = LOSSY_FILES["jpeg-444"]
+    photographs = (
+        (exif(jpeg, orientation=6), UnitType.PIXEL),
+        (exif(jpeg, dpi=(48, 192)), UnitType.INCH),
+        (exif(jpeg, dpi=(48, 192), jfif=False), UnitType.INCH),
+    )
+    for index, (data, unit) in enumerate(photographs):
+        file = sheet.define(Bitmap.from_file(data))
+        # Twelve by ten pixels at 96 to the inch.
+        source = (2, 3, 12, 10) if unit == UnitType.PIXEL else (2 / 96, 3 / 96, 12 / 96, 10 / 96)
+        sheet.image(file, source, (97 + index % 2 * 16, 97 + index // 2 * 16, 12, 10), unit=unit)
+    return sheet.finished()
+
+
+def squares_emf():
+    """Sixteen squares of their own colours with black edges, which show where a picture goes, at any scale."""
+    records = []
+    for index in range(16):
+        column, row = index % 4, index // 4
+        color = (index * 0x3F1D57 + 0x203040) & 0xFFFFFF
+        records += [
+            *gdi.brush(1 + index % 2, color),
+            fixed.Rectangle(12 * column, 10 * row, 12 * column + 13, 10 * row + 11),
+        ]
+    box = (0, 0, NESTED[0] - 1, NESTED[1] - 1)
+    return Metafile.build(records, bounds=box, frame=tuple(edge * FRAME_UNITS_PER_PIXEL for edge in box), device=DEVICE)
+
+
+def large_metafiles():
+    """Metafiles drawn through a bitmap of more than 1024 pixels, which GDI+ makes smaller, and other metafiles.
+
+    Three mirrored EMFs and a turned WMF are much larger than their cells,
+    which clip them, with the point ``at`` of the metafile in the middle. The
+    last row has a WMF without a placeable header, and texture brushes of each
+    kind of metafile.
+    """
+    sheet = Sheet()
+    add, whole = sheet.writer.add, (0, 0, *NESTED)
+    squares = sheet.define(embedded(squares_emf()))
+    placeable = placeable_wmf((10, 10, 140, 120))
+    wmf_file = sheet.define(embedded(placeable))
+
+    def clipped(cell, draw):
+        add(state.SetClipRect((*map(float, cell), 64.0, 48.0), combine=CombineMode.REPLACE))
+        draw()
+        add(state.ResetClip())
+
+    def mirrored(cell, size, at, *, flip_x=True):
+        """The corners of a destination of ``size`` mirrored on one axis, with the point ``at`` of the metafile in the middle."""
+        (width, height), (u, v) = size, at
+        x, y = cell[0] + 32 - u * width / NESTED[0], cell[1] + 24 - v * height / NESTED[1]
+        if flip_x:
+            x = cell[0] + 32 - (NESTED[0] - u) * width / NESTED[0]
+            return ((x + width, y), (x, y), (x + width, y + height))
+        y = cell[1] + 24 - (NESTED[1] - v) * height / NESTED[1]
+        return ((x, y + height), (x + width, y + height), (x, y))
+
+    sheet.mode(Mode.BILINEAR)
+    clipped((0, 0), lambda: sheet.image(squares, whole, mirrored((0, 0), (1600, 300), (12.2, 10.3))))
+    clipped((64, 0), lambda: sheet.image(squares, whole, mirrored((64, 0), (1400, 1000), (24.3, 20.4))))
+    sheet.mode(Mode.HIGH_QUALITY_BICUBIC)
+    clipped((0, 48), lambda: sheet.image(squares, whole, mirrored((0, 48), (300, 1300), (35.8, 29.7), flip_x=False)))
+    turn = radians(20)
+    (width, height), (u, v) = (1500, 1270), (72.0, 42.0)
+    # The point (u, v) of the WMF's source rectangle at the middle of the cell.
+    along, across = (u - 10) / 130, (v - 10) / 110
+    corner = (
+        96 - along * width * cos(turn) + across * height * sin(turn),
+        72 - along * width * sin(turn) - across * height * cos(turn),
+    )
+    points = (
+        corner,
+        (corner[0] + width * cos(turn), corner[1] + width * sin(turn)),
+        (corner[0] - height * sin(turn), corner[1] + height * cos(turn)),
+    )
+    clipped((64, 48), lambda: sheet.image(wmf_file, (10, 10, 130, 110), points))
+    # A WMF without its placeable header, and textures.
+    sheet.mode(Mode.BILINEAR)
+    bare = sheet.define(MetafileImage(MetafileType.WMF, placeable[22:]))
+    sheet.image(bare, (10, 10, 130, 110), (2, 98, 13, 28))
+    sheet.image(bare, (0, 0, 1, 1), (16, 98, 13, 28), unit=UnitType.INCH)
+    for column, metafile in enumerate((squares_emf(), plus_emf(mixed=True), placeable), 1):
+        brush = sheet.define(TextureBrush(WrapMode.TILE_FLIP_XY, embedded(metafile)))
+        add(FillRects(brush, ((column * 32 + 2.0, 98.0, 28.0, 28.0),)))
+    return sheet.finished()
+
+
 def cases():
     yield "emfplus-images-formats", formats()
     yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
@@ -1084,3 +1289,5 @@ def cases():
     yield "emfplus-images-coordinates", coordinates()
     yield "emfplus-images-clips", clips()
     yield "emfplus-images-compositing", composited()
+    yield "emfplus-images-options", options()
+    yield "emfplus-images-large-metafiles", large_metafiles()
