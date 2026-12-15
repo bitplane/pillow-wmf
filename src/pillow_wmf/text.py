@@ -94,9 +94,11 @@ def default_face(charset, pitch_and_family):
     """The face Windows' mapper turns to when it cannot use the requested one.
 
     The choice depends on the request alone: its charset and its pitch and
-    family hints. The refused face's own family plays no part. For FF_SCRIPT,
-    FF_DECORATIVE and, in the East Asian, Johab and Thai charsets, FF_ROMAN,
-    Windows may instead weigh every installed face; that choice is the host's.
+    family hints. The refused face's own family plays no part: a missing
+    family, and a raster or vector face asked for in a charset it lacks, take
+    the same face. For FF_SCRIPT, FF_DECORATIVE and, in the East Asian, Johab
+    and Thai charsets, FF_ROMAN, and fixed pitch in Thai, Windows may instead
+    weigh every installed face; that choice is the host's.
     """
     if charset == 2:
         return symbol_substitute(pitch_and_family)

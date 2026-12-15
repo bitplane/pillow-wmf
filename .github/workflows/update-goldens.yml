@@ -96,6 +96,7 @@ on:
           - compatible-arcs
           - charset-mapping
           - font-substitution
+          - raster-charset
           - text-samples
           - degenerate-shapes
           - current-position
