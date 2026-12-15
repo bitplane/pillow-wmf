@@ -385,11 +385,14 @@ class FontCollection:
         """A face for a character where Windows' own fallback finds none. Supplied fonts have none."""
         return None
 
-    def arabic_fallback(self, request, characters):
+    def arabic_fallback(self, request, characters, face):
         """The face that draws Arabic text the selected face cannot, or None to draw its nominal glyphs.
 
         ``request`` names the face Uniscribe falls back to; ``characters``
-        is the run. A controlled collection draws only with that face.
+        is the run, and ``face`` the one that cannot shape it. A face
+        without OpenType Arabic layout falls back even where its character
+        map has the letters and their presentation forms. A controlled
+        collection draws only with the fallback face.
         """
         return self.resolve(request)
 

@@ -509,18 +509,22 @@ class SystemFontCollection(FontCollection):
                 return face
         return None
 
-    def arabic_fallback(self, request, characters):
-        """Uniscribe's fallback face when installed, else the best ranked one with OpenType Arabic layout."""
+    def arabic_fallback(self, request, characters, face):
+        """Uniscribe's fallback face when installed, else the best ranked one with OpenType Arabic layout.
+
+        Without either, ``face`` draws its nominal glyphs; both are reported.
+        """
         family = self._name(request).casefold()
         arabic = [ord(c) for c in characters if unicodedata.bidirectional(c) in ("AL", "AN")]
         for entry in self._ranked(request):
             if entry.raster or entry.symbol or not all(codepoint in entry.coverage for codepoint in arabic):
                 continue
-            face = self._load(entry)
-            if face is not None and face.arabic_shaper is not None:
+            fallback = self._load(entry)
+            if fallback is not None and fallback.arabic_shaper is not None:
                 if entry.family.casefold() != family:
-                    self._report(request, face, "Arabic layout")
-                return face
+                    self._report(request, fallback, "Arabic fallback")
+                return fallback
+        self._report(request, face, "no Arabic fallback face")
         return None
 
     def decode_run(self, request, face, data):
