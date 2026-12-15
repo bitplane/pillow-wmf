@@ -7,8 +7,8 @@ and perhaps trailing jamo, is one cluster instead. The font's features
 that nothing carries stands on a dotted circle, U+25CC. A dash or another
 character of ``BASES`` carries the marks after it, and what follows them begins
 a cluster of its own. Hangul's tone marks never come here: ``DrawString`` keeps
-them in runs of their own, so the engine's rules for them are left out and raise
-``UnsupportedOperation``.
+them in runs of their own, and ``DrawDriverString`` shapes nothing. The engine's
+rules for them are left out, and a caller that gives it one has made an error.
 
 A state machine reads one character after another. ``TABLE`` has the
 transitions as data: for each state and class of character the next state, the
@@ -17,7 +17,6 @@ action, and whether the character is taken or read again in the next state.
 
 from enum import IntEnum
 
-from ..gdi import UnsupportedOperation
 from .marks import CIRCLE
 
 
@@ -129,6 +128,7 @@ TABLE = {
     ),
 }
 FEATURES = (None, "ljmo", "vjmo", "tjmo")
+TONES = "tone marks of Hangul are runs of their own and never reach the engine for Hangul"
 
 
 def kind(character: str) -> Kind:
@@ -174,18 +174,18 @@ def clusters(text: str) -> list[tuple[str, str | None, bool]]:
             result.append((text[taken - 1], None, True))
         elif action == Action.CIRCLED:
             if found == Kind.TONE:
-                raise UnsupportedOperation("tone marks of Hangul are not yet supported")
+                raise ValueError(TONES)
             result += [(CIRCLE, None, True), (text[taken - 1], None, False)]
         elif action == Action.BASE_BEGINS:
             base = taken - 1 if base is None else base
         elif action == Action.BASE_ENDS:
             if found == Kind.TONE:
-                raise UnsupportedOperation("tone marks of Hangul are not yet supported")
+                raise ValueError(TONES)
             result += [(text[at], None, at == base) for at in range(base, taken)]
             base = None
         elif action == Action.JAMO_END:
             if found == Kind.TONE:
-                raise UnsupportedOperation("tone marks of Hangul are not yet supported")
+                raise ValueError(TONES)
             first = taken - waiting - takes
             if waiting == 1:
                 result.append((text[first], None, True))
