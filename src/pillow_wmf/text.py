@@ -8,14 +8,14 @@ from fractions import Fraction
 from itertools import groupby
 from threading import Lock
 
-from .bitmap_font import BLANK, CodedGlyphs, character_height, font_codepage, is_control
+from .bitmap_font import BLANK, DEFAULT_HEIGHT, CodedGlyphs, character_height, device_pixels, font_codepage, is_control
 from .bitmap_font import BitmapFontFace as BitmapFontFace
 from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
 from .font import FontFace as FontFace
 from .font import Glyph as Glyph
 from .font import RasterFont as RasterFont
-from .font import simulates_bold, weight_cost
+from .font import mapper_weight_cost, simulates_bold
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
 from .objects import EncodedFaceName, FontRequest
@@ -49,6 +49,20 @@ NATIVE_SUBSTITUTES = {
 }
 FIXED_SUBSTITUTES = {128: "MS Gothic", 129: "GulimChe", 134: "NSimSun", 136: "MingLiU"}
 DEFAULT_FACES = {"sans": "Arial", "serif": "Times New Roman", "mono": "Courier New"}
+# The raster faces the mapper's table names beside them, in its order of
+# preference, and the cell heights and internal leadings of their strikes
+# as Windows installs them, at 96 and 120 DPI.
+RASTER_DEFAULTS = {"sans": ("MS Sans Serif", "Small Fonts"), "serif": ("MS Serif",), "mono": ("Fixedsys", "Courier")}
+WINDOWS_RASTER_STRIKES = {
+    "ms sans serif": ((13, 2), (16, 3), (20, 4), (24, 6), (25, 5), (29, 5), (29, 6), (36, 6), (37, 5), (46, 6)),
+    "small fonts": ((3, 0), (5, 1), (6, 1), (8, 1), (10, 2), (11, 2), (12, 2), (13, 2)),
+    "ms serif": ((10, 2), (11, 2), (13, 2), (16, 3), (19, 3), (20, 4), (21, 3), (23, 3), (27, 3), (27, 4), (33, 3))
+    + ((35, 3), (43, 3)),
+    "fixedsys": ((15, 3),),
+    "courier": ((13, 0), (16, 0), (20, 0), (25, 0)),
+}
+# The weights of the default faces' styles.
+DEFAULT_WEIGHTS = (400, 700)
 # The order in which Windows' TrueType driver lists a face's charsets, after
 # the system's own; text in a charset the face lacks takes the list's first.
 DRIVER_CHARSETS = (0, 128, 129, 130, 134, 136, 177, 178, 161, 162, 186, 238, 204, 222, 163)
@@ -90,6 +104,16 @@ def default_face(charset, pitch_and_family):
         fixed = hinted_category(pitch_and_family) == "mono"
         return (FIXED_SUBSTITUTES if fixed else {}).get(charset, NATIVE_SUBSTITUTES[charset])
     return DEFAULT_FACES[hinted_category(pitch_and_family, charset)]
+
+
+def exact_strike(strikes, height, character):
+    """Whether one of raster ``strikes`` (cell height and internal leading) is ``height`` pixels high.
+
+    With ``character`` the height is the cell's less its internal leading. A
+    request 2 pixels high takes a strike of 3.
+    """
+    sizes = {cell - max(0, leading) if character else cell for cell, leading in strikes}
+    return height in sizes or height == 2 and 3 in sizes
 
 
 def keeps_family(requested, installed, *, first=False):
@@ -397,15 +421,19 @@ class FontCollection:
                 self._report(request, face, "linked font without an average width; Windows draws a system face")
             missing -= {codepoint for codepoint in missing if link.cmap.get(codepoint)}
 
-    def resolve(self, request, *, outline=False):
+    def resolve(self, request, *, outline=False, scale=None):
         """The face drawing ``request``; ``outline`` when the transform rules out a raster face.
+
+        ``scale`` is the device pixels of a logical unit, across and down;
+        with it a missing family can give way to a raster face, as
+        ``raster_default`` describes.
 
         Where the collection lacks the face Windows would draw with, a
         bundled face stands in for it, and the substitution is reported.
         """
         request = self._request(request)
         try:
-            return self._supplied(request, outline)
+            return self._supplied(request, outline, scale=scale)
         except _Unavailable as missing:
             face = self._stand_in(missing.substitute, request)
             self._report(request, face, missing.reason)
@@ -427,7 +455,32 @@ class FontCollection:
             return request
         return self.default_font if self.default_font is not None else DEFAULT_FONT
 
-    def _supplied(self, request, outline, *, families=True, missing=False):
+    def raster_default(self, request, scale):
+        """The raster face Windows' mapper draws a missing family in, and the collection's face of it; or None.
+
+        Unless the request's weight is exactly that of a default face's style,
+        or its precision is an outline-only one, the mapper takes the first
+        raster face its table names for the hints that has a strike exactly as
+        high as the request, at any quality. Only the ANSI and DEFAULT
+        charsets were seen to. Where the collection lacks that face, its
+        strikes are those Windows installs, and the face is None.
+        """
+        charset = self._charset(request)
+        if request.weight in DEFAULT_WEIGHTS or request.out_precision in OUTLINE_PRECISIONS or charset not in (0, 1):
+            return None
+        height = device_pixels(request.height, scale[1]) if request.height else DEFAULT_HEIGHT
+        for family in RASTER_DEFAULTS[hinted_category(request.pitch_and_family, charset)]:
+            key = family.casefold()
+            face = self._select_face((self.aliases.get(key, key), request.weight or 400, bool(request.italic)))
+            if isinstance(face, BitmapFontFace) and not face.vector:
+                strikes = [(font.pixel_height, font.internal_leading) for font in face.strikes]
+            else:
+                face, strikes = None, WINDOWS_RASTER_STRIKES[key]
+            if exact_strike(strikes, height, request.height < 0):
+                return family, face
+        return None
+
+    def _supplied(self, request, outline, *, families=True, missing=False, scale=None):
         """The supplied face Windows' mapper draws ``request`` with.
 
         A missing family gives way to the one Windows substitutes, unless
@@ -448,8 +501,12 @@ class FontCollection:
             substitute = self._substitute(request)
             if not families or missing or self.aliases.get(substitute.casefold(), substitute.casefold()) == family:
                 raise _Unavailable(substitute, "bundled font")
+            raster = None if outline or scale is None else self.raster_default(request, scale)
+            if raster is not None and raster[1] is not None:
+                self._report(request, raster[1], "family")
+                return raster[1]
             face = self._supplied(replace(request, face_name=substitute), outline, missing=True)
-            self._report(request, face, "family")
+            self._report(request, face, "family" if raster is None else f"family; Windows draws {raster[0]!r}")
             return face
         if isinstance(face, BitmapFontFace) and (outline or request.out_precision in OUTLINE_PRECISIONS):
             # Outline-only precisions refuse raster and vector faces, transforms raster ones.
@@ -626,15 +683,21 @@ class FontCollection:
 
     def _select_face(self, key):
         """The exact face, else, as GDI's mapper does, the family's nearest
-        face: the requested slant first, then the closest weight, where a face
-        that will be emboldened counts as bolder. Realization simulates the
+        face: the requested slant first, then the mapper's weight penalty,
+        where a face that will be emboldened counts as bolder. Of faces that
+        cost the same, an upright one that is lighter wins, and a slanted one
+        that is heavier, as in the order Windows lists its default faces:
+        Regular, Bold, Bold Italic and Italic. Realization simulates the
         missing bold or italic."""
         face = self._faces.get(key)
         if face is None and self.synthesize_styles:
             family, weight, italic = key
             candidates = [k for k in self._faces if k[0] == family]
             if candidates:
-                best = min(candidates, key=lambda k: (k[2] != italic, weight_cost(k[1], weight), k[1] > weight))
+                best = min(
+                    candidates,
+                    key=lambda k: (k[2] != italic, mapper_weight_cost(k[1], weight), (k[1] < weight) == k[2]),
+                )
                 face = self._faces[best]
         return face
 

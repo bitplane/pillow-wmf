@@ -2274,7 +2274,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if options & ETO_PDY and not args.get("advances"):
             return TextLayout(), None  # GDI fails paired output without its advances.
         request = self._current_font()
-        face = self._plain_face or self.fonts.resolve(request)
+        face = self._plain_face or self.fonts.resolve(request, scale=(abs(sx), abs(sy)))
         if self._ignores_width(request, face):
             request = replace(request, width=0)
         if not self._font_realizes(request, face):
@@ -3273,6 +3273,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         """The selected font; a collection's configured default, or System, stands in for none."""
         return self._state.text_state.font or self.fonts.default_font or DEFAULT_FONT
 
+    def _resolve_font(self, request):
+        """The face drawing ``request`` at the current mapping's scale."""
+        sx, sy = self.mapping.linear_scale
+        return self.fonts.resolve(request, scale=(abs(sx), abs(sy)))
+
     def _ignores_width(self, request, face) -> bool:
         """Whether text in an outline font drops its requested width; see ``FontFace.ignores_width``."""
         if not request.width or isinstance(face, BitmapFontFace) or not self._compatible_text():
@@ -3696,7 +3701,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         text = args["text"]
         if isinstance(text, EncodedText):
             request = self._current_font()
-            characters = self.fonts.recorded_text(request, self.fonts.resolve(request), text.data)
+            characters = self.fonts.recorded_text(request, self._resolve_font(request), text.data)
         elif isinstance(text, UnicodeText):
             characters = text.text
         else:
@@ -3708,7 +3713,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             xs = [x for x, _ in layout.background]
             ys = [y for _, y in layout.background]
             request = self._current_font()
-            vector = getattr(self.fonts.resolve(request), "vector", False)
+            vector = getattr(self._resolve_font(request), "vector", False)
             # A vector run under a turning or shearing transform counts as
             # a parallelogram even where its box lies square on the device.
             square = len(set(xs)) <= 2 and len(set(ys)) <= 2

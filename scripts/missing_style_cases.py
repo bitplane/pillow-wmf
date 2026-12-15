@@ -16,6 +16,7 @@ precisions and qualities, and draw nothing.
 """
 
 from io import BytesIO
+from pathlib import Path
 
 ABSENT = "Pillow WMF Absent"
 # A family named like a bold face, as in a real file.
@@ -116,6 +117,108 @@ def weight_sweep():
                     yield key, [mapper_request(height, weight, *settings) for weight in SWEEP_WEIGHTS]
 
 
+DEFAULT_FAMILIES = ("Arial", "Times New Roman", "Courier New")
+RASTER_FACES = ("MS Sans Serif", "Small Fonts", "MS Serif", "Fixedsys", "Courier")
+OUT_TT_ONLY_PRECIS, OUT_PS_ONLY_PRECIS = 7, 10
+
+
+def compact_mapper(mapper):
+    """The findings of ``mapper.json`` that the tests read, checked to be as compact as they claim.
+
+    Every setting but the outline-only precisions realized the same:
+
+    - ``strikes``: cell height, internal leading and resolution of each
+      strike of the raster faces the mapper turned to.
+    - ``styles``: for each "italic|weight", the style of the default face
+      realized ("Bold Italic", "+bold" where emboldened), whatever the hint
+      and height.
+    - ``raster``: for each "hint|italic", the heights that realized a raster
+      face at the weights other than 400 and 700, with the face and its
+      strike's height. It is emboldened above 550.
+
+    OUT_PS_ONLY_PRECIS realized System for every request, and
+    OUT_TT_ONLY_PRECIS the default face, except where ``raster`` has a raster
+    face. There it realized another installed face where one suited the
+    hints better: ``tt_only`` names it for each "hint|italic|weight".
+
+    ``sweep``: for each "hint|italic|height", the weights from which the
+    realization changed, and to what: a style, or a raster face, its strike's
+    height and weight.
+    """
+    faces, realized = mapper["faces"], mapper["realized"]
+
+    def described(index):
+        face, height, _leading, _width, weight, _italic, _charset, simulations = realized[index]
+        name, _full, style = faces[face][:3]
+        if name in DEFAULT_FAMILIES:
+            return f"{style}{'+bold' if simulations & 1 else ''}"
+        return [name, height, weight]
+
+    strikes = {}
+    for font in mapper["strikes"]:
+        if font["face"] in RASTER_FACES:
+            height, _ascent, leading, *_, resolution, _ = font["metrics"]
+            entry = [height, leading, resolution]
+            if entry not in strikes.setdefault(font["face"], []):
+                strikes[font["face"]].append(entry)
+    styles, raster, tt_only, ps_only = {}, {}, {}, set()
+    for key, indices in sorted(mapper["grid"].items(), key=lambda item: int(item[0].split("|")[0]) == 7):
+        precision, _quality, _charset, hint, italic, weight = key.split("|")
+        if int(precision) == OUT_PS_ONLY_PRECIS:
+            ps_only |= {faces[realized[index][0]][0] for index in indices}
+            continue
+        found = dict(zip(MAPPER_HEIGHTS, map(described, indices), strict=True))
+        others = {height: entry for height, entry in found.items() if isinstance(entry, list)}
+        style = {entry for entry in found.values() if isinstance(entry, str)}
+        if len(style) != 1 or styles.setdefault(f"{italic}|{weight}", *style) not in style:
+            raise ValueError(f"{key}: the default face realized another style")
+        if int(precision) == OUT_TT_ONLY_PRECIS:
+            names = {name for name, *_ in others.values()}
+            heights = {str(height) for height in others}
+            if others and (len(names) != 1 or heights != set(raster[f"{hint}|{italic}"])):
+                raise ValueError(f"{key}: another face where no raster one was realized")
+            if others and tt_only.setdefault(f"{hint}|{italic}|{weight}", *names) not in names:
+                raise ValueError(f"{key}: another face at another setting")
+            continue
+        if int(weight) in (400, 700):
+            if others:
+                raise ValueError(f"{key}: a raster face at {weight}")
+            continue
+        if any(entry[2] != (700 if int(weight) - 400 > 150 else 400) for entry in others.values()):
+            raise ValueError(f"{key}: a raster face emboldened otherwise")
+        heights = {str(height): entry[:2] for height, entry in others.items()}
+        if raster.setdefault(f"{hint}|{italic}", heights) != heights:
+            raise ValueError(f"{key}: raster faces at other heights")
+    if ps_only != {"System"}:
+        raise ValueError(f"OUT_PS_ONLY_PRECIS realized {ps_only}")
+    sweep = {}
+    for key, indices in mapper["sweep"].items():
+        row = key.split("|", 3)[3]
+        changes, last = [], None
+        for weight, index in zip(SWEEP_WEIGHTS, indices, strict=True):
+            entry = described(index)
+            if entry != last:
+                changes.append([weight, entry])
+                last = entry
+        if sweep.setdefault(row, changes) != changes:
+            raise ValueError(f"{key} realized otherwise than at the other setting")
+    return {"strikes": strikes, "styles": styles, "raster": raster, "tt_only": tt_only, "sweep": sweep}
+
+
+def mapper_text(compact):
+    """``compact_mapper``'s findings as JSON text, an entry a line: ``python missing_style_cases.py mapper.json``."""
+    import json  # noqa: PLC0415
+
+    def dumps(value):
+        return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+    sections = []
+    for key, entries in sorted(compact.items()):
+        lines = ",\n".join(f"{dumps(name)}:{dumps(value)}" for name, value in sorted(entries.items()))
+        sections.append(f"{dumps(key)}:{{\n{lines}\n}}")
+    return "{\n" + ",\n".join(sections) + "\n}\n"
+
+
 # Glyph name -> code, advance and box, in a 1000-unit em.
 GLYPHS = {
     ".notdef": (None, 500, (50, 0, 450, 700)),
@@ -180,6 +283,33 @@ def face_bytes(family, weight=400, italic=False):
     return stream.getvalue()
 
 
+# FNT pitch and family bytes of the raster faces: the low bit marks variable pitch.
+RASTER_PITCHES = {"MS Sans Serif": 0x21, "Small Fonts": 0x21, "MS Serif": 0x11, "Fixedsys": 0x30, "Courier": 0x30}
+
+
+def raster_bytes(family, strikes):
+    """A raster module of glyph boxes in ``family``, with strikes of the given cell height, internal leading and
+    resolution: a stand-in for a Windows raster face in a test."""
+    from raster_font import fixed_glyphs, fnt_bytes, fon_bytes, strike_glyphs  # noqa: PLC0415
+
+    pitch = RASTER_PITCHES[family]
+    glyphs = strike_glyphs if pitch & 1 else fixed_glyphs
+    fonts = []
+    for height, leading, resolution in strikes:
+        ascent = max(leading + 1, height * 4 // 5)
+        fonts.append(
+            fnt_bytes(
+                glyphs(height, ascent, leading),
+                face=family,
+                ascent=ascent,
+                internal_leading=leading,
+                pitch_and_family=pitch,
+                resolution=resolution,
+            )
+        )
+    return fon_bytes(fonts, module=family)
+
+
 # The request of the real file, and the same in the face Windows substitutes.
 METAFILE_FONT = request(BOLD_NAMED, 700, hint=0x22)
 METAFILE_SIZE = 640, 240
@@ -222,3 +352,11 @@ def emfplus(family, style):
     sheet.string(TEXT, (4, 4, 0, 0), 20.0, family=family, style=style, corners=False)
     sheet.text(TEXT, (4, 80), 20.0, family=family, style=style, step=(12, 0))
     return picture(sheet).to_bytes()
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+
+    data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    sys.stdout.write(mapper_text(compact_mapper(data)))

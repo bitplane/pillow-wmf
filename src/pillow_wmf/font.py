@@ -399,6 +399,11 @@ def weight_cost(weight, requested, *, outline=True) -> int:
     return abs(requested - weight) - 120 * simulates_bold(weight, requested, outline=outline)
 
 
+def mapper_weight_cost(weight, requested, *, outline=True) -> int:
+    """The mapper's penalty for a face's weight: 73/256 of ``weight_cost``, rounded down."""
+    return weight_cost(weight, requested, outline=outline) * 73 >> 8
+
+
 def whole_em(size, units_per_em) -> int:
     """The scaler's whole-pixel em: the pixels per notional unit held in
     16.16, times the em square, rounded."""
