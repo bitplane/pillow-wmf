@@ -109,6 +109,10 @@ class TransformedFont:
     bounds: tuple | None = None
     # Filled as outlines, at sizes GDI makes no glyph bitmaps for.
     outlined: bool = False
+    # A face with device metrics (VDMX): its cells by whole pixels per em,
+    # and its average character width; None for a face without.
+    device_metrics: dict | None = None
+    average_width: int = 0
     _frame: object = field(default=None, repr=False)
     _glyphs: dict = field(default_factory=dict, repr=False)
     _reflections: dict = field(default_factory=dict, repr=False)
@@ -150,14 +154,35 @@ class TransformedFont:
         """The matrix glyph outlines are realized through.
 
         A scale-only transform realizes the font at a whole pixel em height,
-        keeping its horizontal scale; others use the exact matrix.
+        keeping its horizontal scale; others use the exact matrix. A face
+        with device metrics keeps the em's proportions instead, in 16.16,
+        unless its average character is as wide either way: then both axes
+        take the whole pixel em.
         """
         a, b, c, d = self.matrix
         if b or c or not d:
             return self.matrix
         em = abs(Fraction(d)) * self.units_per_em
         whole = whole_em(em, self.units_per_em)
-        return (a, b, c, d * whole / em) if whole else self.matrix
+        if not whole:
+            return self.matrix
+        if self.device_metrics is None:
+            return (a, b, c, d * whole / em)
+        down, across = _fixed(abs(Fraction(d))), _fixed(abs(Fraction(a)))
+        vertical = _fixed(Fraction(whole, self.units_per_em))
+        if across == down or not _round_half_away((across - vertical) * self.average_width):
+            across = vertical
+        else:
+            across = _fixed(across * vertical / down)
+        return (across if a >= 0 else -across, b, c, vertical if d > 0 else -vertical)
+
+    def _device_cell(self):
+        """The whole pixel ascent and descent that a face's device metrics give a scale-only realization, or None."""
+        a, b, c, d = self.matrix
+        if self.device_metrics is None or b or c or not d:
+            return None
+        cell = self.device_metrics.get(whole_em(abs(Fraction(d)) * self.units_per_em, self.units_per_em))
+        return None if cell is None else (cell[0], -cell[1])
 
     def _render(self, index, max_pixels):
         if self.quality == 3:
@@ -168,7 +193,7 @@ class TransformedFont:
         try:
             face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
             slot = face.glyph
-            a, b, c, d = self.matrix
+            a, b, c, d = self._device_matrix()
             if self.oblique:
                 b, d = b + OBLIQUE * a, d + OBLIQUE * c
             # Notional units become 26.6 device units; FreeType's y is up.
@@ -422,17 +447,20 @@ class TransformedFont:
     def _compute_frame(self):
         a, b, c, d = (float32(value) for value in self._device_matrix())
         if not b and not c:
-            ascent = abs(self.vertical(self.ascent)[1])
-            descent = abs(self.vertical(self.descent)[1])
+            up, down = self.vertical(self.ascent), self.vertical(-self.descent)
+            if (cell := self._device_cell()) is not None:
+                # The device metrics give the cell at the whole pixel em.
+                sign = 1 if self.matrix[3] > 0 else -1
+                up, down = (0, 16 * sign * cell[0]), (0, -16 * sign * cell[1])
             side = (0.0, 1.0 if d > 0 else -1.0)
             return Frame(
                 (1.0 if a >= 0 else -1.0, 0.0),
                 side,
                 float32(abs(a) * 16),
-                ascent,
-                descent,
-                self.vertical(self.ascent),
-                self.vertical(-self.descent),
+                abs(up[1]),
+                abs(down[1]),
+                up,
+                down,
             )
         # The driver bounds the em box by the head table's yMax and yMin, each
         # widened by 1/64 em, and rounds each extent out to whole pixels along
@@ -478,6 +506,11 @@ class TransformedFont:
         left, right = self.ink_spans.get(index, (0, 0))
         length = self.frame().base_length
         return _round_half_away(float32(left * length)), _round_half_away(float32(right * length))
+
+
+def _fixed(value) -> Fraction:
+    """A scale held in 16.16, rounded half away from zero."""
+    return Fraction(_round_half_away(Fraction(value) * 65536), 65536)
 
 
 def _strength(em) -> int:
@@ -814,15 +847,22 @@ def opaque_area(
         # each component rounded to 28.4, measured, and rounded to logical
         # units of ``recorded_scale`` (28.4 per logical unit), plus the
         # run's logical character ``spacing``.
-        a, _, c, _ = font._device_matrix()
+        a, _, c, _ = font.matrix
         units = sum(font.design_advances.get(index, 0) for index in indices)
         vector = tuple(_round_half_away(Fraction(units) * Fraction(float32(16 * value))) for value in (a, c))
         logical = _round_half_away(Fraction(along(vector)) / Fraction(recorded_scale)) + spacing
         length = _round_half_away(float32(logical * recorded_scale))
     if drawn and run.offsets:
-        length = max(
-            length, *(along(o) + ((font.ink(i)[1] + 15) & ~15) for o, i in zip(run.offsets, indices, strict=True))
-        )
+        offsets = run.offsets
+        bx, by = frame.base
+        if not by and font.quality in (3, 4):
+            # Along x, glyphs without ClearType lie at whole pixels: their
+            # ink ends from there, not from their exact origins.
+            ox = run.origin[0]
+            offsets = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets]
+            if bx < 0:
+                offsets = [(-x, y) for x, y in offsets]
+        length = max(length, *(along(o) + ((font.ink(i)[1] + 15) & ~15) for o, i in zip(offsets, indices, strict=True)))
     left, right = min(left, position) if explicit else 0, length + max(0, right - position)
     top, bottom = frame.ascent, -frame.descent
     bx, by = frame.base
