@@ -847,15 +847,22 @@ def opaque_area(
         # each component rounded to 28.4, measured, and rounded to logical
         # units of ``recorded_scale`` (28.4 per logical unit), plus the
         # run's logical character ``spacing``.
-        a, _, c, _ = font._device_matrix()
+        a, _, c, _ = font.matrix
         units = sum(font.design_advances.get(index, 0) for index in indices)
         vector = tuple(_round_half_away(Fraction(units) * Fraction(float32(16 * value))) for value in (a, c))
         logical = _round_half_away(Fraction(along(vector)) / Fraction(recorded_scale)) + spacing
         length = _round_half_away(float32(logical * recorded_scale))
     if drawn and run.offsets:
-        length = max(
-            length, *(along(o) + ((font.ink(i)[1] + 15) & ~15) for o, i in zip(run.offsets, indices, strict=True))
-        )
+        offsets = run.offsets
+        bx, by = frame.base
+        if not by and font.quality in (3, 4):
+            # Along x, glyphs without ClearType lie at whole pixels: their
+            # ink ends from there, not from their exact origins.
+            ox = run.origin[0]
+            offsets = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets]
+            if bx < 0:
+                offsets = [(-x, y) for x, y in offsets]
+        length = max(length, *(along(o) + ((font.ink(i)[1] + 15) & ~15) for o, i in zip(offsets, indices, strict=True)))
     left, right = min(left, position) if explicit else 0, length + max(0, right - position)
     top, bottom = frame.ascent, -frame.descent
     bx, by = frame.base
