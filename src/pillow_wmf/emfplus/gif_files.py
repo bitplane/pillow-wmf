@@ -20,9 +20,11 @@ file and the colors that GDI+ gives the indexes are read here.
 - If the codes of a frame stop without their end code, the pixels that they do
   not reach have the index 0. Codes after an end code are read on, from an
   empty table, while the frame lacks pixels.
-- A block of unknown type before the first image, a code size beyond 8 bits, or
-  a frame without pixels leave the image undrawn. A later frame of such a code
-  size, or whose descriptor the file cuts off, ends the frames that are drawn.
+- A block of unknown type before the first image, a code size beyond 8 bits or
+  missing, or a frame without pixels leave the image undrawn. A later frame of
+  such a code size, or whose descriptor the file cuts off, ends the frames that
+  are drawn. Since EMF+ pads a file with zeros to whole words, a code size is
+  missing only where the file is a whole number of words.
 - Codes of a code size of 0 are read as if it were 2. Codes of 1 bit are read
   as well, but the frame is all its transparent index, or else 0.
 - A code beyond the table counts as the code of the next entry; right after a
@@ -57,7 +59,7 @@ class Frame:
     table: bytes  # The frame's own color table, or else the common one.
     transparent: int | None
     disposal: int
-    code_size: int | None  # None where the file ends before it.
+    code_size: int | None  # None where the file ends in the descriptor of its first frame.
     interlaced: bool
     blocks: bytes  # The data sub-blocks with their sizes; if the file cuts one short, all the rest of the file.
     cut: bool  # Whether the file ends inside a sub-block.
@@ -117,8 +119,12 @@ def parse(data: bytes) -> GifFile:
             raise UnreadableImage("A GIF image with a frame without pixels")
         own = _table(data, at + 10, descriptor)
         at += 10 + len(own)
-        code_size = data[at] if at < len(data) else None
-        if code_size is not None and code_size > LARGEST_CODE_SIZE:
+        if at >= len(data):
+            if frames:
+                break  # A later frame whose code size the file cuts off is left out too.
+            raise UnreadableImage("A GIF image that ends before the code size of its first frame")
+        code_size = data[at]
+        if code_size > LARGEST_CODE_SIZE:
             if frames:
                 break  # Windows draws the frames before it.
             raise UnreadableImage(f"A GIF image with codes of {code_size} bits")

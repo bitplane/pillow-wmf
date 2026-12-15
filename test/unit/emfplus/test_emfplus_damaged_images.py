@@ -187,6 +187,20 @@ def test_gif_codes_of_unusual_sizes(damaged):
     assert boxed[0] == first[0] and boxed[2][12:36] == BLACK * 6 != first[2][12:36]
 
 
+def test_gif_files_that_end_before_a_code_size(damaged):
+    """Of whole words, so no padding is read as one: no first frame is drawn, and a later one ends the frames."""
+    files = list(damaged["gif_code_size_byte_files"]())
+    for undrawn in (files[0], *files[2:5]):
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(undrawn))
+    assert rows(files[1]) == [BLACK * 11] * 8  # One byte of padding, a code size of 0.
+    gif, frame, pattern, whole, part = (damaged[name] for name in ("gif", "frame", "pattern", "WHOLE", "PART"))
+    first = rows(gif([frame(whole, pattern(whole))]))
+    assert rows(files[5]) == rows(files[7]) == rows(files[9]) == first
+    assert rows(files[6]) != first
+    assert rows(files[8]) == rows(gif([frame(whole, pattern(whole)), frame(part, pattern(part, 7))]))
+
+
 def test_gif_frames_beyond_the_canvas(damaged):
     """Several still frames grow the canvas to cover them all; one frame, or an animation's later ones, do not."""
     files = [load_image(Bitmap.from_file(data)) for data in damaged["gif_beyond_files"]()]
