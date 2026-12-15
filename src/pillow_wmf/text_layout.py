@@ -211,7 +211,12 @@ def layout_text(
     if advances and not vertical_advances and glyph_indices is None:
         offsets = _horizontal_script_offsets(characters, glyphs, mapped_offsets)
     run_width = (
-        total * scale if advances else -(-total // 65536) if raster else rounded((total // 65536) / scale) * scale
+        total * scale
+        if advances
+        else -(-total // 65536)
+        if raster
+        # The logical extent: the device advance through the float32 inverse scale, rounded.
+        else rounded(float32((total // 65536) * float32(1 / float32(float(scale))))) * scale
     )
     if escapement % 900 and not advances:
         run_width = Fraction(total, 65536)
@@ -497,7 +502,12 @@ def layout_text(
         max(
             [origin_x + background_width]
             + [
-                ceil(origin_x + offset + (glyph.last_column if filtered else glyph.bearing[0] + glyph.size[0]))
+                (
+                    # ClearType ink counts from the glyph's logical offset in 28.4.
+                    ceil(origin_x + Fraction(rounded(offset * 16), 16) + glyph.last_column)
+                    if filtered
+                    else ceil(origin_x + offset + glyph.bearing[0] + glyph.size[0])
+                )
                 if covers_ink
                 else ceil(origin_x + offset + max(glyph.advance, (glyph.background_ink_span or (0, 0))[1]))
                 + cell_overhang
