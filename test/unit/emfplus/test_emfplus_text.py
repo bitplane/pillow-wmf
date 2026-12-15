@@ -8,19 +8,22 @@ from PIL import Image
 
 from pillow_wmf import FontCollection, FontFace, SystemFontCollection
 from pillow_wmf.emfplus import Graphics, Points, Writer, aliased, fixed, play
-from pillow_wmf.emfplus.brushes import HatchBrush
+from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, TextureBrush
 from pillow_wmf.emfplus.compositing import Compositing
 from pillow_wmf.emfplus.constants import (
+    BitmapType,
     CombineMode,
     CompositingQuality,
     DriverStringOption,
     FontStyle,
+    PixelFormat,
     TextRenderingHint,
     UnitType,
 )
-from pillow_wmf.emfplus.drawing import DrawDriverString, DrawString
+from pillow_wmf.emfplus.drawing import DrawDriverString, DrawString, FillRects
 from pillow_wmf.emfplus.driver_strings import TextEngine, TextMode, contrast_alpha, font_scale, resolve
 from pillow_wmf.emfplus.glyphs import GlyphSource, compatible_advances, enlarged, grayscale, raster_em
+from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.emfplus.system import SetTSGraphics
@@ -489,17 +492,20 @@ def test_large_glyphs_of_one_record_are_one_path(fonts):
 def test_omissions(fonts):
     writer = sheet(hint=TextRenderingHint.ANTIALIAS)
     font = writer.define(0, Font(20.0, 0, 0, FAMILY))
-    hatch = writer.define(1, HatchBrush(1, 0xFF000000, 0xFFFFFFFF))
+    unknown = Bitmap.create(1, 1, PixelFormat.ARGB_32BPP, b"????")
+    texture = writer.define(1, TextureBrush(0, replace(unknown, bitmap_type=BitmapType.COMPRESSED)))
     plain = string("A", (10, 30), font)
     writer.add(
-        DrawString(0xFF000000, NO_OBJECT, (0, 0, 50, 50), "\u05d0", font=font, color_brush=True),
-        replace(plain, brush=hatch, color_brush=False),
+        DrawString(0xFF000000, NO_OBJECT, (0, 0, 50, 50), "\u0301", font=font, color_brush=True),
+        replace(plain, brush=texture, color_brush=False),
+        DrawString(texture, NO_OBJECT, (0, 0, 50, 50), "A", font=font),
     )
     image, reasons = draw(writer, fonts)
     assert ink(image) is None
     assert reasons == [
         "EMF+ DRAWSTRING: these characters are not yet supported in several lines of text",
-        "EMF+ DRAWDRIVERSTRING: only solid brushes are supported yet",
+        "EMF+ DRAWDRIVERSTRING: Texture brushes with an image file of unknown format",
+        "EMF+ DRAWSTRING: Texture brushes with an image file of unknown format",
     ]
 
 
@@ -623,3 +629,116 @@ def test_masks_in_memory_are_limited(face):
     for across in range(40):
         source.mask(A, across, 0, 1 << 24)
     assert source._masks.size <= source._masks.limit + 700 * 700
+
+
+# Brushes
+
+
+def inked(fonts, brush, glyphs, at, em, *before, hint=FITTED, step=(0.0, 0.0), size=32):
+    """Text in a brush, on a picture of its own with its opacity."""
+    writer = sheet(hint=hint)
+    font = writer.define(0, Font(em, 0, 0, FAMILY))
+    text = string(glyphs, at, font, step=step)
+    if isinstance(brush, int):
+        text = replace(text, brush=brush)
+    else:
+        text = replace(text, brush=writer.define(1, brush), color_brush=False)
+    writer.add(*before, text)
+    far = size - 1
+    device = ReferenceDevice((1280, 1024), (320, 256))
+    graphics = Graphics(size, size, fonts=fonts)
+    assert not play(writer.metafile(bounds=(0, 0, far, far), frame=(0, 0, 25 * far, 25 * far), device=device), graphics)
+    image = graphics.image.convert("RGBA")
+    if graphics.alpha is not None:
+        image.putalpha(graphics.alpha)
+    return image
+
+
+def filled(brush, size=32):
+    writer = Writer()
+    writer.add(FillRects(writer.define(0, brush), ((0, 0, size, size),)))
+    far = size - 1
+    device = ReferenceDevice((1280, 1024), (320, 256))
+    graphics = Graphics(size, size)
+    assert not play(writer.metafile(bounds=(0, 0, far, far), frame=(0, 0, 25 * far, 25 * far), device=device), graphics)
+    return graphics.image.convert("RGBA")
+
+
+GRADIENT = LinearGradientBrush.create((0.0, 0.0, 30.0, 20.0), 0xFFFF0000, 0xFF0000FF)
+
+
+def plain(color):
+    """A brush of one colour that is not a solid one."""
+    return HatchBrush(1, color, color)
+
+
+def test_unsmoothed_text_shows_the_brush_where_it_has_ink(fonts):
+    text, whole = inked(fonts, GRADIENT, "AB", (3, 20), 20.0, step=(14, 0)), filled(GRADIENT)
+    mask = inked(fonts, 0xFF000000, "AB", (3, 20), 20.0, step=(14, 0))
+    for x in range(32):
+        for y in range(32):
+            covered = mask.getpixel((x, y)) == (0, 0, 0, 255)
+            assert text.getpixel((x, y)) == (whole.getpixel((x, y)) if covered else (255, 255, 255, 255))
+
+
+@pytest.mark.parametrize("hint", TextRenderingHint)
+def test_one_opaque_colour_is_the_same_as_a_brush(fonts, hint):
+    """Coverage and contrast are those of a solid colour, for each kind of smoothing."""
+    glyphs = "AB", (3.3, 20.4), 21.0
+    brushed, solid = (
+        inked(fonts, brush, *glyphs, hint=hint, step=(14, 0)) for brush in (plain(0xFF3060A0), 0xFF3060A0)
+    )
+    assert brushed == solid
+
+
+@pytest.mark.parametrize("hint", [FITTED, TextRenderingHint.ANTIALIAS])
+def test_overlapping_glyphs_blend_twice_in_a_brush_only(fonts, hint):
+    glyphs = "AA", (3, 20), 20.0
+    once, twice = (
+        inked(fonts, brush, *glyphs, hint=hint).getpixel((6, 8)) for brush in (0x80000000, plain(0x80000000))
+    )
+    assert once == (127, 127, 127, 255) and twice == (63, 63, 63, 255)
+
+
+def test_clear_type_mixes_colours_that_have_their_alpha_multiplied_in(fonts):
+    hint, contrast = TextRenderingHint.CLEAR_TYPE_GRID_FIT, fixed.SetTextContrast(contrast=0)
+    solid, brushed = (
+        inked(fonts, brush, "A", (3, 20), 20.0, contrast, hint=hint).getpixel((6, 8))
+        for brush in (0x80FF8000, plain(0x80FF8000))
+    )
+    assert solid[:3] == (255, 191, 127)
+    # 0x80 of 255 is 128, and 64 of 128. Both are mixed in by the alpha again.
+    assert brushed[:3] == tuple(int((level - 255) * 128 / 255 + 255 + 0.5) for level in (128, 64, 0))
+
+
+@pytest.mark.parametrize("hint", [FITTED, TextRenderingHint.ANTIALIAS])
+def test_source_copy_takes_only_covered_pixels_of_a_brush(fonts, hint):
+    """Unlike a solid colour, whose unsmoothed glyphs are cut to pieces and whose smooth ones have boxes."""
+    image = inked(fonts, plain(0x80000000), "A", (3, 20), 20.0, COPIES, hint=hint)
+    assert image.getpixel((6, 8)) == image.getpixel((6, 15)) == (0, 0, 0, 128)
+    assert image.getpixel((12, 8)) == (255, 255, 255, 255)
+    assert inked(fonts, plain(0x80000000), "A", (3, 20), 20.0, COPIES, hint=CLEAR_TYPE) == inked(
+        fonts, 0, "", (0, 0), 9.0
+    )
+
+
+def test_clear_type_in_a_brush_over_a_translucent_picture(fonts):
+    under = fixed.Clear(0x80FFFFFF)
+    brushed, solid = (
+        inked(fonts, brush, "A", (3, 20), 20.0, under, hint=CLEAR_TYPE) for brush in (plain(0xFF204060), 0xFF204060)
+    )
+    assert brushed == solid
+
+
+def test_a_path_gradient_repeats_in_text_even_within_its_bounds(fonts):
+    """GDI+ tells no brush the bounds of glyphs, so the gradient always goes through a bitmap."""
+    corners = Points.floats([(0.0, 0.0), (31.0, 0.0), (28.3, 30.2), (2.4, 29.0)])
+    clamped, tiled = (PathGradientBrush(wrap, 0xFFFFFF00, (14.2, 15.1), (0xFF0000A0,), corners) for wrap in (4, 0))
+    fill = [filled(brush).crop((5, 7, 8, 10)) for brush in (clamped, tiled)]
+    text = [inked(fonts, brush, "A", (3, 20), 20.0).crop((5, 7, 8, 10)) for brush in (clamped, tiled)]
+    assert text == fill and text[0] != text[1]
+
+
+def test_glyphs_too_large_for_bitmaps_are_filled_with_the_brush(fonts):
+    image = inked(fonts, GRADIENT, "A", (-100, 400), 900.0)
+    assert image == filled(GRADIENT)

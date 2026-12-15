@@ -74,6 +74,27 @@ def test_explicit_inventory_refresh_sees_replaced_files(installed):
     assert first.inventory[0].family == "Original"
 
 
+def test_a_new_collection_notices_a_replaced_file(monkeypatch, installed):
+    path = installed("Original")
+    monkeypatch.setattr("pillow_wmf.system_fonts.font_paths", lambda: [path])
+    first = SystemFontCollection()
+    (entry,) = first.inventory
+    assert entry.family == "Original" and 65 in entry.coverage
+    assert SystemFontCollection().inventory is first.inventory
+    with TTFont(path) as font:
+        for record in font["name"].names:
+            if record.nameID in (1, 16):
+                record.string = "Another Family".encode(record.getEncoding())
+        for table in font["cmap"].tables:
+            table.cmap = {66: "B"}
+        font.save(path)
+    (entry,) = SystemFontCollection().inventory
+    assert entry.family == "Another Family" and set(entry.coverage) == {66}
+    assert first.inventory[0].family == "Original" and 65 in first.inventory[0].coverage
+    path.unlink()
+    assert not SystemFontCollection().inventory
+
+
 def test_host_refresh_rediscovers_added_and_removed_files(monkeypatch, installed):
     paths = [installed("First")]
     monkeypatch.setattr("pillow_wmf.system_fonts.font_paths", lambda: paths.copy())
@@ -429,14 +450,14 @@ def test_compact_coverage_is_the_same_codepoint_set(seed):
 
 @pytest.mark.parametrize("fixed", (0, 1))
 def test_fixed_pitch_is_read_from_the_post_header(tmp_path, fixed):
-    from pillow_wmf.system_fonts import _fixed_pitch
+    from pillow_wmf.font_tables import post_header
 
     path = tmp_path / "pitch.ttf"
     with TTFont(SOURCE) as font:
         font["post"].isFixedPitch = fixed
         font.save(path)
     with TTFont(path, lazy=True) as font:
-        assert _fixed_pitch(font) == fixed == font["post"].isFixedPitch
+        assert post_header(font)[1] == fixed == font["post"].isFixedPitch
     entry = SystemFontCollection(paths=[path]).inventory[0]
     assert entry.category == ("mono" if fixed else "sans")
 

@@ -72,7 +72,7 @@ from .ellipse import (
     round_rect_figure,
 )
 from .execution import CREATED_KINDS, ExecutionContext
-from .font import default_em_height, driver_matrix
+from .font import default_em_height, driver_matrix, simulates_bold
 from .font_scaler import fix
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from .gdi_math import angle_arc
@@ -113,6 +113,7 @@ from .text_transform import (
     escapement_extents,
     fills_outlines,
     opaque_area,
+    pixels_per_em,
     place_run,
     realizes,
     run_length,
@@ -3451,6 +3452,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             advance_matrix = tuple(value * enlargement for value in advance_matrix)
         sine, cosine = text_rotation(request.escapement)
         upright, quarter = not (matrix[1] or matrix[2]), not (matrix[0] or matrix[3])
+        quality = request.quality
+        if quality == 4 and not face.smoothed_in_gray(pixels_per_em(matrix[1], matrix[3], upem)):
+            quality = 3
         font = TransformedFont(
             face.data,
             face.index,
@@ -3460,16 +3464,16 @@ class RasterContext(ExecutionContext[DrawingState]):
             # and the font-wide outline bounds off them.
             *((face.ascent, face.descent) if upright or quarter else face.outline_cell),
             face.design_advances,
-            quality=request.quality,
+            quality=quality,
             ink_spans=face.ink_spans,
             ink_heights=face.ink_heights,
             advance_matrix=advance_matrix,
             oblique=bool(request.italic) and not face.italic,
-            embolden=request.weight >= 700 > face.weight,
+            embolden=simulates_bold(face.weight, request.weight),
             blank=blank,
             # A quarter turn bounds its bitmaps by the Windows cell.
             bounds=(face.bounds[0], -face.descent, face.bounds[2], face.ascent) if quarter else face.bounds,
-            outlined=fills_outlines(device_box(face.bounds, matrix), request.quality),
+            outlined=fills_outlines(device_box(face.bounds, matrix), quality),
         )
         if glyph_indices is None:
             indices = []

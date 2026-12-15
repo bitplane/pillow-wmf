@@ -17,7 +17,8 @@ from pillow_wmf.emfplus import Graphics, play
 from pillow_wmf.emfplus.validation import file_header
 
 ROOT = Path(__file__).resolve().parents[2]
-LAYOUT, KERNED = ROOT / "test/fonts/layout.ttf", ROOT / "test/fonts/kerning.ttf"
+LAYOUT = ROOT / "test/fonts/layout.ttf"
+STRINGS = [ROOT / "test/fonts" / f"{name}.ttf" for name in ("kerning", "bidi", "hebrew", "arabic", "arabic-marks")]
 FAMILY = "Pillow WMF Test"
 
 
@@ -128,7 +129,7 @@ def fixture_cases():
 
 
 def test_pictures_play_with_the_fonts_installed_for_them():
-    fonts = FontCollection([FontFace.from_path(path) for path in (LAYOUT, KERNED)] + [FontFace.bundled_sans()])
+    fonts = FontCollection([FontFace.from_path(path) for path in (LAYOUT, *STRINGS)] + [FontFace.bundled_sans()])
     fixtures = [(name, metafile.to_bytes()) for name, metafile in fixture_cases()]
     cases = fixtures + list(emfplus_text_probe_cases.cases())
     assert len(dict(cases)) == len(cases)
@@ -139,10 +140,27 @@ def test_pictures_play_with_the_fonts_installed_for_them():
         assert play(metafile, graphics) == (), name
         assert len(graphics.image.getcolors(1 << 16)) > 1
     # Fixtures have no smoothed edges: only their colours and those mixed from translucent ones.
-    for _, source in fixtures:
+    # The sheets of brushes have many. Smoothed text in them is clipped to where it has no edges.
+    for name, source in fixtures:
+        if name.endswith("-brushes"):
+            continue
         graphics = Graphics(128, 128, fonts=fonts)
         play(emf.Metafile.from_bytes(source), graphics)
         assert len(graphics.image.getcolors()) <= 16
+
+
+@pytest.mark.parametrize("hint", ["SMOOTH", "CLEAR"])
+def test_the_sheet_of_brushes_shows_no_smoothed_edges(hint):
+    """Its smoothed text in a solid colour has no pixel between that and the paper."""
+    names = vars(emfplus_text_fixtures)
+    sheet = names["Sheet"](names[hint])
+    clip = names["stroke_clip"](0, 0)
+    sheet.add(names["SetClipRegion"](region=sheet.define(61, clip), combine=0))
+    sheet.text("AA", (4.2, 31), 50.0, options=names["CHARACTERS"], step=(2, 0))
+    graphics = Graphics(128, 128, fonts=FontCollection([FontFace.from_path(LAYOUT)]))
+    assert play(names["picture"](sheet), graphics) == ()
+    assert sorted(color for _, color in graphics.image.getcolors()) == [(0, 0, 0), (255, 255, 255)]
+    assert graphics.image.crop((10, 2, 15, 29)).getcolors() == [(135, (0, 0, 0))]
 
 
 def test_probe_draws_every_picture(load_script, monkeypatch, tmp_path, capsys):
@@ -168,6 +186,6 @@ def test_probe_draws_every_picture(load_script, monkeypatch, tmp_path, capsys):
     assert len(list(tmp_path.iterdir())) == 2 * count
     assert {family for _, _, *families in drawn for family in families} == {
         FAMILY,
-        "Pillow WMF Kerning",
+        *(emfplus_fonts.font_family(path) for path in STRINGS),
         "Liberation Sans",
     }

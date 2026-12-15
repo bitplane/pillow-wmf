@@ -214,7 +214,7 @@ def layout_text(
     )
     if escapement % 900 and not advances:
         run_width = Fraction(total, 65536)
-    if device_run and not advances and horizontal != 2:
+    if device_run and not advances and horizontal == 6:
         # A non-uniform GM_ADVANCED scale centres by the device advance,
         # without logical rounding.
         run_width = Fraction(total // 65536)
@@ -462,6 +462,10 @@ def layout_text(
         # Spacing a raster run in 16.16 fixed point leaves a fraction that the
         # opaque cell rounds up.
         background_width = -(-total // 65536)
+    elif device_run:
+        # Under a non-uniform GM_ADVANCED scale the cell takes the rounded
+        # logical extent, in 28.4.
+        background_width = ceil(Fraction(rounded(rounded(Fraction(total, 65536) / scale) * scale * 16), 16))
     elif measured:
         # A recording DC bounds the run by its rounded logical extent.
         background_width = ceil(rounded(Fraction(total, 65536) / scale) * scale)
@@ -472,12 +476,16 @@ def layout_text(
     # A raster font's run instead reaches past its end, and past each advance
     # cell, by the font's fixed overhangs.
     covers_ink = not raster
+    # ClearType's filter adds a column on either side of a glyph, which does not
+    # count here. Instead the whole cell is a pixel wider on the device, on both
+    # sides and whichever way the run goes.
+    filtered = not measured and any(glyph.channels == 3 for glyph in glyphs)
     cell_overhang, run_overhang = overhang if raster else (0, 0)
     right = (
         max(
             [origin_x + background_width]
             + [
-                ceil(origin_x + offset + glyph.bearing[0] + glyph.size[0])
+                ceil(origin_x + offset + (glyph.last_column if filtered else glyph.bearing[0] + glyph.size[0]))
                 if covers_ink
                 else ceil(origin_x + offset + max(glyph.advance, (glyph.background_ink_span or (0, 0))[1]))
                 + cell_overhang
@@ -512,6 +520,10 @@ def layout_text(
     top, bottom = (
         (baseline - font.ascent, baseline + font.descent) if cell is None else (baseline - cell[0], baseline + cell[1])
     )
+    if filtered and not escapement % 1800:
+        left, right = left - 1, right + 1
+    elif filtered and not escapement % 900:
+        top, bottom = top - 1, bottom + 1
     if vertical_advances:
         # PDY uses the positioned glyph bounds rather than one horizontal
         # cell strip. Horizontal bounds include the run origin and final

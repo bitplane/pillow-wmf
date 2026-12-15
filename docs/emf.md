@@ -265,7 +265,10 @@ Text records play through the font collection's faces:
   whole logical units.
 - A character the face lacks draws the face's glyph 0 (`.notdef`), as
   natively; `FontCollection(missing_glyph="error")` refuses such text.
-- A missing weight or slant is simulated from the family's nearest face.
+- A missing weight or slant is simulated from the family's nearest face. A
+  face gets simulated bold if it is not bold itself and more than 150 below the
+  requested weight, which counts as 120 nearer to it: regular and bold faces
+  serve a request for 600 with the regular one, emboldened.
   Italic shears the outline by 0x5700/65536. Bold adds a device pixel to each
   advance (and its logical equivalent to each logical extent); under rotating
   or shearing transforms the outline is emboldened as the TrueType scaler
@@ -443,6 +446,34 @@ a variable face draws its default instance, and FreeType rasterizes CFF
 glyphs, with no attempt to match the native OpenType driver. Glyph-index text
 draws the indices in whichever face was realized, as natively, even when
 that face substitutes for the requested one (the substitution is reported).
+
+Smoothed text is as wide as text that is not. GDI keeps the pixels to a font unit in
+1/65536, and whatever the quality a character advances by whole pixels:
+
+- If they are equal across and down, by those of the `hdmx` table if it has the size.
+  Else by what the font's instructions make without smoothing, unless `LTSH` or the
+  flags in `head` say that they do not matter.
+- Otherwise by the scaled width of the design. They mostly differ once a picture's
+  frame is fitted to a size.
+- A font with a `VDMX` table gets a whole number of pixels per em down, and the same
+  across if that makes less than half a pixel to its average character.
+
+Only CLEARTYPE_NATURAL_QUALITY always has the widths that the instructions make with
+smoothing. FreeType then ignores all that moves points across, where Windows does so only
+in some functions that it knows; a glyph that moves its own advance so has another
+width. ANTIALIASED_QUALITY does not smooth
+at sizes where the font's `gasp` table does not ask for it, nor at 9 to 17 pixels
+per em without that table. The opaque cell of ClearType text is a pixel wider on the
+left and on the right, also where the text is turned. The `emf-text-widths-` fixtures
+show widths by the cells of text in the colour of its background, which has no
+smoothed pixels to compare.
+
+The shapes of glyphs are always those that the instructions make. If the pixels to a
+font unit differ across and down, instructions can learn that the glyph is stretched,
+and many fonts then turn theirs off. They can also ask for the version of the
+rasterizer. FreeType has other answers to both, so fonts that ask are drawn from a
+copy that gets those of Windows
+([`font_queries.py`](../src/pillow_wmf/font_queries.py)).
 
 Layout, metrics and face selection follow native GDI, but antialiased glyph
 coverage is FreeType's (gray for ANTIALIASED_QUALITY, LCD filtering for the

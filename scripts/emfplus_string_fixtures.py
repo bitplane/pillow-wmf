@@ -2,18 +2,42 @@
 
 The font is that of emfplus_text_fixtures.py: A is 0.6 em wide, B 0.45 and a
 space 0.3. Sheets about ligatures, kerning, dashes and spaces use that of
-kerning_font.py. Most cells show their layout rectangle by its corners.
+kerning_font.py, and those about right-to-left text the fonts for GDI's and one
+more of kerning_font.py. Most cells show their layout rectangle by its corners.
 """
 
+from arabic_font import FAMILY as ARABIC
+from arabic_font import MARKS_FAMILY as JOINED
+from bidi_font import FAMILY as BIDI
 from emfplus_fixtures import picture
-from emfplus_text_fixtures import BLACK, BOLD, FITTED, HALF_BLUE, HALF_RED, ITALIC, RED, UNFITTED, Sheet, turn
+from emfplus_text_fixtures import (
+    BLACK,
+    BOLD,
+    FITTED,
+    HALF_BLUE,
+    HALF_RED,
+    ITALIC,
+    RED,
+    UNFITTED,
+    Sheet,
+    patterns,
+    turn,
+)
 from kerning_font import FAMILY as KERNED
+from kerning_font import HEBREW
 from test_font import FAMILY
 
-from pillow_wmf.emfplus.constants import FontStyle, HotkeyPrefix, StringAlignment, StringTrimming
+from pillow_wmf.emfplus.constants import FontStyle, HotkeyPrefix, StringAlignment, StringTrimming, WrapMode
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
-from pillow_wmf.emfplus.fixed import Restore, Save, SetWorldTransform
+from pillow_wmf.emfplus.fixed import (
+    Restore,
+    Save,
+    SetClipRect,
+    SetCompositingMode,
+    SetRenderingOrigin,
+    SetWorldTransform,
+)
 from pillow_wmf.emfplus.objects import StringFormat
 
 NEAR, CENTER, FAR = StringAlignment.NEAR, StringAlignment.CENTER, StringAlignment.FAR
@@ -22,6 +46,9 @@ GREEN = 0xFF40C040
 UNDERLINE, STRIKEOUT = FontStyle.UNDERLINE, FontStyle.STRIKEOUT
 NONE = 255  # An index without an object.
 FIRST_FORMAT = 32
+LEFTWARD, VERTICAL = Flag.DIRECTION_RIGHT_TO_LEFT, Flag.DIRECTION_VERTICAL
+# The letters that the fonts have: in Hebrew alef, bet, gimel, vav and lamed, in Arabic alef, beh, heh and lam.
+READ = str.maketrans("abgvlxyhm", "\u05d0\u05d1\u05d2\u05d5\u05dc\u0627\u0628\u0647\u0644")
 
 
 class StringSheet(Sheet):
@@ -40,7 +67,7 @@ class StringSheet(Sheet):
             self.formats[key] = self.define(FIRST_FORMAT + len(self.formats), StringFormat(**fields))
         return self.formats[key]
 
-    def string(self, text, rect, size, *, color=BLACK, corners=True, style=0, family=FAMILY, **format):
+    def string(self, text, rect, size, *, color=BLACK, corners=True, style=0, family=FAMILY, brush=None, **format):
         """Text in a rectangle. Without ``format`` there is no format object."""
         x, y, width, height = rect
         if corners:
@@ -48,7 +75,8 @@ class StringSheet(Sheet):
             marks = [(u, v, 1, 1) for u in (x - 1, right) for v in (y - 1, bottom)]
             self.add(FillRects(GREEN, tuple(marks), color_brush=True))
         font = self.font(size, style=style, family=family)
-        self.add(DrawString(color, self.format(**format), rect, text, font=font, color_brush=True))
+        paint = color if brush is None else brush
+        self.add(DrawString(paint, self.format(**format), rect, text, font=font, color_brush=brush is None))
 
 
 def line(sheet):
@@ -285,6 +313,168 @@ def shaped_lines(sheet):
         sheet.string(text + "\nA", (2 + 32 * index, 102, 29, 24), 7.8, family=KERNED, flags=flags, **options)
 
 
+def brushes(sheet):
+    """Glyphs in other brushes than solid ones. The lines are strokes, which tell the brush their bounds."""
+    for row in range(4):
+        sheet.hint(HINTS[row % 2])
+        for column in range(4):
+            x, y = 32.0 * column, 32.0 * row
+            index = sheet.define(FIRST_FORMAT - 1, patterns(x, y, wrap=WrapMode.TILE)[column])
+            sheet.add(Save(0), SetRenderingOrigin(row, column), SetCompositingMode(mode=column % 2 if row == 2 else 0))
+            rect = (x + 3, y + 2, 25, 27)
+            if row == 0:  # One line, which overlaps itself.
+                options = {"style": UNDERLINE | STRIKEOUT | BOLD, "tracking": 0.6}
+                sheet.string("ABB", (x - 1, y + 2, 0, 0), 18.0, corners=False, brush=index, **options)
+            elif row == 1:  # Two lines, cut by the rectangle.
+                sheet.string("BA\nAB", rect, 16.5, style=UNDERLINE | STRIKEOUT, brush=index)
+            elif row == 2:
+                flags = Flag.NO_FONT_FALLBACK
+                sheet.string("&BA\n&AB", rect, 12.0, style=BOLD, brush=index, flags=flags, hotkey_prefix=1)
+            else:  # A path, which is a fill, and its thick line.
+                sheet.add(SetClipRect((x + 1, y + 1, 30, 30), combine=0))
+                sheet.string("B", (x - 395, y - 732, 0, 0), 880.0, corners=False, style=UNDERLINE, brush=index)
+            sheet.add(Restore(0))
+
+
+def directions(sheet):
+    """Hebrew, Latin, numbers and brackets on one line that is read from the left, and from the right."""
+    texts = (
+        ("ab (ba) 12, AB", 7.3),
+        ("AB ab ba 1.2 BA", 6.8),
+        ("12 ab,AB (a)", 8.4),
+        ("ba 3+4 |a(AB)b|", 6.3),
+        ("A (b) B", 9.4),
+        ("((b) 1(2) a)", 7.1),
+    )
+    for row, (text, size) in enumerate(texts):
+        for column, flags in enumerate((0, LEFTWARD)):
+            for line, hint in enumerate(HINTS):
+                sheet.hint(hint)
+                rect = (2 + 64 * column, 2 + 21 * row + 10 * line, 59, 8)
+                options = {"flags": flags | Flag.NO_WRAP | Flag.NO_CLIP, "trimming": 0} if flags or row % 2 else {}
+                sheet.string(text.translate(READ), rect, size, family=BIDI, corners=not line, **options)
+
+
+def reading_alignment(sheet):
+    """Near is where the reading begins, though the margins stay where they are."""
+    for column, flags in enumerate((0, LEFTWARD)):
+        for row, across in enumerate((NEAR, CENTER, FAR)):
+            for line, text in enumerate(("ab A", "AB", "a 12.")):
+                sheet.hint(HINTS[(line + row) % 2])
+                rect = (2 + 64 * column, 2 + 30 * row + 10 * line, 59, 8)
+                sheet.string(text.translate(READ), rect, 7.3 + 0.4 * line, family=BIDI, alignment=across, flags=flags)
+        for row, (leading, trailing) in enumerate(((0.0, 1.1), (0.9, 0.0), (0.3, 0.3))):
+            for index, across in enumerate((NEAR, FAR)):
+                rect = (2 + 64 * column + 31 * index, 93 + 11 * row, 28, 9)
+                margins = {"leading_margin": leading, "trailing_margin": trailing}
+                sheet.string("bA".translate(READ), rect, 7.7, family=BIDI, alignment=across, flags=flags, **margins)
+
+
+def reading_breaks(sheet):
+    """Parts that are read the other way go on in the next line, and end before what does not fit."""
+    cells = (
+        ("ab ba ab ba", 27, 0),
+        ("AB ab ba AB b", 27, 0),
+        ("ab AB BA 12 a", 27, 0),
+        ("b 12 34 56 a", 22, 0),
+        ("A abababa", 25, 0),
+        ("ABbabababAB", 25, 0),
+        ("ab  ba   A  b ", 20, Flag.MEASURE_TRAILING_SPACES),
+        ("a(ab) (A)b\nA b", 22, 0),
+    )
+    for index, (text, width, flags) in enumerate(cells):
+        for row, leftward in enumerate((0, LEFTWARD)):
+            sheet.hint(HINTS[(index + row) % 2])
+            rect = (2 + index % 4 * 32, 2 + 64 * row + index // 4 * 32, width, 29)
+            options = {"alignment": (NEAR, FAR, CENTER)[index % 3], "flags": flags | leftward}
+            sheet.string(text.translate(READ), rect, 5.9, family=BIDI, **options)
+
+
+def reading_details(sheet):
+    """Tabs, an ellipsis, lines under and through text, hotkeys, and measurable ranges."""
+    for column, flags in enumerate((0, LEFTWARD)):
+        x = 2 + 64 * column
+        stops = {"tab_stops": (15.0, 10.0), "first_tab_offset": 2.0}
+        sheet.hint(HINTS[column])
+        sheet.string("a\tAB\tb\tba".translate(READ), (x, 2, 59, 9), 6.4, family=BIDI, flags=flags, **stops)
+        for index, trimming in enumerate((StringTrimming.ELLIPSIS_CHARACTER, StringTrimming.ELLIPSIS_WORD)):
+            for row, text in enumerate(("ab A ab ba", "AB ab 12 B")):
+                rect = (x + 31 * index, 14 + 11 * row, 27, 9)
+                options = {"trimming": trimming, "flags": flags | Flag.NO_WRAP, "family": BIDI}
+                sheet.string(text.translate(READ), rect, 6.3, **options)
+        for row, style in enumerate((UNDERLINE, STRIKEOUT, UNDERLINE)):
+            text = ("ab A 12 ", "AB  ba", "ab ab ab b")[row].translate(READ)
+            rect = (x, 37 + 11 * row, 59 - 30 * (row // 2), 9 + 9 * (row // 2))
+            sheet.string(text, rect, 7.1, family=BIDI, style=style, color=HALF_BLUE, flags=flags)
+        for row, text in enumerate(("a&b A&B", "A&1 &a&&b")):
+            options = {"hotkey_prefix": HotkeyPrefix.SHOW, "flags": flags | Flag.NO_FONT_FALLBACK}
+            sheet.string(text.translate(READ), (x, 82 + 11 * row, 59, 9), 7.4, family=BIDI, **options)
+        for row, parts in enumerate((((0, 2), (4, 3)), ((1, 4),))):
+            rect = (x, 104 + 11 * row, 59, 9)
+            sheet.string("aba bba AB".translate(READ), rect, 7.6, family=BIDI, ranges=parts, flags=flags)
+
+
+def reading_transforms(sheet):
+    """Vertical lines, the first one of them on the right, turned and mirrored text, and paths."""
+    for index, flags in enumerate((VERTICAL, VERTICAL | LEFTWARD)):
+        for row, (across, down) in enumerate(((NEAR, NEAR), (FAR, CENTER))):
+            sheet.hint(HINTS[row])
+            rect = (2 + 32 * index, 2 + 64 * row, 27, 58)
+            options = {"alignment": across, "line_alignment": down, "flags": flags, "family": BIDI}
+            sheet.string("ab AB (b)\nA ab".translate(READ), rect, 8.3, style=UNDERLINE, **options)
+    matrices = turn(90)[:4] + (30.0, 2.0), (-1.0, 0.0, 0.0, 1.0, 30.0, 2.0), turn(30)[:4] + (16.0, 2.0)
+    for index, matrix in enumerate(matrices):
+        x, y = 64 + index % 2 * 32, index // 2 * 40
+        *linear, dx, dy = matrix
+        sheet.hint(HINTS[index % 2])
+        sheet.add(Save(0), SetWorldTransform((*linear, x + dx, y + dy)))
+        options = {"flags": Flag.NO_CLIP | (LEFTWARD if index == 1 else 0), "family": BIDI, "corners": False}
+        sheet.string("ab A1".translate(READ), (0, 0, (34, 26, 0)[index], 0), 7.5, **options)
+        sheet.add(Restore(0))
+    for index, flags in enumerate((0, LEFTWARD)):
+        sheet.add(Save(0), SetWorldTransform((0.02, 0.0, 0.0, 0.02, 66, 82 + 22 * index)))
+        options = {"style": UNDERLINE, "color": HALF_BLUE, "flags": flags, "tracking": 1.0 + 0.2 * index}
+        sheet.string("ab A".translate(READ), (0, 0, 2900, 1000), 1000.0, family=HEBREW, corners=False, **options)
+        sheet.add(Restore(0))
+
+
+def hebrew(sheet):
+    """Ink beside the glyphs, which the margins have to make room for, a ligature, and kerning."""
+    texts = "abg gva", "alal bg", "A gv vb", "a(vb)\u2013B"
+    for row, text in enumerate(texts):
+        for column, size in enumerate((6.4, 7.7, 9.2)):
+            for line, flags in enumerate((0, LEFTWARD)):
+                sheet.hint(HINTS[(row + column) % 2])
+                rect = (2 + 42 * column, 2 + 22 * row + 10 * line, 38, 9)
+                options = {"alignment": (NEAR, CENTER, FAR)[column], "flags": flags | Flag.NO_WRAP | Flag.NO_CLIP}
+                sheet.string(text.translate(READ), rect, size, family=HEBREW, corners=not line, trimming=0, **options)
+    for index, (leading, trailing) in enumerate(((0.0, 0.0), (0.05, 0.3), (0.3, 0.02))):
+        rect = (2 + 42 * index, 92, 38, 34)
+        options = {"leading_margin": leading, "trailing_margin": trailing, "flags": LEFTWARD * (index % 2)}
+        options["trimming"] = StringTrimming.ELLIPSIS_CHARACTER
+        text = "abal bgbg alb\u2013ab (ab) gvgvgv bab a"
+        sheet.string(text.translate(READ), rect, 8.3, family=HEBREW, alignment=index, **options)
+
+
+def arabic(sheet):
+    """Letters that join, also where a line ends between them, and do not come apart to fill a line."""
+    texts = "yhyy mxy", "hhh yx 12", "A yhm\u060c mx", "\u0661\u0662 yy\u0640y"
+    for row, text in enumerate(texts):
+        for column, family in enumerate((ARABIC, JOINED)):
+            for line, flags in enumerate((0, LEFTWARD)):
+                sheet.hint(HINTS[line])
+                rect = (2 + 64 * column, 1 + 22 * row + 11 * line, 59, 10)
+                options = {"flags": flags, "alignment": (NEAR, FAR, CENTER)[row % 3], "family": family}
+                sheet.string(text.translate(READ), rect, 7.2 + 0.35 * row, corners=not line, **options)
+    for index, (text, width) in enumerate(
+        (("yhyhyhyhy", 15), ("yh A hy mxmx", 22), ("hhyyhhy yhh", 17), ("mxyhmx", 10))
+    ):
+        for row, flags in enumerate((0, LEFTWARD)):
+            sheet.hint(HINTS[(index + row) % 2])
+            rect = (2 + 32 * index, 91 + 19 * row, width, 17)
+            sheet.string(text.translate(READ), rect, 5.2, family=(ARABIC, JOINED)[index // 2], flags=flags)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -303,6 +493,14 @@ SHEETS = {
     "ligatures": ligatures,
     "dashes": dashes,
     "shaped-lines": shaped_lines,
+    "brushes": brushes,
+    "directions": directions,
+    "reading-alignment": reading_alignment,
+    "reading-breaks": reading_breaks,
+    "reading-details": reading_details,
+    "reading-transforms": reading_transforms,
+    "hebrew": hebrew,
+    "arabic": arabic,
 }
 
 

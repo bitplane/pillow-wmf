@@ -1,6 +1,7 @@
 """The bitmap that GDI+ draws a metafile on, and the device context it lends to GDI."""
 
 from collections.abc import Iterable
+from functools import partial
 
 from PIL import Image, ImageChops
 
@@ -12,8 +13,8 @@ from ..surface import Surface
 from ..text import FontCollection
 from .aliased import Drawn
 from .antialias import WHOLE_PIXELS, Grid
-from .blending import blend_run, covered, paint, paint_channels, premultiplied
-from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing
+from .blending import SAMPLES, blend_run, covered, mixed_channel, paint, paint_channels, premultiplied
+from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing, divide_255
 from .driver_strings import ClearTypeRun, Layer, TextEngine
 from .inks import Ink
 from .inks import paint as paint_ink
@@ -234,6 +235,12 @@ class Graphics:
         """Draw the layers of a text over the picture in turn."""
         with self.geometry.activate():
             for layer in layers:
+                if layer.ink is not None:
+                    if layer.contrast is None:
+                        self.paint_ink(layer.runs, layer.ink, layer.grid, compositing)
+                    else:
+                        self._paint_ink_channels(layer.runs, layer.ink, layer.contrast)
+                    continue
                 if self.alpha is None and not compositing.copy and not layer.color >> 24:
                     continue  # Nothing changes an opaque pixel that nothing is drawn on.
                 if layer.contrast is None:
@@ -242,6 +249,45 @@ class Graphics:
                     paint_channels(self.image, layer.runs, layer.color, layer.contrast)
                 else:
                     self._paint_channels(list(layer.runs), layer.color, layer.contrast)
+
+    def _paint_ink_channels(self, runs: Iterable[ClearTypeRun], ink: Ink, contrast: int) -> None:
+        """ClearType text in the pixels of a brush, whose colours keep their alpha multiplied in.
+
+        What the brush leaves out moves the coverage, as in ``inks.paint``.
+        """
+        waiting: tuple[int, int, bytes, bytearray] | None = None
+        for y, left, right, coverage in runs:
+            charge_painting((right - left) * FILTERED_PAINT)
+            found = ink.source.run(y, left, right)
+            if found is not None:
+                if waiting is not None:
+                    self._mix_run(*waiting, contrast)
+                waiting = found[0], y, found[1], bytearray(coverage)
+            elif waiting is not None:
+                waiting[3][: len(coverage)] = coverage
+        if waiting is not None:
+            self._mix_run(*waiting, contrast)
+
+    def _mix_run(self, x: int, y: int, pixels: bytes, coverage: bytes, contrast: int) -> None:
+        image, alphas = self.image.load(), self.alpha.load() if self.alpha is not None else None
+        for index in range(len(pixels) // 4):
+            place = x + index, y
+            blue, green, red, alpha = pixels[4 * index : 4 * index + 4]
+            samples, under = coverage[3 * index : 3 * index + 3], image[place]
+            below = OPAQUE if alphas is None else alphas[place]
+            if not alpha or not any(samples):
+                if below != OPAQUE:
+                    # GDI+ still multiplies by the alpha there and divides by it.
+                    *under, _ = SOURCE_OVER.combined(bytes(4), bytes((*under, below)))
+                    image[place] = tuple(under)
+                continue
+            if below != OPAQUE:
+                under = [divide_255(value * below) for value in under]
+                alphas[place] = OPAQUE
+            if alpha == OPAQUE and min(samples) == SAMPLES:
+                image[place] = red, green, blue  # The way through the contrast and back is not exact.
+            else:
+                image[place] = tuple(map(partial(mixed_channel, contrast, alpha), (red, green, blue), samples, under))
 
     def _paint_channels(self, runs: list[ClearTypeRun], color: int, contrast: int) -> None:
         """ClearType text makes every pixel that it touches opaque, as if the picture were on black."""

@@ -27,8 +27,8 @@ from .outline import transformed_box, upright_rectangle
 from .path_gradients import (
     ManyColorsPathGradient,
     boundary_outline,
+    brush_bounds,
     corner_colors,
-    extent,
     path_gradient,
     reversed_blend,
     scaled_brush,
@@ -79,7 +79,7 @@ class Ink:
         self.brush, self.matrix, self.origin = brush, matrix, origin
         self.centered, self.dpi, self._load = centered, dpi, load
         self.source: Source = NOTHING
-        self.whole = False
+        self.copies_aliased = self.copies_smooth = True
         self._prepared: tuple[object, Source] | None = None
 
     @property
@@ -95,20 +95,25 @@ class Ink:
         """Whether GDI+ takes the brush for opaque. It then copies whole pixels and blends nothing."""
         return is_opaque(self.brush)
 
-    def begin(self, box: RectF, *, path: bool = False, whole: bool = False) -> tuple[Matrix, Matrix] | None:
+    def copies(self, grid: Grid | None) -> bool:
+        """Whether GDI+ copies the pixels of what was prepared last, whatever the compositing mode."""
+        return self.opaque and (self.copies_aliased if grid is None else self.copies_smooth)
+
+    def begin(self, box: RectF | None, *, path: bool = False, whole: bool = False) -> tuple[Matrix, Matrix] | None:
         """Prepare for a shape with these bounds in pixels, which GDI+ fills as a ``path`` or in another way.
 
         ``whole`` tells that it fills whole pixels even with anti-aliasing.
+        The glyphs of a text have no bounds, as GDI+ does not tell a brush any.
         Returns the scale that GDI+ gives the path first, and the transform
         that remains, if it does so.
         """
         brush, matrix, scaled = self.brush, self.matrix, None
-        self.whole = whole
+        self.copies_aliased, self.copies_smooth = box is not None, whole
         if path and isinstance(brush, PathGradientBrush) and (scaled := shrinking(matrix)) is not None:
             scale, matrix = scaled
             brush = scaled_brush(brush, scale)
         repeats = isinstance(brush, PathGradientBrush) and brush.wrap_mode != WrapMode.CLAMP
-        repeats = repeats and not _within(box, matrix, extent(boundary_outline(brush).points))
+        repeats = repeats and (box is None or not _within(box, matrix, brush_bounds(brush)))
         key = brush, matrix, repeats
         if self._prepared is None or self._prepared[0] != key or isinstance(self.source, ManyColorsPathGradient):
             self._prepared = key, self._source(brush, matrix, repeats)
@@ -237,7 +242,7 @@ def paint(
     def flush() -> None:
         if waiting is not None:
             x, y, pixels = waiting
-            blend(x, y, bytes(pixels), ink.opaque and (grid is None or ink.whole))
+            blend(x, y, bytes(pixels), ink.copies(grid))
 
     for source, y, left, right, parts in _runs(spans, ink):
         if source is not last:

@@ -39,6 +39,7 @@ from io import BytesIO
 from itertools import groupby, takewhile
 
 from .bidi import zero_width
+from .font_tables import NumberedFont
 from .joining import joining_type
 from .opentype import MARK, Entry
 from .positioning import ArabicPositioner
@@ -167,9 +168,7 @@ class ArabicShaper(Substitutions):
     @classmethod
     def from_bytes(cls, data, index=0):
         """The face's Arabic shaper, or None when its GSUB table has no ``arab`` script."""
-        from fontTools.ttLib import TTFont
-
-        with TTFont(BytesIO(data), fontNumber=index, lazy=True) as font:
+        with NumberedFont(BytesIO(data), fontNumber=index, lazy=True) as font:
             if not cls.supports(font):
                 return None
             shaper = cls(font)
@@ -179,27 +178,14 @@ class ArabicShaper(Substitutions):
                 for record in font["JSTF"].table.JstfScriptRecord:
                     if record.JstfScriptTag == "arab" and record.JstfScript.ExtenderGlyph is not None:
                         names = record.JstfScript.ExtenderGlyph.ExtenderGlyph
-                        shaper.extenders = tuple(font.getGlyphID(name) for name in names[:10])
+                        shaper.extenders = tuple(names[:10])
             return shaper
 
     def shape(self, text, cmap, blank):
         """The glyphs of one run of logical ``text`` in logical order."""
         text = ordered_text(text)
         forms = joining_forms(text)
-        buffer = []
-        for index, character in enumerate(text):
-            glyph = blank if zero_width(character) else cmap.get(ord(character), 0)
-            features = _GLOBAL | ({forms[index]} if forms[index] else set())
-            buffer.append(Entry(glyph, index, frozenset(features), self.glyph_class(glyph, character), (index,)))
-        for stage in STAGES:
-            enabled = {}
-            for tag in stage:
-                for lookup in self.features.get(tag, ()):
-                    enabled.setdefault(lookup, set()).add(tag)
-            for lookup in self.required:
-                enabled.setdefault(lookup, set()).update(_GLOBAL)
-            for lookup in sorted(enabled):
-                self.apply(buffer, lookup, frozenset(enabled[lookup]))
+        glyphs = [blank if zero_width(character) else cmap.get(ord(character), 0) for character in text]
         return [
             ShapedGlyph(
                 entry.glyph,
@@ -210,8 +196,25 @@ class ArabicShaper(Substitutions):
                 entry.mark_class,
                 self._kind(entry, text, forms),
             )
-            for entry in buffer
+            for entry in self.substituted(text, glyphs, forms)
         ]
+
+    def substituted(self, text, glyphs, forms):
+        """What becomes of the glyphs of single characters, which take the given forms."""
+        buffer = []
+        for index, (character, glyph, form) in enumerate(zip(text, glyphs, forms, strict=True)):
+            features = _GLOBAL | ({form} if form else set())
+            buffer.append(Entry(glyph, index, frozenset(features), self.glyph_class(glyph, character), (index,)))
+        for stage in STAGES:
+            enabled = {}
+            for tag in stage:
+                for lookup in self.features.get(tag, ()):
+                    enabled.setdefault(lookup, set()).add(tag)
+            for lookup in self.required:
+                enabled.setdefault(lookup, set()).update(_GLOBAL)
+            for lookup in sorted(enabled):
+                self.apply(buffer, lookup, frozenset(enabled[lookup]))
+        return buffer
 
     @staticmethod
     def _kind(entry, text, forms):

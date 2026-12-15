@@ -2,12 +2,27 @@
 
 import pytest
 
-from pillow_wmf.emfplus.line_breaking import CONTROL, HIDDEN, LATIN, SIMPLE, SUPPORTED, Paragraphs, Tabs, runs
+from pillow_wmf.emfplus.directions import levels
+from pillow_wmf.emfplus.line_breaking import (
+    ARABIC,
+    BRACKETS,
+    CONTROL,
+    HEBREW,
+    HIDDEN,
+    LATIN,
+    SIMPLE,
+    SUPPORTED,
+    Paragraphs,
+    Tabs,
+    runs,
+)
 
 
-def lines(text, margin, *, tabs=None, anywhere=False):
+def lines(text, margin, *, tabs=None, anywhere=False, base=None):
+    """Each line with its length. With ``base`` there is a bidirectional analysis."""
     widths = [0 if character == HIDDEN else 10 for character in text]
-    paragraphs, at, result = Paragraphs(text, widths, tabs or Tabs((), 40)), 0, []
+    directions = {} if base is None else {"levels": levels(text, right_to_left=bool(base)), "base": base}
+    paragraphs, at, result = Paragraphs(text, widths, tabs or Tabs((), 40), **directions), 0, []
     while at < len(text):
         line = paragraphs.line(at, margin, anywhere=anywhere)
         assert line.start == at < line.end and line.length <= line.full
@@ -75,6 +90,47 @@ def test_tabs_after_dashes_and_spaces():
     assert lines("A\u00a0\tB\u00a0B", 50, tabs=tabs)[0] == ("A\u00a0\t", 60)
 
 
+@pytest.mark.parametrize("before", ["\u2014", "\u00a0"])
+def test_tabs_before_dashes_and_spaces(before):
+    """GDI+ does not look right before such a character, but a line can end before the tab there."""
+    assert lines(f"A\t{before}B", 45)[0] == ("A", 10)
+    assert lines(f"\t{before}{before}B", 45)[0][0] == "\t"
+
+
+# Alef, bet, gimel, dalet, he and vav stand for themselves, and 0 is the level of the paragraph.
+@pytest.mark.parametrize(
+    ("text", "margin", "base", "expected"),
+    [
+        # What goes on in the next line keeps its blank, unless all of the line is read that way.
+        ("AA אב גד", 55, 0, [("AA אב ", 60), ("גד", 20)]),
+        ("אב גד AA", 25, 0, [("אב ", 20), ("גד ", 20), ("AA", 20)]),
+        ("אב AA BB", 65, 1, [("אב AA ", 60), ("BB", 20)]),
+        ("AA BB אב", 25, 1, [("AA ", 20), ("BB ", 20), ("אב", 20)]),
+        # Without a place to break a line ends before text of another direction, but not at its own begin.
+        ("AAאבגד", 45, 0, [("AA", 20), ("אבגד", 40)]),
+        ("אבAABB", 45, 1, [("אב", 20), ("AABB", 40)]),
+        ("אבגדהו", 45, 0, [("אבגד", 40), ("הו", 20)]),
+        # An opening bracket and a digit have a say about what is before and after the other text.
+        ("AA (אב", 45, 0, [("AA ", 20), ("(אב", 30)]),
+        ("A A/אב", 45, 0, [("A A/", 40), ("אב", 20)]),
+        ("A אA,אB", 35, 0, [("A ", 10), ("אA,", 30), ("אB", 20)]),
+        # Numbers in Hebrew in Latin text.
+        ("A אב 12 34 B", 85, 0, [("A אב 12 ", 80), ("34 B", 40)]),
+        ("12 34 אב", 25, 1, [("12 ", 20), ("34 ", 20), ("אב", 20)]),
+    ],
+)
+def test_directions(text, margin, base, expected):
+    assert lines(text, margin, base=base) == expected
+
+
+def test_blanks_that_lose_their_width():
+    text = "אב גד AA"
+    line = Paragraphs(text, [10] * len(text), levels=levels(text)).line(0, 25)
+    assert (line.end, line.narrowed, list(line.positions)) == (3, 2, [0, 10, 20, 20])
+    line = Paragraphs(text, [10] * len(text), levels=levels(text, right_to_left=True), base=1).line(0, 25)
+    assert (line.end, line.narrowed, list(line.positions)) == (3, 3, [0, 10, 20, 30])
+
+
 def test_measured_widths():
     """Pairs of A are 3 closer, and GDI+ measures no more than it has to."""
     text, asked = "AAAAAAAA AA", []
@@ -138,10 +194,22 @@ def test_runs():
     assert list(runs("")) == []
 
 
+def test_runs_of_directions():
+    text = "א(ב)1 ab \u0628\u060c"
+    analysed = [1, 1, 1, 1, 2, 0, 0, 0, 0, 1, 1]
+    expected = [(0, 1, HEBREW), (1, 2, BRACKETS), (2, 3, HEBREW), (3, 4, BRACKETS), (4, 5, HEBREW), (5, 6, HEBREW)]
+    assert list(runs(text, analysed)) == [*expected, (6, 9, LATIN), (9, 11, ARABIC)]
+    assert list(runs("א(ב)")) == [(0, 4, HEBREW)] == list(runs("א(ב)", [2] * 4))
+
+
 def test_supported_characters():
     assert SUPPORTED.fullmatch("Grüße, Жук: 12 €")
+    assert SUPPORTED.fullmatch("א(ב) \u0628\u0644\u0627\u060c \u0661\u0662 \ufefb")
     for character in "́אا一­​\t":
         assert SIMPLE.fullmatch(character) is None
+    # Marks, formatting characters, and Arabic that GDI+ takes for text from left to right.
+    for character in "\u05b0\u064e\u200f\u061c\u0750":
+        assert SUPPORTED.fullmatch(character) is None
     # Others can be drawn on a single line only.
     for character in "\f\u2028":
         assert SIMPLE.fullmatch(character) and SUPPORTED.fullmatch(character) is None

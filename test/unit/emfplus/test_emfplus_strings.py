@@ -14,7 +14,8 @@ from fontTools.ttLib.tables import otTables
 from PIL import Image, ImageChops
 
 from pillow_wmf import FontCollection, FontFace
-from pillow_wmf.emfplus import Graphics, Writer, fixed, play
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, play
+from pillow_wmf.emfplus.brushes import HatchBrush, PathGradientBrush
 from pillow_wmf.emfplus.constants import (
     DigitSubstitution,
     FontStyle,
@@ -22,10 +23,12 @@ from pillow_wmf.emfplus.constants import (
     StringAlignment,
     StringTrimming,
     TextRenderingHint,
+    WrapMode,
 )
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
-from pillow_wmf.emfplus.drawing import DrawString
+from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
+from pillow_wmf.emfplus.line_breaking import ARABIC
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.validation import NO_OBJECT
@@ -45,13 +48,16 @@ def fonts(face):
     return FontCollection([face])
 
 
-def playing(fonts, text, rect, em=20.0, *, records=(), hint=UNFITTED, style=0, size=128, family=FAMILY, **format):
+def playing(
+    fonts, text, rect, em=20.0, *, records=(), hint=UNFITTED, style=0, size=128, family=FAMILY, brush=None, **format
+):
     """The picture of one string, and the reasons for what is missing."""
     writer = Writer()
     writer.add(fixed.SetTextRenderingHint(hint=hint))
     font = writer.define(0, Font(em, 0, style, family))
     index = writer.define(1, StringFormat(**format)) if format else NO_OBJECT
-    writer.add(*records, DrawString(0xFF000000, index, rect, text, font=font, color_brush=True))
+    paint = 0xFF000000 if brush is None else writer.define(2, brush)
+    writer.add(*records, DrawString(paint, index, rect, text, font=font, color_brush=brush is None))
     far, device = size - 1, ReferenceDevice((1280, 1024), (320, 256))
     metafile = writer.metafile(bounds=(0, 0, far, far), frame=(0, 0, 25 * far, 25 * far), device=device)
     graphics = Graphics(size, size, fonts=fonts)
@@ -228,10 +234,15 @@ def test_hotkeys(fonts):
 @pytest.mark.parametrize(
     ("text", "format", "reason"),
     [
-        ("א", {}, "these characters are not yet supported in several lines of text"),
+        ("\u05b0", {}, "these characters are not yet supported in several lines of text"),
         ("A\u2028B\nA", {}, "these characters are not yet supported in several lines of text"),
         ("xyz", {}, "font fallback is not yet supported"),
-        ("A", {"flags": Flag.DIRECTION_RIGHT_TO_LEFT}, "right-to-left text is not yet supported"),
+        ("\u05d0", {}, "font fallback is not yet supported"),
+        (
+            "\u0628",
+            {"flags": Flag.NO_FONT_FALLBACK},
+            "Arabic is not yet supported in fonts without OpenType forms",
+        ),
         (
             "一",
             {"flags": Flag.DIRECTION_VERTICAL},
@@ -295,8 +306,10 @@ def kerned():
     return FontFace.from_path(FONTS / "kerning.ttf")
 
 
-def test_kerning_font_is_reproducible(load_script):
-    assert load_script("kerning_font.py")["font_bytes"]() == (FONTS / "kerning.ttf").read_bytes()
+def test_kerning_fonts_are_reproducible(load_script):
+    script = load_script("kerning_font.py")
+    assert script["font_bytes"]() == (FONTS / "kerning.ttf").read_bytes()
+    assert script["hebrew_font_bytes"]() == (FONTS / "hebrew.ttf").read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -372,6 +385,102 @@ def test_ligatures_stay_together(kerned):
     assert ink(ImageChops.difference(marked, plain).point(lambda value: 255 - value)) == (2, 21, 19, 22)
 
 
+# Right-to-left text. In its font alef has a box from -0.08 to 0.52 in an advance of 0.6 em, vav one from 0.08 to 0.2
+# in 0.26, gimel one from 0.06 to 0.36 in 0.44, and A one from 0.02 to 0.56 in 0.62.
+
+HEBREW = "Pillow WMF Hebrew"
+ALEF, GIMEL, VAV = "\u05d0\u05d2\u05d5"
+RIGHTWARD = {**PLAIN, "flags": 0}
+LEFTWARD = {**PLAIN, "flags": Flag.DIRECTION_RIGHT_TO_LEFT}
+
+
+@pytest.fixture(scope="module")
+def hebrew():
+    return FontCollection([FontFace.from_path(FONTS / "hebrew.ttf")])
+
+
+def hebrew_spans(fonts, text, rect=(10, 10, 100, 60), **options):
+    return spans(drawn(fonts, text, rect, 50.0, family=HEBREW, **options))
+
+
+@pytest.mark.parametrize(
+    ("text", "from_left", "from_right"),
+    [
+        # The text is 58 wide. Alef begins at 10 + 28 or at 80, and vav at 10 or at 52.
+        (f"{ALEF} {VAV}", [(14, 20), (34, 64)], [(56, 62), (76, 106)]),
+        (f"A {ALEF}", [(11, 38), (52, 82)], [(30, 60), (80, 107)]),
+        # The bracket belongs to the direction of the paragraph, and to the other side it is another glyph.
+        (f"{ALEF}(A", [(10, 36), (46, 55), (59, 86)], [(34, 61), (65, 74), (76, 106)]),
+        # Vav is 0.09 em closer to gimel, 0.06 further to the left, and the line is 0.12 shorter.
+        (f"{GIMEL}{VAV}", [(11, 17), (24, 39)], [(82, 88), (95, 110)]),
+    ],
+)
+def test_places_from_right_to_left(hebrew, text, from_left, from_right):
+    assert hebrew_spans(hebrew, text, **RIGHTWARD) == from_left
+    assert hebrew_spans(hebrew, text, **LEFTWARD) == from_right
+
+
+def test_lines_from_right_to_left(hebrew):
+    """The blank at the end of a line stays beside text that goes on, but not on a line of its own."""
+    options = {**RIGHTWARD, "flags": Flag.NO_CLIP}
+    image = drawn(hebrew, f"A {ALEF} {ALEF}", (10, 10, 100, 60), 50.0, family=HEBREW, **options)
+    # The second alef is 45 before the end of the first line, which is 91 long with its blank.
+    assert spans(image.crop((0, 0, 128, 60))) == [(11, 38), (67, 97)]
+    image = drawn(hebrew, f"{ALEF} {ALEF}", (10, 10, 50, 60), 50.0, family=HEBREW, **options)
+    assert spans(image) == [(6, 36)]
+
+
+def test_vertical_lines_from_the_right(hebrew):
+    """A column is 50 wide, and the baseline of the first one 0.15 em from its left or 0.85 from its right."""
+    rect, vertical = (10, 10, 100, 100), {**PLAIN, "flags": Flag.DIRECTION_VERTICAL}
+    for flags, first, second in ((0, 17, 67), (Flag.DIRECTION_RIGHT_TO_LEFT, 67, 17)):
+        options = {**vertical, "flags": vertical["flags"] | flags}
+        image = drawn(hebrew, "B\nA", rect, 50.0, family=HEBREW, **options)
+        assert spans(image) == sorted([(first, first + 35), (second, second + 10)])
+
+
+def test_decoration_from_right_to_left(hebrew):
+    shown = lambda **options: hebrew_spans(hebrew, f"{ALEF}&{VAV}", hotkey_prefix=HotkeyPrefix.SHOW, **options)  # noqa: E731
+    # The line under vav begins at 110 - 42.99.
+    assert shown(**LEFTWARD) == [(68, 106)]
+    image = drawn(hebrew, f"A{ALEF} ", (10, 10, 100, 60), 50.0, style=FontStyle.UNDERLINE, family=HEBREW, **LEFTWARD)
+    # A has a line of its own, and begins a unit too early as all text within other text does.
+    assert spans(image.crop((0, 56, 128, 60))) == [(49, 79), (80, 110)]
+
+
+def test_hebrew_hides_what_is_missing():
+    """A GSUB table without one of four formatting characters makes glyph 0 one of them, in Hebrew only."""
+    for name, hidden in (("bidi.ttf", True), ("reading.ttf", False)):
+        face = FontFace.from_path(FONTS / name)
+        fonts, rect = FontCollection([face]), (10, 10, 100, 40)
+        options = {**PLAIN, "family": face.family, "em": 30.0}
+        plain = drawn(fonts, ALEF, rect, flags=0, **options)
+        image = drawn(fonts, f"{ALEF}*", rect, flags=Flag.NO_FONT_FALLBACK | Flag.DIRECTION_RIGHT_TO_LEFT, **options)
+        right = drawn(fonts, ALEF, rect, flags=Flag.DIRECTION_RIGHT_TO_LEFT, **options)
+        assert (spans(image) == spans(right)) == hidden
+        _, reasons = playing(fonts, f"{ALEF}*", rect, flags=Flag.DIRECTION_RIGHT_TO_LEFT, **options)
+        assert reasons == ([] if hidden else ["font fallback is not yet supported"])
+        # Latin text shows the glyph or looks for another font.
+        assert spans(plain) and playing(fonts, "A*\n", rect, flags=0, **options)[1]
+
+
+def test_arabic_forms():
+    """The letters join as in GDI's text."""
+    face = FontFace.from_path(FONTS / "arabic.ttf")
+    text = "\u0628\u0628\u0644\u0627\u0661"
+    shaped = Shaping().shape(face, [face.cmap[ord(character)] for character in text], ARABIC, text)
+    with TTFont(FONTS / "arabic.ttf") as font:
+        names = font.getGlyphOrder()
+    assert [names[index] for index in shaped.glyphs] == ["beh.init", "beh.medi", "lamalef.fina", "one"]
+    assert shaped.clusters == [0, 1, 2, 2, 3]
+
+
+def test_reading_direction_turns_alignment(hebrew):
+    shown = lambda alignment, options: hebrew_spans(hebrew, "A", alignment=alignment, **options)  # noqa: E731
+    for before, after in ((NEAR, FAR), (CENTER, CENTER), (FAR, NEAR)):
+        assert shown(before, LEFTWARD) == shown(after, RIGHTWARD)
+
+
 def test_combining_marks_by_class(kerned):
     """A character that the font has as a mark needs the rules for marks."""
     data = BytesIO()
@@ -417,3 +526,34 @@ def test_extreme_values_stay_within_the_picture(fonts, hint):
 def test_long_text_is_laid_out_once(fonts):
     text = "AB B" * 6000
     assert ink(drawn(fonts, text, (0, 0, 1, 0), 1.0, size=16, flags=Flag.NO_CLIP))
+
+
+# Brushes
+
+
+@pytest.mark.parametrize("hint", [FITTED, TextRenderingHint.ANTIALIAS, TextRenderingHint.CLEAR_TYPE_GRID_FIT])
+@pytest.mark.parametrize("rect", [(10, 10, 0, 0), (10, 10, 60, 50)])
+def test_patterns_have_the_glyphs_and_lines_of_a_solid_colour(fonts, hint, rect):
+    """Both for one line and for a block, which the rectangle clips."""
+    options = {"hint": hint, "style": FontStyle.STRIKEOUT, "tracking": 1.5}  # Edges that meet blend twice.
+    solid = drawn(fonts, "AB BA", rect, **options)
+    black = drawn(fonts, "AB BA", rect, brush=HatchBrush(0, 0xFF000000, 0xFF000000), **options)
+    assert max(high for _, high in ImageChops.difference(solid, black).getextrema()) <= 1  # Coverage rounds twice.
+    assert ink(black) == ink(solid)
+
+
+def test_lines_are_strokes_of_the_pattern(fonts):
+    """Unlike glyphs they tell a path gradient their bounds, so that it need not go through a bitmap."""
+    corners = Points.floats([(-900.5, -800.0), (1200.2, -790.0), (1100.0, 1200.5), (-700.0, 900.0)])
+    gradient = PathGradientBrush(WrapMode.TILE, 0xFF00FF00, (60.3, 40.6), (0xFFFF0000,), corners)
+    options = {"em": 80.0, "brush": gradient, **PLAIN}
+    both = drawn(fonts, "A", (4, 4, 0, 0), style=FontStyle.UNDERLINE, **options)
+    glyph = drawn(fonts, "A", (4, 4, 0, 0), **options)
+    whole = [FillRects(2, ((0, 0, 128, 128),))]
+    filled = drawn(fonts, " ", (4, 4, 0, 0), records=whole, **options)
+    left, top, right, bottom = ink(glyph)
+    under = (ink(both)[0], bottom, *ink(both)[2:])
+    assert under[0] < left and under[3] > bottom
+    assert both.crop(under).tobytes() == filled.crop(under).tobytes()
+    stem = left, top, left + 9, top + 30
+    assert both.crop(stem).tobytes() == glyph.crop(stem).tobytes() != filled.crop(stem).tobytes()

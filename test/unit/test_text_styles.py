@@ -37,6 +37,21 @@ def test_synthetic_glyph_matches_native_controlled_rows(face, bold, italic):
     assert glyph.advance == 14 + bold
 
 
+@pytest.mark.parametrize(
+    ("weight", "chosen", "bold"),
+    [(500, 400, False), (550, 400, False), (600, 400, True), (620, 700, False), (700, 700, False), (900, 700, False)],
+)
+def test_the_weight_decides_between_a_bold_face_and_a_simulated_one(face, weight, chosen, bold):
+    heavy = FontFace(face.data)
+    heavy.weight = 700
+    fonts = FontCollection([face, heavy])
+    request = replace(REQUEST, weight=weight)
+    assert fonts.resolve(request).weight == chosen
+    assert fonts.realize(request, fonts.resolve(request), (1, 1)).primary.synthetic_bold == bold
+    # Alone, a regular face is emboldened from 151 above its weight.
+    assert face.realize(request, (1, 1)).synthetic_bold == (weight > 550)
+
+
 def test_style_and_rotation_caches_do_not_mutate_regular_glyphs(face):
     regular = face.realize(REQUEST, (1, 1))
     before = regular.glyph("A", 10000)

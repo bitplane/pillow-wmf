@@ -119,10 +119,12 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "dbcs.ttf",
             "encoding.ttf",
             "environment.ttf",
+            "hebrew.ttf",
             "kerning.ttf",
             "layout.ttf",
             "legacy.ttf",
             "reading.ttf",
+            "state.ttf",
             "symbols.ttf",
             "utf8.ttf",
             "bidi-raster.fon",
@@ -131,6 +133,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "narrow.fon",
             "raster.fon",
             "vector.fon",
+            "LiberationSans-Regular.ttf",
         ]
         calls.append((source, width, height))
         return Output()

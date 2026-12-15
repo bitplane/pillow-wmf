@@ -5,17 +5,18 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from importlib.resources import files
 from io import BytesIO
-from math import ceil, floor
+from math import ceil, floor, inf
 from pathlib import Path
 from threading import Lock, RLock
 
 import freetype as ft
-from fontTools.pens.boundsPen import BoundsPen
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTLibError
 from PIL import Image
 
 from .binary import ResourceLimitError
+from .font_queries import answering
 from .font_scaler import fix, hypotenuse
+from .font_tables import Extents, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header
 from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
 from .numeric import efloat_sqrt, float32
@@ -47,6 +48,8 @@ class Glyph:
     background_ink_span: tuple[int, int] = (0, 0)
     # The first column of GDI's bitmap for the glyph, from the origin.
     first_column: int = 0
+    # Where a ClearType bitmap ends, without the column that the filter adds.
+    last_column: int = 0
     # How far an opaque run's background must reach past this glyph's
     # advance; None measures the mask.
     overflow: int | None = None
@@ -161,10 +164,18 @@ class RasterFont:
     background_overhang: int | None = None
     # The horizontal pixels per design unit as the scaler quantizes it, 16.16.
     advance_fixed: Fraction = Fraction(1)
+    # What settles the widths of most glyphs without their instructions, for
+    # TrueType; and the pixels per em for it, or 0 for unequal scales.
+    scaled_widths: "ScaledWidths | None" = None
+    square_em: int = 0
     # Monochrome glyphs of an unhinted face are drawn by the TrueType scan
     # rules (and simulated styles by the scaler's emboldening): a transformed
     # font supplies the mask.
     scan_masks: object = None
+    # The same for a face whose instructions may turn themselves off.
+    plain_masks: object = None
+    # What FreeType multiplies design units by there, in 1/64 pixel across and down.
+    plain_scale: tuple[float, float] = (0.0, 0.0)
     # Too narrow a font has glyphs without ink.
     blank: bool = False
     # A font too large for glyph bitmaps draws each glyph from this
@@ -215,15 +226,30 @@ class RasterFont:
             flags = target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
             if self.escapement % 900:
                 flags |= ft.FT_LOAD_NO_HINTING
-            self.font.load_glyph(index, flags)
-            slot = self.font.glyph
-            advance = (
-                (slot.advance.x + 32) // 64
-                if self.hinted
-                else rounded(self.design_advances[index] * self.advance_fixed)
-            )
+            masks = self.scan_masks
             if self.escapement % 900:
                 advance = self.design_advances[index] * Fraction(self.advance_scale)
+            elif self.hinted:
+                # Text keeps its width however it is smoothed. If instructions
+                # decide on that, they do so without smoothing. Only with
+                # CLEARTYPE_NATURAL_QUALITY they always decide, and by its own rules.
+                advance = None if self.quality == 6 else self._settled_advance(index)
+                if advance is None or self.plain_masks is not None:
+                    measured = target if self.quality == 6 else ft.FT_LOAD_TARGET_MONO
+                    self.font.load_glyph(index, measured | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
+                    instructed = (self.font.glyph.advance.x + 32) // 64
+                    if self.plain_masks is not None and not self._instructed(index, instructed):
+                        instructed = rounded(self.design_advances[index] * self.advance_fixed)
+                        masks = self.plain_masks
+                    advance = instructed if advance is None else advance
+            else:
+                advance = rounded(self.design_advances[index] * self.advance_fixed)
+            self.font.load_glyph(index, flags)
+            slot = self.font.glyph
+            # The pixels that the glyph touches before bold is simulated.
+            slope = 0.34 * self.synthetic_italic
+            xs = [x + slope * y for x, y in slot.outline.points] or [0]
+            plain_start, plain_end = floor(min(xs) / 64), ceil(max(xs) / 64)
             if self.synthetic_bold:
                 ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
                 advance += bool(advance)  # An advance that rounds to nothing stays so.
@@ -264,8 +290,8 @@ class RasterFont:
             size, bearing = (bitmap.width // channels, bitmap.rows), (slot.bitmap_left, -slot.bitmap_top)
             if self.blank:
                 size, bearing, pixels = (0, 0), (0, 0), b""
-            elif self.scan_masks is not None:
-                styled = self.scan_masks.glyph(index, max_pixels)
+            elif masks is not None and self.quality == 3:
+                styled = masks.glyph(index, max_pixels)
                 size, bearing, pixels = styled.size, styled.bearing, styled.pixels
             glyph = Glyph(
                 size,
@@ -274,17 +300,55 @@ class RasterFont:
                 advance,
                 index,
                 channels,
-                source=self.scan_masks,
+                source=masks if self.quality == 3 else None,
                 ink_span=ink_span,
                 background_ink_span=background_ink_span,
                 # GDI's monochrome bitmap starts at the first pixel centre
                 # that the ink strictly covers, FreeType's may start earlier.
-                first_column=(ink_bounds.xMin + 32) // 64 if self.quality == 3 else bearing[0],
+                # With ClearType it starts at the first pixel that the plain ink touches.
+                first_column=(ink_bounds.xMin + 32) // 64
+                if self.quality == 3
+                else plain_start
+                if channels == 3
+                else bearing[0],
+                # Simulated bold has room for a pixel more than the pixels that the plain glyph touches.
+                last_column=max(plain_start, 0) + plain_end - plain_start + 1
+                if self.synthetic_bold
+                else bearing[0] + size[0] - 1,
             )
             self._glyphs.store(index, glyph)
         if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         return glyph
+
+    def _settled_advance(self, index) -> int | None:
+        """The advance of an upright glyph of a TrueType font, or None if its instructions have to tell.
+
+        They do if the scales are equal, unless a table of the font has the
+        advance or says that it is the scaled one. With unequal scales it
+        always is the scaled one.
+        """
+        widths = self.scaled_widths
+        if widths is None:
+            return None
+        if self.square_em:
+            if self.square_em in widths.device:
+                return widths.device[self.square_em].get(index, 0)
+            if widths.instructed and self.square_em < widths.linear_from.get(index, inf):
+                return None
+        return rounded(self.design_advances[index] * self.advance_fixed)
+
+    def _instructed(self, index, advance) -> bool:
+        """Whether instructions have moved anything in the glyph that was loaded last, with this advance."""
+        if advance != floor(self.design_advances[index] * self.plain_scale[0] / 64 + 0.5):
+            return True
+        points = list(self.font.glyph.outline.points)
+        self.font.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+        return any(
+            abs(value - units * scale) > 1.5  # Points are in 1/64 pixel, and round more than once.
+            for point, design in zip(points, self.font.glyph.outline.points, strict=True)
+            for value, units, scale in zip(point, design, self.plain_scale, strict=True)
+        )
 
     def _outline(self, index):
         glyph = self.outlines.glyph(index, 0)
@@ -321,6 +385,16 @@ def _unpack_bitmap(bitmap, *, mono):
     if pitch == width:
         return data
     return b"".join(data[row : row + width] for row in range(0, rows * pitch, pitch))
+
+
+def simulates_bold(weight, requested, *, outline=True) -> bool:
+    """Whether GDI emboldens a face of this weight for a request. It leaves an outline face alone that is bold."""
+    return requested - weight > 150 and not (outline and weight >= 700)
+
+
+def weight_cost(weight, requested, *, outline=True) -> int:
+    """How far GDI's mapper takes a face to be from a requested weight. Simulated bold makes up for 120."""
+    return abs(requested - weight) - 120 * simulates_bold(weight, requested, outline=outline)
 
 
 def whole_em(size, units_per_em) -> int:
@@ -394,13 +468,11 @@ class ScaledWidths:
     device: dict[int, dict[int, int]]
 
     @classmethod
-    def read(cls, font: TTFont) -> "ScaledWidths":
-        index = font.getGlyphID
-        linear = {index(name): size for name, size in font["LTSH"].yPels.items()} if "LTSH" in font else {}
+    def read(cls, font: NumberedFont) -> "ScaledWidths":
+        linear = dict(font["LTSH"].yPels) if "LTSH" in font else {}
         device = {}
         if "hdmx" in font:
-            for pixels, widths in font["hdmx"].hdmx.items():
-                device[pixels] = {index(name): width for name, width in widths.items()}
+            device = {pixels: dict(widths.items()) for pixels, widths in font["hdmx"].hdmx.items()}
         flags = font["head"].flags
         return cls(bool(flags & 8), bool(flags & 0x14), linear, device)
 
@@ -418,24 +490,25 @@ class DesignMetrics:
     monospaced: bool
 
     @classmethod
-    def read(cls, font: TTFont) -> "DesignMetrics":
-        os2, hhea, post = font["OS/2"], font["hhea"], font["post"]
+    def read(cls, font: NumberedFont) -> "DesignMetrics":
+        os2, hhea = font["OS/2"], font["hhea"]
+        (position, thickness), pitch = post_header(font)
         ascent, descent, gap = hhea.ascent, abs(hhea.descent), max(hhea.lineGap, 0)
         if os2.fsSelection & 0x80:  # USE_TYPO_METRICS
             ascent, descent, gap = max(os2.sTypoAscender, 0), max(-os2.sTypoDescender, 0), os2.sTypoLineGap
         elif os2.usWinAscent or os2.usWinDescent:
             spacing, ascent, descent = ascent + descent + gap, os2.usWinAscent, abs(os2.usWinDescent)
             gap = max(spacing - ascent - descent, 0)
-        thickness = post.underlineThickness or (font["head"].unitsPerEm + 7) // 14
+        thickness = thickness or (font["head"].unitsPerEm + 7) // 14
         panose = os2.panose
         fixed = {0: 9, 2: 9, 4: 9, 3: 3, 5: 3}.get(panose.bFamilyType) == panose.bProportion
         return cls(
             ascent,
             descent,
             gap,
-            (post.underlinePosition, thickness),
+            (position, thickness),
             (os2.yStrikeoutPosition, os2.yStrikeoutSize if os2.yStrikeoutSize > 0 else thickness),
-            fixed or bool(post.isFixedPitch),
+            fixed or bool(pitch),
         )
 
 
@@ -449,7 +522,7 @@ class FontFace:
     def __init__(self, data: bytes, *, index=0):
         self.data = bytes(data)
         self.index = index
-        with TTFont(BytesIO(self.data), fontNumber=index) as font:
+        with NumberedFont(BytesIO(self.data), fontNumber=index) as font:
             # Variable fonts draw their default instance; CFF and CFF2 outlines
             # are rasterized by FreeType like TrueType ones.
             outlines = next((tag for tag in ("glyf", "CFF ", "CFF2") if tag in font), None)
@@ -469,38 +542,21 @@ class FontFace:
             if self.units_per_em <= 0 or self.ascent + self.descent <= 0:
                 raise UnsupportedOperation("Font has no usable vertical metrics")
             self.average_width = font["OS/2"].xAvgCharWidth
-            self.underline_metrics = font["post"].underlinePosition, font["post"].underlineThickness
+            self.underline_metrics, _ = post_header(font)
             self.strikeout_metrics = font["OS/2"].yStrikeoutPosition, font["OS/2"].yStrikeoutSize
             first = font["OS/2"].usFirstCharIndex
             self.break_character = first + 2 if first <= 1 else 32
-            self.design_advances = {i: font["hmtx"][name][0] for i, name in enumerate(font.getGlyphOrder())}
-            # Black boxes along the baseline: the left side bearing to it plus the box width.
-            # Black boxes across it: the box bottom and top.
-            self.ink_spans, self.ink_heights = {}, {}
+            self.design_advances = {i: advance for i, (advance, _) in font["hmtx"].metrics.items()}
             if outlines == "glyf":
-                glyf = font["glyf"]
-                for i, name in enumerate(font.getGlyphOrder()):
-                    glyph = glyf[name]
-                    if getattr(glyph, "numberOfContours", 0):
-                        bearing = font["hmtx"][name][1]
-                        self.ink_spans[i] = (bearing, bearing + glyph.xMax - glyph.xMin)
-                        self.ink_heights[i] = (glyph.yMin, glyph.yMax)
-                self.hinted = "fpgm" in font or any(
-                    getattr(glyph, "program", None) and glyph.program.getBytecode()
-                    for glyph in (glyf[name] for name in font.getGlyphOrder())
-                )
+                boxes = TrueTypeBoxes(font)
+                self.hinted = "fpgm" in font or boxes.instructed()
             else:
-                glyphs = font.getGlyphSet()
-                for i, name in enumerate(font.getGlyphOrder()):
-                    pen = BoundsPen(glyphs)
-                    glyphs[name].draw(pen)
-                    if pen.bounds is not None:
-                        x_min, y_min, x_max, y_max = (round(value) for value in pen.bounds)
-                        bearing = font["hmtx"][name][1]
-                        self.ink_spans[i] = (bearing, bearing + x_max - x_min)
-                        self.ink_heights[i] = (y_min, y_max)
+                boxes = OutlineBoxes(self.data, index)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
+            # Black boxes along the baseline: the left side bearing to it plus the box width.
+            # Black boxes across it: the box bottom and top.
+            self.ink_spans, self.ink_heights = Extents(boxes, 0), Extents(boxes, 1)
             symbol_map = next(
                 (table.cmap for table in font["cmap"].tables if table.platformID == 3 and table.platEncID == 0), None
             )
@@ -508,12 +564,14 @@ class FontFace:
             if self.symbol:
                 self.break_character |= 0xF000
             mapping = symbol_map if self.symbol else font.getBestCmap() or {}
-            self.cmap = {codepoint: font.getGlyphID(name) for codepoint, name in mapping.items()}
+            self.cmap = dict(mapping)
             if font["OS/2"].version:
                 self.codepages = font["OS/2"].ulCodePageRange1 | font["OS/2"].ulCodePageRange2 << 32
             else:
                 self.codepages = implied_codepages(self.cmap)
+            self.outline_table = outlines
             self.device_metrics = {}
+            self.rounds_scales = "VDMX" in font
             if "VDMX" in font:
                 table = font["VDMX"]
                 # RasterContext has square device pixels. These ratios describe
@@ -545,7 +603,7 @@ class FontFace:
     def layout_scripts(self):
         """The OpenType scripts the face's GSUB and GPOS tables cover, read on first use."""
         if not hasattr(self, "_layout_scripts"):
-            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._layout_scripts = script_tags(font, "GSUB") | script_tags(font, "GPOS")
         return self._layout_scripts
 
@@ -553,23 +611,45 @@ class FontFace:
     def grayscale_ranges(self) -> dict[int, int]:
         """The ``gasp`` flags up to each size in pixels per em, read on first use; empty without the table."""
         if not hasattr(self, "_grayscale_ranges"):
-            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._grayscale_ranges = dict(font["gasp"].gaspRange) if "gasp" in font else {}
         return self._grayscale_ranges
+
+    def smoothed_in_gray(self, pixels: int) -> bool:
+        """Whether ANTIALIASED_QUALITY smooths the face at a size in pixels per em. Without a say it does not at 9 to 17."""
+        ranges = self.grayscale_ranges
+        if not ranges:
+            return not 9 <= pixels <= 17
+        return next((bool(flags & 2) for limit, flags in sorted(ranges.items()) if pixels <= limit), False)
 
     @property
     def scaled_widths(self) -> "ScaledWidths":
         """What the font says about its advances in whole pixels, read on first use."""
         if not hasattr(self, "_scaled_widths"):
-            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._scaled_widths = ScaledWidths.read(font)
         return self._scaled_widths
+
+    def answered(self, *, stretched: bool) -> bytes | None:
+        """The face with Windows' answers about the rasterizer, or None if it does not ask.
+
+        Glyphs are stretched if their scales across and down differ.
+        """
+        if not hasattr(self, "_answered"):
+            self._answered = {}
+        if stretched not in self._answered:
+            try:
+                data = answering(self.data, self.index, stretched=stretched) if self.hinted else None
+            except (TTLibError, KeyError, ValueError):
+                data = None
+            self._answered[stretched] = data
+        return self._answered[stretched]
 
     @property
     def design_metrics(self) -> "DesignMetrics":
         """DirectWrite's metrics, read on first use. ``ascent`` and ``descent`` are GDI's."""
         if not hasattr(self, "_design_metrics"):
-            with TTFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._design_metrics = DesignMetrics.read(font)
         return self._design_metrics
 
@@ -637,7 +717,7 @@ class FontFace:
             quality=request.quality,
             missing_glyph=missing_glyph,
             escapement=request.escapement,
-            synthetic_bold=request.weight >= 700 and self.weight < 700,
+            synthetic_bold=simulates_bold(self.weight, request.weight),
             synthetic_italic=bool(request.italic) and not self.italic,
             underline=bool(request.underline),
             strikeout=bool(request.strikeout),
@@ -655,8 +735,8 @@ class FontFace:
         natural = rounded(Fraction(height) * abs(Fraction(sy)) * self.average_width / units)
         return natural < 1 or natural <= rounded(abs(Fraction(sx) * request.width)) // 256
 
-    def _scan_masks(self, size, width, quality, escapement, bold, italic):
-        if quality != 3 or escapement or self.hinted:
+    def _scan_masks(self, size, width, quality, escapement, bold, italic, *, stretched=False):
+        if escapement or (not stretched and (quality != 3 or self.hinted)):
             return None
         from .text_transform import TransformedFont  # noqa: PLC0415 - text_transform builds on this module
 
@@ -709,6 +789,26 @@ class FontFace:
             outlined=True,
         )
 
+    def _per_unit(self, pixels) -> Fraction:
+        """Pixels per design unit as the font driver holds them, in 16.16."""
+        return Fraction(round(Fraction(pixels) * 65536 / self.units_per_em), 65536)
+
+    def _scales(self, size, width) -> tuple[Fraction, Fraction]:
+        """Pixels per design unit across and down, for an em of ``width`` by ``size`` pixels.
+
+        For a font with a VDMX table the driver makes the em a whole number of
+        pixels high and keeps the proportions. But scales so close that the
+        average character is as wide with either become equal.
+        """
+        down = self._per_unit(size)
+        across = down if width is None else self._per_unit(width)
+        if not self.rounds_scales:
+            return across, down
+        whole = self._per_unit(whole_em(size, self.units_per_em))
+        if across == down or not whole or not rounded((across - whole) * self.average_width):
+            return whole, whole
+        return Fraction(round(across * whole / down * 65536), 65536), whole
+
     def _em_for_cell(self, height):
         """Use the first exact VDMX cell, or the entry before an overshoot.
 
@@ -756,7 +856,11 @@ class FontFace:
         )
         if enlargement != 1:
             size, width = -down * self.units_per_em, None if width is None else across * self.units_per_em
-        mask_width = whole_em(size, self.units_per_em) if width is None else width
+        if quality == 4 and not self.smoothed_in_gray(whole_em(size, self.units_per_em)):
+            quality = 3
+        across, down = self._scales(size, width)
+        stretched = across != down
+        mask_width = across * self.units_per_em if stretched else whole_em(size, self.units_per_em)
         width = size if width is None else width
         escapement %= 3600
         key = (
@@ -781,8 +885,13 @@ class FontFace:
                     self._sizes.pop(next(iter(self._sizes)))
                 outlines = self._outlines(size, width, quality, escapement, synthetic_bold, synthetic_italic, blank)
                 try:
+                    answered = self.answered(stretched=stretched)
                     with _FREETYPE:
-                        font = _Face.from_bytes(self.data, index=self.index)
+                        font = (
+                            _Face.from_bytes(self.data, index=self.index)
+                            if answered is None
+                            else _Face.from_bytes(answered)
+                        )
                     # Glyph IDs come from the selected cmap; FreeType only rasterizes.
                     if outlines is None:
                         font.set_char_size(
@@ -826,12 +935,26 @@ class FontFace:
                     self.symbol,
                     missing_glyph,
                     em_width=width,
-                    advance_fixed=Fraction(round(Fraction(width) * 65536 / self.units_per_em), 65536),
+                    advance_fixed=across,
+                    scaled_widths=self.scaled_widths if self.hinted and self.outline_table == "glyf" else None,
+                    square_em=0 if stretched else whole_em(size, self.units_per_em),
                     escapement=escapement,
                     background_cell=background_cell,
                     synthetic_bold=synthetic_bold,
                     synthetic_italic=synthetic_italic,
                     scan_masks=self._scan_masks(size, width, quality, escapement, synthetic_bold, synthetic_italic),
+                    plain_masks=self._scan_masks(
+                        size, width, quality, escapement, synthetic_bold, synthetic_italic, stretched=True
+                    )
+                    if stretched and answered is not None
+                    else None,
+                    plain_scale=tuple(
+                        64 * float(pixels) / self.units_per_em
+                        for pixels in (
+                            font.size.x_ppem if stretched and self.scaled_widths.whole_pixels else mask_width,
+                            whole_em(size, self.units_per_em),
+                        )
+                    ),
                     blank=blank,
                     outlines=outlines,
                     decorations=tuple(

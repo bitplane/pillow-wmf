@@ -7,7 +7,7 @@ whole runs of pixels.
 """
 
 from collections.abc import Iterable
-from functools import cached_property, lru_cache
+from functools import cached_property, lru_cache, partial
 
 from PIL import Image, ImageChops
 
@@ -142,6 +142,17 @@ def _contrast_tables(contrast: int) -> tuple[bytes, bytes]:
     )
 
 
+@lru_cache(65536)
+def mixed_channel(contrast: int, alpha: int, channel: int, coverage: int, under: int) -> int:
+    """One channel of an opaque pixel under ClearType text, which covers it by so many of ``SAMPLES``."""
+    if not coverage:
+        return under
+    forth, back = _contrast_tables(contrast)
+    start = forth[under]
+    value = (forth[channel] - start) * alpha * coverage / (255 * SAMPLES) + start
+    return back[int(value + 0.5)]
+
+
 def paint_channels(image: Image.Image, spans: Iterable[tuple[int, int, int, bytes]], color: int, contrast: int) -> None:
     """Blend a colour into an RGB picture as ClearType text, whose spans have a coverage for each channel.
 
@@ -150,17 +161,8 @@ def paint_channels(image: Image.Image, spans: Iterable[tuple[int, int, int, byte
     it covers whole pixels.
     """
     alpha, *channels = color.to_bytes(4)
-    forth, back = _contrast_tables(contrast)
     pixels, full = image.load(), bytes((SAMPLES,) * 3)
-    mixed: dict[tuple[int, int, int], int] = {}
-
-    def mix(channel: int, coverage: int, under: int) -> int:
-        key = channel, coverage, under
-        if key not in mixed:
-            start = forth[under]
-            value = (forth[channel] - start) * alpha * coverage / (255 * SAMPLES) + start
-            mixed[key] = back[int(value + 0.5)] if coverage else under
-        return mixed[key]
+    mix = partial(mixed_channel, contrast, alpha)
 
     for y, start, end, coverage in spans:
         charge_painting(end - start)

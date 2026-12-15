@@ -67,7 +67,7 @@ class SampleReducer:
         self.rows = self.row = None
         self.reduced = {}
 
-    def _combined_row(self, rows):
+    def combined_row(self, rows):
         pixels, stride = self.bitmap.pixels, 3 * self.bitmap.width
         first, last = min(rows[0], rows[-1]), max(rows[0], rows[-1])
         charge_bitmap_work(len(rows) * self.bitmap.width)
@@ -81,7 +81,7 @@ class SampleReducer:
         if not columns or not rows:
             return None
         if rows != self.rows:
-            self.rows, self.row, self.reduced = rows, self._combined_row(rows), {}
+            self.rows, self.row, self.reduced = rows, self.combined_row(rows), {}
         color = self.reduced.get(columns)
         if color is None:
             first, last = min(columns[0], columns[-1]), max(columns[0], columns[-1])

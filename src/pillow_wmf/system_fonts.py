@@ -2,21 +2,21 @@
 
 import logging
 import os
-import struct
 import subprocess
 import sys
 import unicodedata
 from array import array
 from bisect import bisect_right
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from pathlib import Path
 
-from fontTools.ttLib import TTCollection, TTFont, TTLibError
+from fontTools.ttLib import TTCollection
 
 from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
-from .font import FontFace
+from .font import FontFace, weight_cost
+from .font_tables import FONT_ERRORS, NumberedFont, character_ranges, has_symbol_map, post_header
 from .gdi import UnsupportedOperation
 from .objects import FontRequest
 from .text import (
@@ -90,6 +90,19 @@ class Coverage:
         self._bounds = array("I", bounds[1:] + [previous + 1] if bounds else ())
         self._hash = None
 
+    @classmethod
+    def of_ranges(cls, ranges):
+        """The codepoints in half-open ranges, which may overlap and be empty."""
+        coverage = cls()
+        for start, end in sorted(ranges):
+            if start >= end:
+                continue
+            if coverage._bounds and start <= coverage._bounds[-1]:
+                coverage._bounds[-1] = max(coverage._bounds[-1], end)
+            else:
+                coverage._bounds.extend((start, end))
+        return coverage
+
     def __contains__(self, codepoint):
         return bisect_right(self._bounds, codepoint) % 2 == 1
 
@@ -112,14 +125,6 @@ class Coverage:
         return any(codepoint in self for codepoint in codepoints)
 
 
-def _fixed_pitch(font):
-    """Read post.isFixedPitch without decoding the table's glyph names."""
-    data = font.reader["post"]
-    if len(data) < 32:
-        return font["post"].isFixedPitch  # Let fontTools report the short table.
-    return struct.unpack_from(">I", data, 12)[0]
-
-
 @dataclass(frozen=True)
 class InstalledFace:
     path: Path
@@ -129,8 +134,30 @@ class InstalledFace:
     italic: bool
     symbol: bool
     category: str
-    coverage: Coverage
     raster: bool = False
+    # What a raster face maps, which its whole module has been read for.
+    characters: Coverage | None = field(default=None, repr=False, compare=False)
+
+    @cached_property
+    def _read_coverage(self) -> Coverage | None:
+        if self.characters is not None:
+            return self.characters
+        try:
+            with NumberedFont(self.path, fontNumber=self.index, lazy=True) as font:
+                ranges = character_ranges(font)
+                return Coverage(font.getBestCmap() or ()) if ranges is None else Coverage.of_ranges(ranges)
+        except FONT_ERRORS:
+            return None
+
+    @property
+    def usable(self) -> bool:
+        """Whether the character map can be read. Any other face counts as not installed."""
+        return self._read_coverage is not None
+
+    @property
+    def coverage(self) -> Coverage:
+        """The characters of the face, read on first use: most faces of a host are never asked."""
+        return self._read_coverage or Coverage()
 
 
 def _raster_faces(path):
@@ -142,8 +169,8 @@ def _raster_faces(path):
             category = "mono"
         elif face.family_bits == 0x10:
             category = "serif"
-        coverage = Coverage(font_characters(strike, font_codepage(face.charset), face.symbol))
-        yield InstalledFace(path, index, face.family, face.weight, face.italic, face.symbol, category, coverage, True)
+        characters = Coverage(font_characters(strike, font_codepage(face.charset), face.symbol))
+        yield InstalledFace(path, index, face.family, face.weight, face.italic, face.symbol, category, True, characters)
 
 
 def catalogue(paths):
@@ -160,7 +187,7 @@ def catalogue(paths):
                 with TTCollection(path, lazy=True) as collection:
                     count = len(collection.fonts)
             for index in range(count):
-                with TTFont(path, fontNumber=index, lazy=True) as font:
+                with NumberedFont(path, fontNumber=index, lazy=True) as font:
                     if not any(tag in font for tag in ("glyf", "CFF ", "CFF2")):
                         continue
                     family = font["name"].getBestFamilyName()
@@ -168,11 +195,11 @@ def catalogue(paths):
                         continue
                     os2 = font["OS/2"]
                     category = "sans"
-                    if _fixed_pitch(font):
+                    if post_header(font)[1]:
                         category = "mono"
                     elif 1 <= os2.sFamilyClass >> 8 <= 7:
                         category = "serif"
-                    symbol = any(t.platformID == 3 and t.platEncID == 0 for t in font["cmap"].tables)
+                    symbol = has_symbol_map(font)
                     yield InstalledFace(
                         path,
                         index,
@@ -181,22 +208,30 @@ def catalogue(paths):
                         bool(os2.fsSelection & 1),
                         symbol,
                         category,
-                        Coverage((font.getBestCmap() or {}).keys()),
                     )
-        except (OSError, TTLibError, KeyError, ValueError):
+        except FONT_ERRORS:
             # A stale inventory entry or unsupported installed face must not
             # prevent use of other fonts. No WMF-supplied paths are searched.
             continue
 
 
 @lru_cache(maxsize=16)
-def _catalogue_snapshot(paths):
-    return tuple(catalogue(paths))
+def _catalogue_snapshot(files):
+    return tuple(catalogue(path for path, _ in files))
+
+
+def _stamped(path):
+    """A file with its size and modification time, which a replaced one does not share."""
+    try:
+        status = path.stat()
+    except OSError:
+        return path, None
+    return path, (status.st_size, status.st_mtime_ns)
 
 
 @lru_cache(maxsize=1)
-def _host_inventory():
-    return _catalogue_snapshot(tuple(font_paths()))
+def _host_paths():
+    return tuple(font_paths())
 
 
 FAMILIES = {
@@ -235,9 +270,12 @@ class SystemFontCollection(FontCollection):
     for symbols. Each distinct substitution is recorded in ``substitutions``
     and logged once, as a warning of the ``pillow_wmf`` logger.
 
-    Immutable catalogues are shared across jobs, including host discovery.
-    Call clear_cache() after installing, removing or replacing fonts, then
-    construct a new collection. Existing jobs retain their inventory snapshot.
+    Immutable catalogues are shared across jobs, including host discovery. They
+    read only what the choice of a face needs, and the characters of a face when
+    a job first asks for them.
+    A new collection notices files whose size or modification time changed. Call
+    clear_cache() after installing fonts, then construct a new collection.
+    Existing jobs retain their inventory snapshot.
     """
 
     def __init__(self, *, paths=None, ansi_codepage=1252, oem_codepage=437, mac_codepage=None, default_font=None):
@@ -275,17 +313,20 @@ class SystemFontCollection(FontCollection):
     @cached_property
     def inventory(self):
         if self._paths is None:
-            return _host_inventory()
-        return _catalogue_snapshot(tuple(sorted({Path(path).resolve() for path in self._paths})))
+            paths = _host_paths()
+        else:
+            paths = sorted({Path(path).resolve() for path in self._paths})
+        return _catalogue_snapshot(tuple(map(_stamped, paths)))
 
     @staticmethod
     def clear_cache():
         """Refresh discovery/catalogues for future jobs; live jobs stay unchanged.
 
         Loaded FreeType faces and substitution reports are never shared.
-        Changes to files at existing paths also require this explicit refresh.
+        Files replaced at existing paths need no refresh unless they keep their
+        size and modification time.
         """
-        _host_inventory.cache_clear()
+        _host_paths.cache_clear()
         _catalogue_snapshot.cache_clear()
 
     def _name(self, request):
@@ -310,7 +351,7 @@ class SystemFontCollection(FontCollection):
                 preference,
                 face.category != category,
                 face.italic != italic,
-                abs(face.weight - weight),
+                weight_cost(face.weight, weight),
                 name,
                 str(face.path),
                 face.index,
@@ -321,11 +362,13 @@ class SystemFontCollection(FontCollection):
     def _load(self, entry):
         if entry not in self._loaded:
             try:
-                if entry.raster:
+                if not entry.usable:
+                    self._loaded[entry] = None
+                elif entry.raster:
                     self._loaded[entry] = BitmapFontFace.from_path(entry.path)[entry.index]
                 else:
                     self._loaded[entry] = FontFace.from_path(entry.path, index=entry.index)
-            except (OSError, TTLibError, KeyError, ValueError, UnsupportedOperation, FormatError, IndexError):
+            except (*FONT_ERRORS, UnsupportedOperation, FormatError):
                 self._loaded[entry] = None
         return self._loaded[entry]
 
@@ -370,7 +413,7 @@ class SystemFontCollection(FontCollection):
         """
         charset = self._charset(request)
         name = self._name(request).casefold()
-        installed = next((entry for entry in self.inventory if entry.family.casefold() == name), None)
+        installed = next((entry for entry in self.inventory if entry.family.casefold() == name and entry.usable), None)
         symbol = name in {"wingdings", "symbol", "webdings"} or installed is not None and installed.symbol
         if self._undefined(charset):
             if name == "symbol" or symbol and keeps_family(request.pitch_and_family, 0x12 if name == "webdings" else 2):

@@ -118,7 +118,7 @@ from pathlib import Path
 
 from .binary import ResourceLimitError
 from .dbcs import LEAD_RANGES
-from .font import Glyph, GlyphCache
+from .font import Glyph, GlyphCache, simulates_bold, weight_cost
 from .gdi import UnsupportedOperation
 from .mapping import rounded
 from .numeric import float32
@@ -148,8 +148,6 @@ DEFAULT_HEIGHT = 16
 FF_SWISS = 0x20
 # A request quality that disables raster scaling.
 PROOF_QUALITY = 2
-# A face simulates bold for weights more than this above its own.
-BOLD_SIMULATION = 150
 OEM_CHARSET, SYMBOL_CHARSET = 255, 2
 VERTICAL_CHARSETS = {128, 129, 134, 136}
 OEM_COVERAGE_BIT = 30
@@ -392,11 +390,9 @@ class BitmapFontFace:
         if best is None:
             return None
         slant = 0 if bool(request.italic) == self.italic else 1 if request.italic else 4
-        difference = self.weight - (request.weight or 400)
         if not request.weight:
-            return best[0] + slant + (abs(difference) * 19 >> 7)
-        simulated = 120 if difference < -BOLD_SIMULATION else 0
-        return best[0] + slant + ((abs(difference) - simulated) * 73 >> 8)
+            return best[0] + slant + (abs(self.weight - 400) * 19 >> 7)
+        return best[0] + slant + (weight_cost(self.weight, request.weight, outline=False) * 73 >> 8)
 
     def choose(self, request, scale):
         """The strike and factors for a request at a device scale, as ``select`` gives them."""
@@ -429,7 +425,7 @@ class BitmapFontFace:
         font, vertical, horizontal = choice
         if codepage is None:
             codepage = font_codepage(self.charset)
-        bold = request.weight - self.weight > BOLD_SIMULATION
+        bold = simulates_bold(self.weight, request.weight, outline=False)
         italic = bool(request.italic) and not self.italic
         key = (
             id(font),

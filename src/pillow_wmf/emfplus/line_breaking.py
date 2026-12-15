@@ -6,8 +6,8 @@ to the first character that crosses the right margin and looks back from there.
 Without a place to break, the line ends before that character.
 
 A character is one UTF-16 code unit here. The classes are those for fonts
-without a code page of East Asia. Only characters that GDI+ lays out one by one
-are supported: no combining marks, and no scripts that need shaping. Dashes and
+without a code page of East Asia. Combining marks, and scripts other than Arabic
+that need an engine of their own, are not supported. Dashes and
 some spaces have rules of their own, as ``DASHES``, ``UNBROKEN`` and ``WIDE``
 say. The widths are whole numbers in any unit. Where they depend on the
 characters around, as with kerning, GDI+ measures a little more than what fits,
@@ -16,7 +16,7 @@ and what it measures is what counts.
 
 import re
 from bisect import bisect_right
-from collections.abc import Callable, Container, Iterator, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import accumulate
@@ -28,24 +28,33 @@ SIMPLE = re.compile(
     "\u1e00-\u200a\u2010-\u2028\u202f-\u2069\u2070-\u20a9\u20ab-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c"
     "\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd]*"
 )
-# The same without form feeds and spaces for ideographs.
+# Letters, digits and signs that are read from right to left.
+_HEBREW = "\u05be\u05c0\u05c3\u05c6\u05d0-\u05ea\u05ef-\u05f4\ufb1d\ufb1f-\ufb28\ufb2a-\ufb4f"
+_ARABIC = "\u0606-\u060b\u060e\u060f\u061d-\u061f\u0620-\u064a\u0660-\u0669\u066b-\u066f\u0671-\u06d5\u06e5\u06e6\u06ee-\u06ff"
+# These are Latin to GDI+, which only draws them.
+_ARABIC_FORMS = "\ufb50-\ufbc1\ufbd3-\ufd3d\ufd50-\ufdcf\ufdf0-\ufdff\ufe70-\ufefc"
+RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}]")
+# The same without form feeds and spaces for ideographs, but with text from right to left.
 SUPPORTED = re.compile(
     "[\u0020-~\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
-    "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20a9\u20ab-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c"
-    "\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd]*"
+    "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
+    f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
+    "\u060c\u060d\u066a\u06e9\ufd3e\ufd3f]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
 DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011", "\u2002\u2003\u2009"
 # Each of them, or several of the same, is shaped and placed by itself.
 SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE))
 BLANKS = " " + WIDE
-LATIN, CONTROL = 1, 44
+LATIN, HEBREW, ARABIC, CONTROL, BRACKETS = 1, 6, 7, 44, 65
 SCRIPTS = {
     script: re.compile(f"[{characters}]")
     for script, characters in {
         3: "\u0370-\u0390\u03a2\u03aa-\u03b0\u03c2\u03ca-\u03ff\u1f00-\u1fff",
         4: "\u0400\u0402-\u040f\u0450\u0452-\u0482\u048a-\u052f",
         5: "\u0530-\u0588\u058a-\u058f\ufb13-\ufb1c",
+        HEBREW: "\u05be-\u05f4\u20aa\ufb1d-\ufb4f",
+        ARABIC: "\u0600-\u06ff\ufd3e\ufd3f",
         24: "\u10a0-\u10ff",
         28: "\u1681-\u169f",
         29: "\u16a0-\u16ff",
@@ -64,7 +73,14 @@ NEUTRAL = re.compile(
     "\u226a\u226b\u226e\u226f\u2282\u2283\u2286\u2287\u2295\u2299\u22a5\u22bf\u2312\u2500-\u254b\u2550-\u2574"
     "\u2581-\u258f\u2592-\u2595\u25a0\u25a1\u25a3-\u25a9\u25b2\u25b3\u25b6\u25b7\u25bc\u25bd\u25c0\u25c1\u25c6-\u25c8"
     "\u25cb\u25ce-\u25d1\u25e2-\u25e5\u25ef\u2605\u2606\u2609\u260e\u260f\u261c\u261e\u2640\u2642\u2660\u2661"
-    "\u2663-\u2665\u2667-\u266a\u266c\u266d\u266f\u273d\u2800-\u28ff]"
+    "\u2663-\u2665\u2667-\u266a\u266c\u266d\u266f\u273d\u2800-\u28ff\u060c\u060d\u066a\u06e9\u20aa\ufb29\ufd3e\ufd3f]"
+)
+# Characters that are runs of their own where they are read from right to left, as they change sides there.
+PAIRED = re.compile(
+    "[()<>\\[\\]{}\u00ab\u00bb\u2039\u203a\u2045\u2046\u207d\u207e\u208d\u208e\u2201-\u2204\u2208-\u220d\u2211\u2215\u2216"
+    "\u221a-\u221d\u221f-\u2222\u2224\u2226\u222b-\u2233\u2239\u223b-\u224c\u2252-\u2255\u225f\u2260\u2262\u2264-\u226b"
+    "\u226e-\u228c\u228f-\u2292\u2298\u22a2\u22a3\u22a6-\u22b8\u22be\u22bf\u22c9-\u22cd\u22d0\u22d1\u22d6-\u22ed\u22f0\u22f1"
+    "\u2308-\u230b\u2320\u2321\u2329\u232a]+"
 )
 ANY, OPENING, ORDINARY, BLANK = 0, 1, 11, 21  # ``ANY`` is the class of everything where lines can end at any character.
 CLASSES = {
@@ -75,10 +91,10 @@ CLASSES = {
         3: "\u2027\u203c\u2044",
         4: "!?",
         5: "\u2014\u2024-\u2026",
-        6: "$\\\\\u00a3\u00a5\u20a1\u20a2\u20a4\u20a9\u20ab\u2116",
+        6: "$\\\\\u00a3\u00a5\u20a1\u20a2\u20a4\u20a9-\u20ab\u2116",
         7: "%\u00a2\u00b0\u2030-\u2037\u20a7\u2103\u2109\u2126",
         8: "\uff10-\uff19",
-        9: "0-9",
+        9: "0-9\u0660-\u0669\u066b\u066c\u06f0-\u06f9",
         10: "\\-\u2000-\u2006\u2008-\u200a\u2010\u2012\u2013",
         12: "\u00a0\u2007\u202f",
         13: "/",
@@ -142,8 +158,26 @@ def line_class(character: str) -> int:
     return next((number for number, characters in CLASSES.items() if characters.match(character)), ORDINARY)
 
 
-def runs(text: str) -> Iterator[tuple[int, int, int]]:
-    """The runs of one script: start, end and script. Tabs and line ends are runs of their own."""
+def runs(text: str, levels: Sequence[int] | None = None) -> Iterator[tuple[int, int, int]]:
+    """The runs of one script and level: start, end and script. Tabs and line ends are runs of their own."""
+    if levels is None:
+        yield from _scripts(text)
+        return
+    edges = {at for at in range(1, len(text)) if levels[at] != levels[at - 1]}
+    paired = {at for found in PAIRED.finditer(text) for at in range(*found.span()) if levels[at] & 1}
+    edges |= {edge for at in paired for edge in (at, at + 1) if not (edge in paired and edge - 1 in paired)}
+    edges = sorted(edges | {len(text)})
+    number = 0
+    for start, end, current in _scripts(text):
+        while start < end:
+            while edges[number] <= start:
+                number += 1
+            edge = min(end, edges[number])
+            yield start, edge, BRACKETS if start in paired else current
+            start = edge
+
+
+def _scripts(text: str) -> Iterator[tuple[int, int, int]]:
     start, current = 0, LATIN
     for at, character in enumerate(text):
         number, stays = script(character)
@@ -188,6 +222,64 @@ class Line:
     complete: bool
     # How far the characters have been measured.
     measured: int
+    # Where those begin that have lost their width.
+    narrowed: int
+
+
+class _Levels:
+    """The directions of a text as parts in parts.
+
+    The characters of each higher level are an object in the text around them,
+    with a line of its own that runs the other way. Such an object lies inside
+    as many others as its level is above that of the text around it.
+    """
+
+    def __init__(self, text: str, levels: Sequence[int] | None, base: int):
+        self.base = base
+        if levels is None:
+            levels = [base]
+        self.starts = [at for at in range(len(levels)) if not at or levels[at] != levels[at - 1]]
+        self.heights = [levels[at] for at in self.starts]
+        self.starts.append(len(text))
+        # For each run of one level the next one before and after it that is lower.
+        self._before = self._lower(range(len(self.heights)), -1)
+        self._after = self._lower(reversed(range(len(self.heights))), len(self.heights))
+
+    def _lower(self, order: Iterable[int], none: int) -> list[int]:
+        result, open_ = [none] * len(self.heights), []
+        for number in order:
+            while open_ and self.heights[open_[-1]] >= self.heights[number]:
+                open_.pop()
+            result[number] = open_[-1] if open_ else none
+            open_.append(number)
+        return result
+
+    def run(self, at: int) -> int:
+        """The number of the run that a character is in."""
+        return bisect_right(self.starts, at, 0, len(self.heights)) - 1
+
+    def part(self, at: int, level: int) -> tuple[int, int, bool]:
+        """What a character is in seen from a level: an object, or the text around objects."""
+        before = after = self.run(at)
+        if self.heights[before] <= level:
+            return self.starts[before], self.starts[before + 1], False
+        while before >= 0 and self.heights[before] > level:
+            before = self._before[before]
+        while after < len(self.heights) and self.heights[after] > level:
+            after = self._after[after]
+        return self.starts[before + 1], self.starts[after], True
+
+
+@dataclass(frozen=True)
+class _Search:
+    """A look for the end of a line."""
+
+    start: int
+    last: int
+    # The class of a character.
+    classified: Callable[[int], int]
+    # Whether a tab stop has moved the margin. Such a tab stays with the text before it.
+    through: bool
 
 
 class Paragraphs:
@@ -195,7 +287,11 @@ class Paragraphs:
 
     ``measure`` gives the widths of the characters between two places where
     they are not just ``widths``. A character in ``joined`` shares a glyph with
-    the one before it, and the last one of them has the width.
+    the one before it, and the last one of them has the width. ``levels`` are
+    those of the bidirectional analysis if there was one, and ``base`` is that
+    of the paragraphs. Positions are distances in the order of the text,
+    whatever its direction. ``nominal`` are the widths by which GDI+ chooses how
+    many characters it has measured at once, if they are others.
     """
 
     def __init__(
@@ -205,8 +301,13 @@ class Paragraphs:
         tabs: Tabs = Tabs(),  # noqa: B008 - it cannot change
         measure: Callable[[int, int], Sequence[int]] | None = None,
         joined: Container[int] = (),
+        levels: Sequence[int] | None = None,
+        base: int = 0,
+        nominal: Sequence[int] | None = None,
     ):
         self.text, self.widths, self.tabs, self.measure, self.joined = text, widths, tabs, measure, joined
+        self.levels = _Levels(text, levels, base)
+        self.nominal = nominal or widths
         self.blanks = [blank for blank in BLANKS if blank in text]
         self._found: dict[str, tuple[int, int]] = {}
 
@@ -235,7 +336,7 @@ class Paragraphs:
         """How far GDI+ measures: to the first character beyond a limit, though not to a blank."""
         position = 0
         for place in range(at, end):
-            position += self.widths[place]
+            position += self.nominal[place]
             if position > limit and self.text[place] not in BLANKS:
                 return place + 1
         return end
@@ -246,6 +347,8 @@ class Paragraphs:
         last = self._next("\n", start)
         positions = [0]
         at, through, more, measured = start, False, 1, start
+        # Where the objects around a character begin.
+        origins = [0]
         while at < last and positions[-1] <= margin:
             end = min(self._next("\t", at), last)
             if self.measure is None:
@@ -256,17 +359,23 @@ class Paragraphs:
                     positions += list(accumulate(self.widths[piece:step], initial=positions.pop()))
                     piece = step
                 at = piece
-            else:
+            elif at < end:
+                run = self.levels.run(at)
+                end = min(end, self.levels.starts[run + 1])
+                depth = max(self.levels.heights[run] - self.levels.base, 0)
+                del origins[depth + 1 :]
+                origins += [positions[-1]] * (depth + 1 - len(origins))
+                room = margin - origins[-1]
                 begin, origin = at, positions[-1]
                 while at < end and positions[-1] <= margin:
                     # First a thirty-second more than the margin, and then twice as much each time.
-                    beyond = margin + max(margin >> 5, 1) * more if margin > 0 else INCH * (7 * more - 6)
+                    beyond = origins[-1] + (room + max(room >> 5, 1) * more if room > 0 else INCH * (7 * more - 6))
                     at = self._reach(begin, end, beyond - origin)
                     del positions[begin - start + 1 :]
                     positions += list(accumulate(self.measure(begin, at), initial=positions.pop()))
                     more *= 2 if at < end and positions[-1] <= margin else 1
             measured = at
-            if at == end < last and positions[-1] <= margin:
+            if at == end < last and text[at] == "\t" and positions[-1] <= margin:
                 position, user = self.tabs.after(positions[-1])
                 if user and positions[-1] < margin <= position:
                     margin, through = position, True  # A stop at or beyond the margin moves it for this line.
@@ -276,7 +385,8 @@ class Paragraphs:
             crossing = start + bisect_right(positions, margin) - 1
             while crossing > start and crossing in self.joined:
                 crossing -= 1
-            end = self._break(start, crossing, last, anywhere=anywhere, through=through)
+            classified = lambda at: self._class(at, anywhere=anywhere)  # noqa: E731
+            end = self._break(_Search(start, last, classified, through), crossing)
         else:
             end = None
         complete = end is None
@@ -287,20 +397,104 @@ class Paragraphs:
         while len(positions) <= visible - start:
             # Blanks beyond the margin that end a paragraph.
             positions.append(positions[-1] + self.widths[start + len(positions) - 1])
-        length = positions[len(text[start:visible].rstrip(BLANKS))]
+        shown, inside = self._without_blanks(start, visible)
+        length = positions[shown - start]
+        if inside:
+            # They would be at the begin of the line, and have no width.
+            positions[shown - start :] = [length] * (visible - shown + 1)
         # A line end is one unit wide.
-        return Line(start, end, positions, length, positions[-1] + complete, complete, max(measured, visible))
+        full = positions[-1] + complete
+        return Line(start, end, positions, length, full, complete, max(measured, visible), shown if inside else visible)
 
-    def _break(self, start: int, crossing: int, last: int, *, anywhere: bool, through: bool) -> int | None:
-        """The end of a line whose margin runs through a character, or None if only blanks follow it.
+    def _without_blanks(self, start: int, end: int) -> tuple[int, bool]:
+        """Where the blanks at the end of a line begin, and whether they are in text of the other direction.
 
-        ``through`` tells that a tab stop has moved the margin. Such a tab stays with the text before it.
+        Only blanks of the paragraph's own direction count, unless the whole
+        line is a part of what has another one.
         """
-        text = self.text
-        classified = lambda at: self._class(at, anywhere=anywhere)  # noqa: E731
-        forced = max(crossing, start + 1)
+        if end == start:
+            return end, False
+        level, inside = self.levels.base, False
+        while True:
+            first, after, nested = self.levels.part(end - 1, level)
+            if not nested:
+                first = max(first, start)
+                return first + len(self.text[first:end].rstrip(BLANKS)), inside
+            if first > start or after == end:
+                return end, inside
+            level, inside = level + 1, True
+
+    def _break(self, search: _Search, crossing: int) -> int | None:
+        """The end of a line whose margin runs through a character, or None if only blanks follow it."""
+        base = self.levels.base
+        found = self._back(search, search.start, search.last, crossing, base)
+        if found is not None and found > search.start:
+            return None if found == search.last else found
+        # Without any place the line ends before the character, or before the object with it that does not begin the line.
+        level = base
+        while True:
+            first, _, nested = self.levels.part(crossing, level)
+            if not nested:
+                break
+            if first > search.start:
+                return first
+            level += 1
+        forced = max(crossing, search.start + 1)
         while forced in self.joined:
             forced += 1
+        return forced
+
+    def _back(self, search: _Search, first: int, end: int, at: int, level: int) -> int | None:
+        """The last place for the end of a line before a character, in the text of a level and objects in it."""
+        text = self.text
+        # How easily a line can end behind what is looked at: 0 unless that forbids it, 1 only if it wants that,
+        # and 2 never. At first the place is inside.
+        condition = None
+        while True:
+            begin, stop, nested = self.levels.part(at, level)
+            if nested:
+                begin, stop = max(begin, first), min(stop, end)
+                if condition == 0:
+                    return stop
+                inner, must = at, condition == 2
+                while inner >= begin:
+                    found = self._back(search, begin, stop, inner, level + 1)
+                    if found is None:
+                        break
+                    if found < stop or not must:
+                        return found
+                    inner, must = inner - 1, False
+                condition = 1
+            elif text[at] == "\t":
+                if not search.through:
+                    return at
+                begin, condition = at, 1
+            else:
+                begin = max(begin, first, text.rfind("\t", max(begin, first), at) + 1)
+                stop = min(stop, end, self._next("\t", at))
+                found = self._in_text(search, begin, stop, at, condition)
+                if found is not None:
+                    return found
+                condition = self._before(search, begin)
+            if begin == first:
+                return None
+            at = begin - 1
+
+    @staticmethod
+    def _follows(kind: int) -> int:
+        """The condition for the end of a line after a class."""
+        return 2 if kind == OPENING else 0 if kind in ALWAYS_LAST else 1
+
+    def _before(self, search: _Search, at: int) -> int:
+        """The condition for the end of a line before the first character of a text."""
+        if self.text[at] in BLANKS + UNBROKEN:
+            return 2
+        kind = search.classified(at)
+        return 2 if kind in NEVER_FIRST else 0 if kind in ALWAYS_LAST else 1
+
+    def _in_text(self, search: _Search, first: int, end: int, at: int, condition: int | None) -> int | None:
+        """The last place for the end of a line before a character, or behind all the text under a condition."""
+        text, classified = self.text, search.classified
 
         def allowed(before: int) -> bool:
             """Whether a line can end right after a character."""
@@ -310,56 +504,45 @@ class Paragraphs:
                 return False
             return directly(classified(before), classified(before + 1))
 
-        at, end = crossing, last
-        if text[at] in DASHES + UNBROKEN:
+        if condition is not None:
+            if text[at] in DASHES:
+                return end
+            at, _ = self._around(end, first, end)
+            if at < first or text[at] in DASHES:
+                follows = 0
+            else:
+                follows = 2 if text[at] in UNBROKEN else self._follows(classified(at))
+            if follows == 1 and at < end - 1:
+                follows = 0
+            if not follows and condition < 2 or follows == 1 and not condition:
+                return end
+        elif text[at] in DASHES + UNBROKEN:
             at -= 1  # GDI+ does not look at what is right before one of them.
-            if at < start or text[at] == "\t":
-                return forced
-        while text[at] != "\t":
-            first = text.rfind("\t", start, at) + 1 or start
-            while at >= first:
-                # Back to the last blank first, then before that.
-                blank = self._last_blank(first, at + 1)
-                behind = at if text[at] in DASHES + UNBROKEN else at - 1
-                for before in range(behind, max(blank, first - 1), -1):
-                    if allowed(before):
-                        return before + 1
-                if blank < 0:
-                    break
-                at, after = self._around(blank, first, end)
-                if after == last:
-                    return None
-                # What is before the blanks counts only if it has no say of its own.
-                kind = None if at < first or text[at] in DASHES else classified(at)
-                if (at >= first and text[at] in UNBROKEN) or text[after] in UNBROKEN:
-                    fits = False
-                elif text[after] == "\t":
-                    fits = kind != OPENING
-                elif kind is None:
-                    fits = classified(after) not in NEVER_FIRST
-                else:
-                    fits = across(kind, classified(after))
-                if fits:
-                    return after
-            at = first - 1
-            if at < start:
-                return forced
-            if not through:
+        while at >= first:
+            # Back to the last blank first, then before that.
+            blank = self._last_blank(first, at + 1)
+            behind = at if text[at] in DASHES + UNBROKEN else at - 1
+            for before in range(behind, max(blank, first - 1), -1):
+                if allowed(before):
+                    return before + 1
+            if blank < 0:
                 break
-            # On to the text before the tab, if there is any.
-            while at > start and text[at] == "\t":
-                at -= 1
-            if text[at] == "\t":
-                return forced
-            end = at + 1
-            at, _ = self._around(end, text.rfind("\t", start, end) + 1 or start, end)
-            if at < start or text[at] == "\t" or text[at] in DASHES:
-                return end
-            kind = classified(at)
-            if text[at] not in UNBROKEN and (kind in ALWAYS_LAST or kind != OPENING and at < end - 1):
-                return end
-        # A line can end before a tab that does not begin it.
-        return at if at > start else forced
+            at, after = self._around(blank, first, end)
+            if after == search.last:
+                return after
+            # What is before the blanks counts only if it has no say of its own.
+            kind = None if at < first or text[at] in DASHES else classified(at)
+            if (at >= first and text[at] in UNBROKEN) or (after < end and text[after] in UNBROKEN):
+                fits = False
+            elif after == end:
+                fits = kind != OPENING
+            elif kind is None:
+                fits = classified(after) not in NEVER_FIRST
+            else:
+                fits = across(kind, classified(after))
+            if fits:
+                return after
+        return None
 
     def _around(self, blank: int, first: int, end: int) -> tuple[int, int]:
         """The characters before and after some blanks, or just beyond the limits without any."""

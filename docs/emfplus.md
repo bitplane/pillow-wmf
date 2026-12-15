@@ -49,8 +49,7 @@ Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
 - an image or a texture from a file of a kind that is [not supported](#images);
 - two rare cases of [effects](#effects);
 - a [custom line cap](#line-caps) with a stroked path on a pen without a width;
-- text with any brush but a solid one, or with a font that the collection cannot
-  supply or replace;
+- text with a font that the collection cannot supply or replace;
 - [strings](#strings) that need one of GDI+'s engines for complex text.
 
 A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
@@ -209,7 +208,7 @@ error, as in GDI+.
 | `metafile_bitmap` | `MetafileBitmap`, which some of these play on |
 | `dib_scaling` | The bitmaps of GDI records that GDI+ scales |
 | `driver_strings`, `glyphs` | The pixels of [text](#text), which `Graphics.paint_text` colours |
-| `strings`, `line_breaking`, `shaped_glyphs` | The layout of [strings](#strings) |
+| `strings`, `line_breaking`, `directions`, `shaped_glyphs` | The layout of [strings](#strings) |
 
 `play` takes the target rectangle in pixels as `rect`, for a metafile within a
 picture. For a turned or mirrored one, put the file into an
@@ -331,7 +330,7 @@ data = metafile.to_bytes()
 | `aliased`, `antialias`, `blending`, `compositing` | The pixels of fills and strokes, with and without anti-aliasing; see [Shapes](#shapes) |
 | `driver_strings`, `glyphs` | Text at given positions; see [Text](#text) |
 | `inks`, `hatches`, `gradients`, `path_gradients`, `textures` | The pixels of [brushes](#brushes) |
-| `strings`, `line_breaking`, `shaped_glyphs` | Text in a rectangle; see [Strings](#strings) |
+| `strings`, `line_breaking`, `directions`, `shaped_glyphs` | Text in a rectangle; see [Strings](#strings) |
 | `constants` | Enumerations and flags |
 
 `RECORD_CLASSES` maps every record type from 0x4001 to 0x403A to its class,
@@ -1266,7 +1265,7 @@ graphics.paint_text(layers)
 ```
 
 `stage` gives the transform in force, the clip box and the resolution. Each
-layer has runs of pixels in one colour, so that a clip can still cut them.
+layer has runs of pixels in one colour, or in the pixels of an `ink`.
 
 Layout, sizes, advances and the choice of faces follow GDI+. So do the pixels
 of unsmoothed text in a font without instructions. Those of a font with
@@ -1366,6 +1365,24 @@ kind has rules of its own:
 - In `SourceOver` GDI+ blends the whole box around the text, as a transparent colour
   where there is no glyph. Over translucent pixels that can be seen.
 
+Text in any [brush](#brushes) but a solid one has the same glyphs, but GDI+ draws
+them in another way:
+
+- Without smoothing it asks the brush for each piece of a row of a glyph, and with
+  gray smoothing for each piece of equal coverage. Glyphs that overlap blend
+  twice, and there is no box around them. In `SourceCopy` only covered pixels are
+  copied, and unsmoothed glyphs are whole.
+- The coverage of gray text has the same contrast, and the brush's pixels are
+  multiplied by it.
+- ClearType does not fall back to gray. It asks the brush for whole rows of the
+  box around the glyphs, and takes the colours with their opacity multiplied in,
+  so that translucent ones are darker than in a solid brush. It copies nothing
+  either in `SourceCopy`.
+- GDI+ does not tell the brush any bounds. A path gradient in another mode than
+  `CLAMP` therefore always goes through a bitmap. No brush is copied as an opaque
+  one, whatever its colours are.
+- Glyphs that are filled as a path are a fill like any other.
+
 A font has no bitmaps once the box around all its glyphs is larger than 800
 pixels, 200 with gray smoothing, or 100 in height with ClearType. Its glyphs are
 then filled as one path. Only the hints 3 and 4 anti-alias that, with 8 by 4
@@ -1449,6 +1466,35 @@ distance repeats after the last stop; without stops it is the first offset, and
 without a format four ems. A line feed ends a line, and a carriage return before it
 has no effect.
 
+Text with Hebrew or Arabic letters, or with `DIRECTION_RIGHT_TO_LEFT`, is always a
+block. GDI+ has a bidirectional analysis of its own, that of Unicode before version
+6.3. It is in `directions`, which also tells where its levels are not those of GDI's
+text in `pillow_wmf.bidi`. Without right-to-left letters and without the flag there
+is no analysis. What it finds has these effects:
+
+| Property | Rule |
+| --- | --- |
+| Runs | End where the level changes. Brackets and other characters with a mirror image are runs of their own where they are read from right to left, and take the glyph of the other one |
+| `DIRECTION_RIGHT_TO_LEFT` | Lines begin on the right, and near and far alignment change places. The margins keep their sides. The ellipsis is on the left, and tab stops count from the right |
+| The same in vertical text | The first line is on the right. Nothing else changes, and the analysis begins from left to right |
+| Text of the other direction | Is an object in its line with a line of its own, and can hold others. GDI+ looks for the last place to end the line inside of it and then before it |
+| A line end at its edge | Needs a blank, a slash or a full-width digit there, and cannot be next to an opening bracket or before a closing one |
+| No place to end a line | It ends before the object that crosses the margin, or within an object that begins the line |
+| Blanks where an object goes on in the next line | Count for alignment and stay beside the next text. They have no width if the object begins the line |
+| Places of glyphs | The right end of each one is an advance to the left of the one before. The glyph's left end is an advance further. This one is the font's at the size, without kerning or what has been added to fill the line |
+| Kerning offsets | Move glyphs to the same side as in other text |
+
+Hebrew's shaping engine hides joiners and direction marks by their glyphs, in fonts
+with a GSUB table. A font that lacks one of these four characters has glyph 0 for
+it, and then everything that is missing in a run of Hebrew is hidden and has no
+width, and needs no font fallback.
+
+Arabic has the forms, ligatures and cursive joins that `shaping` finds for GDI, from
+the script `arab` or `DFLT`. With grid fitting or not, its glyphs have whole pixels. If
+a run without blanks is too short, the rest goes to its two ends and not between
+the letters, and GDI+ never stretches them with a kashida. Presentation forms are
+drawn as they are.
+
 Lines are left out when less than a quarter of their height is free, or with
 `LINE_LIMIT` any of it. The last line before that is filled up by `trimming`: with
 characters, or with an ellipsis. With `NO_WRAP` every line is trimmed instead. An
@@ -1461,12 +1507,16 @@ without grid fitting is. In a block every run and tab has its own, and a strikeo
 that is not between ascent and descent is not drawn. `hotkey_prefix` removes
 ampersands, and can underline the character after one.
 
+In any [brush](#brushes) but a solid one the glyphs follow the rules above for such
+[text](#text). Underlines and strikeouts are strokes with a pen of the brush,
+which tell it their bounds as any shape does.
+
 Not everything can be drawn exactly yet. These are omissions, and no part of such a
 text is drawn:
 
-- right-to-left text: `DIRECTION_RIGHT_TO_LEFT`, and Hebrew, Arabic and the like;
-- characters that need an engine for their script, among them all of East Asia,
-  combining marks and control characters;
+- characters that need an engine for their script other than that of Arabic, among
+  them all of East Asia, combining marks, and control and formatting characters;
+- Arabic in fonts without OpenType features for its forms;
 - font fallback: characters that the face lacks, unless it is a symbol font or the
   format has `NO_FONT_FALLBACK`, which draws glyph 0;
 - in a block, form feeds and U+2028, characters that the font has as combining marks,
@@ -1588,7 +1638,7 @@ clips and regions to
 [`emfplus_clipping_fixtures.py`](../scripts/emfplus_clipping_fixtures.py),
 modes, qualities and opacity to
 [`emfplus_compositing_fixtures.py`](../scripts/emfplus_compositing_fixtures.py),
-unsmoothed text in the controlled font to
+text in the controlled font, unsmoothed or clipped to the insides of strokes, to
 [`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py) or, if GDI+ lays it
 out, [`emfplus_string_fixtures.py`](../scripts/emfplus_string_fixtures.py),
 custom line caps to
@@ -1650,3 +1700,4 @@ for the GDI half of a dual file.
 `test_emfplus_text.py` does the same for the rules of text, with the
 `emfplus-text-` fixtures, and `test_emfplus_strings.py` and
 `test_emfplus_line_breaking.py` for layout, with the `emfplus-string-` fixtures.
+`test_emfplus_directions.py` tests the bidirectional analysis.
