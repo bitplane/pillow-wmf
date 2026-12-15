@@ -24,6 +24,10 @@ COARSE = bytes(value & 252 for value in range(256))
 HEADERS_WITH_TABLE = (40, 108, 124)
 
 
+class Unreadable(UnsupportedOperation):
+    """A run-length bitmap that GDI+ cannot read, which it leaves to GDI."""
+
+
 def readable(header: bytes, table: bytes) -> bool:
     """Whether GDI+ makes a bitmap of its own from this one. It leaves others to GDI."""
     return _converter(header, table) is not None
@@ -61,15 +65,15 @@ def read(header: bytes, table: bytes, bits: bytes) -> StoredPixels:
 
 
 def _unpacked_runs(data: bytes, width: int, height: int) -> bytes:
-    """Rows of run-length encoded indexes with their padding. Runs that leave pixels out are refused."""
+    """Rows of run-length encoded indexes with their padding. Runs that leave pixels out are ``Unreadable``."""
     if height < 0:
-        raise UnsupportedOperation("a run-length encoded BMP image from top to bottom")
+        raise Unreadable("a run-length encoded BMP image from top to bottom")
     padding = bytes(-width % 4)
     at, rows, row = 0, [], bytearray()
     while len(rows) < height:
         pair = data[at : at + 2]
         if len(pair) < 2:
-            raise UnsupportedOperation("a truncated BMP image")
+            raise Unreadable("a truncated BMP image")
         count, value = pair
         at += 2
         if count:
@@ -83,9 +87,9 @@ def _unpacked_runs(data: bytes, width: int, height: int) -> bytes:
             if value == 1:
                 break
         else:
-            raise UnsupportedOperation("a run-length encoded BMP image with gaps")
+            raise Unreadable("a run-length encoded BMP image with gaps")
         if len(row) > width:
-            raise UnsupportedOperation("a run-length encoded BMP image with too long rows")
+            raise Unreadable("a run-length encoded BMP image with too long rows")
     return b"".join(rows)
 
 

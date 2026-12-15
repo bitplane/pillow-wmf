@@ -220,6 +220,29 @@ def test_bitmaps_that_gdi_scales():
     assert source_of(arguments) == (0, 0, 8, 6)
 
 
+@pytest.mark.parametrize(
+    "runs",
+    [
+        b"\x04\x01\x00\x02\x02\x01\x02\x02\x00\x00" * 2 + b"\x00\x01",  # A move past pixels
+        b"\x02\x01\x00\x00" + b"\x04\x02\x00\x00" * 2 + b"\x00\x01",  # A row that ends early
+        b"\x06\x01\x00\x00" * 3 + b"\x00\x01",  # Rows too long
+        b"\x04\x01\x00\x00",  # Too few rows
+    ],
+)
+def test_runs_that_gdi_plus_cannot_read_are_gdis(runs):
+    """GDI+ hands GDI the run-length bitmap as it is, to stretch it, as one of a format that it does not know."""
+    runs = runs.ljust(len(runs) + 3 & ~3, b"\0")
+    info = struct.pack("<IiiHHIIiiII", 40, 4, 3, 1, 8, 1, len(runs), 0, 0, 4, 0) + bytes(16)
+    (arguments,) = calls(stretch_dib((info, runs), (0, 0, 4, 3), size=(16, 12)), name="stretch_dib")
+    assert source_of(arguments) == (0, 0, 4, 3) and arguments["source"].data == info + runs
+    # Runs that it can read it scales itself.
+    whole = b"\x04\x01\x00\x00" * 3 + b"\x00\x01"
+    whole = whole.ljust(len(whole) + 3 & ~3, b"\0")
+    info = info[:20] + struct.pack("<I", len(whole)) + info[24:]
+    (arguments,) = calls(stretch_dib((info, whole), (0, 0, 4, 3), size=(16, 12)), name="stretch_dib")
+    assert source_of(arguments) == (0, 0, 16, 12)
+
+
 def test_what_remains_of_a_scaled_bitmap_must_have_two_rows_and_columns():
     _, omissions = play(stretch_dib(dib(8, 6), (7, 0, 8, 6), size=(16, 12)), strict=False)
     assert "one row or column" in omissions[0].reason
