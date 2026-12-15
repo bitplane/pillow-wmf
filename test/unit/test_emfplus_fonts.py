@@ -34,6 +34,7 @@ STRINGS = [
         "fallback",
         "state",
         "symbols",
+        "controls",
     )
 ]
 FAMILY = "Pillow WMF Test"

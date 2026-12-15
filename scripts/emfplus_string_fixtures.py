@@ -27,7 +27,7 @@ from emfplus_text_fixtures import (
     patterns,
     turn,
 )
-from kerning_font import FALLBACK, HEBREW, MARKS, PLAIN_MARKS, UPRIGHT
+from kerning_font import CONTROLS, FALLBACK, HEBREW, MARKS, PLAIN_MARKS, UPRIGHT
 from kerning_font import FAMILY as KERNED
 from test_font import FAMILY
 
@@ -744,6 +744,65 @@ def embeddings(sheet):
             sheet.string(text.translate(READ), rect, 6.6, family=BIDI, **options)
 
 
+def controls(sheet):
+    """Separators of lines and paragraphs, form feeds, soft hyphens and other control characters in blocks.
+
+    The font of the first columns has boxes for them, which show where its own glyphs are drawn. That of the last
+    one lacks them.
+    """
+    flags = Flag.NO_FONT_FALLBACK
+    texts = (
+        "AB\u2028BA",
+        "AB\u2029BA",
+        "AB\x0cBA",
+        "A\x01B\x0bA\x1fB",
+        "A\x7fB\x85A\x1cB",
+        "AAA\u00adBBB",
+    )
+    for row, text in enumerate(texts):
+        for column, (width, family, more) in enumerate(
+            ((40, CONTROLS, 0), (26, CONTROLS, Flag.DISPLAY_FORMAT_CONTROL), (26, KERNED, 0))
+        ):
+            sheet.hint(HINTS[(row + column) % 2])
+            rect = (2 + 42 * column, 2 + 20 * row, width, 18)
+            sheet.string(text, rect, 7.4, family=family, flags=flags | more)
+    # A soft hyphen where the line ends.
+    sheet.hint(FITTED)
+    sheet.string("AA\u00adB\u00adA\u00adBB", (2, 122, 20, 0), 6.0, family=CONTROLS, flags=flags)
+
+
+def marked(sheet):
+    """Marks on dashes, joiners and no-break spaces."""
+    flags = Flag.NO_FONT_FALLBACK
+    texts = (
+        "A\u2013\u0301B\u2014\u0323",
+        "A\u00a0\u0301B\u2011\u0301A",
+        "A\u200d\u0301B\u200c\u0323A",
+        "A\ufeff\u0301B \u2013\u0301\u0323",
+    )
+    for row, text in enumerate(texts):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            sheet.string(text, (2 + 64 * column, 2 + 20 * row, 60, 18), 8.3, family=CONTROLS, flags=flags)
+
+
+def backward_paths(sheet):
+    """The ellipsis for paths in text with a bidirectional analysis: Hebrew, from either side."""
+    texts = (
+        "\u05d0\u05d1\\\u05d2\u05d0\u05d1\u05d2\\\u05d1\u05d0",
+        "AB\\\u05d0\u05d1\u05d2\u05d0\\BA",
+        "\u05d0\u05d1\u05d2\u05d0\u05d1\u05d2\u05d0\u05d1",
+        "\u05d0\\AB\\\u05d1\u05d2\u05d0\u05d2\u05d1",
+    )
+    for row, text in enumerate(texts):
+        for column, leftward in enumerate((False, True)):
+            for line, hint in enumerate(HINTS):
+                sheet.hint(hint)
+                options = {"trimming": StringTrimming.ELLIPSIS_PATH, "flags": Flag.NO_WRAP | LEFTWARD * leftward}
+                rect = (2 + 64 * column, 2 + 30 * row + 12 * line, 40 + 10 * line, 10)
+                sheet.string(text, rect, 7.1, family=CONTROLS, **options)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -780,6 +839,9 @@ SHEETS = {
     "fallback": fallback,
     "overflow": overflow,
     "embeddings": embeddings,
+    "controls": controls,
+    "marked": marked,
+    "backward-paths": backward_paths,
 }
 
 

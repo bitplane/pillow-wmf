@@ -120,6 +120,13 @@ fallback. The first has a few Latin letters and links to the second and to
 `upright.ttf`, as the reference workflow registers them for Windows. The second has
 kana and characters for private use, in a cell smaller than that of the first.
 
+`controls.ttf` (family "Pillow WMF Controls"), from the same generator and under the
+same terms, has boxes for control characters, separators of lines and paragraphs and
+the soft hyphen, which show where its own glyphs are drawn. Its dashes, joiners and
+no-break spaces carry marks, as do its Latin letters and two Arabic letters from
+U+0750 on with their forms. Hebrew letters and a backslash serve paths read from
+right to left.
+
 `upright.ttf` (family "Pillow WMF Upright"), from the same generator and under the
 same terms, has an ideograph, kana, Hangul, brackets and punctuation of East Asia
 for vertical text. A `vmtx` table gives some glyphs cells of their own heights, and

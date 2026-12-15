@@ -51,6 +51,7 @@ FONTS = [
             "fallback",
             "state",
             "symbols",
+            "controls",
         )
     ),
     ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf",
