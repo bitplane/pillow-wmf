@@ -19,7 +19,6 @@ from .font_tables import FONT_ERRORS, NumberedFont, character_ranges, has_symbol
 from .gdi import UnsupportedOperation
 from .objects import FontRequest
 from .text import (
-    BUNDLED_SYMBOLS,
     DEFAULT_FONT,
     OUTLINE_PRECISIONS,
     FontCollection,
@@ -124,6 +123,8 @@ class InstalledFace:
     symbol: bool
     category: str
     raster: bool = False
+    # Whether the outlines are PostScript (CFF) ones.
+    postscript: bool = False
     # What a raster face maps, which its whole module has been read for.
     characters: Coverage | None = field(default=None, repr=False, compare=False)
 
@@ -159,7 +160,17 @@ def _raster_faces(path):
         elif face.family_bits == 0x10:
             category = "serif"
         characters = Coverage(font_characters(strike, font_codepage(face.charset), face.symbol))
-        yield InstalledFace(path, index, face.family, face.weight, face.italic, face.symbol, category, True, characters)
+        yield InstalledFace(
+            path,
+            index,
+            face.family,
+            face.weight,
+            face.italic,
+            face.symbol,
+            category,
+            raster=True,
+            characters=characters,
+        )
 
 
 def catalogue(paths):
@@ -197,6 +208,7 @@ def catalogue(paths):
                         bool(os2.fsSelection & 1),
                         symbol,
                         category,
+                        postscript="glyf" not in font,
                     )
         except FONT_ERRORS:
             # A stale inventory entry or unsupported installed face must not
@@ -391,11 +403,15 @@ class SystemFontCollection(FontCollection):
             self._report(request, face, f"{kind} face; Windows substitutes {substitute!r}")
         return face
 
-    def has_family(self, request):
+    def has_postscript_family(self, request):
         name = self._name(request).casefold()
-        if name in BUNDLED_SYMBOLS:
-            return True
-        return any(entry.usable and entry.family.casefold() == name for entry in self.inventory)
+        return any(entry.usable and entry.postscript and entry.family.casefold() == name for entry in self.inventory)
+
+    def _raster_face(self, family, request):
+        for entry in self._ranked(replace(request, face_name=family)):
+            if entry.raster and entry.family.casefold() == family and (face := self._load(entry)) is not None:
+                return None if face.vector else face
+        return None
 
     def _installed_raster_default(self, request, scale):
         """The raster face Windows draws a missing family in, where the host has it; see ``raster_default``."""
@@ -404,8 +420,7 @@ class SystemFontCollection(FontCollection):
         if not name or name in families:
             return None
         found = self.raster_default(request, scale)
-        rasters = {entry.family.casefold() for entry in self.inventory if entry.usable and entry.raster}
-        return found[0] if found is not None and found[0].casefold() in rasters else None
+        return found[0] if found is not None and found[1] is not None else None
 
     def _report_charset(self, request, effective, face):
         encoding = {0: "ANSI", 1: "ANSI", 2: "Symbol", 255: "OEM"}.get(effective.charset)
