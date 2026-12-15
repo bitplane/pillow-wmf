@@ -35,6 +35,7 @@ from .image_geometry import (
 )
 from .objects import ImageAttributes
 from .pixels import REFERENCE_DPI, ROW_CACHE, BlankPixels, CroppedRows, PixelSource, TurnedPixels, color_bytes
+from .red_eye import Memory
 from .reduction import ReducedRows
 from .sampling import (
     SHARP_CUBIC,
@@ -115,6 +116,7 @@ def draw_image(
     clip: Clip | None = None,
     effect: Effect | None = None,
     shown: Box | None = None,
+    red_eyes: Memory | None = None,
 ) -> None:
     """Draw part of an image into a rectangle, or into the parallelogram of three points.
 
@@ -126,6 +128,7 @@ def draw_image(
     ``effect`` is one with valid parameters, for an image with straight rows.
     ``shown`` is for a caller that needs only these pixels of the target. The
     others are not drawn, but unlike a clip this does not affect the filters.
+    ``red_eyes`` is what earlier red-eye corrections of the picture left.
     """
     area, matrix = placement(source, destination, unit, image.dpi)
     clip = clip if clip is not None else Area((0, 0, target.width, target.height))
@@ -133,7 +136,7 @@ def draw_image(
     if effect is not None:
         # GDI+ draws the changed part as if it were the image. It finds out twice whether that can be seen.
         area, matrix = preparation.centered(area, matrix)
-        if not preparation.visible(area, matrix) or (changed := apply(effect, image, area)) is None:
+        if not preparation.visible(area, matrix) or (changed := apply(effect, image, area, red_eyes)) is None:
             return
         image, left, top = changed
         area = area._replace(x=add(area.x, -left), y=add(area.y, -top))

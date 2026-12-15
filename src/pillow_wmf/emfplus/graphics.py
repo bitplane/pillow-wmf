@@ -20,6 +20,7 @@ from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing, divide_2
 from .driver_strings import ClearTypeRun, Layer, TextEngine
 from .inks import Ink
 from .inks import paint as paint_ink
+from .red_eye import Memory
 
 logger = logging.getLogger("pillow_wmf")
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
@@ -48,6 +49,9 @@ class Graphics:
 
     ``approximations`` lists what is drawn other than as GDI+ draws it, each
     once. Each is also logged once, as a warning of the ``pillow_wmf`` logger.
+
+    ``red_eyes`` is what the picture's red-eye corrections leave in GDI+'s
+    memory for the next one.
     """
 
     def __init__(
@@ -66,6 +70,7 @@ class Graphics:
         self.surface = Surface(width, height, background)
         self.alpha: Image.Image | None = None
         self.approximations: list[str] = []
+        self.red_eyes = Memory()
         self.fonts = fonts if fonts is not None else FontCollection()
         self.text = TextEngine(self.fonts, self.approximate)
         self.max_bitmap_pixels = max_bitmap_pixels

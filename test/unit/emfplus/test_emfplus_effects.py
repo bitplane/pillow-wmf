@@ -16,10 +16,12 @@ from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.image_geometry import Rect
 from pillow_wmf.emfplus.images import Bitmap, Palette
 from pillow_wmf.emfplus.records import UnknownRecord
+from pillow_wmf.emfplus.red_eye import RED_EYE_MEMORY, TWO_THIRDS, Memory, RedEyes
+from pillow_wmf.emfplus.single import f32
 from pillow_wmf.emfplus.system import SerializableObject
-from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.geometry import GeometryBudget
 from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.numeric import float32
 
 IDENTITY = bytes(range(256))
 INVERTED = IDENTITY[::-1]
@@ -233,9 +235,129 @@ def test_red_eyes():
     # One area beyond the image, or none at all, leaves nothing to draw.
     assert changed(effects.RedEyeCorrection(((0, 0, 20, 20), (20, 0, 30, 9))), pixels, 20) is None
     assert changed(DEFAULTS[effects.RedEyeCorrection], pixels, 20) is None
-    with pytest.raises(UnsupportedOperation, match="black"):
-        changed(effects.RedEyeCorrection(((0, 0, 4, 4),)), [(0, 0, 90, 255)] * 16, 4)
     assert changed(effects.RedEyeCorrection(((0, 0, 2, 1),)), [(9, 9, 9, 0), WHITE + (255,)])[0][0][1] == (255,) * 4
+
+
+BLACK, SKIN, PUPIL = (0, 0, 0, 255), (150, 170, 220, 255), (30, 20, 200, 255)
+
+
+def disc(size, radius, inside=PUPIL, outside=BLACK, centre=None):
+    """Rows of straight BGRA pixels: a disc on a background."""
+    x0, y0 = centre or (size // 2, size // 2)
+    return [
+        b"".join(bytes(inside if (x - x0) ** 2 + (y - y0) ** 2 <= radius * radius else outside) for x in range(size))
+        for y in range(size)
+    ]
+
+
+def mixed(width, *counts):
+    """Rows holding ``count`` pixels of each colour in turn; the levels of a correction depend on nothing else."""
+    pixels = b"".join(bytes(color) * count for color, count in counts)
+    return [pixels[at : at + 4 * width] for at in range(0, len(pixels), 4 * width)]
+
+
+def corrected(rows, *boxes, memory=None):
+    """The corrected rows of the last area, and the correction."""
+    eyes = RedEyes(rows, memory)
+    for box in boxes:
+        result = eyes.correct(box)
+    return result, eyes
+
+
+def used(eyes):
+    """The fading factor and whether red is capped near the glint: what GDI+'s levels decide."""
+    capped = ((eyes.brightest - eyes.middle_light) & 0xFFFFFFFF) > 40 and eyes.glint < f32(eyes.radius * TWO_THIRDS)
+    return eyes._fadings()[0], capped
+
+
+def test_red_eyes_on_black_where_the_levels_make_no_difference():
+    """GDI+ sets the levels only where at most 30% and 70% of an area is black (level 0)."""
+    rows = disc(30, 4, centre=(24, 24))
+    memory = Memory()
+    result, eyes = corrected(rows, (0, 0, 30, 30), memory=memory)
+    assert not (eyes.dark_set or eyes.light_set or eyes.clear or memory.guessed)
+    assert result[24][4 * 24 : 4 * 25] != bytes(PUPIL)
+    # Close around a centred pupil, the area is hardly black.
+    eyes = corrected(disc(30, 7), (9, 9, 22, 22), memory=memory)[1]
+    assert eyes.middle_dark == 21 and not memory.guessed
+    # Exactly 30% and 70% black still set them: GDI+ rounds the share down.
+    assert corrected(mixed(10, (BLACK, 30), (PUPIL, 10), (SKIN, 60)), (0, 0, 10, 10))[1].dark_set
+    assert corrected(mixed(10, (BLACK, 70), (PUPIL, 10), (SKIN, 20)), (0, 0, 10, 10))[1].light_set
+
+
+def test_red_eye_levels_are_unsigned_and_kept_from_the_area_before():
+    rows = mixed(10, (SKIN, 50), (BLACK, 35), (PUPIL, 15))
+    eyes = corrected(rows, (0, 0, 10, 5), (0, 5, 10, 10))[1]
+    assert (eyes.middle_dark, eyes.middle_light) == (165, 21)
+    assert eyes._fadings() == (-0.75, {-0.75})  # 21 - 165 wraps.
+
+
+# What GDI+ drew on Windows where it reads the levels from memory: each correction
+# found those that the correction before had left, and the first one 0 and 0.
+NEAR_BLACK = disc(30, 7, outside=(0, 1, 0, 255))  # Sets 0 and 0.
+GRAYS = {light: mixed(30, (PUPIL, 180), ((60, 60, 60, 255), 360), ((light,) * 3 + (255,), 360)) for light in (90, 110)}
+GRAY = disc(30, 5, outside=(151, 151, 151, 255))  # Sets 150 and 150.
+RED_PUPIL = disc(30, 3, (0, 0, 255, 255), SKIN), (11, 11, 20, 20)  # Only the light level is set: 165.
+DIM = [bytes((0, 0, 90, 255)) * 30] * 30, (11, 11, 19, 19)
+WHOLE = 0, 0, 30, 30
+OBSERVED = (
+    (disc(30, 7), WHOLE, (-0.25, False)),
+    (NEAR_BLACK, WHOLE, None),
+    (disc(30, 7), WHOLE, (-0.25, False)),
+    (GRAYS[90], WHOLE, None),
+    (disc(30, 7), WHOLE, (-0.5, True)),
+    (GRAYS[110], WHOLE, None),
+    (disc(30, 7), WHOLE, (-0.66, True)),
+    (disc(30, 7), WHOLE, (-0.66, True)),
+    (GRAY, WHOLE, None),
+    (disc(30, 7), WHOLE, (-0.25, True)),
+    (NEAR_BLACK, WHOLE, None),
+    (*RED_PUPIL, (-0.75, False)),
+    (GRAY, WHOLE, None),
+    (*RED_PUPIL, (-0.25, False)),
+    (GRAYS[90], WHOLE, None),
+    (*DIM, (-0.5, False)),
+)
+
+
+def test_red_eyes_on_black_take_the_levels_of_the_correction_before():
+    memory = Memory()
+    for index, (rows, box, drawn) in enumerate(OBSERVED):
+        memory.guessed = False
+        eyes = corrected(rows, box, memory=memory)[1]
+        assert memory.guessed == (drawn is not None), index
+        if drawn is not None:
+            assert used(eyes) == (float32(drawn[0]), drawn[1]), index
+    # Another run: after a sheet that left 31 and 254, two corrections in a row drew the same.
+    white = [b"".join(bytes(WHITE + (255,) if x < 26 else (40, 30, 200, 255)) for x in range(40))] * 40
+    corrected(white, (0, 0, 24, 40), (20, 0, 40, 40), memory=memory)
+    assert memory.levels == (31, 254)
+    for _ in range(2):
+        assert used(corrected(disc(40, 8, centre=(20, 20)), (0, 0, 40, 40), memory=memory)[1]) == (-0.75, True)
+
+
+def picture(*images):
+    """The pixels and approximations of a picture that corrects red eyes in each image, one after the other."""
+    writer = Writer()
+    for index, rows in enumerate(images):
+        writer.define(index, Bitmap.create(30, 30, PixelFormat.ARGB_32BPP, b"".join(rows)))
+        writer.add(SerializableObject.create(effects.RedEyeCorrection((WHOLE,))))
+        corners = Points.floats([(30 * index, 0), (30 * index + 30, 0), (30 * index, 30)])
+        writer.add(DrawImagePoints(0xFFFFFFFF, UnitType.PIXEL, WHOLE, corners, image=index, effect=True))
+    graphics = Graphics(30 * len(images), 30)
+    device = ReferenceDevice((1280, 1024), (320, 256))
+    frame = (0, 0, 25 * (30 * len(images) - 1), 725)
+    assert not play(writer.metafile(bounds=(0, 0, 30 * len(images) - 1, 29), frame=frame, device=device), graphics)
+    return graphics.image.crop((30 * len(images) - 30, 0, 30 * len(images), 30)).tobytes(), graphics.approximations
+
+
+def test_a_picture_says_when_red_eyes_took_levels_from_memory():
+    assert picture(NEAR_BLACK, GRAY)[1] == []
+    alone, approximations = picture(disc(30, 7))
+    assert approximations == [RED_EYE_MEMORY]
+    # The levels are those of the picture's correction before, and each picture starts again from 0 and 0.
+    after, _ = picture(GRAY, disc(30, 7))
+    assert after != alone and picture(disc(30, 7))[0] == alone
 
 
 # Parameters and records
