@@ -78,7 +78,7 @@ def words(x, y, string, *, options=0, rect=(0, 0, -1, -1), em=12, dx=None, compa
 
 def text_sheet(writer):
     """Six rows of four cells of 32 by 21 pixels: alignments, options, fonts, mappings, qualities and clips."""
-    # Smoothed text over a picture of EMF+, beside the same over nothing.
+    # Opaque cells of smoothed text over a picture of EMF+, beside the same over nothing.
     writer.add(fill(YELLOW, (32, 85, 32, 21), (96, 85, 32, 21)))
     # Alignment, with the current position as SetTextAlign and MoveToEx move it.
     writer.get_dc(
@@ -186,20 +186,27 @@ def text_sheet(writer):
         fixed.SetBkMode(1),
         words(110, 66, "BA", scales=(4.235, 4.227)),
     )
-    # The qualities that real files ask for, over nothing and over the picture.
+    # The qualities that real files ask for. Gray text is not smoothed at this size. The edges of
+    # smoothed glyphs only need to look right, so those have the colour of their background, and
+    # their opaque cells, which ClearType widens, show where they are.
     writer.get_dc(
         *font(9, quality=ANTIALIASED),
         fixed.SetTextColor(0),
         words(2, 89, "ABA"),
+        fixed.SetBkMode(2),
+        fixed.SetBkColor(COLORREF_PALE),
+        fixed.SetTextColor(COLORREF_PALE),
         *font(10, quality=CLEARTYPE),
         words(34, 89, "ABA"),
+        fixed.SetBkColor(COLORREF_BLUE),
+        fixed.SetTextColor(COLORREF_BLUE),
         *font(11, quality=0),
-        fixed.SetBkMode(2),
-        fixed.SetBkColor(COLORREF_WHITE),
         words(66, 89, "ABA"),
-        fixed.SetBkMode(1),
+        fixed.SetBkColor(COLORREF_RED),
+        fixed.SetTextColor(COLORREF_RED),
         *font(12, quality=CLEARTYPE_NATURAL, weight=700),
         words(98, 89, "ABA", dx=[8, 6, 8]),
+        fixed.SetBkMode(1),
     )
     # Excel's cells: a clip for each, with text that reaches beyond it, and runs spaced out.
     writer.get_dc(
@@ -220,8 +227,11 @@ def text_sheet(writer):
         fixed.RestoreDC(-1),
         *font(13, quality=0, escapement=900, weight=700),
         fixed.SetTextAlign(TA_BASELINE),
+        fixed.SetBkMode(2),
+        fixed.SetBkColor(COLORREF_GREEN),
         fixed.SetTextColor(COLORREF_GREEN),
         words(80, 126, "AB", dx=[8, 6]),
+        fixed.SetBkMode(1),
         fixed.SetTextAlign(0),
         fixed.SelectObject(8),
         words(98, 110, "A B", dx=[11, 5, 7]),
