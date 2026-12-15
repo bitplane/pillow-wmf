@@ -234,9 +234,10 @@ def layout_text(
     # ``extra_pixel_after`` says the device puts it after.
     center_offset = width // 2 if mirrored_layout or extra_pixel_after else floor(run_width / 2 + Fraction(1, 2))
     origin_x = x - (width if horizontal == 2 else center_offset if horizontal == 6 else 0)
-    # Without advances, each glyph rounds from the precise reference point, by
-    # its whole device advances in a face that maps its code page, otherwise by
-    # the logical units they round to.
+    # Without advances, each glyph rounds from the precise reference point: by
+    # its whole device advances in a face that GDI finds maps a few test
+    # characters (``FontFace.whole_advances``), otherwise by the logical units
+    # they round to.
     precise_steps = not advances and precise_origin is not None and not escapement % 3600
     device_steps = precise_steps and whole_advances and len(device_offsets) == len(offsets)
     if horizontal == 2 and precise_origin is not None and advances:

@@ -587,6 +587,11 @@ def default_em_height(m21, m22) -> Fraction:
     return Fraction(rounded(abs(value)) or 24)
 
 
+# The characters a face's cmap must map for GDI to place runs without
+# advances by whole device advances: '"', 'M', 'd' and 'r'.
+WHOLE_ADVANCE_CHARACTERS = (0x22, 0x4D, 0x64, 0x72)
+
+
 @dataclass(frozen=True)
 class ScaledWidths:
     """What a font says about whole pixels: those of its em, and those of its advances without its instructions."""
@@ -830,23 +835,17 @@ class FontFace:
                 self._grayscale_ranges = dict(font["gasp"].gaspRange) if "gasp" in font else {}
         return self._grayscale_ranges
 
-    def maps_code_page(self, codepage: int) -> bool:
-        """Whether the face maps every character of a code page's printable bytes, 0x20 to 0xFF.
+    @property
+    def whole_advances(self) -> bool:
+        """Whether GDI places a run without advances by whole device advances from the precise reference point.
 
-        GDI then places a run without advances by whole device advances from
-        the precise reference point, not through logical units.
+        It does when the cmap maps each of WHOLE_ADVANCE_CHARACTERS, a symbol
+        face's through its 0xF000 page too, and otherwise places each glyph
+        through the logical units its device offset rounds to.
         """
-        cached = self.__dict__.setdefault("_code_page_maps", {})
-        if codepage not in cached:
-            characters = set()
-            for byte in range(0x20, 0x100):
-                try:
-                    characters.add(ord(bytes([byte]).decode(f"cp{codepage}")))
-                except (UnicodeDecodeError, LookupError):
-                    continue
-            characters.discard(0x7F)
-            cached[codepage] = not self.symbol and characters <= self.cmap.keys()
-        return cached[codepage]
+        return all(
+            code in self.cmap or (self.symbol and code | 0xF000 in self.cmap) for code in WHOLE_ADVANCE_CHARACTERS
+        )
 
     def smoothed_in_gray(self, pixels: int) -> bool:
         """Whether ANTIALIASED_QUALITY smooths the face at a size in pixels per em. Without a say it does not at 9 to 17."""

@@ -2,15 +2,19 @@
 
 Each run was drawn beside lone copies of one of its glyphs at the pixel each
 rule gives: rounded from the precise 28.4 reference point plus the run's
-logical offsets, or whole pixels from the rounded point. Windows' run equalled
-the precise copy in every case here: at ClearType qualities, and in the records
-of a real file with a controlled face of the same em and advances, whatever
-one property of those records changed.
+offsets through logical units ("precise"), or plus its whole device advances
+("whole"). Which one GDI takes depends on the face alone: whole where its
+cmap maps '"', 'M', 'd' and 'r', precise otherwise. The faces of the probes
+were the controlled ones here and renamed copies of Liberation Serif with
+chosen cmaps; the cases below rebuild those cmaps on the digit face.
 """
 
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from fontTools.ttLib import TTFont, newTable
+from fontTools.ttLib.tables._c_m_a_p import cmap_format_4
 
 from pillow_wmf import FontCollection, FontFace, Recorder, render
 from pillow_wmf.wmf.objects import Font
@@ -123,3 +127,84 @@ def test_a_real_files_records_round_from_the_precise_reference_point(change, pre
     columns = range(precise + int(0.17 * em) - 2, whole + int(0.26 * em) + 3)
     rows = range(max(0, 12 - int(0.108 * em) - 2), 14)
     assert placement(image, columns, rows, (18, 0), (36, 0)) == {"precise": True, "whole": False}
+
+
+ASCII = set(range(0x20, 0x7F))
+LATIN1 = ASCII | set(range(0xA0, 0x100))
+CP1252 = {
+    ord(bytes([byte]).decode("cp1252"))
+    for byte in range(0x20, 0x100)
+    if byte not in (0x7F, 0x81, 0x8D, 0x8F, 0x90, 0x9D)
+}
+RUN = {0x20, ord("1"), ord("8")}
+SPACE_TO_R = set(range(0x20, 0x73))
+
+
+def mapping(characters):
+    """The digit face's bytes with a cmap of ``characters``: space and 1 to their glyphs, the rest to the 8."""
+    with TTFont(FONTS / "digits.ttf") as font:
+        names = {code: {0x20: "space", ord("1"): "one"}.get(code, "eight") for code in characters}
+        tables = []
+        for platform, encoding in ((0, 3), (3, 1)):
+            table = cmap_format_4(4)
+            table.platformID, table.platEncID, table.language, table.cmap = platform, encoding, 0, dict(names)
+            tables.append(table)
+        font["cmap"] = newTable("cmap")
+        font["cmap"].tableVersion, font["cmap"].tables = 0, tables
+        stream = BytesIO()
+        font.save(stream)
+        return stream.getvalue()
+
+
+# Each cmap the probes tried, and whether Windows placed the run by whole device advances.
+CMAPS = [
+    ("the run's characters", RUN, False),
+    ("ASCII", ASCII, True),
+    ("Latin-1", LATIN1, True),
+    ("Windows-1252", CP1252, True),
+    ("1252 without the run's 1", CP1252 - {ord("1")}, True),
+    ("ASCII without the run's 1", ASCII - {ord("1")}, True),
+    ("Latin-1 without !", LATIN1 - {ord("!")}, True),
+    *((f"ASCII without {letter}", ASCII - {ord(letter)}, letter != "r") for letter in "!A~raemqsxz"),
+    *((f"the run with {code:02X}", RUN | {code}, False) for code in (0x50, 0x60, 0x7E, 0xFF)),
+    ("the run with r", RUN | {ord("r")}, False),
+    ("the run with a to r", RUN | set(range(0x61, 0x73)), False),
+    ("the run with a to z", RUN | set(range(0x61, 0x7B)), False),
+    ("space, digits and a to z", {0x20} | set(range(0x30, 0x3A)) | set(range(0x61, 0x7B)), False),
+    *((f"space to {last:02X}", set(range(0x20, last + 1)), last >= 0x72) for last in range(0x38, 0x79)),
+    *(
+        (f"space to p and {extra} from A0", set(range(0x20, 0x71)) | set(range(0xA0, 0xA0 + extra)), False)
+        for extra in range(1, 9)
+    ),
+    *(
+        (f"space to r without {code:02X}", SPACE_TO_R - {code}, code not in (0x22, 0x4D, 0x64))
+        for code in sorted(SPACE_TO_R - {ord("1"), ord("8"), 0x72})
+    ),
+    ("space to r without 21 to 2F", SPACE_TO_R - set(range(0x21, 0x30)), False),
+    ("space to r without 3A to 40", SPACE_TO_R - set(range(0x3A, 0x41)), True),
+    ("space to r without 41 to 5A", SPACE_TO_R - set(range(0x41, 0x5B)), False),
+    ("space to r without 5B to 60", SPACE_TO_R - set(range(0x5B, 0x61)), True),
+]
+
+
+@pytest.mark.parametrize("characters,whole", [case[1:] for case in CMAPS], ids=[case[0] for case in CMAPS])
+def test_whole_device_advances_need_four_characters_in_the_cmap(characters, whole):
+    assert FontFace(mapping(characters)).whole_advances is whole
+
+
+@pytest.mark.parametrize("characters,pen", [(RUN, 59), (CP1252, 60)])
+def test_a_face_that_maps_the_test_characters_steps_by_device_advances(characters, pen):
+    """The real file's run: its 8 at 4.5625 plus 55 device pixels, or through 192 logical units."""
+    face = FontFace(mapping(characters))
+    recorder = Recorder()
+    recorder.set_background_mode(1)
+    recorder.set_text_alignment(24)
+    recorder.set_window_extent(448, 448)
+    font = Font(height=-384, weight=400, quality=3, face_name=b"Pillow WMF Digits".ljust(32, b"\0"))
+    recorder.select_object(recorder.create_font(font))
+    recorder.ext_text_out(16, 42, b"18")
+    recorder.ext_text_out(pen * 7 // 2 + 63, 42, b"8")  # The lone 8, 18 pixels right of the expected pen.
+    image = render(recorder.to_bytes(), (128, 128), fonts=FontCollection([face])).convert("RGB")
+    # The 8's bar runs 19 to 28 pixels after its origin, up to 12 above the baseline at row 12.
+    columns, rows = range(pen + 18, pen + 29), range(0, 14)
+    assert placement(image, columns, rows, (18, 0), (19, 0)) == {"precise": True, "whole": False}

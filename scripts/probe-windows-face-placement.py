@@ -132,8 +132,6 @@ CP1252 = {
     for byte in range(0x20, 0x100)
     if byte != 0x7F and byte not in (0x81, 0x8D, 0x8F, 0x90, 0x9D)
 }
-LATIN1 = set(range(0x20, 0x7F)) | set(range(0xA0, 0x100))
-ASCII = set(range(0x20, 0x7F))
 
 
 def mapped(font, characters, glyph):
@@ -156,9 +154,9 @@ def mapped(font, characters, glyph):
 def crossings(digits, bare, directory):
     """Bare Liberation Serif and the digit face with cmaps that map chosen sets of characters.
 
-    Bare maps space to r without one group of characters, or without one
-    character other than the run's own, to find which characters a face must
-    map to take whole advances. The digit face maps 1252's printable characters, every one
+    Bare maps space to r without one of the four characters a face must map
+    to take whole advances, '"', 'M', 'd' and 'r', or without 'A', which it
+    need not map; or only the run's characters and those four. The digit face maps 1252's printable characters, every one
     but space and the 1 to its 8.
     """
     made = []
@@ -170,18 +168,9 @@ def crossings(digits, bare, directory):
         made.append((family, path))
 
     base = set(range(0x20, 0x73))  # Space to r: whole.
-    groups = {
-        "21-2F": range(0x21, 0x30),
-        "3A-40": range(0x3A, 0x41),
-        "41-5A": range(0x41, 0x5B),
-        "5B-60": range(0x5B, 0x61),
-        "Digits": set(range(0x30, 0x3A)) - {ord("1"), ord("8")},
-    }
-    faces = [(f"Probe R Without {name}", base - set(codes), None) for name, codes in groups.items()]
-    # Each character below r on its own, but the run's 1 and 8.
-    faces += [
-        (f"Probe R Without {code:02X}", base - {code}, None) for code in sorted(base - {ord("1"), ord("8"), 0x72})
-    ]
+    # The four characters a face must map, each left out, and one that it need not map.
+    faces = [(f"Probe R Without {code:02X}", base - {code}, None) for code in (0x22, 0x4D, 0x64, 0x72, 0x41)]
+    faces.append(("Probe Run And Test Set", {0x20, ord("1"), ord("8"), 0x22, 0x4D, 0x64, 0x72}, None))
     for family, characters, shared in faces:
         if len(family) > 31:
             raise ValueError(f"Face name longer than a LOGFONT holds: {family}")
@@ -369,13 +358,11 @@ def main():
             for family, path in crossings(digits, copies["Probe Face Bare"], directory)
         ]
         for label, family, path, mode in entries:
-            # Without its 1 the run starts with the face's .notdef, which advances 85 pixels, and the 8 follows it.
-            whole = 90 if family.endswith("No One") else WHOLE
+            whole = WHOLE
             try:
                 with loaded(path, mode, family, directory):
                     print(f"[{label}] {describe(family)}", flush=True)
-                    # NONANTIALIASED_QUALITY, and the file's DEFAULT_QUALITY but for the many one-character faces.
-                    for quality in (3,) if family.startswith("Probe R Without ") and len(family) == 18 else (3, 0):
+                    for quality in (3, 0):  # NONANTIALIASED_QUALITY, and the file's DEFAULT_QUALITY
                         pens, ink = placement(family, quality, whole)
                         verdict = "precise" if pens == [whole - 1] else "whole" if pens == [whole] else f"pens {pens}"
                         print(
