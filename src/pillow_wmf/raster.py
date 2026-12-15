@@ -120,6 +120,7 @@ from .text_transform import (
     device_box,
     escapement_extents,
     fills_outlines,
+    keeps_base,
     opaque_area,
     pixels_per_em,
     place_run,
@@ -130,6 +131,7 @@ from .transfer import SourceTransfer as SourceTransfer
 from .transfer import TransferAction as TransferAction
 from .transfer import TransferPreparation, accepts_dib
 from .vector_font import _round_away, similarity
+from .world import in_range as in_world_range
 from .world import modified as modified_world
 
 
@@ -893,7 +895,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         transform = tuple(float32(a[name]) for name in ("m11", "m12", "m21", "m22", "dx", "dy"))
         if self.mapping.graphics_mode != GM_ADVANCED:
             raise InvalidOperation("World transforms require GM_ADVANCED")
-        if transform[0] * transform[3] - transform[1] * transform[2] == 0:
+        if not in_world_range(transform):
             raise InvalidOperation("Singular world transform")
         return transform
 
@@ -2388,7 +2390,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 request = replace(request, escapement=-request.escapement, orientation=-request.orientation)
             if (sx < 0 or sy < 0) and not request.escapement % 3600:
                 turns = 0
-        if isinstance(face, BitmapFontFace) and not face.vector:
+        raster = isinstance(face, BitmapFontFace) and not face.vector
+        if raster:
             if self.mapping.graphics_mode == GM_ADVANCED:
                 turns = quarter_turns(*self._linear_transform())
                 if turns is None:
@@ -2417,6 +2420,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         if isinstance(face, BitmapFontFace) and not face.vector:
             # Raster text is never rotated by escapement or orientation.
             request = replace(request, escapement=0, orientation=0)
+        elif raster and not self._font_realizes(request, face):
+            return TextLayout(), None  # Nor is an outline face that stands in for a raster one.
         if sx * sy < 0 and not vector:
             request = replace(request, escapement=-request.escapement)
         # Mapper flags constrain physical-font selection, not drawing with an
@@ -2665,7 +2670,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         """Lay out characters or glyph indices as they stand at a logical point, in a given face.
 
         ``strike`` holds the font request and the face. ``rises`` are paired
-        vertical advances.
+        vertical advances. A font that cannot be realized fails the run it is part of.
         """
         state = self._state
         kept = state.text_state, state.position, state.text_position, self._plain_face
@@ -2678,7 +2683,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         state.position, state.text_position, self._plain_face = point, None, strike.face
         try:
             x, y = point
-            return self._prepare_text({"x": x, "y": y, "text": text, "options": options, "advances": advances})[0]
+            args = {"x": x, "y": y, "text": text, "options": options, "advances": advances}
+            return self._prepare_realized_text(args)[0]
         finally:
             state.text_state, state.position, state.text_position, self._plain_face = kept
 
@@ -3233,7 +3239,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         inverse = float32(1 / float32(float(scale)))
 
         def logical(device):
-            return _round_away(float32(float(device) * inverse))
+            value = float32(float(device) * inverse)
+            # A width too large to convert, under a vanishing scale, converts to nothing.
+            return _round_away(value) if math.isfinite(value) else 0
 
         advances = [
             0 if index in blanks else glyph.advance
@@ -3408,7 +3416,13 @@ class RasterContext(ExecutionContext[DrawingState]):
             if not aspect:
                 return False
             width = float(min(aspect, CONVERSION_LIMIT)) * height
-        return realizes(face.bounds, (m11 * width, m21 * height, m12 * width, m22 * height))
+        matrix = (m11 * width, m21 * height, m12 * width, m22 * height)
+        if not realizes(face.bounds, matrix):
+            return False
+        # Unturned, the matrix asked for is the one the driver realizes; a
+        # turned one is judged as it is realized.
+        compatible = self._font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED
+        return bool((request.escapement if compatible else request.orientation) % 3600) or keeps_base(matrix)
 
     def _linear_transform(self):
         """The world-to-device linear part (m11, m12, m21, m22), page scaling included."""
@@ -3565,6 +3579,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         # An entry that vanishes in the font driver's 16.16 is none, so that a
         # quarter turn that is not quite exact still lies along the device axes.
         matrix = tuple(value if fix(value) else 0 for value in matrix)
+        if not realizes(face.bounds, matrix) or not keeps_base(matrix):
+            # The driver judges the font again once it is turned: a row or
+            # column of its matrix may be lost, an entry leave 16.16, or the
+            # glyphs' base be too short.
+            raise UnrealizedFont("The driver cannot realize the turned font")
         matrix, enlargement, blank = driver_matrix(matrix, upem)
         if advance_matrix and enlargement != 1:
             advance_matrix = tuple(value * enlargement for value in advance_matrix)

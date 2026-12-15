@@ -488,7 +488,7 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
     if closed and lines and lines[-1].end != lines[0].start:
         lines.append(StrokeSegment.line(lines[-1].end, lines[0].start))
     if not lines:
-        return [(tuple(figure), closed, 0, False)]
+        return []  # A figure without length has no dashes.
     f = float32
     entries = [f(value) for value in pattern]
     index, remaining, drawing, steps = 0, entries[0], True, 0

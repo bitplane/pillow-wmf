@@ -285,7 +285,260 @@ def reflected_cases():
     ]
 
 
+# A shear whose second row reaches float32's range, as #294 found it.
+SHEAR = (-1.0, 0.0, 1.7e38, -1.00003, 12.0, 12.0)
+# Off-diagonal and diagonal products that cancel in float32's range but not beyond it.
+NEAR = (1.0, 1.0, 1.0, 1.0000001, 4.0, 4.0)
+
+
+def face_text(string, x, y, height, face, *, mode=2, escapement=0, options=2, background=2):
+    """A run in a named face on a yellow ground, by default within an opaque rectangle."""
+    data = string.encode("utf-16-le")
+    data += bytes(-len(data) % 4)
+    font = (1, height, 0, escapement, 0, 400, 0, 0, 0, 0, 0, 0, 3, 0)
+    name = face.encode("utf-16-le").ljust(64, b"\0")
+    record = words(*BOUNDS) + struct.pack("<Iff", mode, 1.0, 1.0)
+    record += words(x, y, len(string), 0x4C, options, 3, 3, 13, 13, 0) + data
+    return [
+        raw(R.EXTCREATEFONTINDIRECTW, struct.pack("<I5i8B", *font) + name + bytes(228)),
+        fixed.SelectObject(1),
+        fixed.SetTextAlign(TA_BASELINE),
+        fixed.SetBkMode(background),
+        fixed.SetBkColor(0x00FFFF),
+        raw(R.EXTTEXTOUTW, record),
+    ]
+
+
+def range_cases():
+    """Transforms at the ends of float32's range, each followed by the drawing it reaches.
+
+    Where the transform is refused the drawing keeps the identity transform.
+    """
+    square = [*BRUSH, fixed.Rectangle(3, 3, 12, 11)]
+    doubled = fixed.ModifyWorldTransform(2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 3)
+    for transform in (
+        IDENTITY,
+        (1e-21, 1e-21, -1e-21, 1e-21, 8, 8),
+        (1e-23, 1e-23, -1e-23, 1e-23, 8, 8),
+        (2e19, 2e19, 2e19, 2e19, 0, 0),
+        (2e19, 2e19, -2e19, 2e19, 0, 0),
+        (3e38, 0, 0, 3e38, 0, 0),
+        SHEAR,
+        NEAR,
+    ):
+        yield under(transform, square)
+    # A product that leaves float32's range.
+    yield under((1, 0, 3e38, 1, 0, 0), [doubled, *square])
+    # A sum that overflows float32 leaves every point at the translation: a
+    # styled pen draws nothing there, a solid one a pixel.
+    polyline = points(R.POLYLINE, (2, 2), (12, 3), (3, 12))
+    yield under((1, 0, 3e38, 1, 0, 0), [doubled, pen(0x10001, 2), fixed.SelectObject(1), polyline])
+    yield under(SHEAR, [pen(0x10000, 3), fixed.SelectObject(1), polyline])
+    test = "Pillow WMF Test"
+    for transform in (SHEAR, (1, 1e30, 0, 1, 0, 0), (3e38, 0, 0, 3e38, 0, 0)):
+        yield under(transform, face_text("A", 4, 12, -12, test))
+    # A vector glyph too large for a mask of its own, on a reflected page.
+    page = [fixed.SetMapMode(8), fixed.SetWindowExtEx(1, -1), fixed.SetViewportExtEx(4000, 4000)]
+    yield [*page, *face_text("A", 0, 0, 12, "Pillow WMF Several", mode=1), fixed.SetMapMode(1)]
+    # Glyphs whose matrix is singular in the font driver's 16.16 still draw.
+    yield under(NEAR, face_text("A", 0, 0, -12, test, options=0))
+    yield under(NEAR, face_text("A", 0, 0, -12, test, escapement=300, options=0))
+
+
+def dash_cases():
+    """Styled lines whose lengths in world units leave float32's range."""
+    for style in (0x10001, 0x10003):
+        for transform in (SHEAR, (1, 1e30, 0, 1, 0, 0), (1, 0, 1e30, 1, 0, 0)):
+            yield under(transform, [pen(style, 2), fixed.SelectObject(1), points(R.POLYLINE, (2, 2), (12, 3), (3, 12))])
+
+
+def singular_text_cases():
+    """Runs along an escapement under transforms that leave the glyphs' base and side parallel, or nearly.
+
+    Where they are parallel, nothing is drawn.
+    """
+    for down in (0.9990001, 0.99901, 0.9991):
+        for escapement in (0, 450, 900, 2700):
+            if (down, escapement) == (0.9990001, 0):
+                continue
+            transform = (1, 0.999, 1, down, 4, 4)
+            run = face_text("A1", 0, 0, 12, "Pillow WMF Arabic Marks", escapement=escapement, options=0, background=1)
+            yield under(transform, run)
+    yield under((1, 0.999, 1, 0.9990001, 4, 4), face_text("A", 0, 0, 12, "Pillow WMF Test", options=0, background=1))
+
+
+def oriented_text(
+    transform,
+    height,
+    width,
+    escapement,
+    orientation,
+    *,
+    opaque=False,
+    underline=0,
+    at=(4, 12),
+    face=FACE,
+    clipped=False,
+):
+    """An A under a diagonal or shearing transform, its origin and any opaque box placed through the transform.
+
+    The box is the cell's middle, where the transform keeps it a rectangle.
+    """
+    m11, m12, m21, m22 = transform[:4]
+    determinant = m11 * m22 - m12 * m21
+
+    def logical(x, y):
+        x, y = x - transform[4], y - transform[5]
+        return round((m22 * x - m21 * y) / determinant), round((m11 * y - m12 * x) / determinant)
+
+    font = (1, height, width, escapement, orientation, 400, 0, underline, 0, 0, 0, 0, 3, 0)
+    record = words(*BOUNDS) + struct.pack("<Iff", 2, 1.0, 1.0)
+    box = (*logical(3, 3), *logical(13, 13)) if opaque else (0, 0, -1, -1)
+    options = (2 if opaque else 0) | (4 if clipped else 0)
+    record += words(*logical(*at), 1, 0x4C, options, *box, 0) + "A".encode("utf-16-le") + bytes(2)
+    return under(
+        transform,
+        [
+            raw(R.EXTCREATEFONTINDIRECTW, struct.pack("<I5i8B", *font) + face + bytes(228)),
+            fixed.SelectObject(1),
+            fixed.SetTextAlign(TA_BASELINE),
+            fixed.SetBkMode(1),
+            fixed.SetBkColor(0x00FFFF),
+            raw(R.EXTTEXTOUTW, record),
+        ],
+    )
+
+
+# Scales that a quarter turn moves from one axis of the em to the other. The
+# test face's em is 1000 units and its average width 463.
+FLAT, NARROW = (1.0, 0.0, 0.0, 0.001, 0.0, 0.0), (0.001, 0.0, 0.0, 1.0, 0.0, 0.0)
+# A nearly singular shear that a turn of 45 degrees takes the glyphs' base out
+# of, and one that leaves a little of it.
+CANCELLING, SHEARED = (-10.0, 2.0, -10.0, 1.9999998, 5.8, 1.3), (-10.0, 2.0, -10.0, 1.99, 5.8, 1.3)
+SMALL = (0.008, 0.0, 0.0, 0.008, 0.0, 0.0)
+
+
+def turned_axis_cases():
+    """Glyphs whose matrix, turned by the orientation, loses an axis in the font driver's 16.16, and neighbours.
+
+    Each run is drawn plain, underlined, and in an opaque box.
+    """
+    for style in ({}, {"underline": 1}, {"opaque": True}):
+        # The base, then the side, vanishes; then each is just kept, though the
+        # kept base, of 1.4 16.16 units, is too short for the driver.
+        yield oriented_text(FLAT, -40, 5, 900, 900, **style)
+        yield oriented_text(FLAT, -40, 10, 900, 900, **style)
+        yield oriented_text(NARROW, -12, 10, 900, 900, **style)
+        yield oriented_text(NARROW, -40, 10, 900, 900, **style)
+        # A run along an escapement apart from its glyphs.
+        yield oriented_text(FLAT, -40, 5, 2700, 900, **style)
+        yield oriented_text(FLAT, -40, 10, 2700, 900, **style)
+        # Upright, an axis is lost that the quarter turn keeps.
+        yield oriented_text(FLAT, -12, 20, 900, 900, **style)
+        yield oriented_text(FLAT, -12, 600, 900, 900, **style)
+        yield oriented_text(FLAT, -12, 600, 0, 0, **style)
+        # A turn short of a quarter loses only the glyphs' extent down the
+        # device, and one of 45 degrees only the base of an em too narrow.
+        yield oriented_text(FLAT, -40, 5, 850, 850, **style)
+        yield oriented_text(SMALL, -1000, 1, 450, 450, **style)
+    for underline in (0, 1):
+        for transform in (CANCELLING, SHEARED):
+            yield oriented_text(transform, -12, 2, 450, 450, underline=underline, at=(0, 0))
+            yield oriented_text(transform, -12, 2, 0, 450, underline=underline, at=(0, 0))
+
+
+def narrow_glyph_cases():
+    """Opaque runs whose glyphs' base is under half a pixel per em, turned and upright, and turned fonts past 16.16."""
+    yield oriented_text(FLAT, -40, 20, 900, 900, opaque=True)
+    upright = (0.01, 0.0, 0.0, 1.0, 0.0, 0.0)
+    for width in (1, 10, 20, 25, 40):
+        yield oriented_text(upright, -12, width, 0, 0, opaque=True)
+    # A default height through a vanishing y scale, turned into x.
+    for down in (2e-7, 1e-6):
+        yield oriented_text((1.0, 0.0, 0.0, down, 0.0, 0.0), 0, 100, 450, 450, opaque=True)
+    yield oriented_text((-1.65, -10000.0, -1e-38, 1e-20, 3.8, 8.4), 0, 1, 100, 100, at=(0, 0))
+
+
+STATE = "Pillow WMF State".encode("utf-16-le").ljust(64, b"\0")  # A 2048 unit em, 640 units wide on average.
+
+
+def threshold_cases():
+    """Opaque boxes of runs in fonts either side of the least em height and matrix entry GDI realizes.
+
+    Each run is clipped to its box from below the cell, so that only the box
+    shows whether the font was realized. The test face's em is 1000 units,
+    and the state face's 2048.
+    """
+
+    def boxed(transform, height, width, turn, face):
+        return oriented_text(transform, height, width, turn, turn, opaque=True, clipped=True, at=(4, 60), face=face)
+
+    for face, heights in (
+        (FACE, (0.05, 0.055, 0.06, 0.065, 0.07, 0.08, 0.09, 0.1, 0.12, 0.15, 0.2, 0.25)),
+        (STATE, (0.07, 0.08, 0.09, 0.1, 0.11, 0.12, 0.13, 0.14, 0.16, 0.2, 0.25, 0.3)),
+    ):
+        # The em asked for is so many pixels tall.
+        for pixels in heights:
+            yield boxed((1.0, 0.0, 0.0, pixels / 40, 0.0, 0.0), -40, 1, 0, face)
+    for face, average in ((FACE, 463), (STATE, 640)):
+        # Upright, the glyphs' base is so many 16.16 units per notional unit.
+        for units in (1.45, 1.49, 1.52, 1.56, 1.6, 1.7, 1.8, 1.9, 1.97, 2.03, 2.1):
+            yield boxed((units * average / 65536, 0.0, 0.0, 1.0, 0.0, 0.0), -12, 1, 0, face)
+    # Turned, their side is a fifteenth of a unit per pixel of the em asked for.
+    for height in (22, 23, 24, 26, 28, 30, 31, 32):
+        yield boxed(NARROW, -height, 10, 900, FACE)
+    yield boxed(IDENTITY, -12, 0, 0, FACE)
+    yield boxed(IDENTITY, -12, 0, 0, STATE)
+
+
+def base_threshold_cases():
+    """Opaque boxes, as for ``threshold_cases``, of ems 0.041 to 0.049 pixels tall and glyph bases of 2.5 to 14 units.
+
+    The bases sweep units per notional unit in faces whose ems and average
+    widths differ, so that a threshold in units, in pixels per em or in
+    pixels of the average width falls at different cells.
+    """
+
+    def boxed(transform, height, width, turn, face):
+        return oriented_text(transform, height, width, turn, turn, opaque=True, clipped=True, at=(4, 60), face=face)
+
+    for face in (FACE, STATE):
+        for thousandths in range(41, 50):
+            yield boxed((1.0, 0.0, 0.0, thousandths / 40000, 0.0, 0.0), -40, 1, 0, face)
+    for face, average in ((FACE, 463), (STATE, 640)):
+        for units in (2.5, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+            yield boxed((units * average / 65536, 0.0, 0.0, 1.0, 0.0, 0.0), -12, 1, 0, face)
+    # Turned, the base lies down the device: 70.4 widths of the test face to a unit.
+    for units in (2.5, 4, 6, 8, 11, 14):
+        yield boxed((1.0, 0.0, 0.0, 0.0001, 0.0, 0.0), -1000, round(units * 70.4), 900, FACE)
+
+
+def fine_threshold_cases():
+    """Opaque boxes, as for ``threshold_cases``, of glyph bases of 3.1 to 3.9 units, and upright ems near 0.04
+    pixels tall."""
+
+    def boxed(transform, height, width, turn, face):
+        return oriented_text(transform, height, width, turn, turn, opaque=True, clipped=True, at=(4, 60), face=face)
+
+    for units in (3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 3.9):
+        yield boxed((units * 463 / 65536, 0.0, 0.0, 1.0, 0.0, 0.0), -12, 1, 0, FACE)
+    for units in (3.25, 3.5, 3.75):
+        yield boxed((units * 640 / 65536, 0.0, 0.0, 1.0, 0.0, 0.0), -12, 1, 0, STATE)
+    for pixels in (0.0385, 0.039, 0.0395, 0.04, 0.0402, 0.0405, 0.0408):
+        yield boxed((1.0, 0.0, 0.0, pixels / 40, 0.0, 0.0), -40, 1, 0, FACE)
+    for pixels in (0.0395, 0.04, 0.0405):
+        yield boxed((1.0, 0.0, 0.0, pixels / 40, 0.0, 0.0), -40, 1, 0, STATE)
+
+
 def cases():
+    yield "emf-extreme-transform-realize-fine", sheet(16, fine_threshold_cases())
+    yield "emf-extreme-transform-realize-bases", sheet(16, base_threshold_cases())
+    yield "emf-extreme-transform-realize-thresholds", sheet(16, threshold_cases())
+    yield "emf-extreme-transform-narrow-glyphs", sheet(16, narrow_glyph_cases())
+    yield "emf-extreme-transform-turned-axes", sheet(16, turned_axis_cases())
+    yield "emf-extreme-transform-range", sheet(16, range_cases())
+    yield "emf-extreme-transform-dashes", sheet(16, dash_cases())
+    yield "emf-extreme-transform-singular-text", sheet(16, singular_text_cases())
     yield "emf-extreme-transforms", sheet(16, transform_cases())
     yield "emf-extreme-values", sheet(16, value_cases())
     yield "emf-extreme-fonts", sheet(16, font_cases())

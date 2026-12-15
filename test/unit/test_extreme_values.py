@@ -15,11 +15,13 @@ from PIL import Image
 import pillow_wmf
 from pillow_wmf import Font, FontCollection, FontFace, RasterContext, Recorder, ResourceLimitError, raster_paint, render
 from pillow_wmf.bitmap import RGBBitmap, bitfield_color, read_dib
+from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
 from pillow_wmf.clip import region_outlines
 from pillow_wmf.emf import Metafile, UnknownRecord, fixed
 from pillow_wmf.emf.player import Fails, _complete_dib
 from pillow_wmf.font_scaler import scaler
+from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.gdi_math import ArcEnd, angle_arc
 from pillow_wmf.geometry import coverage_spans
 from pillow_wmf.gradient import triangle_spans
@@ -305,6 +307,212 @@ def test_stacked_copies_of_a_large_glyph_draw_once(fonts, monkeypatch):
     dc = draw_text(fonts, -5000, characters="")
     dc.ext_text_out(0, 9, UnicodeText("A" * 500), 0, None, (0,) * 500)
     assert len(filled) == 1
+
+
+FONTS = Path(__file__).resolve().parents[1] / "fonts"
+
+
+def faces(*names):
+    collection = []
+    for name in names:
+        path = FONTS / name
+        collection += BitmapFontFace.from_path(path) if path.suffix == ".fon" else [FontFace.from_path(path)]
+    return FontCollection([*collection, FontFace.bundled_sans()])
+
+
+def face_text(
+    collection, face, height, characters, *, transform=None, options=2, charset=0, page=None, at=(2, 12), escapement=0
+):
+    dc = RasterContext(16, 16, trace_calls=False, fonts=collection)
+    if page:
+        dc.set_map_mode(8)
+        dc.set_window_extent(*page[0])
+        dc.set_viewport_extent(*page[1])
+    if transform:
+        dc.set_graphics_mode(2)
+        dc.set_world_transform(*map(float, transform))
+    request = FontRequest(height, escapement=escapement, quality=3, charset=charset, face_name=face)
+    dc.select_object(dc.create_font(request))
+    dc.set_text_alignment(24)
+    dc.set_background_color(0x00FFFF)
+    dc.ext_text_out(*at, UnicodeText(characters), options, (3, 3, 13, 13))
+    return dc
+
+
+def test_the_issue_294_file_plays():
+    """A shear at float32's range ahead of text in a raster face that an outline face stands in for."""
+    data = bytearray((Path(__file__).resolve().parents[1] / "compatibility/emf/emf-font-paired.emf").read_bytes())
+    data[825], data[827], data[829] = 0x6C, 0x7F, 0x01
+    assert struct.unpack_from("<6f", data, 816)[2] > 1e38
+    collection = faces("raster.fon")
+    assert render(bytes(data), (128, 128), fonts=collection).getbbox()
+
+
+@pytest.mark.parametrize(
+    "transform", [(-1, 0, 1.7e38, -1.00003, 12, 12), (1, 1e30, 0, 1, 0, 0), (-3e38, 0, 0, 3e38, 0, 0)]
+)
+def test_an_outline_face_standing_in_for_a_raster_one_is_realized_or_draws_nothing(transform):
+    collection = faces("raster.fon")
+    assert not ink(face_text(collection, "Pillow WMF Raster", 11, "AB", transform=transform))
+    # Where it can be realized, it draws.
+    assert ink(face_text(collection, "Pillow WMF Raster", 11, "AB", transform=(1, 0.3, 0, 1, 0, 0)))
+
+
+def test_raster_widths_too_large_to_convert_back_to_the_page_play():
+    """The language pack's widths under a vanishing scale overflow float32 on the way back to the page."""
+    collection = faces("bidi-raster.fon")
+    tiny = (1e-38, 0, 0, 1e-38, 8, 8)
+    face_text(collection, "Pillow WMF Bidi Raster", 14, "A(\u05d0", transform=tiny, options=0x82, charset=177)
+
+
+@pytest.mark.parametrize("page", [((1, -1), (32767, 1)), ((-1, 1), (1, 32767)), ((1, -1), (4000, 4000))])
+def test_vector_glyphs_kept_as_strokes_play_on_a_reflected_page(page):
+    collection = faces("vector.fon")
+    face_text(collection, "Pillow WMF Several", 12, "A", page=page, at=(0, 0))
+
+
+@pytest.mark.parametrize("escapement", [450, 900, 2700])
+def test_a_run_along_an_escapement_draws_nothing_where_its_glyph_axes_are_parallel(escapement):
+    collection = faces("arabic-marks.ttf")
+
+    def drawn(down):
+        transform = (1, 0.999, 1, down, 4, 4)
+        dc = face_text(
+            collection,
+            "Pillow WMF Arabic Marks",
+            12,
+            "A1",
+            transform=transform,
+            options=0,
+            at=(0, 0),
+            escapement=escapement,
+        )
+        return ink(dc)
+
+    assert not drawn(0.9990001)
+    assert drawn(0.99901)
+    # Nor does an Arabic run, which the language pack lays out in parts.
+    arabic = "\u0627\u0644\u0628"
+    singular = (1, 0.999, 1, 0.9990001, 4, 4)
+    dc = face_text(
+        collection, "Pillow WMF Arabic Marks", 12, arabic, transform=singular, options=0, escapement=escapement
+    )
+    assert not ink(dc)
+
+
+def turned_text(
+    transform, height, width, escapement, orientation, *, underline=0, characters="A", face=FACE, fonts=None
+):
+    """A run in an opaque box whose corners the transform maps to (3, 3) and (13, 13)."""
+    m11, m12, m21, m22, dx, dy = transform
+    determinant = m11 * m22 - m12 * m21
+
+    def logical(x, y):
+        x, y = x - dx, y - dy
+        return round((m22 * x - m21 * y) / determinant), round((m11 * y - m12 * x) / determinant)
+
+    fonts = fonts or FontCollection([FontFace.from_path(LAYOUT)])
+    dc = RasterContext(16, 16, trace_calls=False, fonts=fonts)
+    dc.set_graphics_mode(2)
+    dc.set_world_transform(*map(float, transform))
+    request = FontRequest(-height, width, escapement, orientation, 400, underline=underline, quality=3, face_name=face)
+    dc.select_object(dc.create_font(request))
+    dc.set_text_alignment(24)
+    dc.set_background_mode(1)
+    dc.set_background_color(0x00FFFF)
+    dc.ext_text_out(*logical(4, 12), UnicodeText(characters), 2, (*logical(3, 3), *logical(13, 13)))
+    return dc
+
+
+FLAT, NARROW = (1, 0, 0, 0.001, 0, 0), (0.001, 0, 0, 1, 0, 0)
+BOX = {(x, y) for x in range(3, 13) for y in range(3, 13)}
+
+
+@pytest.mark.parametrize(
+    "transform,height,width,escapement",
+    [
+        (FLAT, 40, 5, 900),  # The glyphs' base, which places a run along them.
+        (NARROW, 12, 10, 900),  # Their side, across which a run is aligned.
+        (FLAT, 40, 5, 2700),  # The base, where the run follows its own escapement.
+    ],
+)
+def test_glyphs_their_orientation_turns_out_of_an_axis_are_not_realized(transform, height, width, escapement):
+    """Turned, the font driver's matrix loses a row and column in 16.16; not even the opaque box is drawn."""
+    for underline in (0, 1):
+        assert not ink(turned_text(transform, height, width, escapement, 900, underline=underline, characters="A B"))
+
+
+@pytest.mark.parametrize(
+    "transform,height,width,turn",
+    [
+        (FLAT, 40, 5, 850),  # Only the row down the device.
+        ((0.008, 0, 0, 0.008, 0, 0), 1000, 1, 450),  # Only the glyphs' base.
+        ((-10, 2, -10, 1.9999998, 5.8, 1.3), 12, 2, 450),  # A shear #306's fuzz found.
+    ],
+)
+def test_a_turned_matrix_without_a_row_or_column_is_not_realized(transform, height, width, turn):
+    for escapement in (turn, 2700):
+        assert not ink(turned_text(transform, height, width, escapement, turn, underline=1))
+
+
+@pytest.mark.parametrize("face", [("layout.ttf", "Pillow WMF Test", 463), ("state.ttf", "Pillow WMF State", 640)])
+def test_the_realized_glyph_base_needs_over_3_75_units(face):
+    """In 16.16 pixels per notional unit, whatever the em or average width; the side needs far less."""
+    name, family, average = face
+    collection = FontCollection([FontFace.from_path(FONTS / name)])
+    for units, drawn in ((3.75, False), (3.8, True)):
+        upright = (units * average / 65536, 0, 0, 1, 0, 0)
+        dc = turned_text(upright, 12, 1, 0, 0, face=family.encode(), fonts=collection)
+        assert (ink(dc) >= BOX) is drawn
+    # Turned a quarter, the base lies down the device, at 2.5 and 4 units.
+    assert not ink(turned_text((1, 0, 0, 0.0001, 0, 0), 1000, 176, 900, 900))
+    assert ink(turned_text((1, 0, 0, 0.0001, 0, 0), 1000, 282, 900, 900)) >= BOX
+    # A side of 1.44 units, which the driver enlarges.
+    assert ink(turned_text(NARROW, 22, 10, 900, 900)) >= BOX
+
+
+def test_an_upright_em_is_realized_however_short_while_its_entries_keep_16_16_units():
+    for pixels in (0.0385, 0.041, 0.05):
+        assert ink(turned_text((1, 0, 0, pixels / 40, 0, 0), 40, 1, 0, 0)) >= BOX
+    # 0.79 of a unit down the device rounds away.
+    assert not ink(turned_text((1, 0, 0, 0.001, 0, 0), 12, 600, 0, 0))
+
+
+def test_a_turned_entry_past_16_16_is_not_realized():
+    """A default em through a vanishing y scale, which the orientation turns across the device."""
+    assert not ink(turned_text((1, 0, 0, 2e-7, 0, 0), 0, 100, 450, 450))
+    assert ink(turned_text((1, 0, 0, 1e-6, 0, 0), 0, 100, 450, 450)) == BOX
+    # As #306's fuzz found it, which overflowed float32.
+    found = (-1.65, -10000, -1e-38, 1e-20, 3.8, 8.4)
+    dc = advanced(*found, size=16, fonts=FontCollection([FontFace.from_path(LAYOUT)]))
+    dc.select_object(dc.create_font(FontRequest(0, 1, 0, 100, 400, quality=3, face_name=FACE)))
+    dc.ext_text_out(0, 0, UnicodeText("A B"))
+    assert not ink(dc)
+
+
+def test_sheared_points_convert_y_first_and_overflowing_sums_convert_nothing():
+    def mapped(world, points):
+        mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
+        return [(x >> 4, y >> 4) for x, y in mapping.fixed_points(points)]
+
+    figure = [(2, 2), (12, 3), (3, 12)]
+    # An x that cannot convert keeps the last; a y that cannot keeps x from converting too.
+    assert mapped((1.0, 0.0, 1e30, 1.0, 0.0, 0.0), figure) == [(0, 2), (0, 3), (0, 12)]
+    assert mapped((1.0, 1e30, 0.0, 1.0, 0.0, 0.0), figure) == [(0, 0)] * 3
+    # A float32 sum that overflows leaves every point at the translation.
+    shear = tuple(map(float32, (-1.0, 0.0, 1.7e38, -1.00003, 12.0, 12.0)))
+    assert mapped(shear, figure) == [(12, 12)] * 3
+
+
+def test_world_transforms_are_judged_in_single_precision_whatever_their_products():
+    dc = advanced(1, 0, 0, 1, 0, 0)
+    # Products that overflow to infinity leave a determinant of NaN, which GDI takes.
+    dc.set_world_transform(2e19, 2e19, 2e19, 2e19, 0.0, 0.0)
+    assert dc.mapping.world[0] == float32(2e19)
+    with pytest.raises(InvalidOperation, match="Singular"):
+        dc.set_world_transform(1e-23, 1e-23, -1e-23, 1e-23, 0.0, 0.0)
+    dc.set_world_transform(1e-21, 1e-21, -1e-21, 1e-21, 0.0, 0.0)
+    assert dc.mapping.world[0] == float32(1e-21)
 
 
 # Pens and arcs

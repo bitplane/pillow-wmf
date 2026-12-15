@@ -26,6 +26,7 @@ from threading import Lock
 import freetype as ft
 
 from .binary import ResourceLimitError
+from .bitmap_font import UnrealizedFont
 from .embolden import embolden
 from .font import _FREETYPE, Glyph, _Face, _unpack_bitmap, cleartype_end, cleartype_start, whole_em
 from .font_scaler import OBLIQUE as SHEAR
@@ -73,6 +74,21 @@ def realizes(bounds, matrix) -> bool:
         return False
     width, height = device_box(bounds, matrix)
     return width * height < 2**35
+
+
+# The least glyph base, in 16.16 pixels per notional unit, of a font the
+# driver realizes: Windows refuses 3.75 and draws 3.8.
+LEAST_BASE = Fraction(151, 40 * 65536)
+
+
+def keeps_base(matrix) -> bool:
+    """Whether the glyphs' base, the realized matrix's first column, is long enough for the driver to realize them.
+
+    It is judged after the orientation turns the glyphs. Their side may be
+    far shorter, as the driver enlarges a short em.
+    """
+    a, _, c, _ = (Fraction(value) for value in matrix)
+    return a * a + c * c >= LEAST_BASE * LEAST_BASE
 
 
 @dataclass
@@ -770,6 +786,9 @@ def _escapement_positions(font, indices, advances, baseline, extra, break_extra,
     alpha, beta = 1.0, 0.0
     if font.advance_matrix is not None:
         cross = bx * sy - by * sx
+        if not cross:
+            # Glyphs whose base and side are parallel leave the escapement no place along them.
+            raise UnrealizedFont("The glyphs' base and side are parallel")
         alpha = float32((ux * sy - uy * sx) / cross)
         beta = float32((bx * uy - by * ux) / cross)
     positions, carry, logical, risen, lift = [], 0, 0, 0, (0, 0)
