@@ -1473,11 +1473,11 @@ FILE_CELLS = (
     (4, 600, False, True),
     (5, 600, False, True),
     (7, 600, False, True),
-    (8, 600, False, True),
+    (0, 96, True, False),
     (9, 600, False, True),
     (10, 600, False, True),
     (6, 600, False, True),
-    (13, 600, False, True),
+    (0, 96, False, False),
 )
 
 
