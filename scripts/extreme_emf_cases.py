@@ -367,7 +367,19 @@ def singular_text_cases():
     yield under((1, 0.999, 1, 0.9990001, 4, 4), face_text("A", 0, 0, 12, "Pillow WMF Test", options=0, background=1))
 
 
-def oriented_text(transform, height, width, escapement, orientation, *, opaque=False, underline=0, at=(4, 12)):
+def oriented_text(
+    transform,
+    height,
+    width,
+    escapement,
+    orientation,
+    *,
+    opaque=False,
+    underline=0,
+    at=(4, 12),
+    face=FACE,
+    clipped=False,
+):
     """An A under a diagonal or shearing transform, its origin and any opaque box placed through the transform.
 
     The box is the cell's middle, where the transform keeps it a rectangle.
@@ -382,11 +394,12 @@ def oriented_text(transform, height, width, escapement, orientation, *, opaque=F
     font = (1, height, width, escapement, orientation, 400, 0, underline, 0, 0, 0, 0, 3, 0)
     record = words(*BOUNDS) + struct.pack("<Iff", 2, 1.0, 1.0)
     box = (*logical(3, 3), *logical(13, 13)) if opaque else (0, 0, -1, -1)
-    record += words(*logical(*at), 1, 0x4C, 2 if opaque else 0, *box, 0) + "A".encode("utf-16-le") + bytes(2)
+    options = (2 if opaque else 0) | (4 if clipped else 0)
+    record += words(*logical(*at), 1, 0x4C, options, *box, 0) + "A".encode("utf-16-le") + bytes(2)
     return under(
         transform,
         [
-            raw(R.EXTCREATEFONTINDIRECTW, struct.pack("<I5i8B", *font) + FACE + bytes(228)),
+            raw(R.EXTCREATEFONTINDIRECTW, struct.pack("<I5i8B", *font) + face + bytes(228)),
             fixed.SelectObject(1),
             fixed.SetTextAlign(TA_BASELINE),
             fixed.SetBkMode(1),
@@ -447,7 +460,40 @@ def narrow_glyph_cases():
     yield oriented_text((-1.65, -10000.0, -1e-38, 1e-20, 3.8, 8.4), 0, 1, 100, 100, at=(0, 0))
 
 
+STATE = "Pillow WMF State".encode("utf-16-le").ljust(64, b"\0")  # A 2048 unit em, 640 units wide on average.
+
+
+def threshold_cases():
+    """Opaque boxes of runs in fonts either side of the least em height and matrix entry GDI realizes.
+
+    Each run is clipped to its box from below the cell, so that only the box
+    shows whether the font was realized. The test face's em is 1000 units,
+    and the state face's 2048.
+    """
+
+    def boxed(transform, height, width, turn, face):
+        return oriented_text(transform, height, width, turn, turn, opaque=True, clipped=True, at=(4, 60), face=face)
+
+    for face, heights in (
+        (FACE, (0.05, 0.055, 0.06, 0.065, 0.07, 0.08, 0.09, 0.1, 0.12, 0.15, 0.2, 0.25)),
+        (STATE, (0.07, 0.08, 0.09, 0.1, 0.11, 0.12, 0.13, 0.14, 0.16, 0.2, 0.25, 0.3)),
+    ):
+        # The em asked for is so many pixels tall.
+        for pixels in heights:
+            yield boxed((1.0, 0.0, 0.0, pixels / 40, 0.0, 0.0), -40, 1, 0, face)
+    for face, average in ((FACE, 463), (STATE, 640)):
+        # Upright, the glyphs' base is so many 16.16 units per notional unit.
+        for units in (1.45, 1.49, 1.52, 1.56, 1.6, 1.7, 1.8, 1.9, 1.97, 2.03, 2.1):
+            yield boxed((units * average / 65536, 0.0, 0.0, 1.0, 0.0, 0.0), -12, 1, 0, face)
+    # Turned, their side is a fifteenth of a unit per pixel of the em asked for.
+    for height in (22, 23, 24, 26, 28, 30, 31, 32):
+        yield boxed(NARROW, -height, 10, 900, FACE)
+    yield boxed(IDENTITY, -12, 0, 0, FACE)
+    yield boxed(IDENTITY, -12, 0, 0, STATE)
+
+
 def cases():
+    yield "emf-extreme-transform-realize-thresholds", sheet(16, threshold_cases())
     yield "emf-extreme-transform-narrow-glyphs", sheet(16, narrow_glyph_cases())
     yield "emf-extreme-transform-turned-axes", sheet(16, turned_axis_cases())
     yield "emf-extreme-transform-range", sheet(16, range_cases())
