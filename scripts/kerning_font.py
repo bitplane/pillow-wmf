@@ -55,6 +55,7 @@ LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGH
 CONTROLS = "Pillow WMF Controls"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
 SYLLABICS = "Pillow WMF Syllabics"
+THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
@@ -706,6 +707,53 @@ feature mark { script ethi; pos base [eha ela ea eha_la] <anchor 280 600> mark @
 """
 
 
+THAANA_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "period": (0x2E, 250, (60, 0, 180, 120)),
+    "circle": (0x25CC, 600, (100, 200, 500, 420)),
+    # Letters of different widths and heights, the fili above and below, sukun, and Thaana's comma.
+    "haa": (0x780, 560, (40, 0, 520, 420)),
+    "shaviyani": (0x781, 520, (40, 0, 480, 560)),
+    "noonu": (0x782, 480, (40, 0, 440, 360)),
+    "raa": (0x783, 440, (40, 0, 400, 300)),
+    "baa": (0x784, 600, (40, 0, 560, 480)),
+    "alifu": (0x787, 300, (60, 0, 240, 640)),
+    "abafili": (0x7A6, 0, (-300, 560, -80, 640)),
+    "aabaafili": (0x7A7, 0, (-340, 560, -60, 680)),
+    "ibifili": (0x7A8, 0, (-300, -220, -80, -140)),
+    "eebeefili": (0x7A9, 0, (-340, -260, -60, -140)),
+    "ubufili": (0x7AA, 0, (-260, 560, -120, 760)),
+    "sukun": (0x7B0, 0, (-280, 600, -100, 780)),
+    "comma": (0x60C, 240, (40, 0, 200, 260)),
+    "haa_sukun": (None, 560, (40, 0, 520, 760)),
+}
+THAANA_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem thaa dflt;
+markClass [abafili aabaafili ubufili sukun] <anchor -190 520> @ABOVE;
+markClass [ibifili eebeefili] <anchor -190 -100> @BELOW;
+feature ccmp { script thaa; sub haa sukun by haa_sukun; } ccmp;
+feature mark {
+    script thaa;
+    pos base [haa shaviyani noonu raa baa alifu haa_sukun circle] <anchor 280 480> mark @ABOVE;
+    pos base [haa shaviyani noonu raa baa alifu haa_sukun circle] <anchor 280 -40> mark @BELOW;
+} mark;
+"""
+THAANA_BITS = {"unicode": 0b1 | 1 << 31, "pages": 0b1000001}
+
+
+def thaana_font_bytes():
+    return font_bytes(THAANA, THAANA_GLYPHS, THAANA_FEATURES, **THAANA_BITS)
+
+
+def plain_thaana_font_bytes():
+    """The same glyphs without OpenType layout."""
+    glyphs = {name: shape for name, shape in THAANA_GLYPHS.items() if shape[0] is not None or name == ".notdef"}
+    return font_bytes(PLAIN_THAANA, glyphs, "", **THAANA_BITS)
+
+
 def syllabics_font_bytes():
     return font_bytes(SYLLABICS, SYLLABICS_GLYPHS, SYLLABICS_FEATURES, unicode=0b1, pages=0b1)
 
@@ -766,6 +814,8 @@ FILES = {
     "universal.ttf": universal_font_bytes,
     "khmer-myanmar.ttf": khmer_myanmar_font_bytes,
     "syllabics.ttf": syllabics_font_bytes,
+    "thaana.ttf": thaana_font_bytes,
+    "plain-thaana.ttf": plain_thaana_font_bytes,
 }
 
 

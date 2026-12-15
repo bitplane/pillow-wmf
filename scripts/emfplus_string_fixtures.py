@@ -37,7 +37,9 @@ from kerning_font import (
     KHMER_MYANMAR,
     MARKS,
     PLAIN_MARKS,
+    PLAIN_THAANA,
     SYLLABICS,
+    THAANA,
     UNIVERSAL,
     UPRIGHT,
     UPRIGHT_ANCHORS,
@@ -1168,6 +1170,31 @@ def syllabics(sheet):
         sheet.string(text, (2 + 42 * column, 62, 30, 64), 8.0, family=SYLLABICS, flags=Flag.NO_FONT_FALLBACK)
 
 
+def thaana(sheet):
+    """Thaana from right to left: letters with the fili above and below, sukun and a ligature with it, a fili without
+    a letter, Thaana's comma, digits and Latin among it. The upper rows have a font with `thaa` layout, the lower ones
+    the same glyphs without OpenType layout. Each half has a row from the right, one in a paragraph from the left,
+    and a narrow box that breaks lines.
+    """
+    haa, shaviyani, noonu, raa, baa, alifu = "\u0780\u0781\u0782\u0783\u0784\u0787"
+    aba, aabaa, ibi, eebee, ubu, sukun = "\u07a6\u07a7\u07a8\u07a9\u07aa\u07b0"
+    texts = (
+        f"{haa}{aba}{noonu}{sukun} {raa}{ibi}{baa}{aabaa} {haa}{sukun}{alifu}{eebee}",
+        f"{shaviyani}{ubu}{noonu}{aba}\u060c {aba}{raa} 12 A{baa}{ibi}.",
+    )
+    for half, family in enumerate((THAANA, PLAIN_THAANA)):
+        y = 2 + 62 * half
+        for row, text in enumerate(texts):
+            sheet.hint(HINTS[(row + half) % 2])
+            flags = Flag.NO_WRAP | Flag.NO_FONT_FALLBACK | LEFTWARD * (row == 0)
+            sheet.string(text, (2, y + 13 * row, 124, 12), 9.0, family=family, corners=False, flags=flags)
+        sheet.hint(FITTED)
+        text = f"{haa}{aba}{noonu} {raa}{ibi}{baa} {shaviyani}{ubu}"
+        for column, flags in enumerate((LEFTWARD, 0)):
+            options = {"flags": flags | Flag.NO_FONT_FALLBACK}
+            sheet.string(text, (2 + 64 * column, y + 28, 22, 30), 8.0, family=family, **options)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -1207,6 +1234,7 @@ SHEETS = {
     "universal": universal,
     "khmer-myanmar": khmer_myanmar,
     "syllabics": syllabics,
+    "thaana": thaana,
     "overflow": overflow,
     "embeddings": embeddings,
     "controls": controls,

@@ -44,6 +44,8 @@ STRINGS = [
         "universal",
         "khmer-myanmar",
         "syllabics",
+        "thaana",
+        "plain-thaana",
         "thai",
         "plain-thai",
         "devanagari",

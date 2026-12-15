@@ -171,6 +171,12 @@ same terms, has Ethiopic, Cherokee, Canadian syllabics and Lisu letters with a
 ligature for each script's own tag, Ethiopic's gemination mark, wordspace, full stop
 and a digit, and signs at the ends of the Gujarati, Oriya and Kannada blocks.
 
+`thaana.ttf` (family "Pillow WMF Thaana") and `plain-thaana.ttf` (family "Pillow WMF
+Plain Thaana"), from the same generator and under the same terms, have Thaana letters,
+the fili above and below, sukun, Thaana's comma and a dotted circle. The first has
+`thaa` layout with marks and a ligature of haa and sukun; the second has the same
+glyphs without OpenType layout.
+
 `upright.ttf` (family "Pillow WMF Upright"), from the same generator and under the
 same terms, has an ideograph, kana, Hangul, brackets and punctuation of East Asia
 for vertical text. A `vmtx` table gives some glyphs cells of their own heights, and
