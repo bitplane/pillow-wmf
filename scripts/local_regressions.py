@@ -299,6 +299,8 @@ dib-malformed-set_dib_to_device
 dib-malformed-stretch_dib-halftone
 dib-malformed-brush
 dib-malformed-extra-stretch_dib
+core-dib-pattern-brushes
+core-dib-pattern-brushes-legacy
 bitmap16-malformed-bit_blt
 bitmap16-malformed-stretch_blt
 bitmap16-malformed-pattern
