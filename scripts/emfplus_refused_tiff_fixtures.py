@@ -459,6 +459,10 @@ def colour_files():
     unknown = {COMPRESSION: (SHORT, [UNKNOWN])}
     yield tiff([colour_page(SEPARATED, INKS, entries=unknown)]), one
     yield tiff([colour_page(CIELAB, lab(LAB_COLORS), entries=unknown)]), one
+    tiles = {TILE_WIDTH: (SHORT, [16]), TILE_LENGTH: (SHORT, [16]), PLANAR: (SHORT, [2])}
+    planes = [bytes(ink[channel] for ink in INKS).ljust(16 * 16, b"\0") for channel in range(4)]
+    yield tiff([page(4, 8, SEPARATED, strips=planes, entries=colour_page(SEPARATED, INKS)[0] | tiles)]), one
+    yield tiff([jpeg_page(3, CIELAB, LOSSY_FILES["jpeg-444"], (24, 20))]), (24, 20)  # The samples of the JPEG file.
 
 
 def light(level):
@@ -532,7 +536,6 @@ def remaining_files():
         (3, 16, RGB, ()),
         (5, 8, RGB, (2, 0)),
         (2, 8, GREY, (0,)),
-        (4, 8, SEPARATED, ()),
     ):
         planes = rows(channels, bits, width=16, height=16, planes=True, values=clamped)
         entries = tiles | {PLANAR: (SHORT, [2])}
@@ -543,8 +546,7 @@ def remaining_files():
     for channels, extra in ((3, ()), (4, (2,))):
         wide = [v * 0x1010101 for y in range(HEIGHT) for x in range(WIDTH) for v in levels(x, y, channels, 8)]
         yield tiff([page(channels, 32, RGB, extra=extra, strips=[struct.pack(f"<{len(wide)}I", *wide)])]), small
-    # JPEG in other colour spaces: CIELab, white as zero, and greys declared of 16 bits.
-    yield tiff([jpeg_page(3, CIELAB, LOSSY_FILES["jpeg-444"], photo)]), photo
+    # JPEG in other colour spaces: white as zero, and greys declared of 16 bits.
     yield tiff([jpeg_page(1, WHITE_IS_ZERO, LOSSY_FILES["jpeg-grey"], photo)]), photo
     yield tiff([jpeg_page(1, GREY, LOSSY_FILES["jpeg-grey"], photo, bits=16)]), photo
     # A compression that Windows does not know, in the other colour spaces: a mask, ICCLab, ITULab, LogL and none.

@@ -214,10 +214,12 @@ def linear_level(value: int) -> int:
 LINEAR_LEVELS: list[int] = []
 
 
-def float_levels(image: Image.Image) -> bytes:
+def float_levels(image: Image.Image, white_is_zero: bool = False) -> bytes:
     """8-bit levels of greys of floating point numbers, which hold linear light: Windows takes it in steps of
-    1/3354, as it does for greys of 16 bits."""
+    1/3354, as it does for greys of 16 bits. Where zero is white, the light is 1 less the number."""
     values = array("f", image.tobytes("raw", "F"))
+    if white_is_zero:
+        values = array("f", (1 - value for value in values))
     levels = bytearray()
     for value in values:
         if not value > 0:  # Not a number too.

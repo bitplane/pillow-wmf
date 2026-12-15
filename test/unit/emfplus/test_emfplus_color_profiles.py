@@ -161,8 +161,9 @@ def test_cmyk_and_cielab_tiff_layouts(tiffs):
         assert max(abs(a - b) for a, b in zip(color, windows, strict=True)) == error
     for color, windows, error in zip(lab, WINDOWS_LAB, LAB_ERRORS, strict=True):
         assert max(abs(a - b) for a, b in zip(color, windows, strict=True)) == error
-    # 16 bits, big-endian too, and in planes: Windows converts them with more precision, here by the higher bytes.
-    assert all(colors(drawn[index]) == cmyk for index in (4, 5, 6, 10))
+    # 16 bits, big-endian too, and in planes, of strips or tiles: Windows converts them with more precision, here
+    # by the higher bytes.
+    assert all(colors(drawn[index]) == cmyk for index in (4, 5, 6, 10, 19))
     assert (
         max(abs(a - b) for pair in zip(WINDOWS_INKS, WINDOWS_INKS_16, strict=True) for a, b in zip(*pair, strict=True))
         == 1
@@ -173,8 +174,13 @@ def test_cmyk_and_cielab_tiff_layouts(tiffs):
     assert colors(drawn[14]) == colors(drawn[15]) == lab and not drawn[14].row(0)[3::4].count(0)
     # A compression that Windows does not know leaves the samples at zero: no ink, and L* of 0.
     assert set(colors(drawn[17])) == {cmyk[0]} and set(colors(drawn[18])) == {lab[1]}
+    # CIELab in JPEG has the samples of the JPEG file. Windows' picture was within 18 levels of this, mostly the same.
+    with Image.open(BytesIO(files[20][0])) as decoded:
+        expected = color_profiles.to_srgb(decoded).convert("RGBA").tobytes("raw", "BGRA")
+    assert b"".join(drawn[20].row(y) for y in range(drawn[20].height)) == expected
     for index, picture in drawn.items():
-        assert picture.approximation == color_profiles.APPROXIMATIONS["LAB" if index in (12, 14, 15, 18) else "CMYK"]
+        lab_files = (12, 14, 15, 18, 20)
+        assert picture.approximation == color_profiles.APPROXIMATIONS["LAB" if index in lab_files else "CMYK"]
 
 
 def test_without_imagecms_the_images_are_refused(tiffs, monkeypatch):

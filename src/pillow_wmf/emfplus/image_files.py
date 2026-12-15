@@ -498,9 +498,11 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
         raise UnreadableImage("Windows does not open a TIFF image of 4 bits per sample with the horizontal predictor")
     if sample_format == tiff_files.SIGNED and bits[0] == 16:
         changes[tiff_files.SAMPLE_FORMAT] = None  # Read as unsigned.
-    if sample_format == tiff_files.FLOAT and samples > 1:
-        raise UnreadableImage("Windows does not open TIFF images of several samples of floating point numbers")
-    if bits[0] == 32 and samples == 1 and photometric in (tiff_files.GREY, None):
+    if bits[0] == 32 and samples > 1:
+        raise UnreadableImage("Windows does not open TIFF images of several samples of 32 bits")
+    if compression == tiff_files.JPEG and bits[0] != 8:
+        raise UnreadableImage(f"Windows does not open TIFF images in JPEG of {bits[0]} bits per sample")
+    if bits[0] == 32 and photometric in (tiff_files.GREY, tiff_files.WHITE_IS_ZERO, None):
         changes[tiff_files.SAMPLE_FORMAT] = [tiff_files.FLOAT]  # Windows reads integers as such numbers too.
     if photometric == PHOTOMETRIC_RGB and samples == 4 and not extra:
         extra = [UNSPECIFIED]  # The fourth sample is alpha all the same.
@@ -538,14 +540,14 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
         raise UnreadableImage("Windows does not open TIFF images with YCbCr colours unless they are in JPEG")
     if image.mode in ("CMYK", "LAB"):
         _convertible(image.mode, "TIFF")
-        if image.mode == "LAB" or max(tags.get(TIFF_BITS, (1,))) > 8:
+        if max(tags.get(TIFF_BITS, (1,))) > 8:
             raise UnsupportedOperation(f"TIFF images in {PROFILED_NAMES[image.mode]} with compression {compression}")
         return _profiled(image, _tiff_dpi(image, tags))
     if image.mode == "PA":
         image = _decoded(image).convert("RGB")  # Alpha beside indexes is ignored.
     elif image.mode == "F":
         charge_bitmap_work(image.width * image.height * GREY_WORK)
-        levels = tiff_files.float_levels(_decoded(image))
+        levels = tiff_files.float_levels(_decoded(image), photometric == tiff_files.WHITE_IS_ZERO)
         return _rgba(Image.frombytes("L", image.size, levels), _tiff_dpi(image, tags))
     elif image.mode in ("I;16", "I;16B"):
         image = tiff_files.little_endian(_decoded(image)) if image.mode == "I;16B" else image
@@ -553,8 +555,6 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
     modes = ("RGBA", "LA") if extra and image.mode != "RGB" else ("1", "L", "P", "RGB")
     if image.mode not in modes or max(tags.get(TIFF_BITS, (1,))) > 8:
         raise UnsupportedOperation(f"TIFF images in mode {image.mode}")
-    if compression == "jpeg" and image.mode == "1":
-        raise UnreadableImage("Windows does not open TIFF images of single bits in JPEG")
     in_jpeg = compression == "jpeg" and (
         image.mode in ("RGB", "RGBA")
         and photometric in (PHOTOMETRIC_RGB, PHOTOMETRIC_YCBCR)
@@ -583,8 +583,8 @@ def _tiff_zeros(data: bytes, found: tiff_files.Directory, size: tuple[int, int],
     elif photometric in (tiff_files.GREY, tiff_files.RGB, tiff_files.WHITE_IS_ZERO):
         color = (255, 255, 255) if photometric == tiff_files.WHITE_IS_ZERO else (0, 0, 0)
     else:
-        raise UnsupportedOperation(
-            f"TIFF images in colour space {photometric} of a compression that Windows does not know"
+        raise UnreadableImage(
+            f"Windows does not open TIFF images in colour space {photometric} of an unknown compression"
         )
     return _rgba(Image.new("RGB", size, color))
 
