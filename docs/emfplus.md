@@ -1513,6 +1513,11 @@ distance repeats after the last stop; without stops it is the first offset, and
 without a format four ems. A line feed ends a line, and a carriage return before it
 has no effect.
 
+Characters of the blocks that GDI+ has no classes for, from N'Ko, Balinese and
+Javanese to the variation selectors (`line_breaking._UNKNOWN`), are Latin letters to
+it: DirectWrite shapes them with the features of `latn`, and lines never end between
+them.
+
 A combining mark belongs to the character before it, whatever the font says, and
 lines never end before it. The generic engine first composes a letter with up to
 three marks where Unicode has a character for both and the font has its glyph

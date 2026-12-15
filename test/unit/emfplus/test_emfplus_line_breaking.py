@@ -273,7 +273,7 @@ def test_supported_characters():
     for character in "́אا一­​\t":
         assert SIMPLE.fullmatch(character) is None
     # So can marks and formatting characters, though not on a line of the short way.
-    for character in "\u05b0\u064e\u200f\u200d\u061c\u0750\u00ad\u2029\x01\x0b\x85":
+    for character in "\u05b0\u064e\u200f\u200d\u061c\u0750\u00ad\u2029\x01\x0b\x85\u07ca\u1b13\ua984\ufe00":
         assert SUPPORTED.fullmatch(character) and SIMPLE.fullmatch(character) is None
     # Form feeds and line separators can be on either.
     for character in "\f\u2028":
