@@ -2,11 +2,10 @@
 
 ``DrawImage`` maps a source rectangle in pixels of the metafile's device onto
 the destination. EMF+ records get a transform that leaves one pixel off the
-source as well as the destination. GDI records of a file drawn whole get the
-picture frame itself as their rectangle, on a device context whose world
-transform takes hundredths of a millimetre to the destination through that
-transform; a metafile within a file gets the destination less its last row
-and column, which GDI fits the frame to.
+source as well as the destination. GDI records of a metafile drawn upright,
+whole or within another file, get the picture frame itself as their
+rectangle, on a device context whose world transform takes hundredths of a
+millimetre to the destination through that transform.
 """
 
 from ..emf.file import Header
