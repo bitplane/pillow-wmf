@@ -8,7 +8,7 @@ import pytest
 from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
-from pillow_wmf.font import ScaledWidths, cleartype_end
+from pillow_wmf.font import ScaledWidths, cleartype_end, cleartype_start
 from pillow_wmf.font_queries import REPLACEMENT, _replaced, answering
 from pillow_wmf.objects import EncodedText
 from pillow_wmf.text_layout import layout_text
@@ -232,6 +232,12 @@ def test_clear_type_cells_are_wider_on_both_sides(escapement):
 def test_clear_type_samples_cover_ink_six_64ths_past_a_pixel_edge(right, end):
     """Six samples a pixel at their centres: ink 5/64 past an edge covers none, 6/64 covers one."""
     assert cleartype_end(right) == end
+
+
+@pytest.mark.parametrize("left,start", [(0, 0), (Fraction(-5, 64), 0), (Fraction(-6, 64), -1), (Fraction(-70, 64), -2)])
+def test_clear_type_samples_cover_ink_six_64ths_before_a_pixel_edge(left, start):
+    """Ink that starts before an edge covers a sample of the pixel before it from 6/64 on, as at its end."""
+    assert cleartype_start(left) == start
 
 
 def test_monochrome_centres_on_an_internal_outline_follow_edge_ownership():

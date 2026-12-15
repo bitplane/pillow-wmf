@@ -110,6 +110,13 @@ def cleartype_end(right) -> int:
     return last // CLEARTYPE_SAMPLES + 1
 
 
+def cleartype_start(left) -> int:
+    """The first pixel that ClearType samples cover of ink starting ``left`` pixels from the origin; see ``cleartype_end``."""
+    # The first sample whose centre lies inside the ink.
+    first = floor(left * CLEARTYPE_SAMPLES - Fraction(1, 2)) + 1
+    return first // CLEARTYPE_SAMPLES
+
+
 class GlyphCache(dict):
     """Least-recently-used glyph masks for one realized font, bounded in bytes.
 
@@ -329,10 +336,10 @@ class RasterFont:
                 background_ink_span=background_ink_span,
                 # GDI's monochrome bitmap starts at the first pixel centre
                 # that the ink strictly covers, FreeType's may start earlier.
-                # With ClearType it starts at the first pixel that the plain ink touches.
+                # With ClearType it starts at the first pixel that samples of the plain ink cover.
                 first_column=(ink_bounds.xMin + 32) // 64
                 if self.quality == 3
-                else plain_start
+                else cleartype_start(Fraction(min(xs)) / 64)
                 if channels == 3
                 else bearing[0],
                 # Simulated bold has room for a pixel more than the pixels that the plain glyph covers.
