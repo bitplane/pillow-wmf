@@ -76,6 +76,8 @@ FONTS = [
             "old-devanagari",
             "hyphens",
             "hyphens-large",
+            "hyphens-dash",
+            "hyphens-notdef",
         )
     ),
     ROOT / "test/fonts/upright-cff.otf",

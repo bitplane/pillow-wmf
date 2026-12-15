@@ -25,7 +25,7 @@ Latin letters and two Arabic letters from U+0750 on, which read from left to
 right. It has Hebrew letters and a backslash for paths read from right to left.
 
 Two fonts have its Hebrew letters with soft hyphens of other widths, one at an em of
-2048 units.
+2048 units. Two copies of the first add a hyphen-minus, or have a narrower glyph 0.
 
 A font for Hangul has syllables and modern and old jamo, with other forms for
 the features of jamo, and a language system for Korean whose ``ccmp`` differs from
@@ -65,6 +65,7 @@ SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
 ASTRAL = "Pillow WMF Astral"
 HYPHENS, HYPHENS_LARGE = "Pillow WMF Hyphens", "Pillow WMF Hyphens Large"
+HYPHENS_DASH, HYPHENS_NOTDEF = "Pillow WMF Hyphens Dash", "Pillow WMF Hyphens Notdef"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
@@ -805,6 +806,18 @@ def hyphens_font_bytes():
     return font_bytes(HYPHENS, hyphens_glyphs(1000, 200), HYPHENS_FEATURES, unicode=0b11 | 1 << 11, pages=0b100001)
 
 
+def hyphens_dash_font_bytes():
+    """The first of them with a hyphen-minus 0.3 em wide."""
+    glyphs = hyphens_glyphs(1000, 200) | {"hyphen": (0x2D, 300, (40, 250, 260, 330))}
+    return font_bytes(HYPHENS_DASH, glyphs, HYPHENS_FEATURES, unicode=0b11 | 1 << 11, pages=0b100001)
+
+
+def hyphens_notdef_font_bytes():
+    """The first of them with a glyph 0 that is 0.3 em wide instead of half an em."""
+    glyphs = hyphens_glyphs(1000, 200) | {".notdef": (None, 300, (50, 0, 250, 500))}
+    return font_bytes(HYPHENS_NOTDEF, glyphs, HYPHENS_FEATURES, unicode=0b11 | 1 << 11, pages=0b100001)
+
+
 def hyphens_large_font_bytes():
     options = {"unicode": 0b11 | 1 << 11, "pages": 0b100001, "units": 2048}
     options |= {"typographic": (1741, -307), "windows": (1741, 307), "underline": (-164, 102)}
@@ -1021,6 +1034,8 @@ FILES = {
     "turned-arabic.ttf": turned_arabic_font_bytes,
     "hyphens.ttf": hyphens_font_bytes,
     "hyphens-large.ttf": hyphens_large_font_bytes,
+    "hyphens-dash.ttf": hyphens_dash_font_bytes,
+    "hyphens-notdef.ttf": hyphens_notdef_font_bytes,
 }
 
 
