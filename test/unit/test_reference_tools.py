@@ -135,6 +135,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "arabic-marks.ttf",
             "arabic-numbers.ttf",
             "arabic.ttf",
+            "astral.ttf",
             "bidi.ttf",
             "charsets.ttf",
             "controls.ttf",

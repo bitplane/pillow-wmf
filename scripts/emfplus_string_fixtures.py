@@ -31,6 +31,7 @@ from emfplus_text_fixtures import (
 from indic_font import DEVANAGARI, INDIC, INDIC_MORE
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
 from kerning_font import (
+    ASTRAL,
     CONTROLS,
     FALLBACK,
     HEBREW,
@@ -1233,6 +1234,45 @@ def specials(sheet):
             sheet.string(text, rect, 7.0, family=SPECIALS, flags=flags | more, trimming=0)
 
 
+def astral(sheet):
+    """Characters beyond U+FFFF, each a pair of surrogates: Gothic letters with a ligature for no script, a combining
+    musical symbol, a face and ideographs of CJK Extension B, and surrogates without their other half.
+
+    Single lines come first, the last two without a format. Narrow boxes break lines, and ``DrawDriverString`` has
+    characters with an advance and with a position for each code unit.
+    """
+    ahsa, bairkan, tremolo, face, ideograph, ideograph2 = "\U00010330\U00010331\U0001d167\U0001f600\U00020000\U00020001"
+    high, low = "\ud800", "\udc00"
+    texts = (
+        f"A{ahsa}{bairkan} {bairkan}{ahsa}A {ahsa}",
+        f"{ahsa}{tremolo}{bairkan}{tremolo} {tremolo}A",
+        f"{face}A{face} {ideograph}{ideograph2}{ideograph}A",
+        f"A{high}A {low}A {low}{high}A",
+        f"{ideograph}{face}{ahsa}{bairkan}{tremolo}{ideograph2}",
+    )
+    for row, text in enumerate(texts):
+        sheet.hint(HINTS[row % 2])
+        rect = (2, 2 + 13 * row, 124, 12)
+        options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP | Flag.NO_FONT_FALLBACK}
+        sheet.string(text, rect, 8.6, family=ASTRAL, corners=False, **options)
+    for column, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        sheet.string(f"A{ideograph}{ahsa}A{face}", (2 + 64 * column, 68, 60, 12), 8.3, family=ASTRAL, corners=False)
+    sheet.hint(FITTED)
+    texts = (
+        f"{ideograph}{ideograph2}{ideograph}{ideograph2}{ideograph}{ideograph2}A",
+        f"{ahsa}{bairkan} {ahsa}{tremolo}{bairkan} {face}{face}{face}",
+        f"A{face}{face}A{ideograph}{high}{ideograph2}{ideograph}",
+    )
+    for column, text in enumerate(texts):
+        sheet.string(text, (2 + 30 * column, 84, 24, 40), 7.4, family=ASTRAL, flags=Flag.NO_FONT_FALLBACK)
+    text = f"A{ahsa}{tremolo}{face}{ideograph}B"
+    for row, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        sheet.text(text, (94, 92 + 10 * row), 6.8, family=ASTRAL)
+        sheet.text(text, (94, 114 + 10 * row), 4.4, options=CHARACTERS, step=(3, 0), family=ASTRAL)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -1273,6 +1313,7 @@ SHEETS = {
     "khmer-myanmar": khmer_myanmar,
     "syllabics": syllabics,
     "thaana": thaana,
+    "astral": astral,
     "overflow": overflow,
     "embeddings": embeddings,
     "controls": controls,

@@ -64,6 +64,7 @@ FONTS = [
             "syllabics",
             "thaana",
             "plain-thaana",
+            "astral",
             "thai",
             "plain-thai",
             "devanagari",

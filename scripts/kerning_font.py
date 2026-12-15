@@ -57,6 +57,7 @@ SPECIALS = "Pillow WMF Specials"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
+ASTRAL = "Pillow WMF Astral"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
@@ -418,8 +419,10 @@ def font_bytes(
     cells=None,
     windows=(850, 150),
     cff=False,
+    more_unicode=0,
 ):
-    """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages.
+    """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages,
+    ``more_unicode`` those of the second word of blocks.
 
     ``typographic`` has the ascender and descender that Windows does not take for horizontal text, and ``cells`` the
     heights and free tops of some glyphs in vertical text. A ``cff`` font has PostScript outlines.
@@ -472,6 +475,7 @@ def font_bytes(
         fsType=0,
         fsSelection=0x40,
         ulUnicodeRange1=unicode,
+        ulUnicodeRange2=more_unicode,
         ulCodePageRange1=pages,
         ulCodePageRange2=0,
     )
@@ -755,6 +759,35 @@ def plain_thaana_font_bytes():
     return font_bytes(PLAIN_THAANA, glyphs, "", **THAANA_BITS)
 
 
+ASTRAL_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "circle": (0x25CC, 600, (100, 200, 500, 420)),
+    # Beyond U+FFFF: two Gothic letters and their ligature, a combining musical symbol, a face and two ideographs
+    # of CJK Extension B.
+    "ahsa": (0x10330, 560, (40, 0, 520, 600)),
+    "bairkan": (0x10331, 520, (40, 0, 480, 380)),
+    "ahsa_bairkan": (None, 940, (40, 0, 900, 260)),
+    "tremolo": (0x1D167, 0, (-300, 640, -80, 860)),
+    "face": (0x1F600, 860, (60, 100, 800, 700)),
+    "ideograph": (0x20000, 1000, (80, -100, 920, 780)),
+    "ideograph2": (0x20001, 1000, (80, 300, 920, 500)),
+}
+ASTRAL_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+markClass [tremolo] <anchor -190 600> @ABOVE;
+feature liga { sub ahsa bairkan by ahsa_bairkan; } liga;
+feature mark { pos base [A ahsa bairkan ahsa_bairkan circle] <anchor 280 600> mark @ABOVE; } mark;
+"""
+
+
+def astral_font_bytes():
+    """Characters beyond U+FFFF in a format 12 character map, with the bit for them among the blocks."""
+    return font_bytes(ASTRAL, ASTRAL_GLYPHS, ASTRAL_FEATURES, unicode=0b1, pages=0b1, more_unicode=1 << 25)
+
+
 def syllabics_font_bytes():
     return font_bytes(SYLLABICS, SYLLABICS_GLYPHS, SYLLABICS_FEATURES, unicode=0b1, pages=0b1)
 
@@ -873,6 +906,7 @@ FILES = {
     "syllabics.ttf": syllabics_font_bytes,
     "thaana.ttf": thaana_font_bytes,
     "plain-thaana.ttf": plain_thaana_font_bytes,
+    "astral.ttf": astral_font_bytes,
 }
 
 

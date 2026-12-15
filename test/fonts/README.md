@@ -188,6 +188,12 @@ the fili above and below, sukun, Thaana's comma and a dotted circle. The first h
 `thaa` layout with marks and a ligature of haa and sukun; the second has the same
 glyphs without OpenType layout.
 
+`astral.ttf` (family "Pillow WMF Astral"), from the same generator and under the same
+terms, has characters beyond U+FFFF in a format 12 character map: two Gothic letters
+with a ligature for the default script, a combining musical symbol with a mark
+anchor, a face and two ideographs of CJK Extension B. Its blocks have the bit for
+characters beyond the Basic Multilingual Plane.
+
 `upright.ttf` (family "Pillow WMF Upright"), from the same generator and under the
 same terms, has an ideograph, kana, Hangul, brackets and punctuation of East Asia
 for vertical text. A `vmtx` table gives some glyphs cells of their own heights, and
