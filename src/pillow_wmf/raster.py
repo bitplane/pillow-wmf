@@ -2374,7 +2374,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         if self._ignores_width(request, face):
             request = replace(request, width=0)
         if not self._font_realizes(request, face):
-            return TextLayout(), None  # Not even the opaque rectangle is drawn.
+            # Not even the opaque rectangle is drawn, nor any other part of the run.
+            raise UnrealizedFont("GDI cannot realize the font")
         # Quarter turns of a raster run, zero for a reflected compatible page;
         # None draws it as mapped.
         turns = None
@@ -2426,7 +2427,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             # Raster text is never rotated by escapement or orientation.
             request = replace(request, escapement=0, orientation=0)
         elif raster and not self._font_realizes(request, face):
-            return TextLayout(), None  # Nor is an outline face that stands in for a raster one.
+            raise UnrealizedFont("GDI cannot realize the outline face standing in for a raster one")
         if sx * sy < 0 and not vector:
             request = replace(request, escapement=-request.escapement)
         # Mapper flags constrain physical-font selection, not drawing with an

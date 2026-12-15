@@ -22,6 +22,22 @@ Last, the ink of runs holding control characters and joiners in places the
 other cases avoid, in the marker face:
 
     control codes=C options=O extent=E ink ...
+
+With ``--unrealized`` it draws only runs in a face without Arabic whose glyph
+base a world transform of x scale S makes short. The font driver realizes no
+glyph base under about 3.8 16.16 pixels per notional unit, so between S of
+about 0.0025 and 0.005 the face, of a 1000 unit em, is realized and a face of a
+2048 unit em is not. First the selected face of each request at an identity
+transform, with its em, font box and text metrics:
+
+    face REQUEST charset=C selected=NAME em=E box=L,T,R,B metrics=H,A,D,L
+
+Then, for each run and scale, ExtTextOutW within an opaque rectangle (the
+pixels of the opaque colour and the ink), then from the current position,
+and GetTextExtentExPointW, each with its result:
+
+    unrealized scale=S face=F charset=C codes=C options=O drawn=R opaque=N ink ... moved=R position=X,Y
+    measured=R extent=CX,CY extents=E,...
 """
 
 import argparse
@@ -101,6 +117,7 @@ class Gdi:
             ("GetCurrentPositionEx", BOOLEAN, PTR, PTR),
             ("GetTextMetricsW", BOOLEAN, PTR, PTR),
             ("GetTextFaceW", INTEGER, PTR, INTEGER, ctypes.c_wchar_p),
+            ("GetOutlineTextMetricsW", wintypes.UINT, PTR, wintypes.UINT, PTR),
             ("GdiFlush", BOOLEAN),
             ("CreateEnhMetaFileW", PTR, PTR, ctypes.c_wchar_p, PTR, ctypes.c_wchar_p),
             ("CloseEnhMetaFile", PTR, PTR),
@@ -357,13 +374,119 @@ def draw_controls(gdi):
                 gdi.DeleteObject(font)
 
 
+class OutlineTextMetric(ctypes.Structure):
+    _fields_ = (
+        ("size", wintypes.UINT),
+        ("metric", TextMetric),
+        ("filler", ctypes.c_ubyte),
+        ("panose", ctypes.c_ubyte * 10),
+        ("selection", wintypes.UINT),
+        ("type", wintypes.UINT),
+        ("rise", INTEGER),
+        ("run", INTEGER),
+        ("angle", INTEGER),
+        ("em", wintypes.UINT),
+        ("ascent", INTEGER),
+        ("descent", INTEGER),
+        ("gap", wintypes.UINT),
+        ("cap", wintypes.UINT),
+        ("x", wintypes.UINT),
+        ("box", wintypes.RECT),
+    )
+
+
+# A face without Arabic, of a 1000 unit em, and the face Uniscribe falls back to.
+UNREALIZED_FACE = "Pillow WMF Test"
+UNREALIZED_SCALES = (0.002, 0.0025, 0.003, 0.0035, 0.004, 0.0045, 0.005, 0.0055, 0.006, 0.008, 0.01, 0.02)
+UNREALIZED_RUNS = (
+    (UNREALIZED_FACE, 1, "A", 0),
+    (UNREALIZED_FACE, 1, BEH * 2, 0),
+    (UNREALIZED_FACE, 1, "A" + BEH * 2, 0),
+    (UNREALIZED_FACE, 1, BEH * 2 + "A", 0),
+    # ETO_IGNORELANGUAGE: GDI draws the characters itself, in the face's own glyphs.
+    (UNREALIZED_FACE, 1, "A" + BEH * 2, 0x1000),
+    (FALLBACK, ARABIC_CHARSET, BEH * 2, 0),
+)
+
+
+def outline_metrics(gdi, dc):
+    """The em and font box of the selected outline face; the structure's leading fields are read from the whole."""
+    length = gdi.GetOutlineTextMetricsW(dc, 0, None)
+    buffer = ctypes.create_string_buffer(max(length, ctypes.sizeof(OutlineTextMetric)))
+    if not length or not gdi.GetOutlineTextMetricsW(dc, length, buffer):
+        return None, None
+    metric = OutlineTextMetric.from_buffer(buffer)
+    box = metric.box
+    return metric.em, (box.left, box.top, box.right, box.bottom)
+
+
+def draw_unrealized(gdi):
+    """Runs whose face is realized under a world transform where the face Uniscribe falls back to is not."""
+    for face, charset in ((UNREALIZED_FACE, 1), (FALLBACK, ARABIC_CHARSET)):
+        with reference_surface(SIZE, SIZE) as (_, dc, _):
+            font = gdi.font(face, -24, charset=charset)
+            gdi.SelectObject(dc, font)
+            selected = ctypes.create_unicode_buffer(64)
+            gdi.GetTextFaceW(dc, 64, selected)
+            em, box = outline_metrics(gdi, dc)
+            metrics = gdi.metrics(dc)
+            print(f"face {face!r} charset={charset} selected={selected.value!r} em={em} box={box} metrics={metrics}")
+        gdi.DeleteObject(font)
+    for scale in UNREALIZED_SCALES:
+        # Logical x = 0 lies at device x = 10; the opaque rectangle spans device x 10 to 110, y 20 to 60.
+        world = (ctypes.c_float * 6)(scale, 0.0, 0.0, 1.0, 10.0, 0.0)
+        rectangle = wintypes.RECT(0, 20, round(100 / scale), 60)
+        for face, charset, text, options in UNREALIZED_RUNS:
+            fields = []
+            for update in (False, True):
+                with reference_surface(SIZE, SIZE) as (_, dc, bits):
+                    ctypes.memset(bits, 255, SIZE * SIZE * 4)
+                    gdi.SetGraphicsMode(dc, 2)
+                    check(gdi.SetWorldTransform(dc, ctypes.byref(world)), "SetWorldTransform")
+                    font = gdi.font(face, -24, charset=charset)
+                    gdi.SelectObject(dc, font)
+                    gdi.SetTextAlign(dc, 24 | (1 if update else 0))
+                    gdi.SetBkMode(dc, 1)
+                    gdi.SetBkColor(dc, BACKGROUND)
+                    gdi.MoveToEx(dc, 0, 50, None)
+                    if update:
+                        result = gdi.ExtTextOutW(dc, 0, 0, options, None, text, len(text), None)
+                        point = wintypes.POINT()
+                        gdi.GetCurrentPositionEx(dc, ctypes.byref(point))
+                        fields.append(f"moved={result} position={point.x},{point.y}")
+                        partial, size = (INTEGER * len(text))(), wintypes.SIZE()
+                        measured = gdi.GetTextExtentExPointW(
+                            dc, text, len(text), 0, None, ctypes.byref(partial), ctypes.byref(size)
+                        )
+                        fields.append(f"measured={measured} extent={size.cx},{size.cy} extents={list(partial)}")
+                    else:
+                        opaque = options | 2  # ETO_OPAQUE
+                        result = gdi.ExtTextOutW(dc, 0, 50, opaque, ctypes.byref(rectangle), text, len(text), None)
+                        gdi.GdiFlush()
+                        pixels = surface(bits)
+                        fields.append(f"drawn={result} opaque={pixels.count(1)} ink {ink(pixels)}")
+                gdi.DeleteObject(font)
+            codes = ",".join(f"{ord(character):04X}" for character in text)
+            print(
+                f"unrealized scale={scale} face={face!r} charset={charset} codes={codes} options={options:#x} "
+                + " ".join(fields),
+                flush=True,
+            )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    output = parser.parse_args().output
+    parser.add_argument("--unrealized", action="store_true")
+    arguments = parser.parse_args()
+    output = arguments.output
     output.mkdir(parents=True, exist_ok=True)
     print(f"Module versions: {module_versions(('gdi32full.dll', 'TextShaping.dll'))}", flush=True)
     gdi = Gdi()
+    if arguments.unrealized:
+        with private_fonts(FONTS):
+            draw_unrealized(gdi)
+        return
     with private_fonts(FONTS):
         # The surfaces are too long for the job log.
         with open(output / "cases.txt", "w", encoding="ascii", newline="\n") as log:

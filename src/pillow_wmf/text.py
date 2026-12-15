@@ -300,7 +300,7 @@ class FontCollection:
             return FontRun(strike, *self._strike_links(request, face, strike))
         primary = face.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
         faces = self._linked_faces(request, face)
-        em = Fraction(primary.font.size.y_ppem) / abs(scale[1])
+        em = Fraction(primary.pixels_per_em) / abs(scale[1])
         linked = tuple(
             f.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
             if _shapes(f)
@@ -317,7 +317,7 @@ class FontCollection:
             raw = fallback_faces[0].realize(raw_request, scale, missing_glyph=self.missing_glyph)
             raw_links = tuple(
                 f.at_size(
-                    raw.font.size.y_ppem,
+                    raw.pixels_per_em,
                     width=raw.em_width if request.width else None,
                     quality=request.quality,
                     missing_glyph=self.missing_glyph,
@@ -913,7 +913,7 @@ class FontRun:
 
     def _symbol_glyphs(self, characters, max_pixels):
         """Shape a symbol face's run: separators take no room, and other control codes without a glyph one em."""
-        em = round(self.primary.em_width) or self.primary.font.size.y_ppem
+        em = round(self.primary.em_width) or self.primary.pixels_per_em
 
         def glyph(character):
             code = ord(character) & 0xFF if 0xF000 <= ord(character) < 0xF100 else ord(character)

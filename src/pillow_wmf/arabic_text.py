@@ -283,7 +283,7 @@ class _Strike:
         context, font, request = self.context, self.font.primary, self.request
         sy = abs(Fraction(context.mapping.linear_scale[1]))
         pixels = font.ascent + font.descent
-        height, leading = (rounded(value / sy) for value in (pixels, pixels - font.font.size.y_ppem))
+        height, leading = (rounded(value / sy) for value in (pixels, pixels - font.pixels_per_em))
         window, viewport = context.mapping.window_extent, context.mapping.viewport_extent
         if context._general_text(request) and request.height:
             # A turned or sheared cell's leading leaves the em as requested.

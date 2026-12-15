@@ -490,6 +490,22 @@ def test_a_turned_entry_past_16_16_is_not_realized():
     assert not ink(dc)
 
 
+@pytest.mark.parametrize(
+    "transform,height,width,turn",
+    [
+        ((1.707154, -1484.8663, -0.10571405, 2.61e-08, 1.29, -8.08), -364, 1506, (450, 900)),
+        ((1.0, -1e-06, -0.015391045, -1.3943897e-05, 8.7, 6.26), 10, 8759, (900, 900)),
+    ],
+)
+def test_arabic_runs_whose_fallback_face_is_not_realized_play(transform, height, width, turn):
+    """The fuzz found these: the face is realized, the face standing in for the fallback is not, so nothing is drawn."""
+    dc = advanced(*transform, size=16, fonts=FontCollection([FontFace.from_path(LAYOUT), FontFace.bundled_sans()]))
+    dc.select_object(dc.create_font(FontRequest(height, width, *turn, 400, quality=3, face_name=FACE)))
+    dc.set_background_mode(2)
+    dc.ext_text_out(0, 0, UnicodeText("\u0628\u0628"), 6, (0, 0, 10, 10))
+    assert not ink(dc)
+
+
 def test_sheared_points_convert_y_first_and_overflowing_sums_convert_nothing():
     def mapped(world, points):
         mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)

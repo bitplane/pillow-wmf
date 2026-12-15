@@ -264,6 +264,9 @@ class RasterFont:
     # TrueType; and the pixels per em for it, or 0 for unequal scales.
     scaled_widths: "ScaledWidths | None" = None
     square_em: int = 0
+    # The scaler's whole pixels per em, which FreeType's size does not hold
+    # where the glyphs are drawn from outlines.
+    pixels_per_em: int = 0
     # Monochrome glyphs of an unhinted face are drawn by the TrueType scan
     # rules (and simulated styles by the scaler's emboldening): a transformed
     # font supplies the mask.
@@ -1213,6 +1216,7 @@ class FontFace:
                     advance_fixed=across,
                     scaled_widths=self.scaled_widths if self.hinted and self.outline_table == "glyf" else None,
                     square_em=0 if stretched else whole_em(size, self.units_per_em),
+                    pixels_per_em=whole_em(size, self.units_per_em),
                     escapement=escapement,
                     background_cell=background_cell,
                     alignment_cell=alignment_cell,

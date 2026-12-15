@@ -187,3 +187,28 @@ def test_faces_without_a_positive_average_width_draw_as_native(script, averagele
     assert ImageChops.difference(image, native_image(native["image"], image.size)).getbbox() is None
     if case["font"]["height"] == -1000:
         assert averageless_faces[case["font"]["face"]].average_width == native["metrics"][3]
+
+
+@pytest.mark.parametrize("height", [-100, -300, -600, -1000, -2000])
+def test_a_symbol_link_keeps_the_em_of_a_face_drawn_from_outlines(height):
+    """Windows' advances of runs whose middle character only the link has, up to ems GDI draws from outlines."""
+    base, symbols = (FontFace.from_path(ROOT / "test/fonts" / name) for name in ("encoding.ttf", "symbols.ttf"))
+    fonts = FontCollection([base, symbols], fallbacks={base.family: [symbols.family]})
+    face = base.family.encode().ljust(32, b"\0")
+    for text, advance in (("A", 0.6), ("", 0.5), ("AA", 1.7)):
+        dc = RasterContext(16, 16, trace_calls=False, fonts=fonts)
+        dc.select_object(dc.create_font(Font(height=height, weight=400, quality=3, face_name=face)))
+        dc.set_text_alignment(25)
+        dc.move_to(0, 8)
+        dc.ext_text_out(0, 0, UnicodeText(text))
+        assert dc._state.position == (round(-height * advance), 8)
+
+
+def test_shaping_links_of_a_face_drawn_from_outlines_are_realized():
+    """The second shaping link of the language pack's fallback takes the first's em, though no bitmap is cached."""
+    links = {"Pillow WMF Fallback": ["Pillow WMF Fallback Link", "Pillow WMF Upright"]}
+    names = ("fallback.ttf", "fallback-link.ttf", "upright.ttf")
+    fonts = FontCollection([FontFace.from_path(ROOT / "test/fonts" / name) for name in names], fallbacks=links)
+    dc = RasterContext(16, 16, trace_calls=False, fonts=fonts)
+    dc.select_object(dc.create_font(Font(height=-1000, weight=400, quality=3, face_name=b"Pillow WMF Fallback")))
+    dc.ext_text_out(0, 0, UnicodeText("אב"))
