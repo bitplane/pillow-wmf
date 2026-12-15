@@ -1262,8 +1262,9 @@ pixels are known, and raises `UnsupportedOperation` for the others:
 - The AND mask of an icon leaves pixels out, unless its picture has 32 bits,
   whose alpha counts instead.
 - What the runs of a BMP leave out is black, and what reaches beyond a row is
-  cut off. Literal pixels that the file cuts short are left out, and decoding
-  stops there, as at a step without its offsets.
+  cut off, also literal pixels, whose bytes are skipped as they are: half a
+  byte for each pixel of 4 bits. Literal pixels that the file cuts short are left
+  out, and decoding stops there, as at a step without its offsets.
 - A BMP with a BITMAPCOREHEADER of 12 bytes has three bytes for each colour of
   its palette. Windows does not open one with an OS/2 header of 64 bytes, with
   2 or 64 bits, with PNG or masks with alpha (compression 5 or 6), with runs
@@ -1309,7 +1310,7 @@ pixels are known, and raises `UnsupportedOperation` for the others:
   Windows does not know is a black picture; old JPEG is the JPEG file that it
   points to. A strip that ends early keeps the bytes it has and is zeros
   after them; without compression it is all zeros, and PackBits stops at a run
-  that is cut short. Windows does not open a file with a strip beyond its end,
+  that lacks bytes the image needs. Windows does not open a file with a strip beyond its end,
   another number of strips than its rows need, the predictor of floating
   point numbers for whole ones, or BigTIFF's number before another header.
 - Gamma, chromaticities and profiles have no effect.

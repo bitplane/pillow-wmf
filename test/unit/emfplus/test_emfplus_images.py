@@ -244,9 +244,9 @@ def test_run_length_encoded_bitmaps_have_black_gaps(bits):
         assert rows(damage) == ([red, black, black, black], [black] * 4)
 
 
-@pytest.mark.parametrize("data", ((3, 9, 9, 9), (4, 9, 9, 9, 9), (5, 9, 9, 9, 9, 9, 9)))
-def test_four_bit_pixels_beyond_a_row_take_a_byte_each(data):
-    """As Windows reads them, against the format."""
+@pytest.mark.parametrize("data", ((3, 9, 9), (4, 9, 9), (5, 9, 9, 9, 0)))
+def test_four_bit_pixels_beyond_a_row_take_their_bytes(data):
+    """Half a byte each, padded to a word, as in the row."""
     pixels = bmp_run_pixels(bytes((4, 0, 0, *data, 0, 0, 1, 0x11)), 0, 4, 2, 4, (0xFF000000, 0xFFFF0000))
     assert [at // 4 for at in range(0, len(pixels), 4) if pixels[at + 2]] == [4]
 
