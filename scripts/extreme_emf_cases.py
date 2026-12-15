@@ -367,7 +367,74 @@ def singular_text_cases():
     yield under((1, 0.999, 1, 0.9990001, 4, 4), face_text("A", 0, 0, 12, "Pillow WMF Test", options=0, background=1))
 
 
+def oriented_text(transform, height, width, escapement, orientation, *, opaque=False, underline=0, at=(4, 12)):
+    """An A under a diagonal or shearing transform, its origin and any opaque box placed through the transform.
+
+    The box is the cell's middle, where the transform keeps it a rectangle.
+    """
+    m11, m12, m21, m22 = transform[:4]
+    determinant = m11 * m22 - m12 * m21
+
+    def logical(x, y):
+        x, y = x - transform[4], y - transform[5]
+        return round((m22 * x - m21 * y) / determinant), round((m11 * y - m12 * x) / determinant)
+
+    font = (1, height, width, escapement, orientation, 400, 0, underline, 0, 0, 0, 0, 3, 0)
+    record = words(*BOUNDS) + struct.pack("<Iff", 2, 1.0, 1.0)
+    box = (*logical(3, 3), *logical(13, 13)) if opaque else (0, 0, -1, -1)
+    record += words(*logical(*at), 1, 0x4C, 2 if opaque else 0, *box, 0) + "A".encode("utf-16-le") + bytes(2)
+    return under(
+        transform,
+        [
+            raw(R.EXTCREATEFONTINDIRECTW, struct.pack("<I5i8B", *font) + FACE + bytes(228)),
+            fixed.SelectObject(1),
+            fixed.SetTextAlign(TA_BASELINE),
+            fixed.SetBkMode(1),
+            fixed.SetBkColor(0x00FFFF),
+            raw(R.EXTTEXTOUTW, record),
+        ],
+    )
+
+
+# Scales that a quarter turn moves from one axis of the em to the other. The
+# test face's em is 1000 units and its average width 463.
+FLAT, NARROW = (1.0, 0.0, 0.0, 0.001, 0.0, 0.0), (0.001, 0.0, 0.0, 1.0, 0.0, 0.0)
+# A nearly singular shear that a turn of 45 degrees takes the glyphs' base out
+# of, and one that leaves a little of it.
+CANCELLING, SHEARED = (-10.0, 2.0, -10.0, 1.9999998, 5.8, 1.3), (-10.0, 2.0, -10.0, 1.99, 5.8, 1.3)
+SMALL = (0.008, 0.0, 0.0, 0.008, 0.0, 0.0)
+
+
+def turned_axis_cases():
+    """Glyphs whose matrix, turned by the orientation, loses an axis in the font driver's 16.16, and neighbours.
+
+    Each run is drawn plain, underlined, and in an opaque box.
+    """
+    for style in ({}, {"underline": 1}, {"opaque": True}):
+        # The base, then the side, vanishes; then each is just kept.
+        yield oriented_text(FLAT, -40, 5, 900, 900, **style)
+        yield oriented_text(FLAT, -40, 10, 900, 900, **style)
+        yield oriented_text(NARROW, -12, 10, 900, 900, **style)
+        yield oriented_text(NARROW, -40, 10, 900, 900, **style)
+        # A run along an escapement apart from its glyphs.
+        yield oriented_text(FLAT, -40, 5, 2700, 900, **style)
+        yield oriented_text(FLAT, -40, 10, 2700, 900, **style)
+        # Upright, an axis is lost that the quarter turn keeps.
+        yield oriented_text(FLAT, -12, 20, 900, 900, **style)
+        yield oriented_text(FLAT, -12, 600, 900, 900, **style)
+        yield oriented_text(FLAT, -12, 600, 0, 0, **style)
+        # A turn short of a quarter loses only the glyphs' extent down the
+        # device, and one of 45 degrees only the base of an em too narrow.
+        yield oriented_text(FLAT, -40, 5, 850, 850, **style)
+        yield oriented_text(SMALL, -1000, 1, 450, 450, **style)
+    for underline in (0, 1):
+        for transform in (CANCELLING, SHEARED):
+            yield oriented_text(transform, -12, 2, 450, 450, underline=underline, at=(0, 0))
+            yield oriented_text(transform, -12, 2, 0, 450, underline=underline, at=(0, 0))
+
+
 def cases():
+    yield "emf-extreme-transform-turned-axes", sheet(16, turned_axis_cases())
     yield "emf-extreme-transform-range", sheet(16, range_cases())
     yield "emf-extreme-transform-dashes", sheet(16, dash_cases())
     yield "emf-extreme-transform-singular-text", sheet(16, singular_text_cases())
