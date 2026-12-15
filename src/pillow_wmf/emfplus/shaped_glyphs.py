@@ -48,23 +48,67 @@ JAMO = hangul.FEATURES[1:]
 TAGS |= {HANGUL: "hang", BOPOMOFO: "bopo", HAN: "hani", IDEOGRAPH: "hani", YI: "yi  "} | dict.fromkeys(
     (KANA, HIRAGANA, KATAKANA), "kana"
 )
-# Scripts that GDI+ knows and the shaping library has its universal engine for.
-SINHALA, TIBETAN, MONGOLIAN = 19, 22, 31
-UNIVERSAL = {SINHALA: "sinh", TIBETAN: "tibt", MONGOLIAN: "mong"}
-TAGS |= UNIVERSAL
 POSITIONAL = ("isol", "init", "medi", "fina")
 # Features that reach only the entries that have them.
 SELECTIVE = frozenset((*JAMO, *POSITIONAL))
-# The universal engine's stages of substitution: in each cluster, by the joining of letters, and over the run.
-UNIVERSAL_STAGES = (
+
+
+def _decomposed(characters: str) -> dict[str, str]:
+    result = {}
+    for character in characters:
+        parts = "".join(chr(int(code, 16)) for code in unicodedata.decomposition(character).split())
+        result[character] = "".join(result.get(part, part) for part in parts)
+    return result
+
+
+@dataclass(frozen=True)
+class _Engine:
+    """What an engine of the shaping library for clusters of letters and signs does in a script."""
+
+    tag: str
+    # The stages of substitution: in each cluster, by the joining of letters, and over the run.
+    stages: tuple[tuple[str, ...], ...]
+    # Vowel signs that go before the letter, and others that go there after them.
+    pre_base: str = ""
+    moved: tuple[str, ...] = ()
+    # Vowel signs that come apart, and the signs after which a letter belongs to the cluster before it.
+    split: dict[str, str] = field(default_factory=dict)
+    joiners: str = ""
+    # Vowel signs of which a cluster has one only, and what moves after the letter that follows it.
+    vowels: str = ""
+    kinzi: str = ""
+
+
+_USE_STAGES = (
     ("locl", "ccmp", "nukt", "akhn", "rphf", "pref", "rkrf", "half", "abvf", "blwf", "vatu", "cjct", "pstf"),
     POSITIONAL,
     ("pres", "abvs", "blws", "psts", "haln", "rlig", "rclt", "calt"),
 )
-# Vowel signs that go before their letter, those that the engine splits, and the signs that join letters.
-PRE_BASE = "\u0dd9\u0ddb"
-SPLIT = "\u0dda\u0ddc\u0ddd\u0dde\u0f73\u0f75\u0f81"
-HALANTS = "\u0dca\u0f84"
+_SPLIT_STAGES = (
+    ("locl", "ccmp", "rphf", "pref", "blwf", "abvf", "pstf", "cfar"),
+    ("pres", "abvs", "blws", "psts", "clig", "rlig", "rclt", "calt"),
+)
+# The scripts of GDI+ that the shaping library shapes in clusters: Sinhala, Tibetan and Mongolian with its universal
+# engine, and Khmer and Myanmar with engines of their own.
+SINHALA, MYANMAR, TIBETAN, KHMER, MONGOLIAN = 19, 23, 22, 30, 31
+ENGINES = {
+    SINHALA: _Engine(
+        "sinh", _USE_STAGES, "\u0dd9\u0ddb", split=_decomposed("\u0dda\u0ddc\u0ddd\u0dde"), joiners="\u0dca"
+    ),
+    TIBETAN: _Engine("tibt", _USE_STAGES, split=_decomposed("\u0f73\u0f75\u0f81"), joiners="\u0f84"),
+    MONGOLIAN: _Engine("mong", _USE_STAGES),
+    KHMER: _Engine(
+        "khmr",
+        _SPLIT_STAGES,
+        "\u17c1\u17c2\u17c3",
+        ("\u17d2\u179a",),
+        {vowel: "\u17c1" + vowel for vowel in "\u17be\u17bf\u17c0\u17c4\u17c5"},
+        "\u17d2",
+        "\u17b6\u17b7\u17b8\u17b9\u17ba\u17bb\u17bc\u17bd\u17be\u17bf\u17c0\u17c1\u17c2\u17c3\u17c4\u17c5",
+    ),
+    MYANMAR: _Engine("mym2", _SPLIT_STAGES, "\u1031\u1084", ("\u103c",), joiners="\u1039", kinzi="\u1004\u103a\u1039"),
+}
+TAGS |= {script: engine.tag for script, engine in ENGINES.items()}
 EVERY = frozenset(("any",))
 FORMATTING = "\u200c\u200d\u200e\u200f"
 # What has no width in any engine but that of Hebrew.
@@ -102,7 +146,7 @@ class _UprightHangulPositions(Positions):
 
 
 class _UniversalSubstitutions(Substitutions):
-    FEATURES = frozenset(chain(*UNIVERSAL_STAGES))
+    FEATURES = frozenset(chain(*_USE_STAGES, *_SPLIT_STAGES))
 
 
 class _UniversalPositions(Positions):
@@ -182,7 +226,7 @@ class ScriptShaper:
         if script in (ARABIC, SYRIAC):
             tag = "arab" if script == ARABIC else "syrc"
             scripts, layouts = (tag, "DFLT"), (_ArabicSubstitutions, ArabicPositioner)
-        if script in UNIVERSAL:
+        if script in ENGINES:
             layouts = _UniversalSubstitutions, _UniversalPositions
         if face.layout_scripts.isdisjoint(scripts):
             return None
@@ -293,8 +337,8 @@ class Shaping:
             return _hebrew(text, cmap, shaper, known, backward=backward)
         if script == HANGUL:
             return _hangul(text, cmap, shaper, known, backward=backward, upright=upright)
-        if script in UNIVERSAL and not upright:
-            return _universal(text, cmap, shaper, known, backward=backward)
+        if script in ENGINES and not upright:
+            return _clustered(text, ENGINES[script], cmap, shaper, known, backward=backward)
         run = _generic(text, cmap, shaper, known, backward=backward)
         if upright and run.shaper is not None:
             raise UnsupportedOperation("positions of upright characters are not yet supported")
@@ -335,15 +379,17 @@ def _hangul(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backw
     return _without_circles(run, shown, text)
 
 
-def _universal(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool) -> ShapedRun:
-    """The universal engine: clusters of a letter and what belongs to it, vowel signs split and moved before the
-    letter, a dotted circle where the letter is missing, forms of joined letters, and features in stages."""
-    starts = _universal_clusters(text)
+def _clustered(
+    text: str, engine: _Engine, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool
+) -> ShapedRun:
+    """Clusters of a letter and what belongs to it, vowel signs split and moved before the letter, a dotted circle
+    where the letter is missing, forms of joined letters, and features in stages."""
+    starts = _clusters(text, engine)
     forms, shown, owners = joining_forms(text), [], []
     for start, end in pairwise([*starts, len(text)]):
         items = [(CIRCLE, start)] if _belongs(text[start]) else []
-        items += [(part, at) for at in range(start, end) for part in _split(text[at])]
-        items.sort(key=lambda item: item[0] not in PRE_BASE)
+        items += [(part, at) for at in range(start, end) for part in engine.split.get(text[at], text[at])]
+        items = _reordered(items, engine)
         shown += [character for character, _ in items]
         owners += [at for _, at in items]
     buffer = []
@@ -351,12 +397,11 @@ def _universal(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, ba
         form = forms[owner] if shown[at] == text[owner] else None
         buffer.append(Entry(glyph, at, EVERY | {form} if form else EVERY, known.kind(glyph), (at,)))
     if shaper is not None and shaper.substitutions:
-        for stage in UNIVERSAL_STAGES:
+        for stage in engine.stages:
             shaper.substitute(buffer, stage)
     blanks = [at for at, entry in enumerate(buffer) if shown[entry.cluster] in NARROW]
     # Entries count the characters that are shown, and a cluster begins with its first glyph, wherever they went.
-    attached = [False] * len(shown)
-    run = _finished(buffer, attached, blanks, cmap, shaper, known.kind, backward=backward)
+    run = _finished(buffer, [False] * len(shown), blanks, cmap, shaper, known.kind, backward=backward)
     number = [bisect_right(starts, at) - 1 for at in range(len(text))]
     first: dict[int, int] = {}
     for at, entry in enumerate(buffer):
@@ -366,29 +411,48 @@ def _universal(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, ba
     return run
 
 
+def _reordered(items: list[tuple[str, int]], engine: _Engine) -> list[tuple[str, int]]:
+    """Kinzi after the letter, then pre-base vowel signs and what else goes before the letter at the begin."""
+    shown = "".join(character for character, _ in items)
+    count = len(engine.kinzi)
+    if engine.kinzi and shown.startswith(engine.kinzi) and len(items) > count:
+        items = [items[count], *items[:count], *items[count + 1 :]]
+        shown = "".join(character for character, _ in items)
+    rank = [2] * len(items)
+    for sequence in engine.moved:
+        at = shown.find(sequence)
+        if at > 0:
+            rank[at : at + len(sequence)] = [1] * len(sequence)
+    for at, character in enumerate(shown):
+        if character in engine.pre_base:
+            rank[at] = 0
+    return [item for _, _, item in sorted(zip(rank, range(len(items)), items, strict=True))]
+
+
 def _belongs(character: str) -> bool:
     """Whether a character belongs to the letter before it."""
     return unicodedata.category(character)[0] == "M" or character in "\u200c\u200d"
 
 
-def _universal_clusters(text: str) -> list[int]:
-    """Where clusters begin. Marks need a letter, and a letter after a halant joins the one before it."""
-    starts, base = [], False
+def _clusters(text: str, engine: _Engine) -> list[int]:
+    """Where clusters begin. Marks need a letter, a letter after a joining sign belongs to the one before it, and a
+    second vowel sign begins a cluster of its own where the engine allows only one."""
+    starts, base, vowel = [], False, False
     for at, character in enumerate(text):
-        joined = base and (_belongs(character) or text[at - 1] in HALANTS and unicodedata.category(character) == "Lo")
-        if not joined:
+        joined = base and (
+            _belongs(character)
+            and not (vowel and character in engine.vowels)
+            or text[at - 1] in engine.joiners
+            and unicodedata.category(character) == "Lo"
+        )
+        if joined:
+            vowel = vowel or character in engine.vowels
+        else:
             starts.append(at)
             # A cluster without its letter has a dotted circle for one.
             base = unicodedata.category(character)[0] in "LNM" or character in "\u00a0\u200c\u200d" + CIRCLE
+            vowel = character in engine.vowels
     return starts
-
-
-def _split(character: str) -> list[str]:
-    """The parts of a vowel sign that the engine splits."""
-    if character not in SPLIT:
-        return [character]
-    parts = [chr(int(code, 16)) for code in unicodedata.decomposition(character).split()]
-    return [piece for part in parts for piece in _split(part)]
 
 
 def _hebrew(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool) -> ShapedRun:

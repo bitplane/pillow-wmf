@@ -111,7 +111,8 @@ These are omissions, each with its reason:
 A string is left out as a whole if it has any of these:
 
 - characters that need an engine of their own for their script: those of India and
-  South-East Asia but Sinhala, Thaana and others, and characters beyond U+FFFF;
+  South-East Asia but Sinhala, Khmer and Myanmar, Thaana and others, and characters
+  beyond U+FFFF;
 - Syriac letters in fonts without OpenType features for them;
 - marks and positions of Arabic letters that go from left to right (U+0750 to
   U+077F);
@@ -1636,21 +1637,25 @@ way:
 
 Their measures are in `glyphs.upright_cell` and `CompatibleMeasures.cell`.
 
-#### The universal engine
+#### Clusters of letters and signs
 
-GDI+ knows Sinhala, Tibetan and Mongolian as scripts of their own, and the shaping
-library shapes them with its universal engine (`shaped_glyphs._universal`):
+GDI+ knows Sinhala, Tibetan, Mongolian, Khmer and Myanmar as scripts of their own. The
+shaping library shapes the first three with its universal engine, and Khmer and
+Myanmar with engines of their own that work alike (`shaped_glyphs._clustered`, with
+an `_Engine` for each script):
 
 | Step | Rule |
 | --- | --- |
-| Clusters | A letter or digit with the marks and signs after it, and a letter after a halant (U+0DCA, U+0F84). Marks after anything else stand on a dotted circle, U+25CC |
-| Split vowel signs | The Sinhala and Tibetan vowel signs that Unicode decomposes become their parts |
-| Order | Pre-base vowel signs (U+0DD9, U+0DDB) move to the begin of their cluster, before a dotted circle too |
-| GSUB | In stages: `locl`, `ccmp`, `nukt`, `akhn`, `rphf`, `pref`, `rkrf`, `half`, `abvf`, `blwf`, `vatu`, `cjct` and `pstf`; then `isol`, `init`, `medi` and `fina` by the joining of letters; then `pres`, `abvs`, `blws`, `psts`, `haln`, `rlig`, `rclt` and `calt` |
+| Clusters | A letter or digit with the marks and signs after it, and a letter after a halant, coeng or virama. Marks after anything else stand on a dotted circle, U+25CC. In Khmer a second vowel sign begins a cluster of its own |
+| Split vowel signs | Those of Sinhala and Tibetan that Unicode decomposes become their parts. Khmer's of two parts become U+17C1 and themselves |
+| Order | Pre-base vowel signs (U+0DD9, U+0DDB, U+17C1 to U+17C3, U+1031, U+1084) move to the begin of their cluster, before a dotted circle too. Then coeng with ro, and Myanmar's medial ra. Kinzi moves after the letter that follows it |
+| GSUB of the universal engine | In stages: `locl`, `ccmp`, `nukt`, `akhn`, `rphf`, `pref`, `rkrf`, `half`, `abvf`, `blwf`, `vatu`, `cjct` and `pstf`; then `isol`, `init`, `medi` and `fina` by the joining of letters; then `pres`, `abvs`, `blws`, `psts`, `haln`, `rlig`, `rclt` and `calt` |
+| GSUB of Khmer and Myanmar | `locl`, `ccmp`, `rphf`, `pref`, `blwf`, `abvf`, `pstf` and `cfar`; then `pres`, `abvs`, `blws`, `psts`, `clig`, `rlig`, `rclt` and `calt` |
 | GPOS | `kern`, `mark`, `mkmk`, `dist`, `abvm` and `blwm` |
 
-The tables come from the script's tag (`sinh`, `tibt`, `mong`), or else `latn` or
-`DFLT`. The scripts that are newer than GDI+, such as Balinese, are Latin to it.
+The tables come from the script's tag (`sinh`, `tibt`, `mong`, `khmr`, `mym2`), or
+else `latn` or `DFLT`. The scripts that are newer than GDI+, such as Balinese, are
+Latin to it.
 
 #### Hangul
 

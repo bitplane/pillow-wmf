@@ -746,3 +746,18 @@ def test_universal_engine():
     assert [names[glyph] for glyph in run.glyphs][:2] == ["kombuva", "circle"]
     run = shaped("ᠠᠡᠠ", 31)
     assert [names[glyph] for glyph in run.glyphs] == ["mona.init", "mone.medi", "mona.fina"]
+
+
+def test_khmer_and_myanmar():
+    """Vowel signs and medials move before the letter, kinzi after it, and a second Khmer vowel sign stands on a
+    dotted circle."""
+    face = FontFace.from_path(FONTS / "khmer-myanmar.ttf")
+    with TTFont(FONTS / "khmer-myanmar.ttf") as font:
+        names = font.getGlyphOrder()
+    cmap = lambda text: [face.cmap.get(ord(character), 0) for character in text]  # noqa: E731
+    shaped = lambda text, script: [names[glyph] for glyph in Shaping().shape(face, text, script, cmap).glyphs]  # noqa: E731
+    assert shaped("ក្រា", 30) == ["kro.pre", "kka", "kaa"]
+    assert shaped("កោ", 30) == ["ke_kka", "koo"]
+    assert shaped("កិុ", 30) == ["kka", "ki", "circle", "ku"]
+    assert shaped("ကြ", 23) == ["medra_mka"]
+    assert shaped("င်္ကိ", 23) == ["mka", "kinzi", "mi"]
