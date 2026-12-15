@@ -68,6 +68,46 @@ def test_unspaced_fallbacks_without_their_face_take_a_bundled_one():
     assert fonts.substitutions == [FontSubstitution(FALLBACK_FACE, "Liberation Sans", "bundled font")]
 
 
+def refusing(monkeypatch, family):
+    """GDI realizes no font in ``family``, and every other font it would."""
+    realizes = RasterContext._font_realizes
+    monkeypatch.setattr(
+        RasterContext,
+        "_font_realizes",
+        lambda self, request, face: getattr(face, "family", None) != family and realizes(self, request, face),
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "world", "escapement"),
+    [
+        (BEH * 2, None, 0),  # Its glyphs drawn.
+        (BEH * 2, (0.8, 0.6, -0.6, 0.8, 30.0, -30.0), 0),  # Its widths measured by drawing.
+        (BEH * 2, None, 300),  # Its cell measured by drawing.
+        ("A1" + BEH, None, 0),  # A western item it draws as characters.
+    ],
+)
+def test_a_run_whose_fallback_face_is_not_realized_draws_nothing(monkeypatch, text, world, escapement):
+    """A font that cannot be realized fails the whole run, as one turned out of an axis does: not even its box is drawn.
+
+    Windows realizes Microsoft Sans Serif wherever the controlled faces are
+    realized, so only a face standing in for it can be refused alone.
+    """
+
+    def drawn():
+        dc = context(face="Pillow WMF Test", fonts=FALLING_BACK, escapement=escapement)
+        if world:
+            dc.set_graphics_mode(2)
+            dc.set_world_transform(*world)
+        dc.set_background_color(0x00FFFF)
+        dc.ext_text_out(40, 70, UnicodeText(text), options=2, rectangle=(10, 10, 400, 90))
+        return dc.image.convert("L").getextrema() != (255, 255)
+
+    assert drawn()
+    refusing(monkeypatch, MARKS_FACE)
+    assert not drawn()
+
+
 @pytest.mark.parametrize(
     ("face", "text"),
     [
