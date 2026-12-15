@@ -793,7 +793,7 @@ def upright_vert_marks(sheet):
         sheet.string(text, (2 + 20 * column, 2, 16, 60), 12, family=UPRIGHT_VERT, flags=flags)
 
 
-def _vert_columns(sheet, families):
+def _vert_columns(sheet, families, spacing=20):
     """In each font, down its column: the long vowel mark between kana, the same with dakuten without an anchor after
     it, the mark alone, and the mark alone in ``DrawDriverString``. Its form low in the em is that of ``vrt2``, the one
     high in it that of ``vert``, the one across the column its own.
@@ -801,7 +801,7 @@ def _vert_columns(sheet, families):
     flags = VERTICAL | Flag.NO_FONT_FALLBACK
     sheet.hint(FITTED)
     for column, family in enumerate(families):
-        x = 2 + 20 * column
+        x = 2 + spacing * column
         sheet.string("\u3042\u30fc\u3042", (x, 2, 16, 34), 9, family=family, flags=flags)
         sheet.string("\u3042\u30fc\u3099\u3042", (x, 41, 16, 34), 9, family=family, flags=flags)
         sheet.string("\u30fc", (x, 80, 16, 14), 9, family=family, flags=flags)
@@ -828,6 +828,22 @@ def upright_vert_features(sheet):
         "upright-vert-dflt.ttf",
     )
     _vert_columns(sheet, [VERT_FONTS[name][0] for name in names])
+
+
+def upright_vert_lookups(sheet):
+    """When GDI+ applies ``vert`` in fonts with GDEF, by where its lookups lie: first, before ``vrt2``, after it, after
+    ``ccmp``, before it, after a lookup that no feature has, with a GDEF table that has only the mark's class, and in two
+    lookups, the long vowel mark in the second."""
+    names = (
+        "upright-vert-first.ttf",
+        "upright-vrt2-first.ttf",
+        "upright-vert-ccmp-first.ttf",
+        "upright-vert-ccmp-last.ttf",
+        "upright-vert-unused.ttf",
+        "upright-vert-mark-class.ttf",
+        "upright-vert-split.ttf",
+    )
+    _vert_columns(sheet, [VERT_FONTS[name][0] for name in names], 18)
 
 
 def upright_marks(sheet):
@@ -1889,6 +1905,7 @@ SHEETS = {
     "upright-vert-marks": upright_vert_marks,
     "upright-vert-tables": upright_vert_tables,
     "upright-vert-features": upright_vert_features,
+    "upright-vert-lookups": upright_vert_lookups,
     "arabic": arabic,
     "formatting": formatting,
     "marks": marks,

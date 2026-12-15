@@ -458,8 +458,17 @@ table GDEF {{
 }} GDEF;
 """
 VERT = f"feature vert {{ {VERT_SUBSTITUTIONS} }} vert;\n"
-# The lookup of ``vrt2`` comes first, so that its form shows wherever it is applied.
+# Where the lookup of ``vrt2`` comes first, its form shows wherever it is applied.
 VRT2 = f"feature vrt2 {{ {VRT2_SUBSTITUTIONS} }} vrt2;\n"
+# A ccmp that the text does not need, a lookup that no feature has, a GDEF table with only the class of the mark, and
+# vert in two lookups, the long vowel mark in the second.
+VERT_CCMP = "feature ccmp { sub syllable by ideograph; } ccmp;\n"
+VERT_UNUSED = "lookup unused { sub syllable by ideograph; } unused;\n"
+VERT_MARK_CLASS = "table GDEF { GlyphClassDef , , [dakuten], ; } GDEF;\n"
+VERT_SPLIT = (
+    "feature vert { lookup brackets { sub comma by comma.vert; sub bracket by bracket.vert; } brackets;\n"
+    "lookup longs { sub long by long.vert; } longs; } vert;\n"
+)
 # Each file's family, features and the tables left out of it.
 VERT_FONTS = {
     "upright-vert-gsub.ttf": ("Pillow WMF Vert GSUB", VERT, ()),
@@ -480,6 +489,15 @@ VERT_FONTS = {
         f"feature vert {{ script DFLT; {VERT_SUBSTITUTIONS} }} vert;\n",
         (),
     ),
+    # With GDEF, where vert's lookups lie in the list: first, before or after vrt2 and ccmp, after one that no feature
+    # has, and split in two. One GDEF table has only the class of the mark.
+    "upright-vert-first.ttf": ("Pillow WMF Vert First", VERT + VRT2 + VERT_CLASSES, ()),
+    "upright-vrt2-first.ttf": ("Pillow WMF Vrt2 First", VRT2 + VERT + VERT_CLASSES, ()),
+    "upright-vert-ccmp-first.ttf": ("Pillow WMF Vert Ccmp First", VERT_CCMP + VERT + VERT_CLASSES, ()),
+    "upright-vert-ccmp-last.ttf": ("Pillow WMF Vert Ccmp Last", VERT + VERT_CCMP + VERT_CLASSES, ()),
+    "upright-vert-unused.ttf": ("Pillow WMF Vert Unused", VERT_UNUSED + VERT + VERT_CLASSES, ()),
+    "upright-vert-mark-class.ttf": ("Pillow WMF Vert Mark Class", VERT + VERT_MARK_CLASS, ()),
+    "upright-vert-split.ttf": ("Pillow WMF Vert Split", VERT_SPLIT + VERT_CLASSES, ()),
 }
 # Katakana that GPOS moves across the column, widens across it and joins cursively, and one that takes a mark,
 # which is Katakana too, far to its right and below it.
