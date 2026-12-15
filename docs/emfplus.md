@@ -1953,6 +1953,7 @@ The scripts that make them have one subject each:
 | [`emfplus_image_fixtures.py`](../scripts/emfplus_image_fixtures.py) | Images |
 | [`emfplus_effect_fixtures.py`](../scripts/emfplus_effect_fixtures.py) | Image effects |
 | [`emfplus_turned_fixtures.py`](../scripts/emfplus_turned_fixtures.py) | Turned and mirrored metafiles |
+| [`emfplus_degenerate_fixtures.py`](../scripts/emfplus_degenerate_fixtures.py) | Degenerate geometry: shapes, pens, brushes and images where sizes, turns or transforms vanish |
 | [`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py) | Text in the controlled font, unsmoothed or clipped to the insides of strokes |
 | [`emfplus_string_fixtures.py`](../scripts/emfplus_string_fixtures.py) | The same for strings that GDI+ lays out |
 
