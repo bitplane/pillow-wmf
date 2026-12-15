@@ -183,7 +183,7 @@ def averageless_link():
 def test_a_link_without_an_average_width_draws_no_glyph(script, averageless_link, name):
     """GDI draws none of its glyphs: a B only it has comes from a system face, for which glyph 0 of the base
     stands in, reported. Everything else is native."""
-    case, native = script.averageless_link_cases()[name], NATIVE["linked"][name]
+    case, native = script.averageless_link_cases("no-average.ttf")[name], NATIVE["linked"][name]
     assert native["face"] == case["font"]["face"] and native["returned"] == [1]
     assert NATIVE["links"]["Pillow WMF Astral > no-average.ttf"] == [[1, 0]]
     with substitutions_drawn() as substitutions:

@@ -306,9 +306,12 @@ def cases():
     return result
 
 
-# An outline face linked to one without an average width (broken/no-average.ttf),
-# which draws no text of its own. Its B only the link has.
-AVERAGELESS_LINK = ("Pillow WMF Astral", "no-average.ttf", None)
+# An outline face linked to one without an average width (broken/zero-average.ttf),
+# whose B only the link has.
+AVERAGELESS_LINK = ("Pillow WMF Astral", "zero-average.ttf", None)
+# A face with a negative average width (broken/below-average.ttf), drawn as
+# the selected font.
+AVERAGELESS_FACE = ("Pillow WMF Below Average", "below-average.ttf")
 # Faces GDI is asked to link, as (base face, linked font file, its face or
 # None): raster and vector faces with an outline one behind them, outline
 # faces with a raster and a vector one, and the face above.
@@ -345,8 +348,9 @@ def link_modules():
 
 
 def link_cases():
-    """Runs in each base face of ``LINKS``, whose missing characters the links may draw."""
-    result = averageless_link_cases()
+    """Runs in each base face of ``LINKS``, whose missing characters the links may draw, and in
+    ``AVERAGELESS_FACE``."""
+    result = averageless_link_cases() | averageless_face_cases()
     for base, linked, _ in LINKS:
         if (base, linked, _) == AVERAGELESS_LINK:
             continue
@@ -370,9 +374,10 @@ def link_cases():
     return result
 
 
-def averageless_link_cases():
+def averageless_link_cases(linked=AVERAGELESS_LINK[1]):
     """Whole-pixel runs in the base of ``AVERAGELESS_LINK``, glyphs 24 pixels apart: ABA, whose B only the link
-    has, at an em, in a cell and at a width; and in GM_ADVANCED at an em and at a width, with and without the B."""
+    has, at an em, in a cell and at a width; and in GM_ADVANCED at an em and at a width, with and without the B.
+    Their names hold the linked file's."""
     base = AVERAGELESS_LINK[0]
     em, wide, advanced = {"height": -24}, {"height": -24, "width": 20}, {"world": [1, 0, 0, 1]}
     cases = {
@@ -384,13 +389,29 @@ def averageless_link_cases():
         "advanced-base-width": (wide, advanced, "AAA"),
     }
     return {
-        f"link-astral-no-average-{name}": {
+        f"link-astral-{linked.removesuffix('.ttf')}-{name}": {
             "font": {"face": base, "quality": 3, **font},
             "lines": [text],
             "advances": [24, 24, 24],
             **state,
         }
         for name, (font, state, text) in cases.items()
+    }
+
+
+def averageless_face_cases():
+    """Whole-pixel runs of AB in ``AVERAGELESS_FACE``, at its natural advances: at an em, in a cell and at a
+    width, and in GM_ADVANCED at a width. The metrics show the average width GDI takes."""
+    em, wide = {"height": -24}, {"height": -24, "width": 20}
+    cases = {"character": (em, {}), "cell": ({"height": 24}, {}), "width": (wide, {})}
+    cases["advanced-width"] = (wide, {"world": [1, 0, 0, 1]})
+    return {
+        f"face-{AVERAGELESS_FACE[1].removesuffix('.ttf')}-{name}": {
+            "font": {"face": AVERAGELESS_FACE[0], "quality": 3, **font},
+            "lines": ["AB"],
+            **state,
+        }
+        for name, (font, state) in cases.items()
     }
 
 

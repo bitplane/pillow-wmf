@@ -233,6 +233,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "LiberationSans-Regular.ttf",
         ]
         assert [path.name for path in refused] == [
+            "below-average.ttf",
             "damaged-glyph.ttf",
             "fpgm-fault.ttf",
             "hhea-cell.ttf",
@@ -246,6 +247,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "strikes-drawn.ttf",
             "strikes-unlent.ttf",
             "strikes.ttf",
+            "zero-average.ttf",
             "zero-em.ttf",
         ]
         calls.append((source, width, height))

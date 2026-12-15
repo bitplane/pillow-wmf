@@ -117,6 +117,8 @@ BROKEN = {
     "hhea-cell.ttf": ("Pillow WMF Hhea Cell", (("OS/2", "usWinAscent", 0), ("OS/2", "usWinDescent", 0))),
     "no-average.ttf": ("Pillow WMF No Average", (("OS/2", "xAvgCharWidth", 0),)),
     "negative-average.ttf": ("Pillow WMF Negative Average", (("OS/2", "xAvgCharWidth", -500),)),
+    "zero-average.ttf": ("Pillow WMF Zero Average", (("OS/2", "xAvgCharWidth", 0),)),
+    "below-average.ttf": ("Pillow WMF Below Average", (("OS/2", "xAvgCharWidth", -500),)),
     "intact.ttf": ("Pillow WMF Intact", ()),
     "damaged-glyph.ttf": ("Pillow WMF Damaged Glyph", (damaged,)),
     "strikes.ttf": ("Pillow WMF Strikes", (strikes(),)),
@@ -129,6 +131,8 @@ BROKEN = {
 # The faces whose head, hhea and maxp tables measure their glyphs. The others leave those bounds 0, which Windows
 # draws no text for.
 MEASURED = (
+    "zero-average.ttf",
+    "below-average.ttf",
     "intact.ttf",
     "damaged-glyph.ttf",
     "strikes.ttf",
@@ -273,6 +277,8 @@ def damaged_sheet(d, family):
 SHEETS = {
     "no-average.ttf": sheet,
     "negative-average.ttf": sheet,
+    "zero-average.ttf": sheet,
+    "below-average.ttf": sheet,
     "intact.ttf": sheet,
     "damaged-glyph.ttf": damaged_sheet,
     "strikes.ttf": strike_sheet,
