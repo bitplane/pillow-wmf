@@ -273,7 +273,6 @@ def gif_files():
     codes[6] |= 0xF0
     yield gif([first, frame(PART, (), data=bytes(codes))])  # A second frame of codes not yet in the table.
     yield gif([b"\x21\x99\x03abc\0" + first])  # An extension of unknown type.
-    yield gif([first, frame((200, 100, 6, 4), pattern(PART, 7))])  # A frame beyond the canvas.
     animated = (0, 10, None)
     yield gif([frame(WHOLE, pattern(WHOLE), control=animated), frame(PART, (), data=bytes(codes), control=animated)])
 
@@ -288,10 +287,98 @@ def bmp_files():
     yield good[:28] + struct.pack("<H", 255) + good[30:]
 
 
-def interlaced_memory():
-    """The same interlaced PNG, cut before its last pass, three times, to see whether memory shows."""
-    data = png(2, 8, interlaced=True, cut=200)
-    return [data, png(2, 8), data, data]
+# Bands of damaged PNG files, and details of the rules above.
+BAND_SIZE = 22, 24
+
+
+def levels(kind, depth, x, y):
+    """Samples of a pixel that are nowhere zero, and opaque."""
+    top = (1 << min(depth, 8)) - 1
+    grey = 1 + (x * 13 + y * 7) % top
+    values = {
+        0: [grey],
+        2: [40 + x * 9, 60 + y * 8, 200 - (x + y) * 3],
+        3: [1 + (x + y) % top],
+        4: [grey, 255],
+        6: [40 + x * 9, 60 + y * 8, 200 - (x + y) * 3, 255],
+    }[kind]
+    return [value * 257 for value in values] if depth == 16 else values
+
+
+def band_rows(kind, depth, width, height):
+    lines = []
+    for y in range(height):
+        number, count = 0, 0
+        for x in range(width):
+            for value in levels(kind, depth, x, y):
+                number, count = number << depth | value, count + depth
+        lines.append(b"\0" + (number << -count % 8).to_bytes(-(-count // 8)))
+    return b"".join(lines)
+
+
+def band_png(kind, depth, width, stream=None, *, height=BAND_SIZE[1]):
+    """A file whose zlib stream is ``stream`` of its rows, or else the rows with a wrong Adler-32."""
+    lines = band_rows(kind, depth, width, height)
+    header = struct.pack(">IIBBBBB", width, height, depth, kind, 0, 0, 0)
+    chunks = chunk(b"IHDR", header)
+    if kind == 3:
+        chunks += chunk(b"PLTE", b"".join(bytes((50 + i * 3 % 200, 100, 255 - i)) for i in range(1 << depth)))
+    data = stream(lines) if stream else stored(lines)[:-4] + bytes(4)
+    return b"\x89PNG\r\n\x1a\n" + chunks + chunk(b"IDAT", data) + chunk(b"IEND", b"")
+
+
+def band_files():
+    """Wrong checksums after all rows, and damage after 16 rows and in the 18th, which show whole bands kept."""
+    for kind, depth, width in (
+        (2, 8, 11),
+        (2, 8, 20),
+        (2, 8, 6),
+        (6, 8, 11),
+        (6, 8, 5),
+        (0, 8, 20),
+        (0, 8, 13),
+        (3, 8, 20),
+        (3, 4, 20),
+        (3, 1, 22),
+        (4, 8, 11),
+        (4, 8, 20),
+        (2, 16, 11),
+        (6, 16, 8),
+        (0, 16, 11),
+        (0, 4, 20),
+    ):
+        yield band_png(kind, depth, width)
+    size = 1 + 3 * 11
+    yield band_png(2, 8, 11, lambda lines: fixed_huffman(lines, far=(16 * size, 30)))
+    yield band_png(2, 8, 11, lambda lines: two_blocks(lines, 16 * size, b"\x07"))
+    yield band_png(2, 8, 11, lambda lines: fixed_huffman(lines, far=(17 * size + 10, 30)))
+
+
+def rule_files():
+    filtered = png(2, 8, filtered=True)  # Rows that declare each filter in turn.
+    yield with_filter(filtered, 3)
+    yield with_filter(filtered, 1, 255)
+    plain = rows(3, 8)
+    middle = 4 * 33 + 10  # In the fifth row.
+    yield tiff([page(3, 8, RGB, compression=8, strips=[two_blocks(plain, middle, b"\x07")])])
+    yield tiff([page(3, 8, RGB, compression=8, strips=[fixed_huffman(plain, far=(middle, 30))])])
+    yield tiff([page(3, 8, RGB, compression=5, strips=[lzw_tiff(plain, wrong_at=middle)])])
+    yield tiff([page(3, 8, RGB, compression=5, strips=[lzw_tiff(plain)[:155]])])
+    first, second = frame(WHOLE, pattern(WHOLE)), frame(PART, pattern(PART, 7))
+    at = second.index(b"\x2c") + 10
+    third = frame((6, 4, 5, 4), pattern((6, 4, 5, 4), 40))
+    yield gif([first, second[:at] + b"\xff" + second[at + 1 :], third])  # A frame of 255 bits between two.
+    codes = bytearray(lzw(pattern(WHOLE)))
+    codes[6] |= 0xF0  # A code beyond the table in the first frame.
+    yield gif([frame(WHOLE, (), data=bytes(codes))])
+    good = bmp(24)
+    yield good[:14] + struct.pack("<I", 52) + good[18:]
+    yield good[:14] + struct.pack("<I", 16) + good[18:]
+    yield bmp(24, compression=4, pixels=LOSSY_FILES["jpeg-444"])
+    yield png(2, 8, interlaced=True)
+    cut = png(2, 8, interlaced=True, cut=200)  # Before its last pass, after a whole one of the same size.
+    yield cut
+    yield cut
 
 
 def cases():
@@ -299,4 +386,5 @@ def cases():
     yield "emfplus-images-png-damaged", sheet_of(png_files())
     yield "emfplus-images-jpeg-damaged", sheet_of(jpeg_files(), size=JPEG_SIZE, scale=1, columns=4)
     yield "emfplus-images-damaged-others", sheet_of([*tiff_files(), *gif_files(), *bmp_files()])
-    yield "emfplus-images-damaged-memory", sheet_of(interlaced_memory())
+    yield "emfplus-images-png-damaged-bands", sheet_of(band_files(), size=BAND_SIZE, scale=1, columns=5)
+    yield "emfplus-images-damaged-rules", sheet_of(rule_files())
