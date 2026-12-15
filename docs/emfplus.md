@@ -1317,6 +1317,11 @@ of unsmoothed text in a font without instructions. Those of a font with
 instructions come from FreeType, and smoothed edges only have to look right:
 neither is compared pixel by pixel.
 
+Not exact: the smoothed edges of synthetic italic, and of turned glyphs in
+ClearType, differ from GDI+'s by a fringe pixel along slanted edges. Their
+places and advances match. The reference sheets leave such cells out, and
+check the same text upright instead.
+
 ### Fonts
 
 Fonts come from the `fonts` of `Graphics`, as for GDI text, and a

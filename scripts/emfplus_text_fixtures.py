@@ -20,11 +20,12 @@ from pillow_wmf.emfplus.constants import (
     HatchStyle,
     PixelFormat,
     RegionNodeType,
+    StringFormatFlag,
     TextRenderingHint,
     UnitType,
     WrapMode,
 )
-from pillow_wmf.emfplus.drawing import DrawDriverString, FillRects
+from pillow_wmf.emfplus.drawing import DrawDriverString, DrawImage, DrawString, FillRects
 from pillow_wmf.emfplus.fixed import (
     Restore,
     Save,
@@ -35,10 +36,12 @@ from pillow_wmf.emfplus.fixed import (
     SetRenderingOrigin,
     SetTextContrast,
     SetTextRenderingHint,
+    SetWorldTransform,
 )
 from pillow_wmf.emfplus.images import Bitmap
-from pillow_wmf.emfplus.objects import Font
+from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.regions import Region, RegionNode
+from pillow_wmf.emfplus.system import SetTSGraphics
 
 BLACK, RED, HALF_BLUE, HALF_RED = 0xFF000000, 0xFFFF0000, 0x800000FF, 0x80FF0000
 CHARACTERS, VERTICAL, ADVANCE = (
@@ -294,6 +297,102 @@ def refused(sheet):
     sheet.text("AB", (4, 100), 14.0)
 
 
+STATE, SYMBOLS = "Pillow WMF State", "Pillow WMF Symbols"
+SYSTEM, SMOOTH_FITTED = TextRenderingHint.SYSTEM_DEFAULT, TextRenderingHint.ANTIALIAS_GRID_FIT
+
+
+def string(sheet, text, rect, size, flags, *, style=0):
+    """``DrawString`` in a format of its own, with each glyph at a fixed place on one line."""
+    index = sheet.define(50 + flags % 7, StringFormat(flags=flags))
+    sheet.add(DrawString(BLACK, index, rect, text, font=sheet.font(size, style=style), color_brush=True))
+
+
+def hints(sheet):
+    """The system's own hint and grid-fitted smoothing, ClearType on an opaque picture, text contrasts and formats.
+
+    Rows of text in the controlled faces: the default and grid-fitted
+    smoothing, the second also turned; ClearType in solid colours and in a gradient
+    and a texture; the contrasts that ``SetTextContrast`` refuses and that
+    ``SetTSGraphics`` sets, with its palette and filter types under an image; a
+    symbol face; and a face whose instructions show what the rasterizer tells them.
+    Turned ClearType is upright here: its edges differ from GDI+'s by a fringe
+    pixel, while its places do not.
+    """
+    for column, hint in enumerate((SYSTEM, SMOOTH_FITTED)):
+        sheet.hint(hint)
+        x = 2 + 64 * column
+        sheet.text("ABBA", (x, 10), 9.0)
+        sheet.text("BAB", (x, 26), 14.6, color=HALF_RED)
+        sheet.text("AB", (x + 34, 26), 13.0, matrix=turn(20) if hint == SMOOTH_FITTED else None)
+        string(sheet, "AB A", (x + 40, 2, 30, 12), 8.0, StringFormatFlag.DISPLAY_FORMAT_CONTROL)
+    # Lines under laid-out text, smoothed only if the glyphs are.
+    sheet.hint(SMOOTH_FITTED)
+    for column, degrees in enumerate((0, -30)):
+        sheet.add(Save(0), SetWorldTransform((*turn(degrees)[:4], 88.0 + 20 * column, 36.0 + 6 * column)))
+        string(sheet, "AB", (0, 0, 20, 12), 9.0, 0, style=FontStyle.UNDERLINE)
+        sheet.add(Restore(0))
+    # Formats that GDI+ writes but may not mind.
+    sheet.hint(FITTED)
+    string(sheet, "ABBA", (2, 30, 60, 12), 9.0, StringFormatFlag.BYPASS_GDI)
+    string(sheet, "A\u200dB\u200eA", (64, 30, 60, 12), 9.0, StringFormatFlag.DISPLAY_FORMAT_CONTROL)
+    # ClearType straight onto the opaque picture, and in brushes.
+    sheet.hint(CLEAR)
+    gradient = sheet.define(60, LinearGradientBrush.create((0.0, 0.0, 40.0, 9.0), RED, 0xFF0000A0))
+    texture = sheet.define(61, patterns(84, 44)[3])
+    sheet.text("ABBA", (2, 56), 9.0)
+    sheet.text("BA", (36, 56), 12.4, color=HALF_BLUE)
+    sheet.text("ABBA", (62, 56), 11.0, brush=gradient)
+    sheet.text("AB", (100, 56), 13.0, brush=texture)
+    # Contrasts beyond 12, which only the terminal-server record can set, and its other fields.
+    for column, contrast in enumerate((13, 50)):
+        sheet.hint((SMOOTH, CLEAR)[column])
+        sheet.add(Save(0), SetTextContrast(contrast=contrast))
+        sheet.text("AB", (2 + 24 * column, 72), 11.0)
+        sheet.add(Restore(0))
+    sheet.define(62, Bitmap.create(4, 3, PixelFormat.ARGB_32BPP, bytes(range(0, 240, 5))))
+    for column, (contrast, filter_type, palette) in enumerate(((20, 1, None), (255, 3, bytes(range(255, -1, -1))))):
+        x = 50 + 40 * column
+        place = (1.0, 0.0, 0.0, 1.0, float(x), 60.0)
+        sheet.add(Save(0), SetTSGraphics(0, CLEAR - column, 0, 0, (0, 0), contrast, filter_type, 0, place, palette))
+        sheet.text("AB", (0, 12), 11.0)
+        sheet.add(DrawImage(0xFFFFFFFF, UnitType.PIXEL, (0.0, 0.0, 4.0, 3.0), (20.0, 2.0, 13.0, 10.0), image=62))
+        sheet.add(Restore(0))
+    # A symbol face, by characters, by those it maps to, and by glyph.
+    sheet.hint(FITTED)
+    sheet.text("AB A", (2, 92), 10.0, family=SYMBOLS)
+    sheet.text("\uf041\uf042\uf0e9", (40, 92), 10.0, family=SYMBOLS)
+    sheet.text((2, 3, 2), (84, 92), 10.0, options=ADVANCE, family=SYMBOLS, step=(7, 0))
+    # A face with instructions, which lengthen advances.
+    for column, hint in enumerate((FITTED, SMOOTH_FITTED, CLEAR, UNFITTED)):
+        sheet.hint(hint)
+        sheet.text("ABCD", (2 + 32 * column, 112), 9.0, family=STATE)
+        matrix = turn(10 * column) if hint != CLEAR else None
+        sheet.text("ABCD", (2 + 32 * column, 124), 11.0, family=STATE, matrix=matrix)
+
+
+def synthetic(sheet):
+    """Bold made from the regular face, in each smoothing, by position and laid out, and a path of bold italic.
+
+    Smoothed italic and turned glyphs are left out: their edges differ from
+    GDI+'s by a fringe pixel, while their places do not. Italic does not change
+    advances, which the sheets of advances and styles check.
+    """
+    hints = SYSTEM, SMOOTH_FITTED, SMOOTH, CLEAR
+    for row, hint in enumerate(hints):
+        sheet.hint(hint)
+        x, y = 2, 11 + 22 * row
+        sheet.text("ABBA", (x, y), 8.5, style=BOLD)
+        sheet.text("AB", (x, y + 10), 12.6, style=BOLD, color=HALF_BLUE)
+        sheet.text("B", (x + 30, y + 10), 10.0, style=BOLD)
+        sheet.text("BABBA", (44, y + 4), 11.3, style=BOLD, color=HALF_RED)
+    sheet.hint(SMOOTH)
+    string(sheet, "AB BA", (2, 92, 60, 14), 10.0, 0, style=BOLD)
+    sheet.hint(SMOOTH_FITTED)
+    string(sheet, "BAB", (64, 92, 60, 14), 10.0, 0, style=BOLD)
+    sheet.hint(SMOOTH)
+    sheet.text("A", (-160.0, 590.0), 600.0, style=BOLD | ITALIC, color=HALF_RED)
+
+
 SHEETS = {
     "sizes": sizes,
     "units": units,
@@ -306,6 +405,8 @@ SHEETS = {
     "large": large,
     "refused": refused,
     "brushes": brushes,
+    "hints": hints,
+    "synthetic": synthetic,
 }
 OPTIONS = {"units": {"dpi": (120, 60)}}
 
