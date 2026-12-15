@@ -163,6 +163,7 @@ PROBES = {
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
     "emfplus-codecs": Probe("probe-windows-emfplus-codecs.py", output="emfplus-codecs"),
     "emfplus-dc-target": Probe("probe-windows-emfplus-dc-target.py", output="emfplus-dc-target"),
+    "missing-styles": Probe("probe-windows-missing-styles.py", ("--output", "missing-styles"), "missing-styles"),
 }
 
 
