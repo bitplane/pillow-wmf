@@ -206,6 +206,16 @@ def test_malformed_modules_are_rejected(raster, change, message):
         read_fon(change(data))
 
 
+@pytest.mark.parametrize(("default", "loaded"), ((0x5F, 1), (0xF0, 0)))
+def test_vector_fonts_whose_default_character_is_past_the_font_are_not_loaded(load_script, default, loaded):
+    script = load_script("vector_font.py")
+    font = bytearray(script["vector_fnt_bytes"](**script["LOADABLE"]))
+    font[97] = default  # dfDefaultChar, after dfFirstChar 0x20 and dfLastChar 0xFF
+    module = load_script("raster_font.py")["fon_bytes"]([bytes(font)], module="Pillow WMF Vector")
+    assert len(read_fon(module)) == 1
+    assert len(read_fonts(module)) == loaded
+
+
 def test_vector_fonts_decode_to_strokes(load_script):
     script = load_script("vector_font.py")
     variants = script["VARIANTS"].values()

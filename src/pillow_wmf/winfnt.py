@@ -164,7 +164,7 @@ class FntFont:
 
     @property
     def default_code(self) -> int:
-        """The byte code of the default character.
+        """The byte code of the default character, as Windows finds it for a raster font.
 
         Windows adds ``default_char`` to ``first_char`` in a byte. Where that
         passes the last character, it reads the stored value as a code
@@ -407,7 +407,12 @@ def read_fon(data: bytes) -> tuple[FntFont, ...]:
 def read_fonts(data: bytes) -> tuple[FntFont, ...]:
     """The fonts Windows loads from a ``.fon`` module or a bare ``.fnt`` file.
 
-    It loads no version 1.0 raster font and no version 3.0 colour font.
+    It loads no version 1.0 raster font, no version 3.0 colour font and no
+    vector font whose default character is past its last.
     """
     fonts = read_fon(data) if bytes(data[:2]) == b"MZ" else (read_fnt(data),)
-    return tuple(font for font in fonts if font.glyphs is not None)
+    return tuple(
+        font
+        for font in fonts
+        if font.glyphs is not None and not (font.vector and font.first_char + font.default_char > font.last_char)
+    )
