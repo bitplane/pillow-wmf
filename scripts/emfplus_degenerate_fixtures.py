@@ -187,21 +187,28 @@ def outlines(sheet):
 
 
 def cleartype(sheet):
-    """ClearType text over translucent pixels, in a path gradient that misses rows and in a texture with holes."""
+    """ClearType text over translucent pixels, in brushes that are transparent wherever they reach.
+
+    GDI+ asks such a brush for whole rows of the box around the glyphs, and multiplies the pixels below by their
+    alpha and divides them by it again, whatever the coverage: so only that arithmetic shows, not the glyphs'
+    edges. The path gradient leaves out rows of the box.
+    """
     y = 72
     sheet.add(SetCompositingMode(mode=CompositingMode.SOURCE_COPY))
-    sheet.add(FillRects(0x80407020, [(0, y, 128, 22)], color_brush=True))
-    sheet.add(FillRects(0x00C08040, [(96, y, 32, 22)], color_brush=True))
+    sheet.add(FillRects(0x30472B9D, [(0, y, 128, 22)], color_brush=True))
+    sheet.add(FillRects(0x00C08041, [(96, y, 32, 22)], color_brush=True))
     sheet.add(SetCompositingMode(mode=CompositingMode.SOURCE_OVER))
+    # Blends whose colours a second multiplication by the alpha changes.
+    for index, color in enumerate((0x2A8C31F7, 0x51D9065B, 0x17FF80C3)):
+        sheet.add(FillRects(color, [(0, y + 7 * index, 96, 7)], color_brush=True))
     sheet.hint(CLEAR)
-    corners = [(4.0, y + 2.0), (30.0, y + 4.0), (24.0, y + 9.0)]
-    gradient = sheet.object(shaded(corners, (18.0, y + 5.0), (RED, BLUE, GREEN)))
+    corners = [(4.0, y + 4.0), (30.0, y + 6.0), (24.0, y + 9.0)]
+    clear = 0x00FF0000, 0x000000FF, 0x0000FF00
+    gradient = sheet.object(shaded(corners, (18.0, y + 6.0), clear, inner=0x00FFFFFF))
     sheet.text("ABBA", (2, y + 14), 13.0, brush=gradient)
-    holes = bytes(b for at in range(16) for b in ((20, 200, 40, 255) if (at + at // 4) % 2 else (0, 0, 0, 0)))
-    texture = sheet.object(TextureBrush(WrapMode.TILE, Bitmap.create(4, 4, PixelFormat.ARGB_32BPP, holes)))
+    texture = sheet.object(TextureBrush(WrapMode.TILE, Bitmap.create(2, 2, PixelFormat.ARGB_32BPP, bytes(16))))
     sheet.text("ABBA", (40, y + 14), 13.0, brush=texture)
     sheet.text("AB", (100, y + 14), 13.0, brush=texture)
-    sheet.text("AB", (70, y + 14), 13.0, color=0x00000000)
     sheet.hint(FITTED)
 
 
