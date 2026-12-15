@@ -879,7 +879,7 @@ class _Block(_Layout):
                 missing = shaped.glyphs.index(0)
                 kept = sum(cluster < missing for cluster in shaped.clusters)
                 if kept:
-                    yield at, at + kept, (None, shaped.head(kept, missing))
+                    yield at, at + kept, (None, shaped.head(kept, missing).taken())
                     at += kept
                     continue
                 lacking = next(

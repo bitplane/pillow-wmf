@@ -200,6 +200,8 @@ class ShapedRun:
     # The places of glyphs without a width, and those among them that are marks.
     narrow: frozenset[int] = frozenset()
     marks: frozenset[int] = frozenset()
+    # The glyphs that DirectWrite has clusters start at, or None for the first glyph of each cluster.
+    starts: frozenset[int] | None = None
 
     def head(self, characters: int, glyphs: int) -> "ShapedRun":
         """The first characters, with the glyphs they have in the whole run."""
@@ -213,7 +215,20 @@ class ShapedRun:
             self.backward,
             within(self.narrow),
             within(self.marks),
+            None if self.starts is None else within(self.starts),
         )
+
+    def taken(self) -> "ShapedRun":
+        """The glyphs that GDI+ takes of the run: as far as the start of its last character's cluster, and those after
+        that start no cluster. Where a cluster does not start at its first glyph, the rest of it is left out.
+        """
+        if not self.clusters:
+            return self
+        starts = frozenset(self.clusters) if self.starts is None else self.starts
+        kept = self.clusters[-1] + 1
+        while kept < len(self.glyphs) and kept not in starts:
+            kept += 1
+        return self if kept == len(self.glyphs) else self.head(len(self.clusters), kept)
 
     def positioned(self, start: int, end: int, advances: Sequence[int], size: int):
         """Advances and offsets along the text and up of some of the glyphs, at a number of units to the em.
@@ -361,6 +376,10 @@ class Shaping:
         if (*key, script, upright) not in self._shapers:
             self._shapers[*key, script, upright] = ScriptShaper.create(face, script, upright=upright)
         known, shaper = self._faces[key], self._shapers[*key, script, upright]
+        return self._shaped(text, script, cmap, shaper, known, backward=backward, upright=upright).taken()
+
+    @staticmethod
+    def _shaped(text, script, cmap, shaper, known, *, backward, upright) -> ShapedRun:
         if script in (ARABIC, SYRIAC):
             forms = syriac_forms if script == SYRIAC else joining_forms
             return _arabic(text, cmap, shaper, backward=backward, forms=forms)
