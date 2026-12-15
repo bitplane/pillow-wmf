@@ -382,13 +382,17 @@ def _vector(matrix: Matrix, x: float, y: float) -> PointF:
 
 
 class TextEngine:
-    """Draws the text of one picture. Keeps the font sizes it used last."""
+    """Draws the text of one picture. Keeps the font sizes it used last.
 
-    def __init__(self, fonts: FontCollection):
+    ``approximate`` is told of text that is drawn other than as GDI+ draws it.
+    """
+
+    def __init__(self, fonts: FontCollection, approximate: Callable[[str], None] = lambda approximation: None):
         self.fonts = fonts
         self._sources: dict[tuple, GlyphSource] = {}
         self._designs: dict[tuple, GlyphSource] = {}
         self.shaping = Shaping()
+        self.approximate = approximate
 
     def layers(
         self,

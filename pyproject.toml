@@ -7,7 +7,7 @@ authors = [
 ]
 readme = "README.md"
 requires-python = ">=3.13"
-license = "LicenseRef-WTFPL-With-Warranty AND LGPL-2.1-or-later AND OFL-1.1"
+license = "LicenseRef-WTFPL-With-Warranty AND LGPL-2.1-or-later AND OFL-1.1 AND CC0-1.0 AND Zlib AND Unicode-3.0 AND BSD-2-Clause"
 license-files = [
     "LICENSE.md",
     "src/pillow_wmf/fonts/OFL.txt",
@@ -16,6 +16,8 @@ license-files = [
     "src/pillow_wmf/fonts/liberation/README.md",
     "src/pillow_wmf/fonts/symbol/COPYING.LIB",
     "src/pillow_wmf/fonts/symbol/README.md",
+    "src/pillow_wmf/profiles/README.md",
+    "src/pillow_wmf/emfplus/dictionaries/LICENSE",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",

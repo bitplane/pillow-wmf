@@ -1,7 +1,7 @@
 """EMF+ sheets of the TIFF files that GDI+ mode refused, for Windows to draw.
 
-Windows converts CMYK and CIELab by its colour management, which is not part of
-this library, so there are none here.
+Windows converts CMYK and CIELab by its colour management, which this library
+only approximates, so there are none here.
 
 The files are written field by field, with compressed data that is stored
 rather than compressed, so that their bytes do not depend on a library. Each

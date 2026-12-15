@@ -3,7 +3,8 @@
 GDI+ reads them with Windows' own codecs. Only kinds of file whose decoding is
 known to give the same pixels are accepted. The others raise
 ``UnsupportedOperation``, because a picture that is nearly right would not be
-noticed.
+noticed. CMYK, YCCK and CIELab are the exception: their colours are converted by
+free profiles, and the pixels say that they are approximate.
 """
 
 import struct
@@ -18,7 +19,7 @@ from ..binary import ResourceLimitError
 from ..gdi import UnsupportedOperation
 from ..geometry import charge_bitmap_work
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS, FILTERED_PIXEL_WORK
-from . import gif_files, tiff_files
+from . import color_profiles, gif_files, tiff_files
 from .constants import PixelFormat
 from .decoders import PNG, PNG_RGB, bmp_run_pixels, complete_png, grey_level, png_chunk, without_chunk
 from .images import Bitmap
@@ -41,6 +42,7 @@ PHOTOMETRIC_RGB, PHOTOMETRIC_YCBCR = 2, 6
 UNSPECIFIED, PREMULTIPLIED, STRAIGHT = 0, 1, 2
 LOSSLESS_TIFF = {"raw", "packbits", "tiff_lzw", "tiff_adobe_deflate", "tiff_deflate", "tiff_ccitt", "group3", "group4"}
 BY_PROFILE = "which Windows converts by a colour profile"
+TIFF_PROFILED = {"CMYK": f"CMYK, {BY_PROFILE}", "LAB": "CIELab, which Windows converts by its colour management"}
 BMP_RUNS, BMP_MASKS = {1: 8, 2: 4}, 3  # Bits per index by compression.
 BMP_16BPP_MASKS = {
     (0xF800, 0x07E0, 0x001F): PixelFormat.RGB565_16BPP,
@@ -128,6 +130,14 @@ def _rgba(
     straight = STRAIGHT_ROWS[pixel_format]
     size = *pixels.size, 4 * pixels.width
     return StoredPixels(*size, data, ROWS[pixel_format], dpi, straight=straight, without_alpha=without_alpha)
+
+
+def _profiled(image: Image.Image, dpi: tuple[float, float], **options) -> StoredPixels:
+    """An image in CMYK or CIELab, converted to sRGB by a profile that is not Windows' own."""
+    charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK)
+    picture = _rgba(color_profiles.to_srgb(_decoded(image)), dpi, **options)
+    picture.approximation = color_profiles.APPROXIMATIONS[image.mode]
+    return picture
 
 
 def _several_frames(image: Image.Image) -> bool:
@@ -228,7 +238,7 @@ def _load_gif(data: bytes, limit: int) -> StoredPixels:
 def _load_jpeg(data: bytes, limit: int) -> StoredPixels:
     # Where the data ends early, the rest of the picture is grey, as if the file had been closed properly.
     image = _open(data + JPEG_END, "JPEG", limit)
-    if image.mode not in ("L", "RGB"):
+    if image.mode not in ("L", "RGB") and (image.mode != "CMYK" or not color_profiles.convertible(image.mode)):
         raise UnsupportedOperation(f"JPEG images in {image.mode}, {BY_PROFILE}")
     if image.info.get("progressive") and not data.rstrip(b"\0").endswith(JPEG_END):
         # The scans that are there make the picture, unless the decoder stops in one.
@@ -244,6 +254,9 @@ def _load_jpeg(data: bytes, limit: int) -> StoredPixels:
     dpi = REFERENCE_DPI
     if unit in (1, 2) and min(density) > 0:
         dpi = tuple(float(value) * (1.0 if unit == 1 else 2.54) for value in density)
+    if image.mode == "CMYK":
+        # YCCK too, which the decoder turns into CMYK.
+        return _profiled(image, dpi, without_alpha=True)
     return _rgba(image, dpi, without_alpha=image.mode == "RGB")
 
 
@@ -519,10 +532,14 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
     compression, lossless = image.info.get("compression"), image.info.get("compression") in LOSSLESS_TIFF
     if photometric == PHOTOMETRIC_YCBCR and lossless:
         raise UnreadableImage("Windows does not open TIFF images with YCbCr colours unless they are in JPEG")
-    if image.mode == "CMYK":
-        raise UnsupportedOperation(f"TIFF images in CMYK, {BY_PROFILE}")
-    if image.mode == "LAB":
-        raise UnsupportedOperation("TIFF images in CIELab, which Windows converts by its colour management")
+    if image.mode in ("CMYK", "LAB"):
+        if not color_profiles.convertible(image.mode):
+            raise UnsupportedOperation(f"TIFF images in {TIFF_PROFILED[image.mode]}")
+        if extra or max(tags.get(TIFF_BITS, (1,))) > 8:
+            raise UnsupportedOperation(f"TIFF images in {image.mode} with extra samples or of more than 8 bits")
+        if not lossless:
+            raise UnsupportedOperation(f"TIFF images in {image.mode} with compression {compression}")
+        return _profiled(image, _tiff_dpi(image, tags))
     if image.mode == "PA":
         image = _decoded(image).convert("RGB")  # Alpha beside indexes is ignored.
     elif image.mode in ("I;16", "I;16B"):

@@ -64,6 +64,8 @@ class ImagePainter:
             return None
         except UnsupportedOperation as error:
             return error
+        if image.approximation is not None:
+            self._graphics.approximate(image.approximation)
         kept = image.width * image.height + sum(map(_pixels, self._decoded.values()))
         while kept > limit and self._decoded:
             kept -= _pixels(self._decoded.popitem(last=False)[1])

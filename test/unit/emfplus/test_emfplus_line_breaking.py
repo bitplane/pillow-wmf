@@ -22,13 +22,13 @@ from pillow_wmf.emfplus.line_breaking import (
 )
 
 
-def lines(text, margin, *, tabs=None, anywhere=False, base=None, wide=False):
+def lines(text, margin, *, tabs=None, anywhere=False, base=None, wide=False, dictionary=False):
     """Each line with its length. With ``base`` there is a bidirectional analysis."""
     widths = [0 if character == HIDDEN else 10 for character in text]
     directions = {} if base is None else {"levels": levels(text, right_to_left=bool(base)), "base": base}
     paragraphs, at, result = Paragraphs(text, widths, tabs or Tabs((), 40), **directions, wide=wide), 0, []
     while at < len(text):
-        line = paragraphs.line(at, margin, anywhere=anywhere)
+        line = paragraphs.line(at, margin, anywhere=anywhere, dictionary=dictionary)
         assert line.start == at < line.end and line.length <= line.full
         result.append((text[at : line.end], line.length))
         at = line.end
@@ -199,6 +199,27 @@ def test_characters_that_share_a_glyph():
 def test_breaks_anywhere():
     assert lines("AB BA", 40, anywhere=True) == [("AB B", 40), ("A", 10)]
     assert lines("AB BA", 20, anywhere=True) == [("AB ", 20), ("BA", 20)]
+
+
+@pytest.mark.parametrize(
+    ("text", "margin", "expected"),
+    [
+        # Words of Thai and Lao end where ICU's dictionaries say: ไป|เก้า|ปี|ปู่ and ເກາະ|ຂາ|ກາ.
+        ("ไปเก้าปีปู่", 50, [("ไป", 20), ("เก้า", 40), ("ปีปู่", 50)]),
+        ("ไปเก้าปีปู่", 95, [("ไปเก้าปี", 80), ("ปู่", 30)]),
+        ("ເກາະຂາກາ", 50, [("ເກາະ", 40), ("ຂາກາ", 40)]),
+        # Text before can share a line with the first word.
+        ("AB ไปเก้าปีปู่", 50, [("AB ไป", 50), ("เก้า", 40), ("ปีปู่", 50)]),
+        # Blanks still count, and a word longer than the line is still cut.
+        ("ไก่ ไปเก้าปีปู่", 30, [("ไก่ ", 30), ("ไป", 20), ("เก้", 30), ("าปี", 30), ("ปู่", 30)]),
+    ],
+)
+def test_dictionary(text, margin, expected):
+    assert lines(text, margin, dictionary=True) == expected
+
+
+def test_without_a_dictionary_thai_breaks_only_at_blanks():
+    assert lines("ไปเก้าปีปู่", 95) == [("ไปเก้าปีป", 90), ("ู่", 20)]
 
 
 def test_hidden_characters_count_as_the_next_one():

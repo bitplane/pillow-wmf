@@ -70,6 +70,8 @@ def _drawn(loader, data, size, playback, metafile, placement, limits, fonts, opt
             play_wmf(data, target, strict=True, limits=limits)
         if target.alpha is not None:
             target.image.info["wmf_alpha"] = target.alpha
+        if target.approximations:
+            target.image.info["wmf_approximations"] = list(target.approximations)
     else:
         target = RasterContext(*size, fonts=fonts, trace_calls=False, **options)
         if loader is emf_loader:
@@ -125,7 +127,10 @@ def render(
     bounds of a WMF then fill the canvas. The image's ``info["wmf_playback"]``
     says which it was. With "gdi+" its ``info["wmf_alpha"]`` is the opacity, as
     an image in mode L, in the rare case that the drawing has made the bitmap
-    translucent.
+    translucent. In the GDI+ modes, what is drawn only close to what Windows
+    draws, such as the colours of CMYK images or lines that wrap inside Thai or
+    Lao words by ICU's dictionaries, is listed in ``info["wmf_approximations"]``
+    and logged as a warning.
 
     What cannot be drawn exactly raises ``UnsupportedOperation``, a malformed
     file ``FormatError`` or ``PlaybackError``, and one that needs more than the
