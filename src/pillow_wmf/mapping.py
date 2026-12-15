@@ -315,6 +315,9 @@ class Mapping:
 
         A coordinate whose product is too large to convert keeps the last one
         converted on its axis, zero at first; only the translation is added.
+        Under a rotating or shearing transform y converts before x, and x is
+        not converted where y cannot be; a sum that overflows float32 leaves
+        every point at the translation.
         """
         points = list(points)
         world = self.device_world
@@ -324,13 +327,22 @@ class Mapping:
         if not self.rotated and world[0] == world[3] == 1:
             return [self.fixed_point(x, y) for x, y in points]
         m11, m12, m21, m22, dx, dy = world
+        if self.rotated:
+            sums = [float32(float32(x * a) + float32(y * b)) for x, y in points for a, b in ((m11, m21), (m12, m22))]
+            if not all(map(isfinite, sums)):
+                return [(fixed(dx), fixed(dy))] * len(points)
         result, last = [], [0, 0]
         for x, y in points:
-            for axis, (a, b) in enumerate(((m11, m21), (m12, m22))):
-                if self.rotated:
-                    product = float32(float32(x * a) + float32(y * b))
-                else:
-                    product = float32(x * a) if axis == 0 else float32(y * b)
+            if self.rotated:
+                down = float32(float32(x * m12) + float32(y * m22))
+                if abs(down) * 16 < CONVERSION_LIMIT:
+                    last[1] = fixed(down)
+                    across = float32(float32(x * m11) + float32(y * m21))
+                    if abs(across) * 16 < CONVERSION_LIMIT:
+                        last[0] = fixed(across)
+                result.append((last[0] + fixed(dx), last[1] + fixed(dy)))
+                continue
+            for axis, product in enumerate((float32(x * m11), float32(y * m22))):
                 if abs(product) * 16 < CONVERSION_LIMIT:
                     last[axis] = fixed(product)
             result.append((last[0] + fixed(dx), last[1] + fixed(dy)))

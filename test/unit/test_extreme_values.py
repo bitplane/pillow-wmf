@@ -15,11 +15,13 @@ from PIL import Image
 import pillow_wmf
 from pillow_wmf import Font, FontCollection, FontFace, RasterContext, Recorder, ResourceLimitError, raster_paint, render
 from pillow_wmf.bitmap import RGBBitmap, bitfield_color, read_dib
+from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
 from pillow_wmf.clip import region_outlines
 from pillow_wmf.emf import Metafile, UnknownRecord, fixed
 from pillow_wmf.emf.player import Fails, _complete_dib
 from pillow_wmf.font_scaler import scaler
+from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.gdi_math import ArcEnd, angle_arc
 from pillow_wmf.geometry import coverage_spans
 from pillow_wmf.gradient import triangle_spans
@@ -305,6 +307,90 @@ def test_stacked_copies_of_a_large_glyph_draw_once(fonts, monkeypatch):
     dc = draw_text(fonts, -5000, characters="")
     dc.ext_text_out(0, 9, UnicodeText("A" * 500), 0, None, (0,) * 500)
     assert len(filled) == 1
+
+
+FONTS = Path(__file__).resolve().parents[1] / "fonts"
+
+
+def faces(*names):
+    collection = []
+    for name in names:
+        path = FONTS / name
+        collection += BitmapFontFace.from_path(path) if path.suffix == ".fon" else [FontFace.from_path(path)]
+    return FontCollection([*collection, FontFace.bundled_sans()])
+
+
+def face_text(collection, face, height, characters, *, transform=None, options=2, charset=0, page=None, at=(2, 12)):
+    dc = RasterContext(16, 16, trace_calls=False, fonts=collection)
+    if page:
+        dc.set_map_mode(8)
+        dc.set_window_extent(*page[0])
+        dc.set_viewport_extent(*page[1])
+    if transform:
+        dc.set_graphics_mode(2)
+        dc.set_world_transform(*map(float, transform))
+    dc.select_object(dc.create_font(FontRequest(height, quality=3, charset=charset, face_name=face)))
+    dc.set_text_alignment(24)
+    dc.set_background_color(0x00FFFF)
+    dc.ext_text_out(*at, UnicodeText(characters), options, (3, 3, 13, 13))
+    return dc
+
+
+def test_the_issue_294_file_plays():
+    """A shear at float32's range ahead of text in a raster face that an outline face stands in for."""
+    data = bytearray((Path(__file__).resolve().parents[1] / "compatibility/emf/emf-font-paired.emf").read_bytes())
+    data[825], data[827], data[829] = 0x6C, 0x7F, 0x01
+    assert struct.unpack_from("<6f", data, 816)[2] > 1e38
+    collection = faces("raster.fon")
+    assert render(bytes(data), (128, 128), fonts=collection).getbbox()
+
+
+@pytest.mark.parametrize(
+    "transform", [(-1, 0, 1.7e38, -1.00003, 12, 12), (1, 1e30, 0, 1, 0, 0), (-3e38, 0, 0, 3e38, 0, 0)]
+)
+def test_an_outline_face_standing_in_for_a_raster_one_is_realized_or_draws_nothing(transform):
+    collection = faces("raster.fon")
+    assert not ink(face_text(collection, "Pillow WMF Raster", 11, "AB", transform=transform))
+    # Where it can be realized, it draws.
+    assert ink(face_text(collection, "Pillow WMF Raster", 11, "AB", transform=(1, 0.3, 0, 1, 0, 0)))
+
+
+def test_raster_widths_too_large_to_convert_back_to_the_page_play():
+    """The language pack's widths under a vanishing scale overflow float32 on the way back to the page."""
+    collection = faces("bidi-raster.fon")
+    tiny = (1e-38, 0, 0, 1e-38, 8, 8)
+    face_text(collection, "Pillow WMF Bidi Raster", 14, "A(\u05d0", transform=tiny, options=0x82, charset=177)
+
+
+@pytest.mark.parametrize("page", [((1, -1), (32767, 1)), ((-1, 1), (1, 32767)), ((1, -1), (4000, 4000))])
+def test_vector_glyphs_kept_as_strokes_play_on_a_reflected_page(page):
+    collection = faces("vector.fon")
+    face_text(collection, "Pillow WMF Several", 12, "A", page=page, at=(0, 0))
+
+
+def test_sheared_points_convert_y_first_and_overflowing_sums_convert_nothing():
+    def mapped(world, points):
+        mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
+        return [(x >> 4, y >> 4) for x, y in mapping.fixed_points(points)]
+
+    figure = [(2, 2), (12, 3), (3, 12)]
+    # An x that cannot convert keeps the last; a y that cannot keeps x from converting too.
+    assert mapped((1.0, 0.0, 1e30, 1.0, 0.0, 0.0), figure) == [(0, 2), (0, 3), (0, 12)]
+    assert mapped((1.0, 1e30, 0.0, 1.0, 0.0, 0.0), figure) == [(0, 0)] * 3
+    # A float32 sum that overflows leaves every point at the translation.
+    shear = tuple(map(float32, (-1.0, 0.0, 1.7e38, -1.00003, 12.0, 12.0)))
+    assert mapped(shear, figure) == [(12, 12)] * 3
+
+
+def test_world_transforms_are_judged_in_single_precision_whatever_their_products():
+    dc = advanced(1, 0, 0, 1, 0, 0)
+    # Products that overflow to infinity leave a determinant of NaN, which GDI takes.
+    dc.set_world_transform(2e19, 2e19, 2e19, 2e19, 0.0, 0.0)
+    assert dc.mapping.world[0] == float32(2e19)
+    with pytest.raises(InvalidOperation, match="Singular"):
+        dc.set_world_transform(1e-23, 1e-23, -1e-23, 1e-23, 0.0, 0.0)
+    dc.set_world_transform(1e-21, 1e-21, -1e-21, 1e-21, 0.0, 0.0)
+    assert dc.mapping.world[0] == float32(1e-21)
 
 
 # Pens and arcs

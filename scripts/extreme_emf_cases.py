@@ -291,14 +291,14 @@ SHEAR = (-1.0, 0.0, 1.7e38, -1.00003, 12.0, 12.0)
 NEAR = (1.0, 1.0, 1.0, 1.0000001, 4.0, 4.0)
 
 
-def face_text(string, x, y, height, face, *, mode=2, escapement=0, orientation=0, charset=0, options=0):
-    """A run in a named face, opaque on a yellow ground."""
+def face_text(string, x, y, height, face, *, mode=2, escapement=0, options=2):
+    """A run in a named face on a yellow ground, by default within an opaque rectangle."""
     data = string.encode("utf-16-le")
     data += bytes(-len(data) % 4)
-    font = (1, height, 0, escapement, orientation, 400, 0, 0, 0, charset, 0, 0, 3, 0)
+    font = (1, height, 0, escapement, 0, 400, 0, 0, 0, 0, 0, 0, 3, 0)
     name = face.encode("utf-16-le").ljust(64, b"\0")
     record = words(*BOUNDS) + struct.pack("<Iff", mode, 1.0, 1.0)
-    record += words(x, y, len(string), 0x4C, options | 2, 3, 3, 13, 13, 0) + data
+    record += words(x, y, len(string), 0x4C, options, 3, 3, 13, 13, 0) + data
     return [
         raw(R.EXTCREATEFONTINDIRECTW, struct.pack("<I5i8B", *font) + name + bytes(228)),
         fixed.SelectObject(1),
@@ -329,26 +329,20 @@ def range_cases():
         yield under(transform, square)
     # A product that leaves float32's range.
     yield under((1, 0, 3e38, 1, 0, 0), [doubled, *square])
-    wide = [pen(0x10000, 3), fixed.SelectObject(1), points(R.POLYLINE, (2, 2), (12, 3), (3, 12))]
-    dashed = [pen(0x10001, 2), fixed.SelectObject(1), points(R.POLYLINE, (2, 2), (12, 3), (3, 12))]
-    for records in (wide, dashed):
-        yield under((1, 0, 3e38, 1, 0, 0), [doubled, *records])
-        yield under(NEAR, records)
-    yield under(SHEAR, wide)
-    test, raster, bidi = "Pillow WMF Test", "Pillow WMF Raster", "Pillow WMF Bidi Raster"
+    # A sum that overflows float32 leaves every point at the translation: a
+    # styled pen draws nothing there, a solid one a pixel.
+    polyline = points(R.POLYLINE, (2, 2), (12, 3), (3, 12))
+    yield under((1, 0, 3e38, 1, 0, 0), [doubled, pen(0x10001, 2), fixed.SelectObject(1), polyline])
+    yield under(SHEAR, [pen(0x10000, 3), fixed.SelectObject(1), polyline])
+    test = "Pillow WMF Test"
     for transform in (SHEAR, (1, 1e30, 0, 1, 0, 0), (3e38, 0, 0, 3e38, 0, 0)):
         yield under(transform, face_text("A", 4, 12, -12, test))
-    # Glyphs and cells collapse onto their origin, at the cell's middle.
-    tiny = (1e-38, 0, 0, 1e-38, 8, 8)
-    yield under(tiny, face_text("AB", 2, 12, 11, raster))
-    yield under(tiny, face_text("A(\u05d0", 2, 12, 14, bidi, charset=177, options=0x80))
-    # Vector glyphs too large for masks of their own, on reflected pages.
-    for window, viewport in (((1, -1), (32767, 1)), ((-1, 1), (1, 32767)), ((1, -1), (4000, 4000))):
-        page = [fixed.SetMapMode(8), fixed.SetWindowExtEx(*window), fixed.SetViewportExtEx(*viewport)]
-        yield [*page, *face_text("A", 0, 0, 12, "Pillow WMF Several", mode=1), fixed.SetMapMode(1)]
-    # Glyphs whose matrix is singular in the font driver's 16.16.
-    yield under(NEAR, face_text("A", 0, 0, -12, test))
-    yield under(NEAR, face_text("A", 0, 0, -12, test, escapement=300))
+    # A vector glyph too large for a mask of its own, on a reflected page.
+    page = [fixed.SetMapMode(8), fixed.SetWindowExtEx(1, -1), fixed.SetViewportExtEx(4000, 4000)]
+    yield [*page, *face_text("A", 0, 0, 12, "Pillow WMF Several", mode=1), fixed.SetMapMode(1)]
+    # Glyphs whose matrix is singular in the font driver's 16.16 still draw.
+    yield under(NEAR, face_text("A", 0, 0, -12, test, options=0))
+    yield under(NEAR, face_text("A", 0, 0, -12, test, escapement=300, options=0))
 
 
 def dash_cases():

@@ -11,6 +11,7 @@ from pillow_wmf.widen import (
     JOIN_BEVEL,
     JOIN_MITER,
     PenShape,
+    _world_vector,
     outline,
     perpendicular,
     square_vector,
@@ -108,6 +109,27 @@ def test_dashes_are_logical_lengths_with_round_cap_ends_pulled_back():
     # Dots with extending caps become zero-length dashes.
     dots = dashes(pen, figure((6, 6), (46, 6)), (0, 6))
     assert dots[1] == ((StrokeSegment((192, 96), (192, 96), (640, 0), chord=(640, 0)),), False, 0, True)
+
+
+def test_a_figure_without_length_has_no_dashes():
+    pen = shape(3, CAP_ROUND, JOIN_MITER)
+    assert dashes(pen, figure((6, 6), (6, 6), (6, 6)), (9, 3)) == []
+
+
+@pytest.mark.parametrize(
+    "transform,vector,expected",
+    [
+        # World components too large to convert to whole units are none.
+        ((1.0, 0.0, 1e30, 1.0), (0, 160), (0, 10)),
+        ((1.0, 1e30, 0.0, 1.0), (160, 0), (10, 0)),
+        # A transform GDI cannot invert takes every vector to none.
+        ((2.0, 0.0, float("inf"), 2.0), (160, 16), (0, 0)),
+        ((2.0, 0.0, float("nan"), float("nan")), (160, 16), (0, 0)),
+    ],
+)
+def test_world_vectors_convert_what_whole_world_units_can_hold(transform, vector, expected):
+    pen = PenShape(realize_pen(3, 1, 1), (24, 24), (1.0, 1.0), CAP_ROUND, JOIN_MITER, 10.0, transform, 3)
+    assert _world_vector(pen, vector) == expected
 
 
 def test_closed_dashes_run_on_across_the_closing_vertex():

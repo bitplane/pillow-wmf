@@ -130,6 +130,7 @@ from .transfer import SourceTransfer as SourceTransfer
 from .transfer import TransferAction as TransferAction
 from .transfer import TransferPreparation, accepts_dib
 from .vector_font import _round_away, similarity
+from .world import in_range as in_world_range
 from .world import modified as modified_world
 
 
@@ -893,7 +894,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         transform = tuple(float32(a[name]) for name in ("m11", "m12", "m21", "m22", "dx", "dy"))
         if self.mapping.graphics_mode != GM_ADVANCED:
             raise InvalidOperation("World transforms require GM_ADVANCED")
-        if transform[0] * transform[3] - transform[1] * transform[2] == 0:
+        if not in_world_range(transform):
             raise InvalidOperation("Singular world transform")
         return transform
 
