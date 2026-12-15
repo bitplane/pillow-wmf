@@ -31,7 +31,9 @@ and ``mapper.json``, which draws nothing:
 
 and ``follow-ups.json``, in the same form, for requests with a width, in
 every charset, in named faces under OUT_PS_ONLY_PRECIS, and under the raster
-defaults' names with controlled strikes a few pixels high (``probe_follow_ups``).
+defaults' names with controlled strikes a few pixels high (``probe_follow_ups``),
+and ``public-small.json``: those strikes installed for the session, beside the
+system's modules and in their place (``probe_public_small``).
 
 Every system face is compared only with itself: no pixel of one is kept.
 """
@@ -510,6 +512,85 @@ def probe_follow_ups(output):
         (output / "follow-ups.json").write_text(text, encoding="utf-8")
 
 
+def probe_public_small(output):
+    """``small_modules`` installed publicly, one at a time, into ``public-small.json``; nothing is drawn.
+
+    Privately installed, none was weighed. Each pass installs every module
+    for the session with AddFontResource and removes it after: ``beside``
+    the system's modules of the same name, and ``withdrawn``, with those
+    removed first (``SYSTEM_RASTER_FILES``) and restored after. ``withdrawn``
+    also realizes the grid with nothing in their place ("family|none|...").
+    Keys are "pass|" and ``small_grid``'s; ``installed`` holds what each
+    AddFontResource and withdrawal counted, and ``faces`` and ``realized``
+    are as in ``mapper.json``.
+    """
+    import os  # noqa: PLC0415
+
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    add = bind(gdi, "AddFontResourceW", ctypes.c_int, ctypes.c_wchar_p)
+    remove = bind(gdi, "RemoveFontResourceW", wintypes.BOOL, ctypes.c_wchar_p)
+    fonts = Path(os.environ["WINDIR"]) / "Fonts"
+    results, installed, mapper = {"grid": {}}, {}, None
+
+    def realize_grid(label, rows):
+        nonlocal mapper
+        with reference_surface(16, 16) as (module, dc, _bits):
+            if mapper is None:
+                mapper = Mapper(module, dc)
+            mapper.use(module, dc)
+            rows = [(f"{label}|{key}", requests) for key, requests in rows]
+            realize_rows(mapper, results["grid"], rows, label)
+            for key, _requests in rows:
+                print(f"{key}: {[described(mapper, index) for index in results['grid'][key]]}", flush=True)
+
+    def none_grid(family):
+        hint = cases.SMALL_FACES[family]
+        for weight in cases.SMALL_WEIGHTS:
+            requests = [cases.mapper_request(height, weight, 0, hint, 4, 4, 0) for height in cases.SMALL_HEIGHTS]
+            yield f"{family}|none|none|{weight}", requests
+
+    def with_modules(pass_name, family):
+        for (face, cell, leading), data in cases.small_modules().items():
+            if face != family:
+                continue
+            path = output / f"small-{family.replace(' ', '-').lower()}-{cell}-{leading}.fon"
+            path.write_bytes(data)
+            count = add(str(path))
+            installed[f"{pass_name}|{family}|{cell}|{leading}"] = count
+            try:
+                realize_grid(pass_name, cases.small_grid(family, cell, leading))
+            finally:
+                while count > 0 and remove(str(path)):
+                    count -= 1
+                with contextlib.suppress(OSError):  # Windows may hold the file a while.
+                    path.unlink()
+
+    try:
+        for family in cases.SMALL_FACES:
+            with_modules("beside", family)
+        for family, names in cases.SYSTEM_RASTER_FILES.items():
+            withdrawn = []
+            try:
+                for name in names:
+                    path, count = str(fonts / name), 0
+                    while count < 16 and remove(path):
+                        count += 1
+                    withdrawn += [path] * count
+                    installed[f"withdrawn|{name}"] = count
+                    print(f"withdraw {name}: {count} references", flush=True)
+                realize_grid("withdrawn", none_grid(family))
+                with_modules("withdrawn", family)
+            finally:
+                for path in withdrawn:
+                    add(path)
+    finally:
+        results["installed"] = installed
+        if mapper is not None:
+            results["faces"], results["realized"] = mapper.faces, mapper.realized
+        text = json.dumps(results, separators=(",", ":"), sort_keys=True)
+        (output / "public-small.json").write_text(text, encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -533,6 +614,12 @@ def main():
             except Exception as error:  # noqa: BLE001 - every section reports on its own
                 failed.append(section.__name__)
                 print(f"{section.__name__}: {type(error).__name__}: {error}", flush=True)
+        # Last: it changes the session's fonts, though it restores them.
+        try:
+            probe_public_small(output)
+        except Exception as error:  # noqa: BLE001 - every section reports on its own
+            failed.append(probe_public_small.__name__)
+            print(f"probe_public_small: {type(error).__name__}: {error}", flush=True)
     finally:
         text = json.dumps(results, separators=(",", ":"), sort_keys=True)
         (output / "results.json").write_text(text, encoding="utf-8")

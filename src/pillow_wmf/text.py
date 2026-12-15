@@ -111,7 +111,8 @@ def exact_strike(strikes, height, character, width=None):
     high, and where a ``width`` is asked, that wide on average.
 
     With ``character`` the height is the cell's less its internal leading. A
-    request 2 pixels high takes a strike of 3.
+    request 2 pixels high also takes a strike of 3, under every raster
+    default; no other height takes a strike one pixel off.
     """
     for cell, leading, average in strikes:
         size = cell - max(0, leading) if character else cell
