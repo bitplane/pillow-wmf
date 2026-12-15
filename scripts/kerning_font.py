@@ -42,8 +42,7 @@ letters.
 
 The last font has characters of East Asia for vertical text. Some have another
 form there, and all have heights of their own. Its typographic metrics differ
-from those for Windows. Copies of it position glyphs in GPOS, and one of these
-has a long vowel mark whose two forms lie in different parts of the em.
+from those for Windows.
 
 Five fonts have the family names of the stock fonts that GDI+ asks for again as
 TrueType ones, and their pitch, family, weight and charset: ``STOCK``.
@@ -60,7 +59,6 @@ MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 UPRIGHT = "Pillow WMF Upright"
 UPRIGHT_CFF, UPRIGHT_POSITIONS = "Pillow WMF Upright CFF", "Pillow WMF Upright Positions"
 UPRIGHT_ANCHORS = "Pillow WMF Upright Anchors"
-UPRIGHT_VERT = "Pillow WMF Upright Vert"
 FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
 HANGUL, HANGUL_MORE = "Pillow WMF Hangul", "Pillow WMF Hangul More"
 # The files and families that a family links to, in order.
@@ -421,12 +419,6 @@ table GDEF {
 } GDEF;
 """
 )
-# The same with a long vowel mark whose forms lie in other parts of the em: the first one left, the vertical one up,
-# so that whether it stands upright or is turned, and in which form, shows.
-VERT_GLYPHS = POSITIONS_GLYPHS | {
-    "long": (0x30FC, 1000, (100, 320, 600, 440)),
-    "long.vert": (None, 1000, (440, 300, 560, 780)),
-}
 # Katakana that GPOS moves across the column, widens across it and joins cursively, and one that takes a mark,
 # which is Katakana too, far to its right and below it.
 ANCHORS_GLYPHS = POSITIONS_GLYPHS | {
@@ -911,11 +903,6 @@ def upright_positions_font_bytes():
     return font_bytes(UPRIGHT_POSITIONS, POSITIONS_GLYPHS, POSITIONS_FEATURES, **options)
 
 
-def upright_vert_font_bytes():
-    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": POSITIONS_CELLS}
-    return font_bytes(UPRIGHT_VERT, VERT_GLYPHS, POSITIONS_FEATURES, **options)
-
-
 def upright_anchors_font_bytes():
     options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": POSITIONS_CELLS}
     return font_bytes(UPRIGHT_ANCHORS, ANCHORS_GLYPHS, ANCHORS_FEATURES, **options)
@@ -1142,7 +1129,6 @@ FILES = {
     "upright-cff.otf": upright_cff_font_bytes,
     "upright-positions.ttf": upright_positions_font_bytes,
     "upright-anchors.ttf": upright_anchors_font_bytes,
-    "upright-vert.ttf": upright_vert_font_bytes,
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,

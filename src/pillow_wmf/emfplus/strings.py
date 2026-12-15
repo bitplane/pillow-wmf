@@ -874,8 +874,8 @@ class _Block(_Layout):
     def _anchored(self, shaped: ShapedRun, starts: Sequence[int], text: str, cmap) -> frozenset[int]:
         """The marks of an upright run that GPOS attaches to their bases.
 
-        A mark that it does not attach stands in the cell of its base, as the other glyphs of a cluster do. Where the
-        base has another glyph than its character's own, as ``vert`` gives it, GDI+ draws something else.
+        A mark that it does not attach stands in the cell of its base, as the other glyphs of a cluster do. One on a
+        base that ``vert`` replaced is refused, as when GDI+ applies ``vert`` in a font with GPOS is not settled.
         """
         attached: Container[int] = ()
         if shaped.shaper is not None and shaped.shaper.positions:
