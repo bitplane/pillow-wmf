@@ -59,6 +59,7 @@ FONTS = [
             "khmer-myanmar",
             "thai",
             "plain-thai",
+            "devanagari",
         )
     ),
     ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf",

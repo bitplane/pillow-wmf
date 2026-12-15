@@ -42,6 +42,7 @@ STRINGS = [
         "khmer-myanmar",
         "thai",
         "plain-thai",
+        "devanagari",
     )
 ]
 FAMILY = "Pillow WMF Test"

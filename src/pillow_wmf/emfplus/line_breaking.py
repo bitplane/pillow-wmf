@@ -43,12 +43,16 @@ RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}{_SYRIAC}]")
 _THAI, _THAI_MARKS = "\u0e01-\u0e30\u0e32\u0e33\u0e3f-\u0e46\u0e4f-\u0e5b", "\u0e31\u0e34-\u0e3a\u0e47-\u0e4e"
 _LAO = "\u0e81\u0e82\u0e84\u0e86-\u0e8a\u0e8c-\u0ea3\u0ea5\u0ea7-\u0eb0\u0eb2\u0eb3\u0ebd\u0ec0-\u0ec4\u0ec6\u0ed0-\u0ed9\u0edc-\u0edf"
 _LAO_MARKS = "\u0eb1\u0eb4-\u0ebc\u0ec8-\u0ece"
+# Letters and signs of Devanagari, and its vowel signs, virama and other marks.
+_DEVANAGARI = "\u0904-\u0939\u093d\u0950\u0958-\u0961\u0964-\u097f"
+_DEVANAGARI_MARKS = "\u0900-\u0903\u093a-\u093c\u093e-\u094f\u0951-\u0957\u0962\u0963"
 # Marks of any script, and those that begin a run where the text before is of another one than theirs.
 _MARKS = "\u0300-\u034e\u0350-\u0362\u20d0-\u20ff\ufe20-\ufe2f"
 _OWN_MARKS = (
     "\u0483-\u0489\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\ufb1e"
     "\u0610-\u0615\u064b-\u0658\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0711\u0730-\u074a"
     f"{_THAI_MARKS}{_LAO_MARKS}"
+    f"{_DEVANAGARI_MARKS}"
 )
 # Formatting characters with a run of their own, and those that join the one before them.
 _FORMATTING, _JOINERS = "\u200e\u200f\u202a-\u202e", "\u200b-\u200d\ufeff"
@@ -66,7 +70,7 @@ SUPPORTED = re.compile(
     "[\u0001-\u0008\u000b\u000c\u000e-\u001f\u0020-~\u007f-\u009f\u00ad\u2028\u2029\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
-    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}{_THAI}{_LAO}"
+    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}{_THAI}{_LAO}{_DEVANAGARI}"
     f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
@@ -74,7 +78,7 @@ DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u20
 # Each of them, or several of the same, is shaped and placed by itself.
 SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE) + "|[\u200c\u200d]")
 BLANKS = " " + WIDE
-LATIN, HEBREW, ARABIC, SYRIAC, LAO, THAI, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 8, 17, 18, 44, 65, 66
+LATIN, HEBREW, ARABIC, SYRIAC, LAO, THAI, DEVANAGARI, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 8, 17, 18, 20, 44, 65, 66
 PRIVATE = 42  # Characters for private use.
 SCRIPTS = {
     script: re.compile(f"[{characters}]")
@@ -87,6 +91,7 @@ SCRIPTS = {
         SYRIAC: "\u0700-\u074f",
         THAI: "\u0e01-\u0e7f",
         LAO: "\u0e80-\u0eff",
+        DEVANAGARI: "\u0900-\u097f",
         24: "\u10a0-\u10ff",
         28: "\u1681-\u169f",
         29: "\u16a0-\u16ff",

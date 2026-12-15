@@ -27,6 +27,7 @@ from emfplus_text_fixtures import (
     patterns,
     turn,
 )
+from indic_font import DEVANAGARI
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
 from kerning_font import CONTROLS, FALLBACK, HEBREW, KHMER_MYANMAR, MARKS, PLAIN_MARKS, UNIVERSAL, UPRIGHT
 from kerning_font import FAMILY as KERNED
@@ -942,6 +943,39 @@ def thai(sheet):
         sheet.string(text, (30 + 64 * column, 101, 32, 26), 7.5, family=family, alignment=CENTER)
 
 
+def devanagari(sheet):
+    """Devanagari: the vowel sign i moved before its consonants, half forms, reph, ra below, conjuncts and marks.
+
+    Each string is a line of its own in the font of indic_font.py, with
+    joiners that keep a half form or a virama, and signs without a consonant,
+    which get a dotted circle. The last cells break lines at spaces only.
+    """
+    ka, ga, ta, na, pa, ya, ra, ssa, a = "\u0915\u0917\u0924\u0928\u092a\u092f\u0930\u0937\u0905"
+    virama, nukta, anusvara, candrabindu, visarga = "\u094d\u093c\u0902\u0901\u0903"
+    aa, i, ii, u, uu, e, ai, o = "\u093e\u093f\u0940\u0941\u0942\u0947\u0948\u094b"
+    zwnj, zwj, danda = "\u200c\u200d\u0964"
+    texts = (
+        f"{ka} {ka}{i} {ka}{ii} {ka}{u} {ka}{uu}",
+        f"{ka}{virama}{ta} {ka}{virama}{ta}{i} {ga}{virama}{na}{virama}{ya}{i}",
+        f"{ra}{virama}{ka} {ra}{virama}{ka}{i} {ra}{virama}{ka}{anusvara} {ra}{virama}{ka}{virama}{ya}",
+        f"{ka}{virama}{ra} {pa}{virama}{ra}{i} {ta}{virama}{ra}{u} {ra}{virama}{ra}",
+        f"{ka}{virama}{ssa} {ka}{virama}{zwj}{ssa} {ka}{virama}{zwnj}{ssa} {ta}{virama}{ta}",
+        f"{ka}{e}{anusvara} {ka}{ai} {ka}{o} {ka}{aa}{candrabindu} {pa}{visarga}",
+        f"{virama}{ka} {i} {ka}{nukta}{i} {a}{anusvara}{danda}",
+        f"A{ka}{i}A {ka}{virama} {ya}{virama}{ka}{i}{e}",
+    )
+    for row, text in enumerate(texts):
+        sheet.hint(HINTS[row % 2])
+        rect = (2, 3 + 12 * row, 124, 11)
+        options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP}
+        sheet.string(text, rect, 9.0, family=DEVANAGARI, corners=False, **options)
+    sheet.hint(FITTED)
+    text = f"{ka}{i} {ra}{virama}{ka}{i} {ka}{virama}{ta}{i} {pa}{virama}{ra}"
+    for column, (width, size) in enumerate(((28, 9.0), (36, 7.5), (54, 9.0))):
+        x = (2, 34, 72)[column]
+        sheet.string(text, (x, 101, width, 26), size, family=DEVANAGARI, alignment=column % 3)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -986,6 +1020,7 @@ SHEETS = {
     "hangul": hangul,
     "syriac-nko": syriac_nko,
     "thai": thai,
+    "devanagari": devanagari,
 }
 
 

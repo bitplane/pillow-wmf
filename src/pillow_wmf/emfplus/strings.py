@@ -52,6 +52,7 @@ from .inks import Ink
 from .line_breaking import (
     ARABIC,
     CONTROL,
+    DEVANAGARI,
     HIDDEN,
     LATIN,
     NUMBER,
@@ -1427,11 +1428,13 @@ class _Block(_Layout):
         adjusted = False
         as_path = realization.source is None
         arabic = run.script in (ARABIC, SYRIAC)
+        # Arabic and Devanagari have whole pixels whatever the hint.
+        in_pixels = arabic or run.script == DEVANAGARI
         wanted = not self.metrics.monospaced and (self.grid_fitted or leading < 0 or trailing < 0)
         wanted = wanted and run.script != CONTROL
-        if not as_path and (wanted or arabic):
+        if not as_path and (wanted or in_pixels):
             adjusted = True
-            if self.grid_fitted or arabic:
+            if self.grid_fitted or in_pixels:
                 span.advances, offsets = self._fitted(run)
             for start, end in pairwise([0, *cuts, len(glyphs)]):
                 self._adjust(

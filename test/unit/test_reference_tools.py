@@ -139,6 +139,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "controls.ttf",
             "cp932.ttf",
             "dbcs.ttf",
+            "devanagari.ttf",
             "encoding.ttf",
             "environment.ttf",
             "fallback-link.ttf",

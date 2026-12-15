@@ -29,10 +29,11 @@ from pillow_wmf.emfplus.constants import (
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
-from pillow_wmf.emfplus.line_breaking import ARABIC, LAO, THAI, by_dictionary
+from pillow_wmf.emfplus.line_breaking import ARABIC, DEVANAGARI, LAO, THAI, by_dictionary
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.validation import NO_OBJECT
+from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
 
 FAMILY = "Pillow WMF Test"
@@ -277,7 +278,7 @@ def test_fonts_without_opentype_layout_draw_letters_as_they_are():
 @pytest.mark.parametrize(
     ("text", "format", "reason"),
     [
-        ("\u0915", {}, "these characters are not yet supported in several lines of text"),
+        ("\u0995", {}, "these characters are not yet supported in several lines of text"),
         (
             "\u4e00",
             {"flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK, "style": FontStyle.ITALIC},
@@ -449,6 +450,44 @@ def face_order(face):
 )
 def test_lines_of_thai_break_only_where_no_dictionary_could(text, end, expected):
     assert by_dictionary(text, end) == expected
+
+
+def test_devanagari_font_is_reproducible(load_script):
+    for name, data in load_script("indic_font.py")["FILES"].items():
+        assert data() == (FONTS / name).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        # The vowel sign i goes before its consonants, also before half forms and after a reph.
+        ("\u0915\u093f", ["iMatra", "ka"]),
+        ("\u0915\u094d\u0924\u093f", ["iMatra", "ka.half", "ta"]),
+        ("\u0930\u094d\u0915\u093f", ["iMatra", "ka", "reph"]),
+        # A reph goes after the base, and ra after a virama takes its form below.
+        ("\u0930\u094d\u0915\u0902", ["ka", "reph", "anusvara"]),
+        ("\u0915\u094d\u0930", ["ka", "ra.below"]),
+        ("\u0930\u094d\u0930", ["ra", "reph"]),
+        # A conjunct, a half form that a joiner keeps, and a virama that a non-joiner keeps.
+        ("\u0915\u094d\u0937", ["k_ssa"]),
+        ("\u0915\u094d\u200d\u0937", ["ka.half", "space", "ssa"]),
+        ("\u0915\u094d\u200c\u0937", ["ka", "virama", "space", "ssa"]),
+        ("\u0924\u094d\u0924", ["t_ta"]),
+        # A sign without a consonant stands on a dotted circle, and the vowel sign i goes before that, too.
+        ("\u094d\u0915", ["dottedcircle", "virama", "ka"]),
+        ("\u093f", ["iMatra", "dottedcircle"]),
+    ],
+)
+def test_devanagari(text, names):
+    face = FontFace.from_path(FONTS / "devanagari.ttf")
+    order = face_order(face)
+    run = Shaping().shape(face, text, DEVANAGARI, characters_of(face))
+    assert [order[index] for index in run.glyphs] == names
+
+
+def test_devanagari_needs_the_newer_layout(kerned):
+    with pytest.raises(UnsupportedOperation, match="dev2"):
+        Shaping().shape(kerned, "\u0915", DEVANAGARI, characters_of(kerned))
 
 
 @pytest.mark.parametrize(

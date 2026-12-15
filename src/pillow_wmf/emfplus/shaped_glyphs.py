@@ -37,9 +37,9 @@ from ..opentype import MARK, Entry
 from ..positioning import ArabicPositioner, Positions
 from ..shaping import STAGES, ArabicShaper, attaches, joining_forms, ordered_text, syriac_forms
 from ..substitution import Substitutions
-from . import hangul
+from . import hangul, indic
 from .east_asia import BOPOMOFO, HAN, HANGUL, HIRAGANA, IDEOGRAPH, KANA, KATAKANA, YI
-from .line_breaking import ARABIC, HEBREW, SYRIAC, THAI
+from .line_breaking import ARABIC, DEVANAGARI, HEBREW, SYRIAC, THAI
 from .marks import CIRCLE, composed, ordered_points, pointed
 
 # The scripts of ``line_breaking`` and what fonts call them. Characters without a script of their own are Latin.
@@ -137,6 +137,19 @@ class _Substitutions(Substitutions):
 
 class _Positions(Positions):
     FEATURES = frozenset(("kern", "mark", "mkmk", "dist"))
+
+
+# The basic features of Indic scripts, each for its own glyphs and one after the other, and those for all after.
+INDIC_STAGES = ("nukt", "akhn", "rphf", "rkrf", "pref", "blwf", "abvf", "half", "pstf", "vatu", "cjct")
+INDIC_PRESENTATION = ("init", "pres", "abvs", "blws", "psts", "haln", "calt", "clig", "liga", "rlig", "locl", "ccmp")
+
+
+class _IndicSubstitutions(Substitutions):
+    FEATURES = frozenset(INDIC_STAGES + INDIC_PRESENTATION)
+
+
+class _IndicPositions(Positions):
+    FEATURES = frozenset(("kern", "dist", "abvm", "blwm", "mark", "mkmk"))
 
 
 class _UprightSubstitutions(Substitutions):
@@ -242,6 +255,8 @@ class ScriptShaper:
             scripts, layouts = (tag, "DFLT"), (_ArabicSubstitutions, ArabicPositioner)
         if script in ENGINES:
             layouts = _UniversalSubstitutions, _UniversalPositions
+        if script == DEVANAGARI:
+            scripts, layouts = ("dev2",), (_IndicSubstitutions, _IndicPositions)
         if face.layout_scripts.isdisjoint(scripts):
             return None
         with NumberedFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
@@ -347,6 +362,10 @@ class Shaping:
         if script in (ARABIC, SYRIAC):
             forms = syriac_forms if script == SYRIAC else joining_forms
             return _arabic(text, cmap, shaper, backward=backward, forms=forms)
+        if script == DEVANAGARI:
+            if shaper is None or shaper.substitutions is None:
+                raise UnsupportedOperation("Devanagari is not yet supported in fonts without dev2 features")
+            return _indic(text, cmap, shaper, known, backward=backward)
         if script == HEBREW and known.hidden is not None:
             return _hebrew(text, cmap, shaper, known, backward=backward)
         if script == THAI and shaper is not None:
@@ -476,8 +495,9 @@ def _clusters(text: str, engine: _Engine) -> list[int]:
 def _thai(text: str, cmap, shaper: ScriptShaper, known: _Face, *, backward: bool) -> ShapedRun:
     """Sara am comes apart into nikhahit and sara aa, and the nikhahit goes before the marks above.
 
-    This engine shapes Thai only in a font that has OpenType layout for it. A mark that begins a run stands on a dotted circle. Marks find their
-    base in the characters as the engine has reordered them.
+    This engine shapes Thai only in a font that has OpenType layout for it. A
+    mark that begins a run stands on a dotted circle. Marks find their base in
+    the characters as the engine has reordered them.
     """
     shown: list[str] = []
     sources: list[int] = []  # The character of the text that each one of ``shown`` comes from.
@@ -506,6 +526,23 @@ def _thai(text: str, cmap, shaper: ScriptShaper, known: _Face, *, backward: bool
     # Each character of the text has the cluster of the last one that it became.
     last = {source: index for index, source in enumerate(sources)}
     run.clusters = [run.clusters[last[at]] for at in range(len(text))]
+    return run
+
+
+def _indic(text: str, cmap, shaper: ScriptShaper, known: _Face, *, backward: bool) -> ShapedRun:
+    """A syllable is one cluster. Positions find a mark's base in the order of the glyphs, as they are reordered."""
+    buffer, clusters, blanks = indic.shaped(text, cmap, shaper, known.kind)
+    marks = frozenset(at for at, entry in enumerate(buffer) if entry.mark_class == MARK) - set(blanks)
+    if blanks:
+        blank = cmap(" ")[0]
+        for at in blanks:
+            buffer[at].glyph, buffer[at].mark_class = blank, known.kind(blank)
+    run = ShapedRun([entry.glyph for entry in buffer], clusters, backward=backward)
+    run.narrow, run.marks = marks | frozenset(blanks), marks
+    if shaper.positions is not None and shaper.touches(set(run.glyphs)):
+        run.entries, run.shaper = buffer, shaper
+    if run.narrow and run.entries is None:
+        run.entries = buffer
     return run
 
 

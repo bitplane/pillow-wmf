@@ -199,3 +199,8 @@ CC0 1.0, for Thai and Lao letters, vowels and marks. The first has OpenType form
 and anchors for marks; the second has none, but has the glyphs for private use
 from U+F700 to U+F71A that Windows' older Thai fonts have for marks moved down or
 to the left. The generator is [`scripts/thai_font.py`](../../scripts/thai_font.py).
+`devanagari.ttf` (family "Pillow WMF Devanagari") has boxes of original geometry,
+dedicated to the public domain under CC0 1.0, for Devanagari consonants, vowel
+signs, a virama and marks. Its `dev2` layout has half forms, a reph, a form of ra
+below, a conjunct, a ligature of two forms and anchors for marks above and below.
+The generator is [`scripts/indic_font.py`](../../scripts/indic_font.py).

@@ -109,10 +109,11 @@ These are omissions, each with its reason:
 
 A string is left out as a whole if it has any of these:
 
-- characters that need an engine of their own for their script: those of India and
-  South-East Asia but Sinhala, Khmer and Myanmar, Thaana and others, and characters
-  beyond U+FFFF;
-- Syriac letters in fonts without OpenType features for them;
+- characters that need an engine of their own for their script: those of India but
+  Devanagari, and of South-East Asia but Sinhala, Khmer, Myanmar, Thai and Lao,
+  Thaana and others, and characters beyond U+FFFF;
+- Syriac letters in fonts without OpenType features for them, and Devanagari in
+  fonts without the newer layout `dev2`;
 - marks and positions of Arabic letters that go from left to right (U+0750 to
   U+077F);
 - characters of another font, from [font fallback](#font-fallback), under the lines
@@ -1560,6 +1561,17 @@ before the marks above the letter. A mark that begins a run stands on a dotted
 circle. Lao has the generic engine, and a font's layout for Lao (`lao `) does not
 apply: its sara am stays whole, and its marks keep the places that their glyphs
 have. Lines of Thai and Lao end only at blanks.
+
+Devanagari has the Indic engine (`indic`), in fonts with `dev2` layout. Text falls
+into syllables, each one cluster. A ra and virama before another consonant become a
+reph, the last consonant without a form below is the base, those before it take
+`half` forms, and a virama and ra after it `blwf`. The vowel sign i goes before the
+consonants. The basic features from `nukt` to `cjct` then apply one after the
+other, each to its own glyphs; the reph moves after the base and its forms below;
+and the presentation features and `abvm`, `blwm`, `kern` and `dist` follow. A
+syllable that begins with a mark stands on a dotted circle. Glyphs of Devanagari
+have whole pixels whatever the rendering hint, as those of Arabic do, and the
+dandas belong to its runs.
 
 Zero-width spaces and joiners, direction marks and the other formatting characters
 belong to the runs around them and are shaped with them: the font's features see
