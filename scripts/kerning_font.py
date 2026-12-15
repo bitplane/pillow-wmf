@@ -46,6 +46,7 @@ from pathlib import Path
 FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 UPRIGHT = "Pillow WMF Upright"
+UPRIGHT_CFF, UPRIGHT_POSITIONS = "Pillow WMF Upright CFF", "Pillow WMF Upright Positions"
 FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
 HANGUL = "Pillow WMF Hangul"
 # The files and families that a family links to, in order.
@@ -363,6 +364,22 @@ languagesystem hani dflt;
 languagesystem kana dflt;
 feature vert { sub comma by comma.vert; sub bracket by bracket.vert; sub long by long.vert; } vert;
 """
+# A mark above kana and ideographs, without an advance either way.
+POSITIONS_GLYPHS = UPRIGHT_GLYPHS | {"dakuten": (0x3099, 0, (-300, 760, -120, 940))}
+POSITIONS_CELLS = UPRIGHT_CELLS | {"dakuten": (0, -90)}
+POSITIONS_FEATURES = (
+    UPRIGHT_FEATURES
+    + """
+feature vkrn { pos kana kana <0 0 0 -260>; pos ideograph kana <0 0 0 -120>; } vkrn;
+feature vpal { pos kana <0 -80 0 -240>; } vpal;
+markClass dakuten <anchor -210 760> @TOP;
+feature mark { pos base [kana ideograph] <anchor 700 820> mark @TOP; } mark;
+table GDEF {
+    GlyphClassDef [space A B one ideographicspace comma comma.vert bracket bracket.vert kana long long.vert ideograph
+        syllable wideletter], , [dakuten], ;
+} GDEF;
+"""
+)
 
 
 def font_bytes(
@@ -375,33 +392,38 @@ def font_bytes(
     typographic=(850, -150),
     cells=None,
     windows=(850, 150),
+    cff=False,
 ):
     """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages.
 
     ``typographic`` has the ascender and descender that Windows does not take for horizontal text, and ``cells`` the
-    heights and free tops of some glyphs in vertical text.
+    heights and free tops of some glyphs in vertical text. A ``cff`` font has PostScript outlines.
     """
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.t2CharStringPen import T2CharStringPen
     from fontTools.pens.ttGlyphPen import TTGlyphPen
     from fontTools.ttLib import newTable
     from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
 
-    builder = FontBuilder(1000, isTTF=True)
+    builder = FontBuilder(1000, isTTF=not cff)
     shapes = glyphs
     builder.setupGlyphOrder(list(shapes))
     builder.setupCharacterMap({code: name for name, (code, _, _) in shapes.items() if code is not None})
     glyphs, metrics = {}, {}
     for name, (_, advance, box) in shapes.items():
-        pen = TTGlyphPen(None)
+        pen = T2CharStringPen(advance, None) if cff else TTGlyphPen(None)
         if box is not None:
             left, bottom, right, top = box
             pen.moveTo((left, bottom))
             for point in ((left, top), (right, top), (right, bottom)):
                 pen.lineTo(point)
             pen.closePath()
-        glyphs[name], metrics[name] = pen.glyph(), (advance, box[0] if box else 0)
-    builder.setupGlyf(glyphs)
+        glyphs[name], metrics[name] = pen.getCharString() if cff else pen.glyph(), (advance, box[0] if box else 0)
+    if cff:
+        builder.setupCFF(family.replace(" ", "") + "-Regular", {"FullName": family}, glyphs, {})
+    else:
+        builder.setupGlyf(glyphs)
     builder.setupHorizontalMetrics(metrics)
     builder.setupHorizontalHeader(ascent=850, descent=-150, lineGap=0)
     builder.setupNameTable(
@@ -428,7 +450,7 @@ def font_bytes(
         ulCodePageRange1=pages,
         ulCodePageRange2=0,
     )
-    builder.setupPost(underlinePosition=-80, underlineThickness=50)
+    builder.setupPost(keepGlyphNames=not cff, underlinePosition=-80, underlineThickness=50)
     if cells is not None:
         tops = {name: typographic[0] - (box[3] if box else 0) for name, (_, _, box) in shapes.items()}
         height = typographic[0] - typographic[1]
@@ -599,6 +621,16 @@ def khmer_myanmar_font_bytes():
     return font_bytes(KHMER_MYANMAR, KHMER_MYANMAR_GLYPHS, KHMER_MYANMAR_FEATURES)
 
 
+def upright_cff_font_bytes():
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": UPRIGHT_CELLS}
+    return font_bytes(UPRIGHT_CFF, UPRIGHT_GLYPHS, UPRIGHT_FEATURES, cff=True, **options)
+
+
+def upright_positions_font_bytes():
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": POSITIONS_CELLS}
+    return font_bytes(UPRIGHT_POSITIONS, POSITIONS_GLYPHS, POSITIONS_FEATURES, **options)
+
+
 def fallback_font_bytes():
     return font_bytes(FALLBACK, FALLBACK_GLYPHS, "", unicode=0b1, pages=0b1)
 
@@ -622,6 +654,8 @@ FILES = {
     "marks.ttf": marks_font_bytes,
     "plain-marks.ttf": plain_marks_font_bytes,
     "upright.ttf": upright_font_bytes,
+    "upright-cff.otf": upright_cff_font_bytes,
+    "upright-positions.ttf": upright_positions_font_bytes,
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,

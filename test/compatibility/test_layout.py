@@ -21,7 +21,11 @@ IDS = [
 
 @pytest.fixture(scope="module")
 def fonts():
-    faces = [FontFace.from_path(path) for path in sorted((ROOT / "test/fonts").glob("*.ttf"))]
+    faces = [
+        FontFace.from_path(path)
+        for suffix in ("ttf", "otf")
+        for path in sorted((ROOT / "test/fonts").glob(f"*.{suffix}"))
+    ]
     modules = [BitmapFontFace.from_path(path) for path in sorted((ROOT / "test/fonts").glob("*.fon"))]
     return FontCollection([*faces, *(face for module in modules for face in module)])
 

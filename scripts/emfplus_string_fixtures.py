@@ -29,7 +29,18 @@ from emfplus_text_fixtures import (
 )
 from indic_font import DEVANAGARI
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
-from kerning_font import CONTROLS, FALLBACK, HEBREW, KHMER_MYANMAR, MARKS, PLAIN_MARKS, UNIVERSAL, UPRIGHT
+from kerning_font import (
+    CONTROLS,
+    FALLBACK,
+    HEBREW,
+    KHMER_MYANMAR,
+    MARKS,
+    PLAIN_MARKS,
+    UNIVERSAL,
+    UPRIGHT,
+    UPRIGHT_CFF,
+    UPRIGHT_POSITIONS,
+)
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
 from test_font import FAMILY
@@ -672,6 +683,30 @@ def upright(sheet):
         sheet.text("\u4e00\u3001\u30fc", (x + 30, 104), 6.3, options=glyphs, family=UPRIGHT, step=(0, 7))
 
 
+def upright_rest(sheet):
+    """Upright characters in vertical text that reads from right to left, in a simulated italic, in a font with
+    PostScript outlines, and in a font that positions them in GPOS: vertical kerning, vpal and a mark."""
+    text = "A\u4e00\u3042\u3001B\u300c\u30fc\u4e00\u3042\u3042"
+    marked = "\u3042\u3042\u3099\u4e00\u3042\u3099\u3042A\u4e00\u3042"
+    # An override makes them read from right to left, where a letter of Hebrew, which the font lacks, has GDI+
+    # analyse the text. The direction of the format only moves the lines.
+    backward = "\u202e" + text + "\u202c\u05d0"
+    columns = (
+        (UPRIGHT, 0, backward, 0),
+        (UPRIGHT, ITALIC, text, 0),
+        (UPRIGHT, BOLD | ITALIC, text, 0),
+        (UPRIGHT_CFF, 0, text, 0),
+        (UPRIGHT, 0, backward, LEFTWARD),
+        (UPRIGHT_POSITIONS, 0, marked, 0),
+    )
+    for column, (family, style, string, flags) in enumerate(columns):
+        for row, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + 21 * column, 2 + 63 * row, 18, 60)
+            options = {"flags": VERTICAL | Flag.NO_FONT_FALLBACK | flags}
+            sheet.string(string, rect, 7.6, family=family, style=style, **options)
+
+
 def fallback(sheet):
     """Characters that the font lacks come from the fonts that it links to, larger where they are smaller in their
     cells. Kana come from the first link, the ideograph from the second. A character for private use comes from the
@@ -1002,6 +1037,7 @@ SHEETS = {
     "reading-transforms": reading_transforms,
     "hebrew": hebrew,
     "legacy": legacy,
+    "upright-rest": upright_rest,
     "arabic": arabic,
     "formatting": formatting,
     "marks": marks,

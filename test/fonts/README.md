@@ -163,6 +163,11 @@ for vertical text. A `vmtx` table gives some glyphs cells of their own heights, 
 a `vert` feature has other forms for three of them. Its typographic ascender and
 descender differ from those for Windows, and its code pages include Japanese.
 
+`upright-cff.otf` (family "Pillow WMF Upright CFF") is the same font with PostScript
+outlines, and `upright-positions.ttf` (family "Pillow WMF Upright Positions") the same
+with a mark above kana and ideographs (U+3099) and a GPOS table for vertical text:
+`vkrn` between kana and after an ideograph, `vpal` for kana, and `mark`.
+
 `cff.otf` (family "Pillow WMF CFF") repeats the layout font's A and B as
 unhinted CFF charstrings and adds a cubic-arc ring (C), thin strokes (D), a
 hairline frame (E) and a narrow wedge (F), so PostScript-outline faces can be
