@@ -102,6 +102,7 @@ def layout_text(
     device_run=False,
     measured=False,
     reflected=False,
+    ansi_run=False,
 ):
     """Place independently realized glyphs; explicit advances replace metrics."""
     if characters is None and glyph_indices is None:
@@ -462,14 +463,16 @@ def layout_text(
         # Spacing a raster run in 16.16 fixed point leaves a fraction that the
         # opaque cell rounds up.
         background_width = -(-total // 65536)
-    elif device_run:
-        # Under a non-uniform GM_ADVANCED scale the cell takes the rounded
-        # logical extent, in 28.4.
-        background_width = ceil(Fraction(rounded(rounded(Fraction(total, 65536) / scale) * scale * 16), 16))
-    elif measured:
+    elif measured and not device_run:
         # A recording DC bounds the run by its rounded logical extent.
         background_width = ceil(rounded(Fraction(total, 65536) / scale) * scale)
+    elif device_run or ansi_run:
+        # The cell takes the rounded logical extent, in 28.4: under a
+        # non-uniform GM_ADVANCED scale, or for a run of characters that the
+        # ANSI code page holds.
+        background_width = ceil(Fraction(rounded(rounded(Fraction(total, 65536) / scale) * scale * 16), 16))
     else:
+        # Other runs floor it.
         background_width = ceil((Fraction(total, 65536) // scale) * scale)
     # An opaque run must also cover protruding ink on either side, even with
     # negative spacing or a final explicit advance smaller than the black box.
@@ -507,13 +510,15 @@ def layout_text(
         )
         right = max(right, origin_x + background_width + overflow)
     # The cell also widens left over protruding ink, to the glyph bitmap's
-    # first column. A recording DC bounds only a run with explicit advances so.
+    # first column. A recording DC bounds only a run with explicit advances
+    # so, and a run whose extent is floored is not.
+    widens = advances or not measured and (device_run or ansi_run)
     left = min(
         [origin_x]
         + [
             origin_x + rounded(offset) + glyph.first_column
             for glyph, offset in zip(glyphs, mapped_offsets[:-1], strict=True)
-            if glyph.size[0] and covers_ink and (advances or not measured)
+            if glyph.size[0] and covers_ink and widens
         ]
     )
     cell = getattr(font, "opaque_cell", None)
