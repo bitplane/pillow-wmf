@@ -279,6 +279,11 @@ class ShapedRun:
         for at in narrow:
             advances[at] = 0
         if self.backward:
+            if self.shaper is not None and getattr(self.shaper.positions, "UPRIGHT", False):
+                # Upright glyphs are each drawn the height of their own cells before the ends of their places, marks
+                # too, which the offsets keep.
+                for at in narrow:
+                    before[at] = 0
             moved = zip(before, advances, offsets, strict=True)
             offsets = [(after - font - right, up) for font, after, (right, up) in moved]
         return advances, offsets

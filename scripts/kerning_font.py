@@ -48,7 +48,10 @@ from those for Windows. Copies of it position glyphs in GPOS, and one of these
 has a long vowel mark whose two forms lie in different parts of the em. More
 copies, ``VERT_FONTS``, have a third form of that mark and differ in the tables
 they have beside GSUB, in the features that give the forms and in the scripts
-these are under.
+these are under. One more has marks with heights of their own in vertical text,
+a copy of it has marks too large to hide behind its kana, and another has
+glyphs with the Hangul syllable's ink and cell at other advances and in other
+scripts.
 
 Five fonts have the family names of the stock fonts that GDI+ asks for again as
 TrueType ones, and their pitch, family, weight and charset: ``STOCK``.
@@ -68,6 +71,8 @@ UPRIGHT_CFF, UPRIGHT_POSITIONS = "Pillow WMF Upright CFF", "Pillow WMF Upright P
 UPRIGHT_ANCHORS = "Pillow WMF Upright Anchors"
 UPRIGHT_JOINS = "Pillow WMF Upright Joins"
 UPRIGHT_VERT = "Pillow WMF Upright Vert"
+UPRIGHT_HEIGHTS, UPRIGHT_WIDTHS = "Pillow WMF Upright Mark Heights", "Pillow WMF Upright Widths"
+UPRIGHT_SHAPES = "Pillow WMF Upright Mark Shapes"
 FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
 HANGUL, HANGUL_MORE = "Pillow WMF Hangul", "Pillow WMF Hangul More"
 # The files and families that a family links to, in order.
@@ -543,6 +548,45 @@ table GDEF {
 } GDEF;
 """
 )
+
+# Kana for marks with heights of their own in vertical text: ka has an anchor for them, ki has none. Dakuten is
+# shorter than the kana's cells and handakuten taller.
+HEIGHTS_GLYPHS = POSITIONS_GLYPHS | {
+    "handakuten": (0x309A, 0, (-300, 560, -180, 680)),
+    "ka": (0x30AB, 1000, (100, -50, 520, 700)),
+    "ki": (0x30AD, 1000, (300, 0, 700, 600)),
+}
+HEIGHTS_CELLS = UPRIGHT_CELLS | {"dakuten": (450, -90), "handakuten": (1300, 40), "ka": (940, 130), "ki": (1000, 180)}
+HEIGHTS_FEATURES = (
+    UPRIGHT_FEATURES
+    + """
+markClass dakuten <anchor -210 760> @TOP;
+markClass handakuten <anchor -240 620> @TOP;
+feature mark { pos base ka <anchor 700 820> mark @TOP; } mark;
+table GDEF {
+    GlyphClassDef [space A B one ideographicspace comma comma.vert bracket bracket.vert kana long long.vert ideograph
+        syllable wideletter ka ki], , [dakuten handakuten], ;
+} GDEF;
+"""
+)
+# The same with ki's ink a dot that no mark could hide under, and marks whose ink is wide: a bar and a square.
+SHAPES_GLYPHS = HEIGHTS_GLYPHS | {
+    "dakuten": (0x3099, 0, (-900, 700, -100, 900)),
+    "handakuten": (0x309A, 0, (-700, 100, -300, 500)),
+    "ki": (0x30AD, 1000, (440, 260, 560, 380)),
+}
+SHAPES_CELLS = HEIGHTS_CELLS | {"handakuten": (1300, 220), "ki": (1000, 400)}
+# Glyphs with the Hangul syllable's ink and cell: an ideograph and kana of its advance, and syllables an em and more
+# wide.
+WIDTHS_GLYPHS = UPRIGHT_GLYPHS | {
+    "ideograph": (0x4E00, 920, (120, 40, 800, 640)),
+    "kana": (0x3042, 920, (120, 40, 800, 640)),
+    "syllable.em": (0xAC01, 1000, (120, 40, 800, 640)),
+    "syllable.wide": (0xAC02, 1100, (120, 40, 800, 640)),
+}
+WIDTHS_CELLS = UPRIGHT_CELLS | {
+    name: UPRIGHT_CELLS["syllable"] for name in ("ideograph", "kana", "syllable.em", "syllable.wide")
+}
 
 
 def font_bytes(
@@ -1031,6 +1075,21 @@ def upright_joins_font_bytes():
     return font_bytes(UPRIGHT_JOINS, JOINS_GLYPHS, JOINS_FEATURES, **options)
 
 
+def upright_heights_font_bytes():
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": HEIGHTS_CELLS}
+    return font_bytes(UPRIGHT_HEIGHTS, HEIGHTS_GLYPHS, HEIGHTS_FEATURES, **options)
+
+
+def upright_shapes_font_bytes():
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": SHAPES_CELLS}
+    return font_bytes(UPRIGHT_SHAPES, SHAPES_GLYPHS, HEIGHTS_FEATURES, **options)
+
+
+def upright_widths_font_bytes():
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": WIDTHS_CELLS}
+    return font_bytes(UPRIGHT_WIDTHS, WIDTHS_GLYPHS, UPRIGHT_FEATURES, **options)
+
+
 def fallback_font_bytes():
     return font_bytes(FALLBACK, FALLBACK_GLYPHS, "", unicode=0b1, pages=0b1)
 
@@ -1272,6 +1331,9 @@ FILES = {
     "upright-anchors.ttf": upright_anchors_font_bytes,
     "upright-joins.ttf": upright_joins_font_bytes,
     "upright-vert.ttf": upright_vert_font_bytes,
+    "upright-mark-heights.ttf": upright_heights_font_bytes,
+    "upright-widths.ttf": upright_widths_font_bytes,
+    "upright-mark-shapes.ttf": upright_shapes_font_bytes,
     **{name: partial(vert_font_bytes, name) for name in VERT_FONTS},
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
