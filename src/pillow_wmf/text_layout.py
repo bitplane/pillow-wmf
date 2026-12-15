@@ -103,6 +103,7 @@ def layout_text(
     measured=False,
     reflected=False,
     ansi_run=False,
+    recorded_scales=False,
 ):
     """Place independently realized glyphs; explicit advances replace metrics."""
     if characters is None and glyph_indices is None:
@@ -226,9 +227,20 @@ def layout_text(
     # ``extra_pixel_after`` says the device puts it after.
     center_offset = width // 2 if mirrored_layout or extra_pixel_after else floor(run_width / 2 + Fraction(1, 2))
     origin_x = x - (width if horizontal == 2 else center_offset if horizontal == 6 else 0)
+    # Without advances, glyphs that are not ClearType's round from the precise
+    # reference point; ClearType's lie whole pixels from the rounded one.
+    precise_steps = (
+        not advances
+        and precise_origin is not None
+        and not escapement % 3600
+        and getattr(getattr(font, "primary", None), "quality", 3) in (3, 4)
+    )
     if horizontal == 2 and precise_origin is not None and not (device_run and not advances):
         # Subtract the advance before rounding the aligned reference point.
-        origin_x = rounded(precise_origin[0] - run_width)
+        # Glyphs placed from the precise point move back by their whole device
+        # advance, unless a GM_COMPATIBLE record's scales size the font.
+        back = Fraction(total // 65536) if precise_steps and not raster and not recorded_scales else run_width
+        origin_x = rounded(precise_origin[0] - back)
     elif horizontal == 6 and precise_origin is not None and device_run:
         # Half the 28.4 advance, toward zero, before rounding the reference point.
         origin_x = rounded(precise_origin[0] - Fraction(int(run_width * 16) // 2, 16))
@@ -273,8 +285,7 @@ def layout_text(
             start = floor(precise_origin[1] * 16) + 8
             steps = [int(abs(step) * 16 + Fraction(1, 2)) * (-1 if step < 0 else 1) for step in vertical_offsets]
             vertical_offsets = [((start + step) >> 4) - (start >> 4) for step in steps]
-    if not advances and precise_origin is not None and not escapement % 3600:
-        # Each glyph rounds from the precise reference point.
+    if precise_steps:
         start = precise_origin[0]
         offsets = [rounded(start + mapped) - rounded(start) for mapped in mapped_offsets]
     positioned = []
