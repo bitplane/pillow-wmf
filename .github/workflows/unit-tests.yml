@@ -1,16 +1,22 @@
 name: Unit tests
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
 
     runs-on: ubuntu-latest
     strategy:
-      # You can use PyPy versions in python-version.
-      # For example, pypy2.7 and pypy3.9
+      # Pull requests test the oldest supported Python; master tests every one.
       matrix:
-        python-version: ["3.13", "3.14"]
+        python-version: ${{ github.event_name == 'push' && fromJSON('["3.13", "3.14"]') || fromJSON('["3.13"]') }}
 
     steps:
       - uses: actions/checkout@v7
