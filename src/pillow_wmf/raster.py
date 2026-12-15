@@ -423,6 +423,47 @@ def brush_created(a) -> bool:
     return a["style"] in (BS_SOLID, BS_NULL) or a["style"] == BS_HATCHED and a["hatch"] in range(12)
 
 
+def text_path_figures(layout, rectangle, options, *, outlines=True):
+    """The figures text adds to an open path, in 28.4 device units, in GDI's order.
+
+    The ETO_OPAQUE rectangle comes first, then in OPAQUE background mode the
+    run's background, each closed from its top-left corner clockwise. Unless
+    ``outlines`` is false, as on a recording DC, each glyph follows from its
+    pixel origin: an outline font's closed contours, a vector font's open
+    strokes; then the underline and strikeout. None where the call fails:
+    clipped text, and a raster font's glyphs, which have no outlines.
+    Nothing is painted.
+    """
+
+    def polygon(points):
+        return DevicePath.polyline([(int(16 * x), int(16 * y)) for x, y in points], closed=True)
+
+    if options & ETO_CLIPPED:
+        return None
+    figures = []
+    if options & ETO_OPAQUE and rectangle is not None:
+        left, top, right, bottom = rectangle
+        figures.append(polygon(((left, top), (right, top), (right, bottom), (left, bottom))))
+    if layout.background is not None:
+        figures.append(polygon(layout.background))
+    if not outlines:
+        return figures
+    placed = set()
+    for left, top, glyph in layout.glyphs:
+        x, y = 16 * (left - glyph.bearing[0]), 16 * (top - glyph.bearing[1])
+        if (x, y, id(glyph)) in placed:
+            continue  # The copies of a glyph drawn in one place are one.
+        placed.add((x, y, id(glyph)))
+        if glyph.path_source is not None:
+            for (sx, sy), commands, closed in glyph.path_source.path_figures(glyph.index):
+                moved = tuple(tuple((px + x, py + y) for px, py in command) for command in commands)
+                figures.append(DevicePath(moved or (((sx + x, sy + y),) * 2,), closed=closed))
+        elif glyph.pixels.strip(b"\0") or glyph.outline:
+            return None  # A glyph without outlines fails the call.
+    figures += [polygon(contour) for contour in layout.decorations]
+    return figures
+
+
 def _overflows(paths) -> bool:
     """Whether the paths' 28.4 extent overflows 32 bits; native drawing then fails."""
     points = [point for path in paths for command in path.commands for point in command]
@@ -632,7 +673,25 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _apply_text_out(self, call, prepared, result):
         a = call.kwargs
+        if self._state.recording_path and a["text"]:
+            self._text_to_path(*prepared, a.get("options", 0))
+            return
+        # Without a string, the ETO_OPAQUE rectangle is painted, even inside a path bracket.
         self._draw_text(*prepared, a.get("options", 0))
+
+    def _text_to_path(self, layout, rectangle, options):
+        """Add text to the open path instead of painting it; see ``text_path_figures``."""
+        figures = text_path_figures(layout, rectangle, options)
+        if figures is None:
+            return
+        for figure in figures:
+            self._record_figure(figure)
+        if layout.position is not None:
+            self._state.position = layout.position
+            self._state.device_position = None
+            self._state.text_position = (
+                None if layout.fixed_position is None else (layout.position, layout.fixed_position)
+            )
 
     def _prepare_ext_text_out(self, a):
         try:
@@ -1098,6 +1157,16 @@ class RasterContext(ExecutionContext[DrawingState]):
             # compatible memory DC. Its bitmap creation rejects top-down
             # dimensions; failed selection preserves the previous brush.
             pattern = None if layout.top_down else layout.monochrome()
+        if pattern is None and layout.color_usage == 2 and a["style"] != 3:
+            # Only a 32-bit DIB_PAL_INDICES pattern draws on the RGB device;
+            # one of any other depth is created as an RGB one would be, but paints nothing.
+            plain = replace(layout, color_usage=0)
+            if (
+                accepts_dib(plain)
+                and plain.compression not in (1, 2)
+                and not (plain.header_size > 40 and plain.compression == 3)
+            ):
+                return Brush((0, 0, 0), style=BS_PATTERN, realizable=False)
         return (
             Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern, monochrome=a["style"] == BS_PATTERN)
             if pattern is not None

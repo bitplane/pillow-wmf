@@ -49,7 +49,7 @@ from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDe
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import BitmapData, EncodedText, FontRequest, RegionGeometry
-from ..raster import POSITION_INVALIDATING_CALLS, brush_created, ext_pen_created
+from ..raster import POSITION_INVALIDATING_CALLS, brush_created, ext_pen_created, text_path_figures
 from ..stroke import realize_pen
 from ..trace import CREATED_KINDS, TraceContext
 from ..world import modified as modified_world
@@ -87,13 +87,14 @@ def _monochrome_pattern(bitmap, color_usage: int) -> bool:
 def _pattern_marker(bitmap, color_usage: int) -> bytes:
     """What precedes a DIB pattern's BITMAPINFO.
 
-    A monochrome pattern of black and white, in either order, has no
-    marker; any other colours, like every other pattern, have one.
+    A monochrome pattern whose colours are each black or white, in any
+    order or both the same, has no marker; any other colours, like every
+    other pattern, have one.
     """
     if _monochrome_pattern(bitmap, color_usage):
         colours = read_dib(bitmap).colors[:2]
         colours = (*colours, *((0, 0, 0),) * (2 - len(colours)))
-        if set(colours) == {(0, 0, 0), (255, 255, 255)}:
+        if set(colours) <= {(0, 0, 0), (255, 255, 255)}:
             return bytes(4)
     return BRUSH_MARKER
 
@@ -967,7 +968,10 @@ class Recorder(TraceContext):
                 records.append(
                     self._text_record(state, a["x"], a["y"], "", options | ETO_GLYPH_INDEX, rectangle, (), bounds)
                 )
+                # The rectangle is painted, even inside a path bracket.
+                recording, state.recording_path = state.recording_path, False
                 self._draw(state, bounds)
+                state.recording_path = recording
             return
         shadow = self._text_shadow(state)
         units, measured, box, position, fixed_position = shadow.measure_text(a)
@@ -1552,26 +1556,26 @@ class Recorder(TraceContext):
             pass  # The call failed before changing the path, as natively.
 
     def _follow_text(self, call: Call, state: _State) -> None:
-        """Add what text paints behind its glyphs to the shadow DC's path.
+        """Add what text adds to a recording DC's path to the shadow DC's, and to the path's bounds.
 
-        A recording DC adds no glyph outlines to a path: only the ETO_OPAQUE
-        rectangle and, in OPAQUE background mode, the run's background.
+        A recording DC adds no glyph outlines: only the ETO_OPAQUE rectangle
+        and, in OPAQUE background mode, the run's background. An empty string
+        paints its rectangle instead.
         """
+        if not call.kwargs["text"]:
+            return
         text = self._text_shadow(state)
         try:
             layout, rectangle = text._prepare_text(call.kwargs)
         except InvalidOperation:
             return  # The call failed before changing the path, as natively.
-        figures = []
-        if call.kwargs.get("options", 0) & ETO_OPAQUE and rectangle is not None:
-            left, top, right, bottom = (16 * value for value in rectangle)
-            figures.append(DevicePath.rectangle(left, top, right, bottom))
-        if layout.background is not None:
-            points = [(round(16 * x), round(16 * y)) for x, y in layout.background]
-            figures.append(DevicePath.polyline(points, closed=True))
+        figures = text_path_figures(layout, rectangle, call.kwargs.get("options", 0), outlines=False) or ()
         shadow = state.shadow
         for figure in figures:
             shadow._record_figure(figure)
+            points = [point for command in figure.commands for point in command]
+            xs, ys = [x for x, _ in points], [y for _, y in points]
+            state.path = _union(state.path, (min(xs) >> 4, min(ys) >> 4, max(xs) >> 4, max(ys) >> 4))
         if figures:
             state.figures = None  # The shadow DC holds them.
 

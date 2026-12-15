@@ -61,6 +61,7 @@ BS_NULL = 1
 BS_DIBPATTERN = 5
 DIB_RGB_COLORS = 0
 DIB_PAL_COLORS = 1
+DIB_PAL_INDICES = 2
 SRCCOPY = 0x00CC0020
 GM_COMPATIBLE = 1
 ETO_NO_RECT = text.ETO_NO_RECT
@@ -549,8 +550,13 @@ def _pen_dib(record) -> BitmapData:
 
 
 def _ext_create_pen(record):
-    """A pen with its LOGBRUSH; DIB pattern pens carry the record's bitmap."""
+    """A pen with its LOGBRUSH; DIB pattern pens carry the record's bitmap.
+
+    Playback creates no DIB_PAL_INDICES pattern pen, whatever its depth.
+    """
     pattern = record.brush_style in (BS_DIBPATTERN, BS_DIBPATTERN + 1)
+    if pattern and record.color == DIB_PAL_INDICES:
+        raise Fails
     return "ext_create_pen", {
         "style": record.style,
         "width": record.width,

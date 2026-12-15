@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from importlib.resources import files
 from io import BytesIO
+from itertools import pairwise
 from math import ceil, floor, inf
 from pathlib import Path
 from threading import Lock, RLock
@@ -63,6 +64,8 @@ class Glyph:
     clip: tuple[int, int, int, int] | None = None
     # The transformed font that drew the mask or outline, which can draw its reflection.
     source: object = field(default=None, repr=False, compare=False)
+    # The transformed font whose outlines text adds to a path; None where it adds none.
+    path_source: object = field(default=None, repr=False, compare=False)
 
     @property
     def cost(self) -> int:
@@ -74,10 +77,17 @@ class Glyph:
 
         The scan rules are not symmetric, so a glyph they drew is drawn anew.
         """
+        path_source = self.path_source and self.path_source.reflected(across, down)
         if self.source is not None:
             drawn = self.source.reflected(across, down).glyph(self.index, 4 * self.size[0] * self.size[1] + 1024)
             return replace(
-                self, size=drawn.size, bearing=drawn.bearing, pixels=drawn.pixels, outline=drawn.outline, source=None
+                self,
+                size=drawn.size,
+                bearing=drawn.bearing,
+                pixels=drawn.pixels,
+                outline=drawn.outline,
+                source=None,
+                path_source=path_source,
             )
         (width, height), (left, top) = self.size, self.bearing
         pitch = max(1, width * self.channels)
@@ -89,7 +99,22 @@ class Glyph:
         outline = self.outline and tuple(
             [(-x if across else x, -y if down else y) for x, y in polygon] for polygon in self.outline
         )
-        return replace(self, bearing=(left, top), pixels=b"".join(rows), outline=outline)
+        return replace(self, bearing=(left, top), pixels=b"".join(rows), outline=outline, path_source=path_source)
+
+
+@dataclass(frozen=True)
+class StrokedPath:
+    """A vector glyph's strokes, which text adds to a path as open figures; 28.4 from the glyph origin."""
+
+    strokes: tuple
+
+    def path_figures(self, index):
+        return tuple((stroke[0], tuple(pairwise(stroke)), False) for stroke in self.strokes if len(stroke) > 1)
+
+    def reflected(self, across, down):
+        return StrokedPath(
+            tuple(tuple((-x if across else x, -y if down else y) for x, y in stroke) for stroke in self.strokes)
+        )
 
 
 GLYPH_CACHE_BYTES = 4 << 20
@@ -182,6 +207,9 @@ class RasterFont:
     synthetic_italic: bool = False
     decorations: tuple[tuple[int, int], ...] = ()
     background_cell: tuple[int, int] = (0, 0)
+    # The ascent and descent TA_TOP and TA_BOTTOM move a quarter-turned run
+    # by; None where they are the cell's.
+    alignment_cell: tuple[int, int] | None = None
     # An opaque run widens to cover ink protruding from its advance cells;
     # a raster font instead extends it by a fixed overhang in pixels.
     background_overhang: int | None = None
@@ -204,6 +232,8 @@ class RasterFont:
     # A font too large for glyph bitmaps draws each glyph from this
     # transformed font's outlines instead.
     outlines: object = None
+    # The transformed font whose outlines text adds to a path.
+    path_outlines: object = None
     _glyphs: dict[int, Glyph] = field(default_factory=GlyphCache)
     # One FreeType face has one glyph slot: glyph realization is serialized.
     # Copies made with dataclasses.replace share the face, cache and lock.
@@ -240,7 +270,7 @@ class RasterFont:
             index = 0
         glyph = self._glyphs.lookup(index)
         if glyph is None and self.outlines is not None:
-            glyph = self._outline(index)
+            glyph = replace(self._outline(index), path_source=self.path_outlines)
             self._glyphs.store(index, glyph)
         if glyph is None:
             # Honour TrueType instructions without inventing auto-hints for
@@ -348,6 +378,7 @@ class RasterFont:
                 else bearing[0] + size[0] - 1
                 if sampled_end is None
                 else sampled_end,
+                path_source=self.path_outlines,
             )
             self._glyphs.store(index, glyph)
         if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
@@ -910,6 +941,33 @@ class FontFace:
             outlined=True,
         )
 
+    def _path_outlines(self, size, width, escapement, bold, italic, blank, outlines):
+        """The font whose outlines text adds to a path: the same scaler as its glyphs'."""
+        if outlines is not None:
+            return outlines
+        from .text_transform import TransformedFont  # noqa: PLC0415 - as _scan_masks
+
+        whole = whole_em(size, self.units_per_em)
+        across = Fraction(width) * (whole / Fraction(size) if width == size else 1) / self.units_per_em
+        down = Fraction(whole or size) / self.units_per_em
+        matrix = (across, 0, 0, -down)
+        if escapement:
+            sine, cosine = (Fraction(value) for value in glyph_rotation(escapement))
+            across, down = Fraction(width) / self.units_per_em, Fraction(size) / self.units_per_em
+            matrix = (cosine * across, -sine * down, -sine * across, -cosine * down)
+        return TransformedFont(
+            self.data,
+            self.index,
+            matrix,
+            self.units_per_em,
+            self.ascent,
+            self.descent,
+            self.design_advances,
+            oblique=italic,
+            embolden=bold,
+            blank=blank,
+        )
+
     def _per_unit(self, pixels) -> Fraction:
         """Pixels per design unit as the font driver holds them, in 16.16."""
         return Fraction(round(Fraction(pixels) * 65536 / self.units_per_em), 65536)
@@ -1043,6 +1101,15 @@ class FontFace:
                         ceil(Fraction(fixed(float32((units + margin) * float32(size / self.units_per_em))), 16))
                         for units in cell
                     )
+                alignment_cell = None
+                if escapement % 1800 == 900:
+                    # A quarter turn is a general transform to the driver: it
+                    # widens the cell by 1/64 em each way, rounded out to pixels.
+                    scale = float32(float32(float(size) / self.units_per_em) * 16)
+                    alignment_cell = tuple(
+                        (int(float32(float32(units + (self.units_per_em >> 6)) * scale) + 0.5) + 15) >> 4
+                        for units in (self.ascent, self.descent)
+                    )
                 self._sizes[key] = RasterFont(
                     font,
                     ascent,
@@ -1061,6 +1128,7 @@ class FontFace:
                     square_em=0 if stretched else whole_em(size, self.units_per_em),
                     escapement=escapement,
                     background_cell=background_cell,
+                    alignment_cell=alignment_cell,
                     synthetic_bold=synthetic_bold,
                     synthetic_italic=synthetic_italic,
                     scan_masks=self._scan_masks(size, width, quality, escapement, synthetic_bold, synthetic_italic),
@@ -1078,6 +1146,9 @@ class FontFace:
                     ),
                     blank=blank,
                     outlines=outlines,
+                    path_outlines=self._path_outlines(
+                        size, width, escapement, synthetic_bold, synthetic_italic, blank, outlines
+                    ),
                     decorations=tuple(
                         (
                             rounded(position * size / self.units_per_em),
