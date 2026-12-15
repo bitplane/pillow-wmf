@@ -67,6 +67,7 @@ from kerning_font import (
     UPRIGHT_JOINS,
     UPRIGHT_POSITIONS,
     UPRIGHT_VERT,
+    VERT_FONTS,
 )
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
@@ -790,6 +791,43 @@ def upright_vert_marks(sheet):
     for column, (hint, text) in enumerate((hint, text) for hint in HINTS for text in texts):
         sheet.hint(hint)
         sheet.string(text, (2 + 20 * column, 2, 16, 60), 12, family=UPRIGHT_VERT, flags=flags)
+
+
+def _vert_columns(sheet, families):
+    """In each font, down its column: the long vowel mark between kana, the same with dakuten without an anchor after
+    it, the mark alone, and the mark alone in ``DrawDriverString``. Its form low in the em is that of ``vrt2``, the one
+    high in it that of ``vert``, the one across the column its own.
+    """
+    flags = VERTICAL | Flag.NO_FONT_FALLBACK
+    sheet.hint(FITTED)
+    for column, family in enumerate(families):
+        x = 2 + 20 * column
+        sheet.string("\u3042\u30fc\u3042", (x, 2, 16, 34), 9, family=family, flags=flags)
+        sheet.string("\u3042\u30fc\u3099\u3042", (x, 41, 16, 34), 9, family=family, flags=flags)
+        sheet.string("\u30fc", (x, 80, 16, 14), 9, family=family, flags=flags)
+        sheet.text("\u30fc", (x + 8, 104), 9, options=CHARACTERS | DriverStringOption.VERTICAL, family=family)
+
+
+def upright_vert_tables(sheet):
+    """When GDI+ applies ``vert``, by the tables beside GSUB: in fonts without others, with GDEF, with GPOS, with both,
+    and with GPOS whose only feature is kerning for Latin."""
+    names = "upright-vert-gsub.ttf", "upright-vert-gdef.ttf", "upright-vert-gpos.ttf", None, "upright-vert-kern.ttf"
+    _vert_columns(sheet, [UPRIGHT_VERT if name is None else VERT_FONTS[name][0] for name in names])
+
+
+def upright_vert_features(sheet):
+    """When GDI+ applies ``vrt2`` and ``vert``, by the features and the scripts they are under: ``vrt2`` alone in a
+    font with only GSUB and in one with GPOS and GDEF too, both features in the same two kinds of fonts, and ``vert``
+    only for Kana and only for the default script."""
+    names = (
+        "upright-vrt2-gsub.ttf",
+        "upright-vrt2.ttf",
+        "upright-vert-vrt2.ttf",
+        "upright-vert-vrt2-gpos.ttf",
+        "upright-vert-kana.ttf",
+        "upright-vert-dflt.ttf",
+    )
+    _vert_columns(sheet, [VERT_FONTS[name][0] for name in names])
 
 
 def upright_marks(sheet):
@@ -1849,6 +1887,8 @@ SHEETS = {
     "upright-slants": upright_slants,
     "upright-marks": upright_marks,
     "upright-vert-marks": upright_vert_marks,
+    "upright-vert-tables": upright_vert_tables,
+    "upright-vert-features": upright_vert_features,
     "arabic": arabic,
     "formatting": formatting,
     "marks": marks,

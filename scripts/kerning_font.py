@@ -45,7 +45,10 @@ letters.
 The last font has characters of East Asia for vertical text. Some have another
 form there, and all have heights of their own. Its typographic metrics differ
 from those for Windows. Copies of it position glyphs in GPOS, and one of these
-has a long vowel mark whose two forms lie in different parts of the em.
+has a long vowel mark whose two forms lie in different parts of the em. More
+copies, ``VERT_FONTS``, have a third form of that mark and differ in the tables
+they have beside GSUB, in the features that give the forms and in the scripts
+these are under.
 
 Five fonts have the family names of the stock fonts that GDI+ asks for again as
 TrueType ones, and their pitch, family, weight and charset: ``STOCK``.
@@ -54,6 +57,7 @@ FontTools is a development dependency; native probes use the committed TTFs.
 """
 
 from dataclasses import dataclass
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 
@@ -431,6 +435,52 @@ VERT_GLYPHS = POSITIONS_GLYPHS | {
     "long": (0x30FC, 1000, (100, 320, 600, 440)),
     "long.vert": (None, 1000, (440, 300, 560, 780)),
 }
+# The same with a form of the long vowel mark for ``vrt2`` low in the em, and the parts that the copies are made of:
+# language systems, the substitutions of each feature, positions without a GDEF table and the GDEF table.
+VERT_TABLES_GLYPHS = VERT_GLYPHS | {"long.vrt2": (None, 1000, (440, -200, 560, 280))}
+VERT_LANGUAGES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem hani dflt;
+languagesystem kana dflt;
+"""
+VERT_SUBSTITUTIONS = "sub comma by comma.vert; sub bracket by bracket.vert; sub long by long.vert;"
+VRT2_SUBSTITUTIONS = "sub comma by comma.vert; sub bracket by bracket.vert; sub long by long.vrt2;"
+VERT_POSITIONS = """
+feature vkrn { pos kana kana <0 0 0 -260>; pos ideograph kana <0 0 0 -120>; } vkrn;
+feature vpal { pos kana <0 -80 0 -240>; } vpal;
+markClass dakuten <anchor -210 760> @TOP;
+feature mark { pos base [kana ideograph] <anchor 700 820> mark @TOP; } mark;
+"""
+VERT_CLASSES = f"""
+table GDEF {{
+    GlyphClassDef [{" ".join(name for name in VERT_TABLES_GLYPHS if name not in (".notdef", "dakuten"))}], , [dakuten], ;
+}} GDEF;
+"""
+VERT = f"feature vert {{ {VERT_SUBSTITUTIONS} }} vert;\n"
+# The lookup of ``vrt2`` comes first, so that its form shows wherever it is applied.
+VRT2 = f"feature vrt2 {{ {VRT2_SUBSTITUTIONS} }} vrt2;\n"
+# Each file's family, features and the tables left out of it.
+VERT_FONTS = {
+    "upright-vert-gsub.ttf": ("Pillow WMF Vert GSUB", VERT, ()),
+    "upright-vert-gdef.ttf": ("Pillow WMF Vert GDEF", VERT + VERT_CLASSES, ()),
+    "upright-vert-gpos.ttf": ("Pillow WMF Vert GPOS", VERT + VERT_POSITIONS, ("GDEF",)),
+    "upright-vert-kern.ttf": ("Pillow WMF Vert Kern", VERT + "feature kern { script latn; pos A B -300; } kern;\n", ()),
+    "upright-vrt2-gsub.ttf": ("Pillow WMF Vrt2 GSUB", VRT2, ()),
+    "upright-vrt2.ttf": ("Pillow WMF Vrt2", VRT2 + VERT_POSITIONS + VERT_CLASSES, ()),
+    "upright-vert-vrt2.ttf": ("Pillow WMF Vert Vrt2", VRT2 + VERT, ()),
+    "upright-vert-vrt2-gpos.ttf": ("Pillow WMF Vert Vrt2 GPOS", VRT2 + VERT + VERT_POSITIONS + VERT_CLASSES, ()),
+    "upright-vert-kana.ttf": (
+        "Pillow WMF Vert Kana",
+        f"feature vert {{ script kana; {VERT_SUBSTITUTIONS} }} vert;\n",
+        (),
+    ),
+    "upright-vert-dflt.ttf": (
+        "Pillow WMF Vert DFLT",
+        f"feature vert {{ script DFLT; {VERT_SUBSTITUTIONS} }} vert;\n",
+        (),
+    ),
+}
 # Katakana that GPOS moves across the column, widens across it and joins cursively, and one that takes a mark,
 # which is Katakana too, far to its right and below it.
 ANCHORS_GLYPHS = POSITIONS_GLYPHS | {
@@ -493,6 +543,7 @@ def font_bytes(
     strikeout=(0, 0),
     units=1000,
     stock=None,
+    without=(),
 ):
     """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages,
     ``more_unicode`` those of the second word of blocks.
@@ -500,6 +551,7 @@ def font_bytes(
     ``typographic`` has the ascender and descender that Windows does not take for horizontal text, and ``cells`` the
     heights and free tops of some glyphs in vertical text. A ``cff`` font has PostScript outlines. ``underline`` and
     ``strikeout`` are the positions and thicknesses of these lines. A ``stock`` font is described by a ``Stock``.
+    The tables named ``without`` are left out.
     """
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
@@ -567,6 +619,8 @@ def font_bytes(
         builder.setupVerticalMetrics({name: cells.get(name, (height, tops[name])) for name in shapes})
         builder.setupVerticalHeader(ascent=500, descent=-500, lineGap=0)
     addOpenTypeFeaturesFromString(builder.font, features)
+    for tag in without:
+        del builder.font[tag]
     legacy = KernTable_format_0()
     legacy.version, legacy.coverage, legacy.tupleIndex, legacy.kernTable = 0, 1, None, {("A", "B"): -300}
     if "B" in shapes and stock is None:
@@ -943,6 +997,12 @@ def upright_vert_font_bytes():
     return font_bytes(UPRIGHT_VERT, VERT_GLYPHS, POSITIONS_FEATURES, **options)
 
 
+def vert_font_bytes(name):
+    family, features, without = VERT_FONTS[name]
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": POSITIONS_CELLS}
+    return font_bytes(family, VERT_TABLES_GLYPHS, VERT_LANGUAGES + features, without=without, **options)
+
+
 def upright_anchors_font_bytes():
     options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": POSITIONS_CELLS}
     return font_bytes(UPRIGHT_ANCHORS, ANCHORS_GLYPHS, ANCHORS_FEATURES, **options)
@@ -1194,6 +1254,7 @@ FILES = {
     "upright-anchors.ttf": upright_anchors_font_bytes,
     "upright-joins.ttf": upright_joins_font_bytes,
     "upright-vert.ttf": upright_vert_font_bytes,
+    **{name: partial(vert_font_bytes, name) for name in VERT_FONTS},
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,
