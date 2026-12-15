@@ -2,7 +2,7 @@
 
 ``cases`` are drawings of which GDI+ might draw some part in another way on a
 device context than on its own bitmap. They have smoothed text, so they are not
-fixtures. ``FIXTURES`` names those of the committed ones that the probe draws too.
+fixtures.
 """
 
 from emfplus_fixtures import DEVICE, FRAME_UNITS_PER_PIXEL, picture
@@ -34,20 +34,6 @@ from pillow_wmf.emfplus.regions import Region, RegionNode
 
 PATCOPY = 0xF00021
 QUALITIES = {"default": 0, "none": 3, "gray": 4, "clear-type": 5, "clear-type-natural": 6}
-FIXTURES = (
-    *(f"emfplus-get-dc-{name}" for name in ("regions", "destination", "pens", "rectangles", "colors", "blits")),
-    *(f"emfplus-get-dc-{name}" for name in ("scales", "saved", "text", "scaled", "offset")),
-    *("emfplus-plain-emf", "emfplus-dual-differing", "emfplus-coordinates-placement"),
-    *("emfplus-coordinates-rotations", "emfplus-shapes-fill-records", "emfplus-shapes-draw-records"),
-    *("emfplus-shapes-caps", "emfplus-shapes-hairlines", "emfplus-antialias-fill-records"),
-    *("emfplus-antialias-draw-records", "emfplus-antialias-rectangles", "emfplus-clipping-region-fills"),
-    *("emfplus-clipping-smooth-shapes", "emfplus-brushes-hatches", "emfplus-brushes-linear-wraps"),
-    *("emfplus-brushes-path-gradients", "emfplus-brushes-textures", "emfplus-images-filters"),
-    *("emfplus-images-formats", "emfplus-images-compositing", "emfplus-images-metafiles"),
-    *("emfplus-effects-blurs", "emfplus-compositing-copies", "emfplus-compositing-gamma"),
-    *("emfplus-compositing-translucent", "emfplus-compositing-text", "emfplus-clipping-clears"),
-    *("emfplus-text-styles", "emfplus-text-matrices"),
-)
 
 
 class Words:

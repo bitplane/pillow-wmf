@@ -1602,7 +1602,7 @@ default one for each figure.
 
 ## Native references
 
-The reference for EMF+ is what GDI+ draws on a bitmap of its own, which is how
+Most references for EMF+ are what GDI+ draws on a bitmap of its own, which is how
 .NET and similar programs convert an EMF:
 
 ```csharp
@@ -1635,6 +1635,10 @@ fixed or stricter:
 A reference that is not opaque everywhere keeps its alpha, which a comparison
 then includes.
 
+With `window`, `render_emf_plus` and `render_wmf_plus` draw on a white device context
+in memory instead, through `GdipCreateFromHDC`. It has a 32-bit DIB section, on which
+GDI+ draws as on the bitmap of a window.
+
 GDI+ takes the fonts of a metafile from DirectWrite's system collection, which
 has those that the registry lists for the machine and the user. Fonts that only
 the process has added, as for the GDI references, are not in it, and GDI+ then
@@ -1662,13 +1666,18 @@ the bitmap, and compares the result with .NET's and with version 2.
 
 The [`emfplus-dc-target` probe](../scripts/probe-windows-emfplus-dc-target.py)
 draws pictures on device contexts too, as `Graphics.FromHdc` does, and shows where
-the result is another than on a bitmap. GDI can draw on the picture itself there.
+the result is another than on a bitmap. It draws every `emfplus-` fixture, so it also
+tells which of them need a copy for [the window](#fixtures).
 
 ### Fixtures
 
 A metafile under `test/compatibility` whose name starts with `emfplus-` has a
 GDI+ reference. Everything else has a GDI one, even if it contains EMF+ records.
-[`reference_cases.py`](../scripts/reference_cases.py) holds this rule for the
+A name that starts with `emfplus-window-` is for a copy of an `emfplus-` file whose
+picture is another one in a window, which its reference shows. Without such a copy
+the one reference is for both, and the comparisons play the file in both modes. In a
+window they leave out the opacity that a reference may have.
+[`reference_cases.py`](../scripts/reference_cases.py) holds these rules for the
 [reference workflow](../.github/workflows/update-goldens.yml), its Linux
 preflight and the comparisons.
 
@@ -1696,13 +1705,15 @@ The scripts that make them have one subject each:
 Run `python scripts/generate-emf-fixtures.py`, or `generate-wmf-fixtures.py` for
 WMFs, whose names are in [`local_regressions.py`](../scripts/local_regressions.py),
 and commit the file without a PNG. The name of a file without EMF+ starts with
-`emfplus-plain-`.
+`emfplus-plain-`. The generators also write the copies for the window of the
+fixtures that `OTHER_IN_WINDOW` in [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py)
+names. A new fixture belongs there if `render` draws it differently in the two modes.
 
 A file therefore draws at 1:1 on 128 pixels if its frame has 127. Frames are in
 0.01 mm, and few devices make 127 pixels exact. The fixtures use one with 4
 pixels to the millimetre, for which a pixel is 25 units.
 
-`reference_compare.py` plays these fixtures in the GDI+ mode, so a fixture
+`reference_compare.py` plays these fixtures in the GDI+ modes, so a fixture
 must not need anything that is an omission.
 
 ## Tests
@@ -1714,6 +1725,7 @@ compare them together with Windows:
 | --- | --- | --- |
 | `records`, `objects`, `encodings`, `stream`, `validation`, `writer` | | The bytes of every record and object type, specified by hand, with truncated, extended and damaged variants |
 | `player`, `gdi_records` | `get-dc-`, `records-`, `plain-` | Which records play, what is missing, and the calls that GDI gets |
+| `window` | `window-` | What differs in a window |
 | `wmf`, `wmf_files` | `wmf-` | WMF files |
 | `coordinates` | `coordinates-` | Transforms and states. Its first test has corners that GDI+ itself calculated for the GDI half of a dual file |
 | `clipping` | `clipping-` | Clips and regions, also against those that GDI+ recorded for GDI |

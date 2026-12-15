@@ -1,7 +1,7 @@
 """Whether GDI+ draws a metafile on a device context as on its own bitmap, and where not.
 
-Every picture of emfplus_dc_target_cases.py, and every fixture that it names, is
-drawn by ``Graphics.DrawImage`` on white
+Every picture of emfplus_dc_target_cases.py and every EMF+ fixture is drawn by
+``Graphics.DrawImage`` on white
 
 * ``bitmap``: the 32-bit ARGB bitmap of the references;
 * ``rgb``: a bitmap without opacity, in the format of the device contexts below;
@@ -33,10 +33,15 @@ import emfplus_dc_target_cases
 import emfplus_fonts
 import windows_wmf_render as native
 from PIL import Image, ImageChops
+from reference_cases import playback_of
 from windows_wmf_render import HANDLE, HANDLE_OUT, INT, UINT, bind, check
 
 ROOT = Path(__file__).resolve().parents[1]
-FONTS = [ROOT / "test/fonts/layout.ttf", ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf"]
+FONTS = [
+    ROOT / "test/fonts/layout.ttf",
+    ROOT / "test/fonts/kerning.ttf",
+    ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf",
+]
 FIXTURES = ROOT / "test/compatibility/emf"
 SIZE = WIDTH, HEIGHT = 128, 128
 API = {"GdipCreateFromHDC": (HANDLE, HANDLE_OUT)}
@@ -142,8 +147,9 @@ TARGETS = {"bitmap": on_bitmap, "rgb": on_rgb, "dib": on_dib, "unbatched": unbat
 def pictures():
     for name, source in emfplus_dc_target_cases.cases():
         yield name, source, None
-    for name in emfplus_dc_target_cases.FIXTURES:
-        yield name, (FIXTURES / f"{name}.emf").read_bytes(), FIXTURES / "128x128" / f"{name}.png"
+    for source in sorted(FIXTURES.glob("emfplus-*.emf")):
+        if playback_of(source) == "gdi+":
+            yield source.stem, source.read_bytes(), FIXTURES / "128x128" / f"{source.stem}.png"
 
 
 def differences(first, second):

@@ -13,6 +13,8 @@ import runpy
 import struct
 from pathlib import Path
 
+from emfplus_fixtures import with_windows
+
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.emf import Metafile, bitmaps, fixed, variable
 from pillow_wmf.mapping import REFERENCE_DEVICE
@@ -336,6 +338,10 @@ def page_cases():
 
 
 def cases():
+    yield from with_windows(drawings())
+
+
+def drawings():
     for content, draw in CONTENT.items():
         for scale, extent in EXTENTS.items():
             drawing = Drawing(extent)

@@ -3,8 +3,13 @@
 Each directory containing metafiles (WMF or EMF) has WIDTHxHEIGHT reference
 subdirectories. Every active profile requires every local metafile.
 
-A metafile whose name starts with ``emfplus-`` has a GDI+ reference. GDI plays
-all the others, and with them any EMF+ records they contain.
+The beginning of a metafile's name tells what draws its reference:
+
+* ``emfplus-window-``: GDI+ in a window, on a device context. These are copies of
+  those ``emfplus-`` files whose picture is another one there;
+* ``emfplus-``: GDI+ on a bitmap of its own. Without a copy for the window the
+  reference is for both;
+* any other: GDI, which ignores EMF+ records.
 """
 
 import argparse
@@ -19,13 +24,35 @@ def image_size(value):
 
 
 METAFILE_SUFFIXES = (".wmf", ".emf")
-EMF_PLUS_PREFIX = "emfplus-"
+EMF_PLUS_PREFIX, WINDOW_PREFIX = "emfplus-", "emfplus-window-"
+
+
+def playback_of(source):
+    """The playback mode of pillow_wmf that the reference of a metafile is for."""
+    source = Path(source)
+    if source.suffix.lower() not in METAFILE_SUFFIXES or not source.name.startswith(EMF_PLUS_PREFIX):
+        return "gdi"
+    return "gdi+window" if source.name.startswith(WINDOW_PREFIX) else "gdi+"
 
 
 def uses_gdiplus(source):
     """Whether GDI+, rather than GDI, draws the references of this metafile."""
-    source = Path(source)
-    return source.suffix.lower() in METAFILE_SUFFIXES and source.name.startswith(EMF_PLUS_PREFIX)
+    return playback_of(source) != "gdi"
+
+
+def window_name(name):
+    """The name of the copy of an ``emfplus-`` file that is drawn in a window."""
+    return WINDOW_PREFIX + name.removeprefix(EMF_PLUS_PREFIX)
+
+
+def comparisons(pairs):
+    """(Metafile, PNG, playback mode) for each pair, and in a window for those without a copy for that."""
+    known = {source for source, _ in pairs}
+    for source, png in pairs:
+        playback = playback_of(source)
+        yield source, png, playback
+        if playback == "gdi+" and source.with_name(window_name(source.name)) not in known:
+            yield source, png, "gdi+window"
 
 
 def sources(root):
