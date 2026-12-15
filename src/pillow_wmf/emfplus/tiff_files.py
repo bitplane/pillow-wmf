@@ -206,7 +206,7 @@ def layout(data: bytes, found: Directory) -> Layout:
     """The strips or tiles of the first page as Windows reads them.
 
     It needs as many places as the image has strips or tiles, and of sizes if
-    they are given; further ones are ignored. Without sizes, those of strips
+    they are given, of 16 or 32 bits; further ones are ignored. Without sizes, those of strips
     without compression follow from the rows, and a single one of compressed
     data reaches the end of the file. A place at or beyond the end leaves no
     picture.
@@ -233,6 +233,8 @@ def layout(data: bytes, found: Directory) -> Layout:
         last = height - rows * (each - 1)
         sizes = [row * (rows if strip < each - 1 else last) for strip in range(each)] * planes
     needed = len(sizes)
+    if any(tag in found.entries and found.entries[tag][0] not in (SHORT, LONG) for tag in (places, sizes_tag)):
+        raise UnreadableImage("Windows does not open a TIFF image whose strips' places or sizes are not integers")
     offsets, counts = found.values(data, places) or [], found.values(data, sizes_tag)
     if len(offsets) < needed:
         raise UnreadableImage("Windows does not open a TIFF image with fewer strips or tiles than it needs")
