@@ -273,14 +273,21 @@ def pen_options(sheet):
 
 
 def zero_widths(sheet):
-    """Stroked caps of pens of no width, or less, which GDI+ draws from points that it finds in memory.
-
-    The same cell several times shows whether Windows draws the same each time.
-    """
+    """Stroked caps of pens of no width, or less. The same cell twice shows whether Windows draws the same each time."""
     for x, y, width, row in sheet.cells((0.0, 0.0, -1.0, -1.0), range(2)):
         cap = stroked(HEAD, inset=0.5) if row == 0 else CustomLineCap(LineCap.FLAT, 0.0, shape(HEAD), shape(HEAD, OPEN))
         pen = capped(sheet, width, BLACK, start=cap, end=cap)
         sheet.lines([(6, 10), (26, 14), (12, 40)], pen, at=(x, y))
+
+
+def turned_caps(sheet):
+    """Caps that a negative width scale turns, stroked and filled and stroked, each cell twice."""
+    for x, y, _, row in sheet.cells(range(2), range(2)):
+        cap = stroked(HEAD, inset=0.5, width_scale=-1.0)
+        if row:
+            cap = CustomLineCap(LineCap.FLAT, 0.0, shape(HEAD), shape(HEAD, OPEN), width_scale=-1.0)
+        pen = capped(sheet, 1.0, BLACK, start=cap, end=cap)
+        sheet.lines([(12, 14), (52, 22), (24, 56)], pen, at=(x, y))
 
 
 SHEETS = {
@@ -295,6 +302,7 @@ SHEETS = {
     many_directions: ((3, 2), EIGHT_ROWS),
 }
 OTHER_SHEETS = {
+    "emfplus-custom-turned-caps": (turned_caps, (2, 2)),
     "emfplus-shapes-pen-options": (pen_options, (4, 2)),
     "emfplus-custom-zero-widths": (zero_widths, (4, 2)),
 }

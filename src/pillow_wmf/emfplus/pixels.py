@@ -207,8 +207,9 @@ class StoredPixels:
     """Rows of one of GDI+'s pixel formats, converted when they are read.
 
     ``straight`` converts them without premultiplication, where that differs.
-    ``without_alpha`` tells whether GDI+ has the image as 24-bit RGB, or is
-    None if that is not known.
+    ``without_alpha`` tells whether GDI+ has the image as 24-bit RGB, which
+    a table for alpha leaves opaque. Its PNG, GIF and TIFF decoders give
+    pixels with alpha even where a file has none.
     """
 
     def __init__(
@@ -221,7 +222,7 @@ class StoredPixels:
         dpi=REFERENCE_DPI,
         *,
         straight=None,
-        without_alpha: bool | None = False,
+        without_alpha: bool = False,
     ):
         if len(data) < stride * height:
             raise FormatError("Truncated bitmap data")
