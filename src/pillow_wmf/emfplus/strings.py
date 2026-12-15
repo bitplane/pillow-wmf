@@ -839,7 +839,7 @@ class _Block(_Layout):
                 # The glyphs of a cluster stand at its place, and only the last one advances, by the tallest cell of
                 # them. Marks that GPOS attaches lie from their bases instead.
                 starts = sorted({*shaped.clusters, len(shaped.glyphs)})
-                placed = self._anchored(shaped, starts, "".join(map(text.__getitem__, shown)), self._block_of(run).cmap)
+                placed = self._anchored(shaped)
                 stacked = set()
                 for begin, end in pairwise(starts):
                     letters = [at for at in range(begin, end) if at not in placed]
@@ -871,28 +871,17 @@ class _Block(_Layout):
             self.empty.update(range(self.clusters[start], self._glyphs_before(end)))
         self.parts = sorted(edges)
 
-    def _anchored(self, shaped: ShapedRun, starts: Sequence[int], text: str, cmap) -> frozenset[int]:
+    def _anchored(self, shaped: ShapedRun) -> frozenset[int]:
         """The marks of an upright run that GPOS attaches to their bases.
 
-        A mark that it does not attach stands in the cell of its base, as the other glyphs of a cluster do. One on a
-        base that ``vert`` replaced is refused, as when GDI+ applies ``vert`` in a font with GPOS is not settled.
+        A mark that it does not attach stands in the cell of its base, as the other glyphs of a cluster do, also where
+        ``vert`` replaced the base.
         """
-        attached: Container[int] = ()
-        if shaped.shaper is not None and shaped.shaper.positions:
-            found: dict = {}
-            shaped.positioned(0, len(shaped.glyphs), [0] * len(shaped.glyphs), self.units, found)
-            attached = found.get("attached", {})
-        own = cmap(text)
-        for at in range(len(text)):
-            begin = shaped.clusters[at]
-            if at and shaped.clusters[at - 1] == begin:
-                continue  # Not the character that the cluster begins with.
-            end = next((start for start in starts if start > begin), len(shaped.glyphs))
-            unattached = any(place in shaped.marks and place not in attached for place in range(begin + 1, end))
-            if unattached and shaped.glyphs[begin] != own[at] and begin not in shaped.marks:
-                raise UnsupportedOperation(
-                    "marks on substituted upright characters without anchors are not yet supported"
-                )
+        if shaped.shaper is None or not shaped.shaper.positions:
+            return frozenset()
+        found: dict = {}
+        shaped.positioned(0, len(shaped.glyphs), [0] * len(shaped.glyphs), self.units, found)
+        attached = found.get("attached", {})
         return frozenset(at for at in shaped.marks if at in attached)
 
     def _fallen_back(self, run: _Run, visible: str, shaping: Shaping) -> Iterator[tuple[int, int, tuple]]:
