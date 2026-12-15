@@ -399,7 +399,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 10
+    assert len(files) == 11
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 

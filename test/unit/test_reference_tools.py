@@ -125,6 +125,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "hangul.ttf",
             "hebrew.ttf",
             "kerning.ttf",
+            "khmer-myanmar.ttf",
             "layout.ttf",
             "legacy-arabic.ttf",
             "legacy.ttf",

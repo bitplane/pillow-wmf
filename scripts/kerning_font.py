@@ -29,7 +29,9 @@ the default one's.
 
 A font for scripts of the universal engine has Tibetan, Sinhala and Mongolian
 letters with vowel signs, ligatures that show the order of the shaping stages and
-joining forms, a dotted circle, and Balinese, which GDI+ takes for Latin.
+joining forms, a dotted circle, and Balinese, which GDI+ takes for Latin. Another
+has Khmer and Myanmar, whose engines reorder vowel signs and medials and stack
+letters.
 
 The last font has characters of East Asia for vertical text. Some have another
 form there, and all have heights of their own. Its typographic metrics differ
@@ -49,7 +51,7 @@ HANGUL = "Pillow WMF Hangul"
 # The files and families that a family links to, in order.
 LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT))}
 CONTROLS = "Pillow WMF Controls"
-UNIVERSAL = "Pillow WMF Universal"
+UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
@@ -507,6 +509,66 @@ feature mark {
     pos base [sika circle] <anchor 280 420> mark @SINHALA;
 } mark;
 """
+KHMER_MYANMAR_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "circle": (0x25CC, 500, (60, 100, 440, 300)),
+    # Khmer: two letters, the coeng that makes the next one subscript, vowel signs before, after, above and below
+    # the letter, and the second part of a vowel sign of two.
+    "kka": (0x1780, 600, (40, 0, 560, 500)),
+    "kro": (0x179A, 580, (40, 0, 540, 300)),
+    "coeng": (0x17D2, 0, None),
+    "kka.sub": (None, 0, (-520, -300, -120, -100)),
+    "kro.pre": (None, 240, (40, -300, 200, 300)),
+    "ke": (0x17C1, 300, (40, 0, 260, 650)),
+    "kaa": (0x17B6, 260, (40, 0, 220, 500)),
+    "koo": (0x17C4, 280, (40, 0, 240, 250)),
+    "ki": (0x17B7, 0, (-200, 600, -60, 760)),
+    "ku": (0x17BB, 0, (-220, -260, -100, -120)),
+    "ke_kka": (None, 900, (40, 0, 860, 150)),
+    # Myanmar: two letters, asat, the virama that stacks the next letter, medial ra and ya, and vowel signs before,
+    # after and above the letter.
+    "mka": (0x1000, 600, (40, 0, 560, 450)),
+    "mnga": (0x1004, 560, (40, 0, 520, 350)),
+    "asat": (0x103A, 0, (-180, 620, -60, 740)),
+    "virama": (0x1039, 0, None),
+    "mka.sub": (None, 0, (-500, -300, -100, -120)),
+    "kinzi": (None, 0, (-300, 640, -100, 800)),
+    "medra": (0x103C, 200, (40, -200, 160, 650)),
+    "medya": (0x103B, 220, (40, -100, 180, 350)),
+    "me": (0x1031, 300, (40, 0, 260, 400)),
+    "maa": (0x102C, 260, (40, 0, 220, 450)),
+    "mi": (0x102D, 0, (-220, 600, -80, 720)),
+    "me_mka": (None, 900, (40, 0, 860, 120)),
+    "medra_mka": (None, 800, (40, 0, 760, 650)),
+}
+KHMER_MYANMAR_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem khmr dflt;
+languagesystem mym2 dflt;
+markClass [ki] <anchor -130 560> @KHMER_ABOVE;
+markClass [ku] <anchor -160 -60> @KHMER_BELOW;
+markClass [mi asat kinzi] <anchor -150 560> @MYANMAR_ABOVE;
+feature pref { script khmr; sub coeng kro by kro.pre; } pref;
+feature blwf { script khmr; sub coeng kka by kka.sub; script mym2; sub virama mka by mka.sub; } blwf;
+feature rphf { script mym2; sub mnga asat virama by kinzi; } rphf;
+feature pres {
+    script khmr;
+    sub ke kka by ke_kka;
+    script mym2;
+    sub me mka by me_mka;
+    sub medra mka by medra_mka;
+} pres;
+feature abvm {
+    script khmr;
+    pos base [kka kro circle] <anchor 300 520> mark @KHMER_ABOVE;
+    script mym2;
+    pos base [mka mnga circle] <anchor 300 480> mark @MYANMAR_ABOVE;
+} abvm;
+feature blwm { script khmr; pos base [kka kro circle] <anchor 300 -20> mark @KHMER_BELOW; } blwm;
+"""
 HEBREW_BITS = {"unicode": 0b1 | 1 << 11 | 1 << 31, "pages": 0b100001}
 
 
@@ -531,6 +593,10 @@ def upright_font_bytes():
 
 def universal_font_bytes():
     return font_bytes(UNIVERSAL, UNIVERSAL_GLYPHS, UNIVERSAL_FEATURES)
+
+
+def khmer_myanmar_font_bytes():
+    return font_bytes(KHMER_MYANMAR, KHMER_MYANMAR_GLYPHS, KHMER_MYANMAR_FEATURES)
 
 
 def fallback_font_bytes():
@@ -561,6 +627,7 @@ FILES = {
     "controls.ttf": controls_font_bytes,
     "hangul.ttf": hangul_font_bytes,
     "universal.ttf": universal_font_bytes,
+    "khmer-myanmar.ttf": khmer_myanmar_font_bytes,
 }
 
 

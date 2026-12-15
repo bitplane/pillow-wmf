@@ -150,6 +150,13 @@ vowel sign, al-lakuna and a two-part vowel sign, Mongolian letters with joining
 forms, a dotted circle, and Balinese letters with a vowel sign below. Its ligatures
 show the order of the shaping stages, and some exist only for one script.
 
+`khmer-myanmar.ttf` (family "Pillow WMF Khmer Myanmar"), from the same generator and
+under the same terms, is for the engines of Khmer and Myanmar. It has letters,
+Khmer's coeng with subscript and pre-base forms, Myanmar's virama, asat, kinzi and
+medials, vowel signs that go before the letter, after it, above and below, the
+second part of a Khmer vowel sign of two, and a dotted circle. Ligatures with the
+vowel signs that move show that they did.
+
 `upright.ttf` (family "Pillow WMF Upright"), from the same generator and under the
 same terms, has an ideograph, kana, Hangul, brackets and punctuation of East Asia
 for vertical text. A `vmtx` table gives some glyphs cells of their own heights, and
