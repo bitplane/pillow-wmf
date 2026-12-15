@@ -16,6 +16,7 @@ from fontTools.ttLib import TTFont, TTLibError
 from PIL import Image
 
 from .binary import FormatError, ResourceLimitError
+from .components import shift_outline, sized_offsets
 from .font_queries import answering
 from .font_scaler import fix, hypotenuse
 from .font_tables import Extents, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header
@@ -284,6 +285,8 @@ class RasterFont:
     path_outlines: object = None
     # Glyphs with more points or contours than maxp allows; see ``FontFace``.
     overflowing: frozenset = frozenset()
+    # Where the components of composite glyphs go, for a TrueType face that has any.
+    composites: object = None
     _glyphs: dict[int, Glyph] = field(default_factory=GlyphCache)
     # One FreeType face has one glyph slot: glyph realization is serialized.
     # Copies made with dataclasses.replace share the face, cache and lock.
@@ -354,6 +357,7 @@ class RasterFont:
                 sampled_end = self._sampled_end(index, self.hinted and (masks is None or masks is not self.plain_masks))
             load_glyph(self.font, index, flags)
             slot = self.font.glyph
+            self._place_components(index, hinted=not flags & ft.FT_LOAD_NO_HINTING)
             # The pixels that the glyph touches before bold is simulated.
             slope = 0.34 * self.synthetic_italic
             xs = [x + slope * y for x, y in slot.outline.points] or [0]
@@ -444,6 +448,7 @@ class RasterFont:
         """
         flags = ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
         load_glyph(self.font, index, flags if hinted else flags | ft.FT_LOAD_NO_HINTING)
+        self._place_components(index, hinted=hinted)
         outline = self.font.glyph.outline
         if not outline.points:
             return 0
@@ -451,6 +456,15 @@ class RasterFont:
             shear = ft.Matrix(65536, rounded(0.34 * 65536), 0, 65536)
             ft.FT_Outline_Transform(byref(outline._FT_Outline), byref(shear))
         return cleartype_end(Fraction(self.font.glyph.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS).xMax, 64))
+
+    def _place_components(self, index, *, hinted) -> None:
+        """Move the components of the composite glyph just loaded to where GDI's scaler puts them."""
+        if self.composites is None:
+            return
+        size = self.font.size
+        shifts = self.composites.contour_shifts(index, sized_offsets(size.x_scale, size.y_scale, hinted=hinted))
+        if shifts is not None:
+            shift_outline(self.font.glyph.outline, shifts)
 
     def _settled_advance(self, index) -> int | None:
         """The advance of an upright glyph of a TrueType font, or None if its instructions have to tell.
@@ -757,9 +771,11 @@ class FontFace:
             self.design_advances = {i: advance for i, (advance, _) in font["hmtx"].metrics.items()}
             # Glyphs with more points or contours than maxp allows; text with one draws nothing.
             self.overflowing = frozenset()
+            self.composites = None
             if outlines == "glyf":
                 boxes = TrueTypeBoxes(font)
                 self.hinted = "fpgm" in font or boxes.instructed()
+                self.composites = boxes.composites()
                 maxp = font["maxp"]
                 if maxp.tableVersion >= 0x10000:
                     self.overflowing = boxes.exceeding(maxp.maxPoints, maxp.maxContours)
@@ -1001,6 +1017,7 @@ class FontFace:
             quality=3,
             oblique=italic,
             embolden=bold,
+            composites=self.composites,
         )
 
     def _outlines(self, size, width, quality, escapement, bold, italic, blank):
@@ -1029,6 +1046,7 @@ class FontFace:
             embolden=bold,
             blank=blank,
             outlined=True,
+            composites=self.composites,
         )
 
     def _path_outlines(self, size, width, escapement, bold, italic, blank, outlines):
@@ -1056,6 +1074,7 @@ class FontFace:
             oblique=italic,
             embolden=bold,
             blank=blank,
+            composites=self.composites,
         )
 
     def _per_unit(self, pixels) -> Fraction:
@@ -1236,6 +1255,7 @@ class FontFace:
                         )
                     ),
                     blank=blank,
+                    composites=self.composites,
                     outlines=outlines,
                     overflowing=self.overflowing,
                     path_outlines=self._path_outlines(

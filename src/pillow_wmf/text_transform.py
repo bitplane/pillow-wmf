@@ -20,12 +20,14 @@ and each origin then rounds to a pixel, ``(p + 8) >> 4``.
 from ctypes import byref
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
+from itertools import chain, repeat
 from math import floor, isfinite, sqrt
 from threading import Lock
 
 import freetype as ft
 
 from .binary import ResourceLimitError
+from .components import scaled_offsets, shift_outline
 from .embolden import embolden
 from .font import (
     _FREETYPE,
@@ -136,6 +138,8 @@ class TransformedFont:
     # and its average character width; None for a face without.
     device_metrics: dict | None = None
     average_width: int = 0
+    # Where the components of composite glyphs go, for a TrueType face that has any.
+    composites: object = None
     _frame: object = field(default=None, repr=False)
     _glyphs: dict = field(default_factory=dict, repr=False)
     _reflections: dict = field(default_factory=dict, repr=False)
@@ -229,6 +233,7 @@ class TransformedFont:
             # Notional units become 26.6 device units; FreeType's y is up.
             matrix = ft.Matrix(*(_round_half_away(Fraction(value) * 64 * 65536) for value in (a, b, -c, -d)))
             ft.FT_Outline_Transform(byref(slot.outline._FT_Outline), byref(matrix))
+            self._place_components(index, slot.outline)
             if self.embolden:
                 ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
             bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_PIXELS)
@@ -323,22 +328,25 @@ class TransformedFont:
         scale = self._scaler()
         if scale is None or not outline.n_contours:
             return index, [], True
-        raw = list(_raw_contours(outline, 64 if arcs else 8))
+        raw = _raw_contours(outline, 64 if arcs else 8)
+        # Each point is scaled by itself, and moved with its component to the grid.
+        shifts = chain(self._component_shifts(index, scale) or (), repeat((0, 0)))
+        stage = [
+            [(scale.across(u) + dx, scale.up(v) + dy, on) for (u, v), on in contour]
+            for contour, (dx, dy) in zip(raw, shifts, strict=False)
+        ]
         if self.embolden:
             # The points are emboldened between the two steps of their scaling.
             # The strength is 20 per mille of the em on both axes: the
             # horizontal one keeps a minimum pixel, the vertical one does not.
             strength = self._strength()
-            stage = [[(*scale.scale(*point), on) for point, on in contour] for contour in raw]
             if arcs and outline.flags & ft.FT_OUTLINE_REVERSE_FILL:
                 # PostScript outlines run the other way round, and would thin.
                 stage = [contour[::-1] for contour in stage]
             # A glyph filled as an outline has no bitmap to embolden.
             if arcs or not self._smeared():
                 stage = embolden(stage, strength + 1, max(0, strength), grid_fitted=self._grid_fitted())
-            mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
-        else:
-            mapped = [[(scale(*point), on) for point, on in contour] for contour in raw]
+        mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
         # A mirroring transform reverses the outline's orientation.
         a, b, c, d = (Fraction(value) for value in self.matrix)
         closed = a * d - b * c < 0
@@ -349,6 +357,19 @@ class TransformedFont:
 
     def _scaler(self):
         return scaler(self.matrix, self.units_per_em, oblique=self.oblique, embolden=self.embolden)
+
+    def _place_components(self, index, outline) -> None:
+        """Move the components of a composite glyph that FreeType put on the device, y up, to where the scaler does."""
+        scale = self._scaler()
+        shifts = None if scale is None else self._component_shifts(index, scale)
+        if shifts is not None:
+            shift_outline(outline, tuple((x, -y) for x, y in (scale.place(*shift) for shift in shifts)))
+
+    def _component_shifts(self, index, scale):
+        """How far the scaler moves each contour of a composite glyph from where FreeType put it, scaled; or None."""
+        if self.composites is None or not scale.fitted:
+            return None
+        return self.composites.contour_shifts(index, scaled_offsets(scale.across, scale.up))
 
     def _cropped(self, pixels):
         """The pixels within the font-wide bitmap, which leaves no room for simulated bold.
