@@ -654,6 +654,66 @@ def fallback(sheet):
         sheet.string("\u3042A", (x + 20, 78, 30, 16), 12.7, family=FALLBACK, style=ITALIC)
 
 
+def overflow(sheet):
+    """Lines too long for their box, which GDI+ still aligns, and right-to-left glyphs too large for bitmaps.
+
+    Each row has near, centre and far alignment: lines of one line with and
+    without spaces, from the left and from the right, then boxes that wrap but
+    are narrower than any glyph, so that each line is too long.
+    """
+    rows = (
+        ("AB BA AB BA", Flag.NO_WRAP, 0, 20, 7),
+        ("ABBABABBAB", Flag.NO_WRAP, 0, 20, 7),
+        ("ab ba ab ba".translate(READ), Flag.NO_WRAP, LEFTWARD, 20, 7),
+        ("AB BA", 0, 0, 3, 26),
+        ("ab ba".translate(READ), 0, LEFTWARD, 3, 26),
+    )
+    y = 2
+    for row, (text, wrap, direction, width, height) in enumerate(rows):
+        family = BIDI if direction else FAMILY
+        for column, across in enumerate((NEAR, CENTER, FAR)):
+            sheet.hint(HINTS[(row + column) % 2])
+            rect = (21 - width // 2 + 42 * column, y, width, height)
+            flags = wrap | direction | Flag.NO_CLIP
+            sheet.string(text, rect, 5.5, family=family, alignment=across, flags=flags, trimming=0)
+        y += height + 4
+    # Paths: a box too narrow for the line, and one that it fits, each way.
+    cells = ((NEAR, LEFTWARD, 600), (FAR, LEFTWARD, 1400), (CENTER, 0, 600), (FAR, 0, 1400))
+    for index, (across, direction, width) in enumerate(cells):
+        sheet.add(Save(0), SetWorldTransform((0.02, 0.0, 0.0, 0.02, 6 + 32 * index, 108.0)))
+        options = {"alignment": across, "flags": direction | Flag.NO_WRAP | Flag.NO_CLIP, "color": HALF_BLUE}
+        sheet.string("ab 12".translate(READ), (0, 0, width, 700), 700.0, family=BIDI, trimming=0, **options)
+        sheet.add(Restore(0))
+
+
+def embeddings(sheet):
+    """Embeddings and overrides, nested, unclosed and closed too often, and numbers between strong letters.
+
+    The face has no terminators: a percent or dollar sign is its missing glyph.
+    """
+    lre, rle, pdf, lro, rlo = "\u202a\u202b\u202c\u202d\u202e"
+    texts = (
+        f"A {rle}ab 12{pdf} B",
+        f"a {lre}AB 12{pdf} b",
+        f"A {rlo}AB 12{pdf} B",
+        f"a {lro}ab 12{pdf} b",
+        f"A {rle}b {lre}AB{pdf} a{pdf} B",
+        f"a {rlo}A {lre}B1{pdf} 2{pdf} b",
+        f"A {rle}ab 12 B",
+        f"a {rlo}AB, 12",
+        f"A {pdf}ab{pdf} B",
+        "a 1,2.3 b  A 1.2, a",
+        "b 1+2+ A  a +12 B",
+        "a 12% b  A $1,2 a",
+    )
+    for row, text in enumerate(texts):
+        for column, flags in enumerate((0, LEFTWARD)):
+            sheet.hint(HINTS[(row + column) % 2])
+            rect = (2 + 64 * column, 2 + 10.5 * row, 59, 8)
+            options = {"flags": flags | Flag.NO_WRAP | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK, "trimming": 0}
+            sheet.string(text.translate(READ), rect, 6.6, family=BIDI, **options)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -687,6 +747,8 @@ SHEETS = {
     "east-asia": east_asia,
     "upright": upright,
     "fallback": fallback,
+    "overflow": overflow,
+    "embeddings": embeddings,
 }
 
 
