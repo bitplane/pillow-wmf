@@ -370,16 +370,18 @@ class TransformedFont:
         """
         return self._advance(index, self._device_matrix() if self.advance_matrix is None else self.advance_matrix)
 
-    def glyph_advance(self, index: int) -> tuple[int, tuple[int, int]]:
+    def glyph_advance(self, index: int, *, bold=True) -> tuple[int, tuple[int, int]]:
         """The driver's 28.4 advance length (fxD) and vector (ptqD) along the glyph's own baseline.
 
-        A scale-only realization rounds the advance to whole pixels; others
-        scale the notional width without rounding.
+        A scale-only realization rounds the advance to whole pixels, and
+        holds simulated bold's pixel unless ``bold`` is false; others scale
+        the notional width without rounding, and never hold it.
         """
         matrix = self._device_matrix()
         a, b, c, _ = matrix
         if not b and not c:
-            return 16 * self._advance_pixels(index, matrix), tuple(v >> 32 for v in self._advance(index, matrix))
+            vector = tuple(v >> 32 for v in self._advance(index, matrix, bold))
+            return 16 * self._advance_pixels(index, matrix, bold), vector
         units = self.design_advances.get(index, 0)
         length = float32(sqrt(float(a) ** 2 + float(c) ** 2) * 16)
         width = _round_half_away(float32(units * length))
@@ -388,23 +390,24 @@ class TransformedFont:
             return width, tuple(width if value > 0 else -width if value else 0 for value in (a, c))
         return width, tuple(floor(float32(units * float32(16 * value))) for value in (a, c))
 
-    def _advance(self, index, matrix):
+    def _advance(self, index, matrix, bold=True):
         a, b, c, _ = matrix
-        pixels = self._advance_pixels(index, matrix)
+        pixels = self._advance_pixels(index, matrix, bold)
         if not b and not c:
             return ((pixels if a >= 0 else -pixels) * 16 << 32, 0)
         # Whole pixels laid along the transformed x axis.
         length = sqrt(float(a) ** 2 + float(c) ** 2)
         return tuple(_round_half_away(Fraction(pixels * float(value) / length) * 16 * (1 << 32)) for value in (a, c))
 
-    def _advance_pixels(self, index, matrix):
+    def _advance_pixels(self, index, matrix, bold=True):
+        """The whole pixels a glyph advances, with simulated bold's unless ``bold`` is false."""
         a, b, c, _ = matrix
         units = self.design_advances.get(index, 0)
         if not b and not c:
             scale = Fraction(_round_half_away(abs(Fraction(a)) * 65536), 65536)
             pixels = _round_half_away(units * scale)
-            return pixels + (1 if self.embolden and pixels else 0)
-        bold = 1 if self.embolden and units else 0
+            return pixels + (1 if bold and self.embolden and pixels else 0)
+        bold = 1 if bold and self.embolden and units else 0
         # Rounded half up at the transformed x axis's whole pixels per em.
         em = int(sqrt(float(a) ** 2 + float(c) ** 2) * self.units_per_em + 0.5)
         return int(Fraction(units * em, self.units_per_em) + Fraction(1, 2)) + bold
@@ -508,14 +511,11 @@ class TransformedFont:
     def turned_samples(self) -> bool:
         """Whether ClearType samples the glyphs along the run as it would upright.
 
-        So it does turned by a quarter, in simulated styles too, and by a
-        half without them. GDI samples each glyph CLEARTYPE_SAMPLES times a
-        pixel along the run: see ``cleartype_end``.
+        So it does turned by a quarter or a half. GDI samples each glyph
+        CLEARTYPE_SAMPLES times a pixel along the run: see ``cleartype_end``.
         """
         a, b, c, d = self.matrix
-        quarter = not a and not d
-        half = not b and not c and a < 0 < d and not self.embolden and not self.oblique
-        return self.quality not in (3, 4) and (quarter or half)
+        return self.quality not in (3, 4) and (not a and not d or not b and not c and a < 0 < d)
 
     def _span(self, index: int) -> tuple[Fraction, Fraction]:
         """Where the glyph's ink starts and ends along the run, in pixels from its origin.
