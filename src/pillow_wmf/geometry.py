@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import pairwise
 
@@ -122,6 +122,8 @@ def bounded_geometry():
 type Point = tuple[int, int]
 type Polygon = list[Point]
 type Cubic = tuple[Point, Point, Point, Point]
+# Left, top, right and bottom, inclusive, in 28.4: beyond them nothing can change a pixel.
+type Box = tuple[int, int, int, int]
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,8 @@ class DevicePath:
 
     commands: tuple[tuple[Point, Point] | Cubic, ...]
     closed: bool = False
+    # Where the path is drawn on a surface: its curves are flattened only near this box.
+    visible: Box | None = field(default=None, compare=False)
 
     @classmethod
     def polyline(cls, points, *, closed=False):
@@ -160,7 +164,9 @@ class DevicePath:
     def segments(self) -> tuple[StrokeSegment, ...]:
         segments = []
         for command in self.commands:
-            points = [command[0]] + (flatten_cubic(command) if len(command) == 4 else [command[1]])
+            points = [command[0]] + (
+                flatten_cubic(command, visible=self.visible) if len(command) == 4 else [command[1]]
+            )
             for start, end in pairwise(points):
                 segments.append(StrokeSegment.line(start, end))
             if len(command) == 4 and len(points) > 2:
@@ -195,6 +201,9 @@ _LARGE_CURVE_PRECISION = 28
 _LARGE_CURVE_ERROR = 64 << _LARGE_CURVE_PRECISION
 _COARSE_CURVE_ERROR = 196608 << _LARGE_CURVE_PRECISION
 _SMALL_CURVE_SPAN = 16384
+# Intervals on either side of one left out that must lie beyond the same side
+# too: its neighbours' points, and the joints a widener makes at them.
+_NEAR = 2
 
 
 @dataclass
@@ -299,14 +308,45 @@ def _initial_curve_steps(x: _CurveAxis, y: _CurveAxis, error: int) -> int:
     return steps
 
 
-def _flatten_large_cubic(control: Cubic) -> Polygon:
-    """GDI's two-level walk: round coarse controls, then flatten each interval."""
+def sides(points, box: Box) -> int:
+    """The sides of ``box`` that all ``points`` lie beyond, as bits: left, top, right, bottom."""
+    xs, ys = [point[0] for point in points], [point[1] for point in points]
+    left, top, right, bottom = box
+    return (max(xs) < left) | (max(ys) < top) << 1 | (min(xs) > right) << 2 | (min(ys) > bottom) << 3
+
+
+def _flatten_large_cubic(control: Cubic, visible: Box | None = None) -> Polygon:
+    """GDI's two-level walk: round coarse controls, then flatten each interval.
+
+    Each interval starts again from its own rounded controls. One that lies
+    beyond a side of ``visible``, with the two intervals on either side of
+    it, is its end point alone: the outline then differs only beyond that
+    side, also once it is widened by a pen whose reach the box includes.
+    """
     x, y = (_CurveAxis.from_controls(*(p[axis] for p in control), precision=_LARGE_CURVE_PRECISION) for axis in (0, 1))
     steps = _initial_curve_steps(x, y, _COARSE_CURVE_ERROR)
-    points: Polygon = []
+    intervals = []
     while steps:
-        inner_x = _CurveAxis.from_controls(*x.controls(), precision=_LARGE_CURVE_PRECISION)
-        inner_y = _CurveAxis.from_controls(*y.controls(), precision=_LARGE_CURVE_PRECISION)
+        if len(intervals) >= MAX_CURVE_POINTS:
+            raise ResourceLimitError("Curve point limit exceeded")
+        intervals.append((x.controls(), y.controls()))
+        steps = _advance_curve(x, y, steps, _COARSE_CURVE_ERROR)
+    beyond = [0] * len(intervals)
+    if visible is not None:
+        # Points of a walk stay within a unit of its controls.
+        margin = (visible[0] - 16, visible[1] - 16, visible[2] + 16, visible[3] + 16)
+        beyond = [sides(tuple(zip(xs, ys, strict=True)), margin) for xs, ys in intervals]
+    points: Polygon = []
+    for index, (xs, ys) in enumerate(intervals):
+        common = 0 if index < _NEAR or index >= len(intervals) - _NEAR else 15
+        for near in beyond[max(0, index - _NEAR) : index + _NEAR + 1]:
+            common &= near
+        if common:
+            charge_geometry_points()
+            points.append((xs[3], ys[3]))
+            continue
+        inner_x = _CurveAxis.from_controls(*xs, precision=_LARGE_CURVE_PRECISION)
+        inner_y = _CurveAxis.from_controls(*ys, precision=_LARGE_CURVE_PRECISION)
         inner_steps = _initial_curve_steps(inner_x, inner_y, _LARGE_CURVE_ERROR)
         while inner_steps:
             if len(points) >= MAX_CURVE_POINTS:
@@ -314,7 +354,6 @@ def _flatten_large_cubic(control: Cubic) -> Polygon:
             charge_geometry_points()
             inner_steps = _advance_curve(inner_x, inner_y, inner_steps, _LARGE_CURVE_ERROR)
             points.append((inner_x.rounded_position, inner_y.rounded_position))
-        steps = _advance_curve(x, y, steps, _COARSE_CURVE_ERROR)
     return points
 
 
@@ -329,16 +368,17 @@ class CurveRules:
 GDI_CURVES = CurveRules()
 
 
-def flatten_cubic(control: Cubic, rules: CurveRules = GDI_CURVES) -> Polygon:
+def flatten_cubic(control: Cubic, rules: CurveRules = GDI_CURVES, visible: Box | None = None) -> Polygon:
     """Flatten using GDI's integer adaptive curve walk; see gdi-curves.md.
 
     Arithmetic shifts during step changes are observable. Exact recursive
     subdivision can choose identical sample parameters but different vertices.
-    Each curve is limited to MAX_CURVE_POINTS generated vertices, including
-    off-screen geometry; exceeding this allocation policy aborts rendering.
+    Each curve is limited to MAX_CURVE_POINTS generated vertices; exceeding
+    this allocation policy aborts rendering. ``visible`` is the box in which
+    the vertices can change a pixel: a large curve is walked only near it.
     """
     if any(max(p[axis] for p in control) - min(p[axis] for p in control) >= rules.small_span for axis in (0, 1)):
-        return _flatten_large_cubic(control)
+        return _flatten_large_cubic(control, visible)
     x, y = (_CurveAxis.from_controls(*(point[axis] for point in control)) for axis in (0, 1))
     deferred_shift = 0
     steps = 1

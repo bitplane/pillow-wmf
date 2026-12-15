@@ -26,9 +26,18 @@ from emfplus_shape_fixtures import (
 )
 
 from pillow_wmf.emfplus import Points
-from pillow_wmf.emfplus.constants import LineStyle, PenAlignment, SmoothingMode
+from pillow_wmf.emfplus.constants import LineStyle, PenAlignment, SmoothingMode, UnitType
 from pillow_wmf.emfplus.drawing import DrawEllipse, DrawRects, FillEllipse, FillPolygon, FillRects
-from pillow_wmf.emfplus.fixed import Clear, DrawPath, FillPath, SetAntiAliasMode
+from pillow_wmf.emfplus.fixed import (
+    Clear,
+    DrawPath,
+    FillPath,
+    Restore,
+    Save,
+    SetAntiAliasMode,
+    SetClipRect,
+    SetWorldTransform,
+)
 
 FOUR_ROWS, EIGHT_ROWS = SmoothingMode.ANTI_ALIAS_8X4, SmoothingMode.ANTI_ALIAS_8X8
 
@@ -200,8 +209,39 @@ def insets(sheet):
             sheet.add(DrawPath(pen, path=path))
 
 
+def scales(sheet):
+    """Ellipses and a star scaled 1e5 and 2^20 times, each placed so that an edge of its fill or stroke crosses its cell.
+
+    Columns: the fill, a pen one unit wide, the same pen inset, a pen one pixel wide, and the star with the inset pen.
+    Rows: each scale without anti-aliasing, then with it.
+    """
+    diagonal = 0.70710678
+    tip = star(0, 0, 10)[0]
+    for row, (scale, mode) in enumerate((s, m) for s in (1e5, 2.0**20) for m in (0, FOUR_ROWS)):
+        pens = (
+            None,
+            sheet.pen(1.0),
+            sheet.pen(1.0, alignment=PenAlignment.INSET),
+            sheet.pen(1.0, BLUE, UnitType.PIXEL),
+            sheet.pen(1.0, RED, alignment=PenAlignment.INSET),
+        )
+        # Where the edge in question lies, in world units from the centre.
+        edges = ((10 * diagonal,) * 2, (10.5 * diagonal,) * 2, (9 * diagonal,) * 2, (10 * diagonal,) * 2, tip)
+        for column, (pen, (u, v)) in enumerate(zip(pens, edges, strict=True)):
+            x, y = 16 * column, 16 * row
+            sheet.add(Save(0), SetClipRect((x, y, 16, 16), combine=0), smooth(mode))
+            sheet.add(SetWorldTransform((scale, 0.0, 0.0, scale, x + 8 - u * scale, y + 8 - v * scale)))
+            if pen is None:
+                sheet.add(FillEllipse(BLACK, (-10, -10, 20, 20), color_brush=True))
+            elif column == 4:
+                sheet.lines(star(0, 0, 10), pen, closed=True)
+            else:
+                sheet.add(DrawEllipse((-10, -10, 20, 20), pen=pen))
+            sheet.add(Restore(0))
+
+
 # Sheets of their own, then those that exist without anti-aliasing, with the grid to draw them in.
-SHEETS = modes, rectangles, slivers, fill_modes, colors, borders, insets
+SHEETS = modes, rectangles, slivers, fill_modes, colors, borders, insets, scales
 SMOOTHED = {
     shapes.fill_records: FOUR_ROWS,
     shapes.hairlines: EIGHT_ROWS,
