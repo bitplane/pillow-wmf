@@ -352,9 +352,25 @@ def dash_cases():
             yield under(transform, [pen(style, 2), fixed.SelectObject(1), points(R.POLYLINE, (2, 2), (12, 3), (3, 12))])
 
 
+def singular_text_cases():
+    """Runs along an escapement under transforms that leave the glyphs' base and side parallel, or nearly."""
+    for down in (0.9990001, 0.99901, 0.9991):
+        for escapement in (0, 450, 900, 2700):
+            transform = (1, 0.999, 1, down, 4, 4)
+            yield under(
+                transform, face_text("A1", 0, 0, 12, "Pillow WMF Arabic Marks", escapement=escapement, options=0)
+            )
+    for escapement in (0, 900):
+        yield under(
+            (1, 0.999, 1, 0.9990001, 4, 4),
+            face_text("A", 0, 0, 12, "Pillow WMF Test", escapement=escapement, options=0),
+        )
+
+
 def cases():
     yield "emf-extreme-transform-range", sheet(16, range_cases())
     yield "emf-extreme-transform-dashes", sheet(16, dash_cases())
+    yield "emf-extreme-transform-singular-text", sheet(16, singular_text_cases())
     yield "emf-extreme-transforms", sheet(16, transform_cases())
     yield "emf-extreme-values", sheet(16, value_cases())
     yield "emf-extreme-fonts", sheet(16, font_cases())
