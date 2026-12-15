@@ -71,6 +71,7 @@ FONTS = [
             "upright-vert-split",
             "upright-mark-heights",
             "upright-widths",
+            "upright-wide-marks",
             "dbcs",
             "fallback",
             "state",

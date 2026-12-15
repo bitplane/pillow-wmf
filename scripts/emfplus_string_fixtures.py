@@ -6,6 +6,8 @@ kerning_font.py, and those about right-to-left text the fonts for GDI's and one
 more of kerning_font.py. Most cells show their layout rectangle by its corners.
 """
 
+from functools import partial
+
 from arabic_font import FAMILY as ARABIC
 from arabic_font import LEGACY_FAMILY as LEGACY
 from arabic_font import MARKS_FAMILY as JOINED
@@ -68,6 +70,7 @@ from kerning_font import (
     UPRIGHT_JOINS,
     UPRIGHT_POSITIONS,
     UPRIGHT_VERT,
+    UPRIGHT_WIDE_MARKS,
     UPRIGHT_WIDTHS,
     VERT_FONTS,
 )
@@ -1000,9 +1003,6 @@ def upright_mark_heights(sheet):
     cluster. In the top band the first six columns are fitted to the grid and the last six are not, and the text
     reads from left to right; the middle band reads from right to left. The bottom band has dakuten without a height
     in another font, read both ways, fitted and not.
-
-    From right to left the cells leave out the marks on ki, which have no anchor: Windows draws none of their ink
-    where it could be seen.
     """
     texts = [base + marks + "\u3042" for marks in ("\u3099", "\u309a", "\u3099\u309a") for base in ("\u30ab", "\u30ad")]
     plain = "\u30ab\u3099\u3042", "\u30ad\u3099\u3042"
@@ -1017,7 +1017,6 @@ def upright_mark_heights(sheet):
             (backward, hint, text) for backward in (False, True) for hint in HINTS for text in plain
         )
     ]
-    cells = [cell for cell in cells if not (cell[1] and cell[3].startswith("\u30ad"))]
     flags = VERTICAL | Flag.NO_FONT_FALLBACK
     for family, backward, hint, text, rect in cells:
         sheet.hint(hint)
@@ -1026,6 +1025,21 @@ def upright_mark_heights(sheet):
             # GDI+ analyse the text.
             text = "\u202e" + text + "\u202c\u05d0"
         sheet.string(text, rect, 8, family=family, flags=flags, corners=False)
+
+
+def upright_rtl_unanchored(sheet, hint=FITTED):
+    """Marks without an anchor on upright ki read from right to left, in a font where ki's ink is a dot that no mark
+    could hide under: ki alone, with dakuten, which is shorter than ki's cell, with handakuten, which is taller, and
+    with both. Each cell has 30 pixels free around it.
+    """
+    sheet.hint(hint)
+    flags = VERTICAL | Flag.NO_FONT_FALLBACK
+    cells = (("", (28, 29)), ("\u3099", (64, 29)), ("\u309a", (28, 68)), ("\u3099\u309a", (64, 74)))
+    for marks, (x, y) in cells:
+        # An override makes them read from right to left, where a letter of Hebrew, which the font lacks, has GDI+
+        # analyse the text.
+        text = "\u202e\u30ad" + marks + "\u202c\u05d0"
+        sheet.string(text, (x, y, 14, 30), 8, family=UPRIGHT_WIDE_MARKS, flags=flags, corners=False)
 
 
 def fallback(sheet):
@@ -2035,6 +2049,8 @@ SHEETS = {
     "upright-anchors": upright_anchors,
     "upright-joins": upright_joins,
     "upright-mark-heights": upright_mark_heights,
+    "upright-rtl-unanchored": upright_rtl_unanchored,
+    "upright-rtl-unanchored-unfitted": partial(upright_rtl_unanchored, hint=UNFITTED),
     "upright-bold-italic": upright_bold_italic,
     "upright-slants": upright_slants,
     "upright-cff": upright_cff,

@@ -215,6 +215,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "upright-vrt2-first.ttf",
             "upright-vrt2-gsub.ttf",
             "upright-vrt2.ttf",
+            "upright-wide-marks.ttf",
             "upright-widths.ttf",
             "upright.ttf",
             "utf8.ttf",
