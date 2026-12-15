@@ -426,6 +426,118 @@ def header_files():
     yield gif([frame(WHOLE, pattern(WHOLE))], canvas=(0, 0))
 
 
+# GIF files that end inside the data of a frame, codes of unusual sizes, and frames beyond the canvas.
+ANIMATED = (0, 10, None)
+
+
+def interlaced_order(indexes, height=HEIGHT):
+    """The rows of ``indexes`` in the order of an interlaced frame."""
+    width = len(indexes) // height
+    order = [*range(0, height, 8), *range(4, height, 8), *range(2, height, 4), *range(1, height, 2)]
+    return [value for y in order for value in indexes[y * width : (y + 1) * width]]
+
+
+def gif_cut_files():
+    """The same cut files several times, some right after a whole file of the same size, to see whether memory shows."""
+    good = gif([frame(WHOLE, pattern(WHOLE, 7))])
+    whole = frame(WHOLE, pattern(WHOLE))
+    data = whole.index(b"\x2c") + 11  # After the code size.
+    inside = gif([whole[: data + 41]], end=b"")  # 40 bytes into the first sub-block.
+    yield inside
+    yield good
+    yield inside
+    yield inside
+    yield good
+    yield gif([whole[: data - 1]], end=b"")  # At the code size.
+    yield good
+    yield gif([whole[: data + 1]], end=b"")  # After the size of the first sub-block.
+    small = frame(WHOLE, pattern(WHOLE), block=16)
+    start = small.index(b"\x2c") + 11
+    yield gif([small[: start + 2 * 17 + 9]], end=b"")  # In the third of sub-blocks of 16 bytes.
+    yield good
+    yield gif([small[: start + 2 * 17 + 9]], end=b"")
+    yield gif([small[: start + 3 * 17]], end=b"")  # After three whole sub-blocks.
+    three = gif([frame(WHOLE, pattern(WHOLE, count=8), size=3)[:-12]], colors=8, end=b"")
+    yield three
+    yield gif([frame(WHOLE, pattern(WHOLE, 5, count=8), size=3)], colors=8)
+    yield three
+    part = frame(PART, pattern(PART))
+    yield gif([part[: part.index(b"\x2c") + 11 + 12]], end=b"", background=77)  # A part of the canvas.
+    yield gif([whole, frame(PART, pattern(PART, 7))[:-30]], end=b"")  # A later frame.
+    later = gif([whole, frame(WHOLE, pattern(WHOLE, 7))[:-40]], end=b"")
+    yield later
+    yield good
+    yield later
+    animated = frame(WHOLE, pattern(WHOLE), control=ANIMATED)
+    yield gif([animated[: animated.index(b"\x2c") + 11 + 41]], end=b"")  # The first frame of an animation.
+    own = frame(WHOLE, pattern(WHOLE, count=4), own=4)
+    yield gif([own[: own.index(b"\x2c") + 11 + 3 * 4 + 21]], end=b"")  # Index 0 is not black here.
+    yield gif([own[: own.index(b"\x2c") + 10 + 5]], end=b"")  # In the local color table.
+    interlaced = frame(WHOLE, interlaced_order(pattern(WHOLE)), interlaced=True)
+    yield gif([interlaced[: data + 61]], end=b"")
+    yield gif([frame(WHOLE, interlaced_order(pattern(WHOLE, 7)), interlaced=True)])
+    yield gif([interlaced[: data + 61]], end=b"")
+
+
+def gif_code_size_files():
+    """Codes of sizes beyond 2 to 8 bits, in the first frame and in a later one."""
+    yield gif([frame(WHOLE, [0] * 88, size=0)])
+    yield gif([frame(WHOLE, pattern(WHOLE, count=2), size=1)])
+    yield gif([frame(WHOLE, pattern(WHOLE), size=9)])
+    yield gif([frame(WHOLE, pattern(WHOLE, count=512), size=9)])
+    yield gif([frame(WHOLE, pattern(WHOLE), size=10)])
+    yield gif([frame(WHOLE, pattern(WHOLE), size=11)])
+    yield gif([frame(WHOLE, pattern(WHOLE, count=2048), size=11)])
+    first = frame(WHOLE, pattern(WHOLE))
+    for size, count in ((0, 1), (1, 2), (9, 256), (11, 256)):
+        yield gif([first, frame(PART, pattern(PART, 7, count=count), size=size)])
+    yield gif([frame(WHOLE, pattern(WHOLE), size=9, control=ANIMATED), frame(PART, pattern(PART, 7), control=ANIMATED)])
+    yield gif([frame(PART, pattern(PART), size=9)], background=77)
+
+
+BEYOND = 20, 14  # The source rectangle, larger than the canvas of 11 by 8 pixels.
+
+
+def gif_beyond_files():
+    """Frames that reach beyond the canvas to the right, below and both, in still files and animations."""
+    whole = frame(WHOLE, pattern(WHOLE))
+    right, below, both, far = (7, 2, 6, 4), (2, 5, 6, 4), (7, 5, 6, 4), (200, 100, 6, 4)
+    over, wide, tall, outside = (5, 4, 9, 7), (6, 0, 9, 8), (0, 3, 11, 8), (12, 0, 4, 4)
+    # One still frame.
+    for box in (over, wide, tall, outside):
+        yield gif([frame(box, pattern(box))], background=77)
+    yield gif([frame(over, pattern(over, every=3, transparent=5), control=(0, 0, 5))], background=77)
+    # Several still frames, drawn over each other.
+    for box in (right, below, both, far, outside):
+        yield gif([whole, frame(box, pattern(box, 7))], background=77)
+    yield gif([frame(over, pattern(over)), frame(PART, pattern(PART, 7))], background=77)
+    yield gif([whole, frame(right, pattern(right, 7)), frame(below, pattern(below, 40))], background=77)
+    yield gif(
+        [frame(WHOLE, pattern(WHOLE, every=3, transparent=5), control=(0, 0, 5)), frame(both, pattern(both, 7))],
+        background=77,
+    )
+    yield gif([frame(PART, pattern(PART)), frame(both, pattern(both, 7))], background=77)
+    yield gif([frame(WHOLE, pattern(WHOLE, count=4), own=4), frame(both, pattern(both, 7, count=4), own=4)], colors=0)
+    # Animations, which show their first frame.
+    for first, second in ((over, PART), (wide, PART), (tall, PART), (outside, PART), (WHOLE, both), (WHOLE, far)):
+        yield gif([frame(first, pattern(first), control=ANIMATED), frame(second, pattern(second, 7), control=ANIMATED)])
+    yield gif(
+        [frame(PART, pattern(PART), control=ANIMATED), frame(both, pattern(both, 7), control=ANIMATED)], background=77
+    )
+    yield gif(
+        [frame(over, pattern(over), control=ANIMATED), frame((12, 9, 4, 4), pattern(PART, 7), control=ANIMATED)],
+        background=77,
+    )
+    yield gif(
+        [
+            frame(over, pattern(over, every=3, transparent=5), control=(0, 10, 5)),
+            frame(PART, pattern(PART, 7), control=ANIMATED),
+        ],
+        background=77,
+    )
+    yield gif([frame(over, pattern(over)), frame(PART, pattern(PART, 7))], background=77, loop=0)  # A loop only.
+
+
 def cases():
     yield "emfplus-images-unknown-formats", sheet_of(unknown_files())
     yield "emfplus-images-png-damaged", sheet_of(png_files())
@@ -434,3 +546,6 @@ def cases():
     yield "emfplus-images-png-damaged-bands", sheet_of(band_files(), size=BAND_SIZE, scale=1, columns=5)
     yield "emfplus-images-damaged-rules", sheet_of(rule_files())
     yield "emfplus-images-damaged-headers", sheet_of(header_files())
+    yield "emfplus-images-gif-cut", sheet_of(gif_cut_files())
+    yield "emfplus-images-gif-code-sizes", sheet_of(gif_code_size_files())
+    yield "emfplus-images-gif-beyond", sheet_of(gif_beyond_files(), size=BEYOND, scale=1)

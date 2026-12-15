@@ -129,21 +129,28 @@ def interlaced_files():
 
 # GIF.
 def lzw(indexes, size=8):
-    """Codes of ``size`` + 1 bits, with a clear code often enough that they never grow."""
+    """Codes of ``size`` + 1 bits, with a clear code often enough that they never grow.
+
+    The end code of codes of 1 bit does not fit, and is left out.
+    """
     clear = 1 << size
     bits = position = 0
     for index, value in enumerate(indexes):
-        if index % (100 if size >= 8 else clear - 2) == 0:
+        if index % (100 if size >= 8 else max(clear - 2, 1)) == 0:
             bits |= clear << position
             position += size + 1
         bits |= value << position
         position += size + 1
-    bits |= clear + 1 << position
+    if size:
+        bits |= clear + 1 << position
     return bits.to_bytes((position + size + 8) // 8, "little")
 
 
-def blocks(data):
-    return b"".join(bytes((len(data[at : at + 255]),)) + data[at : at + 255] for at in range(0, len(data), 255)) + b"\0"
+def blocks(data, size=255):
+    """Sub-blocks of up to ``size`` bytes, and the terminator."""
+    return (
+        b"".join(bytes((len(data[at : at + size]),)) + data[at : at + size] for at in range(0, len(data), size)) + b"\0"
+    )
 
 
 def table(count, colors=COLORS):
@@ -151,18 +158,21 @@ def table(count, colors=COLORS):
     return bytes(sum(colors[:count], ())), (count.bit_length() - 2) & 7
 
 
-def frame(box, indexes, *, control=None, own=None, size=8, data=None):
-    """``control`` is (disposal, delay, transparent index or None); ``own`` a number of colors in a local table."""
+def frame(box, indexes, *, control=None, own=None, size=8, data=None, block=255, interlaced=False):
+    """``control`` is (disposal, delay, transparent index or None); ``own`` a number of colors in a local table.
+
+    ``block`` is the most bytes in a sub-block. ``interlaced`` sets the flag; ``indexes`` are in the file's order.
+    """
     left, top, width, height = box
     result = b""
     if control is not None:
         disposal, delay, transparent = control
         flags = disposal << 2 | (transparent is not None)
         result += b"\x21\xf9\x04" + struct.pack("<BHB", flags, delay, transparent or 0) + b"\0"
-    local, flags = b"", 0
+    local, flags = b"", 0x40 if interlaced else 0
     if own:
         local, bits = table(own, COLORS[::-1])
-        flags = 0x80 | bits
+        flags |= 0x80 | bits
     codes = lzw(indexes, size) if data is None else data
     return (
         result
@@ -170,7 +180,7 @@ def frame(box, indexes, *, control=None, own=None, size=8, data=None):
         + struct.pack("<HHHHB", left, top, width, height, flags)
         + local
         + bytes((size,))
-        + blocks(codes)
+        + blocks(codes, block)
     )
 
 
