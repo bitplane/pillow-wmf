@@ -28,7 +28,8 @@ from pillow_wmf.emfplus.constants import (
     UnitType,
 )
 from pillow_wmf.emfplus.drawing import FillEllipse, FillRects
-from pillow_wmf.wmf.objects import Font
+from pillow_wmf.objects import PaletteEntries, PaletteUpdate
+from pillow_wmf.wmf.objects import BitmapData, Font
 
 WHOLE = (0, 0, *NESTED)
 CELL = 42.0
@@ -186,6 +187,99 @@ def placeable():
     return dc.to_bytes()
 
 
+def bitmap16(depth, width=8, height=8):
+    """A pattern Bitmap16 of diagonal stripes, in two colours of the device's table or two values."""
+    stride = (width * depth + 15) // 16 * 2
+    rows = bytearray(stride * height)
+    for y in range(height):
+        for x in range(width):
+            value = (1 << depth) - 1 if (x + y) % 4 < 2 else 0
+            if depth < 8:
+                rows[y * stride + x * depth // 8] |= value << (8 - depth - x * depth % 8)
+            else:
+                rows[y * stride + x * depth // 8 : y * stride + (x + 1) * depth // 8] = value.to_bytes(
+                    depth // 8, "little"
+                )
+    header = struct.pack("<hhhhBB", 0, width, height, stride, 1, depth)
+    return BitmapData("pattern16", header + bytes(26) + bytes(rows))  # The layout that Windows plays.
+
+
+def dib(depth, *, compression=0, masks=b"", table=b"", width=8, height=8):
+    """A packed DIB of diagonal stripes of the largest value and zero."""
+    stride = (width * depth + 31) // 32 * 4
+    rows = bytearray(stride * height)
+    for y in range(height):
+        for x in range(width):
+            if (x + 2 * y) % 6 < 3:
+                if depth < 8:
+                    rows[y * stride + x * depth // 8] |= (1 << depth) - 1 << (8 - depth - x * depth % 8)
+                else:
+                    rows[y * stride + x * depth // 8 : y * stride + (x + 1) * depth // 8] = bytes((255,)) * (depth // 8)
+    header = struct.pack("<IiiHHIIiiII", 40, width, height, 1, depth, compression, len(rows), 0, 0, 0, 0)
+    return BitmapData("dib", header + masks + table + bytes(rows))
+
+
+PALETTE_INDEX, COLORREF_YELLOW = 0x01000000, 0x00FFFF
+
+
+def brushes_wmf():
+    """WMF brushes and pens as GDI+ makes them, in 26 cells, and the palettes that it looks colours up in."""
+    dc = wmf.Drawing(WMF_BOUNDS)
+    dc.set_window_origin(10, 10)
+    dc.set_window_extent(96, 80)
+    cells = iter([(10 + 16 * column, 10 + 16 * row) for row in range(5) for column in range(6)])
+
+    def draw(brush=None, pen=None):
+        if brush is not None:
+            dc.select_object(brush)
+        if pen is not None:
+            dc.select_object(pen)
+        x, y = next(cells)
+        dc.rectangle(x + 1, y + 1, x + 15, y + 15)
+
+    dc.pen(0, 1, 0)
+    first = dc.create_palette(PaletteEntries(((200, 40, 40, 0), (40, 160, 60, 0), (60, 60, 220, 0), (230, 200, 0, 0))))
+    # Brush styles: solid by palette index before and after selecting a palette, hatched, and those that GDI+ makes black.
+    draw(dc.create_brush(0, PALETTE_INDEX | 1, 0))
+    dc.select_palette(first)
+    draw(dc.create_brush(0, PALETTE_INDEX | 1, 0))
+    draw(dc.create_brush(2, PALETTE_INDEX | 2, 3))
+    for style in (3, 5, 6, 9):
+        draw(dc.create_brush(style, wmf.RED, 1))
+    # Pattern brushes of a monochrome bitmap and of coloured ones.
+    dc.set_text_color(wmf.BLUE)
+    dc.set_background_color(COLORREF_YELLOW)
+    for depth in (1, 4, 8, 24):
+        draw(dc.create_pattern_brush(bitmap16(depth)))
+    # DIB pattern brushes: palette indexes of 1, 4 and 8 bits, which ask for the palette, and RGB.
+    for depth in (1, 4, 8):
+        indexes = struct.pack(f"<{1 << depth}H", *(3 - value % 4 for value in range(1 << depth)))
+        draw(dc.create_dib_pattern_brush(5, 1, dib(depth, table=indexes)))
+    draw(dc.create_dib_pattern_brush(5, 0, dib(24)))
+    # Palette indexes with more than 8 bits, or with bit fields, have no table to look up.
+    draw(dc.create_dib_pattern_brush(5, 1, dib(16, compression=3, masks=struct.pack("<III", 0xF800, 0x07E0, 0x001F))))
+    draw(dc.create_dib_pattern_brush(5, 1, dib(24)))
+    draw(dc.create_dib_pattern_brush(3, 0, dib(1, table=bytes((0, 0, 255, 0, 255, 255, 0, 0)))))
+    # Pens of unknown styles keep their colour, and others are looked up.
+    solid = dc.create_brush(0, COLORREF_YELLOW, 0)
+    draw(solid, dc.create_pen(9, 3, PALETTE_INDEX | 2))
+    draw(pen=dc.create_pen(6, 3, PALETTE_INDEX | 2))
+    draw(pen=dc.create_pen(0, 1, 0))
+    # A palette changed after it was noted, made shorter, deleted while selected, and another one.
+    dc.set_palette_entries(PaletteUpdate(1, ((0, 200, 200, 0),)))
+    draw(dc.create_brush(0, PALETTE_INDEX | 1, 0))
+    dc.resize_palette(2)
+    draw(dc.create_brush(0, PALETTE_INDEX | 3, 0))
+    second = dc.create_palette(PaletteEntries(((250, 120, 0, 0), (120, 0, 160, 0))))
+    dc.select_palette(second)
+    draw(dc.create_brush(0, PALETTE_INDEX | 1, 0))
+    dc.delete_object(second)
+    draw(dc.create_brush(0, PALETTE_INDEX | 1, 0))
+    dc.select_palette(first)
+    draw(dc.create_brush(0, PALETTE_INDEX | 0, 0))
+    return dc.to_bytes()
+
+
 def sheet(metafile, source=WHOLE, turns=TURNS):
     result = Sheet()
     image = result.define(embedded(metafile))
@@ -272,6 +366,7 @@ def cases():
         ("get-dc-parts", sheet(mixed(), PART, MORE_TURNS)),
         ("wmf", sheet(placeable(), (10, 10, 96, 80))),
         ("wmf-parts", sheet(placeable(), (30, 26, 50, 44), MORE_TURNS)),
+        ("wmf-brushes", sheet(brushes_wmf(), (10, 10, 96, 80))),
         ("clips", clips()),
         ("modes", modes()),
     ):
