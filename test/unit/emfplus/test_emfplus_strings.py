@@ -302,6 +302,17 @@ def test_digits_that_stay(digits, language):
     assert spans(image) == spans(plain)
 
 
+def test_digits_to_substitute_make_a_block():
+    """A line with them is laid out as a block, whose runs of numbers fill the line by themselves."""
+    sans = FontFace.bundled_sans()
+    fonts = FontCollection([sans])
+    options = {"family": sans.family, "hint": FITTED, "digit_language": 0x0401}
+    text, rect = "A12+3.4 B", (2, 2, 100, 20)
+    line = drawn(fonts, text, rect, digit_substitution=DigitSubstitution.NONE, **options)
+    block = drawn(fonts, text, rect, digit_substitution=DigitSubstitution.NATIONAL, **options)
+    assert spans(block) != spans(line)
+
+
 def test_upright_characters_in_vertical_text():
     """They are not turned, and are as far apart as their cells are high: 20 and 18.8 pixels at this size."""
     face = FontFace.from_path(FONTS / "upright.ttf")

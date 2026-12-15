@@ -351,7 +351,8 @@ class _Line(_Layout):
             return False
         if flags & 0x40000003 or format.ranges:
             return False
-        if SIMPLE.fullmatch(characters) is None:
+        if SIMPLE.fullmatch(characters) is None or _substitutes_digits(format, characters):
+            # Digits that the format would substitute make a block of a line.
             return False
         self.leading, self.trailing = f32(self.size * format.leading_margin), f32(self.size * format.trailing_margin)
         limit = self.rect[2] if not flags & Flag.NO_WRAP or format.trimming else 0.0
