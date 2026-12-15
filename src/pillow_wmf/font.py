@@ -512,6 +512,57 @@ class DesignMetrics:
         )
 
 
+@dataclass(frozen=True)
+class UprightMetrics:
+    """What DirectWrite knows of the glyphs that stay upright in vertical text, in font units."""
+
+    # Above and below the baseline, for a font without vertical metrics of its own.
+    ascent: int
+    descent: int
+    # Heights of cells and what is free above the ink in them.
+    cells: dict[int, tuple[int, int]]
+    # The glyphs of other forms for vertical text.
+    variants: dict[int, int]
+
+    @classmethod
+    def read(cls, font: NumberedFont) -> "UprightMetrics":
+        os2, cells = font["OS/2"], {}
+        ascent, descent = os2.sTypoAscender, os2.sTypoDescender
+        if ascent < 0:
+            ascent, descent = os2.usWinAscent, os2.usWinDescent
+        if "vmtx" in font and "vhea" in font:
+            metrics = font["vmtx"].metrics
+            cells = {at: tuple(metrics[name]) for at, name in enumerate(font.getGlyphOrder()) if name in metrics}
+        return cls(ascent, abs(descent), cells, cls._variants(font))
+
+    @staticmethod
+    def _variants(font: NumberedFont) -> dict[int, int]:
+        """Those that single substitutions of ``vert`` give, in the default language if the font has one."""
+        table = font["GSUB"].table if "GSUB" in font else None
+        if table is None or not (table.ScriptList and table.FeatureList and table.LookupList):
+            return {}
+        features = range(len(table.FeatureList.FeatureRecord))
+        for record in table.ScriptList.ScriptRecord:
+            if record.ScriptTag == "DFLT" and record.Script.DefaultLangSys is not None:
+                features = sorted(record.Script.DefaultLangSys.FeatureIndex)
+                break
+        result, seen = {}, set()
+        for index in features:
+            feature = table.FeatureList.FeatureRecord[index]
+            if feature.FeatureTag != "vert":
+                continue
+            for number in feature.Feature.LookupListIndex:
+                if number in seen:
+                    continue
+                seen.add(number)
+                for subtable in table.LookupList.Lookup[number].SubTable:
+                    subtable = getattr(subtable, "ExtSubTable", subtable)
+                    if subtable.LookupType == 1:
+                        pairs = subtable.mapping.items()
+                        result.update((font.getGlyphID(old), font.getGlyphID(new)) for old, new in pairs)
+        return result
+
+
 class FontFace:
     """A pinned font face with its Windows metrics, not Pillow's metrics.
 
@@ -532,6 +583,7 @@ class FontFace:
             self.weight = font["OS/2"].usWeightClass
             self.italic = bool(font["OS/2"].fsSelection & 1)
             self.units_per_em = font["head"].unitsPerEm
+            self.truetype = outlines == "glyf"
             self.outline_cell = font["head"].yMax, -font["head"].yMin
             self.bounds = tuple(getattr(font["head"], name) for name in ("xMin", "yMin", "xMax", "yMax"))
             self.ascent = font["OS/2"].usWinAscent
@@ -652,6 +704,14 @@ class FontFace:
             with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._design_metrics = DesignMetrics.read(font)
         return self._design_metrics
+
+    @property
+    def upright_metrics(self) -> UprightMetrics:
+        """DirectWrite's metrics for upright glyphs in vertical text, read on first use."""
+        if not hasattr(self, "_upright_metrics"):
+            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
+                self._upright_metrics = UprightMetrics.read(font)
+        return self._upright_metrics
 
     def __setstate__(self, state):
         vars(self).update(state)

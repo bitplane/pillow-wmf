@@ -9,10 +9,13 @@ more of kerning_font.py. Most cells show their layout rectangle by its corners.
 from arabic_font import FAMILY as ARABIC
 from arabic_font import MARKS_FAMILY as JOINED
 from bidi_font import FAMILY as BIDI
+from dbcs_cases import EXTENDED_FAMILY as EASTERN
 from emfplus_fixtures import picture
 from emfplus_text_fixtures import (
+    ADVANCE,
     BLACK,
     BOLD,
+    CHARACTERS,
     FITTED,
     HALF_BLUE,
     HALF_RED,
@@ -24,10 +27,17 @@ from emfplus_text_fixtures import (
     turn,
 )
 from kerning_font import FAMILY as KERNED
-from kerning_font import HEBREW, MARKS, PLAIN_MARKS
+from kerning_font import HEBREW, MARKS, PLAIN_MARKS, UPRIGHT
 from test_font import FAMILY
 
-from pillow_wmf.emfplus.constants import FontStyle, HotkeyPrefix, StringAlignment, StringTrimming, WrapMode
+from pillow_wmf.emfplus.constants import (
+    DriverStringOption,
+    FontStyle,
+    HotkeyPrefix,
+    StringAlignment,
+    StringTrimming,
+    WrapMode,
+)
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.fixed import (
@@ -587,6 +597,47 @@ def paths(sheet):
             sheet.string(text, rect, 7.3, family=BIDI, **options)
 
 
+def east_asia(sheet):
+    """Where lines end beside ideographs, kana, Hangul, brackets and signs, in two fonts.
+
+    That of DBCS text has code pages of East Asia, where more characters have the rules of ideographs. Both show glyph
+    0 for what they do not have.
+    """
+    texts = (
+        "\u4e00\u3042A\uac00\u4e00\u3002\u3042\u300c\u4e00\u300d\u4e00",
+        "A\u00d7A\u4e00\u201cAB\u201d\u3042",
+        "\u3042\u3000\u3000\u4e00\u3063\u30fcA\u3042\uff5e\uac00\uac00",
+        "\uff04A\uff05\u4e00\u2026A\u3042\uff01",
+    )
+    for row, text in enumerate(texts):
+        for column, (width, family) in enumerate(((36, EASTERN), (24, EASTERN), (34, FAMILY))):
+            sheet.hint(HINTS[(row + column) % 2])
+            options = {"family": family, "flags": Flag.NO_FONT_FALLBACK, "trimming": StringTrimming.CHARACTER}
+            sheet.string(text, (2 + 42 * column, 1 + 32 * row, width, 29), 6.2 + 0.3 * row, **options)
+
+
+def upright(sheet):
+    """Characters of East Asia stand upright in vertical text, in their cells and in the forms for it.
+
+    The font of the first columns has vertical metrics and forms of its own, that of DBCS text has neither.
+    ``DrawDriverString`` comes last.
+    """
+    text = "A\u4e00\u3042\u3001B\u300c\u30fc&\u4e00\u3000\u3042\uac00 B\uff21\u3001"
+    for column, (family, style) in enumerate(((UPRIGHT, 0), (UPRIGHT, BOLD | UNDERLINE), (EASTERN, 0))):
+        for row, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            options = {"flags": VERTICAL | Flag.NO_FONT_FALLBACK, "hotkey_prefix": HotkeyPrefix.SHOW}
+            if column == 1:
+                options |= {"line_alignment": CENTER, "alignment": FAR}
+            rect = (2 + 20 * column + 62 * row, 2, 18, 98)
+            sheet.string(text, rect, 7.2 + 0.4 * column, family=family, style=style, **options)
+    for row, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        x, glyphs = 10 + 62 * row, CHARACTERS | DriverStringOption.VERTICAL
+        sheet.text("A\u4e00\u3001\u3042B", (x, 104), 6.3, options=glyphs | ADVANCE, family=UPRIGHT)
+        sheet.text("\u4e00\u3001\u30fc", (x + 30, 104), 6.3, options=glyphs, family=UPRIGHT, step=(0, 7))
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -617,6 +668,8 @@ SHEETS = {
     "marks": marks,
     "points": points,
     "paths": paths,
+    "east-asia": east_asia,
+    "upright": upright,
 }
 
 

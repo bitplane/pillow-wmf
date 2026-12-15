@@ -13,6 +13,10 @@ differ, and kerning that moves glyphs to either side. Two more have Latin and
 Hebrew letters with combining marks, the second one without any OpenType layout.
 Their formatting characters have boxes that nothing should show, except for U+202A.
 
+The last font has characters of East Asia for vertical text. Some have another
+form there, and all have heights of their own. Its typographic metrics differ
+from those for Windows.
+
 FontTools is a development dependency; native probes use the committed TTFs.
 """
 
@@ -21,6 +25,7 @@ from pathlib import Path
 
 FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
+UPRIGHT = "Pillow WMF Upright"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
@@ -181,9 +186,59 @@ feature mark {
 feature mkmk { script latn; pos mark [grave acute] <anchor 130 760> mark @ABOVE; } mkmk;
 """
 
+UPRIGHT_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "B": (0x42, 540, (60, 0, 460, 700)),
+    "one": (0x31, 520, (160, 0, 360, 650)),
+    "ideographicspace": (0x3000, 1000, None),
+    "comma": (0x3001, 1000, (60, -60, 260, 160)),
+    "comma.vert": (None, 960, (660, 560, 860, 780)),
+    "bracket": (0x300C, 1000, (600, 180, 940, 780)),
+    "bracket.vert": (None, 1000, (220, -80, 820, 260)),
+    "kana": (0x3042, 1000, (100, -50, 520, 700)),
+    "long": (0x30FC, 1000, (100, 320, 900, 440)),
+    "long.vert": (None, 1000, (440, -40, 560, 780)),
+    "ideograph": (0x4E00, 1100, (80, 280, 1020, 420)),
+    "syllable": (0xAC00, 920, (120, 40, 800, 640)),
+    "wideletter": (0xFF21, 1000, (200, 0, 800, 300)),
+}
+# The height of each cell in vertical text, and what is free above the ink.
+UPRIGHT_CELLS = {
+    "comma": (1000, 700),
+    "comma.vert": (640, 80),
+    "bracket.vert": (560, 180),
+    "kana": (940, 130),
+    "long": (1000, 400),
+    "long.vert": (1040, 60),
+    "ideograph": (1000, 450),
+    "syllable": (1120, 260),
+}
+UPRIGHT_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem hani dflt;
+languagesystem kana dflt;
+feature vert { sub comma by comma.vert; sub bracket by bracket.vert; sub long by long.vert; } vert;
+"""
 
-def font_bytes(family=FAMILY, glyphs=GLYPHS, features=FEATURES, *, unicode=0b11 | 1 << 9 | 1 << 31, pages=0b101):
-    """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages."""
+
+def font_bytes(
+    family=FAMILY,
+    glyphs=GLYPHS,
+    features=FEATURES,
+    *,
+    unicode=0b11 | 1 << 9 | 1 << 31,
+    pages=0b101,
+    typographic=(850, -150),
+    cells=None,
+):
+    """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages.
+
+    ``typographic`` has the ascender and descender that Windows does not take for horizontal text, and ``cells`` the
+    heights and free tops of some glyphs in vertical text.
+    """
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
@@ -220,8 +275,8 @@ def font_bytes(family=FAMILY, glyphs=GLYPHS, features=FEATURES, *, unicode=0b11 
         }
     )
     builder.setupOS2(
-        sTypoAscender=850,
-        sTypoDescender=-150,
+        sTypoAscender=typographic[0],
+        sTypoDescender=typographic[1],
         sTypoLineGap=0,
         usWinAscent=850,
         usWinDescent=150,
@@ -232,6 +287,11 @@ def font_bytes(family=FAMILY, glyphs=GLYPHS, features=FEATURES, *, unicode=0b11 
         ulCodePageRange2=0,
     )
     builder.setupPost(underlinePosition=-80, underlineThickness=50)
+    if cells is not None:
+        tops = {name: typographic[0] - (box[3] if box else 0) for name, (_, _, box) in shapes.items()}
+        height = typographic[0] - typographic[1]
+        builder.setupVerticalMetrics({name: cells.get(name, (height, tops[name])) for name in shapes})
+        builder.setupVerticalHeader(ascent=500, descent=-500, lineGap=0)
     addOpenTypeFeaturesFromString(builder.font, features)
     legacy = KernTable_format_0()
     legacy.version, legacy.coverage, legacy.tupleIndex, legacy.kernTable = 0, 1, None, {("A", "B"): -300}
@@ -261,11 +321,17 @@ def plain_marks_font_bytes():
     return font_bytes(PLAIN_MARKS, glyphs, "", **HEBREW_BITS)
 
 
+def upright_font_bytes():
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": UPRIGHT_CELLS}
+    return font_bytes(UPRIGHT, UPRIGHT_GLYPHS, UPRIGHT_FEATURES, **options)
+
+
 FILES = {
     "kerning.ttf": font_bytes,
     "hebrew.ttf": hebrew_font_bytes,
     "marks.ttf": marks_font_bytes,
     "plain-marks.ttf": plain_marks_font_bytes,
+    "upright.ttf": upright_font_bytes,
 }
 
 

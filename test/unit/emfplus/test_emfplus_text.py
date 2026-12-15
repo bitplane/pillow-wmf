@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -22,7 +23,16 @@ from pillow_wmf.emfplus.constants import (
 )
 from pillow_wmf.emfplus.drawing import DrawDriverString, DrawString, FillRects
 from pillow_wmf.emfplus.driver_strings import TextEngine, TextMode, contrast_alpha, font_scale, resolve
-from pillow_wmf.emfplus.glyphs import GlyphSource, compatible_advances, enlarged, grayscale, raster_em
+from pillow_wmf.emfplus.glyphs import (
+    CompatibleMeasures,
+    GlyphSource,
+    compatible_advances,
+    enlarged,
+    grayscale,
+    raster_em,
+    sideways,
+    upright_cell,
+)
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.single import Matrix
@@ -40,6 +50,7 @@ CHARACTERS, VERTICAL, ADVANCE = (
 )
 BLACK, WHITE = (0, 0, 0), (255, 255, 255)
 SPACE, A, B = 1, 2, 3
+FONTS = Path(__file__).resolve().parents[2] / "fonts"
 
 
 @pytest.fixture
@@ -302,14 +313,37 @@ def test_vertical_text_is_turned_and_centred(fonts):
     assert ink(image) == (30 - 6, 5, 44 - 6, 4 + 12 + 11)
 
 
-def test_upright_characters_in_vertical_text_are_reported(fonts):
-    writer = sheet()
-    font = writer.define(0, Font(20.0, 0, 0, FAMILY))
-    writer.add(string("Aあ", (30, 4), font, options=CHARACTERS | VERTICAL))
-    writer.add(string("Aあ", (30, 4), font))
-    assert draw(writer, fonts)[1] == [
-        "EMF+ DRAWDRIVERSTRING: upright characters in vertical text are not yet supported"
-    ]
+@pytest.fixture
+def upright():
+    """The font with characters of East Asia, under the name of the layout font."""
+    face = FontFace.from_path(FONTS / "upright.ttf")
+    face.family = FAMILY
+    return FontCollection([face])
+
+
+@pytest.mark.parametrize("hint", [FITTED, UNFITTED])
+def test_upright_characters_hang_from_the_top_of_their_cells(upright, hint):
+    """The ideograph's cell has its top 870 units above the baseline, 850 in whole pixels, and is 1100 units wide.
+
+    Its origin is 200 units, 4 pixels, left of the line, which is 7 left of the position.
+    """
+    options = {"options": CHARACTERS | VERTICAL | ADVANCE, "hint": hint}
+    assert ink(text(upright, "\u4e00", (30, 4), 20.0, **options)) == (21, 13, 39, 15)
+    # Letters are turned. After an A of 12.4 pixels, or 12, the ideograph hangs 17.4 pixels down, or 17.
+    image = text(upright, "A\u4e00\u3001", (30, 4), 20.0, **options)
+    assert ink(image.crop((0, 0, 64, 20))) == (23, 4, 27, 15)
+    assert ink(image.crop((0, 20, 64, 30))) == ((21, 5, 39, 7) if hint == FITTED else (21, 6, 39, 8))
+    # The comma's vertical form is 960 units wide, 19 pixels, and its top is 860 units, 17 pixels, down.
+    assert ink(image.crop((0, 30, 64, 64))) == ((33, 7, 37, 12) if hint == FITTED else (33, 8, 37, 13))
+
+
+def test_upright_characters_take_their_vertical_forms(upright):
+    """The comma has one in the font's ``vert`` feature, to the top right of its cell. Glyphs never stand upright."""
+    options = {"options": CHARACTERS | VERTICAL | ADVANCE}
+    vertical, horizontal = (text(upright, "\u3001", (30, 4), 20.0, **flags) for flags in (options, {}))
+    assert ink(vertical) != ink(horizontal)
+    glyph = FontFace.from_path(FONTS / "upright.ttf").cmap[0x3001]
+    assert ink(text(upright, (glyph,), (30, 4), 20.0, options=VERTICAL)) != ink(vertical)
 
 
 # Faces and styles
@@ -742,3 +776,18 @@ def test_a_path_gradient_repeats_in_text_even_within_its_bounds(fonts):
 def test_glyphs_too_large_for_bitmaps_are_filled_with_the_brush(fonts):
     image = inked(fonts, GRADIENT, "A", (-100, 400), 900.0)
     assert image == filled(GRADIENT)
+
+
+def test_cells_of_upright_glyphs():
+    """From the font's vertical metrics, or else from its typographic ascender and descender."""
+    face, plain = (FontFace.from_path(FONTS / name) for name in ("upright.ttf", "dbcs.ttf"))
+    ideograph, kana = face.cmap[0x4E00], face.cmap[0x3042]
+    assert upright_cell(face, ideograph) == (1000, 870)
+    assert upright_cell(face, ideograph, embolden=True) == (1020, 890)
+    metrics = plain.upright_metrics
+    assert upright_cell(plain, plain.cmap[0x4E00]) == (metrics.ascent + metrics.descent, metrics.ascent)
+    # Whole pixels of 18 to the em, the size that 17.5 rounds to: the height of 16.92 goes to 17, the top of 14.94 to 15.
+    measures = CompatibleMeasures.create(face, 17.5, sideways((1.0, 0.0, 0.0, 1.0)), embolden=False)
+    assert [1000 * value + 0x8000 >> 16 for value in measures.cell(kana)] == [944, 833]
+    forms = ((0x3001, 7), (0x300C, 9), (0x30FC, 12))
+    assert face.upright_metrics.variants == {face.cmap[code]: index for code, index in forms}

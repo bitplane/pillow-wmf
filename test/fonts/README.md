@@ -100,6 +100,19 @@ same terms, has five Hebrew letters, two of them with ink outside their advance,
 brackets that differ from each other, and a few other characters. A ligature,
 kerning and offsets to either side show how text from right to left is shaped.
 
+`marks.ttf` (family "Pillow WMF Marks") and `plain-marks.ttf` (family "Pillow WMF
+Plain Marks"), from the same generator and under the same terms, have Latin and
+Hebrew letters with combining marks, precomposed letters, a dotted circle and boxes
+for the formatting characters, which nothing should show but U+202A. The first has
+GSUB, GPOS and GDEF tables with a ligature, kerning, marks on letters and on marks;
+the second has no OpenType layout and no Hebrew points.
+
+`upright.ttf` (family "Pillow WMF Upright"), from the same generator and under the
+same terms, has an ideograph, kana, Hangul, brackets and punctuation of East Asia
+for vertical text. A `vmtx` table gives some glyphs cells of their own heights, and
+a `vert` feature has other forms for three of them. Its typographic ascender and
+descender differ from those for Windows, and its code pages include Japanese.
+
 `cff.otf` (family "Pillow WMF CFF") repeats the layout font's A and B as
 unhinted CFF charstrings and adds a cubic-arc ring (C), thin strokes (D), a
 hairline frame (E) and a narrow wedge (F), so PostScript-outline faces can be

@@ -18,7 +18,10 @@ from pillow_wmf.emfplus.validation import file_header
 
 ROOT = Path(__file__).resolve().parents[2]
 LAYOUT = ROOT / "test/fonts/layout.ttf"
-STRINGS = [ROOT / "test/fonts" / f"{name}.ttf" for name in ("kerning", "bidi", "hebrew", "arabic", "arabic-marks")]
+STRINGS = [
+    ROOT / "test/fonts" / f"{name}.ttf"
+    for name in ("kerning", "bidi", "hebrew", "arabic", "arabic-marks", "marks", "plain-marks", "upright", "dbcs")
+]
 FAMILY = "Pillow WMF Test"
 
 

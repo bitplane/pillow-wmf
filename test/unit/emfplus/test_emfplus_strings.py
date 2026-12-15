@@ -269,9 +269,9 @@ def test_hotkeys(fonts):
             "Arabic is not yet supported in fonts without OpenType forms",
         ),
         (
-            "一",
-            {"flags": Flag.DIRECTION_VERTICAL},
-            "upright characters in vertical text are not yet supported",
+            "\u4e00",
+            {"flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK, "style": FontStyle.ITALIC},
+            "slanted upright characters are not yet supported",
         ),
     ],
 )
@@ -302,16 +302,30 @@ def test_digits_that_stay(digits, language):
     assert spans(image) == spans(plain)
 
 
+def test_upright_characters_in_vertical_text():
+    """They are not turned, and are as far apart as their cells are high: 20 and 18.8 pixels at this size."""
+    face = FontFace.from_path(FONTS / "upright.ttf")
+    fonts, options = FontCollection([face]), {"family": face.family, "flags": Flag.DIRECTION_VERTICAL, **PLAIN}
+    image = drawn(fonts, "\u4e00\u3042\u4e00", (40, 2, 0, 0), em=20.0, hint=FITTED, **options)
+    bars = spans(image, axis=1)
+    assert len(bars) == 3 and bars[2][0] - bars[0][0] == 39
+    # A bar across is still one across, and the letters beside them are turned.
+    (left, right), (top, bottom) = spans(image.crop((0, bars[0][0], 128, bars[0][1])))[0], bars[0]
+    assert right - left > 4 * (bottom - top)
+    turned = drawn(fonts, "AB", (40, 2, 0, 0), em=20.0, hint=FITTED, **options)
+    assert ink(turned)[2] - ink(turned)[0] < ink(turned)[3] - ink(turned)[1]
+
+
 def test_fonts_of_east_asia(face):
-    """Their characters have other classes, which only those of ASCII share."""
+    """In fonts with a code page of East Asia a line can end at either side of more characters."""
     eastern = FontFace(face.data)
     eastern.codepages |= 1 << 17
-    options = {"flags": Flag.NO_FONT_FALLBACK}
-    for text, reasons in (
-        ("A\nB", []),
-        ("\u00a7\nB", ["these characters are not yet supported in several lines of text"]),
-    ):
-        assert playing(FontCollection([eastern]), text, (0, 0, 0, 0), **options)[1] == reasons
+    options = {"flags": Flag.NO_FONT_FALLBACK, **PLAIN}
+    # The font shows glyph 0 for a section sign, which belongs to the word elsewhere.
+    for font, expected in ((face, "A\nAA\u00a7B"), (eastern, "A AA\u00a7\nB")):
+        fonts = FontCollection([font])
+        image = drawn(fonts, "A AA\u00a7B", (2, 2, 60, 0), **options)
+        assert spans(image) == spans(drawn(fonts, expected, (2, 2, 0, 0), **options))
 
 
 # Ligatures and kerning
@@ -329,7 +343,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 4
+    assert len(files) == 5
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 

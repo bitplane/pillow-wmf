@@ -19,11 +19,11 @@ from pillow_wmf.emfplus.line_breaking import (
 )
 
 
-def lines(text, margin, *, tabs=None, anywhere=False, base=None):
+def lines(text, margin, *, tabs=None, anywhere=False, base=None, wide=False):
     """Each line with its length. With ``base`` there is a bidirectional analysis."""
     widths = [0 if character == HIDDEN else 10 for character in text]
     directions = {} if base is None else {"levels": levels(text, right_to_left=bool(base)), "base": base}
-    paragraphs, at, result = Paragraphs(text, widths, tabs or Tabs((), 40), **directions), 0, []
+    paragraphs, at, result = Paragraphs(text, widths, tabs or Tabs((), 40), **directions, wide=wide), 0, []
     while at < len(text):
         line = paragraphs.line(at, margin, anywhere=anywhere)
         assert line.start == at < line.end and line.length <= line.full
@@ -128,6 +128,38 @@ def test_marks_and_formatting_characters_at_the_end_of_a_line():
     assert lines("AA\u200bBB", 45) == [("AA\u200b", 30), ("BB", 20)]
     assert lines("AA \ufeffBB", 45) == [("AA \ufeff", 40), ("BB", 20)]
     assert lines("AA\u0301 B", 45) == [("AA\u0301 ", 30), ("B", 10)]
+
+
+@pytest.mark.parametrize(
+    ("text", "margin", "expected"),
+    [
+        # Between ideographs and kana a line can end anywhere.
+        ("\u4e00\u3042\u4e00", 20, ["\u4e00\u3042", "\u4e00"]),
+        ("AA\u4e00A", 30, ["AA\u4e00", "A"]),
+        # It does not begin with a full stop, a small kana or a closing bracket, and does not end with an opening one.
+        ("\u4e00\u4e00\u3002\u4e00", 20, ["\u4e00", "\u4e00\u3002", "\u4e00"]),
+        ("\u4e00\u4e00\u3063", 20, ["\u4e00", "\u4e00\u3063"]),
+        ("\u4e00\u300c\u4e00\u300d", 20, ["\u4e00", "\u300c\u4e00", "\u300d"]),
+        # Words of Hangul do not stay together either.
+        ("\uac00\uac00 \uac00\uac00", 40, ["\uac00\uac00 \uac00", "\uac00"]),
+        # Wide blanks can cross the margin.
+        ("\u4e00\u4e00\u3000\u4e00", 20, ["\u4e00\u4e00\u3000", "\u4e00"]),
+    ],
+)
+def test_east_asia(text, margin, expected):
+    for wide in (False, True):
+        assert [line for line, _ in lines(text, margin, wide=wide)] == expected
+
+
+def test_fonts_of_east_asia():
+    """Some signs and quotation marks are as wide as ideographs there, and have their rules."""
+    for text, narrow, wide in (
+        ("AA\u00d7A", ["AA\u00d7", "A"], ["AA\u00d7", "A"]),
+        ("A\u00d7AA", ["A\u00d7A", "A"], ["A\u00d7", "AA"]),
+        ("\u4e00\u201cAA", ["\u4e00\u201cA", "A"], ["\u4e00", "\u201cAA"]),
+    ):
+        assert [line for line, _ in lines(text, 30)] == narrow
+        assert [line for line, _ in lines(text, 30, wide=True)] == wide
 
 
 def test_blanks_that_lose_their_width():
