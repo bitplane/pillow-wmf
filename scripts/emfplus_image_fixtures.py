@@ -1333,6 +1333,37 @@ def wmf_pens():
     return picture(writer)
 
 
+# Cells of ``wmf_pens_in_world``: a world transform's scales in x and y, and a cell of ``PEN_CELLS``.
+STRETCHED, UNIFORM, NEARLY = (1.0, 0.75), (0.8, 0.8), (1.0, 0.999)
+WORLD_CELLS = (
+    *((STRETCHED, cell) for cell in (0, 2, 3, 4, 5, 7, 8, 9, 1, 6, 11, 13)),
+    (UNIFORM, 0),
+    (UNIFORM, 2),
+    (NEARLY, 0),
+    (NEARLY, 2),
+)
+
+
+def wmf_pens_in_world():
+    """Cells of ``wmf_pens`` as large on the page, under world transforms that scale x and y alike or not.
+
+    Each cell is one row of ``WORLD_CELLS``, from the left and then down.
+    """
+    writer = Writer()
+    writer.add(FillRects(0xFFFFFFFF, ((0.0, 0.0, 128.0, 128.0),), color_brush=True))
+    for index, ((across, down), cell) in enumerate(WORLD_CELLS):
+        style, width, scale_x, scale_y = PEN_CELLS[cell]
+        writer.define(index, embedded(pen_wmf(style, width, scale_x, scale_y)))
+        source = (0.0, 0.0, float(round(30 / scale_x)), float(round(30 / scale_y)))
+        x, y = index % 4 * 32 + 1.0, index // 4 * 32 + 1.0
+        corners = ((x, y), (x + 30, y), (x, y + 30))
+        writer.add(SetWorldTransform((across, 0.0, 0.0, down, 0.0, 0.0)))
+        points = Points.floats((u / across, v / down) for u, v in corners)
+        writer.add(DrawImagePoints(NO_OBJECT, UnitType.PIXEL, source, points, image=index))
+    writer.add(ResetWorldTransform())
+    return picture(writer)
+
+
 def cases():
     yield "emfplus-images-formats", formats()
     yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
@@ -1354,3 +1385,4 @@ def cases():
     yield "emfplus-images-options", options()
     yield "emfplus-images-large-metafiles", large_metafiles()
     yield "emfplus-images-wmf-pens", wmf_pens()
+    yield "emfplus-images-wmf-pens-in-world", wmf_pens_in_world()
