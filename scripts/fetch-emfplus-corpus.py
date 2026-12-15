@@ -7,7 +7,14 @@
 
 Files go to DESTINATION/PURPOSE/SOURCE/PATH, each only once its checksum
 matches. ``--scan`` instead rewrites the manifest's file list from checkouts of
-the sources at their pinned revisions. See docs/emfplus-corpus.md.
+the sources at their pinned revisions; give every source, since copies are
+found only among those scanned together.
+
+``document`` files were made by an application for its own use, and only they
+say what real files need; ``test`` files test another renderer, and
+``damaged`` ones are corrupt. The licence of a file is ``unclear`` unless its
+own history shows that someone who could license it did so, so no corpus file
+may be added to this repository.
 """
 
 import argparse
