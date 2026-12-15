@@ -171,7 +171,7 @@ def test_files_whose_pixels_are_not_known_are_refused(encoders):
             refused.add(name)
         except UnreadableImage:
             unreadable.add(name)
-    assert refused == {"jpeg-cmyk", "tiff-cmyk"}
+    assert refused == set()
     assert unreadable == {"tiff-ycbcr"}
     with pytest.raises(UnsupportedOperation):
         load_image(Bitmap.from_file(b"no image"))

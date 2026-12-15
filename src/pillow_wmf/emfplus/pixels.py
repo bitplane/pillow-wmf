@@ -209,7 +209,8 @@ class StoredPixels:
     ``straight`` converts them without premultiplication, where that differs.
     ``without_alpha`` tells whether GDI+ has the image as 24-bit RGB, which
     a table for alpha leaves opaque. Its PNG, GIF and TIFF decoders give
-    pixels with alpha even where a file has none.
+    pixels with alpha even where a file has none. ``approximation`` says how
+    the colours differ from those of GDI+, if they do.
     """
 
     def __init__(
@@ -240,6 +241,7 @@ class StoredPixels:
         self.row = row
         self.straight_row = straight_row if straight is not None else row
         self.without_alpha = without_alpha
+        self.approximation: str | None = None
 
     @classmethod
     def from_bitmap(cls, bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> "StoredPixels":

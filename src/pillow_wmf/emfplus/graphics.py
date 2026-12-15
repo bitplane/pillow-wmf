@@ -1,5 +1,6 @@
 """What GDI+ draws a metafile on, a bitmap or a window, and the device context it lends to GDI."""
 
+import logging
 from collections.abc import Iterable
 from functools import partial
 
@@ -20,6 +21,7 @@ from .driver_strings import ClearTypeRun, Layer, TextEngine
 from .inks import Ink
 from .inks import paint as paint_ink
 
+logger = logging.getLogger("pillow_wmf")
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
 # still has this colour for one that GDI has not drawn.
 UNTOUCHED = (0x0D, 0x0B, 0x0C)
@@ -43,6 +45,9 @@ class Graphics:
     drawing with ``SourceCopy`` and images whose colours exceed their alpha can
     end that, and it then holds the opacity of every pixel. The colours in
     ``image`` are never multiplied by it.
+
+    ``approximations`` lists what is drawn other than as GDI+ draws it, each
+    once. Each is also logged once, as a warning of the ``pillow_wmf`` logger.
     """
 
     def __init__(
@@ -60,6 +65,7 @@ class Graphics:
     ):
         self.surface = Surface(width, height, background)
         self.alpha: Image.Image | None = None
+        self.approximations: list[str] = []
         self.fonts = fonts if fonts is not None else FontCollection()
         self.text = TextEngine(self.fonts)
         self.max_bitmap_pixels = max_bitmap_pixels
@@ -76,6 +82,12 @@ class Graphics:
             "max_objects": max_objects,
             "max_saved_states": max_saved_states,
         }
+
+    def approximate(self, approximation: str) -> None:
+        """Record that something is drawn other than as GDI+ draws it."""
+        if approximation not in self.approximations:
+            self.approximations.append(approximation)
+            logger.warning("Approximation: %s", approximation)
 
     @property
     def width(self) -> int:

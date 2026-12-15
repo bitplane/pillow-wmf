@@ -4,8 +4,8 @@ The files show ``photograph`` of emfplus_image_fixtures.py in 24x20 pixels. The
 grey progressive one is fixed, since an encoder's version can change it; Pillow
 made it with quality 80 from ``photograph(24, 20)`` in grey. The others are
 changed from it, or from emfplus_lossy_images.py, byte by byte. Windows converts
-CMYK and YCCK by a colour profile of its own, which is not part of this library,
-so there are none here.
+CMYK and YCCK by a colour profile of its own, which this library only
+approximates, so there are none here.
 """
 
 import struct
