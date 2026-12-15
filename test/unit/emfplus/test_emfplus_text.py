@@ -12,12 +12,10 @@ from pillow_wmf.emfplus import Graphics, Points, Writer, aliased, fixed, play
 from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, TextureBrush
 from pillow_wmf.emfplus.compositing import Compositing
 from pillow_wmf.emfplus.constants import (
-    BitmapType,
     CombineMode,
     CompositingQuality,
     DriverStringOption,
     FontStyle,
-    PixelFormat,
     TextRenderingHint,
     UnitType,
 )
@@ -523,11 +521,12 @@ def test_large_glyphs_of_one_record_are_one_path(fonts):
 # What is not drawn
 
 
+@pytest.mark.usefixtures("refusing")
 def test_omissions(fonts):
     writer = sheet(hint=TextRenderingHint.ANTIALIAS)
     font = writer.define(0, Font(20.0, 0, 0, FAMILY))
-    unknown = Bitmap.create(1, 1, PixelFormat.ARGB_32BPP, b"????")
-    texture = writer.define(1, TextureBrush(0, replace(unknown, bitmap_type=BitmapType.COMPRESSED)))
+    unknown = Bitmap.from_file(b"BM" + bytes(66))
+    texture = writer.define(1, TextureBrush(0, unknown))
     missing = writer.define(2, Font(20.0, 0, 0, "Pillow WMF Missing"))
     plain = string("A", (10, 30), font)
     writer.add(
@@ -539,8 +538,8 @@ def test_omissions(fonts):
     assert ink(image) is None
     assert reasons == [
         "EMF+ DRAWSTRING: Font face unavailable: 'pillow wmf missing', weight=400, italic=False",
-        "EMF+ DRAWDRIVERSTRING: Texture brushes with an image file of unknown format",
-        "EMF+ DRAWSTRING: Texture brushes with an image file of unknown format",
+        "EMF+ DRAWDRIVERSTRING: Texture brushes with images whose pixels are not known",
+        "EMF+ DRAWSTRING: Texture brushes with images whose pixels are not known",
     ]
 
 

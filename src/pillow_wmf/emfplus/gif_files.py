@@ -18,7 +18,9 @@ colors that GDI+ gives the indexes are read here.
 - If the codes of a frame stop without their end code, the pixels that they do
   not reach have the index 0.
 - A block of unknown type before the first image, a code size of 12 bits, or a
-  frame without pixels leave the image undrawn.
+  frame without pixels leave the image undrawn. A later frame of such a code
+  size, or whose descriptor the file cuts off, ends the frames that are drawn.
+- A code beyond the table counts as the code of the next entry.
 - If the file ends inside the data of a frame that is drawn, what GDI+ shows
   depends on what was in memory before, and the image is refused.
 """
@@ -38,6 +40,7 @@ CONTROL = 0xF9
 RESTORE_BACKGROUND, RESTORE_PREVIOUS = 2, 3
 UNDRAWN_CODE_SIZE = 12  # Of the code sizes that Windows was seen to refuse.
 LARGEST_CODE_SIZE = 8
+LONGEST_CODE = 12  # Bits.
 
 
 @dataclass(frozen=True)
@@ -95,8 +98,9 @@ def parse(data: bytes) -> GifFile:
                 raise UnreadableImage("A GIF image with a block of unknown type before its image")
             break
         if at + 10 > len(data):
-            frames.append(Frame((0, 0, 0, 0), table, None, 0, 0, False, b"", False))
-            break
+            if not frames:
+                frames.append(Frame((0, 0, 0, 0), table, None, 0, 0, False, b"", False))
+            break  # A later frame whose descriptor the file cuts off is left out.
         left, top, width, height, descriptor = struct.unpack_from("<HHHHB", data, at + 1)
         if not (width and height):
             raise UnreadableImage("A GIF image with a frame without pixels")
@@ -104,6 +108,8 @@ def parse(data: bytes) -> GifFile:
         at += 10 + len(own)
         code_size = data[at] if at < len(data) else 0
         if code_size >= UNDRAWN_CODE_SIZE:
+            if frames:
+                break  # Windows draws the frames before it.
             raise UnreadableImage(f"A GIF image with codes of {code_size} bits")
         blocks, at, complete = _sub_blocks(data, at + 1)
         disposal, transparent = control or (0, None)
@@ -132,17 +138,64 @@ def indexes(frame: Frame) -> Image.Image:
         + frame.blocks
         + b"\0\x3b"
     )
+    image, failed = _decoded(single)
+    if failed:
+        # A code beyond the table counts as the next one, which repeats the first index of the code before.
+        within = _within_table(frame.blocks, frame.code_size)
+        if within != frame.blocks:
+            image, failed = _decoded(single.replace(frame.blocks, within, 1))
+    if image is None or image.size != size:
+        raise UnsupportedOperation("a damaged GIF image")
+    if image.mode != "L":
+        image = Image.frombytes("L", image.size, image.tobytes())
+    return image
+
+
+def _decoded(data: bytes) -> tuple[Image.Image | None, bool]:
+    """The indexes of a file of one frame, as far as the decoder reads them, and whether it fails."""
     parser = ImageFile.Parser()
-    parser.feed(single)
+    parser.feed(data)
     image = parser.image
     try:
         parser.close()
     except OSError:
-        if image is None or image.size != size:
-            raise UnsupportedOperation("a damaged GIF image") from None
-    if image.mode != "L":
-        image = Image.frombytes("L", image.size, image.tobytes())
-    return image
+        return image, True
+    return image, False
+
+
+def _within_table(blocks: bytes, code_size: int) -> bytes:
+    """Sub-blocks of codes in which each code beyond the table is that of the next entry; else ``blocks``."""
+    codes, at = bytearray(), 0
+    while at < len(blocks):
+        codes += blocks[at + 1 : at + 1 + blocks[at]]
+        at += blocks[at] + 1
+    size = len(codes)
+    codes += bytes(2)
+    clear = 1 << code_size
+    width, following, previous, position, changed = code_size + 1, clear + 2, False, 0, False
+    while position + width <= 8 * size:
+        start, shift, mask = position // 8, position % 8, (1 << width) - 1
+        word = int.from_bytes(codes[start : start + 3], "little")
+        code = word >> shift & mask
+        if code == clear:
+            width, following, previous = code_size + 1, clear + 2, False
+        elif code == clear + 1:
+            break
+        else:
+            if previous and code > following:
+                word = word & ~(mask << shift) | following << shift
+                codes[start : start + 3] = word.to_bytes(3, "little")
+                changed = True
+            if previous and following < 1 << LONGEST_CODE:
+                following += 1
+                if following == 1 << width and width < LONGEST_CODE:
+                    width += 1
+            previous = True
+        position += width
+    if not changed:
+        return blocks
+    data = bytes(codes[:size])
+    return b"".join(bytes((len(data[at : at + 255]),)) + data[at : at + 255] for at in range(0, len(data), 255))
 
 
 def _colors(frame: Frame) -> list[Color]:

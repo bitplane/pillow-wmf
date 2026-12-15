@@ -173,8 +173,6 @@ def test_files_whose_pixels_are_not_known_are_refused(encoders):
             unreadable.add(name)
     assert refused == set()
     assert unreadable == {"tiff-ycbcr"}
-    with pytest.raises(UnsupportedOperation):
-        load_image(Bitmap.from_file(b"no image"))
 
 
 def test_windows_files_decode_to_their_samples(encoders):
@@ -305,10 +303,11 @@ def test_incomplete_png_files_end_in_zeros(encoders):
     for options in ({"cut": 50}, {"short": 40}):
         rows = load(png(2, 8, interlaced=True, **options))[1]
         assert rows[:5] + rows[6:7] == whole[:5] + whole[6:7] and rows[7] == b"\0\0\0\xff" * 11 != whole[7]
-    # Where it ends earlier, Windows shows what was in memory.
-    for options in ({"cut": 160}, {"short": 279 - 142}):
-        with pytest.raises(UnsupportedOperation, match="memory"):
-            load(png(2, 8, interlaced=True, **options))
+    # Where the file ends earlier, all pixels are zeros; where only its data does, all but the first pass.
+    black = b"\0\0\0\xff"
+    assert load(png(2, 8, interlaced=True, cut=160))[1] == [black * 11] * 8
+    rows = load(png(2, 8, interlaced=True, short=279 - 142))[1]
+    assert rows[1:] == [black * 11] * 7 and rows[0] == whole[0][:4] + black * 7 + whole[0][32:36] + black * 2
 
 
 def test_missing_png_rows_are_black_or_transparent(encoders):
@@ -800,6 +799,72 @@ def test_tiff_samples(tiffs):
     values = levels(3, 0, 3, 16)
     assert sixteen[0][12:16] == bytes((*(tiff_files.linear_level(value) for value in values[::-1]), 255))
     assert pixel(tiff([page(3, 4, rgb)]), 1, 0)[2] == levels(1, 0, 3, 4)[0] * 17
+
+
+def test_tiff_samples_in_planes_or_through_the_predictor(tiffs):
+    tiff, page, rows, predicted = tiffs["tiff"], tiffs["page"], tiffs["rows"], tiffs["predicted"]
+    rgb, grey = tiffs["RGB"], tiffs["GREY"]
+    for channels, bits, kind, extra in ((3, 16, rgb, ()), (5, 8, rgb, (2, 0)), (3, 4, rgb, ()), (2, 8, grey, (0,))):
+        whole = load(tiff([page(channels, bits, kind, extra=extra)]))[1]
+        planes = rows(channels, bits, planes=True)
+        assert load(tiff([page(channels, bits, kind, extra=extra, strips=planes, entries={284: (3, [2])})]))[1] == whole
+        strip = [predicted(channels, bits)]
+        through = tiff([page(channels, bits, kind, extra=extra, compression=8, strips=strip, entries={317: (3, [2])})])
+        if bits == 4:  # Windows does not undo the predictor of 4 bits.
+            with pytest.raises(UnreadableImage):
+                load(through)
+        else:
+            assert load(through)[1] == whole
+
+
+def test_tiff_images_in_jpeg_of_the_old_kind(tiffs):
+    """Only where JPEGInterchangeFormat points, with or without a length."""
+    whole = load(tiffs["LOSSY_FILES"]["jpeg-444"])[1]
+    with_start, whole_strip, with_length = (data for data, _ in list(tiffs["layout_files"]())[:3])
+    image, rows = load(with_start)
+    assert rows == whole and not image.without_alpha
+    for undrawn in (whole_strip, with_length):
+        with pytest.raises(UnreadableImage):
+            load(undrawn)
+    with pytest.raises(UnsupportedOperation, match="tables in tags"):
+        load(tiffs["old_jpeg_tables"](tiffs["LOSSY_FILES"]["jpeg-444"], (24, 20)))
+
+
+def test_other_tiff_samples(tiffs):
+    tiff, page, rgb, grey = tiffs["tiff"], tiffs["page"], tiffs["RGB"], tiffs["GREY"]
+    # A fourth sample of RGB is alpha without being declared, and signed 16-bit greys are read as unsigned.
+    assert load(tiff([page(4, 8, rgb)]))[1] == load(tiff([page(4, 8, rgb, extra=(2,))]))[1]
+    assert load(tiff([page(1, 16, grey, entries={339: (3, [2])})]))[1] == load(tiff([page(1, 16, grey)]))[1]
+    # Not floating point numbers of several samples, nor JPEG of single bits.
+    for channels, extra in ((3, ()), (4, (2,))):
+        floats = tiff(
+            [
+                page(
+                    channels,
+                    32,
+                    rgb,
+                    extra=extra,
+                    strips=[tiffs["floats"](channels)],
+                    entries={339: (3, [3] * channels)},
+                )
+            ]
+        )
+        with pytest.raises(UnreadableImage):
+            load(floats)
+    with pytest.raises(UnreadableImage):
+        load(tiffs["tiff"]([tiffs["jpeg_page"](1, grey, tiffs["LOSSY_FILES"]["jpeg-grey"], (24, 20), bits=1)]))
+
+
+def test_unknown_tiff_compressions_leave_samples_at_zero(tiffs):
+    tiff, page = tiffs["tiff"], tiffs["page"]
+    unknown = tiffs["UNKNOWN"]
+    white = load(tiff([page(1, 8, tiffs["WHITE_IS_ZERO"], compression=unknown)]))[1]
+    assert white == [b"\xff" * 44] * 8
+    colormap = [value * 257 for channel in range(3) for value in [(200, 100, 50)[channel]] + [0] * 255]
+    first = load(tiff([page(1, 8, tiffs["PALETTE"], compression=unknown, entries={320: (3, colormap)})]))[1]
+    assert first == [bytes((50, 100, 200, 255)) * 11] * 8
+    with pytest.raises(UnreadableImage):
+        load(tiff([page(3, 8, tiffs["YCBCR"], compression=unknown)]))
 
 
 def test_tiff_pages_compressions_and_damage(tiffs):

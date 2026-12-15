@@ -240,9 +240,9 @@ def test_smoothing_does_not_matter_to_images():
     assert not omissions and len(painted(graphics)) == 4
 
 
-def test_files_of_unknown_decoding_are_omissions():
+def test_files_of_unknown_formats_are_not_drawn():
     graphics, omissions = picture(draw(), image=Bitmap.from_file(b"\xd7\xcd no image that is known"))
-    assert not painted(graphics) and "unknown format" in omissions[0].reason
+    assert not painted(graphics) and not omissions
 
 
 def test_an_effect_waits_for_the_next_points():
@@ -298,10 +298,14 @@ def test_work_is_limited():
         picture(draw(), max_bitmap_pixels=3)
 
 
-def test_strict_playback_raises():
+def test_strict_playback_raises(monkeypatch):
+    def refuse(*_):
+        raise UnsupportedOperation("an image file whose pixels are not known")
+
+    monkeypatch.setattr(image_records, "load_image", refuse)
     writer = Writer()
-    writer.define(0, Bitmap.from_file(b"\xd7\xcd no image that is known"))
+    writer.define(0, Bitmap.from_file(b"BM" + bytes(66)))
     writer.add(draw())
     metafile = writer.metafile(bounds=(0, 0, 15, 15), frame=(0, 0, 375, 375), device=DEVICE)
-    with pytest.raises(UnsupportedOperation, match="unknown format"):
+    with pytest.raises(UnsupportedOperation, match="not known"):
         play(metafile, Graphics(16, 16), strict=True)

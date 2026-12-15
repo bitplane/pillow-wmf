@@ -15,9 +15,11 @@ well.
 
 SHA-256: `b35713ef7eff09349d4c3249e5f377736d06d8a2671c54712971a3546bf17c57`
 
-GDI+ mode converts CMYK and YCCK images with it, from the CMYK as Pillow decodes
-it to sRGB with relative colorimetric intent. Windows uses a profile of its own,
-so the colours are close to Windows' but not the same.
+GDI+ mode converts CMYK and YCCK images with it to sRGB, with relative
+colorimetric intent: JPEG files, and TIFF files of 8 or 16 bits per sample in
+any compression (Windows draws none with extra samples). Windows uses a profile
+of its own, so the colours are close to Windows' but not the same, and without
+Pillow's `ImageCms` these images and CIELab ones are refused.
 
 ## zlib/libpng licence
 

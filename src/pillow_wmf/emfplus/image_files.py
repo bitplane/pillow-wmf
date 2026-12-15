@@ -21,7 +21,16 @@ from ..geometry import charge_bitmap_work
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS, FILTERED_PIXEL_WORK
 from . import color_profiles, gif_files, tiff_files
 from .constants import PixelFormat
-from .decoders import PNG, PNG_RGB, bmp_run_pixels, complete_png, grey_level, png_chunk, without_chunk
+from .decoders import (
+    PNG,
+    PNG_RGB,
+    bmp_run_pixels,
+    complete_png,
+    grey_level,
+    png_chunk,
+    with_right_crcs,
+    without_chunk,
+)
 from .images import Bitmap
 from .pixels import (
     REFERENCE_DPI,
@@ -41,8 +50,8 @@ TIFF_ACROSS, TIFF_DOWN = 282, 283
 PHOTOMETRIC_RGB, PHOTOMETRIC_YCBCR = 2, 6
 UNSPECIFIED, PREMULTIPLIED, STRAIGHT = 0, 1, 2
 LOSSLESS_TIFF = {"raw", "packbits", "tiff_lzw", "tiff_adobe_deflate", "tiff_deflate", "tiff_ccitt", "group3", "group4"}
-BY_PROFILE = "which Windows converts by a colour profile"
-TIFF_PROFILED = {"CMYK": f"CMYK, {BY_PROFILE}", "LAB": "CIELab, which Windows converts by its colour management"}
+PROFILED_NAMES = {"CMYK": "CMYK", "LAB": "CIELab"}
+TIFF_PROFILED = {5: "CMYK", 8: "LAB"}  # Photometric interpretations.
 BMP_RUNS, BMP_MASKS = {1: 8, 2: 4}, 3  # Bits per index by compression.
 BMP_16BPP_MASKS = {
     (0xF800, 0x07E0, 0x001F): PixelFormat.RGB565_16BPP,
@@ -50,12 +59,17 @@ BMP_16BPP_MASKS = {
 }
 BMP_LONG_HEADERS = 56, 108, 124
 BMP_CORE = 12  # BITMAPCOREHEADER.
-BMP_MASK_HEADERS, BMP_ALPHA_HEADERS, BMP_RUN_HEADERS = (40, 56, 108, 124), (108, 124), (40, 108)
-# What Windows does not open: the OS/2 header of 64 bytes, 2 and 64 bits, PNG and masks with alpha.
-BMP_UNDRAWN_HEADERS, BMP_UNDRAWN_BITS, BMP_UNDRAWN_COMPRESSIONS = (64,), (2, 64), (5, 6)
+BMP_ALPHA_HEADERS = 108, 124
+# What Windows opens; not the headers of 52 bytes and of OS/2's 64, 2 and 64 bits, JPEG, PNG and masks with alpha,
+# for instance. A BITMAPCOREHEADER is rewritten as one of 40 bytes before.
+BMP_HEADERS, BMP_BITS, BMP_COMPRESSIONS = (40, 56, 108, 124), (1, 4, 8, 16, 24, 32), range(4)
+BMP_MASKS_END = 70  # Of the masks after a header of 40 bytes, and the first pixels.
 MASKED_PIXEL_WORK = 64
 BMP_32BPP_MASKS = (0xFF0000, 0xFF00, 0xFF)
 JPEG_END = b"\xff\xd9"
+JPEG_SCAN, JPEG_RESTART, JPEG_WITHOUT_LENGTH = 0xDA, 0xD0, (0x01, 0xD8, 0xD9, 0xFF)
+# Markers of segments that may follow a scan: tables, restart intervals, comments and applications.
+JPEG_SEGMENTS_BETWEEN_SCANS = {0xC4, 0xCC, 0xDA, 0xDB, 0xDD, 0xFE, *range(0xE0, 0xF0)}
 ICON = b"\0\0\1\0"
 EXIF_DENSITY, EXIF_UNIT = (282, 283), 296
 ICON_ENTRY = struct.Struct("<BBBBHHII")
@@ -78,18 +92,30 @@ def load_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> Stored
     if data.startswith(b"BM"):
         return _load_bmp(data, limit)
     if data.startswith((b"II*\0", b"MM\0*")):
-        return _load_tiff(data, limit)
+        try:
+            return _load_tiff(data, limit)
+        except DamagedImage:
+            # Windows draws what the decoder wrote before it stopped, and zeros after it.
+            found = tiff_files.directory(data)
+            strip = None if found is None else tiff_files.damaged_strip(data, found)
+            if strip is None:
+                raise
+            return _load_tiff(tiff_files.rewritten(data, found, {}, strip), limit)
     if data.startswith((b"II+\0", b"MM\0+")) and data[4:8] not in (b"\x08\0\0\0", b"\0\x08\0\0"):
         raise UnreadableImage("Windows does not open a TIFF image with BigTIFF's number and another header")
     if data.startswith(b"\xff\xd8"):
         return _load_jpeg(data, limit)
     if data.startswith(ICON):
         return _load_icon(data, limit)
-    raise UnsupportedOperation("an image file of unknown format")
+    raise UnreadableImage("Windows has no decoder for an image file of this format")
 
 
 # What Pillow raises for damaged files.
 DAMAGED = (EOFError, IndexError, OSError, SyntaxError, TypeError, ValueError, struct.error)
+
+
+class DamagedImage(UnsupportedOperation):
+    """The decoder stopped inside the pixels of a file."""
 
 
 def _open(data: bytes, name: str, limit: int) -> Image.Image:
@@ -111,8 +137,7 @@ def _decoded(image: Image.Image) -> Image.Image:
     try:
         image.load()
     except DAMAGED as error:
-        # GDI+ draws what it could decode of a damaged file.
-        raise UnsupportedOperation(f"a damaged {image.format} image: {error}") from None
+        raise DamagedImage(f"a damaged {image.format} image: {error}") from None
     return image
 
 
@@ -140,11 +165,12 @@ def _profiled(image: Image.Image, dpi: tuple[float, float], **options) -> Stored
     return picture
 
 
-def _several_frames(image: Image.Image) -> bool:
+def _several_frames(image: Image.Image, frames: int) -> bool:
+    """Whether Pillow finds a second frame; where it cannot read on, whether ``frames`` that GDI+ reads are several."""
     try:
         return getattr(image, "is_animated", False)
-    except DAMAGED as error:
-        raise UnsupportedOperation(f"a damaged {image.format} image: {error}") from None
+    except DAMAGED:
+        return frames > 1
 
 
 def _dots_per_inch(across: int, down: int) -> tuple[float, float]:
@@ -161,11 +187,13 @@ def _inches(per_metre: int) -> float:
 
 
 def _load_png(data: bytes, limit: int) -> StoredPixels:
+    data = with_right_crcs(data)
     header = png_chunk(data, b"IHDR")
     resolution, transparent = png_chunk(data, b"pHYs"), png_chunk(data, b"tRNS")
     colors_16 = header is not None and header[8:10] == bytes((16, PNG_RGB))
-    if colors_16 and transparent is not None:
-        data = without_chunk(data, b"tRNS")  # Its 16-bit colour is compared here, with all its bits.
+    if header is not None and header[8:9] == b"\x10" and transparent is not None:
+        # Its 16-bit colour is compared here, with all its bits; with alpha, or of another size, it is ignored.
+        data = without_chunk(data, b"tRNS")
     image = _open(data, "PNG", limit)
     if header is None or len(header) < 13:
         raise UnreadableImage("PNG image without a header")
@@ -183,8 +211,6 @@ def _load_png(data: bytes, limit: int) -> StoredPixels:
             # Windows ignores a transparent colour of another size than three 16-bit samples.
             keyed = _keyed(image, complete, transparent) if transparent and len(transparent) == 6 else image
             return _rgba(keyed, dpi, stored_premultiplied=True)
-        if transparent is not None:
-            raise UnsupportedOperation("a PNG image of 16 bits per sample with a transparent colour")
     # GDI+ keeps the pixels premultiplied, which effects take apart again.
     return _rgba(image, dpi, stored_premultiplied=True)
 
@@ -216,7 +242,9 @@ def _grey(image: Image.Image, transparent: bytes | None) -> Image.Image:
 def _load_gif(data: bytes, limit: int) -> StoredPixels:
     image = _open(data, "GIF", limit)
     gif = gif_files.parse(data)
-    several = _several_frames(image)
+    if not all(gif.canvas):
+        raise UnreadableImage(f"Windows does not draw a GIF image of {gif.canvas[0]}x{gif.canvas[1]} pixels")
+    several = _several_frames(image, len(gif.frames))
     # An animation shows its first frame. Without delay or loop, GDI+ draws all frames over each other.
     animated = several and bool(image.info.get("duration") or "loop" in image.info)
     charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK * (len(gif.frames) if several else 1))
@@ -236,16 +264,12 @@ def _load_gif(data: bytes, limit: int) -> StoredPixels:
 
 
 def _load_jpeg(data: bytes, limit: int) -> StoredPixels:
-    # Where the data ends early, the rest of the picture is grey, as if the file had been closed properly.
-    image = _open(data + JPEG_END, "JPEG", limit)
-    if image.mode not in ("L", "RGB") and (image.mode != "CMYK" or not color_profiles.convertible(image.mode)):
-        raise UnsupportedOperation(f"JPEG images in {image.mode}, {BY_PROFILE}")
-    if image.info.get("progressive") and not data.rstrip(b"\0").endswith(JPEG_END):
-        # The scans that are there make the picture, unless the decoder stops in one.
-        try:
-            _decoded(image)
-        except UnsupportedOperation:
-            raise UnreadableImage("Windows does not draw a progressive JPEG image whose decoding stops early") from None
+    data = _closed(data)
+    image = _open(data, "JPEG", limit)
+    if image.mode == "CMYK":
+        _convertible(image.mode, "JPEG")
+    elif image.mode not in ("L", "RGB"):
+        raise UnsupportedOperation(f"JPEG images in mode {image.mode}")
     unit, density = image.info.get("jfif_unit"), image.info.get("jfif_density", (0, 0))
     if "jfif" not in image.info:
         # Without a JFIF segment, the resolution of an Exif one counts.
@@ -254,10 +278,62 @@ def _load_jpeg(data: bytes, limit: int) -> StoredPixels:
     dpi = REFERENCE_DPI
     if unit in (1, 2) and min(density) > 0:
         dpi = tuple(float(value) * (1.0 if unit == 1 else 2.54) for value in density)
+    try:
+        return _jpeg_pixels(image, dpi)
+    except DamagedImage:
+        # The scans that are there make a progressive picture, unless the decoder stops in one.
+        if image.info.get("progressive"):
+            raise UnreadableImage("Windows does not draw a progressive JPEG image whose decoding fails") from None
+        # A sequential one ends at a marker that does not belong in it; the error that follows comes too late.
+        end = _stray_marker(data)
+        if end is not None:
+            try:
+                return _jpeg_pixels(_open(data[:end] + JPEG_END, "JPEG", limit), dpi)
+            except DamagedImage:
+                pass
+        raise UnreadableImage("Windows does not draw a JPEG image whose decoder fails before its pixels") from None
+
+
+def _jpeg_pixels(image: Image.Image, dpi: tuple[float, float]) -> StoredPixels:
     if image.mode == "CMYK":
         # YCCK too, which the decoder turns into CMYK.
         return _profiled(image, dpi, without_alpha=True)
     return _rgba(image, dpi, without_alpha=image.mode == "RGB")
+
+
+def _closed(data: bytes) -> bytes:
+    """The file with as many ends of the image after it as are read, as Windows' decoder reads at its end.
+
+    Where the data ends early, the rest of the picture is grey.
+    """
+    return data + JPEG_END * (max(_after_headers(data) - len(data), 0) // 2 + 2)
+
+
+def _after_headers(data: bytes) -> int:
+    """Where the segments before the pixels end: after the header of the first scan."""
+    at = 2
+    while at + 4 <= len(data) and data[at] == 0xFF and data[at + 1] not in JPEG_WITHOUT_LENGTH:
+        marker = data[at + 1]
+        at += 2 + int.from_bytes(data[at + 2 : at + 4])
+        if marker == JPEG_SCAN:
+            break
+    return at
+
+
+def _stray_marker(data: bytes) -> int | None:
+    """Where the first marker lies among the pixels that the decoder does not take there."""
+    at = _after_headers(data)
+    while at < len(data) - 1:
+        if data[at] != 0xFF or data[at + 1] in (0, 0xFF) or JPEG_RESTART <= data[at + 1] < JPEG_RESTART + 8:
+            at += 1
+            continue
+        marker = data[at + 1]
+        if marker == JPEG_END[1]:
+            return None
+        if marker not in JPEG_SEGMENTS_BETWEEN_SCANS:
+            return at
+        at += 2 + int.from_bytes(data[at + 2 : at + 4])
+    return None
 
 
 def _bmp_pixels_start(offset: int, size: int, bits: int, compression: int, used: int, end: int) -> tuple[int, int]:
@@ -353,7 +429,7 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
         )
     except struct.error:
         raise UnreadableImage("Truncated BMP header") from None
-    if size in BMP_UNDRAWN_HEADERS or bits in BMP_UNDRAWN_BITS or compression in BMP_UNDRAWN_COMPRESSIONS:
+    if size not in BMP_HEADERS or bits not in BMP_BITS or compression not in BMP_COMPRESSIONS:
         raise UnreadableImage(
             f"Windows does not open BMP images with {bits} bits, compression {compression} and header size {size}"
         )
@@ -361,25 +437,23 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
         raise UnreadableImage(f"Windows does not open BMP images of {bits} bits with runs of other indexes")
     pixel_format = {16: PixelFormat.RGB555_16BPP, 24: PixelFormat.RGB_24BPP, 32: PixelFormat.RGB_32BPP}.get(bits)
     masks = None
-    if compression == BMP_MASKS and bits in (8, 24):
+    if compression == BMP_MASKS and bits not in (16, 32):
         compression = 0  # Windows ignores the masks; with indexes, their place is the palette's.
-    elif compression == BMP_MASKS and bits in (16, 32) and size in BMP_MASK_HEADERS and len(data) >= 70:
+    elif compression == BMP_MASKS:
+        if len(data) < BMP_MASKS_END:
+            raise UnreadableImage("Windows does not open a truncated BMP image")
         masks = (
             *struct.unpack_from("<III", data, 54),
             struct.unpack_from("<I", data, 66)[0] if size in BMP_ALPHA_HEADERS else 0,
         )
-        if not any(masks[:3]):
-            raise UnreadableImage("Windows does not open BMP images whose bit fields are empty")
         if 0 in masks[:3]:
-            raise UnsupportedOperation("BMP images with a bit field of a colour that is empty")
+            raise UnreadableImage("Windows does not open BMP images with a bit field of a colour that is empty")
         usual = BMP_16BPP_MASKS if bits == 16 else {BMP_32BPP_MASKS: PixelFormat.RGB_32BPP}
         if not masks[3] and masks[:3] in usual:
             pixel_format, masks = usual[masks[:3]], None  # Read as before, without bit fields.
             compression = 0
-    known = compression == 0 and bits in (1, 4, 8, 16, 24, 32) or BMP_RUNS.get(compression) == bits or masks is not None
-    sizes = BMP_MASK_HEADERS if compression == BMP_MASKS else BMP_RUN_HEADERS if compression in BMP_RUNS else None
-    if size < 40 or sizes and size not in sizes or not known:
-        raise UnsupportedOperation(f"BMP images with {bits} bits, compression {compression} and header size {size}")
+    if width < 1 or not height:
+        raise UnreadableImage(f"A BMP image of {width}x{abs(height)} pixels")
     check_size(width, abs(height), limit)
     offset, used = _bmp_pixels_start(offset, size, bits, compression, used, len(data))
     if bits <= 8:
@@ -471,77 +545,87 @@ def _load_icon(data: bytes, limit: int) -> StoredPixels:
 def _load_tiff(data: bytes, limit: int) -> StoredPixels:
     found = tiff_files.directory(data)
     if found is None:
-        _open(data, "TIFF", limit)
-        raise UnsupportedOperation("a damaged TIFF image")
-    black = tiff_files.undrawn_or_black(data, found)
-    if black is not None:
-        check_size(*black, limit)
-        charge_bitmap_work(black[0] * black[1])
-        return _rgba(Image.new("RGB", black))
+        raise UnreadableImage("Windows does not open a TIFF image whose directory goes beyond the file")
+    if not (found.value(data, tiff_files.WIDTH, 0) and found.value(data, tiff_files.HEIGHT, 0)):
+        raise UnreadableImage("A TIFF image without pixels")
+    if not found.values(data, TIFF_BITS, [1]):
+        raise UnreadableImage("Windows does not open a TIFF image whose bits per sample have no value")
+    size = tiff_files.unknown_compression(data, found)
+    if size is not None:
+        return _tiff_zeros(data, found, size, limit)
     compression = found.value(data, tiff_files.COMPRESSION, tiff_files.RAW)
     if compression == tiff_files.OLD_JPEG:
-        start, size = found.value(data, tiff_files.JPEG_FORMAT), found.value(data, tiff_files.JPEG_LENGTH)
-        if start is None or size is None:
-            raise UnsupportedOperation("TIFF images in JPEG of the old kind without a whole JPEG file")
-        picture = _load_jpeg(data[start : start + size], limit)
+        picture = _load_jpeg(tiff_files.old_jpeg(data, found), limit)
         picture.without_alpha = False  # The decoder of TIFF gives alpha for a table to change.
         return picture
     samples, bits = found.value(data, tiff_files.SAMPLES, 1), found.values(data, TIFF_BITS, [1])
     photometric, extra = found.value(data, TIFF_PHOTOMETRIC), found.values(data, TIFF_EXTRA_SAMPLES, [])
     width = found.value(data, tiff_files.WIDTH, 0)
     changes: dict = {TIFF_ORIENTATION: None}  # GDI+ does not turn the image.
+    if found.value(data, tiff_files.ROWS_PER_STRIP) == 0:
+        changes[tiff_files.ROWS_PER_STRIP] = [found.value(data, tiff_files.HEIGHT)]  # One strip of all rows.
     if photometric is None and samples == 3:
         changes[TIFF_PHOTOMETRIC] = [PHOTOMETRIC_RGB]
         photometric = PHOTOMETRIC_RGB
     predictor = found.value(data, tiff_files.PREDICTOR, 1)
-    if predictor == tiff_files.FLOATING and found.value(data, tiff_files.SAMPLE_FORMAT, 1) != tiff_files.FLOAT:
+    sample_format = found.value(data, tiff_files.SAMPLE_FORMAT, 1)
+    if predictor == tiff_files.FLOATING and sample_format != tiff_files.FLOAT:
         raise UnreadableImage("Windows does not open a TIFF image whose predictor is for floating point numbers")
-    plain = found.value(data, tiff_files.PLANAR, 1) == 1 and predictor == 1
+    if predictor == 2 and bits[0] == 4:
+        raise UnreadableImage("Windows does not open a TIFF image of 4 bits per sample with the horizontal predictor")
+    if sample_format == tiff_files.SIGNED and bits[0] == 16:
+        changes[tiff_files.SAMPLE_FORMAT] = None  # Read as unsigned.
+    if bits[0] == 32 and samples > 1:
+        raise UnreadableImage("Windows does not open TIFF images of several samples of 32 bits")
+    if compression == tiff_files.JPEG and bits[0] != 8:
+        raise UnreadableImage(f"Windows does not open TIFF images in JPEG of {bits[0]} bits per sample")
+    if bits[0] == 32 and photometric in (tiff_files.GREY, tiff_files.WHITE_IS_ZERO, None):
+        changes[tiff_files.SAMPLE_FORMAT] = [tiff_files.FLOAT]  # Windows reads integers as such numbers too.
+    if photometric == PHOTOMETRIC_RGB and samples == 4 and not extra:
+        extra = [UNSPECIFIED]  # The fourth sample is alpha all the same.
+    if photometric == tiff_files.SEPARATED and samples > 4:
+        raise UnreadableImage("Windows does not open TIFF images in CMYK with extra samples")
+    if photometric == tiff_files.CIELAB and bits[0] != 8:
+        raise UnreadableImage(f"Windows does not open TIFF images in CIELab of {bits[0]} bits")
+    profiled = photometric in TIFF_PROFILED and compression != tiff_files.JPEG and bits[0] in (8, 16)
     wide = (
         photometric == PHOTOMETRIC_RGB
         and (samples > 4 or bits[0] in (4, 16))
         or (photometric == tiff_files.GREY and samples == 2 and extra[:1] == [UNSPECIFIED])
+        or profiled
     )
-    if wide:
-        if not plain:
-            raise UnsupportedOperation("TIFF images of these samples with planes or a predictor")
-        # Read as greys of all samples in a row, which are put together here.
-        changes |= {
-            tiff_files.WIDTH: [width * samples],
-            tiff_files.SAMPLES: [1],
-            TIFF_BITS: [bits[0]],
-            TIFF_PHOTOMETRIC: [tiff_files.GREY],
-            TIFF_EXTRA_SAMPLES: None,
-        }
-    elif extra and samples == 4:
+    if not wide and extra and samples == 4:
         # The fourth sample is alpha, whatever it is declared as, and premultiplied colours stay as they are.
         changes[TIFF_EXTRA_SAMPLES] = [STRAIGHT]
+    pixel_format = PixelFormat.PARGB_32BPP if extra[:1] == [PREMULTIPLIED] else PixelFormat.ARGB_32BPP
+    if wide:
+        image, values = _tiff_samples(data, found, changes, samples, bits[0], limit)
+        size, dpi = (width, image.height), _tiff_dpi(image, image.tag_v2)
+        if profiled:
+            return _profiled_samples(TIFF_PROFILED[photometric], values, bits[0], size, dpi)
+        planes = [tiff_files.levels(plane, bits[0]) for plane in values]
+        if photometric == tiff_files.GREY:
+            return _rgba(Image.frombytes("L", size, planes[0]), dpi)
+        alpha = planes[3] if samples >= 4 and bits[0] != 16 else b"\xff" * len(planes[0])
+        picture = Image.merge("RGBA", [Image.frombytes("L", size, plane) for plane in (*planes[:3], alpha)])
+        return _rgba(picture, dpi, pixel_format)
     strip = tiff_files.complete_strip(data, found)
     image = _open(tiff_files.rewritten(data, found, changes, strip), "TIFF", limit)
     tags = image.tag_v2
-    pixel_format = PixelFormat.PARGB_32BPP if extra[:1] == [PREMULTIPLIED] else PixelFormat.ARGB_32BPP
-    if wide:
-        charge_bitmap_work(image.width * image.height * (GREY_WORK if bits[0] == 16 else FILTERED_PIXEL_WORK))
-        planes = tiff_files.channels(_decoded(image), samples, bits[0])
-        size = width, image.height
-        if photometric == tiff_files.GREY:
-            return _rgba(Image.frombytes("L", size, planes[0]), _tiff_dpi(image, tags))
-        alpha = planes[3] if samples >= 4 and bits[0] != 16 else b"\xff" * len(planes[0])
-        picture = Image.merge("RGBA", [Image.frombytes("L", size, plane) for plane in (*planes[:3], alpha)])
-        return _rgba(picture, _tiff_dpi(image, tags), pixel_format)
     compression, lossless = image.info.get("compression"), image.info.get("compression") in LOSSLESS_TIFF
     if photometric == PHOTOMETRIC_YCBCR and lossless:
         raise UnreadableImage("Windows does not open TIFF images with YCbCr colours unless they are in JPEG")
     if image.mode in ("CMYK", "LAB"):
-        if not color_profiles.convertible(image.mode):
-            raise UnsupportedOperation(f"TIFF images in {TIFF_PROFILED[image.mode]}")
-        if extra or max(tags.get(TIFF_BITS, (1,))) > 8:
-            raise UnsupportedOperation(f"TIFF images in {image.mode} with extra samples or of more than 8 bits")
-        if not lossless:
-            raise UnsupportedOperation(f"TIFF images in {image.mode} with compression {compression}")
+        _convertible(image.mode, "TIFF")
+        if max(tags.get(TIFF_BITS, (1,))) > 8:
+            raise UnsupportedOperation(f"TIFF images in {PROFILED_NAMES[image.mode]} with compression {compression}")
         return _profiled(image, _tiff_dpi(image, tags))
     if image.mode == "PA":
         image = _decoded(image).convert("RGB")  # Alpha beside indexes is ignored.
+    elif image.mode == "F":
+        charge_bitmap_work(image.width * image.height * GREY_WORK)
+        levels = tiff_files.float_levels(_decoded(image), photometric == tiff_files.WHITE_IS_ZERO)
+        return _rgba(Image.frombytes("L", image.size, levels), _tiff_dpi(image, tags))
     elif image.mode in ("I;16", "I;16B"):
         image = tiff_files.little_endian(_decoded(image)) if image.mode == "I;16B" else image
         return _rgba(_grey(image, None), _tiff_dpi(image, tags))
@@ -549,11 +633,105 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
     if image.mode not in modes or max(tags.get(TIFF_BITS, (1,))) > 8:
         raise UnsupportedOperation(f"TIFF images in mode {image.mode}")
     in_jpeg = compression == "jpeg" and (
-        image.mode == "RGB" and photometric in (PHOTOMETRIC_RGB, PHOTOMETRIC_YCBCR) or image.mode == "L"
+        image.mode in ("RGB", "RGBA")
+        and photometric in (PHOTOMETRIC_RGB, PHOTOMETRIC_YCBCR)
+        or image.mode in ("L", "P")
     )
     if not lossless and not in_jpeg:
         raise UnsupportedOperation(f"TIFF images with compression {compression}")
     return _rgba(image, _tiff_dpi(image, tags), pixel_format)
+
+
+def _tiff_zeros(data: bytes, found: tiff_files.Directory, size: tuple[int, int], limit: int) -> StoredPixels:
+    """The picture of samples of zero, which Windows draws for a compression that it does not know."""
+    photometric = found.value(data, TIFF_PHOTOMETRIC, PHOTOMETRIC_RGB)
+    check_size(*size, limit)
+    charge_bitmap_work(size[0] * size[1])
+    if photometric == PHOTOMETRIC_YCBCR:
+        raise UnreadableImage("Windows does not open TIFF images in YCbCr of a compression that it does not know")
+    if photometric in TIFF_PROFILED:
+        mode = TIFF_PROFILED[photometric]
+        _convertible(mode, "TIFF")
+        return _profiled(Image.new(mode, size, (0, 128, 128) if mode == "LAB" else 0), REFERENCE_DPI)
+    if photometric == tiff_files.PALETTE:
+        colormap = found.values(data, tiff_files.COLORMAP, [])
+        third = len(colormap) // 3
+        color = tuple(colormap[at] >> 8 for at in (0, third, 2 * third)) if third else (0, 0, 0)
+    elif photometric in (tiff_files.GREY, tiff_files.RGB, tiff_files.WHITE_IS_ZERO):
+        color = (255, 255, 255) if photometric == tiff_files.WHITE_IS_ZERO else (0, 0, 0)
+    else:
+        raise UnreadableImage(
+            f"Windows does not open TIFF images in colour space {photometric} of an unknown compression"
+        )
+    return _rgba(Image.new("RGB", size, color))
+
+
+def _tiff_samples(
+    data: bytes, found: tiff_files.Directory, changes: dict, samples: int, bits: int, limit: int
+) -> tuple[Image.Image, list]:
+    """Each sample of a TIFF image read as greys, from planes or not, without the horizontal predictor.
+
+    Gives the picture of the first plane, for its tags, and the values of each sample.
+    """
+    width = found.value(data, tiff_files.WIDTH, 0)
+    predictor = found.value(data, tiff_files.PREDICTOR, 1) == 2
+    grey = changes | {
+        tiff_files.SAMPLES: [1],
+        TIFF_BITS: [bits],
+        TIFF_PHOTOMETRIC: [tiff_files.GREY],
+        TIFF_EXTRA_SAMPLES: None,
+        tiff_files.PLANAR: None,
+        tiff_files.PREDICTOR: None,
+    }
+    strip = tiff_files.complete_strip(data, found)
+    tile_width = found.value(data, tiff_files.TILE_WIDTH)
+    if found.value(data, tiff_files.PLANAR, 1) != 2:
+        grey[tiff_files.WIDTH] = [width * samples]
+        if tile_width:
+            grey[tiff_files.TILE_WIDTH] = [tile_width * samples]
+        image = _open(tiff_files.rewritten(data, found, grey, strip), "TIFF", limit)
+        values = _tiff_values(image, bits, predictor and samples)
+        return image, [values[channel::samples] for channel in range(samples)]
+    places, sizes = (
+        (tiff_files.TILE_OFFSETS, tiff_files.TILE_COUNTS)
+        if tile_width
+        else (tiff_files.STRIP_OFFSETS, tiff_files.STRIP_COUNTS)
+    )
+    offsets, counts = found.values(data, places), found.values(data, sizes)
+    if not offsets or not counts or len(counts) != len(offsets) or len(offsets) % samples:
+        raise UnsupportedOperation("TIFF images whose planes have different numbers of strips or tiles")
+    each, planes, first = len(offsets) // samples, [], None
+    for channel in range(samples):
+        part = slice(channel * each, (channel + 1) * each)
+        plane = grey | {places: offsets[part], sizes: counts[part]}
+        image = _open(tiff_files.rewritten(data, found, plane), "TIFF", limit)
+        first = first or image
+        planes.append(_tiff_values(image, bits, predictor and 1))
+    return first, planes
+
+
+def _tiff_values(image: Image.Image, bits: int, stride: int) -> bytearray:
+    """The samples of a picture read as greys, the horizontal predictor of ``stride`` samples undone if not 0."""
+    charge_bitmap_work(image.width * image.height * (GREY_WORK if bits == 16 or stride else FILTERED_PIXEL_WORK))
+    values = tiff_files.sample_values(_decoded(image), bits)
+    return tiff_files.undifferenced(values, image.width, stride, bits) if stride else values
+
+
+def _profiled_samples(mode: str, values: list, bits: int, size: tuple[int, int], dpi) -> StoredPixels:
+    """CMYK or CIELab from samples read as greys, by their higher bytes. Further samples are ignored."""
+    _convertible(mode, "TIFF")
+    planes = [tiff_files.levels(plane, bits, linear=False) for plane in values]
+    if mode == "LAB":
+        # Pillow keeps a* and b* from 128, where TIFF has them signed.
+        planes[1:3] = [bytes(level ^ 0x80 for level in plane) for plane in planes[1:3]]
+    count = len(mode)
+    colours = Image.merge(mode, [Image.frombytes("L", size, plane) for plane in planes[:count]])
+    return _profiled(colours, dpi)
+
+
+def _convertible(mode: str, kind: str) -> None:
+    if not color_profiles.convertible(mode):
+        raise UnsupportedOperation(f"{kind} images in {PROFILED_NAMES[mode]} without Pillow's ImageCms to convert them")
 
 
 def _tiff_dpi(image: Image.Image, tags) -> tuple[float, float]:

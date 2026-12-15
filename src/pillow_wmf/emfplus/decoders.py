@@ -5,7 +5,6 @@ import zlib
 from collections.abc import Iterator, Sequence
 from functools import lru_cache
 
-from ..gdi import UnsupportedOperation
 from .pixels import UnreadableImage
 
 Color = tuple[int, int, int, int]  # Red, green, blue and alpha.
@@ -16,6 +15,9 @@ PNG_PASSES = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 
 PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
 PNG_RGB = 2  # The colour type.
 PNG_PIECE = 0xFE00  # Longer rows are inflated in pieces of this size.
+PNG_FILTERS = 5
+PNG_BAND = 256  # Of a damaged stream, Windows keeps whole bands of rows that take at least these many bytes.
+INFLATED_PIECE = 1 << 16
 
 # sRGB levels by linear light, and the other way around with the points between which light is interpolated.
 LIGHT_STEPS = 3354
@@ -36,6 +38,32 @@ def grey_level(value: int) -> int:
     light = LIGHT[index] + (LIGHT[index + 1] - LIGHT[index]) * rest / (1 << 16)
     light = int(light * LIGHT_STEPS + 0.5) / LIGHT_STEPS
     return int(255 * (12.92 * light if light <= 0.0031308 else 1.055 * light ** (1 / 2.4) - 0.055) + 0.5)
+
+
+def inflated(stream: bytes, size: int) -> tuple[bytes, bool, bool]:
+    """Up to ``size`` bytes of a zlib stream; whether it ends properly, and whether it is damaged.
+
+    Of a damaged stream, the bytes before the damage count.
+    """
+    inflater, out = zlib.decompressobj(), bytearray()
+    for at in range(0, len(stream), INFLATED_PIECE):
+        piece = stream[at : at + INFLATED_PIECE]
+        before = inflater.copy()
+        try:
+            # One more byte than wanted, so that the checksum after the last of them is read too.
+            out += inflater.decompress(piece, size + 1 - len(out))
+        except zlib.error:
+            inflater = before
+            for byte in range(len(piece)):
+                try:
+                    out += inflater.decompress(piece[byte : byte + 1], size + 1 - len(out))
+                except zlib.error:
+                    return bytes(out[:size]), False, True
+                if len(out) > size or inflater.eof:
+                    break
+        if len(out) > size or inflater.eof:
+            break
+    return bytes(out[:size]), inflater.eof, False
 
 
 def png_chunks(data: bytes) -> Iterator[tuple[int, bytes, int]]:
@@ -70,14 +98,33 @@ def without_chunk(data: bytes, wanted: bytes) -> bytes:
     return data
 
 
+def with_right_crcs(data: bytes) -> bytes:
+    """The file with right checksums in the chunks before its pixels, which Windows does not check."""
+    found = []
+    for at, name, size in png_chunks(data):
+        if name == b"IDAT" or at + 12 + size > len(data):
+            break
+        right = struct.pack(">I", zlib.crc32(data[at + 4 : at + 8 + size]))
+        if data[at + 8 + size : at + 12 + size] != right:
+            found.append((at + 8 + size, right))
+    for at, right in found:
+        data = data[:at] + right + data[at + 4 :]
+    return data
+
+
 def complete_png(data: bytes, header: bytes) -> bytes:
-    """A file whose rows end early, with zeros for the missing ones; others unchanged.
+    """A file whose rows end early or are damaged, with the rows Windows reads; others unchanged.
 
     Windows drops the row in which the file ends, or the piece of a long one.
     If only the compressed data ends, it keeps what it has of the last row.
     An interlaced file is read so only if its data reaches the last pass, which
-    has whole rows. If it ends earlier, what Windows shows depends on what was in
-    memory before.
+    has whole rows. If the file ends earlier, its pixels are all zeros; if only
+    the compressed data does, the bytes it has of the first pass stay.
+
+    Where the compressed data is damaged, also in its checksum, Windows keeps
+    the bands of rows that it finished before the row in which it found the
+    damage, each the fewest rows that take ``PNG_BAND`` bytes with their filter
+    bytes; of an interlaced file none. A filter it does not know counts as none.
     """
     width, height, depth, kind, _, _, interlaced = struct.unpack(">IIBBBBB", header[:13])
     bits = depth * PNG_CHANNELS.get(kind, 0)
@@ -88,11 +135,13 @@ def complete_png(data: bytes, header: bytes) -> bytes:
     size = row_size(width)
     expected = size * height
     last_pass = 0  # Where the rows of the last pass begin.
+    passes = [(width, height)]
     if interlaced:
-        expected = sum(
-            row_size((width - left + across - 1) // across) * max((height - top + down - 1) // down, 0)
+        passes = [
+            ((width - left + across - 1) // across, max((height - top + down - 1) // down, 0))
             for left, top, across, down in PNG_PASSES
-        )
+        ]
+        expected = sum(row_size(columns) * count for columns, count in passes)
         last_pass = expected - size * (height // 2)
     start, parts = 0, []
     for at, name, length in png_chunks(data):
@@ -101,21 +150,36 @@ def complete_png(data: bytes, header: bytes) -> bytes:
         if name == b"IDAT" and length:
             start = start or at
             parts.append(data[at + 8 : at + 8 + length])
-    inflater = zlib.decompressobj()
-    try:
-        rows = inflater.decompress(b"".join(parts), expected)
-    except zlib.error:
+    if not parts:
+        raise UnreadableImage("Windows does not draw a PNG image without pixel data")
+    if not bits:
         return data
-    if not parts or not bits or len(rows) == expected:
+    rows, ended, damaged = inflated(b"".join(parts), expected)
+    complete = len(rows) == expected
+    if damaged:
+        # Rows are inflated one at a time, and the damage counts in the row whose inflating finds it.
+        finished = max(-(-len(rows) // size) - 1, 0)
+        band = -(-PNG_BAND // size)  # Rows with their filter bytes.
+        rows = b"" if interlaced else rows[: finished // band * band * size]
+    elif not complete:
+        if len(rows) < last_pass:
+            # Where only the compressed data ends, what it has of the first pass stays.
+            rows = rows[: row_size(passes[0][0]) * passes[0][1]] if ended else b""
+        elif not ended:
+            rest = (len(rows) - last_pass) % size
+            rows = rows[: len(rows) - rest + rest // PNG_PIECE * PNG_PIECE]
+    starts, at = [], 0
+    for columns, count in passes:
+        step = row_size(columns)
+        starts += range(at, at + step * count, step)
+        at += step * count
+    unknown = [row for row in starts if row < len(rows) and rows[row] >= PNG_FILTERS]
+    if complete and not damaged and not unknown:
         return data
-    if len(rows) < last_pass:
-        raise UnsupportedOperation(
-            "an interlaced PNG image that ends before its last pass, whose pixels depend on memory"
-        )
-    if not inflater.eof:
-        rest = (len(rows) - last_pass) % size
-        rows = rows[: len(rows) - rest + rest // PNG_PIECE * PNG_PIECE]
-    body = b"IDAT" + zlib.compress(rows.ljust(expected, b"\0"), 1)
+    rows = bytearray(rows.ljust(expected, b"\0"))
+    for row in unknown:
+        rows[row] = 0
+    body = b"IDAT" + zlib.compress(bytes(rows), 1)
     end = b"\0\0\0\0IEND\xae\x42\x60\x82"
     return data[:start] + struct.pack(">I", len(body) - 4) + body + struct.pack(">I", zlib.crc32(body)) + end
 

@@ -43,12 +43,14 @@ def image(source=(0, 0, 4, 4), destination=(0, 0, 60, 60), slot=0):
     return DrawImage(NO_OBJECT, UnitType.PIXEL, source, destination, image=slot)
 
 
-def png(size, *, damaged=False):
+def png(size):
     with BytesIO() as output:
         Image.new("RGB", (size, size), "red").save(output, "PNG")
-        data = bytearray(output.getvalue())
-    data[-20] ^= damaged  # The checksum of the pixels.
-    return Bitmap.from_file(bytes(data))
+        return Bitmap.from_file(output.getvalue())
+
+
+# A BMP file, which the fixture ``refusing`` makes GDI+ mode refuse.
+REFUSED = Bitmap.from_file(b"BM" + bytes(66))
 
 
 def work(metafile, **options):
@@ -76,11 +78,12 @@ def test_decoding_counts_each_time():
     assert apart - together > 5 * 300 * 300
 
 
+@pytest.mark.usefixtures("refusing")
 def test_images_that_cannot_be_decoded_are_tried_once(monkeypatch):
     tried = []
     load = image_records.load_image
     monkeypatch.setattr(image_records, "load_image", lambda *args: tried.append(args) or load(*args))
-    _, omissions = work(picture((0, png(300, damaged=True)), *[image()] * 5))
+    _, omissions = work(picture((0, REFUSED), *[image()] * 5))
     assert len(omissions) == 5 and len({omission.reason for omission in omissions}) == 1 and len(tried) == 1
 
 
