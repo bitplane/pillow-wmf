@@ -822,3 +822,11 @@ def test_tiff_pages_compressions_and_damage(tiffs):
     ):
         with pytest.raises(UnreadableImage):
             load(undrawn)
+
+
+def test_tiff_files_have_alpha_for_a_table(tiffs):
+    """Windows' decoder of TIFF gives alpha, also to JPEG inside a TIFF file, which a table for opacity changes."""
+    tiff, page, rgb = tiffs["tiff"], tiffs["page"], tiffs["RGB"]
+    old_jpeg = list(tiffs["compression_files"]())[2]
+    for data in (tiff([page(3, 8, rgb)]), tiff([page(3, 16, rgb)]), old_jpeg):
+        assert not load_image(Bitmap.from_file(data)).without_alpha
