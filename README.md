@@ -31,6 +31,8 @@ with Image.open("drawing.emf") as image:
     image.load(playback="gdi+", size=(640, 480))
 ```
 
+That is the picture GDI+ draws on a bitmap of its own, as programs do that convert
+a file. `playback="gdi+window"` gives the one it draws in a window instead.
 [docs/emfplus.md](docs/emfplus.md#playback) says what differs and what is still
 missing. `image.info["wmf_playback"]` tells which mode was used.
 

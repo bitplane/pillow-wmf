@@ -436,7 +436,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         trace_calls: bool = True,
         fonts: FontCollection | None = None,
         geometry: GeometryBudget | None = None,
+        surface: Surface | None = None,
     ):
+        """``surface`` is a canvas to draw on that exists already, of this size, in place of one in ``background``."""
         super().__init__(max_objects=max_objects, max_saved_states=max_saved_states, trace_calls=trace_calls)
         if max_bitmap_pixels < 0:
             raise ValueError("Bitmap pixel limit must be nonnegative")
@@ -444,7 +446,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._geometry_budget = geometry or GeometryBudget(
             max_geometry_points, BITMAP_WORK_FACTOR * max_bitmap_pixels, max_painted_pixels
         )
-        self.surface = Surface(width, height, background)
+        self.surface = surface if surface is not None else Surface(width, height, background)
         self.max_bitmap_pixels = max_bitmap_pixels
         self.fonts = fonts if fonts is not None else FontCollection()
         self._objects: dict[Handle, Pen | Brush | FontRequest | RegionMask | LogicalPalette | None] = {}

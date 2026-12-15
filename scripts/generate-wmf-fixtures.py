@@ -7,6 +7,8 @@ from itertools import product
 from pathlib import Path
 from struct import pack_into
 
+from emfplus_fixtures import with_windows
+
 from pillow_wmf import Call, Metafile, Recorder, TraceContext, play
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.wmf.fixed import PatBlt
@@ -40,7 +42,7 @@ def all_cases():
     escape = runpy.run_path(str(Path(__file__).with_name("escape_cases.py")))
     yield "escape-rgb-device", escape["drawing"]((code, data) for _, code, data in escape["escapes"]())
     yield from runpy.run_path(str(Path(__file__).with_name("embedded_emf_cases.py")))["fixtures"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_wmf_fixtures.py")))["cases"]()
+    yield from with_windows(runpy.run_path(str(Path(__file__).with_name("emfplus_wmf_fixtures.py")))["cases"]())
     placement = runpy.run_path(str(Path(__file__).with_name("text_option_cases.py")))["placement_cases"]
     for name, recorder in placement():
         if name in {

@@ -507,7 +507,7 @@ def test_render_and_pillow_select_and_report_the_mode():
     writer.gdi(*square(6, 0))
     data = finish(writer).to_bytes()
     fonts = FontCollection()
-    for mode, color in ((None, BLUE), ("gdi", BLUE), ("gdi+", RED)):
+    for mode, color in ((None, BLUE), ("gdi", BLUE), ("gdi+", RED), ("gdi+window", RED)):
         options = {} if mode is None else {"playback": mode}
         image = render(data, (16, 16), fonts=fonts, background=BLACK, **options)
         assert box(image, color) and image.getpixel((15, 15)) == BLACK

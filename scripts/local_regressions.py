@@ -334,6 +334,7 @@ GDIPLUS = """
 emfplus-wmf-mapping
 emfplus-wmf-viewport
 emfplus-wmf-state
+emfplus-window-wmf-state
 emfplus-wmf-transfers
 emfplus-wmf-scales
 emfplus-wmf-brushes

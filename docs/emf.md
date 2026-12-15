@@ -140,7 +140,7 @@ malformed bitmaps, masks that are not 1-bpp) fail without effect here too, and
 a created object that fails leaves its slot empty; record types playback does
 not know are ignored, as natively; [malformed records](#malformed-emf-records)
 of known types end playback or have no effect. The player reports EMF+ drawing
-without a GDI fallback, which only the [GDI+ mode](emfplus.md#playback) plays,
+without a GDI fallback, which only the [GDI+ modes](emfplus.md#playback) play,
 and text in a face a strict `FontCollection` is not supplied with
 (font-limited), as omissions. `render()` and the Pillow plugin raise on these
 rather than return partial art; a font missing from the host is not among them

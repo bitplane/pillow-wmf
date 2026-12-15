@@ -8,6 +8,8 @@ GDI+ adds that pixel. GDI+ therefore draws an extent of 128 at 1:1 on the
 128-pixel canvas.
 """
 
+from reference_cases import window_name
+
 from pillow_wmf.emf import fixed
 from pillow_wmf.emfplus import Writer
 from pillow_wmf.emfplus.drawing import FillRects
@@ -18,6 +20,29 @@ FRAME_UNITS_PER_PIXEL = 25
 
 RED = 0xFFFF0000  # ARGB, as everywhere in EMF+.
 COLORREF_BLUE = 0xFF0000  # GDI's 0xBBGGRR.
+
+
+# Fixtures whose picture is another one in a window: GDI records that depend on
+# what is there, and drawing that leaves a bitmap translucent.
+OTHER_IN_WINDOW = frozenset(
+    f"emfplus-{name}"
+    for names in (
+        ("brushes-hatch-states", "brushes-linear-blends", "brushes-linear-corners", "brushes-linear-states"),
+        ("compositing-copies", "compositing-coverage", "compositing-modes", "compositing-text"),
+        ("compositing-translucent", "get-dc-blits", "get-dc-destination", "get-dc-scales", "images-compositing"),
+        ("plain-emf", "string-brushes", "text-brushes", "turned-clips", "turned-emf", "turned-emf-details"),
+        ("turned-emf-parts", "turned-get-dc", "turned-get-dc-parts", "turned-modes", "wmf-state"),
+    )
+    for name in names
+)
+
+
+def with_windows(cases):
+    """The cases, and those of ``OTHER_IN_WINDOW`` once more for the reference that is drawn in a window."""
+    for name, metafile in cases:
+        yield name, metafile
+        if name in OTHER_IN_WINDOW:
+            yield window_name(name), metafile
 
 
 def picture(writer, extent=128, origin=(0, 0)):

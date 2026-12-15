@@ -5,7 +5,7 @@ from PIL import Image
 from .binary import ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .emf import loader as emf_loader
-from .emfplus import Graphics, play_wmf
+from .emfplus import Graphics, WindowGraphics, play_wmf
 from .emfplus import play as play_gdi_plus
 from .geometry import DEFAULT_MAX_GEOMETRY_POINTS
 from .limits import DEFAULT_MAX_PAINTED_PIXELS
@@ -16,11 +16,13 @@ from .text import FontCollection
 from .wmf import Limits
 from .wmf import loader as wmf_loader
 
+GDI_PLUS_TARGETS = {PlaybackMode.GDI_PLUS: Graphics, PlaybackMode.GDI_PLUS_WINDOW: WindowGraphics}
+
 
 def draw(loader, data: bytes, size, playback: PlaybackMode, *, placement=None, limits=None, fonts, **options):
     """The complete picture of a file that ``loader`` accepts, for ``render`` and the Pillow plugin."""
-    if playback == PlaybackMode.GDI_PLUS:
-        target = Graphics(*size, fonts=fonts, **options)
+    if playback in GDI_PLUS_TARGETS:
+        target = GDI_PLUS_TARGETS[playback](*size, fonts=fonts, **options)
         if loader is emf_loader:
             play_gdi_plus(emf_loader.read(data, limits), target, strict=True, limits=limits)
         else:
@@ -65,11 +67,14 @@ def render(
     text.
 
     ``playback`` "gdi", the default, draws what GDI would, which ignores EMF+ records;
-    "gdi+" draws what GDI+ would, with them. That also changes plain files:
-    for one, the placeable bounds of a WMF then fill the canvas. The image's
-    ``info["wmf_playback"]`` says which it was. Its ``info["wmf_alpha"]`` is
-    the opacity, as an image in mode L, in the rare case that the drawing has
-    made the bitmap translucent.
+    "gdi+" draws what GDI+ would on a bitmap of its own, with them, and
+    "gdi+window" what it would in a window. Most files that have EMF+ leave text
+    to GDI, which on a bitmap does not see the picture and gives smoothed letters
+    dark edges. Both GDI+ modes also change plain files: for one, the placeable
+    bounds of a WMF then fill the canvas. The image's ``info["wmf_playback"]``
+    says which it was. With "gdi+" its ``info["wmf_alpha"]`` is the opacity, as
+    an image in mode L, in the rare case that the drawing has made the bitmap
+    translucent.
 
     What cannot be drawn exactly raises ``UnsupportedOperation``, a malformed
     file ``FormatError`` or ``PlaybackError``, and one that needs more than the

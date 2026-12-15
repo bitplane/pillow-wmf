@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from reference_cases import image_size, reference_cases, uses_gdiplus
+from reference_cases import image_size, playback_of, reference_cases, uses_gdiplus
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "test" / "compatibility"
@@ -26,6 +26,11 @@ def with_emf_plus_text(source: Path) -> bool:
     from emfplus_fonts import metafile_families
 
     return bool(metafile_families(source.read_bytes()))
+
+
+def target_of(source: Path) -> dict:
+    """What GDI+ draws the fixture on, if it is not its own bitmap."""
+    return {"window": True} if playback_of(source) == "gdi+window" else {}
 
 
 def save(image, png: Path) -> None:
@@ -42,7 +47,8 @@ def render_emf_plus_text(cases, fonts) -> None:
     with installed_fonts(fonts_for(sources.values(), fonts)) as available, private_fonts(fonts):
         for fixture, png, size in cases:
             source = sources[fixture]
-            save(render_emf_plus(source, *size, families=required_families(source, available)), png)
+            families = required_families(source, available)
+            save(render_emf_plus(source, *size, families=families, **target_of(fixture)), png)
 
 
 def main(argv=None) -> int:
@@ -78,7 +84,8 @@ def main(argv=None) -> int:
             if (fixture, png, size) in text:
                 continue
             if uses_gdiplus(fixture):
-                image = (render_emf_plus if enhanced else render_wmf_plus)(fixture.read_bytes(), *size)
+                draw = render_emf_plus if enhanced else render_wmf_plus
+                image = draw(fixture.read_bytes(), *size, **target_of(fixture))
             elif enhanced:
                 image = render_emf(fixture.read_bytes(), *size)
             else:

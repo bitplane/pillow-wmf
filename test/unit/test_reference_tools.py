@@ -142,12 +142,12 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
         calls.append(("emf", source, width, height))
         return Output()
 
-    def render_emf_plus(source, width, height):
-        calls.append(("emf+", source, width, height))
+    def render_emf_plus(source, width, height, **target):
+        calls.append(("emf+", source, width, height, *target))
         return Output()
 
-    def render_wmf_plus(source, width, height):
-        calls.append(("wmf+", source, width, height))
+    def render_wmf_plus(source, width, height, **target):
+        calls.append(("wmf+", source, width, height, *target))
         return Output()
 
     monkeypatch.setitem(
@@ -196,6 +196,11 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
     (tmp_path / "emfplus-drawing.wmf").write_bytes(b"wmf+-input")
     assert main(["--size", "128x128"]) == 0
     assert calls[7:] == [("wmf+", b"wmf+-input", 128, 128)]
+    # On a device context if the name says that.
+    (tmp_path / "emfplus-window-picture.emf").write_bytes(b"emf+-input")
+    (tmp_path / "emfplus-window-drawing.wmf").write_bytes(b"wmf+-input")
+    assert main(["--size", "128x128"]) == 0
+    assert calls[8:] == [("wmf+", b"wmf+-input", 128, 128, "window"), ("emf+", b"emf+-input", 128, 128, "window")]
 
 
 def test_updater_draws_emf_plus_text_in_a_process_of_its_own(monkeypatch, tmp_path):
@@ -433,8 +438,29 @@ def test_file_names_route_files_to_gdiplus():
     uses_gdiplus = runpy.run_path(str(SCRIPTS / "reference_cases.py"))["uses_gdiplus"]
     assert uses_gdiplus(Path("emfplus-fill.emf")) and uses_gdiplus("a/emfplus-fill.EMF")
     assert uses_gdiplus("emfplus-wmf-fill.wmf")
-    for name in ("emf-fill.emf", "emf-emfplus-comment.emf", "fill.wmf", "emfplus-/fill.emf"):
+    assert uses_gdiplus("emfplus-window-fill.emf")
+    for name in ("emf-fill.emf", "emf-emfplus-comment.emf", "fill.wmf", "emfplus-/fill.emf", "emfplus-window-fill.png"):
         assert not uses_gdiplus(name), name
+
+
+def test_file_names_select_the_playback_mode(load_script):
+    script = load_script("reference_cases.py")
+    modes = {"emf-fill.emf": "gdi", "emfplus-fill.emf": "gdi+", "emfplus-window-wmf-fill.wmf": "gdi+window"}
+    assert {name: script["playback_of"](name) for name in modes} == modes
+    assert script["window_name"]("emfplus-fill.emf") == "emfplus-window-fill.emf"
+
+
+def test_references_are_for_both_gdiplus_modes_unless_there_is_a_copy(load_script):
+    comparisons = load_script("reference_cases.py")["comparisons"]
+    names = "emf-a", "emfplus-both", "emfplus-other", "emfplus-window-other"
+    pairs = [(Path(f"{name}.emf"), Path(f"128x128/{name}.png")) for name in names]
+    assert [(png.stem, playback) for _, png, playback in comparisons(pairs)] == [
+        ("emf-a", "gdi"),
+        ("emfplus-both", "gdi+"),
+        ("emfplus-both", "gdi+window"),
+        ("emfplus-other", "gdi+"),
+        ("emfplus-window-other", "gdi+window"),
+    ]
 
 
 def test_preflight_counts_gdiplus_references(load_script, monkeypatch, tmp_path, capsys):
@@ -453,7 +479,7 @@ def test_gdiplus_references_are_never_compared_with_the_gdi_fallback(load_script
     script = load_script("reference_compare.py")
     compare = script["compare_reference"]
     source = (ROOT / "test/compatibility/emf/emfplus-dual-differing.emf").read_bytes()
-    for name, playback in (("emf-fill", "gdi"), ("emfplus-fill", "gdi+")):
+    for name, playback in (("emf-fill", "gdi"), ("emfplus-fill", "gdi+"), ("emfplus-window-fill", "gdi+window")):
         render(source, (128, 128), playback=playback).save(tmp_path / f"{name}.png")
         (tmp_path / f"{name}.emf").write_bytes(source)
         assert compare(tmp_path / f"{name}.emf", tmp_path / f"{name}.png").differing_pixels == 0
@@ -462,7 +488,7 @@ def test_gdiplus_references_are_never_compared_with_the_gdi_fallback(load_script
     # The alpha of a reference counts as well.
     drawn = Image.new("RGB", (2, 1), "white")
     drawn.save(tmp_path / "emfplus-fill.png")
-    monkeypatch.setitem(compare.__globals__, "render_as_gdiplus", lambda source, size, *, fonts: drawn)
+    monkeypatch.setitem(compare.__globals__, "rendered", lambda source, size, *, fonts, playback: drawn)
     assert compare(tmp_path / "emfplus-fill.emf", tmp_path / "emfplus-fill.png").differing_pixels == 0
     Image.new("RGBA", (2, 1), (255, 255, 255, 128)).save(tmp_path / "emfplus-fill.png")
     result = compare(tmp_path / "emfplus-fill.emf", tmp_path / "emfplus-fill.png")

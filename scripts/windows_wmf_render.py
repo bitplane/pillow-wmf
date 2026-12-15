@@ -1,7 +1,8 @@
 """Minimal native metafile oracle.
 
 ``render_wmf`` and ``render_emf`` play with GDI into a top-down 32-bit DIB.
-``render_emf_plus`` and ``render_wmf_plus`` draw with GDI+ into a GDI+ bitmap.
+``render_emf_plus`` and ``render_wmf_plus`` draw with GDI+ into a GDI+ bitmap, or
+with ``window`` on the device context of such a DIB, as GDI+ draws in windows.
 """
 
 from __future__ import annotations
@@ -265,6 +266,7 @@ GDIPLUS_API = {
     "GdipCreateBitmapFromScan0": (INT, INT, INT, INT, HANDLE, HANDLE_OUT),
     "GdipBitmapSetResolution": (HANDLE, REAL, REAL),
     "GdipGetImageGraphicsContext": (HANDLE, HANDLE_OUT),
+    "GdipCreateFromHDC": (HANDLE, HANDLE_OUT),
     "GdipGraphicsClear": (HANDLE, UINT),
     "GdipDrawImageRectI": (HANDLE, HANDLE, INT, INT, INT, INT),
     "GdipDeleteGraphics": (HANDLE,),
@@ -387,6 +389,20 @@ def gdiplus_render(
         return gdiplus_bitmap_pixels(gdiplus, bitmap, width, height)
 
 
+def gdiplus_render_window(gdiplus, width: int, height: int, draw) -> Image.Image:
+    """What ``draw(graphics)`` draws with the default state on a white memory device context, ``Graphics.FromHdc``.
+
+    The context has a 32-bit DIB section. GDI+ draws the same on one with a bitmap
+    that is compatible with the screen, as on that of a window.
+    """
+    with reference_surface(width, height) as (gdi, dc, bits):
+        check(bind(gdi, "SetMapMode", INT, HANDLE, INT)(dc, 1), "SetMapMode")  # MM_TEXT, as a new context has.
+        with gdiplus.created("GdipCreateFromHDC", dc, delete="GdipDeleteGraphics") as graphics:
+            draw(graphics)
+        check(bind(gdi, "GdiFlush", wintypes.BOOL)(), "GdiFlush")
+        return Image.frombytes("RGB", (width, height), ctypes.string_at(bits, width * height * 4), "raw", "BGRX")
+
+
 def check_gdiplus_family(gdiplus, family: str) -> None:
     """Raise unless GDI+ finds a font family by its name, and not another one in its place."""
     with gdiplus.created("GdipCreateFontFamilyFromName", family, None, delete="GdipDeleteFontFamily") as handle:
@@ -404,6 +420,7 @@ def render_emf_plus(
     version: int = GDIPLUS_VERSION,
     load=gdiplus_metafile,
     families=(),
+    window: bool = False,
     **target,
 ) -> Image.Image:
     """Render EMF bytes as ``Graphics.DrawImage(metafile, new Rectangle(0, 0, width, height))`` in .NET.
@@ -411,7 +428,8 @@ def render_emf_plus(
     GDI+ draws into a 32-bit ARGB bitmap at 96 DPI that was cleared to opaque
     white, with the settings of a new Graphics. Its source rectangle is the
     header frame in pixels of the header's device, plus one on both axes; see
-    docs/emfplus.md. ``load`` makes the GDI+ image. GDI+ must find each of
+    docs/emfplus.md. With ``window`` it draws on a device context instead,
+    which has no opacity. ``load`` makes the GDI+ image. GDI+ must find each of
     ``families``, for text in EMF+ records. ``version`` and ``target`` exist for
     probes.
 
@@ -431,6 +449,8 @@ def render_emf_plus(
         def draw(graphics):
             gdiplus("GdipDrawImageRectI", graphics, metafile, 0, 0, width, height)
 
+        if window:
+            return gdiplus_render_window(gdiplus, width, height, draw)
         return gdiplus_render(gdiplus, width, height, draw, **target)
 
 

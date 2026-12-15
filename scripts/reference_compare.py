@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image
-from reference_cases import discover_pairs, uses_gdiplus
+from reference_cases import comparisons, discover_pairs, playback_of
 
 from pillow_wmf import FontCollection, FontFace, render
 
@@ -27,12 +27,12 @@ def comparison_status(differing_pixels, substitutions=()):
     return "different" if differing_pixels else "exact"
 
 
-def render_as_gdiplus(source, size, *, fonts):
-    """Play a metafile as GDI+ draws it, for comparison with a GDI+ reference.
+def rendered(source, size, *, fonts, playback):
+    """The picture of a playback mode, with its opacity if it is not opaque.
 
-    Drawing its GDI fallback instead would compare two different pictures.
+    Drawing the GDI fallback of EMF+ instead would compare two different pictures.
     """
-    picture = render(source, size, fonts=fonts, playback="gdi+")
+    picture = render(source, size, fonts=fonts, playback=playback)
     if (alpha := picture.info.get("wmf_alpha")) is not None:
         info = picture.info
         picture = picture.convert("RGBA")
@@ -41,17 +41,17 @@ def render_as_gdiplus(source, size, *, fonts):
     return picture
 
 
-def compare_reference(source_path, png_path, *, fonts=None):
-    """Compare a file with its reference, in the playback mode that its name selects."""
+def compare_reference(source_path, png_path, *, fonts=None, playback=None):
+    """Compare a file with its reference, in the playback mode that its name selects or in another one."""
     source_path = Path(source_path)
     png_path = Path(png_path)
     with Image.open(png_path) as reference:
-        # A GDI+ reference that is not opaque has alpha, which must match too.
-        expected = reference.convert("RGBA" if "A" in reference.getbands() else "RGB")
+        # A GDI+ reference that is not opaque has alpha, which must match too. A window has none.
+        playback = playback or playback_of(source_path)
+        expected = reference.convert("RGBA" if "A" in reference.getbands() and playback == "gdi+" else "RGB")
     # Without supplied fonts, text is refused rather than drawn with the host's.
     fonts = fonts if fonts is not None else FontCollection()
-    draw = render_as_gdiplus if uses_gdiplus(source_path) else render
-    actual_image = draw(source_path.read_bytes(), expected.size, fonts=fonts)
+    actual_image = rendered(source_path.read_bytes(), expected.size, fonts=fonts, playback=playback)
     differing_pixels = differing_channels = largest = 0
     first = None
     if "A" in actual_image.getbands():
@@ -74,15 +74,16 @@ def compare_reference(source_path, png_path, *, fonts=None):
 
 def run_comparisons(pairs, *, fonts=None):
     failed = False
-    for path, png in pairs:
+    for path, png, playback in comparisons(pairs):
+        label = png if playback == playback_of(path) else f"{png} as {playback}"
         try:
-            result = compare_reference(path, png, fonts=fonts)
+            result = compare_reference(path, png, fonts=fonts, playback=playback)
         except (OSError, ValueError, RuntimeError) as error:
-            print(f"{png}: {type(error).__name__}: {error}")
+            print(f"{label}: {type(error).__name__}: {error}")
             failed = True
             continue
         print(
-            f"{png}: {result.differing_pixels}/{result.pixels} pixels differ, "
+            f"{label}: {result.differing_pixels}/{result.pixels} pixels differ, "
             f"{result.differing_channels} channels, max error {result.largest_error}"
         )
         if result.first is not None:

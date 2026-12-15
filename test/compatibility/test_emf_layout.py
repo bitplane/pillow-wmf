@@ -2,7 +2,7 @@ import runpy
 from pathlib import Path
 
 import pytest
-from reference_cases import discover_pairs, uses_gdiplus
+from reference_cases import comparisons, discover_pairs, playback_of, uses_gdiplus
 from reference_compare import compare_reference
 
 from pillow_wmf import FontCollection, FontFace
@@ -13,6 +13,11 @@ from pillow_wmf.emfplus.validation import file_header
 ROOT = Path(__file__).resolve().parents[2]
 EMF_ROOT = Path(__file__).parent / "emf"
 PAIRS = discover_pairs(EMF_ROOT)
+COMPARISONS = list(comparisons(PAIRS))
+IDS = [
+    png.relative_to(EMF_ROOT).as_posix() + " in a window" * (playback != playback_of(source))
+    for source, png, playback in COMPARISONS
+]
 
 
 def test_generated_font_modules_are_reproducible() -> None:
@@ -39,7 +44,16 @@ def test_gdiplus_fixtures_play_as_their_names_say() -> None:
     assert sources
     for source in sources:
         header = file_header(Metafile.from_bytes(source.read_bytes()))
-        assert (header is None) == source.name.startswith("emfplus-plain-"), source.name
+        assert (header is None) == ("-plain-" in source.name), source.name
+
+
+def test_fixtures_have_a_copy_for_the_window_where_their_picture_differs() -> None:
+    """The copy is the same file, and has another picture. Without one the reference is for both."""
+    copies = [source for source, _ in PAIRS if playback_of(source) == "gdi+window"]
+    assert copies
+    for source in copies:
+        original = source.with_name(source.name.replace("emfplus-window-", "emfplus-"))
+        assert source.read_bytes() == original.read_bytes()
 
 
 @pytest.fixture(scope="module")
@@ -51,10 +65,10 @@ def fonts():
     return FontCollection([*faces, FontFace.bundled_sans()])
 
 
-@pytest.mark.parametrize("source_path,png_path", PAIRS, ids=[png.relative_to(EMF_ROOT).as_posix() for _, png in PAIRS])
-def test_windows_pixels(source_path: Path, png_path: Path, fonts) -> None:
+@pytest.mark.parametrize("source_path,png_path,playback", COMPARISONS, ids=IDS)
+def test_windows_pixels(source_path: Path, png_path: Path, playback: str, fonts) -> None:
     assert png_path.is_file(), f"Missing Windows reference: {png_path.name}"
-    result = compare_reference(source_path, png_path, fonts=fonts)
+    result = compare_reference(source_path, png_path, fonts=fonts, playback=playback)
     assert result.differing_pixels == 0, (
         f"{source_path.name}: {result.differing_pixels} pixels differ from Windows; "
         f"first (x, y, actual, Windows): {result.first}"

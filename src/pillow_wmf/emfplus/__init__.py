@@ -25,7 +25,7 @@ from . import (
 )
 from .constants import ObjectType, RecordType
 from .encodings import ClipRects, PathTypes, PointEncoding, Points
-from .graphics import Graphics
+from .graphics import Graphics, WindowGraphics
 from .objects import OBJECT_CLASSES, GraphicsObject, UnknownObject, decode_object, interpret_object
 from .player import play
 from .records import RECORD_CLASSES, Record, UnknownRecord, decode_record, interpret_record, record_type
@@ -52,6 +52,7 @@ __all__ = [
     "ResourceLimitError",
     "UnknownObject",
     "UnknownRecord",
+    "WindowGraphics",
     "Writer",
     "assemble",
     "brushes",
