@@ -92,8 +92,12 @@ def test_filled_caps_have_a_least_size_and_stroked_ones_do_not():
     assert {y for x, y in open_box if x > 30} <= set(range(15, 25))
     for least in (0.0, 1e-30):
         assert block(34, 16, 40, 24) <= lines(ACROSS, pen(least, filled(inset=3.0)))
-    with pytest.raises(UnsupportedOperation, match="without a width"):
-        lines(ACROSS, pen(0.0, stroked([(-8, 0), (8, 0)])))
+    # A pen without a width has no stroked caps, and one of a negative width is as wide as one of width 1.
+    bare = lines(ACROSS, pen(0.0))
+    assert lines(ACROSS, pen(0.0, stroked([(-8, 0), (8, 0)]))) <= bare
+    assert lines(ACROSS, pen(-1.0, stroked([(-8, 0), (8, 0)]))) == lines(ACROSS, pen(1.0, stroked([(-8, 0), (8, 0)])))
+    with pytest.raises(UnsupportedOperation, match="negative size"):
+        lines(ACROSS, pen(1.0, stroked([(-8, 0), (8, 0)], width_scale=-1.0)))
 
 
 def test_a_stroked_cap_has_joins_and_caps_but_no_limit_of_its_own():
