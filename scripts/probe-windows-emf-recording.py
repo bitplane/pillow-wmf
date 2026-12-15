@@ -1549,6 +1549,207 @@ def null_object_scenarios():
     yield "clip-path-inside-bracket", None, clip_path_inside_bracket
 
 
+def versioned_dib(size, colors, bits):
+    """A 2x2 1bpp packed DIB with a BITMAPV4HEADER (108) or BITMAPV5HEADER (124), sRGB."""
+    header = struct.pack("<IiiHHIIiiII", size, 2, 2, 1, 1, 0, 0, 0, 0, len(colors), 0)
+    header += bytes(16) + struct.pack("<I", 0x73524742) + bytes(48)  # Masks, LCS_sRGB, endpoints, gammas.
+    if size == 124:
+        header += struct.pack("<4I", 4, 0, 0, 0)  # LCS_GM_IMAGES, no profile.
+    return header + b"".join(struct.pack("<I", color) for color in colors) + bits
+
+
+def recorder_gap_scenarios():
+    """Glyph outlines in a path, path state across SaveDC, and DIB pattern and brush edges.
+
+    Each draw returns its calls' results; the last rectangle's bounds show any clip.
+    """
+
+    def text_path(dc, mode):
+        # The controlled face at a 20-pixel em puts every outline point on a
+        # whole pixel: A spans x 1..11, y 0..14 up; B x -1..6, y -4..10.
+        text_font(dc, -20)
+        set_bk_mode(dc, mode)
+        results = (begin_path(dc), text_out_a(dc, 10, 10, b"AB", 2), end_path(dc), select_clip_path(dc, 5))
+        rectangle(dc, 0, 0, 100, 100)
+        return results
+
+    yield "text-path-transparent", None, lambda dc: text_path(dc, 1)
+    yield "text-path-opaque", None, lambda dc: text_path(dc, 2)
+
+    def text_path_rectangle(dc):
+        # An opaque rectangle given to text in a path, with transparent text.
+        text_font(dc, -20)
+        set_bk_mode(dc, 1)
+        results = (
+            begin_path(dc),
+            wide(dc, 10, 10, "A", options=2, rect=(60, 60, 90, 80)),
+            end_path(dc),
+            select_clip_path(dc, 5),
+        )
+        # Inside the clip, unless the rectangle was painted instead of added.
+        rectangle(dc, 0, 0, 50, 50)
+        return results
+
+    yield "text-path-rectangle", None, text_path_rectangle
+
+    def text_path_scaled(dc):
+        # A quarter scale puts the TA_BASELINE origins between pixels, at
+        # device (10.5, 20.5) and (40.75, 20.75): the clip's edges show
+        # whether the outlines start there, or at a rounded or floored pixel.
+        set_map_mode(dc, 8)
+        set_window_ext(dc, 400, 400, None)
+        set_viewport_ext(dc, 100, 100, None)
+        text_font(dc, -80)
+        set_bk_mode(dc, 1)
+        set_text_align(dc, 24)
+        results = (begin_path(dc), wide(dc, 42, 82, "A"), wide(dc, 163, 83, "A"), end_path(dc))
+        results += (select_clip_path(dc, 5),)
+        rectangle(dc, 0, 0, 400, 400)
+        return results
+
+    yield "text-path-scaled", None, text_path_scaled
+
+    def path_restore_closed(dc):
+        # A completed path, consumed by SelectClipPath after SaveDC.
+        begin_path(dc)
+        rectangle(dc, 10, 10, 40, 40)
+        end_path(dc)
+        results = (save_dc(dc), select_clip_path(dc, 5), restore_dc(dc, -1), select_clip_path(dc, 5))
+        rectangle(dc, 0, 0, 100, 100)
+        return results
+
+    def path_restore_before_begin(dc):
+        # SaveDC before any path; RestoreDC after a completed one.
+        results = [save_dc(dc), begin_path(dc)]
+        rectangle(dc, 10, 10, 40, 40)
+        results += end_path(dc), restore_dc(dc, -1), select_clip_path(dc, 5)
+        rectangle(dc, 0, 0, 100, 100)
+        return tuple(results)
+
+    def path_restore_open(dc):
+        # SaveDC before BeginPath, RestoreDC inside the bracket: is it still open?
+        results = [save_dc(dc), begin_path(dc)]
+        rectangle(dc, 10, 10, 40, 40)
+        results.append(restore_dc(dc, -1))
+        rectangle(dc, 50, 50, 70, 70)
+        results += end_path(dc), select_clip_path(dc, 5)
+        rectangle(dc, 0, 0, 100, 100)
+        return tuple(results)
+
+    def path_restore_into_open(dc):
+        # SaveDC inside the bracket; a figure added after it, then RestoreDC.
+        results = [begin_path(dc)]
+        rectangle(dc, 10, 10, 40, 40)
+        results.append(save_dc(dc))
+        ellipse(dc, 50, 50, 80, 80)
+        results += restore_dc(dc, -1), end_path(dc), select_clip_path(dc, 5)
+        rectangle(dc, 0, 0, 100, 100)
+        return tuple(results)
+
+    def path_restore_widened(dc):
+        # WidenPath between SaveDC and RestoreDC, with a 10-pixel pen.
+        pen = create_pen(0, 10, 0)
+        select(dc, pen)
+        begin_path(dc)
+        rectangle(dc, 20, 20, 40, 40)
+        end_path(dc)
+        results = (save_dc(dc), widen_path(dc), restore_dc(dc, -1), select_clip_path(dc, 5))
+        select(dc, stock(7))
+        rectangle(dc, 0, 0, 100, 100)
+        return results
+
+    yield "path-restore-closed", None, path_restore_closed
+    yield "path-restore-before-begin", None, path_restore_before_begin
+    yield "path-restore-open", None, path_restore_open
+    yield "path-restore-into-open", None, path_restore_into_open
+    yield "path-restore-widened", None, path_restore_widened
+
+    def mono_pattern_variants(dc):
+        # 1bpp patterns: coloured and reversed tables, a one-entry table, and
+        # V4 and V5 headers, as brushes; then a coloured and a V5 pen.
+        bits = bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0))
+        coloured = dib_info(2, 2, 1, (0x0000FF, 0x00FF00)) + bits
+        reversed_ = dib_info(2, 2, 1, (0xFFFFFF, 0x000000)) + bits
+        single = dib_info(2, 2, 1, (0x0000FF,)) + bits
+        core = core_dib(1, ((255, 0, 0), (0, 0, 255)), bits)
+        v4 = versioned_dib(108, (0x000000, 0xFFFFFF), bits)
+        v5 = versioned_dib(124, (0x000000, 0xFFFFFF), bits)
+        v4_coloured = versioned_dib(108, (0x0000FF, 0x00FF00), bits)
+        buffers = [ctypes.create_string_buffer(packed) for packed in (coloured, reversed_, single, core, v4, v5)]
+        buffers.append(ctypes.create_string_buffer(v4_coloured))
+        created = []
+        for index, packed in enumerate(buffers):
+            brush = dib_pattern_brush(packed, 0)
+            created.append(bool(brush))
+            select(dc, brush)
+            rectangle(dc, 5 + 12 * index, 5, 15 + 12 * index, 15)
+        for index, packed in enumerate((buffers[0], buffers[5])):
+            logbrush = LogBrush(6, 0, ctypes.cast(packed, ctypes.c_void_p).value)
+            pen = ext_create_pen(0x00010000, 4, ctypes.byref(logbrush), 0, None)
+            created.append(bool(pen))
+            select(dc, pen)
+            move_to(dc, 10 + 15 * index, 40, None)
+            line_to(dc, 10 + 15 * index, 60)
+        return tuple(created)
+
+    yield "mono-pattern-variants", None, mono_pattern_variants
+
+    def pal_indices_patterns(dc):
+        # DIB_PAL_INDICES DIB patterns, whose headers carry no colour table:
+        # brushes of 1, 4, 8 and 24 bpp, then pens of 1, 8 and 24 bpp.
+        bits = bytes((0x12, 0x34, 0, 0, 0x56, 0x78, 0, 0))
+        packed = {
+            depth: ctypes.create_string_buffer(dib_info(2, 2, depth) + (bits if depth < 24 else bytes(range(16))))
+            for depth in (1, 4, 8, 24)
+        }
+        select(dc, solid_brush(0x0000FF))
+        created = []
+        for index, depth in enumerate((1, 4, 8, 24)):
+            brush = dib_pattern_brush(packed[depth], 2)
+            created.append(bool(brush))
+            select(dc, brush)
+            rectangle(dc, 5 + 15 * index, 5, 15 + 15 * index, 15)
+        for index, depth in enumerate((1, 8, 24)):
+            logbrush = LogBrush(6, 2, ctypes.cast(packed[depth], ctypes.c_void_p).value)
+            pen = ext_create_pen(0x00010000, 4, ctypes.byref(logbrush), 0, None)
+            created.append(bool(pen))
+            select(dc, pen)
+            move_to(dc, 10 + 15 * index, 40, None)
+            line_to(dc, 10 + 15 * index, 60)
+        return tuple(created)
+
+    yield "pal-indices-patterns", None, pal_indices_patterns
+
+    def brush_styles(dc):
+        # CreateBrushIndirect without a bitmap: the bitmap styles, unknown
+        # styles, and hatches GDI keeps internally or does not have.
+        select(dc, solid_brush(0x0000FF))
+        brushes = (
+            (3, 0),  # BS_PATTERN
+            (4, 0),  # BS_INDEXED
+            (5, 0),  # BS_DIBPATTERN
+            (7, 0),  # BS_PATTERN8X8
+            (8, 0),  # BS_DIBPATTERN8X8
+            (9, 0),  # BS_MONOPATTERN
+            (10, 0),
+            (0xFFFF, 0),
+            (2, 6),
+            (2, 8),
+            (2, 11),
+            (2, 12),
+            (2, 0xFFFF),
+        )
+        created = []
+        for index, (style, hatch) in enumerate(brushes):
+            brush = create_brush_indirect(ctypes.byref(LogBrush(style, 0x00FF00, hatch)))
+            created.append(bool(brush))
+            select(dc, brush)
+            rectangle(dc, 5 + 8 * index, 5, 12 + 8 * index, 30)
+        return tuple(created)
+
+    yield "brush-styles", None, brush_styles
+
+
 def main():
     print(f"Windows EMF recording probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
@@ -1560,6 +1761,7 @@ def main():
         *completion_scenarios(),
         *stale_path_scenarios(),
         *null_object_scenarios(),
+        *recorder_gap_scenarios(),
     ):
         with private_fonts(FONTS), reference_surface(128, 128) as (_, reference, _bits):
             rect = wintypes.RECT(*frame) if frame else None

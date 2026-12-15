@@ -15,9 +15,11 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     Unexpected execution failures invalidate the pair; no pixel rollback is
     attempted.
 
-    Replaying the recording draws the live image, with one exception: a WMF
-    plays a charset 254 (UTF-8) font as DEFAULT_CHARSET, as Windows does, so
-    its text may replay differently. A creation that fails natively returns a
+    Replaying the recording draws the live image, with two exceptions, both
+    as on Windows. A WMF plays a charset 254 (UTF-8) font as DEFAULT_CHARSET,
+    so its text may replay differently. A brush of GDI's internal hatches 8
+    to 11, which paints in the text or background colour, is recorded as a
+    solid brush of its own colour. A creation that fails natively returns a
     null handle and, as on Windows, records nothing; neither do the calls that
     fail on that null object. Selecting it as the clip region records the
     reset that a NULL region makes.
