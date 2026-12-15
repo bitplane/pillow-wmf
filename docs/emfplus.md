@@ -86,8 +86,10 @@ omissions = play(emf.Metafile.from_bytes(data), graphics)
 graphics.image.save("drawing.png")
 ```
 
-`play` takes the target rectangle in pixels as `rect`, for a metafile within a
-picture. For a turned or mirrored one, put the file into an
+`play` takes an `emf.Metafile`, a `wmf.Metafile`, or the bytes of either kind of
+file, and plays a WMF as `emfplus.play_wmf` does, which takes a WMF's bytes or its
+`wmf.Metafile`. Anything else raises `TypeError`. Both take the target rectangle
+in pixels as `rect`, for a metafile within a picture. For a turned or mirrored one, put the file into an
 [image record](#metafiles).
 
 ### What is missing
