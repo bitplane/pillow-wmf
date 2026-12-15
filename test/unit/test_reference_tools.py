@@ -248,6 +248,13 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
         ]
         assert [path.name for path in refused] == [
             "below-average.ttf",
+            "clip-control.ttf",
+            "clip-inside.ttf",
+            "clip-left.ttf",
+            "clip-right.ttf",
+            "clip-shifted.ttf",
+            "clip-short.ttf",
+            "clip-sliver.ttf",
             "damaged-glyph.ttf",
             "fpgm-fault.ttf",
             "hhea-cell.ttf",

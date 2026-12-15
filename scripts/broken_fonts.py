@@ -8,6 +8,9 @@ loads no font from one, and says how many it loaded from each. Each face's A
 and B are boxes, unlike any letter of a face that might stand in for it, so a
 sheet shows which face Windows drew. Only the faces Windows loads have
 sheets: text in another face stands in for those it refuses.
+
+The clip faces' glyphs are bars (``BARS``), and their head boxes are narrower
+than the bars, or shifted from them.
 """
 
 import struct
@@ -180,6 +183,35 @@ def narrow(font):
         font["hmtx"][name] = (advance, 2)
 
 
+# The bars of the clip faces, as GLYPHS: E starts left of its origin, C right of the others.
+BARS = {
+    ".notdef": (None, 500, (50, 0, 450, 700)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 1000, (100, 0, 900, 700)),
+    "B": (0x42, 400, (100, 0, 300, 700)),
+    "C": (0x43, 1000, (500, 0, 900, 700)),
+    "D": (0x44, 600, (100, -200, 500, 800)),
+    "E": (0x45, 400, (-200, 100, 300, 500)),
+}
+
+
+def boxed(x_min=None, y_min=None, x_max=None, y_max=None):
+    """Head's font-wide box, where given, in place of the measured one (-200, -200, 900, 800)."""
+    given = zip(("xMin", "yMin", "xMax", "yMax"), (x_min, y_min, x_max, y_max), strict=True)
+    return unmeasured(*(("head", name, value) for name, value in given if value is not None))
+
+
+# File name -> family and head box of the faces of BARS, whose other bounds are measured.
+CLIPS = {
+    "clip-control.ttf": ("Pillow WMF Clip Control", ()),
+    "clip-sliver.ttf": ("Pillow WMF Clip Sliver", (boxed(x_min=100, x_max=101),)),
+    "clip-right.ttf": ("Pillow WMF Clip Right", (boxed(x_min=520),)),
+    "clip-left.ttf": ("Pillow WMF Clip Left", (boxed(x_max=530),)),
+    "clip-inside.ttf": ("Pillow WMF Clip Inside", (boxed(x_min=170, x_max=470),)),
+    "clip-shifted.ttf": ("Pillow WMF Clip Shifted", (boxed(x_min=330, x_max=1130),)),
+    "clip-short.ttf": ("Pillow WMF Clip Short", (boxed(y_min=130, y_max=420),)),
+}
+
 HEAD_BOX = tuple(("head", name) for name in ("xMin", "yMin", "xMax", "yMax"))
 # Each face's head, hhea or maxp fields that a face saved without measuring its glyphs leaves 0.
 BOUNDS = {
@@ -265,8 +297,9 @@ MEASURED = (
 )
 
 
-def font_bytes(family, changes=(), *, measured=False):
-    """A face whose A and B are boxes, with an 800 by 200 cell and an average width of 500, then ``changes``.
+def font_bytes(family, changes=(), *, measured=False, glyphs=GLYPHS):
+    """A face whose A and B are boxes, or else ``glyphs``, with an 800 by 200 cell and an average width of 500,
+    then ``changes``.
 
     A ``measured`` face has the bounds of its glyphs in head, hhea and maxp;
     a damaged glyph keeps the bounds it had.
@@ -275,10 +308,10 @@ def font_bytes(family, changes=(), *, measured=False):
     from fontTools.pens.ttGlyphPen import TTGlyphPen
 
     builder = FontBuilder(1000, isTTF=True)
-    builder.setupGlyphOrder(list(GLYPHS))
-    builder.setupCharacterMap({code: name for name, (code, _, _) in GLYPHS.items() if code is not None})
-    glyphs, metrics = {}, {}
-    for name, (_, advance, box) in GLYPHS.items():
+    builder.setupGlyphOrder(list(glyphs))
+    builder.setupCharacterMap({code: name for name, (code, _, _) in glyphs.items() if code is not None})
+    outlines, metrics = {}, {}
+    for name, (_, advance, box) in glyphs.items():
         pen = TTGlyphPen(None)
         if box is not None:
             left, bottom, right, top = box
@@ -286,8 +319,8 @@ def font_bytes(family, changes=(), *, measured=False):
             for point in ((left, top), (right, top), (right, bottom)):
                 pen.lineTo(point)
             pen.closePath()
-        glyphs[name], metrics[name] = pen.glyph(), (advance, box[0] if box else 0)
-    builder.setupGlyf(glyphs)
+        outlines[name], metrics[name] = pen.glyph(), (advance, box[0] if box else 0)
+    builder.setupGlyf(outlines)
     builder.setupHorizontalMetrics(metrics)
     builder.setupHorizontalHeader(ascent=800, descent=-200, lineGap=0)
     builder.setupNameTable(
@@ -338,7 +371,10 @@ def font_bytes(family, changes=(), *, measured=False):
 
 def broken_fonts():
     """File name -> bytes."""
-    return {name: font_bytes(family, changes, measured=name in MEASURED) for name, (family, changes) in BROKEN.items()}
+    fonts = {name: font_bytes(family, changes, measured=name in MEASURED) for name, (family, changes) in BROKEN.items()}
+    for name, (family, changes) in CLIPS.items():
+        fonts[name] = font_bytes(family, changes, measured=True, glyphs=BARS)
+    return fonts
 
 
 def select(d, family, height, width=0, escapement=0):
@@ -539,6 +575,27 @@ def squeezed_sheet(d):
             d.add(ext_text_w(d, x + 4, y + 4 + top * em // 1000, "A"), fixed.RestoreDC(-1))
 
 
+# The clip sheets' rows: where each starts, em, requested width and graphics mode.
+CLIP_ROWS = ((2, -20, 0, 1), (26, -24, 0, 1), (54, -28, 0, 1), (86, -20, 16, 1), (107, -20, 16, 2))
+
+
+def clip_sheet(d, family):
+    """EABCD in rows from their cells' tops: at ems of 20, 24 and 28 pixels, then at 20 pixels 16 wide, and 16 wide
+    in GM_ADVANCED."""
+    d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(0))
+    for y, height, width, mode in CLIP_ROWS:
+        select(d, family, height, width)
+        d.add(ext_text_w(d, 8, y, "EABCD", mode=mode))
+
+
+def turned_clip_sheet(d, family):
+    """As ``clip_sheet``, in columns from 120 up: the text turned a quarter left."""
+    d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(0))
+    for x, height, width, mode in CLIP_ROWS:
+        select(d, family, height, width, escapement=900)
+        d.add(ext_text_w(d, x, 120, "EABCD", mode=mode))
+
+
 # The faces Windows loads.
 SHEETS = {
     "zero-average.ttf": sheet,
@@ -588,6 +645,11 @@ def cases(drawing):
     d = drawing(128)
     squeezed_sheet(d)
     yield "emf-font-broken-squeezed", d.metafile()
+    for name, (family, _) in CLIPS.items():
+        for suffix, draw in (("", clip_sheet), ("-turned", turned_clip_sheet)):
+            d = drawing(128)
+            draw(d, family)
+            yield f"emf-font-broken-{name.removesuffix('.ttf')}{suffix}", d.metafile()
 
 
 if __name__ == "__main__":

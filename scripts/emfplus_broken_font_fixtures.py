@@ -12,7 +12,7 @@ from pathlib import Path
 if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
-from broken_fonts import BROKEN
+from broken_fonts import BROKEN, CLIPS
 from emfplus_fixtures import picture
 from emfplus_string_fixtures import StringSheet
 from emfplus_text_fixtures import ADVANCE, FITTED, UNFITTED
@@ -59,7 +59,19 @@ def broken_fonts(sheet):
         sheet.string(text, (66, y - 8, 60, 12), 10.0, corners=False, family=family)
 
 
+def clips(sheet):
+    """EABCD in each face of CLIPS, a row each 18 pixels apart, at an em of 16 pixels: fitted from x 6 and unfitted
+    from x 70."""
+    for row, (family, _) in enumerate(CLIPS.values()):
+        for x, hint in ((6, FITTED), (70, UNFITTED)):
+            sheet.hint(hint)
+            sheet.text("EABCD", (x, 15 + 18 * row), 16.0, family=family)
+
+
 def cases():
     sheet = StringSheet()
     broken_fonts(sheet)
     yield "emfplus-text-broken-fonts", picture(sheet)
+    sheet = StringSheet()
+    clips(sheet)
+    yield "emfplus-text-broken-clips", picture(sheet)
