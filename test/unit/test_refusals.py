@@ -25,47 +25,29 @@ MISSING_GLYPH = 'caller choice: missing_glyph="error"'
 ABSTRACT = "structural: a backend that does not override it cannot answer"
 UNKNOWN_CALL = "structural: a call name that no backend handles"
 WRAPPED = "structural: wraps a refusal raised beneath it"
+UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Windows draws no text there"
 
 REFUSALS = {
-    ("bitmap16.py", "Bitmap16Layout.decode", "16-bit Bitmap16 requires device channel masks"): "#284",
-    ("bitmap16.py", "Bitmap16Layout.decode", "Indexed Bitmap16 requires a device colour table"): "#284",
-    ("bitmap16.py", "read_bitmap16", "Expected a Bitmap16 or legacy pattern"): "#284",
-    (
-        "bitmap_font.py",
-        "BitmapFontFace.realize",
-        "Font face unavailable: no strike of raster face {} suits the request; Windows substitutes another face",
-    ): "#276",
+    ("font.py", "FontFace.check_outline", "Glyph {} has more points or contours than maxp allows"): UNREALIZED,
+    ("font.py", "RasterFont._glyph_index", "Glyph {} has more points or contours than maxp allows"): UNREALIZED,
+    ("font.py", "RasterFont.glyph_index", "Glyph {} has no outline: {}"): UNREALIZED,
+    ("raster.py", "RasterContext._transformed_text", "The driver cannot realize the turned font"): UNREALIZED,
+    ("text_transform.py", "TransformedFont._device_contours", "Glyph {} has no outline: {}"): UNREALIZED,
+    ("text_transform.py", "TransformedFont._render", "Glyph {} has no outline: {}"): UNREALIZED,
+    ("text_transform.py", "_escapement_positions", "The glyphs' base and side are parallel"): UNREALIZED,
     ("bitmap_font.py", "CodedGlyphs.glyph", "Missing glyph for U+{}"): MISSING_GLYPH,
-    ("emfplus/glyphs.py", "GlyphSource._render_outline", "Glyph {}: {}"): "#285",
-    ("emfplus/hangul.py", "clusters", "tone marks of Hangul are not yet supported"): "#275",
     (
         "emfplus/image_files.py",
         "_convertible",
         "{} images in {} without Pillow's ImageCms to convert them",
     ): "caller choice: Pillow without ImageCms cannot convert CMYK or CIELab colours",
     ("emfplus/image_files.py", "_decoded", "a damaged {} image: {}"): "#287",
-    ("emfplus/image_files.py", "_load_gif", "a damaged GIF image: {}"): "#287",
-    ("emfplus/image_files.py", "_load_jpeg", "JPEG images in mode {}"): "#287",
-    ("emfplus/image_files.py", "_load_tiff", "TIFF images in mode {}"): "#287",
-    ("emfplus/image_files.py", "_load_tiff", "TIFF images in {} with compression {}"): "#287",
-    ("emfplus/image_files.py", "_load_tiff", "TIFF images with compression {}"): "#287",
-    (
-        "emfplus/image_files.py",
-        "_tiff_samples",
-        "TIFF images whose planes have different numbers of strips or tiles",
-    ): "#287",
     # The refusal an image's first decoding gave, kept with the image and raised again.
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
     ("emfplus/inks.py", "Ink._image", "Texture brushes with {}"): WRAPPED,
-    (
-        "emfplus/tiff_files.py",
-        "old_jpeg",
-        "TIFF images in JPEG of the old kind without a table for each sample",
-    ): "#287",
     ("execution.py", "ExecutionContext._prepare", "{}"): UNKNOWN_CALL,
     ("font.py", "FontFace.at_size", "Cannot realize font {} at {} pixels: {}"): "#285",
     ("font.py", "RasterFont.glyph", "Missing glyph for U+{}"): MISSING_GLYPH,
-    ("font.py", "RasterFont.glyph_index", "Cannot realize glyph {}: {}"): "#285",
     ("gdi.py", "GDI.apply", "Staged execution"): ABSTRACT,
     ("gdi.py", "GDI.get_clip_box", "get_clip_box"): ABSTRACT,
     ("gdi.py", "GDI.invoke", "{}"): ABSTRACT,
@@ -76,9 +58,6 @@ REFUSALS = {
     ("raster.py", "RasterContext._transformed_text", "Missing glyph for U+{}"): MISSING_GLYPH,
     # Every call that execution.SIGNATURES admits has an _apply_ handler.
     ("raster.py", "RasterContext.prepare", "{}"): UNKNOWN_CALL,
-    ("raster.py", "RasterContext.prepare", "{}: malformed input: {}"): "#286",
-    ("text_transform.py", "TransformedFont._device_contours", "Cannot realize glyph {}: {}"): "#285",
-    ("text_transform.py", "TransformedFont._render", "Cannot realize glyph {}: {}"): "#285",
     (
         "vector_font.py",
         "VectorFontFace.realize",
