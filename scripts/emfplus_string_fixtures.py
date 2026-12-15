@@ -63,6 +63,7 @@ from kerning_font import (
     UPRIGHT_ANCHORS,
     UPRIGHT_CFF,
     UPRIGHT_POSITIONS,
+    UPRIGHT_VERT,
 )
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
@@ -774,6 +775,18 @@ def upright_slants(sheet):
         sheet.hint(hint)
         rect = (2 + 15.5 * column, 2, 14, 120)
         sheet.string(text, rect, size, family=UPRIGHT, style=style, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
+
+
+def upright_vert_marks(sheet):
+    """Dakuten without an anchor after the long vowel mark, whose forms show whether it stands upright or is turned and
+    whether ``vert`` replaced it: after it alone, between kana, and the same without the dakuten. The first three
+    columns are fitted to the grid, the last three are not.
+    """
+    texts = "\u30fc\u3099", "\u3042\u30fc\u3099\u3042", "\u3042\u30fc\u3042"
+    flags = VERTICAL | Flag.NO_FONT_FALLBACK
+    for column, (hint, text) in enumerate((hint, text) for hint in HINTS for text in texts):
+        sheet.hint(hint)
+        sheet.string(text, (2 + 20 * column, 2, 16, 60), 12, family=UPRIGHT_VERT, flags=flags)
 
 
 def upright_comma(sheet):
@@ -1796,6 +1809,7 @@ SHEETS = {
     "upright-slants": upright_slants,
     "upright-marks": upright_marks,
     "upright-comma": upright_comma,
+    "upright-vert-marks": upright_vert_marks,
     "arabic": arabic,
     "formatting": formatting,
     "marks": marks,
