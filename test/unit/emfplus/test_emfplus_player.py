@@ -27,7 +27,6 @@ from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, fixed, play
 from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush, TextureBrush
 from pillow_wmf.emfplus.constants import (
     ObjectType,
-    PixelFormat,
     PixelOffsetMode,
     SmoothingMode,
     UnitType,
@@ -52,7 +51,16 @@ FONT = File(__file__).resolve().parents[2] / "fonts/layout.ttf"
 NULL_PEN = gdi.SelectObject(0x80000008)
 COMMENT = emf.RecordType.COMMENT
 # A texture in no format that GDI+ would read is not known to be unreadable.
-TEXTURE = TextureBrush(0, replace(Bitmap.create(1, 1, PixelFormat.ARGB_32BPP, b"????"), bitmap_type=1))
+# A file whose pixels are not known: GDI+ mode refuses it.
+TEXTURE = TextureBrush(
+    0,
+    Bitmap.from_file(
+        bytes.fromhex(
+            "424d460000000000000042000000280000000100000001000000010010000300000004"
+            "0000000000000000000000000000000000000000f80000000000001f00000000000000"
+        )
+    ),
+)
 
 
 def fill(*rects, color=RED):
@@ -317,9 +325,18 @@ def test_drawing_that_is_not_supported_is_always_reported():
     writer.add(FillEllipse(1, (0, 0, 4, 4)), DrawLines(line, pen=2), fixed.StrokeFillPath(2, 1, NO_OBJECT, path=3))
     image, omissions = drawn(finish(writer))
     assert [tuple(item.reason.removeprefix("EMF+ ").split(": ")) for item in omissions] == [
-        ("FILLELLIPSE", "Texture brushes with an image file of unknown format are not yet supported"),
-        ("DRAWLINES", "Texture brushes with an image file of unknown format are not yet supported"),
-        ("STROKEFILLPATH", "Texture brushes with an image file of unknown format are not yet supported"),
+        (
+            "FILLELLIPSE",
+            "Texture brushes with BMP images with a bit field of a colour that is empty are not yet supported",
+        ),
+        (
+            "DRAWLINES",
+            "Texture brushes with BMP images with a bit field of a colour that is empty are not yet supported",
+        ),
+        (
+            "STROKEFILLPATH",
+            "Texture brushes with BMP images with a bit field of a colour that is empty are not yet supported",
+        ),
     ]
     assert set(image.get_flattened_data()) == {WHITE}
 

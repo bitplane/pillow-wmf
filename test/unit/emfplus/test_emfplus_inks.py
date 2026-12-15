@@ -18,7 +18,7 @@ from pillow_wmf.emfplus.brushes import (
     TextureBrush,
 )
 from pillow_wmf.emfplus.compositing import SOURCE_OVER
-from pillow_wmf.emfplus.constants import BitmapType, HatchStyle, PixelFormat, PixelOffsetMode, SmoothingMode, WrapMode
+from pillow_wmf.emfplus.constants import HatchStyle, PixelFormat, PixelOffsetMode, SmoothingMode, WrapMode
 from pillow_wmf.emfplus.drawing import DrawLines, FillEllipse, FillRects
 from pillow_wmf.emfplus.hatches import PATTERNS, Hatch
 from pillow_wmf.emfplus.images import Bitmap, Palette
@@ -307,9 +307,16 @@ def test_gdi_plus_takes_only_palettes_for_opaque():
 def test_textures_that_cannot_be_read():
     nothing = Bitmap.create(1, 1, PixelFormat.GRAYSCALE_16BPP, bytes(4))
     assert set(picture(everything(), brushes=[TextureBrush(0, nothing)]).get_flattened_data()) == {(255, 255, 255)}
-    unknown = replace(CHECKS, data=b"????", bitmap_type=BitmapType.COMPRESSED)
+    unknown = Bitmap.from_file(
+        bytes.fromhex(
+            "424d460000000000000042000000280000000100000001000000010010000300000004"
+            "0000000000000000000000000000000000000000f80000000000001f00000000000000"
+        )
+    )
     _, omissions = drawn(everything(), brushes=[TextureBrush(0, unknown)])
-    assert omissions == ["EMF+ FILLRECTS: Texture brushes with an image file of unknown format are not yet supported"]
+    assert omissions == [
+        "EMF+ FILLRECTS: Texture brushes with BMP images with a bit field of a colour that is empty are not yet supported"
+    ]
 
 
 @pytest.mark.parametrize("colors", [(BLUE,), (BLUE, RED, GREEN)])

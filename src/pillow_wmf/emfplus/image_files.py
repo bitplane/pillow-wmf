@@ -21,7 +21,16 @@ from ..geometry import charge_bitmap_work
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS, FILTERED_PIXEL_WORK
 from . import color_profiles, gif_files, tiff_files
 from .constants import PixelFormat
-from .decoders import PNG, PNG_RGB, bmp_run_pixels, complete_png, grey_level, png_chunk, without_chunk
+from .decoders import (
+    PNG,
+    PNG_RGB,
+    bmp_run_pixels,
+    complete_png,
+    grey_level,
+    png_chunk,
+    with_right_crcs,
+    without_chunk,
+)
 from .images import Bitmap
 from .pixels import (
     REFERENCE_DPI,
@@ -51,11 +60,15 @@ BMP_16BPP_MASKS = {
 BMP_LONG_HEADERS = 56, 108, 124
 BMP_CORE = 12  # BITMAPCOREHEADER.
 BMP_MASK_HEADERS, BMP_ALPHA_HEADERS, BMP_RUN_HEADERS = (40, 56, 108, 124), (108, 124), (40, 108)
-# What Windows does not open: the OS/2 header of 64 bytes, 2 and 64 bits, PNG and masks with alpha.
-BMP_UNDRAWN_HEADERS, BMP_UNDRAWN_BITS, BMP_UNDRAWN_COMPRESSIONS = (64,), (2, 64), (5, 6)
+# What Windows opens; not the OS/2 header of 64 bytes, 2 and 64 bits, JPEG, PNG and masks with alpha, for instance.
+# A BITMAPCOREHEADER is rewritten as one of 40 bytes before.
+BMP_HEADERS, BMP_BITS, BMP_COMPRESSIONS = (40, 52, 56, 108, 124), (1, 4, 8, 16, 24, 32), range(4)
 MASKED_PIXEL_WORK = 64
 BMP_32BPP_MASKS = (0xFF0000, 0xFF00, 0xFF)
 JPEG_END = b"\xff\xd9"
+JPEG_SCAN, JPEG_RESTART, JPEG_WITHOUT_LENGTH = 0xDA, 0xD0, (0x01, 0xD8, 0xD9, 0xFF)
+# Markers of segments that may follow a scan: tables, restart intervals, comments and applications.
+JPEG_SEGMENTS_BETWEEN_SCANS = {0xC4, 0xCC, 0xDA, 0xDB, 0xDD, 0xFE, *range(0xE0, 0xF0)}
 ICON = b"\0\0\1\0"
 EXIF_DENSITY, EXIF_UNIT = (282, 283), 296
 ICON_ENTRY = struct.Struct("<BBBBHHII")
@@ -78,18 +91,30 @@ def load_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> Stored
     if data.startswith(b"BM"):
         return _load_bmp(data, limit)
     if data.startswith((b"II*\0", b"MM\0*")):
-        return _load_tiff(data, limit)
+        try:
+            return _load_tiff(data, limit)
+        except DamagedImage:
+            # Windows draws what the decoder wrote before it stopped, and zeros after it.
+            found = tiff_files.directory(data)
+            strip = None if found is None else tiff_files.damaged_strip(data, found)
+            if strip is None:
+                raise
+            return _load_tiff(tiff_files.rewritten(data, found, {}, strip), limit)
     if data.startswith((b"II+\0", b"MM\0+")) and data[4:8] not in (b"\x08\0\0\0", b"\0\x08\0\0"):
         raise UnreadableImage("Windows does not open a TIFF image with BigTIFF's number and another header")
     if data.startswith(b"\xff\xd8"):
         return _load_jpeg(data, limit)
     if data.startswith(ICON):
         return _load_icon(data, limit)
-    raise UnsupportedOperation("an image file of unknown format")
+    raise UnreadableImage("Windows has no decoder for an image file of this format")
 
 
 # What Pillow raises for damaged files.
 DAMAGED = (EOFError, IndexError, OSError, SyntaxError, TypeError, ValueError, struct.error)
+
+
+class DamagedImage(UnsupportedOperation):
+    """The decoder stopped inside the pixels of a file."""
 
 
 def _open(data: bytes, name: str, limit: int) -> Image.Image:
@@ -111,8 +136,7 @@ def _decoded(image: Image.Image) -> Image.Image:
     try:
         image.load()
     except DAMAGED as error:
-        # GDI+ draws what it could decode of a damaged file.
-        raise UnsupportedOperation(f"a damaged {image.format} image: {error}") from None
+        raise DamagedImage(f"a damaged {image.format} image: {error}") from None
     return image
 
 
@@ -140,11 +164,12 @@ def _profiled(image: Image.Image, dpi: tuple[float, float], **options) -> Stored
     return picture
 
 
-def _several_frames(image: Image.Image) -> bool:
+def _several_frames(image: Image.Image, frames: int) -> bool:
+    """Whether Pillow finds a second frame; where it cannot read on, whether ``frames`` that GDI+ reads are several."""
     try:
         return getattr(image, "is_animated", False)
-    except DAMAGED as error:
-        raise UnsupportedOperation(f"a damaged {image.format} image: {error}") from None
+    except DAMAGED:
+        return frames > 1
 
 
 def _dots_per_inch(across: int, down: int) -> tuple[float, float]:
@@ -161,6 +186,7 @@ def _inches(per_metre: int) -> float:
 
 
 def _load_png(data: bytes, limit: int) -> StoredPixels:
+    data = with_right_crcs(data)
     header = png_chunk(data, b"IHDR")
     resolution, transparent = png_chunk(data, b"pHYs"), png_chunk(data, b"tRNS")
     colors_16 = header is not None and header[8:10] == bytes((16, PNG_RGB))
@@ -216,7 +242,7 @@ def _grey(image: Image.Image, transparent: bytes | None) -> Image.Image:
 def _load_gif(data: bytes, limit: int) -> StoredPixels:
     image = _open(data, "GIF", limit)
     gif = gif_files.parse(data)
-    several = _several_frames(image)
+    several = _several_frames(image, len(gif.frames))
     # An animation shows its first frame. Without delay or loop, GDI+ draws all frames over each other.
     animated = several and bool(image.info.get("duration") or "loop" in image.info)
     charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK * (len(gif.frames) if several else 1))
@@ -236,18 +262,12 @@ def _load_gif(data: bytes, limit: int) -> StoredPixels:
 
 
 def _load_jpeg(data: bytes, limit: int) -> StoredPixels:
-    # Where the data ends early, the rest of the picture is grey, as if the file had been closed properly.
-    image = _open(data + JPEG_END, "JPEG", limit)
+    data = _closed(data)
+    image = _open(data, "JPEG", limit)
     if image.mode == "CMYK":
         _convertible(image.mode, "JPEG")
     elif image.mode not in ("L", "RGB"):
         raise UnsupportedOperation(f"JPEG images in mode {image.mode}")
-    if image.info.get("progressive") and not data.rstrip(b"\0").endswith(JPEG_END):
-        # The scans that are there make the picture, unless the decoder stops in one.
-        try:
-            _decoded(image)
-        except UnsupportedOperation:
-            raise UnreadableImage("Windows does not draw a progressive JPEG image whose decoding stops early") from None
     unit, density = image.info.get("jfif_unit"), image.info.get("jfif_density", (0, 0))
     if "jfif" not in image.info:
         # Without a JFIF segment, the resolution of an Exif one counts.
@@ -256,10 +276,62 @@ def _load_jpeg(data: bytes, limit: int) -> StoredPixels:
     dpi = REFERENCE_DPI
     if unit in (1, 2) and min(density) > 0:
         dpi = tuple(float(value) * (1.0 if unit == 1 else 2.54) for value in density)
+    try:
+        return _jpeg_pixels(image, dpi)
+    except DamagedImage:
+        # The scans that are there make a progressive picture, unless the decoder stops in one.
+        if image.info.get("progressive"):
+            raise UnreadableImage("Windows does not draw a progressive JPEG image whose decoding fails") from None
+        # A sequential one ends at a marker that does not belong in it; the error that follows comes too late.
+        end = _stray_marker(data)
+        if end is not None:
+            try:
+                return _jpeg_pixels(_open(data[:end] + JPEG_END, "JPEG", limit), dpi)
+            except DamagedImage:
+                pass
+        raise UnreadableImage("Windows does not draw a JPEG image whose decoder fails before its pixels") from None
+
+
+def _jpeg_pixels(image: Image.Image, dpi: tuple[float, float]) -> StoredPixels:
     if image.mode == "CMYK":
         # YCCK too, which the decoder turns into CMYK.
         return _profiled(image, dpi, without_alpha=True)
     return _rgba(image, dpi, without_alpha=image.mode == "RGB")
+
+
+def _closed(data: bytes) -> bytes:
+    """The file with as many ends of the image after it as are read, as Windows' decoder reads at its end.
+
+    Where the data ends early, the rest of the picture is grey.
+    """
+    return data + JPEG_END * (max(_after_headers(data) - len(data), 0) // 2 + 2)
+
+
+def _after_headers(data: bytes) -> int:
+    """Where the segments before the pixels end: after the header of the first scan."""
+    at = 2
+    while at + 4 <= len(data) and data[at] == 0xFF and data[at + 1] not in JPEG_WITHOUT_LENGTH:
+        marker = data[at + 1]
+        at += 2 + int.from_bytes(data[at + 2 : at + 4])
+        if marker == JPEG_SCAN:
+            break
+    return at
+
+
+def _stray_marker(data: bytes) -> int | None:
+    """Where the first marker lies among the pixels that the decoder does not take there."""
+    at = _after_headers(data)
+    while at < len(data) - 1:
+        if data[at] != 0xFF or data[at + 1] in (0, 0xFF) or JPEG_RESTART <= data[at + 1] < JPEG_RESTART + 8:
+            at += 1
+            continue
+        marker = data[at + 1]
+        if marker == JPEG_END[1]:
+            return None
+        if marker not in JPEG_SEGMENTS_BETWEEN_SCANS:
+            return at
+        at += 2 + int.from_bytes(data[at + 2 : at + 4])
+    return None
 
 
 def _bmp_pixels_start(offset: int, size: int, bits: int, compression: int, used: int, end: int) -> tuple[int, int]:
@@ -355,7 +427,7 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
         )
     except struct.error:
         raise UnreadableImage("Truncated BMP header") from None
-    if size in BMP_UNDRAWN_HEADERS or bits in BMP_UNDRAWN_BITS or compression in BMP_UNDRAWN_COMPRESSIONS:
+    if size not in BMP_HEADERS or bits not in BMP_BITS or compression not in BMP_COMPRESSIONS:
         raise UnreadableImage(
             f"Windows does not open BMP images with {bits} bits, compression {compression} and header size {size}"
         )
@@ -473,8 +545,11 @@ def _load_icon(data: bytes, limit: int) -> StoredPixels:
 def _load_tiff(data: bytes, limit: int) -> StoredPixels:
     found = tiff_files.directory(data)
     if found is None:
-        _open(data, "TIFF", limit)
-        raise UnsupportedOperation("a damaged TIFF image")
+        raise UnreadableImage("Windows does not open a TIFF image whose directory goes beyond the file")
+    if not (found.value(data, tiff_files.WIDTH, 0) and found.value(data, tiff_files.HEIGHT, 0)):
+        raise UnreadableImage("A TIFF image without pixels")
+    if not found.values(data, TIFF_BITS, [1]):
+        raise UnreadableImage("Windows does not open a TIFF image whose bits per sample have no value")
     size = tiff_files.unknown_compression(data, found)
     if size is not None:
         return _tiff_zeros(data, found, size, limit)
@@ -487,6 +562,8 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
     photometric, extra = found.value(data, TIFF_PHOTOMETRIC), found.values(data, TIFF_EXTRA_SAMPLES, [])
     width = found.value(data, tiff_files.WIDTH, 0)
     changes: dict = {TIFF_ORIENTATION: None}  # GDI+ does not turn the image.
+    if found.value(data, tiff_files.ROWS_PER_STRIP) == 0:
+        changes[tiff_files.ROWS_PER_STRIP] = [found.value(data, tiff_files.HEIGHT)]  # One strip of all rows.
     if photometric is None and samples == 3:
         changes[TIFF_PHOTOMETRIC] = [PHOTOMETRIC_RGB]
         photometric = PHOTOMETRIC_RGB

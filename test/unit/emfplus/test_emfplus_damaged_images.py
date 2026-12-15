@@ -1,0 +1,159 @@
+"""Damaged image files, and files of formats that GDI+ has no decoder for, as Windows draws them.
+
+The files are those of scripts/emfplus_damaged_image_fixtures.py, whose sheets
+Windows drew.
+"""
+
+import runpy
+from pathlib import Path
+
+import pytest
+
+from pillow_wmf.emfplus import tiff_files
+from pillow_wmf.emfplus.image_files import load_image
+from pillow_wmf.emfplus.images import Bitmap
+from pillow_wmf.emfplus.pixels import UnreadableImage
+
+ROOT = Path(__file__).resolve().parents[3]
+BLACK, CLEAR = b"\0\0\0\xff", bytes(4)
+
+
+@pytest.fixture(scope="module")
+def damaged():
+    return runpy.run_path(str(ROOT / "scripts/emfplus_damaged_image_fixtures.py"))
+
+
+def rows(data):
+    image = load_image(Bitmap.from_file(data))
+    return [image.row(y) for y in range(image.height)]
+
+
+def test_files_of_unknown_formats_are_not_drawn(damaged):
+    for data in damaged["unknown_files"]():
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(data))
+
+
+def test_png_checksums_of_chunks_are_ignored(damaged):
+    png, with_crc = damaged["png"], damaged["with_crc"]
+    for kind, depth, name in ((2, 8, b"IHDR"), (2, 8, b"IDAT"), (3, 4, b"PLTE")):
+        assert rows(with_crc(png(kind, depth), name)) == rows(png(kind, depth))
+
+
+def test_png_filters_that_do_not_exist_are_none(damaged):
+    png, with_filter = damaged["png"], damaged["with_filter"]
+    for kind, depth, row in ((2, 8, 0), (2, 8, 4), (6, 8, 4), (3, 4, 4)):
+        assert rows(with_filter(png(kind, depth), row)) == rows(png(kind, depth))
+
+
+def test_damaged_png_data_keeps_whole_bands(damaged):
+    """Bands of 256 bytes or more, finished before the row in which the damage is found."""
+    png, with_idat, stored, idat_rows = damaged["png"], damaged["with_idat"], damaged["stored"], damaged["idat_rows"]
+    rgb, rgba = png(2, 8), png(6, 8)
+    for kind, data in ((2, rgb), (6, rgba)):
+        wrong = with_idat(data, stored(idat_rows(data))[:-4] + bytes(4))  # A wrong Adler-32 after the last row.
+        kept = 0 if kind == 2 else 6  # Bands of 8 rows of 33 bytes, and of 6 rows of 44.
+        empty = BLACK if kind == 2 else CLEAR
+        assert rows(wrong) == rows(data)[:kept] + [empty * 11] * (8 - kept)
+    lines = idat_rows(rgb)
+    for stream in (
+        damaged["two_blocks"](lines, 4 * 34, b"\x07"),
+        damaged["fixed_huffman"](lines, far=(4 * 34, 30)),
+        b"\x78\x02" + stored(lines)[2:],
+    ):
+        assert rows(with_idat(rgb, stream)) == [BLACK * 11] * 8
+    interlaced = png(6, 8, interlaced=True)
+    assert rows(with_idat(interlaced, stored(idat_rows(interlaced))[:-4] + bytes(4))) == [CLEAR * 11] * 8
+
+
+def test_damaged_jpeg_files(damaged):
+    files = list(damaged["jpeg_files"]())
+    rgb = damaged["LOSSY_FILES"]["jpeg-444"]
+    middle = (rgb.rindex(b"\xff\xda") + len(rgb)) // 2
+    # A marker that does not belong in the pixels ends them there, an image within it too.
+    assert rows(files[1]) == rows(files[3]) == rows(rgb[:middle])
+    for undrawn in (files[8], files[9], *files[11:15]):
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(undrawn))
+    # Where the header of the scan is cut, the decoder reads ends of the image in its place.
+    assert len(rows(files[15])) == 20
+
+
+def test_damaged_tiff_files(damaged):
+    files = list(damaged["tiff_files"]())
+    for undrawn in files[:4]:
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(undrawn))
+    good = rows(damaged["tiff"]([damaged["page"](3, 8, 2)]))
+    assert rows(files[4]) == rows(files[6]) == rows(files[7]) == good  # No rows per strip, a wrong Adler-32, and LZW.
+    for cut in files[5], files[8], files[9]:
+        assert rows(cut) == good[:4] + [BLACK * 11] * 4
+    assert rows(files[10]) == [BLACK * 11] * 8  # LZW that starts without a clear code.
+
+
+def test_tiff_lzw_until_its_damage(damaged):
+    plain, lzw = damaged["rows"](3, 8), damaged["lzw_tiff"]
+    assert tiff_files._lzw(lzw(plain), len(plain)) == plain
+    assert tiff_files._lzw(lzw(plain, wrong_at=50), len(plain)) == plain[:50]
+    assert tiff_files._lzw(lzw(plain)[:40], len(plain)) == plain[:34]
+    assert tiff_files._lzw(plain, len(plain)) == b""
+
+
+def test_damaged_gif_frames(damaged):
+    gif, frame, pattern = damaged["gif"], damaged["frame"], damaged["pattern"]
+    whole, part = damaged["WHOLE"], damaged["PART"]
+    files = list(damaged["gif_files"]())
+    first = rows(gif([frame(whole, pattern(whole))]))
+    assert rows(files[0]) == rows(files[1]) == first  # A later frame cut in its descriptor, or of 255 bits.
+    # A code beyond the table counts as the next one: the string of the code before, and its first index again.
+    values = pattern(part, 7)  # Codes of 7, 10, 13, 16 and one beyond the table, which was that of 19 and 22.
+    expected = (values[:4] + [16, 16, 23] + values[6:])[: len(values)]
+    shown = rows(gif([frame(whole, pattern(whole)), frame(part, expected)]))
+    assert rows(files[4]) != first and rows(files[4])[2:6] == shown[2:6]
+
+
+def test_bmp_files_of_headers_that_windows_does_not_read(damaged):
+    for undrawn in list(damaged["bmp_files"]()):
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(undrawn))
+
+
+def test_bands_of_damaged_png_files_count_filter_bytes(damaged):
+    """A wrong Adler-32 is found in the last of 24 rows; a band is the fewest rows of 256 bytes with filter bytes."""
+    band_png, stored = damaged["band_png"], damaged["stored"]
+    for kind, depth, width, kept in (
+        (2, 8, 11, 16),  # Rows of 34 bytes, in bands of 8.
+        (2, 8, 6, 14),  # Of 19, in bands of 14.
+        (6, 8, 11, 18),
+        (0, 8, 13, 19),
+        (4, 8, 20, 21),
+        (2, 16, 11, 20),
+        (3, 4, 20, 0),  # Of 11, in bands of 24.
+    ):
+        whole = rows(band_png(kind, depth, width, stored))
+        empty = rows(band_png(kind, depth, width, lambda lines: stored(bytes(len(lines)))))
+        assert rows(band_png(kind, depth, width)) == whole[:kept] + empty[kept:]
+    files = list(damaged["band_files"]())
+    whole = rows(band_png(2, 8, 11, stored))
+    # Damage found just after 16 rows counts in the 16th, and in the 18th row in it.
+    assert rows(files[16]) == rows(files[17]) == whole[:8] + [BLACK * 11] * 16
+    assert rows(files[18]) == whole[:16] + [BLACK * 11] * 8
+
+
+def test_details_of_damage(damaged):
+    files = list(damaged["rule_files"]())
+    filtered, with_filter = damaged["png"](2, 8, filtered=True), damaged["with_filter"]
+    assert rows(files[0]) == rows(with_filter(filtered, 3, 0)) != rows(filtered)
+    assert rows(files[1]) == rows(with_filter(filtered, 1, 0))
+    plain, tiff, page = damaged["rows"](3, 8), damaged["tiff"], damaged["page"]
+    kept = tiff([page(3, 8, 2, strips=[plain[:142] + bytes(len(plain) - 142)])])  # Into the fifth row.
+    assert rows(files[2]) == rows(files[3]) == rows(files[4]) == rows(kept)
+    assert rows(files[5]) == rows(tiff([page(3, 8, 2, strips=[plain[:136] + bytes(len(plain) - 136)])]))
+    gif, frame, pattern, whole = damaged["gif"], damaged["frame"], damaged["pattern"], damaged["WHOLE"]
+    assert rows(files[6]) == rows(gif([frame(whole, pattern(whole))]))  # The frames before one of 255 bits.
+    values = pattern(whole)  # Codes of 0, 3, 6, 9 and one beyond the table, which was that of 12.
+    assert rows(files[7]) == rows(gif([frame(whole, (values[:4] + [9, 9] + values[5:])[: len(values)])]))
+    for undrawn in files[8:11]:  # Headers of 52 and 16 bytes, and JPEG.
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(undrawn))
+    assert rows(files[12]) == rows(files[13]) == [BLACK * 11] * 8  # Cut before the last pass.

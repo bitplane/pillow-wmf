@@ -173,8 +173,6 @@ def test_files_whose_pixels_are_not_known_are_refused(encoders):
             unreadable.add(name)
     assert refused == set()
     assert unreadable == {"tiff-ycbcr"}
-    with pytest.raises(UnsupportedOperation):
-        load_image(Bitmap.from_file(b"no image"))
 
 
 def test_windows_files_decode_to_their_samples(encoders):
@@ -305,10 +303,10 @@ def test_incomplete_png_files_end_in_zeros(encoders):
     for options in ({"cut": 50}, {"short": 40}):
         rows = load(png(2, 8, interlaced=True, **options))[1]
         assert rows[:5] + rows[6:7] == whole[:5] + whole[6:7] and rows[7] == b"\0\0\0\xff" * 11 != whole[7]
-    # Where it ends earlier, Windows shows what was in memory.
-    for options in ({"cut": 160}, {"short": 279 - 142}):
-        with pytest.raises(UnsupportedOperation, match="memory"):
-            load(png(2, 8, interlaced=True, **options))
+    # Where the file ends earlier, all pixels are zeros; where only its data does, Windows shows what was in memory.
+    assert load(png(2, 8, interlaced=True, cut=160))[1] == [b"\0\0\0\xff" * 11] * 8
+    with pytest.raises(UnsupportedOperation, match="memory"):
+        load(png(2, 8, interlaced=True, short=279 - 142))
 
 
 def test_missing_png_rows_are_black_or_transparent(encoders):

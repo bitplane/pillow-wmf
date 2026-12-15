@@ -13,7 +13,9 @@ otherwise; Pillow then decodes the samples.
   without its length; there is no picture without it.
 - A strip of one of the simple compressions that ends early keeps the bytes
   that it has and is zeros after them; one without compression is zeros, and
-  PackBits stops at a run that lacks bytes the image needs.
+  PackBits stops at a run that lacks bytes the image needs. One of deflate or
+  LZW whose data is damaged keeps the bytes before the damage. LZW is damaged
+  where its first code is no clear code, or a code is not yet in the table.
 - Of RGB with further samples, the fourth is alpha, also where it is not
   declared, and a first extra sample of 1 declares it premultiplied. Grey takes a second sample as alpha only if it
   is declared alpha, and alpha beside indexes is ignored, as alpha of 16 bits.
@@ -36,7 +38,7 @@ from dataclasses import dataclass
 from PIL import Image
 
 from ..gdi import UnsupportedOperation
-from .decoders import LIGHT, LIGHT_STEPS
+from .decoders import LIGHT, LIGHT_STEPS, inflated
 from .pixels import UnreadableImage
 
 SHORT, LONG = 3, 4
@@ -50,7 +52,8 @@ PLANAR, PREDICTOR, EXTRA_SAMPLES, JPEG_FORMAT, JPEG_LENGTH = 284, 317, 338, 513,
 JPEG_Q_TABLES = 519
 WHITE_IS_ZERO, GREY, RGB, PALETTE, SEPARATED, YCBCR, CIELAB, COLORMAP = 0, 1, 2, 3, 5, 6, 8, 320
 PREMULTIPLIED, STRAIGHT = 1, 2
-RAW, DEFLATE, OLD_DEFLATE, PACKBITS, OLD_JPEG, JPEG = 1, 8, 32946, 32773, 6, 7
+RAW, LZW, DEFLATE, OLD_DEFLATE, PACKBITS, OLD_JPEG, JPEG = 1, 5, 8, 32946, 32773, 6, 7
+LZW_CLEAR, LZW_END, LZW_FIRST, LZW_LONGEST = 256, 257, 258, 12
 # The compressions of Windows' decoder: none, CCITT, LZW, JPEG, deflate and PackBits.
 KNOWN = {1, 2, 3, 4, 5, 6, 7, 8, 32773, 32946}
 LINEAR_STEPS = 8192
@@ -114,7 +117,11 @@ def rewritten(data: bytes, found: Directory, changes: dict, strip: bytes | None 
         if values is None:
             entries.pop(tag, None)
             continue
-        kind = LONG if tag in (STRIP_OFFSETS, STRIP_COUNTS, TILE_OFFSETS, TILE_COUNTS, WIDTH, HEIGHT) else SHORT
+        kind = (
+            LONG
+            if tag in (STRIP_OFFSETS, STRIP_COUNTS, TILE_OFFSETS, TILE_COUNTS, WIDTH, HEIGHT, ROWS_PER_STRIP)
+            else SHORT
+        )
         packed = struct.pack(f"{order}{len(values)}{FORMS[kind]}", *values)
         if len(packed) > 4:
             placed[tag] = len(later)
@@ -202,6 +209,58 @@ def old_jpeg(data: bytes, found: Directory) -> bytes:
             "Windows does not open a TIFF image in JPEG of the old kind without JPEGInterchangeFormat"
         )
     return data[start : start + size] if size is not None else data[start:]
+
+
+def damaged_strip(data: bytes, found: Directory) -> bytes | None:
+    """The one strip of deflate or LZW whose decoder fails, as the bytes it wrote before then and zeros.
+
+    None for others, and for samples with a predictor, which the bytes would need.
+    """
+    offsets, counts = found.values(data, STRIP_OFFSETS), found.values(data, STRIP_COUNTS)
+    compression = found.value(data, COMPRESSION, RAW)
+    if not offsets or not counts or len(offsets) != 1 or found.value(data, PREDICTOR, 1) != 1:
+        return None
+    size = _row_size(data, found, found.value(data, WIDTH, 0)) * found.value(data, HEIGHT, 0)
+    stored = data[offsets[0] : offsets[0] + counts[0]]
+    if compression in (DEFLATE, OLD_DEFLATE):
+        decoded = inflated(stored, size)[0]
+    elif compression == LZW and not (stored[:1] == b"\0" and stored[1:2] and stored[1] & 1):  # Not the old kind.
+        decoded = _lzw(stored, size)
+    else:
+        return None
+    return decoded.ljust(size, b"\0")
+
+
+def _lzw(data: bytes, size: int) -> bytes:
+    """Up to ``size`` bytes of TIFF's LZW, until its end or the first damage."""
+    out = bytearray()
+    table: list[bytes] = []
+    previous: bytes | None = None
+    width, at, bits = 9, 0, 8 * len(data)
+    padded = data + bytes(2)
+    while at + width <= bits and len(out) < size:
+        code = int.from_bytes(padded[at // 8 : at // 8 + 3]) >> 24 - at % 8 - width & (1 << width) - 1
+        at += width
+        if code == LZW_CLEAR:
+            table, previous, width = [bytes((value,)) for value in range(256)] + [b"", b""], None, 9
+            continue
+        if code == LZW_END:
+            break
+        if not table:
+            break  # The first code is no clear code.
+        if code < len(table) and code != LZW_CLEAR and code != LZW_END:
+            string = table[code]
+        elif code == len(table) and previous is not None:
+            string = previous + previous[:1]
+        else:
+            break  # Not yet in the table.
+        if previous is not None and len(table) < 1 << LZW_LONGEST:
+            table.append(previous + string[:1])
+        out += string
+        previous = string
+        if len(table) + 1 >= 1 << width and width < LZW_LONGEST:
+            width += 1  # One code early, as TIFF's LZW does.
+    return bytes(out[:size])
 
 
 def linear_level(value: int) -> int:

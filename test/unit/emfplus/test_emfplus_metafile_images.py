@@ -11,7 +11,7 @@ from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf import variable
 from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, metafile_images, play, play_wmf
 from pillow_wmf.emfplus.brushes import TextureBrush
-from pillow_wmf.emfplus.constants import BitmapType, MetafileType, PixelFormat, PixelOffsetMode, UnitType
+from pillow_wmf.emfplus.constants import MetafileType, PixelOffsetMode, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillEllipse, FillRects
 from pillow_wmf.emfplus.image_geometry import Rect
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
@@ -348,7 +348,12 @@ def test_the_region_of_a_record_turns_with_the_metafile():
 
 def test_a_metafile_is_drawn_whole_or_not_at_all():
     writer = Writer()
-    unknown = replace(Bitmap.create(1, 1, PixelFormat.ARGB_32BPP, b"????"), bitmap_type=BitmapType.COMPRESSED)
+    unknown = Bitmap.from_file(
+        bytes.fromhex(
+            "424d460000000000000042000000280000000100000001000000010010000300000004"
+            "0000000000000000000000000000000000000000f80000000000001f00000000000000"
+        )
+    )
     writer.define(0, TextureBrush(0, unknown))
     writer.add(fill(0.0, 0.0, 8.0, 8.0), FillRects(0, ((1.0, 1.0, 2.0, 2.0),)))
     inner = writer.metafile(**frame(16), device=DEVICE)
