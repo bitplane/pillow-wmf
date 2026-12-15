@@ -12,7 +12,10 @@ Windows realized.
 
 ``mapper_grid`` and ``weight_sweep`` ask only which face and strike the
 mapper realizes for a missing family, over heights, weights, hints,
-precisions and qualities, and draw nothing.
+precisions and qualities, and draw nothing. ``width_grid``, ``charset_grid``,
+``ps_only_grid`` and ``small_grid`` ask the same of requests with a width, in
+every charset, in named faces under OUT_PS_ONLY_PRECIS, and with controlled
+strikes a few pixels high under the raster defaults' names.
 """
 
 from io import BytesIO
@@ -81,17 +84,18 @@ SWEEP_HINTS = (0x00, 0x12, 0x22, 0x31)
 SWEEP_SETTINGS = ((4, 4, 0), (0, 0, 0))
 
 
-def mapper_request(height, weight, italic, hint, precision, quality, charset):
-    """LOGFONT fields of a request in the missing family."""
+def mapper_request(height, weight, italic, hint, precision, quality, charset, *, face=ABSENT, width=0):
+    """LOGFONT fields of a request, in the missing family unless ``face`` names another."""
     return {
         "height": height,
+        "width": width,
         "weight": weight,
         "italic": italic,
         "charset": charset,
         "out_precision": precision,
         "quality": quality,
         "pitch_and_family": hint,
-        "face": ABSENT,
+        "face": face,
     }
 
 
@@ -115,6 +119,105 @@ def weight_sweep():
                     key = f"{precision}|{quality}|{charset}|{hint:#04x}|{italic}|{height}"
                     settings = italic, hint, precision, quality, charset
                     yield key, [mapper_request(height, weight, *settings) for weight in SWEEP_WEIGHTS]
+
+
+# What ``mapper_grid`` left open (``follow_ups``): requests with a width, in
+# every charset, and in named faces under OUT_PS_ONLY_PRECIS, and the
+# mapper's raster defaults with controlled strikes a few pixels high.
+WIDTH_ROWS = (
+    (0x22, (2, 3, -3, 5, 8, 10, -10, 12, 13, -11, 14, 16, 37)),
+    (0x12, (10, -8, 13, 16, 35)),
+    (0x31, (13, 15, -12, 16, 25)),
+)
+WIDTHS = tuple(range(-24, 97))
+WIDTH_WEIGHTS = (0, 400, 600)
+
+
+def width_grid():
+    """Key -> (the widths' requests): "hint|weight|height", at OUT_TT_PRECIS and ANTIALIASED quality."""
+    for hint, heights in WIDTH_ROWS:
+        for weight in WIDTH_WEIGHTS:
+            for height in heights:
+                yield (
+                    f"{hint:#04x}|{weight}|{height}",
+                    [mapper_request(height, weight, 0, hint, 4, 4, 0, width=width) for width in WIDTHS],
+                )
+
+
+CHARSETS = tuple(range(256))
+CHARSET_HINTS = (0x00, 0x01, 0x12, 0x22, 0x31)
+CHARSET_HEIGHTS = (0, 2, 3, 8, -8, 10, 13, -11, 14, 15, -12, 16, 25, -32, 37)
+CHARSET_WEIGHTS = (0, 400, 600)
+
+
+def charset_grid():
+    """Key -> (the heights' requests): "charset|hint|weight", at OUT_TT_PRECIS and ANTIALIASED quality."""
+    for charset in CHARSETS:
+        for hint in CHARSET_HINTS:
+            for weight in CHARSET_WEIGHTS:
+                yield (
+                    f"{charset}|{hint:#04x}|{weight}",
+                    [mapper_request(height, weight, 0, hint, 4, 4, charset) for height in CHARSET_HEIGHTS],
+                )
+
+
+# Named faces under OUT_PS_ONLY_PRECIS, and under OUT_TT_PRECIS beside them:
+# the system's alone, then with the controlled TrueType, raster and vector
+# faces installed, then with the controlled CFF face too.
+CFF_FAMILY, RASTER_FAMILY, VECTOR_FAMILY = "Pillow WMF CFF", "Pillow WMF Raster", "Pillow WMF Vector"
+PS_ONLY_PHASES = {
+    "system": (),
+    "controlled": ("layout.ttf", "raster.fon", "vector.fon"),
+    "cff": ("layout.ttf", "raster.fon", "vector.fon", "cff.otf"),
+}
+PS_ONLY_FACES = (ABSENT, "Arial", "Times New Roman", "Courier New", "MS Sans Serif", "Small Fonts", "Fixedsys")
+PS_ONLY_FACES += ("System", INSTALLED, RASTER_FAMILY, VECTOR_FAMILY, CFF_FAMILY)
+PS_ONLY_HEIGHTS = (0, 2, 3, 13, -11, 16, -32, 37, 100)
+PS_ONLY_WEIGHTS = (0, 400, 550, 700)
+PS_ONLY_HINTS = (0x00, 0x12, 0x22, 0x31)
+# Precision, quality and charset.
+PS_ONLY_SETTINGS = ((10, 0, 0), (10, 2, 0), (10, 4, 0), (10, 4, 1), (4, 4, 0))
+
+
+def ps_only_grid():
+    """Key -> (the heights' requests): "precision|quality|charset|face|hint|italic|weight"."""
+    for precision, quality, charset in PS_ONLY_SETTINGS:
+        for face in PS_ONLY_FACES:
+            for hint in PS_ONLY_HINTS:
+                for italic in (0, 1):
+                    for weight in PS_ONLY_WEIGHTS:
+                        key = f"{precision}|{quality}|{charset}|{face}|{hint:#04x}|{italic}|{weight}"
+                        settings = italic, hint, precision, quality, charset
+                        yield key, [mapper_request(height, weight, *settings, face=face) for height in PS_ONLY_HEIGHTS]
+
+
+# Each raster default with one controlled strike of a few pixels, a cell
+# height and internal leading, installed alone beside the system's faces;
+# the hint that names the face.
+SMALL_FACES = {"MS Sans Serif": 0x22, "Small Fonts": 0x22, "MS Serif": 0x12, "Fixedsys": 0x31, "Courier": 0x31}
+SMALL_STRIKES = ((1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (4, 2))
+SMALL_HEIGHTS = (0, *range(1, 9), *range(-1, -9, -1))
+SMALL_WEIGHTS = (0, 400, 600)
+SMALL_WIDTHS = tuple(range(25))
+
+
+def small_modules():
+    """(family, cell height, internal leading) -> the module of that one strike, at 96 DPI."""
+    return {
+        (family, cell, leading): raster_bytes(family, [[cell, leading, 96]])
+        for family in SMALL_FACES
+        for cell, leading in SMALL_STRIKES
+    }
+
+
+def small_grid(family, cell, leading):
+    """Key -> requests, with ``family``'s strike installed: "family|cell|leading|weight" over the
+    heights, and "family|cell|leading|width" over the widths at the strike's cell height and weight 0."""
+    hint = SMALL_FACES[family]
+    prefix = f"{family}|{cell}|{leading}"
+    for weight in SMALL_WEIGHTS:
+        yield f"{prefix}|{weight}", [mapper_request(height, weight, 0, hint, 4, 4, 0) for height in SMALL_HEIGHTS]
+    yield f"{prefix}|width", [mapper_request(cell, 0, 0, hint, 4, 4, 0, width=width) for width in SMALL_WIDTHS]
 
 
 DEFAULT_FAMILIES = ("Arial", "Times New Roman", "Courier New")

@@ -29,10 +29,15 @@ and ``mapper.json``, which draws nothing:
 - ``grid`` and ``sweep``: for ``missing_style_cases.mapper_grid`` and
   ``weight_sweep``, the index in ``realized`` of each request's.
 
+and ``follow-ups.json``, in the same form, for requests with a width, in
+every charset, in named faces under OUT_PS_ONLY_PRECIS, and under the raster
+defaults' names with controlled strikes a few pixels high (``probe_follow_ups``).
+
 Every system face is compared only with itself: no pixel of one is kept.
 """
 
 import argparse
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -279,6 +284,10 @@ class Mapper:
         self.faces, self.realized = [], []
         self._faces, self._realized = {}, {}
 
+    def use(self, module, dc):
+        """Realize on another DC, as after installing fonts."""
+        self.api, self.dc = Gdi(module), dc
+
     def realize(self, fields):
         """The index in ``realized`` of what LOGFONT ``fields`` realize."""
         api, dc = self.api, self.dc
@@ -437,6 +446,70 @@ def probe_mapper(output):
         (output / "mapper.json").write_text(text, encoding="utf-8")
 
 
+def realize_rows(mapper, found, rows, label):
+    """Realize every request of ``rows`` into ``found``: key -> indices in ``realized``."""
+    started, count = time.perf_counter(), 0
+    for key, requests in rows:
+        found[key] = [mapper.realize(fields) for fields in requests]
+        count += 1
+    print(f"{label}: {count} rows in {time.perf_counter() - started:.1f}s", flush=True)
+
+
+def described(mapper, index):
+    face, height, leading, width, weight, italic, charset, simulations = mapper.realized[index]
+    name, _full, style, file, _size = mapper.faces[face]
+    return f"{name}/{style or file}/{height}/{leading}/{width}/{weight}/{italic}/{charset}/{simulations}"
+
+
+def probe_follow_ups(output):
+    """What ``mapper_grid`` left open, into ``follow-ups.json``; nothing is drawn.
+
+    - ``widths``, ``charsets``: ``missing_style_cases.width_grid`` and
+      ``charset_grid``, with the system's fonts alone.
+    - ``small``: ``small_grid`` for each of ``small_modules``, installed
+      alone, privately, beside the system's fonts.
+    - ``ps_only``: ``ps_only_grid`` in each of ``PS_ONLY_PHASES``, with its
+      controlled fonts installed privately.
+    - ``faces`` and ``realized`` as in ``mapper.json``.
+    """
+    results, mapper = {"ps_only": {}, "small": {}}, None
+    try:
+        with reference_surface(16, 16) as (module, dc, _bits):
+            mapper = Mapper(module, dc)
+            realize_rows(mapper, results.setdefault("widths", {}), cases.width_grid(), "widths")
+            realize_rows(mapper, results.setdefault("charsets", {}), cases.charset_grid(), "charsets")
+            realize_rows(mapper, results["ps_only"].setdefault("system", {}), cases.ps_only_grid(), "ps_only system")
+        for (family, cell, leading), data in cases.small_modules().items():
+            path = output / f"small-{family.replace(' ', '-').lower()}-{cell}-{leading}.fon"
+            path.write_bytes(data)
+            try:
+                with native.private_fonts([path]), reference_surface(16, 16) as (module, dc, _bits):
+                    mapper.use(module, dc)
+                    rows = list(cases.small_grid(family, cell, leading))
+                    realize_rows(mapper, results["small"], rows, f"small {family} {cell}/{leading}")
+                    for key, _requests in rows:
+                        print(f"small {key}: {[described(mapper, i) for i in results['small'][key]]}", flush=True)
+            finally:
+                with contextlib.suppress(OSError):  # Windows may hold the file a while.
+                    path.unlink()
+        fonts = ROOT / "test/fonts"
+        for phase, names in cases.PS_ONLY_PHASES.items():
+            if not names:
+                continue
+            with native.private_fonts([fonts / name for name in names]), reference_surface(16, 16) as (module, dc, _):
+                mapper.use(module, dc)
+                realize_rows(mapper, results["ps_only"].setdefault(phase, {}), cases.ps_only_grid(), f"ps_only {phase}")
+        for phase, found in results["ps_only"].items():
+            for key, indices in found.items():
+                if key.split("|")[0] == "10" and key.split("|")[4:] == ["0x22", "0", "400"]:
+                    print(f"ps_only {phase} {key}: {[described(mapper, i) for i in indices]}", flush=True)
+    finally:
+        if mapper is not None:
+            results["faces"], results["realized"] = mapper.faces, mapper.realized
+        text = json.dumps(results, separators=(",", ":"), sort_keys=True)
+        (output / "follow-ups.json").write_text(text, encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -448,11 +521,12 @@ def main():
     results = {key: {} for key in ("requests", "metafiles", "emfplus")}
     failed = []
     try:
-        try:
-            probe_mapper(output)
-        except Exception as error:  # noqa: BLE001 - every section reports on its own
-            failed.append(probe_mapper.__name__)
-            print(f"probe_mapper: {type(error).__name__}: {error}", flush=True)
+        for section in (probe_mapper, probe_follow_ups):
+            try:
+                section(output)
+            except Exception as error:  # noqa: BLE001 - every section reports on its own
+                failed.append(section.__name__)
+                print(f"{section.__name__}: {type(error).__name__}: {error}", flush=True)
         for section in (probe_requests, probe_metafiles, probe_emfplus):
             try:
                 section(results)
