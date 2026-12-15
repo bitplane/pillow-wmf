@@ -17,6 +17,7 @@ text-scaled-positions
 text-gray-positions
 text-cleartype-alignment
 text-device-widths
+text-file-copy-probe
 text-aligned-extents
 escape-rgb-device
 embedded-emf-multiple-chunks

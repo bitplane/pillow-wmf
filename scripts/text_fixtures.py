@@ -1,6 +1,7 @@
 """Compact controlled-font regressions for horizontal text layout."""
 
 import runpy
+from functools import partial
 from pathlib import Path
 
 from pillow_wmf import Recorder
@@ -67,6 +68,7 @@ def cases():
     yield "text-gray-positions", gray_positions()
     yield "text-cleartype-alignment", cleartype_alignment()
     yield "text-device-widths", device_widths()
+    yield "text-file-copy-probe", file_copy_probe()
     yield "text-aligned-extents", runpy.run_path(str(Path(__file__).with_name("aligned_extent_fixtures.py")))["wmf"]()
 
     namespace = runpy.run_path(str(Path(__file__).with_name("text_layout_cases.py")))
@@ -278,4 +280,70 @@ def device_widths():
             fields = {"weight": 400, "quality": 3, "face_name": face.ljust(32, b"\0")}
             recorder.select_object(recorder.create_font(Font(height=em, width=0, **fields)))
             recorder.text_out(x, (2 + 18 * row) * height // 128, b"ABA")
+    return recorder
+
+
+# The device pixel of the 8 if placed from the precise reference point, and if whole pixels from the rounded one.
+FILE_COPY_PENS = ((59, 60),) * 5 + ((11, 12), (19, 20), (37, 38), (59, 60))
+
+# What each row changes from the copy.
+FILE_COPY_ROWS = (
+    "copy",
+    "mapper flags 0",
+    "TextOut",
+    "default precisions and family",
+    "NONANTIALIASED_QUALITY",
+    "height -52",
+    "height -105",
+    "height -231",
+    "hinted face",
+)
+
+
+def file_copy_probe():
+    """A probe, never a reference: the records of a real file's text, in a face of the same em and advances.
+
+    The file draws "18" by ExtTextOut without advances, at TA_BASELINE, after
+    SetMapperFlags(1), in a 448 by 448 window that the reference surface maps
+    to 128 pixels, at a height of -384. Here ``digits_font.py`` stands in for
+    the face. Each row changes one thing, and draws the 8 alone 18 pixels right
+    of where rounding from the precise reference point puts it, and 36 pixels
+    right of where whole pixels from the rounded point do. Windows' run equals
+    one of its own copies.
+    """
+    recorder = Recorder()
+    recorder.set_text_color(0)
+    recorder.set_background_mode(1)
+    recorder.set_background_color(0xFFFFFF)
+    recorder.set_text_alignment(24)
+    recorder.set_mapper_flags(1)
+    recorder.set_window_origin(0, 0)
+    recorder.set_window_extent(448, 448)
+    for row, (change, pens) in enumerate(zip(FILE_COPY_ROWS, FILE_COPY_PENS, strict=True)):
+        height = {"height -52": -52, "height -105": -105, "height -231": -231}.get(change, -384)
+        font = Font(
+            height=height,
+            width=0,
+            weight=400,
+            charset=0,
+            out_precision=0 if change.startswith("default") else 4,
+            clip_precision=0 if change.startswith("default") else 2,
+            quality=3 if change.startswith("NONANTIALIASED") else 0,
+            pitch_and_family=0 if change.startswith("default") else 16,
+            face_name=(b"Pillow WMF Digits Hinted" if change == "hinted face" else b"Pillow WMF Digits").ljust(
+                32, b"\0"
+            ),
+        )
+        recorder.select_object(recorder.create_font(font))
+        if change == "mapper flags 0":
+            recorder.set_mapper_flags(0)
+        draw = recorder.text_out if change == "TextOut" else partial(recorder.ext_text_out, options=0)
+        y = (12 + 14 * row) * 7 // 2  # Even device rows, whole logical units.
+        draw(16, y, b"18")
+        # The 8 alone, 18 and 36 pixels right of each candidate: a logical x whose device
+        # position rounds to that pixel.
+        for pen, shift in zip(pens, (18, 36), strict=True):
+            draw((pen + shift) * 7 // 2, y, b"8")
+        if change == "mapper flags 0":
+            recorder.set_mapper_flags(1)
     return recorder

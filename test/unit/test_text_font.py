@@ -72,6 +72,18 @@ def test_committed_device_width_variants_are_reproducible(load_script):
                 assert font["hdmx"].hdmx[15]["A"] == 9
 
 
+def test_committed_digit_fonts_are_reproducible(load_script):
+    factory = load_script("digits_font.py")
+    for hinted, path, family in ((False, "FONT_PATH", "FAMILY"), (True, "HINTED_PATH", "HINTED_FAMILY")):
+        data = factory["font_bytes"](hinted)
+        assert data == factory["font_bytes"](hinted) == factory[path].read_bytes()
+        with TTFont(BytesIO(data)) as font:
+            assert font["name"].getDebugName(1) == factory[family]
+            assert font["head"].unitsPerEm == 2048
+            assert font["hmtx"]["one"] == font["hmtx"]["eight"] == (1024, 362)
+            assert ("fpgm" in font) == ("hdmx" in font) == ("gasp" in font) == hinted
+
+
 def test_committed_gray_reach_font_is_reproducible(load_script):
     factory = load_script("gray_reach_font.py")
     data = factory["font_bytes"]()
