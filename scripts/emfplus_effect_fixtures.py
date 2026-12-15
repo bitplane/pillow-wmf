@@ -361,6 +361,110 @@ def red_eye_shapes():
     return picture(sheet)
 
 
+BLACK = 0, 0, 0, 255
+PUPIL = 30, 20, 200, 255
+SKIN = 150, 170, 220, 255
+BLUE = 0xFF0000FF
+
+
+def pupil(centre, radius, color=PUPIL, *, base=BLACK, glint=None, black=0):
+    """A round pupil on ``base``, with a white pixel at ``glint``, and ``black`` columns of black on the left."""
+
+    def pixel(x, y, *_):
+        if (x, y) == glint:
+            return 255, 255, 255, 255
+        if x < black:
+            return BLACK
+        return color if hypot(x - centre[0], y - centre[1]) <= radius else base
+
+    return pixel
+
+
+def painted(*layers, base=SKIN):
+    """``base``, and in each layer's box its colours from the outside in, as many of each as given."""
+    pixels = {}
+    for (left, top, right, bottom), counts in layers:
+        middle_x, middle_y = left + right - 1, top + bottom - 1
+        places = sorted(
+            product(range(left, right), range(top, bottom)),
+            key=lambda place: (-((2 * place[0] - middle_x) ** 2 + (2 * place[1] - middle_y) ** 2), place[1], place[0]),
+        )
+        pixels.update(zip(places, [color for color, count in counts for _ in range(count)], strict=True))
+    return lambda x, y, *_: pixels.get((x, y), base)
+
+
+def eye_sheet(cells, size=30):
+    """Each cell: an image, its areas for one correction, and a blue line after it."""
+    sheet = Sheet(*(argb(size, size, image) for image, _ in cells))
+    for index, (_, boxes) in enumerate(cells):
+        x, y = 1 + 32 * (index % 4), 1 + 32 * (index // 4)
+        sheet.effect(effects.RedEyeCorrection(boxes))
+        sheet.image((0, 0, size, size), (x, y), image=index)
+        sheet.add(FillRects(BLUE, ((x, y + size, size, 1),), color_brush=True))
+    return picture(sheet)
+
+
+def red_eye_black():
+    """Black (level 0 without red: also pure red and the darkest blues) around red pupils, where GDI+ needs no level it leaves unset.
+
+    GDI+ sets the levels that 30% and 70% of an area are darker than only
+    where fewer of its pixels are black. A later area keeps those of the one
+    before. The right half of the cells with two areas starts from the left one's.
+    """
+    whole, left, right = (0, 0, 30, 30), (0, 0, 15, 30), (17, 10, 27, 20)
+    eye = left, ((SKIN, 421), (PUPIL, 29))
+    pale = left, (((230, 230, 240, 255), 421), (PUPIL, 29))
+
+    def two(first, black, inside=20, glint=0):
+        rest = 100 - black - inside - glint
+        layer = right, ((BLACK, black), (SKIN, rest), (PUPIL, inside), ((255, 255, 255, 255), glint))
+        return painted(first, layer), (left, right)
+
+    cells = (
+        (pupil((15, 15), 7, base=(0, 1, 0, 255)), (whole,)),
+        (pupil((15, 15), 7, base=(3, 0, 0, 255)), (whole,)),
+        (pupil((15, 15), 9), ((6, 6, 24, 24),)),
+        (pupil((15, 15), 8, (0, 0, 255, 255), base=SKIN), (whole,)),
+        (pupil((15, 15), 3, (0, 0, 255, 255), base=SKIN), ((10, 10, 21, 21),)),
+        (painted((whole, ((BLACK, 270), ((60, 60, 60, 255), 570), (PUPIL, 60)))), (whole,)),
+        (pupil((24, 15), 5, base=SKIN, black=14), (whole,)),
+        (pupil((24, 24), 4), (whole,)),
+        (pupil((15, 15), 7, (20, 120, 30, 255)), (whole,)),
+        two(eye, 30),
+        two(eye, 31),
+        two(eye, 70),
+        two(eye, 71, 19),
+        two(eye, 75, glint=1),
+        two(pale, 75, glint=1),
+        (painted((whole, ((BLACK, 261), ((0, 1, 0, 255), 270), (SKIN, 309), (PUPIL, 60)))), (whole,)),
+    )
+    return eye_sheet(cells)
+
+
+def red_eye_memory():
+    """Red pupils on black, where GDI+ reads levels that it never set, after corrections that set known ones.
+
+    A probe for what GDI+'s memory holds: it is not a reference.
+    """
+    whole = 0, 0, 30, 30
+
+    def grays(dark, light):
+        """A red fifth, then two greys: the levels are below the first grey and below the second."""
+        return painted((whole, (((light,) * 3 + (255,), 360), ((dark,) * 3 + (255,), 360), (PUPIL, 180)))), (whole,)
+
+    black = pupil((15, 15), 7), (whole,)
+    known = {
+        "A": (pupil((15, 15), 7, base=(0, 1, 0, 255)), (whole,)),  # Levels 0 and 0.
+        "B": grays(60, 90),  # 59 and 89.
+        "C": grays(60, 110),  # 59 and 109.
+        "D": (pupil((15, 15), 5, base=(151, 151, 151, 255)), (whole,)),  # 150 and 150.
+    }
+    red = pupil((15, 15), 3, (0, 0, 255, 255), base=SKIN), ((11, 11, 20, 20),)
+    dim = (lambda *_: (0, 0, 90, 255)), ((11, 11, 19, 19),)
+    order = (black, "A", black, "B", black, "C", black, black, "D", black, "A", red, "D", red, "B", dim)
+    return eye_sheet([known.get(cell, cell) if isinstance(cell, str) else cell for cell in order])
+
+
 def limits():
     """Colour curves of unknown adjustments, blurs much wider than tiny images, and tables for alpha.
 
@@ -458,6 +562,8 @@ SHEETS = (
     sharpened,
     red_eyes,
     red_eye_shapes,
+    red_eye_black,
+    red_eye_memory,
     limits,
     waiting,
 )
