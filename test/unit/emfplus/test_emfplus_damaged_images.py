@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf.emfplus import tiff_files
+from pillow_wmf.emfplus import gif_files, tiff_files
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.pixels import UnreadableImage
@@ -171,3 +171,66 @@ def test_headers_of_no_pixels_and_interlaced_data_that_ends_early(damaged):
         assert found[0] == whole[0][:4] + BLACK * 7 + whole[0][32:36] + BLACK * 2 and found[1:] == [BLACK * 11] * 7
     first = rows(files[11])[0]  # Of a pass cut short, the bytes it has: the red of the first pixel.
     assert first[:4] == bytes((0, 0, whole[0][2], 255)) and first[4:] == BLACK * 10
+
+
+def test_gif_codes_of_unusual_sizes(damaged):
+    files = list(damaged["gif_code_size_files"]())
+    gif, frame, pattern, whole = damaged["gif"], damaged["frame"], damaged["pattern"], damaged["WHOLE"]
+    # A code size of 0, read as 2 bits, of codes GDI+ cannot read, even in a later still frame; 9 to 11 bits first.
+    for undrawn in (*files[:1], *files[2:8], *files[11:]):
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(undrawn))
+    assert rows(files[1]) == [BLACK * 11] * 8  # Codes of 1 bit.
+    first = rows(gif([frame(whole, pattern(whole))]))
+    assert rows(files[9]) == rows(files[10]) == first  # A later frame of 9 or 11 bits ends the frames.
+    boxed = rows(files[8])
+    assert boxed[0] == first[0] and boxed[2][12:36] == BLACK * 6 != first[2][12:36]
+
+
+def test_gif_frames_beyond_the_canvas(damaged):
+    """Several still frames grow the canvas to cover them all; one frame, or an animation's later ones, do not."""
+    files = [load_image(Bitmap.from_file(data)) for data in damaged["gif_beyond_files"]()]
+    sizes = [(image.width, image.height) for image in files]
+    assert sizes[:5] == [(11, 8)] * 5
+    assert sizes[5:15] == [(13, 8), (11, 9), (13, 9), (206, 104), (16, 8), (14, 11), (13, 9), (13, 9), (13, 9), (13, 9)]
+    assert sizes[15:19] == [(14, 11), (15, 8), (11, 11), (16, 8)] and sizes[19:22] == [(11, 8)] * 3
+    teal = bytes((107, 95, 33, 255))  # The background color, 77.
+    assert files[8].row(103)[:4] == files[9].row(0)[44:48] == teal  # It fills what is new.
+    assert files[12].row(0)[44:52] == files[14].row(8)[:8] == bytes(8)  # Or the transparent one.
+
+
+def gif_indexes(data, frame=0):
+    """The indexes of a frame, from the file as an EMF+ record keeps it: padded with zeros to whole words."""
+    found = gif_files.parse(Bitmap.from_file(data).data)
+    return list(gif_files.indexes(found.frames[frame]).tobytes())
+
+
+def test_gif_files_cut_inside_a_sub_block(damaged):
+    """GDI+ reads sub-blocks ahead; one that the file cuts short ends the first row, and its bytes are read later."""
+    files = list(damaged["gif_cut_offset_files"]())  # Each pixel has its own index, one more than its place.
+    assert gif_indexes(files[0]) == [*range(1, 14), *bytes(75)]  # Ends where a size would be: not cut.
+    assert gif_indexes(files[3]) == [*bytes(11), *range(1, 28), *bytes(50)]  # Two whole sub-blocks, a row later.
+    # After one whole sub-block, the eight bytes of the cut one (and two of padding) are read as sub-blocks: their
+    # first byte is a size too large and ends a row; the second is the size of a sub-block of the bytes after it.
+    assert gif_indexes(files[2]) == [*bytes(11), *range(1, 14), *bytes(9), 66, 68, 72, 76, 80, 20, *bytes(49)]
+    # In a frame 6 pixels wide, the codes run out within the third row, which the cut sub-block then ends.
+    assert gif_indexes(files[25], 1) == [*bytes(6), *range(1, 13), *bytes(6)]
+    # Interlaced: the rows in the order they are decoded, 0, 4, 2 and 6.
+    assert gif_indexes(files[22])[22:44] == [*range(12, 23), *bytes(11)]
+    assert gif_indexes(files[22])[44:55] == [*range(1, 12)]
+
+
+def test_gif_codes_as_gdi_plus_reads_them(damaged):
+    gif, frame, lzw, whole = damaged["gif"], damaged["frame"], damaged["lzw"], damaged["WHOLE"]
+    values = [index % 200 + 1 for index in range(88)]
+    # A code beyond the table right after a clear code is the index in its lower bits.
+    codes = bytearray(lzw(values))
+    codes[2] |= 0x03  # The first code, 1, becomes 1 + 128 + 256 = 385, beyond the table.
+    assert gif_indexes(gif([frame(whole, (), data=bytes(codes))]))[:3] == [129, 2, 3]
+    # Codes after an end code are read on, from an empty table: here the zero bits that fill its byte, then the
+    # codes of the next bytes, out of step by those bits.
+    early = lzw(values[:40])
+    assert gif_indexes(gif([frame(whole, (), data=early + lzw(values[40:]))]))[38:42] == [39, 40, 0, 96]
+    # Codes of 1 bit are read, but the frame is its transparent index.
+    one = frame(whole, [index % 2 for index in range(88)], size=1, control=(0, 0, 7))
+    assert gif_indexes(gif([one])) == [7] * 88

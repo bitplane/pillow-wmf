@@ -416,8 +416,8 @@ def test_damaged_gif_files(refused):
     ):
         with pytest.raises(UnreadableImage):
             load(undrawn)
-    with pytest.raises(UnsupportedOperation, match="memory"):
-        load(gif([data[:-30]], end=b""))
+    # A file that ends inside the only sub-block of data has none of its codes: index 0, here black.
+    assert load(gif([data[:-30]], end=b""))[1] == [b"\0\0\0\xff" * 11] * 8
     # Where the codes stop without their end, the rest has the index 0, here not black.
     codes = lzw(pattern(whole))
     rows = load(gif([frame(whole, (), data=codes[: len(codes) // 2], own=4)]))[1]

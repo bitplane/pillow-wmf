@@ -30,9 +30,10 @@ MODULES = (
     "fontdrvhost.exe",
     "ttfd.dll",
     "umpdc.dll",
-    # GDI+, and the text engine it uses.
+    # GDI+, the text engine it uses, and the imaging codecs that decode its image files.
     "gdiplus.dll",
     "DWrite.dll",
+    "WindowsCodecs.dll",
 )
 
 

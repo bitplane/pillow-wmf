@@ -253,18 +253,32 @@ def _load_gif(data: bytes, limit: int) -> StoredPixels:
     several = _several_frames(image, len(gif.frames))
     # An animation shows its first frame. Without delay or loop, GDI+ draws all frames over each other.
     animated = several and bool(image.info.get("duration") or "loop" in image.info)
-    charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK * (len(gif.frames) if several else 1))
+    canvas = gif.canvas  # One still frame is cut off at its edges.
+    if several:
+        canvas = gif_files.covering(gif.frames[:1] if animated else gif.frames, canvas)
+    check_size(*canvas, limit)
+    charge_bitmap_work(canvas[0] * canvas[1] * FILTERED_PIXEL_WORK * (len(gif.frames) if several else 1))
     try:
         if several and not animated:
             return _rgba(gif_files.all_frames(gif))
         first = gif.frames[0]
         whole = (0, 0, *gif.canvas)
-        if first.box == whole and first.table and image.size == gif.canvas and image.tile and image.tile[0][1] == whole:
+        plain = first.code_size is not None and first.code_size >= 2 and not first.cut
+        if (
+            plain
+            and first.box == whole
+            and first.table
+            and image.size == gif.canvas
+            and image.tile
+            and image.tile[0][1] == whole
+        ):
             try:
                 return _rgba(image)
             except UnsupportedOperation:
                 pass  # Codes without their end, for instance.
         return _rgba(gif_files.one_frame(gif, animated=animated))
+    except UnreadableImage:
+        raise
     except DAMAGED as error:
         raise UnsupportedOperation(f"a damaged GIF image: {error}") from None
 
