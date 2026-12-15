@@ -118,15 +118,49 @@ def reach(font):
     font["hmtx"]["A"] = (1000, 50)
 
 
-def zeroed(*fields):
-    """Set ``fields``, each (table, attribute), to 0, and save the font without measuring its glyphs again."""
+def unmeasured(*fields):
+    """Set ``fields``, each (table, attribute, value), and save the font without measuring its glyphs again."""
 
     def change(font):
         font.recalcBBoxes = False
-        for table, attribute in fields:
-            setattr(font[table], attribute, 0)
+        for table, attribute, value in fields:
+            setattr(font[table], attribute, value)
 
     return change
+
+
+def zeroed(*fields):
+    """Set ``fields``, each (table, attribute), to 0, and save the font without measuring its glyphs again."""
+    return unmeasured(*((table, attribute, 0) for table, attribute in fields))
+
+
+def ring(font):
+    """B as two bars, 8 points in 2 contours, and C, advancing 1200, as a composite of A and A moved 600 across.
+
+    The face is measured again: maxp allows 8 points in 2 contours, for
+    simple glyphs and for composites.
+    """
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    pen = TTGlyphPen(None)
+    for bottom, top in ((-200, 250), (350, 800)):
+        pen.moveTo((50, bottom))
+        for point in ((50, top), (350, top), (350, bottom)):
+            pen.lineTo(point)
+        pen.closePath()
+    font["glyf"]["B"] = pen.glyph()
+    pen = TTGlyphPen(font.getGlyphSet())
+    pen.addComponent("A", (1, 0, 0, 1, 0, 0))
+    pen.addComponent("A", (1, 0, 0, 1, 600, 0))
+    font.setGlyphOrder([*font.getGlyphOrder(), "C"])
+    font["glyf"]["C"] = pen.glyph()
+    font["hmtx"]["C"] = (1200, 50)
+    for name in "BC":
+        font["glyf"][name].recalcBounds(font["glyf"])
+    for table in font["cmap"].tables:
+        table.cmap[0x43] = "C"
+    font["maxp"].recalc(font)
+    font["hhea"].recalc(font)
 
 
 def narrow(font):
@@ -161,6 +195,16 @@ BOUNDS = {
     "zero-max-contours.ttf": ("Pillow WMF Zero Max Contours", (("maxp", "maxContours"),)),
 }
 
+# Each face's maxp fields, below the ring face's measured 8 points in 2 contours.
+SHORT = {
+    "short-points.ttf": ("Pillow WMF Short Points", (("maxp", "maxPoints", 7),)),
+    "short-contours.ttf": ("Pillow WMF Short Contours", (("maxp", "maxContours", 1),)),
+    "short-composite.ttf": (
+        "Pillow WMF Short Composite",
+        (("maxp", "maxCompositePoints", 7), ("maxp", "maxCompositeContours", 1)),
+    ),
+}
+
 # File name -> family and the changes that break it: (table, attribute, value), a table to leave out, or a function
 # that changes the font.
 BROKEN = {
@@ -180,6 +224,14 @@ BROKEN = {
     "zeroed.ttf": ("Pillow WMF Zeroed", ()),
     "zero-average-empty.ttf": ("Pillow WMF Zero Average Empty", (zeroed(*HEAD_BOX), ("OS/2", "xAvgCharWidth", 0))),
     "zero-average-odd.ttf": ("Pillow WMF Zero Average Odd", (narrow, ("OS/2", "xAvgCharWidth", 0))),
+    "inverted-box.ttf": ("Pillow WMF Inverted Box", (unmeasured(("head", "xMin", 550), ("head", "xMax", 50)),)),
+    "sliver-box.ttf": ("Pillow WMF Sliver Box", (unmeasured(("head", "xMax", 51)),)),
+    "sliver-average.ttf": (
+        "Pillow WMF Sliver Average",
+        (unmeasured(("head", "xMax", 51)), ("OS/2", "xAvgCharWidth", 0)),
+    ),
+    "ring.ttf": ("Pillow WMF Ring", (ring,)),
+    **{name: (family, (ring, unmeasured(*fields))) for name, (family, fields) in SHORT.items()},
     "strikes.ttf": ("Pillow WMF Strikes", (strikes(),)),
     "strikes-unlent.ttf": ("Pillow WMF Strikes Unlent", (strikes(lent=False),)),
     "strikes-drawn.ttf": ("Pillow WMF Strikes Drawn", (strikes(outlines=True),)),
@@ -198,6 +250,11 @@ MEASURED = (
     *BOUNDS,
     "zero-average-empty.ttf",
     "zero-average-odd.ttf",
+    "inverted-box.ttf",
+    "sliver-box.ttf",
+    "sliver-average.ttf",
+    "ring.ttf",
+    *SHORT,
     "strikes.ttf",
     "strikes-unlent.ttf",
     "strikes-drawn.ttf",
@@ -353,6 +410,19 @@ def width_sheet(d, family):
     d.add(fixed.Rectangle(4, 116, 60, 126))
 
 
+def ring_sheet(d, family):
+    """On baselines: AB, AA and AC at an em of 24 pixels, then AB 20 wide in GM_ADVANCED; two spaces from 80 on the
+    first. Then a box."""
+    d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
+    for y, string, width, mode in ((24, "AB", 0, 1), (52, "AA", 0, 1), (80, "AC", 0, 1), (108, "AB", 20, 2)):
+        select(d, family, -24, width)
+        d.add(ext_text_w(d, 4, y, string, mode=mode))
+    select(d, family, -24)
+    d.add(ext_text_w(d, 80, 24, "  "))
+    d.brush(0, 0)
+    d.add(fixed.Rectangle(4, 116, 60, 126))
+
+
 # The faces Windows loads.
 SHEETS = {
     "zero-average.ttf": sheet,
@@ -363,6 +433,11 @@ SHEETS = {
     "zeroed.ttf": bounds_sheet,
     "zero-average-empty.ttf": sheet,
     "zero-average-odd.ttf": width_sheet,
+    "inverted-box.ttf": bounds_sheet,
+    "sliver-box.ttf": bounds_sheet,
+    "sliver-average.ttf": sheet,
+    "ring.ttf": ring_sheet,
+    **dict.fromkeys(SHORT, ring_sheet),
     "strikes.ttf": strike_sheet,
     "strikes-unlent.ttf": strike_sheet,
     "strikes-drawn.ttf": strike_sheet,
