@@ -87,6 +87,15 @@ kind of lookup Arabic uses: cursive joins between the forms of heh, pair and
 contextual kerning, and marks on letters, on the two halves of a lam-alef and
 on other marks. Its underline is thick enough to show at any size.
 
+`arabic-numbers.ttf` (family "Pillow WMF Arabic Numbers"), from the same generator
+and under the same terms, is for numbers among Arabic letters. It has beh and alef
+with their forms, A, the space, all ten European, Arabic-Indic and Extended
+Arabic-Indic digits, and the separators, signs and terminators of numbers: the
+comma, period, slash, colon, no-break space, plus, hyphen, number sign, dollar,
+percent and degree signs, the Arabic comma, decimal and thousands separators and
+percent sign, and an exclamation mark. Each digit's bar rises with its value, and
+each kind of digit lies further right.
+
 `legacy-arabic.ttf` (family "Pillow WMF Legacy Arabic"), from the same generator
 and under the same terms, has no OpenType layout, as old fonts have none. Its Arabic
 alef, beh, lam and heh have each of their presentation forms in the character map, the

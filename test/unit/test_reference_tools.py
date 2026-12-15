@@ -133,6 +133,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
         assert not require_success
         assert [path.name for path in installed] == [
             "arabic-marks.ttf",
+            "arabic-numbers.ttf",
             "arabic.ttf",
             "bidi.ttf",
             "charsets.ttf",

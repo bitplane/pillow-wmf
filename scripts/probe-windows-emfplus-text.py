@@ -43,6 +43,7 @@ FONTS = [
             "hebrew",
             "arabic",
             "arabic-marks",
+            "arabic-numbers",
             "legacy-arabic",
             "marks",
             "plain-marks",

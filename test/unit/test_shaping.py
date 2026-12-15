@@ -22,6 +22,7 @@ def test_arabic_fonts_are_reproducible(load_script):
     assert script["font_bytes"]() == FONT.read_bytes()
     assert script["marks_font_bytes"]() == MARKS_FONT.read_bytes()
     assert script["legacy_font_bytes"]() == FONT.with_name("legacy-arabic.ttf").read_bytes()
+    assert script["numbers_font_bytes"]() == FONT.with_name("arabic-numbers.ttf").read_bytes()
 
 
 @pytest.mark.parametrize(

@@ -9,6 +9,7 @@ more of kerning_font.py. Most cells show their layout rectangle by its corners.
 from arabic_font import FAMILY as ARABIC
 from arabic_font import LEGACY_FAMILY as LEGACY
 from arabic_font import MARKS_FAMILY as JOINED
+from arabic_font import NUMBERS_FAMILY
 from bidi_font import FAMILY as BIDI
 from dbcs_cases import EXTENDED_FAMILY as EASTERN
 from emfplus_fixtures import picture
@@ -1100,6 +1101,44 @@ def indic_more(sheet):
         sheet.string(text, (2 + 42 * column, 78, 30, 48), 8.0, family=INDIC_MORE, alignment=column % 3)
 
 
+def arabic_numbers(sheet):
+    """Numbers among Arabic letters, from either side: European, Arabic-Indic and Extended Arabic-Indic digits, with
+    the separators, signs and terminators of numbers between and beside them, European and Arabic ones.
+    """
+    arabic = str.maketrans(
+        "0123456789bax", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0628\u0627\u066a"
+    )
+    persian = str.maketrans("0123456789", "\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9")
+
+    def a(text):
+        return text.translate(arabic)
+
+    def b(text):
+        return text.translate(persian)
+
+    decimal, thousands, comma, nbsp = "\u066b\u066c\u060c\u00a0"
+    texts = (
+        f"{a('bb')} 12 {a('bb')} 3",
+        f"{a('bb')} {a('12')} {a('bb')} {a('3')}",
+        f"{a('bb')} 1,2.3 {a('ba')} 4.",
+        f"{a('bb')} {a('1')}{decimal}{a('2')}{thousands}{a('3')} 4{decimal}5",
+        f"{a('bb')} 12% $3 {a('b')} #4\u00b0",
+        f"{a('bb')} {a('12x')} %{a('3')} {a('4')}%",
+        f"{a('bb')} 1+2-3 {a('b')} -4 5+",
+        f"{a('bb')} 1/2:3 4{comma}5 6{nbsp}7",
+        f"{a('bb')} {b('12')} {b('3')},{b('4')} {b('5')}{a('6')}",
+        f"12 {a('bb')} 34 A 56 {a('b')}",
+        f"A 12 {a('bb')}, 3 A {a('45')}",
+        f"{a('bb')} 1,,2 3! 4 5 ,6 {a('b')}",
+    )
+    flags = Flag.NO_WRAP | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK
+    for row, text in enumerate(texts):
+        for column, direction in enumerate((0, LEFTWARD)):
+            sheet.hint(HINTS[(row + column) % 2])
+            rect = (2 + 64 * column, 2 + 10.5 * row, 59, 8)
+            sheet.string(text, rect, 6.6, family=NUMBERS_FAMILY, flags=flags | direction, trimming=0)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -1145,6 +1184,7 @@ SHEETS = {
     "backward-paths": backward_paths,
     "hangul": hangul,
     "syriac-nko": syriac_nko,
+    "arabic-numbers": arabic_numbers,
     "thai": thai,
     "devanagari": devanagari,
     "indic": indic,
