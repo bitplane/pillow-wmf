@@ -202,7 +202,7 @@ def _source_edge(scale, value, offset):
 def _info_header(info: bytes, usage: int = DIB_RGB_COLORS) -> bytes:
     """A core header widened to a BITMAPINFOHEADER, as EMF playback converts it.
 
-    StretchDIBits, the source blits and DIB pattern brushes convert a core
+    StretchDIBits, the source blits and DIB pattern brushes and pens convert a core
     header, expanding an RGB table's triples to quads; SetDIBitsToDevice and
     WMF playback reject it. A table shorter than the depth needs is left for
     the reader to reject.
@@ -541,10 +541,11 @@ PEN_DIB_MARKER = 0x20000000
 
 
 def _pen_dib(record) -> BitmapData:
+    """The pen's packed DIB; like a DIB pattern brush, it converts a core header. The colour usage is the LOGBRUSH colour."""
     info = record.bitmap_info
     if len(info) >= 4 and struct.unpack_from("<I", info)[0] == PEN_DIB_MARKER:
         info = struct.pack("<I", 40) + info[4:]
-    return BitmapData("dib", info + record.bits)
+    return BitmapData("dib", _info_header(info, record.color) + record.bits)
 
 
 def _ext_create_pen(record):
