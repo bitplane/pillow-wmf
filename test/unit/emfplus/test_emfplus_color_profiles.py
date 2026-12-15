@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import runpy
+from contextlib import suppress
 from importlib.resources import files
 from io import BytesIO
 from pathlib import Path
@@ -14,6 +15,7 @@ from pillow_wmf.emfplus import color_profiles
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
+from pillow_wmf.emfplus.pixels import UnreadableImage
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.render import render
 
@@ -111,21 +113,76 @@ def test_cielab_tiff_images(tiffs):
     assert image.approximation == color_profiles.APPROXIMATIONS["LAB"]
 
 
-def test_cmyk_tiff_images_with_extra_samples_or_lossy_compression_are_refused(tiffs):
-    for data, message in (
-        (cmyk_tiff(tiffs, channels=5, extra=(0,)), "CMYK with extra samples"),
-        (cmyk_tiff(tiffs, compression=7), "CMYK with compression jpeg"),
-    ):
-        with pytest.raises(UnsupportedOperation, match=message):
-            load_image(Bitmap.from_file(data))
+# What Windows drew for the layouts of ``colour_files``, by its own colour management: the RGB of each of ``INKS``
+# in 8 bits and in 16, and of each of ``LAB_COLORS``.
+WINDOWS_INKS = (
+    (255, 255, 254),
+    (0, 158, 214),
+    (232, 37, 131),
+    (255, 240, 16),
+    (24, 23, 23),
+    (2, 0, 0),
+    (113, 51, 66),
+    (21, 17, 11),
+)
+WINDOWS_INKS_16 = (
+    (255, 254, 253),
+    (0, 158, 213),
+    (231, 37, 130),
+    (255, 239, 16),
+    *WINDOWS_INKS[4:6],
+    (113, 51, 65),
+    WINDOWS_INKS[7],
+)
+WINDOWS_LAB = (
+    (255, 255, 255),
+    (0, 0, 0),
+    (179, 80, 171),
+    (0, 138, 63),
+    (208, 183, 66),
+    (0, 53, 153),
+    (255, 53, 149),
+    (0, 108, 143),
+)
+INK_ERRORS, LAB_ERRORS = (1, 14, 25, 16, 20, 27, 14, 19), (1, 1, 1, 0, 0, 20, 1, 0)
+
+
+def test_cmyk_and_cielab_tiff_layouts(tiffs):
+    """Windows draws these layouts as it draws the plain ones, or draws nothing."""
+    files = list(tiffs["colour_files"]())
+    drawn = {}
+    for index, (data, _) in enumerate(files):
+        with suppress(UnreadableImage):
+            drawn[index] = load_image(Bitmap.from_file(data))
+    # Not CMYK with extra samples, CIELab of 16 bits, or ICCLab.
+    assert sorted(set(range(len(files))) - set(drawn)) == [1, 2, 3, 7, 11, 13, 16]
+    cmyk, lab = colors(drawn[0]), colors(drawn[12])
+    for color, windows, error in zip(cmyk, WINDOWS_INKS, INK_ERRORS, strict=True):
+        assert max(abs(a - b) for a, b in zip(color, windows, strict=True)) == error
+    for color, windows, error in zip(lab, WINDOWS_LAB, LAB_ERRORS, strict=True):
+        assert max(abs(a - b) for a, b in zip(color, windows, strict=True)) == error
+    # 16 bits, big-endian too, and in planes: Windows converts them with more precision, here by the higher bytes.
+    assert all(colors(drawn[index]) == cmyk for index in (4, 5, 6, 10))
+    assert (
+        max(abs(a - b) for pair in zip(WINDOWS_INKS, WINDOWS_INKS_16, strict=True) for a, b in zip(*pair, strict=True))
+        == 1
+    )
+    # JPEG, as eight blocks of 8 by 8 pixels, also with Adobe's segment, which does not invert the inks here.
+    assert colors(drawn[8])[::8] == colors(drawn[9])[::8] == cmyk
+    # The extra samples of CIELab are ignored, alpha too.
+    assert colors(drawn[14]) == colors(drawn[15]) == lab and not drawn[14].row(0)[3::4].count(0)
+    # A compression that Windows does not know leaves the samples at zero: no ink, and L* of 0.
+    assert set(colors(drawn[17])) == {cmyk[0]} and set(colors(drawn[18])) == {lab[1]}
+    for index, picture in drawn.items():
+        assert picture.approximation == color_profiles.APPROXIMATIONS["LAB" if index in (12, 14, 15, 18) else "CMYK"]
 
 
 def test_without_imagecms_the_images_are_refused(tiffs, monkeypatch):
     monkeypatch.setattr(color_profiles, "_transform", lambda mode: None)
     for data, message in (
-        (cmyk_jpeg(), "JPEG images in CMYK"),
-        (cmyk_tiff(tiffs), "TIFF images in CMYK"),
-        (lab_tiff(tiffs), "TIFF images in CIELab"),
+        (cmyk_jpeg(), "JPEG images in CMYK without Pillow's ImageCms"),
+        (cmyk_tiff(tiffs), "TIFF images in CMYK without Pillow's ImageCms"),
+        (lab_tiff(tiffs), "TIFF images in CIELab without Pillow's ImageCms"),
     ):
         with pytest.raises(UnsupportedOperation, match=message):
             load_image(Bitmap.from_file(data))

@@ -42,8 +42,9 @@ closest installed font, or a bundled one, and listed in
 would draw with the original font.
 
 Other things drawn only close to what Windows draws, such as the colours of CMYK
-images and lines that wrap inside Thai or Lao words by ICU's dictionaries, are
-listed in `image.info["wmf_approximations"]`.
+and CIELab images (which need Pillow's `ImageCms`) and lines that wrap inside
+Thai or Lao words by ICU's dictionaries, are listed in
+`image.info["wmf_approximations"]`.
 
 What isn't supported yet is tracked in the
 [issues](https://github.com/bitplane/pillow-wmf/issues).

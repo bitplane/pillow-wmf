@@ -6,26 +6,36 @@ otherwise; Pillow then decodes the samples.
 - Only the first page counts, and the orientation is ignored, also where it is
   not a single number.
 - Without a colour space, three samples are RGB.
-- A compression that Windows does not know gives a black picture.
+- A compression that Windows does not know gives samples of zero: black, the
+  first colour of a palette, white where zero is white, no ink in CMYK, and no
+  picture in YCbCr.
+- JPEG of the old kind is the file where JPEGInterchangeFormat points, with or
+  without its length; there is no picture without it.
 - A strip of one of the simple compressions that ends early keeps the bytes
   that it has and is zeros after them; one without compression is zeros, and
   PackBits stops at a run that lacks bytes the image needs.
-- Of RGB with further samples, the fourth is alpha, which a first extra sample
-  of 1 declares premultiplied. Grey takes a second sample as alpha only if it
+- Of RGB with further samples, the fourth is alpha, also where it is not
+  declared, and a first extra sample of 1 declares it premultiplied. Grey takes a second sample as alpha only if it
   is declared alpha, and alpha beside indexes is ignored, as alpha of 16 bits.
 - RGB of 16 bits goes through linear light, in steps of 1/8192, as GDI+'s
-  pixels of 48 bits do, and greys of 16 bits as those of PNG. Samples of 4
-  bits repeat their bits.
+  pixels of 48 bits do, and greys of 16 bits as those of PNG, signed or not.
+  Samples of 4 bits repeat their bits, and have no predictor.
+- Greys of 32 bits are floating point numbers of linear light, also where they
+  are declared integers. There is no picture of several such samples, of CMYK
+  with extra samples, or of CIELab of other than 8 bits, whose extra samples
+  are ignored.
 """
 
 import struct
+import sys
 import zlib
+from array import array
 from dataclasses import dataclass
 
 from PIL import Image
 
 from ..gdi import UnsupportedOperation
-from .decoders import LIGHT
+from .decoders import LIGHT, LIGHT_STEPS
 from .pixels import UnreadableImage
 
 SHORT, LONG = 3, 4
@@ -34,11 +44,12 @@ SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12:
 WIDTH, HEIGHT, BITS, COMPRESSION, PHOTOMETRIC = 256, 257, 258, 259, 262
 STRIP_OFFSETS, ORIENTATION, SAMPLES, ROWS_PER_STRIP, STRIP_COUNTS = 273, 274, 277, 278, 279
 TILE_WIDTH, SAMPLE_FORMAT = 322, 339
-FLOATING, FLOAT = 3, 3  # The predictor of floating point numbers, and their sample format.
+FLOATING, SIGNED, FLOAT = 3, 2, 3  # The predictor of floating point numbers; sample formats.
 PLANAR, PREDICTOR, EXTRA_SAMPLES, JPEG_FORMAT, JPEG_LENGTH = 284, 317, 338, 513, 514
-GREY, RGB, PALETTE = 1, 2, 3
+JPEG_Q_TABLES = 519
+WHITE_IS_ZERO, GREY, RGB, PALETTE, SEPARATED, YCBCR, CIELAB, COLORMAP = 0, 1, 2, 3, 5, 6, 8, 320
 PREMULTIPLIED, STRAIGHT = 1, 2
-RAW, DEFLATE, OLD_DEFLATE, PACKBITS, OLD_JPEG = 1, 8, 32946, 32773, 6
+RAW, DEFLATE, OLD_DEFLATE, PACKBITS, OLD_JPEG, JPEG = 1, 8, 32946, 32773, 6, 7
 # The compressions of Windows' decoder: none, CCITT, LZW, JPEG, deflate and PackBits.
 KNOWN = {1, 2, 3, 4, 5, 6, 7, 8, 32773, 32946}
 LINEAR_STEPS = 8192
@@ -179,6 +190,19 @@ def complete_strip(data: bytes, found: Directory) -> bytes | None:
     return decoded.ljust(size, b"\0") if len(decoded) < size else None
 
 
+def old_jpeg(data: bytes, found: Directory) -> bytes:
+    """The JPEG file of a picture in JPEG of the old kind: from where JPEGInterchangeFormat points, for its length
+    if there is one."""
+    start, size = found.value(data, JPEG_FORMAT), found.value(data, JPEG_LENGTH)
+    if start is None:
+        if found.values(data, JPEG_Q_TABLES):
+            raise UnsupportedOperation("TIFF images in JPEG of the old kind with tables in tags")
+        raise UnreadableImage(
+            "Windows does not open a TIFF image in JPEG of the old kind without JPEGInterchangeFormat"
+        )
+    return data[start : start + size] if size is not None else data[start:]
+
+
 def linear_level(value: int) -> int:
     """The 8-bit level of a 16-bit sample of RGB, which Windows calculates through linear light."""
     index, rest = divmod(value * 0xFF01 >> 8, 1 << 16)
@@ -190,33 +214,71 @@ def linear_level(value: int) -> int:
 LINEAR_LEVELS: list[int] = []
 
 
+def float_levels(image: Image.Image) -> bytes:
+    """8-bit levels of greys of floating point numbers, which hold linear light: Windows takes it in steps of
+    1/3354, as it does for greys of 16 bits."""
+    values = array("f", image.tobytes("raw", "F"))
+    levels = bytearray()
+    for value in values:
+        if not value > 0:  # Not a number too.
+            levels.append(0)
+        elif value >= 1:
+            levels.append(255)
+        else:
+            light = int(value * LIGHT_STEPS + 0.5) / LIGHT_STEPS
+            levels.append(
+                int(255 * (12.92 * light if light <= 0.0031308 else 1.055 * light ** (1 / 2.4) - 0.055) + 0.5)
+            )
+    return bytes(levels)
+
+
 def little_endian(image: Image.Image) -> Image.Image:
     """16-bit greys in the order that the rest of the code reads them."""
     return Image.frombytes("I;16", image.size, image.tobytes("raw", "I;16B"), "raw", "I;16B")
 
 
-def channels(image: Image.Image, count: int, bits: int) -> list[bytes]:
-    """The samples of a picture read as greys ``count`` times as wide, as one plane of 8-bit levels each."""
+def sample_values(image: Image.Image, bits: int) -> bytearray | array:
+    """The samples of a picture read as greys: bytes of 8 or 4 bits, the latter 0 to 15, or 16-bit numbers."""
+    if bits != 16:
+        values = bytearray(image.tobytes())
+        return bytearray(value // 17 for value in values) if bits == 4 else values  # Pillow repeats 4 bits.
     if image.mode == "I;16B":
         image = little_endian(image)
-    if bits == 16:
-        if not LINEAR_LEVELS:
-            LINEAR_LEVELS.extend(map(linear_level, range(1 << 16)))
-        values = image.tobytes("raw", "I;16")
-        levels = bytes(LINEAR_LEVELS[value] for (value,) in struct.iter_unpack("<H", values))
-    else:
-        levels = image.tobytes()
-    return [levels[channel::count] for channel in range(count)]
+    values = array("H", image.tobytes("raw", "I;16"))
+    if sys.byteorder == "big":
+        values.byteswap()
+    return values
 
 
-def undrawn_or_black(data: bytes, found: Directory) -> tuple[int, int] | None:
-    """The size of a black picture for a compression that Windows does not know, or None."""
+def undifferenced(values: bytearray | array, row: int, stride: int, bits: int) -> bytearray | array:
+    """Samples of the horizontal predictor added up: each after the first ``stride`` of a row of ``row`` adds the
+    one ``stride`` before it."""
+    mask = (1 << bits) - 1
+    for start in range(0, len(values), row):
+        for at in range(start + stride, start + row):
+            values[at] = values[at] + values[at - stride] & mask
+    return values
+
+
+def levels(values: bytearray | array, bits: int, *, linear: bool = True) -> bytes:
+    """8-bit levels of samples: 4 bits repeat their bits, and 16 bits go through linear light, or keep the higher
+    byte without ``linear``."""
+    if bits == 4:
+        return bytes(value * 17 for value in values)
+    if bits != 16:
+        return bytes(values)
+    if not linear:
+        return bytes(value >> 8 for value in values)
+    if not LINEAR_LEVELS:
+        LINEAR_LEVELS.extend(map(linear_level, range(1 << 16)))
+    return bytes(LINEAR_LEVELS[value] for value in values)
+
+
+def unknown_compression(data: bytes, found: Directory) -> tuple[int, int] | None:
+    """The size of a picture whose compression Windows does not know, which it draws as zeros; or None."""
     compression = found.value(data, COMPRESSION, RAW)
     if compression in KNOWN:
         return None
-    photometric = found.value(data, PHOTOMETRIC, RGB)
-    if photometric not in (GREY, RGB):
-        raise UnsupportedOperation(f"TIFF images of compression {compression} in colour space {photometric}")
     width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
     if not (width and height):
         raise UnreadableImage("A TIFF image without pixels")

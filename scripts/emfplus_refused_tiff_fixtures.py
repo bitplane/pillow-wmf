@@ -1,7 +1,8 @@
 """EMF+ sheets of the TIFF files that GDI+ mode refused, for Windows to draw.
 
 Windows converts CMYK and CIELab by its colour management, which this library
-only approximates, so there are none here.
+only approximates, so they are not on the sheets; ``colour_files`` has them for
+unit tests.
 
 The files are written field by field, with compressed data that is stored
 rather than compressed, so that their bytes do not depend on a library. Each
@@ -347,7 +348,6 @@ def layout_files():
     with_start = dict(old[0]) | {JPEG_FORMAT: (LONG, [8])}
     yield tiff([(with_start, old[1])]), photo  # The start of the JPEG file, but not its length.
     yield tiff([old]), photo  # Neither: the strip is a whole JPEG file.
-    yield old_jpeg_tables(jpeg, photo), photo  # Tables in tags, and the entropy-coded data in the strip.
     with_length = dict(old[0]) | {JPEG_LENGTH: (LONG, [len(jpeg)])}
     yield tiff([(with_length, old[1])]), photo
     # Samples read as greys, with planes or the horizontal predictor.
@@ -394,9 +394,7 @@ def layout_files():
     yield tiff([page(4, 8, RGB)]), small  # Four samples without extra ones.
     signed = {SAMPLE_FORMAT: (SHORT, [2])}
     yield tiff([page(1, 16, GREY, entries=signed)]), small
-    wide = [[v * 0x1010101 for v in levels(x, y, 1, 8)] for y in range(HEIGHT) for x in range(WIDTH)]
-    yield tiff([page(1, 32, GREY, strips=[struct.pack(f"<{len(wide)}I", *(v for (v,) in wide))])]), small
-    for channels, kind, extra in ((1, GREY, ()), (3, RGB, ()), (4, RGB, (2,))):
+    for channels, kind, extra in ((3, RGB, ()), (4, RGB, (2,))):
         formats = {SAMPLE_FORMAT: (SHORT, [3] * channels)}
         yield tiff([page(channels, 32, kind, extra=extra, strips=[floats(channels)], entries=formats)]), small
     # JPEG beside alpha, indexes and single bits.
@@ -438,8 +436,7 @@ def lab(colors, *, bits=8, icc=False):
 
 
 def colour_files():
-    """CMYK and CIELab layouts, as (file, size). Windows converts them by its own profile, which is only approximated
-    here, so they are not a reference: they show which layouts Windows draws as it draws the first of each kind."""
+    """CMYK and CIELab layouts, as (file, size), each a row of ``INKS`` or ``LAB_COLORS``."""
     one = (8, 1)
     yield tiff([colour_page(SEPARATED, INKS)]), one
     yield tiff([colour_page(SEPARATED, INKS, extra=(0,))]), one
@@ -455,13 +452,71 @@ def colour_files():
     yield tiff([colour_page(SEPARATED, INKS, planes=True)]), one
     yield tiff([colour_page(SEPARATED, INKS, extra=(2,), planes=True)]), one
     yield tiff([colour_page(CIELAB, lab(LAB_COLORS))]), one
-    yield tiff([colour_page(CIELAB, lab(LAB_COLORS), bits=16)]), one
+    yield tiff([colour_page(CIELAB, lab(LAB_COLORS, bits=16), bits=16)]), one
     yield tiff([colour_page(CIELAB, lab(LAB_COLORS), extra=(2,))]), one
     yield tiff([colour_page(CIELAB, lab(LAB_COLORS), extra=(0,))]), one
     yield tiff([colour_page(ICCLAB, lab(LAB_COLORS, icc=True))]), one
     unknown = {COMPRESSION: (SHORT, [UNKNOWN])}
     yield tiff([colour_page(SEPARATED, INKS, entries=unknown)]), one
     yield tiff([colour_page(CIELAB, lab(LAB_COLORS), entries=unknown)]), one
+
+
+def light(level):
+    """The linear light of an sRGB level from 0 to 1."""
+    return level / 12.92 if level <= 0.04045 else ((level + 0.055) / 1.055) ** 2.4
+
+
+def float_ramp(width=128, height=96, each=48, reach=0.1):
+    """Greys of floating point numbers, ``each`` around the light where each 8-bit level begins, to ``reach`` of a
+    level either side, in rows of ``width``."""
+    values = [
+        light((level - 0.5 + reach * (2 * step / (each - 1) - 1)) / 255)
+        for level in range(1, 256)
+        for step in range(each)
+    ]
+    values = (values + [1.0] * (width * height))[: width * height]
+    entries = {WIDTH_TAG: (SHORT, [width]), HEIGHT_TAG: (SHORT, [height]), ROWS_PER_STRIP: (SHORT, [height])}
+    entries[SAMPLE_FORMAT] = (SHORT, [3])
+    return tiff([page(1, 32, GREY, strips=[struct.pack(f"<{len(values)}f", *values)], entries=entries)])
+
+
+SPECIAL_FLOATS = (
+    float("nan"),
+    float("inf"),
+    float("-inf"),
+    -0.0,
+    1e-40,  # Subnormal.
+    0.5,
+    1.0000001,
+    0.99999994,
+)
+
+
+def float_files():
+    """Greys of 32 bits: special numbers, the same bits as integers, integers and numbers of ``levels``; and a
+    palette's first colour for samples that a compression unknown to Windows leaves at zero."""
+    entries = {WIDTH_TAG: (SHORT, [8]), HEIGHT_TAG: (SHORT, [1]), ROWS_PER_STRIP: (SHORT, [1])}
+    numbers = struct.pack("<8f", *SPECIAL_FLOATS)
+    yield tiff([page(1, 32, GREY, strips=[numbers], entries=entries | {SAMPLE_FORMAT: (SHORT, [3])})]), (8, 1)
+    yield tiff([page(1, 32, GREY, strips=[numbers], entries=entries)]), (8, 1)  # The same bits, as integers.
+    wide = [v * 0x1010101 for y in range(HEIGHT) for x in range(WIDTH) for v in levels(x, y, 1, 8)]
+    yield tiff([page(1, 32, GREY, strips=[struct.pack(f"<{len(wide)}I", *wide)])]), (WIDTH, HEIGHT)
+    formats = {SAMPLE_FORMAT: (SHORT, [3])}
+    yield tiff([page(1, 32, GREY, strips=[floats(1)], entries=formats)]), (WIDTH, HEIGHT)
+    colormap = [value * 257 for channel in range(3) for value in [(200, 100, 50)[channel]] + [0] * 255]
+    unknown = {COMPRESSION: (SHORT, [UNKNOWN]), COLORMAP: (SHORT, colormap)}
+    yield tiff([page(1, 8, PALETTE, entries=unknown)]), (WIDTH, HEIGHT)
+
+
+def float_sheet():
+    sheet = Sheet()
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+    sheet.image(sheet.define(Bitmap.from_file(float_ramp())), (0, 0, 128, 96), (0, 0, 128, 96))
+    for index, (data, size) in enumerate(float_files()):
+        x = index * 25 + 1
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, *size), (x, 100, 2 * WIDTH, 2 * HEIGHT))
+        sheet.writer.add(FillRects(0xFF00FF00, [(x + 22, 102, 2, 12)], compressed=True, color_brush=True))
+    return sheet.finished()
 
 
 def page_files():
@@ -509,4 +564,4 @@ def cases():
     yield "emfplus-images-tiff-pages", sheet_of(page_files())
     yield "emfplus-images-tiff-damaged", sheet_of(damaged_files())
     yield "emfplus-images-tiff-layouts", marked_sheet(layout_files())
-    yield "emfplus-images-tiff-colour-spaces", marked_sheet(colour_files(), columns=2, size=(56, 6), step=(64, 8))
+    yield "emfplus-images-tiff-floats", float_sheet()
