@@ -654,6 +654,38 @@ def fallback(sheet):
         sheet.string("\u3042A", (x + 20, 78, 30, 16), 12.7, family=FALLBACK, style=ITALIC)
 
 
+def overflow(sheet):
+    """Lines too long for their box, which GDI+ still aligns, and right-to-left glyphs too large for bitmaps.
+
+    Each row has near, centre and far alignment: lines of one line with and
+    without spaces, from the left and from the right, then boxes that wrap but
+    are narrower than any glyph, so that each line is too long.
+    """
+    rows = (
+        ("AB BA AB BA", Flag.NO_WRAP, 0, 20, 7),
+        ("ABBABABBAB", Flag.NO_WRAP, 0, 20, 7),
+        ("ab ba ab ba".translate(READ), Flag.NO_WRAP, LEFTWARD, 20, 7),
+        ("AB BA", 0, 0, 3, 26),
+        ("ab ba".translate(READ), 0, LEFTWARD, 3, 26),
+    )
+    y = 2
+    for row, (text, wrap, direction, width, height) in enumerate(rows):
+        family = BIDI if direction else FAMILY
+        for column, across in enumerate((NEAR, CENTER, FAR)):
+            sheet.hint(HINTS[(row + column) % 2])
+            rect = (21 - width // 2 + 42 * column, y, width, height)
+            flags = wrap | direction | Flag.NO_CLIP
+            sheet.string(text, rect, 5.5, family=family, alignment=across, flags=flags, trimming=0)
+        y += height + 4
+    # Paths: a box too narrow for the line, and one that it fits, each way.
+    cells = ((NEAR, LEFTWARD, 600), (FAR, LEFTWARD, 1400), (CENTER, 0, 600), (FAR, 0, 1400))
+    for index, (across, direction, width) in enumerate(cells):
+        sheet.add(Save(0), SetWorldTransform((0.02, 0.0, 0.0, 0.02, 6 + 32 * index, 108.0)))
+        options = {"alignment": across, "flags": direction | Flag.NO_WRAP | Flag.NO_CLIP, "color": HALF_BLUE}
+        sheet.string("ab 12".translate(READ), (0, 0, width, 700), 700.0, family=BIDI, trimming=0, **options)
+        sheet.add(Restore(0))
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -687,6 +719,7 @@ SHEETS = {
     "east-asia": east_asia,
     "upright": upright,
     "fallback": fallback,
+    "overflow": overflow,
 }
 
 
