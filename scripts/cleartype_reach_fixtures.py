@@ -28,6 +28,9 @@ italic and bold italic.
 ``near`` draws, in rows, bars turned by a half, then bars of
 ``test/fonts/reach-near.ttf``, whose ink starts before their origins, turned
 by a half and upright, and, in columns, those turned a quarter left and right.
+``half-styles`` draws, in rows, bars turned by a half in simulated bold,
+italic and bold italic, then bars starting before their origins in bold
+and italic.
 """
 
 import struct
@@ -75,6 +78,14 @@ STYLES = (
 )
 # The reaches of the bars turned by a half.
 HALF = (-8, 0, 1, 4, 8, 32, 64, 65, 72, 128)
+# The half-styles sheet's rows: weight, italic, and the bars' reaches or,
+# from the face whose ink starts before the origin, how far before.
+HALF_STYLES = (
+    (700, 0, (0, 1, 4, 8, 64, 65, 72, 128)),
+    (400, 1, (0, 8, 43, 44, 64, 107, 108, 128)),
+    (700, 1, (0, 8, 43, 44, 64, 107, 108, 128)),
+)
+HALF_NEAR = ((700, 0, (1, 5, 6, 64, 65, 70)), (400, 1, (1, 5, 6, 64, 65, 70)))
 
 
 def font(height, slot=1, *, family=FAMILY, weight=400, italic=0, escapement=0):
@@ -253,12 +264,24 @@ def near():
     return records
 
 
+def half_styles():
+    """Rows of bars turned by a half in simulated styles, each run going left from its origin."""
+    records = [fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(TA_BASELINE)]
+    rows = [(FAMILY, *row, letter) for row in HALF_STYLES] + [(NEAR_FAMILY, *row, near_letter) for row in HALF_NEAR]
+    for row, (family, weight, italic, values, name) in enumerate(rows):
+        records += font(16, row + 1, family=family, weight=weight, italic=italic, escapement=1800)
+        for column, value in enumerate(values):
+            # The ascent lies below the baseline; cells up to 13 pixels across.
+            records += cell(row + column, 13 + 15 * column, 4 + 21 * row, name(value))
+    return records
+
+
 def cases():
     pixels, millimetres = REFERENCE_DEVICE.pixels, REFERENCE_DEVICE.millimetres
     frame = (0, 0, *(round(128 * size * 100 / count) for size, count in zip(millimetres, pixels, strict=True)))
     sheets = ("whole", whole()), ("page", page()), ("world", world())
     sheets += ("shapes", shapes()), ("bold", bold()), ("turned", turned())
-    sheets += ("turned-styles", turned_styles()), ("near", near())
+    sheets += ("turned-styles", turned_styles()), ("near", near()), ("half-styles", half_styles())
     for name, records in sheets:
         yield f"emf-text-cleartype-reach-{name}", Metafile.build(records, frame=frame, device=REFERENCE_DEVICE)
     for name, records in (("fine", fine()), ("ahead", ahead())):
