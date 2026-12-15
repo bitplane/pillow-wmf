@@ -8,6 +8,13 @@ for those cases a metafile DC also records the output, and the fonts and
 strings of its records name that face. Last, GDI is asked to link faces
 (``EudcLoadLinkW``), and runs with characters the base faces lack show which
 links it honours. Links last until the session ends.
+
+With ``--large-links`` it links the faces and then only measures runs with a
+character only a symbol link has, in the base face at ems up to where GDI
+draws glyphs from their outlines rather than caching bitmaps. For each em,
+the current position each run leaves from x = 0 and GetTextExtentExPointW:
+
+    large height=H codes=C moved=R position=X,Y measured=R extent=CX,CY extents=E,...
 """
 
 import argparse
@@ -273,13 +280,51 @@ def load_links(results, output):
         print(f"link {base!r} > {linked}: {attempts}", flush=True)
 
 
+# A base face whose symbol link draws its missing characters, and runs measured in it.
+LARGE_BASE = "Pillow WMF Encoding"
+LARGE_RUNS = ("A", "\uf041", "A\uf041A")
+LARGE_HEIGHTS = (-100, -300, -600, -1000, -2000)
+
+
+def large_links(api):
+    """The advances of runs in a linked symbol face at ems drawn from outlines."""
+    for height in LARGE_HEIGHTS:
+        for text in LARGE_RUNS:
+            with reference_surface(*SIZE) as (_, dc, _):
+                font, previous = select_font(api, dc, {"height": height, "quality": 3, "face": LARGE_BASE})
+                check(api.SetTextAlign(dc, 24 | TA_UPDATECP) != 0xFFFFFFFF, "SetTextAlign")
+                check(api.MoveToEx(dc, 0, SIZE[1] // 2, None), "MoveToEx")
+                characters = (wintypes.WORD * len(text))(*map(ord, text))
+                moved = api.ExtTextOutW(dc, 0, 0, 0, None, characters, len(text), None)
+                point = wintypes.POINT()
+                check(api.GetCurrentPositionEx(dc, ctypes.byref(point)), "GetCurrentPositionEx")
+                partial, extent = (ctypes.c_int * len(text))(), wintypes.SIZE()
+                measured = api.GetTextExtentExPointW(dc, characters, len(text), 0, None, partial, ctypes.byref(extent))
+                api.SelectObject(dc, previous)
+                api.DeleteObject(font)
+            codes = ",".join(f"{ord(character):04X}" for character in text)
+            print(
+                f"large height={height} codes={codes} moved={moved} position={point.x},{point.y}"
+                f" measured={measured} extent={extent.cx},{extent.cy} extents={list(partial)}",
+                flush=True,
+            )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--links", action="store_true", help="Only link faces and draw the linked runs")
+    parser.add_argument("--large-links", action="store_true", help="Only link faces and measure large linked runs")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     results = Results(args.output)
+    if args.large_links:
+        try:
+            load_links(results, args.output)
+            large_links(Gdi(ctypes.WinDLL("gdi32", use_last_error=True)))
+        finally:
+            results.write()
+        return 0
     failed = False
     try:
         for name, data in () if args.links else modules().items():

@@ -157,7 +157,11 @@ PROBES = {
     "emfplus-reference": Probe("probe-windows-emfplus-reference.py", output="emfplus-reference"),
     "embedded-emf": Probe("probe-windows-embedded-emf.py", output="embedded-emf"),
     "raster-reading": Probe("probe-windows-raster-reading.py", ("--output", "raster-reading"), "raster-reading"),
-    **_family("probe-windows-font-edges.py", "font-edges", {"font-edges": (), "font-links": ("--links",)}),
+    **_family(
+        "probe-windows-font-edges.py",
+        "font-edges",
+        {"font-edges": (), "font-links": ("--links",), "font-links-large": ("--large-links",)},
+    ),
     "clip-box": Probe("probe-windows-clip-box.py", output="clip-box"),
     "arabic": Probe("probe-windows-arabic.py", ("--output", "arabic"), "arabic"),
     **_family(
