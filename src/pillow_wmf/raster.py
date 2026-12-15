@@ -2388,7 +2388,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 request = replace(request, escapement=-request.escapement, orientation=-request.orientation)
             if (sx < 0 or sy < 0) and not request.escapement % 3600:
                 turns = 0
-        if isinstance(face, BitmapFontFace) and not face.vector:
+        raster = isinstance(face, BitmapFontFace) and not face.vector
+        if raster:
             if self.mapping.graphics_mode == GM_ADVANCED:
                 turns = quarter_turns(*self._linear_transform())
                 if turns is None:
@@ -2417,6 +2418,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         if isinstance(face, BitmapFontFace) and not face.vector:
             # Raster text is never rotated by escapement or orientation.
             request = replace(request, escapement=0, orientation=0)
+        elif raster and not self._font_realizes(request, face):
+            return TextLayout(), None  # Nor is an outline face that stands in for a raster one.
         if sx * sy < 0 and not vector:
             request = replace(request, escapement=-request.escapement)
         # Mapper flags constrain physical-font selection, not drawing with an
@@ -3233,7 +3236,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         inverse = float32(1 / float32(float(scale)))
 
         def logical(device):
-            return _round_away(float32(float(device) * inverse))
+            value = float32(float(device) * inverse)
+            # A width too large to convert, under a vanishing scale, converts to nothing.
+            return _round_away(value) if math.isfinite(value) else 0
 
         advances = [
             0 if index in blanks else glyph.advance

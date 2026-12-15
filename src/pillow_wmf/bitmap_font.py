@@ -584,7 +584,7 @@ class CodedGlyphs:
         if glyph is None:
             glyph = self._render(self.font.glyph(code), max_pixels)
             self._glyphs.store(code, glyph)
-        if glyph.size[0] * glyph.size[1] > max_pixels:
+        if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         return glyph
 
@@ -775,6 +775,10 @@ def transformed_run(layout, bold, turns, x, y):
     """
     glyphs = []
     for left, top, glyph in layout.glyphs:
+        if glyph.outline is not None and not turns:
+            # A vector glyph too large for a mask of its own keeps its strokes.
+            glyphs.append((left, top, glyph))
+            continue
         width, height = glyph.size
         box = _turned_box(((left, top), (left + width, top + height)), turns, x, y)
         size = (width, height) if turns % 2 == 0 else (height, width)

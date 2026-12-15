@@ -194,8 +194,8 @@ def _world_vector(shape: PenShape, vector: Point) -> tuple[int, int]:
     else:
         (m11, m22), m12, m21 = shape.scale, 0.0, 0.0
     determinant = m11 * m22 - m12 * m21
-    if not determinant:
-        return (0, 0)
+    if not determinant or not math.isfinite(determinant):
+        return (0, 0)  # GDI cannot invert the transform.
     return (
         _round_half_away((vx * m22 - vy * m21) / determinant),
         _round_half_away((vy * m11 - vx * m12) / determinant),

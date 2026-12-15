@@ -285,7 +285,82 @@ def reflected_cases():
     ]
 
 
+# A shear whose second row reaches float32's range, as #294 found it.
+SHEAR = (-1.0, 0.0, 1.7e38, -1.00003, 12.0, 12.0)
+# Off-diagonal and diagonal products that cancel in float32's range but not beyond it.
+NEAR = (1.0, 1.0, 1.0, 1.0000001, 4.0, 4.0)
+
+
+def face_text(string, x, y, height, face, *, mode=2, escapement=0, orientation=0, charset=0, options=0):
+    """A run in a named face, opaque on a yellow ground."""
+    data = string.encode("utf-16-le")
+    data += bytes(-len(data) % 4)
+    font = (1, height, 0, escapement, orientation, 400, 0, 0, 0, charset, 0, 0, 3, 0)
+    name = face.encode("utf-16-le").ljust(64, b"\0")
+    record = words(*BOUNDS) + struct.pack("<Iff", mode, 1.0, 1.0)
+    record += words(x, y, len(string), 0x4C, options | 2, 3, 3, 13, 13, 0) + data
+    return [
+        raw(R.EXTCREATEFONTINDIRECTW, struct.pack("<I5i8B", *font) + name + bytes(228)),
+        fixed.SelectObject(1),
+        fixed.SetTextAlign(TA_BASELINE),
+        fixed.SetBkMode(2),
+        fixed.SetBkColor(0x00FFFF),
+        raw(R.EXTTEXTOUTW, record),
+    ]
+
+
+def range_cases():
+    """Transforms at the ends of float32's range, each followed by the drawing it reaches.
+
+    Where the transform is refused the drawing keeps the identity transform.
+    """
+    square = [*BRUSH, fixed.Rectangle(3, 3, 12, 11)]
+    doubled = fixed.ModifyWorldTransform(2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 3)
+    for transform in (
+        IDENTITY,
+        (1e-21, 1e-21, -1e-21, 1e-21, 8, 8),
+        (1e-23, 1e-23, -1e-23, 1e-23, 8, 8),
+        (2e19, 2e19, 2e19, 2e19, 0, 0),
+        (2e19, 2e19, -2e19, 2e19, 0, 0),
+        (3e38, 0, 0, 3e38, 0, 0),
+        SHEAR,
+        NEAR,
+    ):
+        yield under(transform, square)
+    # A product that leaves float32's range.
+    yield under((1, 0, 3e38, 1, 0, 0), [doubled, *square])
+    wide = [pen(0x10000, 3), fixed.SelectObject(1), points(R.POLYLINE, (2, 2), (12, 3), (3, 12))]
+    dashed = [pen(0x10001, 2), fixed.SelectObject(1), points(R.POLYLINE, (2, 2), (12, 3), (3, 12))]
+    for records in (wide, dashed):
+        yield under((1, 0, 3e38, 1, 0, 0), [doubled, *records])
+        yield under(NEAR, records)
+    yield under(SHEAR, wide)
+    test, raster, bidi = "Pillow WMF Test", "Pillow WMF Raster", "Pillow WMF Bidi Raster"
+    for transform in (SHEAR, (1, 1e30, 0, 1, 0, 0), (3e38, 0, 0, 3e38, 0, 0)):
+        yield under(transform, face_text("A", 4, 12, -12, test))
+    # Glyphs and cells collapse onto their origin, at the cell's middle.
+    tiny = (1e-38, 0, 0, 1e-38, 8, 8)
+    yield under(tiny, face_text("AB", 2, 12, 11, raster))
+    yield under(tiny, face_text("A(\u05d0", 2, 12, 14, bidi, charset=177, options=0x80))
+    # Vector glyphs too large for masks of their own, on reflected pages.
+    for window, viewport in (((1, -1), (32767, 1)), ((-1, 1), (1, 32767)), ((1, -1), (4000, 4000))):
+        page = [fixed.SetMapMode(8), fixed.SetWindowExtEx(*window), fixed.SetViewportExtEx(*viewport)]
+        yield [*page, *face_text("A", 0, 0, 12, "Pillow WMF Several", mode=1), fixed.SetMapMode(1)]
+    # Glyphs whose matrix is singular in the font driver's 16.16.
+    yield under(NEAR, face_text("A", 0, 0, -12, test))
+    yield under(NEAR, face_text("A", 0, 0, -12, test, escapement=300))
+
+
+def dash_cases():
+    """Styled lines whose lengths in world units leave float32's range."""
+    for style in (0x10001, 0x10003):
+        for transform in (SHEAR, (1, 1e30, 0, 1, 0, 0), (1, 0, 1e30, 1, 0, 0)):
+            yield under(transform, [pen(style, 2), fixed.SelectObject(1), points(R.POLYLINE, (2, 2), (12, 3), (3, 12))])
+
+
 def cases():
+    yield "emf-extreme-transform-range", sheet(16, range_cases())
+    yield "emf-extreme-transform-dashes", sheet(16, dash_cases())
     yield "emf-extreme-transforms", sheet(16, transform_cases())
     yield "emf-extreme-values", sheet(16, value_cases())
     yield "emf-extreme-fonts", sheet(16, font_cases())
