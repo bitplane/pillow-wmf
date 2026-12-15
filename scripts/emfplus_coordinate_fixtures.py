@@ -6,6 +6,7 @@ shift by a small part of a pixel carries over an edge. Most sheets also exist
 with anti-aliasing, which shows such a shift everywhere.
 """
 
+import struct
 from math import cos, inf, nan, sin
 
 from emfplus_antialias_fixtures import EIGHT_ROWS, FOUR_ROWS, smooth
@@ -25,24 +26,34 @@ from emfplus_shape_fixtures import (
     Sheet,
     star,
 )
+from test_font import FAMILY
 
-from pillow_wmf.emfplus import Points
-from pillow_wmf.emfplus.brushes import SolidBrush
+from pillow_wmf.emfplus import Points, Writer
+from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
 from pillow_wmf.emfplus.constants import (
+    CombineMode,
     DashCap,
+    DriverStringOption,
+    HatchStyle,
+    InterpolationMode,
     LineCap,
     LineJoin,
     LineStyle,
     PenAlignment,
     PixelOffsetMode,
+    TextRenderingHint,
     UnitType,
+    WrapMode,
 )
 from pillow_wmf.emfplus.drawing import (
     DrawArc,
     DrawBeziers,
     DrawClosedCurve,
     DrawCurve,
+    DrawDriverString,
     DrawEllipse,
+    DrawImage,
+    DrawImagePoints,
     DrawLines,
     DrawPie,
     DrawRects,
@@ -57,17 +68,26 @@ from pillow_wmf.emfplus.fixed import (
     BeginContainerNoParams,
     EndContainer,
     MultiplyWorldTransform,
+    ResetClip,
     ResetWorldTransform,
     Restore,
     RotateWorldTransform,
     Save,
     ScaleWorldTransform,
+    SetClipRect,
+    SetInterpolationMode,
     SetPageTransform,
     SetPixelOffsetMode,
+    SetRenderingOrigin,
+    SetTextRenderingHint,
     SetWorldTransform,
     StrokeFillPath,
     TranslateWorldTransform,
 )
+from pillow_wmf.emfplus.images import Bitmap
+from pillow_wmf.emfplus.objects import Font
+from pillow_wmf.emfplus.pens import Pen
+from pillow_wmf.mapping import ReferenceDevice
 
 UNITS = UnitType.DISPLAY, UnitType.PIXEL, UnitType.POINT, UnitType.INCH, UnitType.DOCUMENT, UnitType.MILLIMETER
 HALF = SetPixelOffsetMode(mode=PixelOffsetMode.HALF)
@@ -549,3 +569,156 @@ def cases():
         draw(sheet, **device)
         options = {"extent": 96, "origin": (8, -4)} if name == "placement" else {}
         yield f"emfplus-coordinates-{title}", picture(sheet, **options)
+    yield "emfplus-coordinates-dpi", printer_dpi()
+
+
+# A file recorded for a printer of 300 dots to the inch, as GDI+ writes one.
+PRINTER = ReferenceDevice((3000, 3000), (254, 254))
+PRINTER_UNITS_PER_PIXEL = 2540 / 300  # Hundredths of a millimetre.
+
+
+def printer_dpi():
+    """What depends on the resolution of the file: 300 to the inch, drawn at a third of the size.
+
+    Without a page transform a unit is a hundredth of an inch on a printer, so
+    world coordinates are about one pixel of the picture each, in cells of 32.
+    Each cell restores the state. The text is only in the last cell.
+    """
+    # The image fixtures import this module.
+    from emfplus_image_fixtures import NO_OBJECT, argb, png
+
+    writer = Writer(dpi=(300, 300), display=False)
+    slots = iter(range(64))
+
+    def define(value):
+        return writer.define(next(slots), value)
+
+    def cell(column, row, *records):
+        x, y = 32 * column, 32 * row
+        writer.add(Save(CELL), TranslateWorldTransform(float(x), float(y)), *records, Restore(CELL))
+
+    texture = argb(5, 4)
+    inches = Bitmap.from_file(png(2, 8, before=[(b"pHYs", struct.pack(">IIB", 2835, 2835, 1))]))
+    # Brushes, whose patterns and images have sizes in device pixels or in their own units.
+    cell(0, 0, FillRects(define(HatchBrush(HatchStyle.DIAGONAL_CROSS, BLACK, 0xFFFFE0A0)), ((2, 2, 28, 28),)))
+    cell(
+        1,
+        0,
+        SetRenderingOrigin(5, 3),
+        FillRects(define(HatchBrush(HatchStyle.SMALL_CHECKER_BOARD, BLUE, 0xFFC0FFC0)), ((2, 2, 28, 13),)),
+        FillEllipse(define(HatchBrush(HatchStyle.HORIZONTAL, RED, 0)), (3.4, 16.2, 25.1, 13.3)),
+    )
+    cell(2, 0, FillRects(define(TextureBrush(WrapMode.TILE, texture)), ((2, 2, 28, 28),)))
+    cell(3, 0, FillRects(define(TextureBrush(WrapMode.TILE_FLIP_XY, inches)), ((2, 2, 28, 28),)))
+    # Gradients and images.
+    linear = LinearGradientBrush.create((3.0, 3.0, 26.0, 9.0), 0xFF804020, 0xFF2090C0, wrap_mode=WrapMode.TILE_FLIP_X)
+    shaded = PathGradientBrush(
+        WrapMode.CLAMP, 0xFFFFFFFF, (16.0, 16.0), (RED, GREEN, BLUE), Points.floats([(16, 2), (30, 29), (2, 26)])
+    )
+    cell(1, 1, FillEllipse(define(linear), (2.3, 3.1, 27.4, 25.2)))
+    cell(0, 1, FillPolygon(define(shaded), Points.floats([(16, 2), (30, 29), (2, 26)])))
+    image, file = define(argb(9, 6)), define(inches)
+    cell(
+        2,
+        1,
+        SetInterpolationMode(mode=InterpolationMode.NEAREST_NEIGHBOR),
+        DrawImage(NO_OBJECT, UnitType.PIXEL, (0.0, 0.0, 9.0, 6.0), (2.0, 2.0, 9.0, 6.0), image=image),
+        SetInterpolationMode(mode=InterpolationMode.BILINEAR),
+        DrawImage(NO_OBJECT, UnitType.PIXEL, (0.0, 0.0, 9.0, 6.0), (12.3, 2.6, 17.1, 12.4), image=image),
+        DrawImagePoints(
+            NO_OBJECT, UnitType.PIXEL, (1.0, 1.0, 7.0, 4.0), Points.floats([(3, 18), (28, 21), (5, 30)]), image=image
+        ),
+    )
+    cell(
+        3,
+        1,
+        SetInterpolationMode(mode=InterpolationMode.NEAREST_NEIGHBOR),
+        DrawImage(NO_OBJECT, UnitType.INCH, (0.02, 0.02, 0.1, 0.08), (2.0, 2.0, 27.0, 12.0), image=file),
+        DrawImage(NO_OBJECT, UnitType.POINT, (1.0, 1.0, 7.0, 5.0), (2.0, 16.0, 27.0, 13.0), image=file),
+    )
+    # Pens in each unit, and dashes, which scale with the width.
+    pens = [
+        define(Pen(0.0, SolidBrush(BLACK))),
+        define(Pen(2.4, SolidBrush(HALF_BLUE))),
+        define(Pen(1.0, SolidBrush(BLACK), UnitType.PIXEL)),
+        define(Pen(1.0, SolidBrush(RED), UnitType.POINT)),
+        define(Pen(0.3, SolidBrush(GREEN), UnitType.MILLIMETER)),
+        define(Pen(2.0, SolidBrush(HALF_RED), UnitType.DISPLAY)),
+    ]
+    cell(
+        0,
+        2,
+        DrawRects(((2.5, 2.5, 12.0, 9.0),), pen=pens[0]),
+        DrawEllipse((16.2, 2.8, 12.6, 9.4), pen=pens[1]),
+        DrawLines(Points.floats([(3, 15), (28, 17)]), pen=pens[2]),
+        DrawLines(Points.floats([(3, 20), (28, 22)]), pen=pens[3]),
+        DrawLines(Points.floats([(3, 25), (28, 27)]), pen=pens[4]),
+        DrawLines(Points.floats([(3, 30), (28, 30)]), pen=pens[5]),
+    )
+    dashed = define(Pen(2.2, SolidBrush(BLUE), line_style=LineStyle.DASH_DOT, dash_cap=DashCap.ROUND))
+    custom = define(Pen(1.0, SolidBrush(RED), UnitType.POINT, line_style=LineStyle.CUSTOM, dash_pattern=(3.0, 1.5)))
+    cell(
+        1,
+        2,
+        DrawLines(Points.floats([(3, 4), (29, 6), (27, 14)]), pen=dashed),
+        DrawEllipse((3.3, 16.4, 24.6, 12.7), pen=custom),
+    )
+    # Page transforms: pixels of the file's device, points and the display unit with a scale. The world
+    # transform is in page units, so each part moves to the cell again: 64 hundredths of an inch.
+    thin = define(Pen(1.0, SolidBrush(BLACK), UnitType.PIXEL))
+    writer.add(
+        Save(CELL),
+        SetPageTransform(1.0, unit=UnitType.PIXEL),
+        TranslateWorldTransform(192.0, 192.0),
+        FillRects(HALF_RED, ((7.0, 7.0, 40.0, 30.0),), color_brush=True),
+        DrawRects(((50.0, 8.0, 36.0, 30.0),), pen=thin),
+        ResetWorldTransform(),
+        SetPageTransform(1.0, unit=UnitType.POINT),
+        TranslateWorldTransform(46.08, 46.08),
+        FillEllipse(HALF_BLUE, (2.2, 30.4, 19.3, 9.1), color_brush=True),
+        ResetWorldTransform(),
+        SetPageTransform(0.5, unit=UnitType.DISPLAY),
+        TranslateWorldTransform(128.0, 128.0),
+        DrawLines(Points.floats([(6, 46), (60, 58)]), pen=pens[1]),
+        Restore(CELL),
+    )
+    cell(
+        3,
+        2,
+        smooth(4),
+        FillPolygon(HALF_RED, Points.floats(star(16, 15, 13)), color_brush=True),
+        DrawEllipse((5.6, 4.3, 20.9, 22.1), pen=pens[0]),
+    )
+    # Clips, which GDI+ rounds in device pixels of the picture.
+    cell(
+        0,
+        3,
+        SetClipRect((4.3, 3.6, 18.1, 14.4), combine=CombineMode.REPLACE),
+        FillEllipse(BLUE, (2.0, 2.0, 28.0, 28.0), color_brush=True),
+        ResetClip(),
+    )
+    cell(
+        1,
+        3,
+        smooth(4),
+        SetClipRect((4.3, 3.6, 18.1, 14.4), combine=CombineMode.REPLACE),
+        SetClipRect((12.2, 10.7, 15.5, 17.6), combine=CombineMode.UNION),
+        FillRects(define(HatchBrush(HatchStyle.LARGE_GRID, RED, 0x40000000)), ((2, 2, 28, 28),)),
+        ResetClip(),
+    )
+    # Records with whole coordinates.
+    cell(
+        2,
+        3,
+        FillRects(HALF_BLUE, ((3, 3, 11, 9), (9, 6, 17, 12)), compressed=True, color_brush=True),
+        DrawEllipse((4, 17, 23, 11), compressed=True, pen=pens[1]),
+    )
+    # Text at given positions, in world units and in points, which depend on the resolution.
+    writer.add(SetTextRenderingHint(hint=TextRenderingHint.SINGLE_BIT_PER_PIXEL_GRID_FIT))
+    fonts = define(Font(9.0, UnitType.WORLD, 0, FAMILY)), define(Font(7.0, UnitType.POINT, 0, FAMILY))
+    glyphs = tuple(memoryview("ABBA".encode("utf-16-le")).cast("H"))
+    options = DriverStringOption.CMAP_LOOKUP | DriverStringOption.REALIZED_ADVANCE
+    for line, font in enumerate(fonts):
+        positions = Points.floats([(3 + 6.5 * index, 12 + 13 * line) for index in range(4)])
+        cell(3, 3, DrawDriverString(BLACK, options, glyphs, positions, None, font=font, color_brush=True))
+    return picture(writer, extent=384, device=PRINTER, units=PRINTER_UNITS_PER_PIXEL)

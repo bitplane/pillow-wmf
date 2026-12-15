@@ -39,6 +39,7 @@ from pillow_wmf.emfplus.objects import ImageAttributes
 from pillow_wmf.emfplus.validation import file_header
 
 NO_OBJECT = 0xFFFFFFFF
+WIDER, NARROWER = 1 + 2**-22, 1 + 2**-23  # Transforms that the frame takes to exactly 1 and -1.
 MODES = tuple(Mode)
 WRAPS = tuple(WrapMode)
 
@@ -216,6 +217,51 @@ def turns():
                 SetWorldTransform((across * mirror, down * mirror, -down, across, float(int(x)), float(int(y))))
             )
             sheet.image(image, (0, 0, 11, 7), (0, 0, 11, 7))
+    sheet.writer.add(ResetWorldTransform())
+    return sheet.finished()
+
+
+def quarter_turns():
+    """The eight turns and flips of an image with exactly no scale from source to device pixels.
+
+    The frame takes an extent of 128 to slightly less than 128 pixels in single
+    precision, as ``turns`` shows, and GDI+ rounds towards minus infinity. A
+    world transform a little larger, by ``WIDER`` where it is positive and by
+    ``NARROWER`` where it is negative, makes up for that. GDI+ also divides by
+    the area of the source, which is exact only for a power of two.
+
+    Five rows have whole offsets, one row for each pixel offset mode. Two rows
+    have offsets of fractions of a pixel, and the last draws a source larger
+    than the image, clamped in the first four cells and tiled in the others.
+    """
+    sheet = Sheet()
+    image, small = sheet.define(argb(8, 4)), sheet.define(argb(4, 2))
+    clamp = sheet.define(ImageAttributes(WrapMode.CLAMP, 0xA0503010))
+    tile = sheet.define(ImageAttributes(WrapMode.TILE))
+    whole = [(offset, (0.0, 0.0), (Mode.BILINEAR, Mode.HIGH_QUALITY_BICUBIC)) for offset in PixelOffsetMode]
+    rows = [
+        *whole,
+        (PixelOffsetMode.DEFAULT, (0.25, 0.5), (Mode.NEAREST_NEIGHBOR, Mode.HIGH_QUALITY_BILINEAR)),
+        (PixelOffsetMode.HALF, (0.75, 0.375), (Mode.BICUBIC, Mode.BILINEAR)),
+        (PixelOffsetMode.DEFAULT, (0.0, 0.0), (Mode.BILINEAR, Mode.NEAREST_NEIGHBOR)),
+    ]
+    for row, (offset, (fx, fy), modes) in enumerate(rows):
+        for column in range(8):
+            angle, mirror = 90 * (column % 4), -1 if column > 3 else 1
+            across, down = round(cos(radians(angle))), round(sin(radians(angle)))
+            turn = (across * mirror, down * mirror, -down, across)
+            matrix = tuple(value * (WIDER if value > 0 else NARROWER) for value in turn)
+            drawn, source, attributes = image, (0, 0, 8, 4), NO_OBJECT
+            if row == len(rows) - 1:
+                drawn, source, attributes = small, (-2, -1, 8, 4), clamp if column < 4 else tile
+            # The top left of the drawing goes to that of the cell.
+            x0, y0, width, height = source
+            corners = [(x0 + u, y0 + v) for u in (0, width) for v in (0, height)]
+            dx = column * 16 + 4 - min(turn[0] * u + turn[2] * v for u, v in corners) + fx
+            dy = row * 16 + 4 - min(turn[1] * u + turn[3] * v for u, v in corners) + fy
+            sheet.mode(modes[column % 2], offset)
+            sheet.writer.add(SetWorldTransform((*matrix, float(dx), float(dy))))
+            sheet.image(drawn, source, source, attributes=attributes)
     sheet.writer.add(ResetWorldTransform())
     return sheet.finished()
 
@@ -1026,6 +1072,7 @@ def cases():
     yield "emfplus-images-filters-half", filters(PixelOffsetMode.HALF)
     yield "emfplus-images-wraps", wraps()
     yield "emfplus-images-turns", turns()
+    yield "emfplus-images-quarter-turns", quarter_turns()
     yield "emfplus-images-sources", sources()
     yield "emfplus-images-edges", edges()
     yield "emfplus-images-reductions", reductions()
