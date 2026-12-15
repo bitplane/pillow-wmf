@@ -382,6 +382,7 @@ def drawings():
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_effect_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_brush_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_string_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_broken_font_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_turned_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_degenerate_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("half_pixel_fixtures.py")))["cases"]()

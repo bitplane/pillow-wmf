@@ -39,13 +39,14 @@ def save(image, png: Path) -> None:
     print(f"rendered: {png}", flush=True)
 
 
-def render_emf_plus_text(cases, fonts) -> None:
+def render_emf_plus_text(cases, fonts, broken=()) -> None:
     from emfplus_fonts import fonts_for, installed_fonts, linked_fonts, required_families, system_links
     from kerning_font import LINKS
     from windows_wmf_render import private_fonts, render_emf_plus
 
     sources = {fixture: fixture.read_bytes() for fixture, _, _ in cases}
-    needed = fonts_for(sources.values(), fonts)
+    # GDI+ finds the broken faces that a fixture names too, which GDI may not load.
+    needed = fonts_for(sources.values(), [*fonts, *broken])
     links, linked = linked_fonts(fonts, needed, LINKS)
     with system_links(links), installed_fonts([*needed, *linked]) as available, private_fonts(fonts):
         for fixture, png, size in cases:
@@ -77,12 +78,13 @@ def main(argv=None) -> int:
 
     fonts = [path for suffix in ("ttf", "otf", "fon") for path in sorted((ROOT / "test/fonts").glob(f"*.{suffix}"))]
     fonts.append(ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf")  # One with instructions.
+    # Fonts with broken tables, which Windows may refuse.
+    broken = sorted((ROOT / "test/fonts/broken").glob("*.ttf"))
     text = [case for case in missing if with_emf_plus_text(case[0])]
     if args.emf_plus_text:
-        render_emf_plus_text(text, fonts)
+        render_emf_plus_text(text, fonts, broken)
         return 0
-    # Fonts with broken tables, which Windows may refuse.
-    with private_fonts(fonts, sorted((ROOT / "test/fonts/broken").glob("*.ttf"))):
+    with private_fonts(fonts, broken):
         for fixture, png, size in missing:
             enhanced = fixture.suffix.lower() == ".emf"
             if (fixture, png, size) in text:
