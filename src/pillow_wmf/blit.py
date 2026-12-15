@@ -27,6 +27,11 @@ class BlitAxis:
             destination_limit, self.destination + self.length, first + source_limit
         )
 
+    def source_range(self, start: int, stop: int) -> range:
+        """The samples of ``start`` to ``stop`` for a unit step, in ascending order."""
+        first, last = (self.source + (at - self.destination) * self.step for at in (start, stop - 1))
+        return range(min(first, last), max(first, last) + 1)
+
     @classmethod
     def unscaled(cls, destination: int, extent: int, source: int, source_extent: int, limit: int, *, anchor_pixel=True):
         if abs(extent) != abs(source_extent):

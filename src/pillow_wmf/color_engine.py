@@ -485,3 +485,17 @@ class MappedView:
         dither = _dither_row(self.row + self.y_step * y)
         d = dither[(self.column + self.x_step * x + self.phase_x) % DITHER_WIDTH]
         return tuple(self.lookup(_colour_index(self.view.pixel(x, y), d)))
+
+    def reduced_rows(self, columns: range, rows: range):
+        read = getattr(self.view, "reduced_rows", lambda *_: None)(columns, rows)
+        if read is None:
+            return None
+        places = [(self.column + self.x_step * x + self.phase_x) % DITHER_WIDTH for x in columns]
+
+        def row(y):
+            charge_bitmap_work(len(columns) * SAMPLED_PIXEL_WORK)
+            dither = _dither_row(self.row + self.y_step * y)
+            pixels = zip(iter_unpack("3B", read(y)), places, strict=True)
+            return b"".join(bytes(self.lookup(_colour_index(rgb, dither[place]))) for rgb, place in pixels)
+
+        return row

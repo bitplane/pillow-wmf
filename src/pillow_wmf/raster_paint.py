@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache, reduce
 from itertools import pairwise
 from operator import and_, itemgetter, or_
+from struct import iter_unpack
 
 from .bitmap import DIBLayout, RGBBitmap
 from .blit import BlitAxis, SampleReducer, clipped_samples
@@ -251,13 +252,38 @@ class RasterPainter:
     def _copy_source(self, bitmap, horizontal, vertical, blend=None):
         left, right = horizontal.visible(bitmap.width, self._width)
         top, bottom = vertical.visible(bitmap.height, self._height)
+        if left >= right or top >= bottom:
+            return
+        visible = tuple(self.state.clip.within((left, top, right, bottom)).rectangles())
+        if not visible:
+            return
+        (left, top), (right, bottom) = (
+            (min(r[i] for r in visible) for i in (0, 1)),
+            (max(r[i] for r in visible) for i in (2, 3)),
+        )
         read = bitmap.pixel
         read_row = getattr(bitmap, "row_pixels", None)
+        columns, rows = (
+            axis.source_range(start, stop) for axis, start, stop in ((horizontal, left, right), (vertical, top, bottom))
+        )
+        reduced = getattr(bitmap, "reduced_rows", lambda *_: None)(columns, rows)
         cost = max(0, right - left) * (1 if type(bitmap) is RGBBitmap else FILTERED_PAINT)
         for y in range(top, bottom):
             charge_painting(cost)
             sy = vertical.source + (y - vertical.destination) * vertical.step
+            if reduced is not None:
+                data = reduced(sy)
+                if horizontal.step < 0:
+                    data = b"".join(data[at : at + 3] for at in range(len(data) - 3, -1, -3))
             for start, end in self.state.clip.spans(y, left, right):
+                if reduced is not None:
+                    part = data[3 * (start - left) : 3 * (end - left)]
+                    if blend is None:
+                        self.surface.put_row(y, start, part)
+                        continue
+                    for x, color in zip(range(start, end), iter_unpack("3B", part), strict=True):
+                        self._pixels[x, y] = blend(color, self._pixels[x, y], x, y)
+                    continue
                 sx = horizontal.source + (start - horizontal.destination) * horizontal.step
                 if blend is None and type(bitmap) is RGBBitmap and horizontal.step == 1:
                     at = 3 * (sy * bitmap.width + sx)

@@ -43,6 +43,8 @@ KASHIDA_WORK = 16
 # Samples of a row up to which a scaled transfer keeps their places, to read
 # whole rows at once.
 MAX_GATHERED_SAMPLES = 1 << 18
+# Pixels of each stage of a HALFTONE filter that are kept for the next rows.
+MAX_HALFTONE_CACHE = 1 << 15
 # A region's outline is traced over the grid its edges form.
 MAX_OUTLINE_CELLS = 1 << 20
 # A clip built from a polygon is kept this many pixels beyond the surface, for
