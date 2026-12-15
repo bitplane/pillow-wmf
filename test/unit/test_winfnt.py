@@ -92,6 +92,14 @@ def test_codes_outside_the_font_draw_the_default_character(raster):
     assert font.glyph(0x10) == font.glyph(0xFF) == font.glyph(0x7F)
 
 
+def test_default_character_outside_the_font_is_refused(raster):
+    # Whether Windows loads such a module, and what it then draws, is not yet known.
+    font = read_fnt(strike(raster, default=0xB0))
+    assert font.glyph(0x41) is not None
+    with pytest.raises(UnsupportedOperation, match="Default character outside the font"):
+        font.glyph(0x10)
+
+
 def test_bare_fnt_is_one_font(raster):
     assert len(read_fonts(strike(raster))) == 1
     assert len(read_fonts(FONT.read_bytes())) == 3

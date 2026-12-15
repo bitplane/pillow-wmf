@@ -431,13 +431,14 @@ def valid_masks(masks):
 
 
 def validate_masks(masks, depth):
+    """Check channel masks that a caller supplies: each nonzero, contiguous and apart from the others."""
     used = 0
     for mask in masks:
         if not 0 < mask < 1 << depth or mask & used:
-            raise FormatError("Invalid or overlapping DIB channel masks")
+            raise ValueError("Invalid or overlapping DIB channel masks")
         field = mask // (mask & -mask)
         if field & (field + 1):
-            raise FormatError("Non-contiguous DIB channel mask")
+            raise ValueError("Non-contiguous DIB channel mask")
         used |= mask
 
 

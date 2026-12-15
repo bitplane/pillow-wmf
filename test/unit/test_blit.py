@@ -3,7 +3,8 @@ from itertools import product
 import pytest
 
 from pillow_wmf import FormatError, RasterContext
-from pillow_wmf.bitmap import RGBBitmap, encode_dib24, read_dib
+from pillow_wmf.bitmap import RGBBitmap, encode_dib, encode_dib24, read_dib
+from pillow_wmf.bitmap16 import encode_bitmap16
 from pillow_wmf.blit import BlitAxis, StretchAxis
 from pillow_wmf.raster import SourceTransfer, TransferAction
 from pillow_wmf.wmf.objects import BitmapData
@@ -198,6 +199,73 @@ def test_truncated_header_fails_natively_without_drawing(operation):
         context.set_dib_to_device(0, 0, 1, 1, 0, 0, 0, 1, 0, source)
     assert len(context.calls) == 1  # Failed native drawing still appears in the trace.
     assert set(context.image.get_flattened_data()) == {(255, 255, 255)}
+
+
+def _damaged(bitmap, damaged, keep):
+    return BitmapData(bitmap.format, bitmap.data[:keep]) if damaged else bitmap
+
+
+def _source(damaged):
+    """A non-white 1x1 DIB, or its header without the last byte."""
+    return _damaged(encode_dib24(RGBBitmap(1, 1, bytes((1, 2, 3)))), damaged, 39)
+
+
+def _mask(damaged):
+    return _damaged(encode_dib(1, 1, (1,), depth=1, colors=((0, 0, 0), (255, 255, 255))), damaged, 39)
+
+
+def _bitmap16(damaged):
+    """A 4-bpp Bitmap16, which does not select into the RGB32 DC, so a pattern ROP paints; or its bits cut short."""
+    return _damaged(encode_bitmap16(4, 1, (1,) * 4, depth=4), damaged, 11)
+
+
+def _pattern(context, rop, draw):
+    context.select_object(context.get_stock_object(4))  # BLACK_BRUSH
+    draw(rop)
+
+
+PATCOPY, SRCCOPY, KEEP_SOURCE = 0xF00021, 0xCC0020, 0xAACC0020
+BITMAP_CALLS = {
+    "bit_blt": lambda dc, d: _pattern(dc, PATCOPY, lambda rop: dc.bit_blt(0, 0, 1, 1, 0, 0, rop, _bitmap16(d))),
+    "stretch_blt": lambda dc, d: _pattern(
+        dc, PATCOPY, lambda rop: dc.stretch_blt(0, 0, 2, 2, 0, 0, 4, 1, rop, _bitmap16(d))
+    ),
+    "dib_bit_blt": lambda dc, d: dc.dib_bit_blt(0, 0, 1, 1, 0, 0, SRCCOPY, _source(d)),
+    "dib_stretch_blt": lambda dc, d: dc.dib_stretch_blt(0, 0, 2, 2, 0, 0, 1, 1, SRCCOPY, _source(d)),
+    "stretch_dib": lambda dc, d: dc.stretch_dib(0, 0, 2, 2, 0, 0, 1, 1, SRCCOPY, 0, _source(d)),
+    "set_dib_to_device": lambda dc, d: dc.set_dib_to_device(0, 0, 1, 1, 0, 0, 0, 1, 0, _source(d)),
+    "transparent_blt": lambda dc, d: dc.transparent_blt(0, 0, 1, 1, 0, 0, 1, 1, 0, _source(d)),
+    "alpha_blend": lambda dc, d: dc.alpha_blend(0, 0, 1, 1, 0, 0, 1, 1, 0xFF0000, _source(d)),
+    "plg_blt": lambda dc, d: dc.plg_blt(((0, 0), (1, 0), (0, 1)), 0, 0, 1, 1, _source(d)),
+    "plg_blt mask": lambda dc, d: dc.plg_blt(((0, 0), (1, 0), (0, 1)), 0, 0, 1, 1, _source(False), _mask(d)),
+    "mask_blt": lambda dc, d: dc.mask_blt(0, 0, 1, 1, 0, 0, KEEP_SOURCE, _source(d), _mask(False)),
+    "mask_blt mask": lambda dc, d: dc.mask_blt(0, 0, 1, 1, 0, 0, KEEP_SOURCE, _source(False), _mask(d)),
+}
+
+
+@pytest.mark.parametrize("operation", BITMAP_CALLS)
+def test_damaged_bitmap_fails_the_call_without_refusing_it(operation):
+    """A bitmap GDI cannot read makes the call fail without effect, where the whole bitmap draws."""
+    for damaged in (False, True):
+        context = RasterContext(2, 2)
+        BITMAP_CALLS[operation](context, damaged)
+        painted = set(context.image.get_flattened_data()) != {(255, 255, 255)}
+        assert painted is not damaged
+
+
+@pytest.mark.parametrize(
+    "create",
+    (
+        lambda dc, d: dc.create_pattern_brush(
+            _damaged(encode_bitmap16(8, 8, (1,) * 64, pattern=True, native_pattern=True), d, 40)
+        ),
+        lambda dc, d: dc.create_dib_pattern_brush(5, 0, _source(d)),
+    ),
+)
+def test_damaged_pattern_brush_is_a_null_object(create):
+    for damaged in (False, True):
+        context = RasterContext(2, 2)
+        assert context.is_null_object(create(context, damaged)) is damaged
 
 
 def test_wmf_device_transfer_rejects_short_packed_image_even_with_complete_band():
