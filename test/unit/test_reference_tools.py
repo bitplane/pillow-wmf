@@ -75,6 +75,11 @@ def test_full_generator_check_validates_round_trips_and_normalization(monkeypatc
     assert check() == 1
 
 
+def test_the_whole_generator_passes_its_check(load_script):
+    """The cases of the external corpus are checked too, which the compatibility suite does not hold."""
+    assert load_script("generate-wmf-fixtures.py")["check_cases"]() > 0
+
+
 def test_a_region_of_no_scans_is_checked_for_its_bytes_alone(monkeypatch, load_script):
     check = load_script("generate-wmf-fixtures.py")["check_cases"]
 
