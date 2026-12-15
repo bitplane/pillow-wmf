@@ -1875,6 +1875,7 @@ FEATURES = (
     ("blend-sources", blend_sources, (128,)),
     ("scan-bands", scan_bands, (128, 51)),
     ("offset-ties", offset_ties, (128,)),
+    ("tip-tie", runpy.run_path(str(Path(__file__).with_name("tip_tie_cases.py")))["plain"], (128,)),
     *(
         (f"color-engine-{name}-{orientation}", color_engine(orientation, transfers), (128,))
         for name, transfers in (

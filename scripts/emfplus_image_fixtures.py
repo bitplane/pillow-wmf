@@ -18,6 +18,7 @@ from emfplus_fixtures import DEVICE, FRAME_UNITS_PER_PIXEL, picture
 from emfplus_lossy_images import FILES as LOSSY_FILES
 from emfplus_shape_fixtures import star
 from PIL import Image
+from tip_tie_cases import tip_metafile
 
 from pillow_wmf.emf import Metafile, fixed
 from pillow_wmf.emfplus import Points, Writer
@@ -1500,6 +1501,22 @@ def wmf_pens_in_files():
     return picture(writer)
 
 
+def tip_tie():
+    """A metafile played into 256 by 253 pixels, with a vertex on a tie of 28.4 (see ``tip_tie_cases``).
+
+    By points from part of it as a real file has it, from all of it, and into a rectangle from part of it.
+    """
+    writer = Writer()
+    image = writer.define(1, MetafileImage(MetafileType.EMF, tip_metafile().to_bytes()))
+    part = (0.0, 0.0, 330.9371643066406, 242.93414306640625)
+    whole = (0.0, 0.0, 330.9371032714844, 242.93411254882812)
+    for left, source in ((-132.0, part), (-92.0, whole)):
+        corners = ((left, -85.0), (left + 256, -85.0), (left, 168.0))
+        writer.add(DrawImagePoints(NO_OBJECT, UnitType.PIXEL, source, Points.floats(corners), image=image))
+    writer.add(DrawImage(NO_OBJECT, UnitType.PIXEL, part, (-52.0, -85.0, 256.0, 253.0), image=image))
+    return picture(writer)
+
+
 def cases():
     yield "emfplus-images-formats", formats()
     yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
@@ -1524,3 +1541,4 @@ def cases():
     yield "emfplus-images-wmf-pens-in-world", wmf_pens_in_world()
     yield "emfplus-images-wmf-pens-in-state", wmf_pens_in_state()
     yield "emfplus-images-wmf-pens-in-files", wmf_pens_in_files()
+    yield "emfplus-images-tip-tie", tip_tie()

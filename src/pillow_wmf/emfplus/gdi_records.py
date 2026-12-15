@@ -182,8 +182,8 @@ def read_packed_dib(record) -> Dib | None:
 class GdiRecords(Playback):
     """Plays the records that GDI+ leaves to GDI, fitting the frame onto ``rect`` under ``parent``.
 
-    For a file drawn whole these are the frame itself and ``placement.frame_world``;
-    for a metafile within one, GDI+'s rectangle less its last row and column.
+    For a metafile drawn upright these are the frame itself and ``placement.frame_world``;
+    for one turned or on a bitmap, GDI+'s rectangle less its last row and column.
 
     ``interpolation`` is the mode of the target when playback starts. GDI+
     scales bitmaps in it.
