@@ -298,18 +298,14 @@ def test_work_is_limited():
         picture(draw(), max_bitmap_pixels=3)
 
 
-def test_strict_playback_raises():
+def test_strict_playback_raises(monkeypatch):
+    def refuse(*_):
+        raise UnsupportedOperation("an image file whose pixels are not known")
+
+    monkeypatch.setattr(image_records, "load_image", refuse)
     writer = Writer()
-    writer.define(
-        0,
-        Bitmap.from_file(
-            bytes.fromhex(
-                "424d460000000000000042000000280000000100000001000000010010000300000004"
-                "0000000000000000000000000000000000000000f80000000000001f00000000000000"
-            )
-        ),
-    )
+    writer.define(0, Bitmap.from_file(b"BM" + bytes(66)))
     writer.add(draw())
     metafile = writer.metafile(bounds=(0, 0, 15, 15), frame=(0, 0, 375, 375), device=DEVICE)
-    with pytest.raises(UnsupportedOperation, match="bit field"):
+    with pytest.raises(UnsupportedOperation, match="not known"):
         play(metafile, Graphics(16, 16), strict=True)

@@ -59,10 +59,11 @@ BMP_16BPP_MASKS = {
 }
 BMP_LONG_HEADERS = 56, 108, 124
 BMP_CORE = 12  # BITMAPCOREHEADER.
-BMP_MASK_HEADERS, BMP_ALPHA_HEADERS, BMP_RUN_HEADERS = (40, 56, 108, 124), (108, 124), (40, 108)
-# What Windows opens; not the OS/2 header of 64 bytes, 2 and 64 bits, JPEG, PNG and masks with alpha, for instance.
-# A BITMAPCOREHEADER is rewritten as one of 40 bytes before.
-BMP_HEADERS, BMP_BITS, BMP_COMPRESSIONS = (40, 52, 56, 108, 124), (1, 4, 8, 16, 24, 32), range(4)
+BMP_ALPHA_HEADERS = 108, 124
+# What Windows opens; not the headers of 52 bytes and of OS/2's 64, 2 and 64 bits, JPEG, PNG and masks with alpha,
+# for instance. A BITMAPCOREHEADER is rewritten as one of 40 bytes before.
+BMP_HEADERS, BMP_BITS, BMP_COMPRESSIONS = (40, 56, 108, 124), (1, 4, 8, 16, 24, 32), range(4)
+BMP_MASKS_END = 70  # Of the masks after a header of 40 bytes, and the first pixels.
 MASKED_PIXEL_WORK = 64
 BMP_32BPP_MASKS = (0xFF0000, 0xFF00, 0xFF)
 JPEG_END = b"\xff\xd9"
@@ -190,8 +191,9 @@ def _load_png(data: bytes, limit: int) -> StoredPixels:
     header = png_chunk(data, b"IHDR")
     resolution, transparent = png_chunk(data, b"pHYs"), png_chunk(data, b"tRNS")
     colors_16 = header is not None and header[8:10] == bytes((16, PNG_RGB))
-    if colors_16 and transparent is not None:
-        data = without_chunk(data, b"tRNS")  # Its 16-bit colour is compared here, with all its bits.
+    if header is not None and header[8:9] == b"\x10" and transparent is not None:
+        # Its 16-bit colour is compared here, with all its bits; with alpha, or of another size, it is ignored.
+        data = without_chunk(data, b"tRNS")
     image = _open(data, "PNG", limit)
     if header is None or len(header) < 13:
         raise UnreadableImage("PNG image without a header")
@@ -209,8 +211,6 @@ def _load_png(data: bytes, limit: int) -> StoredPixels:
             # Windows ignores a transparent colour of another size than three 16-bit samples.
             keyed = _keyed(image, complete, transparent) if transparent and len(transparent) == 6 else image
             return _rgba(keyed, dpi, stored_premultiplied=True)
-        if transparent is not None:
-            raise UnsupportedOperation("a PNG image of 16 bits per sample with a transparent colour")
     # GDI+ keeps the pixels premultiplied, which effects take apart again.
     return _rgba(image, dpi, stored_premultiplied=True)
 
@@ -437,25 +437,21 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
         raise UnreadableImage(f"Windows does not open BMP images of {bits} bits with runs of other indexes")
     pixel_format = {16: PixelFormat.RGB555_16BPP, 24: PixelFormat.RGB_24BPP, 32: PixelFormat.RGB_32BPP}.get(bits)
     masks = None
-    if compression == BMP_MASKS and bits in (8, 24):
+    if compression == BMP_MASKS and bits not in (16, 32):
         compression = 0  # Windows ignores the masks; with indexes, their place is the palette's.
-    elif compression == BMP_MASKS and bits in (16, 32) and size in BMP_MASK_HEADERS and len(data) >= 70:
+    elif compression == BMP_MASKS:
+        if len(data) < BMP_MASKS_END:
+            raise UnreadableImage("Windows does not open a truncated BMP image")
         masks = (
             *struct.unpack_from("<III", data, 54),
             struct.unpack_from("<I", data, 66)[0] if size in BMP_ALPHA_HEADERS else 0,
         )
-        if not any(masks[:3]):
-            raise UnreadableImage("Windows does not open BMP images whose bit fields are empty")
         if 0 in masks[:3]:
-            raise UnsupportedOperation("BMP images with a bit field of a colour that is empty")
+            raise UnreadableImage("Windows does not open BMP images with a bit field of a colour that is empty")
         usual = BMP_16BPP_MASKS if bits == 16 else {BMP_32BPP_MASKS: PixelFormat.RGB_32BPP}
         if not masks[3] and masks[:3] in usual:
             pixel_format, masks = usual[masks[:3]], None  # Read as before, without bit fields.
             compression = 0
-    known = compression == 0 and bits in (1, 4, 8, 16, 24, 32) or BMP_RUNS.get(compression) == bits or masks is not None
-    sizes = BMP_MASK_HEADERS if compression == BMP_MASKS else BMP_RUN_HEADERS if compression in BMP_RUNS else None
-    if size < 40 or sizes and size not in sizes or not known:
-        raise UnsupportedOperation(f"BMP images with {bits} bits, compression {compression} and header size {size}")
     if width < 1 or not height:
         raise UnreadableImage(f"A BMP image of {width}x{abs(height)} pixels")
     check_size(width, abs(height), limit)

@@ -50,17 +50,8 @@ YELLOW = (255, 224, 0)
 FONT = File(__file__).resolve().parents[2] / "fonts/layout.ttf"
 NULL_PEN = gdi.SelectObject(0x80000008)
 COMMENT = emf.RecordType.COMMENT
-# A texture in no format that GDI+ would read is not known to be unreadable.
-# A file whose pixels are not known: GDI+ mode refuses it.
-TEXTURE = TextureBrush(
-    0,
-    Bitmap.from_file(
-        bytes.fromhex(
-            "424d460000000000000042000000280000000100000001000000010010000300000004"
-            "0000000000000000000000000000000000000000f80000000000001f00000000000000"
-        )
-    ),
-)
+# A BMP file, which the fixture ``refusing`` makes GDI+ mode refuse.
+TEXTURE = TextureBrush(0, Bitmap.from_file(b"BM" + bytes(66)))
 
 
 def fill(*rects, color=RED):
@@ -274,6 +265,7 @@ def test_state_that_changes_nothing_is_accepted():
     assert not omissions and box(image, RED) == (0, 0, 4, 4)
 
 
+@pytest.mark.usefixtures("refusing")
 def test_drawing_that_is_omitted_leaves_the_rest():
     writer = Writer()
     writer.define(1, TEXTURE)
@@ -316,6 +308,7 @@ def test_smoothing_is_part_of_the_saved_state():
     assert image.getpixel((2, 3)) == (128, 127, 0) and image.getpixel((10, 3)) == RED
 
 
+@pytest.mark.usefixtures("refusing")
 def test_drawing_that_is_not_supported_is_always_reported():
     writer = Writer()
     writer.define(1, TEXTURE)
@@ -327,20 +320,21 @@ def test_drawing_that_is_not_supported_is_always_reported():
     assert [tuple(item.reason.removeprefix("EMF+ ").split(": ")) for item in omissions] == [
         (
             "FILLELLIPSE",
-            "Texture brushes with BMP images with a bit field of a colour that is empty are not yet supported",
+            "Texture brushes with images whose pixels are not known are not yet supported",
         ),
         (
             "DRAWLINES",
-            "Texture brushes with BMP images with a bit field of a colour that is empty are not yet supported",
+            "Texture brushes with images whose pixels are not known are not yet supported",
         ),
         (
             "STROKEFILLPATH",
-            "Texture brushes with BMP images with a bit field of a colour that is empty are not yet supported",
+            "Texture brushes with images whose pixels are not known are not yet supported",
         ),
     ]
     assert set(image.get_flattened_data()) == {WHITE}
 
 
+@pytest.mark.usefixtures("refusing")
 def test_a_record_is_drawn_whole_or_not_at_all():
     """The fill alone would be possible here, but not the stroke."""
     writer = Writer()
@@ -539,6 +533,7 @@ def test_render_and_pillow_select_and_report_the_mode():
         render(data, (16, 16), playback="gdiplus")
 
 
+@pytest.mark.usefixtures("refusing")
 def test_render_refuses_a_partial_picture():
     writer = Writer(dual=True)
     writer.define(1, TEXTURE)
@@ -553,6 +548,7 @@ def test_by_default_files_without_an_emf_plus_header_play_as_gdi_draws_them():
         assert render(data, (16, 16), fonts=FontCollection()).info["wmf_playback"] == "gdi"
 
 
+@pytest.mark.usefixtures("refusing")
 def test_a_dual_file_with_something_missing_draws_its_fallback():
     for dual, fonts in ((True, FontCollection()), (False, FontCollection())):
         writer = Writer(dual=dual)
@@ -578,6 +574,7 @@ def test_a_dual_file_with_something_missing_draws_its_fallback():
             render(data, (16, 16), fonts=fonts, playback="gdi+")
 
 
+@pytest.mark.usefixtures("refusing")
 def test_gdi_notes_a_fallback_without_gdi_records():
     """GDI draws nothing of a dual file that has only EMF+, which is not refused."""
     fonts = FontCollection()

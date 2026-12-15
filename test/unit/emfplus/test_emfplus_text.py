@@ -521,15 +521,11 @@ def test_large_glyphs_of_one_record_are_one_path(fonts):
 # What is not drawn
 
 
+@pytest.mark.usefixtures("refusing")
 def test_omissions(fonts):
     writer = sheet(hint=TextRenderingHint.ANTIALIAS)
     font = writer.define(0, Font(20.0, 0, 0, FAMILY))
-    unknown = Bitmap.from_file(
-        bytes.fromhex(
-            "424d460000000000000042000000280000000100000001000000010010000300000004"
-            "0000000000000000000000000000000000000000f80000000000001f00000000000000"
-        )
-    )
+    unknown = Bitmap.from_file(b"BM" + bytes(66))
     texture = writer.define(1, TextureBrush(0, unknown))
     missing = writer.define(2, Font(20.0, 0, 0, "Pillow WMF Missing"))
     plain = string("A", (10, 30), font)
@@ -542,8 +538,8 @@ def test_omissions(fonts):
     assert ink(image) is None
     assert reasons == [
         "EMF+ DRAWSTRING: Font face unavailable: 'pillow wmf missing', weight=400, italic=False",
-        "EMF+ DRAWDRIVERSTRING: Texture brushes with BMP images with a bit field of a colour that is empty",
-        "EMF+ DRAWSTRING: Texture brushes with BMP images with a bit field of a colour that is empty",
+        "EMF+ DRAWDRIVERSTRING: Texture brushes with images whose pixels are not known",
+        "EMF+ DRAWSTRING: Texture brushes with images whose pixels are not known",
     ]
 
 

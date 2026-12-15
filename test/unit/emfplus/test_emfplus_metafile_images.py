@@ -346,14 +346,10 @@ def test_the_region_of_a_record_turns_with_the_metafile():
     assert right - left >= 14 and 6 <= bottom - top <= 9 and top <= 10
 
 
+@pytest.mark.usefixtures("refusing")
 def test_a_metafile_is_drawn_whole_or_not_at_all():
     writer = Writer()
-    unknown = Bitmap.from_file(
-        bytes.fromhex(
-            "424d460000000000000042000000280000000100000001000000010010000300000004"
-            "0000000000000000000000000000000000000000f80000000000001f00000000000000"
-        )
-    )
+    unknown = Bitmap.from_file(b"BM" + bytes(66))
     writer.define(0, TextureBrush(0, unknown))
     writer.add(fill(0.0, 0.0, 8.0, 8.0), FillRects(0, ((1.0, 1.0, 2.0, 2.0),)))
     inner = writer.metafile(**frame(16), device=DEVICE)

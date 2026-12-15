@@ -49,13 +49,8 @@ def png(size):
         return Bitmap.from_file(output.getvalue())
 
 
-# A file whose pixels are not known: GDI+ mode refuses it.
-REFUSED = Bitmap.from_file(
-    bytes.fromhex(
-        "424d460000000000000042000000280000000100000001000000010010000300000004"
-        "0000000000000000000000000000000000000000f80000000000001f00000000000000"
-    )
-)
+# A BMP file, which the fixture ``refusing`` makes GDI+ mode refuse.
+REFUSED = Bitmap.from_file(b"BM" + bytes(66))
 
 
 def work(metafile, **options):
@@ -83,6 +78,7 @@ def test_decoding_counts_each_time():
     assert apart - together > 5 * 300 * 300
 
 
+@pytest.mark.usefixtures("refusing")
 def test_images_that_cannot_be_decoded_are_tried_once(monkeypatch):
     tried = []
     load = image_records.load_image
