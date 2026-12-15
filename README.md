@@ -45,6 +45,9 @@ none will do. `image.info["wmf_font_substitutions"]` lists each substitution
 after loading, and the `pillow_wmf` logger gives a warning for each. Such text
 is not what Windows with the original font would draw.
 
+The keys that the plugin adds to `image.info` start with `wmf_`, the prefix of
+`pillow_wmf`, for EMF files as well as WMF files.
+
 ## License
 
 [Code](LICENSE.md) · [Wingdings fallback](src/pillow_wmf/fonts/OFL.txt) ·
