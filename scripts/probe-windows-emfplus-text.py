@@ -48,6 +48,7 @@ FONTS = [
             "plain-marks",
             "upright",
             "upright-positions",
+            "upright-anchors",
             "dbcs",
             "fallback",
             "state",

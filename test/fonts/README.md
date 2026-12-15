@@ -167,6 +167,10 @@ descender differ from those for Windows, and its code pages include Japanese.
 outlines, and `upright-positions.ttf` (family "Pillow WMF Upright Positions") the same
 with a mark above kana and ideographs (U+3099) and a GPOS table for vertical text:
 `vkrn` between kana and after an ideograph, `vpal` for kana, and `mark`.
+`upright-anchors.ttf` (family "Pillow WMF Upright Anchors") adds Katakana to that font
+for GPOS in vertical text: ka takes the mark (U+3099) far to its right and below it,
+`vpal` moves ki across the column and widens ku across it, and `dist` joins ke
+cursively.
 
 `cff.otf` (family "Pillow WMF CFF") repeats the layout font's A and B as
 unhinted CFF charstrings and adds a cubic-arc ring (C), thin strokes (D), a

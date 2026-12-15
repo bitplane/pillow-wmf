@@ -162,6 +162,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "syriac.ttf",
             "thai.ttf",
             "universal.ttf",
+            "upright-anchors.ttf",
             "upright-positions.ttf",
             "upright.ttf",
             "utf8.ttf",

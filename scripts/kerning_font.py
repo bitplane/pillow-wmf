@@ -47,6 +47,7 @@ FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 UPRIGHT = "Pillow WMF Upright"
 UPRIGHT_CFF, UPRIGHT_POSITIONS = "Pillow WMF Upright CFF", "Pillow WMF Upright Positions"
+UPRIGHT_ANCHORS = "Pillow WMF Upright Anchors"
 FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
 HANGUL = "Pillow WMF Hangul"
 # The files and families that a family links to, in order.
@@ -380,6 +381,27 @@ table GDEF {
 } GDEF;
 """
 )
+# Katakana that GPOS moves across the column, widens across it and joins cursively, and one that takes a mark,
+# which is Katakana too, far to its right and below it.
+ANCHORS_GLYPHS = POSITIONS_GLYPHS | {
+    "ka": (0x30AB, 1000, (100, -50, 520, 700)),
+    "ki": (0x30AD, 1000, (300, 0, 700, 600)),
+    "ku": (0x30AF, 1000, (200, 100, 800, 500)),
+    "ke": (0x30B1, 1000, (300, -100, 600, 800)),
+}
+ANCHORS_FEATURES = (
+    UPRIGHT_FEATURES
+    + """
+feature vpal { pos ki <400 0 0 0>; pos ku <0 0 500 0>; } vpal;
+feature dist { pos cursive ke <anchor 200 900> <anchor 700 -100>; } dist;
+markClass dakuten <anchor -300 760> @TOP;
+feature mark { pos base ka <anchor 520 300> mark @TOP; } mark;
+table GDEF {
+    GlyphClassDef [space A B one ideographicspace comma comma.vert bracket bracket.vert kana long long.vert ideograph
+        syllable wideletter ka ki ku ke], , [dakuten], ;
+} GDEF;
+"""
+)
 
 
 def font_bytes(
@@ -631,6 +653,11 @@ def upright_positions_font_bytes():
     return font_bytes(UPRIGHT_POSITIONS, POSITIONS_GLYPHS, POSITIONS_FEATURES, **options)
 
 
+def upright_anchors_font_bytes():
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": POSITIONS_CELLS}
+    return font_bytes(UPRIGHT_ANCHORS, ANCHORS_GLYPHS, ANCHORS_FEATURES, **options)
+
+
 def fallback_font_bytes():
     return font_bytes(FALLBACK, FALLBACK_GLYPHS, "", unicode=0b1, pages=0b1)
 
@@ -656,6 +683,7 @@ FILES = {
     "upright.ttf": upright_font_bytes,
     "upright-cff.otf": upright_cff_font_bytes,
     "upright-positions.ttf": upright_positions_font_bytes,
+    "upright-anchors.ttf": upright_anchors_font_bytes,
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,

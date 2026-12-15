@@ -38,6 +38,7 @@ from kerning_font import (
     PLAIN_MARKS,
     UNIVERSAL,
     UPRIGHT,
+    UPRIGHT_ANCHORS,
     UPRIGHT_CFF,
     UPRIGHT_POSITIONS,
 )
@@ -713,6 +714,18 @@ def upright_rest(sheet):
             sheet.string(string, rect, 7.6, family=family, style=style, **options)
 
 
+def upright_anchors(sheet):
+    """Upright Katakana in vertical text that GPOS positions: a mark on its base in the same run, a placement and an
+    advance across the column, and a cursive join. Each column has plain ka beside the positioned glyphs."""
+    texts = "\u30ab\u30ab\u3099\u30ab\u30ab\u3099", "\u30ab\u30ad\u30ab\u30ad", "\u30ab\u30af\u30ab\u30af\u30ab"
+    for column, string in enumerate((*texts, "\u30b1\u30b1\u30b1\u30ab")):
+        for row, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + 31 * column, 2 + 63 * row, 28, 60)
+            options = {"flags": VERTICAL | Flag.NO_FONT_FALLBACK}
+            sheet.string(string, rect, 9, family=UPRIGHT_ANCHORS, **options)
+
+
 def fallback(sheet):
     """Characters that the font lacks come from the fonts that it links to, larger where they are smaller in their
     cells. Kana come from the first link, the ideograph from the second. A character for private use comes from the
@@ -1084,6 +1097,7 @@ SHEETS = {
     "hebrew": hebrew,
     "legacy": legacy,
     "upright-rest": upright_rest,
+    "upright-anchors": upright_anchors,
     "arabic": arabic,
     "formatting": formatting,
     "marks": marks,
