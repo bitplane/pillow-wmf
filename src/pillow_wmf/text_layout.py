@@ -231,14 +231,8 @@ def layout_text(
     # ``extra_pixel_after`` says the device puts it after.
     center_offset = width // 2 if mirrored_layout or extra_pixel_after else floor(run_width / 2 + Fraction(1, 2))
     origin_x = x - (width if horizontal == 2 else center_offset if horizontal == 6 else 0)
-    # Without advances, glyphs that are not ClearType's round from the precise
-    # reference point; ClearType's lie whole pixels from the rounded one.
-    precise_steps = (
-        not advances
-        and precise_origin is not None
-        and not escapement % 3600
-        and getattr(getattr(font, "primary", None), "quality", 3) in (3, 4)
-    )
+    # Without advances, each glyph rounds from the precise reference point.
+    precise_steps = not advances and precise_origin is not None and not escapement % 3600
     if horizontal == 2 and precise_origin is not None and advances:
         # Explicit advances: subtract them before rounding the aligned reference
         # point. Without, the rounded point moves back by whole pixels.
