@@ -27,7 +27,7 @@ import freetype as ft
 
 from .binary import ResourceLimitError
 from .embolden import embolden
-from .font import _FREETYPE, Glyph, _Face, _unpack_bitmap, whole_em
+from .font import _FREETYPE, Glyph, _Face, _unpack_bitmap, cleartype_end, whole_em
 from .font_scaler import OBLIQUE as SHEAR
 from .font_scaler import scaler
 from .gdi import UnsupportedOperation
@@ -213,14 +213,19 @@ class TransformedFont:
         bitmap = slot.bitmap
         channels = 1 if self.quality in (3, 4) else 3
         pixels = _unpack_bitmap(bitmap, mono=self.quality == 3)
-        return Glyph(
-            (bitmap.width // channels, bitmap.rows),
-            (slot.bitmap_left, -slot.bitmap_top),
-            pixels,
-            0,
-            index,
-            channels,
-        )
+        (width, height), (left, top) = (bitmap.width // channels, bitmap.rows), (slot.bitmap_left, -slot.bitmap_top)
+        if self.turned_samples() and height:
+            # No sample covers ink past the glyph's sampled end along the run.
+            pitch = len(pixels) // height
+            end = self.sampled_end(index)
+            if self.matrix[2] > 0:
+                first, last = top, min(top + height, end)
+            else:
+                first, last = max(top, -end), top + height
+            last = max(first, last)
+            pixels = pixels[(first - top) * pitch : (last - top) * pitch]
+            top, height = first, last - first
+        return Glyph((width, height), (left, top), pixels, 0, index, channels)
 
     def _scan(self, index, max_pixels):
         """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""
@@ -500,6 +505,20 @@ class TransformedFont:
         if not a and not d:
             return (self.offset(-units)[0] or (1 if b < 0 else -1), 0)
         return self.offset(-units)
+
+    def turned_samples(self) -> bool:
+        """Whether ClearType samples the glyphs along the baseline: turned by a quarter, without simulated styles.
+
+        GDI then samples each glyph as it would upright, CLEARTYPE_SAMPLES
+        times a pixel along the run: see ``cleartype_end``.
+        """
+        a, _, _, d = self.matrix
+        return self.quality not in (3, 4) and not a and not d and not self.embolden and not self.oblique
+
+    def sampled_end(self, index: int) -> int:
+        """The whole pixels along the baseline from the origin that ClearType's samples cover; see ``cleartype_end``."""
+        right = self.ink_spans.get(index, (0, 0))[1]
+        return cleartype_end(Fraction(right) * Fraction(self.frame().base_length) / 16)
 
     def ink(self, index: int) -> tuple[int, int]:
         """The glyph's black-box start and end along the baseline, 28.4."""
@@ -862,7 +881,14 @@ def opaque_area(
             offsets = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets]
             if bx < 0:
                 offsets = [(-x, y) for x, y in offsets]
-        length = max(length, *(along(o) + ((font.ink(i)[1] + 15) & ~15) for o, i in zip(offsets, indices, strict=True)))
+        if font.turned_samples():
+            # Each glyph reaches as far as its samples, and no further.
+            ends = [16 * font.sampled_end(i) for i in indices]
+            right = position
+        else:
+            ends = [(font.ink(i)[1] + 15) & ~15 for i in indices]
+        length = max(length, *(along(o) + end for o, end in zip(offsets, ends, strict=True)))
+    # The cell also reaches as far past the run's end as the ink does past its advances.
     left, right = min(left, position) if explicit else 0, length + max(0, right - position)
     top, bottom = frame.ascent, -frame.descent
     bx, by = frame.base

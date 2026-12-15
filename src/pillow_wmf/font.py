@@ -97,6 +97,19 @@ GLYPH_CACHE_BYTES = 4 << 20
 CLEARTYPE_SAMPLES = 6
 
 
+def cleartype_end(right) -> int:
+    """The pixel after the last that ClearType samples cover of ink ending ``right`` pixels from the origin.
+
+    GDI samples ClearType ink CLEARTYPE_SAMPLES times a pixel across, at the
+    samples' centres, so ink that passes a pixel's edge by less than half a
+    sample covers nothing there. The ink ends at its outline's control box,
+    curves' off-curve points included, however its end is shaped.
+    """
+    # The last sample whose centre lies inside the ink.
+    last = ceil(right * CLEARTYPE_SAMPLES - Fraction(1, 2)) - 1
+    return last // CLEARTYPE_SAMPLES + 1
+
+
 class GlyphCache(dict):
     """Least-recently-used glyph masks for one realized font, bounded in bytes.
 
@@ -257,6 +270,9 @@ class RasterFont:
             slope = 0.34 * self.synthetic_italic
             xs = [x + slope * y for x, y in slot.outline.points] or [0]
             plain_start, plain_end = floor(min(xs) / 64), ceil(max(xs) / 64)
+            if self.synthetic_bold and self.quality not in (3, 4):
+                # With ClearType, those that its samples cover.
+                plain_end = cleartype_end(Fraction(max(xs)) / 64)
             if self.synthetic_bold:
                 ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
                 advance += bool(advance)  # An advance that rounds to nothing stays so.
@@ -319,7 +335,7 @@ class RasterFont:
                 else plain_start
                 if channels == 3
                 else bearing[0],
-                # Simulated bold has room for a pixel more than the pixels that the plain glyph touches.
+                # Simulated bold has room for a pixel more than the pixels that the plain glyph covers.
                 last_column=max(plain_start, 0) + plain_end - plain_start + 1
                 if self.synthetic_bold
                 else bearing[0] + size[0] - 1
@@ -332,12 +348,10 @@ class RasterFont:
         return glyph
 
     def _sampled_end(self, index, hinted) -> int:
-        """How many pixels past its origin an upright ClearType glyph's ink covers.
+        """How many pixels past its origin an upright ClearType glyph's ink covers: see ``cleartype_end``.
 
-        GDI samples ClearType ink CLEARTYPE_SAMPLES times a pixel across, at
-        the samples' centres, so ink that passes a pixel's edge by less than
-        half a sample covers nothing there. The outline is the one that the
-        instructions leave without smoothing, which also settles widths.
+        The outline is the one that the instructions leave without smoothing,
+        which also settles widths.
         """
         flags = ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
         self.font.load_glyph(index, flags if hinted else flags | ft.FT_LOAD_NO_HINTING)
@@ -347,10 +361,7 @@ class RasterFont:
         if self.synthetic_italic:
             shear = ft.Matrix(65536, rounded(0.34 * 65536), 0, 65536)
             ft.FT_Outline_Transform(byref(outline._FT_Outline), byref(shear))
-        right = self.font.glyph.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS).xMax
-        # The last sample whose centre lies inside the ink, and the pixel after its own.
-        last = -((32 - right * CLEARTYPE_SAMPLES) // 64) - 1
-        return last // CLEARTYPE_SAMPLES + 1
+        return cleartype_end(Fraction(self.font.glyph.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS).xMax, 64))
 
     def _settled_advance(self, index) -> int | None:
         """The advance of an upright glyph of a TrueType font, or None if its instructions have to tell.
