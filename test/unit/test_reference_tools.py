@@ -245,9 +245,20 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "strikes-drawn.ttf",
             "strikes-unlent.ttf",
             "strikes.ttf",
+            "zero-advance-max.ttf",
+            "zero-average-empty.ttf",
+            "zero-average-odd.ttf",
             "zero-average-reach.ttf",
             "zero-average.ttf",
+            "zero-box-height.ttf",
+            "zero-box-span.ttf",
+            "zero-box.ttf",
             "zero-em.ttf",
+            "zero-extents.ttf",
+            "zero-max-contours.ttf",
+            "zero-max-points.ttf",
+            "zero-points.ttf",
+            "zeroed.ttf",
         ]
         calls.append((source, width, height))
         return Output()

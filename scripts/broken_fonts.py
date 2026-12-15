@@ -118,6 +118,49 @@ def reach(font):
     font["hmtx"]["A"] = (1000, 50)
 
 
+def zeroed(*fields):
+    """Set ``fields``, each (table, attribute), to 0, and save the font without measuring its glyphs again."""
+
+    def change(font):
+        font.recalcBBoxes = False
+        for table, attribute in fields:
+            setattr(font[table], attribute, 0)
+
+    return change
+
+
+def narrow(font):
+    """.notdef and A from 2 to 22 and 23, with advances of 25, and B to 17 with one of 19: a font-wide box 21 units
+    wide."""
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    glyphs = {".notdef": (22, 0, 700, 25), "A": (23, 0, 700, 25), "B": (17, -200, 800, 19)}
+    for name, (right, bottom, top, advance) in glyphs.items():
+        pen = TTGlyphPen(None)
+        pen.moveTo((2, bottom))
+        for point in ((2, top), (right, top), (right, bottom)):
+            pen.lineTo(point)
+        pen.closePath()
+        font["glyf"][name] = pen.glyph()
+        font["hmtx"][name] = (advance, 2)
+
+
+HEAD_BOX = tuple(("head", name) for name in ("xMin", "yMin", "xMax", "yMax"))
+# Each face's head, hhea or maxp fields that a face saved without measuring its glyphs leaves 0.
+BOUNDS = {
+    "zero-box.ttf": ("Pillow WMF Zero Box", HEAD_BOX),
+    "zero-box-height.ttf": ("Pillow WMF Zero Box Height", (("head", "yMin"), ("head", "yMax"))),
+    "zero-box-span.ttf": ("Pillow WMF Zero Box Span", (("head", "xMin"), ("head", "xMax"))),
+    "zero-advance-max.ttf": ("Pillow WMF Zero Advance Max", (("hhea", "advanceWidthMax"),)),
+    "zero-extents.ttf": (
+        "Pillow WMF Zero Extents",
+        (("hhea", "minLeftSideBearing"), ("hhea", "minRightSideBearing"), ("hhea", "xMaxExtent")),
+    ),
+    "zero-points.ttf": ("Pillow WMF Zero Points", (("maxp", "maxPoints"), ("maxp", "maxContours"))),
+    "zero-max-points.ttf": ("Pillow WMF Zero Max Points", (("maxp", "maxPoints"),)),
+    "zero-max-contours.ttf": ("Pillow WMF Zero Max Contours", (("maxp", "maxContours"),)),
+}
+
 # File name -> family and the changes that break it: (table, attribute, value), a table to leave out, or a function
 # that changes the font.
 BROKEN = {
@@ -133,6 +176,10 @@ BROKEN = {
     "zero-average-reach.ttf": ("Pillow WMF Zero Average Reach", (reach, ("OS/2", "xAvgCharWidth", 0))),
     "intact.ttf": ("Pillow WMF Intact", ()),
     "damaged-glyph.ttf": ("Pillow WMF Damaged Glyph", (damaged,)),
+    **{name: (family, (zeroed(*fields),)) for name, (family, fields) in BOUNDS.items()},
+    "zeroed.ttf": ("Pillow WMF Zeroed", ()),
+    "zero-average-empty.ttf": ("Pillow WMF Zero Average Empty", (zeroed(*HEAD_BOX), ("OS/2", "xAvgCharWidth", 0))),
+    "zero-average-odd.ttf": ("Pillow WMF Zero Average Odd", (narrow, ("OS/2", "xAvgCharWidth", 0))),
     "strikes.ttf": ("Pillow WMF Strikes", (strikes(),)),
     "strikes-unlent.ttf": ("Pillow WMF Strikes Unlent", (strikes(lent=False),)),
     "strikes-drawn.ttf": ("Pillow WMF Strikes Drawn", (strikes(outlines=True),)),
@@ -148,6 +195,9 @@ MEASURED = (
     "zero-average-reach.ttf",
     "intact.ttf",
     "damaged-glyph.ttf",
+    *BOUNDS,
+    "zero-average-empty.ttf",
+    "zero-average-odd.ttf",
     "strikes.ttf",
     "strikes-unlent.ttf",
     "strikes-drawn.ttf",
@@ -286,12 +336,33 @@ def damaged_sheet(d, family):
     d.add(fixed.Rectangle(4, 116, 60, 126))
 
 
+def bounds_sheet(d, family):
+    """As ``sheet``, then two spaces, which have no outline, at an em of 24 pixels from 80 on the first baseline."""
+    sheet(d, family)
+    select(d, family, -24)
+    d.add(ext_text_w(d, 80, 24, "  "))
+
+
+def width_sheet(d, family):
+    """On baselines: AB at an em of 24 pixels, 20 then 10 wide, then 20 wide in GM_ADVANCED. Then a box."""
+    d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
+    for y, width, mode in ((30, 20, 1), (62, 10, 1), (94, 20, 2)):
+        select(d, family, -24, width)
+        d.add(ext_text_w(d, 4, y, "AB", mode=mode))
+    d.brush(0, 0)
+    d.add(fixed.Rectangle(4, 116, 60, 126))
+
+
 # The faces Windows loads.
 SHEETS = {
     "zero-average.ttf": sheet,
     "below-average.ttf": sheet,
     "intact.ttf": sheet,
     "damaged-glyph.ttf": damaged_sheet,
+    **dict.fromkeys(BOUNDS, bounds_sheet),
+    "zeroed.ttf": bounds_sheet,
+    "zero-average-empty.ttf": sheet,
+    "zero-average-odd.ttf": width_sheet,
     "strikes.ttf": strike_sheet,
     "strikes-unlent.ttf": strike_sheet,
     "strikes-drawn.ttf": strike_sheet,
