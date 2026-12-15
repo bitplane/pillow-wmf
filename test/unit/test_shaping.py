@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 from fontTools.ttLib import TTFont
 
-from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.joining import joining_type
 from pillow_wmf.opentype import Entry
 from pillow_wmf.positioning import _UprightRun
@@ -235,5 +234,22 @@ def test_upright_marks_and_cursive_joins():
     run.join(0, 2, point(700, -125), point(200, 875), 2)
     assert run.settled() == ([8, 0, 8], [(0, 0), (-4, 5), (8, 0)])
     assert run.attached == {1: 0} and run.widths == {0: 500}
-    with pytest.raises(UnsupportedOperation):
-        run.join(0, 2, point(700, -125), point(200, 875), 0)
+
+
+def test_upright_joins_under_the_right_to_left_flag_and_from_right_to_left():
+    """Under the flag the earlier glyph levels with the later one, taking those joined to it along. From right to left
+    the later glyph takes the width, and a mark's place is its base's, a pen further along, by their anchors."""
+    entries = [Entry(at, at, frozenset(), 1, (at,)) for at in range(3)]
+    point = lambda x, y: ((x, None), (y, None))  # noqa: E731
+    run = _UprightRun(entries, [8, 8, 8], (8, 8), 1000, backward=False)
+    run.join(0, 1, point(650, 200), point(250, 820), 0)
+    run.join(1, 2, point(650, 200), point(250, 820), 1)
+    assert run.settled() == ([8, 8, 8], [(-10, 0), (-5, 0), (0, 0)])
+    assert run.widths == {0: 400, 1: 400}
+    run = _UprightRun(entries, [8, 8, 8], (8, 8), 1000, backward=True)
+    run.join(0, 1, point(700, -100), point(200, 900), 1)
+    assert run.places[1] == [8, 0] and run.widths == {1: -500}
+    marked = [entries[0], Entry(1, 1, frozenset(), 3, (1,))]
+    run = _UprightRun(marked, [8, 0], (8, 8), 1000, backward=True)
+    run.attach(1, 0, point(500, 250), point(-125, 750))
+    assert run.settled() == ([8, 0], [(0, 0), (12, 5)]) and run.attached == {1: 0}
