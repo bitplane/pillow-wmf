@@ -109,9 +109,9 @@ These are omissions, each with its reason:
 
 A string is left out as a whole if it has any of these:
 
-- characters that need an engine of their own for their script: those of South-East
-  Asia but Sinhala, Khmer, Myanmar, Thai and Lao, Thaana and others, and characters
-  beyond U+FFFF;
+- Thaana, characters beyond U+FFFF, and the special and unassigned characters that
+  `line_breaking.SUPPORTED` leaves out, such as Arabic's number signs and the
+  interlinear annotations;
 - Syriac letters in fonts without OpenType features for them, and the scripts of
   India in fonts without their newer layouts (`dev2`, `bng2`, `gur2`, `gjr2`, `ory2`,
   `tml2`, `tel2`, `knd2`, `mlm2`);
@@ -1546,6 +1546,12 @@ Characters of the blocks that GDI+ has no classes for, from N'Ko, Balinese and
 Javanese to the variation selectors (`line_breaking._UNKNOWN`), are Latin letters to
 it: DirectWrite shapes them with the features of `latn`, and lines never end between
 them.
+
+Ethiopic, Cherokee and Canadian syllabics (GDI+'s scripts 25, 26 and 27) have the
+generic engine, with the features of `ethi`, `cher` and `cans`. A line can end after
+Ethiopic's wordspace and other punctuation, U+1361 to U+1368, which have a class of
+their own. GDI+ takes Lisu (U+A4D0 to U+A4FF) for more Yi radicals: it is in Yi's
+runs, with the features of `yi  `, and lines end at either side of its characters.
 
 A combining mark belongs to the character before it, whatever the font says, and
 lines never end before it. The generic engine first composes a letter with up to

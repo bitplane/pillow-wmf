@@ -57,10 +57,10 @@ _DEVANAGARI_MARKS = (
 # The same for Gurmukhi, Gujarati, Oriya, Telugu and Kannada.
 _MORE_INDIC = (
     "\u0a00\u0a04-\u0a3b\u0a3d\u0a4e-\u0a50\u0a58-\u0a61\u0a64-\u0a6f\u0a72-\u0a7f"
-    "\u0a80\u0a84-\u0abb\u0abd\u0ace-\u0ad0\u0ad8-\u0ae1\u0ae4-\u0aef\u0af2-\u0aff"
-    "\u0b00\u0b04-\u0b3b\u0b3d\u0b4e-\u0b50\u0b58-\u0b61\u0b64-\u0b6f\u0b72-\u0b7f"
-    "\u0c00\u0c04-\u0c3b\u0c3d\u0c4e-\u0c50\u0c58-\u0c61\u0c64-\u0c6f\u0c72-\u0c7f"
-    "\u0c80\u0c84-\u0cbb\u0cbd\u0cce-\u0cd0\u0cd8-\u0ce1\u0ce4-\u0cef\u0cf2-\u0cff"
+    "\u0a80\u0a84-\u0abb\u0abd\u0ace-\u0ad0\u0ad8-\u0ae1\u0ae4-\u0aef\u0af0-\u0aff"
+    "\u0b00\u0b04-\u0b3b\u0b3d\u0b4e-\u0b50\u0b58-\u0b61\u0b64-\u0b6f\u0b70-\u0b7f"
+    "\u0c00\u0c04-\u0c3b\u0c3d\u0c4e-\u0c50\u0c58-\u0c61\u0c64-\u0c6f\u0c70-\u0c7f"
+    "\u0c80\u0c84-\u0cbb\u0cbd\u0cce-\u0cd0\u0cd8-\u0ce1\u0ce4-\u0cef\u0cf0-\u0cff"
 )
 _MORE_INDIC_MARKS = (
     "\u0a01-\u0a03\u0a3c\u0a3e-\u0a4d\u0a51-\u0a57\u0a62\u0a63"
@@ -94,7 +94,7 @@ SUPPORTED = re.compile(
     "[\u0001-\u0008\u000b\u000c\u000e-\u001f\u0020-~\u007f-\u009f\u00ad\u2028\u2029\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
-    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}{_THAI}{_LAO}{_DEVANAGARI}{_MORE_INDIC}"
+    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}{_THAI}{_LAO}{_DEVANAGARI}{_MORE_INDIC}\u1200-\u137f\u13a0-\u13ff\u1400-\u167f"
     f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
@@ -106,6 +106,7 @@ BLANKS = " " + WIDE
 LATIN, HEBREW, ARABIC, SYRIAC, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 8, 44, 65, 66
 DEVANAGARI, BENGALI, GURMUKHI, GUJARATI, ORIYA, TAMIL, TELUGU, KANNADA, MALAYALAM = range(10, 19)
 THAI, LAO = 20, 21
+ETHIOPIC, CHEROKEE, CANADIAN = 25, 26, 27
 INDIC = dict(
     zip(
         range(DEVANAGARI, MALAYALAM + 1),
@@ -128,6 +129,9 @@ SCRIPTS = {
         DEVANAGARI: "\u0900-\u097f",
         BENGALI: "\u0980-\u09f1\u09f4-\u09ff",
         GURMUKHI: "\u0a00-\u0a7f",
+        ETHIOPIC: "\u1200-\u137f",
+        CHEROKEE: "\u13a0-\u13ff",
+        CANADIAN: "\u1400-\u167f",
         GUJARATI: "\u0a80-\u0aff",
         ORIYA: "\u0b00-\u0b7f",
         TAMIL: "\u0b80-\u0bff",
@@ -205,6 +209,7 @@ CLASSES = {
         11: "",
         16: "",
         BLANK: " ",
+        22: "\u1361-\u1368",
     }.items()
     if characters or number in east_asia.CLASSES
 }

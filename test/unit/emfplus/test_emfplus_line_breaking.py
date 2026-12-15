@@ -15,6 +15,7 @@ from pillow_wmf.emfplus.line_breaking import (
     SUPPORTED,
     Paragraphs,
     Tabs,
+    line_class,
     runs,
 )
 
@@ -273,8 +274,13 @@ def test_supported_characters():
     for character in "́אا一­​\t":
         assert SIMPLE.fullmatch(character) is None
     # So can marks and formatting characters, though not on a line of the short way.
-    for character in "\u05b0\u064e\u200f\u200d\u061c\u0750\u00ad\u2029\x01\x0b\x85\u07ca\u1b13\ua984\ufe00":
+    for character in "\u05b0\u064e\u200f\u200d\u061c\u0750\u00ad\u2029\x01\x0b\x85\u07ca\u1b13\ua984\ufe00\u1200\u13a0\u1401\ua4d0\u0af0\u0b71\u0cf1":
         assert SUPPORTED.fullmatch(character) and SIMPLE.fullmatch(character) is None
     # Form feeds and line separators can be on either.
     for character in "\f\u2028":
         assert SIMPLE.fullmatch(character) and SUPPORTED.fullmatch(character)
+
+
+def test_ethiopic_punctuation_has_a_class_of_its_own():
+    assert {line_class(character) for character in "\u1361\u1362\u1368"} == {22}
+    assert line_class("\u1200") == line_class("\u13a0") == 11 and line_class("\ua4d0") == 8
