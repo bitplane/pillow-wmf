@@ -156,9 +156,9 @@ def mapped(font, characters, glyph):
 def crossings(digits, bare, directory):
     """Bare Liberation Serif and the digit face with cmaps that map chosen sets of characters.
 
-    Bare maps ASCII without one lowercase letter; or the run's space, 1 and
-    8 with "r", with a to r, or with a to z; or space, the digits and a to z,
-    to find which characters a face must map to take whole advances. The digit face maps 1252's printable characters, every one
+    Bare maps space to r without one group of characters, or without one
+    character other than the run's own, to find which characters a face must
+    map to take whole advances. The digit face maps 1252's printable characters, every one
     but space and the 1 to its 8.
     """
     made = []
@@ -169,14 +169,18 @@ def crossings(digits, bare, directory):
         font.save(path)
         made.append((family, path))
 
-    run = {0x20, ord("1"), ord("8")}
-    lower = set(range(ord("a"), ord("z") + 1))
-    faces = [(f"Probe Ascii No {letter}", ASCII - {ord(letter)}, None) for letter in "raemqsxz"]
+    base = set(range(0x20, 0x73))  # Space to r: whole.
+    groups = {
+        "21-2F": range(0x21, 0x30),
+        "3A-40": range(0x3A, 0x41),
+        "41-5A": range(0x41, 0x5B),
+        "5B-60": range(0x5B, 0x61),
+        "Digits": set(range(0x30, 0x3A)) - {ord("1"), ord("8")},
+    }
+    faces = [(f"Probe R Without {name}", base - set(codes), None) for name, codes in groups.items()]
+    # Each character below r on its own, but the run's 1 and 8.
     faces += [
-        ("Probe Run And r", run | {ord("r")}, None),
-        ("Probe Run And a-r", run | set(range(ord("a"), ord("r") + 1)), None),
-        ("Probe Run And a-z", run | lower, None),
-        ("Probe Digits And a-z", {0x20} | set(range(0x30, 0x3A)) | lower, None),
+        (f"Probe R Without {code:02X}", base - {code}, None) for code in sorted(base - {ord("1"), ord("8"), 0x72})
     ]
     for family, characters, shared in faces:
         if len(family) > 31:
@@ -268,6 +272,7 @@ def describe(face):
         )
         kerning = bind(gdi, "GetKerningPairsW", wintypes.DWORD, ptr, wintypes.DWORD, ptr)
         metrics = bind(gdi, "GetTextMetricsW", wintypes.BOOL, ptr, ctypes.POINTER(TextMetrics))
+        charset_info = bind(gdi, "GetTextCharsetInfo", integer, ptr, ptr, wintypes.DWORD)
         identity = ctypes.create_string_buffer(struct.pack("<HhHhHhHh", 0, 1, 0, 0, 0, 0, 0, 1))
         check(window(dc, 448, 448, None), "SetWindowExtEx")
         mapper(dc, 1)
@@ -293,10 +298,13 @@ def describe(face):
                 origins.append(glyph.origin.x)
             value = TextMetrics()
             check(metrics(dc, ctypes.byref(value)), "GetTextMetricsW")
+            signature = (wintypes.DWORD * 6)()
+            info_charset = charset_info(dc, signature, 0)
             characters = [f"U+{ord(getattr(value, name)):04X}" for name in ("first", "last", "default", "break_char")]
             return (
                 f"selected={selected.value!r} language_info=0x{language(dc):08x} kerning_pairs={kerning(dc, 0, None)} "
                 f"first_last_default_break={characters} pitch_family=0x{value.pitch_family:02x} charset={value.charset} "
+                f"charset_info={info_charset} signature={[f'{word:08x}' for word in signature]} "
                 f"char_widths={widths} logical_prefixes={list(prefixes)} "
                 f"device_advances={advances} black_box_origins={origins}"
             )
@@ -366,7 +374,8 @@ def main():
             try:
                 with loaded(path, mode, family, directory):
                     print(f"[{label}] {describe(family)}", flush=True)
-                    for quality in (3, 0):  # NONANTIALIASED_QUALITY, and the file's DEFAULT_QUALITY
+                    # NONANTIALIASED_QUALITY, and the file's DEFAULT_QUALITY but for the many one-character faces.
+                    for quality in (3,) if family.startswith("Probe R Without ") and len(family) == 18 else (3, 0):
                         pens, ink = placement(family, quality, whole)
                         verdict = "precise" if pens == [whole - 1] else "whole" if pens == [whole] else f"pens {pens}"
                         print(
