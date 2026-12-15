@@ -2110,6 +2110,16 @@ def halftone_boundary_cases():
     yield "halftone-rop3", r
 
 
+def played_call(call):
+    """A recorded call as WMF playback makes it."""
+    if call.name == "create_font" and call.kwargs["font"].charset == 254:
+        return Call.make("create_font", font=replace(call.kwargs["font"], charset=1))
+    if call.name == "create_brush" and call.kwargs["style"] > 2:
+        # Bitmap and unknown brush styles become solid black.
+        return Call.make("create_brush", style=0, color=0, hatch=call.kwargs["hatch"])
+    return call
+
+
 def check_case_streams(first, second):
     """Check determinism, lossless bytes and normalized playback commands."""
     seen = set()
@@ -2129,12 +2139,7 @@ def check_case_streams(first, second):
             # Native playback creates no region of no scans and leaves its slot free, so the objects after it are
             # not where the recorder put them; such a recording is checked for its bytes alone.
             continue
-        expected = [
-            Call.make("create_font", font=replace(call.kwargs["font"], charset=1))
-            if call.name == "create_font" and call.kwargs["font"].charset == 254
-            else call
-            for call in recorder.calls
-        ]
+        expected = [played_call(call) for call in recorder.calls]
         if trace.calls != expected:
             raise ValueError(f"Changed playback calls: {name}")
     return seen

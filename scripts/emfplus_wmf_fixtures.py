@@ -6,6 +6,7 @@ records were played as PlayMetaFile plays them. Only ``scales`` has bitmaps that
 change their size, which GDI+ filters by itself.
 """
 
+import struct
 from types import SimpleNamespace
 
 import embedded_emf_cases as embedded
@@ -23,10 +24,12 @@ from emfplus_gdi_fixtures import header as dib_header
 from pillow_wmf import PlaceableHeader, Recorder
 from pillow_wmf.objects import PaletteEntries
 from pillow_wmf.text import STOCK_FONTS
-from pillow_wmf.wmf.objects import BitmapData, Font
+from pillow_wmf.wmf import UnknownRecord
+from pillow_wmf.wmf.objects import BitmapData, Font, Region, Scan
 
 RED, BLUE = 0x0000FF, 0xFF0000
 SRCCOPY, SRCPAINT, SRCINVERT, DSTINVERT, PATCOPY, NOP = 0xCC0020, 0xEE0086, 0x660046, 0x550009, 0xF00021, 0xAA0029
+PATPAINT = 0xFB0A09
 CANVAS = (0, 0, 128, 128)
 
 
@@ -243,6 +246,139 @@ def unscaled(dc):
     dc.stretch_dib(20, 30, 48, 40, 0, 0, 48, 40, SRCCOPY, 0, bitmap(rgb_dib(48, 40)))
 
 
+LIME, YELLOW, NOP_LOW = 0x00FF00, 0x00FFFF, 0xAA0000  # NOP_LOW: no operation, with a low word of zero.
+DIBBITBLT, DIBSTRETCHBLT = 0x0940, 0x0B41
+
+
+def grid(columns=6, rows=6):
+    """The corners of cells 18 pixels wide, two apart."""
+    return iter([(4 + 20 * column, 4 + 20 * row) for row in range(rows) for column in range(columns)])
+
+
+def stripes(size=16, *, depth=24, extra=b""):
+    """A packed DIB of diagonal stripes of blue and yellow, of 24 bits or of 7 bits that GDI refuses, then ``extra``."""
+    stride = (size * 3 + 3) // 4 * 4
+    rows = b"".join(
+        b"".join(bytes((255, 0, 0)) if (x + y) % 8 < 4 else bytes((0, 255, 255)) for x in range(size)).ljust(
+            stride, b"\0"
+        )
+        for y in range(size)
+    )
+    info = dib_header(size, size, 24)
+    info = info[:14] + depth.to_bytes(2, "little") + info[16:]
+    return BitmapData("dib", info + rows + extra)
+
+
+def run_stripes(size=16):
+    """A packed DIB of 8-bit runs of blue and yellow, two bytes longer than a multiple of four."""
+    runs = b"".join(bytes((size // 2, y % 2, size - size // 2, 1 - y % 2, 0, 0)) for y in range(size)) + b"\0\1"
+    info = dib_header(size, size, 8, 2)
+    info = info[:16] + (1).to_bytes(4, "little") + len(runs).to_bytes(4, "little") + info[24:]
+    return BitmapData("dib", info + bytes((255, 0, 0, 0, 0, 255, 255, 0)) + runs)
+
+
+def pattern16(depth, *, planes=1):
+    """A legacy pattern of 8 by 8 pixels, as CreatePatternBrush stores it."""
+    stride = (8 * depth + 15) // 16 * 2
+    header = struct.pack("<hhhhBB", 0, 8, 8, stride, planes, depth)
+    return BitmapData("pattern16", header + bytes(22) + bytes((0x0F,)) * stride * 8 * planes)
+
+
+def record_edges(dc):
+    """Brush styles that GDI does not know, and transfers that change nothing."""
+    cells = grid()
+    dc.brush(LIME)
+    dc.pat_blt(0, 0, 128, 128, PATCOPY)
+    dc.pen(0, 1, BLUE)
+    # A hollow brush, then styles that GDI+ makes solid black.
+    for style in (1, 4, 7, 8, 10, 0x7FFF):
+        dc.brush(RED, style, 1)
+        x, y = next(cells)
+        dc.rectangle(x, y, x + 18, y + 18)
+    # Transfers that keep the destination, over red. The first does draw.
+    rgb, bitmap16 = stripes(), BitmapData("bitmap16", struct.pack("<hhhhBB", 0, 16, 16, 2, 1, 1) + bytes(32))
+    broken = BitmapData("dib", struct.pack("<I", 0xFFFF) + bytes(36))
+    dc.brush(RED)
+    transfers = (
+        lambda x, y: dc.dib_bit_blt(x + 1, y + 1, 16, 16, 0, 0, SRCCOPY, rgb),
+        lambda x, y: dc.dib_bit_blt(x + 1, y + 1, 16, 16, 0, 0, NOP_LOW, rgb),
+        lambda x, y: dc.dib_stretch_blt(x + 1, y + 1, 16, 16, 0, 0, 8, 8, NOP, rgb),
+        lambda x, y: dc.stretch_dib(x + 1, y + 1, 16, 16, 0, 0, 16, 16, NOP, 0, rgb),
+        lambda x, y: dc.stretch_dib(x + 1, y + 1, 16, 16, 0, 0, 16, 16, NOP_LOW, 0, broken),
+        lambda x, y: dc.bit_blt(x + 1, y + 1, 16, 16, 0, 0, NOP, bitmap16),
+        lambda x, y: dc.stretch_blt(x + 1, y + 1, 16, 16, 0, 0, 8, 8, NOP_LOW, bitmap16),
+        # Too short for a transfer, but of no operation, and so passed over.
+        lambda x, y: dc.records.append(UnknownRecord(DIBBITBLT, struct.pack("<IHH", NOP, 0, 0))),
+        lambda x, y: dc.records.append(UnknownRecord(DIBSTRETCHBLT, struct.pack("<I", NOP_LOW))),
+    )
+    for transfer in transfers:
+        x, y = next(cells)
+        dc.pat_blt(x, y, 18, 18, PATCOPY)
+        transfer(x, y)
+    # Playback goes on after them.
+    dc.brush(BLUE)
+    x, y = next(cells)
+    dc.pat_blt(x, y, 18, 18, PATCOPY)
+
+
+def conversion_edges(dc):
+    """What GDI records of bitmaps whose size is not a multiple of four, or that it refuses, and brushes it cannot make.
+
+    One unit is one pixel, and the lime square fills the picture.
+    """
+    cells = grid()
+    dc.brush(LIME)
+    dc.pat_blt(0, 0, 128, 128, PATCOPY)
+    dc.pen(5, 1)
+    # Bitmaps two bytes longer than a multiple of four.
+    padded = stripes(extra=b"\0\0")
+    for transfer in (
+        lambda x, y: dc.stretch_dib(x + 1, y + 1, 16, 16, 0, 0, 16, 16, SRCCOPY, 0, padded),
+        lambda x, y: dc.dib_bit_blt(x + 1, y + 1, 16, 16, 0, 0, SRCCOPY, padded),
+        lambda x, y: dc.dib_stretch_blt(x + 1, y + 1, 16, 16, 0, 0, 16, 16, SRCCOPY, padded),
+        lambda x, y: dc.stretch_dib(x + 1, y + 1, 16, 16, 0, 0, 16, 16, SRCCOPY, 0, run_stripes()),
+    ):
+        transfer(*next(cells))
+    x, y = next(cells)
+    dc.select_object(dc.create_dib_pattern_brush(5, 0, stripes(8, extra=b"\0\0")))
+    dc.rectangle(x, y, x + 19, y + 19)
+
+    # Every region first: a brush that GDI cannot make leaves its slot free for the next object.
+    regions = []
+    for _ in range(11):
+        x, y = next(cells)
+        regions.append(dc.create_region(Region((x, y, x + 18, y + 18), (Scan(y, y + 18, (x, x + 18)),))))
+    regions = iter(regions)
+    blue, red = dc.create_brush(0, BLUE, 0), dc.create_brush(0, RED, 0)
+    dc.fill_region(next(regions), red)
+    # Brushes that GDI cannot make paint no region, and selecting one keeps the brush before it: a pattern of 8 bits,
+    # and runs; then bitmaps that GDI refuses: of 7 bits, and a pattern of two planes.
+    dc.select_object(blue)
+    for bitmap in (pattern16(8), run_stripes(8), stripes(8, depth=7), pattern16(1, planes=2)):
+        failed = (
+            dc.create_pattern_brush(bitmap)
+            if bitmap.format == "pattern16"
+            else dc.create_dib_pattern_brush(5, 0, bitmap)
+        )
+        dc.fill_region(next(regions), failed)
+        if bitmap.format == "dib":
+            dc.frame_region(next(regions), failed, 3, 3)
+        dc.select_object(failed)
+        dc.paint_region(next(regions))
+        dc.delete_object(failed)
+    # Transfers of a bitmap that GDI refuses draw nothing.
+    dc.select_object(red)
+    for transfer in (
+        lambda x, y: dc.stretch_dib(x + 1, y + 1, 16, 16, 0, 0, 16, 16, SRCCOPY, 0, stripes(depth=7)),
+        lambda x, y: dc.dib_bit_blt(x + 1, y + 1, 16, 16, 0, 0, SRCCOPY, stripes(depth=7)),
+        lambda x, y: dc.dib_stretch_blt(x + 1, y + 1, 16, 16, 0, 0, 16, 16, PATPAINT, stripes(depth=7)),
+    ):
+        transfer(*next(cells))
+    # Playback goes on.
+    x, y = next(cells)
+    dc.pat_blt(x, y, 18, 18, PATCOPY)
+
+
 def cases():
     for name, draw, bounds in (
         ("mapping", mapping, (612, 50, 100, 562)),
@@ -251,12 +387,14 @@ def cases():
         ("transfers", transfers, CANVAS),
         ("scales", scales, CANVAS),
         ("brushes", brushes, CANVAS),
+        ("record-edges", record_edges, CANVAS),
         ("text", words, CANVAS),
         ("stock-fonts", stock_words, CANVAS),
         ("window", window, None),
         # The same drawing without a window.
         ("bounds", scene, None),
         ("unscaled", unscaled, None),
+        ("conversion-edges", conversion_edges, None),
     ):
         dc = Drawing(bounds)
         draw(dc)

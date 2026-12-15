@@ -15,13 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 def playback_calls():
     """Expected calls after native WMF normalization, not codec rewriting."""
 
+    def normalize_call(call):
+        if call.name == "create_font" and call.kwargs["font"].charset == 254:
+            return Call.make("create_font", font=replace(call.kwargs["font"], charset=1))
+        if call.name == "create_brush" and call.kwargs["style"] > 2:
+            # Bitmap and unknown brush styles become solid black.
+            return Call.make("create_brush", style=0, color=0, hatch=call.kwargs["hatch"])
+        return call
+
     def normalize(calls):
-        return [
-            Call.make("create_font", font=replace(call.kwargs["font"], charset=1))
-            if call.name == "create_font" and call.kwargs["font"].charset == 254
-            else call
-            for call in calls
-        ]
+        return [normalize_call(call) for call in calls]
 
     return normalize
 
