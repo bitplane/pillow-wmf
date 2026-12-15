@@ -32,6 +32,7 @@ from kerning_font import CONTROLS, FALLBACK, HEBREW, KHMER_MYANMAR, MARKS, PLAIN
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
 from test_font import FAMILY
+from thai_font import PLAIN_THAI, THAI
 
 from pillow_wmf.emfplus.constants import (
     DriverStringOption,
@@ -907,6 +908,40 @@ def syriac_nko(sheet):
             sheet.string(text, rect, 11.0, family=family, **options)
 
 
+def thai(sheet):
+    """Thai and Lao: sara am that comes apart, marks on letters and on vowels, and letters losing a descender.
+
+    Each line has one font: on the left the one with OpenType layout, on the
+    right the one with Windows' glyphs for private use instead. The last cells
+    break lines at spaces only, as no dictionary is needed there.
+    """
+    ko, yo, do, po = "\u0e01\u0e0d\u0e0e\u0e1b"
+    am, ek, tho, i, u, uu, phinthu = "\u0e33\u0e48\u0e49\u0e34\u0e38\u0e39\u0e3a"
+    e, ai, hanakat, thanthakhat = "\u0e40\u0e44\u0e31\u0e4c"
+    lao_ko, lao_kho, lao_am, lao_ek, lao_i, lao_u, lao_e, lao_kan = "\u0e81\u0e82\u0eb3\u0ec8\u0eb4\u0eb8\u0ec0\u0eb1"
+    texts = (
+        f"{ko}{am} {ko}{ek}{am} A{ko}{tho}{am}",
+        f"{po}{i}{ek} {po}{ek} {po}{thanthakhat}",
+        f"{yo}{u} {do}{uu} {yo}{phinthu} {yo}{ek}",
+        f"{e}{ko}{i}{tho} {ai}{ko}{ek} {ko}{hanakat}{ek}",
+        f"{ek}{ko} {ko}{ek}{ek} {po}{u}{tho}",
+        f"{lao_ko}{lao_am} {lao_ko}{lao_ek}{lao_am}",
+        f"{lao_ko}{lao_i}{lao_ek} {lao_e}{lao_kho} {lao_ko}{lao_kan}",
+        f"{lao_kho}{lao_u} A{lao_ko}{lao_u}{lao_ek}",
+    )
+    for row, text in enumerate(texts):
+        for column, family in enumerate((THAI, PLAIN_THAI)):
+            sheet.hint(HINTS[row % 2])
+            rect = (2 + 64 * column, 3 + 12 * row, 60, 11)
+            options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP}
+            sheet.string(text, rect, 9.0, family=family, corners=False, **options)
+    for column, family in enumerate((THAI, PLAIN_THAI)):
+        sheet.hint(FITTED)
+        text = f"{ko}{ek}{am} {po}{i} {yo}{u}{ek} {lao_ko}{lao_am}"
+        sheet.string(text, (2 + 64 * column, 101, 24, 26), 9.0, family=family)
+        sheet.string(text, (30 + 64 * column, 101, 32, 26), 7.5, family=family, alignment=CENTER)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -950,6 +985,7 @@ SHEETS = {
     "backward-paths": backward_paths,
     "hangul": hangul,
     "syriac-nko": syriac_nko,
+    "thai": thai,
 }
 
 

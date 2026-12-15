@@ -40,6 +40,8 @@ STRINGS = [
         "nko",
         "universal",
         "khmer-myanmar",
+        "thai",
+        "plain-thai",
     )
 ]
 FAMILY = "Pillow WMF Test"

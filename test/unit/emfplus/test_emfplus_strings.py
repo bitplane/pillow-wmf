@@ -29,7 +29,7 @@ from pillow_wmf.emfplus.constants import (
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
-from pillow_wmf.emfplus.line_breaking import ARABIC
+from pillow_wmf.emfplus.line_breaking import ARABIC, LAO, THAI, by_dictionary
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.validation import NO_OBJECT
@@ -277,7 +277,7 @@ def test_fonts_without_opentype_layout_draw_letters_as_they_are():
 @pytest.mark.parametrize(
     ("text", "format", "reason"),
     [
-        ("\u0e01", {}, "these characters are not yet supported in several lines of text"),
+        ("\u0915", {}, "these characters are not yet supported in several lines of text"),
         (
             "\u4e00",
             {"flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK, "style": FontStyle.ITALIC},
@@ -402,6 +402,53 @@ def test_kerning_fonts_are_reproducible(load_script):
     assert len(files) == 11
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
+
+
+def test_thai_fonts_are_reproducible(load_script):
+    files = load_script("thai_font.py")["FILES"]
+    assert len(files) == 2
+    for name, data in files.items():
+        assert data() == (FONTS / name).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("family", "text", "names"),
+    [
+        # Sara am comes apart in Thai, and its nikhahit goes before the tone marks.
+        ("thai", "\u0e01\u0e33", ["koKai", "nikhahit", "saraAa"]),
+        ("thai", "\u0e01\u0e48\u0e33", ["koKai", "nikhahit", "maiEk", "saraAa"]),
+        # A mark that begins the text stands on a dotted circle, and a descender goes before a vowel below.
+        ("thai", "\u0e48\u0e01", ["dottedcircle", "maiEk", "koKai"]),
+        ("thai", "\u0e0d\u0e38", ["yoYing.short", "saraU"]),
+        # Not so in Lao, nor in a font without OpenType layout for Thai.
+        ("thai", "\u0e81\u0eb3", ["laoKo", "laoSaraAm"]),
+        ("plain-thai", "\u0e01\u0e48\u0e33", ["koKai", "maiEk", "saraAm"]),
+    ],
+)
+def test_thai_and_lao(family, text, names):
+    face = FontFace.from_path(FONTS / f"{family}.ttf")
+    order = face_order(face)
+    script = THAI if text[0] < "\u0e80" or text[0] > "\u0eff" else LAO
+    run = Shaping().shape(face, text, script, characters_of(face))
+    assert [order[index] for index in run.glyphs] == names
+
+
+def face_order(face):
+    with TTFont(BytesIO(face.data)) as font:
+        return font.getGlyphOrder()
+
+
+@pytest.mark.parametrize(
+    ("text", "end", "expected"),
+    [
+        ("\u0e01\u0e33 \u0e1b\u0e34", 3, False),  # Before a word of one consonant.
+        ("\u0e01\u0e33 \u0e1b\u0e01", 3, True),  # Before one of two, which a dictionary could split.
+        ("\u0e01\u0e33\u0e1b\u0e01", 2, True),  # Inside a word.
+        ("AB CD", 3, False),
+    ],
+)
+def test_lines_of_thai_break_only_where_no_dictionary_could(text, end, expected):
+    assert by_dictionary(text, end) == expected
 
 
 @pytest.mark.parametrize(

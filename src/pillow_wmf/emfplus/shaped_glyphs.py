@@ -39,11 +39,22 @@ from ..shaping import STAGES, ArabicShaper, attaches, joining_forms, ordered_tex
 from ..substitution import Substitutions
 from . import hangul
 from .east_asia import BOPOMOFO, HAN, HANGUL, HIRAGANA, IDEOGRAPH, KANA, KATAKANA, YI
-from .line_breaking import ARABIC, HEBREW, SYRIAC
+from .line_breaking import ARABIC, HEBREW, SYRIAC, THAI
 from .marks import CIRCLE, composed, ordered_points, pointed
 
 # The scripts of ``line_breaking`` and what fonts call them. Characters without a script of their own are Latin.
-TAGS = {1: "latn", 3: "grek", 4: "cyrl", 5: "armn", 6: "hebr", 24: "geor", 28: "ogam", 29: "runr", 32: "brai"}
+TAGS = {
+    1: "latn",
+    3: "grek",
+    4: "cyrl",
+    5: "armn",
+    6: "hebr",
+    18: "thai",
+    24: "geor",
+    28: "ogam",
+    29: "runr",
+    32: "brai",
+}
 JAMO = hangul.FEATURES[1:]
 TAGS |= {HANGUL: "hang", BOPOMOFO: "bopo", HAN: "hani", IDEOGRAPH: "hani", YI: "yi  "} | dict.fromkeys(
     (KANA, HIRAGANA, KATAKANA), "kana"
@@ -110,6 +121,9 @@ ENGINES = {
 }
 TAGS |= {script: engine.tag for script, engine in ENGINES.items()}
 EVERY = frozenset(("any",))
+# Sara am of Thai, its nikhahit and sara aa, and the marks above that the nikhahit goes before. That of Lao stays.
+SARA_AM = {"\u0e33": ("\u0e4d", "\u0e32")}
+ABOVE = frozenset("\u0e31\u0e34\u0e35\u0e36\u0e37\u0e47\u0e48\u0e49\u0e4a\u0e4b\u0e4c\u0e4d\u0e4e")
 FORMATTING = "\u200c\u200d\u200e\u200f"
 # What has no width in any engine but that of Hebrew.
 NARROW = frozenset(FORMATTING + "\u200b\ufeff\u061c\u180b\u180c\u180d\u180e")
@@ -335,6 +349,8 @@ class Shaping:
             return _arabic(text, cmap, shaper, backward=backward, forms=forms)
         if script == HEBREW and known.hidden is not None:
             return _hebrew(text, cmap, shaper, known, backward=backward)
+        if script == THAI and shaper is not None:
+            return _thai(text, cmap, shaper, known, backward=backward)
         if script == HANGUL:
             return _hangul(text, cmap, shaper, known, backward=backward, upright=upright)
         if script in ENGINES and not upright:
@@ -453,6 +469,44 @@ def _clusters(text: str, engine: _Engine) -> list[int]:
             base = unicodedata.category(character)[0] in "LNM" or character in "\u00a0\u200c\u200d" + CIRCLE
             vowel = character in engine.vowels
     return starts
+
+
+
+
+def _thai(text: str, cmap, shaper: ScriptShaper, known: _Face, *, backward: bool) -> ShapedRun:
+    """Sara am comes apart into nikhahit and sara aa, and the nikhahit goes before the marks above.
+
+    This engine shapes Thai only in a font that has OpenType layout for it. A mark that begins a run stands on a dotted circle. Marks find their
+    base in the characters as the engine has reordered them.
+    """
+    shown: list[str] = []
+    sources: list[int] = []  # The character of the text that each one of ``shown`` comes from.
+    for at, character in enumerate(text):
+        if at == 0 and unicodedata.category(character)[0] == "M":
+            shown.append(CIRCLE)
+            sources.append(at)
+        if character not in SARA_AM:
+            shown.append(character)
+            sources.append(at)
+            continue
+        nikhahit, aa = SARA_AM[character]
+        place = len(shown)
+        while place and shown[place - 1] in ABOVE:
+            place -= 1
+        shown.insert(place, nikhahit)
+        sources.insert(place, at)
+        shown.append(aa)
+        sources.append(at)
+    buffer = [Entry(glyph, at, EVERY, known.kind(glyph), (at,)) for at, glyph in enumerate(cmap("".join(shown)))]
+    if shaper.substitutions:
+        shaper.substitute(buffer)
+    attached = [character != CIRCLE and unicodedata.category(character)[0] == "M" for character in shown]
+    blanks = [at for at, entry in enumerate(buffer) if shown[entry.members[0]] in NARROW]
+    run = _finished(buffer, attached, blanks, cmap, shaper, known.kind, backward=backward)
+    # Each character of the text has the cluster of the last one that it became.
+    last = {source: index for index, source in enumerate(sources)}
+    run.clusters = [run.clusters[last[at]] for at in range(len(text))]
+    return run
 
 
 def _hebrew(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool) -> ShapedRun:

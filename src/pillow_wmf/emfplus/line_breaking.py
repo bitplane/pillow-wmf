@@ -39,11 +39,16 @@ _SYRIAC = "\u0700-\u070e\u0710\u0712-\u072f\u074d-\u074f"
 # GDI+ has no script of its own for N'Ko, whose letters are Latin to it and go from left to right.
 _NKO = "\u07c0-\u07fa"
 RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}{_SYRIAC}]")
+# Letters, digits and signs of Thai and Lao, and their vowels and tone marks above and below.
+_THAI, _THAI_MARKS = "\u0e01-\u0e30\u0e32\u0e33\u0e3f-\u0e46\u0e4f-\u0e5b", "\u0e31\u0e34-\u0e3a\u0e47-\u0e4e"
+_LAO = "\u0e81\u0e82\u0e84\u0e86-\u0e8a\u0e8c-\u0ea3\u0ea5\u0ea7-\u0eb0\u0eb2\u0eb3\u0ebd\u0ec0-\u0ec4\u0ec6\u0ed0-\u0ed9\u0edc-\u0edf"
+_LAO_MARKS = "\u0eb1\u0eb4-\u0ebc\u0ec8-\u0ece"
 # Marks of any script, and those that begin a run where the text before is of another one than theirs.
 _MARKS = "\u0300-\u034e\u0350-\u0362\u20d0-\u20ff\ufe20-\ufe2f"
 _OWN_MARKS = (
     "\u0483-\u0489\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\ufb1e"
     "\u0610-\u0615\u064b-\u0658\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0711\u0730-\u074a"
+    f"{_THAI_MARKS}{_LAO_MARKS}"
 )
 # Formatting characters with a run of their own, and those that join the one before them.
 _FORMATTING, _JOINERS = "\u200e\u200f\u202a-\u202e", "\u200b-\u200d\ufeff"
@@ -61,7 +66,7 @@ SUPPORTED = re.compile(
     "[\u0001-\u0008\u000b\u000c\u000e-\u001f\u0020-~\u007f-\u009f\u00ad\u2028\u2029\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
-    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}"
+    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}{_THAI}{_LAO}"
     f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
@@ -69,7 +74,7 @@ DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u20
 # Each of them, or several of the same, is shaped and placed by itself.
 SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE) + "|[\u200c\u200d]")
 BLANKS = " " + WIDE
-LATIN, HEBREW, ARABIC, SYRIAC, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 8, 44, 65, 66
+LATIN, HEBREW, ARABIC, SYRIAC, LAO, THAI, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 8, 17, 18, 44, 65, 66
 PRIVATE = 42  # Characters for private use.
 SCRIPTS = {
     script: re.compile(f"[{characters}]")
@@ -80,6 +85,8 @@ SCRIPTS = {
         HEBREW: "\u0590-\u05f4\u20aa\ufb1d-\ufb4f",
         ARABIC: "\u0600-\u06ff\u0750-\u077f\ufd3e\ufd3f",
         SYRIAC: "\u0700-\u074f",
+        THAI: "\u0e01-\u0e7f",
+        LAO: "\u0e80-\u0eff",
         24: "\u10a0-\u10ff",
         28: "\u1681-\u169f",
         29: "\u16a0-\u16ff",
@@ -297,6 +304,27 @@ def _scripts(text: str) -> Iterator[tuple[int, int, int]]:
 
 def _neutral(character: str) -> bool:
     return bool(NEUTRAL.match(character)) and character not in "0123456789"
+
+
+# Consonants of Thai and Lao. GDI+ breaks words of them with Uniscribe's dictionary.
+_SYLLABLES = re.compile("[\u0e01-\u0e2e\u0e81-\u0eae\u0edc-\u0edf]")
+
+
+def by_dictionary(text: str, end: int) -> bool:
+    """Whether a dictionary could have broken a line that ends at ``end`` in another place.
+
+    That is so inside a word of Thai or Lao, and before one of more than one
+    consonant, which it could have split to fill the line.
+    """
+    after = end
+    while after < len(text) and text[after] == " ":
+        after += 1
+    word_end = text.find(" ", after)
+    following = text[after : len(text) if word_end < 0 else word_end]
+    if end and text[end - 1] != " " and end < len(text) and text[end] != " ":
+        start = text.rfind(" ", 0, end) + 1
+        return bool(_SYLLABLES.search(text, start, after + len(following)))
+    return len(_SYLLABLES.findall(following)) > 1
 
 
 @dataclass(frozen=True)

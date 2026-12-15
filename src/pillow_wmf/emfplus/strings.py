@@ -63,6 +63,7 @@ from .line_breaking import (
     Line,
     Paragraphs,
     Tabs,
+    by_dictionary,
     runs,
 )
 from .objects import Font, StringFormat
@@ -1126,6 +1127,8 @@ class _Block(_Layout):
                     ellipsis = line.length
             else:
                 trimmed = not line.complete
+        if not line.complete and by_dictionary(self.paragraphs.text, line.end):
+            raise UnsupportedOperation("lines that break Thai or Lao words are not yet supported")
         length = line.full if trailing and not trimmed else line.length
         if ellipsis is not None:
             length += sum(advances)
