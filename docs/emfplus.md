@@ -1255,8 +1255,9 @@ pixels are known, and raises `UnsupportedOperation` for the others:
 - The AND mask of an icon leaves pixels out, unless its picture has 32 bits,
   whose alpha counts instead.
 - What the runs of a BMP leave out is black, and what reaches beyond a row is
-  cut off. Literal pixels that the file cuts short are left out, and decoding
-  stops there, as at a step without its offsets.
+  cut off, also literal pixels, whose bytes are skipped as they are: half a
+  byte for each pixel of 4 bits. Literal pixels that the file cuts short are left
+  out, and decoding stops there, as at a step without its offsets.
 - A BMP with a BITMAPCOREHEADER of 12 bytes has three bytes for each colour of
   its palette. Windows does not open one with an OS/2 header of 64 bytes, with
   2 or 64 bits, with PNG or masks with alpha (compression 5 or 6), with runs

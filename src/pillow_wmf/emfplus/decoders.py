@@ -124,6 +124,7 @@ def bmp_run_pixels(data: bytes, at: int, width: int, height: int, bits: int, pal
     """Rows of 32-bit pixels from run-length encoded indexes of 4 or 8 bits.
 
     What the runs leave out is black, and what reaches beyond a row is cut off.
+    Literal pixels beyond a row are skipped by their bytes, as many as they take.
     Literal pixels that the file cuts short are left out, and a step without its
     offsets ends the pixels as well.
     """
@@ -162,7 +163,7 @@ def bmp_run_pixels(data: bytes, at: int, width: int, height: int, bits: int, pal
                 pixels[place : place + 4 * visible] = b"".join(colors[index] for index in indexes[:visible])
                 at += size
             else:
-                at += value  # Windows skips a byte for every pixel here, also with 4 bits.
+                at += size
             x += value
             at += size % 2
     return bytes(pixels)
