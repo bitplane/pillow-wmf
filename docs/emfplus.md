@@ -111,9 +111,6 @@ A string is left out as a whole if it has any of these:
 
 - U+0000, and the unassigned characters of Thaana;
 - the scripts of India in fonts with a GPOS table but no GSUB table for them;
-- characters of another font, from [font fallback](#font-fallback), under the lines
-  of an underlined or struck out font or of a hotkey, or in numbers whose digits
-  the format would substitute;
 - a line that ends inside a word of Thai or Lao, or before one of more than one
   consonant, which GDI+ breaks with Uniscribe's dictionary;
 - upright characters in a simulated bold italic fitted to the grid, marks on them
@@ -1660,7 +1657,7 @@ is no analysis. What it finds has these effects:
 | A line end at its edge | Needs a blank, a slash or a full-width digit there, and cannot be next to an opening bracket or before a closing one |
 | No place to end a line | It ends before the object that crosses the margin, or within an object that begins the line |
 | Blanks where an object goes on in the next line | Count for alignment and stay beside the next text. They have no width if the object begins the line |
-| Places of glyphs | The right end of each one is an advance to the left of the one before. The glyph's left end is an advance further. This one is the font's at the size, without kerning or what has been added to fill the line |
+| Places of glyphs | The right end of each one is an advance to the left of the one before. The glyph's left end is an advance further. This one is the font's at the size, without kerning or what has been added to fill the line, and with the tracking for glyphs that are paths |
 | Kerning offsets | Move glyphs to the same side as in other text |
 
 Hebrew's shaping engine hides joiners and direction marks by their glyphs, in fonts
@@ -1743,14 +1740,14 @@ way:
 | Property | Rule |
 | --- | --- |
 | Advance | The height of the glyph's cell: from the font's `vmtx` table, or else its typographic ascender and descender |
-| Place | The top of the cell is on the line, as far up as the font's top bearing and the glyph's top say, or the ascender. The cell is centred across, by the glyph's advance width and GDI's ascent and descent |
+| Place | The top of the cell is on the line, as far up as the font's top bearing and the glyph's top say, or the ascender. The cell is centred across, by the glyph's advance width and GDI's ascent and descent. A glyph that is a path has its width times the tracking for this |
 | Clusters | A cluster of several glyphs advances by one cell, that of its last glyph. Its glyphs stand side by side by their advance widths in the font, and the cluster is centred across as one glyph of their sum |
 | Forms | `DrawDriverString` takes the single substitutions of `vert`, in the default language of `DFLT` if the font has one. A block applies `vert`, `locl`, `ccmp`, `rlig` and `rvrn` |
 | Whole pixels | The top and the bottom of the cell of a TrueType glyph are rounded to pixels, with halves up for the top and down for the bottom. Simulated bold makes the cell a pixel higher. Glyphs with PostScript outlines keep the cells of their design, for their advances too |
 | Simulated bold without whole pixels | Makes the cell and its top a fiftieth of the em higher |
 | Rounding and bearings in a block | Are measured across the device, whatever the direction of the text |
 | Simulated italic | Slants the outline down the column by the lean of horizontal text, about the middle of the em; the glyph is otherwise realized as an upright one, so that simulated bold widens its pixels as there |
-| Right to left | A glyph is drawn the height of its cell before the end of its place |
+| Right to left | A glyph is drawn the height of its cell before the end of its place, times the tracking if it is a path |
 | Positions | A block applies `vkrn`, `vpal`, `mark`, `mkmk` and `dist` of GPOS, for Hangul `vkrn` and `vpal`. A placement moves the glyph down the column and across it as its font units do, and the advances change nothing. A mark lies from the origin of its base by their anchors, and takes no part in the cluster. A cursive join moves the later glyph down the column by the difference of the anchors' heights, and gives the earlier one the distance of the anchors across as its width, by which it is centred |
 
 Their measures are in `glyphs.upright_cell` and `CompatibleMeasures.cell`.
@@ -1824,12 +1821,16 @@ as a substitution.
 The face is drawn larger by the ratio of the font's cell height to its own, both
 ascent and descent to the em, but at most by a tenth and never smaller. The height
 of lines and the baseline stay those of the font, and so do the tabs and the ellipsis.
+A number whose digits the format would substitute falls back as any other run does.
 
 Underlines and strikeouts have whole pixels in thickness, and at least one. They
 follow the [compositing](#compositing) mode and are anti-aliased if gray text
-without grid fitting is. In a block every run and tab has its own, and a strikeout
-that is not between ascent and descent is not drawn. `hotkey_prefix` removes
-ampersands, and can underline the character after one.
+without grid fitting is. In a block every run and tab has its own. A strikeout is
+that of the run's face at its size, and is not drawn if it is not between the font's
+ascent and descent. The underlines of a line have one place and thickness, as Line
+Services joins them: the means of those of the runs' faces, weighed by the lengths
+of the runs. `hotkey_prefix` removes ampersands, and can underline the character
+after one, with the underline of its face.
 
 In any [brush](#brushes) but a solid one the glyphs follow the rules above for such
 [text](#text). Underlines and strikeouts are strokes with a pen of the brush,

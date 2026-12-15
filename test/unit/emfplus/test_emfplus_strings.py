@@ -341,6 +341,20 @@ def test_upright_characters_in_vertical_text():
     assert ink(turned)[2] - ink(turned)[0] < ink(turned)[3] - ink(turned)[1]
 
 
+def test_upright_paths_are_centred_by_tracked_widths():
+    """Drawn as a path, an upright glyph is centred across its column as if the font's widths had the tracking."""
+    face = FontFace.from_path(FONTS / "upright.ttf")
+    fonts, options = FontCollection([face]), {"family": face.family, "flags": Flag.DIRECTION_VERTICAL, **PLAIN}
+    # So wide that it is a path, and low enough to see.
+    records = (fixed.SetWorldTransform((8.2, 0.0, 0.0, 0.09, -10.0, 2.0)),)
+    lefts = []
+    for tracking in (1.0, 1.5):
+        image = drawn(fonts, "\u3042", (0, 0, 100, 600), em=100.0, records=records, **options | {"tracking": tracking})
+        lefts.append(ink(image)[0])
+    # Its origin is 150 units before the column's baseline, or 225 with the tracking: 0.82 pixels each.
+    assert lefts[0] - lefts[1] in (61, 62)
+
+
 @pytest.fixture
 def linked():
     """The fonts for fallback, as the reference workflow links them on Windows."""
@@ -369,11 +383,43 @@ def test_end_user_characters_keep_glyph_0(linked):
     assert spans(drawn(linked, "\ue000", (2, 2, 0, 0), **options)) != spans(image)
 
 
-def test_lines_under_fallback_text_are_reported(linked):
-    options = {"family": "Pillow WMF Fallback", "style": FontStyle.UNDERLINE}
-    assert playing(linked, "A\u3042", (2, 2, 0, 0), **options)[1] == [
-        "lines under characters of a fallback font are not yet supported"
-    ]
+def ruled(fonts, text, style, left, right, **options):
+    """The rows of a line along a string from one column to another, which the string alone does not fill."""
+    rows = []
+    for current in (style, 0):
+        image = drawn(fonts, text, (2, 2, 0, 0), style=current, **options)
+        rows.append(
+            {y for y in range(image.height) if ink(image.crop((left, y, right, y + 1))) == (0, 0, right - left, 1)}
+        )
+    return sorted(rows[0] - rows[1])
+
+
+def test_one_underline_for_runs_of_several_faces(linked):
+    """Its place is the mean of those of the faces, weighed by the lengths of the runs: the first link's lies lower."""
+    options = {"family": "Pillow WMF Fallback", **PLAIN, "em": 20.0}
+    rows = [ruled(linked, text, FontStyle.UNDERLINE, 4, 12, **options) for text in ("AA", "A\u3042", "\u3042\u3042")]
+    assert rows[0] < rows[1] < rows[2]
+    assert ruled(linked, "A\u3042A\u3042", FontStyle.UNDERLINE, 4, 40, **options) == rows[1]
+
+
+def test_each_run_has_the_strikeout_of_its_face(linked):
+    options = {"family": "Pillow WMF Fallback", **PLAIN, "em": 20.0}
+    font, link = (ruled(linked, text, FontStyle.STRIKEOUT, 4, 12, **options) for text in ("AA", "\u3042\u3042"))
+    assert link < font
+    assert ruled(linked, "AA\u3042\u3042", FontStyle.STRIKEOUT, 4, 24, **options) == font
+    assert ruled(linked, "AA\u3042\u3042", FontStyle.STRIKEOUT, 28, 50, **options) == link
+
+
+def test_numbers_take_characters_from_links(linked):
+    """Full-width digits come from the first link, also in a number whose digits the format would substitute."""
+    options = {"family": "Pillow WMF Fallback", **PLAIN, "digit_language": 0x0401}
+    text = "A\uff11.\uff12B"
+    substituted = drawn(linked, text, (2, 2, 0, 0), digit_substitution=DigitSubstitution.NATIONAL, **options)
+    alone = drawn(linked, text, (2, 2, 0, 0), digit_substitution=DigitSubstitution.NATIONAL, flags=0x400, **options)
+    assert spans(substituted) != spans(alone)
+    assert spans(substituted) == spans(
+        drawn(linked, text, (2, 2, 0, 0), digit_substitution=DigitSubstitution.NONE, **options)
+    )
 
 
 def test_fonts_of_east_asia(face):

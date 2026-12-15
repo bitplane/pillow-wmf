@@ -9,8 +9,8 @@ they do not distribute the difference in the same way.
 
 Positions, lines and the choice of glyphs follow GDI+ exactly, with ligatures and
 kerning in a block. Parts of a line that run the other way are placed as a whole
-first, and then what is in them (``_Part``). Text that would need the engine of a
-script other than Arabic, or a second font, raises ``UnsupportedOperation``.
+first, and then what is in them (``_Part``). Text whose layout GDI+ is not known to
+match raises ``UnsupportedOperation``.
 """
 
 from bisect import bisect_left, bisect_right
@@ -896,8 +896,6 @@ class _Block(_Layout):
                 lacking = next(
                     (count for count, cluster in enumerate(shaped.clusters) if shaped.glyphs[cluster]), len(rest)
                 )
-            if script == NUMBER:
-                raise UnsupportedOperation("font fallback for numbers of other scripts is not yet supported")
             faces = [self.stand_ins.face_for(ord(character), script) for character in rest[:lacking]]
             count = next((count for count, face in enumerate(faces) if face is not faces[0]), len(faces))
             face = faces[0]
@@ -1340,6 +1338,8 @@ class _Block(_Layout):
         shifted = 0
         main = _Part(0, placed.left + (placed.length if self.backward else 0), self.backward)
         parts = [main]
+        # The lines along runs, each with its block, are drawn in their places once all of the line is known.
+        drawn: list[Drawn | tuple[_Block, int, int, int]] = []
         for start, measured in placed.pieces:
             end = min(measured, line.end)
             if start >= end:
@@ -1350,7 +1350,7 @@ class _Block(_Layout):
             part = self._part(line, start, run.level, parts)
             if run.script == CONTROL:
                 if self.characters[start] == "\t" and styles:
-                    yield from self._decorated(placed, part, y + shifted, start, end, styles)
+                    drawn += self._decorated(placed, part, y + shifted, start, end)
                 if all(at in self.empty for at in range(self.clusters[start], self._glyphs_before(end))):
                     continue
             # GDI+ cuts at the number of the character in the text, though it counts those of the run.
@@ -1365,13 +1365,12 @@ class _Block(_Layout):
             if line.narrowed < end:
                 glyphs = self._narrowed(glyphs, self.clusters[max(line.narrowed, start)] - self.clusters[start])
             block = self._block_of(run)
-            if block is not self and (styles or keys):
-                raise UnsupportedOperation("lines under characters of a fallback font are not yet supported")
-            drawn, moved, short, shift = block._glyph_run(placed, part, first, y, glyphs, cuts, keys)
+            glyph_run, moved, short, shift = block._glyph_run(placed, part, first, y, glyphs, cuts, keys)
             shifted = shifted or shift
-            yield from drawn
+            drawn += glyph_run
             if styles:
-                yield from self._decorated(placed, part, y + shifted, start, end, styles, moved, short)
+                drawn += block._decorated(placed, part, y + shifted, start, end, moved, short)
+        yield from self._ruled_line(drawn, styles)
         if placed.ellipsis is not None:
             glyphs, advances = self.ellipsis
             keys = [(at + 1, at + 2) for at in self.hotkeys if at + 1 < len(glyphs)]
@@ -1397,39 +1396,61 @@ class _Block(_Layout):
         return replace(run, advances=[*run.advances[:first], *[0] * (len(run.advances) - first)])
 
     def _decorated(
-        self,
-        placed: _Placed,
-        part: _Part,
-        y: int,
-        start: int,
-        end: int,
-        styles: int,
-        moved: int = 0,
-        short: int = 0,
-    ) -> Iterator[Rule]:
-        """Lines along the characters between two places, though not along the blanks at the end of the line."""
+        self, placed: _Placed, part: _Part, y: int, start: int, end: int, moved: int = 0, short: int = 0
+    ) -> list[tuple["_Block", int, int, int]]:
+        """Where lines go along the characters between two places, though not along the blanks at the end of the line.
+
+        That is this block, the begin, the baseline and the length, if there is any.
+        """
         first, last = (placed.line.positions[at - placed.line.start] for at in (start, end))
         length = min(last, placed.line.length) - first
-        if length > 0:
-            begin, length = part.place(first) + moved, length + short
-            yield from self._styled(begin - moved - length if part.backward else begin, y, length - moved, styles)
+        if length <= 0:
+            return []
+        begin, length = part.place(first) + moved, length + short
+        return [(self, begin - moved - length if part.backward else begin, y, length - moved)]
+
+    def _ruled_line(self, drawn: list, styles: int) -> Iterator[Drawn]:
+        """The glyphs and lines of a line. Each run has its own strikeout, in its face.
+
+        Line Services joins the underlines of a line: its place and thickness are the means of those of the runs'
+        faces, weighed by the lengths of the runs.
+        """
+        spans = [item for item in drawn if isinstance(item, tuple) and item[3] >= 1]
+        underline = None
+        if styles & FontStyle.UNDERLINE and spans:
+            total = sum(length for *_, length in spans)
+            sums = [sum(block._underline[at] * length for block, *_, length in spans) for at in (0, 1)]
+            underline = tuple(floor_int(add(divide(float(value), float(total)), 0.5)) for value in sums)
+        for item in drawn:
+            if isinstance(item, tuple):
+                block, along, y, length = item
+                yield from block._styled(along, y, length, styles, underline)
+            else:
+                yield item
+
+    @cached_property
+    def _underline(self) -> tuple[int, int]:
+        """The place below the baseline and the thickness of the face's underline, in units of the block."""
+        under, thickness = self.metrics.underline
+        return _rounded(f32(-under * self.unit)), _rounded(f32(thickness * self.unit))
 
     def _world(self, along: int, y: int) -> PointF:
         x, y = (y, along) if self.vertical else (along, y)
         return add(divide(float(x), self.scale), self.rect[0]), add(divide(float(y), self.scale), self.rect[1])
 
-    def _styled(self, along: int, y: int, length: int, styles: int) -> Iterator[Rule]:
+    def _styled(
+        self, along: int, y: int, length: int, styles: int, underline: tuple[int, int] | None = None
+    ) -> Iterator[Rule]:
+        """The lines of a run. ``underline`` replaces the place and thickness of the face's own."""
         if length < 1:
             return
-        metrics = self.metrics
         unit = self.unit
         distance = divide(float(length), self.scale)
-        (under, underlined), (over, struck) = metrics.underline, metrics.strikeout
+        over, struck = self.metrics.strikeout
         for style, offset, thickness in (
-            (FontStyle.STRIKEOUT, -_rounded(f32(over * unit)), struck),
-            (FontStyle.UNDERLINE, _rounded(f32(-under * unit)), underlined),
+            (FontStyle.STRIKEOUT, -_rounded(f32(over * unit)), _rounded(f32(struck * unit))),
+            (FontStyle.UNDERLINE, *(underline or self._underline)),
         ):
-            thickness = _rounded(f32(thickness * unit))
             if not styles & style or (style == FontStyle.STRIKEOUT and not self._crosses(-offset, thickness)):
                 continue
             width = self.pen_width(divide(float(thickness), self.scale))
@@ -1558,7 +1579,7 @@ class _Block(_Layout):
     ) -> list[PointF]:
         """The left ends of glyphs for their right ones, which are an advance away as the font has it at the size.
 
-        That of ``upright`` glyphs is the height of their cells.
+        That of ``upright`` glyphs is the height of their cells. Glyphs that are paths have it with the tracking.
         """
         if as_path:
             unit, factor = divide(f32(self.size * self.scale), float(self.units)), self.tracking
@@ -1608,8 +1629,9 @@ class _Block(_Layout):
         design = text.cells(compatible=False)
         matrix = text.baseline
         if as_path:
+            # Glyphs that are paths have widths in the font's own direction with the tracking, as advances have.
             unit = divide(self.size, float(self.units))
-            matrix = Matrix(unit, 0.0, 0.0, unit)
+            matrix = Matrix(f32(unit * self.tracking), 0.0, 0.0, unit)
         result, at = [], 0
         while at < len(glyphs):
             end = at
