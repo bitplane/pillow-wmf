@@ -1,0 +1,64 @@
+name: Real-file audit
+
+# Compares our pictures of the real WMFs that scripts/wmf-corpus.json pins with
+# Windows' pictures of them, on Linux, by hand only. The files' licences are
+# unclear, so the artifact holds results by file name and never a picture.
+
+on:
+  workflow_dispatch:
+    inputs:
+      previous:
+        description: "Run id of an earlier audit to compare with (optional)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Build development environment
+        run: make dev
+      - name: Install the core fonts the manifest pins
+        run: |
+          echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" | sudo debconf-set-selections
+          sudo apt-get update -q
+          sudo apt-get install -y -q ttf-mscorefonts-installer
+      - name: Restore the corpus
+        id: corpus
+        uses: actions/cache@v4
+        with:
+          path: corpus
+          key: wmf-corpus-${{ hashFiles('scripts/wmf-corpus.json') }}
+      - name: Fetch the corpus
+        if: steps.corpus.outputs.cache-hit != 'true'
+        run: .venv/bin/python -I scripts/fetch-wmf-corpus.py corpus
+      - name: Fetch the earlier audit
+        if: inputs.previous != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: gh run download "$PREVIOUS" --name real-audit --dir previous
+      - name: Audit
+        env:
+          PREVIOUS: ${{ inputs.previous }}
+        run: |
+          .venv/bin/python scripts/audit-release.py corpus --output report --workers 4 \
+            ${PREVIOUS:+--previous previous/results.jsonl}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: real-audit
+          path: |
+            report/results.jsonl
+            report/summary.json
+            report/comparison.json
+          if-no-files-found: warn
