@@ -8,13 +8,14 @@ from io import BytesIO
 from PIL import Image
 
 from pillow_wmf import FontCollection, FontFace, Recorder, SystemFontCollection
+from pillow_wmf.emfplus.dictionary_breaks import word_breaks
 from pillow_wmf.wmf.objects import Font
 
 
 def main():
     package = distribution("pillow_wmf")
     assert package.metadata["License-Expression"] == (
-        "LicenseRef-WTFPL-With-Warranty AND LGPL-2.1-or-later AND OFL-1.1 AND CC0-1.0 AND Zlib"
+        "LicenseRef-WTFPL-With-Warranty AND LGPL-2.1-or-later AND OFL-1.1 AND CC0-1.0 AND Zlib AND Unicode-3.0 AND BSD-2-Clause"
     )
     notices = package.metadata.get_all("License-File")
     assert notices and "LICENSE.md" in notices
@@ -22,6 +23,7 @@ def main():
     assert "src/pillow_wmf/fonts/liberation/LICENSE" in notices
     assert "src/pillow_wmf/fonts/symbol/COPYING.LIB" in notices
     assert "src/pillow_wmf/profiles/README.md" in notices
+    assert "src/pillow_wmf/emfplus/dictionaries/LICENSE" in notices
     for notice in notices:
         path = next(p for p in package.files if str(p).endswith(f".dist-info/licenses/{notice}"))
         assert package.locate_file(path).read_bytes()
@@ -50,7 +52,8 @@ def main():
     resources = files("pillow_wmf").joinpath("fonts")
     for name in ("OFL.txt", "liberation/LICENSE", "symbol/COPYING.LIB", "symbol/symbol.sfd", "symbol/genttf.ff"):
         assert resources.joinpath(name).read_bytes()
-    print("Installed package: Pillow loading, bundled fonts and licence/source resources passed")
+    assert sorted(word_breaks("\u0e20\u0e32\u0e29\u0e32\u0e44\u0e17\u0e22")) == [4]  # Thai, from ICU's words.
+    print("Installed package: Pillow loading, bundled fonts, word lists and licence/source resources passed")
 
 
 if __name__ == "__main__":

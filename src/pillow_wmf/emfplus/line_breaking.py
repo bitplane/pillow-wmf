@@ -9,19 +9,22 @@ A character is one UTF-16 code unit here. Some have another class in fonts with
 a code page of East Asia. Combining marks, and scripts other than Arabic
 that need an engine of their own, are not supported. Dashes and
 some spaces have rules of their own, as ``DASHES``, ``UNBROKEN`` and ``WIDE``
-say. The widths are whole numbers in any unit. Where they depend on the
-characters around, as with kerning, GDI+ measures a little more than what fits,
-and what it measures is what counts.
+say. Where a line would end inside a word of Thai or Lao (``by_dictionary``),
+it can end after any word that ICU's dictionaries find, though Uniscribe's may
+find others. The widths are whole numbers in any unit. Where they depend on
+the characters around, as with kerning, GDI+ measures a little more than what
+fits, and what it measures is what counts.
 """
 
 import re
 from bisect import bisect_right
 from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from itertools import accumulate
 
 from . import east_asia
+from .dictionary_breaks import word_breaks
 
 # In the tables regular expressions stand for sets of characters.
 # Those that need no engine for their script, also on a single line.
@@ -381,7 +384,7 @@ def _neutral(character: str) -> bool:
     return bool(NEUTRAL.match(character)) and character not in "0123456789"
 
 
-# Consonants of Thai and Lao. GDI+ breaks words of them with Uniscribe's dictionary.
+# Consonants of Thai and Lao. GDI+ breaks words of them with Uniscribe's dictionary, and ``Paragraphs`` with ICU's.
 _SYLLABLES = re.compile("[\u0e01-\u0e2e\u0e81-\u0eae\u0edc-\u0edf]")
 
 
@@ -492,6 +495,8 @@ class _Search:
     classified: Callable[[int], int]
     # Whether a tab stop has moved the margin. Such a tab stays with the text before it.
     through: bool
+    # Where a dictionary ends words of Thai and Lao. A line can end there as well.
+    words: Container[int] = frozenset()
 
 
 class Paragraphs:
@@ -556,8 +561,16 @@ class Paragraphs:
                 return place + 1
         return end
 
-    def line(self, start: int, margin: int, *, anywhere: bool = False) -> Line:
-        """The line that begins at a character. With ``anywhere`` it can end at any other."""
+    @cached_property
+    def words(self) -> frozenset[int]:
+        """Where ICU's dictionaries end words of Thai and Lao, which is not always where Uniscribe's do."""
+        return frozenset(word_breaks(self.text))
+
+    def line(self, start: int, margin: int, *, anywhere: bool = False, dictionary: bool = False) -> Line:
+        """The line that begins at a character. With ``anywhere`` it can end at any other.
+
+        With ``dictionary`` it can also end after a word of Thai or Lao, as ``words`` has them.
+        """
         text = self.text
         last = self._next("\n", start)
         positions = [0]
@@ -601,7 +614,8 @@ class Paragraphs:
             while crossing > start and crossing in self.joined:
                 crossing -= 1
             classified = lambda at: self._class(at, anywhere=anywhere)  # noqa: E731
-            end = self._break(_Search(start, last, classified, through), crossing)
+            words = self.words if dictionary else frozenset()
+            end = self._break(_Search(start, last, classified, through, words), crossing)
         else:
             end = None
         complete = end is None
@@ -717,6 +731,8 @@ class Paragraphs:
                 return True
             if before + 1 in self.joined or text[before] in UNBROKEN or text[before + 1] in UNBROKEN:
                 return False
+            if before + 1 in search.words:
+                return True
             return directly(classified(before), classified(before + 1))
 
         if condition is not None:

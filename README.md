@@ -42,7 +42,8 @@ closest installed font, or a bundled one, and listed in
 would draw with the original font.
 
 Other things drawn only close to what Windows draws, such as the colours of CMYK
-images, are listed in `image.info["wmf_approximations"]`.
+images and lines that wrap inside Thai or Lao words by ICU's dictionaries, are
+listed in `image.info["wmf_approximations"]`.
 
 What isn't supported yet is tracked in the
 [issues](https://github.com/bitplane/pillow-wmf/issues).
@@ -52,4 +53,5 @@ What isn't supported yet is tracked in the
 [Code](LICENSE.md) · [Wingdings fallback](src/pillow_wmf/fonts/OFL.txt) ·
 [Wine Symbol](src/pillow_wmf/fonts/symbol/COPYING.LIB) ·
 [Liberation Sans](src/pillow_wmf/fonts/liberation/LICENSE) ·
-[FOGRA39L profile](src/pillow_wmf/profiles/README.md)
+[FOGRA39L profile](src/pillow_wmf/profiles/README.md) ·
+[Thai and Lao word lists](src/pillow_wmf/emfplus/dictionaries/LICENSE)

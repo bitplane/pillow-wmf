@@ -10,7 +10,8 @@ they do not distribute the difference in the same way.
 Positions, lines and the choice of glyphs follow GDI+ exactly, with ligatures and
 kerning in a block. Parts of a line that run the other way are placed as a whole
 first, and then what is in them (``_Part``). Text whose layout GDI+ is not known to
-match raises ``UnsupportedOperation``.
+match raises ``UnsupportedOperation``, but for lines that end inside Thai or Lao
+words: ICU's dictionary chooses those words, and ``TextEngine.approximate`` says so.
 """
 
 from bisect import bisect_left, bisect_right
@@ -80,6 +81,7 @@ PLAIN = StringFormat()
 IDEAL = 2048.0  # Units of a block to an em.
 ENDLESS = 0x1000000  # The width of a line without a limit.
 ELLIPSIS, DOTS = "\u2026", "..."
+THAI_AND_LAO = "Thai or Lao text wrapped between words that ICU's dictionary finds, not Windows'"
 WHOLE = 0x10000
 EAST_ASIA = 0x1F << 17  # The code pages of a font that give characters other classes for line breaking.
 REACH = 2.0**30  # GDI+ does not draw in a rectangle that reaches further than this many pixels.
@@ -172,6 +174,9 @@ type Drawn = PlacedText | Rule
 @dataclass
 class _Layout:
     """What both ways of laying out text begin with."""
+
+    # Whether a dictionary that is not Windows' has broken a line inside Thai or Lao words.
+    guessed = False
 
     characters: str
     rect: tuple[float, float, float, float]
@@ -635,6 +640,8 @@ class _Placed:
     trimmed: bool = False
     # Where an ellipsis begins, from the begin of the text.
     ellipsis: int | None = None
+    # Whether ICU's dictionary has chosen where it ends, which Windows' may not have.
+    guessed: bool = False
 
 
 @dataclass
@@ -1171,20 +1178,17 @@ class _Block(_Layout):
             margin = max(width - self.leading - self.trailing, 0)
         trailing = bool(self.flags & Flag.MEASURE_TRAILING_SPACES)
         anywhere = trimming in (StringTrimming.CHARACTER, StringTrimming.ELLIPSIS_CHARACTER)
-        line = self._hyphenated(self.paragraphs.line(start, margin, anywhere=anywhere), margin)
+        line, guessed = self._broken(start, margin, anywhere=anywhere)
         trimmed, ellipsis = False, None
         if trimming not in (StringTrimming.NONE, StringTrimming.ELLIPSIS_PATH) and not (line.complete and not last):
             _, advances = self.ellipsis
             if trimming in (StringTrimming.ELLIPSIS_CHARACTER, StringTrimming.ELLIPSIS_WORD):
                 trimmed = True
                 if margin // 2 >= sum(advances):
-                    room = margin - sum(advances)
-                    line = self._hyphenated(self.paragraphs.line(start, room, anywhere=anywhere), room)
+                    line, guessed = self._broken(start, margin - sum(advances), anywhere=anywhere)
                     ellipsis = line.length
             else:
                 trimmed = not line.complete
-        if not line.complete and by_dictionary(self.paragraphs.text, line.end):
-            raise UnsupportedOperation("lines that break Thai or Lao words are not yet supported")
         length = line.full if trailing and not trimmed else line.length
         if ellipsis is not None:
             length += sum(advances)
@@ -1195,7 +1199,15 @@ class _Block(_Layout):
             if alignment == StringAlignment.CENTER:
                 left = _quotient(left, 2)
         pieces = list(self._pieces(line.start, line.measured))
-        return _Placed(line, left + self.leading, length, pieces, trimmed, ellipsis)
+        return _Placed(line, left + self.leading, length, pieces, trimmed, ellipsis, guessed)
+
+    def _broken(self, start: int, margin: int, *, anywhere: bool) -> tuple[Line, bool]:
+        """A line, and whether ICU's dictionary has chosen where it ends, as it would end inside Thai or Lao words."""
+        line = self.paragraphs.line(start, margin, anywhere=anywhere)
+        guessed = not line.complete and by_dictionary(self.paragraphs.text, line.end)
+        if guessed:
+            line = self.paragraphs.line(start, margin, anywhere=anywhere, dictionary=True)
+        return self._hyphenated(line, margin), guessed
 
     def _hyphenated(self, line: Line, margin: int) -> Line:
         """A line that ends after a soft hyphen, which then has its glyph.
@@ -1308,6 +1320,7 @@ class _Block(_Layout):
             lines, total = self._lines()
         if not lines or (too_long is not None and lines[-1].line.end > too_long):
             return []
+        self.guessed = any(placed.guessed for placed in lines)
         for block in (self, *self.blocks.values()):
             block.realization = block.text.realization = self.realize(block.text)
             if block.realization is None:
@@ -2026,6 +2039,8 @@ def string_layers(
             engine.fonts.report_fallback(request, block.face)
     if not drawn:
         return []
+    if layout.guessed:
+        engine.approximate(THAI_AND_LAO)
     if any(isinstance(item, PlacedText) and item.face is face and 0 in item.glyphs for item in drawn):
         engine.fonts.report_missing(request, face)
     if clip:

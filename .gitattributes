@@ -2,3 +2,4 @@
 *.wmf binary
 *.png binary
 *.fon binary
+*.zlib binary

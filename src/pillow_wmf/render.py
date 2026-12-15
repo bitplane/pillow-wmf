@@ -128,8 +128,9 @@ def render(
     says which it was. With "gdi+" its ``info["wmf_alpha"]`` is the opacity, as
     an image in mode L, in the rare case that the drawing has made the bitmap
     translucent. In the GDI+ modes, what is drawn only close to what Windows
-    draws, such as the colours of CMYK images, is listed in
-    ``info["wmf_approximations"]`` and logged as a warning.
+    draws, such as the colours of CMYK images or lines that wrap inside Thai or
+    Lao words by ICU's dictionaries, is listed in ``info["wmf_approximations"]``
+    and logged as a warning.
 
     What cannot be drawn exactly raises ``UnsupportedOperation``, a malformed
     file ``FormatError`` or ``PlaybackError``, and one that needs more than the

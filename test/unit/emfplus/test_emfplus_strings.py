@@ -4,6 +4,7 @@ In the test font the A is 0.6 em wide with its ink from 0.05 to 0.55, B is 0.45
 and a space 0.3. At 20 pixels per em the A is a box of 10 by 14 pixels.
 """
 
+import logging
 import math
 import runpy
 from io import BytesIO
@@ -14,7 +15,7 @@ from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables import otTables
 from PIL import Image, ImageChops
 
-from pillow_wmf import FontCollection, FontFace
+from pillow_wmf import FontCollection, FontFace, render
 from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, play
 from pillow_wmf.emfplus.brushes import HatchBrush, PathGradientBrush
 from pillow_wmf.emfplus.constants import (
@@ -32,6 +33,7 @@ from pillow_wmf.emfplus.glyphs import CompatibleMeasures
 from pillow_wmf.emfplus.line_breaking import ARABIC, DEVANAGARI, LAO, SURROGATE, THAI, by_dictionary, code_units
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
+from pillow_wmf.emfplus.strings import THAI_AND_LAO
 from pillow_wmf.emfplus.validation import NO_OBJECT
 from pillow_wmf.mapping import ReferenceDevice
 
@@ -526,6 +528,62 @@ def face_order(face):
 )
 def test_lines_of_thai_break_only_where_no_dictionary_could(text, end, expected):
     assert by_dictionary(text, end) == expected
+
+
+@pytest.fixture
+def thai():
+    return FontCollection([FontFace.from_path(FONTS / "thai.ttf")])
+
+
+def thai_lines(fonts, text, width):
+    return drawn(fonts, text, (0.0, 0.0, width, 120.0), family="Pillow WMF Thai").tobytes()
+
+
+def thai_picture(*texts, width):
+    """The bytes of a file with strings of Thai one under the other, each in its own rectangle."""
+    writer = Writer()
+    font = writer.define(0, Font(20.0, 0, 0, "Pillow WMF Thai"))
+    for number, text in enumerate(texts):
+        writer.add(
+            DrawString(0xFF000000, NO_OBJECT, (0.0, 60.0 * number, width, 60.0), text, font=font, color_brush=True)
+        )
+    far, device = 127, ReferenceDevice((1280, 1024), (320, 256))
+    return writer.metafile(bounds=(0, 0, far, far), frame=(0, 0, 25 * far, 25 * far), device=device).to_bytes()
+
+
+def warnings(caplog):
+    return [record.getMessage() for record in caplog.records if record.name == "pillow_wmf"]
+
+
+def test_lines_break_inside_thai_words_where_icus_dictionary_has_them(thai):
+    """ICU has ไป|เก้า|ปี|ปู่, and the line ends after the last of its words that fits."""
+    assert thai_lines(thai, "ไปเก้าปีปู่", 50.0) == thai_lines(thai, "ไปเก้า\nปีปู่", 50.0)
+    assert thai_lines(thai, "ไปเก้าปีปู่", 50.0) != thai_lines(thai, "ไปเก้าปีปู่", 120.0)
+
+
+def test_lines_broken_by_icus_dictionary_are_reported_once_for_each_picture(thai, caplog):
+    with caplog.at_level(logging.WARNING, logger="pillow_wmf"):
+        image = render(thai_picture("ไปเก้าปีปู่", "ไปเก้าปีปู่", width=50.0), (128, 128), fonts=thai)
+    assert image.info["wmf_approximations"] == [THAI_AND_LAO]
+    assert warnings(caplog) == [f"Approximation: {THAI_AND_LAO}"]
+
+
+@pytest.mark.parametrize(
+    ("text", "width"),
+    [
+        ("ไปเก้าปีปู่", 120.0),  # It fits.
+        ("ไป ปู่", 30.0),  # It breaks at a blank, before a word of one consonant.
+    ],
+)
+def test_thai_that_no_dictionary_breaks_is_not_reported(thai, caplog, text, width):
+    with caplog.at_level(logging.WARNING, logger="pillow_wmf"):
+        image = render(thai_picture(text, width=width), (128, 128), fonts=thai)
+    assert "wmf_approximations" not in image.info and warnings(caplog) == []
+
+
+def test_thai_still_breaks_at_blanks_as_before(thai):
+    assert thai_lines(thai, "ไป ปู่", 30.0) == thai_lines(thai, "ไป\nปู่", 30.0)
+    assert thai_lines(thai, "ไป ปู่", 30.0) != thai_lines(thai, "ไป ปู่", 120.0)
 
 
 def test_devanagari_font_is_reproducible(load_script):

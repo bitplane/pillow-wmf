@@ -67,7 +67,7 @@ class Graphics:
         self.alpha: Image.Image | None = None
         self.approximations: list[str] = []
         self.fonts = fonts if fonts is not None else FontCollection()
-        self.text = TextEngine(self.fonts)
+        self.text = TextEngine(self.fonts, self.approximate)
         self.max_bitmap_pixels = max_bitmap_pixels
         work = BITMAP_WORK_FACTOR * max_bitmap_pixels + CANVAS_WORK * width * height
         # One time for all that is drawn, EMF+ records and GDI ones alike.
