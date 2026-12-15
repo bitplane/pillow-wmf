@@ -204,6 +204,20 @@ SMALL_WEIGHTS = (0, 400, 600)
 SMALL_WIDTHS = tuple(range(25))
 
 
+# The modules Windows installs each raster default's strikes from, which
+# the public pass withdraws while it installs a controlled strike under the
+# same name; and the passes: installed beside the system's module, and in
+# its place.
+SYSTEM_RASTER_FILES = {
+    "MS Sans Serif": ("SSERIFE.FON", "SSERIFF.FON"),
+    "Small Fonts": ("SMALLE.FON", "SMALLF.FON"),
+    "MS Serif": ("SERIFE.FON", "SERIFF.FON"),
+    "Fixedsys": ("VGAFIX.FON",),
+    "Courier": ("COURE.FON", "COURF.FON"),
+}
+PUBLIC_PASSES = ("beside", "withdrawn")
+
+
 def small_modules():
     """(family, cell height, internal leading) -> the module of that one strike, at 96 DPI."""
     return {
