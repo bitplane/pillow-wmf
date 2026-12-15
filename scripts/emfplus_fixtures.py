@@ -45,12 +45,15 @@ def with_windows(cases):
             yield window_name(name), metafile
 
 
-def picture(writer, extent=128, origin=(0, 0)):
-    """The finished file, with a frame that GDI+ measures as ``extent`` pixels from ``origin``."""
+def picture(writer, extent=128, origin=(0, 0), *, device=DEVICE, units=FRAME_UNITS_PER_PIXEL):
+    """The finished file, with a frame that GDI+ measures as ``extent`` pixels of ``device`` from ``origin``.
+
+    ``units`` is the number of hundredths of a millimetre in a pixel of the device.
+    """
     left, top = origin
     bounds = left, top, left + extent - 1, top + extent - 1
-    frame = tuple(edge * FRAME_UNITS_PER_PIXEL for edge in bounds)
-    return writer.metafile(bounds=bounds, frame=frame, device=DEVICE)
+    frame = tuple(round(edge * units) for edge in bounds)
+    return writer.metafile(bounds=bounds, frame=frame, device=device)
 
 
 def solid_rect(*, dual=False):
