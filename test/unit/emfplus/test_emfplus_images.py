@@ -458,6 +458,30 @@ def test_resolutions(encoders):
     inches = jpeg[:density] + pack(">BHH", 1, 72, 144) + jpeg[density + 5 :]
     assert load_image(Bitmap.from_file(inches)).dpi == (72.0, 144.0)
 
+    exif = encoders["exif"]
+    assert load_image(Bitmap.from_file(exif(jpeg, dpi=(48, 192)))).dpi == (96.0, 96.0)  # JFIF comes first.
+    assert load_image(Bitmap.from_file(exif(jpeg, dpi=(48, 192), jfif=False))).dpi == (48.0, 192.0)
+    assert load_image(Bitmap.from_file(exif(jpeg, jfif=False))).dpi == (96.0, 96.0)
+
+
+def test_icons(encoders):
+    icon, dib, png = encoders["icon"], encoders["icon_dib"], encoders["png"]
+    masked = load_image(Bitmap.from_file(icon([(5, 3, dib(5, 3, 24, mask=lambda x, y: x == y))])))
+    assert (masked.width, masked.height) == (5, 3)
+    assert [masked.row(y)[4 * y + 3] for y in range(3)] == [0, 0, 0]
+    assert masked.row(0)[7] == 255
+    # The largest picture, wherever it is.
+    chosen = load_image(Bitmap.from_file(icon([(3, 2, dib(3, 2, 8)), (6, 4, dib(6, 4, 32, mask=lambda x, y: 0))])))
+    assert (chosen.width, chosen.height) == (6, 4)
+    refused = (
+        icon([(3, 2, dib(3, 2, 8)), (11, 8, png(6, 8))]),
+        icon([(4, 4, dib(4, 4, 8)), (4, 4, dib(4, 4, 24))]),
+        icon([(4, 4, dib(4, 4, 32, mask=lambda x, y: 0)[:40] + bytes(64) + bytes(16))]),
+    )
+    for data in refused:
+        with pytest.raises(UnsupportedOperation, match="icons"):
+            load_image(Bitmap.from_file(data))
+
 
 # Filters
 

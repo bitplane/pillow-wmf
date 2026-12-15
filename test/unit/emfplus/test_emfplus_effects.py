@@ -133,6 +133,16 @@ def test_a_table_for_alpha_needs_a_format_with_alpha():
     assert rows[0] == [(0, 0, 0, 127)]
 
 
+def test_a_table_for_alpha_applies_to_files_that_windows_decodes_with_alpha():
+    from emfplus_image_fixtures import gif, png
+    from emfplus_lossy_images import FILES
+
+    half = effects.ColorLookupTable(IDENTITY, IDENTITY, IDENTITY, bytes(value // 2 for value in range(256)))
+    for data, alpha in ((png(2, 8), 127), (gif(), 127), (FILES["jpeg-444"], 255)):
+        source, _, _ = apply(half, load_image(Bitmap.from_file(data)), Rect(0.0, 0.0, 4.0, 2.0))
+        assert set(source.row(0)[3::4]) == {alpha}
+
+
 def test_effects_work_on_straight_colors():
     assert one(INVERT, 255, 0, 0, 100) == (0, 100, 100, 100)
     assert one(INVERT, 255, 0, 0, 0) == (0, 0, 0, 0)

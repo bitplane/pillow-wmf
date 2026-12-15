@@ -30,6 +30,7 @@ from .pixels import (
     UnreadableImage,
     check_size,
     indexed_rows,
+    premultiply,
 )
 
 METRES_PER_INCH = 0.0254
@@ -53,6 +54,9 @@ BMP_UNDRAWN_HEADERS, BMP_UNDRAWN_BITS, BMP_UNDRAWN_COMPRESSIONS = (64,), (2, 64)
 MASKED_PIXEL_WORK = 64
 BMP_32BPP_MASKS = (0xFF0000, 0xFF00, 0xFF)
 JPEG_END = b"\xff\xd9"
+ICON = b"\0\0\1\0"
+EXIF_DENSITY, EXIF_UNIT = (282, 283), 296
+ICON_ENTRY = struct.Struct("<BBBBHHII")
 
 
 def load_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> StoredPixels:
@@ -75,6 +79,8 @@ def load_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> Stored
         return _load_tiff(data, limit)
     if data.startswith(b"\xff\xd8"):
         return _load_jpeg(data, limit)
+    if data.startswith(ICON):
+        return _load_icon(data, limit)
     raise UnsupportedOperation("an image file of unknown format")
 
 
@@ -110,10 +116,13 @@ def _rgba(
     image: Image.Image,
     dpi: tuple[float, float] = REFERENCE_DPI,
     pixel_format: PixelFormat = PixelFormat.ARGB_32BPP,
-    without_alpha: bool | None = None,
+    without_alpha: bool = False,
+    stored_premultiplied: bool = False,
 ) -> StoredPixels:
     pixels = _decoded(image).convert("RGBA")
     data = pixels.tobytes("raw", "BGRA")
+    if stored_premultiplied:
+        data, pixel_format = premultiply(data), PixelFormat.PARGB_32BPP
     straight = STRAIGHT_ROWS[pixel_format]
     size = *pixels.size, 4 * pixels.width
     return StoredPixels(*size, data, ROWS[pixel_format], dpi, straight=straight, without_alpha=without_alpha)
@@ -157,13 +166,15 @@ def _load_png(data: bytes, limit: int) -> StoredPixels:
         dpi = _dots_per_inch(*struct.unpack_from(">II", resolution))
     if header[8] > 8:
         if image.mode == "I;16":
-            return _rgba(_grey(image, transparent), dpi)
+            return _rgba(_grey(image, transparent), dpi, stored_premultiplied=True)
         if colors_16:
             # Windows ignores a transparent colour of another size than three 16-bit samples.
-            return _rgba(_keyed(image, complete, transparent) if transparent and len(transparent) == 6 else image, dpi)
+            keyed = _keyed(image, complete, transparent) if transparent and len(transparent) == 6 else image
+            return _rgba(keyed, dpi, stored_premultiplied=True)
         if transparent is not None:
             raise UnsupportedOperation("a PNG image of 16 bits per sample with a transparent colour")
-    return _rgba(image, dpi)
+    # GDI+ keeps the pixels premultiplied, which effects take apart again.
+    return _rgba(image, dpi, stored_premultiplied=True)
 
 
 def _keyed(image: Image.Image, data: bytes, key: bytes) -> Image.Image:
@@ -224,9 +235,13 @@ def _load_jpeg(data: bytes, limit: int) -> StoredPixels:
         except UnsupportedOperation:
             raise UnreadableImage("Windows does not draw a progressive JPEG image whose decoding stops early") from None
     unit, density = image.info.get("jfif_unit"), image.info.get("jfif_density", (0, 0))
+    if "jfif" not in image.info:
+        # Without a JFIF segment, the resolution of an Exif one counts.
+        exif = image.getexif()
+        unit, density = {2: 1, 3: 2}.get(exif.get(EXIF_UNIT, 2)), tuple(exif.get(tag, 0) for tag in EXIF_DENSITY)
     dpi = REFERENCE_DPI
     if unit in (1, 2) and min(density) > 0:
-        dpi = tuple(value * (1.0 if unit == 1 else 2.54) for value in density)
+        dpi = tuple(float(value) * (1.0 if unit == 1 else 2.54) for value in density)
     return _rgba(image, dpi, without_alpha=image.mode == "RGB")
 
 
@@ -378,6 +393,64 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
     return StoredPixels(
         width, abs(height), stride, pixels, convert, dpi, straight=straight, without_alpha=without_alpha
     )
+
+
+def _load_icon(data: bytes, limit: int) -> StoredPixels:
+    """The largest picture of an icon, a DIB whose AND mask leaves pixels out unless it has 32 bits.
+
+    GDI+ draws the largest, also where a smaller one comes first. Icons whose
+    largest picture is a PNG file, or not the only one of its size, are not known.
+    """
+    (count,) = struct.unpack_from("<H", data, 4)
+    entries = []
+    for index in range(count):
+        at = 6 + ICON_ENTRY.size * index
+        if at + ICON_ENTRY.size > len(data):
+            raise UnreadableImage("A truncated icon directory")
+        width, height, _, _, _, _, size, offset = ICON_ENTRY.unpack_from(data, at)
+        entries.append(((width or 256) * (height or 256), data[offset : offset + size]))
+    if not entries:
+        raise UnreadableImage("An icon without pictures")
+    entries.sort(key=lambda entry: entry[0], reverse=True)
+    if len(entries) > 1 and entries[0][0] == entries[1][0]:
+        raise UnsupportedOperation("icons with several pictures of the largest size")
+    picture = entries[0][1]
+    if picture.startswith(PNG):
+        raise UnsupportedOperation("icons of PNG images")
+    try:
+        size, width, height, _, bits, compression, _, _, _, used = struct.unpack_from("<IiiHHIIiiI", picture)
+    except struct.error:
+        raise UnreadableImage("A truncated icon picture") from None
+    height //= 2
+    if size != 40 or compression or bits not in (1, 4, 8, 24, 32) or width < 1 or height < 1:
+        raise UnsupportedOperation(f"icons of {bits}-bit pictures with compression {compression}")
+    check_size(width, height, limit)
+    colors = min(used or 1 << bits, 1 << bits) if bits <= 8 else 0
+    stride, mask_stride = (width * bits + 31) // 32 * 4, (width + 31) // 32 * 4
+    start = size + 4 * colors
+    pixels = picture[start : start + stride * height]
+    mask = picture[start + stride * height : start + (stride + mask_stride) * height]
+    if len(pixels) < stride * height or bits < 32 and len(mask) < mask_stride * height:
+        raise UnsupportedOperation("a truncated icon")
+    charge_bitmap_work(width * height * FILTERED_PIXEL_WORK)
+    if bits <= 8:
+        palette = [0xFF000000 | color for (color,) in struct.iter_unpack("<I", picture[size:start])]
+        rows = indexed_rows(bits, palette, bytes)
+    else:
+        rows = STRAIGHT_ROWS[PixelFormat.ARGB_32BPP] if bits == 32 else ROWS[PixelFormat.RGB_24BPP]
+    result = bytearray()
+    for y in reversed(range(height)):
+        row = bytearray(rows(pixels[y * stride : (y + 1) * stride], width))
+        if bits < 32:
+            bits_of_mask = int.from_bytes(mask[y * mask_stride : (y + 1) * mask_stride], "big")
+            for x in range(width):
+                if bits_of_mask >> (8 * mask_stride - 1 - x) & 1:
+                    row[4 * x : 4 * x + 4] = bytes(4)
+        result += row
+    if bits == 32 and not any(result[3::4]):
+        raise UnsupportedOperation("icons of 32 bits without alpha")
+    straight = STRAIGHT_ROWS[PixelFormat.ARGB_32BPP]
+    return StoredPixels(width, height, 4 * width, bytes(result), ROWS[PixelFormat.ARGB_32BPP], straight=straight)
 
 
 def _with_tags(data: bytes, values: dict[int, int]) -> bytes:

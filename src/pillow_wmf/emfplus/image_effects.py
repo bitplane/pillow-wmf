@@ -11,7 +11,6 @@ from dataclasses import replace
 from functools import lru_cache
 from uuid import UUID
 
-from ..gdi import UnsupportedOperation
 from ..geometry import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK, SAMPLED_PIXEL_WORK
 from ..numeric import float32
@@ -21,7 +20,7 @@ from .areas import Box
 from .constants import RecordType
 from .effect_filters import REPEATED, TRANSPARENT, blur, sharpen
 from .image_geometry import Rect, ceiling
-from .pixels import OPAQUE, REFERENCE_DPI, ROW_CACHE, PixelSource, StoredPixels, premultiply
+from .pixels import REFERENCE_DPI, ROW_CACHE, PixelSource, StoredPixels, premultiply
 from .records import ENVELOPE_SIZE, Record, UnknownRecord, record_type
 from .red_eye import RedEyes
 from .single import add, divide, f32, floor_int, rounded
@@ -276,8 +275,6 @@ def _row_change(effect: effects.Effect, image: StoredPixels) -> Callable[[bytes]
             colors = effect.blue, effect.green, effect.red
             if image.without_alpha:
                 return _by_channel(*colors)
-            if image.without_alpha is None and effect.alpha[OPAQUE] != OPAQUE:
-                raise UnsupportedOperation("a table for the alpha of an image file that may have none")
             return _by_channel(*colors, effect.alpha)
     return None
 

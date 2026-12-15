@@ -101,7 +101,7 @@ These are omissions, each with its reason:
 | Drawing | Omitted |
 | --- | --- |
 | [Image files](#formats), also in a texture | Kinds whose pixels are not known to be those of Windows |
-| [Effects](#effects) | Two rare cases |
+| [Effects](#effects) | Red eyes in a mostly black area |
 | [Custom line caps](#line-caps) | A stroked path that a negative width scale turns |
 | [Text](#text) | With a font that the collection cannot supply or replace, and with upright characters in vertical text that are slanted or in a font with PostScript outlines |
 | [`DrawString`](#strings) | The strings listed below |
@@ -1098,7 +1098,8 @@ therefore makes the bitmap transparent there.
 
 Only the wrap mode and the colour beyond a clamped image reach a file. GDI+
 applies colour matrices, remap tables, gamma and the other adjustments when it
-records the image. It takes the clamp colour as premultiplied.
+records the image. It takes the clamp colour as premultiplied. The object clamp
+of the attributes and the flags of a palette make no difference.
 
 If the clip hides the left edge of a stretched image with a coloured clamp, the
 colour does not reach the whole row above and below the image. What shows there
@@ -1147,17 +1148,22 @@ of the image, so that its edges count as the edges of an image.
 - Below that radius, GDI+ stores the columns wrongly: only the first rows are
   blurred in both directions, as many as the height divided by the width, rounded
   up. The others are blurred along the row alone. `Sharpen` uses the same blur.
-- The table for opacity does not apply to a bitmap of 24 bits. It is an omission
-  for an image file that may be stored without opacity, such as a PNG.
-- Red eyes are an omission in an area where 30% of the pixels are black or more,
-  if GDI+ uses a value there that it has not set.
+- The table for opacity does not apply to a bitmap of 24 bits, or to a JPEG or
+  24-bit BMP file. Windows decodes PNG, GIF and TIFF files with opacity, also
+  where they have none, so it applies to them. A PNG is stored premultiplied,
+  and its colours are taken apart again for an effect.
+- Red eyes are an omission in an area where 30% of the pixels are black or more:
+  GDI+ then uses two values that it has not set, and what it draws depends on
+  what was in memory.
+- Colour curves of unknown adjustments change nothing.
 - The half-pixel offset modes move the source rectangle twice: once for the part
   that the effect changes, and again when the result is drawn.
 
 ### Metafiles
 
 An image record can hold a placeable WMF, an EMF or an EMF+ file. A WMF needs
-valid bounds: without them there is no image, though a file like it plays.
+valid bounds: without them there is no image, though a file like it plays. A
+texture brush of a metafile draws nothing.
 GDI+ plays a metafile on the picture as it does a whole file, with state of its
 own, so that the interpolation mode only matters to the bitmaps of its GDI
 records. The source rectangle is in pixels of the metafile's device, or in
@@ -1196,7 +1202,8 @@ metafile play in one of three ways:
 - The transform fits the frame to the source rectangle, in whole units and
   less the last one, and takes that to the target. The clip is a parallelogram.
 - The bitmap is as large as the metafile on the target, but at most 1024 pixels
-  on a side. GDI plays upright on it. Pixels that keep the colour it is filled
+  on a side. The other side shrinks by the same ratio, but not below 512 pixels
+  if it was larger. GDI plays upright on it. Pixels that keep the colour it is filled
   with are transparent, and all others opaque.
 - The bitmap is then drawn as an image with a transparent margin of a pixel, so
   that its edges are smooth. It gets the modes and the clip in force: those of
@@ -1226,6 +1233,7 @@ pixels are known, and raises `UnsupportedOperation` for the others:
 | GIF | One frame, several, or an animation; indexes beyond the colour table; codes without their end | Files that end inside the data of a frame that is drawn |
 | BMP | 1 to 32 bits with headers of 12, 40, 56, 108 or 124 bytes; any masks of colours; runs of 4-bit and 8-bit indexes | Masks of colours with an empty one; masks or runs with other headers |
 | TIFF | Up to 8 bits per sample, lossless, or RGB and YCbCr in JPEG; RGB with alpha | CMYK, several pages |
+| ICO | The largest picture, a DIB of 1, 4, 8, 24 or 32 bits | A PNG as the largest picture; several largest pictures; 32 bits without alpha |
 
 - Windows converts CMYK with a colour profile of its own, through its colour
   management. Neither is part of this library, and an approximation would not
@@ -1246,6 +1254,10 @@ pixels are known, and raises `UnsupportedOperation` for the others:
   If a file that is not progressive ends early, the rest of it is grey. A
   progressive one shows what its scans so far make of it, as if the file had
   been closed properly there; if its decoder stops in a scan, GDI+ draws nothing.
+  The resolution comes from the JFIF segment, or from the Exif one if there is
+  no JFIF segment. The Exif orientation is ignored.
+- The AND mask of an icon leaves pixels out, unless its picture has 32 bits,
+  whose alpha counts instead.
 - What the runs of a BMP leave out is black, and what reaches beyond a row is
   cut off. Literal pixels that the file cuts short are left out, and decoding
   stops there, as at a step without its offsets.
