@@ -167,7 +167,14 @@ class _IndicPositions(Positions):
 
 
 class _UprightSubstitutions(Substitutions):
+    """In a font with GDEF, ``vert`` is applied only beside another feature of the script's language system."""
+
     FEATURES = frozenset(("vert", "locl", "ccmp", "rlig", "rvrn"))
+
+    def __init__(self, font, scripts=None):
+        super().__init__(font, scripts)
+        if "GDEF" in font and set(self.features) == {"vert"}:
+            del self.features["vert"]
 
 
 class _UprightPositions(Positions):
@@ -179,7 +186,7 @@ class _HangulSubstitutions(Substitutions):
     FEATURES, LANGUAGE = frozenset(("locl", "rclt", "ccmp", *JAMO)), "KOR "
 
 
-class _UprightHangulSubstitutions(Substitutions):
+class _UprightHangulSubstitutions(_UprightSubstitutions):
     FEATURES, LANGUAGE = frozenset(("vert", "locl", "ccmp", *JAMO)), "KOR "
 
 

@@ -295,10 +295,37 @@ def test_upright_marks_without_anchors_stand_in_the_cell_of_their_base(hint):
     assert ImageChops.difference(marked, alone).getbbox()[3] <= spans(alone, axis=1)[0][1]
 
 
-def test_upright_marks_without_anchors_on_vertical_forms_are_omitted():
-    image, reasons = upright_marks("\u3042\u30fc\u3099\u3042", "Pillow WMF Upright Positions")
-    assert ink(image) is None
-    assert reasons == ["marks on substituted upright characters without anchors are not yet supported"]
+def vert_fonts(*names):
+    return FontCollection([FontFace.from_path(FONTS / name) for name in names])
+
+
+@pytest.mark.parametrize(
+    "name,family,replaced",
+    [
+        ("upright-vert-gsub.ttf", "Pillow WMF Vert GSUB", True),
+        ("upright-vert-gpos.ttf", "Pillow WMF Vert GPOS", True),
+        ("upright-vert-gdef.ttf", "Pillow WMF Vert GDEF", False),
+        ("upright-vert-unused.ttf", "Pillow WMF Vert Unused", False),
+        ("upright-vert-ccmp-last.ttf", "Pillow WMF Vert Ccmp Last", True),
+        ("upright-vrt2-gsub.ttf", "Pillow WMF Vrt2 GSUB", False),
+    ],
+)
+def test_vertical_forms_of_vert_beside_another_feature_in_fonts_with_gdef(name, family, replaced):
+    """In a font with GDEF, ``vert`` gives its forms only where the script has another feature too. ``vrt2`` gives
+    none. The long vowel mark's own form lies across the column, its vertical form along it."""
+    flags = Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK
+    left, top, right, bottom = ink(drawn(vert_fonts(name), "\u30fc", (10, 10, 30, 60), family=family, flags=flags))
+    assert (bottom - top > right - left) == replaced
+
+
+def test_upright_marks_without_anchors_on_vertical_forms_stand_in_their_cells():
+    """Dakuten without an anchor after the long vowel mark that ``vert`` replaced stands in its cell, as on others."""
+    fonts, family = vert_fonts("upright-vert-first.ttf"), "Pillow WMF Vert First"
+    flags = Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK
+    alone = drawn(fonts, "\u3042\u30fc\u3042", (10, 10, 30, 100), family=family, flags=flags, em=12.0)
+    marked = drawn(fonts, "\u3042\u30fc\u3099\u3042", (10, 10, 30, 100), family=family, flags=flags, em=12.0)
+    assert spans(marked, axis=1)[-1] == spans(alone, axis=1)[-1]
+    assert marked != alone
 
 
 def test_carriage_returns_without_line_feeds_are_hidden(fonts):
@@ -489,7 +516,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 35
+    assert len(files) == 53
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
