@@ -217,7 +217,8 @@ class Text:
     ) -> PointF:
         """How far the origin of an upright glyph is from its place on the baseline, through a matrix for font units.
 
-        Without a matrix it is that of the realized font. ``from_ink`` slants the glyph about the left of its ink.
+        Without a matrix it is that of the realized font. ``from_ink`` slants the glyph about the left of its ink, as
+        PostScript outlines fitted to the grid are.
         """
         (width, _, top), metrics = cell, self.face.design_metrics
         x = sub(f32((metrics.ascent - width + metrics.descent) * 0.5), float(metrics.descent))
@@ -229,7 +230,13 @@ class Text:
             else:
                 pivot = self.face.design_advances.get(index, 0) / 2
             top -= OBLIQUE / 0x10000 * pivot
-        return _vector(self.baseline if matrix is None else matrix, x, float(top))
+        across, down = _vector(self.baseline if matrix is None else matrix, x, float(top))
+        if from_ink and self.bold:
+            # In simulated bold as well, the glyph stands a 64th of a pixel further back across the column.
+            m11, m12 = self.baseline.m11, self.baseline.m12
+            length = 64 * sqrt(m11 * m11 + m12 * m12)
+            across, down = sub(across, m11 / length), sub(down, m12 / length)
+        return across, down
 
     def slants_from_ink(self, realization: Realization) -> bool:
         """Whether upright glyphs slant about the left of their ink: in a simulated italic of PostScript outlines

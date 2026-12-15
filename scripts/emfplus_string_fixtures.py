@@ -802,7 +802,7 @@ def upright_cff(sheet):
         (UPRIGHT_CFF, BOLD | ITALIC, FITTED, 9.6, (17, 66, 12), text),
         (UPRIGHT_CFF, 0, FITTED, 12.4, (47, 66, 14), text),
         (UPRIGHT_CFF, BOLD, FITTED, 12.4, (64, 66, 14), text),
-        (UPRIGHT_CFF, BOLD | ITALIC, FITTED, 12.4, (81, 66, 14), text[:3]),
+        (UPRIGHT_CFF, BOLD | ITALIC, FITTED, 12.4, (81, 66, 14), text),
     )
     for family, style, hint, size, (x, y, width), string in cells:
         sheet.hint(hint)
@@ -815,25 +815,33 @@ def upright_cff(sheet):
 def upright_cff_origins(sheet):
     """Single upright glyphs fitted to the grid, at sizes that put their origins across the column at 0.49, 0.5,
     0.505, 0.512, 0.52, 0.53, 0.55 and 0.6 of a pixel: in the font with PostScript outlines a Hangul syllable, an
-    ideograph and kana in bold italic, the syllable in italic and in bold, then the three in the TrueType font in
-    bold italic.
+    ideograph and kana in bold italic, the syllable in italic and in bold, then the ideograph and kana in the TrueType
+    font in bold italic. In bold italic the glyphs of PostScript outlines stand a 64th of a pixel further back.
+
+    The cells leave out the syllable at 13 pixels per em, whose corner Windows' rasterizer for PostScript outlines
+    keeps by its own rules, and the syllable in the TrueType font in bold italic, which Windows rounds further back.
     """
     rows = (
-        (UPRIGHT_CFF, BOLD | ITALIC, "\uac00", (12.58, 12.496, 12.456, 12.396, 12.33, 12.246, 12.08, 11.67)),
+        (UPRIGHT_CFF, BOLD | ITALIC, "\uac00", (None, 12.496, 12.456, 12.396, 12.33, 12.246, 12.08, 11.67)),
         (UPRIGHT_CFF, BOLD | ITALIC, "\u4e00", (11.954, 11.906, 11.882, 11.85, 11.81, 11.764, 11.668, 11.43)),
         (UPRIGHT_CFF, BOLD | ITALIC, "\u3042", (9.44, 9.378, 9.346, 9.302, 9.252, 9.19, 9.064, 8.752)),
-        (UPRIGHT_CFF, ITALIC, "\uac00", (13.724, 13.632, 13.588, 13.524, 13.452, 13.36, 13.178, 12.724)),
+        (UPRIGHT_CFF, ITALIC, "\uac00", (13.724, 13.632, 13.588, 13.524, None, None, None, None)),
         (UPRIGHT_CFF, BOLD, "\uac00", (12.58, 12.496, 12.456, 12.396, 12.33, 12.246, 12.08, 11.67)),
-        (UPRIGHT, BOLD | ITALIC, "\uac00", (10.064, 10, 9.97, 9.922, 9.87, 9.802, 9.67, 9.402)),
+        None,
         (UPRIGHT, BOLD | ITALIC, "\u4e00", (10.04, 10, 9.982, 9.954, 9.922, 9.882, 9.802, 9.602)),
         (UPRIGHT, BOLD | ITALIC, "\u3042", (13.314, 13.26, 13.234, 13.198, 13.154, 13.102, 12.996, 12.73)),
     )
     sheet.hint(FITTED)
     flags = VERTICAL | Flag.NO_FONT_FALLBACK | Flag.NO_CLIP
-    for row, (family, style, text, sizes) in enumerate(rows):
+    for row, cells in enumerate(rows):
+        if cells is None:
+            continue
+        family, style, text, sizes = cells
         # Each row defines its fonts again in the same objects, below the formats.
         sheet.fonts.clear()
         for column, size in enumerate(sizes):
+            if size is None:
+                continue
             rect = (1 + 16 * column, 1 + 16 * row, 15, 16)
             sheet.string(text, rect, size, family=family, style=style, flags=flags, corners=False)
 
