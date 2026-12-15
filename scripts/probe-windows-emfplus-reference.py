@@ -10,7 +10,7 @@ compares variants with that result pixel by pixel. Sections and their lines:
   (``powershell``) and PowerShell 7 (``pwsh``), and by GDI+ started as version
   2, each in a process of its own.
 * ``placement``: the bounds that GDI+ reports, and the box that a rectangle
-  covers beside the one that docs/emfplus.md predicts.
+  covers beside the one that our placement predicts.
 * ``duals``: the box of the red EMF+ and of the blue GDI drawing, in GDI+ and
   in GDI. ``type`` 3 is EMF, 4 is EMF+ only and 5 is dual.
 * ``paths``: paths in relative and run-length encodings against the same paths

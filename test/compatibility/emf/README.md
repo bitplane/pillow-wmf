@@ -11,10 +11,9 @@ plugin fit the frame too. They are created by the same
 [reference workflow](../../../.github/workflows/update-goldens.yml) as the WMF
 references: commit new EMFs without PNGs and the job renders and commits them.
 
-The `emfplus-` fixtures are the exception: GDI+ draws their references, on a
-bitmap of its own. [docs/emfplus.md](../../../docs/emfplus.md#native-references)
-describes how, and how the tests treat them. Fixtures with another name keep
-their GDI references even if they contain EMF+ records.
+The `emfplus-` fixtures are the exception: GDI+ draws their references, as
+[docs/emfplus.md](../../../docs/emfplus.md#references) says. Fixtures with another
+name keep their GDI references even if they contain EMF+ records.
 
 `test_emf_layout.py` checks that the generator reproduces every committed EMF
 and that every reference matches exactly.

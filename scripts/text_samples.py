@@ -1,6 +1,6 @@
 """Text sample sheets for visual QA of glyph rendering with real fonts.
 
-Text rasterization is not pixel-matched to Windows (see ``docs/emf.md``): the
+Text rasterization is not pixel-matched to Windows: the
 glyphs are drawn by FreeType, so they are compared by eye instead. Each sheet
 is an EMF of ordinary text in common Windows faces across sizes, qualities,
 styles and transforms. ``probe-windows-text-samples.py`` plays the sheets
