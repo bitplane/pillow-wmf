@@ -5,7 +5,6 @@ from struct import pack, unpack_from
 
 from .binary import FormatError, ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, RGBBitmap, field_color, validate_masks
-from .gdi import UnsupportedOperation
 from .objects import BitmapData
 
 
@@ -68,15 +67,21 @@ class Bitmap16Layout:
         return self.device in (1, 32)
 
     def decode(self, *, colors=None, masks=None, replicate_channels=True):
+        """The pixels, from ``colors`` for indexed depths and ``masks`` for 16 bits.
+
+        Only the monochrome table and the 24- and 32-bit masks are implied.
+        Playback decodes only 1-, 8- and 32-bit device bitmaps and gives 8
+        bits its colours, so a missing table or masks is a caller's error.
+        """
         if not self.complete:
             raise FormatError("Truncated Bitmap16 pixel array")
         if self.depth <= 8 and colors is None:
             if self.depth != 1:
-                raise UnsupportedOperation("Indexed Bitmap16 requires a device colour table")
+                raise ValueError("Indexed Bitmap16 needs the caller's device colour table")
             colors = ((0, 0, 0), (255, 255, 255))
         if self.depth == 16:
             if masks is None:
-                raise UnsupportedOperation("16-bit Bitmap16 requires device channel masks")
+                raise ValueError("16-bit Bitmap16 needs the caller's device channel masks")
             if len(masks) != 3:
                 raise ValueError("Three device channel masks required")
             validate_masks(masks, self.depth)
@@ -131,7 +136,8 @@ def read_bitmap16(bitmap, *, native_pattern=False, max_pixels=DEFAULT_MAX_BITMAP
     if max_pixels < 0:
         raise ValueError("Bitmap pixel limit must be nonnegative")
     if bitmap.format not in ("bitmap16", "pattern16"):
-        raise UnsupportedOperation("Expected a Bitmap16 or legacy pattern")
+        # Files give only these to the transfers and pattern brushes that call this.
+        raise ValueError(f"Caller passed {bitmap.format} storage, not a Bitmap16 or legacy pattern")
     pattern = bitmap.format == "pattern16"
     if native_pattern and not pattern:
         raise ValueError("Native pattern layout requires pattern16 storage")
