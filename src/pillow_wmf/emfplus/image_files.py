@@ -674,6 +674,10 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
         extra = [UNSPECIFIED]  # The fourth sample is alpha all the same.
     if photometric == tiff_files.SEPARATED and samples > 4:
         raise UnreadableImage("Windows does not open TIFF images in CMYK with extra samples")
+    if photometric in TIFF_PROFILED and samples < len(TIFF_PROFILED[photometric]):
+        raise UnreadableImage(
+            f"Windows does not open TIFF images in {PROFILED_NAMES[TIFF_PROFILED[photometric]]} of {samples} samples"
+        )
     if photometric == tiff_files.CIELAB and bits[0] != 8:
         raise UnreadableImage(f"Windows does not open TIFF images in CIELab of {bits[0]} bits")
     profiled = photometric in TIFF_PROFILED and compression != tiff_files.JPEG and bits[0] in (8, 16)
