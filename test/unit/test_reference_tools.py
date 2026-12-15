@@ -135,6 +135,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "state.ttf",
             "symbols.ttf",
             "syriac.ttf",
+            "universal.ttf",
             "upright.ttf",
             "utf8.ttf",
             "bidi-raster.fon",

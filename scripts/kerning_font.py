@@ -27,6 +27,10 @@ A font for Hangul has syllables and modern and old jamo, with other forms for
 the features of jamo, and a language system for Korean whose ``ccmp`` differs from
 the default one's.
 
+A font for scripts of the universal engine has Tibetan, Sinhala and Mongolian
+letters with vowel signs, ligatures that show the order of the shaping stages and
+joining forms, a dotted circle, and Balinese, which GDI+ takes for Latin.
+
 The last font has characters of East Asia for vertical text. Some have another
 form there, and all have heights of their own. Its typographic metrics differ
 from those for Windows.
@@ -45,6 +49,7 @@ HANGUL = "Pillow WMF Hangul"
 # The files and families that a family links to, in order.
 LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT))}
 CONTROLS = "Pillow WMF Controls"
+UNIVERSAL = "Pillow WMF Universal"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
@@ -439,6 +444,69 @@ def font_bytes(
     return stream.getvalue()
 
 
+UNIVERSAL_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "circle": (0x25CC, 500, (60, 100, 440, 300)),
+    # Tibetan: two letters, a subjoined one, two vowel signs and the tsheg.
+    "ka": (0xF40, 600, (40, 0, 560, 500)),
+    "kha": (0xF41, 640, (40, 0, 600, 300)),
+    "subka": (0xF90, 0, (-500, -300, -100, -100)),
+    "kha_subka": (None, 640, (40, -300, 600, 300)),
+    "tibi": (0xF72, 0, (-160, 600, -40, 760)),
+    "tibu": (0xF74, 0, (-200, -260, -80, -120)),
+    "tsheg": (0xF0B, 240, (60, 400, 180, 520)),
+    # Sinhala: a letter, the pre-base vowel sign, a post-base one, al-lakuna and the vowel sign of both.
+    "sika": (0xD9A, 560, (40, 0, 520, 400)),
+    "kombuva": (0xDD9, 300, (40, 0, 260, 600)),
+    "aela": (0xDCF, 260, (40, 0, 220, 250)),
+    "aela.psts": (None, 260, (40, 250, 220, 500)),
+    "lakuna": (0xDCA, 0, (-300, 500, -60, 600)),
+    "kombuva_sika": (None, 860, (40, 0, 820, 200)),
+    "sika_lakuna": (None, 560, (40, 0, 520, 700)),
+    "kombuva_aela": (0xDDC, 560, (40, 0, 520, 100)),
+    # Mongolian: two letters with their forms.
+    "mona": (0x1820, 500, (40, 0, 460, 300)),
+    "mona.init": (None, 420, (40, 0, 420, 260)),
+    "mona.medi": (None, 380, (0, 0, 380, 220)),
+    "mona.fina": (None, 440, (0, 0, 400, 180)),
+    "mone": (0x1821, 520, (40, 0, 480, 500)),
+    "mone.init": (None, 440, (40, 0, 440, 460)),
+    "mone.medi": (None, 400, (0, 0, 400, 420)),
+    "mone.fina": (None, 460, (0, 0, 420, 380)),
+    # Balinese, with a vowel sign below.
+    "bka": (0x1B13, 580, (40, 0, 540, 450)),
+    "bu": (0x1B38, 0, (-260, -240, -80, -100)),
+    "bka_bka": (None, 900, (40, 0, 860, 300)),
+}
+UNIVERSAL_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem tibt dflt;
+languagesystem sinh dflt;
+languagesystem mong dflt;
+markClass [tibi] <anchor -100 560> @TIBETAN_ABOVE;
+markClass [tibu] <anchor -140 -60> @TIBETAN_BELOW;
+markClass [lakuna] <anchor -180 460> @SINHALA;
+markClass [bu] <anchor -170 -60> @BALINESE;
+feature blws { script tibt; sub kha subka by kha_subka; } blws;
+feature pres { script sinh; sub kombuva sika by kombuva_sika; } pres;
+feature haln { script sinh; sub sika lakuna by sika_lakuna; } haln;
+feature psts { script sinh; sub aela by aela.psts; } psts;
+feature init { script mong; sub [mona mone] by [mona.init mone.init]; } init;
+feature medi { script mong; sub [mona mone] by [mona.medi mone.medi]; } medi;
+feature fina { script mong; sub [mona mone] by [mona.fina mone.fina]; } fina;
+feature liga { script latn; sub bka bka by bka_bka; } liga;
+feature abvm { script tibt; pos base [ka kha kha_subka circle] <anchor 300 520> mark @TIBETAN_ABOVE; } abvm;
+feature blwm { script tibt; pos base [ka kha kha_subka circle] <anchor 300 -20> mark @TIBETAN_BELOW; } blwm;
+feature mark {
+    script latn;
+    pos base [bka bka_bka] <anchor 290 -20> mark @BALINESE;
+    script sinh;
+    pos base [sika circle] <anchor 280 420> mark @SINHALA;
+} mark;
+"""
 HEBREW_BITS = {"unicode": 0b1 | 1 << 11 | 1 << 31, "pages": 0b100001}
 
 
@@ -459,6 +527,10 @@ def plain_marks_font_bytes():
 def upright_font_bytes():
     options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": UPRIGHT_CELLS}
     return font_bytes(UPRIGHT, UPRIGHT_GLYPHS, UPRIGHT_FEATURES, **options)
+
+
+def universal_font_bytes():
+    return font_bytes(UNIVERSAL, UNIVERSAL_GLYPHS, UNIVERSAL_FEATURES)
 
 
 def fallback_font_bytes():
@@ -488,6 +560,7 @@ FILES = {
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,
     "hangul.ttf": hangul_font_bytes,
+    "universal.ttf": universal_font_bytes,
 }
 
 

@@ -38,6 +38,7 @@ STRINGS = [
         "hangul",
         "syriac",
         "nko",
+        "universal",
     )
 ]
 FAMILY = "Pillow WMF Test"

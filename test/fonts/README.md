@@ -143,6 +143,13 @@ terms, has two syllables, modern and old jamo, a hyphen, an acute and a dotted c
 Its `ljmo`, `vjmo` and `tjmo` features give the jamo other forms, `ccmp` joins two
 modern jamo, and the language system for Korean also changes one syllable.
 
+`universal.ttf` (family "Pillow WMF Universal"), from the same generator and under
+the same terms, is for scripts that DirectWrite shapes with its universal engine. It
+has Tibetan letters with a subjoined one and vowel signs, Sinhala with the pre-base
+vowel sign, al-lakuna and a two-part vowel sign, Mongolian letters with joining
+forms, a dotted circle, and Balinese letters with a vowel sign below. Its ligatures
+show the order of the shaping stages, and some exist only for one script.
+
 `upright.ttf` (family "Pillow WMF Upright"), from the same generator and under the
 same terms, has an ideograph, kana, Hangul, brackets and punctuation of East Asia
 for vertical text. A `vmtx` table gives some glyphs cells of their own heights, and
