@@ -6,6 +6,8 @@ from itertools import pairwise
 from operator import and_, itemgetter, or_
 from struct import iter_unpack
 
+from PIL import Image
+
 from .bitmap import DIBLayout, RGBBitmap
 from .blit import BlitAxis, SampleReducer, clipped_samples
 from .constants import (
@@ -516,10 +518,8 @@ class RasterPainter:
                 self.span(y, left, right, solid)
                 continue
             charge_painting(max(0, min(self._width, right) - max(0, left)))
-            for x in range(max(0, left), min(self._width, right)):
-                color = self.brush_color_at(x, y, brush)
-                if color is not None:
-                    self.pixel(x, y, color)
+            period = brush.pattern.width if brush is not None and brush.pattern is not None else 8
+            self._brush_row(y, left, right, lambda x, y: self.brush_color_at(x, y, brush), period)
 
     def stroke_path(self, path: DevicePath, *, miter=False) -> None:
         if self.realized_pen.cosmetic:
@@ -935,6 +935,10 @@ class RasterPainter:
         solid = self._solid_color(brush)
         if fill_spans and solid is None:
             sample = self._brush_sampler(brush)
+            period = brush.pattern.width if brush.pattern is not None else 8
+            reserved: dict[int, list[int]] = {}
+            for x, y in stroke_pixels:
+                reserved.setdefault(y, []).append(x)
         for y, start, end in fill_spans:
             if solid:
                 # A constant colour paints the runs between reserved stroke pixels.
@@ -946,17 +950,45 @@ class RasterPainter:
                 self.span(y, run, end, solid)
                 continue
             charge_painting(end - start)
-            for x in range(start, end):
-                if (x, y) not in stroke_pixels:
-                    color = sample(x, y)
-                    if color is not None:
-                        self.pixel(x, y, color)
+            self._brush_row(y, start, end, sample, period, reserved.get(y, ()))
         if pen.cosmetic:
             for path in paths:
                 self.stroke_path(path)
             return
         for x, y in outline:
             self.pen_pixel(x, y)
+
+    def _brush_row(self, y: int, start: int, end: int, sample, period: int, reserved=()) -> None:
+        """Paint ``[start, end)`` of a row with a brush that is not solid, as ``pixel`` would each pixel.
+
+        ``sample`` gives the colour at a pixel, or None where the brush leaves it, and repeats
+        every ``period`` pixels across. The pixels in ``reserved`` stay as they are.
+        """
+        if not 0 <= y < self._height:
+            return
+        colorref, operation = self.state.palette.colorref, self.state.rop2
+        image = self.surface.image
+        for left, right in self.state.clip.spans(y, max(0, start), min(self._width, end)):
+            count = right - left
+            colors = [sample(x, y) for x in range(left, left + min(period, count))]
+            tile = b"".join(
+                bytes(channel & 255 for channel in colorref(color)) if color is not None else bytes(3)
+                for color in colors
+            )
+            shown = bytes(0 if color is None else 255 for color in colors)
+            data = (tile * (count // len(colors) + 1))[: 3 * count]
+            mask = bytearray((shown * (count // len(colors) + 1))[:count])
+            for x in reserved:
+                if left <= x < right:
+                    mask[x - left] = 0
+            if operation != R2_COPYPEN:
+                data = rop2_row(operation, data, self.surface.row(y, left, right))
+            whole = mask.count(255) == count
+            image.paste(
+                Image.frombytes("RGB", (count, 1), data),
+                (left, y),
+                None if whole else Image.frombytes("L", (count, 1), bytes(mask)),
+            )
 
     def _solid_color(self, brush: Brush | None) -> tuple[int, int, int] | None:
         """The constant colour of a solid brush; otherwise None."""
