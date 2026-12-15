@@ -10,7 +10,7 @@ import struct
 from math import cos, inf, nan, sin
 
 from emfplus_antialias_fixtures import EIGHT_ROWS, FOUR_ROWS, smooth
-from emfplus_fixtures import picture
+from emfplus_fixtures import DEVICE, FRAME_UNITS_PER_PIXEL, picture
 from emfplus_shape_fixtures import (
     BEZIER,
     BLACK,
@@ -560,7 +560,74 @@ SMOOTHED = {
 }
 
 
+# A frame that GDI+ makes smaller, and by another scale across than down.
+DESTINATION_FRAME = 299, 169
+
+
+def destinations():
+    """A frame scaled to 128 pixels from 300 across and 170 down: shapes, pens, images, gradients, textures, GDI."""
+    import emfplus_brush_fixtures as brushes  # noqa: PLC0415 - it builds on this module
+    import emfplus_gdi_fixtures as gdi  # noqa: PLC0415
+
+    from pillow_wmf.emfplus.brushes import TextureBrush  # noqa: PLC0415
+    from pillow_wmf.emfplus.drawing import DrawImage  # noqa: PLC0415
+
+    sheet = brushes.Brushes(1, 1)
+    # Whole pixels of the frame, half and thin pens, and a pen in pixels of the target.
+    for index in range(10):
+        sheet.add(FillRects((RED, GREEN, BLUE)[index % 3], ((2 + 6 * index, 2, 5, 5 + index),), color_brush=True))
+    for index, (width, unit) in enumerate(
+        ((1.0, UnitType.WORLD), (0.4, UnitType.WORLD), (0.0, UnitType.WORLD), (2.0, UnitType.PIXEL))
+    ):
+        pen = sheet.stroke(SolidBrush(BLACK), width, unit)
+        sheet.add(DrawRects(((64.5 + 14 * index, 2.5, 11.0, 18.0),), pen=pen))
+    sheet.add(
+        DrawLines(Points.floats([(122.0, 2.0), (178.0, 30.0), (140.0, 40.0)]), pen=sheet.stroke(SolidBrush(BLUE), 0.0))
+    )
+    sheet.add(smooth(FOUR_ROWS), FillEllipse(HALF_BLUE, (182.3, 3.4, 52.0, 34.0), color_brush=True), smooth(3))
+    image = sheet.define(60, brushes.picture_of(12, 10))
+    sheet.add(DrawImage(0xFFFFFFFF, UnitType.PIXEL, (0.0, 0.0, 12.0, 10.0), (240.0, 2.0, 56.0, 38.0), image=image))
+    # Path gradients with a boundary of points and of a path, on brushes that their own transform scales,
+    # and focus scales after counts other than the 2 that GDI+ writes.
+    for index, count in enumerate((2, 0, 1, 7, 2)):
+        x = 2 + 60 * index
+        corners = [(x + 4.0, 46.0), (x + 54.0, 50.0), (x + 46.0, 92.0), (x + 8.0, 86.0)]
+        boundary = brushes.oval(x + 2.0, 46.0, 54.0, 44.0) if index % 2 else Points.floats(corners)
+        scale = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0) if index == 0 else (0.8, 0.0, 0.0, 1.3, x * 0.2, -14.0)
+        brush = brushes.shaded(
+            boundary, (x + 30.0, 68.0), brushes.COLORS[:3], transform=scale, focus_scales=(0.4, 0.6), focus_count=count
+        )
+        sheet.add(sheet.rect(brush, (float(x), 44.0, 58.0, 50.0)))
+    # Textures whose transform cannot be inverted, beside one that can.
+    picture = brushes.picture_of(7, 9)
+    for index, transform in enumerate(
+        (
+            (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            (1.0, 0.0, 0.0, 0.0, 3.0, 0.0),
+            (1.0, 2.0, 0.5, 1.0, 0.0, 0.0),
+            (0.0, 1.5, 0.0, 0.0, 0.0, 4.0),
+        )
+    ):
+        brush = TextureBrush(0, picture, transform)
+        sheet.add(sheet.rect(brush, (2.0 + 60 * index, 98.0, 56.0, 30.0)))
+    # GDI records get the same scale.
+    sheet.get_dc(
+        *gdi.brush(1, gdi.COLORREF_ORANGE),
+        *gdi.pen(2, 0, 3, 0),
+        gdi.fixed.Rectangle(4, 134, 60, 166),
+        gdi.fixed.Ellipse(66, 134, 130, 166),
+        gdi.dib_bits(140, 134, 48, 32, gdi.rgb_dib(24, 20), (0, 0, 24, 20)),
+        gdi.blit(196, 134, 24, 20, gdi.SRCCOPY, gdi.rgb_dib(24, 20)),
+        *gdi.line(230, 134, 296, 166),
+    )
+    width, height = DESTINATION_FRAME
+    frame = (0, 0, width * FRAME_UNITS_PER_PIXEL, height * FRAME_UNITS_PER_PIXEL)
+    return sheet.metafile(bounds=(0, 0, width, height), frame=frame, device=DEVICE)
+
+
 def cases():
+    yield "emfplus-coordinates-destinations", destinations()
     sheets = [(name, name, None) for name in SHEETS]
     sheets += [(f"smooth-{name}", name, mode) for name, mode in SMOOTHED.items()]
     for title, name, mode in sheets:

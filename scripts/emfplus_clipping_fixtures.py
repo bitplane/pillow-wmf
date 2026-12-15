@@ -37,6 +37,7 @@ from pillow_wmf.emfplus.constants import (
     LineStyle,
     PenAlignment,
     RegionNodeType,
+    SmoothingMode,
     UnitType,
 )
 from pillow_wmf.emfplus.drawing import (
@@ -66,6 +67,7 @@ from pillow_wmf.emfplus.fixed import (
     RotateWorldTransform,
     Save,
     ScaleWorldTransform,
+    SetAntiAliasMode,
     SetClipPath,
     SetClipRect,
     SetClipRegion,
@@ -629,7 +631,60 @@ def thin_figures(sheet):
         )
 
 
+def corners(sheet):
+    """Clips of everything and of nothing combined in every mode, and smooth paths in pixels of the target.
+
+    Each cell is a container that begins with the cell as its clip, so that everything reaches no further.
+    The clip before is everything, nothing, a rectangle too large to have limits, or a rectangle; the one
+    combined with it everything, nothing or a star.
+    """
+    size = 16.0
+
+    def befores(x, y):
+        return (
+            sheet.by_region(Region.infinite()),
+            sheet.by_region(Region.empty()),
+            SetClipRect((x - 2.0**24, y - 2.0**24, 2.0**25, 2.0**25), combine=REPLACE),
+            SetClipRect((x + 1.4, y + 1.6, 9.2, 8.3), combine=REPLACE),
+        )
+
+    def lasts(x, y, mode):
+        return (
+            sheet.by_region(Region.infinite(), mode),
+            sheet.by_region(Region.empty(), mode),
+            sheet.by_path(polygon(star(x + 10.2, y + 9.7, 6.1)), mode),
+        )
+
+    cells = iter((index % 8 * size, index // 8 * size) for index in range(64))
+    for before in range(4):
+        for last in range(3):
+            for mode in MODES:
+                x, y = next(cells)
+                sheet.cell(
+                    SetClipRect((x, y, size, size), combine=REPLACE),
+                    BeginContainerNoParams(1),
+                    befores(x, y)[before],
+                    lasts(x, y, mode)[last],
+                    FillRects(HALF_BLUE, ((x, y, size, size),), color_brush=True),
+                    EndContainer(1),
+                )
+    # Smooth clip paths with curves, in pixels of the target or in the world, under a turn and a scale.
+    for index in range(4):
+        x, y = next(cells)
+        device = index % 2 == 1
+        shape = curve(x + 1.3, y + 1.7, 12.6) if device else curve(1.3, 1.7, 12.6)
+        sheet.cell(
+            SetClipRect((x, y, size, size), combine=REPLACE),
+            SetAntiAliasMode(anti_alias=True, mode=SmoothingMode.ANTI_ALIAS_8X8),
+            SetWorldTransform((0.9 * cos(0.4), 0.9 * sin(0.4), -1.1 * sin(0.4), 1.1 * cos(0.4), x + 3.0, y - 1.0)),
+            sheet.by_path(shape, INTERSECT if index < 2 else EXCLUDE, device_units=device),
+            ResetWorldTransform(),
+            FillRects(HALF_RED, ((x, y, size, size),), color_brush=True),
+        )
+
+
 SHEETS = {
+    "corners": (corners, (8, 8)),
     "combinations": (combinations, (6, 6)),
     "transforms": (transforms, (8, 8)),
     "edges": (edges, (16, 4)),
