@@ -370,6 +370,7 @@ def drawings():
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_image_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_refused_image_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_refused_bmp_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_refused_icon_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_decoder_edge_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_refused_jpeg_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("emfplus_refused_tiff_fixtures.py")))["cases"]()
