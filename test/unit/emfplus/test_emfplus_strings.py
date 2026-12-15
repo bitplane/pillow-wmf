@@ -640,6 +640,20 @@ def test_devanagari_without_its_substitutions_is_not_positioned(name):
     assert run.shaper is None
 
 
+@pytest.mark.parametrize("text", ["\u0750\u064e\u0751", "A\u0750\u0751\u0750", "\u0751\u0750\u064e"])
+def test_arabic_letters_from_left_to_right_keep_what_substitution_deletes(text):
+    """The composition of the font deletes noon, which GDI+ keeps in letters that it reads from left to right; one that
+    replaces noon does replace it."""
+    noons = []
+    for name in ("turned-deletion.ttf", "turned-alternate.ttf"):
+        face = FontFace.from_path(FONTS / name)
+        order = face_order(face)
+        run = Shaping().shape(face, text, ARABIC, characters_of(face))
+        noons.append([order[index] for index in run.glyphs if order[index].startswith("noon")])
+    assert len(noons[0]) == text.count("\u0751") and "noon.alt" not in noons[0]
+    assert noons[1] == ["noon.alt"] * text.count("\u0751")
+
+
 def test_devanagari_without_its_layout_keeps_its_glyphs():
     """No vowel sign moves before its consonant, and a sign without one gets no dotted circle."""
     face = FontFace.from_path(FONTS / "plain-scripts.ttf")
