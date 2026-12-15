@@ -1,6 +1,6 @@
 import pytest
 
-from pillow_wmf import Metafile, RasterContext, Recorder, UnsupportedOperation, play
+from pillow_wmf import Metafile, RasterContext, Recorder, play
 from pillow_wmf.wmf.objects import Font
 
 
@@ -51,9 +51,10 @@ def test_text_setup_is_recorded_and_saved_without_rendering_text():
     assert context._state.text_state.justification == (3, 7)
     assert context._state.text_state.mapper_flags == 1
     assert context.image.tobytes() == before
-    # Accepting setup is not permission to silently omit glyphs.
-    with pytest.raises(UnsupportedOperation, match="text_out"):
-        context.text_out(1, 1, b"text")
+    # Accepting setup is not permission to silently omit glyphs: a bundled face stands in.
+    context.text_out(1, 1, b"text")
+    assert context.image.tobytes() != before
+    assert [s.selected for s in context.fonts.substitutions] == ["Liberation Sans"]
 
 
 def test_nested_saves_keep_independent_text_state():
@@ -74,10 +75,10 @@ def test_font_selection_does_not_enable_text_drawing(operation):
     context = RasterContext(8, 8)
     context.set_text_alignment(6)
     context.select_object(context.create_font(Font(height=-12)))
-    before = list(context.calls)
-    with pytest.raises(UnsupportedOperation, match=operation):
-        getattr(context, operation)(1, 1, b"text")
-    assert context.calls == before
+    before = context.image.tobytes()
+    getattr(context, operation)(1, 1, b"text")
+    assert context.image.tobytes() != before
+    assert context.fonts.substitutions[0].reason == "bundled font"
 
 
 def test_logical_fonts_are_selected_lazily_and_saved_independently_of_brushes():
@@ -115,5 +116,5 @@ def test_font_only_metafile_does_not_block_non_text_drawing():
     context = RasterContext(8, 8)
     assert play(Metafile.from_bytes(recorder.to_bytes()), context, strict=True) == ()
     assert context.image.getpixel((2, 3)) == (255, 0, 0)
-    with pytest.raises(UnsupportedOperation):
-        context.text_out(0, 0, b"still unsupported")
+    context.text_out(0, 0, b"substituted")
+    assert context.fonts.substitutions[0].requested == "Unavailable"

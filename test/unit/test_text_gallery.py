@@ -35,13 +35,15 @@ def test_corpus_text_filter_keeps_blocked_separate(tmp_path):
     for name, text in (("blank", False), ("text", True)):
         recorder = Recorder()
         if text:
-            recorder.text_out(0, 0, b"A")
+            # The face standing in for the System font has no kanji, and the gallery refuses missing glyphs.
+            recorder.select_object(recorder.create_font(Font(height=-12, charset=128)))
+            recorder.text_out(0, 0, "\u4e9c".encode("cp932"))
         (source / f"{name}.wmf").write_bytes(recorder.to_bytes())
         Image.new("RGB", (7, 5), "white").save(refs / f"{name}.png")
     output = tmp_path / "gallery"
     pairs = TOOLS["corpus_pairs"](source, refs)
     assert TOOLS["gallery"](source, output, pairs=pairs, text_only=True) == (0, 0, 1)
-    assert "Font face unavailable" in (output / "index.html").read_text()
+    assert "Missing glyph" in (output / "index.html").read_text()
 
 
 def test_gallery_uses_supplied_font_policy(tmp_path):

@@ -12,7 +12,6 @@ import pytest
 
 from pillow_wmf.emf import Metafile, Recorder, play
 from pillow_wmf.font import FontFace
-from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.objects import BitmapData, FontRequest, GlyphIndices, PaletteEntries, PaletteUpdate, RegionGeometry
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.text import FontCollection
@@ -1233,12 +1232,12 @@ def test_a_huge_clip_path_is_refused_before_its_rows_are_scanned(widen):
         recorder.select_clip_path(1)
 
 
-def test_font_limited_text_is_refused_before_anything_is_written():
-    # Without the face, the recording DC cannot measure the text it records.
-    recorder = Recorder(fonts=FontCollection([]))
-    with pytest.raises(UnsupportedOperation):
-        recorder.text_out(0, 0, b"x")
-    assert recorder.records == []
+def test_text_in_a_missing_face_is_measured_in_the_one_standing_in():
+    fonts = FontCollection([])
+    recorder = Recorder(fonts=fonts)
+    recorder.text_out(0, 0, b"x")
+    assert recorder.records
+    assert [s.selected for s in fonts.substitutions] == ["Liberation Sans"]
 
 
 @pytest.mark.parametrize(

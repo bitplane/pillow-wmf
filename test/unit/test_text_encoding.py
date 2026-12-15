@@ -4,7 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace, RasterContext, SystemFontCollection, UnsupportedOperation
+from pillow_wmf import (
+    FontCollection,
+    FontFace,
+    FontSubstitution,
+    RasterContext,
+    SystemFontCollection,
+    UnsupportedOperation,
+)
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.text import FontRun, decode_single_byte, layout_text
 from pillow_wmf.text_encoding import language_flags
@@ -36,8 +43,8 @@ def test_default_charset_and_face_names_use_explicit_ansi_environment(face):
     assert fonts.resolve(request) is face
     assert fonts.decode(request, face, b"\xe9") == "\u0439"
     assert fonts.decode(replace(request, charset=0), face, b"\xe9") == "\u00e9"
-    with pytest.raises(UnsupportedOperation, match="unavailable"):
-        FontCollection([face]).resolve(request)
+    # Without the alias, the face named in Windows-1251 is not the one supplied.
+    assert FontCollection([face]).resolve(request).family == "Liberation Sans"
 
 
 @pytest.mark.parametrize("codepage,undefined", [(1252, b"\x81\x8d\x8f\x90\x9d"), (1251, b"\x98")])
@@ -61,10 +68,10 @@ def test_ansi_request_does_not_force_an_arbitrary_symbol_face():
     face = FontFace.from_path(FONTS / "symbols.ttf")
     fonts = FontCollection([face])
     request = replace(REQUEST, face_name=face.family.encode(), charset=0)
-    with pytest.raises(UnsupportedOperation, match="advertise the requested charset"):
-        fonts.decode(request, face, b"AB")
-    with pytest.raises(UnsupportedOperation, match="Windows substitutes 'Arial'"):
-        fonts.resolve(request)
+    substitute = fonts.resolve(request)
+    assert substitute.family == "Liberation Sans"
+    assert [s.reason for s in fonts.substitutions] == ["charset 0; Windows substitutes 'Arial'"]
+    assert fonts.decode(request, substitute, b"AB") == "AB"
 
 
 def _renamed(tmp_path, source, family):
@@ -131,21 +138,36 @@ def test_single_byte_explicit_advances_remain_byte_indexed(face):
     assert tuple(x - glyph.bearing[0] for x, _, glyph in layout.glyphs) == (12, 33, 55)
 
 
-@pytest.mark.parametrize("charset", [2, 128, 255])
-def test_unsupported_charset_face_combinations_are_atomic(face, charset):
-    dc = RasterContext(100, 100, fonts=FontCollection([face]))
+@pytest.mark.parametrize(
+    "charset,substitute,family",
+    [
+        (2, "Wingdings", "Pillow WMF Wingdings Fallback"),
+        (128, "MS PGothic", "Liberation Sans"),
+        (255, "Arial", "Liberation Sans"),
+    ],
+)
+def test_a_bundled_face_stands_in_for_a_missing_charset_substitute(face, charset, substitute, family):
+    fonts = FontCollection([face])
+    dc = RasterContext(100, 100, fonts=fonts)
     dc.select_object(dc.create_font(replace(REQUEST, charset=charset)))
-    before = dc.image.tobytes(), list(dc.calls)
-    with pytest.raises(UnsupportedOperation, match="charset"):
-        dc.ext_text_out(10, 40, b"A", options=2, rectangle=(0, 0, 50, 50))
-    assert (dc.image.tobytes(), dc.calls) == before
+    dc.ext_text_out(10, 40, b"A", options=2, rectangle=(0, 0, 50, 50))
+    assert fonts.substitutions == [
+        FontSubstitution(face.family, family, f"charset {charset}; Windows substitutes {substitute!r}")
+    ]
 
 
-def test_missing_face_is_not_replaced_without_a_caller_alias(face):
+def test_missing_face_takes_the_windows_default_or_a_bundled_face(face):
     request = replace(REQUEST, face_name=b"Unavailable Commercial Font")
-    with pytest.raises(UnsupportedOperation, match="unavailable"):
-        FontCollection([face]).resolve(request)
-    assert FontCollection([face], aliases={"Unavailable Commercial Font": face.family}).resolve(request) is face
+    fonts = FontCollection([face])
+    assert fonts.resolve(request).family == "Liberation Sans"
+    assert fonts.substitutions == [FontSubstitution("Unavailable Commercial Font", "Liberation Sans", "bundled font")]
+    # Windows' mapper turns to the default face of the request's hints, here Arial.
+    fonts = FontCollection([face], aliases={"Arial": face.family})
+    assert fonts.resolve(request) is face
+    assert fonts.substitutions == [FontSubstitution("Unavailable Commercial Font", face.family, "family")]
+    fonts = FontCollection([face], aliases={"Unavailable Commercial Font": face.family})
+    assert fonts.resolve(request) is face
+    assert not fonts.substitutions
 
 
 def test_invalid_environment_or_policy_is_rejected():
@@ -174,8 +196,8 @@ def test_charsets_and_explicit_ansi_environment(charset, codepage, bit, text):
     assert decode_single_byte(data, codepage) == text
     request = replace(REQUEST, charset=charset)
     fonts = FontCollection([face], ansi_codepage=codepage)
-    with pytest.raises(UnsupportedOperation, match="advertise"):
-        fonts.decode(request, face, data)
+    # A face Windows would not select for the charset decodes as the one it would.
+    assert fonts.decode(request, face, data) == text
     face.codepages |= 1 << bit
     assert fonts.decode(request, face, data) == text
     assert fonts.decode(replace(request, charset=1), face, data) == text
@@ -236,14 +258,17 @@ def test_fallback_fills_only_missing_glyphs_and_preserves_base_metrics(face):
         run.glyph("\xe9", 1)
 
 
-def test_missing_fallback_face_fails_without_painting(face):
+def test_a_missing_linked_face_is_left_out_of_the_links(face):
+    """As where the registry links a font that is not installed."""
     fonts = FontCollection([face], fallbacks={face.family: ("Unavailable",)})
     dc = RasterContext(100, 100, fonts=fonts)
     dc.select_object(dc.create_font(REQUEST))
-    before = dc.image.tobytes(), list(dc.calls)
-    with pytest.raises(UnsupportedOperation, match="Fallback font unavailable"):
-        dc.ext_text_out(10, 40, b"ACB", options=2, rectangle=(0, 0, 50, 50))
-    assert (dc.image.tobytes(), dc.calls) == before
+    dc.ext_text_out(10, 40, b"ACB", options=2, rectangle=(0, 0, 50, 50))
+    plain = RasterContext(100, 100, fonts=FontCollection([face]))
+    plain.select_object(plain.create_font(REQUEST))
+    plain.ext_text_out(10, 40, b"ACB", options=2, rectangle=(0, 0, 50, 50))
+    assert dc.image.tobytes() == plain.image.tobytes()
+    assert fonts.substitutions == [FontSubstitution("Unavailable", face.family, "linked font unavailable")]
 
 
 @pytest.mark.parametrize("control", [b"\t", b"\n", b"\r"])

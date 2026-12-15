@@ -1,3 +1,4 @@
+import contextlib
 import runpy
 from pathlib import Path
 
@@ -5,7 +6,7 @@ import pytest
 from reference_cases import comparisons, discover_pairs, playback_of, uses_gdiplus
 from reference_compare import compare_reference
 
-from pillow_wmf import FontCollection, FontFace
+from pillow_wmf import FontCollection, FontFace, FormatError
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Metafile
 from pillow_wmf.emfplus.validation import file_header
@@ -24,6 +25,10 @@ def test_generated_font_modules_are_reproducible() -> None:
     script = runpy.run_path(str(ROOT / "scripts" / "font_edge_fixtures.py"))
     for name, data in script["font_modules"]().items():
         assert (ROOT / "test/fonts" / name).read_bytes() == data
+    broken = runpy.run_path(str(ROOT / "scripts" / "broken_fonts.py"))["broken_fonts"]()
+    assert sorted(path.name for path in (ROOT / "test/fonts/broken").iterdir()) == sorted(broken)
+    for name, data in broken.items():
+        assert (ROOT / "test/fonts/broken" / name).read_bytes() == data
 
 
 def test_generated_fixtures_are_reproducible_and_playable() -> None:
@@ -66,6 +71,10 @@ def fonts():
     ]
     for path in sorted((ROOT / "test/fonts").glob("*.fon")):
         faces += BitmapFontFace.from_path(path)
+    for path in sorted((ROOT / "test/fonts/broken").glob("*.ttf")):
+        # Fonts with broken tables, installed where Windows loads them.
+        with contextlib.suppress(FormatError):
+            faces.append(FontFace.from_path(path))
     # Linked as the reference workflow links them in Windows' registry.
     links = runpy.run_path(str(ROOT / "scripts" / "kerning_font.py"))["LINKS"]
     fallbacks = {family: tuple(name for _, name in targets) for family, targets in links.items()}
@@ -76,6 +85,8 @@ def fonts():
 def test_windows_pixels(source_path: Path, png_path: Path, playback: str, fonts) -> None:
     assert png_path.is_file(), f"Missing Windows reference: {png_path.name}"
     result = compare_reference(source_path, png_path, fonts=fonts, playback=playback)
+    # Text in a face standing in for one Windows drew with is never exact evidence.
+    assert not result.substitutions, f"{source_path.name}: {result.substitutions}"
     assert result.differing_pixels == 0, (
         f"{source_path.name}: {result.differing_pixels} pixels differ from Windows; "
         f"first (x, y, actual, Windows): {result.first}"

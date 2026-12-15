@@ -303,7 +303,7 @@ class BitmapFontFace:
         first = fonts[0]
         for font in fonts:
             if font.glyphs is None:
-                raise UnsupportedOperation(font._undecoded_reason())
+                raise ValueError(f"Windows loads no such font: {font._undecoded_reason()}")
             if font.vector != self.vector:
                 raise ValueError("A raster face's strikes are all raster, or one vector font")
             if (font.face, font.weight, font.italic, font.charset) != (
@@ -333,7 +333,7 @@ class BitmapFontFace:
 
     @classmethod
     def from_bytes(cls, data):
-        """Every raster and vector face of a ``.fon`` module or ``.fnt`` file, in resource order.
+        """Every raster and vector face that Windows loads from a ``.fon`` module or ``.fnt`` file, in resource order.
 
         A raster face of an East Asian charset also loads as ``@`` and its name.
         """

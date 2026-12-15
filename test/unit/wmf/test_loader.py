@@ -56,7 +56,10 @@ def test_play_into_maps_the_placement_onto_the_context():
 
 def test_play_into_is_strict():
     recorder = Recorder()
-    recorder.select_object(recorder.create_font(FontRequest(height=-12, face_name="Unavailable Face")))
-    recorder.text_out(0, 0, b"x")
-    with pytest.raises(UnsupportedOperation):
-        loader.play_into(RasterContext(4, 4, fonts=FontCollection([])), recorder.to_bytes(), None)
+    request = FontRequest(height=-12, charset=128, face_name="Unavailable Face")
+    recorder.select_object(recorder.create_font(request))
+    recorder.text_out(0, 0, "\u4e9c".encode("cp932"))
+    # The bundled face that stands in has no kanji, and the caller asked to refuse missing glyphs.
+    fonts = FontCollection([], missing_glyph="error")
+    with pytest.raises(UnsupportedOperation, match="Missing glyph"):
+        loader.play_into(RasterContext(4, 4, fonts=fonts), recorder.to_bytes(), None)

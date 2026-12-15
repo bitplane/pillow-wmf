@@ -9,7 +9,15 @@ from pathlib import Path
 import pytest
 from fontTools.ttLib import TTFont
 
-from pillow_wmf import Font, FontCollection, FontFace, Recorder, SystemFontCollection, UnsupportedOperation, render
+from pillow_wmf import (
+    Font,
+    FontCollection,
+    FontFace,
+    FontSubstitution,
+    Recorder,
+    SystemFontCollection,
+    render,
+)
 
 
 @pytest.fixture(scope="module")
@@ -48,9 +56,13 @@ def test_symbol_byte_positions_identify_greek_and_equation_pieces(symbol, charse
 
 def test_fallback_is_opt_in_for_explicit_collection_and_automatic_for_system():
     request = Font(face_name=b"Symbol", charset=2)
-    with pytest.raises(UnsupportedOperation, match="unavailable"):
-        FontCollection().resolve(request)
-    assert FontCollection(symbol_fallback=True).resolve(request).symbol
+    # Without the option, the fallback stands in for Symbol, and that is reported.
+    reported = FontCollection()
+    assert reported.resolve(request).symbol
+    assert [s.reason for s in reported.substitutions] == ["bundled font"]
+    explicit = FontCollection(symbol_fallback=True)
+    assert explicit.resolve(request).symbol
+    assert not explicit.substitutions
     fonts = SystemFontCollection(paths=[])
     for weight, italic in ((400, 0), (700, 0), (400, 1)):
         face = fonts.resolve(replace(request, weight=weight, italic=italic))
@@ -73,10 +85,13 @@ def test_bundled_font_draws_glyph_indices_as_the_realized_face():
 
 
 def test_explicit_collection_does_not_alias_other_specialist_fonts():
+    """Windows' default symbol face stands in for them, and that is reported."""
     fonts = FontCollection(symbol_fallback=True)
     for name in (b"MT Symbol", b"MT Extra", b"ZapfDingbats"):
-        with pytest.raises(UnsupportedOperation):
-            fonts.resolve(Font(face_name=name, charset=2))
+        assert fonts.resolve(Font(face_name=name, charset=2)).family == "Pillow WMF Wingdings Fallback"
+        assert fonts.substitutions[-1] == FontSubstitution(
+            name.decode(), "Pillow WMF Wingdings Fallback", "bundled font"
+        )
 
 
 @pytest.mark.parametrize("name", (b"????????", b"Missing Symbol Family", b"", b"MT Extra"))

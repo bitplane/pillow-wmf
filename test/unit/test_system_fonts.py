@@ -15,7 +15,6 @@ from pillow_wmf import (
     FontSubstitution,
     Recorder,
     SystemFontCollection,
-    UnsupportedOperation,
     render,
 )
 from pillow_wmf.system_fonts import font_paths
@@ -426,15 +425,19 @@ def test_substituted_face_draws_glyph_indices(installed):
         assert fonts.layout_font(req, face, (1, 1)) is not None
 
 
-def test_render_exposes_substitutions_and_keeps_explicit_collections_strict(installed):
+def test_render_exposes_the_substitutions_of_each_picture(installed):
     recorder = Recorder()
     recorder.text_out(4, 20, b"AB")
     fonts = SystemFontCollection(paths=[installed("Liberation Sans")])
     image = render(recorder.to_bytes(), (64, 32), fonts=fonts)
     assert image.info["wmf_font_substitutions"] == tuple(fonts.substitutions)
     assert any(color != (255, 255, 255) for color in image.get_flattened_data())
-    with pytest.raises(UnsupportedOperation):
-        render(recorder.to_bytes(), (64, 32), fonts=FontCollection())
+    supplied = FontCollection()
+    for _ in range(2):
+        # A collection drawing several pictures lists each one's own.
+        image = render(recorder.to_bytes(), (64, 32), fonts=supplied)
+        assert image.info["wmf_font_substitutions"] == (FontSubstitution("System", "Liberation Sans", "bundled font"),)
+    assert render(Recorder().to_bytes(), (64, 32), fonts=supplied).info["wmf_font_substitutions"] == ()
 
 
 def test_fontconfig_inventory_is_deduplicated(monkeypatch):

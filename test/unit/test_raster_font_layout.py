@@ -39,9 +39,11 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, RasterContext, UnsupportedOperation, render
+from pillow_wmf import FontCollection, RasterContext, render
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.objects import GlyphIndices, UnicodeText
+from pillow_wmf.text import substitutions_drawn
+from pillow_wmf.winfnt import fon_resources, read_fnt
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -52,16 +54,16 @@ ORIGIN, CENTRE = (16, 24), (320, 120)
 TEXT = "AB| \xc0B"
 WHITE, GREY, BLACK = (255, 255, 255), (192, 192, 192), (0, 0, 0)
 
-# Native runs this renderer refuses.
+# Native runs in an outline substitute, for which a bundled face stands in.
 OUTLINE = "raster face; Windows substitutes 'Arial'"
-REFUSED = {
+SUBSTITUTED = {
     "advanced-flip-y": OUTLINE,
     "advanced-mirror-x": OUTLINE,
     "advanced-mirror-y": OUTLINE,
     "advanced-rotate-30": OUTLINE,
     "advanced-shear": OUTLINE,
 }
-# Modules native GDI loads no font from.
+# Modules native GDI loads no font from: version 1.0 raster fonts and version 3.0 colour fonts.
 UNLOADED = {"v1.fon", "v1fixed.fon", "colour.fon"}
 
 
@@ -73,8 +75,7 @@ def fonts(load_script_module):
     faces = BitmapFontFace.from_path(ROOT / "test/fonts/raster.fon") + BitmapFontFace.from_bytes(ladder)
     for name, data in script["variant_modules"]().items():
         assert hashlib.sha256(data).hexdigest() == NATIVE["modules_sha256"][name]
-        if name not in UNLOADED:
-            faces += BitmapFontFace.from_bytes(data)
+        faces += BitmapFontFace.from_bytes(data)
     return FontCollection(faces)
 
 
@@ -164,10 +165,11 @@ def test_drawn_surface_matches_native(fonts, load_script_module, name):
     if "metafile" in case:
         image = play(fonts, load_script_module, case["metafile"])
     else:
-        refusal = REFUSED.get(name)
-        if refusal:
-            with pytest.raises(UnsupportedOperation, match=refusal):
+        reason = SUBSTITUTED.get(name)
+        if reason:
+            with substitutions_drawn() as substitutions:
                 draw(fonts, case["font"], case["setup"])
+            assert [substitution.reason for substitution in substitutions] == [reason]
             return
         image = draw(fonts, case["font"], case["setup"])
     native = NATIVE["images"][case["image"]]
@@ -183,12 +185,14 @@ def test_drawn_surface_matches_native(fonts, load_script_module, name):
     assert not differences
 
 
-def test_modules_native_gdi_does_not_load_are_refused(load_script_module):
+def test_modules_native_gdi_does_not_load_have_no_faces(load_script_module):
+    """Text in their faces' names takes another face, as natively."""
     modules = load_script_module["variant_modules"]()
-    for name, match in (
-        ("v1.fon", "Version 1.0"),
-        ("v1fixed.fon", "Version 1.0"),
-        ("colour.fon", "flags 0x00000022"),
-    ):
-        with pytest.raises(UnsupportedOperation, match=match):
-            BitmapFontFace.from_bytes(modules[name])
+    for name in sorted(UNLOADED):
+        assert not BitmapFontFace.from_bytes(modules[name])
+        # Their fonts parse: version 1.0 raster fonts and version 3.0 colour fonts.
+        assert all(read_fnt(font).glyphs is None for font in fon_resources(modules[name]))
+    family = read_fnt(fon_resources(modules["v1.fon"])[0]).face.decode()
+    fonts = FontCollection(BitmapFontFace.from_bytes(modules["v1.fon"]))
+    assert fonts.resolve(Font(height=14, face_name=family.encode())).family == "Liberation Sans"
+    assert [s.requested for s in fonts.substitutions] == [family]

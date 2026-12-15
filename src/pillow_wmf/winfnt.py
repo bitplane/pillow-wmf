@@ -6,8 +6,8 @@ strokes: each glyph is a run of signed byte pairs, each a move from the
 previous point (starting at the cell's top left, y down), drawn unless the
 byte 0x80 precedes it; the character table holds each glyph's data offset
 (from the glyph data) and, unless the font is fixed pitch, its width. Version
-1.0 raster fonts and version 3.0 colour fonts parse their header but refuse
-glyph decoding: Windows does not load them. It reads a version 3.0 raster
+1.0 raster fonts and version 3.0 colour fonts parse their header but not
+their glyphs: Windows does not load them, nor ``read_fonts``. It reads a version 3.0 raster
 font's character table as six-byte entries whatever the flags say, so an
 ABC-spaced font's longer entries yield glyphs of odd widths and bits.
 
@@ -381,16 +381,22 @@ def _pe_resources(data, pe):
 
 
 def read_fon(data: bytes) -> tuple[FntFont, ...]:
-    """Every font resource of a font module, in resource-table order."""
+    """Every font resource of a font module that Windows loads, in resource-table order.
+
+    Windows loads no font from a module mixing raster and vector fonts, nor
+    from a PE module of vector fonts.
+    """
     fonts = tuple(read_fnt(font) for font in fon_resources(data))
     vectors = {font.vector for font in fonts}
-    if len(vectors) > 1:
-        raise UnsupportedOperation("Windows loads no font from a module mixing raster and vector fonts")
-    if vectors == {True} and data[unpack_from("<I", data, 0x3C)[0] :][:2] == b"PE":
-        raise UnsupportedOperation("Windows loads no font from a PE module of vector fonts")
+    if len(vectors) > 1 or vectors == {True} and data[unpack_from("<I", data, 0x3C)[0] :][:2] == b"PE":
+        return ()
     return fonts
 
 
 def read_fonts(data: bytes) -> tuple[FntFont, ...]:
-    """The fonts of a ``.fon`` module or a bare ``.fnt`` file."""
-    return read_fon(data) if bytes(data[:2]) == b"MZ" else (read_fnt(data),)
+    """The fonts Windows loads from a ``.fon`` module or a bare ``.fnt`` file.
+
+    It loads no version 1.0 raster font and no version 3.0 colour font.
+    """
+    fonts = read_fon(data) if bytes(data[:2]) == b"MZ" else (read_fnt(data),)
+    return tuple(font for font in fonts if font.glyphs is not None)

@@ -67,6 +67,8 @@ def test_committed_references_are_valid() -> None:
 def test_windows_pixels(source_path: Path, png_path: Path, playback: str, fonts) -> None:
     assert png_path.is_file(), f"Missing Windows reference: {png_path.name}"
     result = compare_reference(source_path, png_path, fonts=fonts, playback=playback)
+    # Text in a face standing in for one Windows drew with is never exact evidence.
+    assert not result.substitutions, f"{source_path.name}: {result.substitutions}"
     assert result.differing_pixels == 0, (
         f"{source_path.name}: {result.differing_pixels} pixels differ from Windows; "
         f"first (x, y, actual, Windows): {result.first}"

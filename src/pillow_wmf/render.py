@@ -16,7 +16,7 @@ from .limits import DEFAULT_MAX_PAINTED_PIXELS
 from .playback import PlaybackMode
 from .raster import RasterContext
 from .system_fonts import SystemFontCollection
-from .text import FontCollection
+from .text import FontCollection, substitutions_drawn
 from .wmf import Limits
 from .wmf import loader as wmf_loader
 
@@ -44,16 +44,12 @@ def draw(loader, data: bytes, size, playback: PlaybackMode | None, *, placement=
         if header is None:
             playback = PlaybackMode.GDI
         else:
-            recorded = len(fonts.substitutions) if isinstance(fonts, SystemFontCollection) else 0
             try:
                 return _drawn(loader, data, size, PlaybackMode.GDI_PLUS, metafile, placement, limits, fonts, options)
             except UnsupportedOperation as error:
                 if not header.dual:
                     raise
                 missing = str(error)
-            if isinstance(fonts, SystemFontCollection):
-                # Only the substitutions of the picture that is shown count.
-                del fonts.substitutions[recorded:]
             image = _drawn(loader, data, size, PlaybackMode.GDI, metafile, placement, limits, fonts, options)
             image.info["wmf_fallback"] = missing
             return image
@@ -61,6 +57,14 @@ def draw(loader, data: bytes, size, playback: PlaybackMode | None, *, placement=
 
 
 def _drawn(loader, data, size, playback, metafile, placement, limits, fonts, options) -> Image.Image:
+    # Only the substitutions of the picture that is shown count.
+    with substitutions_drawn() as substitutions:
+        image = _picture(loader, data, size, playback, metafile, placement, limits, fonts, options)
+    image.info["wmf_font_substitutions"] = tuple(substitutions)
+    return image
+
+
+def _picture(loader, data, size, playback, metafile, placement, limits, fonts, options) -> Image.Image:
     if playback in GDI_PLUS_TARGETS:
         target = GDI_PLUS_TARGETS[playback](*size, fonts=fonts, **options)
         if loader is emf_loader:
@@ -82,8 +86,6 @@ def _drawn(loader, data, size, playback, metafile, placement, limits, fonts, opt
         else:
             loader.play_into(target, data, placement, limits)
     target.image.info["wmf_playback"] = playback.value
-    if isinstance(fonts, SystemFontCollection):
-        target.image.info["wmf_font_substitutions"] = tuple(fonts.substitutions)
     return target.image
 
 
@@ -109,11 +111,11 @@ def render(
     embedded EMF, as GetWinMetaFileBits writes it, renders that EMF instead
     of its records, as SetWinMetaFileBits would return it.
 
-    ``fonts`` defaults to the host's, a new ``SystemFontCollection``: text in a
-    missing font is drawn with a substitute, listed in the image's
-    ``info["wmf_font_substitutions"]`` and logged as a warning. A
-    ``FontCollection`` draws with the supplied faces only and refuses other
-    text.
+    ``fonts`` defaults to the host's, a new ``SystemFontCollection``. A
+    ``FontCollection`` draws with the supplied faces. Text in a missing font
+    is drawn with a substitute, a bundled face where no other stands in,
+    listed in the image's ``info["wmf_font_substitutions"]`` and logged as a
+    warning.
 
     ``playback`` "gdi" draws what GDI would, which ignores EMF+ records; "gdi+"
     draws what GDI+ would on a bitmap of its own, with them, and "gdi+window" what

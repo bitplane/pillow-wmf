@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from pillow_wmf import FontCollection, FontFace, SystemFontCollection
+from pillow_wmf import FontCollection, FontFace, FontSubstitution, SystemFontCollection
 from pillow_wmf.emfplus import Graphics, Points, Writer, aliased, fixed, play
 from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, TextureBrush
 from pillow_wmf.emfplus.compositing import Compositing
@@ -378,11 +378,13 @@ def test_missing_family_takes_the_generic_one(face, fonts):
     other = Font(20.0, 0, 0, "No Such Family")
     assert resolve(FontCollection([face, sans]), other)[1] is sans
     assert resolve(FontCollection([sans], aliases={"No Such Family": "Arial"}), other)[1] is sans
+    # Without any of them, a bundled face stands in, and that is reported.
     writer = sheet()
     writer.add(string("A", (10, 30), writer.define(0, other)))
-    image, reasons = draw(writer, fonts)
-    assert ink(image) is None
-    assert reasons == ["EMF+ DRAWDRIVERSTRING: Font face unavailable: 'no such family', weight=400, italic=False"]
+    supplied = FontCollection([face])
+    image, reasons = draw(writer, supplied)
+    assert ink(image) is not None and reasons == []
+    assert supplied.substitutions == [FontSubstitution("No Such Family", "Liberation Sans", "bundled font")]
 
 
 def test_system_fonts_report_substitutes(face, tmp_path):
@@ -527,17 +529,14 @@ def test_omissions(fonts):
     font = writer.define(0, Font(20.0, 0, 0, FAMILY))
     unknown = Bitmap.from_file(b"BM" + bytes(66))
     texture = writer.define(1, TextureBrush(0, unknown))
-    missing = writer.define(2, Font(20.0, 0, 0, "Pillow WMF Missing"))
     plain = string("A", (10, 30), font)
     writer.add(
-        DrawString(0xFF000000, NO_OBJECT, (0, 0, 50, 50), "A", font=missing, color_brush=True),
         replace(plain, brush=texture, color_brush=False),
         DrawString(texture, NO_OBJECT, (0, 0, 50, 50), "A", font=font),
     )
     image, reasons = draw(writer, fonts)
     assert ink(image) is None
     assert reasons == [
-        "EMF+ DRAWSTRING: Font face unavailable: 'pillow wmf missing', weight=400, italic=False",
         "EMF+ DRAWDRIVERSTRING: Texture brushes with images whose pixels are not known",
         "EMF+ DRAWSTRING: Texture brushes with images whose pixels are not known",
     ]

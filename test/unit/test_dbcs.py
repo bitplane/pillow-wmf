@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import Font, FontCollection, FontFace, InvalidOperation, SystemFontCollection, UnsupportedOperation
+from pillow_wmf import Font, FontCollection, FontFace, InvalidOperation, SystemFontCollection
 from pillow_wmf.dbcs import collapse_advances, decode_cp932, decode_dbcs
 from pillow_wmf.objects import EncodedText
 from pillow_wmf.text import decode_codepage
@@ -66,13 +66,13 @@ def test_explicit_font_selection_checks_cp932_coverage_and_preserves_decode_api(
     fonts = FontCollection([face])
     assert fonts.decode(request, face, b"\x83\xa1") == "\u0393"
     assert fonts.decode_run(request, face, b"\x83\xa1").byte_lengths == (2,)
+    # A face Windows would not select for the charset decodes as the one it would.
     latin = FontFace.from_path(FONT.with_name("layout.ttf"))
-    with pytest.raises(UnsupportedOperation, match="advertise"):
-        fonts.decode(request, latin, b"\x83\xa1")
+    assert fonts.decode(request, latin, b"\x83\xa1") == "\u0393"
     automatic = SystemFontCollection(paths=[])
     assert automatic.decode(request, latin, b"\x83\xa1") == "\u0393"
-    with pytest.raises(UnsupportedOperation, match="charset"):
-        fonts.decode(replace(request, charset=160), face, b"A")
+    # A charset Windows does not define realizes the face's first.
+    assert fonts.decode(replace(request, charset=160), face, b"A") == "A"
 
 
 @pytest.mark.parametrize(
@@ -94,8 +94,7 @@ def test_remaining_dbcs_charsets_preserve_bytes_and_environment(codepage, charse
     face = FontFace.from_path(FONT.with_name("layout.ttf"))
     request = Font(face_name=face.family.encode(), charset=charset)
     fonts = FontCollection([face], ansi_codepage=codepage)
-    with pytest.raises(UnsupportedOperation, match="advertise"):
-        fonts.decode(request, face, source)
+    assert fonts.decode(request, face, source) == decoded.text
     face.codepages |= 1 << {936: 18, 949: 19, 950: 20, 1361: 21}[codepage]
     assert fonts.decode(request, face, source) == decoded.text
     assert fonts.decode(replace(request, charset=1), face, source) == decoded.text

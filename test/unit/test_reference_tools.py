@@ -114,14 +114,17 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(SCRIPTS))
     calls = []
     installed = []
+    refused = []
 
     @contextmanager
-    def private_fonts(paths):
+    def private_fonts(paths, refusable=()):
         installed.extend(paths)
+        refused.extend(refusable)
         try:
             yield
         finally:
             installed.clear()
+            refused.clear()
 
     class Output:
         def save(self, path, *, format):
@@ -199,6 +202,14 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "raster.fon",
             "vector.fon",
             "LiberationSans-Regular.ttf",
+        ]
+        assert [path.name for path in refused] == [
+            "hhea-cell.ttf",
+            "negative-average.ttf",
+            "no-average.ttf",
+            "no-cell.ttf",
+            "no-outlines.ttf",
+            "zero-em.ttf",
         ]
         calls.append((source, width, height))
         return Output()
@@ -296,7 +307,7 @@ def test_updater_draws_emf_plus_text_in_a_process_of_its_own(monkeypatch, tmp_pa
         assert main(command[2:]) == 0
 
     names = ("render_wmf", "render_emf", "render_emf_plus", "render_wmf_plus")
-    renderer = SimpleNamespace(private_fonts=lambda paths: fonts("private", paths), **dict.fromkeys(names, render))
+    renderer = SimpleNamespace(private_fonts=lambda paths, *_: fonts("private", paths), **dict.fromkeys(names, render))
     monkeypatch.setitem(sys.modules, "windows_wmf_render", renderer)
     monkeypatch.setattr(emfplus_fonts, "installed_fonts", lambda paths: fonts("installed", paths))
     main = runpy.run_path(str(SCRIPTS / "update-goldens.py"))["main"]

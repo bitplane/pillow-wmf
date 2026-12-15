@@ -3,7 +3,7 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
-from pillow_wmf import GDI, InvalidOperation, RasterContext, UnsupportedOperation, render
+from pillow_wmf import GDI, InvalidOperation, RasterContext, render
 from pillow_wmf.emf import Metafile, fixed, loader
 from pillow_wmf.plugin import WmfImageFile
 
@@ -59,17 +59,16 @@ def test_raster_world_transform_contract():
         context.set_world_transform(1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     context.set_world_transform(0.0, 1.0, -1.0, 0.0, 8.0, 0.0)
     assert context.mapping.rotated and context.mapping.device_point(2, 3) == (5, 2)
-    # Rotated text draws through its full transform; without a font it is refused.
-    with pytest.raises(UnsupportedOperation, match="[Ff]ont"):
-        context.text_out(0, 0, b"x")
+    # Rotated text draws through its full transform; without a System face, a bundled one stands in.
+    context.text_out(0, 0, b"x")
+    assert [s.selected for s in context.fonts.substitutions] == ["Liberation Sans"]
     context.set_world_transform(2.0, 0.0, 0.0, 3.0, 1.0, 0.5)
     assert context.mapping.world == (2.0, 0.0, 0.0, 3.0, 1.0, 0.5)
     assert context.mapping.device_point(2, 2) == (5, 7)
     with pytest.raises(InvalidOperation, match="identity"):
         context.set_graphics_mode(1)
-    # Scaled text draws in GM_ADVANCED; without a selected font it is refused.
-    with pytest.raises(UnsupportedOperation, match="[Ff]ont"):
-        context.ext_text_out(0, 0, b"x")
+    # Scaled text draws in GM_ADVANCED.
+    context.ext_text_out(0, 0, b"x")
     with pytest.raises(InvalidOperation, match="Graphics mode"):
         context.set_graphics_mode(3)
 

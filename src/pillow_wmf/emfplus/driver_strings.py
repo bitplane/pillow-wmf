@@ -19,7 +19,6 @@ from PIL import Image, ImageChops
 
 from ..font import FontFace, Glyph
 from ..font_scaler import OBLIQUE, fix
-from ..gdi import UnsupportedOperation
 from ..geometry import charge_bitmap_work, charge_painting
 from ..numeric import float32
 from ..objects import FontRequest
@@ -128,7 +127,10 @@ def font_scale(unit: int, dpi: float, page: float = 1.0) -> float:
 
 
 def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
-    """The face for a font object. A family that is missing gives way to the generic one, whatever it is."""
+    """The face for a font object. A family that is missing gives way to the generic one, whatever it is.
+
+    Where the collection has none of these, a bundled face stands in, and the substitution is reported.
+    """
     request = FontRequest(
         weight=700 if font.style & FontStyle.BOLD else 400,
         italic=bool(font.style & FontStyle.ITALIC),
@@ -137,16 +139,11 @@ def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
         # GDI+ cuts a name off here.
         face_name=font.family.split("\0", 1)[0][:31],
     )
-    refused = None
     for family in (request.face_name, *GENERIC_FAMILIES):
-        try:
-            face = fonts.resolve(replace(request, face_name=family))
-        except UnsupportedOperation as error:
-            refused = refused or error
-            continue
+        face = fonts.supplied_face(replace(request, face_name=family))
         if isinstance(face, FontFace):
             return request, face
-    raise refused or UnsupportedOperation(f"Font face unavailable: {font.family!r}")
+    return request, fonts.resolve(request)
 
 
 def contrast_alpha(coverage: int, full: int, contrast: int) -> int:

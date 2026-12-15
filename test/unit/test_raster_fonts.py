@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, render
+from pillow_wmf import FontCollection, FontFace, FontSubstitution, RasterContext, UnsupportedOperation, render
 from pillow_wmf.binary import FormatError
 from pillow_wmf.bitmap_font import BitmapFontFace, font_codepage
 from pillow_wmf.font import Glyph
@@ -184,8 +184,11 @@ def test_requested_widths_and_limits(raster, height, width, chosen):
 def test_heights_no_strike_suits_take_a_substitute_face(raster, face):
     with pytest.raises(UnsupportedOperation, match="Font face unavailable: no strike"):
         raster.realize(Font(height=219), (1, 1))
-    with pytest.raises(UnsupportedOperation, match="substitutes 'Arial'"):
-        draw(raster, {"height": 219})
+    fonts = FontCollection([raster])
+    draw(raster, {"height": 219}, fonts=fonts)
+    assert fonts.substitutions == [
+        FontSubstitution(FAMILY.decode(), "Liberation Sans", "raster face; Windows substitutes 'Arial'")
+    ]
     fonts = FontCollection([raster, face], aliases={"Arial": "Pillow WMF Test"})
     substitute = draw(raster, {"height": 219, "face_name": b"Pillow WMF Test"}, fonts=fonts)
     assert draw(raster, {"height": 219}, fonts=fonts).tobytes() == substitute.tobytes()
@@ -320,8 +323,12 @@ def test_symbol_and_vector_links_are_as_high_as_the_base_em(load_script):
 )
 def test_mapper_substitutes_for_raster_faces(raster, face, fields, substitute):
     request = Font(height=14, weight=400, face_name=FAMILY, **fields)
-    with pytest.raises(UnsupportedOperation, match=f"substitutes {substitute!r}"):
-        FontCollection([raster]).resolve(request)
+    # Without the substitute, a bundled face stands in for it.
+    fonts = FontCollection([raster])
+    assert fonts.resolve(request).family == (
+        "Pillow WMF Wingdings Fallback" if substitute == "Wingdings" else "Liberation Sans"
+    )
+    assert fonts.substitutions[0].reason.endswith(f"Windows substitutes {substitute!r}")
     fonts = FontCollection([raster, face], aliases={substitute: "Pillow WMF Test"})
     if fields.get("charset") in (2, 128, 204, 255):
         face.codepages |= 1 << 30 | 1 << 2 | 1 << 17
@@ -370,8 +377,10 @@ def test_the_font_charset_decodes_its_codes_and_text(load_script, charset, ansi,
             (character,) = fonts.decode(request, face, bytes((byte,)))
             assert realized.glyph(character, 10000) is realized.glyph_index(byte, 10000)
     other = Font(height=11, charset=0 if charset else 204, face_name=b"Charset")
-    with pytest.raises(UnsupportedOperation, match="lacks charset"):
-        fonts.resolve(other)
+    assert fonts.resolve(other).family == "Liberation Sans"
+    assert fonts.substitutions == [
+        FontSubstitution("Charset", "Liberation Sans", f"charset {other.charset}; Windows substitutes 'Arial'")
+    ]
 
 
 def test_bytes_of_an_oem_font_name_its_glyphs(load_script):
@@ -425,12 +434,11 @@ def test_pe_modules_hold_raster_fonts(raster, load_script, plus):
     for end in (0x80, 0x1F0, 0x210, len(data) - 0x400):
         with pytest.raises(FormatError):
             BitmapFontFace.from_bytes(data[:end])
+    # Windows loads no font from a PE module of vector fonts, or one mixing raster and vector fonts.
     vector = load_script("vector_font.py")["vector_fnt_bytes"]()
-    with pytest.raises(UnsupportedOperation, match="PE module of vector"):
-        BitmapFontFace.from_bytes(script["pe_bytes"]([vector], plus=plus))
+    assert not BitmapFontFace.from_bytes(script["pe_bytes"]([vector], plus=plus))
     for module in (script["pe_bytes"], script["fon_bytes"]):
-        with pytest.raises(UnsupportedOperation, match="mixing raster and vector"):
-            BitmapFontFace.from_bytes(module([fonts[0], vector]))
+        assert not BitmapFontFace.from_bytes(module([fonts[0], vector]))
 
 
 def test_mixed_strikes_are_not_one_face(load_script):
@@ -440,7 +448,7 @@ def test_mixed_strikes_are_not_one_face(load_script):
     fonts = [BitmapFontFace.from_bytes(regular)[0].strikes[0]]
     with pytest.raises(ValueError, match="share"):
         BitmapFontFace([*fonts, replace(fonts[0], weight=700, pixel_height=12)])
-    with pytest.raises(UnsupportedOperation, match="Vector font glyphs"):
+    with pytest.raises(ValueError, match="Vector font glyphs"):
         BitmapFontFace([replace(fonts[0], type=1, glyphs=None)])
 
 

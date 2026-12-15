@@ -100,17 +100,18 @@ def test_invalid_options(options):
 def test_unsupported_drawing_is_not_silently_omitted():
     recorder = Recorder()
     unrenderable_text(recorder)
+    fonts = FontCollection([], missing_glyph="error")
     with Image.open(BytesIO(recorder.to_bytes())) as image, pytest.raises(OSError) as caught:
-        image.load(fonts=FontCollection([]))
+        image.load(fonts=fonts)
     assert isinstance(caught.value.__cause__, UnsupportedOperation)
     with pytest.raises(UnsupportedOperation):
-        render(recorder.to_bytes(), (128, 128), fonts=FontCollection([]))
+        render(recorder.to_bytes(), (128, 128), fonts=fonts)
 
 
 def unrenderable_text(recorder):
-    """Text in a face the empty collection lacks: font-limited, so playback refuses it."""
-    recorder.select_object(recorder.create_font(FontRequest(height=-12, face_name="Unavailable Face")))
-    recorder.text_out(0, 0, b"x")
+    """A kanji, which the face standing in for a missing one lacks: refused where missing glyphs are."""
+    recorder.select_object(recorder.create_font(FontRequest(height=-12, charset=128, face_name="Unavailable Face")))
+    recorder.text_out(0, 0, "\u4e9c".encode("cp932"))
 
 
 def test_corrupt_signature_becomes_unidentified_image():
