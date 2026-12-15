@@ -5,8 +5,8 @@
 (``python missing_style_cases.py mapper.json``): the strikes of Windows'
 raster faces, the style of the default face realized at each weight, the
 heights at which a raster face was realized instead, the faces OUT_TT_ONLY_PRECIS
-realized there, and the realizations of every weight at some heights. No
-pixels are kept.
+realized there, the one font OUT_PS_ONLY_PRECIS realized, and the
+realizations of every weight at some heights. No pixels are kept.
 
 Faces of boxes stand in for the default faces, and raster faces with the
 same strikes for Windows' raster ones.
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import BitmapFontFace, FontCollection, SystemFontCollection
+from pillow_wmf import BitmapFontFace, FontCollection, Recorder, SystemFontCollection, render
 from pillow_wmf.font import FontFace, simulates_bold
 from pillow_wmf.text import DEFAULT_FACES, WINDOWS_RASTER_STRIKES, hinted_category
 from pillow_wmf.wmf.objects import Font
@@ -46,7 +46,12 @@ def collection():
             faces += [FontFace(cases.face_bytes(family, weight, italic)) for italic in (False, True)]
     for family, strikes in MAPPER["strikes"].items():
         faces += BitmapFontFace.from_bytes(cases.raster_bytes(family, strikes))
-    return FontCollection(faces)
+    return FontCollection([*faces, *system_face()])
+
+
+def system_face():
+    """A stand-in for the System font, of its one strike: a 16-pixel cell, 3 of it leading, at 700."""
+    return BitmapFontFace.from_bytes(cases.raster_bytes("System", [[16, 3, 96]], weight=700))
 
 
 def request(height, weight, italic, hint, precision=4, quality=4, charset=0):
@@ -149,3 +154,36 @@ def test_a_host_with_the_raster_face_draws_in_it(tmp_path):
     assert [(entry.selected, entry.reason) for entry in fonts.substitutions] == [("MS Sans Serif", "family")]
     # At 400 Windows draws Arial, which this host lacks.
     assert fonts.resolve(request(-32, 400, 0, 0x22), scale=SCALE).family == "Liberation Sans"
+
+
+@pytest.mark.parametrize("quality", [0, 2, 4])
+def test_ps_only_realizes_the_system_stock_font(collection, quality):
+    """No default face has PostScript outlines: a missing family realizes System, as the stock font, unsimulated."""
+    system = MAPPER["ps_only"]
+    for hint in cases.MAPPER_HINTS:
+        for italic in (0, 1):
+            for weight in cases.MAPPER_WEIGHTS:
+                for height in SAMPLED:
+                    font = collection.realized_request(
+                        request(height, weight, italic, hint, OUT_PS_ONLY_PRECIS, quality)
+                    )
+                    face = collection.resolve(font, scale=SCALE)
+                    strike = face.choose(font, SCALE)[0]
+                    assert (face.family, strike.pixel_height) == (system["face"], system["height"])
+                    assert simulates_bold(face.weight, font.weight, outline=False) is False
+                    assert (face.weight, bool(font.italic)) == (system["weight"], bool(system["italic"]))
+
+
+def test_ps_only_draws_a_missing_family_in_system():
+    """Drawn, too: the System face takes the text, and nothing is substituted."""
+    recorder = Recorder()
+    font = recorder.create_font(request(-32, 400, 1, 0x22, OUT_PS_ONLY_PRECIS))
+    recorder.select_object(font)
+    recorder.text_out(4, 8, b"AB")
+    arial = [FontFace(cases.face_bytes("Arial", weight)) for weight in (400, 700)]
+    image = render(recorder.to_bytes(), (64, 32), fonts=FontCollection([*arial, *system_face()]))
+    assert image.info["wmf_font_substitutions"] == ()
+    # The family is present: precision alone does not make it System.
+    collection = FontCollection([*arial, *system_face()])
+    named = replace(request(-32, 400, 1, 0x22, OUT_PS_ONLY_PRECIS), face_name=b"Arial".ljust(32, b"\0"))
+    assert collection.realized_request(named) is named

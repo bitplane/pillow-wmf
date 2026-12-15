@@ -3271,7 +3271,7 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _current_font(self):
         """The selected font; a collection's configured default, or System, stands in for none."""
-        return self._state.text_state.font or self.fonts.default_font or DEFAULT_FONT
+        return self.fonts.realized_request(self._state.text_state.font or self.fonts.default_font or DEFAULT_FONT)
 
     def _resolve_font(self, request):
         """The face drawing ``request`` at the current mapping's scale."""

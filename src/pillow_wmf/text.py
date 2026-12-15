@@ -455,6 +455,22 @@ class FontCollection:
             return request
         return self.default_font if self.default_font is not None else DEFAULT_FONT
 
+    def realized_request(self, request):
+        """The font GDI realizes for a selected one.
+
+        Under OUT_PS_ONLY_PRECIS a missing family has no default face to take,
+        none having PostScript outlines: GDI realizes the System stock font,
+        whatever the height, weight and slant asked.
+        """
+        missing = request.out_precision == OUT_PS_ONLY_PRECIS and not isinstance(request, StockFont)
+        return DEFAULT_FONT if missing and not self.has_family(request) else request
+
+    def has_family(self, request):
+        """Whether the collection has the requested family, or a bundled face of its own."""
+        family = self.face_name(request).casefold()
+        family = self.aliases.get(family, family)
+        return any(key[0] == family for key in self._faces) or self._bundled_face(family) is not None
+
     def raster_default(self, request, scale):
         """The raster face Windows' mapper draws a missing family in, and the collection's face of it; or None.
 

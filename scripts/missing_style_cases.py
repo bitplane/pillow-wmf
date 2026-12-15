@@ -136,9 +136,10 @@ def compact_mapper(mapper):
       face at the weights other than 400 and 700, with the face and its
       strike's height. It is emboldened above 550.
 
-    OUT_PS_ONLY_PRECIS realized System for every request, and
-    OUT_TT_ONLY_PRECIS the default face, except where ``raster`` has a raster
-    face. There it realized another installed face where one suited the
+    OUT_PS_ONLY_PRECIS realized one font for every request, ``ps_only``: its
+    face, cell height, weight and slant, those of the System stock font.
+    OUT_TT_ONLY_PRECIS realized the default face, except where ``raster`` has
+    a raster face. There it realized another installed face where one suited the
     hints better: ``tt_only`` names it for each "hint|italic|weight".
 
     ``sweep``: for each "hint|italic|height", the weights from which the
@@ -165,7 +166,9 @@ def compact_mapper(mapper):
     for key, indices in sorted(mapper["grid"].items(), key=lambda item: int(item[0].split("|")[0]) == 7):
         precision, _quality, _charset, hint, italic, weight = key.split("|")
         if int(precision) == OUT_PS_ONLY_PRECIS:
-            ps_only |= {faces[realized[index][0]][0] for index in indices}
+            ps_only |= {
+                (faces[realized[index][0]][0], *realized[index][1:2], *realized[index][4:6]) for index in indices
+            }
             continue
         found = dict(zip(MAPPER_HEIGHTS, map(described, indices), strict=True))
         others = {height: entry for height, entry in found.items() if isinstance(entry, list)}
@@ -189,7 +192,7 @@ def compact_mapper(mapper):
         heights = {str(height): entry[:2] for height, entry in others.items()}
         if raster.setdefault(f"{hint}|{italic}", heights) != heights:
             raise ValueError(f"{key}: raster faces at other heights")
-    if ps_only != {"System"}:
+    if len(ps_only) != 1:
         raise ValueError(f"OUT_PS_ONLY_PRECIS realized {ps_only}")
     sweep = {}
     for key, indices in mapper["sweep"].items():
@@ -202,7 +205,16 @@ def compact_mapper(mapper):
                 last = entry
         if sweep.setdefault(row, changes) != changes:
             raise ValueError(f"{key} realized otherwise than at the other setting")
-    return {"strikes": strikes, "styles": styles, "raster": raster, "tt_only": tt_only, "sweep": sweep}
+    (system,) = ps_only
+    ps_only = dict(zip(("face", "height", "weight", "italic"), system, strict=True))
+    return {
+        "strikes": strikes,
+        "styles": styles,
+        "raster": raster,
+        "tt_only": tt_only,
+        "ps_only": ps_only,
+        "sweep": sweep,
+    }
 
 
 def mapper_text(compact):
@@ -285,9 +297,10 @@ def face_bytes(family, weight=400, italic=False):
 
 # FNT pitch and family bytes of the raster faces: the low bit marks variable pitch.
 RASTER_PITCHES = {"MS Sans Serif": 0x21, "Small Fonts": 0x21, "MS Serif": 0x11, "Fixedsys": 0x30, "Courier": 0x30}
+RASTER_PITCHES["System"] = 0x21
 
 
-def raster_bytes(family, strikes):
+def raster_bytes(family, strikes, weight=400):
     """A raster module of glyph boxes in ``family``, with strikes of the given cell height, internal leading and
     resolution: a stand-in for a Windows raster face in a test."""
     from raster_font import fixed_glyphs, fnt_bytes, fon_bytes, strike_glyphs  # noqa: PLC0415
@@ -305,6 +318,7 @@ def raster_bytes(family, strikes):
                 internal_leading=leading,
                 pitch_and_family=pitch,
                 resolution=resolution,
+                weight=weight,
             )
         )
     return fon_bytes(fonts, module=family)

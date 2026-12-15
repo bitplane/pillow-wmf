@@ -1,4 +1,10 @@
 {
+"ps_only":{
+"face":"System",
+"height":16,
+"italic":0,
+"weight":700
+},
 "raster":{
 "0x00|0":{"-10":["Small Fonts",12],"-11":["MS Sans Serif",13],"-13":["MS Sans Serif",16],"-16":["MS Sans Serif",20],"-18":["MS Sans Serif",24],"-2":["Small Fonts",3],"-20":["MS Sans Serif",25],"-23":["MS Sans Serif",29],"-24":["MS Sans Serif",29],"-3":["Small Fonts",3],"-30":["MS Sans Serif",36],"-32":["MS Sans Serif",37],"-4":["Small Fonts",5],"-40":["MS Sans Serif",46],"-5":["Small Fonts",6],"-7":["Small Fonts",8],"-8":["Small Fonts",10],"-9":["Small Fonts",11],"0":["MS Sans Serif",16],"10":["Small Fonts",10],"11":["Small Fonts",11],"12":["Small Fonts",12],"13":["MS Sans Serif",13],"16":["MS Sans Serif",16],"2":["Small Fonts",3],"20":["MS Sans Serif",20],"24":["MS Sans Serif",24],"25":["MS Sans Serif",25],"29":["MS Sans Serif",29],"3":["Small Fonts",3],"36":["MS Sans Serif",36],"37":["MS Sans Serif",37],"46":["MS Sans Serif",46],"5":["Small Fonts",5],"6":["Small Fonts",6],"8":["Small Fonts",8]},
 "0x00|1":{"-10":["Small Fonts",12],"-11":["MS Sans Serif",13],"-13":["MS Sans Serif",16],"-16":["MS Sans Serif",20],"-18":["MS Sans Serif",24],"-2":["Small Fonts",3],"-20":["MS Sans Serif",25],"-23":["MS Sans Serif",29],"-24":["MS Sans Serif",29],"-3":["Small Fonts",3],"-30":["MS Sans Serif",36],"-32":["MS Sans Serif",37],"-4":["Small Fonts",5],"-40":["MS Sans Serif",46],"-5":["Small Fonts",6],"-7":["Small Fonts",8],"-8":["Small Fonts",10],"-9":["Small Fonts",11],"0":["MS Sans Serif",16],"10":["Small Fonts",10],"11":["Small Fonts",11],"12":["Small Fonts",12],"13":["MS Sans Serif",13],"16":["MS Sans Serif",16],"2":["Small Fonts",3],"20":["MS Sans Serif",20],"24":["MS Sans Serif",24],"25":["MS Sans Serif",25],"29":["MS Sans Serif",29],"3":["Small Fonts",3],"36":["MS Sans Serif",36],"37":["MS Sans Serif",37],"46":["MS Sans Serif",46],"5":["Small Fonts",5],"6":["Small Fonts",6],"8":["Small Fonts",8]},

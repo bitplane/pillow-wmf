@@ -19,6 +19,7 @@ from .font_tables import FONT_ERRORS, NumberedFont, character_ranges, has_symbol
 from .gdi import UnsupportedOperation
 from .objects import FontRequest
 from .text import (
+    BUNDLED_SYMBOLS,
     DEFAULT_FONT,
     OUTLINE_PRECISIONS,
     FontCollection,
@@ -389,6 +390,12 @@ class SystemFontCollection(FontCollection):
             face = self._resolve(replacement, raster=substitute == "System")
             self._report(request, face, f"{kind} face; Windows substitutes {substitute!r}")
         return face
+
+    def has_family(self, request):
+        name = self._name(request).casefold()
+        if name in BUNDLED_SYMBOLS:
+            return True
+        return any(entry.usable and entry.family.casefold() == name for entry in self.inventory)
 
     def _installed_raster_default(self, request, scale):
         """The raster face Windows draws a missing family in, where the host has it; see ``raster_default``."""
