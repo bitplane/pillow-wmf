@@ -7,8 +7,8 @@ otherwise; Pillow then decodes the samples.
   not a single number.
 - Without a colour space, three samples are RGB.
 - A compression that Windows does not know gives samples of zero: black, the
-  first colour of a palette, white where zero is white, no ink in CMYK, and no
-  picture in YCbCr.
+  first colour of a palette, white where zero is white, no ink in CMYK; no
+  picture in other colour spaces, such as YCbCr.
 - JPEG of the old kind is the file where JPEGInterchangeFormat points, with or
   without its length; there is no picture without it.
 - A strip of one of the simple compressions that ends early keeps the bytes
@@ -21,9 +21,10 @@ otherwise; Pillow then decodes the samples.
   pixels of 48 bits do, and greys of 16 bits as those of PNG, signed or not.
   Samples of 4 bits repeat their bits, and have no predictor.
 - Greys of 32 bits are floating point numbers of linear light, also where they
-  are declared integers. There is no picture of several such samples, of CMYK
-  with extra samples, or of CIELab of other than 8 bits, whose extra samples
-  are ignored.
+  are declared integers, and 1 less the number where zero is white. There is
+  no picture of several samples of 32 bits, of JPEG of other than 8 bits, of
+  CMYK with extra samples, or of CIELab of other than 8 bits, whose extra
+  samples are ignored.
 """
 
 import struct
