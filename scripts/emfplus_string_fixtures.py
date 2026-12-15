@@ -7,6 +7,7 @@ more of kerning_font.py. Most cells show their layout rectangle by its corners.
 """
 
 from arabic_font import FAMILY as ARABIC
+from arabic_font import LEGACY_FAMILY as LEGACY
 from arabic_font import MARKS_FAMILY as JOINED
 from bidi_font import FAMILY as BIDI
 from dbcs_cases import EXTENDED_FAMILY as EASTERN
@@ -488,6 +489,35 @@ def arabic(sheet):
             sheet.string(text.translate(READ), rect, 5.2, family=(ARABIC, JOINED)[index // 2], flags=flags)
 
 
+def legacy(sheet):
+    """Arabic letters and Hebrew points in a font without OpenType layout. Each presentation form has a bar of its own.
+
+    Arabic is written with its letters, with marks, and with presentation forms themselves; Hebrew with points
+    that the font has, and with letters and points that it also has in one character.
+    """
+    beh, lam, alef, heh, tatweel, fatha, kasra = "\u0628\u0644\u0627\u0647\u0640\u064e\u0650"
+    arabic = (
+        beh + lam + beh,
+        lam + alef + " " + beh + lam + alef,
+        heh + heh + heh + " " + heh,
+        beh + fatha + beh + kasra + " " + beh + tatweel + beh,
+        "\ufe91\ufee0\ufe90 \ufefb",
+        alef + heh + lam + alef,
+    )
+    bet, vav, lamed, final_mem = "\u05d1\u05d5\u05dc\u05dd"
+    hebrew = (
+        bet + QAMATS + DAGESH,
+        SHIN + SHIN_DOT + lamed + vav + HOLAM + final_mem,
+        bet + DAGESH + " " + SHIN + SHIN_DOT,
+        "\u05d0" + PATAH + bet + QAMATS,
+    )
+    for row, text in enumerate((*arabic, *hebrew)):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + 64 * column, 1 + 12.6 * row, 60, 11)
+            sheet.string(text, rect, 9.5, family=LEGACY, corners=False, flags=LEFTWARD * (row % 2))
+
+
 def formatting(sheet):
     """Direction marks, joiners and others have no width, though the font has boxes for them, but change what is beside.
 
@@ -739,6 +769,7 @@ SHEETS = {
     "reading-details": reading_details,
     "reading-transforms": reading_transforms,
     "hebrew": hebrew,
+    "legacy": legacy,
     "arabic": arabic,
     "formatting": formatting,
     "marks": marks,

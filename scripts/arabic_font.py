@@ -10,6 +10,11 @@ mark. Uniscribe draws Arabic only from a face with OpenType Arabic layout: a
 face whose Arabic is reached only through its nominal letters or their
 Arabic Presentation Forms-B code points falls back to another face.
 
+A third face, ``LEGACY_FAMILY``, has no OpenType layout at all, as old fonts have
+none: the presentation forms of its Arabic letters are in its character map, and its
+Hebrew points and Arabic marks have no width and lie left of their origin. It has two
+precomposed Hebrew letters with points as well.
+
 A second face, ``MARKS_FAMILY``, adds every kind of GPOS lookup Arabic uses:
 cursive joins, pair and contextual kerning, and marks on bases, ligatures and
 other marks. It also has all ten Arabic-Indic digits, which Uniscribe draws
@@ -20,6 +25,7 @@ from io import BytesIO
 
 FAMILY = "Pillow WMF Arabic"
 MARKS_FAMILY = "Pillow WMF Arabic Marks"
+LEGACY_FAMILY = "Pillow WMF Legacy Arabic"
 BAR = 40
 # Glyph name: (code point or None, advance, bottom of the bar), and the bar's
 # width where it is not BAR. Every bar is 150 units tall.
@@ -116,15 +122,64 @@ feature mkmk { pos mark shadda <anchor 90 950> mark @TOP; } mkmk;
 )
 
 
+# Glyph name: (code point, advance, bottom of the bar), and the bar's width and left end where they are not
+# BAR and 0. Each presentation form has a code point of its own, and a bar of its own.
+LEGACY_GLYPHS = {
+    "space": (0x20, 300, None),
+    "alef": (0x627, 300, -200),
+    "alef.isol": (0xFE8D, 300, -150),
+    "alef.fina": (0xFE8E, 320, -100),
+    "beh": (0x628, 500, -50),
+    "beh.isol": (0xFE8F, 500, 0),
+    "beh.fina": (0xFE90, 460, 50),
+    "beh.init": (0xFE91, 420, 100),
+    "beh.medi": (0xFE92, 380, 150),
+    "lam": (0x644, 520, 200),
+    "lam.isol": (0xFEDD, 520, 250),
+    "lam.fina": (0xFEDE, 480, 300),
+    "lam.init": (0xFEDF, 400, 350),
+    "lam.medi": (0xFEE0, 360, 400),
+    "heh": (0x647, 540, 450),
+    "heh.isol": (0xFEE9, 540, 500),
+    "heh.fina": (0xFEEA, 500, 550),
+    "heh.init": (0xFEEB, 440, 600),
+    "heh.medi": (0xFEEC, 340, 650),
+    "lamalef": (0xFEFB, 560, 700),
+    "lamalef.fina": (0xFEFC, 580, 750),
+    "tatweel": (0x640, 200, 800),
+    "fatha": (0x64E, 0, 850, BAR, -140),
+    "kasra": (0x650, 0, -300, BAR, -100),
+    "he.alef": (0x5D0, 600, -250, 80),
+    "he.bet": (0x5D1, 560, -250, 120),
+    "he.vav": (0x5D5, 300, -250, 160),
+    "he.lamed": (0x5DC, 500, -250, 200),
+    "he.finalmem": (0x5DD, 520, -250, 240),
+    "he.shin": (0x5E9, 640, -250, 280),
+    "he.qamats": (0x5B8, 0, -350, BAR, -300),
+    "he.patah": (0x5B7, 0, -350, BAR, -200),
+    "he.holam": (0x5B9, 0, 900, BAR, -250),
+    "he.dagesh": (0x5BC, 0, 0, BAR, -180),
+    "he.shindot": (0x5C1, 0, 900, BAR, -60),
+    "he.shin.shindot": (0xFB2A, 640, 0, 320),
+    "he.bet.dagesh": (0xFB31, 560, 0, 360),
+}
+
+
 def font_bytes():
     return _build(FAMILY, GLYPHS, FEATURES)
+
+
+def legacy_font_bytes():
+    # Arabic, Hebrew and both blocks of presentation forms; Windows-1252, 1255 and 1256.
+    ranges = {"ulUnicodeRange1": 1 | 1 << 5 | 1 << 11 | 1 << 13 | 1 << 31, "ulUnicodeRange3": 1 << 3}
+    return _build(LEGACY_FAMILY, LEGACY_GLYPHS, "", ranges=ranges, pages=1 | 1 << 5 | 1 << 6)
 
 
 def marks_font_bytes():
     return _build(MARKS_FAMILY, MARKS_GLYPHS, MARKS_FEATURES, underlinePosition=-120, underlineThickness=90)
 
 
-def _build(family, shapes, features, **rules):
+def _build(family, shapes, features, *, ranges=None, pages=1 | 1 << 6, **rules):
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
@@ -141,14 +196,15 @@ def _build(family, shapes, features, **rules):
     for name, (_, advance, bottom, *rest) in shapes.items():
         pen = TTGlyphPen(None)
         width = rest[0] if rest else BAR
+        left = rest[1] if len(rest) > 1 else 0
         if bottom is not None:
-            pen.moveTo((0, bottom))
-            pen.lineTo((0, bottom + HEIGHT))
-            pen.lineTo((width, bottom + HEIGHT))
-            pen.lineTo((width, bottom))
+            pen.moveTo((left, bottom))
+            pen.lineTo((left, bottom + HEIGHT))
+            pen.lineTo((left + width, bottom + HEIGHT))
+            pen.lineTo((left + width, bottom))
             pen.closePath()
         glyphs[name] = pen.glyph()
-        metrics[name] = (advance, 0)
+        metrics[name] = (advance, left if bottom is not None else 0)
     builder.setupGlyf(glyphs)
     builder.setupHorizontalMetrics(metrics)
     builder.setupHorizontalHeader(ascent=1050, descent=-300, lineGap=0)
@@ -175,12 +231,13 @@ def _build(family, shapes, features, **rules):
         usWinDescent=300,
         fsType=0,
         fsSelection=0x40,
-        ulUnicodeRange1=1 | 1 << 13 | 1 << 31,
-        ulCodePageRange1=1 | 1 << 6,
+        **(ranges or {"ulUnicodeRange1": 1 | 1 << 13 | 1 << 31}),
+        ulCodePageRange1=pages,
         ulCodePageRange2=0,
     )
     builder.setupPost(**rules)
-    addOpenTypeFeaturesFromString(builder.font, features)
+    if features:
+        addOpenTypeFeaturesFromString(builder.font, features)
     builder.font["head"].created = builder.font["head"].modified = 3786912000
     stream = BytesIO()
     builder.save(stream)

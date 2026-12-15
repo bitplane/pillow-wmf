@@ -87,6 +87,13 @@ kind of lookup Arabic uses: cursive joins between the forms of heh, pair and
 contextual kerning, and marks on letters, on the two halves of a lam-alef and
 on other marks. Its underline is thick enough to show at any size.
 
+`legacy-arabic.ttf` (family "Pillow WMF Legacy Arabic"), from the same generator
+and under the same terms, has no OpenType layout, as old fonts have none. Its Arabic
+alef, beh, lam and heh have each of their presentation forms in the character map, the
+lam-alef ligatures and the tatweel too, and each form a bar of its own. Fatha, kasra
+and the Hebrew points have no advance and lie left of their origin. Its Hebrew letters
+include the shin with a shin dot and the bet with a dagesh in one character.
+
 `kerning.ttf` (family "Pillow WMF Kerning") has boxes of original test geometry,
 dedicated to the public domain under CC0 1.0, for text that GDI+ shapes: a few
 Latin and Cyrillic letters, dashes, and spaces of several widths. Its GSUB and
