@@ -433,7 +433,21 @@ def turned_axis_cases():
             yield oriented_text(transform, -12, 2, 0, 450, underline=underline, at=(0, 0))
 
 
+def narrow_glyph_cases():
+    """Opaque runs whose glyphs' base is under half a pixel per em, turned and upright, and turned fonts past 16.16."""
+    for width in (20, 40, 100, 220, 240, 400):
+        yield oriented_text(FLAT, -40, width, 900, 900, opaque=True)
+    upright = (0.01, 0.0, 0.0, 1.0, 0.0, 0.0)
+    for width in (1, 10, 20, 25, 40):
+        yield oriented_text(upright, -12, width, 0, 0, opaque=True)
+    # A default height through a vanishing y scale, turned into x.
+    for down in (2e-7, 1e-6):
+        yield oriented_text((1.0, 0.0, 0.0, down, 0.0, 0.0), 0, 100, 450, 450, opaque=True)
+    yield oriented_text((-1.65, -10000.0, -1e-38, 1e-20, 3.8, 8.4), 0, 1, 100, 100, at=(0, 0))
+
+
 def cases():
+    yield "emf-extreme-transform-narrow-glyphs", sheet(16, narrow_glyph_cases())
     yield "emf-extreme-transform-turned-axes", sheet(16, turned_axis_cases())
     yield "emf-extreme-transform-range", sheet(16, range_cases())
     yield "emf-extreme-transform-dashes", sheet(16, dash_cases())
