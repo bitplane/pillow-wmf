@@ -1,8 +1,8 @@
 # EMF+ records
 
 EMF files can carry EMF+ (GDI+) records in comments. `pillow_wmf.emfplus` draws
-such files as GDI+ does, and reads, builds and writes the records. Unless it is
-asked to, this library ignores them, as GDI does: see [docs/emf.md](emf.md).
+such files as GDI+ does, and reads, builds and writes the records. GDI ignores
+them; how this library draws as GDI does is in [docs/emf.md](emf.md).
 
 - [Playback](#playback): how to draw a file, what is missing, and which records
   play.
@@ -29,7 +29,7 @@ mode by the program whose picture you want:
 
 | Mode | The picture of a program that |
 | --- | --- |
-| `"gdi"`, the default | Uses GDI alone, and so `PlayEnhMetaFile` or `PlayMetaFile` |
+| `"gdi"` | Uses GDI alone, and so `PlayEnhMetaFile` or `PlayMetaFile` |
 | `"gdi+window"` | Draws the file in a window with GDI+, as .NET's `Graphics.DrawImage` in a `Paint` event |
 | `"gdi+"` | Draws the file on a bitmap with GDI+, as .NET's `Graphics.FromImage(bitmap)` to convert it |
 
@@ -43,6 +43,16 @@ For an EMF they differ in the records that play, and in what GDI's find:
 
 The last two mostly differ where a file leaves smoothed text to GDI, which has dark
 edges with `"gdi+"`, and in raster operations.
+
+Without a mode, `render` and `load` choose one by the file:
+
+- An EMF with an [EMF+ header](#which-records-play) plays as `"gdi+"`.
+- If something in it is [missing](#what-is-missing) and it is a dual file, which
+  carries a GDI drawing beside its EMF+ records, that plays as `"gdi"` instead.
+  `info["wmf_fallback"]` then says what was missing, and `info["wmf_playback"]` is
+  `"gdi"`. A file with EMF+ alone raises.
+- Every other file plays as `"gdi"`, which places and draws it as `PlayEnhMetaFile`
+  and `PlayMetaFile` do.
 
 ```python
 from PIL import Image

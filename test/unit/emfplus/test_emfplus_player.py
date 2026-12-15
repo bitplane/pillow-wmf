@@ -1,6 +1,7 @@
 """Which records GDI+ plays, where, and what is reported as missing."""
 
 import math
+import sys
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path as File
@@ -8,7 +9,16 @@ from pathlib import Path as File
 import pytest
 from PIL import Image
 
-from pillow_wmf import FontCollection, FontFace, PlaybackError, UnsupportedOperation, emf, render
+from pillow_wmf import (
+    FontCollection,
+    FontFace,
+    PlaybackError,
+    Recorder,
+    SystemFontCollection,
+    UnsupportedOperation,
+    emf,
+    render,
+)
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf.text import ExtTextOutW
@@ -507,14 +517,14 @@ def test_render_and_pillow_select_and_report_the_mode():
     writer.gdi(*square(6, 0))
     data = finish(writer).to_bytes()
     fonts = FontCollection()
-    for mode, color in ((None, BLUE), ("gdi", BLUE), ("gdi+", RED), ("gdi+window", RED)):
+    for mode, color in ((None, RED), ("gdi", BLUE), ("gdi+", RED), ("gdi+window", RED)):
         options = {} if mode is None else {"playback": mode}
         image = render(data, (16, 16), fonts=fonts, background=BLACK, **options)
         assert box(image, color) and image.getpixel((15, 15)) == BLACK
-        assert image.info["wmf_playback"] == (mode or "gdi")
+        assert image.info["wmf_playback"] == (mode or "gdi+") and "wmf_fallback" not in image.info
         with Image.open(BytesIO(data)) as opened:
             opened.load(size=(16, 16), fonts=fonts, **options)
-            assert box(opened, color) and opened.info["wmf_playback"] == (mode or "gdi")
+            assert box(opened, color) and opened.info["wmf_playback"] == (mode or "gdi+")
             with pytest.raises(ValueError, match="already loaded"):
                 opened.load(playback="gdi+")
     with pytest.raises(ValueError):
@@ -527,6 +537,52 @@ def test_render_refuses_a_partial_picture():
     writer.add(FillEllipse(1, (0, 0, 4, 4)))
     with pytest.raises(UnsupportedOperation, match="FILLELLIPSE"):
         render(finish(writer).to_bytes(), (16, 16), playback="gdi+")
+
+
+def test_by_default_files_without_an_emf_plus_header_play_as_gdi_draws_them():
+    """GDI+ would place them otherwise, and change some records."""
+    for data in (plain(*square(6, 0)).to_bytes(), Recorder().to_bytes()):
+        assert render(data, (16, 16), fonts=FontCollection()).info["wmf_playback"] == "gdi"
+
+
+def test_a_dual_file_with_something_missing_draws_its_fallback():
+    for dual, fonts in ((True, FontCollection()), (False, FontCollection())):
+        writer = Writer(dual=dual)
+        writer.define(1, TEXTURE)
+        writer.add(fill((0, 0, 4, 4)), FillEllipse(1, (0, 0, 4, 4)))
+        writer.gdi(*square(6, 0))
+        data = finish(writer).to_bytes()
+        if not dual:
+            # Without a fallback there is nothing else to show.
+            with pytest.raises(UnsupportedOperation, match="FILLELLIPSE"):
+                render(data, (16, 16), fonts=fonts)
+            continue
+        image = render(data, (16, 16), fonts=fonts)
+        # PlayEnhMetaFile's picture, placed as it places one.
+        assert image.tobytes() == render(data, (16, 16), fonts=fonts, playback="gdi").tobytes()
+        assert box(image, BLUE) and box(image, RED) is None
+        assert image.info["wmf_playback"] == "gdi" and "FILLELLIPSE" in image.info["wmf_fallback"]
+        with Image.open(BytesIO(data)) as opened:
+            opened.load(size=(16, 16), fonts=fonts)
+            assert opened.tobytes() == image.tobytes() and opened.info["wmf_fallback"] == image.info["wmf_fallback"]
+        # Asked for, GDI+ still refuses.
+        with pytest.raises(UnsupportedOperation):
+            render(data, (16, 16), fonts=fonts, playback="gdi+")
+
+
+def test_a_fallback_lists_only_its_own_font_substitutions(monkeypatch):
+    rendering = sys.modules["pillow_wmf.render"]
+
+    def missing(metafile, graphics, **options):
+        graphics.fonts.substitutions.append("a substitution in the picture that is not shown")
+        raise UnsupportedOperation("Record 1: missing")
+
+    monkeypatch.setattr(rendering, "play_gdi_plus", missing)
+    writer = Writer(dual=True)
+    writer.add(fill((0, 0, 4, 4)))
+    writer.gdi(*square(6, 0))
+    image = render(finish(writer).to_bytes(), (16, 16), fonts=SystemFontCollection())
+    assert image.info["wmf_fallback"] == "Record 1: missing" and image.info["wmf_font_substitutions"] == ()
 
 
 @pytest.mark.parametrize("smooth", (False, True))

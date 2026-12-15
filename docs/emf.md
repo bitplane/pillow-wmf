@@ -7,7 +7,9 @@ what each currently does.
 
 ## Playback model
 
-Playback follows `PlayEnhMetaFile` on the reference oracle:
+This is `playback="gdi"`, in which files without an EMF+ header play by default
+(see [Playback](emfplus.md#playback) for the others). Playback follows
+`PlayEnhMetaFile` on the reference oracle:
 
 - The target DC is put in `GM_ADVANCED` and stays in `MM_TEXT`. The metafile's
   mapping records do not reach it. Playback keeps the metafile's own page state

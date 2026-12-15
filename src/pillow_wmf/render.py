@@ -7,6 +7,8 @@ from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .emf import loader as emf_loader
 from .emfplus import Graphics, WindowGraphics, play_wmf
 from .emfplus import play as play_gdi_plus
+from .emfplus.validation import file_header
+from .gdi import UnsupportedOperation
 from .geometry import DEFAULT_MAX_GEOMETRY_POINTS
 from .limits import DEFAULT_MAX_PAINTED_PIXELS
 from .playback import PlaybackMode
@@ -19,19 +21,52 @@ from .wmf import loader as wmf_loader
 GDI_PLUS_TARGETS = {PlaybackMode.GDI_PLUS: Graphics, PlaybackMode.GDI_PLUS_WINDOW: WindowGraphics}
 
 
-def draw(loader, data: bytes, size, playback: PlaybackMode, *, placement=None, limits=None, fonts, **options):
-    """The complete picture of a file that ``loader`` accepts, for ``render`` and the Pillow plugin."""
+def draw(loader, data: bytes, size, playback: PlaybackMode | None, *, placement=None, limits=None, fonts, **options):
+    """The complete picture of a file that ``loader`` accepts, for ``render`` and the Pillow plugin.
+
+    Without a ``playback`` mode, an EMF with an EMF+ header plays as GDI+ draws it
+    on a bitmap, unless something in it is missing and it has a GDI fallback.
+    Other files play as GDI draws them.
+    """
+    metafile = None
+    if playback is None:
+        metafile = emf_loader.read(data, limits) if loader is emf_loader else None
+        header = file_header(metafile) if metafile is not None else None
+        if header is None:
+            playback = PlaybackMode.GDI
+        else:
+            recorded = len(fonts.substitutions) if isinstance(fonts, SystemFontCollection) else 0
+            try:
+                return _drawn(loader, data, size, PlaybackMode.GDI_PLUS, metafile, placement, limits, fonts, options)
+            except UnsupportedOperation as error:
+                if not header.dual:
+                    raise
+                missing = str(error)
+            if isinstance(fonts, SystemFontCollection):
+                # Only the substitutions of the picture that is shown count.
+                del fonts.substitutions[recorded:]
+            image = _drawn(loader, data, size, PlaybackMode.GDI, metafile, placement, limits, fonts, options)
+            image.info["wmf_fallback"] = missing
+            return image
+    return _drawn(loader, data, size, playback, metafile, placement, limits, fonts, options)
+
+
+def _drawn(loader, data, size, playback, metafile, placement, limits, fonts, options) -> Image.Image:
     if playback in GDI_PLUS_TARGETS:
         target = GDI_PLUS_TARGETS[playback](*size, fonts=fonts, **options)
         if loader is emf_loader:
-            play_gdi_plus(emf_loader.read(data, limits), target, strict=True, limits=limits)
+            metafile = metafile if metafile is not None else emf_loader.read(data, limits)
+            play_gdi_plus(metafile, target, strict=True, limits=limits)
         else:
             play_wmf(data, target, strict=True, limits=limits)
         if target.alpha is not None:
             target.image.info["wmf_alpha"] = target.alpha
     else:
         target = RasterContext(*size, fonts=fonts, trace_calls=False, **options)
-        loader.play_into(target, data, placement, limits)
+        if metafile is not None:
+            emf_loader.fit(metafile, target, limits)
+        else:
+            loader.play_into(target, data, placement, limits)
     target.image.info["wmf_playback"] = playback.value
     if isinstance(fonts, SystemFontCollection):
         target.image.info["wmf_font_substitutions"] = tuple(fonts.substitutions)
@@ -66,9 +101,12 @@ def render(
     ``FontCollection`` draws with the supplied faces only and refuses other
     text.
 
-    ``playback`` "gdi", the default, draws what GDI would, which ignores EMF+ records;
-    "gdi+" draws what GDI+ would on a bitmap of its own, with them, and
-    "gdi+window" what it would in a window. Most files that have EMF+ leave text
+    ``playback`` "gdi" draws what GDI would, which ignores EMF+ records; "gdi+"
+    draws what GDI+ would on a bitmap of its own, with them, and "gdi+window" what
+    it would in a window. By default an EMF with an EMF+ header plays as "gdi+",
+    and other files as "gdi". A file that also has a GDI fallback plays that
+    instead if anything in it cannot be drawn as GDI+ does, and its
+    ``info["wmf_fallback"]`` says what that was. Most files that have EMF+ leave text
     to GDI, which on a bitmap does not see the picture and gives smoothed letters
     dark edges. Both GDI+ modes also change plain files: for one, the placeable
     bounds of a WMF then fill the canvas. The image's ``info["wmf_playback"]``
@@ -95,7 +133,7 @@ def render(
         loader,
         data,
         size,
-        PlaybackMode.GDI if playback is None else PlaybackMode(playback),
+        None if playback is None else PlaybackMode(playback),
         limits=limits,
         fonts=fonts,
         background=background,
