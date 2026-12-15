@@ -7,10 +7,9 @@ drawn surface and current position, and ``images`` the surfaces as colour ->
 rectangles, white left out. ``substituted`` names the system face GDI drew
 other cases in. ``fallback`` lists the cases it drew partly in a system
 fallback face and ``thai`` those its Thai shaper changed; neither has its
-pixels here. ``linked`` holds the runs of ``averageless_link_cases`` after
-GDI linked a face without an average width (``links`` says it did): the
-face realized, ExtTextOutW's results, GetTextExtentExPointW's extents and
-the surface.
+pixels here. ``averageless`` holds the runs of ``averageless_face_cases``:
+the face and metrics realized, ExtTextOutW's results,
+GetTextExtentExPointW's extents and the surface.
 """
 
 import hashlib
@@ -174,26 +173,17 @@ def test_metafile_records_match_native(script, fonts, name):
 
 
 @pytest.fixture(scope="module")
-def averageless_link():
-    base, linked = (FontFace.from_path(ROOT / "test/fonts" / name) for name in ("astral.ttf", "broken/no-average.ttf"))
-    return FontCollection([base, linked], fallbacks={base.family: [linked.family]})
+def averageless_faces(script):
+    return {family: FontFace.from_path(ROOT / "test/fonts/broken" / file) for family, file in script.AVERAGELESS_FACES}
 
 
-@pytest.mark.parametrize("name", sorted(NATIVE["linked"]))
-def test_a_link_without_an_average_width_draws_no_glyph(script, averageless_link, name):
-    """GDI draws none of its glyphs: a B only it has comes from a system face, for which glyph 0 of the base
-    stands in, reported. Everything else is native."""
-    case, native = script.averageless_link_cases()[name], NATIVE["linked"][name]
+@pytest.mark.parametrize("name", sorted(NATIVE["averageless"]))
+def test_faces_without_a_positive_average_width_draw_as_native(script, averageless_faces, name):
+    """GDI takes half the width of head's box as the average width where OS/2's is 0, and ignores a requested
+    width where it is negative. At an em of 1000 pixels the realized average width is in design units."""
+    case, native = script.averageless_face_cases()[name], NATIVE["averageless"][name]
     assert native["face"] == case["font"]["face"] and native["returned"] == [1]
-    assert NATIVE["links"]["Pillow WMF Astral > no-average.ttf"] == [[1, 0]]
-    with substitutions_drawn() as substitutions:
-        image, _ = draw(averageless_link, case)
-    difference = ImageChops.difference(image, native_image(native["image"], image.size)).getbbox()
-    (text,) = case["lines"]
-    if "B" not in text:
-        assert difference is None and not substitutions
-        return
-    assert [s.reason for s in substitutions] == ["linked font without an average width; Windows draws a system face"]
-    # Only the B's slot, 24 pixels after the run's origin, differs.
-    x = (image.size[0] // 2 if case.get("world") else 24) + 24
-    assert x <= difference[0] and difference[2] <= x + 24
+    image, _ = draw(FontCollection(list(averageless_faces.values())), case)
+    assert ImageChops.difference(image, native_image(native["image"], image.size)).getbbox() is None
+    if case["font"]["height"] == -1000:
+        assert averageless_faces[case["font"]["face"]].average_width == native["metrics"][3]

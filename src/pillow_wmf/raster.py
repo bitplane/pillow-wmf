@@ -80,7 +80,7 @@ from .ellipse import (
     round_rect_figure,
 )
 from .execution import CREATED_KINDS, ExecutionContext
-from .font import FontFace, default_em_height, driver_matrix, simulates_bold
+from .font import default_em_height, driver_matrix, simulates_bold
 from .font_scaler import fix
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from .gdi_math import angle_arc
@@ -3377,8 +3377,12 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _ignores_width(self, request, face) -> bool:
         """Whether text in an outline font drops its requested width; see ``FontFace.ignores_width``."""
-        if not request.width or isinstance(face, BitmapFontFace) or not self._compatible_text():
+        if not request.width or isinstance(face, BitmapFontFace):
             return False
+        if face.average_width < 0:
+            return True  # In either graphics mode; see ``FontFace``.
+        if not self._compatible_text():
+            return False  # An average width of 0 then draws no text; see ``_font_realizes``.
         scales = self._font_xform if self._font_xform and all(self._font_xform) else self.mapping.linear_scale
         return all(map(math.isfinite, scales)) and face.ignores_width(request, scales)
 
@@ -3394,8 +3398,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         if isinstance(request, StockFont):
             return True
         m11, m12, m21, m22 = scales[:4]
-        if isinstance(face, FontFace) and face.average_width <= 0:
-            return False  # Windows draws no text with an outline face without an average width.
         if isinstance(face, BitmapFontFace):
             if not face.vector:
                 return True
@@ -3403,6 +3405,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             height = abs(request.height) / font.pixel_height
             width = abs(request.width) / max(1, font.average_width) or height
             return max(abs(m11) * width, abs(m12) * width, abs(m21) * height, abs(m22) * height) < 2**15
+        if not face.draws_text or request.width and not face.average_width:
+            return False  # See ``FontFace``.
         if request.height > 0:
             height = request.height / (face.ascent + face.descent)
         elif request.height < 0:
@@ -3626,6 +3630,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 indices.append(index)
         else:
             indices = list(glyph_indices)
+        for index in indices:
+            face.check_outline(index if 0 <= index < len(face.design_advances) else 0)
         # The device baseline is the realized font's x axis; a logical unit
         # along it spans 1 / |W^-1 d| device units for its unit vector d.
         column_x, column_y = (advance_matrix or matrix)[0], (advance_matrix or matrix)[2]

@@ -190,6 +190,20 @@ class TrueTypeBoxes(_Boxes):
         """Whether any glyph has instructions."""
         return any(_instructions(self._glyph(index)) for index in range(len(self._starts) - 1))
 
+    def exceeding(self, points: int, contours: int) -> frozenset[int]:
+        """The glyphs with more contours, or more points, than ``points`` and ``contours`` allow; composite glyphs
+        are not counted."""
+        found = set()
+        for index in range(len(self._starts) - 1):
+            data = self._glyph(index)
+            count = GLYPH_HEADER.unpack_from(data)[0] if len(data) >= GLYPH_HEADER.size else 0
+            if count > 0:
+                # The last contour's last point; the glyph is sound, so it lies within the data.
+                last = int.from_bytes(data[GLYPH_HEADER.size + 2 * count - 2 : GLYPH_HEADER.size + 2 * count])
+                if count > contours or last >= points:
+                    found.add(index)
+        return frozenset(found)
+
 
 class OutlineBoxes(_Boxes):
     """The bounds of PostScript outlines, which have to be drawn for it."""

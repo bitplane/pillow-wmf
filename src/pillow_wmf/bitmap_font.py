@@ -122,6 +122,7 @@ from pathlib import Path
 from .binary import ResourceLimitError
 from .dbcs import LEAD_RANGES
 from .font import Glyph, GlyphCache, mapper_weight_cost, simulates_bold
+from .font import UnrealizedFont as UnrealizedFont
 from .gdi import UnsupportedOperation
 from .mapping import rounded
 from .numeric import float32
@@ -288,10 +289,6 @@ def _strike_cost(font, height, width, character, scaling):
             less, more = sorted((horizontal, vertical))
             cost += 4 * ((less // 2 + more * 100) // less if less > 1 else more * 100)
     return cost, vertical, horizontal
-
-
-class UnrealizedFont(UnsupportedOperation):
-    """A font GDI selects but cannot realize; text in it draws nothing."""
 
 
 class BitmapFontFace:

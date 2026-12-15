@@ -28,10 +28,18 @@ import freetype as ft
 from .binary import ResourceLimitError
 from .bitmap_font import UnrealizedFont
 from .embolden import embolden
-from .font import _FREETYPE, Glyph, _Face, _unpack_bitmap, cleartype_end, cleartype_start, whole_em
+from .font import (
+    _FREETYPE,
+    Glyph,
+    UnrealizedFont,
+    _Face,
+    _unpack_bitmap,
+    cleartype_end,
+    cleartype_start,
+    whole_em,
+)
 from .font_scaler import OBLIQUE as SHEAR
 from .font_scaler import scaler
-from .gdi import UnsupportedOperation
 from .geometry import charge_painting, flatten_cubic
 from .numeric import efloat_sqrt, float32
 
@@ -138,7 +146,7 @@ class TransformedFont:
     def _ft_face(self):
         if self._face is None:
             with _FREETYPE:
-                self._face = _Face.from_bytes(self.data, index=self.index)
+                self._face = _Face.outlines(self.data, index=self.index)
         return self._face
 
     def reflected(self, across: bool, down: bool) -> "TransformedFont":
@@ -232,7 +240,7 @@ class TransformedFont:
                 {3: ft.FT_RENDER_MODE_MONO, 4: ft.FT_RENDER_MODE_NORMAL}.get(self.quality, ft.FT_RENDER_MODE_LCD)
             )
         except ft.FT_Exception as error:
-            raise UnsupportedOperation(f"Cannot realize glyph {index}: {error}") from error
+            raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
         bitmap = slot.bitmap
         channels = 1 if self.quality in (3, 4) else 3
         pixels = _unpack_bitmap(bitmap, mono=self.quality == 3)
@@ -311,7 +319,7 @@ class TransformedFont:
         try:
             face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
         except ft.FT_Exception as error:
-            raise UnsupportedOperation(f"Cannot realize glyph {index}: {error}") from error
+            raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
         outline = face.glyph.outline
         scale = self._scaler()
         if scale is None or not outline.n_contours:
