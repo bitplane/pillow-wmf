@@ -14,7 +14,15 @@ from .bidi import Run, combining, mirrored, reorders, visual_runs, zero_width
 from .binary import FormatError, ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, read_dib
 from .bitmap16 import read_bitmap16
-from .bitmap_font import BitmapFontFace, CodedGlyphs, UnrealizedFont, paired_turn, quarter_turns, transformed_run
+from .bitmap_font import (
+    BitmapFontFace,
+    CodedGlyphs,
+    UnrealizedFont,
+    font_codepage,
+    paired_turn,
+    quarter_turns,
+    transformed_run,
+)
 from .blit import EdgeStretchAxis, StretchAxis
 from .clip import RegionMask, region_outlines
 from .color_adjustment import ColorAdjustment
@@ -102,7 +110,7 @@ from .raster_state import TextState as TextState
 from .stroke import frame_footprint, wrapped_frame
 from .surface import Surface
 from .text import DEFAULT_FONT, STOCK_FONTS, FontCollection, StockFont
-from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags
+from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
 from .text_layout import TextLayout, layout_text, shown_within
 from .text_math import glyph_rotation, text_rotation
 from .text_transform import (
@@ -2662,6 +2670,10 @@ class RasterContext(ExecutionContext[DrawingState]):
                 and abs(sx) != abs(sy)
             ),
             measured=self._measuring,
+            # GDI rounds the logical extent of a run whose characters the
+            # ANSI code page holds, and floors any other's.
+            ansi_run=characters is not None
+            and set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage)),
         )
         layout = lay(
             text=data,

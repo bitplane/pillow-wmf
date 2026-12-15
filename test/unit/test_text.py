@@ -62,14 +62,18 @@ class MetricFont:
 
 
 def test_opaque_cell_covers_ink_left_of_the_origin():
-    """With and without explicit advances; a recording DC only sees the former."""
+    """With and without explicit advances; a recording DC only sees the former.
+
+    Without advances, only a run of ANSI characters, whose logical extent is
+    rounded, covers it.
+    """
 
     def left(advances, **options):
         result = layout_text(MetricFont(), b"A B", 30, 30, 0, advances, opaque=True, max_pixels=10, **options)
         return result.background[0][0]
 
-    assert left((9, 3, 7)) == left(()) == left((9, 3, 7), measured=True) == 29
-    assert left((), measured=True) == 30
+    assert left((9, 3, 7)) == left((), ansi_run=True) == left((9, 3, 7), measured=True) == 29
+    assert left((), measured=True, ansi_run=True) == left(()) == 30
 
 
 @pytest.mark.parametrize("horizontal,origin_x", [(0, 30), (2, 11), (6, 20)])

@@ -1,6 +1,7 @@
 """Windows text code pages and source-byte spans."""
 
 import unicodedata
+from functools import cache
 
 from .dbcs import LEAD_RANGES, DecodedText, decode_dbcs
 from .environment_codepages import CODECS, decode_environment
@@ -98,6 +99,12 @@ def decode_utf8(data):
             expanded_lengths += [size] + [0] * (len(codes) - 1)
         text, lengths = expanded_text, expanded_lengths
     return DecodedText("".join(text), tuple(lengths), byte_indexed_advances=False)
+
+
+@cache
+def single_byte_characters(codepage):
+    """The characters of a single-byte code page's 256 bytes."""
+    return frozenset(decode_single_byte(bytes(range(256)), codepage))
 
 
 def decode_codepage(data, codepage):
