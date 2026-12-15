@@ -81,7 +81,8 @@ def main(argv=None) -> int:
     if args.emf_plus_text:
         render_emf_plus_text(text, fonts)
         return 0
-    with private_fonts(fonts):
+    # Fonts with broken tables, which Windows may refuse.
+    with private_fonts(fonts, sorted((ROOT / "test/fonts/broken").glob("*.ttf"))):
         for fixture, png, size in missing:
             enhanced = fixture.suffix.lower() == ".emf"
             if (fixture, png, size) in text:
