@@ -385,11 +385,14 @@ class FontCollection:
         """A face for a character where Windows' own fallback finds none. Supplied fonts have none."""
         return None
 
-    def arabic_fallback(self, request, characters):
+    def arabic_fallback(self, request, characters, face):
         """The face that draws Arabic text the selected face cannot, or None to draw its nominal glyphs.
 
         ``request`` names the face Uniscribe falls back to; ``characters``
-        is the run. A controlled collection draws only with that face.
+        is the run, and ``face`` the one that cannot shape it. A face
+        without OpenType Arabic layout falls back even where its character
+        map has the letters and their presentation forms. A controlled
+        collection draws only with the fallback face.
         """
         return self.resolve(request)
 
@@ -535,7 +538,8 @@ class FontCollection:
             return UTF8_CODEPAGE, None  # The Windows UTF-8 extension.
         if encoding := TEXT_CHARSETS.get(charset):
             return encoding
-        raise UnsupportedOperation(f"Unsupported text charset: {charset}")
+        # Charsets Windows does not define decode as the substitute's first charset.
+        raise ValueError(f"Charset {charset} has no code page")
 
     def decode(self, request, face, data):
         return self.decode_run(request, face, data).text

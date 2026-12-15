@@ -55,6 +55,8 @@ MAX_GATHERED_SAMPLES = 1 << 18
 MAX_HALFTONE_CACHE = 1 << 15
 # A region's outline is traced over the grid its edges form.
 MAX_OUTLINE_CELLS = 1 << 20
+# Pixel rows a recording DC scans to find the box of a clip path's region.
+MAX_CLIP_PATH_ROWS = 1 << 20
 # A clip built from a polygon is kept this many pixels beyond the surface, for
 # later offsets to move into view.
 CLIP_MARGIN = 4096

@@ -567,7 +567,7 @@ class ArabicRun:
             request = replace(
                 request, face_name=FALLBACK_FACE, charset=ARABIC_CHARSET, underline=False, strikeout=False
             )
-            face = self.context.fonts.arabic_fallback(request, self.characters)
+            face = self.context.fonts.arabic_fallback(request, self.characters, self.strike.face)
             if face is None:
                 self._fallback = ()
             else:

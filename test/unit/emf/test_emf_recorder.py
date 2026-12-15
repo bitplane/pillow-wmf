@@ -1113,6 +1113,46 @@ def zero_width_pen_scenarios():
         yield f"zero-width-pen-{style:#x}", None, draw
 
 
+def stale_path_scenarios():
+    """WidenPath and SelectClipPath where no path is open, or after drawing consumed it."""
+
+    def rectangle_path(r):
+        r.begin_path()
+        r.rectangle(10, 10, 40, 40)
+        r.end_path()
+
+    def without_path(r):
+        r.widen_path()
+        r.select_clip_path(1)
+        r.rectangle(0, 0, 60, 60)
+
+    def twice(r):
+        rectangle_path(r)
+        r.widen_path()
+        r.select_clip_path(1)
+        r.select_clip_path(3)
+        r.rectangle(0, 0, 60, 60)
+
+    def after_select(r):
+        rectangle_path(r)
+        r.select_clip_path(1)
+        r.widen_path()
+        r.select_clip_path(3)
+        r.rectangle(0, 0, 60, 60)
+
+    def after_fill(r):
+        rectangle_path(r)
+        r.fill_path()
+        r.widen_path()
+        r.select_clip_path(1)
+        r.rectangle(0, 0, 60, 60)
+
+    yield "clip-path-widen-without-path", None, without_path
+    yield "clip-path-widen-twice", None, twice
+    yield "clip-path-widen-after-select", None, after_select
+    yield "clip-path-after-fill", None, after_fill
+
+
 SCENARIOS = [
     *scenarios(),
     *more_scenarios(),
@@ -1122,6 +1162,7 @@ SCENARIOS = [
     *degenerate_scenarios(),
     *position_scenarios(),
     *zero_width_pen_scenarios(),
+    *stale_path_scenarios(),
 ]
 
 
@@ -1167,6 +1208,29 @@ def test_recordings_play_back():
         (0, 0, 0),
         (255, 255, 255),
     ]
+
+
+def test_every_call_playback_draws_is_recorded():
+    """Recording refuses only a call no player makes and no drawing context draws."""
+    from pillow_wmf.emf.recorder import _SIMPLE
+
+    drawn = {name.removeprefix("_apply_") for name in dir(RasterContext) if name.startswith("_apply_")}
+    recorded = {name.removeprefix("_record_") for name in dir(Recorder) if name.startswith("_record_")}
+    assert drawn <= recorded | set(_SIMPLE)
+
+
+@pytest.mark.parametrize("widen", [False, True])
+def test_a_huge_clip_path_is_refused_before_its_rows_are_scanned(widen):
+    from pillow_wmf.binary import ResourceLimitError
+
+    recorder = Recorder()
+    recorder.begin_path()
+    recorder.ellipse(-(2**26), -(2**26), 2**26, 2**26)
+    recorder.end_path()
+    if widen:
+        recorder.widen_path()
+    with pytest.raises(ResourceLimitError, match="Clip path"):
+        recorder.select_clip_path(1)
 
 
 def test_font_limited_text_is_refused_before_anything_is_written():

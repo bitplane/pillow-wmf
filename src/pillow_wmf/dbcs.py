@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from .dbcs_tables import OVERRIDES
-from .gdi import InvalidOperation, UnsupportedOperation
+from .gdi import InvalidOperation
 from .mac_dbcs import CODECS as MAC_CODECS
 from .mac_dbcs import LEAD_RANGES as MAC_LEAD_RANGES
 from .mac_dbcs import OVERRIDES as MAC_OVERRIDES
@@ -65,7 +65,7 @@ def decode_dbcs(data, codepage):
     mappings; explicit Windows extensions preserve vendor and Jamo mappings.
     """
     if codepage not in LEAD_RANGES:
-        raise UnsupportedOperation(f"Unsupported DBCS code page: {codepage}")
+        raise ValueError(f"No double-byte table for code page {codepage}")
     ranges = LEAD_RANGES[codepage]
     overrides = MAC_OVERRIDES.get(codepage, OVERRIDES.get(codepage, {}))
     codec = MAC_CODECS.get(codepage, f"cp{codepage}")

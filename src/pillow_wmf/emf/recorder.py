@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import cos, floor, radians, sin
 
+from ..binary import ResourceLimitError
 from ..bitmap import encode_dib24, read_dib
 from ..bitmap16 import read_bitmap16
 from ..constants import (
@@ -44,7 +45,7 @@ from ..constants import (
 from ..ellipse import advanced_arc, arc_figure
 from ..gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from ..geometry import DevicePath, coverage_spans
-from ..limits import DEFAULT_LIMITS
+from ..limits import DEFAULT_LIMITS, MAX_CLIP_PATH_ROWS
 from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, _round_half_away
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
@@ -259,6 +260,13 @@ def _log_font(request: FontRequest) -> LogFont:
     return LogFont(**values, face_name=encoded.ljust(FACE_NAME_BYTES, b"\0"))
 
 
+def _fill_box(contours, left, top, right, bottom, fill_mode) -> Rect:
+    """``_region_box`` of the contours' fill, scanned row by row within the given pixel bounds."""
+    if bottom - top > MAX_CLIP_PATH_ROWS:
+        raise ResourceLimitError("Clip path row limit exceeded")
+    return _region_box(coverage_spans(contours, left, top, right, bottom, fill_mode=fill_mode), contours)
+
+
 def _region_box(spans, contours) -> Rect:
     """The inclusive box GDI gives the region a path's fill coverage makes.
 
@@ -341,6 +349,9 @@ class _State:
     bounds: Rect | None = None
     path: Rect | None = None
     recording_path: bool = False
+    # Whether the DC holds a path: from BeginPath until a call consumes or
+    # discards it. Without one, WidenPath and SelectClipPath fail.
+    has_path: bool = False
     # Path figures as (28.4 device points, closed), while they can be traced;
     # None once a figure the recorder does not trace joins the path.
     figures: list | None = field(default_factory=list)
@@ -1388,7 +1399,7 @@ class Recorder(TraceContext):
         from ..raster import RasterContext
 
         records.append(fixed.BeginPath())
-        state.recording_path, state.path = True, None
+        state.recording_path, state.path, state.has_path = True, None, True
         state.figures, state.widened = [], False
         state.shadow, state.shadow_pen = RasterContext(1, 1, trace_calls=False), None
         state.shadow.begin_path()
@@ -1477,6 +1488,8 @@ class Recorder(TraceContext):
 
     def _record_widen_path(self, a, state, records):
         records.append(fixed.WidenPath())
+        if not state.has_path:
+            return
         shadow = state.shadow
         if shadow is None:
             state.widened = True
@@ -1517,8 +1530,7 @@ class Recorder(TraceContext):
             xs = [x for points in contours for x, _ in points]
             ys = [y for points in contours for _, y in points]
             left, top, right, bottom = min(xs) // 16 - 1, min(ys) // 16 - 1, max(xs) // 16 + 2, max(ys) // 16 + 2
-            spans = coverage_spans(contours, left, top, right, bottom, fill_mode=state.fill_mode)
-            return _region_box(spans, contours)
+            return _fill_box(contours, left, top, right, bottom, state.fill_mode)
         if figures is None:
             raise UnsupportedOperation("SelectClipPath of this path is not recorded")
         figures = [(points, closed) for points, closed in figures if points]
@@ -1530,8 +1542,7 @@ class Recorder(TraceContext):
         left, top = (min(xs) - margin) // 16, (min(ys) - margin) // 16
         right, bottom = (max(xs) + margin) // 16 + 1, (max(ys) + margin) // 16 + 1
         contours = tuple(list(points) for points, _ in figures)
-        spans = coverage_spans(contours, left, top, right, bottom, fill_mode=state.fill_mode)
-        return _region_box(spans, contours)
+        return _fill_box(contours, left, top, right, bottom, state.fill_mode)
 
     def _record_end_path(self, a, state, records):
         records.append(fixed.EndPath())
@@ -1539,12 +1550,14 @@ class Recorder(TraceContext):
 
     def _record_abort_path(self, a, state, records):
         records.append(fixed.AbortPath())
-        state.recording_path, state.path = False, None
+        state.recording_path, state.path, state.has_path = False, None, False
 
     def _consume_path(self, state, records, record_type):
         records.append(record_type(*(state.path or (0, 0, -1, -1))))
         self._draw(state, state.path)
         state.path = None
+        if not state.recording_path:
+            state.has_path = False  # Drawing a closed path discards it.
 
     def _record_fill_path(self, a, state, records):
         self._consume_path(state, records, fixed.FillPath)
@@ -1556,11 +1569,11 @@ class Recorder(TraceContext):
         self._consume_path(state, records, fixed.StrokeAndFillPath)
 
     def _record_select_clip_path(self, a, state, records):
-        box = self._clip_path_box(state)
+        box = self._clip_path_box(state) if state.has_path else None
         records.append(fixed.SelectClipPath(a["mode"]))
         if box is not None:
             self._combine_clip(state, box, a["mode"])
-        state.path, state.figures, state.shadow = None, [], None
+        state.path, state.figures, state.shadow, state.has_path = None, [], None, False
 
     # Regions and clipping
 

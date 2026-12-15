@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 from functools import reduce
 
-from .gdi import UnsupportedOperation
 from .geometry import charge_bitmap_work
 
 
@@ -35,7 +34,8 @@ class BlitAxis:
     @classmethod
     def unscaled(cls, destination: int, extent: int, source: int, source_extent: int, limit: int, *, anchor_pixel=True):
         if abs(extent) != abs(source_extent):
-            raise UnsupportedOperation("Scaled DIB transfers")
+            # Callers send scaled transfers to StretchAxis.
+            raise ValueError("An unscaled axis needs extents of equal length")
         # Copy/mirror realization addresses pixels, so a negative extent
         # includes the anchor. Unreflected ternary BitBlt uses half-open edges.
         if extent < 0:

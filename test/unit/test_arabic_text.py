@@ -6,12 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace
+from pillow_wmf import FontCollection, FontFace, SystemFontCollection
 from pillow_wmf.arabic_text import FALLBACK_FACE
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
+from pillow_wmf.system_fonts import FontSubstitution
 
 ROOT = Path(__file__).resolve().parents[1]
 FONTS = FontCollection(FontFace.from_path(path) for path in sorted((ROOT / "fonts").glob("*.ttf")))
@@ -85,6 +86,34 @@ def test_fallback_draws_what_the_face_cannot(face, text, escapement):
     dc = context(face=face, fonts=FALLING_BACK, height=-24, escapement=escapement, orientation=escapement)
     dc.ext_text_out(40, 70, UnicodeText(text))
     assert ink(dc)
+
+
+LEGACY_FACE = "Pillow WMF Legacy Arabic"
+
+
+@pytest.mark.parametrize("text", [BEH * 3, LAM + ALEF, HEH + BEH + HEH, BEH + FATHA + BEH])
+def test_a_face_without_arabic_layout_falls_back_even_with_presentation_forms(text):
+    """Windows draws such a face's Arabic in its fallback face, not the forms its character map has."""
+    legacy, fallback = (context(face=face, fonts=FALLING_BACK, height=-24) for face in (LEGACY_FACE, MARKS_FACE))
+    legacy.ext_text_out(40, 70, UnicodeText(text))
+    fallback.ext_text_out(40, 70, UnicodeText(text))
+    assert ink(legacy) == ink(fallback)
+
+
+@pytest.mark.parametrize(
+    ("paths", "selected", "reason"),
+    [
+        (("legacy-arabic.ttf", "arabic-marks.ttf"), MARKS_FACE, "Arabic fallback"),
+        (("legacy-arabic.ttf",), LEGACY_FACE, "no Arabic fallback face"),
+    ],
+)
+def test_installed_fonts_report_the_arabic_fallback_they_draw_instead(paths, selected, reason):
+    """Without Microsoft Sans Serif, another face with Arabic layout stands in, else the face's own letters."""
+    fonts = SystemFontCollection(paths=[ROOT / "fonts" / name for name in paths])
+    dc = context(face=LEGACY_FACE, fonts=fonts, height=-24)
+    dc.ext_text_out(40, 70, UnicodeText(BEH * 3))
+    assert ink(dc)
+    assert FontSubstitution(FALLBACK_FACE, selected, reason) in fonts.substitutions
 
 
 def test_digits_need_the_whole_set():
