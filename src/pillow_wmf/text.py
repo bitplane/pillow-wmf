@@ -1,9 +1,10 @@
 """Explicit font selection, encoding policy and linked glyph runs."""
 
 import logging
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import groupby
 from threading import Lock
@@ -49,6 +50,8 @@ NATIVE_SUBSTITUTES = {
 }
 FIXED_SUBSTITUTES = {128: "MS Gothic", 129: "GulimChe", 134: "NSimSun", 136: "MingLiU"}
 DEFAULT_FACES = {"sans": "Arial", "serif": "Times New Roman", "mono": "Courier New"}
+# The face the language pack draws text in where the selected face and its links lack it.
+LANGUAGE_PACK_FACE = "Microsoft Sans Serif"
 # The raster faces the mapper's table names beside them, in its order of
 # preference, and the cell heights and internal leadings of their strikes
 # as Windows installs them, at 96 and 120 DPI.
@@ -297,7 +300,11 @@ class FontCollection:
                 codepage=font_codepage(face.charset, self.ansi_codepage),
                 **({"compatible": True} if compatible else {}),
             )
-            return FontRun(strike, *self._strike_links(request, face, strike))
+            links, control_fallback, shaping = self._strike_links(request, face, strike)
+            missing = None
+            if shaping is not None or not links:
+                missing = self._language_pack_face(request, face, strike, scale, shaping)
+            return FontRun(strike, links, control_fallback, missing)
         primary = face.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
         faces = self._linked_faces(request, face)
         em = Fraction(primary.pixels_per_em) / abs(scale[1])
@@ -367,15 +374,17 @@ class FontCollection:
         return faces
 
     def _strike_links(self, request, face, strike):
-        """The links of a raster or vector strike, and the run standing in for its control characters.
+        """The links of a raster or vector strike, the run standing in for its control characters, and the
+        first link that shapes, which stands in for the language pack's own fallback face.
 
         A link's cell is as high as a raster strike's ascent, or a vector
         strike's em, and as wide on average as a fixed-pitch raster strike.
-        The language pack instead scales its fallback to the strike's own
-        ascent and descent. Glyphs of a turned vector run take no link.
+        The language pack instead sizes its fallback for control characters
+        from the strike's cell (``_language_pack_size``). Glyphs of a turned
+        vector run take no link.
         """
         if getattr(strike, "matrix", None) is not None:
-            return (), None
+            return (), None, None
         if face.vector:
             height, width = rounded(strike.vertical * character_height(strike.font)), 0
         else:
@@ -387,11 +396,21 @@ class FontCollection:
         )
         shaping = next((f for f in faces if _shapes(f)), None)
         if shaping is None:
-            return links, None
-        whole = replace(request, height=strike.ascent + strike.descent, width=width)
+            return links, None, None
+        sized = self._language_pack_size(shaping, request, strike, strike.ascent + strike.descent, width)
+        return links, FontRun(sized), shaping
+
+    def _language_pack_size(self, shaping, request, strike, height, width):
+        """``shaping`` realized as the language pack's fallback for a raster or vector strike.
+
+        From a device ``height``, it scales by the ratio, in 1024ths, that
+        brings its ascent or descent to the strike's, the baseline free to
+        move by a pixel: the smaller, at least three quarters, and only when
+        it is more than about a fortieth from one.
+        """
+        whole = replace(request, height=height, width=width)
         sized = shaping.realize(whole, (1, 1), missing_glyph=self.missing_glyph)
         if sized.ascent > 0 and sized.descent > 0 and strike.descent > 0:
-            # The scale in 1/1024ths, the baseline free to move by a pixel.
             over, under = strike.ascent * 1024 // sized.ascent, strike.descent * 1024 // sized.descent
             step = (over < under) - (over > under)
             if step:
@@ -399,9 +418,42 @@ class FontCollection:
                 under = (strike.descent - step) * 1024 // sized.descent
             ratio = max(min(over, under), 768)
             if not 1000 <= ratio <= 1048:
-                whole = replace(whole, height=whole.height * ratio // 1024, width=width * ratio // 1024)
+                whole = replace(whole, height=int(Fraction(height * ratio, 1024)), width=width * ratio // 1024)
                 sized = shaping.realize(whole, (1, 1), missing_glyph=self.missing_glyph)
-        return links, FontRun(sized)
+        return sized
+
+    def _language_pack_face(self, request, face, strike, scale, shaping=None):
+        """A call giving the run the language pack draws a strike's missing text in, or None.
+
+        That is the first link that shapes, else Microsoft Sans Serif, sized
+        by ``_language_pack_size`` from the request's device height (the
+        strike's cell for the default height). The system face is looked up,
+        and a stand-in reported, only once text needs it; one that is no
+        outline face leaves the text to the strike.
+        """
+        if getattr(strike, "matrix", None) is not None:
+            return None
+        width = 0 if face.vector else (strike.cell_width or 0) * strike.horizontal
+        if request.height:
+            height = device_pixels(request.height, scale[1])
+            height = -height if request.height < 0 else height
+        else:
+            height = strike.ascent + strike.descent
+        found = []
+
+        def realized():
+            if not found:
+                chosen, sized = shaping, request
+                if chosen is None:
+                    sized = replace(request, face_name=LANGUAGE_PACK_FACE, charset=0, underline=False, strikeout=False)
+                    chosen = self.resolve(sized)
+                run = None
+                if isinstance(chosen, FontFace) and _shapes(chosen):
+                    run = FontRun(self._language_pack_size(chosen, sized, strike, height, width))
+                found.append(run)
+            return found[0]
+
+        return realized
 
     def layout_font(self, request, face, scale, *, characters=None, advanced=False, aspect=1, compatible=False):
         """Prepare a run; controlled fonts never depend on host discovery."""
@@ -791,6 +843,9 @@ class FontRun:
     primary: RasterFont
     fallbacks: tuple[RasterFont, ...] = ()
     control_fallback: "FontRun | None" = None
+    # A raster or vector strike's language pack fallback for text: a call
+    # giving its run, or None.
+    missing_fallback: "Callable[[], FontRun | None] | None" = field(default=None, compare=False)
 
     @property
     def ascent(self):
@@ -898,10 +953,18 @@ class FontRun:
         return tuple(glyphs)
 
     def _strike_glyphs(self, characters, max_pixels, raw):
-        """Shape a raster or vector face's run, taking from its links what the strike lacks."""
+        """Shape a raster or vector face's run, taking from its links what the strike lacks.
+
+        In a run the language pack takes, text it does not find, the
+        default character's code among it, comes from its fallback face:
+        the first link that shapes, else the system face.
+        """
         glyphs = []
         for character in characters:
-            if not self.fallbacks or self.primary.finds(character, raw=raw):
+            fallback = None if raw else self._language_pack_fallback(character)
+            if fallback is not None:
+                glyphs.append(fallback.primary.glyph(character, max_pixels))
+            elif not self.fallbacks or self.primary.finds(character, raw=raw):
                 glyphs += self.primary.shape(character, max_pixels, raw=raw)
             elif raw or not is_control(character):
                 glyphs.append(self._linked_glyph(character, max_pixels))
@@ -910,6 +973,15 @@ class FontRun:
             else:
                 glyphs.append((self.control_fallback or self).primary.glyph(character, max_pixels))
         return tuple(glyphs)
+
+    def _language_pack_fallback(self, character):
+        """The run drawing a character the language pack does not find in a strike; None for the strike's own."""
+        strike = self.primary
+        if not strike.scripted or is_control(character) or "\ue000" <= character < "\uf900":
+            return None
+        if strike.finds(character):
+            return None
+        return self.missing_fallback() if self.missing_fallback is not None else None
 
     def _symbol_glyphs(self, characters, max_pixels):
         """Shape a symbol face's run: separators take no room, and other control codes without a glyph one em."""

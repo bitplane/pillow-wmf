@@ -101,6 +101,12 @@ EXPECTED = {
         True,
         True,
     ),
+    "default-fallback": (
+        "scripts/probe-windows-default-fallback.py --output default-fallback",
+        "default-fallback",
+        True,
+        True,
+    ),
     "vector-fonts": (
         "scripts/probe-windows-vector-fonts.py --output vector-fonts",
         "vector-fonts",
