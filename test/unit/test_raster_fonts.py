@@ -24,6 +24,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, RasterContext, UnsupportedOperation, render
 from pillow_wmf.binary import FormatError
@@ -182,7 +183,8 @@ def test_requested_widths_and_limits(raster, height, width, chosen):
 
 
 def test_heights_no_strike_suits_take_a_substitute_face(raster, face):
-    with pytest.raises(UnsupportedOperation, match="Font face unavailable: no strike"):
+    # The face alone cannot realize it; a collection draws another face.
+    with pytest.raises(ValueError, match="No strike of raster face"):
         raster.realize(Font(height=219), (1, 1))
     fonts = FontCollection([raster])
     draw(raster, {"height": 219}, fonts=fonts)
@@ -192,6 +194,50 @@ def test_heights_no_strike_suits_take_a_substitute_face(raster, face):
     fonts = FontCollection([raster, face], aliases={"Arial": "Pillow WMF Test"})
     substitute = draw(raster, {"height": 219, "face_name": b"Pillow WMF Test"}, fonts=fonts)
     assert draw(raster, {"height": 219}, fonts=fonts).tobytes() == substitute.tobytes()
+
+
+ASPECT = b"Pillow WMF Raster Aspect"
+
+
+@pytest.mark.parametrize(
+    "fields,flags,selected,box",
+    [
+        # SetMapperFlags(1) leaves the face whose strikes are for 72x96 pixels
+        # none. Windows draws Arial: at weight 0 too, not the MS Sans Serif
+        # strike 16 pixels high that a missing family takes.
+        ({"face_name": ASPECT, "height": 18}, 1, "Arial", (2, 0, 27, 18)),
+        ({"face_name": ASPECT, "height": 16, "weight": 0}, 1, "Arial", (2, 0, 23, 16)),
+        # The request's hints name the face, not the raster face's own Swiss
+        # family. Windows' boxes, 23 by 17 and 29 by 18 pixels, need its faces.
+        ({"face_name": ASPECT, "height": 18, "pitch_and_family": 0x12}, 1, "Times New Roman", None),
+        ({"face_name": ASPECT, "height": 18, "pitch_and_family": 0x31}, 1, "Courier New", None),
+        # One pixel past the tallest strike's 66 at PROOF_QUALITY: Arial, in
+        # a cell 84 pixels high that only its own tables give.
+        ({"face_name": FAMILY, "height": 86, "quality": 2}, 0, "Arial", None),
+    ],
+)
+def test_requests_no_strike_suits_draw_windows_face(fields, flags, selected, box):
+    """What Windows drew on an opaque 128x128 MM_TEXT DC from (2, 0), and the box our stand-in matches.
+
+    Liberation Sans has Arial's advances and cells at these sizes.
+    """
+    modules = [
+        module
+        for name in ("raster.fon", "edges.fon")
+        for module in BitmapFontFace.from_path(ROOT / "test/fonts" / name)
+    ]
+    fonts = FontCollection(modules)
+    dc = RasterContext(128, 128, fonts=fonts)
+    dc.set_background_mode(2)
+    dc.set_background_color(0x00FFFF)
+    dc.set_mapper_flags(flags)
+    dc.select_object(dc.create_font(Font(**{"weight": 400, "quality": 3, **fields})))
+    dc.text_out(2, 0, b"AB|")
+    assert [(item.selected, item.reason) for item in fonts.substitutions] == [
+        ("Liberation Sans", f"raster face; Windows substitutes {selected!r}")
+    ]
+    if box is not None:
+        assert ImageChops.invert(dc.image.convert("RGB")).getbbox() == box
 
 
 def fnt(script, height, **options):

@@ -19,8 +19,11 @@ charset. GDI realizes it as follows:
   all, for each factor, and for factors that differ. Equal costs go to the
   first strike in the font module. A strike 66 pixels short of the request
   after scaling is no candidate, nor is one with no average width when a
-  width is requested; where none is left GDI substitutes another face. The
-  default (zero) height is a 16 pixel device cell, whatever the mapping. At
+  width is requested. Where none is left, nor under SetMapperFlags(1) a
+  strike for square pixels, GDI draws the outline face the request's charset
+  and hints name (``default_face``), whatever the raster face's own family
+  and whatever the weight: not the raster default a missing family can take.
+  The default (zero) height is a 16 pixel device cell, whatever the mapping. At
   PROOF_QUALITY strikes are offered unscaled in either direction. Scaling
   replicates each pixel.
 * **Bold.** A weight more than 150 above the face's ORs each glyph with a
@@ -413,15 +416,18 @@ class BitmapFontFace:
         )
 
     def realize(self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1, codepage=None):
-        """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's)."""
+        """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's).
+
+        Raises ValueError where the mapper rules every strike out (``choose``
+        gives None). A ``FontCollection`` draws such a request in the face
+        Windows draws instead, as ``FontCollection.resolve`` gives it for an
+        outline-only request.
+        """
         if missing_glyph not in ("error", "notdef"):
             raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
         choice = self.choose(request, scale)
         if choice is None:
-            raise UnsupportedOperation(
-                f"Font face unavailable: no strike of raster face {self.family!r} suits the request;"
-                " Windows substitutes another face"
-            )
+            raise ValueError(f"No strike of raster face {self.family!r} suits the request")
         font, vertical, horizontal = choice
         if codepage is None:
             codepage = font_codepage(self.charset)
