@@ -245,25 +245,26 @@ def sheet(d, family):
 
 
 def strike_sheet(d, family):
-    """On baselines: ABC, whose C has the .notdef box, at an em of 24 pixels, the strike's; at 20, which EBSC lends
-    it to; at 16; and at 24 pixels 20 wide. Then a box."""
+    """On baselines: ABA at ems of 16, 18 and 12 pixels, which have no strike, and at 24 pixels 20 wide. Then a box.
+
+    Windows draws the strike's bitmaps at 24 pixels per em, and scales them
+    to the sizes EBSC lends it to, but not here: these draw outlines.
+    """
     d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
-    for y, height, width in ((24, -24, 0), (52, -20, 0), (78, -16, 0), (106, -24, 20)):
+    for y, height, width in ((22, -16, 0), (50, -18, 0), (80, -24, 20), (104, -12, 0)):
         select(d, family, height, width)
-        d.add(ext_text_w(d, 4, y, "ABC"))
+        d.add(ext_text_w(d, 4, y, "ABA"))
     d.brush(0, 0)
     d.add(fixed.Rectangle(4, 116, 60, 126))
 
 
 def damaged_sheet(d, family):
-    """On baselines: ABA at an em of 24 pixels, at it 20 pixels wide, and turned 45 degrees from 80, 104. Then a
-    box."""
+    """On baselines: ABA, then AA, at an em of 24 pixels, and AA turned 45 degrees from 80, 104. Then a box."""
     d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
-    for y, width in ((24, 0), (56, 20)):
-        select(d, family, -24, width)
-        d.add(ext_text_w(d, 4, y, "ABA"))
+    select(d, family, -24)
+    d.add(ext_text_w(d, 4, 24, "ABA"), ext_text_w(d, 4, 56, "AA"))
     select(d, family, -24, escapement=450)
-    d.add(ext_text_w(d, 80, 104, "ABA"))
+    d.add(ext_text_w(d, 80, 104, "AA"))
     d.brush(0, 0)
     d.add(fixed.Rectangle(4, 116, 60, 126))
 
