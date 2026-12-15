@@ -6,7 +6,6 @@ from it.
 
 from math import sqrt
 
-from ..gdi import UnsupportedOperation
 from ..geometry import charge_geometry_points
 from .linecaps import ANCHORS, CapShape, placed, reversed_outline
 from .outline import CLOSE, KIND, START, Outline
@@ -97,11 +96,10 @@ class _Capper:
         size = f32(shape.scale * self.pen.width)
         if not size:
             return Outline()  # A pen without a width has no stroked caps.
-        if size < 0:
-            # A cap that a negative scale turns. GDI+ strokes points that it finds in memory then.
-            raise UnsupportedOperation("Stroked caps of a negative size")
         depth = shape.stroke_depth if abs(shape.stroke_depth) >= EPSILON else 1.0
         x, y = _shorten(*line, _square(depth, size), divide(shape.inset, depth))
+        if size < 0:
+            return Outline()  # One that a negative scale turns takes its room from the line, but has no stroke.
         spot = tuple(f32(size * value) for value in shape.stroke_spot)
         path = flattened(placed(outline, end, (-x, -y), size, spot), IDENTITY)
         charge_geometry_points(WIDENED * len(path.points))

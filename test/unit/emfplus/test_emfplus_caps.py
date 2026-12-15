@@ -13,7 +13,6 @@ from pillow_wmf.emfplus.outline import Outline
 from pillow_wmf.emfplus.paths import AdjustableArrowCap, CustomLineCap, Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.single import Matrix
-from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.geometry import GeometryBudget
 
 PLACE = aliased.Stage(Matrix(), (0, 0, 64, 64))
@@ -96,8 +95,9 @@ def test_filled_caps_have_a_least_size_and_stroked_ones_do_not():
     bare = lines(ACROSS, pen(0.0))
     assert lines(ACROSS, pen(0.0, stroked([(-8, 0), (8, 0)]))) <= bare
     assert lines(ACROSS, pen(-1.0, stroked([(-8, 0), (8, 0)]))) == lines(ACROSS, pen(1.0, stroked([(-8, 0), (8, 0)])))
-    with pytest.raises(UnsupportedOperation, match="negative size"):
-        lines(ACROSS, pen(1.0, stroked([(-8, 0), (8, 0)], width_scale=-1.0)))
+    # A cap that a negative width scale turns has no stroke either, but the line still makes room for it.
+    turned = lines(ACROSS, pen(1.0, stroked([(-8, 0), (8, 0)], inset=3.0, width_scale=-1.0)))
+    assert turned < lines(ACROSS, pen(1.0)) and max(x for x, _ in turned) < 38
 
 
 def test_a_stroked_cap_has_joins_and_caps_but_no_limit_of_its_own():

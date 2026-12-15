@@ -36,7 +36,7 @@ from pillow_wmf.emfplus.drawing import DrawLines, FillEllipse, FillRects
 from pillow_wmf.emfplus.encodings import ClipRects
 from pillow_wmf.emfplus.graphics import UNTOUCHED
 from pillow_wmf.emfplus.images import Bitmap
-from pillow_wmf.emfplus.paths import CustomLineCap, Path
+from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.placement import emf_plus_transform
 from pillow_wmf.emfplus.records import UnknownRecord
@@ -313,32 +313,23 @@ def test_drawing_that_is_not_supported_is_always_reported():
     writer.define(1, TEXTURE)
     writer.define(2, Pen(1.0, TEXTURE))
     writer.define(3, Path.create([(0, 0), (9, 0), (9, 9)], (0, 1, 1)))
-    cap = CustomLineCap(0, 0.0, line_path=Path.create([(0, 0), (1, 1)], (0, 1)), width_scale=-1.0)
-    writer.define(4, Pen(1.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
     line = Points.floats([(0, 0), (9, 9)])
-    writer.add(
-        FillEllipse(1, (0, 0, 4, 4)),
-        DrawLines(line, pen=2),
-        DrawLines(line, pen=4),
-        fixed.StrokeFillPath(4, 1, NO_OBJECT, path=3),
-    )
+    writer.add(FillEllipse(1, (0, 0, 4, 4)), DrawLines(line, pen=2), fixed.StrokeFillPath(2, 1, NO_OBJECT, path=3))
     image, omissions = drawn(finish(writer))
     assert [tuple(item.reason.removeprefix("EMF+ ").split(": ")) for item in omissions] == [
         ("FILLELLIPSE", "Texture brushes with an image file of unknown format are not yet supported"),
         ("DRAWLINES", "Texture brushes with an image file of unknown format are not yet supported"),
-        ("DRAWLINES", "Stroked caps of a negative size are not yet supported"),
         ("STROKEFILLPATH", "Texture brushes with an image file of unknown format are not yet supported"),
     ]
     assert set(image.get_flattened_data()) == {WHITE}
 
 
 def test_a_record_is_drawn_whole_or_not_at_all():
-    """The fill alone would be possible here, but not the cap of the stroke."""
+    """The fill alone would be possible here, but not the stroke."""
     writer = Writer()
     writer.define(0, SolidBrush(0xFFFF0000))
     writer.define(1, Path.create([(0, 0), (9, 0), (9, 9)], (0, 1, 1)))
-    cap = CustomLineCap(0, 0.0, line_path=Path.create([(0, 0), (1, 1)], (0, 1)), width_scale=-1.0)
-    writer.define(2, Pen(1.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
+    writer.define(2, Pen(1.0, TEXTURE))
     writer.add(fixed.StrokeFillPath(2, 0, NO_OBJECT, path=1))
     image, omissions = drawn(finish(writer))
     assert len(omissions) == 1 and set(image.get_flattened_data()) == {WHITE}

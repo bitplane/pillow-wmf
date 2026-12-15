@@ -102,7 +102,6 @@ These are omissions, each with its reason:
 | --- | --- |
 | [Image files](#formats), also in a texture | Kinds whose pixels are not known to be those of Windows |
 | [Effects](#effects) | Red eyes in a mostly black area |
-| [Custom line caps](#line-caps) | A stroked path that a negative width scale turns |
 | [Text](#text) | With a font that the collection cannot supply or replace, and with upright characters in vertical text that are slanted or in a font with PostScript outlines |
 | [`DrawString`](#strings) | The strings listed below |
 | [Metafiles](#metafiles) in an image record | Those in which something else is missing |
@@ -716,10 +715,10 @@ for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
 - `Stage.ink` is the [brush](#brushes) if it is not a solid one.
 - Spans come in painting order. Except for `opaque` strokes they overlap only
   where GDI+ blends twice, as for the rectangles of one record.
-- A custom line cap with a stroked path raises `UnsupportedOperation` at the end
-  of an open figure if its width scale is negative. On a pen without a width the
-  stroked path is left out, as GDI+ leaves it out; one of a negative width is as
-  wide as a pen of width 1.
+- A custom line cap with a stroked path has no stroke on a pen without a width, as
+  GDI+ leaves it out, nor where a negative width scale turns it; the line still ends
+  where such a cap would begin. A pen of a negative width has caps as wide as one of
+  width 1.
 - Geometry is computed before `fill` or `stroke` returns, so they raise before
   anything is painted.
 
