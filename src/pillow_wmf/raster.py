@@ -142,10 +142,20 @@ GEOMETRIC_DASHES = {1: (3, 1), 2: (1, 1), 3: (3, 1, 1, 1), 4: (3, 1, 1, 1, 1, 1)
 BS_DIBPATTERN, BS_DIBPATTERNPT = 5, 6
 
 
+DIBINDEX = 0x10FF0000
+
+
 def logical_color(colorref):
     # PALETTEINDEX is a flag, not an exclusive high-byte value. Other high
     # bits do not cancel it, including sign-extended colours in legacy files.
-    return PaletteIndex(colorref & 65535) if colorref & 0x01000000 else rgb(colorref)
+    if colorref & 0x01000000:
+        return PaletteIndex(colorref & 65535)
+    # Without it, the DIBINDEX bits name an entry of the target DIB's colour
+    # table, whatever else the high byte holds. The 32-bit reference DIB has
+    # none, and the logical palette plays no part: the colour is black.
+    if colorref & DIBINDEX == DIBINDEX:
+        return (0, 0, 0)
+    return rgb(colorref)
 
 
 # Escapes, printer operations and embedded metadata alike, have no effect on
