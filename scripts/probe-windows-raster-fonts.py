@@ -41,6 +41,7 @@ from raster_font import (
     V3_FAMILY,
     WIDE_FAMILY,
     default_modules,
+    fon_bytes,
     metafile_cases,
     variant_modules,
 )
@@ -195,17 +196,36 @@ def cases():
     return result
 
 
+def default_faces():
+    """Module file name -> (bytes, family, cell height) of each default-character face.
+
+    The vector face's default character is 0xF0 past its first, 0x20; their sum passes 0xFF.
+    """
+    from vector_font import DESCRIPTION, LOADABLE, vector_fnt_bytes
+
+    faces = {name: (data, DEFAULT_FAMILIES[name][0], 14) for name, data in default_modules().items()}
+    family = "Pillow WMF Vector Beyond"
+    font = bytearray(vector_fnt_bytes(face=family, unique=True, **LOADABLE))
+    font[97] = 0xF0  # dfDefaultChar
+    module = fon_bytes([bytes(font)], module=family, description=DESCRIPTION % family.encode())
+    faces["default-vector.fon"] = (module, family, 40)
+    return faces
+
+
 def default_cases():
     """Name -> (LOGFONT fields, setup steps) of each default-character face.
 
-    U+2026 is ANSI 0x85; glyph index 0xB0 and A-grave are outside every font.
+    U+2026 is ANSI 0x85; glyph index 0x1B0 and U+0100 are outside every
+    font, A-grave outside all but those running to 0xFF.
     """
     result = {}
-    for name, (family, _) in DEFAULT_FAMILIES.items():
+    for name, (_, family, height) in default_faces().items():
         key = name.removesuffix(".fon")
-        result[f"{key}-ellipsis"] = ({"height": 14, "face": family}, (("text", "A\u2026B"),))
-        result[f"{key}-agrave"] = ({"height": 14, "face": family}, (("text", "A\xc0B"),))
-        result[f"{key}-index"] = ({"height": 14, "face": family}, (("glyphs", (0x41, 0xB0, 0x42)),))
+        fields = {"height": height, "face": family}
+        result[f"{key}-ellipsis"] = (fields, (("text", "A\u2026B"),))
+        result[f"{key}-agrave"] = (fields, (("text", "A\xc0B"),))
+        result[f"{key}-amacron"] = (fields, (("text", "A\u0100B"),))
+        result[f"{key}-index"] = (fields, (("glyphs", (0x41, 0x1B0, 0x42)),))
     return result
 
 
@@ -214,38 +234,36 @@ def default_metafiles():
     from pillow_wmf import Font, Recorder
 
     result = {}
-    for name, (family, _) in DEFAULT_FAMILIES.items():
+    for name, (_, family, height) in default_faces().items():
         recorder = Recorder()
         recorder.set_background_color(0xC0C0C0)
         face = family.encode("latin-1").ljust(32, b"\0")
-        recorder.select_object(recorder.create_font(Font(face_name=face, height=14, weight=400)))
+        recorder.select_object(recorder.create_font(Font(face_name=face, height=height, weight=400)))
         recorder.text_out(*ORIGIN, b"A\x85B")
         result[f"wmf-{name.removesuffix('.fon')}"] = recorder.to_bytes()
     return result
 
 
 def main_default(output):
-    modules = []
-    for name, data in default_modules().items():
+    cases, metafiles = default_cases(), default_metafiles()
+    # Each module alone, so one that native GDI refuses leaves the others' results.
+    for name, (data, family, _) in default_faces().items():
         path = output / name
         path.write_bytes(data)
-        modules.append(path)
-    # Each module alone, so one that native GDI refuses leaves the others' results.
-    for path, (family, _) in zip(modules, DEFAULT_FAMILIES.values(), strict=True):
         with optional_fonts([path]):
             try:
                 with reference_surface(*SIZE) as (gdi, dc, _):
                     enumerate_strikes(gdi, dc, family)
-                for name, (fields, setup) in default_cases().items():
+                for case, (fields, setup) in cases.items():
                     if fields["face"] == family:
                         with reference_surface(*SIZE) as (gdi, dc, bits):
-                            measure(gdi, dc, bits, name, fields, setup, output)
-                name = f"wmf-{path.stem}"
-                image = render_wmf(default_metafiles()[name], *SIZE)
-                image.save(output / f"{name}.png")
+                            measure(gdi, dc, bits, case, fields, setup, output)
+                case = f"wmf-{path.stem}"
+                image = render_wmf(metafiles[case], *SIZE)
+                image.save(output / f"{case}.png")
                 dark = image.convert("L").point(lambda v: 255 if v < 128 else 0)
                 background = image.convert("L").point(lambda v: 255 if v < 250 else 0)
-                print(f"{name}: wmf ink={dark.getbbox()} cells={background.getbbox()}", flush=True)
+                print(f"{case}: wmf ink={dark.getbbox()} cells={background.getbbox()}", flush=True)
             except Exception as error:  # Reported, so the next module still runs.
                 print(f"{path.name}: failed {error!r}", flush=True)
 

@@ -226,6 +226,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "upright-cff.otf",
             "bidi-raster.fon",
             "bidi-vector.fon",
+            "defaults.fon",
             "edges.fon",
             "narrow.fon",
             "raster.fon",

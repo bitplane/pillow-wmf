@@ -92,12 +92,20 @@ def test_codes_outside_the_font_draw_the_default_character(raster):
     assert font.glyph(0x10) == font.glyph(0xFF) == font.glyph(0x7F)
 
 
-def test_default_character_outside_the_font_is_refused(raster):
-    # Whether Windows loads such a module, and what it then draws, is not yet known.
-    font = read_fnt(strike(raster, default=0xB0))
-    assert font.glyph(0x41) is not None
-    with pytest.raises(UnsupportedOperation, match="Default character outside the font"):
-        font.glyph(0x10)
+@pytest.mark.parametrize(
+    ("default", "drawn"),
+    (
+        (0x7F, 0x7F),
+        # Past the last character, Windows reads the stored 0x60 as a code;
+        (0x80, 0x60),
+        # where that is past it too, it draws the first character.
+        (0xB0, 0x20),
+    ),
+)
+def test_default_character_past_the_font_is_moved_into_it(raster, default, drawn):
+    font = read_fnt(strike(raster, default=default))
+    assert font.default_code == drawn
+    assert font.glyph(0x10) == font.glyph(0xFF) == font.glyph(drawn)
 
 
 def test_bare_fnt_is_one_font(raster):

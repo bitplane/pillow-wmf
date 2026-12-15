@@ -162,14 +162,25 @@ class FntFont:
     def vector(self) -> bool:
         return bool(self.type & TYPE_VECTOR)
 
+    @property
+    def default_code(self) -> int:
+        """The byte code of the default character.
+
+        Where ``default_char`` takes it past the last character, Windows reads
+        the stored value as a code itself; where that is past it too, it takes
+        the first character.
+        """
+        for code in (self.first_char + self.default_char, self.default_char):
+            if self.first_char <= code <= self.last_char:
+                return code
+        return self.first_char
+
     def glyph(self, code: int) -> BitmapGlyph | VectorGlyph:
         """The glyph for a byte code; codes outside the font draw the default character."""
         if self.glyphs is None:
             raise UnsupportedOperation(self._undecoded_reason())
         if not self.first_char <= code <= self.last_char:
-            code = self.first_char + self.default_char
-            if not self.first_char <= code <= self.last_char:
-                raise UnsupportedOperation("Default character outside the font")
+            code = self.default_code
         return self.glyphs[code - self.first_char]
 
     def _undecoded_reason(self) -> str:
