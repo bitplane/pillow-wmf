@@ -9,7 +9,7 @@ otherwise; Pillow then decodes the samples.
 - A compression that Windows does not know gives a black picture.
 - A strip of one of the simple compressions that ends early keeps the bytes
   that it has and is zeros after them; one without compression is zeros, and
-  PackBits stops at a run that is cut short.
+  PackBits stops at a run that lacks bytes the image needs.
 - Of RGB with further samples, the fourth is alpha, which a first extra sample
   of 1 declares premultiplied. Grey takes a second sample as alpha only if it
   is declared alpha, and alpha beside indexes is ignored, as alpha of 16 bits.
@@ -129,13 +129,14 @@ def _row_size(data: bytes, found: Directory, width: int) -> int:
 
 
 def _packbits(data: bytes, size: int) -> bytes:
-    """Runs until ``size`` bytes, or until one that the data cuts short."""
+    """Runs until ``size`` bytes, or until one that lacks bytes of these."""
     out, at = bytearray(), 0
     while len(out) < size and at < len(data):
         count = data[at]
         if count < 128:
-            literal = data[at + 1 : at + 2 + count]
-            if len(literal) < count + 1:
+            needed = min(count + 1, size - len(out))
+            literal = data[at + 1 : at + 1 + needed]
+            if len(literal) < needed:
                 break
             out += literal
             at += count + 2

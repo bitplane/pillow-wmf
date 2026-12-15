@@ -1303,7 +1303,7 @@ pixels are known, and raises `UnsupportedOperation` for the others:
   Windows does not know is a black picture; old JPEG is the JPEG file that it
   points to. A strip that ends early keeps the bytes it has and is zeros
   after them; without compression it is all zeros, and PackBits stops at a run
-  that is cut short. Windows does not open a file with a strip beyond its end,
+  that lacks bytes the image needs. Windows does not open a file with a strip beyond its end,
   another number of strips than its rows need, the predictor of floating
   point numbers for whole ones, or BigTIFF's number before another header.
 - Gamma, chromaticities and profiles have no effect.
