@@ -1629,7 +1629,8 @@ class _Block(_Layout):
             found = CompatibleMeasures.create(
                 self.face, self.size, sideways(linear), embolden=self.text.bold, natural=self.natural
             )
-            if found is None:
+            # Glyphs of PostScript outlines keep the cells of their design.
+            if found is None or not self.face.truetype:
                 advance = lambda index: upright_cell(self.face, index, embolden=self.text.bold)[0]  # noqa: E731
             else:
                 advance = lambda index: self.units * found.cell(index)[0] + 0x8000 >> 16  # noqa: E731
