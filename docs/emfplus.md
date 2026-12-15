@@ -1016,14 +1016,16 @@ for the bitmaps of GDI records that change their size. It can also be used
 alone:
 
 ```python
-from pillow_wmf.emfplus.bitmap_target import BitmapTarget
+from pillow_wmf.emfplus import Graphics
+from pillow_wmf.emfplus.compositing import SOURCE_OVER
 from pillow_wmf.emfplus.constants import InterpolationMode
 from pillow_wmf.emfplus.image_drawing import draw_image
 from pillow_wmf.emfplus.image_files import load_image
+from pillow_wmf.emfplus.image_records import Target
 
-target = BitmapTarget(320, 200)
+graphics = Graphics(320, 200)
 draw_image(
-    target,
+    Target(graphics, SOURCE_OVER),
     load_image(bitmap),  # The Bitmap object of an Object record.
     record.source,
     record.rect,  # Or the three points of DrawImagePoints.
@@ -1031,6 +1033,7 @@ draw_image(
     interpolation=InterpolationMode.HIGH_QUALITY_BICUBIC,
     attributes=attributes,  # An ImageAttributes object or None.
 )
+picture = graphics.image
 ```
 
 `world_to_device` is the whole transform of the drawing, including the half
@@ -1653,7 +1656,6 @@ The pixels, which depend on no file:
 | `image_drawing`, `image_geometry` | The place of an [image](#images), and GDI+'s choice of steps and filters |
 | `reduction`, `sampling` | The filters |
 | `image_effects`, `effect_tables`, `effect_filters`, `red_eye` | [Effects](#effects), and the one that waits for its record |
-| `bitmap_target` | A 32-bit bitmap with the default blending, for use without `Graphics` |
 | `driver_strings`, `glyphs` | [Text](#text) at given positions, and the glyphs of a font |
 | `strings`, `line_breaking`, `directions`, `shaped_glyphs`, `marks`, `east_asia`, `fallback` | The layout of [strings](#strings): in lines and blocks, where lines end, text from right to left, marks, East Asia, font fallback, and the features of fonts |
 
