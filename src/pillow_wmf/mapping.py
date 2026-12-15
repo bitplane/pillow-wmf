@@ -322,10 +322,15 @@ class Mapping:
         points = list(points)
         world = self.device_world
         reach = max((abs(value) for point in points for value in point), default=0)
-        if reach * max(map(abs, world[:4])) * 32 < CONVERSION_LIMIT:
-            return [self.fixed_point(x, y) for x, y in points]
-        if not self.rotated and world[0] == world[3] == 1:
-            return [self.fixed_point(x, y) for x, y in points]
+        if reach * max(map(abs, world[:4])) * 32 < CONVERSION_LIMIT or not self.rotated and world[0] == world[3] == 1:
+            if self.rotated:
+                return [self.fixed_point(x, y) for x, y in points]
+            # ``fixed_point`` for each point, with the transform realized once.
+            (scale_x, origin_x), (scale_y, origin_y) = self._transform()
+            origin_x, origin_y = fixed(origin_x), fixed(origin_y)
+            if scale_x == scale_y == 1:
+                return [(_sixteenths(x) + origin_x, _sixteenths(y) + origin_y) for x, y in points]
+            return [(fixed(float32(x * scale_x)) + origin_x, fixed(float32(y * scale_y)) + origin_y) for x, y in points]
         m11, m12, m21, m22, dx, dy = world
         if self.rotated:
             sums = [float32(float32(x * a) + float32(y * b)) for x, y in points for a, b in ((m11, m21), (m12, m22))]
