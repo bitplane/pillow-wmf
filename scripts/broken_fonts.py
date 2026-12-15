@@ -128,8 +128,6 @@ BROKEN = {
         (("OS/2", "usWinAscent", 0), ("OS/2", "usWinDescent", 0), ("hhea", "ascent", 0), ("hhea", "descent", 0)),
     ),
     "hhea-cell.ttf": ("Pillow WMF Hhea Cell", (("OS/2", "usWinAscent", 0), ("OS/2", "usWinDescent", 0))),
-    "no-average.ttf": ("Pillow WMF No Average", (("OS/2", "xAvgCharWidth", 0),)),
-    "negative-average.ttf": ("Pillow WMF Negative Average", (("OS/2", "xAvgCharWidth", -500),)),
     "zero-average.ttf": ("Pillow WMF Zero Average", (("OS/2", "xAvgCharWidth", 0),)),
     "below-average.ttf": ("Pillow WMF Below Average", (("OS/2", "xAvgCharWidth", -500),)),
     "zero-average-reach.ttf": ("Pillow WMF Zero Average Reach", (reach, ("OS/2", "xAvgCharWidth", 0))),
@@ -142,8 +140,8 @@ BROKEN = {
     "fpgm-fault.ttf": ("Pillow WMF Fpgm Fault", (instructions("fpgm"),)),
     "prep-fault.ttf": ("Pillow WMF Prep Fault", (instructions("prep"),)),
 }
-# The faces whose head, hhea and maxp tables measure their glyphs. The others leave those bounds 0, which Windows
-# draws no text for.
+# The faces whose head, hhea and maxp tables measure their glyphs: all that Windows loads. The others, which it
+# refuses, leave those bounds 0.
 MEASURED = (
     "zero-average.ttf",
     "below-average.ttf",
@@ -288,10 +286,8 @@ def damaged_sheet(d, family):
     d.add(fixed.Rectangle(4, 116, 60, 126))
 
 
-# The faces Windows loads that draw no text, and the measured ones.
+# The faces Windows loads.
 SHEETS = {
-    "no-average.ttf": sheet,
-    "negative-average.ttf": sheet,
     "zero-average.ttf": sheet,
     "below-average.ttf": sheet,
     "intact.ttf": sheet,

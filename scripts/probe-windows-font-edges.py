@@ -254,7 +254,7 @@ def load_links(results, output):
     for name, data in link_modules().items():
         paths[name] = output / name
         paths[name].write_bytes(data)
-    for name in ("link-raster.fon", "link-base.fon", "layout.ttf", "cp932.ttf", "encoding.ttf", "astral.ttf"):
+    for name in ("link-raster.fon", "link-base.fon", "layout.ttf", "cp932.ttf", "encoding.ttf"):
         add_font(paths[name], 0)
     for _, name in AVERAGELESS_FACES:
         add_font(paths[name], FR_PRIVATE)

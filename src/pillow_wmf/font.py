@@ -702,8 +702,11 @@ class FontFace:
     Windows loads no font without outlines, without an em or without a
     Windows cell (OS/2 usWinAscent and usWinDescent both zero, whatever the
     hhea table says); such data raises ``FormatError``, and the face is
-    missing as it is on Windows. Windows loads a face without a positive
-    average width (OS/2 xAvgCharWidth), but draws no text with it.
+    missing as it is on Windows. Where OS/2 xAvgCharWidth is 0, Windows takes
+    half the width of head's font-wide box as the average width; where it is
+    negative, Windows ignores a requested width. A face whose empty box
+    leaves the average width 0 ignores it too, though Windows draws no text
+    at all with an empty box, which is not modelled.
     """
 
     def __init__(self, data: bytes, *, index=0):
@@ -728,7 +731,7 @@ class FontFace:
                 raise FormatError("Windows loads no font without an em")
             if not self.ascent + self.descent:
                 raise FormatError("Windows loads no font without a cell")
-            self.average_width = font["OS/2"].xAvgCharWidth
+            self.average_width = font["OS/2"].xAvgCharWidth or (self.bounds[2] - self.bounds[0]) // 2
             self.underline_metrics, _ = post_header(font)
             self.strikeout_metrics = font["OS/2"].yStrikeoutPosition, font["OS/2"].yStrikeoutSize
             first = font["OS/2"].usFirstCharIndex
@@ -895,11 +898,8 @@ class FontFace:
             else:
                 height *= Fraction(self.units_per_em, self.ascent + self.descent)
                 height = Fraction(int(height * 65536), 65536)
-        if not advanced and self.ignores_width(request, scale):
+        if self.average_width <= 0 or not advanced and self.ignores_width(request, scale):
             request = replace(request, width=0)
-        if request.width and self.average_width <= 0:
-            # Windows draws no glyph of such a face, selected or linked; see ``FontFace``.
-            raise ValueError("Windows realizes no face without an average width")
         width = (
             abs(request.width) * sx * Fraction(self.units_per_em, self.average_width) * device_scale
             if request.width
@@ -924,6 +924,7 @@ class FontFace:
 
         It does where the average character, as wide as the height makes it,
         rounds to no device pixels, or is 256 times narrower than requested, or more.
+        Both graphics modes drop it where the average width is not positive; see ``FontFace``.
         """
         sx, sy = scale
         height = abs(request.height or default_em_height(0, sy))

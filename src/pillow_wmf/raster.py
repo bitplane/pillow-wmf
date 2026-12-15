@@ -80,7 +80,7 @@ from .ellipse import (
     round_rect_figure,
 )
 from .execution import CREATED_KINDS, ExecutionContext
-from .font import FontFace, default_em_height, driver_matrix, simulates_bold
+from .font import default_em_height, driver_matrix, simulates_bold
 from .font_scaler import fix
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from .gdi_math import angle_arc
@@ -3369,7 +3369,11 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _ignores_width(self, request, face) -> bool:
         """Whether text in an outline font drops its requested width; see ``FontFace.ignores_width``."""
-        if not request.width or isinstance(face, BitmapFontFace) or not self._compatible_text():
+        if not request.width or isinstance(face, BitmapFontFace):
+            return False
+        if face.average_width <= 0:
+            return True  # In either graphics mode; see ``FontFace``.
+        if not self._compatible_text():
             return False
         scales = self._font_xform if self._font_xform and all(self._font_xform) else self.mapping.linear_scale
         return all(map(math.isfinite, scales)) and face.ignores_width(request, scales)
@@ -3386,8 +3390,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         if isinstance(request, StockFont):
             return True
         m11, m12, m21, m22 = scales[:4]
-        if isinstance(face, FontFace) and face.average_width <= 0:
-            return False  # Windows draws no text with an outline face without an average width.
         if isinstance(face, BitmapFontFace):
             if not face.vector:
                 return True

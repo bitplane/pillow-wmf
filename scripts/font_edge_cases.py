@@ -306,9 +306,6 @@ def cases():
     return result
 
 
-# An outline face whose B only its link has, linked to an intact face of
-# test/fonts/broken; ``astral_link_cases`` draws it with others linked.
-ASTRAL_LINK = ("Pillow WMF Astral", "intact.ttf", None)
 # Faces of test/fonts/broken without a positive average width, drawn as the
 # selected font: (family, file).
 AVERAGELESS_FACES = (
@@ -317,15 +314,14 @@ AVERAGELESS_FACES = (
     ("Pillow WMF Below Average", "below-average.ttf"),
 )
 # Faces GDI is asked to link, as (base face, linked font file, its face or
-# None): raster and vector faces with an outline one behind them, outline
-# faces with a raster and a vector one, and the face above.
+# None): raster and vector faces with an outline one behind them, and outline
+# faces with a raster and a vector one.
 LINKS = (
     ("PWE Link Raster", "dbcs.ttf", None),
     ("PWE Link Vector", "dbcs.ttf", None),
     ("Pillow WMF Test", "raster.fon", None),
     ("Pillow WMF CP932", "link-vector.fon", None),
     ("Pillow WMF Encoding", "symbols.ttf", None),
-    ASTRAL_LINK,
 )
 # The language pack takes ``LINK_TEXT``, and its own fallback comes before any
 # link. It leaves these runs, with a character only the link has, to GDI.
@@ -354,10 +350,8 @@ def link_modules():
 def link_cases():
     """Runs in each base face of ``LINKS``, whose missing characters the links may draw, and in
     ``AVERAGELESS_FACES``."""
-    result = astral_link_cases() | averageless_face_cases()
+    result = averageless_face_cases()
     for base, linked, _ in LINKS:
-        if (base, linked, _) == ASTRAL_LINK:
-            continue
         key = f"link-{base[4 if base.startswith('PWE') else 11 :].lower().replace(' ', '-')}-{linked.split('.')[0]}"
         for name, font in {
             "cell": {"height": 24},
@@ -376,31 +370,6 @@ def link_cases():
         if base in PLAIN_LINK_TEXT:
             result[f"{key}-plain-zoom"] = {**result[f"{key}-zoom"], "lines": [PLAIN_LINK_TEXT[base]]}
     return result
-
-
-def astral_link_cases(linked=ASTRAL_LINK[1]):
-    """Whole-pixel runs in the base of ``ASTRAL_LINK``, glyphs 24 pixels apart: ABA, whose B only the link has,
-    at an em, in a cell and at a width; and in GM_ADVANCED at an em and at a width, with and without the B.
-    Their names hold the linked file's."""
-    base = ASTRAL_LINK[0]
-    em, wide, advanced = {"height": -24}, {"height": -24, "width": 20}, {"world": [1, 0, 0, 1]}
-    cases = {
-        "character": (em, {}, "ABA"),
-        "cell": ({"height": 24}, {}, "ABA"),
-        "width": (wide, {}, "ABA"),
-        "advanced-character": (em, advanced, "ABA"),
-        "advanced-width": (wide, advanced, "ABA"),
-        "advanced-base-width": (wide, advanced, "AAA"),
-    }
-    return {
-        f"link-astral-{linked.removesuffix('.ttf')}-{name}": {
-            "font": {"face": base, "quality": 3, **font},
-            "lines": [text],
-            "advances": [24, 24, 24],
-            **state,
-        }
-        for name, (font, state, text) in cases.items()
-    }
 
 
 def averageless_face_cases():

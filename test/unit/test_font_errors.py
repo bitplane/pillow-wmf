@@ -40,8 +40,6 @@ def _layout_font_with(changes):
 # from each as the reference workflow installed them.
 WINDOWS_LOADED = {
     "hhea-cell.ttf": ("8c300e5e77a03950c07256ce3a0d49a9848a1b37f120aacc14049a9353067528", 0),
-    "negative-average.ttf": ("0868bd888a61f4e9dac2679ef802c66fe4da1a35b7eda39f2f32f625bacdb9e1", 1),
-    "no-average.ttf": ("19e63b3bb8e735418b8731ce5069a3d1f39e26c636a5525d898311771b23a4a8", 1),
     "no-cell.ttf": ("8ec861ab4be73d3a0460207bc7559e98a431eb63f0d2fcd7df1e9effbd28eb08", 0),
     "no-outlines.ttf": ("f3edb2abb4ad3c6c3b6b7589510588b3ee4459ff805e9fb8caa929ac3c0acb73", 0),
     "zero-em.ttf": ("8959b87831b8317a91e8b3b241ef01f66579fe3c67baaa330a4dd3e811d71049", 0),
@@ -74,19 +72,6 @@ def test_faces_load_where_windows_loads_them(name, load_script):
     fonts = SystemFontCollection(paths=[BROKEN / name])
     assert fonts.resolve(Font(height=-16, face_name=family.encode())).family == "Liberation Sans"
     assert [s.reason for s in fonts.substitutions] == ["bundled font"]
-
-
-def test_no_text_is_drawn_with_a_face_without_an_average_width(load_script):
-    """Not even its opaque cell, whatever the width or the graphics mode, as Windows' sheets show."""
-    face = FontFace.from_path(BROKEN / "no-average.ttf")
-    recorder = Recorder()
-    recorder.set_background_mode(2)
-    for width in (0, 20):
-        recorder.select_object(recorder.create_font(Font(height=-24, width=width, face_name=face.family.encode())))
-        recorder.text_out(4, 4, b"AB")
-    image = render(recorder.to_bytes(), (64, 64), fonts=FontCollection([face]))
-    assert image.getcolors() == [(64 * 64, (255, 255, 255))]
-    assert image.info["wmf_font_substitutions"] == ()
 
 
 @pytest.mark.parametrize(

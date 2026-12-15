@@ -238,8 +238,6 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "fpgm-fault.ttf",
             "hhea-cell.ttf",
             "intact.ttf",
-            "negative-average.ttf",
-            "no-average.ttf",
             "no-cell.ttf",
             "no-outlines.ttf",
             "notdef-only.ttf",
