@@ -1,4 +1,5 @@
-"""TrueType faces with tables that leave no outline, em, cell or average width, and EMF sheets drawn with them.
+"""TrueType faces with tables that leave no outline, em, cell or average width, or that FreeType does not
+scale or hint, and EMF sheets drawn with them.
 
 ``python scripts/broken_fonts.py`` writes the faces to ``test/fonts/broken``,
 where the font globs of the tests do not reach them. The reference workflow
@@ -32,7 +33,61 @@ GLYPHS = {
     "A": (0x41, 600, (50, 0, 550, 700)),
     "B": (0x42, 400, (50, -200, 350, 800)),
 }
-# File name -> family and the changes that break it: (table, attribute, value), or a table to leave out.
+
+
+def _table(tag, data):
+    from fontTools.ttLib.tables.DefaultTable import DefaultTable
+
+    table = DefaultTable(tag)
+    table.data = data
+    return table
+
+
+def strikes(font):
+    """Outlines for .notdef alone, as FontForge writes a bitmap font, so FreeType scales no glyph.
+
+    A one-bit strike at 24 pixels per em has A as a bar 3 pixels wide and
+    14 high, and B as one 8 wide and 3 high, with advances of 18 and 12
+    pixels where the outlines have 14 and 10. EBSC lends the strike to 20.
+    """
+    from fontTools.ttLib.tables._g_l_y_f import Glyph
+
+    for name in ("A", "B"):
+        font["glyf"][name] = Glyph()
+    # SmallGlyphMetrics (height, width, x bearing, y bearing, advance), then byte-aligned rows.
+    images = (
+        struct.pack("<BBbbB", 14, 3, 2, 14, 18) + b"\xe0" * 14,
+        struct.pack("<BBbbB", 3, 8, 1, 8, 12) + b"\xff" * 3,
+    )
+    lines = struct.pack(">bbBbbbbbbbxx", 19, -5, 18, 1, 0, 0, 1, 0, 14, 0)
+    # One size whose subtable of index format 1 holds glyphs 2 and 3 in image format 1.
+    subtable = struct.pack(">HHI3I", 1, 1, 4, 0, len(images[0]), sum(map(len, images)))
+    array = struct.pack(">HHI", 2, 3, 8)
+    size = (
+        struct.pack(">4I", 56, len(array + subtable), 1, 0) + lines + lines + struct.pack(">HHBBBb", 2, 3, 24, 24, 1, 1)
+    )
+    font["EBLC"] = _table("EBLC", struct.pack(">II", 0x20000, 1) + size + array + subtable)
+    font["EBDT"] = _table("EBDT", struct.pack(">I", 0x20000) + b"".join(images))
+    font["EBSC"] = _table("EBSC", struct.pack(">II", 0x20000, 1) + lines + lines + bytes((20, 20, 24, 24)))
+
+
+def instructions(tag):
+    """A font program or control value program of one undefined instruction, 0x7B, which FreeType does not run."""
+
+    def change(font):
+        from fontTools.ttLib import newTable
+        from fontTools.ttLib.tables import ttProgram
+
+        table = newTable(tag)
+        table.program = ttProgram.Program()
+        table.program.fromBytecode(b"\x7b")
+        font[tag] = table
+
+    return change
+
+
+# File name -> family and the changes that break it: (table, attribute, value), a table to leave out, or a function
+# that changes the font.
 BROKEN = {
     "no-outlines.ttf": ("Pillow WMF No Outlines", ("glyf", "loca")),
     "zero-em.ttf": ("Pillow WMF Zero Em", (("head", "unitsPerEm", 0),)),
@@ -43,6 +98,9 @@ BROKEN = {
     "hhea-cell.ttf": ("Pillow WMF Hhea Cell", (("OS/2", "usWinAscent", 0), ("OS/2", "usWinDescent", 0))),
     "no-average.ttf": ("Pillow WMF No Average", (("OS/2", "xAvgCharWidth", 0),)),
     "negative-average.ttf": ("Pillow WMF Negative Average", (("OS/2", "xAvgCharWidth", -500),)),
+    "strikes.ttf": ("Pillow WMF Strikes", (strikes,)),
+    "fpgm-fault.ttf": ("Pillow WMF Fpgm Fault", (instructions("fpgm"),)),
+    "prep-fault.ttf": ("Pillow WMF Prep Fault", (instructions("prep"),)),
 }
 
 
@@ -101,6 +159,8 @@ def font_bytes(family, changes=()):
     for change in changes:
         if isinstance(change, str):
             del font[change]
+        elif callable(change):
+            change(font)
         else:
             table, attribute, value = change
             setattr(font[table], attribute, value)
@@ -134,15 +194,32 @@ def sheet(d, family):
     d.add(fixed.Rectangle(4, 116, 60, 126))
 
 
-# The faces Windows loads, which draw no text.
-SHEETS = ("no-average.ttf", "negative-average.ttf")
+def strike_sheet(d, family):
+    """On baselines: ABC, whose C has the .notdef box, at an em of 24 pixels, the strike's; at 20, which EBSC lends
+    it to; at 16; and at 24 pixels 20 wide. Then a box."""
+    d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
+    for y, height, width in ((24, -24, 0), (52, -20, 0), (78, -16, 0), (106, -24, 20)):
+        select(d, family, height, width)
+        d.add(ext_text_w(d, 4, y, "ABC"))
+    d.brush(0, 0)
+    d.add(fixed.Rectangle(4, 116, 60, 126))
+
+
+# The faces Windows loads that draw no text, and those whose bitmaps or instructions FreeType does not use.
+SHEETS = {
+    "no-average.ttf": sheet,
+    "negative-average.ttf": sheet,
+    "strikes.ttf": strike_sheet,
+    "fpgm-fault.ttf": sheet,
+    "prep-fault.ttf": sheet,
+}
 
 
 def cases(drawing):
-    for name in SHEETS:
+    for name, draw in SHEETS.items():
         family, _ = BROKEN[name]
         d = drawing(128)
-        sheet(d, family)
+        draw(d, family)
         yield f"emf-font-broken-{name.removesuffix('.ttf')}", d.metafile()
 
 
