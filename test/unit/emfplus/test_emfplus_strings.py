@@ -426,6 +426,29 @@ def test_numbers_take_characters_from_links(linked):
     )
 
 
+@pytest.mark.parametrize("name, shown", [("hyphens", False), ("hyphens-notdef", True), ("hyphens-dash", False)])
+def test_soft_hyphens_are_measured_as_the_glyph_of_u0001(name, shown):
+    """Line Services tries a line that ends at a soft hyphen with the width of the font's glyph for U+0001, which is
+    glyph 0 in these faces: half an em, or 0.3 em in the second face. A hyphen-minus plays no part. If the letters and
+    that width do not fit, the line ends there without a hyphen.
+
+    Text from right to left places the hyphen at the left of the letters, by its own width (0.2 em), and the letters
+    as far from the line's start as that measure, 12 pixels here."""
+    face = FontFace.from_path(FONTS / f"{name}.ttf")
+    fonts, options = FontCollection([face]), {"em": 40.0, "family": face.family, **PLAIN}
+    # The box holds the letters (1.16 em) and 0.3 em, but not half an em.
+    hyphenated = drawn(fonts, "\u05d0\u05d1\u00ad\u05d2\u05d0", (2, 2, 62, 0), **options)
+    broken = drawn(fonts, "\u05d0\u05d1\n\u05d2\u05d0", (2, 2, 62, 0), **options)
+    top, letters = (0, 2, 128, 30), (0, 20, 128, 34)
+    if not shown:
+        assert hyphenated == broken
+        return
+    (left, right), ((hyphen, _), (begin, end)) = spans(broken.crop(top))[0], spans(hyphenated.crop(top))
+    assert (begin, end) == (left + 12, right + 12)
+    # The ink of the hyphen and of the bet both begin 40 units after their places.
+    assert spans(hyphenated.crop(letters))[0][0] - hyphen == 8
+
+
 def test_fonts_of_east_asia(face):
     """In fonts with a code page of East Asia a line can end at either side of more characters."""
     eastern = FontFace(face.data)

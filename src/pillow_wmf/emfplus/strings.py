@@ -1171,14 +1171,15 @@ class _Block(_Layout):
             margin = max(width - self.leading - self.trailing, 0)
         trailing = bool(self.flags & Flag.MEASURE_TRAILING_SPACES)
         anywhere = trimming in (StringTrimming.CHARACTER, StringTrimming.ELLIPSIS_CHARACTER)
-        line = self._hyphenated(self.paragraphs.line(start, margin, anywhere=anywhere))
+        line = self._hyphenated(self.paragraphs.line(start, margin, anywhere=anywhere), margin)
         trimmed, ellipsis = False, None
         if trimming not in (StringTrimming.NONE, StringTrimming.ELLIPSIS_PATH) and not (line.complete and not last):
             _, advances = self.ellipsis
             if trimming in (StringTrimming.ELLIPSIS_CHARACTER, StringTrimming.ELLIPSIS_WORD):
                 trimmed = True
                 if margin // 2 >= sum(advances):
-                    line = self._hyphenated(self.paragraphs.line(start, margin - sum(advances), anywhere=anywhere))
+                    room = margin - sum(advances)
+                    line = self._hyphenated(self.paragraphs.line(start, room, anywhere=anywhere), room)
                     ellipsis = line.length
             else:
                 trimmed = not line.complete
@@ -1196,17 +1197,23 @@ class _Block(_Layout):
         pieces = list(self._pieces(line.start, line.measured))
         return _Placed(line, left + self.leading, length, pieces, trimmed, ellipsis)
 
-    def _hyphenated(self, line: Line) -> Line:
-        """A line that ends after a soft hyphen, which then has its glyph and width."""
+    def _hyphenated(self, line: Line, margin: int) -> Line:
+        """A line that ends after a soft hyphen, which then has its glyph.
+
+        Line Services measures the hyphen as the font's glyph for U+0001, glyph 0 in most fonts, and ends the line
+        there without it if that does not fit. The glyph is drawn by its own width, but the line is as long as this.
+        """
         at = line.end - 1
         index = self.clusters[at] if line.end > line.start and not line.complete else None
         if index not in self.soft:
+            return line
+        width = self._ideal_width(self.cmap("\x01")[0], upright=False)
+        if line.length + width > margin:
             return line
         self.shown.add(at)
         # Line Services places the hyphen by itself.
         if self.parts[place := bisect_left(self.parts, at)] != at:
             self.parts.insert(place, at)
-        width = self._ideal_width(self.soft[index][1], upright=False)
         positions = [*line.positions[:-1], line.positions[-1] + width]
         return replace(line, positions=positions, length=line.length + width, full=line.full + width)
 

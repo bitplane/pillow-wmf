@@ -888,9 +888,10 @@ def controls(sheet):
             sheet.hint(HINTS[(row + column) % 2])
             rect = (2 + 42 * column, 2 + 20 * row, width, 18)
             sheet.string(text, rect, 7.4, family=family, flags=flags | more)
-    # A soft hyphen where the line ends.
+    # A soft hyphen where the line ends, in text from right to left too.
     sheet.hint(FITTED)
     sheet.string("AA\u00adB\u00adA\u00adBB", (2, 122, 20, 0), 6.0, family=CONTROLS, flags=flags)
+    sheet.string("\u05d0\u05d1\u00ad\u05d2\u05d0", (44, 122, 14, 0), 6.0, family=CONTROLS, flags=flags)
 
 
 def marked(sheet):
