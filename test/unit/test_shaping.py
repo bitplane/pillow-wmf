@@ -6,7 +6,10 @@ from pathlib import Path
 import pytest
 from fontTools.ttLib import TTFont
 
+from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.joining import joining_type
+from pillow_wmf.opentype import Entry
+from pillow_wmf.positioning import _UprightRun
 from pillow_wmf.shaping import ArabicShaper, clusters, joining_forms, ordered_text
 
 FONT = Path(__file__).resolve().parents[1] / "fonts/arabic.ttf"
@@ -19,6 +22,7 @@ def test_arabic_fonts_are_reproducible(load_script):
     assert script["font_bytes"]() == FONT.read_bytes()
     assert script["marks_font_bytes"]() == MARKS_FONT.read_bytes()
     assert script["legacy_font_bytes"]() == FONT.with_name("legacy-arabic.ttf").read_bytes()
+    assert script["numbers_font_bytes"]() == FONT.with_name("arabic-numbers.ttf").read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -212,3 +216,24 @@ def test_scripts_of_syriac_and_nko():
 
     assert [script(character)[0] for character in "ܐ܏ܰߊ"] == [SYRIAC, SYRIAC, SYRIAC, LATIN]
     assert RIGHT_TO_LEFT.match("ܐ") and not RIGHT_TO_LEFT.match("ߊ")
+
+
+def test_upright_glyphs_move_as_they_stand():
+    """A value's placements move an upright glyph down the column and across it, its advances change nothing."""
+    entries = [Entry(glyph, glyph, frozenset(), 1, (glyph,)) for glyph in range(2)]
+    run = _UprightRun(entries, [8, 8], (8, 8), 1000)
+    run.adjust(1, ((250, None), (-80, None), (500, None)))
+    assert run.settled() == ([8, 8], [(0, 0), (1, 2)])
+
+
+def test_upright_marks_and_cursive_joins():
+    """A mark lies from its base's origin; a join moves the later glyph down and gives the earlier one a width."""
+    entries = [Entry(0, 0, frozenset(), 1, (0,)), Entry(1, 1, frozenset(), 3, (1,)), Entry(2, 2, frozenset(), 1, (2,))]
+    run = _UprightRun(entries, [8, 0, 8], (8, 8), 1000, backward=False)
+    point = lambda x, y: ((x, None), (y, None))  # noqa: E731
+    run.attach(1, 0, point(500, 250), point(-125, 750))
+    run.join(0, 2, point(700, -125), point(200, 875), 2)
+    assert run.settled() == ([8, 0, 8], [(0, 0), (-4, 5), (8, 0)])
+    assert run.attached == {1: 0} and run.widths == {0: 500}
+    with pytest.raises(UnsupportedOperation):
+        run.join(0, 2, point(700, -125), point(200, 875), 0)

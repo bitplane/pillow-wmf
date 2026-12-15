@@ -87,6 +87,15 @@ kind of lookup Arabic uses: cursive joins between the forms of heh, pair and
 contextual kerning, and marks on letters, on the two halves of a lam-alef and
 on other marks. Its underline is thick enough to show at any size.
 
+`arabic-numbers.ttf` (family "Pillow WMF Arabic Numbers"), from the same generator
+and under the same terms, is for numbers among Arabic letters. It has beh and alef
+with their forms, A, the space, all ten European, Arabic-Indic and Extended
+Arabic-Indic digits, and the separators, signs and terminators of numbers: the
+comma, period, slash, colon, no-break space, plus, hyphen, number sign, dollar,
+percent and degree signs, the Arabic comma, decimal and thousands separators and
+percent sign, and an exclamation mark. Each digit's bar rises with its value, and
+each kind of digit lies further right.
+
 `legacy-arabic.ttf` (family "Pillow WMF Legacy Arabic"), from the same generator
 and under the same terms, has no OpenType layout, as old fonts have none. Its Arabic
 alef, beh, lam and heh have each of their presentation forms in the character map, the
@@ -104,6 +113,22 @@ two letters with their four forms, the lajanyalan, a tone mark (a GDEF mark),
 two digits and the comma, whose forms only `nko ` features reach. Both have A,
 1 and the space. The generator is
 [`scripts/joining_fonts.py`](../../scripts/joining_fonts.py).
+
+`specials.ttf` (family "Pillow WMF Specials") has boxes of original geometry,
+dedicated to the public domain under CC0 1.0, for characters that GDI+ has classes
+and scripts of its own for: the Arabic signs that span digits, the circled digit
+zero, formatting and annotation characters, tone letters, a noncharacter, and a code
+point unassigned in each of Hebrew, Syriac, Thai, Lao, Hangul and the Arabic
+presentation forms. Each has a small box of its own place. It has letters of those
+scripts to stand beside them, Arabic and European digits, and the joiners and
+direction marks without a width; `arab` and `syrc` features give beh, alef and
+alaph their forms. The generator is
+[`scripts/kerning_font.py`](../../scripts/kerning_font.py).
+
+`gaps.ttf` (family "Pillow WMF Gaps"), from the same generator and under the same
+terms, has boxes for Thaana's letters and a fili, for code points unassigned after
+them, and for U+0000 and U+FFFF; a ligature of `thaa` makes it a font with Thaana's
+layout.
 
 `kerning.ttf` (family "Pillow WMF Kerning") has boxes of original test geometry,
 dedicated to the public domain under CC0 1.0, for text that GDI+ shapes: a few
@@ -138,6 +163,11 @@ no-break spaces carry marks, as do its Latin letters and two Arabic letters from
 U+0750 on with their forms. Hebrew letters and a backslash serve paths read from
 right to left.
 
+`turned-arabic.ttf` (family "Pillow WMF Turned Arabic"), from the same generator and
+under the same terms, has those two Arabic letters with their forms, the fatha and a
+dotted circle that takes it. GPOS kerns the first letter before the second and moves
+the last form of the second.
+
 `hangul.ttf` (family "Pillow WMF Hangul"), from the same generator and under the same
 terms, has two syllables, modern and old jamo, a hyphen, an acute and a dotted circle.
 Its `ljmo`, `vjmo` and `tjmo` features give the jamo other forms, `ccmp` joins two
@@ -157,11 +187,37 @@ medials, vowel signs that go before the letter, after it, above and below, the
 second part of a Khmer vowel sign of two, and a dotted circle. Ligatures with the
 vowel signs that move show that they did.
 
+`syllabics.ttf` (family "Pillow WMF Syllabics"), from the same generator and under the
+same terms, has Ethiopic, Cherokee, Canadian syllabics and Lisu letters with a
+ligature for each script's own tag, Ethiopic's gemination mark, wordspace, full stop
+and a digit, and signs at the ends of the Gujarati, Oriya and Kannada blocks.
+
+`thaana.ttf` (family "Pillow WMF Thaana") and `plain-thaana.ttf` (family "Pillow WMF
+Plain Thaana"), from the same generator and under the same terms, have Thaana letters,
+the fili above and below, sukun, Thaana's comma and a dotted circle. The first has
+`thaa` layout with marks and a ligature of haa and sukun; the second has the same
+glyphs without OpenType layout.
+
+`astral.ttf` (family "Pillow WMF Astral"), from the same generator and under the same
+terms, has characters beyond U+FFFF in a format 12 character map: two Gothic letters
+with a ligature for the default script, a combining musical symbol with a mark
+anchor, a face and two ideographs of CJK Extension B. Its blocks have the bit for
+characters beyond the Basic Multilingual Plane.
+
 `upright.ttf` (family "Pillow WMF Upright"), from the same generator and under the
 same terms, has an ideograph, kana, Hangul, brackets and punctuation of East Asia
 for vertical text. A `vmtx` table gives some glyphs cells of their own heights, and
 a `vert` feature has other forms for three of them. Its typographic ascender and
 descender differ from those for Windows, and its code pages include Japanese.
+
+`upright-cff.otf` (family "Pillow WMF Upright CFF") is the same font with PostScript
+outlines, and `upright-positions.ttf` (family "Pillow WMF Upright Positions") the same
+with a mark above kana and ideographs (U+3099) and a GPOS table for vertical text:
+`vkrn` between kana and after an ideograph, `vpal` for kana, and `mark`.
+`upright-anchors.ttf` (family "Pillow WMF Upright Anchors") adds Katakana to that font
+for GPOS in vertical text: ka takes the mark (U+3099) far to its right and below it,
+`vpal` moves ki across the column and widens ku across it, and `dist` joins ke
+cursively.
 
 `cff.otf` (family "Pillow WMF CFF") repeats the layout font's A and B as
 unhinted CFF charstrings and adds a cubic-arc ring (C), thin strokes (D), a
@@ -199,3 +255,26 @@ CC0 1.0, for Thai and Lao letters, vowels and marks. The first has OpenType form
 and anchors for marks; the second has none, but has the glyphs for private use
 from U+F700 to U+F71A that Windows' older Thai fonts have for marks moved down or
 to the left. The generator is [`scripts/thai_font.py`](../../scripts/thai_font.py).
+`indic.ttf` (family "Pillow WMF Indic"), from the same generator and under the same
+terms, has Bengali, Tamil and Malayalam in their newer layouts: vowel signs before
+the consonant, vowel signs of two parts with glyphs of their own, Bengali's reph,
+ra below, ya after the consonant and half forms, a Tamil conjunct, and Malayalam's
+ra sign before the consonant, chillus and dot reph.
+
+`indic-more.ttf` (family "Pillow WMF Indic More"), from the same generator and under
+the same terms, has Gurmukhi, Gujarati, Oriya, Telugu and Kannada in their newer
+layouts: vowel signs before the consonant and of two parts with glyphs of their own,
+reph, half forms, forms below and after the base, conjuncts, and Gurmukhi's tippi and
+addak.
+
+`devanagari.ttf` (family "Pillow WMF Devanagari") has boxes of original geometry,
+dedicated to the public domain under CC0 1.0, for Devanagari consonants, vowel
+signs, a virama and marks. Its `dev2` layout has half forms, a reph, a form of ra
+below, a conjunct, a ligature of two forms and anchors for marks above and below.
+The generator is [`scripts/indic_font.py`](../../scripts/indic_font.py).
+
+`old-devanagari.ttf` (family "Pillow WMF Old Devanagari") is the same font with its
+layout under the older script `deva` only, and `plain-scripts.ttf` (family "Pillow
+WMF Plain Scripts") has the boxes of the Syriac, Devanagari, Bengali, Tamil and Khmer
+characters of these fonts, the dotted circle and the joiners, but no OpenType layout:
+no GSUB, GPOS or GDEF. Both come from the same generator, under the same terms.

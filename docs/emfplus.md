@@ -102,26 +102,18 @@ These are omissions, each with its reason:
 | --- | --- |
 | [Image files](#formats), also in a texture | Kinds whose pixels are not known to be those of Windows |
 | [Effects](#effects) | Red eyes in a mostly black area |
-| [Text](#text) | With a font that the collection cannot supply or replace, and with upright characters in vertical text that are slanted or in a font with PostScript outlines |
+| [Text](#text) | With a font that the collection cannot supply or replace, and with upright characters in vertical text in a simulated bold italic fitted to the grid |
 | [`DrawString`](#strings) | The strings listed below |
 | [Metafiles](#metafiles) in an image record | Those in which something else is missing |
 | GDI records | What [GDI's own playback](emf.md) omits, and a scaled bitmap of which one row or column is left |
 
 A string is left out as a whole if it has any of these:
 
-- characters that need an engine of their own for their script: those of India and
-  South-East Asia but Sinhala, Khmer and Myanmar, Thaana and others, and characters
-  beyond U+FFFF;
-- Syriac letters in fonts without OpenType features for them;
-- marks and positions of Arabic letters that go from left to right (U+0750 to
-  U+077F);
-- characters of another font, from [font fallback](#font-fallback), under the lines
-  of an underlined or struck out font or of a hotkey, or in numbers whose digits
-  the format would substitute;
+- the scripts of India in fonts with a GPOS table but no GSUB table for them;
 - a line that ends inside a word of Thai or Lao, or before one of more than one
   consonant, which GDI+ breaks with Uniscribe's dictionary;
-- upright characters that are read from right to left, in a simulated italic, in
-  fonts with PostScript outlines, or with positions from GPOS (`vkrn`, `vpal`, marks);
+- upright characters in a simulated bold italic fitted to the grid, marks on them
+  that GPOS has no anchors for, and their cursive joins and marks from right to left;
 - in Hangul, tone marks, and marks on a hyphen or dash that more text follows in the
   same run.
 
@@ -1545,6 +1537,21 @@ Javanese to the variation selectors (`line_breaking._UNKNOWN`), are Latin letter
 it: DirectWrite shapes them with the features of `latn`, and lines never end between
 them.
 
+Ethiopic, Cherokee and Canadian syllabics (GDI+'s scripts 25, 26 and 27) have the
+generic engine, with the features of `ethi`, `cher` and `cans`. A line can end after
+Ethiopic's wordspace and other punctuation, U+1361 to U+1368, which have a class of
+their own. GDI+ takes Lisu (U+A4D0 to U+A4FF) for more Yi radicals: it is in Yi's
+runs, with the features of `yi  `, and lines end at either side of its characters.
+
+Thaana (U+0780 to U+07BF) is GDI+'s script 9. Its letters do not make GDI+ look for
+directions: from the left, Thaana stays in the order of the text, and only
+`DIRECTION_RIGHT_TO_LEFT` turns it around. In a font with `thaa` layout the engine
+for Hebrew shapes it. A vowel sign belongs to the letter before it, or else stands on
+a dotted circle, and the glyphs that the engine hides are those of the formatting
+characters, glyph 0 too where the font lacks them: such digits have neither ink nor
+width. Without the layout the generic engine shapes Thaana. Its glyphs have whole
+pixels whatever the rendering hint.
+
 A combining mark belongs to the character before it, whatever the font says, and
 lines never end before it. The generic engine first composes a letter with up to
 three marks where Unicode has a character for both and the font has its glyph
@@ -1561,6 +1568,30 @@ circle. Lao has the generic engine, and a font's layout for Lao (`lao `) does no
 apply: its sara am stays whole, and its marks keep the places that their glyphs
 have. Lines of Thai and Lao end only at blanks.
 
+The nine scripts of India that GDI+ knows (Devanagari, Bengali, Gurmukhi, Gujarati,
+Oriya, Tamil, Telugu, Kannada and Malayalam) have the Indic engine (`indic`), in
+fonts with their newer layouts (`dev2`, `bng2` and so on) or else their older ones
+(`deva`, `beng` and so on), which it takes for the same. In a font without a layout for
+the script, as for Khmer, Myanmar and the other scripts of the clusters' engine, there
+is no engine of their own: each character has its glyph in the order of the text, and
+nothing gets a dotted circle. Their vowel signs of two parts first come apart into
+the characters that Unicode decomposes them into. Text then falls into syllables, each
+one cluster. A ra and virama before another consonant become a reph where the font
+has a reph for the two. The base is the
+last consonant that the font has no form for after a virama, below (`blwf`), after
+(`pstf`) or before the base (`pref`). Those before it take `half` forms, and a
+virama and consonant after it `blwf`. In Malayalam a virama before ra after the base
+goes after the ra, and in Kannada the forms below the base go after the vowel signs.
+The vowel signs that are written first (i in Devanagari, Gurmukhi and Gujarati; i, e
+and ai in Bengali; e and its vowel signs of two parts in Oriya; e, ee and ai in Tamil
+and Malayalam) go before the consonants. Gurmukhi's tippi and addak are signs. The
+basic features from `nukt` to `cjct` then apply one after the other, each to its own
+glyphs; the reph moves after the base and its forms below, before those after it; and
+the presentation features and `abvm`, `blwm`, `kern` and `dist` follow. A syllable
+that begins with a mark stands on a dotted circle. Glyphs of Devanagari have whole
+pixels whatever the rendering hint, as those of Arabic do, but those of the other
+scripts follow the hint. The dandas belong to Devanagari's runs.
+
 Zero-width spaces and joiners, direction marks and the other formatting characters
 belong to the runs around them and are shaped with them: the font's features see
 their glyphs, which then become blanks without a width. A joiner (U+200C, U+200D)
@@ -1571,6 +1602,10 @@ the font's own glyphs for them are drawn.
 Dashes, no-break spaces and hyphens, the wider spaces and the joiners are runs of
 their own for Line Services. A combining mark on one of them would make a glyph
 belong to two runs: GDI+ then draws nothing of the text.
+Line Services places such a character by the width that GDI+ gives it as a
+character, which in Arabic text is 0.4 of its advance, as GDI+ takes Arabic
+characters for narrower because they join. Its glyph is drawn there, but what follows
+begins that much later.
 
 In a block the other control characters are glyphs like any other, which are drawn
 if the font has them. U+2029, U+2028 and form feeds end no line, as GDI+ gives Line
@@ -1579,6 +1614,35 @@ characters from U+0001 to U+0008, U+000E to U+001F and U+007F to U+009F are
 ordinary for breaking lines, and form feeds, U+2028, U+2029 and soft hyphens are like
 hyphens: a line can end after them. A soft hyphen (U+00AD) has no width and no ink,
 unless a line ends after it. There it is placed by itself, with its glyph and width.
+
+GDI+ has classes and scripts of its own for some characters, which `line_breaking`
+gives them:
+
+- A code point that no character has yet, in the blocks of Hebrew, Syriac, Thaana,
+  Thai, Lao, Hangul and the Arabic presentation forms, is a letter of its block, or a mark where
+  the block's marks are: U+0590, U+0E3B to U+0E3E and U+0ECF. It is drawn by the
+  engine of its script with the font's glyph, if the font has one.
+- The Arabic signs that span digits, U+0600 to U+0605 and U+06DD, are Arabic
+  characters that do not join, and U+06DE is an Arabic mark. The circled digit zero
+  (U+24EA) is a digit of the Arabic script, though it goes from left to right.
+- The deprecated formatting characters U+206A to U+206F are control characters with
+  a run of their own, drawn with their glyphs as U+202A to U+202E are.
+- The combining grapheme joiner (U+034F) is a mark without a width or ink.
+- The interlinear annotations (U+FFF9 to U+FFFB), the noncharacters U+FDD0 to U+FDEF
+  and U+FFFE, and the tone letters (U+02E5 to U+02E9) are ordinary characters, drawn
+  with their glyphs. So is U+0000, but fitted to the grid it has the advance of glyph 0.
+- U+FFFF, which GDI+ also puts in the place of a hotkey's ampersand, belongs to the run
+  before it. Where the text has it itself, it has glyph 0, whatever glyph the font's
+  character map gives it, with that glyph's width, and Thaana's engine hides it.
+- A character beyond U+FFFF is two characters to GDI+, its surrogates, which `strings`
+  keeps as UTF-16 code units as GDI+ does. Both halves have a script of their own,
+  whatever the character's script, so that a run holds all such characters next to
+  each other, and the spaces among them. It has no OpenType script: the generic
+  engine shapes it with the font's features for the default script. The second half
+  stays with the first, as a mark does, and the pair is one cluster with the glyph
+  that the font's format 12 character map gives the character, glyph 0 if it has
+  none. A pair is ordinary for breaking lines, and such text is always a block. A
+  surrogate without its other half is a character of its own with glyph 0.
 
 Text with Hebrew, Arabic or Syriac letters, or with `DIRECTION_RIGHT_TO_LEFT`, is always a
 block. GDI+ has a bidirectional analysis of its own, that of Unicode before version
@@ -1595,7 +1659,7 @@ is no analysis. What it finds has these effects:
 | A line end at its edge | Needs a blank, a slash or a full-width digit there, and cannot be next to an opening bracket or before a closing one |
 | No place to end a line | It ends before the object that crosses the margin, or within an object that begins the line |
 | Blanks where an object goes on in the next line | Count for alignment and stay beside the next text. They have no width if the object begins the line |
-| Places of glyphs | The right end of each one is an advance to the left of the one before. The glyph's left end is an advance further. This one is the font's at the size, without kerning or what has been added to fill the line |
+| Places of glyphs | The right end of each one is an advance to the left of the one before. The glyph's left end is an advance further. This one is the font's at the size, without kerning or what has been added to fill the line, and with the tracking for glyphs that are paths |
 | Kerning offsets | Move glyphs to the same side as in other text |
 
 Hebrew's shaping engine hides joiners and direction marks by their glyphs, in fonts
@@ -1610,7 +1674,22 @@ the letters, and GDI+ never stretches them with a kashida. Presentation forms ar
 drawn as they are. In a font without OpenType forms for Arabic the letters keep their
 own glyphs, whatever presentation forms its character map has, and so do Hebrew letters
 with points in a font without OpenType layout: no forms, no lam-alef and no composed
-letters, and marks and points stand where they are.
+letters, and marks and points stand where they are. Syriac letters in a font without
+OpenType forms for them do the same.
+
+GDI+ is older than the Arabic letters from U+0750 to U+077F, and reads them from
+left to right. Their engine turns the text around and takes their forms from that
+order, so the first letter has its final form. Without marks it turns each character
+around. With marks it turns each letter around with the marks after it, shapes and
+positions the glyphs as text from right to left, and turns them back, so each
+cluster's glyphs begin with its marks and DirectWrite has the cluster start at its
+letter. GDI+ gives Line Services the glyphs of a run only as far as the start of
+its last character's cluster, and those after it that start no cluster. So the
+letter of a last cluster with marks is drawn nowhere and has no width, and its
+marks stand where they would without a letter. Each mark before the first letter of
+a run stands on a dotted circle, U+25CC, of its own, which begins its cluster as a
+letter does: glyph 0 in a font without the circle. Letters without marks are
+positioned turned around as well.
 
 Syriac is shaped as Arabic is, from the script `syrc` or `DFLT`, with whole pixels
 too, but no letter takes its isolated form. Alaph, which joins only the letter
@@ -1663,12 +1742,15 @@ way:
 | Property | Rule |
 | --- | --- |
 | Advance | The height of the glyph's cell: from the font's `vmtx` table, or else its typographic ascender and descender |
-| Place | The top of the cell is on the line, as far up as the font's top bearing and the glyph's top say, or the ascender. The cell is centred across, by the glyph's advance width and GDI's ascent and descent |
+| Place | The top of the cell is on the line, as far up as the font's top bearing and the glyph's top say, or the ascender. The cell is centred across, by the glyph's advance width and GDI's ascent and descent. A glyph that is a path has its width times the tracking for this |
 | Clusters | A cluster of several glyphs advances by one cell, that of its last glyph. Its glyphs stand side by side by their advance widths in the font, and the cluster is centred across as one glyph of their sum |
 | Forms | `DrawDriverString` takes the single substitutions of `vert`, in the default language of `DFLT` if the font has one. A block applies `vert`, `locl`, `ccmp`, `rlig` and `rvrn` |
-| Whole pixels | The top and the bottom of the cell are rounded to pixels, with halves up for the top and down for the bottom. Simulated bold makes the cell a pixel higher |
+| Whole pixels | The top and the bottom of the cell of a TrueType glyph are rounded to pixels, with halves up for the top and down for the bottom. Simulated bold makes the cell a pixel higher. Glyphs with PostScript outlines keep the cells of their design, for their advances too |
 | Simulated bold without whole pixels | Makes the cell and its top a fiftieth of the em higher |
 | Rounding and bearings in a block | Are measured across the device, whatever the direction of the text |
+| Simulated italic | Slants the outline down the column by the lean of horizontal text, about the middle of the em; the glyph is otherwise realized as an upright one, so that simulated bold widens its pixels as there |
+| Right to left | A glyph is drawn the height of its cell before the end of its place, times the tracking if it is a path |
+| Positions | A block applies `vkrn`, `vpal`, `mark`, `mkmk` and `dist` of GPOS, for Hangul `vkrn` and `vpal`. A placement moves the glyph down the column and across it as its font units do, and the advances change nothing. A mark lies from the origin of its base by their anchors, and takes no part in the cluster. A cursive join moves the later glyph down the column by the difference of the anchors' heights, and gives the earlier one the distance of the anchors across as its width, by which it is centred |
 
 Their measures are in `glyphs.upright_cell` and `CompatibleMeasures.cell`.
 
@@ -1741,12 +1823,16 @@ as a substitution.
 The face is drawn larger by the ratio of the font's cell height to its own, both
 ascent and descent to the em, but at most by a tenth and never smaller. The height
 of lines and the baseline stay those of the font, and so do the tabs and the ellipsis.
+A number whose digits the format would substitute falls back as any other run does.
 
 Underlines and strikeouts have whole pixels in thickness, and at least one. They
 follow the [compositing](#compositing) mode and are anti-aliased if gray text
-without grid fitting is. In a block every run and tab has its own, and a strikeout
-that is not between ascent and descent is not drawn. `hotkey_prefix` removes
-ampersands, and can underline the character after one.
+without grid fitting is. In a block every run and tab has its own. A strikeout is
+that of the run's face at its size, and is not drawn if it is not between the font's
+ascent and descent. The underlines of a line have one place and thickness, as Line
+Services joins them: the means of those of the runs' faces, weighed by the lengths
+of the runs. `hotkey_prefix` removes ampersands, and can underline the character
+after one, with the underline of its face.
 
 In any [brush](#brushes) but a solid one the glyphs follow the rules above for such
 [text](#text). Underlines and strikeouts are strokes with a pen of the brush,

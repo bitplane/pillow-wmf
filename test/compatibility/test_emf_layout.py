@@ -59,7 +59,11 @@ def test_fixtures_have_a_copy_for_the_window_where_their_picture_differs() -> No
 @pytest.fixture(scope="module")
 def fonts():
     # The controlled faces the reference workflow installs on the oracle.
-    faces = [FontFace.from_path(path) for path in sorted((ROOT / "test/fonts").glob("*.ttf"))]
+    faces = [
+        FontFace.from_path(path)
+        for suffix in ("ttf", "otf")
+        for path in sorted((ROOT / "test/fonts").glob(f"*.{suffix}"))
+    ]
     for path in sorted((ROOT / "test/fonts").glob("*.fon")):
         faces += BitmapFontFace.from_path(path)
     # Linked as the reference workflow links them in Windows' registry.

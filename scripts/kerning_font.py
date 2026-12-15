@@ -14,7 +14,8 @@ Hebrew letters with combining marks, the second one without any OpenType layout.
 Their formatting characters have boxes that nothing should show, except for U+202A.
 
 Two more are for font fallback: one with a few Latin letters, and one with
-kana and characters for private use, smaller in its cell. ``LINKS`` makes the
+kana, characters for private use and full-width digits, smaller in its cell,
+whose underline is lower and strikeout higher. ``LINKS`` makes the
 second and the font for vertical text the links of the first, as Windows'
 registry key ``FontLink\\SystemLink`` does.
 
@@ -46,12 +47,20 @@ from pathlib import Path
 FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 UPRIGHT = "Pillow WMF Upright"
+UPRIGHT_CFF, UPRIGHT_POSITIONS = "Pillow WMF Upright CFF", "Pillow WMF Upright Positions"
+UPRIGHT_ANCHORS = "Pillow WMF Upright Anchors"
 FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
 HANGUL = "Pillow WMF Hangul"
 # The files and families that a family links to, in order.
 LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT))}
 CONTROLS = "Pillow WMF Controls"
+SPECIALS = "Pillow WMF Specials"
+TURNED_ARABIC = "Pillow WMF Turned Arabic"
+GAPS = "Pillow WMF Gaps"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
+SYLLABICS = "Pillow WMF Syllabics"
+THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
+ASTRAL = "Pillow WMF Astral"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
@@ -254,6 +263,10 @@ FALLBACK_LINK_GLYPHS = {
     "kana": (0x3042, 960, (80, -120, 420, 640)),
     "private": (0xE000, 820, (100, 400, 700, 560)),
     "enduser": (0xE800, 900, (120, 0, 780, 200)),
+    # Full-width digits and a plus sign, which numbers take in, at the average advance of the others.
+    "onewide": (0xFF11, 728, (300, 0, 420, 600)),
+    "twowide": (0xFF12, 728, (200, 0, 600, 240)),
+    "pluswide": (0xFF0B, 728, (160, 260, 560, 380)),
 }
 CONTROLS_GLYPHS = {
     ".notdef": (None, 500, (50, 0, 400, 500)),
@@ -363,6 +376,43 @@ languagesystem hani dflt;
 languagesystem kana dflt;
 feature vert { sub comma by comma.vert; sub bracket by bracket.vert; sub long by long.vert; } vert;
 """
+# A mark above kana and ideographs, without an advance either way.
+POSITIONS_GLYPHS = UPRIGHT_GLYPHS | {"dakuten": (0x3099, 0, (-300, 760, -120, 940))}
+POSITIONS_CELLS = UPRIGHT_CELLS | {"dakuten": (0, -90)}
+POSITIONS_FEATURES = (
+    UPRIGHT_FEATURES
+    + """
+feature vkrn { pos kana kana <0 0 0 -260>; pos ideograph kana <0 0 0 -120>; } vkrn;
+feature vpal { pos kana <0 -80 0 -240>; } vpal;
+markClass dakuten <anchor -210 760> @TOP;
+feature mark { pos base [kana ideograph] <anchor 700 820> mark @TOP; } mark;
+table GDEF {
+    GlyphClassDef [space A B one ideographicspace comma comma.vert bracket bracket.vert kana long long.vert ideograph
+        syllable wideletter], , [dakuten], ;
+} GDEF;
+"""
+)
+# Katakana that GPOS moves across the column, widens across it and joins cursively, and one that takes a mark,
+# which is Katakana too, far to its right and below it.
+ANCHORS_GLYPHS = POSITIONS_GLYPHS | {
+    "ka": (0x30AB, 1000, (100, -50, 520, 700)),
+    "ki": (0x30AD, 1000, (300, 0, 700, 600)),
+    "ku": (0x30AF, 1000, (200, 100, 800, 500)),
+    "ke": (0x30B1, 1000, (300, -100, 600, 800)),
+}
+ANCHORS_FEATURES = (
+    UPRIGHT_FEATURES
+    + """
+feature vpal { pos ki <400 0 0 0>; pos ku <0 0 500 0>; } vpal;
+feature dist { pos cursive ke <anchor 200 900> <anchor 700 -100>; } dist;
+markClass dakuten <anchor -300 760> @TOP;
+feature mark { pos base ka <anchor 520 300> mark @TOP; } mark;
+table GDEF {
+    GlyphClassDef [space A B one ideographicspace comma comma.vert bracket bracket.vert kana long long.vert ideograph
+        syllable wideletter ka ki ku ke], , [dakuten], ;
+} GDEF;
+"""
+)
 
 
 def font_bytes(
@@ -375,33 +425,43 @@ def font_bytes(
     typographic=(850, -150),
     cells=None,
     windows=(850, 150),
+    cff=False,
+    more_unicode=0,
+    underline=(-80, 50),
+    strikeout=(0, 0),
 ):
-    """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages.
+    """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages,
+    ``more_unicode`` those of the second word of blocks.
 
     ``typographic`` has the ascender and descender that Windows does not take for horizontal text, and ``cells`` the
-    heights and free tops of some glyphs in vertical text.
+    heights and free tops of some glyphs in vertical text. A ``cff`` font has PostScript outlines. ``underline`` and
+    ``strikeout`` are the positions and thicknesses of these lines.
     """
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.t2CharStringPen import T2CharStringPen
     from fontTools.pens.ttGlyphPen import TTGlyphPen
     from fontTools.ttLib import newTable
     from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
 
-    builder = FontBuilder(1000, isTTF=True)
+    builder = FontBuilder(1000, isTTF=not cff)
     shapes = glyphs
     builder.setupGlyphOrder(list(shapes))
     builder.setupCharacterMap({code: name for name, (code, _, _) in shapes.items() if code is not None})
     glyphs, metrics = {}, {}
     for name, (_, advance, box) in shapes.items():
-        pen = TTGlyphPen(None)
+        pen = T2CharStringPen(advance, None) if cff else TTGlyphPen(None)
         if box is not None:
             left, bottom, right, top = box
             pen.moveTo((left, bottom))
             for point in ((left, top), (right, top), (right, bottom)):
                 pen.lineTo(point)
             pen.closePath()
-        glyphs[name], metrics[name] = pen.glyph(), (advance, box[0] if box else 0)
-    builder.setupGlyf(glyphs)
+        glyphs[name], metrics[name] = pen.getCharString() if cff else pen.glyph(), (advance, box[0] if box else 0)
+    if cff:
+        builder.setupCFF(family.replace(" ", "") + "-Regular", {"FullName": family}, glyphs, {})
+    else:
+        builder.setupGlyf(glyphs)
     builder.setupHorizontalMetrics(metrics)
     builder.setupHorizontalHeader(ascent=850, descent=-150, lineGap=0)
     builder.setupNameTable(
@@ -425,10 +485,13 @@ def font_bytes(
         fsType=0,
         fsSelection=0x40,
         ulUnicodeRange1=unicode,
+        ulUnicodeRange2=more_unicode,
         ulCodePageRange1=pages,
         ulCodePageRange2=0,
+        yStrikeoutPosition=strikeout[0],
+        yStrikeoutSize=strikeout[1],
     )
-    builder.setupPost(underlinePosition=-80, underlineThickness=50)
+    builder.setupPost(keepGlyphNames=not cff, underlinePosition=underline[0], underlineThickness=underline[1])
     if cells is not None:
         tops = {name: typographic[0] - (box[3] if box else 0) for name, (_, _, box) in shapes.items()}
         height = typographic[0] - typographic[1]
@@ -591,6 +654,156 @@ def upright_font_bytes():
     return font_bytes(UPRIGHT, UPRIGHT_GLYPHS, UPRIGHT_FEATURES, **options)
 
 
+SYLLABICS_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    # Ethiopic: syllables, the combining gemination mark, wordspace, full stop and a digit.
+    "eha": (0x1200, 560, (40, 0, 520, 600)),
+    "ela": (0x1208, 520, (40, 0, 480, 440)),
+    "ea": (0x12A0, 600, (40, 0, 560, 520)),
+    "egem": (0x135F, 0, (-300, 640, -80, 860)),
+    "espace": (0x1361, 260, (60, 100, 200, 400)),
+    "estop": (0x1362, 300, (40, 0, 260, 300)),
+    "eone": (0x1369, 440, (40, 300, 400, 560)),
+    "eha_la": (None, 900, (40, 0, 860, 260)),
+    # Cherokee, Canadian syllabics and Lisu, each with a ligature of two letters.
+    "ca": (0x13A0, 580, (40, 0, 540, 640)),
+    "ce": (0x13A1, 520, (40, 0, 480, 360)),
+    "cmv": (0x13F5, 560, (40, 0, 520, 500)),
+    "ca_e": (None, 880, (40, 0, 840, 220)),
+    "kh": (0x1400, 300, (40, 250, 260, 330)),
+    "ke": (0x1401, 540, (40, 0, 500, 560)),
+    "ka": (0x140A, 560, (40, 0, 520, 420)),
+    "kstop": (0x166E, 320, (40, 0, 280, 280)),
+    "ke_a": (None, 900, (40, 0, 860, 300)),
+    "lba": (0xA4D0, 600, (40, 0, 560, 620)),
+    "lpa": (0xA4D1, 580, (40, 0, 540, 480)),
+    "ltone": (0xA4F8, 240, (40, 500, 200, 700)),
+    "lcomma": (0xA4FE, 260, (40, 0, 220, 200)),
+    "lstop": (0xA4FF, 280, (40, 0, 240, 260)),
+    "lba_pa": (None, 940, (40, 0, 900, 300)),
+    # Signs at the ends of three blocks of India, and a ligature that needs the newer layout of Gujarati.
+    "jabbr": (0xAF0, 360, (40, 300, 320, 640)),
+    "jrupee": (0xAF1, 540, (40, 0, 500, 560)),
+    "oisshar": (0xB70, 400, (40, 0, 360, 460)),
+    "owa": (0xB71, 520, (40, 0, 480, 400)),
+    "kjihva": (0xCF1, 420, (40, 200, 380, 600)),
+    "jabbr_rupee": (None, 860, (40, 0, 820, 280)),
+}
+SYLLABICS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem ethi dflt;
+languagesystem cher dflt;
+languagesystem cans dflt;
+languagesystem yi   dflt;
+languagesystem gjr2 dflt;
+languagesystem ory2 dflt;
+languagesystem knd2 dflt;
+markClass [egem] <anchor -190 600> @ETHIOPIC;
+feature liga {
+    script ethi;
+    sub eha ela by eha_la;
+    script cher;
+    sub ca ce by ca_e;
+    script cans;
+    sub ke ka by ke_a;
+    script yi;
+    sub lba lpa by lba_pa;
+} liga;
+feature akhn {
+    script gjr2;
+    sub jabbr jrupee by jabbr_rupee;
+    script ory2;
+    sub owa owa by owa;
+    script knd2;
+    sub kjihva kjihva by kjihva;
+} akhn;
+feature mark { script ethi; pos base [eha ela ea eha_la] <anchor 280 600> mark @ETHIOPIC; } mark;
+"""
+
+
+THAANA_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "period": (0x2E, 250, (60, 0, 180, 120)),
+    "circle": (0x25CC, 600, (100, 200, 500, 420)),
+    # Letters of different widths and heights, the fili above and below, sukun, and Thaana's comma.
+    "haa": (0x780, 560, (40, 0, 520, 420)),
+    "shaviyani": (0x781, 520, (40, 0, 480, 560)),
+    "noonu": (0x782, 480, (40, 0, 440, 360)),
+    "raa": (0x783, 440, (40, 0, 400, 300)),
+    "baa": (0x784, 600, (40, 0, 560, 480)),
+    "alifu": (0x787, 300, (60, 0, 240, 640)),
+    "abafili": (0x7A6, 0, (-300, 560, -80, 640)),
+    "aabaafili": (0x7A7, 0, (-340, 560, -60, 680)),
+    "ibifili": (0x7A8, 0, (-300, -220, -80, -140)),
+    "eebeefili": (0x7A9, 0, (-340, -260, -60, -140)),
+    "ubufili": (0x7AA, 0, (-260, 560, -120, 760)),
+    "sukun": (0x7B0, 0, (-280, 600, -100, 780)),
+    "comma": (0x60C, 240, (40, 0, 200, 260)),
+    "haa_sukun": (None, 560, (40, 0, 520, 760)),
+}
+THAANA_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem thaa dflt;
+markClass [abafili aabaafili ubufili sukun] <anchor -190 520> @ABOVE;
+markClass [ibifili eebeefili] <anchor -190 -100> @BELOW;
+feature ccmp { script thaa; sub haa sukun by haa_sukun; } ccmp;
+feature mark {
+    script thaa;
+    pos base [haa shaviyani noonu raa baa alifu haa_sukun circle] <anchor 280 480> mark @ABOVE;
+    pos base [haa shaviyani noonu raa baa alifu haa_sukun circle] <anchor 280 -40> mark @BELOW;
+} mark;
+"""
+THAANA_BITS = {"unicode": 0b1 | 1 << 31, "pages": 0b1000001}
+
+
+def thaana_font_bytes():
+    return font_bytes(THAANA, THAANA_GLYPHS, THAANA_FEATURES, **THAANA_BITS)
+
+
+def plain_thaana_font_bytes():
+    """The same glyphs without OpenType layout."""
+    glyphs = {name: shape for name, shape in THAANA_GLYPHS.items() if shape[0] is not None or name == ".notdef"}
+    return font_bytes(PLAIN_THAANA, glyphs, "", **THAANA_BITS)
+
+
+ASTRAL_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "circle": (0x25CC, 600, (100, 200, 500, 420)),
+    # Beyond U+FFFF: two Gothic letters and their ligature, a combining musical symbol, a face and two ideographs
+    # of CJK Extension B.
+    "ahsa": (0x10330, 560, (40, 0, 520, 600)),
+    "bairkan": (0x10331, 520, (40, 0, 480, 380)),
+    "ahsa_bairkan": (None, 940, (40, 0, 900, 260)),
+    "tremolo": (0x1D167, 0, (-300, 640, -80, 860)),
+    "face": (0x1F600, 860, (60, 100, 800, 700)),
+    "ideograph": (0x20000, 1000, (80, -100, 920, 780)),
+    "ideograph2": (0x20001, 1000, (80, 300, 920, 500)),
+}
+ASTRAL_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+markClass [tremolo] <anchor -190 600> @ABOVE;
+feature liga { sub ahsa bairkan by ahsa_bairkan; } liga;
+feature mark { pos base [A ahsa bairkan ahsa_bairkan circle] <anchor 280 600> mark @ABOVE; } mark;
+"""
+
+
+def astral_font_bytes():
+    """Characters beyond U+FFFF in a format 12 character map, with the bit for them among the blocks."""
+    return font_bytes(ASTRAL, ASTRAL_GLYPHS, ASTRAL_FEATURES, unicode=0b1, pages=0b1, more_unicode=1 << 25)
+
+
+def syllabics_font_bytes():
+    return font_bytes(SYLLABICS, SYLLABICS_GLYPHS, SYLLABICS_FEATURES, unicode=0b1, pages=0b1)
+
+
 def universal_font_bytes():
     return font_bytes(UNIVERSAL, UNIVERSAL_GLYPHS, UNIVERSAL_FEATURES)
 
@@ -599,17 +812,145 @@ def khmer_myanmar_font_bytes():
     return font_bytes(KHMER_MYANMAR, KHMER_MYANMAR_GLYPHS, KHMER_MYANMAR_FEATURES)
 
 
+def upright_cff_font_bytes():
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": UPRIGHT_CELLS}
+    return font_bytes(UPRIGHT_CFF, UPRIGHT_GLYPHS, UPRIGHT_FEATURES, cff=True, **options)
+
+
+def upright_positions_font_bytes():
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": POSITIONS_CELLS}
+    return font_bytes(UPRIGHT_POSITIONS, POSITIONS_GLYPHS, POSITIONS_FEATURES, **options)
+
+
+def upright_anchors_font_bytes():
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": POSITIONS_CELLS}
+    return font_bytes(UPRIGHT_ANCHORS, ANCHORS_GLYPHS, ANCHORS_FEATURES, **options)
+
+
 def fallback_font_bytes():
     return font_bytes(FALLBACK, FALLBACK_GLYPHS, "", unicode=0b1, pages=0b1)
 
 
 def fallback_link_font_bytes():
     options = {"unicode": 0b1, "pages": 1 | 1 << 17, "windows": (760, 180)}
+    options |= {"underline": (-220, 110), "strikeout": (300, 90)}
     return font_bytes(FALLBACK_LINK, FALLBACK_LINK_GLYPHS, "", **options)
 
 
 def controls_font_bytes():
     return font_bytes(CONTROLS, CONTROLS_GLYPHS, CONTROLS_FEATURES, unicode=0b11 | 1 << 11 | 1 << 13, pages=0b1100001)
+
+
+# The Arabic letters that GDI+ reads from left to right, with a dotted circle for marks before them, kerning between
+# them and a placement of the last form of noon.
+TURNED_ARABIC_GLYPHS = {
+    name: CONTROLS_GLYPHS[name]
+    for name in (".notdef", "space", "A", "fatha", "beh", "beh.init", "beh.medi", "beh.fina")
+    + ("noon", "noon.init", "noon.medi", "noon.fina")
+} | {"circle": (0x25CC, 700, (100, 250, 600, 350))}
+TURNED_ARABIC_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem arab dflt;
+markClass [fatha] <anchor -120 560> @ARABIC;
+feature init { sub [beh noon] by [beh.init noon.init]; } init;
+feature medi { sub [beh noon] by [beh.medi noon.medi]; } medi;
+feature fina { sub [beh noon] by [beh.fina noon.fina]; } fina;
+feature kern { pos [beh beh.init beh.medi beh.fina] [noon noon.init noon.medi noon.fina] -150; } kern;
+feature dist { pos noon.fina <0 120 0 0>; } dist;
+feature mark {
+    pos base [beh beh.init beh.medi beh.fina noon noon.init noon.medi noon.fina circle] <anchor 260 440> mark @ARABIC;
+} mark;
+"""
+
+
+def turned_arabic_font_bytes():
+    return font_bytes(
+        TURNED_ARABIC, TURNED_ARABIC_GLYPHS, TURNED_ARABIC_FEATURES, unicode=0b11 | 1 << 13, pages=0b1000001
+    )
+
+
+# Characters that GDI+ has its own classes and scripts for, and code points unassigned in its blocks: each a small box
+# of its own place, by four across and rising row by row.
+SPECIAL_CHARACTERS = [
+    *range(0x600, 0x606),
+    0x6DD,
+    0x6DE,
+    0x24EA,
+    0x34F,
+    *range(0x206A, 0x2070),
+    *range(0xFFF9, 0xFFFC),
+] + [*range(0x2E5, 0x2EA), 0xFDD0, 0x5EB, 0x74B, 0xE3B, 0xE83, 0xD7A4, 0xFEFD]
+SPECIALS_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 600, (40, 0, 560, 700)),
+    "B": (0x42, 540, (60, 0, 460, 300)),
+    "one": (0x31, 450, (100, 0, 160, 600)),
+    "two": (0x32, 450, (100, 0, 400, 100)),
+    "arabicone": (0x661, 450, (100, 0, 160, 450)),
+    "arabictwo": (0x662, 450, (100, 300, 400, 400)),
+    "alef": (0x627, 300, (40, 0, 100, 650)),
+    "alef.fina": (None, 320, (40, 0, 100, 550)),
+    "beh": (0x628, 500, (0, 0, 500, 120)),
+    "beh.init": (None, 420, (0, 120, 420, 240)),
+    "beh.medi": (None, 380, (0, 240, 380, 360)),
+    "beh.fina": (None, 460, (0, 360, 460, 480)),
+    "he.alef": (0x5D0, 600, (40, 0, 560, 500)),
+    "alaph": (0x710, 300, (40, 0, 100, 600)),
+    "alaph.fina": (None, 320, (40, 0, 100, 500)),
+    "kokai": (0xE01, 520, (40, 0, 480, 400)),
+    "ko": (0xE81, 520, (40, 100, 480, 500)),
+    "ga": (0xAC00, 900, (100, 0, 800, 650)),
+    **{name: (code, 0, None) for name, code in (("zwnj", 0x200C), ("zwj", 0x200D), ("lrm", 0x200E), ("rlm", 0x200F))},
+    **{
+        f"u{code:04X}": (code, 400, (40 + at % 4 * 80, at // 4 * 100 - 150, 100 + at % 4 * 80, at // 4 * 100 - 50))
+        for at, code in enumerate(SPECIAL_CHARACTERS)
+    },
+}
+SPECIALS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem arab dflt;
+languagesystem syrc dflt;
+feature init { script arab; sub beh by beh.init; } init;
+feature medi { script arab; sub beh by beh.medi; } medi;
+feature fina { script arab; sub [alef beh] by [alef.fina beh.fina]; script syrc; sub alaph by alaph.fina; } fina;
+"""
+
+
+def specials_font_bytes():
+    # Basic Latin, Latin-1, Hebrew, Arabic, Thai, Lao and Hangul.
+    return font_bytes(
+        SPECIALS, SPECIALS_GLYPHS, SPECIALS_FEATURES, unicode=0b11 | 1 << 11 | 1 << 13 | 1 << 24 | 1 << 25
+    )
+
+
+# Thaana's letters and the code points unassigned after them, U+0000 and U+FFFF, each with a box of its own.
+GAPS_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 600, (40, 0, 560, 700)),
+    "B": (0x42, 540, (60, 0, 460, 300)),
+    "haa": (0x780, 520, (40, 0, 480, 400)),
+    "shaviyani": (0x781, 500, (40, 100, 460, 500)),
+    "naa": (0x7B1, 480, (40, 0, 440, 250)),
+    "abafili": (0x7A6, 0, (-260, 620, -60, 820)),
+    "u07B2": (0x7B2, 400, (40, 0, 100, 600)),
+    "u07B7": (0x7B7, 400, (160, 300, 220, 600)),
+    "u07BF": (0x7BF, 400, (280, -150, 340, 300)),
+    "null": (0x0, 400, (40, 500, 360, 560)),
+    "uFFFF": (0xFFFF, 400, (40, -150, 360, -90)),
+    "shaviyani_shaviyani": (None, 900, (40, 100, 860, 200)),
+}
+GAPS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem thaa dflt;
+feature rlig { script thaa; sub shaviyani shaviyani by shaviyani_shaviyani; } rlig;
+"""
+
+
+def gaps_font_bytes():
+    # Basic Latin and Thaana.
+    return font_bytes(GAPS, GAPS_GLYPHS, GAPS_FEATURES, unicode=0b1, pages=0b1)
 
 
 def hangul_font_bytes():
@@ -622,12 +963,22 @@ FILES = {
     "marks.ttf": marks_font_bytes,
     "plain-marks.ttf": plain_marks_font_bytes,
     "upright.ttf": upright_font_bytes,
+    "upright-cff.otf": upright_cff_font_bytes,
+    "upright-positions.ttf": upright_positions_font_bytes,
+    "upright-anchors.ttf": upright_anchors_font_bytes,
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,
+    "specials.ttf": specials_font_bytes,
+    "gaps.ttf": gaps_font_bytes,
     "hangul.ttf": hangul_font_bytes,
     "universal.ttf": universal_font_bytes,
     "khmer-myanmar.ttf": khmer_myanmar_font_bytes,
+    "syllabics.ttf": syllabics_font_bytes,
+    "thaana.ttf": thaana_font_bytes,
+    "plain-thaana.ttf": plain_thaana_font_bytes,
+    "astral.ttf": astral_font_bytes,
+    "turned-arabic.ttf": turned_arabic_font_bytes,
 }
 
 

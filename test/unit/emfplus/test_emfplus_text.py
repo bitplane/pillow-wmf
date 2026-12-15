@@ -528,16 +528,17 @@ def test_omissions(fonts):
     font = writer.define(0, Font(20.0, 0, 0, FAMILY))
     unknown = Bitmap.create(1, 1, PixelFormat.ARGB_32BPP, b"????")
     texture = writer.define(1, TextureBrush(0, replace(unknown, bitmap_type=BitmapType.COMPRESSED)))
+    missing = writer.define(2, Font(20.0, 0, 0, "Pillow WMF Missing"))
     plain = string("A", (10, 30), font)
     writer.add(
-        DrawString(0xFF000000, NO_OBJECT, (0, 0, 50, 50), "\u0915", font=font, color_brush=True),
+        DrawString(0xFF000000, NO_OBJECT, (0, 0, 50, 50), "A", font=missing, color_brush=True),
         replace(plain, brush=texture, color_brush=False),
         DrawString(texture, NO_OBJECT, (0, 0, 50, 50), "A", font=font),
     )
     image, reasons = draw(writer, fonts)
     assert ink(image) is None
     assert reasons == [
-        "EMF+ DRAWSTRING: these characters are not yet supported in several lines of text",
+        "EMF+ DRAWSTRING: Font face unavailable: 'pillow wmf missing', weight=400, italic=False",
         "EMF+ DRAWDRIVERSTRING: Texture brushes with an image file of unknown format",
         "EMF+ DRAWSTRING: Texture brushes with an image file of unknown format",
     ]

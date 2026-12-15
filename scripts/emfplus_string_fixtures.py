@@ -9,6 +9,7 @@ more of kerning_font.py. Most cells show their layout rectangle by its corners.
 from arabic_font import FAMILY as ARABIC
 from arabic_font import LEGACY_FAMILY as LEGACY
 from arabic_font import MARKS_FAMILY as JOINED
+from arabic_font import NUMBERS_FAMILY
 from bidi_font import FAMILY as BIDI
 from dbcs_cases import EXTENDED_FAMILY as EASTERN
 from emfplus_fixtures import picture
@@ -27,8 +28,28 @@ from emfplus_text_fixtures import (
     patterns,
     turn,
 )
+from indic_font import DEVANAGARI, INDIC, INDIC_MORE, OLD_DEVANAGARI, PLAIN_SCRIPTS
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
-from kerning_font import CONTROLS, FALLBACK, HEBREW, KHMER_MYANMAR, MARKS, PLAIN_MARKS, UNIVERSAL, UPRIGHT
+from kerning_font import (
+    ASTRAL,
+    CONTROLS,
+    FALLBACK,
+    GAPS,
+    HEBREW,
+    KHMER_MYANMAR,
+    MARKS,
+    PLAIN_MARKS,
+    PLAIN_THAANA,
+    SPECIALS,
+    SYLLABICS,
+    THAANA,
+    TURNED_ARABIC,
+    UNIVERSAL,
+    UPRIGHT,
+    UPRIGHT_ANCHORS,
+    UPRIGHT_CFF,
+    UPRIGHT_POSITIONS,
+)
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
 from test_font import FAMILY
@@ -671,6 +692,48 @@ def upright(sheet):
         sheet.text("\u4e00\u3001\u30fc", (x + 30, 104), 6.3, options=glyphs, family=UPRIGHT, step=(0, 7))
 
 
+def upright_rest(sheet):
+    """Upright characters in vertical text that reads from right to left, in a simulated italic, in a font with
+    PostScript outlines, and in a font that positions them in GPOS: vertical kerning, vpal and a mark.
+
+    Simulated bold in italic is only drawn without fitting to the grid. The font with PostScript outlines leaves out
+    the B, as its rasterizer draws the edges of that letter turned sideways differently.
+    """
+    text = "A\u4e00\u3042\u3001B\u300c\u30fc\u4e00\u3042\u3042"
+    marked = "\u3042\u3042\u3099\u4e00\u3042\u3099\u3042A\u4e00\u3042"
+    # An override makes them read from right to left, where a letter of Hebrew, which the font lacks, has GDI+
+    # analyse the text. The direction of the format only moves the lines.
+    backward = "\u202e" + text + "\u202c\u05d0"
+    columns = (
+        (UPRIGHT, 0, backward, 0),
+        (UPRIGHT, ITALIC, text, 0),
+        (UPRIGHT, BOLD | ITALIC, text, 0),
+        (UPRIGHT_CFF, 0, text.replace("B", ""), 0),
+        (UPRIGHT, 0, backward, LEFTWARD),
+        (UPRIGHT_POSITIONS, 0, marked, 0),
+    )
+    for column, (family, style, string, flags) in enumerate(columns):
+        for row, hint in enumerate(HINTS):
+            if style == BOLD | ITALIC and hint == FITTED:
+                continue
+            sheet.hint(hint)
+            rect = (2 + 21 * column, 2 + 63 * row, 18, 60)
+            options = {"flags": VERTICAL | Flag.NO_FONT_FALLBACK | flags}
+            sheet.string(string, rect, 7.6, family=family, style=style, **options)
+
+
+def upright_anchors(sheet):
+    """Upright Katakana in vertical text that GPOS positions: a mark on its base in the same run, a placement and an
+    advance across the column, and a cursive join. Each column has plain ka beside the positioned glyphs."""
+    texts = "\u30ab\u30ab\u3099\u30ab\u30ab\u3099", "\u30ab\u30ad\u30ab\u30ad", "\u30ab\u30af\u30ab\u30af\u30ab"
+    for column, string in enumerate((*texts, "\u30b1\u30b1\u30b1\u30ab")):
+        for row, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + 31 * column, 2 + 63 * row, 28, 60)
+            options = {"flags": VERTICAL | Flag.NO_FONT_FALLBACK}
+            sheet.string(string, rect, 9, family=UPRIGHT_ANCHORS, **options)
+
+
 def fallback(sheet):
     """Characters that the font lacks come from the fonts that it links to, larger where they are smaller in their
     cells. Kana come from the first link, the ideograph from the second. A character for private use comes from the
@@ -827,18 +890,39 @@ def controls(sheet):
 
 
 def marked(sheet):
-    """Marks on dashes, joiners and no-break spaces."""
+    """Marks on dashes, joiners and no-break spaces, and on Arabic letters that read from left to right."""
     flags = Flag.NO_FONT_FALLBACK
     texts = (
         "A\u2013\u0301B\u2014\u0323",
         "A\u00a0\u0301B\u2011\u0301A",
         "A\u200d\u0301B\u200c\u0323A",
         "A\ufeff\u0301B \u2013\u0301\u0323",
+        "\u0750\u064e\u0751\u0750\u064e",
+        "\u0751\u064e\u0750 \u0750\u064e",
     )
     for row, text in enumerate(texts):
         for column, hint in enumerate(HINTS):
             sheet.hint(hint)
-            sheet.string(text, (2 + 64 * column, 2 + 20 * row, 60, 18), 8.3, family=CONTROLS, flags=flags)
+            options = {"flags": flags | LEFTWARD * (row == 5 and column == 1)}
+            sheet.string(text, (2 + 64 * column, 2 + 20 * row, 60, 18), 8.3, family=CONTROLS, **options)
+
+
+def turned_arabic(sheet):
+    """Arabic letters that GDI+ reads from left to right: marks before the first of a run, in a font with a dotted
+    circle and in one without, and runs without marks whose glyphs GPOS moves, by kerning and a placement."""
+    leading = (
+        "\u064e\u0750\u064e\u0751",
+        "\u064e\u064e\u0751\u0750\u064e",
+        "\u064e\u0750\u0751",
+        "A \u064e\u0750\u064e",
+    )
+    rows = [(text, family) for family in (TURNED_ARABIC, CONTROLS) for text in leading]
+    rows += [("\u0750\u0751\u0750\u0751", TURNED_ARABIC), ("\u0751\u0750 \u0750\u0751", TURNED_ARABIC)]
+    for row, (text, family) in enumerate(rows):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + 64 * column, 2 + 12.5 * row, 60, 12)
+            sheet.string(text, rect, 8.3, family=family, flags=Flag.NO_FONT_FALLBACK)
 
 
 def backward_paths(sheet):
@@ -942,7 +1026,435 @@ def thai(sheet):
         sheet.string(text, (30 + 64 * column, 101, 32, 26), 7.5, family=family, alignment=CENTER)
 
 
+def devanagari(sheet):
+    """Devanagari: the vowel sign i moved before its consonants, half forms, reph, ra below, conjuncts and marks.
+
+    Each string is a line of its own in the font of indic_font.py, with
+    joiners that keep a half form or a virama, and signs without a consonant,
+    which get a dotted circle. The last cells break lines at spaces only.
+    """
+    ka, ga, ta, na, pa, ya, ra, ssa, a = "\u0915\u0917\u0924\u0928\u092a\u092f\u0930\u0937\u0905"
+    virama, nukta, anusvara, candrabindu, visarga = "\u094d\u093c\u0902\u0901\u0903"
+    aa, i, ii, u, uu, e, ai, o = "\u093e\u093f\u0940\u0941\u0942\u0947\u0948\u094b"
+    zwnj, zwj, danda = "\u200c\u200d\u0964"
+    texts = (
+        f"{ka} {ka}{i} {ka}{ii} {ka}{u} {ka}{uu}",
+        f"{ka}{virama}{ta} {ka}{virama}{ta}{i} {ga}{virama}{na}{virama}{ya}{i}",
+        f"{ra}{virama}{ka} {ra}{virama}{ka}{i} {ra}{virama}{ka}{anusvara} {ra}{virama}{ka}{virama}{ya}",
+        f"{ka}{virama}{ra} {pa}{virama}{ra}{i} {ta}{virama}{ra}{u} {ra}{virama}{ra}",
+        f"{ka}{virama}{ssa} {ka}{virama}{zwj}{ssa} {ka}{virama}{zwnj}{ssa} {ta}{virama}{ta}",
+        f"{ka}{e}{anusvara} {ka}{ai} {ka}{o} {ka}{aa}{candrabindu} {pa}{visarga}",
+        f"{virama}{ka} {i} {ka}{nukta}{i} {a}{anusvara}{danda}",
+        f"A{ka}{i}A {ka}{virama} {ya}{virama}{ka}{i}{e}",
+    )
+    for row, text in enumerate(texts):
+        sheet.hint(HINTS[row % 2])
+        rect = (2, 3 + 12 * row, 124, 11)
+        options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP}
+        sheet.string(text, rect, 9.0, family=DEVANAGARI, corners=False, **options)
+    sheet.hint(FITTED)
+    text = f"{ka}{i} {ra}{virama}{ka}{i} {ka}{virama}{ta}{i} {pa}{virama}{ra}"
+    for column, (width, size) in enumerate(((28, 9.0), (36, 7.5), (54, 9.0))):
+        x = (2, 34, 72)[column]
+        sheet.string(text, (x, 101, width, 26), size, family=DEVANAGARI, alignment=column % 3)
+
+
+def indic(sheet):
+    """Bengali, Tamil and Malayalam in the Indic engine, in the second font of indic_font.py.
+
+    Each row has vowel signs before the consonant and vowel signs of two parts, then the forms of each script:
+    Bengali's reph, ra below, ya after the consonant, a conjunct and two half forms in a ligature; Tamil's conjunct
+    and a pulli that stays; Malayalam's ra sign before the consonant, chillus with a joiner and of their own, and dot
+    reph. Signs without a consonant get a dotted circle. The last cells break lines at spaces only.
+    """
+    bka, bta, bya, bra, bssa, bv = "\u0995\u09a4\u09af\u09b0\u09b7\u09cd"
+    baa, bi, bu, be, bo, bau = "\u09be\u09bf\u09c1\u09c7\u09cb\u09cc"
+    tka, tta, tssa, tv, ti, te, to, tau = "\u0b95\u0ba4\u0bb7\u0bcd\u0bbf\u0bc6\u0bca\u0bcc"
+    mka, mta, mna, mra, mv, me, mo, mu = "\u0d15\u0d24\u0d28\u0d30\u0d4d\u0d46\u0d4a\u0d41"
+    zwj = "\u200d"
+    texts = (
+        f"{bka} {bka}{bi} {bka}{be} {bka}{bo} {bka}{bau} {bka}{bu}\u0982",
+        f"{bra}{bv}{bka} {bka}{bv}{bya} {bka}{bv}{bra}{bi} {bka}{bv}{bssa} {bta}{bv}{bta}",
+        f"{bra}{bv}{bka}{bv}{bya}{bi} {bi} {bka}{bv} A{be}",
+        f"{tka} {tka}{ti} {tka}{te} {tka}{to} {tka}{tau} {tta}{te}{tta}",
+        f"{tka}{tv}{tssa} {tka}{tv}{tka} {tka}{tv}{tssa}{te} {te}",
+        f"{mka} {mka}{me} {mka}{mo} {mka}{mv}{mra} {mka}{mv}{mra}{me} {mka}{mu}",
+        f"{mna}{mv}{zwj} {mra}{mv}{zwj} {mra}{mv}{mka} \u0d7b{mta} {mta}{mv}{mta}",
+    )
+    for row, text in enumerate(texts):
+        sheet.hint(HINTS[row % 2])
+        rect = (2, 3 + 12 * row, 124, 11)
+        options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP}
+        sheet.string(text, rect, 9.0, family=INDIC, corners=False, **options)
+    sheet.hint(FITTED)
+    texts = (
+        f"{bka}{bi} {bra}{bv}{bka}{bi} {bka}{bo}",
+        f"{tka}{te} {tka}{tv}{tssa} {tka}{to}",
+        f"{mka}{mv}{mra}{me} {mka}{mo}",
+    )
+    for column, text in enumerate(texts):
+        sheet.string(text, (2 + 42 * column, 89, 30, 38), 8.0, family=INDIC, alignment=column % 3)
+
+
+def indic_more(sheet):
+    """Gurmukhi, Gujarati, Oriya, Telugu and Kannada in the Indic engine, in the third font of indic_font.py.
+
+    A row for each script: the vowel signs before the consonant and of two parts, reph, half forms, forms below and
+    after the base, conjuncts, Gurmukhi's tippi and addak, and Telugu's reph with a joiner. Signs without a consonant
+    get a dotted circle. The last cells break lines at spaces only.
+    """
+    texts = (
+        "\u0a15 \u0a15\u0a3f \u0a15\u0a4d\u0a30 \u0a15\u0a4d\u0a2f\u0a3f \u0a15\u0a71\u0a15 \u0a15\u0a70 \u0a3f",
+        "\u0a95\u0abf \u0ab0\u0acd\u0a95 \u0a95\u0acd\u0ab0 \u0a95\u0acd\u0aa4 \u0a95\u0acd\u0ab7\u0abf \u0ab0\u0acd\u0a95\u0abf",
+        "\u0b15\u0b47 \u0b15\u0b48 \u0b15\u0b4b \u0b15\u0b4c \u0b30\u0b4d\u0b15 \u0b15\u0b4d\u0b2f\u0b47 \u0b47",
+        "\u0c15\u0c46 \u0c15\u0c48 \u0c15\u0c4d\u0c15 \u0c30\u0c4d\u0c15 \u0c30\u0c4d\u200d\u0c15 \u0c15\u0c4d\u0c37",
+        "\u0c95\u0cbf \u0c95\u0cc0 \u0c95\u0cca \u0c95\u0ccb \u0cb0\u0ccd\u0c95 \u0c95\u0ccd\u0c95 \u0c95\u0ccd\u0cb7",
+        "\u0cb0\u0ccd\u0c95\u0ccd\u0c95\u0cca A\u0cc6 \u0c95\u0ccd \u0b30\u0b4d\u0b15\u0b4d\u0b2f",
+    )
+    for row, text in enumerate(texts):
+        sheet.hint(HINTS[row % 2])
+        rect = (2, 3 + 12 * row, 124, 11)
+        options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP}
+        sheet.string(text, rect, 9.0, family=INDIC_MORE, corners=False, **options)
+    sheet.hint(FITTED)
+    texts = (
+        "\u0a15\u0a3f \u0a95\u0acd\u0ab0 \u0ab0\u0acd\u0a95\u0abf",
+        "\u0b15\u0b4b \u0c15\u0c4d\u0c15 \u0c15\u0c48",
+        "\u0cb0\u0ccd\u0c95 \u0c95\u0cca \u0c95\u0ccd\u0c95",
+    )
+    for column, text in enumerate(texts):
+        sheet.string(text, (2 + 42 * column, 78, 30, 48), 8.0, family=INDIC_MORE, alignment=column % 3)
+
+
+def arabic_numbers(sheet):
+    """Numbers among Arabic letters, from either side: European, Arabic-Indic and Extended Arabic-Indic digits, with
+    the separators, signs and terminators of numbers between and beside them, European and Arabic ones.
+    """
+    arabic = str.maketrans(
+        "0123456789bax", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0628\u0627\u066a"
+    )
+    persian = str.maketrans("0123456789", "\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9")
+
+    def a(text):
+        return text.translate(arabic)
+
+    def b(text):
+        return text.translate(persian)
+
+    decimal, thousands, comma, nbsp = "\u066b\u066c\u060c\u00a0"
+    texts = (
+        f"{a('bb')} 12 {a('bb')} 3",
+        f"{a('bb')} {a('12')} {a('bb')} {a('3')}",
+        f"{a('bb')} 1,2.3 {a('ba')} 4.",
+        f"{a('bb')} {a('1')}{decimal}{a('2')}{thousands}{a('3')} 4{decimal}5",
+        f"{a('bb')} 12% $3 {a('b')} #4\u00b0",
+        f"{a('bb')} {a('12x')} %{a('3')} {a('4')}%",
+        f"{a('bb')} 1+2-3 {a('b')} -4 5+",
+        f"{a('bb')} 1/2:3 4{comma}5 6{nbsp}7",
+        f"{a('bb')} {b('12')} {b('3')},{b('4')} {b('5')}{a('6')}",
+        f"12 {a('bb')} 34 A 56 {a('b')}",
+        f"A 12 {a('bb')}, 3 A {a('45')}",
+        f"{a('bb')} 1,,2 3! 4 5 ,6 {a('b')}",
+    )
+    flags = Flag.NO_WRAP | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK
+    for row, text in enumerate(texts):
+        for column, direction in enumerate((0, LEFTWARD)):
+            sheet.hint(HINTS[(row + column) % 2])
+            rect = (2 + 64 * column, 2 + 10.5 * row, 59, 8)
+            sheet.string(text, rect, 6.6, family=NUMBERS_FAMILY, flags=flags | direction, trimming=0)
+
+
+def syllabics(sheet):
+    """Ethiopic, Cherokee and Canadian syllabics in the generic engine, Lisu, which GDI+ takes for Yi radicals, and
+    signs at the ends of three blocks of India.
+
+    Each script's ligature is for its own tag only. Ethiopic's gemination mark is a mark to the font but a letter to
+    GDI+, and lines can end after its wordspace and full stop. The narrow cells break lines.
+    """
+    texts = (
+        "\u1200\u1208 \u12a0\u135f\u1361\u1208\u1362 \u1369\u1200",
+        "\u13a0\u13a1 \u13f5\u13a0 \u1401\u140a \u1400\u1401\u166e",
+        "\ua4d0\ua4d1\ua4f8 \ua4fe\ua4d0\ua4ff A\ua4d1",
+        "\u0af0\u0af1 \u0b70\u0b71 \u0cf1 A",
+    )
+    for row, text in enumerate(texts):
+        sheet.hint(HINTS[row % 2])
+        rect = (2, 3 + 14 * row, 124, 13)
+        options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP | Flag.NO_FONT_FALLBACK}
+        sheet.string(text, rect, 9.0, family=SYLLABICS, corners=False, **options)
+    sheet.hint(FITTED)
+    texts = (
+        "\u1200\u1208\u1361\u12a0\u1200\u1362\u1208\u12a0\u1361\u1200",
+        "\u1401\u140a\u1401 \u13a0\u13a1\u13f5",
+        "\ua4d0\ua4d1\ua4d0\ua4fe\ua4d1\ua4d0\ua4ff",
+    )
+    for column, text in enumerate(texts):
+        sheet.string(text, (2 + 42 * column, 62, 30, 64), 8.0, family=SYLLABICS, flags=Flag.NO_FONT_FALLBACK)
+
+
+def thaana(sheet):
+    """Thaana from right to left: letters with the fili above and below, sukun and a ligature with it, a fili without
+    a letter, Thaana's comma, digits and Latin among it. The upper rows have a font with `thaa` layout, the lower ones
+    the same glyphs without OpenType layout. Each half has a row from the right, one in a paragraph from the left,
+    and a narrow box that breaks lines.
+    """
+    haa, shaviyani, noonu, raa, baa, alifu = "\u0780\u0781\u0782\u0783\u0784\u0787"
+    aba, aabaa, ibi, eebee, ubu, sukun = "\u07a6\u07a7\u07a8\u07a9\u07aa\u07b0"
+    texts = (
+        f"{haa}{aba}{noonu}{sukun} {raa}{ibi}{baa}{aabaa} {haa}{sukun}{alifu}{eebee}",
+        f"{shaviyani}{ubu}{noonu}{aba}\u060c {aba}{raa} 12 A{baa}{ibi}.",
+    )
+    for half, family in enumerate((THAANA, PLAIN_THAANA)):
+        y = 2 + 62 * half
+        for row, text in enumerate(texts):
+            sheet.hint(HINTS[(row + half) % 2])
+            flags = Flag.NO_WRAP | Flag.NO_FONT_FALLBACK | LEFTWARD * (row == 0)
+            sheet.string(text, (2, y + 13 * row, 124, 12), 9.0, family=family, corners=False, flags=flags)
+        sheet.hint(FITTED)
+        text = f"{haa}{aba}{noonu} {raa}{ibi}{baa} {shaviyani}{ubu}"
+        for column, flags in enumerate((LEFTWARD, 0)):
+            options = {"flags": flags | Flag.NO_FONT_FALLBACK}
+            sheet.string(text, (2 + 64 * column, y + 28, 22, 30), 8.0, family=family, **options)
+
+
+def specials(sheet):
+    """Characters of GDI+'s own classes and scripts, and code points unassigned in its blocks, each between others,
+    from either side: the Arabic signs that span digits, a circled zero, formatting and annotation characters, tone
+    letters, a noncharacter, and a gap in Hebrew, Syriac, Thai, Lao, Hangul and the Arabic presentation forms.
+    """
+    digits, beh, alef = "\u0661\u0662", "\u0628", "\u0627"
+    texts = (
+        f"\u0600{digits} \u0601{digits[0]}",
+        f"\u0602{digits} \u0603{digits[0]}",
+        f"\u0604{digits} \u0605{digits[0]}",
+        f"\u06dd{digits} \u06de{beh}",
+        f"\u060012 {beh}{beh}",
+        f"{beh}{alef} \u06dd{digits}",
+        "A\u24ea1",
+        f"\u24ea {beh}{beh}",
+        "A\u034fB",
+        "A\u206aB\u206fA",
+        "A\u206b\u206c\u206d\u206eB",
+        "A\ufff9B\ufffaA\ufffbB",
+        "A\u02e5\u02e6\u02e7\u02e8\u02e9B",
+        "A\ufdd0B",
+        "\u05d0\u05eb\u05d0",
+        "\u0710\u074b\u0710",
+        "\u0e01\u0e3b\u0e01",
+        "\u0e81\u0e83\u0e81",
+        "\uac00\ud7a4\uac00",
+        f"{beh}\ufefd{beh}",
+    )
+    flags = Flag.NO_WRAP | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK
+    for index, text in enumerate(texts):
+        for direction, more in enumerate((0, LEFTWARD)):
+            column, row = 2 * (index % 2) + direction, index // 2
+            sheet.hint(HINTS[(row + direction) % 2])
+            rect = (2 + 32 * column, 2 + 12.5 * row, 29, 11)
+            sheet.string(text, rect, 7.0, family=SPECIALS, flags=flags | more, trimming=0)
+
+
+def astral(sheet):
+    """Characters beyond U+FFFF, each a pair of surrogates: Gothic letters with a ligature for no script, a combining
+    musical symbol, a face and ideographs of CJK Extension B, and surrogates without their other half.
+
+    Single lines come first, the last two without a format. Narrow boxes break lines, and ``DrawDriverString`` has
+    characters with an advance and with a position for each code unit.
+    """
+    ahsa, bairkan, tremolo, face, ideograph, ideograph2 = "\U00010330\U00010331\U0001d167\U0001f600\U00020000\U00020001"
+    high, low = "\ud800", "\udc00"
+    texts = (
+        f"A{ahsa}{bairkan} {bairkan}{ahsa}A {ahsa}",
+        f"{ahsa}{tremolo}{bairkan}{tremolo} {tremolo}A",
+        f"{face}A{face} {ideograph}{ideograph2}{ideograph}A",
+        f"A{high}A {low}A {low}{high}A",
+        f"{ideograph}{face}{ahsa}{bairkan}{tremolo}{ideograph2}",
+    )
+    for row, text in enumerate(texts):
+        sheet.hint(HINTS[row % 2])
+        rect = (2, 2 + 13 * row, 124, 12)
+        options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP | Flag.NO_FONT_FALLBACK}
+        sheet.string(text, rect, 8.6, family=ASTRAL, corners=False, **options)
+    for column, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        sheet.string(f"A{ideograph}{ahsa}A{face}", (2 + 64 * column, 68, 60, 12), 8.3, family=ASTRAL, corners=False)
+    sheet.hint(FITTED)
+    texts = (
+        f"{ideograph}{ideograph2}{ideograph}{ideograph2}{ideograph}{ideograph2}A",
+        f"{ahsa}{bairkan} {ahsa}{tremolo}{bairkan} {face}{face}{face}",
+        f"A{face}{face}A{ideograph}{high}{ideograph2}{ideograph}",
+    )
+    for column, text in enumerate(texts):
+        sheet.string(text, (2 + 30 * column, 84, 24, 40), 7.4, family=ASTRAL, flags=Flag.NO_FONT_FALLBACK)
+    text = f"A{ahsa}{tremolo}{face}{ideograph}B"
+    for row, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        sheet.text(text, (94, 92 + 10 * row), 6.8, family=ASTRAL)
+        sheet.text(text, (94, 114 + 10 * row), 4.4, options=CHARACTERS, step=(3, 0), family=ASTRAL)
+
+
+def scripts_without_layout(sheet):
+    """Syriac, Devanagari, Bengali, Tamil and Khmer in a font without OpenType layout, and Devanagari in one of the
+    older layout ``deva`` only: whether vowel signs move before their consonant or split, a reph moves, and a sign
+    without a consonant stands on a dotted circle.
+    """
+    ka, ga, ta, ra, ssa, a = "\u0915\u0917\u0924\u0930\u0937\u0905"
+    virama, nukta, anusvara, i, o = "\u094d\u093c\u0902\u093f\u094b"
+    devanagari = (
+        f"{ka}{i} {ra}{virama}{ka} {ka}{virama}{ssa}",
+        f"{i} {ka}{virama} {ga}{nukta}{i}{ka}{o}",
+        f"{ka}{virama}{ta} {a}{anusvara}\u0964",
+    )
+    bka, bra, bssa, bv, bi, bo, bau = "\u0995\u09b0\u09b7\u09cd\u09bf\u09cb\u09cc"
+    tka, tssa, tv, te, to, tau = "\u0b95\u0bb7\u0bcd\u0bc6\u0bca\u0bcc"
+    kka, kro, coeng, ke, kaa, koo, ki, ku = "\u1780\u179a\u17d2\u17c1\u17b6\u17c4\u17b7\u17bb"
+    alaph, beth, dalath, lamadh, pthaha = "\u0710\u0712\u0715\u0720\u0730"
+    cells = [
+        *((text, column) for text in devanagari for column in (0, 1)),
+        (f"{bka}{bi} {bka}{bo} {bka}{bau}", 0),
+        (f"{bra}{bv}{bka} {bi} {bka}{bv}{bssa}", 0),
+        (f"{tka}{te} {tka}{to} {tka}{tau}", 0),
+        (f"{te} {tka}{tv}{tssa}{te}", 0),
+        (f"{kka}{ke} {kka}{koo} {kka}{kaa}", 0),
+        (f"{kka}{coeng}{kro} {ke} {kka}{ki}{ku}", 0),
+        (f"{alaph}{beth}{dalath} {beth}{pthaha}{alaph}", 0),
+        (f"{lamadh}{alaph} {pthaha} {beth}{beth}", 0),
+    ]
+    flags = Flag.NO_WRAP | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK
+    for index, (text, old) in enumerate(cells):
+        column, row = index % 2, index // 2
+        family = OLD_DEVANAGARI if old else PLAIN_SCRIPTS
+        # Syriac reads from right to left also in a paragraph from the left; the second column is one from the right.
+        more = LEFTWARD if index >= 12 and column else 0
+        sheet.hint(HINTS[(row + column) % 2])
+        rect = (2 + 64 * column, 2 + 14 * row, 60, 13)
+        sheet.string(text, rect, 8.5, family=family, flags=flags | more, trimming=0)
+
+
+def edges_2(sheet):
+    """Adjustments that end in the blanks or need none, and text from right to left in glyphs drawn as paths.
+
+    The upper rows have lines and blocks with so much tracking that only the blanks can take the difference to the
+    rounded advances, and a block whose advances are whole pixels already. The lower rows show a band of glyphs that
+    are so high that they are paths, but narrow: each glyph of the font is a bar at its origin, and the band crosses
+    them all.
+    """
+    for column, across in enumerate((NEAR, FAR)):
+        x = 2 + 64 * column
+        sheet.hint(FITTED)
+        sheet.string("A B", (x, 2, 60, 9), 8.0, tracking=2.6, alignment=across)
+        sheet.string("A B\nB A", (x, 15, 60, 20), 7.0, tracking=2.6, alignment=across)
+        sheet.hint(HINTS[column])
+        sheet.string("AB BA", (x, 40, 60, 24), 20.0, tracking=1.0, flags=LEFTWARD, corners=False)
+    # The em is 700 pixels high and 25 wide, which leaves bars of a pixel. Each row is a band of the bars, from 200 to
+    # 250 units above the baseline.
+    alef, bet = "אב"
+    rows = (
+        (f"{alef}{bet} {bet}{alef}", LEFTWARD, NEAR, 1.03),
+        (f"{alef}{bet} {bet}{alef}", LEFTWARD, FAR, 1.03),
+        (f"{alef}{bet} {bet}{alef}", LEFTWARD, NEAR, 1.5),
+        (f"A {alef}{bet}{alef} B", 0, NEAR, 1.03),
+        (f"{alef} 1+1 {bet}", LEFTWARD, CENTER, 1.03),
+        (f"B{alef}{bet}{bet}A", 0, FAR, 1.2),
+    )
+    for row, (text, flags, across, tracking) in enumerate(rows):
+        sheet.hint(HINTS[row % 2])
+        top = 66 + 10 * row
+        sheet.add(Save(0), SetClipRect((0, top, 128, 7), combine=0))
+        # 7 pixels to a unit down and a quarter across: the baseline is 175 pixels below the top of the band.
+        sheet.add(SetWorldTransform((0.25, 0.0, 0.0, 7.0, 4.0, top + 172.0 - 7.0 * 90.0 - 0.875 * 100.0 / 8)))
+        options = {"alignment": across, "flags": flags | Flag.NO_WRAP | Flag.NO_CLIP, "tracking": tracking}
+        sheet.string(text, (0, 0, 480, 100), 100.0, family=BIDI, corners=False, trimming=0, **options)
+        sheet.add(Restore(0))
+
+
+def upright_paths(sheet):
+    """Upright characters in vertical text, in glyphs so wide that they are paths, but low.
+
+    Each band shows the left ends of the glyphs, which stand in their cells one under the other: a string, the
+    same in a ``DrawDriverString`` with the advances of the font, and a string that an override reads from right to
+    left. Its Hebrew letter, which the font lacks, is glyph 0, turned.
+    """
+    text = "あ一가あ"
+    bands = (
+        ("string", text, FITTED, 0),
+        ("string", "‮" + text + "‬א", UNFITTED, 0),
+        ("driver", text, FITTED, 0),
+    )
+    for band, (kind, string, hint, flags) in enumerate(bands):
+        top = 2 + 42 * band
+        sheet.hint(hint)
+        sheet.add(Save(0), SetClipRect((0, top, 128, 40), combine=0))
+        # 8.2 pixels to a unit across, 0.09 down.
+        sheet.add(SetWorldTransform((8.2, 0.0, 0.0, 0.09, -115.0, top)))
+        if kind == "string":
+            options = {"flags": VERTICAL | Flag.NO_FONT_FALLBACK | Flag.NO_CLIP | flags}
+            sheet.string(string, (0, 0, 100, 600), 100.0, family=UPRIGHT, corners=False, **options)
+        else:
+            # Without the advances of the font, which a transform with unequal axes would scale otherwise.
+            glyphs = CHARACTERS | DriverStringOption.VERTICAL
+            sheet.text(string, (64, 0), 100.0, options=glyphs, family=UPRIGHT, step=(0, 97))
+        sheet.add(Restore(0))
+
+
+def fallback_lines(sheet):
+    """Font fallback beside characters of the font in one run, under lines and hotkeys, and in numbers.
+
+    The kana and the full-width digits and plus come from the first link, the ideograph from the second. The first
+    link has its underline and strikeout lower and higher than the font. The numbers are among letters for which
+    a format asks for Arabic or Thai digits, and for none in the last row.
+    """
+    kana, ideograph, one, two, plus = "\u3042\u4e00\uff11\uff12\uff0b"
+    rows = (
+        (f"{kana} {kana}.{kana} A", 0, 0, {}),
+        (f"A{kana}B {kana}", UNDERLINE, 0, {}),
+        (f"A{kana}{ideograph}B", STRIKEOUT, 0, {}),
+        (f"{kana}A{kana}", UNDERLINE | STRIKEOUT, 0, {}),
+        (f"A&{kana}B {kana}&A", 0, HotkeyPrefix.SHOW, {}),
+    )
+    for row, (text, style, prefix, _) in enumerate(rows):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            options = {"hotkey_prefix": prefix} if prefix else {"flags": 0}
+            sheet.string(text, (2 + 64 * column, 2 + 14 * row, 60, 13), 11.0, family=FALLBACK, style=style, **options)
+    numbers = (
+        (f"A{one}.{two}B", 2, 0x0401),
+        (f"{plus}{one} A{two}{one}", 2, 0x041E),
+        (f"A{one}.{two}B", 1, 0x0401),
+    )
+    for row, (text, kind, language) in enumerate(numbers):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            options = {"digit_substitution": kind, "digit_language": language}
+            sheet.string(text, (2 + 64 * column, 74 + 17 * row, 60, 15), 11.0, family=FALLBACK, **options)
+
+
+def gaps(sheet):
+    """Code points unassigned after Thaana's letters, U+0000 and U+FFFF, between letters, from either side."""
+    haa, naa, abafili = "\u0780\u07b1\u07a6"
+    texts = (
+        f"{haa}\u07b2{haa}",
+        f"\u07b7{abafili}{haa} \u07bf",
+        "A\u07b2B",
+        f"{naa}\u07bf{naa}",
+        "A\u0000B",
+        f"{haa}\u0000{haa}",
+        "A\uffffB",
+        f"{haa}\uffff{haa}",
+    )
+    flags = Flag.NO_WRAP | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK
+    for index, text in enumerate(texts):
+        for direction, more in enumerate((0, LEFTWARD)):
+            column, row = 2 * (index % 2) + direction, index // 2
+            sheet.hint(HINTS[(row + direction) % 2])
+            rect = (2 + 32 * column, 2 + 16 * row, 29, 14)
+            sheet.string(text, rect, 8.0, family=GAPS, flags=flags | more, trimming=0)
+
+
 SHEETS = {
+    "edges-2": edges_2,
+    "fallback-lines": fallback_lines,
+    "upright-paths": upright_paths,
     "line": line,
     "alignment": alignment,
     "fitting": fitting,
@@ -968,6 +1480,8 @@ SHEETS = {
     "reading-transforms": reading_transforms,
     "hebrew": hebrew,
     "legacy": legacy,
+    "upright-rest": upright_rest,
+    "upright-anchors": upright_anchors,
     "arabic": arabic,
     "formatting": formatting,
     "marks": marks,
@@ -978,14 +1492,25 @@ SHEETS = {
     "fallback": fallback,
     "universal": universal,
     "khmer-myanmar": khmer_myanmar,
+    "syllabics": syllabics,
+    "thaana": thaana,
+    "astral": astral,
     "overflow": overflow,
     "embeddings": embeddings,
     "controls": controls,
     "marked": marked,
+    "turned-arabic": turned_arabic,
     "backward-paths": backward_paths,
     "hangul": hangul,
     "syriac-nko": syriac_nko,
+    "arabic-numbers": arabic_numbers,
     "thai": thai,
+    "devanagari": devanagari,
+    "indic": indic,
+    "indic-more": indic_more,
+    "specials": specials,
+    "scripts-without-layout": scripts_without_layout,
+    "gaps": gaps,
 }
 
 

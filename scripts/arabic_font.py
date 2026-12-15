@@ -19,6 +19,10 @@ A second face, ``MARKS_FAMILY``, adds every kind of GPOS lookup Arabic uses:
 cursive joins, pair and contextual kerning, and marks on bases, ligatures and
 other marks. It also has all ten Arabic-Indic digits, which Uniscribe draws
 from a face only when none is missing, and a contextual substitution.
+
+A fourth face, ``NUMBERS_FAMILY``, is for numbers among Arabic letters: beh and alef
+with their forms, A, all ten European, Arabic-Indic and Extended Arabic-Indic digits,
+and the separators, signs and terminators of numbers, the Arabic ones among them.
 """
 
 from io import BytesIO
@@ -26,6 +30,7 @@ from io import BytesIO
 FAMILY = "Pillow WMF Arabic"
 MARKS_FAMILY = "Pillow WMF Arabic Marks"
 LEGACY_FAMILY = "Pillow WMF Legacy Arabic"
+NUMBERS_FAMILY = "Pillow WMF Arabic Numbers"
 BAR = 40
 # Glyph name: (code point or None, advance, bottom of the bar), and the bar's
 # width where it is not BAR. Every bar is 150 units tall.
@@ -122,6 +127,45 @@ feature mkmk { pos mark shadda <anchor 90 950> mark @TOP; } mkmk;
 )
 
 
+# The digits of each kind rise by a bar's height and lie further right, kind by kind.
+NUMBERS_GLYPHS = {
+    "space": (0x20, 300, None),
+    "A": (0x41, 600, -250),
+    "alef": (0x627, 300, -200),
+    "alef.fina": (None, 320, -150),
+    "beh": (0x628, 500, -100),
+    "beh.fina": (None, 460, -50),
+    "beh.init": (None, 420, 0),
+    "beh.medi": (None, 380, 50),
+    **{f"digit{digit}": (0x30 + digit, 450, 150 * digit - 300) for digit in range(10)},
+    **{f"arabic{digit}": (0x660 + digit, 450, 150 * digit - 300, BAR, 150) for digit in range(10)},
+    **{f"persian{digit}": (0x6F0 + digit, 450, 150 * digit - 300, BAR, 300) for digit in range(10)},
+    "comma": (0x2C, 250, -300, 160),
+    "period": (0x2E, 250, -300, 80, 120),
+    "slash": (0x2F, 300, 0, 200),
+    "colon": (0x3A, 250, 300, 160),
+    "nbsp": (0xA0, 300, 900, 200),
+    "arabiccomma": (0x60C, 250, 750, 160),
+    "decimal": (0x66B, 260, -300, 200, 40),
+    "thousands": (0x66C, 260, 900, 200, 40),
+    "plus": (0x2B, 470, 150, 300),
+    "hyphen": (0x2D, 400, 450, 300),
+    "numbersign": (0x23, 500, 0, 400),
+    "dollar": (0x24, 480, 300, 400),
+    "percent": (0x25, 490, 600, 400),
+    "arabicpercent": (0x66A, 490, 750, 400),
+    "degree": (0xB0, 350, 900, 120, 200),
+    "exclam": (0x21, 250, 600, 80, 80),
+}
+NUMBERS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem arab dflt;
+feature init { sub beh by beh.init; } init;
+feature medi { sub beh by beh.medi; } medi;
+feature fina { sub alef by alef.fina; sub beh by beh.fina; } fina;
+"""
+
+
 # Glyph name: (code point, advance, bottom of the bar), and the bar's width and left end where they are not
 # BAR and 0. Each presentation form has a code point of its own, and a bar of its own.
 LEGACY_GLYPHS = {
@@ -177,6 +221,13 @@ def legacy_font_bytes():
 
 def marks_font_bytes():
     return _build(MARKS_FAMILY, MARKS_GLYPHS, MARKS_FEATURES, underlinePosition=-120, underlineThickness=90)
+
+
+def numbers_font_bytes():
+    # Basic Latin, Latin-1, Arabic and general punctuation; Windows-1252 and Windows-1256.
+    return _build(
+        NUMBERS_FAMILY, NUMBERS_GLYPHS, NUMBERS_FEATURES, ranges={"ulUnicodeRange1": 0b11 | 1 << 13 | 1 << 31}
+    )
 
 
 def _build(family, shapes, features, *, ranges=None, pages=1 | 1 << 6, **rules):

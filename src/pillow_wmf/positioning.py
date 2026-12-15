@@ -12,8 +12,15 @@ the later glyph follows the earlier, or under the RightToLeft flag the
 earlier follows the later along with every glyph already joined to it. A
 mark takes no advance and lies from its base by their anchors, which depends
 on the direction, as glyphs are placed from the one before.
+
+GDI+ positions upright glyphs in vertical text as they stand: a value's
+placement moves a glyph down the column and across it, and its advances change
+nothing. A mark lies from the origin of its base by their anchors. A cursive
+join moves the later glyph down the column by the anchors' heights, and the
+earlier one takes their distance across as its width.
 """
 
+from .gdi import UnsupportedOperation
 from .opentype import MARK, OpenTypeLayout
 
 
@@ -21,6 +28,8 @@ class Positions(OpenTypeLayout):
     """The GPOS lookups of a face for a script."""
 
     TAG, EXTENSION, RULE, RECORD = "GPOS", 9, "Pos", "PosLookupRecord"
+    # Whether the glyphs stand upright in vertical text.
+    UPRIGHT = False
 
     def __init__(self, font, scripts=None):
         super().__init__(font, scripts)
@@ -93,15 +102,17 @@ class Positions(OpenTypeLayout):
         ]
         return both, {first: rows[firsts.get(first, 0)] for first in covered}, seconds
 
-    def position(self, entries, advances, size, lookups=None, *, backward=True):
+    def position(self, entries, advances, size, lookups=None, *, backward=True, found=None):
         """The advances and (right, up) offsets of shaped glyphs, in pixels.
 
         ``advances`` are the glyphs' whole-pixel ones in logical order and
         ``size`` the em's width and height in pixels. ``lookups`` are the
         enabled ones that can have an effect, if this is known. ``backward``
-        is for text that runs right to left.
+        is for text that runs right to left. Upright glyphs put their marks'
+        bases under "attached" and the widths that cursive joins give them, in
+        font units, under "widths" of ``found``.
         """
-        run = _Run(entries, advances, size, self.units_per_em, backward=backward)
+        run = (_UprightRun if self.UPRIGHT else _Run)(entries, advances, size, self.units_per_em, backward=backward)
         for index in sorted(self.enabled() if lookups is None else lookups):
             lookup, position = self.lookups[index], 0
             while position < len(entries):
@@ -109,6 +120,8 @@ class Positions(OpenTypeLayout):
                 if not self._ignored(entries[position], lookup):
                     following = self._apply_at(run, position, lookup, None)
                 position = following if following is not None else position + 1
+        if found is not None and isinstance(run, _UprightRun):
+            found.update(attached=run.attached, widths=run.widths)
         return run.settled()
 
     def _apply_at(self, run, position, lookup, features):
@@ -270,6 +283,37 @@ class _Run(list):
                 reach += self.advances[index]
             self.advances[index] = 0
         return self.advances, [tuple(place) for place in self.places]
+
+
+class _UprightRun(_Run):
+    """Upright glyphs in vertical text, whose offsets are down the column and across it."""
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        # Marks with the bases from whose origins they lie, and the widths of glyphs that cursive joins change.
+        self.attached, self.widths = {}, {}
+
+    def adjust(self, position, value):
+        if value is not None:
+            right, up, _ = value
+            self.places[position][0] -= self._pixels(up, 1)
+            self.places[position][1] += self._pixels(right, 0)
+
+    def join(self, earlier, later, leaving, entering, moving):
+        if moving == earlier or self.backward:
+            raise UnsupportedOperation("cursive upright characters from right to left are not yet supported")
+        level = self._pixels(leaving[1], 1) - self._pixels(entering[1], 1)
+        self.places[later][0] = self.places[earlier][0] - level
+        self.widths[earlier] = leaving[0][0] - entering[0][0]
+
+    def attach(self, mark, base, target, anchor):
+        if self.backward:
+            raise UnsupportedOperation("marks on upright characters from right to left are not yet supported")
+        target, anchor = self._anchor(target), self._anchor(anchor)
+        moved = -sum(self.advances[base:mark])
+        along, across = self.places[base]
+        self.places[mark] = [along + moved - target[1] + anchor[1], across + target[0] - anchor[0]]
+        self.attached[mark] = base
 
 
 def _value(record):

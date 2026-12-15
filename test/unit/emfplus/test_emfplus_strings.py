@@ -29,7 +29,7 @@ from pillow_wmf.emfplus.constants import (
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
-from pillow_wmf.emfplus.line_breaking import ARABIC, LAO, THAI, by_dictionary
+from pillow_wmf.emfplus.line_breaking import ARABIC, DEVANAGARI, LAO, SURROGATE, THAI, by_dictionary, code_units
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.validation import NO_OBJECT
@@ -277,11 +277,19 @@ def test_fonts_without_opentype_layout_draw_letters_as_they_are():
 @pytest.mark.parametrize(
     ("text", "format", "reason"),
     [
-        ("\u0915", {}, "these characters are not yet supported in several lines of text"),
+        (
+            "A",
+            {"family": "Pillow WMF Missing"},
+            "Font face unavailable: 'pillow wmf missing', weight=400, italic=False",
+        ),
         (
             "\u4e00",
-            {"flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK, "style": FontStyle.ITALIC},
-            "slanted upright characters are not yet supported",
+            {
+                "flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK,
+                "style": FontStyle.BOLD | FontStyle.ITALIC,
+                "hint": FITTED,
+            },
+            "slanted bold upright characters fitted to the grid are not yet supported",
         ),
     ],
 )
@@ -337,6 +345,20 @@ def test_upright_characters_in_vertical_text():
     assert ink(turned)[2] - ink(turned)[0] < ink(turned)[3] - ink(turned)[1]
 
 
+def test_upright_paths_are_centred_by_tracked_widths():
+    """Drawn as a path, an upright glyph is centred across its column as if the font's widths had the tracking."""
+    face = FontFace.from_path(FONTS / "upright.ttf")
+    fonts, options = FontCollection([face]), {"family": face.family, "flags": Flag.DIRECTION_VERTICAL, **PLAIN}
+    # So wide that it is a path, and low enough to see.
+    records = (fixed.SetWorldTransform((8.2, 0.0, 0.0, 0.09, -10.0, 2.0)),)
+    lefts = []
+    for tracking in (1.0, 1.5):
+        image = drawn(fonts, "\u3042", (0, 0, 100, 600), em=100.0, records=records, **options | {"tracking": tracking})
+        lefts.append(ink(image)[0])
+    # Its origin is 150 units before the column's baseline, or 225 with the tracking: 0.82 pixels each.
+    assert lefts[0] - lefts[1] in (61, 62)
+
+
 @pytest.fixture
 def linked():
     """The fonts for fallback, as the reference workflow links them on Windows."""
@@ -365,11 +387,43 @@ def test_end_user_characters_keep_glyph_0(linked):
     assert spans(drawn(linked, "\ue000", (2, 2, 0, 0), **options)) != spans(image)
 
 
-def test_lines_under_fallback_text_are_reported(linked):
-    options = {"family": "Pillow WMF Fallback", "style": FontStyle.UNDERLINE}
-    assert playing(linked, "A\u3042", (2, 2, 0, 0), **options)[1] == [
-        "lines under characters of a fallback font are not yet supported"
-    ]
+def ruled(fonts, text, style, left, right, **options):
+    """The rows of a line along a string from one column to another, which the string alone does not fill."""
+    rows = []
+    for current in (style, 0):
+        image = drawn(fonts, text, (2, 2, 0, 0), style=current, **options)
+        rows.append(
+            {y for y in range(image.height) if ink(image.crop((left, y, right, y + 1))) == (0, 0, right - left, 1)}
+        )
+    return sorted(rows[0] - rows[1])
+
+
+def test_one_underline_for_runs_of_several_faces(linked):
+    """Its place is the mean of those of the faces, weighed by the lengths of the runs: the first link's lies lower."""
+    options = {"family": "Pillow WMF Fallback", **PLAIN, "em": 20.0}
+    rows = [ruled(linked, text, FontStyle.UNDERLINE, 4, 12, **options) for text in ("AA", "A\u3042", "\u3042\u3042")]
+    assert rows[0] < rows[1] < rows[2]
+    assert ruled(linked, "A\u3042A\u3042", FontStyle.UNDERLINE, 4, 40, **options) == rows[1]
+
+
+def test_each_run_has_the_strikeout_of_its_face(linked):
+    options = {"family": "Pillow WMF Fallback", **PLAIN, "em": 20.0}
+    font, link = (ruled(linked, text, FontStyle.STRIKEOUT, 4, 12, **options) for text in ("AA", "\u3042\u3042"))
+    assert link < font
+    assert ruled(linked, "AA\u3042\u3042", FontStyle.STRIKEOUT, 4, 24, **options) == font
+    assert ruled(linked, "AA\u3042\u3042", FontStyle.STRIKEOUT, 28, 50, **options) == link
+
+
+def test_numbers_take_characters_from_links(linked):
+    """Full-width digits come from the first link, also in a number whose digits the format would substitute."""
+    options = {"family": "Pillow WMF Fallback", **PLAIN, "digit_language": 0x0401}
+    text = "A\uff11.\uff12B"
+    substituted = drawn(linked, text, (2, 2, 0, 0), digit_substitution=DigitSubstitution.NATIONAL, **options)
+    alone = drawn(linked, text, (2, 2, 0, 0), digit_substitution=DigitSubstitution.NATIONAL, flags=0x400, **options)
+    assert spans(substituted) != spans(alone)
+    assert spans(substituted) == spans(
+        drawn(linked, text, (2, 2, 0, 0), digit_substitution=DigitSubstitution.NONE, **options)
+    )
 
 
 def test_fonts_of_east_asia(face):
@@ -399,7 +453,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 11
+    assert len(files) == 21
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -449,6 +503,48 @@ def face_order(face):
 )
 def test_lines_of_thai_break_only_where_no_dictionary_could(text, end, expected):
     assert by_dictionary(text, end) == expected
+
+
+def test_devanagari_font_is_reproducible(load_script):
+    for name, data in load_script("indic_font.py")["FILES"].items():
+        assert data() == (FONTS / name).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        # The vowel sign i goes before its consonants, also before half forms and after a reph.
+        ("\u0915\u093f", ["iMatra", "ka"]),
+        ("\u0915\u094d\u0924\u093f", ["iMatra", "ka.half", "ta"]),
+        ("\u0930\u094d\u0915\u093f", ["iMatra", "ka", "reph"]),
+        # A reph goes after the base, and ra after a virama takes its form below.
+        ("\u0930\u094d\u0915\u0902", ["ka", "reph", "anusvara"]),
+        ("\u0915\u094d\u0930", ["ka", "ra.below"]),
+        ("\u0930\u094d\u0930", ["ra", "reph"]),
+        # A conjunct, a half form that a joiner keeps, and a virama that a non-joiner keeps.
+        ("\u0915\u094d\u0937", ["k_ssa"]),
+        ("\u0915\u094d\u200d\u0937", ["ka.half", "space", "ssa"]),
+        ("\u0915\u094d\u200c\u0937", ["ka", "virama", "space", "ssa"]),
+        ("\u0924\u094d\u0924", ["t_ta"]),
+        # A sign without a consonant stands on a dotted circle, and the vowel sign i goes before that, too.
+        ("\u094d\u0915", ["dottedcircle", "virama", "ka"]),
+        ("\u093f", ["iMatra", "dottedcircle"]),
+    ],
+)
+def test_devanagari(text, names):
+    face = FontFace.from_path(FONTS / "devanagari.ttf")
+    order = face_order(face)
+    run = Shaping().shape(face, text, DEVANAGARI, characters_of(face))
+    assert [order[index] for index in run.glyphs] == names
+
+
+def test_devanagari_without_its_layout_keeps_its_glyphs():
+    """No vowel sign moves before its consonant, and a sign without one gets no dotted circle."""
+    face = FontFace.from_path(FONTS / "plain-scripts.ttf")
+    cmap = characters_of(face)
+    run = Shaping().shape(face, "\u0915\u093f \u093f", DEVANAGARI, cmap)
+    assert run.glyphs == cmap("\u0915\u093f \u093f")
+    assert run.clusters == [0, 0, 2, 2]  # A mark belongs to what is before it.
 
 
 @pytest.mark.parametrize(
@@ -682,6 +778,20 @@ def test_arabic_from_left_to_right():
     assert [names[index] for index in run.glyphs] == ["beh", "lamalef"] and run.clusters == [0, 1, 1]
 
 
+def test_arabic_from_left_to_right_after_marks_and_with_positions():
+    """A mark before these letters stands on a dotted circle of its own; without marks they are positioned turned."""
+    face = FontFace.from_path(FONTS / "turned-arabic.ttf")
+    with TTFont(FONTS / "turned-arabic.ttf") as font:
+        names = font.getGlyphOrder()
+    run = Shaping().shape(face, "\u064e\u0750\u0751", ARABIC, characters_of(face))
+    assert [names[index] for index in run.glyphs] == ["fatha", "circle", "beh.fina", "noon.init"]
+    assert run.clusters == [0, 2, 3]
+    run = Shaping().shape(face, "\u0750\u0751\u0750\u0751", ARABIC, characters_of(face))
+    assert [names[index] for index in run.glyphs] == ["beh.fina", "noon.medi", "beh.medi", "noon.init"]
+    # The kerning between beh and noon goes to beh in the turned text.
+    assert run.positioned(0, 4, [100] * 4, 1000)[0] == [100, 100, -50, 100]
+
+
 def test_arabic_forms():
     """The letters join as in GDI's text."""
     face = FontFace.from_path(FONTS / "arabic.ttf")
@@ -795,6 +905,21 @@ def test_universal_engine():
     assert [names[glyph] for glyph in run.glyphs] == ["mona.init", "mone.medi", "mona.fina"]
 
 
+def test_characters_beyond_the_basic_plane():
+    """Each is two code units of one cluster with one glyph, as a ligature or a mark would be, and glyph 0 where
+    the font lacks it. A surrogate without its other half is a character of its own."""
+    face = FontFace.from_path(FONTS / "astral.ttf")
+    with TTFont(FONTS / "astral.ttf") as font:
+        names = font.getGlyphOrder()
+    shaped = lambda text: Shaping().shape(face, code_units(text), SURROGATE, characters_of(face))  # noqa: E731
+    run = shaped("\U00010330\U00010331\U00020000\U0001d167")
+    assert [names[glyph] for glyph in run.glyphs] == ["ahsa_bairkan", "ideograph", "tremolo"]
+    assert run.clusters == [0, 0, 0, 0, 1, 1, 1, 1]
+    run = shaped("\U0001f601\udc00\ud800")
+    assert [names[glyph] for glyph in run.glyphs] == [".notdef"] * 3
+    assert run.clusters == [0, 0, 1, 2]
+
+
 def test_khmer_and_myanmar():
     """Vowel signs and medials move before the letter, kinzi after it, and a second Khmer vowel sign stands on a
     dotted circle."""
@@ -808,3 +933,44 @@ def test_khmer_and_myanmar():
     assert shaped("កិុ", 30) == ["kka", "ki", "circle", "ku"]
     assert shaped("ကြ", 23) == ["medra_mka"]
     assert shaped("င်္ကိ", 23) == ["mka", "kinzi", "mi"]
+
+
+def test_bengali_tamil_and_malayalam():
+    """Vowel signs before the consonant and of two parts, forms after the base and the reph before them, and
+    Malayalam's virama after a ra."""
+    face = FontFace.from_path(FONTS / "indic.ttf")
+    with TTFont(FONTS / "indic.ttf") as font:
+        names = font.getGlyphOrder()
+    cmap = lambda text: [face.cmap.get(ord(character), 0) for character in text]  # noqa: E731
+    shaped = lambda text, script: [names[glyph] for glyph in Shaping().shape(face, text, script, cmap).glyphs]  # noqa: E731
+    assert shaped("কো", 11) == ["be", "bka", "baa"]
+    assert shaped("র্ক্যি", 11) == ["bi", "bka", "breph", "bya.post"]
+    assert shaped("க்ஷெ", 15) == ["te", "tk_ssa"]
+    assert shaped("ക്രെ", 18) == ["me", "mka", "mra", "mvirama"]
+    assert shaped("ന്‍", 18)[0] == "mna.chillu"
+
+
+def test_gurmukhi_gujarati_oriya_telugu_and_kannada():
+    """A reph only where the font has one for ra and virama, and Kannada's forms below the base after the vowel
+    signs, before the reph."""
+    face = FontFace.from_path(FONTS / "indic-more.ttf")
+    with TTFont(FONTS / "indic-more.ttf") as font:
+        names = font.getGlyphOrder()
+    cmap = lambda text: [face.cmap.get(ord(character), 0) for character in text]  # noqa: E731
+    shaped = lambda text, script: [names[glyph] for glyph in Shaping().shape(face, text, script, cmap).glyphs]  # noqa: E731
+    assert shaped("ਕਿ", 12) == ["gi", "gka"]
+    assert shaped("କୌ", 14) == ["oe", "oka", "oau.length"]
+    assert shaped("ర్క", 16) == ["tra", "tka.below"]
+    assert shaped("ರ್ಕ್ಕೊ", 17) == ["nka", "ne", "nuu", "nka.below", "nreph"]
+
+
+def test_thaana():
+    """A vowel sign without a letter stands on a dotted circle, and the engine for Hebrew hides glyph 0 where the
+    font has none for the formatting characters."""
+    face = FontFace.from_path(FONTS / "thaana.ttf")
+    with TTFont(FONTS / "thaana.ttf") as font:
+        names = font.getGlyphOrder()
+    cmap = lambda text: [face.cmap.get(ord(character), 0) for character in text]  # noqa: E731
+    run = Shaping().shape(face, "ަރހް 1", 9, cmap)
+    assert [names[glyph] for glyph in run.glyphs] == ["circle", "abafili", "raa", "haa_sukun", "space", "space"]
+    assert 5 in run.narrow
