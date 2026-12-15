@@ -212,7 +212,7 @@ def complete_png(data: bytes, header: bytes) -> bytes:
     starts, at = [], 0
     for columns, count in passes:
         step = row_size(columns)
-        starts += range(at, at + step * count, step)
+        starts += range(at, at + step * count, step) if step else ()
         at += step * count
     unknown = [row for row in starts if row < len(rows) and rows[row] >= PNG_FILTERS]
     if complete and not damaged and not unknown:
