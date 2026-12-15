@@ -212,18 +212,37 @@ class Text:
             )
         return lru_cache(None)(measure)
 
-    def hung(self, index: int, cell: tuple[int, int, int], matrix: Matrix | None = None) -> PointF:
+    def hung(
+        self, index: int, cell: tuple[int, int, int], matrix: Matrix | None = None, *, from_ink: bool = False
+    ) -> PointF:
         """How far the origin of an upright glyph is from its place on the baseline, through a matrix for font units.
 
-        Without a matrix it is that of the realized font.
+        Without a matrix it is that of the realized font. ``from_ink`` slants the glyph about the left of its ink, as
+        PostScript outlines fitted to the grid are.
         """
         (width, _, top), metrics = cell, self.face.design_metrics
         x = sub(f32((metrics.ascent - width + metrics.descent) * 0.5), float(metrics.descent))
         if self.italic:
             # A simulated italic slants the glyph down the column, about the middle of its own advance in the design,
-            # without simulated bold, whatever the hint.
-            top -= OBLIQUE / 0x10000 * self.face.design_advances.get(index, 0) / 2
-        return _vector(self.baseline if matrix is None else matrix, x, float(top))
+            # without simulated bold, or else about the left of its ink.
+            if from_ink:
+                pivot = self.face.ink_spans.get(index, (0, 0))[0]
+            else:
+                pivot = self.face.design_advances.get(index, 0) / 2
+            top -= OBLIQUE / 0x10000 * pivot
+        across, down = _vector(self.baseline if matrix is None else matrix, x, float(top))
+        if from_ink and self.bold:
+            # In simulated bold as well, the glyph stands a 64th of a pixel further back across the column.
+            m11, m12 = self.baseline.m11, self.baseline.m12
+            length = 64 * sqrt(m11 * m11 + m12 * m12)
+            across, down = sub(across, m11 / length), sub(down, m12 / length)
+        return across, down
+
+    def slants_from_ink(self, realization: Realization) -> bool:
+        """Whether upright glyphs slant about the left of their ink: in a simulated italic of PostScript outlines
+        fitted to the grid, which are drawn without their hints."""
+        source = realization.source
+        return self.italic and not self.face.truetype and source is not None and source.fitted
 
     def drawn(self) -> bool:
         """Whether GDI+ draws text of this size through these transforms at all."""
@@ -291,8 +310,8 @@ class _DriverText(Text):
         places = self.places(realization)
         if not self.upright:
             return places
-        cells = self.cells(compatible=realization.compatible)
-        hung = {index: self.hung(index, cells(index)) for index in set(self.glyphs) - {NO_GLYPH}}
+        cells, from_ink = self.cells(compatible=realization.compatible), self.slants_from_ink(realization)
+        hung = {index: self.hung(index, cells(index), from_ink=from_ink) for index in set(self.glyphs) - {NO_GLYPH}}
         return [
             (add(x, across), add(y, down))
             for (x, y), (across, down) in zip(

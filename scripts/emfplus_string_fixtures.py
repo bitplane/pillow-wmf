@@ -781,6 +781,71 @@ def upright_slants(sheet):
         sheet.string(text, rect, size, family=UPRIGHT, style=style, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
 
 
+def upright_cff(sheet):
+    """Upright text in the font with PostScript outlines: across the top in italic fitted to the grid at three sizes
+    and unfitted, then in the TrueType font; across the bottom in bold italic and bold fitted, the font unstyled, and
+    ``DrawDriverString`` in italic last.
+
+    A simulated italic fitted to the grid slants these glyphs about the left of their ink, and they lose their hints.
+    The cells leave out what Windows' rasterizer for PostScript outlines draws by its own rules: glyphs thinner than a
+    pixel at 8 pixels per em, edges on the middle of a pixel, and simulated bold without italic below 12 pixels per
+    em, unfitted, and on Latin letters turned sideways.
+    """
+    text = "\u4e00\u3042\u30fc\uac00"
+    flags = VERTICAL | Flag.NO_FONT_FALLBACK
+    cells = (
+        (UPRIGHT_CFF, ITALIC, FITTED, 9.6, (15, 2, 12), text),
+        (UPRIGHT_CFF, ITALIC, FITTED, 12.4, (30, 2, 14), text),
+        (UPRIGHT_CFF, ITALIC, FITTED, 14.6, (47, 2, 17), text[:3]),
+        (UPRIGHT_CFF, ITALIC, UNFITTED, 12.4, (82, 2, 14), text),
+        (UPRIGHT, ITALIC, FITTED, 12.4, (99, 2, 14), text),
+        (UPRIGHT_CFF, BOLD | ITALIC, FITTED, 9.6, (17, 66, 12), text),
+        (UPRIGHT_CFF, 0, FITTED, 12.4, (47, 66, 14), text),
+        (UPRIGHT_CFF, BOLD, FITTED, 12.4, (64, 66, 14), text),
+        (UPRIGHT_CFF, BOLD | ITALIC, FITTED, 12.4, (81, 66, 14), text),
+    )
+    for family, style, hint, size, (x, y, width), string in cells:
+        sheet.hint(hint)
+        sheet.string(string, (x, y, width, 60), size, family=family, style=style, flags=flags)
+    sheet.hint(FITTED)
+    glyphs = CHARACTERS | DriverStringOption.VERTICAL | ADVANCE
+    sheet.text("\u4e00\u3042\u30fc", (100, 70), 9.6, options=glyphs, family=UPRIGHT_CFF, style=ITALIC)
+
+
+def upright_cff_origins(sheet):
+    """Single upright glyphs fitted to the grid, at sizes that put their origins across the column at 0.49, 0.5,
+    0.505, 0.512, 0.52, 0.53, 0.55 and 0.6 of a pixel: in the font with PostScript outlines a Hangul syllable, an
+    ideograph and kana in bold italic, the syllable in italic and in bold, then the ideograph and kana in the TrueType
+    font in bold italic. In bold italic the glyphs of PostScript outlines stand a 64th of a pixel further back.
+
+    The cells leave out the syllable at 13 pixels per em, whose corner Windows' rasterizer for PostScript outlines
+    keeps by its own rules, and the syllable in the TrueType font in bold italic, which Windows rounds further back.
+    """
+    rows = (
+        (UPRIGHT_CFF, BOLD | ITALIC, "\uac00", (None, 12.496, 12.456, 12.396, 12.33, 12.246, 12.08, 11.67)),
+        (UPRIGHT_CFF, BOLD | ITALIC, "\u4e00", (11.954, 11.906, 11.882, 11.85, 11.81, 11.764, 11.668, 11.43)),
+        (UPRIGHT_CFF, BOLD | ITALIC, "\u3042", (9.44, 9.378, 9.346, 9.302, 9.252, 9.19, 9.064, 8.752)),
+        (UPRIGHT_CFF, ITALIC, "\uac00", (13.724, 13.632, 13.588, 13.524, None, None, None, None)),
+        (UPRIGHT_CFF, BOLD, "\uac00", (12.58, 12.496, 12.456, 12.396, 12.33, 12.246, 12.08, 11.67)),
+        None,
+        (UPRIGHT, BOLD | ITALIC, "\u4e00", (10.04, 10, 9.982, 9.954, 9.922, 9.882, 9.802, 9.602)),
+        (UPRIGHT, BOLD | ITALIC, "\u3042", (13.314, 13.26, 13.234, 13.198, 13.154, 13.102, 12.996, 12.73)),
+    )
+    sheet.hint(FITTED)
+    flags = VERTICAL | Flag.NO_FONT_FALLBACK | Flag.NO_CLIP
+    for row, cells in enumerate(rows):
+        if cells is None:
+            continue
+        family, style, text, sizes = cells
+        # Each row defines its fonts again in the same objects, below the formats.
+        sheet.fonts.clear()
+        for column, size in enumerate(sizes):
+            if size is None:
+                continue
+            rect = (1 + 16 * column, 1 + 16 * row, 15, 16)
+            sheet.string(text, rect, size, family=family, style=style, flags=flags, corners=False)
+
+
 def upright_vert_marks(sheet):
     """Dakuten without an anchor after the long vowel mark, whose forms show whether it stands upright or is turned and
     whether ``vert`` replaced it: after it alone, between kana, and the same without the dakuten. The first three
@@ -1901,6 +1966,8 @@ SHEETS = {
     "upright-joins": upright_joins,
     "upright-bold-italic": upright_bold_italic,
     "upright-slants": upright_slants,
+    "upright-cff": upright_cff,
+    "upright-cff-origins": upright_cff_origins,
     "upright-marks": upright_marks,
     "upright-vert-marks": upright_vert_marks,
     "upright-vert-tables": upright_vert_tables,
