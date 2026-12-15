@@ -39,6 +39,7 @@ on:
           - text-decorations
           - raster-fonts
           - raster-default
+          - default-fallback
           - vector-fonts
           - text-quality
           - wingdings
