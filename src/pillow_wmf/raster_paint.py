@@ -6,7 +6,7 @@ from itertools import pairwise
 from operator import and_, itemgetter, or_
 from struct import iter_unpack
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageMath
 
 from .bitmap import DIBLayout, RGBBitmap
 from .blit import BlitAxis, SampleReducer, clipped_samples
@@ -46,6 +46,24 @@ from .widen import CAP_FLAT, CAP_ROUND, JOIN_MITER, JOIN_ROUND, PenShape, perpen
 from .widen import outline as widen_outline
 from .widener import dashes, widen, widen_dashes
 from .widener import segments as widener_segments
+
+BULK_GLYPH_PIXELS = 64  # From this many pixels, a glyph bitmap is painted with whole-image operations.
+
+
+def _covered(coverage: Image.Image, under: Image.Image, foreground: int) -> Image.Image:
+    """``text``'s blend of one channel, ``(f * a + b * (255 - a) + 127) // 255``, for every pixel at once."""
+    return ImageMath.lambda_eval(
+        lambda m: m["convert"]((m["a"] * foreground + m["b"] * (255 - m["a"]) + 127) / 255, "L"), a=coverage, b=under
+    )
+
+
+BATCHED_PIXELS = 1 << 22  # The most pixels of one band that ``spans`` changes at once.
+
+
+@lru_cache(maxsize=64)
+def _rop2_table(operation: int, color: tuple[int, int, int]) -> tuple[int, ...]:
+    """What ``rop2`` with a constant colour does to each value of each channel, as an RGB point table."""
+    return tuple(rop2(operation, color, (value, value, value))[channel] for channel in range(3) for value in range(256))
 
 
 def _nudged_index(numerator, det, step):
@@ -431,7 +449,18 @@ class RasterPainter:
                 continue
             width, height = glyph.size
             columns = range(max(0, left), min(self._width, left + width))
-            for y in range(max(0, top), min(self._height, top + height)):
+            rows = range(max(0, top), min(self._height, top + height))
+            if len(columns) * len(rows) >= BULK_GLYPH_PIXELS:
+                charged = rows.start
+                try:
+                    for _ in rows:
+                        charge_painting(len(columns))
+                        charged += 1
+                finally:
+                    clipped = rectangle if options & ETO_CLIPPED else None
+                    self._glyph_bitmap(glyph, left, top, columns, range(rows.start, charged), clipped)
+                continue
+            for y in rows:
                 charge_painting(len(columns))
                 for x in columns:
                     if options & ETO_CLIPPED and not (
@@ -454,6 +483,41 @@ class RasterPainter:
                         )
                         if self.state.clip.contains(x, y):
                             self._pixels[x, y] = color
+
+    def _glyph_bitmap(self, glyph, left, top, columns, rows, rectangle):
+        """Paint the part of a glyph bitmap in ``columns`` and ``rows`` as ``text`` does each pixel, all at once.
+
+        ``rectangle``, if any, clips it too.
+        """
+        x0, x1, y0, y1 = columns.start, columns.stop, rows.start, rows.stop
+        if rectangle is not None:
+            x0, x1 = max(x0, rectangle[0]), min(x1, rectangle[2])
+            y0, y1 = max(y0, rectangle[1]), min(y1, rectangle[3])
+        if x0 >= x1 or y0 >= y1:
+            return
+        width, height = x1 - x0, y1 - y0
+        box = (x0, y0, x1, y1)
+        coverage = Image.frombytes("L" if glyph.channels == 1 else "RGB", glyph.size, glyph.pixels)
+        coverage = coverage.crop((x0 - left, y0 - top, x1 - left, y1 - top))
+        visible = bytearray(width * height)
+        for y in range(y0, y1):
+            at = (y - y0) * width - x0
+            for start, end in self.state.clip.spans(y, x0, x1):
+                visible[at + start : at + end] = b"\xff" * (end - start)
+        visible = Image.frombytes("L", (width, height), bytes(visible))
+        foreground = self.state.palette.colorref(self.state.text_color)
+        image = self.surface.image
+        if glyph.channels == 1:
+            plane = ImageChops.darker(coverage, visible)
+            if not any(plane.histogram()[1:255]):
+                image.paste(foreground, box, plane)
+                return
+            planes = (plane,) * 3
+        else:
+            planes = tuple(ImageChops.darker(plane, visible) for plane in coverage.split())
+        under = image.crop(box).split()
+        bands = [_covered(plane, band, f) for plane, band, f in zip(planes, under, foreground, strict=True)]
+        image.paste(Image.merge("RGB", bands), box)
 
     def decorations(self, layout, rectangle, options):
         for contour in layout.decorations:
@@ -488,6 +552,51 @@ class RasterPainter:
         color = self.state.palette.colorref(color)
         for left, right in self.state.clip.spans(y, start, end):
             self.surface.fill_span(y, left, right, color)
+
+    def spans(self, runs, color: tuple[int, int, int]) -> None:
+        """Paint row runs in one colour with the current ROP2, as ``span`` would each.
+
+        The runs must not overlap. A raster operation other than copying
+        changes each pixel through a table of what it does to each value of
+        a channel, which Pillow applies to the runs of many rows at once.
+        """
+        operation = self.state.rop2
+        if operation == R2_COPYPEN:
+            for y, start, end in runs:
+                self.span(y, start, end, color)
+            return
+        pieces = []
+        try:
+            for y, start, end in runs:
+                if not 0 <= y < self._height:
+                    continue
+                start, end = max(0, start), min(self._width, end)
+                charge_painting(1 + max(0, end - start) // SOLID_RUN)
+                charge_painting(max(0, end - start))
+                if start < end:
+                    pieces.extend((y, left, right) for left, right in self.state.clip.spans(y, start, end))
+        finally:
+            # What was charged is painted, even if the limit stops the rest.
+            if pieces:
+                self._rop2_pieces(pieces, operation, self.state.palette.colorref(color))
+
+    def _rop2_pieces(self, pieces, operation, color) -> None:
+        table = _rop2_table(operation, tuple(channel & 255 for channel in color))
+        image = self.surface.image
+        rows = max(1, BATCHED_PIXELS // self._width)
+        bands: dict[int, list[tuple[int, int, int]]] = {}
+        for piece in pieces:
+            bands.setdefault(piece[0] // rows, []).append(piece)
+        for band in bands.values():
+            top, bottom = min(piece[0] for piece in band), max(piece[0] for piece in band) + 1
+            left, right = min(piece[1] for piece in band), max(piece[2] for piece in band)
+            width = right - left
+            mask = bytearray(width * (bottom - top))
+            for y, start, end in band:
+                at = (y - top) * width - left
+                mask[at + start : at + end] = b"\xff" * (end - start)
+            box = (left, top, right, bottom)
+            image.paste(image.crop(box).point(table), box, Image.frombytes("L", (width, bottom - top), bytes(mask)))
 
     def hairline_rectangle(self, left, top, right, bottom):
         """Copy a solid one-pixel frame and optional fill inside half-open device bounds."""
@@ -941,16 +1050,9 @@ class RasterPainter:
             reserved: dict[int, list[int]] = {}
             for x, y in stroke_pixels:
                 reserved.setdefault(y, []).append(x)
-        for y, start, end in fill_spans:
-            if solid:
-                # A constant colour paints the runs between reserved stroke pixels.
-                run = start
-                for x in range(start, end) if stroke_pixels else ():
-                    if (x, y) in stroke_pixels:
-                        self.span(y, run, x, solid)
-                        run = x + 1
-                self.span(y, run, end, solid)
-                continue
+        if solid and fill_spans:
+            self.spans(self._unreserved(fill_spans, stroke_pixels), solid)
+        for y, start, end in fill_spans if not solid else ():
             charge_painting(end - start)
             self._brush_row(y, start, end, sample, period, reserved.get(y, ()))
         if pen.cosmetic:
@@ -959,6 +1061,17 @@ class RasterPainter:
             return
         for x, y in outline:
             self.pen_pixel(x, y)
+
+    @staticmethod
+    def _unreserved(fill_spans, stroke_pixels):
+        """The runs of ``fill_spans`` between reserved stroke pixels."""
+        for y, start, end in fill_spans:
+            run = start
+            for x in range(start, end) if stroke_pixels else ():
+                if (x, y) in stroke_pixels:
+                    yield y, run, x
+                    run = x + 1
+            yield y, run, end
 
     def _brush_row(self, y: int, start: int, end: int, sample, period: int, reserved=()) -> None:
         """Paint ``[start, end)`` of a row with a brush that is not solid, as ``pixel`` would each pixel.

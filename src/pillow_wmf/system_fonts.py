@@ -101,6 +101,10 @@ class Coverage:
     def __len__(self):
         return sum(self._bounds[1::2]) - sum(self._bounds[::2])
 
+    def __bool__(self):
+        # Ranges are never empty, so there are characters exactly when there are bounds.
+        return bool(self._bounds)
+
     def __eq__(self, other):
         return isinstance(other, Coverage) and self._bounds == other._bounds
 
