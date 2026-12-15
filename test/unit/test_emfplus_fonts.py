@@ -30,6 +30,7 @@ STRINGS = [
         "marks",
         "plain-marks",
         "upright",
+        "upright-positions",
         "dbcs",
         "fallback",
         "state",
@@ -44,7 +45,7 @@ STRINGS = [
         "plain-thai",
         "devanagari",
     )
-]
+] + [ROOT / "test/fonts/upright-cff.otf"]
 FAMILY = "Pillow WMF Test"
 
 

@@ -47,6 +47,7 @@ FONTS = [
             "marks",
             "plain-marks",
             "upright",
+            "upright-positions",
             "dbcs",
             "fallback",
             "state",
@@ -62,6 +63,7 @@ FONTS = [
             "devanagari",
         )
     ),
+    ROOT / "test/fonts/upright-cff.otf",
     ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf",
 ]
 SIZE = 128, 128
