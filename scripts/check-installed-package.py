@@ -14,13 +14,14 @@ from pillow_wmf.wmf.objects import Font
 def main():
     package = distribution("pillow_wmf")
     assert package.metadata["License-Expression"] == (
-        "LicenseRef-WTFPL-With-Warranty AND LGPL-2.1-or-later AND OFL-1.1"
+        "LicenseRef-WTFPL-With-Warranty AND LGPL-2.1-or-later AND OFL-1.1 AND CC0-1.0 AND Zlib"
     )
     notices = package.metadata.get_all("License-File")
     assert notices and "LICENSE.md" in notices
     assert "src/pillow_wmf/fonts/OFL.txt" in notices
     assert "src/pillow_wmf/fonts/liberation/LICENSE" in notices
     assert "src/pillow_wmf/fonts/symbol/COPYING.LIB" in notices
+    assert "src/pillow_wmf/profiles/README.md" in notices
     for notice in notices:
         path = next(p for p in package.files if str(p).endswith(f".dist-info/licenses/{notice}"))
         assert package.locate_file(path).read_bytes()
