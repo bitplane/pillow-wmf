@@ -24,6 +24,9 @@ glyphs are drawn. Its dashes, joiners and no-break spaces carry marks, as do its
 Latin letters and two Arabic letters from U+0750 on, which read from left to
 right. It has Hebrew letters and a backslash for paths read from right to left.
 
+Two fonts have its Hebrew letters with soft hyphens of other widths, one at an em of
+2048 units. Two copies of the first add a hyphen-minus, or have a narrower glyph 0.
+
 A font for Hangul has syllables and modern and old jamo, with other forms for
 the features of jamo, and a language system for Korean whose ``ccmp`` differs from
 the default one's.
@@ -61,6 +64,8 @@ UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
 ASTRAL = "Pillow WMF Astral"
+HYPHENS, HYPHENS_LARGE = "Pillow WMF Hyphens", "Pillow WMF Hyphens Large"
+HYPHENS_DASH, HYPHENS_NOTDEF = "Pillow WMF Hyphens Dash", "Pillow WMF Hyphens Notdef"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
@@ -429,6 +434,7 @@ def font_bytes(
     more_unicode=0,
     underline=(-80, 50),
     strikeout=(0, 0),
+    units=1000,
 ):
     """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages,
     ``more_unicode`` those of the second word of blocks.
@@ -444,7 +450,7 @@ def font_bytes(
     from fontTools.ttLib import newTable
     from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
 
-    builder = FontBuilder(1000, isTTF=not cff)
+    builder = FontBuilder(units, isTTF=not cff)
     shapes = glyphs
     builder.setupGlyphOrder(list(shapes))
     builder.setupCharacterMap({code: name for name, (code, _, _) in shapes.items() if code is not None})
@@ -463,7 +469,7 @@ def font_bytes(
     else:
         builder.setupGlyf(glyphs)
     builder.setupHorizontalMetrics(metrics)
-    builder.setupHorizontalHeader(ascent=850, descent=-150, lineGap=0)
+    builder.setupHorizontalHeader(ascent=850 * units // 1000, descent=-150 * units // 1000, lineGap=0)
     builder.setupNameTable(
         {
             "familyName": family,
@@ -771,6 +777,53 @@ def plain_thaana_font_bytes():
     return font_bytes(PLAIN_THAANA, glyphs, "", **THAANA_BITS)
 
 
+def hyphens_glyphs(units, hyphen):
+    """Hebrew letters as those of the controls font, and a soft hyphen of another advance, at an em of ``units``."""
+    scaled = lambda values: tuple(value * units // 1000 for value in values)  # noqa: E731
+    glyphs = {
+        ".notdef": (None, 500, (50, 0, 400, 500)),
+        "space": (0x20, 300, None),
+        "alef": (0x5D0, 600, (-80, 0, 520, 600)),
+        "bet": (0x5D1, 560, (40, 0, 640, 140)),
+        "gimel": (0x5D2, 440, (60, 0, 360, 450)),
+    }
+    result = {
+        name: (code, advance * units // 1000, box and scaled(box)) for name, (code, advance, box) in glyphs.items()
+    }
+    result["softhyphen"] = (0xAD, hyphen, (40 * units // 1000, 450 * units // 1000, hyphen - 40, 530 * units // 1000))
+    return result
+
+
+# A Hebrew script in GSUB, as the controls font has, with a ligature that the sheets never form.
+HYPHENS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem hebr dflt;
+feature ccmp { sub gimel gimel gimel by gimel; } ccmp;
+"""
+
+
+def hyphens_font_bytes():
+    return font_bytes(HYPHENS, hyphens_glyphs(1000, 200), HYPHENS_FEATURES, unicode=0b11 | 1 << 11, pages=0b100001)
+
+
+def hyphens_dash_font_bytes():
+    """The first of them with a hyphen-minus 0.3 em wide."""
+    glyphs = hyphens_glyphs(1000, 200) | {"hyphen": (0x2D, 300, (40, 250, 260, 330))}
+    return font_bytes(HYPHENS_DASH, glyphs, HYPHENS_FEATURES, unicode=0b11 | 1 << 11, pages=0b100001)
+
+
+def hyphens_notdef_font_bytes():
+    """The first of them with a glyph 0 that is 0.3 em wide instead of half an em."""
+    glyphs = hyphens_glyphs(1000, 200) | {".notdef": (None, 300, (50, 0, 250, 500))}
+    return font_bytes(HYPHENS_NOTDEF, glyphs, HYPHENS_FEATURES, unicode=0b11 | 1 << 11, pages=0b100001)
+
+
+def hyphens_large_font_bytes():
+    options = {"unicode": 0b11 | 1 << 11, "pages": 0b100001, "units": 2048}
+    options |= {"typographic": (1741, -307), "windows": (1741, 307), "underline": (-164, 102)}
+    return font_bytes(HYPHENS_LARGE, hyphens_glyphs(2048, 1200), HYPHENS_FEATURES, **options)
+
+
 ASTRAL_GLYPHS = {
     ".notdef": (None, 500, (50, 0, 400, 500)),
     "space": (0x20, 300, None),
@@ -979,6 +1032,10 @@ FILES = {
     "plain-thaana.ttf": plain_thaana_font_bytes,
     "astral.ttf": astral_font_bytes,
     "turned-arabic.ttf": turned_arabic_font_bytes,
+    "hyphens.ttf": hyphens_font_bytes,
+    "hyphens-large.ttf": hyphens_large_font_bytes,
+    "hyphens-dash.ttf": hyphens_dash_font_bytes,
+    "hyphens-notdef.ttf": hyphens_notdef_font_bytes,
 }
 
 
