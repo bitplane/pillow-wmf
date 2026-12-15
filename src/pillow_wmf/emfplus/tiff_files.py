@@ -11,15 +11,29 @@ otherwise; Pillow then decodes the samples.
   picture in other colour spaces, such as YCbCr.
 - JPEG of the old kind is the file where JPEGInterchangeFormat points, with or
   without its length; there is no picture without it, unless tables in tags
-  describe one, which is drawn although Windows draws something else.
-- A strip of one of the simple compressions that ends early keeps the bytes
-  that it has and is zeros after them; one without compression is zeros, and
-  PackBits stops at a run that lacks bytes the image needs. One of deflate or
-  LZW whose data is damaged keeps the bytes before the damage. LZW is damaged
-  where its first code is no clear code, or a code is not yet in the table.
+  describe one, which is drawn although Windows draws something else. Of
+  YCbCr the first sample takes the first table and the others the second;
+  other samples all take the first. Without these tables there is no picture.
+- The first value of bits per sample counts for all samples, and without
+  values that can be read there is one bit; RGB of single bits has levels 0
+  and 255. RGB without
+  samples per pixel has three and CMYK four. Planes of one sample are none.
+  In fill order 2 the bits of each stored byte are turned, except in CCITT and
+  JPEG; another fill order counts as 1.
+- Windows reads as many strips or tiles as the image has, and ignores further
+  ones; with fewer places or sizes, or compressed strips without sizes, there
+  is no picture.
+- Each strip or tile is decoded on its own into zeros, and keeps the bytes
+  decoded before its data ends or is damaged; without compression it is all
+  zeros, and PackBits stops at a run that lacks bytes. LZW is damaged where
+  its first code is no clear code, or a code is not yet in the table. Only a
+  strip that decodes whole has its predictor undone and, in a big-endian file,
+  its samples of 16 bits turned; the others are read as little-endian. JPEG
+  whose header the decoder refuses draws nothing.
 - Of RGB with further samples, the fourth is alpha, also where it is not
-  declared, and a first extra sample of 1 declares it premultiplied. Grey takes a second sample as alpha only if it
-  is declared alpha, and alpha beside indexes is ignored, as alpha of 16 bits.
+  declared, and a first extra sample of 1 declares it premultiplied. Grey takes a second sample as alpha if it
+  is declared alpha, premultiplied or not, or in planes if it is not declared; alpha beside indexes is ignored, as
+  alpha of 16 bits.
 - RGB of 16 bits goes through linear light, in steps of 1/8192, as GDI+'s
   pixels of 48 bits do, and greys of 16 bits as those of PNG, signed or not.
   Samples of 4 bits repeat their bits, and have no predictor.
@@ -27,18 +41,18 @@ otherwise; Pillow then decodes the samples.
   are declared integers, and 1 less the number where zero is white. There is
   no picture of several samples of 32 bits, of JPEG of other than 8 bits, of
   CMYK with extra samples, or of CIELab of other than 8 bits, whose extra
-  samples are ignored.
+  samples are ignored; nor of ten samples or more, indexes without colours, or
+  a predictor other than horizontal differences of 8 or 16 bits or that of
+  floating point numbers.
 """
 
 import struct
 import sys
-import zlib
 from array import array
 from dataclasses import dataclass
 
 from PIL import Image
 
-from ..gdi import UnsupportedOperation
 from .decoders import LIGHT, LIGHT_STEPS, inflated
 from .pixels import UnreadableImage
 
@@ -47,7 +61,8 @@ FORMS = {1: "B", 2: "B", 3: "H", 4: "I", 6: "b", 8: "h", 9: "i"}
 SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8}
 WIDTH, HEIGHT, BITS, COMPRESSION, PHOTOMETRIC = 256, 257, 258, 259, 262
 STRIP_OFFSETS, ORIENTATION, SAMPLES, ROWS_PER_STRIP, STRIP_COUNTS = 273, 274, 277, 278, 279
-TILE_WIDTH, TILE_OFFSETS, TILE_COUNTS, SAMPLE_FORMAT = 322, 324, 325, 339
+TILE_WIDTH, TILE_LENGTH, TILE_OFFSETS, TILE_COUNTS, SAMPLE_FORMAT = 322, 323, 324, 325, 339
+FILL_ORDER = 266
 FLOATING, SIGNED, FLOAT = 3, 2, 3  # The predictor of floating point numbers; sample formats.
 PLANAR, PREDICTOR, EXTRA_SAMPLES, JPEG_FORMAT, JPEG_LENGTH = 284, 317, 338, 513, 514
 JPEG_RESTART, JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES, SUBSAMPLING = 515, 519, 520, 521, 530
@@ -59,6 +74,8 @@ RAW, LZW, DEFLATE, OLD_DEFLATE, PACKBITS, OLD_JPEG, JPEG = 1, 5, 8, 32946, 32773
 LZW_CLEAR, LZW_END, LZW_FIRST, LZW_LONGEST = 256, 257, 258, 12
 # The compressions of Windows' decoder: none, CCITT, LZW, JPEG, deflate and PackBits.
 KNOWN = {1, 2, 3, 4, 5, 6, 7, 8, 32773, 32946}
+CCITT = (2, 3, 4)
+DEFAULT_SAMPLES = {RGB: 3, SEPARATED: 4}
 LINEAR_STEPS = 8192
 
 
@@ -122,7 +139,8 @@ def rewritten(data: bytes, found: Directory, changes: dict, strip: bytes | None 
             continue
         kind = (
             LONG
-            if tag in (STRIP_OFFSETS, STRIP_COUNTS, TILE_OFFSETS, TILE_COUNTS, WIDTH, HEIGHT, ROWS_PER_STRIP)
+            if tag
+            in (STRIP_OFFSETS, STRIP_COUNTS, TILE_OFFSETS, TILE_COUNTS, WIDTH, HEIGHT, ROWS_PER_STRIP, TILE_WIDTH)
             else SHORT
         )
         packed = struct.pack(f"{order}{len(values)}{FORMS[kind]}", *values)
@@ -142,12 +160,6 @@ def rewritten(data: bytes, found: Directory, changes: dict, strip: bytes | None 
     out += bytes(4) + later
     struct.pack_into(order + "I", out, 4, start)
     return bytes(out)
-
-
-def _row_size(data: bytes, found: Directory, width: int) -> int:
-    bits = found.values(data, BITS, [1])
-    samples = found.value(data, SAMPLES, 1)
-    return (width * bits[0] * samples + 7) // 8
 
 
 def _packbits(data: bytes, size: int) -> bytes:
@@ -172,33 +184,267 @@ def _packbits(data: bytes, size: int) -> bytes:
     return bytes(out[:size])
 
 
-def complete_strip(data: bytes, found: Directory) -> bytes | None:
-    """One strip of a simple compression that ends early, as the bytes Windows reads; None if it does not."""
-    offsets, counts = found.values(data, STRIP_OFFSETS), found.values(data, STRIP_COUNTS)
-    compression = found.value(data, COMPRESSION, RAW)
+@dataclass
+class Layout:
+    """The strips or tiles that Windows reads, and the bytes that each decodes to."""
+
+    places: int  # The tags of their offsets and of their sizes.
+    sizes_tag: int
+    offsets: list[int]
+    counts: list[int]
+    sizes: list[int]  # Of each decoded.
+    row: int  # The bytes of a row of one of them.
+    stride: int  # Samples from one to the next of the same kind, for the predictor.
+    changes: dict  # What the file's tags need for Pillow to read the same.
+
+
+def _rows_per_strip(data: bytes, found: Directory) -> int:
+    height = found.value(data, HEIGHT, 0)
+    rows = found.value(data, ROWS_PER_STRIP)
+    return height if not rows or rows > height else rows
+
+
+def layout(data: bytes, found: Directory) -> Layout:
+    """The strips or tiles of the first page as Windows reads them.
+
+    It needs as many places as the image has strips or tiles, and of sizes if
+    they are given, of 16 or 32 bits; further ones are ignored. Without sizes, those of strips
+    without compression follow from the rows, and a single one of compressed
+    data reaches the end of the file. A place at or beyond the end leaves no
+    picture.
+    """
     width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
-    rows = found.value(data, ROWS_PER_STRIP, height) or height
-    planes = found.value(data, SAMPLES, 1) if found.value(data, PLANAR, 1) == 2 else 1
-    expected = -(-height // min(rows, height or 1)) * planes
-    if offsets and len(offsets) != expected and TILE_WIDTH not in found.entries:
-        raise UnreadableImage("Windows does not open a TIFF image with too few or too many strips")
-    if offsets and any(offset >= len(data) for offset in offsets):
-        raise UnreadableImage("Windows does not open a TIFF image whose pixels lie beyond it")
-    if not offsets or not counts or len(offsets) != 1 or compression not in (RAW, DEFLATE, OLD_DEFLATE, PACKBITS):
-        return None
-    size = _row_size(data, found, width) * height
-    stored = data[offsets[0] : offsets[0] + counts[0]]
-    if compression == RAW:
-        return bytes(size) if len(stored) < size else None
-    if compression == PACKBITS:
-        decoded = _packbits(stored, size)
+    bits = found.values(data, BITS, [1])[0]
+    samples = found.value(data, SAMPLES, 1)
+    planes = samples if found.value(data, PLANAR, 1) == 2 and samples > 1 else 1
+    chunky = 1 if planes > 1 else samples
+    tile_width, tile_length = found.value(data, TILE_WIDTH), found.value(data, TILE_LENGTH)
+    changes: dict = {}
+    if TILE_WIDTH in found.entries and tile_width and tile_length:
+        places, sizes_tag = TILE_OFFSETS, TILE_COUNTS
+        row = (tile_width * bits * chunky + 7) // 8
+        each = -(-width // tile_width) * -(-height // tile_length)
+        sizes = [row * tile_length] * (each * planes)
     else:
-        inflater = zlib.decompressobj()
-        try:
-            decoded = inflater.decompress(stored, size)
-        except zlib.error:
-            return None
-    return decoded.ljust(size, b"\0") if len(decoded) < size else None
+        places, sizes_tag = STRIP_OFFSETS, STRIP_COUNTS
+        rows = _rows_per_strip(data, found)
+        if ROWS_PER_STRIP in found.entries and found.value(data, ROWS_PER_STRIP) != rows:
+            changes[ROWS_PER_STRIP] = [rows]  # One strip of all rows, for 0, more rows than the image or none read.
+        row = (width * bits * chunky + 7) // 8
+        each = -(-height // rows)
+        last = height - rows * (each - 1)
+        sizes = [row * (rows if strip < each - 1 else last) for strip in range(each)] * planes
+    needed = len(sizes)
+    if any(tag in found.entries and found.entries[tag][0] not in (SHORT, LONG) for tag in (places, sizes_tag)):
+        raise UnreadableImage("Windows does not open a TIFF image whose strips' places or sizes are not integers")
+    offsets, counts = found.values(data, places) or [], found.values(data, sizes_tag)
+    if len(offsets) < needed:
+        raise UnreadableImage("Windows does not open a TIFF image with fewer strips or tiles than it needs")
+    if counts is not None and len(counts) < needed:
+        raise UnreadableImage("Windows does not open a TIFF image with fewer sizes of strips or tiles than it needs")
+    offsets = offsets[:needed]
+    if counts is None or needed == 1 and counts[0] == 0:
+        if found.value(data, COMPRESSION, RAW) == RAW:
+            counts = sizes
+        elif needed == 1:
+            counts = [max(len(data) - offsets[0], 0)]
+        else:
+            raise UnreadableImage("Windows does not open a TIFF image of compressed strips without their sizes")
+    counts = counts[:needed]
+    if any(offset >= len(data) for offset in offsets) or 0 in counts:
+        raise UnreadableImage("Windows does not open a TIFF image whose pixels lie beyond it")
+    if offsets != found.values(data, places) or counts != found.values(data, sizes_tag):
+        changes |= {places: offsets, sizes_tag: counts}
+    stride = samples if planes == 1 else 1
+    return Layout(places, sizes_tag, offsets, counts, sizes, row, stride, changes)
+
+
+def _reversed(byte: int) -> int:
+    return int(f"{byte:08b}"[::-1], 2)
+
+
+REVERSED = bytes(map(_reversed, range(256)))
+
+
+def normalised(data: bytes, found: Directory) -> bytes:
+    """The file with tags that Pillow reads as Windows does, or ``data`` if they are so already.
+
+    Without samples per pixel, RGB has three and CMYK four. Windows takes the
+    first value of bits per sample for all samples, ignores
+    planes of a single sample, and turns the bits of each byte of strips in fill
+    order 2 before decoding them, except for CCITT and JPEG, which read them so
+    themselves; another fill order counts as 1.
+    """
+    bits = found.values(data, BITS, [1])
+    compression = found.value(data, COMPRESSION, RAW)
+    changes: dict = {}
+    samples = found.value(data, SAMPLES)
+    if samples is None:
+        samples = DEFAULT_SAMPLES.get(found.value(data, PHOTOMETRIC), 1)
+        if samples > 1:
+            changes[SAMPLES] = [samples]
+    if bits != [bits[0]] * samples:
+        changes[BITS] = [bits[0]] * samples
+    if samples == 1 and PLANAR in found.entries:
+        changes[PLANAR] = None
+    found_layout = layout(data, found)
+    changes |= found_layout.changes
+    fill = found.value(data, FILL_ORDER, 1)
+    out = data
+    if fill != 1 and not (fill == 2 and compression in CCITT):
+        changes[FILL_ORDER] = None
+        if fill == 2 and compression not in (OLD_JPEG, JPEG):
+            turned = bytearray(data)
+            for offset, count in zip(found_layout.offsets, found_layout.counts, strict=True):
+                turned[offset : offset + count] = data[offset : offset + count].translate(REVERSED)
+            out = bytes(turned)
+    if not changes:
+        return data
+    return rewritten(out, found, changes)
+
+
+def _swapped(values: bytes, bits: int) -> bytes:
+    size = bits // 8
+    whole = len(values) // size * size
+    return b"".join(values[at : at + size][::-1] for at in range(0, whole, size)) + values[whole:]
+
+
+def _accumulated(values: bytes, row: int, stride: int, bits: int, order: str) -> bytes:
+    """Samples of the horizontal predictor added up, in rows of ``row`` bytes."""
+    if bits == 8:
+        numbers: bytearray | array = bytearray(values)
+    else:
+        numbers = array("H", values)
+        if order != ("<" if sys.byteorder == "little" else ">"):
+            numbers.byteswap()
+    per_row = row * 8 // bits
+    numbers = undifferenced(numbers, per_row, stride, bits)
+    if bits == 8:
+        return bytes(numbers)
+    if order != ("<" if sys.byteorder == "little" else ">"):
+        numbers.byteswap()
+    return numbers.tobytes()
+
+
+def _float_accumulated(values: bytes, row: int, stride: int) -> bytes:
+    """32-bit floating point numbers of the floating point predictor, as little-endian numbers.
+
+    In each row the bytes are added up ``stride`` apart; they hold the bytes of
+    the numbers in planes, the highest first.
+    """
+    out = bytearray()
+    for start in range(0, len(values) - row + 1, row):
+        line = bytearray(values[start : start + row])
+        for at in range(stride, row):
+            line[at] = line[at] + line[at - stride] & 0xFF
+        count = row // 4
+        out += bytes(line[(3 - byte) * count + number] for number in range(count) for byte in range(4))
+    return bytes(out) + values[len(out) :]
+
+
+def _old_lzw(data: bytes, size: int) -> bytes:
+    """Up to ``size`` bytes of LZW of the old kind, until its end or the first damage.
+
+    Codes are read from the lowest bit, and grow a bit when the table is full
+    rather than one code early. A code beyond the next entry is damage.
+    """
+    out = bytearray()
+    table: list[bytes] = [bytes((value,)) for value in range(256)] + [b"", b""]
+    previous: bytes | None = None
+    width, at, bits = 9, 0, 8 * len(data)
+    number = int.from_bytes(data, "little")
+    while at + width <= bits and len(out) < size:
+        code = number >> at & (1 << width) - 1
+        at += width
+        if code == LZW_END:
+            break
+        if code == LZW_CLEAR:
+            table, previous, width = table[:LZW_FIRST], None, 9
+            continue
+        if previous is None:
+            if code > LZW_END:
+                break  # A first code that is no index.
+            out += table[code]
+            previous = table[code]
+            continue
+        if code > len(table):
+            break
+        string = table[code] if code < len(table) else previous + previous[:1]
+        table.append(previous + string[:1])
+        if len(table) > (1 << width) - 1 and width < LZW_LONGEST:
+            width += 1
+        out += string
+        previous = string
+    return bytes(out[:size])
+
+
+def _lzw_of_old_kind(stored: bytes) -> bool:
+    return stored[:1] == b"\0" and stored[1:2] != b"" and bool(stored[1] & 1)
+
+
+def predictor(data: bytes, found: Directory) -> int:
+    """The predictor that the decoder undoes: only LZW and deflate have one."""
+    if found.value(data, COMPRESSION, RAW) not in (LZW, DEFLATE, OLD_DEFLATE):
+        return 1
+    return found.value(data, PREDICTOR, 1)
+
+
+def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | None:
+    """The file with each strip or tile as Windows' decoder leaves it, without compression; or None.
+
+    Windows decodes each into zeros and keeps what its decoder wrote before it
+    stopped. Only one that decodes in whole has its predictor undone and, in a
+    big-endian file, its samples of 16 or 32 bits turned around; the others
+    keep their bytes as they are, read as little-endian.
+
+    Without ``damaged``, None unless a strip ends early, which Pillow reads
+    otherwise. None too for compressions and predictors this does not decode.
+    """
+    compression = found.value(data, COMPRESSION, RAW)
+    undone = predictor(data, found)
+    bits = found.values(data, BITS, [1])[0]
+    if compression not in (RAW, LZW, DEFLATE, OLD_DEFLATE, PACKBITS) or undone not in (1, 2, FLOATING):
+        return None
+    if undone == 2 and bits not in (8, 16) or undone == FLOATING and bits != 32:
+        return None
+    if compression == RAW and undone == 1 and damaged:
+        return None  # Pillow fails on samples that it does not read; decoding would change nothing.
+    pieces = layout(data, found)
+    stored = [data[offset : offset + count] for offset, count in zip(pieces.offsets, pieces.counts, strict=True)]
+    if compression == LZW and not damaged:
+        return None
+    strips, whole = [], []
+    for part, size in zip(stored, pieces.sizes, strict=True):
+        if compression == RAW:
+            out = part[:size] if len(part) >= size else b""
+        elif compression == PACKBITS:
+            out = _packbits(part, size)
+        elif compression == LZW:
+            out = _old_lzw(part, size) if _lzw_of_old_kind(part) else _lzw(part, size)
+        else:
+            out = inflated(part, size)[0]
+        whole.append(len(out) == size)
+        strips.append(out.ljust(size, b"\0"))
+    if all(whole) and not damaged:
+        return None
+    order = found.order
+    for index, strip in enumerate(strips):
+        if whole[index] and undone == 2:
+            strip = _accumulated(strip, pieces.row, pieces.stride, bits, order)
+        elif whole[index] and undone == FLOATING:
+            strip = _float_accumulated(strip, pieces.row, pieces.stride)
+        # Strips that do not decode, and floating point numbers undone, are little-endian.
+        if order == ">" and bits in (16, 32) and (not whole[index] or undone == FLOATING):
+            strip = _swapped(strip, bits)
+        strips[index] = strip
+    out = bytearray(data)
+    offsets = []
+    for strip in strips:
+        out += bytes(len(out) % 2)
+        offsets.append(len(out))
+        out += strip
+    changes = {COMPRESSION: [RAW], PREDICTOR: None, pieces.places: offsets, pieces.sizes_tag: list(pieces.sizes)}
+    return rewritten(bytes(out), found, changes)
 
 
 def old_jpeg(data: bytes, found: Directory) -> tuple[bytes, bool]:
@@ -216,19 +462,28 @@ def old_jpeg(data: bytes, found: Directory) -> tuple[bytes, bool]:
         raise UnreadableImage(
             "Windows does not open a TIFF image in JPEG of the old kind without JPEGInterchangeFormat"
         )
-    entropy = b"".join(data[at : at + count] for at, count in zip(offsets, counts, strict=False))
-    rebuilt = _jpeg_of_tables(data, found, entropy)
-    if rebuilt is None:
-        raise UnsupportedOperation("TIFF images in JPEG of the old kind without a table for each sample")
-    return rebuilt, True
-
-
-def _jpeg_of_tables(data: bytes, found: Directory, entropy: bytes) -> bytes | None:
-    """A baseline JPEG file of 8-bit samples from the tables in tags, with each table's place as its number."""
-    places = [found.values(data, tag) for tag in (JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES)]
+    # Windows' decoder takes the first table of each kind for the first sample and the second for the others of
+    # YCbCr, and the first for all other samples. Without one of these, it draws nothing.
     samples = found.value(data, SAMPLES, 1)
-    if any(not tables or len(tables) < samples for tables in places):
-        return None
+    needed = 2 if samples > 1 and found.value(data, PHOTOMETRIC, YCBCR) == YCBCR else 1
+    tags = (JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES)
+    if any(len(found.values(data, tag) or []) < needed for tag in tags):
+        raise UnreadableImage("Windows does not open a TIFF image in JPEG of the old kind without the tables it uses")
+    entropy = b"".join(data[at : at + count] for at, count in zip(offsets, counts, strict=False))
+    return _jpeg_of_tables(data, found, entropy, needed), True
+
+
+def _jpeg_of_tables(data: bytes, found: Directory, entropy: bytes, needed: int) -> bytes:
+    """A baseline JPEG file of 8-bit samples from the tables in tags, a table of each kind for each sample.
+
+    With fewer tables than samples, each sample takes the table Windows' decoder gives it: the first for the first
+    sample, and the ``needed``th for the others.
+    """
+    samples = found.value(data, SAMPLES, 1)
+    places = []
+    for tag in (JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES):
+        tables = found.values(data, tag)
+        places.append(tables if len(tables) >= samples else tables[:1] + tables[needed - 1 : needed] * (samples - 1))
     quantisation, dc, ac = places
     width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
     across, down = (found.values(data, SUBSAMPLING) or [2, 2])[:2] if samples == 3 else (1, 1)
@@ -256,26 +511,6 @@ def _jpeg_of_tables(data: bytes, found: Directory, entropy: bytes) -> bytes | No
         out += segment(0xDD, struct.pack(">H", restart))
     scan = bytes((samples,)) + b"".join(bytes((index + 1, index << 4 | index)) for index in range(samples))
     return out + segment(0xDA, scan + b"\0\x3f\0") + entropy + b"\xff\xd9"
-
-
-def damaged_strip(data: bytes, found: Directory) -> bytes | None:
-    """The one strip of deflate or LZW whose decoder fails, as the bytes it wrote before then and zeros.
-
-    None for others, and for samples with a predictor, which the bytes would need.
-    """
-    offsets, counts = found.values(data, STRIP_OFFSETS), found.values(data, STRIP_COUNTS)
-    compression = found.value(data, COMPRESSION, RAW)
-    if not offsets or not counts or len(offsets) != 1 or found.value(data, PREDICTOR, 1) != 1:
-        return None
-    size = _row_size(data, found, found.value(data, WIDTH, 0)) * found.value(data, HEIGHT, 0)
-    stored = data[offsets[0] : offsets[0] + counts[0]]
-    if compression in (DEFLATE, OLD_DEFLATE):
-        decoded = inflated(stored, size)[0]
-    elif compression == LZW and not (stored[:1] == b"\0" and stored[1:2] and stored[1] & 1):  # Not the old kind.
-        decoded = _lzw(stored, size)
-    else:
-        return None
-    return decoded.ljust(size, b"\0")
 
 
 def _lzw(data: bytes, size: int) -> bytes:
@@ -347,7 +582,10 @@ def little_endian(image: Image.Image) -> Image.Image:
 
 
 def sample_values(image: Image.Image, bits: int) -> bytearray | array:
-    """The samples of a picture read as greys: bytes of 8 or 4 bits, the latter 0 to 15, or 16-bit numbers."""
+    """The samples of a picture read as greys: bytes of 8 or 4 bits, the latter 0 to 15, single bits as 0 or 255,
+    or 16-bit numbers."""
+    if bits == 1:
+        return bytearray(image.convert("L").tobytes())
     if bits != 16:
         values = bytearray(image.tobytes())
         return bytearray(value // 17 for value in values) if bits == 4 else values  # Pillow repeats 4 bits.
@@ -371,7 +609,7 @@ def undifferenced(values: bytearray | array, row: int, stride: int, bits: int) -
 
 def levels(values: bytearray | array, bits: int, *, linear: bool = True) -> bytes:
     """8-bit levels of samples: 4 bits repeat their bits, and 16 bits go through linear light, or keep the higher
-    byte without ``linear``."""
+    byte without ``linear``. Single bits are 0 or 255 already."""
     if bits == 4:
         return bytes(value * 17 for value in values)
     if bits != 16:
