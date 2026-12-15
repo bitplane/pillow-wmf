@@ -542,12 +542,14 @@ class Frame:
 @dataclass(frozen=True)
 class TransformedRun:
     """Glyph pixel origins, the 28.4 total advance and aligned origin, and
-    the glyphs' 28.4 baseline offsets."""
+    the glyphs' 28.4 baseline offsets. ``length`` is the 28.4 total along the
+    baseline that explicit advances reach, before it is split across x and y."""
 
     glyphs: tuple
     advance: tuple[int, int]
     origin: tuple[int, int] = (0, 0)
     offsets: tuple = ()
+    length: int | None = None
 
 
 def place_run(
@@ -582,6 +584,7 @@ def place_run(
         down = frame.descent_vector
         origin_x, origin_y = origin_x - down[0], origin_y - down[1]
     positions = [(0, 0)]
+    length = None
     if font.advance_matrix is not None or vertical_advances:
         # Paired advances, too, place each glyph by its centre.
         rises = (vertical_advances, side) if vertical_advances else None
@@ -596,6 +599,7 @@ def place_run(
             x = _round_half_away(float32(ux * float32(along)))
             y = _round_half_away(float32(uy * float32(along)))
             positions.append((x, y))
+        length = along
     else:
         sx = sy = 0
         base = font.frame().base
@@ -620,7 +624,7 @@ def place_run(
         x = (origin_x + px - shift[0] + 8) >> 4
         y = (origin_y + py - shift[1] + 8) >> 4
         glyphs.append((x + glyph.bearing[0], y + glyph.bearing[1], glyph))
-    return TransformedRun(tuple(glyphs), total, (origin_x - shift[0], origin_y - shift[1]), tuple(positions))
+    return TransformedRun(tuple(glyphs), total, (origin_x - shift[0], origin_y - shift[1]), tuple(positions), length)
 
 
 def _gen_widths(alpha, beta, width, top, bottom, height):
@@ -802,7 +806,8 @@ def opaque_area(
         )
         return _round_half_away(float32(length * 16))
 
-    length = along(run.advance)
+    # Explicit advances reach a length along the baseline, which GDI keeps.
+    length = along(run.advance) if run.length is None else run.length
     if recorded_scale:
         # A recorded run without explicit advances spans its whole logical
         # length: the run's notional width through the matrix's x column,
