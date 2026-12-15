@@ -230,6 +230,7 @@ class _Layout:
         backward: bool = False,
         upright: bool = False,
         stacked: Container[int] = (),
+        attached: Container[int] = (),
     ) -> tuple[int, int]:
         """What all ink leaves free at the begin and the end of a text, or less than nothing, in 1/16 pixels.
 
@@ -245,6 +246,11 @@ class _Layout:
         else:
             measures = self._design_measures()
         known: dict[int, tuple[int, int, int]] = {}
+        cells = text.cells(compatible=realization.compatible) if upright and attached else None
+
+        def heights(index: int) -> int:
+            """The height of an upright glyph's cell in 1/16 pixels."""
+            return truncate_int(f32(f32(cells(index)[1] * scale) * 16.0))
 
         def sixteenths(index: int) -> tuple[int, int, int]:
             if index not in known:
@@ -256,8 +262,8 @@ class _Layout:
                 )
             return known[index]
 
-        # The glyphs of an upright cluster share its place, which is as long as the tallest of their cells, and each
-        # is measured as if it ended where the place ends.
+        # The glyphs of an upright cluster share its place, as long as the longest of them. Each is measured as if it
+        # ended where the place ends, and a mark that GPOS attaches the height of its own cell before that.
         clusters: list[list[int]] = []
         for at in range(len(glyphs)):
             if not clusters or at - 1 not in stacked:
@@ -269,11 +275,12 @@ class _Layout:
             for members in order:
                 if position >= limit:
                     break
-                tallest = max(sixteenths(glyphs[at])[1] for at in members)
+                longest = max(sixteenths(glyphs[at])[1] for at in members)
                 for at in members:
                     measure = sixteenths(glyphs[at])
-                    result = min(result, position + measure[side] + (0 if ending else tallest - measure[1]))
-                position += tallest
+                    early = heights(glyphs[at]) if at in attached else 0
+                    result = min(result, position + measure[side] + (early if ending else longest - measure[1]))
+                position += longest
             return result
 
         before, after = (2, 0) if backward else (0, 2)
@@ -712,8 +719,9 @@ class _Span:
     moved: int = 0
     short: int = 0
     upright: bool = False
-    # Upright glyphs that stand in the place of the cluster that the next one ends.
+    # Upright glyphs that stand in the place of the cluster that the next one ends, and marks that GPOS attaches.
     stacked: Container[int] = ()
+    attached: Container[int] = ()
 
 
 class _Block(_Layout):
@@ -1553,7 +1561,11 @@ class _Block(_Layout):
         if backward and not self.vertical:
             begins, ends = ends, begins
         leading, trailing = near if begins else 0, far if ends else 0
+        # From right to left GDI+ draws no mark that GPOS leaves unattached to an upright glyph, though its cell
+        # still counts in the cluster's.
+        hidden = {at for at in run.marks if at not in run.attached} if run.upright and backward else set()
         span = _Span(glyphs, list(advances), leading, trailing, run.marks, upright=run.upright, stacked=run.stacked)
+        span.attached = run.attached
         adjusted = False
         as_path = realization.source is None
         arabic = run.script in (ARABIC, SYRIAC)
@@ -1614,7 +1626,8 @@ class _Block(_Layout):
                 attached=run.attached,
                 widths=run.widths,
             )
-        drawn: list[Drawn] = [text.placed(tuple(glyphs), points)]
+        shown = [at for at in range(len(glyphs)) if at not in hidden]
+        drawn: list[Drawn] = [text.placed(tuple(glyphs[at] for at in shown), [points[at] for at in shown])]
         rules = []
         for at, stop in keys:
             before, width = sum(span.advances[:at]), sum(span.advances[at:stop])
@@ -1909,9 +1922,9 @@ class _Block(_Layout):
             realization = self.upright.realization if span.upright else self.realization
             glyphs_here = [glyphs[at] for at in places]
             stacked = [at - begin for at in places if at in span.stacked]
-            before, after = self.bearings(
-                glyphs_here, realization, backward=part.backward, upright=span.upright, stacked=stacked
-            )
+            attached = [at - begin for at in places if at in span.attached]
+            options = {"backward": part.backward, "upright": span.upright, "stacked": stacked, "attached": attached}
+            before, after = self.bearings(glyphs_here, realization, **options)
             per_pixel = self._per_pixel(span.upright)
             if first:
                 free = _rounded(f32(f32(before * per_pixel) * 0.0625))
