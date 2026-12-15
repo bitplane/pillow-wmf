@@ -64,6 +64,7 @@ from kerning_font import (
     UPRIGHT,
     UPRIGHT_ANCHORS,
     UPRIGHT_CFF,
+    UPRIGHT_JOINS,
     UPRIGHT_POSITIONS,
 )
 from kerning_font import FAMILY as KERNED
@@ -805,6 +806,24 @@ def upright_anchors(sheet):
             rect = (2 + 31 * column, 2 + 63 * row, 28, 60)
             options = {"flags": VERTICAL | Flag.NO_FONT_FALLBACK}
             sheet.string(string, rect, 9, family=UPRIGHT_ANCHORS, **options)
+
+
+def upright_joins(sheet):
+    """Upright Katakana that GPOS joins cursively and marks, in vertical text that reads from right to left: ke joined
+    without the RightToLeft flag, ko joined with it, also from left to right, and ka with the mark once and twice.
+    Each column has plain ka beside the positioned glyphs, fitted to the grid in the first row and not in the second.
+    """
+    joined, flagged = "\u30b1\u30b1\u30b1\u30ab", "\u30b3\u30b3\u30b3\u30ab"
+    marked, twice = "\u30ab\u30ab\u3099\u30ab\u30ab\u3099", "\u30ab\u3099\u3099\u30ab"
+    # An override makes them read from right to left, where a letter of Hebrew, which the font lacks, has GDI+
+    # analyse the text.
+    # From left to right the first ko moves up the column, after a plain kana that leaves room for it.
+    texts = "\u3042" + flagged, *("\u202e" + text + "\u202c\u05d0" for text in (joined, flagged, marked, twice))
+    for column, string in enumerate(texts):
+        for row, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + 25 * column, 2 + 63 * row, 23, 60)
+            sheet.string(string, rect, 9, family=UPRIGHT_JOINS, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
 
 
 def fallback(sheet):
@@ -1812,6 +1831,7 @@ SHEETS = {
     "legacy": legacy,
     "upright-rest": upright_rest,
     "upright-anchors": upright_anchors,
+    "upright-joins": upright_joins,
     "upright-bold-italic": upright_bold_italic,
     "upright-slants": upright_slants,
     "upright-marks": upright_marks,

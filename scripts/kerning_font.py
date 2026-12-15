@@ -61,6 +61,7 @@ MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 UPRIGHT = "Pillow WMF Upright"
 UPRIGHT_CFF, UPRIGHT_POSITIONS = "Pillow WMF Upright CFF", "Pillow WMF Upright Positions"
 UPRIGHT_ANCHORS = "Pillow WMF Upright Anchors"
+UPRIGHT_JOINS = "Pillow WMF Upright Joins"
 FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
 HANGUL, HANGUL_MORE = "Pillow WMF Hangul", "Pillow WMF Hangul More"
 # The files and families that a family links to, in order.
@@ -440,6 +441,29 @@ feature mark { pos base ka <anchor 520 300> mark @TOP; } mark;
 table GDEF {
     GlyphClassDef [space A B one ideographicspace comma comma.vert bracket bracket.vert kana long long.vert ideograph
         syllable wideletter ka ki ku ke], , [dakuten], ;
+} GDEF;
+"""
+)
+
+# Katakana for upright text from right to left: ka takes the mark as in the font before, ke joins cursively as there,
+# and ko joins cursively in a lookup with the RightToLeft flag, by anchors of other heights and distance across.
+JOINS_GLYPHS = POSITIONS_GLYPHS | {
+    "ka": (0x30AB, 1000, (100, -50, 520, 700)),
+    "ke": (0x30B1, 1000, (300, -100, 600, 800)),
+    "ko": (0x30B3, 1000, (150, 200, 850, 500)),
+}
+JOINS_FEATURES = (
+    UPRIGHT_FEATURES
+    + """
+feature dist {
+    lookup JOIN { pos cursive ke <anchor 200 900> <anchor 700 -100>; } JOIN;
+    lookup BACK { lookupflag RightToLeft; pos cursive ko <anchor 250 820> <anchor 650 200>; } BACK;
+} dist;
+markClass dakuten <anchor -300 760> @TOP;
+feature mark { pos base ka <anchor 520 300> mark @TOP; } mark;
+table GDEF {
+    GlyphClassDef [space A B one ideographicspace comma comma.vert bracket bracket.vert kana long long.vert ideograph
+        syllable wideletter ka ke ko], , [dakuten], ;
 } GDEF;
 """
 )
@@ -911,6 +935,11 @@ def upright_anchors_font_bytes():
     return font_bytes(UPRIGHT_ANCHORS, ANCHORS_GLYPHS, ANCHORS_FEATURES, **options)
 
 
+def upright_joins_font_bytes():
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": POSITIONS_CELLS}
+    return font_bytes(UPRIGHT_JOINS, JOINS_GLYPHS, JOINS_FEATURES, **options)
+
+
 def fallback_font_bytes():
     return font_bytes(FALLBACK, FALLBACK_GLYPHS, "", unicode=0b1, pages=0b1)
 
@@ -1150,6 +1179,7 @@ FILES = {
     "upright-cff.otf": upright_cff_font_bytes,
     "upright-positions.ttf": upright_positions_font_bytes,
     "upright-anchors.ttf": upright_anchors_font_bytes,
+    "upright-joins.ttf": upright_joins_font_bytes,
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,

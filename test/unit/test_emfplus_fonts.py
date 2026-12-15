@@ -33,6 +33,7 @@ STRINGS = [
         "upright",
         "upright-positions",
         "upright-anchors",
+        "upright-joins",
         "dbcs",
         "fallback",
         "state",
