@@ -40,6 +40,17 @@ def test_committed_reach_font_is_reproducible(load_script):
         assert font["hmtx"]["7"] == (448, 0)
 
 
+def test_committed_reach_near_font_is_reproducible(load_script):
+    factory = load_script("reach_near_font.py")
+    data = factory["font_bytes"]()
+    assert data == factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
+    with TTFont(BytesIO(data)) as font:
+        assert font["name"].getDebugName(1) == factory["FAMILY"]
+        # Each letter's ink starts its distance before the origin, which its left bearing says.
+        for name, near in factory["LETTERS"].items():
+            assert (font["glyf"][name].xMin, font["glyf"][name].xMax, font["hmtx"][name]) == (-near, 256, (256, -near))
+
+
 def test_committed_reach_shapes_font_is_reproducible(load_script):
     factory = load_script("reach_shapes_font.py")
     data = factory["font_bytes"]()

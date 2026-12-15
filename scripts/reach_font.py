@@ -28,8 +28,8 @@ def letter(reach):
 def build(family, outlines):
     """A font of ``family`` whose letters are drawn by ``outlines``, from name to a pen's moves.
 
-    Each letter advances 4 pixels from a left bearing of one. The digits
-    1 to 9 are blank and advance that many pixels.
+    Each letter advances 4 pixels. The digits 1 to 9 are blank and advance
+    that many pixels.
     """
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
@@ -45,10 +45,10 @@ def build(family, outlines):
         pen = TTGlyphPen(None)
         if name in outlines:
             outlines[name](pen)
-            metrics[name] = (ADVANCE, PIXEL)
-        else:
-            metrics[name] = (digits.get(name, ADVANCE), 0)
         glyphs[name] = pen.glyph()
+        # The left bearing is the ink's start.
+        bearing = min((x for x, _ in glyphs[name].coordinates), default=0) if name in outlines else 0
+        metrics[name] = (digits.get(name, ADVANCE), bearing)
     builder.setupGlyf(glyphs)
     builder.setupHorizontalMetrics(metrics)
     builder.setupHorizontalHeader(ascent=13 * PIXEL, descent=-3 * PIXEL, lineGap=0)
@@ -96,9 +96,9 @@ def polygon(*points):
     return draw
 
 
-def bar(right):
-    """A bar from one pixel after the origin to ``right``, 10 pixels high."""
-    return polygon((PIXEL, 0), (PIXEL, 10 * PIXEL), (right, 10 * PIXEL), (right, 0))
+def bar(right, left=PIXEL):
+    """A bar from ``left``, one pixel after the origin, to ``right``, 10 pixels high."""
+    return polygon((left, 0), (left, 10 * PIXEL), (right, 10 * PIXEL), (right, 0))
 
 
 def font_bytes():
