@@ -64,9 +64,7 @@ class Recorder(TraceContext):
             arguments["reserved"] = 0
         record = binding.record(**arguments)
         record.to_bytes()  # Validate before changing bookkeeping or appending.
-        # WMF playback changes this legacy extension to DEFAULT_CHARSET.
-        equivalent = call.name != "create_font" or call.kwargs["font"].charset != 254
-        return replace(token, payload=record, replay_equivalent=equivalent)
+        return replace(token, payload=record)
 
     def _execute(self, prepared):
         call = prepared.call

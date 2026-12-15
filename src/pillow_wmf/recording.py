@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from .execution import CREATED_KINDS, REFERENCES, ExecutionContext
-from .gdi import Call, Handle, PreparedCall, UnsupportedOperation
+from .gdi import Call, Handle, InvalidOperation, PreparedCall
 
 
 class RecordingContext(ExecutionContext[tuple[int, int]]):
@@ -13,8 +13,14 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     to the image, backend state or recorder records are not captured. Rendering
     a recording requires the same canvas, initial background and font setup.
     Unexpected execution failures invalidate the pair; no pixel rollback is
-    attempted. Failed native creations are rejected rather than recorded with
-    potentially different object-slot lifetimes.
+    attempted.
+
+    Replaying the recording draws the live image, with one exception: a WMF
+    plays a charset 254 (UTF-8) font as DEFAULT_CHARSET, as Windows does, so
+    its text may replay differently. A creation that fails natively returns a
+    null handle and, as on Windows, records nothing; neither do the calls that
+    fail on that null object. Selecting it as the clip region records the
+    reset that a NULL region makes.
     """
 
     def __init__(self, drawing: ExecutionContext, recorder: ExecutionContext, *, trace_calls: bool = True):
@@ -51,46 +57,60 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
             self._failed = True
             raise RuntimeError("Recording context is unusable: a backend was modified independently")
 
+    def _arguments(self, call: Call, side: int) -> dict | None:
+        """The call's arguments for one backend, or None when the recorder has nothing to record."""
+        arguments = call.kwargs
+        for name in REFERENCES.get(call.name, {}):
+            handle = arguments[name]
+            arguments[name] = None if handle is None else self._handles[handle][side]
+            if handle is not None and arguments[name] is None:
+                # The recorder never saw this failed creation: the call gets NULL.
+                if call.name not in ("select_clip_region", "ext_select_clip_region"):
+                    return None  # Natively, the call fails and records nothing.
+                if call.name == "ext_select_clip_region" and arguments["mode"] != 5:  # RGN_COPY
+                    raise InvalidOperation("Only RGN_COPY accepts a null region")
+        if call.name == "restore_dc":
+            index = self._saved_index(arguments["saved_dc"])
+            arguments["saved_dc"] = self._saved[index][side]
+        return arguments
+
     def prepare(self, call: Call) -> PreparedCall:
         token = super().prepare(call)
         call = token.call
-        prepared = []
-        for side, backend in enumerate(self._backends):
-            arguments = call.kwargs
-            for name in REFERENCES.get(call.name, {}):
-                handle = arguments[name]
-                arguments[name] = None if handle is None else self._handles[handle][side]
-            if call.name == "restore_dc":
-                index = self._saved_index(arguments["saved_dc"])
-                arguments["saved_dc"] = self._saved[index][side]
-            operation = backend.prepare(Call.make(call.name, **arguments))
-            if operation.null_object:
-                raise UnsupportedOperation("Recording requires successful object creation")
-            if not operation.replay_equivalent:
-                raise UnsupportedOperation("The recording would replay with different drawing semantics")
-            prepared.append(operation)
-        return replace(token, payload=tuple(prepared))
+        drawing = self.drawing.prepare(Call.make(call.name, **self._arguments(call, 0)))
+        arguments = self._arguments(call, 1)
+        recording = None
+        if arguments is not None and not drawing.null_object:
+            recording = self.recorder.prepare(Call.make(call.name, **arguments))
+            if recording.null_object:
+                raise ValueError(f"The drawing and recording contexts disagree on whether {call.name} creates")
+        return replace(token, payload=(drawing, recording))
 
     def _check_prepared(self, prepared: PreparedCall):
         super()._check_prepared(prepared)
         for backend, operation in zip(self._backends, prepared.payload, strict=True):
-            backend._check_prepared(operation)
+            if operation is not None:
+                backend._check_prepared(operation)
 
     def _execute(self, prepared: PreparedCall):
         call = prepared.call
         results = tuple(
-            backend.apply(operation) for backend, operation in zip(self._backends, prepared.payload, strict=True)
+            None if operation is None else backend.apply(operation)
+            for backend, operation in zip(self._backends, prepared.payload, strict=True)
         )
         if call.name in CREATED_KINDS:
+            null = prepared.payload[0].null_object
             for backend, result in zip(self._backends, results, strict=True):
+                if result is None and null and backend is self.recorder:
+                    continue  # A failed creation, which the recorder never sees.
                 if (
                     not isinstance(result, Handle)
                     or result.owner is not backend
                     or result.kind != CREATED_KINDS[call.name]
                 ):
                     raise RuntimeError("Backend creation did not return its own correctly typed handle")
-                if backend.is_null_object(result):
-                    raise RuntimeError("Backend returned an unexpected null handle")
+                if backend.is_null_object(result) != null:
+                    raise RuntimeError("Backend creation did not fail as prepared")
         elif call.name == "save_dc":
             for side, result in enumerate(results):
                 if type(result) is not int or result <= 0 or any(frame[side] == result for frame in self._saved):

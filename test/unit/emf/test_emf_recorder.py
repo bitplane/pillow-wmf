@@ -1152,6 +1152,58 @@ def stale_path_scenarios():
     yield "clip-path-after-fill", None, after_fill
 
 
+def core_dib(depth, colors, bits):
+    """A 2x2 packed DIB with a BITMAPCOREHEADER and an RGBTRIPLE colour table."""
+    table = b"".join(bytes((blue, green, red)) for red, green, blue in colors)
+    return BitmapData("dib", struct.pack("<IHHHH", 12, 2, 2, 1, depth) + table + bits)
+
+
+def null_object_scenarios():
+    """Objects whose creation may fail, and failed objects given to drawing calls."""
+
+    def core_dib_patterns(r):
+        # Patterns from core-header DIBs are created, their headers converted.
+        r.select_object(r.create_brush(0, 0x0000FF, 0))
+        mono = core_dib(1, ((0, 0, 0), (255, 255, 255)), bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0)))
+        rgb = core_dib(24, (), bytes((0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0)))
+        for index, bitmap in enumerate((mono, rgb)):
+            r.select_object(r.create_dib_pattern_brush(5, 0, bitmap))
+            r.rectangle(10 + 30 * index, 10, 30 + 30 * index, 30)
+        r.select_object(r.ext_create_pen(0x00010000, 4, 0, brush_style=6, bitmap=mono))
+        r.line_to(60, 60)
+
+    def null_objects(r):
+        # Region calls given a brush or region whose creation failed record nothing.
+        palette = b"".join(struct.pack("<I", value) for value in (0x0000FF, 0x00FF00, 0xFF0000, 0xFFFFFF))
+        bits = bytes((4, 1, 4, 2, 0, 0, 8, 3, 0, 0, 2, 0, 0, 2, 2, 1, 0, 0, 0, 1))
+        header = struct.pack("<IiiHHIIiiII", 40, 8, 4, 1, 8, 1, len(bits), 0, 0, 4, 0)
+        failed = r.create_dib_pattern_brush(5, 0, BitmapData("dib", header + palette + bits))
+        region = r.create_region(RegionGeometry(((10, 10, 40, 40),)))
+        missing = r.create_region(None)
+        black = r.get_stock_object(4)
+        r.fill_region(region, failed)
+        r.frame_region(region, failed, 2, 3)
+        r.fill_region(missing, black)
+        r.frame_region(missing, black, 2, 3)
+        r.paint_region(missing)
+        r.invert_region(missing)
+        r.delete_object(failed)
+        r.rectangle(0, 0, 60, 60)
+
+    def clip_path_inside_bracket(r):
+        # SelectClipPath fails while the path is open and keeps it for RGN_DIFF.
+        r.begin_path()
+        r.rectangle(10, 10, 40, 40)
+        r.select_clip_path(5)
+        r.end_path()
+        r.select_clip_path(4)
+        r.rectangle(0, 0, 60, 60)
+
+    yield "core-dib-patterns", None, core_dib_patterns
+    yield "null-objects", None, null_objects
+    yield "clip-path-inside-bracket", None, clip_path_inside_bracket
+
+
 SCENARIOS = [
     *scenarios(),
     *more_scenarios(),
@@ -1162,6 +1214,7 @@ SCENARIOS = [
     *position_scenarios(),
     *zero_width_pen_scenarios(),
     *stale_path_scenarios(),
+    *null_object_scenarios(),
 ]
 
 
@@ -1173,7 +1226,12 @@ def test_recordings_match_native_bytes(name, frame, draw):
 
 
 def defined_bytes(data: bytes) -> bytes:
-    """Zero what GDI leaves uninitialized: the padding after an odd-length text string."""
+    """Zero what GDI leaves uninitialized.
+
+    That is the padding after an odd-length text string, and the style entry
+    an extended pen without a user style carries: two recordings of the same
+    DIB pattern pen held 0 and 1 there.
+    """
     data = bytearray(data)
     position = 0
     while position < len(data):
@@ -1183,6 +1241,8 @@ def defined_bytes(data: bytes) -> bytes:
             if chars % 2:
                 start = position + offset + 2 * chars
                 data[start : start + 2] = bytes(2)
+        elif kind == 95 and not struct.unpack_from("<I", data, position + 48)[0]:  # EMR_EXTCREATEPEN
+            data[position + 52 : position + 56] = bytes(4)
         position += size
     return bytes(data)
 

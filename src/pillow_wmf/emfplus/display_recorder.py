@@ -1,13 +1,11 @@
 """GDI's recording of a WMF on the display, which GDI+ makes of a file without placeable bounds."""
 
-import struct
 from dataclasses import replace
 
-from ..binary import FormatError, ResourceLimitError
 from ..bitmap import RejectedBitmap
 from ..emf.recorder import Recorder, _Object
 from ..execution import CREATED_KINDS
-from ..gdi import Call, InvalidOperation, UnsupportedOperation
+from ..gdi import Call
 from ..objects import BitmapData
 
 
@@ -20,17 +18,9 @@ class DisplayRecorder(Recorder):
             # A WMF aligns its data to words, an EMF to double words.
             padded = replace(source, data=source.data + bytes(-len(source.data) % 4))
             call = Call.make(call.name, **call.kwargs | {"source": padded})
-        try:
-            return super().prepare(call)
-        except (ResourceLimitError, InvalidOperation, UnsupportedOperation):
-            raise
-        except (FormatError, ValueError, struct.error) as error:
-            raise UnsupportedOperation(f"{call.name} cannot be recorded: {error}") from error
+        return super().prepare(call)
 
     def _record(self, call: Call, state):
-        brush = call.kwargs.get("brush")
-        if brush is not None and self._object(state, brush).null:
-            return []  # GDI paints no region with a brush that it could not create.
         try:
             return super()._record(call, state)
         except RejectedBitmap:

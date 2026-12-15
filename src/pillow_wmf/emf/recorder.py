@@ -52,7 +52,7 @@ from ..numeric import float32
 from ..objects import BitmapData, EncodedText, FontRequest, RegionGeometry
 from ..raster import POSITION_INVALIDATING_CALLS
 from ..stroke import realize_pen
-from ..trace import TraceContext
+from ..trace import CREATED_KINDS, TraceContext
 from ..world import modified as modified_world
 from . import bitmaps, fixed, text, variable
 from .file import Metafile
@@ -66,6 +66,15 @@ BLACK_PEN = 7
 # Native recording marks bitmap brushes with this DWORD before their
 # BitmapInfo; a DIB pattern pen carries it in place of the header size.
 BRUSH_MARKER = struct.pack("<I", 0x20000000)
+CORE_HEADER = struct.pack("<I", 12)
+
+
+def _pattern_marker(bitmap) -> bytes:
+    """The marker before a DIB pattern's BITMAPINFO: none for a monochrome one converted from a core header."""
+    data = bitmap.data
+    return bytes(4) if data[:4] == CORE_HEADER and data[10:12] == b"\x01\x00" else BRUSH_MARKER
+
+
 # Native recording writes LOGFONTEXDV: empty full name, style and script,
 # then a design vector with no axes.
 FONT_EXTENSION = bytes(256) + struct.pack("<II", 0x08007664, 0)
@@ -190,14 +199,24 @@ def mask_bitmap(bitmap) -> tuple[bytes, bytes]:
     return _dib_header(layout.width, layout.height, 1, 0, len(bits)), bits
 
 
-def packed_bitmap(bitmap) -> tuple[bytes, bytes]:
-    """A packed DIB re-encoded as CreateDIBPatternBrushPt records it."""
-    layout = read_dib(bitmap)
+def packed_bitmap(bitmap, color_usage: int = 0) -> tuple[bytes, bytes]:
+    """A packed DIB re-encoded as CreateDIBPatternBrushPt records it.
+
+    A core header becomes a BITMAPINFOHEADER, and its RGBTRIPLE colours
+    RGBQUADs.
+    """
+    layout = read_dib(bitmap, color_usage=color_usage if bitmap.data[:4] == CORE_HEADER else 0)
     if not layout.complete:
         # Missing samples are recorded as zeros.
         bitmap = replace(bitmap, data=bitmap.data.ljust(layout.offset + layout.stride * abs(layout.height), b"\0"))
-        layout = read_dib(bitmap)
+        layout = read_dib(bitmap, color_usage=layout.color_usage)
     bits = b"".join(reversed(_rows(layout)))
+    if layout.header_size == 12:
+        if layout.color_usage == 0:
+            table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in layout.colors)
+        else:
+            table = b"".join(struct.pack("<H", index) for index in layout.colors)
+        return _dib_header(layout.width, layout.height, layout.depth, 0, len(bits)) + table, bits
     info = bytearray(bitmap.data[: layout.offset])
     struct.pack_into("<i", info, 8, abs(layout.height))
     struct.pack_into("<I", info, 20, len(bits))
@@ -416,7 +435,8 @@ class Recorder(TraceContext):
         records = self._record(token.call, state)
         for record in records:
             record.to_bytes()  # Validate before anything is committed.
-        return replace(token, payload=(records, state))
+        created = state.objects.get(self._next_handle) if token.call.name in CREATED_KINDS else None
+        return replace(token, payload=(records, state), null_object=created is not None and created.null)
 
     def _execute(self, prepared):
         records, state = prepared.payload
@@ -628,6 +648,11 @@ class Recorder(TraceContext):
         if handler is None:
             # Every GDI operation has a recording; preparation rejects other names.
             raise ValueError(f"No EMF recording for {name}")
+        if any(a.get(key) is not None and self._object(state, a[key]).null for key in _NULL_FAILS.get(name, ())):
+            return records  # A NULL region or brush fails the call, which records nothing.
+        clip_region = name in ("select_clip_region", "ext_select_clip_region") and a["region"] is not None
+        if clip_region and self._object(state, a["region"]).null:
+            a = a | {"region": None}  # As NULL: RGN_COPY resets the clip.
         if state.recording_path and state.shadow is not None and name in _PATH_CALLS:
             self._follow_path(call, state)
         handler(a, state, records)
@@ -682,8 +707,8 @@ class Recorder(TraceContext):
                 # As for DIB pattern brushes, creation from an RLE DIB fails.
                 self._created(state, _Object("pen", null=True))
                 return
-            info, bits = packed_bitmap(a["bitmap"])
-            info = BRUSH_MARKER + info[4:]  # The marker takes the header size's place.
+            info, bits = packed_bitmap(a["bitmap"], color)
+            info = _pattern_marker(a["bitmap"]) + info[4:]  # The marker takes the header size's place.
 
         def create(slot):
             return bitmaps.ExtCreatePen(
@@ -781,12 +806,13 @@ class Recorder(TraceContext):
             # Native creation from an RLE DIB fails, leaving nothing to record.
             self._created(state, _Object("brush", null=True))
             return
-        block = packed_bitmap(a["bitmap"])
         usage = a["color_usage"]
+        block = packed_bitmap(a["bitmap"], usage)
+        marker = _pattern_marker(a["bitmap"])
 
         def create(slot):
             values = {"object_index": slot, "usage": usage}
-            return _offset_record(bitmaps.CreateDIBPatternBrushPt, values, block, lead=BRUSH_MARKER)
+            return _offset_record(bitmaps.CreateDIBPatternBrushPt, values, block, lead=marker)
 
         self._created(state, _Object("brush", create))
 
@@ -797,7 +823,10 @@ class Recorder(TraceContext):
         self._created(state, _Object("palette", lambda slot: variable.CreatePalette(slot, entries, 0x300)))
 
     def _record_create_region(self, a, state, records):
-        self._created(state, _Object("region", region=a["region"] or RegionGeometry()))
+        if a["region"] is None:
+            self._created(state, _Object("region", null=True))  # A failed creation.
+            return
+        self._created(state, _Object("region", region=a["region"]))
 
     def _record_select_object(self, a, state, records):
         handle = a["handle"]
@@ -1564,8 +1593,10 @@ class Recorder(TraceContext):
         self._consume_path(state, records, fixed.StrokeAndFillPath)
 
     def _record_select_clip_path(self, a, state, records):
-        box = self._clip_path_box(state) if state.has_path else None
         records.append(fixed.SelectClipPath(a["mode"]))
+        if state.recording_path:
+            return  # An open path cannot clip: the call fails and keeps it.
+        box = self._clip_path_box(state) if state.has_path else None
         if box is not None:
             self._combine_clip(state, box, a["mode"])
         state.path, state.figures, state.shadow, state.has_path = None, [], None, False
@@ -1862,6 +1893,13 @@ class Recorder(TraceContext):
 
 
 # Recording-DC state that SaveDC and RestoreDC carry.
+# The object arguments of calls that fail, recording nothing, when given NULL.
+_NULL_FAILS = {
+    "fill_region": ("region", "brush"),
+    "frame_region": ("region", "brush"),
+    "paint_region": ("region",),
+    "invert_region": ("region",),
+}
 # Calls that build the open path, which the shadow DC follows.
 _PATH_CALLS = frozenset(
     (

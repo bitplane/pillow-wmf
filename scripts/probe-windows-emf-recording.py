@@ -1491,8 +1491,9 @@ def null_object_scenarios():
         )
         created = []
         for index, (style, width, brush, entries) in enumerate(pens):
-            array = (dword * max(1, len(entries)))(*entries)
-            pen = ext_create_pen(style, width, ctypes.byref(brush), len(entries), ctypes.cast(array, ctypes.c_void_p))
+            # lpStyle must be NULL unless the pen has a user style.
+            array = ctypes.cast((dword * len(entries))(*entries), ctypes.c_void_p) if entries else None
+            pen = ext_create_pen(style, width, ctypes.byref(brush), len(entries), array)
             created.append(bool(pen))
             select(dc, pen)
             move_to(dc, 10 + 8 * index, 10, None)
@@ -1508,7 +1509,41 @@ def null_object_scenarios():
         rectangle(dc, 0, 0, 60, 60)
         return results
 
+    def dib_pattern_markers(dc):
+        # Which DIB patterns lose the marker before their BITMAPINFO: an info
+        # header 1bpp brush and pen, core 4bpp and DIB_PAL_COLORS brushes,
+        # and core 24bpp and 1bpp pens.
+        info = ctypes.create_string_buffer(
+            dib_info(2, 2, 1, (0x000000, 0xFFFFFF)) + bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0))
+        )
+        mono = ctypes.create_string_buffer(
+            core_dib(1, ((0, 0, 0), (255, 255, 255)), bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0)))
+        )
+        colours = tuple((17 * i, 255 - 17 * i, 0) for i in range(16))
+        nibbles = ctypes.create_string_buffer(core_dib(4, colours, bytes((0x12, 0, 0, 0, 0x34, 0, 0, 0))))
+        indices = ctypes.create_string_buffer(
+            struct.pack("<IHHHH", 12, 2, 2, 1, 1) + struct.pack("<2H", 0, 1) + bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0))
+        )
+        rgb = ctypes.create_string_buffer(
+            core_dib(24, (), bytes((0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0)))
+        )
+        created = []
+        for index, (packed, usage) in enumerate(((info, 0), (nibbles, 0), (indices, 1))):
+            brush = dib_pattern_brush(packed, usage)
+            created.append(bool(brush))
+            select(dc, brush)
+            rectangle(dc, 10 + 20 * index, 10, 25 + 20 * index, 25)
+        for index, packed in enumerate((info, rgb, mono, mono)):
+            logbrush = LogBrush(6, 0, ctypes.cast(packed, ctypes.c_void_p).value)
+            pen = ext_create_pen(0x00010000, 4, ctypes.byref(logbrush), 0, None)
+            created.append(bool(pen))
+            select(dc, pen)
+            move_to(dc, 10 + 15 * index, 40, None)
+            line_to(dc, 10 + 15 * index, 60)
+        return tuple(created)
+
     yield "core-dib-patterns", None, core_dib_patterns
+    yield "dib-pattern-markers", None, dib_pattern_markers
     yield "null-objects", None, null_objects
     yield "ext-create-pen-outcomes", None, ext_create_pen_outcomes
     yield "clip-path-inside-bracket", None, clip_path_inside_bracket
