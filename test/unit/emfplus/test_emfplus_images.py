@@ -16,7 +16,7 @@ from PIL import Image
 
 from pillow_wmf.binary import FormatError, ResourceLimitError
 from pillow_wmf.emf import Metafile
-from pillow_wmf.emfplus import Graphics, dib_scaling, image_drawing, play, sampling
+from pillow_wmf.emfplus import Graphics, dib_scaling, image_drawing, play, sampling, tiff_files
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.compositing import SOURCE_OVER, over, unpremultiplied
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
@@ -770,3 +770,55 @@ def test_progressive_jpeg_files_that_end_early(encoders):
     assert b"".join(load(cut)[1]) == expected
     with pytest.raises(UnreadableImage):
         load(data[: (scans[2] + scans[3]) // 2])
+
+
+@pytest.fixture(scope="module")
+def tiffs():
+    return runpy.run_path(str(ROOT / "scripts/emfplus_refused_tiff_fixtures.py"))
+
+
+def test_tiff_samples(tiffs):
+    tiff, page, levels = tiffs["tiff"], tiffs["page"], tiffs["levels"]
+    rgb, grey, palette = tiffs["RGB"], tiffs["GREY"], tiffs["PALETTE"]
+
+    def pixel(data, x, y):
+        return load(data)[1][y][4 * x : 4 * x + 4]
+
+    # The fourth sample is alpha whatever follows it, and premultiplied colours stay as they are.
+    red, _, _, alpha = levels(2, 0, 5, 8)[:4]
+    assert alpha == 128 and pixel(tiff([page(5, 8, rgb, extra=(0, 2))]), 2, 0) == bytes(
+        (0, 0, (red * 128 + 127) // 255, 128)
+    )
+    assert pixel(tiff([page(5, 8, rgb, extra=(1, 0))]), 2, 0) == bytes((0, 0, red, 128))
+    # Grey takes its second sample for alpha only where it says so; alpha beside indexes is ignored.
+    assert pixel(tiff([page(2, 8, grey, extra=(0,))]), 1, 1)[3] == 255
+    assert pixel(tiff([page(2, 8, grey, extra=(2,))]), 1, 1)[3] == 0
+    assert pixel(tiff([page(2, 8, palette, extra=(2,))]), 1, 1)[3] == 255
+    # 16 bits go through linear light in steps of 1/8192, and 4 bits repeat their bits.
+    sixteen = load(tiff([page(3, 16, rgb, order=">")], ">"))[1]
+    assert sixteen == load(tiff([page(3, 16, rgb)]))[1]
+    values = levels(3, 0, 3, 16)
+    assert sixteen[0][12:16] == bytes((*(tiff_files.linear_level(value) for value in values[::-1]), 255))
+    assert pixel(tiff([page(3, 4, rgb)]), 1, 0)[2] == levels(1, 0, 3, 4)[0] * 17
+
+
+def test_tiff_pages_compressions_and_damage(tiffs):
+    tiff, page, rows, stored = tiffs["tiff"], tiffs["page"], tiffs["rows"], tiffs["stored"]
+    one = page(3, 8, tiffs["RGB"])
+    whole = load(tiff([one]))[1]
+    assert load(tiff([one, page(1, 8, tiffs["GREY"])]))[1] == whole
+    for kind, values in ((4, [6]), (3, [6, 6]), (3, [9])):
+        assert load(tiff([page(3, 8, tiffs["RGB"], entries={274: (kind, values)})]))[1] == whole
+    assert load(tiff([page(3, 8, tiffs["RGB"], compression=12345)]))[1] == [b"\0\0\0\xff" * 11] * 8
+    plain = rows(3, 8)
+    cut = load(tiff([page(3, 8, tiffs["RGB"], compression=8, strips=[stored(plain)[:60]])]))[1]
+    # 53 bytes of samples: 17 pixels, and the red and green of one more.
+    assert cut[0] == whole[0] and cut[1][:24] == whole[1][:24]
+    assert cut[1][24:28] == b"\0" + whole[1][25:27] + b"\xff" and cut[1][28:] == b"\0\0\0\xff" * 4
+    assert load(tiff([page(3, 8, tiffs["RGB"], strips=[plain[:100]])]))[1] == [b"\0\0\0\xff" * 11] * 8
+    for undrawn in (
+        tiff([page(3, 8, tiffs["RGB"], entries={273: (4, [100000])})]),
+        tiff([page(3, 8, tiffs["RGB"], entries={278: (3, [3])})]),
+    ):
+        with pytest.raises(UnreadableImage):
+            load(undrawn)

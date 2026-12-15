@@ -1232,12 +1232,12 @@ pixels are known, and raises `UnsupportedOperation` for the others:
 | JPEG | Grey, YCbCr in any sampling, RGB; progressive files that end early | CMYK and YCCK |
 | GIF | One frame, several, or an animation; indexes beyond the colour table; codes without their end | Files that end inside the data of a frame that is drawn |
 | BMP | 1 to 32 bits with headers of 12, 40, 56, 108 or 124 bytes; any masks of colours; runs of 4-bit and 8-bit indexes | Masks of colours with an empty one; masks or runs with other headers |
-| TIFF | Up to 8 bits per sample, lossless, or RGB and YCbCr in JPEG; RGB with alpha | CMYK, several pages |
+| TIFF | Up to 8 bits per sample, 16-bit RGB and grey, lossless or in JPEG; extra samples; the first of several pages; compressions that Windows does not know | CMYK and CIELab |
 | ICO | The largest picture, a DIB of 1, 4, 8, 24 or 32 bits | A PNG as the largest picture; several largest pictures; 32 bits without alpha |
 
 - Windows converts CMYK with a colour profile of its own, through its colour
-  management. Neither is part of this library, and an approximation would not
-  be noticed.
+  management, and CIELab in TIFF through the same management. Neither is part
+  of this library, and an approximation would not be noticed (#142).
 - The higher byte of a 16-bit channel counts. Windows takes 16-bit greys
   through linear light instead, in `decoders.grey_level`, unless the file
   names a transparent one. A transparent colour in RGB is one whose 16 bits
@@ -1294,8 +1294,21 @@ pixels are known, and raises `UnsupportedOperation` for the others:
   refused.
 - Windows does not open TIFF files with YCbCr colours outside of JPEG, so GDI+
   draws nothing (`UnreadableImage`).
-- The fourth sample of a TIFF is alpha, even if its meaning is not specified.
-  Premultiplied colours are used as they are. The orientation is ignored.
+- TIFF is read in [`tiff_files.py`](../src/pillow_wmf/emfplus/tiff_files.py).
+  The fourth sample of RGB is alpha, even if its meaning is not specified, and
+  further samples are ignored; premultiplied colours are used as they are.
+  Grey takes a second sample as alpha only if it is declared so, and alpha
+  beside indexes or of 16 bits is ignored. RGB of 16 bits goes through linear
+  light in steps of 1/8192, greys of 16 bits as those of PNG, and samples of 4
+  bits repeat their bits.
+- Only the first page of a TIFF counts, and the orientation is ignored in any
+  form. Three samples without a colour space are RGB. A compression that
+  Windows does not know is a black picture; old JPEG is the JPEG file that it
+  points to. A strip that ends early keeps the bytes it has and is zeros
+  after them; without compression it is all zeros, and PackBits stops at a run
+  that is cut short. Windows does not open a file with a strip beyond its end,
+  another number of strips than its rows need, the predictor of floating
+  point numbers for whole ones, or BigTIFF's number before another header.
 - Gamma, chromaticities and profiles have no effect.
 
 The probe `emfplus-codecs` draws most of these files and compares them with

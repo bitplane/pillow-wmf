@@ -1,4 +1,7 @@
-"""EMF+ sheets of the TIFF files that GDI+ mode refuses, for Windows to draw.
+"""EMF+ sheets of the TIFF files that GDI+ mode refused, for Windows to draw.
+
+Windows converts CMYK and CIELab by its colour management, which is not part of
+this library, so there are none here.
 
 The files are written field by field, with compressed data that is stored
 rather than compressed, so that their bytes do not depend on a library. Each
@@ -8,22 +11,9 @@ shows ``sample`` of emfplus_image_fixtures.py, or its levels, in ``WIDTH`` by
 
 import struct
 
-from emfplus_image_fixtures import COLORS, HEIGHT, WIDTH, Sheet, sample, stored
+from emfplus_image_fixtures import COLORS, HEIGHT, WIDTH, sample, stored
 from emfplus_lossy_images import FILES as LOSSY_FILES
-
-from pillow_wmf.emfplus.constants import InterpolationMode as Mode
-from pillow_wmf.emfplus.images import Bitmap
-
-
-def sheet_of(files, *, columns=5):
-    """Files of ``WIDTH`` by ``HEIGHT`` pixels in a grid, each at twice its size."""
-    sheet = Sheet()
-    sheet.mode(Mode.NEAREST_NEIGHBOR)
-    for index, data in enumerate(files):
-        x, y = index % columns * 25 + 1, index // columns * 18 + 1
-        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, WIDTH, HEIGHT), (x, y, 2 * WIDTH, 2 * HEIGHT))
-    return sheet.finished()
-
+from emfplus_refused_image_fixtures import sheet_of
 
 BYTE, ASCII, SHORT, LONG = 1, 2, 3, 4
 SIZES = {BYTE: 1, ASCII: 1, SHORT: 2, LONG: 4}
@@ -52,7 +42,7 @@ FORMS = {BYTE: "B", ASCII: "B", SHORT: "H", LONG: "I"}
     JPEG_LENGTH,
     SUBFILE,
 ) = (256, 257, 258, 259, 262, 273, 274, 277, 278, 279, 284, 317, 320, 322, 323, 324, 325, 338, 339, 513, 514, 254)
-GREY, RGB, PALETTE, CMYK = 1, 2, 3, 5
+GREY, RGB, PALETTE = 1, 2, 3
 
 
 def levels(x, y, channels, bits):
@@ -149,8 +139,6 @@ def sample_files():
     yield tiff([page(4, 16, RGB, extra=(2,))])
     yield tiff([page(3, 4, RGB)])
     yield tiff([page(1, 2, GREY)])
-    yield tiff([page(4, 8, CMYK, entries={})])
-    yield tiff([page(3, 8, 8)])  # CIELab.
     yield tiff([page(1, 8, GREY, entries={SAMPLE_FORMAT: (SHORT, [2])})])  # Signed samples.
     yield tiff([page(2, 8, PALETTE, extra=(2,))])
 
