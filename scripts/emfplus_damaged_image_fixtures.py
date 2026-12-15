@@ -602,6 +602,45 @@ def gif_beyond_files():
     yield gif([frame(over, pattern(over)), frame(PART, pattern(PART, 7))], background=77, loop=0)  # A loop only.
 
 
+def before_code_size(frames, last, *, own=0, padded=False, cut=None, **options):
+    """``frames``, then ``last`` up to its code size, in a file of whole words that a comment after the header makes.
+
+    EMF+ pads a file to whole words with zeros, which GDI+ reads as part of it; ``padded`` leaves one byte of
+    padding, read as a code size of 0. ``cut`` is a number of bytes of the descriptor and color table instead.
+    """
+    data = gif([*frames, last[: last.index(b"\x2c") + (10 + 3 * own if cut is None else cut)]], end=b"", **options)
+    at = 13 + 3 * options.get("colors", 256)
+    size = (-len(data) - padded) % 4 or 4
+    return data[:at] + b"\x21\xfe" + bytes((size,)) + b"z" * size + b"\0" + data[at:]
+
+
+def gif_code_size_byte_files():
+    """Files that end just before the code size of a first or a later frame, still and animated."""
+    whole, part = frame(WHOLE, pattern(WHOLE)), frame(PART, pattern(PART, 7))
+    for padded in (False, True):
+        yield before_code_size([], whole, padded=padded)
+    yield before_code_size([], frame(WHOLE, pattern(WHOLE, count=4), own=4), own=4)  # Index 0 is not black here.
+    yield before_code_size([], part, background=77)
+    animated = frame(WHOLE, pattern(WHOLE, count=4), own=4, control=ANIMATED)
+    yield before_code_size([], animated, own=4)
+    own = frame(PART, pattern(PART, 7, count=4), own=4)
+    for padded in (False, True):
+        yield before_code_size([whole], own, own=4, padded=padded)  # A later frame.
+    yield before_code_size([whole], part)
+    yield before_code_size([whole, part], frame((6, 4, 5, 4), pattern((6, 4, 5, 4), 40, count=4), own=4), own=4)
+    first = frame(WHOLE, pattern(WHOLE), control=ANIMATED)
+    yield before_code_size([first], frame(PART, pattern(PART, 7, count=4), own=4, control=ANIMATED), own=4)
+    # The descriptor of the first frame, or the color table it announces, cut off.
+    own = frame(WHOLE, pattern(WHOLE, count=4), own=4)
+    for cut in (1, 5, 9):
+        yield before_code_size([], whole, cut=cut)
+    for cut in (10, 15):
+        yield before_code_size([], own, cut=cut)
+    yield before_code_size([], frame(WHOLE, pattern(WHOLE), control=ANIMATED), cut=5)
+    yield before_code_size([], animated, cut=15)
+    yield before_code_size([], frame(PART, pattern(PART)), cut=9, background=77)
+
+
 def cases():
     yield "emfplus-images-unknown-formats", sheet_of(unknown_files())
     yield "emfplus-images-png-damaged", sheet_of(png_files())
@@ -615,3 +654,4 @@ def cases():
     yield "emfplus-images-gif-beyond", sheet_of(gif_beyond_files(), size=BEYOND, scale=1)
     yield "emfplus-images-gif-cut-offsets", sheet_of(gif_cut_offset_files())
     yield "emfplus-images-gif-code-size-rules", sheet_of(gif_code_size_rule_files())
+    yield "emfplus-images-gif-code-size-byte", sheet_of(gif_code_size_byte_files())
