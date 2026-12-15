@@ -1,0 +1,302 @@
+"""EMF+ sheets of damaged image files, and of files of formats that GDI+ has no codec for.
+
+A black bar follows each image, to show that the rest of the picture is drawn.
+Files are written byte by byte, or changed from the fixed files of
+emfplus_lossy_images.py, so that they do not depend on a library's version.
+"""
+
+import struct
+import zlib
+from base64 import b85decode
+
+from emfplus_image_fixtures import HEIGHT, WIDTH, Sheet, chunk, placeable_wmf, plain_emf, plus_emf, png, stored
+from emfplus_lossy_images import FILES as LOSSY_FILES
+from emfplus_refused_bmp_fixtures import bmp
+from emfplus_refused_image_fixtures import PART, WHOLE, frame, gif, lzw, pattern
+from emfplus_refused_jpeg_fixtures import segments
+from emfplus_refused_tiff_fixtures import (
+    BITS,
+    COMPRESSION,
+    LONG,
+    RGB,
+    ROWS_PER_STRIP,
+    SHORT,
+    page,
+    rows,
+    tiff,
+)
+
+from pillow_wmf.emfplus.constants import InterpolationMode as Mode
+from pillow_wmf.emfplus.drawing import FillRects
+from pillow_wmf.emfplus.images import Bitmap
+
+BLACK = 0xFF000000
+JPEG_SIZE = 24, 20
+
+
+def sheet_of(files, *, size=(WIDTH, HEIGHT), scale=2, columns=5):
+    """Files of ``size`` in a grid at ``scale`` times their size, each with a black bar after it."""
+    sheet = Sheet()
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+    width, height = (scale * side for side in size)
+    for index, data in enumerate(files):
+        x, y = index % columns * (width + 3) + 1, index // columns * (height + 2) + 1
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, *size), (x, y, width, height))
+        sheet.writer.add(FillRects(BLACK, [(x + width, y, 2, height)], compressed=True, color_brush=True))
+    return sheet.finished()
+
+
+# Formats without a codec in GDI+, or files of no format.
+WEBP = b85decode(
+    "Qb|TeLI3~&S4BclR!}%hHUIzsFABf`0J$<m^gnhH(f@#gwrwPX+4!S;?+6G4QkcdI2nzm>E(j)Rs_hsOUq4{f52GphbN~"
+)  # Lossless, of ``sample`` without alpha; Pillow made it.
+
+
+def noise(size, seed=1):
+    values, state = bytearray(), seed
+    for _ in range(size):
+        state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+        values.append(state >> 16 & 0xFF)
+    return bytes(values)
+
+
+def unknown_files():
+    yield noise(200)
+    yield WEBP
+    yield b"II\xbc\x01" + struct.pack("<I", 8) + bytes(6)  # JPEG XR's header, with an empty directory.
+    yield b"\0\0\0\x0cjP  \r\n\x87\n" + bytes(20)  # The signature of JPEG 2000.
+    emf = plain_emf().to_bytes()
+    yield emf
+    yield plus_emf(dual=True).to_bytes()
+    wmf = placeable_wmf((0, 0, 48, 40))
+    yield wmf
+    yield wmf[22:]  # Without the placeable header.
+    yield b""
+    yield bytes(16)
+    yield b"8BPS\0\1" + bytes(6) + struct.pack(">HIIHH", 3, HEIGHT, WIDTH, 8, 3)  # A Photoshop header.
+    yield struct.pack(">I", 24) + b"ftypheic" + bytes(4) + b"mif1heic"  # The start of a HEIF file.
+    yield b'<svg xmlns="http://www.w3.org/2000/svg" width="11" height="8"><rect width="11" height="8"/></svg>'
+
+
+# PNG.
+def with_crc(data, name, change=1):
+    """The file with the CRC of its first chunk ``name`` changed."""
+    at = data.index(name)
+    (length,) = struct.unpack_from(">I", data, at - 4)
+    end = at + 4 + length
+    return data[:end] + struct.pack(">I", struct.unpack_from(">I", data, end)[0] ^ change) + data[end + 4 :]
+
+
+def with_idat(data, stream):
+    at = data.index(b"IDAT") - 4
+    (length,) = struct.unpack_from(">I", data, at)
+    return data[:at] + chunk(b"IDAT", stream) + data[at + 12 + length :]
+
+
+def idat_rows(data):
+    """The rows of a file of one stored block."""
+    at = data.index(b"IDAT") + 4
+    (size,) = struct.unpack_from("<H", data, at + 3)
+    return data[at + 7 : at + 7 + size]
+
+
+def two_blocks(lines, split, second_header=b"\x01", *, wrong_size=False):
+    """A zlib stream of two stored blocks, the second with its own header byte."""
+    first, second = lines[:split], lines[split:]
+    size = len(second) ^ (0x10 if wrong_size else 0)
+    return (
+        b"\x78\x01\x00"
+        + struct.pack("<HH", len(first), len(first) ^ 0xFFFF)
+        + first
+        + second_header
+        + struct.pack("<HH", size, len(second) ^ 0xFFFF)
+        + second
+        + struct.pack(">I", zlib.adler32(lines))
+    )
+
+
+def fixed_huffman(literals, *, far=None):
+    """A zlib stream of one block of fixed codes: ``literals``, then a copy from ``far`` bytes back, then the rest."""
+    bits, count = 0, 0
+
+    def put(value, size, reverse=True):
+        nonlocal bits, count
+        if reverse:
+            value = int(f"{value:0{size}b}"[::-1], 2)
+        bits |= value << count
+        count += size
+
+    put(1, 1, False)  # The last block.
+    put(1, 2, False)  # Of fixed codes.
+    for at, value in enumerate(literals):
+        if far is not None and at == far[0]:
+            put(0b0000001, 7)  # A length of 3.
+            put(far[1], 5)  # A distance code; 29 is up to 32768 bytes back, and more bits follow.
+            put(0, 13, False)
+        if value < 144:
+            put(0x30 + value, 8)
+        else:
+            put(0x190 + value - 144, 9)
+    put(0, 7)  # The end of the block.
+    body = bits.to_bytes((count + 7) // 8, "little")
+    return b"\x78\x01" + body + struct.pack(">I", zlib.adler32(literals))
+
+
+def with_filter(data, row, value=5):
+    """A file of one stored block whose ``row`` has the filter ``value``."""
+    lines = bytearray(idat_rows(data))
+    size = len(lines) // HEIGHT
+    lines[row * size] = value
+    return with_idat(data, stored(bytes(lines)))
+
+
+def png_files():
+    rgb, rgba, palette = png(2, 8), png(6, 8), png(3, 4)
+    lines = idat_rows(rgb)
+    size = len(lines) // HEIGHT
+    yield with_crc(rgb, b"IDAT")
+    yield with_crc(rgb, b"IHDR")
+    yield with_crc(png(2, 8, before=[(b"tEXt", b"Comment\0damaged")]), b"tEXt")
+    yield with_crc(palette, b"PLTE")
+    yield with_crc(palette, b"IDAT")
+    yield with_idat(rgb, stored(lines)[:-4] + bytes(4))  # A wrong Adler-32.
+    yield with_idat(rgba, stored(idat_rows(rgba))[:-4] + bytes(4))
+    yield with_idat(rgb, two_blocks(lines, 4 * size, b"\x07"))  # A block of the reserved type after four rows.
+    yield with_idat(rgb, two_blocks(lines, 4 * size, wrong_size=True))
+    yield with_idat(rgb, fixed_huffman(lines, far=(4 * size, 29)))  # A copy from before the start.
+    yield with_idat(rgb, fixed_huffman(lines, far=(4 * size, 30)))  # A distance code that does not exist.
+    yield with_idat(rgb, fixed_huffman(lines))  # Undamaged, to compare.
+    yield with_idat(rgb, b"\x78\x02" + stored(lines)[2:])  # A wrong check of the zlib header.
+    yield with_filter(rgb, 4)  # A filter that does not exist.
+    yield with_filter(rgb, 0)
+    yield with_filter(rgba, 4)
+    yield with_filter(png(3, 4), 4)
+    interlaced = png(6, 8, interlaced=True)
+    yield with_idat(interlaced, stored(idat_rows(interlaced))[:-4] + bytes(4))
+    whole = stored(lines)
+    halves = chunk(b"IDAT", whole[:150]), chunk(b"IDAT", whole[150:])
+    yield rgb.replace(chunk(b"IDAT", whole), with_crc(halves[0], b"IDAT") + halves[1])  # The first of two chunks.
+    yield rgb.replace(chunk(b"IDAT", whole), halves[0] + with_crc(halves[1], b"IDAT"))
+    yield with_idat(rgb, whole + b"junk after the stream")
+    yield rgb[: -len(chunk(b"IEND", b""))]  # Without IEND.
+
+
+def jpeg_without(data, marker):
+    """The file without its segments of ``marker``."""
+    out, last = b"", 0
+    for found, start, end in segments(data):
+        if found == marker:
+            out, last = out + data[last:start], end
+    return out + data[last:]
+
+
+def changed(data, at, value):
+    return data[:at] + bytes((value,)) + data[at + 1 :]
+
+
+def jpeg_files():
+    rgb, subsampled, grey = LOSSY_FILES["jpeg-444"], LOSSY_FILES["jpeg-420"], LOSSY_FILES["jpeg-grey"]
+    progressive = LOSSY_FILES["jpeg-progressive"]
+    middle = (rgb.rindex(b"\xff\xda") + len(rgb)) // 2
+    yield changed(rgb, middle, rgb[middle] ^ 0x10)  # Entropy-coded data with a wrong bit.
+    yield changed(changed(rgb, middle, 0xFF), middle + 1, 0x77)  # A marker of no meaning inside the scan.
+    yield rgb[:middle] + b"\xff\xd0" + rgb[middle:]  # A restart marker without restarts.
+    yield rgb[:middle] + b"\xff\xd8" + rgb[middle:]  # The start of another image.
+    sub_middle = (subsampled.rindex(b"\xff\xda") + len(subsampled)) // 2
+    yield changed(subsampled, sub_middle, subsampled[sub_middle] ^ 0x10)
+    yield changed(changed(subsampled, sub_middle, 0xFF), sub_middle + 1, 0x77)
+    grey_middle = (grey.rindex(b"\xff\xda") + len(grey)) // 2
+    yield changed(grey, grey_middle, grey[grey_middle] ^ 0x10)
+    yield changed(changed(grey, grey_middle, 0xFF), grey_middle + 1, 0x77)
+    scans = [at for at in range(len(progressive)) if progressive[at : at + 2] == b"\xff\xda"]
+    second = (scans[1] + scans[2]) // 2
+    yield changed(progressive, second, progressive[second] ^ 0x10)
+    fifth = (scans[4] + scans[5]) // 2
+    yield changed(changed(progressive, fifth, 0xFF), fifth + 1, 0x77)
+    yield jpeg_without(rgb, 0xC4)  # No Huffman tables.
+    yield jpeg_without(rgb, 0xDB)  # No quantization tables.
+    sos = rgb.rindex(b"\xff\xda")
+    yield changed(rgb, sos + 5, 9)  # A scan of a component that the frame does not have.
+    dht = rgb.index(b"\xff\xc4")
+    yield changed(rgb, dht + 5 + 8, 0xFF)  # A Huffman table of more codes than there can be.
+    yield rgb[: sos - 5]  # Cut in the tables.
+    yield rgb[: sos + 10]  # Cut in the header of the scan.
+    yield rgb[: middle + 1] + bytes(100)  # Cut in the scan, with zeros after it.
+
+
+# TIFF.
+def lzw_tiff(data, *, wrong_at=None):
+    """TIFF LZW of literal codes, with a clear code often enough that they stay at nine bits."""
+    codes = []
+    for at, value in enumerate(data):
+        if at % 200 == 0:
+            codes.append(256)
+        codes.append(400 if at == wrong_at else value)
+    codes.append(257)
+    number = 0
+    for code in codes:
+        number = number << 9 | code
+    size = -(-len(codes) * 9 // 8)
+    return (number << size * 8 - len(codes) * 9).to_bytes(size, "big")
+
+
+def tiff_files():
+    plain = rows(3, 8)
+    good = tiff([page(3, 8, RGB)])
+    (start,) = struct.unpack_from("<I", good, 4)
+    yield good[:start] + b"\xff\x00" + good[start + 2 :]  # More directory entries than the file has.
+    yield good[:start] + b"\0\0" + good[start + 2 :]  # None at all.
+    yield struct.pack("<2sHI", b"II", 42, len(good) + 100) + good[8:]  # A directory beyond the file.
+    fields, strips = page(3, 8, RGB)
+    fields[BITS] = (SHORT, [])
+    yield tiff([(fields, strips)])  # Bits per sample of no values.
+    yield tiff([page(3, 8, RGB, entries={ROWS_PER_STRIP: (LONG, [0])})])
+    yield tiff([page(3, 8, RGB, compression=8, strips=[two_blocks(plain, 4 * 33, b"\x07")])])
+    yield tiff([page(3, 8, RGB, compression=8, strips=[stored(plain)[:-4] + bytes(4)])])  # A wrong Adler-32.
+    yield tiff([page(3, 8, RGB, compression=5, strips=[lzw_tiff(plain)])])  # Undamaged, to compare.
+    yield tiff([page(3, 8, RGB, compression=5, strips=[lzw_tiff(plain)[:150]])])  # Cut short.
+    yield tiff(
+        [page(3, 8, RGB, compression=5, strips=[lzw_tiff(plain, wrong_at=4 * 33)])]
+    )  # A code not yet in the table.
+    yield tiff([page(3, 8, RGB, entries={COMPRESSION: (SHORT, [5])})])  # Raw pixels read as LZW.
+
+
+# GIF.
+def gif_files():
+    first, second = frame(WHOLE, pattern(WHOLE)), frame(PART, pattern(PART, 7))
+    descriptor = second.index(b"\x2c")
+    yield gif([first, second[: descriptor + 5]], end=b"")  # Cut in the descriptor of the second frame.
+    yield gif([first, second[: descriptor + 10] + b"\xff" + second[descriptor + 11 :]])  # Codes of 255 bits.
+    yield gif([first], end=b"\x55")  # A byte of no meaning instead of the trailer.
+    yield gif([first, b"\x55", second])  # And before the second frame.
+    codes = bytearray(lzw(pattern(PART, 7)))
+    codes[6] |= 0xF0
+    yield gif([first, frame(PART, (), data=bytes(codes))])  # A second frame of codes not yet in the table.
+    yield gif([b"\x21\x99\x03abc\0" + first])  # An extension of unknown type.
+    yield gif([first, frame((200, 100, 6, 4), pattern(PART, 7))])  # A frame beyond the canvas.
+    animated = (0, 10, None)
+    yield gif([frame(WHOLE, pattern(WHOLE), control=animated), frame(PART, (), data=bytes(codes), control=animated)])
+
+
+# BMP.
+def bmp_files():
+    good = bmp(24)
+    yield good[:14] + struct.pack("<I", 0) + good[18:]  # A header of no size.
+    yield good[:14] + struct.pack("<I", 41) + good[18:]
+    yield good[:28] + struct.pack("<H", 0) + good[30:]  # No bits per pixel.
+    yield good[:30] + struct.pack("<I", 7) + good[34:]  # A compression that does not exist.
+    yield good[:28] + struct.pack("<H", 255) + good[30:]
+
+
+def interlaced_memory():
+    """The same interlaced PNG, cut before its last pass, three times, to see whether memory shows."""
+    data = png(2, 8, interlaced=True, cut=200)
+    return [data, png(2, 8), data, data]
+
+
+def cases():
+    yield "emfplus-images-unknown-formats", sheet_of(unknown_files())
+    yield "emfplus-images-png-damaged", sheet_of(png_files())
+    yield "emfplus-images-jpeg-damaged", sheet_of(jpeg_files(), size=JPEG_SIZE, scale=1, columns=4)
+    yield "emfplus-images-damaged-others", sheet_of([*tiff_files(), *gif_files(), *bmp_files()])
+    yield "emfplus-images-damaged-memory", sheet_of(interlaced_memory())
