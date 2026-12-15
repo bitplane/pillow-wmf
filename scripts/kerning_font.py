@@ -54,6 +54,7 @@ HANGUL = "Pillow WMF Hangul"
 LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT))}
 CONTROLS = "Pillow WMF Controls"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
+SYLLABICS = "Pillow WMF Syllabics"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
@@ -635,6 +636,80 @@ def upright_font_bytes():
     return font_bytes(UPRIGHT, UPRIGHT_GLYPHS, UPRIGHT_FEATURES, **options)
 
 
+SYLLABICS_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    # Ethiopic: syllables, the combining gemination mark, wordspace, full stop and a digit.
+    "eha": (0x1200, 560, (40, 0, 520, 600)),
+    "ela": (0x1208, 520, (40, 0, 480, 440)),
+    "ea": (0x12A0, 600, (40, 0, 560, 520)),
+    "egem": (0x135F, 0, (-300, 640, -80, 860)),
+    "espace": (0x1361, 260, (60, 100, 200, 400)),
+    "estop": (0x1362, 300, (40, 0, 260, 300)),
+    "eone": (0x1369, 440, (40, 300, 400, 560)),
+    "eha_la": (None, 900, (40, 0, 860, 260)),
+    # Cherokee, Canadian syllabics and Lisu, each with a ligature of two letters.
+    "ca": (0x13A0, 580, (40, 0, 540, 640)),
+    "ce": (0x13A1, 520, (40, 0, 480, 360)),
+    "cmv": (0x13F5, 560, (40, 0, 520, 500)),
+    "ca_e": (None, 880, (40, 0, 840, 220)),
+    "kh": (0x1400, 300, (40, 250, 260, 330)),
+    "ke": (0x1401, 540, (40, 0, 500, 560)),
+    "ka": (0x140A, 560, (40, 0, 520, 420)),
+    "kstop": (0x166E, 320, (40, 0, 280, 280)),
+    "ke_a": (None, 900, (40, 0, 860, 300)),
+    "lba": (0xA4D0, 600, (40, 0, 560, 620)),
+    "lpa": (0xA4D1, 580, (40, 0, 540, 480)),
+    "ltone": (0xA4F8, 240, (40, 500, 200, 700)),
+    "lcomma": (0xA4FE, 260, (40, 0, 220, 200)),
+    "lstop": (0xA4FF, 280, (40, 0, 240, 260)),
+    "lba_pa": (None, 940, (40, 0, 900, 300)),
+    # Signs at the ends of three blocks of India, and a ligature that needs the newer layout of Gujarati.
+    "jabbr": (0xAF0, 360, (40, 300, 320, 640)),
+    "jrupee": (0xAF1, 540, (40, 0, 500, 560)),
+    "oisshar": (0xB70, 400, (40, 0, 360, 460)),
+    "owa": (0xB71, 520, (40, 0, 480, 400)),
+    "kjihva": (0xCF1, 420, (40, 200, 380, 600)),
+    "jabbr_rupee": (None, 860, (40, 0, 820, 280)),
+}
+SYLLABICS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem ethi dflt;
+languagesystem cher dflt;
+languagesystem cans dflt;
+languagesystem yi   dflt;
+languagesystem gjr2 dflt;
+languagesystem ory2 dflt;
+languagesystem knd2 dflt;
+markClass [egem] <anchor -190 600> @ETHIOPIC;
+feature liga {
+    script ethi;
+    sub eha ela by eha_la;
+    script cher;
+    sub ca ce by ca_e;
+    script cans;
+    sub ke ka by ke_a;
+    script yi;
+    sub lba lpa by lba_pa;
+} liga;
+feature akhn {
+    script gjr2;
+    sub jabbr jrupee by jabbr_rupee;
+    script ory2;
+    sub owa owa by owa;
+    script knd2;
+    sub kjihva kjihva by kjihva;
+} akhn;
+feature mark { script ethi; pos base [eha ela ea eha_la] <anchor 280 600> mark @ETHIOPIC; } mark;
+"""
+
+
+def syllabics_font_bytes():
+    return font_bytes(SYLLABICS, SYLLABICS_GLYPHS, SYLLABICS_FEATURES, unicode=0b1, pages=0b1)
+
+
 def universal_font_bytes():
     return font_bytes(UNIVERSAL, UNIVERSAL_GLYPHS, UNIVERSAL_FEATURES)
 
@@ -690,6 +765,7 @@ FILES = {
     "hangul.ttf": hangul_font_bytes,
     "universal.ttf": universal_font_bytes,
     "khmer-myanmar.ttf": khmer_myanmar_font_bytes,
+    "syllabics.ttf": syllabics_font_bytes,
 }
 
 

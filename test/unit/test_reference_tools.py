@@ -160,6 +160,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "plain-thai.ttf",
             "reading.ttf",
             "state.ttf",
+            "syllabics.ttf",
             "symbols.ttf",
             "syriac.ttf",
             "thai.ttf",

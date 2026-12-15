@@ -166,6 +166,11 @@ medials, vowel signs that go before the letter, after it, above and below, the
 second part of a Khmer vowel sign of two, and a dotted circle. Ligatures with the
 vowel signs that move show that they did.
 
+`syllabics.ttf` (family "Pillow WMF Syllabics"), from the same generator and under the
+same terms, has Ethiopic, Cherokee, Canadian syllabics and Lisu letters with a
+ligature for each script's own tag, Ethiopic's gemination mark, wordspace, full stop
+and a digit, and signs at the ends of the Gujarati, Oriya and Kannada blocks.
+
 `upright.ttf` (family "Pillow WMF Upright"), from the same generator and under the
 same terms, has an ideograph, kana, Hangul, brackets and punctuation of East Asia
 for vertical text. A `vmtx` table gives some glyphs cells of their own heights, and

@@ -60,6 +60,7 @@ FONTS = [
             "nko",
             "universal",
             "khmer-myanmar",
+            "syllabics",
             "thai",
             "plain-thai",
             "devanagari",

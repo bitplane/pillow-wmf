@@ -37,6 +37,7 @@ from kerning_font import (
     KHMER_MYANMAR,
     MARKS,
     PLAIN_MARKS,
+    SYLLABICS,
     UNIVERSAL,
     UPRIGHT,
     UPRIGHT_ANCHORS,
@@ -1139,6 +1140,34 @@ def arabic_numbers(sheet):
             sheet.string(text, rect, 6.6, family=NUMBERS_FAMILY, flags=flags | direction, trimming=0)
 
 
+def syllabics(sheet):
+    """Ethiopic, Cherokee and Canadian syllabics in the generic engine, Lisu, which GDI+ takes for Yi radicals, and
+    signs at the ends of three blocks of India.
+
+    Each script's ligature is for its own tag only. Ethiopic's gemination mark is a mark to the font but a letter to
+    GDI+, and lines can end after its wordspace and full stop. The narrow cells break lines.
+    """
+    texts = (
+        "\u1200\u1208 \u12a0\u135f\u1361\u1208\u1362 \u1369\u1200",
+        "\u13a0\u13a1 \u13f5\u13a0 \u1401\u140a \u1400\u1401\u166e",
+        "\ua4d0\ua4d1\ua4f8 \ua4fe\ua4d0\ua4ff A\ua4d1",
+        "\u0af0\u0af1 \u0b70\u0b71 \u0cf1 A",
+    )
+    for row, text in enumerate(texts):
+        sheet.hint(HINTS[row % 2])
+        rect = (2, 3 + 14 * row, 124, 13)
+        options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP | Flag.NO_FONT_FALLBACK}
+        sheet.string(text, rect, 9.0, family=SYLLABICS, corners=False, **options)
+    sheet.hint(FITTED)
+    texts = (
+        "\u1200\u1208\u1361\u12a0\u1200\u1362\u1208\u12a0\u1361\u1200",
+        "\u1401\u140a\u1401 \u13a0\u13a1\u13f5",
+        "\ua4d0\ua4d1\ua4d0\ua4fe\ua4d1\ua4d0\ua4ff",
+    )
+    for column, text in enumerate(texts):
+        sheet.string(text, (2 + 42 * column, 62, 30, 64), 8.0, family=SYLLABICS, flags=Flag.NO_FONT_FALLBACK)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -1177,6 +1206,7 @@ SHEETS = {
     "fallback": fallback,
     "universal": universal,
     "khmer-myanmar": khmer_myanmar,
+    "syllabics": syllabics,
     "overflow": overflow,
     "embeddings": embeddings,
     "controls": controls,
