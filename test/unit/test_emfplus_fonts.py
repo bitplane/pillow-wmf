@@ -44,6 +44,7 @@ STRINGS = [
         "thai",
         "plain-thai",
         "devanagari",
+        "indic",
     )
 ] + [ROOT / "test/fonts/upright-cff.otf"]
 FAMILY = "Pillow WMF Test"

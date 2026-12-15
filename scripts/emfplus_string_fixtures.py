@@ -27,7 +27,7 @@ from emfplus_text_fixtures import (
     patterns,
     turn,
 )
-from indic_font import DEVANAGARI
+from indic_font import DEVANAGARI, INDIC
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
 from kerning_font import (
     CONTROLS,
@@ -1020,6 +1020,43 @@ def devanagari(sheet):
         sheet.string(text, (x, 101, width, 26), size, family=DEVANAGARI, alignment=column % 3)
 
 
+def indic(sheet):
+    """Bengali, Tamil and Malayalam in the Indic engine, in the second font of indic_font.py.
+
+    Each row has vowel signs before the consonant and vowel signs of two parts, then the forms of each script:
+    Bengali's reph, ra below, ya after the consonant, a conjunct and two half forms in a ligature; Tamil's conjunct
+    and a pulli that stays; Malayalam's ra sign before the consonant, chillus with a joiner and of their own, and dot
+    reph. Signs without a consonant get a dotted circle. The last cells break lines at spaces only.
+    """
+    bka, bta, bya, bra, bssa, bv = "\u0995\u09a4\u09af\u09b0\u09b7\u09cd"
+    baa, bi, bu, be, bo, bau = "\u09be\u09bf\u09c1\u09c7\u09cb\u09cc"
+    tka, tta, tssa, tv, ti, te, to, tau = "\u0b95\u0ba4\u0bb7\u0bcd\u0bbf\u0bc6\u0bca\u0bcc"
+    mka, mta, mna, mra, mv, me, mo, mu = "\u0d15\u0d24\u0d28\u0d30\u0d4d\u0d46\u0d4a\u0d41"
+    zwj = "\u200d"
+    texts = (
+        f"{bka} {bka}{bi} {bka}{be} {bka}{bo} {bka}{bau} {bka}{bu}\u0982",
+        f"{bra}{bv}{bka} {bka}{bv}{bya} {bka}{bv}{bra}{bi} {bka}{bv}{bssa} {bta}{bv}{bta}",
+        f"{bra}{bv}{bka}{bv}{bya}{bi} {bi} {bka}{bv} A{be}",
+        f"{tka} {tka}{ti} {tka}{te} {tka}{to} {tka}{tau} {tta}{te}{tta}",
+        f"{tka}{tv}{tssa} {tka}{tv}{tka} {tka}{tv}{tssa}{te} {te}",
+        f"{mka} {mka}{me} {mka}{mo} {mka}{mv}{mra} {mka}{mv}{mra}{me} {mka}{mu}",
+        f"{mna}{mv}{zwj} {mra}{mv}{zwj} {mra}{mv}{mka} \u0d7b{mta} {mta}{mv}{mta}",
+    )
+    for row, text in enumerate(texts):
+        sheet.hint(HINTS[row % 2])
+        rect = (2, 3 + 12 * row, 124, 11)
+        options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP}
+        sheet.string(text, rect, 9.0, family=INDIC, corners=False, **options)
+    sheet.hint(FITTED)
+    texts = (
+        f"{bka}{bi} {bra}{bv}{bka}{bi} {bka}{bo}",
+        f"{tka}{te} {tka}{tv}{tssa} {tka}{to}",
+        f"{mka}{mv}{mra}{me} {mka}{mo}",
+    )
+    for column, text in enumerate(texts):
+        sheet.string(text, (2 + 42 * column, 89, 30, 38), 8.0, family=INDIC, alignment=column % 3)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -1066,6 +1103,7 @@ SHEETS = {
     "syriac-nko": syriac_nko,
     "thai": thai,
     "devanagari": devanagari,
+    "indic": indic,
 }
 
 

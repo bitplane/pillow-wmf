@@ -61,6 +61,7 @@ FONTS = [
             "thai",
             "plain-thai",
             "devanagari",
+            "indic",
         )
     ),
     ROOT / "test/fonts/upright-cff.otf",

@@ -204,6 +204,12 @@ CC0 1.0, for Thai and Lao letters, vowels and marks. The first has OpenType form
 and anchors for marks; the second has none, but has the glyphs for private use
 from U+F700 to U+F71A that Windows' older Thai fonts have for marks moved down or
 to the left. The generator is [`scripts/thai_font.py`](../../scripts/thai_font.py).
+`indic.ttf` (family "Pillow WMF Indic"), from the same generator and under the same
+terms, has Bengali, Tamil and Malayalam in their newer layouts: vowel signs before
+the consonant, vowel signs of two parts with glyphs of their own, Bengali's reph,
+ra below, ya after the consonant and half forms, a Tamil conjunct, and Malayalam's
+ra sign before the consonant, chillus and dot reph.
+
 `devanagari.ttf` (family "Pillow WMF Devanagari") has boxes of original geometry,
 dedicated to the public domain under CC0 1.0, for Devanagari consonants, vowel
 signs, a virama and marks. Its `dev2` layout has half forms, a reph, a form of ra
