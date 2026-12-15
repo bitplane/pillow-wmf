@@ -170,6 +170,9 @@ PS_ONLY_PHASES = {
     "controlled": ("layout.ttf", "raster.fon", "vector.fon"),
     "cff": ("layout.ttf", "raster.fon", "vector.fon", "cff.otf"),
 }
+# The controlled faces' files.
+CONTROLLED_FILES = {INSTALLED: "layout.ttf", RASTER_FAMILY: "raster.fon", VECTOR_FAMILY: "vector.fon"}
+CONTROLLED_FILES[CFF_FAMILY] = "cff.otf"
 PS_ONLY_FACES = (ABSENT, "Arial", "Times New Roman", "Courier New", "MS Sans Serif", "Small Fonts", "Fixedsys")
 PS_ONLY_FACES += ("System", INSTALLED, RASTER_FAMILY, VECTOR_FAMILY, CFF_FAMILY)
 PS_ONLY_HEIGHTS = (0, 2, 3, 13, -11, 16, -32, 37, 100)
@@ -320,8 +323,132 @@ def compact_mapper(mapper):
     }
 
 
+def charset_ranges(charsets):
+    """Charsets as text: "3-76,78"."""
+    runs = []
+    for charset in sorted(charsets):
+        if runs and runs[-1][1] == charset - 1:
+            runs[-1][1] = charset
+        else:
+            runs.append([charset, charset])
+    return ",".join(str(first) if first == last else f"{first}-{last}" for first, last in runs)
+
+
+def compact_follow_ups(follow_ups, mapper):
+    """The findings of ``follow-ups.json`` that the tests read, checked to be as compact as they claim.
+
+    - ``widths``: for each "hint|height" of ``WIDTH_ROWS``, the raster faces
+      and strike heights realized at some width other than 0. At weights
+      other than 400 and 700 a raster default took a request whose width,
+      of either sign, was the average width of one of its strikes exactly as
+      high as ``raster`` describes; the first of the hint's faces that had
+      one. Every other width realized the default face in the style
+      ``styles`` gives, as every width did at 400.
+    - ``charsets``: for each charset but ANSI and DEFAULT, in groups that
+      realized alike, the family each "hint|weight" realized at every height
+      of ``CHARSET_HEIGHTS``. None is a raster face, and a default family is
+      in the style ``styles`` gives.
+    - ``ps_named``: each face of ``PS_ONLY_FACES`` and whether a request for it by
+      name under OUT_PS_ONLY_PRECIS realized the ``ps_only`` font ("System")
+      or what OUT_TT_PRECIS realizes ("kept"), the same in every phase that
+      had it installed.
+
+    The ``small`` faces, controlled strikes under the raster defaults' names
+    installed privately, were never realized: the mapper realized what it did
+    without them.
+    """
+    import json  # noqa: PLC0415
+
+    from pillow_wmf.text import DEFAULT_HEIGHT, RASTER_DEFAULTS, hinted_category  # noqa: PLC0415
+
+    faces, realized = follow_ups["faces"], follow_ups["realized"]
+    compact = compact_mapper(mapper)
+    averages = {}
+    for font in mapper["strikes"]:
+        if font["face"] in RASTER_FACES:
+            height, _ascent, leading, _external, average = font["metrics"][:5]
+            averages.setdefault(font["face"], set()).add((height, leading, average))
+
+    def described(index):
+        face, height, *_rest, simulations = realized[index]
+        name, _full, style, file, _size = faces[face]
+        if name in DEFAULT_FAMILIES:
+            return f"{style}{'+bold' if simulations & 1 else ''}"
+        return [name, height] if not style else name
+
+    def expected(hint, weight, height, width):
+        """The raster face and strike the width rule gives, or None."""
+        if weight in (400, 700):
+            return None
+        size, character = abs(height) or DEFAULT_HEIGHT, height < 0
+        for family in RASTER_DEFAULTS[hinted_category(hint)]:
+            for cell, leading, average in sorted(averages[family]):
+                high = cell - leading if character else cell
+                if (high == size or size == 2 and high == 3) and width in (0, average):
+                    return [family, cell]
+        return None
+
+    widths = {}
+    for key, indices in follow_ups["widths"].items():
+        hint, weight, height = (int(value, 0) for value in key.split("|"))
+        found = widths.setdefault(f"{hint:#04x}|{height}", [])
+        for width, index in zip(WIDTHS, indices, strict=True):
+            entry, want = described(index), expected(hint, weight, height, abs(width))
+            if isinstance(entry, list) != (want is not None) or want is not None and entry != want:
+                raise ValueError(f"{key}|{width}: {entry}, not {want}")
+            if want is None and entry != compact["styles"][f"0|{weight}"]:
+                raise ValueError(f"{key}|{width}: the default face in another style")
+            if width and want is not None and want not in found:
+                found.append(want)
+    widths = {key: sorted(found) for key, found in widths.items() if found}
+    groups = {}
+    for key, indices in follow_ups["charsets"].items():
+        charset, hint, weight = key.split("|")
+        entries = [described(index) for index in indices]
+        if int(charset) in (0, 1):
+            continue
+        if any(isinstance(entry, list) for entry in entries):
+            raise ValueError(f"{key}: a raster face")
+        family = {faces[realized[index][0]][0] for index in indices}
+        if len(family) != 1:
+            raise ValueError(f"{key}: {family} over the heights")
+        (family,) = family
+        if family in DEFAULT_FAMILIES and set(entries) != {compact["styles"][f"0|{weight}"]}:
+            raise ValueError(f"{key}: {family} in another style")
+        groups.setdefault(int(charset), {})[f"{hint}|{weight}"] = family
+    charsets = {}
+    for charset, row in groups.items():
+        charsets.setdefault(json.dumps(row, sort_keys=True), []).append(charset)
+    charsets = {charset_ranges(members): json.loads(row) for row, members in charsets.items()}
+    ps_named = {}
+    phases = follow_ups["ps_only"]
+    system = compact["ps_only"]
+    for phase, found in phases.items():
+        for key, indices in found.items():
+            precision, quality, charset, face, hint, italic, weight = key.split("|")
+            if precision != str(OUT_PS_ONLY_PRECIS):
+                continue
+            base = found["|".join(("4", "4", "0", face, hint, italic, weight))]
+            results = [realized[index] for index in indices]
+            if all(faces[entry[0]][0] == system["face"] and entry[1] == system["height"] for entry in results):
+                if any(entry[4] != system["weight"] or entry[5] != system["italic"] or entry[7] for entry in results):
+                    raise ValueError(f"{phase} {key}: System otherwise")
+                outcome = "System"
+            elif results == [realized[index] for index in base]:
+                outcome = "kept"
+            else:
+                raise ValueError(f"{phase} {key}: neither System nor what OUT_TT_PRECIS realizes")
+            installed = CONTROLLED_FILES.get(face, "") in ("", *PS_ONLY_PHASES[phase])
+            if installed and ps_named.setdefault(face, outcome) != outcome:
+                raise ValueError(f"{phase} {key}: {outcome}, not {ps_named[face]}")
+    for key, indices in follow_ups["small"].items():
+        if any(faces[realized[index][0]][3].startswith("small-") for index in indices):
+            raise ValueError(f"small {key}: a controlled strike was realized")
+    return {"widths": widths, "charsets": charsets, "ps_named": ps_named}
+
+
 def mapper_text(compact):
-    """``compact_mapper``'s findings as JSON text, an entry a line: ``python missing_style_cases.py mapper.json``."""
+    """Compacted findings as JSON text, an entry a line: ``python missing_style_cases.py mapper.json follow-ups.json``."""
     import json  # noqa: PLC0415
 
     def dumps(value):
@@ -403,27 +530,34 @@ RASTER_PITCHES = {"MS Sans Serif": 0x21, "Small Fonts": 0x21, "MS Serif": 0x11, 
 RASTER_PITCHES["System"] = 0x21
 
 
-def raster_bytes(family, strikes, weight=400):
+def raster_bytes(family, strikes, weight=400, averages=None):
     """A raster module of glyph boxes in ``family``, with strikes of the given cell height, internal leading and
-    resolution: a stand-in for a Windows raster face in a test."""
+    resolution: a stand-in for a Windows raster face in a test.
+
+    ``averages`` gives each strike that average width in its header, in
+    place of its glyphs' own.
+    """
     from raster_font import fixed_glyphs, fnt_bytes, fon_bytes, strike_glyphs  # noqa: PLC0415
 
     pitch = RASTER_PITCHES[family]
     glyphs = strike_glyphs if pitch & 1 else fixed_glyphs
     fonts = []
-    for height, leading, resolution in strikes:
+    for index, (height, leading, resolution) in enumerate(strikes):
         ascent = max(leading + 1, height * 4 // 5)
-        fonts.append(
-            fnt_bytes(
-                glyphs(height, ascent, leading),
-                face=family,
-                ascent=ascent,
-                internal_leading=leading,
-                pitch_and_family=pitch,
-                resolution=resolution,
-                weight=weight,
-            )
+        font = fnt_bytes(
+            glyphs(height, ascent, leading),
+            face=family,
+            ascent=ascent,
+            internal_leading=leading,
+            pitch_and_family=pitch,
+            resolution=resolution,
+            weight=weight,
         )
+        if averages is not None:
+            # dfAvgWidth and dfMaxWidth, which is no less.
+            widest = max(averages[index], int.from_bytes(font[93:95], "little"))
+            font = font[:91] + averages[index].to_bytes(2, "little") + widest.to_bytes(2, "little") + font[95:]
+        fonts.append(font)
     return fon_bytes(fonts, module=family)
 
 
@@ -475,5 +609,5 @@ if __name__ == "__main__":
     import json
     import sys
 
-    data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    sys.stdout.write(mapper_text(compact_mapper(data)))
+    mapper, follow_ups = (json.loads(Path(path).read_text(encoding="utf-8")) for path in sys.argv[1:3])
+    sys.stdout.write(mapper_text({**compact_mapper(mapper), **compact_follow_ups(follow_ups, mapper)}))

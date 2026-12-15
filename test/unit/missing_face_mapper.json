@@ -1,4 +1,28 @@
 {
+"charsets":{
+"128":{"0x00|0":"MS PGothic","0x00|400":"MS PGothic","0x00|600":"MS PGothic","0x01|0":"MS Gothic","0x01|400":"MS Gothic","0x01|600":"MS Gothic","0x12|0":"PMingLiU","0x12|400":"PMingLiU","0x12|600":"PMingLiU","0x22|0":"MS PGothic","0x22|400":"MS PGothic","0x22|600":"MS PGothic","0x31|0":"MS Gothic","0x31|400":"MS Gothic","0x31|600":"MS Gothic"},
+"129":{"0x00|0":"Gulim","0x00|400":"Gulim","0x00|600":"Gulim","0x01|0":"GulimChe","0x01|400":"GulimChe","0x01|600":"GulimChe","0x12|0":"PMingLiU","0x12|400":"PMingLiU","0x12|600":"PMingLiU","0x22|0":"Gulim","0x22|400":"Gulim","0x22|600":"Gulim","0x31|0":"GulimChe","0x31|400":"GulimChe","0x31|600":"GulimChe"},
+"130":{"0x00|0":"Nirmala UI Semilight","0x00|400":"Nirmala UI Semilight","0x00|600":"Nirmala UI Semilight","0x01|0":"Nirmala UI Semilight","0x01|400":"Nirmala UI Semilight","0x01|600":"Nirmala UI Semilight","0x12|0":"Segoe UI Variable Small Light","0x12|400":"Segoe UI Variable Small Light","0x12|600":"Segoe UI Variable Small Light","0x22|0":"Nirmala UI Semilight","0x22|400":"Nirmala UI Semilight","0x22|600":"Nirmala UI Semilight","0x31|0":"Segoe UI Variable Small Light","0x31|400":"Segoe UI Variable Small Light","0x31|600":"Segoe UI Variable Small Light"},
+"134":{"0x00|0":"SimSun","0x00|400":"SimSun","0x00|600":"SimSun","0x01|0":"NSimSun","0x01|400":"NSimSun","0x01|600":"NSimSun","0x12|0":"PMingLiU","0x12|400":"PMingLiU","0x12|600":"PMingLiU","0x22|0":"SimSun","0x22|400":"SimSun","0x22|600":"SimSun","0x31|0":"NSimSun","0x31|400":"NSimSun","0x31|600":"NSimSun"},
+"136":{"0x00|0":"PMingLiU","0x00|400":"PMingLiU","0x00|600":"PMingLiU","0x01|0":"MingLiU","0x01|400":"MingLiU","0x01|600":"MingLiU","0x12|0":"PMingLiU","0x12|400":"PMingLiU","0x12|600":"PMingLiU","0x22|0":"PMingLiU","0x22|400":"PMingLiU","0x22|600":"PMingLiU","0x31|0":"MingLiU","0x31|400":"MingLiU","0x31|600":"MingLiU"},
+"2":{"0x00|0":"Wingdings","0x00|400":"Wingdings","0x00|600":"Wingdings","0x01|0":"Webdings","0x01|400":"Webdings","0x01|600":"Webdings","0x12|0":"Symbol","0x12|400":"Symbol","0x12|600":"Symbol","0x22|0":"Wingdings","0x22|400":"Wingdings","0x22|600":"Wingdings","0x31|0":"Wingdings","0x31|400":"Wingdings","0x31|600":"Wingdings"},
+"222":{"0x00|0":"Leelawadee UI","0x00|400":"Leelawadee UI","0x00|600":"Leelawadee UI","0x01|0":"MingLiU","0x01|400":"MingLiU","0x01|600":"MingLiU","0x12|0":"PMingLiU","0x12|400":"PMingLiU","0x12|600":"PMingLiU","0x22|0":"Leelawadee UI","0x22|400":"Leelawadee UI","0x22|600":"Leelawadee UI","0x31|0":"MingLiU","0x31|400":"MingLiU","0x31|600":"MingLiU"},
+"3-127,131-133,135,137-221,223-255":{"0x00|0":"Arial","0x00|400":"Arial","0x00|600":"Arial","0x01|0":"Courier New","0x01|400":"Courier New","0x01|600":"Cascadia Code SemiBold","0x12|0":"Times New Roman","0x12|400":"Times New Roman","0x12|600":"Times New Roman","0x22|0":"Arial","0x22|400":"Arial","0x22|600":"Arial","0x31|0":"Courier New","0x31|400":"Courier New","0x31|600":"Courier New"}
+},
+"ps_named":{
+"Arial":"System",
+"Courier New":"System",
+"Fixedsys":"System",
+"MS Sans Serif":"System",
+"Pillow WMF Absent":"System",
+"Pillow WMF CFF":"kept",
+"Pillow WMF Raster":"System",
+"Pillow WMF Test":"System",
+"Pillow WMF Vector":"System",
+"Small Fonts":"System",
+"System":"System",
+"Times New Roman":"System"
+},
 "ps_only":{
 "face":"System",
 "height":16,
@@ -225,5 +249,29 @@
 "0x52|1|550":"Gabriola",
 "0x52|1|600":"Gabriola",
 "0x52|1|900":"Gabriola"
+},
+"widths":{
+"0x12|-8":[["MS Serif",10]],
+"0x12|10":[["MS Serif",10]],
+"0x12|13":[["MS Serif",13]],
+"0x12|16":[["MS Serif",16]],
+"0x12|35":[["MS Serif",35]],
+"0x22|-10":[["Small Fonts",12]],
+"0x22|-11":[["MS Sans Serif",13],["Small Fonts",13]],
+"0x22|-3":[["Small Fonts",3]],
+"0x22|10":[["Small Fonts",10]],
+"0x22|12":[["Small Fonts",12]],
+"0x22|13":[["MS Sans Serif",13],["Small Fonts",13]],
+"0x22|16":[["MS Sans Serif",16]],
+"0x22|2":[["Small Fonts",3]],
+"0x22|3":[["Small Fonts",3]],
+"0x22|37":[["MS Sans Serif",37]],
+"0x22|5":[["Small Fonts",5]],
+"0x22|8":[["Small Fonts",8]],
+"0x31|-12":[["Fixedsys",15]],
+"0x31|13":[["Courier",13]],
+"0x31|15":[["Fixedsys",15]],
+"0x31|16":[["Courier",16]],
+"0x31|25":[["Courier",25]]
 }
 }

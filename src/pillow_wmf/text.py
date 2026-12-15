@@ -106,14 +106,18 @@ def default_face(charset, pitch_and_family):
     return DEFAULT_FACES[hinted_category(pitch_and_family, charset)]
 
 
-def exact_strike(strikes, height, character):
-    """Whether one of raster ``strikes`` (cell height and internal leading) is ``height`` pixels high.
+def exact_strike(strikes, height, character, width=None):
+    """Whether one of raster ``strikes`` (cell height, internal leading and average width) is ``height`` pixels
+    high, and where a ``width`` is asked, that wide on average.
 
     With ``character`` the height is the cell's less its internal leading. A
     request 2 pixels high takes a strike of 3.
     """
-    sizes = {cell - max(0, leading) if character else cell for cell, leading in strikes}
-    return height in sizes or height == 2 and 3 in sizes
+    for cell, leading, average in strikes:
+        size = cell - max(0, leading) if character else cell
+        if (size == height or height == 2 and size == 3) and width in (None, average):
+            return True
+    return False
 
 
 def keeps_family(requested, installed, *, first=False):
@@ -165,8 +169,9 @@ DEFAULT_FONT = STOCK_FONTS[13]
 
 
 # OUT_TT_ONLY_PRECIS and OUT_PS_ONLY_PRECIS requests never realize a raster
-# face. The first takes the mapper's default face; no default face has
-# PostScript outlines, so the second ends at the System font.
+# face. The first takes the mapper's default face; the second realizes only a
+# family with PostScript outlines, which no default face has, and else ends at
+# the System font.
 OUT_TT_ONLY_PRECIS, OUT_PS_ONLY_PRECIS = 7, 10
 OUTLINE_PRECISIONS = {OUT_TT_ONLY_PRECIS, OUT_PS_ONLY_PRECIS}
 
@@ -458,18 +463,22 @@ class FontCollection:
     def realized_request(self, request):
         """The font GDI realizes for a selected one.
 
-        Under OUT_PS_ONLY_PRECIS a missing family has no default face to take,
-        none having PostScript outlines: GDI realizes the System stock font,
-        whatever the height, weight and slant asked.
+        Under OUT_PS_ONLY_PRECIS GDI realizes the requested family only where
+        it has PostScript outlines. Any other request, a TrueType, raster or
+        vector family or a missing one, realizes the System stock font,
+        whatever the height, weight and slant asked: no default face has
+        PostScript outlines.
         """
-        missing = request.out_precision == OUT_PS_ONLY_PRECIS and not isinstance(request, StockFont)
-        return DEFAULT_FONT if missing and not self.has_family(request) else request
+        ps_only = request.out_precision == OUT_PS_ONLY_PRECIS and not isinstance(request, StockFont)
+        return DEFAULT_FONT if ps_only and not self.has_postscript_family(request) else request
 
-    def has_family(self, request):
-        """Whether the collection has the requested family, or a bundled face of its own."""
+    def has_postscript_family(self, request):
+        """Whether the collection's faces of the requested family have PostScript (CFF) outlines."""
         family = self.face_name(request).casefold()
         family = self.aliases.get(family, family)
-        return any(key[0] == family for key in self._faces) or self._bundled_face(family) is not None
+        return any(
+            key[0] == family and isinstance(face, FontFace) and not face.truetype for key, face in self._faces.items()
+        )
 
     def raster_default(self, request, scale):
         """The raster face Windows' mapper draws a missing family in, and the collection's face of it; or None.
@@ -477,24 +486,37 @@ class FontCollection:
         Unless the request's weight is exactly that of a default face's style,
         or its precision is an outline-only one, the mapper takes the first
         raster face its table names for the hints that has a strike exactly as
-        high as the request, at any quality. Only the ANSI and DEFAULT
-        charsets were seen to. Where the collection lacks that face, its
-        strikes are those Windows installs, and the face is None.
+        high as the request, at any quality, and in the ANSI and DEFAULT
+        charsets only. A request with a width takes only a strike whose
+        average width is that width, in device pixels. Where the collection
+        lacks the face, its strikes are those Windows installs, and the face is
+        None. Their average widths are not kept: where one is as high as a
+        request with a width, the raster face Windows draws is not known, and
+        None is given.
         """
         charset = self._charset(request)
         if request.weight in DEFAULT_WEIGHTS or request.out_precision in OUTLINE_PRECISIONS or charset not in (0, 1):
             return None
         height = device_pixels(request.height, scale[1]) if request.height else DEFAULT_HEIGHT
+        width = device_pixels(request.width, scale[0]) if request.width else None
         for family in RASTER_DEFAULTS[hinted_category(request.pitch_and_family, charset)]:
             key = family.casefold()
-            face = self._select_face((self.aliases.get(key, key), request.weight or 400, bool(request.italic)))
-            if isinstance(face, BitmapFontFace) and not face.vector:
-                strikes = [(font.pixel_height, font.internal_leading) for font in face.strikes]
+            face = self._raster_face(key, request)
+            if face is not None:
+                strikes = [(font.pixel_height, font.internal_leading, font.average_width) for font in face.strikes]
             else:
-                face, strikes = None, WINDOWS_RASTER_STRIKES[key]
-            if exact_strike(strikes, height, request.height < 0):
+                strikes = [(cell, leading, None) for cell, leading in WINDOWS_RASTER_STRIKES[key]]
+                if exact_strike(strikes, height, request.height < 0):
+                    return None if width else (family, None)
+                continue
+            if exact_strike(strikes, height, request.height < 0, width):
                 return family, face
         return None
+
+    def _raster_face(self, family, request):
+        """The collection's raster face of a family, in the style nearest to a request, or None."""
+        face = self._select_face((self.aliases.get(family, family), request.weight or 400, bool(request.italic)))
+        return face if isinstance(face, BitmapFontFace) and not face.vector else None
 
     def _supplied(self, request, outline, *, families=True, missing=False, scale=None):
         """The supplied face Windows' mapper draws ``request`` with.

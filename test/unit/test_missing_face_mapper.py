@@ -5,8 +5,11 @@
 (``python missing_style_cases.py mapper.json``): the strikes of Windows'
 raster faces, the style of the default face realized at each weight, the
 heights at which a raster face was realized instead, the faces OUT_TT_ONLY_PRECIS
-realized there, the one font OUT_PS_ONLY_PRECIS realized, and the
-realizations of every weight at some heights. No pixels are kept.
+realized there, the one font OUT_PS_ONLY_PRECIS realized, the realizations
+of every weight at some heights, and, from its ``follow-ups.json``, the raster
+faces realized for requests with a width, the families realized in every
+other charset, and which named faces OUT_PS_ONLY_PRECIS keeps. No pixels are
+kept, nor any metric of a system face but its strikes' heights.
 
 Faces of boxes stand in for the default faces, and raster faces with the
 same strikes for Windows' raster ones.
@@ -21,10 +24,18 @@ import pytest
 
 from pillow_wmf import BitmapFontFace, FontCollection, Recorder, SystemFontCollection, render
 from pillow_wmf.font import FontFace, simulates_bold
-from pillow_wmf.text import DEFAULT_FACES, WINDOWS_RASTER_STRIKES, hinted_category
+from pillow_wmf.text import (
+    DEFAULT_FACES,
+    DEFAULT_FONT,
+    NATIVE_SUBSTITUTES,
+    WINDOWS_RASTER_STRIKES,
+    default_face,
+    hinted_category,
+)
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]
+FONTS = ROOT / "test/fonts"
 MAPPER = json.loads(Path(__file__).with_name("missing_face_mapper.json").read_text())
 SCALE = 1, 1
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -54,9 +65,9 @@ def system_face():
     return BitmapFontFace.from_bytes(cases.raster_bytes("System", [[16, 3, 96]], weight=700))
 
 
-def request(height, weight, italic, hint, precision=4, quality=4, charset=0):
-    face = cases.ABSENT.encode().ljust(32, b"\0")
-    fields = {"out_precision": precision, "quality": quality, "pitch_and_family": hint}
+def request(height, weight, italic, hint, precision=4, quality=4, charset=0, *, width=0, face=cases.ABSENT):
+    face = face.encode().ljust(32, b"\0")
+    fields = {"out_precision": precision, "quality": quality, "pitch_and_family": hint, "width": width}
     return Font(height=height, weight=weight, italic=italic, charset=charset, face_name=face, **fields)
 
 
@@ -183,7 +194,132 @@ def test_ps_only_draws_a_missing_family_in_system():
     arial = [FontFace(cases.face_bytes("Arial", weight)) for weight in (400, 700)]
     image = render(recorder.to_bytes(), (64, 32), fonts=FontCollection([*arial, *system_face()]))
     assert image.info["wmf_font_substitutions"] == ()
-    # The family is present: precision alone does not make it System.
-    collection = FontCollection([*arial, *system_face()])
-    named = replace(request(-32, 400, 1, 0x22, OUT_PS_ONLY_PRECIS), face_name=b"Arial".ljust(32, b"\0"))
-    assert collection.realized_request(named) is named
+
+
+CONTROLLED = {cases.INSTALLED: "layout.ttf", cases.CFF_FAMILY: "cff.otf"}
+CONTROLLED_RASTERS = {cases.RASTER_FAMILY: "raster.fon", cases.VECTOR_FAMILY: "vector.fon"}
+
+
+@pytest.fixture(scope="module")
+def named_collection(collection):
+    """The default faces' and raster faces' stand-ins, with the controlled faces the probe installed."""
+    faces = [FontFace((FONTS / name).read_bytes()) for name in CONTROLLED.values()]
+    for name in CONTROLLED_RASTERS.values():
+        faces += BitmapFontFace.from_bytes((FONTS / name).read_bytes())
+    return FontCollection([*collection._faces.values(), *faces])
+
+
+@pytest.mark.parametrize("face", sorted(MAPPER["ps_named"]))
+def test_ps_only_keeps_only_a_postscript_family(named_collection, face):
+    """OUT_PS_ONLY_PRECIS realizes a family by name only where it has PostScript outlines.
+
+    TrueType, raster and vector families, installed or default, realize
+    the System stock font as a missing one does, with or without a CFF face
+    installed. Only the CFF face realizes as at any other precision.
+    """
+    kept = MAPPER["ps_named"][face] == "kept"
+    for hint in cases.PS_ONLY_HINTS:
+        for weight in cases.PS_ONLY_WEIGHTS:
+            for height in cases.PS_ONLY_HEIGHTS:
+                for charset in (0, 1):
+                    font = request(height, weight, 1, hint, OUT_PS_ONLY_PRECIS, charset=charset, face=face)
+                    realized_font = named_collection.realized_request(font)
+                    assert realized_font is (font if kept else DEFAULT_FONT)
+    if kept:
+        resolved = named_collection.resolve(request(-32, 0, 0, 0x22, OUT_PS_ONLY_PRECIS, face=face))
+        assert resolved.family == face and not resolved.truetype
+
+
+def averaged_collection():
+    """Default faces' stand-ins, and raster faces with Windows' strikes but averages of their own, each different."""
+    faces, averages = [], iter(range(20, 1000))
+    for family in DEFAULT_FACES.values():
+        faces += [FontFace(cases.face_bytes(family, weight)) for weight in (400, 700)]
+    for family, strikes in MAPPER["strikes"].items():
+        widths = [next(averages) for _ in strikes]
+        faces += BitmapFontFace.from_bytes(cases.raster_bytes(family, strikes, averages=widths))
+    return FontCollection(faces)
+
+
+@pytest.mark.parametrize("row", [f"{hint:#04x}|{height}" for hint, heights in cases.WIDTH_ROWS for height in heights])
+def test_a_width_takes_only_a_strike_that_wide_on_average(row):
+    """With a width, a raster default takes the request only where a strike as high as the height rule asks
+    is as wide on average; the first face the hints name that has one. Any other width takes the default face."""
+    collection = averaged_collection()
+    hint, height = (int(value, 0) for value in row.split("|"))
+    raster = MAPPER["raster"][f"{hint:#04x}|0"].get(str(height))
+    families = {"sans": ("MS Sans Serif", "Small Fonts"), "serif": ("MS Serif",), "mono": ("Fixedsys", "Courier")}
+    averages = {
+        font.average_width
+        for family in families[hinted_category(hint)]
+        for face in collection._faces.values()
+        if isinstance(face, BitmapFontFace) and face.family == family
+        for font in face.strikes
+    }
+    for weight in (0, 400, 600):
+        default = DEFAULT_FACES[hinted_category(hint)], MAPPER["styles"][f"0|{weight}"]
+        found = set()
+        for width in (*sorted(averages), 1, 19, 1000):
+            for signed in (width, -width):
+                got = realized(collection, request(height, weight, 0, hint, width=signed))
+                if got != default:
+                    assert weight != 400 and got[2] == (weight == 600)
+                    found.add(tuple(got[:2]))
+        assert realized(collection, request(height, weight, 0, hint)) == (
+            default if raster is None or weight == 400 else (*raster, weight == 600)
+        )
+        want = set() if weight == 400 else {tuple(entry) for entry in MAPPER["widths"].get(row, [])}
+        assert found == want
+
+
+def test_a_width_without_the_raster_face_leaves_windows_choice_unknown():
+    """Windows' strikes' average widths are not kept: where the collection lacks the raster face, a request
+    with a width is reported only as the family's substitution."""
+    faces = [FontFace(cases.face_bytes("Arial", weight)) for weight in (400, 700)]
+    collection = FontCollection(faces)
+    collection.resolve(request(-32, 0, 0, 0x22, width=16), scale=SCALE)
+    assert [entry.reason for entry in collection.substitutions] == ["family"]
+    # A supplied raster face of the default's name has its own average widths.
+    rasters = BitmapFontFace.from_bytes(cases.raster_bytes("MS Sans Serif", [[37, 5, 96]], averages=[16]))
+    collection = FontCollection([*faces, *rasters])
+    assert collection.resolve(request(-32, 0, 0, 0x22, width=16), scale=SCALE).family == "MS Sans Serif"
+    assert collection.resolve(request(-32, 0, 0, 0x22, width=17), scale=SCALE).family == "Arial"
+
+
+def host_weighed(charset, hint, weight):
+    """Where Windows weighed every installed face for a missing family, rather than naming a default: FF_ROMAN
+    in the East Asian, Johab and Thai charsets, fixed pitch in the Thai one and FF_MODERN in the Johab one, and
+    FIXED_PITCH at 600 in the other charsets that name no face of their own, where a monospaced face of that weight
+    is installed. A collection draws the named default there."""
+    return (
+        hint == 0x12
+        and charset in (128, 129, 130, 134, 222)
+        or (charset, hint) in ((222, 0x01), (222, 0x31), (130, 0x31))
+        or (hint, weight) == (0x01, 600)
+        and charset not in NATIVE_SUBSTITUTES
+    )
+
+
+def charset_groups():
+    for ranges, row in MAPPER["charsets"].items():
+        charsets = []
+        for part in ranges.split(","):
+            first, _, last = part.partition("-")
+            charsets += range(int(first), int(last or first) + 1)
+        yield pytest.param(charsets, row, id=ranges)
+
+
+@pytest.mark.parametrize(("charsets", "row"), list(charset_groups()))
+def test_no_raster_default_outside_the_ansi_charsets(collection, charsets, row):
+    """In every charset but ANSI and DEFAULT a missing family realizes the charset's default, never a raster face."""
+    assert not {0, 1} & set(charsets)
+    for charset in charsets:
+        for hint in cases.CHARSET_HINTS:
+            for weight in cases.CHARSET_WEIGHTS:
+                family = row[f"{hint:#04x}|{weight}"]
+                if not host_weighed(charset, hint, weight):
+                    assert family == default_face(charset, hint)
+                else:
+                    assert family != default_face(charset, hint)
+                for height in cases.CHARSET_HEIGHTS:
+                    assert collection.raster_default(request(height, weight, 0, hint, charset=charset), SCALE) is None
