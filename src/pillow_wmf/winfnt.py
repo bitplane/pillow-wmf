@@ -169,7 +169,7 @@ class FntFont:
         if not self.first_char <= code <= self.last_char:
             code = self.first_char + self.default_char
             if not self.first_char <= code <= self.last_char:
-                raise FormatError("Default character outside the font")
+                raise UnsupportedOperation("Default character outside the font")
         return self.glyphs[code - self.first_char]
 
     def _undecoded_reason(self) -> str:

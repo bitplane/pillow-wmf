@@ -11,7 +11,6 @@ from itertools import accumulate, compress, groupby, pairwise
 
 from .arabic_text import ArabicRun, has_arabic
 from .bidi import Run, combining, mirrored, reorders, visual_runs, zero_width
-from .binary import FormatError, ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, read_dib
 from .bitmap16 import read_bitmap16
 from .bitmap_font import (
@@ -622,14 +621,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         try:
             with self._geometry_budget.activate():
                 prepared = self._prepare_effect(call)
-        except ResourceLimitError:
-            raise
         except RejectedBitmap:
             # Native GDI rejects the bitmap: creation yields a null object and
             # any other call fails without effect.
             prepared = None if call.name in CREATED_KINDS else NATIVE_FAILURE
-        except FormatError as error:
-            raise UnsupportedOperation(f"{call.name}: malformed input: {error}") from error
         return replace(
             token,
             payload=(handler, prepared),

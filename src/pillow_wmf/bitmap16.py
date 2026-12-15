@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from struct import pack, unpack_from
 
-from .binary import FormatError, ResourceLimitError
+from .binary import ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, RGBBitmap, field_color, validate_masks
 from .gdi import UnsupportedOperation
 from .objects import BitmapData
@@ -69,7 +69,7 @@ class Bitmap16Layout:
 
     def decode(self, *, colors=None, masks=None, replicate_channels=True):
         if not self.complete:
-            raise FormatError("Truncated Bitmap16 pixel array")
+            raise ValueError("Bitmap16 layout without its bits")
         if self.depth <= 8 and colors is None:
             if self.depth != 1:
                 raise UnsupportedOperation("Indexed Bitmap16 requires a device colour table")
@@ -91,7 +91,7 @@ class Bitmap16Layout:
                         (1 << self.depth) - 1
                     )
                     if value >= len(colors):
-                        raise FormatError("Bitmap16 pixel outside device colour table")
+                        raise ValueError("Bitmap16 pixel outside the device colour table")
                     pixels.extend(colors[value])
                 else:
                     size = self.depth // 8
