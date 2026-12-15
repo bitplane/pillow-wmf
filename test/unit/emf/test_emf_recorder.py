@@ -1199,7 +1199,51 @@ def null_object_scenarios():
         r.select_clip_path(4)
         r.rectangle(0, 0, 60, 60)
 
+    def dib_pattern_markers(r):
+        # A 1bpp RGB pattern, from either header, is written with a fresh
+        # header and no marker; core 4bpp and DIB_PAL_COLORS ones keep it.
+        info = dib(2, 2, 1, bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0)), colors=(0x000000, 0xFFFFFF))
+        mono = core_dib(1, ((0, 0, 0), (255, 255, 255)), bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0)))
+        colours = tuple((17 * i, 255 - 17 * i, 0) for i in range(16))
+        nibbles = core_dib(4, colours, bytes((0x12, 0, 0, 0, 0x34, 0, 0, 0)))
+        indices = BitmapData(
+            "dib",
+            struct.pack("<IHHHH", 12, 2, 2, 1, 1) + struct.pack("<2H", 0, 1) + bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0)),
+        )
+        rgb = core_dib(24, (), bytes((0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0)))
+        for index, (bitmap, usage) in enumerate(((info, 0), (nibbles, 0), (indices, 1))):
+            r.select_object(r.create_dib_pattern_brush(5, usage, bitmap))
+            r.rectangle(10 + 20 * index, 10, 25 + 20 * index, 25)
+        for index, bitmap in enumerate((info, rgb, mono, mono)):
+            r.select_object(r.ext_create_pen(0x00010000, 4, 0, brush_style=6, bitmap=bitmap))
+            r.move_to(10 + 15 * index, 40)
+            r.line_to(10 + 15 * index, 60)
+
+    def ext_create_pen_outcomes(r):
+        # ExtCreatePen fails for all but the last: nothing is recorded for them.
+        pens = (
+            (0x00000000, 1, 0x0000FF, 2, 1, ()),  # Cosmetic, hatched.
+            (0x00000000, 1, 0, 6, 0, (), PACKED),  # Cosmetic, DIB pattern.
+            (0x00000006, 1, 0x0000FF, 0, 0, ()),  # Cosmetic, inside frame.
+            (0x00010008, 6, 0x0000FF, 0, 0, ()),  # Geometric, alternate.
+            (0x00000300, 1, 0x0000FF, 0, 0, ()),  # End cap 3.
+            (0x00013000, 6, 0x0000FF, 0, 0, ()),  # Join 3.
+            (0x00010000, 6, 0, 3, 0, ()),  # BS_PATTERN without a bitmap.
+            (0x00010000, 6, 0, 5, 0, ()),  # BS_DIBPATTERN without one.
+            (0x00010000, 6, 0, 4, 0, ()),  # BS_INDEXED.
+            (0x00010000, 6, 0, 7, 0, ()),  # BS_PATTERN8X8.
+            (0x00000007, 1, 0x0000FF, 0, 0, (0, 3)),  # Cosmetic user style with a zero entry.
+            (0x00010007, 6, 0x0000FF, 0, 0, (0, 0)),  # Geometric user style of zeros.
+            (0x00010000, 6, 0x0000FF, 0, 0, ()),
+        )
+        for index, (style, width, color, brush_style, hatch, entries, *bitmap) in enumerate(pens):
+            r.select_object(r.ext_create_pen(style, width, color, brush_style, hatch, entries, *bitmap))
+            r.move_to(10 + 8 * index, 10)
+            r.line_to(10 + 8 * index, 60)
+
     yield "core-dib-patterns", None, core_dib_patterns
+    yield "dib-pattern-markers", None, dib_pattern_markers
+    yield "ext-create-pen-outcomes", None, ext_create_pen_outcomes
     yield "null-objects", None, null_objects
     yield "clip-path-inside-bracket", None, clip_path_inside_bracket
 

@@ -40,7 +40,6 @@ from ..constants import (
     MM_TEXT,
     PS_INSIDEFRAME,
     PS_NULL,
-    PS_SOLID,
 )
 from ..ellipse import advanced_arc, arc_figure
 from ..gdi import Call, Handle, InvalidOperation
@@ -50,7 +49,7 @@ from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDe
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import BitmapData, EncodedText, FontRequest, RegionGeometry
-from ..raster import POSITION_INVALIDATING_CALLS
+from ..raster import POSITION_INVALIDATING_CALLS, ext_pen_created
 from ..stroke import realize_pen
 from ..trace import CREATED_KINDS, TraceContext
 from ..world import modified as modified_world
@@ -69,10 +68,21 @@ BRUSH_MARKER = struct.pack("<I", 0x20000000)
 CORE_HEADER = struct.pack("<I", 12)
 
 
-def _pattern_marker(bitmap) -> bytes:
-    """The marker before a DIB pattern's BITMAPINFO: none for a monochrome one converted from a core header."""
+def _monochrome_pattern(bitmap, color_usage: int) -> bool:
+    """Whether GDI keeps a DIB pattern as a monochrome bitmap: 1bpp, with RGB colours.
+
+    Its BITMAPINFOHEADER is written afresh, and no marker precedes it.
+    """
     data = bitmap.data
-    return bytes(4) if data[:4] == CORE_HEADER and data[10:12] == b"\x01\x00" else BRUSH_MARKER
+    if color_usage != 0 or len(data) < 16 or data[:4] not in (CORE_HEADER, struct.pack("<I", 40)):
+        return False
+    depth_offset = 10 if data[:4] == CORE_HEADER else 14
+    return data[depth_offset : depth_offset + 2] == b"\x01\x00"
+
+
+def _pattern_marker(bitmap, color_usage: int) -> bytes:
+    """What precedes a DIB pattern's BITMAPINFO."""
+    return bytes(4) if _monochrome_pattern(bitmap, color_usage) else BRUSH_MARKER
 
 
 # Native recording writes LOGFONTEXDV: empty full name, style and script,
@@ -203,7 +213,7 @@ def packed_bitmap(bitmap, color_usage: int = 0) -> tuple[bytes, bytes]:
     """A packed DIB re-encoded as CreateDIBPatternBrushPt records it.
 
     A core header becomes a BITMAPINFOHEADER, and its RGBTRIPLE colours
-    RGBQUADs.
+    RGBQUADs; so does a monochrome one's, declaring no colours used.
     """
     layout = read_dib(bitmap, color_usage=color_usage if bitmap.data[:4] == CORE_HEADER else 0)
     if not layout.complete:
@@ -211,9 +221,11 @@ def packed_bitmap(bitmap, color_usage: int = 0) -> tuple[bytes, bytes]:
         bitmap = replace(bitmap, data=bitmap.data.ljust(layout.offset + layout.stride * abs(layout.height), b"\0"))
         layout = read_dib(bitmap, color_usage=layout.color_usage)
     bits = b"".join(reversed(_rows(layout)))
-    if layout.header_size == 12:
+    if layout.header_size == 12 or _monochrome_pattern(bitmap, color_usage):
         if layout.color_usage == 0:
-            table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in layout.colors)
+            missing = (1 << layout.depth) - len(layout.colors) if layout.depth <= 8 else 0
+            colours = (*layout.colors, *((0, 0, 0),) * missing)
+            table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colours)
         else:
             table = b"".join(struct.pack("<H", index) for index in layout.colors)
         return _dib_header(layout.width, layout.height, layout.depth, 0, len(bits)) + table, bits
@@ -698,6 +710,9 @@ class Recorder(TraceContext):
             a[key] for key in ("style", "width", "color", "brush_style", "hatch")
         )
         entries = tuple(a["entries"])
+        if not ext_pen_created(a):
+            self._created(state, _Object("pen", null=True))  # ExtCreatePen returns NULL.
+            return
         # LOGPENEX always carries one style entry, used or not.
         offset = 8 + struct.calcsize("<" + bitmaps.ExtCreatePen.wire_layout) + 4 + 4 * max(1, len(entries))
         padding = b"" if entries else bytes(4)
@@ -708,7 +723,7 @@ class Recorder(TraceContext):
                 self._created(state, _Object("pen", null=True))
                 return
             info, bits = packed_bitmap(a["bitmap"], color)
-            info = _pattern_marker(a["bitmap"]) + info[4:]  # The marker takes the header size's place.
+            info = _pattern_marker(a["bitmap"], color) + info[4:]  # The marker takes the header size's place.
 
         def create(slot):
             return bitmaps.ExtCreatePen(
@@ -727,10 +742,6 @@ class Recorder(TraceContext):
             )
 
         geometric = bool(style & 0x00010000)
-        if geometric and width <= 0 and style & 15 != PS_SOLID:
-            # Only solid geometric pens may have zero width; creation fails.
-            self._created(state, _Object("pen", null=True))
-            return
         self._created(
             state,
             _Object(
@@ -808,7 +819,7 @@ class Recorder(TraceContext):
             return
         usage = a["color_usage"]
         block = packed_bitmap(a["bitmap"], usage)
-        marker = _pattern_marker(a["bitmap"])
+        marker = _pattern_marker(a["bitmap"], usage)
 
         def create(slot):
             values = {"object_index": slot, "usage": usage}

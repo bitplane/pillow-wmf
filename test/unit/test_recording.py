@@ -122,12 +122,14 @@ def test_calls_on_failed_objects_record_what_null_records(face):
             assert recorder.bounds == (0, 0, 23, 23)
 
 
-def test_creations_the_two_contexts_model_differently_are_rejected_before_either_applies():
-    # A zero-width dashed geometric pen is not created by the recording DC.
+@pytest.mark.parametrize("brush_style", [0, 1])
+def test_both_contexts_fail_the_pens_extcreatepen_fails(brush_style):
+    # A zero-width dashed geometric pen is not created, whatever its brush.
     context = RecordingContext(RasterContext(16, 16), EmfRecorder())
-    with pytest.raises(ValueError, match="disagree"):
-        context.ext_create_pen(0x00010001, 0, 0, brush_style=1)
-    assert not context.calls and not context.drawing.calls and not context.recorder.records
+    pen = context.ext_create_pen(0x00010001, 0, 0, brush_style=brush_style)
+    assert context.drawing.is_null_object(context._handles[pen][0])
+    context.select_object(pen)
+    assert not context.recorder.records
 
 
 def test_a_utf8_font_is_recorded_as_windows_records_it():

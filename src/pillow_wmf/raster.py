@@ -383,6 +383,37 @@ def _oriented(corners, rectangle):
     return (p0, p1, p2), (x, y, width, height)
 
 
+def ext_pen_created(a) -> bool:
+    """Whether ExtCreatePen makes a pen of these arguments; otherwise it returns NULL.
+
+    It needs known style bits, a user style exactly when one is given, and a
+    brush it can hold: a cosmetic pen a solid one (or none) and no inside
+    frame; a geometric pen no alternate style, and a positive width unless
+    solid. Whether a DIB pattern's bitmap makes a brush is decided apart.
+    """
+    style, entries = a["style"], tuple(a["entries"])
+    kind, line_style = style & 0x000F0000, style & 0x0F
+    cap, join = (style >> 8) & 0x0F, (style >> 12) & 0x0F
+    if style & ~0x000FFF0F or kind not in (0, 0x00010000) or cap > 2 or join > 2 or line_style > PS_ALTERNATE:
+        return False
+    if (line_style == PS_USERSTYLE) != bool(entries) or len(entries) > 16:
+        return False
+    if entries:
+        # Cosmetic entries are 1 to 0x3fff and sum below 0x4000; geometric
+        # ones may be zero, but not all of them.
+        least, total = (0 if kind else 1), _int32(sum(entries))
+        if min(entries) < least or total <= 0 or not kind and total >= 0x4000:
+            return False
+    brush_style = a["brush_style"]
+    if brush_style not in (BS_SOLID, BS_NULL, BS_HATCHED, BS_DIBPATTERN, BS_DIBPATTERNPT):
+        return False  # Bitmap brushes need a handle a metafile cannot carry.
+    if brush_style in (BS_DIBPATTERN, BS_DIBPATTERNPT) and a["bitmap"] is None:
+        return False
+    if not kind:
+        return brush_style in (BS_SOLID, BS_NULL) and line_style != PS_INSIDEFRAME
+    return line_style != PS_ALTERNATE and (a["width"] > 0 or line_style == PS_SOLID)
+
+
 def _overflows(paths) -> bool:
     """Whether the paths' 28.4 extent overflows 32 bits; native drawing then fails."""
     points = [point for path in paths for command in path.commands for point in command]
@@ -939,46 +970,30 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_create_pen = _store_object
 
     def _prepare_ext_create_pen(self, a):
+        if not ext_pen_created(a):
+            return None  # ExtCreatePen fails: a null object.
         style = a["style"]
         kind, line_style = style & 0x000F0000, style & 0x0F
         cap, join = (style >> 8) & 0x0F, (style >> 12) & 0x0F
         entries = tuple(a["entries"])
-        if style & ~0x000FFF0F or kind not in (0, 0x00010000) or cap > 2 or join > 2 or line_style > PS_ALTERNATE:
-            raise InvalidOperation("Unrecognized extended pen style")
-        if (line_style == PS_USERSTYLE) != bool(entries) or len(entries) > 16:
-            raise InvalidOperation("User styles need between one and sixteen entries")
-        if entries:
-            # Cosmetic entries are 1 to 0x3fff and sum below 0x4000; geometric
-            # ones may be zero, but not all of them.
-            least, total = (0 if kind else 1), _int32(sum(entries))
-            if min(entries) < least or total <= 0 or not kind and total >= 0x4000:
-                raise InvalidOperation("User style entries out of range")
         color = logical_color(a["color"])
         brush = None
         if a["brush_style"] == BS_HATCHED:
             brush = self._prepare_create_brush({"style": BS_HATCHED, "color": a["color"], "hatch": a["hatch"]})
-        elif a["brush_style"] in (BS_DIBPATTERN, BS_DIBPATTERNPT) and a["bitmap"] is not None:
+        elif a["brush_style"] in (BS_DIBPATTERN, BS_DIBPATTERNPT):
             # The LOGBRUSH colour of a DIB pattern pen is its colour usage.
             arguments = {"style": BS_DIBPATTERN, "color_usage": a["color"], "bitmap": a["bitmap"]}
             brush = self._prepare_create_dib_pattern_brush(arguments)
             if brush is None:
-                raise InvalidOperation("Unusable pattern pen bitmap")
+                return None  # As a DIB pattern brush, creation fails.
         elif a["brush_style"] == BS_NULL:
             # A hollow brush makes a pen that draws nothing.
             return Pen(color, 0, PS_NULL)
-        elif a["brush_style"] != BS_SOLID:
-            return None  # Bitmap brushes need a handle a metafile cannot carry; creation fails.
-        if brush is not None and not kind:
-            raise InvalidOperation("Cosmetic pens need a solid brush")
         if not kind:
-            if line_style == PS_INSIDEFRAME:
-                raise InvalidOperation("Cosmetic pens cannot be inside-frame")
             # Cosmetic pens are one device pixel wide whatever their width.
             # User style units are three pixels, like the predefined styles.
             pattern = {PS_ALTERNATE: (1, 1), PS_USERSTYLE: tuple(3 * e for e in entries)}.get(line_style, ())
             return Pen(color, 0, PS_SOLID if pattern else line_style, pattern=pattern, cosmetic=True)
-        if line_style == PS_ALTERNATE or (a["width"] <= 0 and line_style != PS_SOLID):
-            raise InvalidOperation("Geometric pens need a positive width unless solid, and no alternate style")
         if line_style == PS_USERSTYLE:
             pattern = entries
         else:
