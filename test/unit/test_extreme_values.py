@@ -320,7 +320,9 @@ def faces(*names):
     return FontCollection([*collection, FontFace.bundled_sans()])
 
 
-def face_text(collection, face, height, characters, *, transform=None, options=2, charset=0, page=None, at=(2, 12)):
+def face_text(
+    collection, face, height, characters, *, transform=None, options=2, charset=0, page=None, at=(2, 12), escapement=0
+):
     dc = RasterContext(16, 16, trace_calls=False, fonts=collection)
     if page:
         dc.set_map_mode(8)
@@ -329,7 +331,8 @@ def face_text(collection, face, height, characters, *, transform=None, options=2
     if transform:
         dc.set_graphics_mode(2)
         dc.set_world_transform(*map(float, transform))
-    dc.select_object(dc.create_font(FontRequest(height, quality=3, charset=charset, face_name=face)))
+    request = FontRequest(height, escapement=escapement, quality=3, charset=charset, face_name=face)
+    dc.select_object(dc.create_font(request))
     dc.set_text_alignment(24)
     dc.set_background_color(0x00FFFF)
     dc.ext_text_out(*at, UnicodeText(characters), options, (3, 3, 13, 13))
@@ -366,6 +369,35 @@ def test_raster_widths_too_large_to_convert_back_to_the_page_play():
 def test_vector_glyphs_kept_as_strokes_play_on_a_reflected_page(page):
     collection = faces("vector.fon")
     face_text(collection, "Pillow WMF Several", 12, "A", page=page, at=(0, 0))
+
+
+@pytest.mark.parametrize("escapement", [450, 900, 2700])
+def test_a_run_along_an_escapement_draws_nothing_where_its_glyph_axes_are_parallel(escapement):
+    collection = faces("arabic-marks.ttf")
+
+    def drawn(down):
+        transform = (1, 0.999, 1, down, 4, 4)
+        dc = face_text(
+            collection,
+            "Pillow WMF Arabic Marks",
+            12,
+            "A1",
+            transform=transform,
+            options=0,
+            at=(0, 0),
+            escapement=escapement,
+        )
+        return ink(dc)
+
+    assert not drawn(0.9990001)
+    assert drawn(0.99901)
+    # Nor does an Arabic run, which the language pack lays out in parts.
+    arabic = "\u0627\u0644\u0628"
+    singular = (1, 0.999, 1, 0.9990001, 4, 4)
+    dc = face_text(
+        collection, "Pillow WMF Arabic Marks", 12, arabic, transform=singular, options=0, escapement=escapement
+    )
+    assert not ink(dc)
 
 
 def test_sheared_points_convert_y_first_and_overflowing_sums_convert_nothing():

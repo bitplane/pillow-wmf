@@ -2669,7 +2669,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         """Lay out characters or glyph indices as they stand at a logical point, in a given face.
 
         ``strike`` holds the font request and the face. ``rises`` are paired
-        vertical advances.
+        vertical advances. A font that cannot be realized fails the run it is part of.
         """
         state = self._state
         kept = state.text_state, state.position, state.text_position, self._plain_face
@@ -2682,7 +2682,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         state.position, state.text_position, self._plain_face = point, None, strike.face
         try:
             x, y = point
-            return self._prepare_text({"x": x, "y": y, "text": text, "options": options, "advances": advances})[0]
+            args = {"x": x, "y": y, "text": text, "options": options, "advances": advances}
+            return self._prepare_realized_text(args)[0]
         finally:
             state.text_state, state.position, state.text_position, self._plain_face = kept
 

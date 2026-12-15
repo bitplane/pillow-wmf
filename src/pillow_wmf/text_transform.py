@@ -26,6 +26,7 @@ from threading import Lock
 import freetype as ft
 
 from .binary import ResourceLimitError
+from .bitmap_font import UnrealizedFont
 from .embolden import embolden
 from .font import _FREETYPE, Glyph, _Face, _unpack_bitmap, cleartype_end, cleartype_start, whole_em
 from .font_scaler import OBLIQUE as SHEAR
@@ -770,6 +771,9 @@ def _escapement_positions(font, indices, advances, baseline, extra, break_extra,
     alpha, beta = 1.0, 0.0
     if font.advance_matrix is not None:
         cross = bx * sy - by * sx
+        if not cross:
+            # Glyphs whose base and side are parallel leave the escapement no place along them.
+            raise UnrealizedFont("The glyphs' base and side are parallel")
         alpha = float32((ux * sy - uy * sx) / cross)
         beta = float32((bx * uy - by * ux) / cross)
     positions, carry, logical, risen, lift = [], 0, 0, 0, (0, 0)

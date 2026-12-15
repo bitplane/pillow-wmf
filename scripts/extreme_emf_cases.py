@@ -291,7 +291,7 @@ SHEAR = (-1.0, 0.0, 1.7e38, -1.00003, 12.0, 12.0)
 NEAR = (1.0, 1.0, 1.0, 1.0000001, 4.0, 4.0)
 
 
-def face_text(string, x, y, height, face, *, mode=2, escapement=0, options=2):
+def face_text(string, x, y, height, face, *, mode=2, escapement=0, options=2, background=2):
     """A run in a named face on a yellow ground, by default within an opaque rectangle."""
     data = string.encode("utf-16-le")
     data += bytes(-len(data) % 4)
@@ -303,7 +303,7 @@ def face_text(string, x, y, height, face, *, mode=2, escapement=0, options=2):
         raw(R.EXTCREATEFONTINDIRECTW, struct.pack("<I5i8B", *font) + name + bytes(228)),
         fixed.SelectObject(1),
         fixed.SetTextAlign(TA_BASELINE),
-        fixed.SetBkMode(2),
+        fixed.SetBkMode(background),
         fixed.SetBkColor(0x00FFFF),
         raw(R.EXTTEXTOUTW, record),
     ]
@@ -353,18 +353,18 @@ def dash_cases():
 
 
 def singular_text_cases():
-    """Runs along an escapement under transforms that leave the glyphs' base and side parallel, or nearly."""
+    """Runs along an escapement under transforms that leave the glyphs' base and side parallel, or nearly.
+
+    Where they are parallel, nothing is drawn.
+    """
     for down in (0.9990001, 0.99901, 0.9991):
         for escapement in (0, 450, 900, 2700):
+            if (down, escapement) == (0.9990001, 0):
+                continue
             transform = (1, 0.999, 1, down, 4, 4)
-            yield under(
-                transform, face_text("A1", 0, 0, 12, "Pillow WMF Arabic Marks", escapement=escapement, options=0)
-            )
-    for escapement in (0, 900):
-        yield under(
-            (1, 0.999, 1, 0.9990001, 4, 4),
-            face_text("A", 0, 0, 12, "Pillow WMF Test", escapement=escapement, options=0),
-        )
+            run = face_text("A1", 0, 0, 12, "Pillow WMF Arabic Marks", escapement=escapement, options=0, background=1)
+            yield under(transform, run)
+    yield under((1, 0.999, 1, 0.9990001, 4, 4), face_text("A", 0, 0, 12, "Pillow WMF Test", options=0, background=1))
 
 
 def cases():
