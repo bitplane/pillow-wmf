@@ -10,6 +10,7 @@ import struct
 from math import cos, radians, sin
 
 from emfplus_fixtures import COLORREF_BLUE, DEVICE, FRAME_UNITS_PER_PIXEL, RED, picture
+from kerning_font import STOCK
 
 from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, text, variable
 from pillow_wmf.emf.objects import LogFont
@@ -588,11 +589,60 @@ def words(writer):
     writer.get_dc(*records)
 
 
-def word(x, y, string):
+def word(x, y, string, options=0, rectangle=None):
     blob = string.encode("utf-16-le")
+    rectangle = rectangle or (0, 0, -1, -1)
     return text.ExtTextOutW(
-        (0, 0, -1, -1), 2, 1.0, 1.0, x, y, len(string), 76, 0, (0, 0, -1, -1), 0, blob.ljust(8, b"\0")
+        (0, 0, -1, -1), 2, 1.0, 1.0, x, y, len(string), 76, options, rectangle, 0, blob.ljust(8, b"\0")
     )
+
+
+# The rows of the sheets of stock fonts: the font that GDI+ selects before any, then stock fonts 10 to 16 but
+# DEFAULT_PALETTE, with the test font that has its name.
+STOCK_ROWS = (
+    (None, "system.ttf"),
+    (10, "terminal.ttf"),
+    (11, "courier.ttf"),
+    (12, "ms-sans-serif.ttf"),
+    (13, "system.ttf"),
+    (14, "system.ttf"),
+    (16, "fixedsys.ttf"),
+)
+# Colours whose channels are 0 or 255.
+FULL_COLORS = (0xFF0000, 0x00FF00, 0xFF00FF, 0xFFFF00, 0x0000FF, 0x00FFFF, 0x000000)
+STOCK_OBJECT, ETO_CLIPPED = 0x80000000, 4
+
+
+def stock_rows():
+    """(Stock object or None, its test font, colour, runs) of each row. A run is (x, y, text, options, rectangle).
+
+    The stock fonts have PROOF_QUALITY, which smooths their text, and smoothed edges are not exact. So the cell
+    of AB is opaque in the colour of its text, and A and B are each clipped to the inside of their boxes.
+    """
+    y = 2
+    for (index, name), color in zip(STOCK_ROWS, FULL_COLORS, strict=True):
+        font = STOCK[name]
+        runs = [(4, y, "AB", 0, None)]
+        for x, character in ((40, "A"), (60, "B")):
+            runs.append((x, y, character, ETO_CLIPPED, (x + 1, y, x + font.bars[character][0] - 1, y + font.height)))
+        yield index, font, color, runs
+        y += font.height + 2
+
+
+def stock_fonts(writer):
+    """Text in the stock fonts after GetDC, as GDI+ selects them again: TrueType ones of the same description."""
+    parts = [], []
+    for row, (index, _, color, runs) in enumerate(stock_rows()):
+        records = parts[row > 3]
+        if index is not None:
+            records.append(fixed.SelectObject(STOCK_OBJECT | index))
+        records += (fixed.SetBkMode(2), fixed.SetBkColor(color), fixed.SetTextColor(color))
+        for x, y, string, options, rectangle in runs:
+            if options:
+                records += (fixed.SetBkMode(1), fixed.SetTextColor(0))
+            records.append(word(x, y, string, options, rectangle))
+    for records in parts:
+        writer.get_dc(*records)
 
 
 def scaled(writer):
@@ -654,6 +704,7 @@ def cases():
         ("scaled", scaled, lambda writer: picture(writer, 51)),
         ("offset", offset, offset_picture),
         ("edges", edges, picture),
+        ("stock-fonts", stock_fonts, picture),
     ):
         writer = Writer(dual=draw is regions)
         draw(writer)

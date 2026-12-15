@@ -9,11 +9,20 @@ change their size, which GDI+ filters by itself.
 from types import SimpleNamespace
 
 import embedded_emf_cases as embedded
-from emfplus_gdi_fixtures import COLORREF_GREEN, COLORREF_ORANGE, COLORREF_WHITE, UNTOUCHED, mono_dib, rgb_dib
+from emfplus_gdi_fixtures import (
+    COLORREF_GREEN,
+    COLORREF_ORANGE,
+    COLORREF_WHITE,
+    UNTOUCHED,
+    mono_dib,
+    rgb_dib,
+    stock_rows,
+)
 from emfplus_gdi_fixtures import header as dib_header
 
 from pillow_wmf import PlaceableHeader, Recorder
 from pillow_wmf.objects import PaletteEntries
+from pillow_wmf.text import STOCK_FONTS
 from pillow_wmf.wmf.objects import BitmapData, Font
 
 RED, BLUE = 0x0000FF, 0xFF0000
@@ -192,6 +201,24 @@ def words(dc):
         dc.text_out(8, y, b"ABA")
 
 
+def stock_words(dc):
+    """The sheet of stock fonts of emfplus_gdi_fixtures.py: text before any font, then fonts with the descriptions
+    of the stock ones, which GDI+ asks for again as TrueType ones."""
+    for index, _, color, runs in stock_rows():
+        if index is not None:
+            stock = STOCK_FONTS[index]
+            values = {name: getattr(stock, name) for name in Font.__dataclass_fields__ if name != "face_name"}
+            dc.select_object(dc.create_font(Font(**values, face_name=stock.face_name.encode().ljust(32, b"\0"))))
+        dc.set_background_mode(2)
+        dc.set_background_color(color)
+        dc.set_text_color(color)
+        for x, y, string, options, rectangle in runs:
+            if options:
+                dc.set_background_mode(1)
+                dc.set_text_color(0)
+            dc.ext_text_out(x, y, string.encode(), options=options, rectangle=rectangle)
+
+
 def scene(dc):
     """A drawing that does not reach the edges of the canvas. The dashed pen is solid unless it plays in an EMF."""
     dc.brush(BLUE)
@@ -225,6 +252,7 @@ def cases():
         ("scales", scales, CANVAS),
         ("brushes", brushes, CANVAS),
         ("text", words, CANVAS),
+        ("stock-fonts", stock_words, CANVAS),
         ("window", window, None),
         # The same drawing without a window.
         ("bounds", scene, None),

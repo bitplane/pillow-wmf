@@ -339,6 +339,7 @@ emfplus-wmf-transfers
 emfplus-wmf-scales
 emfplus-wmf-brushes
 emfplus-wmf-text
+emfplus-wmf-stock-fonts
 emfplus-wmf-window
 emfplus-wmf-bounds
 emfplus-wmf-unscaled

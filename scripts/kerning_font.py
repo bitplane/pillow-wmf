@@ -41,9 +41,13 @@ The last font has characters of East Asia for vertical text. Some have another
 form there, and all have heights of their own. Its typographic metrics differ
 from those for Windows.
 
+Five fonts have the family names of the stock fonts that GDI+ asks for again as
+TrueType ones, and their pitch, family, weight and charset: ``STOCK``.
+
 FontTools is a development dependency; native probes use the committed TTFs.
 """
 
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 
@@ -435,13 +439,14 @@ def font_bytes(
     underline=(-80, 50),
     strikeout=(0, 0),
     units=1000,
+    stock=None,
 ):
     """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages,
     ``more_unicode`` those of the second word of blocks.
 
     ``typographic`` has the ascender and descender that Windows does not take for horizontal text, and ``cells`` the
     heights and free tops of some glyphs in vertical text. A ``cff`` font has PostScript outlines. ``underline`` and
-    ``strikeout`` are the positions and thicknesses of these lines.
+    ``strikeout`` are the positions and thicknesses of these lines. A ``stock`` font is described by a ``Stock``.
     """
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
@@ -469,14 +474,16 @@ def font_bytes(
     else:
         builder.setupGlyf(glyphs)
     builder.setupHorizontalMetrics(metrics)
-    builder.setupHorizontalHeader(ascent=850 * units // 1000, descent=-150 * units // 1000, lineGap=0)
+    ascent, descent = (850 * units // 1000, -150 * units // 1000) if stock is None else (windows[0], -windows[1])
+    builder.setupHorizontalHeader(ascent=ascent, descent=descent, lineGap=0)
+    style = "Bold" if stock is not None and stock.weight == 700 else "Regular"
     builder.setupNameTable(
         {
             "familyName": family,
-            "styleName": "Regular",
-            "uniqueFontIdentifier": family.replace(" ", "") + "-Regular-1",
-            "fullName": family,
-            "psName": family.replace(" ", "") + "-Regular",
+            "styleName": style,
+            "uniqueFontIdentifier": family.replace(" ", "") + f"-{style}-1",
+            "fullName": family if style == "Regular" else f"{family} {style}",
+            "psName": family.replace(" ", "") + f"-{style}",
             "version": "Version 1.000",
             "licenseDescription": "Original test geometry dedicated to the public domain under CC0 1.0.",
             "licenseInfoURL": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -489,15 +496,18 @@ def font_bytes(
         usWinAscent=windows[0],
         usWinDescent=windows[1],
         fsType=0,
-        fsSelection=0x40,
         ulUnicodeRange1=unicode,
         ulUnicodeRange2=more_unicode,
-        ulCodePageRange1=pages,
-        ulCodePageRange2=0,
+        ulCodePageRange1=pages & 0xFFFFFFFF,
+        ulCodePageRange2=pages >> 32,
         yStrikeoutPosition=strikeout[0],
         yStrikeoutSize=strikeout[1],
+        **({"fsSelection": 0x40} if stock is None else stock.os2()),
     )
-    builder.setupPost(keepGlyphNames=not cff, underlinePosition=underline[0], underlineThickness=underline[1])
+    fixed = {} if stock is None else {"isFixedPitch": int(stock.fixed)}
+    builder.setupPost(keepGlyphNames=not cff, underlinePosition=underline[0], underlineThickness=underline[1], **fixed)
+    if style == "Bold":
+        builder.font["head"].macStyle = 1
     if cells is not None:
         tops = {name: typographic[0] - (box[3] if box else 0) for name, (_, _, box) in shapes.items()}
         height = typographic[0] - typographic[1]
@@ -506,7 +516,7 @@ def font_bytes(
     addOpenTypeFeaturesFromString(builder.font, features)
     legacy = KernTable_format_0()
     legacy.version, legacy.coverage, legacy.tupleIndex, legacy.kernTable = 0, 1, None, {("A", "B"): -300}
-    if "B" in shapes:
+    if "B" in shapes and stock is None:
         builder.font["kern"] = kern = newTable("kern")
         kern.version, kern.kernTables = 0, [legacy]
     builder.font["head"].created = builder.font["head"].modified = 3786912000
@@ -1010,6 +1020,71 @@ def hangul_font_bytes():
     return font_bytes(HANGUL, HANGUL_GLYPHS, HANGUL_FEATURES, unicode=0b1 | 1 << 24 | 1 << 28, pages=1 | 1 << 19)
 
 
+@dataclass(frozen=True)
+class Stock:
+    """A font with the family name of a stock font, whose description it matches, as GDI+ asks for it.
+
+    It is ``height`` pixels high and ``width`` wide on average, at 64 units to the pixel. ``bars`` has the advance
+    and the rows from the top of the cell of each glyph's box, the whole advance wide, so that its pixels show which
+    font drew it.
+    """
+
+    family: str
+    height: int
+    width: int
+    ascent: int
+    bars: dict
+    weight: int = 400
+    fixed: bool = False
+    oem: bool = False
+
+    def os2(self):
+        from fontTools.ttLib.tables.O_S_2f_2 import Panose
+
+        panose = Panose()
+        # Latin text without serifs, its weight, and modern or monospaced proportions: FF_SWISS or FF_MODERN.
+        panose.bFamilyType, panose.bSerifStyle, panose.bProportion = 2, 11, 9 if self.fixed else 3
+        panose.bWeight = 8 if self.weight == 700 else 5
+        return {
+            "usWeightClass": self.weight,
+            "fsSelection": 0x20 if self.weight == 700 else 0x40,
+            "panose": panose,
+            "sFamilyClass": 8 << 8,
+            "xAvgCharWidth": self.width * 64,
+        }
+
+    def glyphs(self):
+        def box(top, bottom):
+            return (self.ascent - bottom) * 64, (self.ascent - top) * 64
+
+        result = {
+            ".notdef": (None, self.width * 64, (64, 0, self.width * 64 - 64, self.ascent * 32)),
+            "space": (0x20, self.width * 64, None),
+        }
+        for character, (advance, top, bottom) in self.bars.items():
+            low, high = box(top, bottom)
+            result[character] = (ord(character), advance * 64, (0, low, advance * 64, high))
+        return result
+
+    def font_bytes(self):
+        # Code pages 1252, and for OEM_CHARSET the OEM bit and 437.
+        pages = 1 | (1 << 30 | 1 << 63 if self.oem else 0)
+        windows = self.ascent * 64, (self.height - self.ascent) * 64
+        options = {"unicode": 1, "pages": pages, "units": self.height * 64, "typographic": (windows[0], -windows[1])}
+        return font_bytes(self.family, self.glyphs(), "", windows=windows, stock=self, **options)
+
+
+# The stock fonts that GDI+ asks for again as TrueType ones, 10 to 16 but DEFAULT_PALETTE, as the descriptions of
+# SYSTEM_FONT, ANSI_FIXED_FONT and the others ask for them.
+STOCK = {
+    "system.ttf": Stock("System", 16, 7, 12, {"A": (8, 2, 9), "B": (6, 6, 14)}, weight=700),
+    "ms-sans-serif.ttf": Stock("MS Sans Serif", 12, 9, 10, {"A": (10, 1, 5), "B": (8, 4, 11)}),
+    "courier.ttf": Stock("Courier", 12, 9, 10, {"A": (9, 3, 6), "B": (9, 7, 11)}, fixed=True),
+    "terminal.ttf": Stock("Terminal", 12, 8, 10, {"A": (8, 0, 3), "B": (8, 5, 12)}, fixed=True, oem=True),
+    "fixedsys.ttf": Stock("Fixedsys", 15, 8, 12, {"A": (8, 1, 13), "B": (8, 9, 12)}, fixed=True),
+}
+
+
 FILES = {
     "kerning.ttf": font_bytes,
     "hebrew.ttf": hebrew_font_bytes,
@@ -1036,6 +1111,7 @@ FILES = {
     "hyphens-large.ttf": hyphens_large_font_bytes,
     "hyphens-dash.ttf": hyphens_dash_font_bytes,
     "hyphens-notdef.ttf": hyphens_notdef_font_bytes,
+    **{name: stock.font_bytes for name, stock in STOCK.items()},
 }
 
 

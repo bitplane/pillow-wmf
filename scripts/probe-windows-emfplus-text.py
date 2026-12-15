@@ -78,6 +78,11 @@ FONTS = [
             "hyphens-large",
             "hyphens-dash",
             "hyphens-notdef",
+            "system",
+            "ms-sans-serif",
+            "courier",
+            "terminal",
+            "fixedsys",
         )
     ),
     ROOT / "test/fonts/upright-cff.otf",
