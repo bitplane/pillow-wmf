@@ -11,7 +11,7 @@ from math import cos, radians, sin
 
 from emfplus_fixtures import COLORREF_BLUE, DEVICE, FRAME_UNITS_PER_PIXEL, RED, picture
 
-from pillow_wmf.emf import Metafile, bitmaps, fixed, text, variable
+from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, text, variable
 from pillow_wmf.emf.objects import LogFont
 from pillow_wmf.emfplus import Writer
 from pillow_wmf.emfplus import fixed as state
@@ -309,6 +309,188 @@ def scales(writer):
     )
 
 
+PALETTEINDEX = 0x01000000
+DEFAULT_PALETTE = 0x8000000F
+
+
+def striped(depth, *, usage=0, compression=0, width=8, height=8):
+    """Diagonal stripes of indexes 1 and 3 (0 with one bit), or of the largest value and zero, as (info, bits).
+
+    Palette indexes (``usage`` 1) have a table of WORDs, here each index for itself.
+    """
+    stride = (width * depth + 31) // 32 * 4
+    rows = bytearray(stride * height)
+    for y in range(height):
+        for x in range(width):
+            on = (x + 2 * y) % 6 < 3
+            if depth <= 8:
+                value = 1 if on else 3 if depth > 1 else 0
+                rows[y * stride + x * depth // 8] |= value << (8 - depth - x * depth % 8)
+            elif on:
+                rows[y * stride + x * depth // 8 : y * stride + (x + 1) * depth // 8] = bytes((255,)) * (depth // 8)
+    if compression == 1:
+        # Run-length encoded rows of the same stripes.
+        encoded = bytearray()
+        for y in range(height):
+            encoded += b"".join(bytes((1, rows[y * stride + x])) for x in range(width)) + b"\0\0"
+        rows = (encoded + b"\0\1").ljust(len(encoded) + 5 & ~3, b"\0")
+    table = b""
+    if depth <= 8:
+        count = 1 << depth
+        table = struct.pack(f"<{count}H", *range(count)) if usage == 1 else bytes(4 * count)
+    elif compression == 3:
+        table = (
+            struct.pack("<III", 0xF800, 0x07E0, 0x001F) if depth == 16 else struct.pack("<III", 0xFF0000, 0xFF00, 0xFF)
+        )
+    info = struct.pack("<IiiHHIIiiII", 40, width, height, 1, depth, compression, len(rows), 0, 0, 0, 0)
+    return info + table, bytes(rows)
+
+
+def pattern_brush(slot, source, usage):
+    info, bits = source
+    return bitmaps.CreateDIBPatternBrushPt(
+        slot, usage, 32, len(info), 32 + len(info), len(bits), info + bits
+    ), fixed.SelectObject(slot)
+
+
+def short(record, length):
+    """A record cut to ``length`` bytes of its own, envelope included."""
+    data = record.to_bytes()
+    return UnknownRecord(record.kind, data[8:length])
+
+
+def palettes(writer):
+    """Palettes as GDI+ notes them, colours by palette index, bitmaps of palette indexes, unknown styles, short records."""
+    writer.add(fill(GREEN, (0, 0, 128, 128)))
+    cells = iter([(4 + 20 * column, 4 + 20 * row) for row in range(6) for column in range(6)])
+    slot = iter(range(20, 200))
+
+    def cell(*records, shape=fixed.Rectangle):
+        x, y = next(cells)
+        return (*records, shape(x, y, x + 18, y + 18))
+
+    def solid(color, style=0, hatch=0):
+        return brush(next(slot), color, style, hatch)
+
+    def bits(source, usage, size=8):
+        x, y = next(cells)
+        return (
+            dib_bits(x + 1, y + 1, size * 2, size * 2, source, (0, 0, 8, 8), usage=usage)
+            if size != 8
+            else (dib_bits(x + 5, y + 5, 8, 8, source, (0, 0, 8, 8), usage=usage))
+        )
+
+    entries = ((200, 40, 40, 0), (40, 160, 60, 0), (60, 60, 220, 0), (230, 200, 0, 0))
+    records = [*pen(1, 0, 1, 0)]
+    # Created, selected, changed, resized, the default one, deleted while selected, and a new one.
+    records += cell(*solid(PALETTEINDEX | 1))
+    records += cell(variable.CreatePalette(9, entries), fixed.SelectPalette(9), *solid(PALETTEINDEX | 1))
+    records += cell(variable.SetPaletteEntries(9, 1, ((0, 200, 200, 0),)), *solid(PALETTEINDEX | 1))
+    records += cell(fixed.ResizePalette(9, 2), *solid(PALETTEINDEX | 3))
+    records += cell(fixed.ResizePalette(9, 6), *solid(PALETTEINDEX | 1))
+    records += cell(*solid(PALETTEINDEX | 4))
+    records += cell(fixed.SelectPalette(DEFAULT_PALETTE), *solid(PALETTEINDEX | 1))
+    records += cell(fixed.SelectPalette(9), fixed.DeleteObject(9), *solid(PALETTEINDEX | 1))
+    records += cell(fixed.SelectPalette(9), *solid(PALETTEINDEX | 2))
+    records += cell(variable.CreatePalette(10, entries[::-1]), fixed.SelectPalette(10), *solid(PALETTEINDEX | 1))
+    records += cell(variable.CreatePalette(9, entries), *solid(PALETTEINDEX | 1, 2, 4))
+    records += cell(*pen(2, 0, 4, PALETTEINDEX | 2), *solid(COLORREF_WHITE), shape=fixed.Ellipse)
+    # Bitmaps of palette indexes: of 1 to 8 bits, run-length encoded, and of more bits, which have no table.
+    records += [*pen(3, 0, 1, 0), fixed.SelectPalette(9)]
+    for depth, compression in ((1, 0), (4, 0), (8, 0), (8, 1), (24, 0), (16, 3)):
+        records.append(bits(striped(depth, usage=1, compression=compression), 1))
+    # The same scaled by GDI+, and as pattern brushes.
+    for depth, compression in ((8, 0), (24, 0), (32, 0)):
+        records.append(bits(striped(depth, usage=1, compression=compression), 1, 9))
+    for depth, compression in ((8, 0), (24, 0), (16, 3)):
+        records += cell(*pattern_brush(next(slot), striped(depth, usage=1, compression=compression), 1))
+    # Brush and pen styles that GDI does not know.
+    records += cell(*solid(COLORREF_ORANGE, 3, 1))
+    records += cell(*solid(COLORREF_ORANGE, 9, 1))
+    records += cell(*pen(4, 9, 3, COLORREF_BLUE), *solid(COLORREF_WHITE))
+    records += cell(*pen(5, 7, 3, COLORREF_BLUE))
+    records += cell(*pen(6, PS_ALTERNATE, 3, PALETTEINDEX | 3))
+    records += cell(*pen(7, 0, 1, 0), *solid(COLORREF_ORANGE))
+    # Records too short for GDI+, which passes them over where GDI would stop.
+    records += cell(short(fixed.CreateBrushIndirect(next(slot), 0, COLORREF_BLUE, 0), 20))
+    records += cell(short(fixed.SelectObject(4), 8), short(fixed.SetROP2(6), 8))
+    x, y = next(cells)
+    records += [short(fixed.Rectangle(x, y, x + 18, y + 18), 20), short(fixed.CreatePen(8, 0, 9, 0, 0xFF), 24)]
+    records += [short(blit(x, y, 18, 18, DSTINVERT), 96)]
+    records += cell(fixed.SelectObject(8))
+    writer.get_dc(*records)
+
+
+def run_coded(width, height, *, gaps=False, absolute=False, four=False):
+    """Run-length encoded bands of four colours, with escapes for absolute runs, a move, and an early end."""
+    table = bytes((40, 40, 200, 0, 60, 160, 40, 0, 220, 60, 60, 0, 250, 250, 210, 0))
+    data = bytearray()
+    for y in range(height):
+        if gaps and y == height // 2:
+            data += bytes((0, 2, width // 3, 1))  # A move right and up, which leaves pixels out.
+            data += bytes((width - width // 3, 0x33 if four else 3, 0, 0))
+            continue
+        if absolute and y % 3 == 0:
+            values = [(x // 2 + y) % 4 for x in range(width)]
+            if four:
+                packed = bytes(values[x] << 4 | (values[x + 1] if x + 1 < width else 0) for x in range(0, width, 2))
+            else:
+                packed = bytes(values)
+            data += bytes((0, width)) + packed + bytes(len(packed) % 2) + b"\0\0"
+            continue
+        first = (y // 2) % 4
+        value = first << 4 | (first + 1) % 4 if four else first
+        data += bytes((width // 2, value, width - width // 2, (value + 1) % 4 if not four else value ^ 0x11, 0, 0))
+    data += b"\0\1"
+    data = bytes(data.ljust(len(data) + 3 & ~3, b"\0"))
+    info = header(width, height, 4 if four else 8, 4)
+    return info[:16] + struct.pack("<II", 2 if four else 1, len(data)) + info[24:] + table, data
+
+
+def gradient_dib(width, height, *, colors=None):
+    """A bitmap of 24 bits whose every pixel differs, or of ``colors`` in bands, as (info, bits)."""
+    rows = []
+    for y in reversed(range(height)):
+        if colors is None:
+            row = b"".join(bytes((x * 7 & 255, y * 5 & 255, (x + y) * 3 & 255)) for x in range(width))
+        else:
+            row = b"".join(bytes(colors[(x // 6 + y // 6) % len(colors)]) for x in range(width))
+        rows.append(row.ljust((width * 3 + 3) // 4 * 4, b"\0"))
+    return header(width, height, 24), b"".join(rows)
+
+
+def large_dibs(writer):
+    """Run-length bitmaps, and bitmaps that GDI+ scales to more pixels than its census counts, partly shown."""
+    writer.add(fill(GREEN, (0, 0, 128, 128)))
+    records = [
+        # Run-length encoded, unscaled and scaled; with absolute runs; with a move that leaves pixels out; of 4 bits.
+        dib_bits(2, 2, 20, 16, run_coded(20, 16), (0, 0, 20, 16)),
+        dib_bits(24, 2, 30, 24, run_coded(20, 16), (0, 0, 20, 16)),
+        dib_bits(56, 2, 30, 24, run_coded(20, 16, absolute=True), (0, 0, 20, 16)),
+        dib_bits(88, 2, 20, 16, run_coded(20, 16, gaps=True), (0, 0, 20, 16)),
+        dib_bits(88, 20, 30, 24, run_coded(20, 16, gaps=True), (0, 0, 20, 16)),
+        dib_bits(2, 28, 30, 24, run_coded(20, 16, four=True), (0, 0, 20, 16)),
+        dib_bits(34, 28, 30, 24, run_coded(20, 16, four=True, absolute=True), (0, 0, 20, 16)),
+        dib_bits(66, 28, 20, 16, run_coded(20, 16, four=True), (4, 2, 12, 10)),
+    ]
+    # Larger than 128 x 128 pixels in their final size, of which only a part shows.
+    many, few = gradient_dib(40, 30), gradient_dib(40, 30, colors=((0, 0, 255), (255, 255, 0), (40, 40, 40)))
+    # Few colours where it shows, many where it does not.
+    mixed = gradient_dib(40, 30, colors=((200, 0, 0), (0, 0, 200)))
+    mixed = mixed[0], mixed[1][: len(mixed[1]) // 2] + many[1][len(mixed[1]) // 2 :]
+    for (x, y), source in zip(((0, 56), (64, 56), (0, 92), (64, 92)), (many, few, mixed, many), strict=True):
+        records += [fixed.SaveDC(), fixed.IntersectClipRect(x, y, x + 62, y + 34)]
+        if source is mixed:
+            records.append(dib_bits(x - 150, y - 120, 220, 160, source, (0, 0, 40, 30)))
+        elif x == 64 and y == 92:
+            # More pixels than GDI+ scales, which GDI stretches instead.
+            records.append(dib_bits(x - 1000, y - 1500, 3200, 3000, source, (0, 0, 40, 30)))
+        else:
+            records.append(dib_bits(x - 40, y - 60, 180, 160, source, (0, 0, 40, 30)))
+        records.append(fixed.RestoreDC(-1))
+    writer.get_dc(*records)
+
+
 def saved(writer):
     """Any absolute level restores the last one, and a level beyond the first restores the first."""
     writer.get_dc(
@@ -412,6 +594,8 @@ def cases():
         ("pens", pens, picture),
         ("rectangles", rectangles, picture),
         ("colors", colors, picture),
+        ("palettes", palettes, picture),
+        ("large-dibs", large_dibs, picture),
         ("blits", blits, picture),
         ("scales", scales, picture),
         ("saved", saved, picture),

@@ -246,7 +246,8 @@ the interpolation mode that the target has before the file plays, so
 scales the bitmap instead if that is `NEAREST_NEIGHBOR`, if the source has one
 row or column, the result more than 0x7FFFFF pixels, or the bitmap runs of
 four bits or unusual masks, and if a monochrome bitmap has another operation
-than `SRCCOPY`. `AlphaBlend`,
+than `SRCCOPY`. So it does with runs of eight bits that GDI+ cannot read: those that
+move past pixels or end a row early, run beyond a row or the data, or go from the top. `AlphaBlend`,
 `TransparentBlt`, `MaskBlt`, `PlgBlt` and `SetDIBitsToDevice` are always
 GDI's.
 

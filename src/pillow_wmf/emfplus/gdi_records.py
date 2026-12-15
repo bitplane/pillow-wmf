@@ -17,7 +17,6 @@ from ..emf import bitmaps, fixed, variable
 from ..emf.constants import RecordType
 from ..emf.player import BS_DIBPATTERN, BS_NULL, SRCCOPY, STOCK_OBJECT, Playback
 from ..emf.records import ENVELOPE_SIZE, UnknownRecord, interpret_record, record_type
-from ..gdi import UnsupportedOperation
 from ..mapping import Mapping, _int32
 from ..numeric import float32 as single
 from ..objects import BitmapData, FontRequest
@@ -512,26 +511,26 @@ class GdiRecords(Playback):
             and dib_scaling.readable(resolved.header, resolved.table)
         ):
             flips = math.copysign(1, source[2]), math.copysign(1, source[3])
-            self._scale_dib(index, record, resolved, (x, rows - y - height, width, height), flips, extent)
-            return
+            if self._scale_dib(index, record, resolved, (x, rows - y - height, width, height), flips, extent):
+                return
         self._stretch_dib(index, record, resolved, (x, y, width, height))
 
-    def _scale_dib(self, index, record, dib, source, flips, size):
-        """Draw the bitmap as an image of the size that it has on the device."""
+    def _scale_dib(self, index, record, dib, source, flips, size) -> bool:
+        """Draw the bitmap as an image of the size that it has on the device; False if GDI+ cannot read it."""
         if abs(source[2]) < 2 or abs(source[3]) < 2:
             self.omissions.omit(index, record.kind, "Scaling one row or column that remains of a bitmap")
-            return
+            return True
         # Recording backends have no allowance.
         budget = getattr(self.backend, "geometry", None)
         with budget.activate() if budget is not None else nullcontext():
             try:
                 image = dib_scaling.read(dib.header, dib.table, dib.bits)
-            except UnsupportedOperation as error:
-                self.omissions.omit(index, record.kind, str(error))
-                return
+            except dib_scaling.Unreadable:
+                return False  # GDI then stretches it, as one of a format that GDI+ does not know.
             shown = self._shown(record, size)
             header, bits = dib_scaling.scaled(image, source, flips, size, self.interpolation, shown)
         self._stretch_dib(index, record, Dib(header, b"", bits, 0), (0, 0, *size))
+        return True
 
     def _stretch_dib(self, index, record, dib, source):
         mode = HALFTONE if record.rop == SRCCOPY else COLORONCOLOR
