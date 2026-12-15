@@ -1734,6 +1734,12 @@ code that it is for, as a constant whose name ends in `WORK`. The allowance is
 `limits.CANVAS_WORK` more for each pixel of the picture. Change a charge together
 with the speed of its code, and not to let a file pass.
 
+The work of EMF+ records and that of GDI records also count together against one
+such allowance, a `geometry.WorkClock`, and so do the other two allowances: a painted
+pixel as `limits.PAINTED_PIXEL_WORK` and a generated point as `limits.POINT_WORK`.
+A file that uses most of each allowance in turn therefore takes no longer than one
+that uses all of one.
+
 Passing a limit raises `ResourceLimitError`, which is never an omission. If a file
 has too many records, objects or saved states it is a `PlaybackLimitError`, which
 is a `PlaybackError` as well. `render` also refuses a picture of more pixels than

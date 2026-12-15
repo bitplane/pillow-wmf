@@ -6,7 +6,7 @@ from functools import partial
 from PIL import Image, ImageChops
 
 from ..bitmap import DEFAULT_MAX_BITMAP_PIXELS
-from ..geometry import DEFAULT_MAX_GEOMETRY_POINTS, GeometryBudget, charge_bitmap_work, charge_painting
+from ..geometry import DEFAULT_MAX_GEOMETRY_POINTS, GeometryBudget, WorkClock, charge_bitmap_work, charge_painting
 from ..limits import BITMAP_WORK_FACTOR, CANVAS_WORK, DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
 from ..raster import RasterContext
 from ..surface import Surface
@@ -64,9 +64,11 @@ class Graphics:
         self.text = TextEngine(self.fonts)
         self.max_bitmap_pixels = max_bitmap_pixels
         work = BITMAP_WORK_FACTOR * max_bitmap_pixels + CANVAS_WORK * width * height
-        self.geometry = GeometryBudget(max_geometry_points, work, painting=max_painted_pixels)
+        # One time for all that is drawn, EMF+ records and GDI ones alike.
+        clock = WorkClock(work)
+        self.geometry = GeometryBudget(max_geometry_points, work, painting=max_painted_pixels, clock=clock)
         # What all contexts for GDI share.
-        self._gdi_geometry = GeometryBudget(max_geometry_points, work, painting=max_painted_pixels)
+        self._gdi_geometry = GeometryBudget(max_geometry_points, work, painting=max_painted_pixels, clock=clock)
         self._options = {
             "max_bitmap_pixels": max_bitmap_pixels,
             "max_geometry_points": max_geometry_points,

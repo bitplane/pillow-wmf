@@ -223,3 +223,24 @@ def test_round_caps_of_large_pens_count():
     assert graphics._gdi_geometry.remaining < 1_000_000
     with pytest.raises(ResourceLimitError, match="geometry point"):
         play(Metafile.build((*records, *line), **BOX), Graphics(SIZE, SIZE, max_geometry_points=100))
+
+
+def test_every_allowance_takes_its_time_from_one_clock():
+    """Fills well within the allowance of painted pixels, but whose time is more than that of the picture."""
+    graphics = Graphics(SIZE, SIZE, max_bitmap_pixels=1000)
+    assert graphics.geometry.clock is graphics._gdi_geometry.clock
+    fill = FillRects(0xFF0000FF, ((0, 0, 60, 60),), color_brush=True)
+    allowance = graphics.geometry.clock.left
+    count = allowance // (4 * 3600) + 1  # More painted pixels than the clock has time for.
+    assert count * 3600 < graphics.geometry.painting
+    with pytest.raises(ResourceLimitError, match="Work limit"):
+        play(picture(*[fill] * count), graphics)
+    # GDI records spend the same time.
+    graphics = Graphics(SIZE, SIZE, max_bitmap_pixels=1000)
+    writer = Writer()
+    writer.add(*[fill] * (count // 2))
+    writer.get_dc(
+        gdi.CreateBrushIndirect(1, 2, 0xFF0000, 4), gdi.SelectObject(1), *[gdi.Rectangle(0, 0, 60, 60)] * count
+    )
+    with pytest.raises(ResourceLimitError, match="Work limit"):
+        play(writer.metafile(**BOX), graphics)
