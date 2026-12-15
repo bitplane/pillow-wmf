@@ -5,9 +5,10 @@ blue, green, red, alpha. A ``PixelSource`` gives one row at a time, so that a
 drawing costs what it shows and not what the image holds.
 """
 
+import weakref
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
-from functools import cached_property, lru_cache
+from functools import cached_property, lru_cache, partial
 from typing import Protocol
 
 from ..binary import FormatError, ResourceLimitError
@@ -21,6 +22,15 @@ from .images import Bitmap
 TRANSPARENT_PIXEL = bytes(4)
 ROW_CACHE = 64
 REFERENCE_DPI = (96.0, 96.0)
+
+
+def instance_cache(instance, method: Callable, maxsize: int | None) -> Callable:
+    """A cache of an instance's own method, for the instance to keep.
+
+    It does not hold the instance, which would otherwise stay in memory with all
+    cached rows until Python looks for cycles. So keep the instance, not only this.
+    """
+    return lru_cache(maxsize=maxsize)(partial(method, weakref.proxy(instance)))
 
 
 class PixelSource(Protocol):
@@ -38,16 +48,7 @@ class UnreadableImage(FormatError):
 
 
 premultiplied = lru_cache(maxsize=65536)(compositing.premultiplied)
-
-
-@lru_cache(maxsize=65536)
-def _straight(pixel: bytes) -> bytes:
-    """One premultiplied pixel with its colour divided by its alpha, as GDI+ does with a table of factors."""
-    alpha = pixel[3]
-    if alpha in (0, OPAQUE):
-        return pixel
-    factor = (OPAQUE << 16) // alpha
-    return bytes(min(value * factor >> 16, OPAQUE) for value in pixel[:3]) + pixel[3:]
+unpremultiplied = lru_cache(maxsize=65536)(compositing.unpremultiplied)
 
 
 def premultiply(row: bytes) -> bytes:
@@ -170,7 +171,7 @@ STRAIGHT_ROWS: dict[int, Callable[[bytes, int], bytes]] = {
     PixelFormat.ARGB1555_16BPP: _high(lambda value: _pixel555(value)[:3] + (b"\xff" if value & 0x8000 else b"\0")),
     PixelFormat.ARGB_32BPP: lambda data, width: bytes(data[: 4 * width]),
     PixelFormat.PARGB_32BPP: lambda data, width: b"".join(
-        _straight(data[at : at + 4]) for at in range(0, 4 * width, 4)
+        unpremultiplied(data[at : at + 4]) for at in range(0, 4 * width, 4)
     ),
     PixelFormat.ARGB_64BPP: _wide(4, _straight64),
     PixelFormat.PARGB_64BPP: _wide(4, _straight64_premultiplied),
@@ -271,10 +272,10 @@ class CroppedRows:
 
     def __init__(self, source: PixelSource, top: int, bottom: int):
         self.width, self.height, self.dpi = source.width, bottom - top, source.dpi
-        self._row, self._top = source.row, top
+        self._source, self._top = source, top
 
     def row(self, y: int) -> bytes:
-        return self._row(y + self._top)
+        return self._source.row(y + self._top)
 
 
 class TurnedPixels:
@@ -289,7 +290,7 @@ class TurnedPixels:
         if swap:
             self.width, self.height = self.height, self.width
             self.dpi = self.dpi[::-1]
-        self.row = lru_cache(maxsize=ROW_CACHE)(self._turned_row)
+        self.row = instance_cache(self, TurnedPixels._turned_row, ROW_CACHE)
 
     @cached_property
     def _columns(self) -> list[bytes]:

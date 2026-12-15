@@ -14,23 +14,24 @@ from collections.abc import Iterator
 from dataclasses import dataclass, fields, replace
 from math import copysign, frexp, hypot, inf, isfinite, ldexp, nan
 
-from ..geometry import charge_geometry_points, charge_painting
+from ..geometry import charge_bitmap_work, charge_geometry_points
 from .brushes import PathGradientBrush
 from .constants import WrapMode
 from .encodings import Points
-from .gradients import Blend, Color, between, brush_matrix, light, nearest, pixel
+from .gradients import Blend, Color, between, brush_matrix, light, pixel
 from .outline import Outline, path_outline
 from .paths import Path
 from .scan import ceiling, flattened
-from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, divide, f32, root, sub
+from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, divide, f32, root, rounded, sub
 
 WHITE = 0xFFFFFFFF
 LONGEST = 2.0**31 - 128  # The length of a table is a 32-bit integer, and anything longer becomes 1.
 BLACK = 0xFF000000
-# What looking for a side in a row and calculating one of its pixels count as, in painted pixels.
-SIDE_WORK = PIXEL_WORK = 16
+# The work of looking for a side in a row, and of calculating one of its pixels.
+SIDE_WORK, PIXEL_WORK = 300, 100
 # The same for a pixel of several colours with a blend or gamma correction.
-BLENDED_WORK = 64
+BLENDED_WORK = 400
+PREPARED = 4  # How many points it takes as long to generate as to prepare a side.
 # From this many pixels on, a run is worth preparing for double precision.
 QUICK_RUN = 4
 # More than the errors of single precision in a channel of a pixel, with weights below 2.
@@ -72,7 +73,7 @@ class Boundary:
             points = flattened(outline, self.matrix).points
         else:
             points = self.matrix.transform(outline.points)
-        charge_geometry_points(len(points))
+        charge_geometry_points(PREPARED * len(points))
         self.raw, self.points = None if outline.curved else outline.points, points
         self.center = self.matrix.transform((brush.center,))[0]
         # A curve may have got more points, which GDI+ gives the colour of the last one.
@@ -191,7 +192,7 @@ class Ramp(dict):
     def entry(self, part: float) -> int:
         """Where a position is in the table. Those beyond the ends are at them."""
         part = 0.0 if part < 0 else part if part < 1 else 1.0
-        return nearest(f32(f32(self.size) * part))
+        return rounded(f32(f32(self.size) * part))
 
 
 class Side:
@@ -334,7 +335,7 @@ def _distance(start: PointF, along: PointF) -> float:
 
 
 def sixteenths(point: PointF) -> PointF:
-    return tuple(f32(f32(nearest(f32(value * 16))) * 0.0625) for value in point)
+    return tuple(f32(f32(rounded(f32(value * 16))) * 0.0625) for value in point)
 
 
 class OneColorPathGradient:
@@ -368,7 +369,7 @@ class OneColorPathGradient:
 
     def _row(self, y: int) -> list[Side]:
         if y not in self.rows:
-            charge_painting(len(self.sides))
+            charge_bitmap_work(8 * len(self.sides))
             self.rows[y] = [side for side in self.sides if side.low <= y < side.high]
         return self.rows[y]
 
@@ -376,9 +377,9 @@ class OneColorPathGradient:
         pixels = [bytes(4)] * (right - left)
         for side in self._row(y):
             before = 0.0
-            charge_painting(SIDE_WORK)
+            charge_bitmap_work(SIDE_WORK)
             for start, end in side.spans(y, left, right):
-                charge_painting(PIXEL_WORK * (end - start))
+                charge_bitmap_work(PIXEL_WORK * (end - start))
                 entries = side.entries(y, start, end, self.ramp.size)
                 if None in entries:
                     for index, entry in enumerate(entries):
@@ -537,14 +538,14 @@ class ManyColorsPathGradient:
 
     def _row(self, y: int) -> list[Triangle]:
         if y not in self.rows:
-            charge_painting(len(self.triangles))
+            charge_bitmap_work(8 * len(self.triangles))
             self.rows[y] = [triangle for triangle in self.triangles if triangle.first <= y < triangle.end]
         return self.rows[y]
 
     def run(self, y: int, left: int, right: int) -> tuple[int, bytes] | None:
         """The pixels from the first triangle in the run to the last one, or None without any."""
         triangles = [(triangle, ends) for triangle in self._row(y) if (ends := triangle.extent(y)) is not None]
-        charge_painting(SIDE_WORK * len(triangles))
+        charge_bitmap_work(SIDE_WORK * len(triangles))
         start = max(min((start for _, (start, _) in triangles), default=right), left)
         end = min(max((end for _, (_, end) in triangles), default=left), right)
         if start >= end:
@@ -552,7 +553,7 @@ class ManyColorsPathGradient:
         pixels = [bytes(4)] * (end - start)
         for triangle, (first, last) in triangles:
             work = PIXEL_WORK if triangle.plain else BLENDED_WORK
-            charge_painting(work * max(min(last, end) - max(first, start), 0))
+            charge_bitmap_work(work * max(min(last, end) - max(first, start), 0))
             triangle.paint(pixels, y, start, end)
         return start, b"".join(pixels)
 

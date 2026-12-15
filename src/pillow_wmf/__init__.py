@@ -12,7 +12,7 @@ from .objects import (
     RegionGeometry,
     UnicodeText,
 )
-from .playback import Omission, PlaybackError, PlaybackMode
+from .playback import Omission, PlaybackError, PlaybackLimitError, PlaybackMode
 from .plugin import register as _register
 from .raster import RasterContext
 from .recording import RecordingContext
@@ -53,6 +53,7 @@ __all__ = [
     "PlaceableHeader",
     "PreparedCall",
     "PlaybackError",
+    "PlaybackLimitError",
     "PlaybackMode",
     "RasterContext",
     "RecordingContext",

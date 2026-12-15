@@ -32,29 +32,41 @@ class Target:
         self.blend = partial(graphics.blend, compositing=compositing)
 
 
+def _pixels(entry: tuple[Bitmap, PixelSource | UnsupportedOperation | None]) -> int:
+    return getattr(entry[1], "width", 0) * getattr(entry[1], "height", 0)
+
+
 class ImagePainter:
     """Draws bitmap objects, and keeps those decoded last, up to the pixels that one may have."""
 
     def __init__(self, graphics: Graphics):
         self._graphics = graphics
-        self._decoded: OrderedDict[int, tuple[Bitmap, PixelSource | None]] = OrderedDict()
+        self._decoded: OrderedDict[int, tuple[Bitmap, PixelSource | UnsupportedOperation | None]] = OrderedDict()
 
     def pixels(self, bitmap: Bitmap) -> PixelSource | None:
         """The decoded image; None if GDI+ cannot read it either."""
         key = id(bitmap)  # Objects are replaced, never changed, and the entry keeps this one.
         if key in self._decoded:
             self._decoded.move_to_end(key)
-            return self._decoded[key][1]
+        else:
+            self._decoded[key] = bitmap, self._load(bitmap)
+        image = self._decoded[key][1]
+        if isinstance(image, UnsupportedOperation):
+            raise UnsupportedOperation(str(image))
+        return image
+
+    def _load(self, bitmap: Bitmap) -> PixelSource | UnsupportedOperation | None:
+        """Decode an image, or find out why it cannot be, and make room for it."""
         limit = self._graphics.max_bitmap_pixels
         try:
             image = load_image(bitmap, limit)
         except UnreadableImage:
-            image = None
-        self._decoded[key] = bitmap, image
-        kept = sum(image.width * image.height for _, image in self._decoded.values() if image)
-        while kept > limit and len(self._decoded) > 1:
-            _, (_, oldest) = self._decoded.popitem(last=False)
-            kept -= oldest.width * oldest.height if oldest else 0
+            return None
+        except UnsupportedOperation as error:
+            return error
+        kept = image.width * image.height + sum(map(_pixels, self._decoded.values()))
+        while kept > limit and self._decoded:
+            kept -= _pixels(self._decoded.popitem(last=False)[1])
         return image
 
     def draw(

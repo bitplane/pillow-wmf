@@ -37,9 +37,9 @@ from .widen import (
 )
 from .widen import square_vector as _square_vector
 
-# Joints and dashed figures count as generated geometry only past these sizes,
+# Joints, caps and dashed figures count as generated geometry only past these sizes,
 # which a large pen or a style that never advances soon reaches.
-ORDINARY_JOINT_POINTS = 64
+ORDINARY_JOINT_POINTS = 64  # Also of a cap.
 ORDINARY_DASH_STEPS = 1024
 # A figure as WidenPath reads it: start point, commands (a line's end point,
 # or a Bézier's three control points) and whether it is closed.
@@ -219,6 +219,8 @@ class _Widener:
         """Half a turn of pen vertices around an end (vAddRoundEndCap)."""
         self._find(line)
         record, last = self.record, len(self.record) - 1
+        if last > ORDINARY_JOINT_POINTS:
+            charge_geometry_points(last)
         negative = line.negative != start
         index = line.vertex
         if not self.support and line.before <= line.after:

@@ -1,3 +1,4 @@
+import random
 from itertools import product
 
 import pytest
@@ -278,3 +279,88 @@ def test_halftone_transfers_are_freed_without_the_cycle_collector():
     assert context.image.getpixel((1, 1)) != (255, 255, 255)
     assert context.image.getpixel((12, 12)) != (255, 255, 255)
     assert live == []
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("band", (1, 3, 128))
+def test_rows_of_a_reduction_are_its_pixels(monkeypatch, seed, band):
+    """In any order, for any part, with the first scan replayed and sources partly outside."""
+    from pillow_wmf import halftone_rows
+
+    monkeypatch.setattr(halftone_rows, "BAND", band)
+    monkeypatch.setattr(halftone_rows, "MIN_ROWS", 0)
+    generator = random.Random(seed)
+    for _ in range(40):
+        width, height = generator.randint(1, 30), generator.randint(1, 30)
+        pixels = generator.randbytes(3 * width * height)
+        sw, sh = generator.randint(1, 2 * width), generator.randint(1, 2 * height)
+        x, y = generator.randint(-width // 2, width // 2), generator.randint(-height // 2, height // 2)
+        view = HalftoneReduction(
+            RGBBitmap(width, height, pixels),
+            x,
+            y,
+            sw,
+            sh,
+            generator.randint(1, sw),
+            generator.randint(1, sh),
+            fixup=generator.random() < 0.5,
+        )
+        left, right = sorted(generator.randint(0, view.width) for _ in range(2))
+        top, bottom = sorted(generator.randint(0, view.height) for _ in range(2))
+        row = view.reduced_rows(range(left, right), range(top, bottom))
+        assert (row is None) == (view.width == sw and view.height == sh or left == right or top == bottom)
+        order = list(range(top, bottom)) if row else []
+        generator.shuffle(order)
+        for scan in order:
+            assert row(scan) == bytes(c for column in range(left, right) for c in view.pixel(column, scan))
+
+
+@pytest.mark.parametrize("mirrored", (False, True))
+@pytest.mark.parametrize("adjusted", ("none", "tables", "engine"))
+def test_a_clipped_reduction_by_rows_draws_what_pixels_draw(monkeypatch, mirrored, adjusted):
+    generator = random.Random(5)
+    source = encode_dib24(RGBBitmap(90, 70, generator.randbytes(3 * 90 * 70)))
+
+    def drawn():
+        context = RasterContext(60, 50, background=(13, 200, 90))
+        context.set_stretch_mode(4)
+        if adjusted == "tables":
+            context.set_color_adjustment(0, 0, 15000, 10000, 8000, 300, 9000, 20, 0, 0, 0)
+        elif adjusted == "engine":
+            context.set_color_adjustment(0, 0, 10000, 10000, 10000, 0, 10000, 0, 0, 40, -30)
+        context.intersect_clip_rect(3, 2, 55, 45)
+        context.exclude_clip_rect(20, 10, 30, 30)
+        x, width = (57, -50) if mirrored else (7, 50)
+        context.stretch_dib(x, -3, width, 40, 1, 2, 85, 66, 0xCC0020, 0, source)
+        return context.image.tobytes()
+
+    by_rows = drawn()
+    monkeypatch.setattr(HalftoneReduction, "reduced_rows", lambda *_: None)
+    assert by_rows == drawn()
+
+
+def test_a_reduction_by_rows_reads_each_source_pixel_about_once():
+    from pillow_wmf.geometry import GeometryBudget
+
+    source = RGBBitmap(1600, 1000, random.Random(1).randbytes(3 * 1600 * 1000))
+    view = HalftoneReduction(source, 0, 0, 1600, 1000, 900, 600)
+    budget = GeometryBudget(0, bitmap_work=1 << 40)
+    with budget.activate():
+        row = view.reduced_rows(range(900), range(600))
+        for y in range(600):
+            row(y)
+    assert (1 << 40) - budget.bitmap_work < 16 * 1600 * 1000
+
+
+def test_wide_filters_keep_neighbouring_rows():
+    bitmap = RGBBitmap(1500, 40, random.Random(2).randbytes(3 * 1500 * 40))
+    view = HalftoneExpansion(bitmap, 3000, 100)
+    for y in range(100):
+        list(view.row_pixels(range(3000), y))
+    info = view.vertical.cache_info()
+    assert info.misses <= 1500 * 100 and info.maxsize >= 5 * 1500
+    reduced = HalftoneReduction(bitmap, 0, 0, 1500, 40, 1200, 30)
+    for y in range(30):
+        for x in range(1200):
+            reduced.pixel(x, y)
+    assert reduced.area.cache_info().misses == 1200 * 30

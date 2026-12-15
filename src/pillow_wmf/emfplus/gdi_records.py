@@ -24,6 +24,7 @@ from ..objects import BitmapData, FontRequest
 from ..palette import DEFAULT_COLORS
 from ..text import OUT_TT_ONLY_PRECIS, STOCK_FONTS
 from . import dib_scaling
+from .areas import Box
 from .constants import InterpolationMode
 
 DEFAULT_PALETTE = STOCK_OBJECT | 15
@@ -33,6 +34,7 @@ PS_GEOMETRIC = 0x10000
 PS_DASHDOTDOT = 4
 # GDI stretches bitmaps that become larger.
 MAX_SCALED_PIXELS = 0x7FFFFF
+MARGIN = 8  # Pixels that GDI may take from beside the place that a bitmap has on paper.
 
 # Records that GDI+ reads itself do nothing if they are shorter than this,
 # where the same record would end the playback if GDI checked it.
@@ -442,15 +444,41 @@ class GdiRecords(Playback):
             y = dib.height - height - y
         return _round(x), _round(y), _round(width), _round(height)
 
+    def _device_points(self, *points) -> list[tuple[int, int]]:
+        return [self._mapping.device_point(*point) for point in points]
+
     def _device_extent(self, record) -> tuple[int, int] | None:
         """The lengths of a transfer's top and left edge, in whole pixels; None if GDI cannot map them."""
         width, height = abs(record.width), abs(record.height)
         corners = (record.x, record.y), (record.x + width, record.y), (record.x, record.y + height)
         try:
-            origin, *ends = (self._mapping.device_point(*corner) for corner in corners)
+            origin, *ends = self._device_points(*corners)
         except (ArithmeticError, ValueError):
             return None
         return tuple(_round(single(math.dist(origin, end))) for end in ends)
+
+    def _shown(self, record, size) -> Box | None:
+        """Which pixels of a bitmap in its final size can show, with a margin; None if that is not known.
+
+        The bitmap's own pixels are those of the destination but for GDI's rounding.
+        """
+        surface = getattr(self.backend, "surface", None)
+        x, y = record.x, record.y
+        corners = (x, y), (x + record.width, y), (x, y + record.height)
+        try:
+            (left, top), across, down = self._device_points(*corners)
+        except (ArithmeticError, ValueError):
+            return None
+        a, b, c, d = across[0] - left, across[1] - top, down[0] - left, down[1] - top
+        area = a * d - b * c
+        if not area or surface is None:
+            return None
+        edges = [
+            (x - left, y - top) for x in (-MARGIN, surface.width + MARGIN) for y in (-MARGIN, surface.height + MARGIN)
+        ]
+        columns = [(x * d - y * c) * size[0] // area for x, y in edges]
+        rows = [(y * a - x * b) * size[1] // area for x, y in edges]
+        return min(columns) - MARGIN, min(rows) - MARGIN, max(columns) + MARGIN, max(rows) + MARGIN
 
     def _draw_dib(self, index, record, dib, source):
         """Every transfer with a source is a StretchDIBits, after GDI+ has scaled the bitmap itself."""
@@ -501,7 +529,8 @@ class GdiRecords(Playback):
             except UnsupportedOperation as error:
                 self.omissions.omit(index, record.kind, str(error))
                 return
-            header, bits = dib_scaling.scaled(image, source, flips, size, self.interpolation)
+            shown = self._shown(record, size)
+            header, bits = dib_scaling.scaled(image, source, flips, size, self.interpolation, shown)
         self._stretch_dib(index, record, Dib(header, b"", bits, 0), (0, 0, *size))
 
     def _stretch_dib(self, index, record, dib, source):

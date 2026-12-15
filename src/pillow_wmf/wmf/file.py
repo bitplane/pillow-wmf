@@ -40,7 +40,7 @@ class Header:
         if header.type not in (1, 2) or header.version not in (0x0100, 0x0300) or header.header_size != 9:
             raise FormatError("Unsupported WMF header type, version or size")
         if header.object_count > limits.max_objects:
-            raise FormatError("Object capacity limit exceeded")
+            raise ResourceLimitError("Object capacity limit exceeded")
         return header
 
     def to_bytes(self) -> bytes:
@@ -163,7 +163,7 @@ class Metafile:
         if not isinstance(data, bytes):
             raise TypeError("Input must be immutable bytes")
         if len(data) > limits.max_bytes:
-            raise FormatError("File byte limit exceeded")
+            raise ResourceLimitError("File byte limit exceeded")
         reader = Reader(data)
         placeable = PlaceableHeader.read(reader, validate_checksum) if data[:4] == b"\xd7\xcd\xc6\x9a" else None
         header = Header.read(reader, limits)
@@ -174,7 +174,7 @@ class Metafile:
         records = []
         while reader.position < end:
             if len(records) >= limits.max_records:
-                raise FormatError("Record count limit exceeded")
+                raise ResourceLimitError("Record count limit exceeded")
             offset = reader.position
             if end - offset < 6:
                 raise FormatError(f"Truncated record header at byte {offset}")

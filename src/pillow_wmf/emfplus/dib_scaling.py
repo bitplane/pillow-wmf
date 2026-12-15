@@ -1,10 +1,11 @@
 """Bitmaps of GDI records that GDI+ scales by itself, before it gives them to GDI in their final size."""
 
 import struct
+from functools import partial
 
 from ..gdi import UnsupportedOperation
 from ..geometry import charge_painting
-from ..limits import FILTERED_PAINT
+from .areas import Box
 from .constants import InterpolationMode, PixelFormat, WrapMode
 from .image_drawing import draw_image
 from .objects import ImageAttributes
@@ -17,6 +18,8 @@ MASKED_FORMATS = {
     (32, (0xFF0000, 0xFF00, 0xFF)): PixelFormat.RGB_32BPP,
 }
 PLAIN_FORMATS = {16: PixelFormat.RGB555_16BPP, 24: PixelFormat.RGB_24BPP, 32: PixelFormat.RGB_32BPP}
+CENSUS_SIZE, CENSUS_STEP, CENSUS_COLORS = 128 * 128, 6, 20  # Of ``halftone.classify_content``.
+COARSE = bytes(value & 252 for value in range(256))
 # The sizes of headers that a colour table may follow.
 HEADERS_WITH_TABLE = (40, 108, 124)
 
@@ -100,23 +103,48 @@ class _Rows:
         self.bits = bytearray(self.stride * height)
 
     def blend(self, x: int, y: int, pixels: bytes) -> None:
-        charge_painting(len(pixels) // 4 * FILTERED_PAINT)
+        charge_painting(len(pixels) // 4)
         count, at = len(pixels) // 4, self.stride * y + 3 * x
         for channel in range(3):
             self.bits[at + channel : at + 3 * count : 3] = pixels[channel::4]
 
+    def colorful(self, box: Box) -> bool:
+        """Whether GDI finds more than a few colors, whichever of the rows in a box it looks at."""
+        left, top, right, bottom = max(box[0], 0), max(box[1], 0), min(box[2], self.width), min(box[3], self.height)
+        if left >= right or top >= bottom:
+            return True  # Nothing shows anyway.
+        for first in range(top, top + CENSUS_STEP):
+            colors = set()
+            for y in range(first, bottom, CENSUS_STEP):
+                row = self.bits[self.stride * y + 3 * left : self.stride * y + 3 * right]
+                # GDI does not tell greys apart that are nearly the same.
+                colors.update(zip(*(bytes(row[channel::3]).translate(COARSE) for channel in range(3)), strict=True))
+                if len(colors) > CENSUS_COLORS + 1:
+                    break
+            else:
+                return False
+        return True
+
 
 def scaled(
-    image: StoredPixels, source: tuple[int, int, int, int], flips: tuple[int, int], size: tuple[int, int], mode: int
+    image: StoredPixels,
+    source: tuple[int, int, int, int],
+    flips: tuple[int, int],
+    size: tuple[int, int],
+    mode: int,
+    shown: Box | None = None,
 ) -> tuple[bytes, bytes]:
     """The header and the bits of a rectangle of an image in another size.
 
     ``source`` counts rows from the top. GDI+ takes a pixel off its width and
-    height, in the direction that ``flips`` has as 1 or -1.
+    height, in the direction that ``flips`` has as 1 or -1. Pixels beyond
+    ``shown`` stay black where they make no difference. GDI looks at the colors
+    of the whole bitmap to choose how it copies it, so some have to be there.
     """
     x, y, width, height = source
     target = _Rows(*size)
-    draw_image(
+    draw = partial(
+        draw_image,
         target,
         image,
         (x, y, width - flips[0], height - flips[1]),
@@ -124,6 +152,12 @@ def scaled(
         interpolation=mode,
         attributes=ImageAttributes(WrapMode.TILE_FLIP_XY),
     )
+    if shown is not None and size[0] * size[1] > CENSUS_SIZE:
+        draw(shown=shown)
+    else:
+        shown = None
+    if shown is None or not target.colorful(shown):
+        draw()
     header = struct.pack("<IiiHHIIiiII", 40, size[0], -size[1], 1, 24, BI_RGB, 0, 0, 0, 0, 0)
     return header, bytes(target.bits)
 

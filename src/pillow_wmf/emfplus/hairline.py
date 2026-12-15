@@ -51,6 +51,10 @@ def lines(
     matters, because only a cut line stops at the row of its last point.
     """
     runs = list(batches(outline, matrix, clip))
+    if not cut:
+        # The bounds of a path leave out coordinates that are not numbers, and those end up far away.
+        left, top, right, bottom = (16 * edge for edge in clip)
+        cut = not all(left <= x <= right and top <= y <= bottom for vertices, _ in runs for x, y in vertices)
     return (
         span
         for vertices, end in runs

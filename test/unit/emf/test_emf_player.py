@@ -578,7 +578,7 @@ def test_comments_reach_the_hook_and_never_draw():
     assert calls == []
     assert seen == [0, 1, 2, 3]
     assert [(o.record_index, o.reason) for o in omissions] == [
-        (2, "EMF+ drawing without a GDI fallback is not rendered")
+        (2, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
     ]
 
 

@@ -8,7 +8,7 @@ from math import exp, pi, sin
 
 from ..numeric import float32
 from .effects import ColorCurve
-from .single import add, divide, f32, floor_int, sub
+from .single import add, divide, f32, rounded, sub
 
 IDENTITY = bytes(range(256))
 ALMOST_ONE = 1 - 2.0**-24 * 17  # What GDI+ takes for the highest contrast.
@@ -16,10 +16,6 @@ ALMOST_ONE = 1 - 2.0**-24 * 17  # What GDI+ takes for the highest contrast.
 
 def limited(value: int) -> int:
     return min(max(value, 0), 255)
-
-
-def rounded(value: float) -> int:
-    return floor_int(add(value, 0.5))
 
 
 def power(value: float, exponent: float) -> float:

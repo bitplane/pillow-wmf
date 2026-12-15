@@ -9,7 +9,7 @@ from math import atan, pi, sqrt
 from ..gdi import UnsupportedOperation
 from ..numeric import float32
 from .areas import Box
-from .single import add, divide, f32, floor_int, sub
+from .single import add, divide, f32, rounded, sub
 
 SECTORS = 60  # Of 6 degrees, around the pupil.
 TWO_THIRDS = float32(0.667)
@@ -43,7 +43,7 @@ def _brightness(blue: float, green: float) -> float:
 
 
 def _byte(value: float) -> int:
-    return floor_int(add(value, 0.5)) & 255
+    return rounded(value) & 255
 
 
 class RedEyes:

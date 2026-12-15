@@ -16,7 +16,8 @@ from PIL import Image, TiffImagePlugin
 
 from ..binary import ResourceLimitError
 from ..gdi import UnsupportedOperation
-from ..limits import DEFAULT_MAX_BITMAP_PIXELS
+from ..geometry import charge_bitmap_work
+from ..limits import DEFAULT_MAX_BITMAP_PIXELS, FILTERED_PIXEL_WORK
 from .constants import PixelFormat
 from .decoders import PNG, bmp_run_pixels, complete_png, grey_level, partial_gif, png_chunk
 from .images import Bitmap
@@ -31,6 +32,7 @@ from .pixels import (
 )
 
 METRES_PER_INCH = 0.0254
+GREY_WORK, RUN_BYTE_WORK = 40, 20  # Of a 16-bit grey, and of a byte of run-length encoding.
 TIFF_BITS, TIFF_PHOTOMETRIC, TIFF_ORIENTATION, TIFF_EXTRA_SAMPLES = 258, 262, 274, 338
 TIFF_ACROSS, TIFF_DOWN = 282, 283
 PHOTOMETRIC_RGB, PHOTOMETRIC_YCBCR = 2, 6
@@ -42,6 +44,7 @@ BMP_16BPP_MASKS = {
     (0xF800, 0x07E0, 0x001F): PixelFormat.RGB565_16BPP,
     (0x7C00, 0x03E0, 0x001F): PixelFormat.RGB555_16BPP,
 }
+BMP_LONG_HEADERS = 56, 108, 124
 BMP_32BPP_MASKS = (0xFF0000, 0xFF00, 0xFF)
 JPEG_END = b"\xff\xd9"
 
@@ -88,6 +91,7 @@ def _open(data: bytes, name: str, limit: int) -> Image.Image:
 
 
 def _decoded(image: Image.Image) -> Image.Image:
+    charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK)
     try:
         image.load()
     except DAMAGED as error:
@@ -134,6 +138,7 @@ def _load_png(data: bytes, limit: int) -> StoredPixels:
     header = png_chunk(data, b"IHDR")
     if header is None or len(header) < 13:
         raise UnreadableImage("PNG image without a header")
+    charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK)  # To see whether all rows are there.
     complete = complete_png(data, header)
     if complete is not data:
         image = _open(complete, "PNG", limit)
@@ -152,6 +157,7 @@ def _load_png(data: bytes, limit: int) -> StoredPixels:
 
 def _grey(image: Image.Image, transparent: bytes | None) -> Image.Image:
     """16-bit greys. With a transparent one, Windows uses their higher bytes like those of colours."""
+    charge_bitmap_work(image.width * image.height * GREY_WORK)
     values = [value for (value,) in struct.iter_unpack("<H", _decoded(image).tobytes("raw", "I;16"))]
     if transparent is None or len(transparent) != 2:
         return Image.frombytes("L", image.size, bytes(map(grey_level, values)))
@@ -168,6 +174,7 @@ def _load_gif(data: bytes, limit: int) -> StoredPixels:
         raise UnsupportedOperation("GIF images with several frames that are not an animation")
     canvas = struct.unpack_from("<HH", data, 6)
     if image.size != canvas or image.tile and image.tile[0][1] != (0, 0, *canvas):
+        charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK)
         try:
             image = partial_gif(data, image, animated=several)
         except DAMAGED as error:
@@ -189,6 +196,27 @@ def _load_jpeg(data: bytes, limit: int) -> StoredPixels:
     return _rgba(image, dpi, without_alpha=image.mode == "RGB")
 
 
+def _bmp_pixels_start(offset: int, size: int, bits: int, compression: int, used: int, end: int) -> tuple[int, int]:
+    """Where the pixels of a BMP file begin, and the number of colors in its palette or 0 for all.
+
+    An offset into the headers is replaced by the place after them. A file of
+    more than 8 bits can have a palette too, which may be missing in fact.
+    """
+    needed = hints = 0
+    if bits <= 8:
+        needed = used = used if 0 < used <= 1 << bits else 1 << bits
+    elif compression == BMP_MASKS:
+        needed = 3
+    else:
+        hints = min(used, 256)
+    after = 14 + size + 4 * (needed + hints)
+    # Windows takes three colors in a file with a longer header for masks, which that has room for.
+    least = after - (12 if needed == 3 and size in BMP_LONG_HEADERS else 4 * hints)
+    if offset < after and offset < end:
+        return (after, used) if offset < least else (offset, 0)
+    return offset, used
+
+
 def _load_bmp(data: bytes, limit: int) -> StoredPixels:
     try:
         offset, size, width, height, _, bits, compression, _, across, down, used = struct.unpack_from(
@@ -205,12 +233,14 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
     if size < 40 or compression and size != 40 or not known:
         raise UnsupportedOperation(f"BMP images with {bits} bits, compression {compression} and header size {size}")
     check_size(width, abs(height), limit)
+    offset, used = _bmp_pixels_start(offset, size, bits, compression, used, len(data))
     if bits <= 8:
         count = min(used or 1 << bits, 1 << bits)
         table = data[14 + size : 14 + size + 4 * count]
         palette = [0xFF000000 | color for (color,) in struct.iter_unpack("<I", table[: len(table) // 4 * 4])]
     if compression in BMP_RUNS:
         stride, convert = 4 * width, ROWS[PixelFormat.RGB_32BPP]
+        charge_bitmap_work(width * abs(height) + len(data) * RUN_BYTE_WORK)
         pixels = bmp_run_pixels(data, offset, width, abs(height), bits, palette)
     else:
         stride = (width * bits + 31) // 32 * 4

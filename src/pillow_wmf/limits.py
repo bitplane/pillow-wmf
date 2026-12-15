@@ -31,6 +31,10 @@ MAX_FILTER_TAPS = 65_536
 # accepts, in units of one decoded pixel. Filters charge FILTERED_PIXEL_WORK for
 # each pixel they weigh in bulk, and SAMPLED_PIXEL_WORK for each read on its own.
 BITMAP_WORK_FACTOR = 64
+# What a picture of GDI+ may use beyond that for each of its own pixels, so that
+# drawing the whole of a large picture a few times is never too much. Its
+# charges are in units of about 10 nanoseconds.
+CANVAS_WORK = 1024
 FILTERED_PIXEL_WORK = 4
 SAMPLED_PIXEL_WORK = 64
 # Pixels one context may visit while painting, overlapping figures included.
@@ -43,6 +47,8 @@ KASHIDA_WORK = 16
 # Samples of a row up to which a scaled transfer keeps their places, to read
 # whole rows at once.
 MAX_GATHERED_SAMPLES = 1 << 18
+# Pixels of each stage of a HALFTONE filter that are kept for the next rows.
+MAX_HALFTONE_CACHE = 1 << 15
 # A region's outline is traced over the grid its edges form.
 MAX_OUTLINE_CELLS = 1 << 20
 # A clip built from a polygon is kept this many pixels beyond the surface, for

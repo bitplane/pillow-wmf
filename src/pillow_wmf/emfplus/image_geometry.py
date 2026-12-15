@@ -6,7 +6,7 @@ Everything is calculated as ``single`` describes, in GDI+'s order.
 from dataclasses import replace
 from typing import NamedTuple
 
-from .single import EPSILON, TOLERANCE, TRANSLATES, Matrix, PointF, add, divide, f32, floor_int, sub
+from .single import EPSILON, TOLERANCE, TRANSLATES, Matrix, PointF, add, divide, f32, floor_int, rounded, sub
 
 WHOLE = 2.0**-6  # How far a whole translation may be from an integer.
 
@@ -39,11 +39,6 @@ class Rect(NamedTuple):
         return self._replace(x=add(self.x, distance), y=add(self.y, distance))
 
 
-def rounded(value: float) -> int:
-    """To the nearest integer, halves up. The sum is rounded before it is taken down."""
-    return floor_int(add(value, 0.5))
-
-
 def ceiling(value: float) -> int:
     return -floor_int(-value)
 
@@ -60,7 +55,10 @@ def between(source: Rect, destination: Rect) -> Matrix:
 
 
 def onto(source: Rect, points: Corners) -> Matrix:
-    """Takes the top left, top right and bottom left corner to three points; the identity if the source is empty."""
+    """Takes the top left, top right and bottom left corner to three points; the identity if the source is empty.
+
+    Products with both sizes occur before anything cancels out, so the result for one axis depends on the other one.
+    """
     x, y, width, height = source
     constant = sub(f32(source.right * source.bottom), f32(y * x))
     determinant = add(constant, sub(f32(-height * x), f32(y * width)))

@@ -10,7 +10,8 @@ from emfplus_shape_fixtures import BLACK, BLUE, GREEN, HALF_BLUE, HALF_RED, RED,
 
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emfplus import Points
-from pillow_wmf.emfplus.constants import CombineMode, PixelOffsetMode, RecordType, SmoothingMode
+from pillow_wmf.emfplus.brushes import HatchBrush
+from pillow_wmf.emfplus.constants import CombineMode, HatchStyle, PixelOffsetMode, RecordType, SmoothingMode
 from pillow_wmf.emfplus.drawing import FillPolygon, FillRects
 from pillow_wmf.emfplus.encodings import ClipRects
 from pillow_wmf.emfplus.fixed import (
@@ -22,6 +23,7 @@ from pillow_wmf.emfplus.fixed import (
     Save,
     SetClipRect,
     SetPixelOffsetMode,
+    SetRenderingOrigin,
     TranslateWorldTransform,
 )
 from pillow_wmf.emfplus.records import UnknownRecord
@@ -132,12 +134,26 @@ def terminal_graphics(sheet):
         fill(sheet, BLACK, (x + 30.3, y + 48.1, 8.2, 3.4))
 
 
+def terminal_origins(sheet):
+    """Where hatches begin: at the origin that the record sets, until another one or a restored state."""
+    origins = (0, 0), (3, 5), (-2, 1), (-32768, 32767)
+    for x, y, origin, (smoothing, offset) in sheet.cells(
+        origins, ((SmoothingMode.DEFAULT, 0), (SmoothingMode.ANTI_ALIAS_8X4, PixelOffsetMode.HALF))
+    ):
+        brush = sheet.define(1, HatchBrush(HatchStyle.DIAGONAL_BRICK, BLACK, GREEN))
+        sheet.add(SetRenderingOrigin(1, 2), Save(1))
+        sheet.add(SetTSGraphics(smoothing, 0, 0, 0, origin, 4, 2, offset, (1, 0, 0, 1, x, y)))
+        sheet.add(FillRects(brush, ((1, 2, 26, 16),)), SetRenderingOrigin(5, 7), FillRects(brush, ((1, 21, 26, 16),)))
+        sheet.add(Restore(1), FillRects(brush, ((x + 1, y + 40, 26, 16),)))
+
+
 SHEETS = {
     "comments": (comments, (1, 1)),
     "multi-format": (formats((0xDBC01003, 0xDBC01002, 0xDBC01001)), (1, 1)),
     "multi-format-single": (formats((0xDBC01002,)), (1, 1)),
     "terminal-clips": (terminal_clips, (4, 2)),
     "terminal-graphics": (terminal_graphics, (3, 2)),
+    "terminal-origins": (terminal_origins, (4, 2)),
 }
 
 

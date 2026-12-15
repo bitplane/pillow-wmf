@@ -125,6 +125,20 @@ class AdjustedBitmap:
     def pixel(self, x, y):
         return self.adjustment.apply(self.bitmap.pixel(x, y))
 
+    def reduced_rows(self, columns: range, rows: range):
+        read = getattr(self.bitmap, "reduced_rows", lambda *_: None)(columns, rows)
+        if read is None:
+            return None
+        tables = tuple(map(bytes, self.adjustment.tables))
+
+        def row(y):
+            pixels = bytearray(read(y))
+            for channel, table in enumerate(tables):
+                pixels[channel::3] = pixels[channel::3].translate(table)
+            return bytes(pixels)
+
+        return row
+
     def row_pixels(self, columns: range, y: int):
         row = getattr(self.bitmap, "row_pixels", None)
         colors = row(columns, y) if row is not None else (self.bitmap.pixel(x, y) for x in columns)

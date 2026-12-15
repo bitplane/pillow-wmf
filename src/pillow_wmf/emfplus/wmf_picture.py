@@ -128,6 +128,7 @@ def play_placeable(
         placement.bitmap.draw(graphics, context, replace(outer, clip=placement.clip))
     else:
         graphics.composite(context)
+    graphics.release(context)
     return omissions
 
 

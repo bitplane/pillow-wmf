@@ -46,7 +46,7 @@ from ..objects import (
     UnicodeText,
 )
 from ..palette import DEFAULT_COLORS
-from ..playback import DrawingError, Omissions, PlaybackError, SaveLevels
+from ..playback import DrawingError, Omissions, PlaybackError, PlaybackLimitError, SaveLevels
 from ..playback import Omission as Omission
 from . import bitmaps, fixed, system, text, variable
 from .constants import CREATION_TYPES, CommentIdentifier, RecordType
@@ -933,7 +933,7 @@ class Playback:
     ):
         self.limits = limits if limits is not None else Limits()
         if metafile.header.handle_count > self.limits.max_objects or len(metafile.records) > self.limits.max_records:
-            raise PlaybackError("Playback resource limit exceeded")
+            raise PlaybackLimitError("Playback resource limit exceeded")
         self.metafile = metafile
         self.backend = backend
         self.strict = strict
@@ -1046,6 +1046,8 @@ class Playback:
             return
         try:
             nested = Metafile.from_bytes(data, limits=self.limits)
+        except ResourceLimitError:
+            raise
         except (FormatError, PlaybackError) as error:
             self.omissions.omit(index, kind, f"Embedded metafile: {error}")
             return
@@ -1063,7 +1065,7 @@ class Playback:
                 parent=self.transform.device,
                 depth=self.depth + 1,
             )
-        except DrawingError:
+        except (DrawingError, ResourceLimitError):
             raise
         except PlaybackError as error:
             inner = (Omission(index, kind, f"Embedded metafile: {error}"),)
@@ -1114,14 +1116,14 @@ class Playback:
             if self.comment is not None:
                 self.comment(index, record)
             if emf_plus_dual(record) is False:
-                self.omissions.omit(index, kind, "EMF+ drawing without a GDI fallback is not rendered")
+                self.omissions.omit(index, kind, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
             embedded = embedded_metafile(record)
             if embedded is not None:
                 self.play_embedded(index, kind, *embedded)
             return True
         if isinstance(record, fixed.SaveDC):
             if self.levels.depth >= self.limits.max_saved_states:
-                raise PlaybackError(f"Record {index}: saved-state limit exceeded")
+                raise PlaybackLimitError(f"Record {index}: saved-state limit exceeded")
             self.levels.save()
             self.transform.save()
             ok, result = self.invoke(index, kind, "save_dc", {})

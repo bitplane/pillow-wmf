@@ -16,25 +16,22 @@ from itertools import accumulate
 from math import inf, pow
 from struct import pack
 
+from ..geometry import charge_bitmap_work
 from ..numeric import float32
 from .blending import premultiplied
 from .brushes import BlendColors, BlendFactors, LinearGradientBrush
 from .constants import WrapMode
-from .single import EPSILON, IDENTITY, Matrix, add, divide, f32, floor_int, sub
+from .single import EPSILON, IDENTITY, Matrix, add, divide, f32, rounded, sub
 
 type Color = tuple[float, float, float, float]
 
 CLEAR: Color = (0.0, 0.0, 0.0, 0.0)
+PIXEL_WORK = 10  # Of looking up a color.
 # Gamma correction interpolates in light, with an exponent of 2.2, and returns by a table of 1024 steps.
 LIGHT = tuple(float32(round(255 * (value / 255) ** 2.2, 9)) for value in range(256))
 STEPS = 1023
 FROM_LIGHT = bytes(int(255 * (step / STEPS) ** (1 / 2.2) + 0.5) for step in range(STEPS + 1))
 STEPS_PER_VALUE = float32(STEPS / 255)
-
-
-def nearest(value: float) -> int:
-    """The nearest integer, halves up, after a sum that is rounded down."""
-    return floor_int(add(value, 0.5))
 
 
 def clamped(value: float, low: float, high: float) -> float:
@@ -61,16 +58,16 @@ def pixel(color: Color, gamma: bool) -> bytes:
     if gamma:
         return from_light((blue, green, red, alpha))
     # A value that is not a number becomes 0.
-    return bytes(nearest(value) & 0xFF for value in (blue, green, red, alpha))
+    return bytes(rounded(value) & 0xFF for value in (blue, green, red, alpha))
 
 
 def from_light(color: Color) -> bytes:
     *channels, alpha = color
-    whole = min(max(nearest(alpha), 0), 255)
+    whole = min(max(rounded(alpha), 0), 255)
     if not whole:
         return bytes(4)
     factor = STEPS_PER_VALUE if whole == 255 else divide(float(STEPS), alpha)
-    blue, green, red = (FROM_LIGHT[min(max(nearest(f32(value * factor)), 0), STEPS)] for value in channels)
+    blue, green, red = (FROM_LIGHT[min(max(rounded(f32(value * factor)), 0), STEPS)] for value in channels)
     alpha, red, green, blue = premultiplied(whole << 24 | red << 16 | green << 8 | blue)
     return bytes((blue, green, red, alpha))
 
@@ -197,7 +194,7 @@ class LinearGradient:
         inverse = (placed @ matrix).inverse()
         if inverse is None:
             raise InvisibleBrush
-        self.across, self.down, self.offset = nearest(inverse.m11), nearest(inverse.m21), saturated(inverse.dx)
+        self.across, self.down, self.offset = rounded(inverse.m11), rounded(inverse.m21), saturated(inverse.dx)
         self.mask = (size << 8) - 1
 
         entries = self._entries(brush, blend, size // 2)
@@ -222,7 +219,7 @@ class LinearGradient:
                 part = blend.adjust(part)
                 rest = sub(1.0, part)
                 color = tuple(add(f32(low * rest), f32(high * part)) for low, high in zip(start, end, strict=True))
-            blue, green, red, alpha = from_light(color) if gamma else map(nearest, color)
+            blue, green, red, alpha = from_light(color) if gamma else map(rounded, color)
             # Numbers beyond a byte, which wild factors give, reach into the next channel.
             upper, lower = (alpha << 16 | green) & 0xFFFFFFFF, (red << 16 | blue) & 0xFFFFFFFF
             entries.append(upper << 32 | lower)
@@ -232,6 +229,7 @@ class LinearGradient:
         count, step, mask = right - left, self.across, self.mask
         start = left * step + y * self.down + self.offset & (mask << 8 | 0xFF)
         if self._row[0] != (start, count):
+            charge_bitmap_work(count * PIXEL_WORK)
             colors = self.colors
             values = [colors[at >> 8 & mask] for at in range(start, start + count * step, step)] if step else ()
             row = pack(f"<{count}I", *values) if step else pack("<I", colors[start >> 8]) * count
@@ -252,7 +250,7 @@ def saturated(value: float) -> int:
     """The nearest 32-bit integer, also for values beyond them."""
     if value < -(2.0**31):
         return -(2**31)
-    return 2**31 - 1 if value >= 2.0**31 else nearest(value)
+    return 2**31 - 1 if value >= 2.0**31 else rounded(value)
 
 
 def brush_colors(brush: LinearGradientBrush) -> tuple[int, int, int, int]:

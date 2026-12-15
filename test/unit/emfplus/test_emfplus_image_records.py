@@ -291,9 +291,9 @@ def test_images_are_decoded_once(monkeypatch):
 def test_work_is_limited():
     wide = draw(rect=(0.0, 0.0, 16.0, 16.0))
     with pytest.raises(ResourceLimitError, match="Painted"):
-        picture(*(wide,) * 5, max_painted_pixels=16 * 16 * 8 * 4)
+        picture(*(wide,) * 5, max_painted_pixels=16 * 16 * 4)
     with pytest.raises(ResourceLimitError, match="Bitmap work"):
-        picture(*(wide,) * 5, max_bitmap_pixels=64)
+        picture(*(wide,) * 200, max_bitmap_pixels=64)
     with pytest.raises(ResourceLimitError):
         picture(draw(), max_bitmap_pixels=3)
 

@@ -14,21 +14,27 @@ from .bitmap import RGBBitmap
 from .gdi import UnsupportedOperation
 from .geometry import charge_bitmap_work
 from .halftone_power import FD6, round_ratio, tent_power
+from .halftone_rows import reduced_rows
 from .halftone_scan import ExpansionSamples, ExpansionWindow, ReductionScanReader, has_source
-from .limits import FILTERED_PIXEL_WORK, SAMPLED_PIXEL_WORK
+from .limits import FILTERED_PIXEL_WORK, MAX_HALFTONE_CACHE, SAMPLED_PIXEL_WORK
 from .limits import MAX_FILTER_TAPS as MAX_FILTER_TAPS
 
 SCALE = 8192
+CACHED_ROWS = 5
 
 
-def _instance_cache(instance, method):
+def _instance_cache(instance, method, columns=0):
     """Bound a pure method's memo without a reference cycle through ``instance``.
 
     A cache of a bound method stored on its own instance keeps the instance,
     and every cached value, alive until the cycle collector runs. Binding a
     weak proxy lets each transfer's caches be freed by reference counting.
+
+    Neighbouring rows of ``columns`` pixels use the same values, which must
+    stay for a few rows to be calculated once.
     """
-    return lru_cache(maxsize=2048)(partial(method, weakref.proxy(instance)))
+    size = max(2048, min(MAX_HALFTONE_CACHE, CACHED_ROWS * columns))
+    return lru_cache(maxsize=size)(partial(method, weakref.proxy(instance)))
 
 
 class HalftoneMode(Enum):
@@ -255,9 +261,9 @@ class HalftoneExpansion:
             and type(bitmap.bitmap) is RGBBitmap
         ):
             sharpen = type(self)._sharp_rgb
-        self.sharp = _instance_cache(self, sharpen)
-        self.horizontal = _instance_cache(self, type(self)._horizontal)
-        self.vertical = _instance_cache(self, type(self)._vertical)
+        self.sharp = _instance_cache(self, sharpen, bitmap.width)
+        self.horizontal = _instance_cache(self, type(self)._horizontal, width)
+        self.vertical = _instance_cache(self, type(self)._vertical, bitmap.width)
 
     def _sharp_rgb(self, x, y):
         """Apply the two-axis Laplacian directly inside an unreduced RGB source rectangle."""
@@ -440,8 +446,18 @@ class HalftoneReduction:
         self.both = self.shrink_x and self.shrink_y
         self.reader = ReductionScanReader(bitmap, x, y, source_height, height, fixup=fixup)
         self.plain = bitmap.pixels if type(bitmap) is RGBBitmap else None
-        self.horizontal = _instance_cache(self, type(self)._horizontal)
-        self.area = _instance_cache(self, type(self)._area)
+        self.horizontal = _instance_cache(self, type(self)._horizontal, width)
+        self.area = _instance_cache(self, type(self)._area, width)
+
+    def column_cells(self, x):
+        return cell_weights(self.source_width, self.width, x, -self.x, self.bitmap.width - self.x)
+
+    def row_cells(self, y):
+        return cell_weights(self.source_height, self.height, y, -self.y, self.bitmap.height - self.y)
+
+    def reduced_rows(self, columns: range, rows: range):
+        """A function from one of ``rows`` to the RGB bytes of ``columns``, or None where ``pixel`` is to be used."""
+        return reduced_rows(self, columns, rows)
 
     def _horizontal(self, x, y):
         # The native horizontal accumulator starts at zero and closes a
@@ -449,7 +465,7 @@ class HalftoneReduction:
         # The vertical scan loader, in contrast, repeats its final row.
         if not self.shrink_x:
             return tuple(channel * SCALE for channel in self.reader.pixel(x, y))
-        scans, weights, before, _ = cell_weights(self.source_width, self.width, x, -self.x, self.bitmap.width - self.x)
+        scans, weights, before, _ = self.column_cells(x)
         if self.plain and y is not None and len(scans) > 4:
             charge_bitmap_work(len(scans) * FILTERED_PIXEL_WORK)
             row = max(0, min(self.bitmap.height - 1, self.y + y)) * self.bitmap.width + self.x
@@ -465,8 +481,8 @@ class HalftoneReduction:
     def _area(self, x, y):
         if not self.shrink_y:
             return self.horizontal(x, y)
-        height, width = self.bitmap.height, self.bitmap.width
-        scans, weights, before, after = cell_weights(self.source_height, self.height, y, -self.y, height - self.y)
+        width = self.bitmap.width
+        scans, weights, before, after = self.row_cells(y)
 
         def sample(scan):
             row = self.reader.row(scan)

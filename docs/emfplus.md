@@ -1,19 +1,32 @@
 # EMF+ records
 
-`pillow_wmf.emfplus` decodes and encodes EMF+ (GDI+) records, which EMF files
-carry in comment records, builds files from them, and plays files as GDI+
-does. By default files with EMF+ draw as [docs/emf.md](emf.md) describes, as
-GDI ignores EMF+.
+EMF files can carry EMF+ (GDI+) records in comments. `pillow_wmf.emfplus` draws
+such files as GDI+ does, and reads, builds and writes the records. Unless it is
+asked to, this library ignores them, as GDI does: see [docs/emf.md](emf.md).
+
+- [Playback](#playback): how to draw a file, what is missing, and which records
+  play.
+- [Reading](#reading), [Building](#building) and [Writing files](#writing-files):
+  the record layer.
+- [Differences from the specification](#differences-from-the-specification) and
+  [What GDI+ accepts](#what-gdi-accepts).
+- How GDI+ draws: [Arithmetic](#arithmetic), [Coordinates](#coordinates),
+  [Clips and regions](#clips-and-regions), [Shapes](#shapes), [Brushes](#brushes),
+  [Images](#images) and [Text](#text).
+- [Modules](#modules), [Limits](#limits), [Native references](#native-references)
+  and [Tests](#tests).
 
 The published format is [MS-EMFPLUS](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-emfplus/).
 Where it is ambiguous, or GDI+ reads or writes something else, the package
-follows GDI+; see [Differences from the specification](#differences-from-the-specification).
+follows GDI+. The rules of drawing are read from GDI+'s code. The fixtures check
+them, so a rule counts as confirmed only where a [reference](#native-references)
+shows it.
 
 ## Playback
 
 Windows has two ways to draw a metafile, with different results. For an EMF:
 
-| Mode | Windows API | EMF+ records | GDI records |
+| `playback` | Windows API | EMF+ records | GDI records |
 | --- | --- | --- | --- |
 | `"gdi"`, the default | `PlayEnhMetaFile` | Ignored | All |
 | `"gdi+"` | GDI+'s `Graphics::DrawImage`, on a bitmap | All | After `GetDC`; all in a file without EMF+ |
@@ -23,15 +36,22 @@ from PIL import Image
 from pillow_wmf import render
 
 picture = render(data, (640, 480), playback="gdi+")
-print(picture.info["wmf_playback"])  # "gdi+"
 
 with Image.open("drawing.emf") as image:
-    image.load(playback="gdi+")
+    image.load(playback="gdi+", size=(640, 480))
+    print(image.info["wmf_playback"])  # "gdi+"
 ```
 
-Both raise `UnsupportedOperation` (in Pillow, `OSError`) if anything cannot be
-drawn exactly. `emfplus.play` draws what it can and returns an `Omission` for
-the rest; that of an EMF+ record has the index of the comment it is in:
+"gdi+" is what programs that draw metafiles with GDI+ show, such as those of
+.NET. It matters even for a file without EMF+, since GDI+ changes
+[GDI records](#changes-to-gdi-records) and places the picture
+[differently](#placement). [WMF files](#wmf-files) play in both modes too. If the drawing leaves the bitmap translucent,
+`info["wmf_alpha"]` holds its opacity; see [Compositing](#compositing).
+
+Both functions raise if anything cannot be drawn exactly: `render`
+`UnsupportedOperation`, and Pillow `OSError`. `emfplus.play` draws what it can and
+returns an `Omission` for the rest. That of an EMF+ record has the index of the
+comment that the record is in:
 
 ```python
 from pillow_wmf import SystemFontCollection, emf
@@ -42,19 +62,44 @@ omissions = play(emf.Metafile.from_bytes(data), graphics)
 graphics.image.save("drawing.png")
 ```
 
-Of the EMF+ records that draw, `Clear`, `FillRegion`, those of
-[shapes](#shapes), [images](#images) and [text](#text) do so, with any
-[brush](#brushes) or a pen of it. These are omissions with a reason instead:
+`play` takes the target rectangle in pixels as `rect`, for a metafile within a
+picture. For a turned or mirrored one, put the file into an
+[image record](#metafiles).
 
-- an image or a texture from a file of a kind that is [not supported](#images);
-- two rare cases of [effects](#effects);
-- a [custom line cap](#line-caps) with a stroked path on a pen without a width;
-- text with a font that the collection cannot supply or replace;
-- [strings](#strings) that need one of GDI+'s engines for complex text.
+### What is missing
+
+These are omissions, each with its reason:
+
+| Drawing | Omitted |
+| --- | --- |
+| [Image files](#formats), also in a texture | Kinds whose pixels are not known to be those of Windows |
+| [Effects](#effects) | Two rare cases |
+| [Custom line caps](#line-caps) | A stroked path on a pen without a width |
+| [Text](#text) | With a font that the collection cannot supply or replace, and with upright characters in vertical text |
+| [`DrawString`](#strings) | The strings listed below |
+| [Metafiles](#metafiles) in an image record | Those in which something else is missing |
+| GDI records | What [GDI's own playback](emf.md) omits, and a scaled bitmap of which one row or column is left |
+
+A string is left out as a whole if it has any of these:
+
+- characters that need an engine for their script other than that of Arabic, among
+  them all of East Asia, combining marks, and control and formatting characters;
+- Arabic in fonts without OpenType features for its forms;
+- font fallback: characters that the face lacks, unless it is a symbol font or the
+  format has `NO_FONT_FALLBACK`, which draws glyph 0;
+- in a block, form feeds and U+2028, characters that the font has as combining marks,
+  and text beyond ASCII in fonts with a code page of East Asia;
+- the ellipsis within a path, where the text does not fit;
+- digits of other scripts: `digit_substitution` by `NATIONAL` or `TRADITIONAL` for a
+  `digit_language` that has some, if the text of a block has digits. `NONE`, other
+  languages and `USER`, which is taken for that of an English Windows, leave digits
+  as they are.
 
 A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
-at all. So is a metafile that an image record plays. WMF files, which have no
-EMF+, play in both modes: see [WMF files](#wmf-files).
+at all. So is a metafile that an image record plays.
+
+Smoothed text and text in fonts with instructions only look right, and are
+[not exact](#text). Everything else is meant to give GDI+'s pixels.
 
 ### Which records play
 
@@ -80,6 +125,25 @@ EMF+, play in both modes: see [WMF files](#wmf-files).
   that begins it. Sections without a start have no effect.
 - Playback ends at an EMF+ record with wrong sizes, and at a malformed GDI
   record that GDI gets to see. What was drawn stays. Windows reports failure.
+
+### Placement
+
+`DrawImage` maps a source rectangle of the metafile onto the destination. Its
+origin and size are those of the EMF header's frame in pixels of the header's
+device, with one pixel added to the width and the height. One pixel is then
+taken off the width and height of both rectangles. A frame that is *f* pixels
+wide thus has the scale (*width* - 1) / *f* on a bitmap of *width* pixels, and
+its left edge is at 0. GDI+ computes this transform from three corners of the
+rectangles, with the sizes of both axes in every product. The rounding of one
+axis therefore depends on the other. `PlayEnhMetaFile` fits the frame in another way, so GDI
+and GDI+ place the same file differently.
+
+GDI records get the same scale: GDI+ gives GDI the bitmap less one row and
+column as the rectangle for the frame. With coordinates rounded by GDI, they
+still need not meet EMF+ drawing at the same coordinates.
+
+The resolution in the EMF+ header does not affect the placement. It sets the
+size of [page units](#page-units), in pixels of the frame.
 
 ### GDI records on a bitmap
 
@@ -185,35 +249,6 @@ The recording depends on the display. `DisplayRecorder` assumes
 EMF have the index of the EMF's record. An empty file without bounds is an
 error, as in GDI+.
 
-### Structure
-
-| Module | Holds |
-| --- | --- |
-| `player` | Which records play, the EMF+ state and the EMF+ records |
-| `gdi_records` | `GdiRecords`, the `emf.player.Playback` with GDI+'s changes |
-| `graphics` | `Graphics`, the target bitmap, and the bitmap for GDI |
-| `placement` | The rectangle for GDI and the transform for EMF+ |
-| `coordinates` | `Coordinates`, the page, world and container transforms of a state |
-| `saves` | `SavedStates`, the states that records save and restore |
-| `clipping` | `Clipping`, the [clip](#clips-and-regions) of a state, and the pixels of region objects |
-| `areas` | `Area`, the sets of pixels that clips and regions become |
-| `wmf_picture` | `play_wmf`, and the choice and conversion of a WMF |
-| `wmf_records` | `WmfRecords`, the `wmf.player.Playback` with GDI+'s changes |
-| `display_recorder` | `DisplayRecorder`, the recording DC for the conversion |
-| `table` | `ObjectTable`, the objects that records name |
-| `aliased` | The pixels of [shapes](#shapes), which `Graphics.paint` colours |
-| `image_effects` | `WaitingEffect`, the [effect](#effects) that a record sets for a later one |
-| `image_records` | `ImagePainter`, which draws [image](#images) records with `Graphics.blend` |
-| `metafile_images` | Where a metafile in an image record plays, and the limits on nesting |
-| `metafile_bitmap` | `MetafileBitmap`, which some of these play on |
-| `dib_scaling` | The bitmaps of GDI records that GDI+ scales |
-| `driver_strings`, `glyphs` | The pixels of [text](#text), which `Graphics.paint_text` colours |
-| `strings`, `line_breaking`, `directions`, `shaped_glyphs` | The layout of [strings](#strings) |
-
-`play` takes the target rectangle in pixels as `rect`, for a metafile within a
-picture. For a turned or mirrored one, put the file into an
-[image record](#metafiles).
-
 ## Reading
 
 ```python
@@ -241,6 +276,21 @@ for index, payload in emfplus.payloads(metafile):
   not reproduce its bytes; `interpret_record` returns the fields that playback
   reads even then. `Object.decode` and `Object.interpret` do the same for
   objects, with `UnknownObject`.
+
+`RECORD_CLASSES` maps every record type from 0x4001 to 0x403A to its class,
+and `OBJECT_CLASSES` every object type.
+
+Some values have several encodings, and those objects keep the one in the file:
+
+- `Points` holds float, 16-bit or relative points; `coordinates` is the
+  decoded view. `Points.floats`, `integers` and `relative` choose an encoding,
+  and `compact` the smallest exact one.
+- `PathTypes` holds plain or run-length point types, with the view `values`.
+- `Region.nodes` is the tree in file order, each combination before its left
+  and right sides. `Region.evaluate` folds it. Neither recurses, since
+  repeated clipping makes trees thousands of levels deep.
+- `Bitmap.data` is raw pixels or an image file, and `MetafileImage.data` a
+  metafile that `metafile()` decodes, one level at a time.
 
 ## Building
 
@@ -310,44 +360,6 @@ data = metafile.to_bytes()
 - GDI+'s recorder also writes a `BITBLT` without effect before the end of the
   file, to give GDI the bounds. The writer does not.
 
-## Contents
-
-| Module | Classes |
-| --- | --- |
-| `fixed` | Records with fixed fields: state, transforms, modes, clips, `Clear`, and path and region fills |
-| `drawing` | Records with rectangles, points or text |
-| `system` | `Header`, `Comment`, `Object`, `SerializableObject`, `MultiFormatStart`, `SetTSGraphics`, `SetTSClip` |
-| `brushes` | `SolidBrush`, `HatchBrush`, `TextureBrush`, `LinearGradientBrush`, `PathGradientBrush`, and their blends |
-| `pens`, `paths`, `regions` | `Pen`; `Path`, `CustomLineCap`, `AdjustableArrowCap`; `Region` |
-| `images` | `Bitmap`, `Palette`, `MetafileImage` |
-| `objects` | `Font`, `StringFormat`, `ImageAttributes`, and decoding by object type |
-| `effects` | The parameters of the eleven image effects |
-| `image_drawing` and others | See [Images](#images) |
-| `encodings` | `Points`, `PathTypes`, `ClipRects` |
-| `stream` | `Payload`, `payloads`, `ObjectAssembler`, `assemble` |
-| `writer` | `Writer` |
-| `validation` | What GDI+ accepts |
-| `aliased`, `antialias`, `blending`, `compositing` | The pixels of fills and strokes, with and without anti-aliasing; see [Shapes](#shapes) |
-| `driver_strings`, `glyphs` | Text at given positions; see [Text](#text) |
-| `inks`, `hatches`, `gradients`, `path_gradients`, `textures` | The pixels of [brushes](#brushes) |
-| `strings`, `line_breaking`, `directions`, `shaped_glyphs` | Text in a rectangle; see [Strings](#strings) |
-| `constants` | Enumerations and flags |
-
-`RECORD_CLASSES` maps every record type from 0x4001 to 0x403A to its class,
-and `OBJECT_CLASSES` every object type.
-
-Some values have several encodings, and those objects keep the one in the file:
-
-- `Points` holds float, 16-bit or relative points; `coordinates` is the
-  decoded view. `Points.floats`, `integers` and `relative` choose an encoding,
-  and `compact` the smallest exact one.
-- `PathTypes` holds plain or run-length point types, with the view `values`.
-- `Region.nodes` is the tree in file order, each combination before its left
-  and right sides. `Region.evaluate` folds it. Neither recurses, since
-  repeated clipping makes trees thousands of levels deep.
-- `Bitmap.data` is raw pixels or an image file, and `MetafileImage.data` a
-  metafile that `metafile()` decodes, one level at a time.
-
 ## Split objects
 
 An object too large for one comment is divided over several `Object` records.
@@ -415,6 +427,29 @@ Pass these functions an interpreted record or object, since they take an
 opaque one as malformed. Whether GDI+ can decode a compressed image, find a
 font or play an embedded metafile is not checked.
 
+## Arithmetic
+
+GDI+ computes in single precision and rounds every operation towards minus
+infinity, not to the nearest value. `single` does the same. Points that are
+placed exactly between two pixels depend on it: nine steps of 7/9 come to
+slightly less than 7. Signs and the order of operations therefore matter, and
+a caller that builds a `Matrix` must use the functions of `single` as well.
+Two images at the same place can have different pixels if their transforms were
+calculated in another order.
+
+The placement of a file follows the same rule. A frame of 127 pixels on a
+bitmap of 128 has the scale 1 - 2^-23 and an offset just below 2^-17, not an
+identity. That it is below shows: adding it and taking it off again loses more.
+
+The [filters of images](#steps) have integer weights.
+
+GDI+ also has variants of the code for images and blending for newer processors,
+which round differently. It selects them only if it was started as version 2, and
+then by the configuration of Windows. On the Windows that makes the references,
+both versions draw the same pixels for the image fixtures. Only `codecs`,
+`decoders` and `bmp-offsets` were not compared. A version of the [effects](#effects) for MMX
+exists as well, but the 64-bit library never selects it.
+
 ## Coordinates
 
 `coordinates.Coordinates` holds the transforms in force, and its `matrix` maps
@@ -469,9 +504,10 @@ for the identity, or for a scale without a rotation, if it differs by less than
 a container of this kind is left out altogether.
 
 `SetTSGraphics` sets the smoothing, compositing, text, interpolation and pixel
-offset modes, and a matrix straight to pixels of the target in place of all steps. The next record
-that changes the world transform, the page or the pixel offset mode brings the
-others back. Its palette is for targets that have one.
+offset modes, the rendering origin of [hatches](#hatches), and a matrix straight to
+pixels of the target in place of all steps. The next record that changes the world
+transform, the page or the pixel offset mode brings the others back. Its palette
+is for targets that have one.
 
 ### Containers
 
@@ -498,8 +534,6 @@ refers to it through a table:
 - A container that does not begin still takes its index.
 - The table has 16 entries. An index less than 16 beyond its end makes it 16
   entries longer. A state saved with a higher one cannot be restored by it.
-
-`Limits.max_saved_states` bounds the stack.
 
 ## Clips and regions
 
@@ -593,10 +627,8 @@ same form, and it shows in two places: a source of pixels that takes every run o
 its own gets the runs of this form, and one-pixel lines find their way from band
 to band.
 
-Their work follows the target and not the numbers in the file. A path is turned
-into pixels only within the box of what limits the clip, and a tree of regions
-is walked without recursion. Bands count against the pixels that
-`Graphics(max_painted_pixels=...)` allows.
+A path is turned into pixels only within the box of what limits the clip, and a
+tree of regions is walked without recursion.
 
 ## Shapes
 
@@ -638,18 +670,6 @@ for y, start, end in aliased.stroke(record, pen, stage, opaque=True, path=path):
   of an open figure if the pen's width is zero.
 - Geometry is computed before `fill` or `stroke` returns, so they raise before
   anything is painted.
-
-### Arithmetic
-
-GDI+ computes in single precision and rounds every operation towards minus
-infinity, not to the nearest value. `single` does the same. Points that are
-placed exactly between two pixels depend on it: nine steps of 7/9 come to
-slightly less than 7. Signs and the order of operations therefore matter, and
-a caller that builds a `Matrix` must use the functions of `single` as well.
-
-The placement of a file follows the same rule. A frame of 127 pixels on a
-bitmap of 128 has the scale 1 - 2^-23 and an offset just below 2^-17, not an
-identity. That it is below shows: adding it and taking it off again loses more.
 
 ### Fills
 
@@ -781,6 +801,10 @@ never overlap, so every pixel of it blends once.
 
 The path of an inset pen has the corners of steps that are one pixel long cut
 off, which anti-aliasing shows.
+
+GDI+'s 32-bit error terms overflow in edges of more than a million pixels in
+height, which moves them by one or two samples. The rasteriser is exact there
+instead.
 
 A colour gets its alpha multiplied in. Then all four channels are multiplied by
 the coverage and divided by `grid.full`. Both round to the nearest value.
@@ -921,6 +945,9 @@ The points of all figures of a path are one boundary.
 Blend factors and preset colours run from the boundary to the centre, and follow
 the rules of linear gradients otherwise.
 
+Where double precision is enough to tell a pixel, it is used instead of GDI+'s
+single precision, which takes longer to reproduce.
+
 ### Textures
 
 A texture is sampled in the same way whatever the interpolation mode: copied if
@@ -936,44 +963,6 @@ lies beyond it in the `CLAMP` mode, and in one that does not exist.
 - GDI+ knows a bitmap to be opaque only from its palette. In the `CLAMP` mode such
   a texture stores the transparent pixels around it as well, where it is copied.
 - A bitmap in a format that GDI+ does not convert draws nothing.
-
-### Structure and cost
-
-| Module | Contents |
-| --- | --- |
-| `single` | Single-precision arithmetic and `Matrix` |
-| `outline` | Figures, and the geometry of arcs, ellipses and splines |
-| `penstyle`, `dashes`, `linecaps`, `anchors`, `widening` | From a pen and an outline to the outline of the stroke |
-| `scan` | Fixed-point polygons, and their spans |
-| `antialias` | The same polygons' coverage |
-| `pixel_outlines` | The path around the pixels of an inset pen |
-| `blending` | A solid colour on the pixels of spans |
-| `compositing` | The arithmetic of every [mode and quality](#compositing) |
-| `hairline` | One-pixel strokes |
-| `inks` | `Ink`, the source of pixels for a [brush](#brushes), and the runs that it paints |
-| `hatches`, `gradients`, `path_gradients`, `textures` | The pixels of each kind of brush |
-
-The geometry does not depend on how an outline is filled: `scan.polygons`
-gives the fixed-point figures to both rasterisers. Coverage does not depend on
-the colour, and `blending` not on the shape.
-
-Work follows the visible pixels and the number of points. Curves outside the
-clip are not flattened for fills, and dashes outside it are not widened.
-Generated points count against `GeometryBudget`. Playback has one for the whole
-file, set by `Graphics(max_geometry_points=...)`; a caller of `aliased` without
-one gets a default for each figure. Exceeding it raises `ResourceLimitError`. A
-figure with more dashes than the budget allows is refused before any is cut.
-The path of an inset pen depends on all pixels of its stroke, so there the
-rows outside the clip count as well.
-
-Pixels of path gradients count several times against the painting limit, and so
-does looking for a side in a row. Where double precision is enough to tell a
-pixel of one, it is used instead of GDI+'s single precision, which takes longer
-to reproduce.
-
-GDI+'s 32-bit error terms overflow in edges of more than a million pixels in
-height, which moves them by one or two samples. The rasteriser is exact there
-instead.
 
 ## Images
 
@@ -1000,16 +989,6 @@ draw_image(
 )
 ```
 
-| Module | Does |
-| --- | --- |
-| `pixels`, `image_files` | Decode a `Bitmap` object to rows of premultiplied pixels |
-| `decoders` | What Windows' decoders do where Pillow does something else |
-| `image_drawing` | Places the image, and follows GDI+'s choice of steps and filters |
-| `reduction`, `sampling` | The filters |
-| `image_effects` | Changes the part of the image that a record draws by an [effect](#effects) |
-| `effect_tables`, `effect_filters`, `red_eye` | The calculations of the effects |
-| `bitmap_target` | A 32-bit bitmap with the default blending |
-
 `world_to_device` is the whole transform of the drawing, including the half
 pixel that the pixel offset modes `HALF` and `HIGH_QUALITY` subtract. The mode
 itself is needed too. A target has `width`, `height` and `blend`, which gets
@@ -1017,21 +996,6 @@ runs of premultiplied pixels. A clip is an `areas.Area` or anything
 else with its `box` and `runs`. Each run is sampled on its own from its start,
 so that a row must be divided where the spans of the region end and nowhere
 else.
-
-The rules below are read from GDI+'s code. The `emfplus-images-` fixtures check
-them, so a rule counts as confirmed only where its fixture has a reference.
-
-### Arithmetic
-
-GDI+ rounds every result towards minus infinity (`emfplus.single`). Two images
-at the same place can therefore have different pixels if their transforms were
-calculated in another order. The weights of the filters are integers.
-
-GDI+ also has variants of this code for newer processors, which round
-differently. It selects them only if it was started as version 2, and then by
-the configuration of Windows. On the Windows that makes the references, both
-versions draw the same pixels for every image fixture except `codecs`
-and `decoders`, which were not compared.
 
 ### Steps
 
@@ -1134,9 +1098,6 @@ of the image, so that its edges count as the edges of an image.
   if GDI+ uses a value there that it has not set.
 - The half-pixel offset modes move the source rectangle twice: once for the part
   that the effect changes, and again when the result is drawn.
-
-GDI+ has a second version of these calculations, for MMX. Its 64-bit library
-never selects it.
 
 ### Metafiles
 
@@ -1244,8 +1205,8 @@ pixels are known, and raises `UnsupportedOperation` for the others:
 The probe `emfplus-codecs` draws most of these files and compares them with
 Pillow's decoding.
 
-An image has at most `limits.DEFAULT_MAX_BITMAP_PIXELS` pixels, which is
-checked before it is decoded. Drawing raises `ResourceLimitError` only for an
+The [limit](#limits) of pixels is checked before an image is decoded. Drawing also
+raises `ResourceLimitError` only for an
 image that step 2 would scale to rows of over a million pixels outside the
 range of GDI+'s fixed-point filter, because those have to be followed from
 their start.
@@ -1511,26 +1472,105 @@ In any [brush](#brushes) but a solid one the glyphs follow the rules above for s
 [text](#text). Underlines and strikeouts are strokes with a pen of the brush,
 which tell it their bounds as any shape does.
 
-Not everything can be drawn exactly yet. These are omissions, and no part of such a
-text is drawn:
+Some strings are [omitted](#what-is-missing), and no part of them is drawn then.
 
-- characters that need an engine for their script other than that of Arabic, among
-  them all of East Asia, combining marks, and control and formatting characters;
-- Arabic in fonts without OpenType features for its forms;
-- font fallback: characters that the face lacks, unless it is a symbol font or the
-  format has `NO_FONT_FALLBACK`, which draws glyph 0;
-- in a block, form feeds and U+2028, characters that the font has as combining marks,
-  and text beyond ASCII in fonts with a code page of East Asia;
-- the ellipsis within a path, where the text does not fit;
-- digits of other scripts: `digit_substitution` by `NATIONAL` or `TRADITIONAL` for a
-  `digit_language` that has some, if the text of a block has digits. `NONE`, other
-  languages and `USER`, which is taken for that of an English Windows, leave digits
-  as they are.
+## Modules
 
-### Limits and cost
+The record layer:
 
-Work follows the visible glyphs and pixels. Glyphs outside the clip are not
-realized, and masks are kept up to a limit for the sizes used last.
+| Module | Holds |
+| --- | --- |
+| `fixed` | Records with fixed fields: state, transforms, modes, clips, `Clear`, and path and region fills |
+| `drawing` | Records with rectangles, points or text |
+| `system` | `Header`, `Comment`, `Object`, `SerializableObject`, `MultiFormatStart`, `SetTSGraphics`, `SetTSClip` |
+| `brushes` | `SolidBrush`, `HatchBrush`, `TextureBrush`, `LinearGradientBrush`, `PathGradientBrush`, and their blends |
+| `pens`, `paths`, `regions` | `Pen`; `Path`, `CustomLineCap`, `AdjustableArrowCap`; `Region` |
+| `images` | `Bitmap`, `Palette`, `MetafileImage` |
+| `objects` | `Font`, `StringFormat`, `ImageAttributes`, and decoding by object type |
+| `effects` | The parameters of the eleven image effects |
+| `encodings` | `Points`, `PathTypes`, `ClipRects` |
+| `records`, `stream` | The envelope of a record; `Payload`, `payloads`, `ObjectAssembler`, `assemble` |
+| `writer` | `Writer` |
+| `validation` | What GDI+ accepts |
+| `constants` | Enumerations and flags |
+
+Playback:
+
+| Module | Holds |
+| --- | --- |
+| `player` | `play`, which records play, the EMF+ state and the EMF+ records |
+| `graphics` | `Graphics`, the target bitmap, and the bitmap for GDI |
+| `table`, `saves` | `ObjectTable`, the objects that records name; `SavedStates`, the states that they save and restore |
+| `gdi_records`, `dib_scaling` | `GdiRecords`, the `emf.player.Playback` with GDI+'s changes, and the bitmaps that GDI+ scales |
+| `wmf_picture`, `wmf_records`, `display_recorder` | `play_wmf` and the conversion of a WMF, `WmfRecords`, and the recording DC for the conversion |
+| `image_records`, `metafile_images`, `metafile_bitmap` | Image records in a file, where a metafile in one plays, and the bitmap that some play on |
+
+The pixels, which depend on no file:
+
+| Module | Holds |
+| --- | --- |
+| `single` | Single-precision [arithmetic](#arithmetic) and `Matrix` |
+| `placement`, `coordinates` | The place of the picture; `Coordinates`, the page, world and container transforms of a state |
+| `areas`, `clipping` | `Area`, the sets of pixels that clips and regions become; `Clipping`, the clip of a state |
+| `aliased` | The spans of every [shape](#shapes) |
+| `outline`, `scan` | Figures and the geometry of arcs, ellipses and splines; fixed-point polygons and their spans |
+| `penstyle`, `dashes`, `linecaps`, `anchors`, `widening` | From a pen and an outline to the outline of the stroke |
+| `hairline`, `pixel_outlines` | One-pixel strokes; the path around the pixels of an inset pen |
+| `antialias` | The coverage of polygons |
+| `blending`, `compositing` | A colour on the pixels of spans; the arithmetic of every [mode and quality](#compositing) |
+| `inks` | `Ink`, the source of pixels for a [brush](#brushes), and the runs that it paints |
+| `hatches`, `gradients`, `path_gradients`, `textures` | The pixels of each kind of brush |
+| `pixels`, `image_files`, `decoders` | Rows of premultiplied pixels of a raw bitmap or an image file, and what Windows' decoders do where Pillow does something else |
+| `image_drawing`, `image_geometry` | The place of an [image](#images), and GDI+'s choice of steps and filters |
+| `reduction`, `sampling` | The filters |
+| `image_effects`, `effect_tables`, `effect_filters`, `red_eye` | [Effects](#effects), and the one that waits for its record |
+| `bitmap_target` | A 32-bit bitmap with the default blending, for use without `Graphics` |
+| `driver_strings`, `glyphs` | [Text](#text) at given positions, and the glyphs of a font |
+| `strings`, `line_breaking`, `directions`, `shaped_glyphs` | The layout of [strings](#strings): in lines and blocks, where lines end, text from right to left, and the features of fonts |
+
+Geometry does not depend on how an outline is filled: `scan.polygons` gives the
+fixed-point figures to both rasterisers. Coverage does not depend on the colour,
+and `blending` not on the shape.
+
+## Limits
+
+`Limits` bounds the bytes of a comment and of an assembled object, the records
+of a comment, the points, rectangles, region nodes and other array items of a
+record or object, and the saved states. A count or size that the data cannot hold
+is malformed instead, and is found before anything is allocated. Playback counts
+the bytes and records of all metafiles in a file against the same limits, once for
+each time that one plays, and refuses more than
+`metafile_images.MAX_NESTED_METAFILES` within each other. Other code that follows
+embedded metafiles must bound their nesting itself.
+
+Work follows the pixels that show and the number of points, not the numbers in
+the file. Curves outside the clip are not flattened for fills, dashes outside it
+are not widened, and of a scaled bitmap or image only the visible pixels are
+calculated. Glyphs outside the clip are not realized, and their masks are kept up
+to a limit for the sizes used last. The path of an inset pen is an exception: it depends on all pixels
+of its stroke, so the rows outside the clip count as well. `Graphics` has three
+allowances for a whole file, and as many again for all its GDI records:
+
+| Parameter | Bounds |
+| --- | --- |
+| `max_geometry_points` | Points generated by curves, pens and dashes |
+| `max_painted_pixels` | Pixels visited on the bitmap, and the edges and bands that lead to them |
+| `max_bitmap_pixels` | The pixels of one image. A multiple of it bounds the work |
+
+Work is all that takes time besides those: decoding and filtering images,
+effects, the pixels of gradients, blending that has to go pixel by pixel, the
+layout and the glyphs of text, and the bitmaps for GDI. It is counted in units of about 10 nanoseconds, so that no
+mix of features takes much longer than another. Each charge stands beside the
+code that it is for, as a constant whose name ends in `WORK`. The allowance is
+`limits.BITMAP_WORK_FACTOR` units for each of the `max_bitmap_pixels`, and
+`limits.CANVAS_WORK` more for each pixel of the picture. Change a charge together
+with the speed of its code, and not to let a file pass.
+
+Passing a limit raises `ResourceLimitError`, which is never an omission. If a file
+has too many records, objects or saved states it is a `PlaybackLimitError`, which
+is a `PlaybackError` as well. `render` also refuses a picture of more pixels than
+`max_painted_pixels`. A caller of `aliased` without a `GeometryBudget` gets a
+default one for each figure.
 
 ## Native references
 
@@ -1558,9 +1598,11 @@ fixed or stricter:
   headers and what .NET Framework and .NET Core 3 use, but .NET 5 and later
   ask for 2. Only version 2 anti-aliases the edges of images, in the smoothing
   modes that ask for it, and guesses the frame of a WMF without bounds from the
-  window that the file sets. It can also select other code for blending and
-  scaling, depending on the configuration of Windows. The filters of images are
-  the same in both; see [Images](#images).
+  window that the file sets. It can also select [other code](#arithmetic) for
+  blending and scaling.
+
+`render_wmf_plus` does the same with a WMF, which it loads from a file with
+`GdipCreateMetafileFromFile`, as .NET's `new Metafile(path)` does.
 
 A reference that is not opaque everywhere keeps its alpha, which a comparison
 then includes.
@@ -1590,32 +1632,6 @@ The [`emfplus-reference` probe](../scripts/probe-windows-emfplus-reference.py)
 shows what the result depends on. It varies the format and the resolution of
 the bitmap, and compares the result with .NET's and with version 2.
 
-### Placement
-
-`DrawImage` maps a source rectangle of the metafile onto the destination. Its
-origin and size are those of the EMF header's frame in pixels of the header's
-device, with one pixel added to the width and the height. One pixel is then
-taken off the width and height of both rectangles. A frame that is *f* pixels
-wide thus has the scale (*width* - 1) / *f* on a bitmap of *width* pixels, and
-its left edge is at 0. GDI+ computes this transform from three corners of the
-rectangles, with the sizes of both axes in every product. The rounding of one
-axis therefore depends on the other. `PlayEnhMetaFile` fits the frame in another way, so GDI
-and GDI+ place the same file differently.
-
-GDI records get the same scale: GDI+ gives GDI the bitmap less one row and
-column as the rectangle for the frame. With coordinates rounded by GDI, they
-still need not meet EMF+ drawing at the same coordinates.
-
-A file therefore draws at 1:1 on 128 pixels if its frame has 127. Frames are in
-0.01 mm, and few devices make 127 pixels exact. The fixtures use one with 4
-pixels to the millimetre, for which a pixel is 25 units.
-
-The resolution in the EMF+ header does not affect the placement. It sets the
-size of [page units](#page-units), in pixels of the frame.
-
-`render_wmf_plus` does the same with a WMF, which it loads from a file with
-`GdipCreateMetafileFromFile`, as .NET's `new Metafile(path)` does.
-
 ### Fixtures
 
 A metafile under `test/compatibility` whose name starts with `emfplus-` has a
@@ -1624,80 +1640,60 @@ GDI+ reference. Everything else has a GDI one, even if it contains EMF+ records.
 [reference workflow](../.github/workflows/update-goldens.yml), its Linux
 preflight and the comparisons.
 
-Add fixtures to [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py), sheets of
-shapes to [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py) or, with
-anti-aliasing, [`emfplus_antialias_fixtures.py`](../scripts/emfplus_antialias_fixtures.py),
-images to [`emfplus_image_fixtures.py`](../scripts/emfplus_image_fixtures.py),
-image effects to
-[`emfplus_effect_fixtures.py`](../scripts/emfplus_effect_fixtures.py),
-turned and mirrored metafiles to
-[`emfplus_turned_fixtures.py`](../scripts/emfplus_turned_fixtures.py),
-transforms and states to
-[`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py),
-clips and regions to
-[`emfplus_clipping_fixtures.py`](../scripts/emfplus_clipping_fixtures.py),
-modes, qualities and opacity to
-[`emfplus_compositing_fixtures.py`](../scripts/emfplus_compositing_fixtures.py),
-text in the controlled font, unsmoothed or clipped to the insides of strokes, to
-[`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py) or, if GDI+ lays it
-out, [`emfplus_string_fixtures.py`](../scripts/emfplus_string_fixtures.py),
-custom line caps to
-[`emfplus_cap_fixtures.py`](../scripts/emfplus_cap_fixtures.py),
-records that only other programs than GDI+ could write to
-[`emfplus_record_fixtures.py`](../scripts/emfplus_record_fixtures.py),
-hatches, gradients and textures to
-[`emfplus_brush_fixtures.py`](../scripts/emfplus_brush_fixtures.py), and
-GDI records that GDI+ plays to
-[`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py). Run
-`python scripts/generate-emf-fixtures.py` and commit the EMF without a PNG. The
-name of a file without EMF+ starts with `emfplus-plain-`. WMF fixtures are in
-[`emfplus_wmf_fixtures.py`](../scripts/emfplus_wmf_fixtures.py), for
-`python scripts/generate-wmf-fixtures.py`, with their names in
-[`local_regressions.py`](../scripts/local_regressions.py).
+The scripts that make them have one subject each:
+
+| Script | Fixtures |
+| --- | --- |
+| [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py) | Playback, GDI+'s device context, and what fits nowhere else |
+| [`emfplus_record_fixtures.py`](../scripts/emfplus_record_fixtures.py) | Records that only other programs than GDI+ could write |
+| [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py) | GDI records that GDI+ plays |
+| [`emfplus_wmf_fixtures.py`](../scripts/emfplus_wmf_fixtures.py) | WMF files |
+| [`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py) | Transforms and states |
+| [`emfplus_clipping_fixtures.py`](../scripts/emfplus_clipping_fixtures.py) | Clips and regions |
+| [`emfplus_shape_fixtures.py`](../scripts/emfplus_shape_fixtures.py) | Shapes |
+| [`emfplus_antialias_fixtures.py`](../scripts/emfplus_antialias_fixtures.py) | Shapes with anti-aliasing |
+| [`emfplus_cap_fixtures.py`](../scripts/emfplus_cap_fixtures.py) | Custom line caps |
+| [`emfplus_compositing_fixtures.py`](../scripts/emfplus_compositing_fixtures.py) | Modes, qualities and opacity |
+| [`emfplus_brush_fixtures.py`](../scripts/emfplus_brush_fixtures.py) | Hatches, gradients and textures |
+| [`emfplus_image_fixtures.py`](../scripts/emfplus_image_fixtures.py) | Images |
+| [`emfplus_effect_fixtures.py`](../scripts/emfplus_effect_fixtures.py) | Image effects |
+| [`emfplus_turned_fixtures.py`](../scripts/emfplus_turned_fixtures.py) | Turned and mirrored metafiles |
+| [`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py) | Text in the controlled font, unsmoothed or clipped to the insides of strokes |
+| [`emfplus_string_fixtures.py`](../scripts/emfplus_string_fixtures.py) | The same for strings that GDI+ lays out |
+
+Run `python scripts/generate-emf-fixtures.py`, or `generate-wmf-fixtures.py` for
+WMFs, whose names are in [`local_regressions.py`](../scripts/local_regressions.py),
+and commit the file without a PNG. The name of a file without EMF+ starts with
+`emfplus-plain-`.
+
+A file therefore draws at 1:1 on 128 pixels if its frame has 127. Frames are in
+0.01 mm, and few devices make 127 pixels exact. The fixtures use one with 4
+pixels to the millimetre, for which a pixel is 25 units.
 
 `reference_compare.py` plays these fixtures in the GDI+ mode, so a fixture
 must not need anything that is an omission.
 
-## Limits
-
-`Limits` bounds the bytes of a comment and of an assembled object, the records
-of a comment, and the points, rectangles, region nodes and other array items
-of a record or object. Exceeding one raises `ResourceLimitError`. A count or
-size that the data cannot hold is malformed instead, and is found before
-anything is allocated.
-
-Playback counts the bytes and records of all metafiles in a file against the
-same limits, once for each time that one plays, and refuses more than
-`metafile_images.MAX_NESTED_METAFILES` within each other. `Graphics` bounds what
-the images of a file may cost: the source pixels read and filtered, with
-`max_bitmap_pixels`, and the pixels painted, with `max_painted_pixels`. Other
-code that follows embedded metafiles must bound their nesting itself.
-
 ## Tests
 
-`test/unit/emfplus` specifies the bytes of every record and object type by
-hand, and round-trips truncated, extended and damaged variants of each, and
-every EMF in the test suite. The external corpus of [real
-files](emfplus-corpus.md) has a survey that checks the same.
-`test/unit/emfplus/test_emfplus_player.py` specifies which records play and what is
-reported as missing, and `test_emfplus_gdi_records.py` the calls that GDI gets.
-`test_emfplus_clipping.py` compares regions and clips with those that GDI+
-recorded for GDI in dual files.
-`test_emfplus_shapes.py` and `test_emfplus_antialias.py` test the rules of shapes
-one at a time, the latter also by counting the samples one by one, and
-`test_emfplus_images.py` those of images. `test_emfplus_image_records.py` and
-`test_emfplus_metafile_images.py` test image records in playback. The
-`emfplus-shapes-`, `emfplus-antialias-`, `emfplus-images-` and `emfplus-turned-` fixtures compare all
-of them with Windows.
-`test_emfplus_effects.py` and the `emfplus-effects-` fixtures are for image effects.
-`test_emfplus_caps.py` and the `emfplus-custom-` fixtures are for custom line caps.
-`test_emfplus_coordinates.py` and the `emfplus-coordinates-` fixtures do this for
-transforms and states.
-`test_emfplus_gradients.py` and `test_emfplus_inks.py` test the rules of brushes,
-which the `emfplus-brushes-` fixtures compare with Windows.
-The first test of `test_emfplus_coordinates.py` has corners that GDI+ itself calculated
-for the GDI half of a dual file.
-`test_emfplus_text.py` does the same for the rules of text, with the
-`emfplus-text-` fixtures, and `test_emfplus_strings.py` and
-`test_emfplus_line_breaking.py` for layout, with the `emfplus-string-` fixtures.
-`test_emfplus_directions.py` tests the bidirectional analysis.
+`test/unit/emfplus` has the rules one at a time, and the [fixtures](#fixtures)
+compare them together with Windows:
+
+| Tests `test_emfplus_...` | Fixtures `emfplus-...` | Subject |
+| --- | --- | --- |
+| `records`, `objects`, `encodings`, `stream`, `validation`, `writer` | | The bytes of every record and object type, specified by hand, with truncated, extended and damaged variants |
+| `player`, `gdi_records` | `get-dc-`, `records-`, `plain-` | Which records play, what is missing, and the calls that GDI gets |
+| `wmf`, `wmf_files` | `wmf-` | WMF files |
+| `coordinates` | `coordinates-` | Transforms and states. Its first test has corners that GDI+ itself calculated for the GDI half of a dual file |
+| `clipping` | `clipping-` | Clips and regions, also against those that GDI+ recorded for GDI |
+| `shapes`, `antialias` | `shapes-`, `antialias-` | Shapes, the latter also by counting the samples one by one |
+| `caps` | `custom-` | Custom line caps |
+| `compositing` | `compositing-` | Modes, qualities and opacity |
+| `gradients`, `inks` | `brushes-` | Brushes |
+| `images`, `image_records`, `metafile_images` | `images-`, `turned-` | Images alone and in playback, and metafiles in image records |
+| `effects` | `effects-` | Image effects |
+| `text` | `text-` | Text at given positions |
+| `strings`, `line_breaking`, `directions` | `string-` | The layout of strings, and the bidirectional analysis |
+| `work` | | That every kind of work counts, and that what does not show is not done |
+
+The external corpus of [real files](emfplus-corpus.md) has a survey that checks
+the record layer on them.

@@ -76,14 +76,30 @@ def test_render_honors_increased_saved_state_limit():
     assert image.getpixel((1, 1)) == (255, 255, 255)
 
 
+def test_the_default_mode_is_that_of_gdi():
+    source = Recorder().to_bytes()
+    for options in ({}, {"playback": None}, {"playback": "gdi"}):
+        assert render(source, (2, 2), **options).info["wmf_playback"] == "gdi"
+
+
+@pytest.mark.parametrize("playback", ("gdi", "gdi+"))
+def test_the_size_is_checked_before_anything_is_allocated(playback):
+    source = Recorder().to_bytes()
+    with pytest.raises(ResourceLimitError, match="1000000x1000000"):
+        render(source, (1_000_000, 1_000_000), playback=playback)
+    with pytest.raises(ResourceLimitError, match="3x2"):
+        render(source, (3, 2), playback=playback, max_painted_pixels=5)
+
+
 @pytest.mark.parametrize("limit", [0, 1, 1024])
 def test_render_rejects_save_beyond_configured_limit(limit):
-    from pillow_wmf import PlaybackError
+    from pillow_wmf import PlaybackError, PlaybackLimitError
 
+    assert issubclass(PlaybackLimitError, PlaybackError) and issubclass(PlaybackLimitError, ResourceLimitError)
     source = Recorder(max_saved_states=limit + 1)
     for _ in range(limit + 1):
         source.save_dc()
-    with pytest.raises(PlaybackError, match="saved-state limit"):
+    with pytest.raises(PlaybackLimitError, match="saved-state limit"):
         render(source.to_bytes(), (1, 1), limits=Limits(max_saved_states=limit))
 
 

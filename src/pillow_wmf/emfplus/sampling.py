@@ -18,12 +18,17 @@ from typing import Protocol
 from ..geometry import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from .constants import WrapMode
-from .image_geometry import Rect, rounded
+from .image_geometry import Rect
 from .pixels import ROW_CACHE, TRANSPARENT_PIXEL, PixelSource
-from .single import Matrix, add, divide, f32, floor_int, sub, wrap_int
+from .single import Matrix, add, divide, f32, floor_int, rounded, sub, wrap_int
 
 ONE = 0x10000  # Positions are 16.16 fixed point.
 HALF = 0x8000
+# The work of sampling a pixel, by filter. A prefiltered one costs this much and
+# more for each pixel under the filter, once along rows and once along columns.
+NEAREST_WORK, LEVEL_WORK, BILINEAR_WORK, BICUBIC_WORK = 45, 50, 190, 420
+ROW_FILTER_WORK, COLUMN_FILTER_WORK = 100, 40
+START_WORK = 1500  # Of a run, before its pixels.
 KEPT_BYTES = 1 << 26
 LONGER_ROWS = 8  # How much longer than a run a row may be, to be read as a whole for it.
 MAX_STRETCHED_WIDTH = 0x8000  # The fixed point ends here, and GDI+ leaves its rows transparent.
@@ -31,6 +36,9 @@ MAX_STRETCHED_WIDTH = 0x8000  # The fixed point ends here, and GDI+ leaves its r
 
 class Sampler(Protocol):
     def span(self, y: int, left: int, right: int) -> bytes: ...
+
+    def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
+        """The pixels ``begin`` to ``end`` of the run from ``left`` to ``right``."""
 
 
 def wrapped(position: int, size: int, mirrored: bool) -> int:
@@ -86,34 +94,43 @@ class CopySampler:
         inside = source.row(y)[4 * max(x, 0) : 4 * (x + count)]
         return self._border * before + inside + self._border * after
 
+    def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
+        return self.span(y, begin, end)
+
 
 class _SteppedSampler:
-    """Both ends of a run are taken back to the image, and the pixels between them step in fixed point."""
-
-    bias = 0
+    """Both ends of a run are taken back to the image, and GDI+ steps between them."""
 
     def __init__(self, tiles: Tiles, inverse: Matrix):
         self._tiles, self._inverse = tiles, inverse
 
-    def positions(self, y: int, left: int, right: int):
-        """Image coordinates of every pixel, as (x, y) in 16.16."""
-        start, end = self._inverse.transform(((float(left), float(y)), (float(right), float(y))))
+    def span(self, y: int, left: int, right: int) -> bytes:
+        return self.part(y, left, right, left, right)
+
+
+class _FixedPointSampler(_SteppedSampler):
+    bias = 0
+
+    def positions(self, y: int, left: int, right: int, begin: int, end: int):
+        """Image coordinates of the pixels ``begin`` to ``end`` of a run, as (x, y) in 16.16."""
+        start, stop = self._inverse.transform(((float(left), float(y)), (float(right), float(y))))
         axes = []
-        for first, last in zip(start, end, strict=True):
+        for first, last in zip(start, stop, strict=True):
             at = rounded(f32(first * ONE)) + self.bias
             step = rounded(divide(f32(sub(last, first) * ONE), right - left))
-            axes.append([wrap_int(at + index * step) for index in range(right - left)])
+            axes.append([wrap_int(at + index * step) for index in range(begin - left, end - left)])
         return zip(*axes, strict=True)
 
 
-class NearestSampler(_SteppedSampler):
+class NearestSampler(_FixedPointSampler):
     bias = HALF
 
-    def span(self, y: int, left: int, right: int) -> bytes:
+    def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
         tiles = self._tiles
+        charge_bitmap_work(START_WORK + (end - begin) * NEAREST_WORK)
         pixels = []
         rows = lru_cache(maxsize=1)(tiles.row)
-        for column, line in self.positions(y, left, right):
+        for column, line in self.positions(y, left, right, begin, end):
             pixels.append(tiles.pixel(rows(line >> 16), tiles.column(column >> 16)))
         return b"".join(pixels)
 
@@ -156,16 +173,16 @@ def _cubic_blend_inside(down: tuple[int, ...], across: tuple[int, ...], lines: l
     return bytes((*(min(max(color, 0), alpha) for color in (blue, green, red)), alpha))
 
 
-class BicubicSampler(_SteppedSampler):
+class BicubicSampler(_FixedPointSampler):
     """A Catmull-Rom kernel over 4x4 pixels, in steps of 1/64 pixel; columns first."""
 
-    def span(self, y: int, left: int, right: int) -> bytes:
+    def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
         tiles = self._tiles
-        charge_bitmap_work((right - left) * 16 * FILTERED_PIXEL_WORK)
+        charge_bitmap_work(START_WORK + (end - begin) * BICUBIC_WORK)
         rows = lru_cache(maxsize=8)(tiles.row)
         pixels = []
         last = tiles.width - 3
-        for at_x, at_y in self.positions(y, left, right):
+        for at_x, at_y in self.positions(y, left, right, begin, end):
             column, line = at_x >> 16, at_y >> 16
             lines = [rows(line + index) for index in range(-1, 3)]
             weights = CUBIC_WEIGHTS[at_y >> 10 & 63]
@@ -201,19 +218,11 @@ def _bilinear_positions(start: float, step: float, begin: int, end: int) -> list
     return positions
 
 
-class BilinearSampler:
+class BilinearSampler(_SteppedSampler):
     """Four neighbours, with weights of 1/2048. Not prefiltered, so enlargements only."""
 
-    def __init__(self, tiles: Tiles, inverse: Matrix):
-        self._tiles, self._inverse = tiles, inverse
-
-    def span(self, y: int, left: int, right: int) -> bytes:
-        return self.part(y, left, right, left, right)
-
     def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
-        """The pixels ``begin`` to ``end`` of the run from ``left`` to ``right``."""
         tiles, count = self._tiles, right - left
-        charge_bitmap_work((end - begin) * 4 * FILTERED_PIXEL_WORK)
         start, stop = self._inverse.transform(((float(left), float(y)), (float(right), float(y))))
         across, down = (
             _bilinear_positions(first, divide(sub(last, first), count), begin - left, end - left)
@@ -224,25 +233,34 @@ class BilinearSampler:
             line, weight = down[0]
             lines = rows(line), rows(line + 1)
             if all(row is None or isinstance(row, bytes) for row in lines):
+                charge_bitmap_work(START_WORK + (end - begin) * LEVEL_WORK)
                 return self._level(across, *lines, weight)
+        charge_bitmap_work(START_WORK + (end - begin) * BILINEAR_WORK)
         width, height, border = tiles.width, tiles.height, tiles.border
-        pixels = []
+        pixels = bytearray()
         for (x, right_weight), (y, lower_weight) in zip(across, down, strict=True):
             if not tiles.repeats and (x + 1 < 0 or x >= width or y + 1 < 0 or y >= height):
-                pixels.append(border)
+                pixels += border
                 continue
-            x0, x1, upper, lower = tiles.column(x), tiles.column(x + 1), rows(y), rows(y + 1)
+            upper, lower = rows(y), rows(y + 1)
             left_weight, upper_weight = 2048 - right_weight, 2048 - lower_weight
-            weights = (
-                left_weight * upper_weight,
-                right_weight * upper_weight,
-                left_weight * lower_weight,
-                right_weight * lower_weight,
-            )
-            corners = [tiles.pixel(row, column) for row in (upper, lower) for column in (x0, x1)]
-            channels = zip(*corners, strict=True)
-            pixels.append(bytes(sumprod(weights, channel) + 0x200000 >> 22 & 255 for channel in channels))
-        return b"".join(pixels)
+            a, b = left_weight * upper_weight, right_weight * upper_weight
+            c, d = left_weight * lower_weight, right_weight * lower_weight
+            if 0 <= x < width - 1:
+                pair = slice(4 * x, 4 * x + 8)
+                above = border * 2 if upper is None else upper[pair]
+                below = border * 2 if lower is None else lower[pair]
+            else:
+                x0, x1 = tiles.column(x), tiles.column(x + 1)
+                above = tiles.pixel(upper, x0) + tiles.pixel(upper, x1)
+                below = tiles.pixel(lower, x0) + tiles.pixel(lower, x1)
+            a0, a1, a2, a3, b0, b1, b2, b3 = above
+            c0, c1, c2, c3, d0, d1, d2, d3 = below
+            pixels.append(a0 * a + b0 * b + c0 * c + d0 * d + 0x200000 >> 22 & 255)
+            pixels.append(a1 * a + b1 * b + c1 * c + d1 * d + 0x200000 >> 22 & 255)
+            pixels.append(a2 * a + b2 * b + c2 * c + d2 * d + 0x200000 >> 22 & 255)
+            pixels.append(a3 * a + b3 * b + c3 * c + d3 * d + 0x200000 >> 22 & 255)
+        return bytes(pixels)
 
     def _level(
         self, across: list[tuple[int, int]], above: bytes | None, below: bytes | None, lower_weight: int
@@ -478,7 +496,8 @@ class StretchSampler:
         pixels, known = entry
         begin, end = left - self.left, right - self.left
         if missing := end - begin - known.count(1, begin, end):
-            charge_bitmap_work(missing * self._across.taps * FILTERED_PIXEL_WORK)
+            work = ROW_FILTER_WORK + self._across.taps * FILTERED_PIXEL_WORK
+            charge_bitmap_work(missing * work + self._tiles.width // FILTERED_PIXEL_WORK)
             data = self._tiles.source.row(line)
             if self._tiles.width > MAX_STRETCHED_WIDTH:
                 data = bytes(len(data))
@@ -499,22 +518,24 @@ class StretchSampler:
         return pixels
 
     def span(self, y: int, left: int, right: int) -> bytes:
+        if self._border_rows is None:
+            return self.part(y, left, right, left, right)
         window = self._down.window(y - self.top)
         begin, end = max(left, self.left), min(right, self.left + self.width)
         if begin >= end:
             return TRANSPARENT_PIXEL * (right - left)
-        if self._border_rows is None:
-            pixels = self._blended(window, [self._line(at, begin, end) for at, _ in window])
-        else:
-            lines = self._border_rows.lines(window[0][0], window[-1][0], end - begin, self._tiles.height)
-            rows = [self._beside_border(*lines[index], begin, end) for index in range(len(window))]
-            pixels = self._blended(window, rows)
-        return TRANSPARENT_PIXEL * (begin - left) + pixels + TRANSPARENT_PIXEL * (right - end)
+        lines = self._border_rows.lines(window[0][0], window[-1][0], end - begin, self._tiles.height)
+        rows = [self._beside_border(*lines[index], begin, end) for index in range(len(window))]
+        return TRANSPARENT_PIXEL * (begin - left) + self._blended(window, rows) + TRANSPARENT_PIXEL * (right - end)
 
     def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
-        """The pixels ``begin`` to ``end`` of a row that is drawn from edge to edge, in any order of rows."""
+        """Only for an image without a coloured border. Rows can come in any order."""
+        first, last = max(begin, self.left), min(end, self.left + self.width)
+        if first >= last:
+            return TRANSPARENT_PIXEL * (end - begin)
         window = self._down.window(y - self.top)
-        return self._blended(window, [self._line(at, begin, end) for at, _ in window])
+        pixels = self._blended(window, [self._line(at, first, last) for at, _ in window])
+        return TRANSPARENT_PIXEL * (first - begin) + pixels + TRANSPARENT_PIXEL * (end - last)
 
     def _line(self, at: int, left: int, right: int) -> bytes:
         line = self._tiles.line(at)
@@ -522,6 +543,6 @@ class StretchSampler:
 
     def _blended(self, window: list[tuple[int, int]], rows: list[bytes]) -> bytes:
         weights = [weight for _, weight in window]
-        charge_bitmap_work(len(weights) * len(rows[0]) // 4 * FILTERED_PIXEL_WORK)
+        charge_bitmap_work((COLUMN_FILTER_WORK + len(weights) * FILTERED_PIXEL_WORK) * len(rows[0]) // 4)
         sums = [sumprod(weights, column) + HALF >> 16 for column in zip(*rows, strict=True)]
         return b"".join(self._limited(sums[at : at + 4]) for at in range(0, len(sums), 4))

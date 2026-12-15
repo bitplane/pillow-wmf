@@ -10,6 +10,7 @@ from .embedded import enhanced_metafile
 from .file import Header, Metafile
 from .player import play
 
+FORMAT = "WMF"
 PLACEABLE_KEY = b"\xd7\xcd\xc6\x9a"
 PLACEABLE_SIZE = 22
 # Enough to identify the format and read its placement.
@@ -46,7 +47,7 @@ def read(data: bytes, limits: Limits | None = None) -> Metafile:
     if not isinstance(data, bytes):
         raise TypeError("Input must be immutable bytes")
     if len(data) > limits.max_bytes:
-        raise FormatError("File byte limit exceeded")
+        raise ResourceLimitError("File byte limit exceeded")
     if data.startswith(PLACEABLE_KEY):
         if len(data) < PLACEABLE_SIZE:
             raise FormatError("Truncated placeable WMF header")

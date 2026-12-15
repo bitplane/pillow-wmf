@@ -14,13 +14,13 @@ from ..geometry import charge_bitmap_work
 from .brushes import PathGradientBrush, TextureBrush
 from .compositing import premultiplied, unpremultiplied
 from .constants import WrapMode
-from .gradients import InvisibleBrush, brush_matrix, nearest
+from .gradients import InvisibleBrush, brush_matrix
 from .image_geometry import Rect, between, onto, translated_first, whole_translation
 from .images import INDEXED
 from .path_gradients import brush_bounds, path_gradient
 from .pixels import REFERENCE_DPI, PixelSource
 from .sampling import BilinearSampler, CopySampler, Tiles
-from .single import IDENTITY, Matrix, add, divide, sub
+from .single import IDENTITY, Matrix, add, divide, rounded, sub
 
 BORDER = bytes(4)
 MAX_REPEATED = 1000  # Pixels of a side.
@@ -43,7 +43,7 @@ class Texture:
 
 def untransformed(dpi: tuple[float, float]) -> Matrix:
     """The only scale of a brush that ignores the drawing's transform: whole steps of 100 pixels to the inch."""
-    across, down = (float(nearest(divide(value, 100.0))) for value in dpi)
+    across, down = (float(rounded(divide(value, 100.0))) for value in dpi)
     return Matrix(across, 0.0, 0.0, down)
 
 
@@ -98,7 +98,7 @@ def repeated_path_gradient(brush: PathGradientBrush, matrix: Matrix, *, centered
     sizes = []
     for first, second, third in zip(*matrix.transform(corners), strict=True):
         ends = first, second, third, sub(add(second, third), first)
-        sizes.append(min(nearest(max(ends)) - nearest(min(ends)), MAX_REPEATED))
+        sizes.append(min(rounded(max(ends)) - rounded(min(ends)), MAX_REPEATED))
     if min(sizes) < 1 or not 0 <= brush.wrap_mode < WrapMode.CLAMP:
         raise InvisibleBrush
     tile = Rect(0.0, 0.0, *map(float, sizes))

@@ -1044,7 +1044,12 @@ points (`max_geometry_points`), traced region outlines, and the pixels read
 from source bitmaps, which a few compressed or omitted bytes can declare by the
 million (a multiple of `max_bitmap_pixels`). `max_painted_pixels` bounds the
 pixels visited in all, since every record can cover the surface and a header
-can ask for a large one. Passing a limit raises `ResourceLimitError`. A drawing
+can ask for a large one. A `HALFTONE` reduction of an RGB source filters, row by
+row, only the part of the result that shows and the cells beside it, which
+sharpening reads, so it reads each source pixel it needs about once
+([`halftone_rows.py`](../src/pillow_wmf/halftone_rows.py)). Every pixel is a
+function of its place alone, so the part shown does not change it. Passing a
+limit raises `ResourceLimitError`. A drawing
 effect that fails for any other reason raises `DrawingError`, a
 `PlaybackError`; `Image.load()` turns both into `OSError`. A clip made from a
 turned rectangle is kept for 4096 pixels around the surface, for later offsets

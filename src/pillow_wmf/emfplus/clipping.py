@@ -18,7 +18,7 @@ from .outline import Outline, path_outline, polyline
 from .paths import Path
 from .regions import Region, RegionNode
 from .scan import ceiling, fill, flattened, polygons
-from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, f32, floor_int, sub
+from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, f32, rounded, sub
 
 NEAREST, LARGEST = -4194304.0, 8388608.0  # Rectangles of GDI+'s regions begin at and extend to this at most.
 MOVE_WORK = 8  # What transforming or moving a point counts as, in painted pixels.
@@ -118,7 +118,7 @@ def rectangle_area(rect: RectF) -> Area:
 
 
 def _sixteenth(value: float) -> int:
-    return floor_int(add(f32(value * 16), 0.5))
+    return rounded(f32(value * 16))
 
 
 def figures_area(outline: Outline, matrix: Matrix, window: Box) -> Area:

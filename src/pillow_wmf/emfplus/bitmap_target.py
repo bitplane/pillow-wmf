@@ -24,5 +24,7 @@ class BitmapTarget:
             )
         self._pixels[at : at + len(pixels)] = pixels
 
+    @property
     def image(self) -> Image.Image:
+        """A copy of the pixels, with their opacity."""
         return Image.frombytes("RGBA", (self.width, self.height), bytes(self._pixels), "raw", "BGRA")

@@ -24,7 +24,7 @@ from .image_geometry import Rect, ceiling
 from .pixels import OPAQUE, REFERENCE_DPI, ROW_CACHE, PixelSource, StoredPixels, premultiply
 from .records import ENVELOPE_SIZE, Record, UnknownRecord, record_type
 from .red_eye import RedEyes
-from .single import add, divide, f32, floor_int
+from .single import add, divide, f32, floor_int, rounded
 from .validation import EFFECT_RANGES, effect_accepted
 
 # What a new effect does before it gets its parameters.
@@ -69,6 +69,9 @@ def with_defaults(kind: type[effects.Effect], effect: effects.Effect | None) -> 
 PERCENT = float32(2.55)
 # Every pixel of an area is measured three times, in exact single precision.
 RED_EYE_WORK = 8 * SAMPLED_PIXEL_WORK
+# The work of looking up what an effect makes of a pixel, of calculating that, of
+# blurring a pixel in one direction, and of sharpening it.
+LOOKUP_WORK, CHANGE_WORK, BLUR_WORK, SHARPEN_WORK = 30, 500, 10, 25
 GUID_SIZE = 16
 POINTS_FROM = 28  # Bytes of a DrawImagePoints record before its points.
 
@@ -112,7 +115,7 @@ def _matrix_change(matrix: tuple[float, ...]) -> PixelChange:
         for (from_red, from_green, from_blue, from_alpha, _), offset in columns:
             value = add(f32(red * from_red), f32(green * from_green))
             value = add(add(value, f32(blue * from_blue)), f32(alpha * from_alpha))
-            result.append(tables.limited(tables.rounded(add(value, offset))))
+            result.append(tables.limited(rounded(add(value, offset))))
         return bytes(result)
 
     return change
@@ -187,8 +190,8 @@ def _hsl_change(effect: effects.HueSaturationLightness) -> PixelChange:
 
 
 def _tint_change(effect: effects.Tint) -> PixelChange:
-    amount = floor_int(add(f32(effect.amount * PERCENT), 0.5))
-    hue = floor_int(add(divide(effect.hue * 255, 360), 0.5)) & 255
+    amount = rounded(f32(effect.amount * PERCENT))
+    hue = rounded(divide(effect.hue * 255, 360)) & 255
     tint = _from_hsl(bytes((127, 255, hue, 0)))[:3]
     weights = 19, 183, 54  # Of blue, green and red in the brightness, which stays.
 
@@ -210,9 +213,10 @@ class _ChangedPixels:
         left, top, right, bottom = box
         self.width, self.height = right - left, bottom - top
 
+        # Nothing here may refer to ``self``, which would keep all pixels until the next search for cycles.
         @lru_cache(maxsize=ROW_CACHE)
         def row(y: int) -> bytes:
-            charge_bitmap_work(self.width * FILTERED_PIXEL_WORK)
+            charge_bitmap_work((right - left) * FILTERED_PIXEL_WORK)
             return premultiply(change(image.straight_row(top + y)[4 * left : 4 * right]))
 
         self.row = row
@@ -229,8 +233,16 @@ class _Rows:
 
 
 def _each_pixel(change: PixelChange) -> Callable[[bytes], bytes]:
-    change = lru_cache(maxsize=65536)(change)
-    return lambda row: b"".join([change(row[at : at + 4]) for at in range(0, len(row), 4)])
+    calculated = lru_cache(maxsize=65536)(change)
+
+    def changed(row: bytes) -> bytes:
+        before = calculated.cache_info().misses
+        result = b"".join([calculated(row[at : at + 4]) for at in range(0, len(row), 4)])
+        new = calculated.cache_info().misses - before
+        charge_bitmap_work(len(row) // 4 * LOOKUP_WORK + new * CHANGE_WORK)
+        return result
+
+    return changed
 
 
 def _by_channel(*lookups: bytes) -> Callable[[bytes], bytes]:
@@ -298,7 +310,7 @@ def _filter_work(box: Box, radius: float) -> None:
     left, top, right, bottom = box
     # A line is reduced for a larger radius.
     taps = 2 * min(ceiling(radius) + 1, 21)
-    charge_bitmap_work((right - left) * (bottom - top) * 2 * (FILTERED_PIXEL_WORK + taps // 4))
+    charge_bitmap_work((right - left) * (bottom - top) * 2 * (BLUR_WORK + taps // 8))
 
 
 def _blurred(image: StoredPixels, box: Box, effect: effects.Blur) -> list[bytes]:
@@ -352,6 +364,7 @@ def apply(effect: effects.Effect, image: StoredPixels, area: Rect) -> tuple[Pixe
             rows = _blurred(image, box, effect)
         case effects.Sharpen():
             _filter_work(box, effect.radius)
+            charge_bitmap_work((box[2] - box[0]) * (box[3] - box[1]) * SHARPEN_WORK)
             rows = sharpen(_cut(image, box), effect.radius, effect.amount)
         case effects.RedEyeCorrection():
             rows = _without_red_eyes(image, box, effect)

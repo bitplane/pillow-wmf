@@ -18,7 +18,7 @@ from ..emf.file import Metafile
 from ..emf.records import ENVELOPE_SIZE
 from ..emf.records import record_type as emf_record_type
 from ..gdi import UnsupportedOperation
-from ..playback import Omission, PlaybackError
+from ..playback import Omission, PlaybackError, PlaybackLimitError
 from . import aliased, drawing, fixed, system
 from .antialias import grid_of
 from .areas import EMPTY, Area
@@ -62,9 +62,9 @@ def opaque(argb: int) -> bool:
 class State:
     """What EMF+ records save and restore.
 
-    A container begins with everything at its default but the clip and the rendering origin. Images and
-    text are clipped by ``clip.area`` as well: its ``box`` and ``runs`` are
-    all that a source of pixels needs.
+    A container begins with everything at its default but the clip and the
+    rendering origin. Images and text are clipped by ``clip.area`` as well: its
+    ``box`` and ``runs`` are all that a source of pixels needs.
     """
 
     coordinates: Coordinates = Coordinates()
@@ -145,6 +145,7 @@ class Player:
             if all(self.play_record(index, record) for index, record in records):
                 self.gdi.stopped()
         self.release_dc()
+        self.graphics.release(self.context)
         return self.omissions.result()
 
     def play_record(self, index: int, record) -> bool:
@@ -204,7 +205,7 @@ class Player:
     def play_emf_plus(self, index: int, kind: int, record: Record) -> None:
         if isinstance(record, (fixed.Save, fixed.BeginContainer, fixed.BeginContainerNoParams)):
             if self.saved.full:
-                raise PlaybackError(f"Record {index}: saved-state limit exceeded")
+                raise PlaybackLimitError(f"Record {index}: saved-state limit exceeded")
             if isinstance(record, fixed.Save):
                 self.saved.save(record.stack_index, self.state, container=False)
             else:
@@ -238,7 +239,7 @@ class Player:
             self.state = State(inner, clip=self.state.clip.contain(), origin=self.state.origin)
 
     def draw(self, record: Record) -> str | None:
-        """Draw a record, or return why it cannot be drawn exactly yet. One without its objects has no effect."""
+        """Draw a record, or return why it cannot be drawn exactly. One without its objects has no effect."""
         if isinstance(record, fixed.Clear):
             return self.paint(
                 replace(self.stage(), grid=None), [(aliased.clear, SolidBrush(record.color))], SOURCE_COPY
@@ -249,8 +250,6 @@ class Player:
             return self.draw_image(record)
         fills = isinstance(record, (*aliased.FILLS, fixed.StrokeFillPath))
         strokes = isinstance(record, (*aliased.STROKES, fixed.StrokeFillPath))
-        if not fills and not strokes:
-            return "not yet supported"
         path = region = None
         if hasattr(record, "path") and (path := self.objects.get(record.path, Path)) is None:
             return None
@@ -323,7 +322,7 @@ class Player:
 
     def draw_metafile(self, record: Record, image: MetafileImage) -> str | None:
         """Play a metafile where an image would go. If anything is missing from it, nothing is drawn."""
-        self.graphics.charge_context()
+        self.graphics.charge_metafile()
         before = self.graphics.snapshot()
         try:
             missing = play_metafile_image(
@@ -421,8 +420,8 @@ class Player:
         GDI+ stores all values without the checks of the records for one mode.
         """
         matrix = Matrix(*record.matrix)
-        # It also sets the rendering origin, ``origin``, which goes here when the state has it.
         return {
+            "origin": record.origin,
             "interpolation": record.filter_type,
             "coordinates": replace(self.state.coordinates, pixel_offset=record.pixel_offset_mode, direct=matrix),
             "smoothing": record.smoothing_mode,
@@ -442,8 +441,7 @@ def _coordinates(change: Callable[[Coordinates, Record], Coordinates]) -> Callab
     return lambda player, record: {"coordinates": change(player.state.coordinates, record)}
 
 
-# Records that change the state. Others that set a mode matter only to drawing
-# that is an omission anyway.
+# Records that change the state, besides those that save and restore it.
 STATE_CHANGES = {
     fixed.SetAntiAliasMode: Player.smoothing,
     fixed.SetInterpolationMode: lambda player, record: {"interpolation": record.mode},
