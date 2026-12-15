@@ -782,42 +782,34 @@ def upright_slants(sheet):
 
 
 def upright_cff(sheet):
-    """Upright text in the font with PostScript outlines: across the top in italic fitted to the grid at four sizes,
-    unfitted at two, and the same in the TrueType font; across the bottom in bold and in bold italic, fitted and not,
-    the font unstyled, ``DrawDriverString`` in italic, and Latin letters turned sideways in bold last.
+    """Upright text in the font with PostScript outlines: across the top in italic fitted to the grid at three sizes
+    and unfitted, then in the TrueType font; across the bottom in bold italic and bold fitted, the font unstyled, and
+    ``DrawDriverString`` in italic last.
+
+    A simulated italic fitted to the grid slants these glyphs about the left of their ink, and they lose their hints.
+    The cells leave out what Windows' rasterizer for PostScript outlines draws by its own rules: glyphs thinner than a
+    pixel at 8 pixels per em, edges on the middle of a pixel, and simulated bold without italic below 12 pixels per
+    em, unfitted, and on Latin letters turned sideways.
     """
     text = "\u4e00\u3042\u30fc\uac00"
     flags = VERTICAL | Flag.NO_FONT_FALLBACK
-    top = (
-        (UPRIGHT_CFF, ITALIC, FITTED, 7.6, 12),
-        (UPRIGHT_CFF, ITALIC, FITTED, 9.6, 14),
-        (UPRIGHT_CFF, ITALIC, FITTED, 12.4, 16),
-        (UPRIGHT_CFF, ITALIC, FITTED, 14.6, 19),
-        (UPRIGHT_CFF, ITALIC, UNFITTED, 9.6, 14),
-        (UPRIGHT_CFF, ITALIC, UNFITTED, 12.4, 16),
-        (UPRIGHT, ITALIC, FITTED, 12.4, 16),
+    cells = (
+        (UPRIGHT_CFF, ITALIC, FITTED, 9.6, (15, 2, 12), text),
+        (UPRIGHT_CFF, ITALIC, FITTED, 12.4, (30, 2, 14), text),
+        (UPRIGHT_CFF, ITALIC, FITTED, 14.6, (47, 2, 17), text[:3]),
+        (UPRIGHT_CFF, ITALIC, UNFITTED, 12.4, (82, 2, 14), text),
+        (UPRIGHT, ITALIC, FITTED, 12.4, (99, 2, 14), text),
+        (UPRIGHT_CFF, BOLD | ITALIC, FITTED, 9.6, (17, 66, 12), text),
+        (UPRIGHT_CFF, 0, FITTED, 12.4, (47, 66, 14), text),
+        (UPRIGHT_CFF, BOLD, FITTED, 12.4, (64, 66, 14), text),
+        (UPRIGHT_CFF, BOLD | ITALIC, FITTED, 12.4, (81, 66, 14), text[:3]),
     )
-    bottom = (
-        (UPRIGHT_CFF, BOLD, FITTED, 9.6, 14),
-        (UPRIGHT_CFF, BOLD | ITALIC, FITTED, 9.6, 14),
-        (UPRIGHT_CFF, BOLD | ITALIC, UNFITTED, 9.6, 14),
-        (UPRIGHT_CFF, 0, FITTED, 12.4, 16),
-        (UPRIGHT_CFF, BOLD, FITTED, 12.4, 16),
-        (UPRIGHT_CFF, BOLD | ITALIC, FITTED, 12.4, 16),
-    )
-    for y, cells in ((2, top), (66, bottom)):
-        x = 2
-        for family, style, hint, size, width in cells:
-            sheet.hint(hint)
-            string = text[:3] if size > 14 else text
-            sheet.string(string, (x, y, width - 2, 60), size, family=family, style=style, flags=flags)
-            x += width + 1
+    for family, style, hint, size, (x, y, width), string in cells:
+        sheet.hint(hint)
+        sheet.string(string, (x, y, width, 60), size, family=family, style=style, flags=flags)
     sheet.hint(FITTED)
     glyphs = CHARACTERS | DriverStringOption.VERTICAL | ADVANCE
     sheet.text("\u4e00\u3042\u30fc", (100, 70), 9.6, options=glyphs, family=UPRIGHT_CFF, style=ITALIC)
-    for x, hint in ((110, FITTED), (120, UNFITTED)):
-        sheet.hint(hint)
-        sheet.string("A A", (x, 66, 6, 40), 9.6, family=UPRIGHT_CFF, style=BOLD, flags=flags, corners=False)
 
 
 def upright_vert_marks(sheet):

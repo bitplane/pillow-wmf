@@ -148,7 +148,7 @@ class GlyphSource(TransformedFont):
             *metrics,
             em=em,
             pixels=pixels,
-            hinted=face.hinted,
+            hinted=options.pop("hinted", face.hinted),
             whole=face.scaled_widths.whole_pixels,
             **options,
         )
@@ -532,9 +532,10 @@ def realize(
     per_unit = divide(float(face.units_per_em), size)
     whole = fitted or face.scaled_widths.whole_pixels
     em, pixels = raster_em(size, tuple(f32(per_unit * value) for value in linear), whole=whole)
-    source = GlyphSource.create(
-        face, em, pixels, fitted=fitted, smoothing=drawn, oblique=italic, embolden=bold, upright=upright
-    )
+    # PostScript outlines that a simulated italic slants upright are drawn without their hints.
+    hinted = face.hinted and not (italic and upright and not face.truetype)
+    options = {"fitted": fitted, "smoothing": drawn, "oblique": italic, "embolden": bold, "upright": upright}
+    source = GlyphSource.create(face, em, pixels, hinted=hinted, **options)
     width, height = (box[0] + bold + 7) & ~7, box[1] + bold
     bits = {Smoothing.NONE: 1, Smoothing.GRAY: 4 if hint_fitted else 8, Smoothing.CLEAR_TYPE: 8}[smoothing]
     return Realization(source, drawn, hint_fitted, separate=2 * (width * bits // 8 * height + 24) > 0x20000)

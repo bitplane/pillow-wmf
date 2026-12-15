@@ -1722,7 +1722,7 @@ class _Block(_Layout):
         text = self.upright
         cells = text.cells(compatible=realization.compatible and not as_path, natural=self.natural)
         design = text.cells(compatible=False)
-        matrix = text.baseline
+        matrix, from_ink = text.baseline, text.slants_from_ink(realization)
         if as_path:
             # Glyphs that are paths have widths in the font's own direction with the tracking, as advances have.
             unit = divide(self.size, float(self.units))
@@ -1744,7 +1744,7 @@ class _Block(_Layout):
             for place, hang in zip(places, hangs, strict=True):
                 # A mark hangs as the first glyph of its cluster.
                 _, height, top = cells(glyphs[at if place in marks else place])
-                across, down = text.hung(glyphs[place], (hang, height, top), matrix)
+                across, down = text.hung(glyphs[place], (hang, height, top), matrix, from_ink=from_ink)
                 x, y = points[place]
                 result.append((add(x, across), add(y, down)))
             at = end + 1
