@@ -43,9 +43,17 @@ RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}{_SYRIAC}]")
 _THAI, _THAI_MARKS = "\u0e01-\u0e30\u0e32\u0e33\u0e3f-\u0e46\u0e4f-\u0e5b", "\u0e31\u0e34-\u0e3a\u0e47-\u0e4e"
 _LAO = "\u0e81\u0e82\u0e84\u0e86-\u0e8a\u0e8c-\u0ea3\u0ea5\u0ea7-\u0eb0\u0eb2\u0eb3\u0ebd\u0ec0-\u0ec4\u0ec6\u0ed0-\u0ed9\u0edc-\u0edf"
 _LAO_MARKS = "\u0eb1\u0eb4-\u0ebc\u0ec8-\u0ece"
-# Letters and signs of Devanagari, and its vowel signs, virama and other marks.
-_DEVANAGARI = "\u0904-\u0939\u093d\u0950\u0958-\u0961\u0964-\u097f"
-_DEVANAGARI_MARKS = "\u0900-\u0903\u093a-\u093c\u093e-\u094f\u0951-\u0957\u0962\u0963"
+# Letters and signs of Devanagari, Bengali, Tamil and Malayalam, and their vowel signs, virama and other marks.
+_DEVANAGARI = (
+    "\u0904-\u0939\u093d\u0950\u0958-\u0961\u0964-\u097f\u0980\u0984-\u09bb\u09bd\u09ce-\u09d0\u09d8-\u09e1"
+    "\u09e4-\u09ff\u0b80\u0b84-\u0bbb\u0bbd\u0bce-\u0bd0\u0bd8-\u0be1\u0be4-\u0bff\u0d00\u0d04-\u0d3b\u0d3d"
+    "\u0d4e-\u0d50\u0d58-\u0d61\u0d64-\u0d7f"
+)
+_DEVANAGARI_MARKS = (
+    "\u0900-\u0903\u093a-\u093c\u093e-\u094f\u0951-\u0957\u0962\u0963\u0981-\u0983\u09bc\u09be-\u09cd\u09d1-\u09d7"
+    "\u09e2\u09e3\u0b81-\u0b83\u0bbc\u0bbe-\u0bcd\u0bd1-\u0bd7\u0be2\u0be3\u0d01-\u0d03\u0d3c\u0d3e-\u0d4d"
+    "\u0d51-\u0d57\u0d62\u0d63"
+)
 # Marks of any script, and those that begin a run where the text before is of another one than theirs.
 _MARKS = "\u0300-\u034e\u0350-\u0362\u20d0-\u20ff\ufe20-\ufe2f"
 _OWN_MARKS = (
@@ -78,7 +86,10 @@ DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u20
 # Each of them, or several of the same, is shaped and placed by itself.
 SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE) + "|[\u200c\u200d]")
 BLANKS = " " + WIDE
-LATIN, HEBREW, ARABIC, SYRIAC, LAO, THAI, DEVANAGARI, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 8, 17, 18, 20, 44, 65, 66
+# GDI+'s numbers for scripts, and two of runs that are not its own.
+LATIN, HEBREW, ARABIC, SYRIAC, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 8, 44, 65, 66
+DEVANAGARI, BENGALI, TAMIL, MALAYALAM, THAI, LAO = 10, 11, 15, 18, 20, 21
+INDIC = {DEVANAGARI: "dev2", BENGALI: "bng2", TAMIL: "tml2", MALAYALAM: "mlm2"}
 PRIVATE = 42  # Characters for private use.
 SCRIPTS = {
     script: re.compile(f"[{characters}]")
@@ -92,6 +103,9 @@ SCRIPTS = {
         THAI: "\u0e01-\u0e7f",
         LAO: "\u0e80-\u0eff",
         DEVANAGARI: "\u0900-\u097f",
+        BENGALI: "\u0980-\u09f1\u09f4-\u09ff",
+        TAMIL: "\u0b80-\u0bff",
+        MALAYALAM: "\u0d00-\u0d7f",
         24: "\u10a0-\u10ff",
         28: "\u1681-\u169f",
         29: "\u16a0-\u16ff",
@@ -117,7 +131,7 @@ NEUTRAL = re.compile(
     "\u226a\u226b\u226e\u226f\u2282\u2283\u2286\u2287\u2295\u2299\u22a5\u22bf\u2312\u2500-\u254b\u2550-\u2574"
     "\u2581-\u258f\u2592-\u2595\u25a0\u25a1\u25a3-\u25a9\u25b2\u25b3\u25b6\u25b7\u25bc\u25bd\u25c0\u25c1\u25c6-\u25c8"
     "\u25cb\u25ce-\u25d1\u25e2-\u25e5\u25ef\u2605\u2606\u2609\u260e\u260f\u261c\u261e\u2640\u2642\u2660\u2661"
-    "\u2663-\u2665\u2667-\u266a\u266c\u266d\u266f\u273d\u2800-\u28ff\u0f3a-\u0f3d\u17db\u1800-\u180a\u060c\u060d\u066a\u06e9\u20aa\ufb29\ufd3e\ufd3f"
+    "\u2663-\u2665\u2667-\u266a\u266c\u266d\u266f\u273d\u2800-\u28ff\u09f2\u09f3\u0f3a-\u0f3d\u17db\u1800-\u180a\u060c\u060d\u066a\u06e9\u20aa\ufb29\ufd3e\ufd3f"
     f"{east_asia.NEUTRAL}]"
 )
 _STAYING, _OWN, _ENDING, _JOINING = (
@@ -150,10 +164,10 @@ CLASSES = {
         3: "\u2027\u203c\u2044",
         4: "!?",
         5: "\u2014\u2024-\u2026",
-        6: "$\\\\\u17db\u00a3\u00a5\u20a1\u20a2\u20a4\u20a9-\u20ab\u2116",
+        6: "$\\\\\u09f2\u09f3\u17db\u00a3\u00a5\u20a1\u20a2\u20a4\u20a9-\u20ab\u2116",
         7: "%\u00a2\u00b0\u2030-\u2037\u20a7\u2103\u2109\u2126",
         8: "\uff10-\uff19\ue000-\uf8ff",
-        9: "0-9\u0f20-\u0f33\u1040-\u1049\u17e0-\u17e9\u1810-\u1819\u0660-\u0669\u066b\u066c\u06f0-\u06f9",
+        9: "0-9\u09e6-\u09ef\u0be6-\u0bef\u0d66-\u0d6f\u0f20-\u0f33\u1040-\u1049\u17e0-\u17e9\u1810-\u1819\u0660-\u0669\u066b\u066c\u06f0-\u06f9",
         10: "\u000c\u00ad\u2028\u2029\\-\u2000-\u2006\u2008-\u200b\u2010\u2012\u2013",
         12: "\u00a0\u0360-\u0362\u2007\u202f\ufeff",
         13: "/",

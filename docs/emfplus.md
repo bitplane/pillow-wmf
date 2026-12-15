@@ -110,10 +110,11 @@ These are omissions, each with its reason:
 A string is left out as a whole if it has any of these:
 
 - characters that need an engine of their own for their script: those of India but
-  Devanagari, and of South-East Asia but Sinhala, Khmer, Myanmar, Thai and Lao,
-  Thaana and others, and characters beyond U+FFFF;
-- Syriac letters in fonts without OpenType features for them, and Devanagari in
-  fonts without the newer layout `dev2`;
+  Devanagari, Bengali, Tamil and Malayalam, and of South-East Asia but Sinhala,
+  Khmer, Myanmar, Thai and Lao, Thaana and others, and characters beyond U+FFFF;
+- Syriac letters in fonts without OpenType features for them, and Devanagari,
+  Bengali, Tamil and Malayalam in fonts without their newer layouts (`dev2`, `bng2`,
+  `tml2`, `mlm2`);
 - Arabic letters that go from left to right (U+0750 to U+077F) after a mark that
   begins their run, or that GPOS moves without any marks among them;
 - characters of another font, from [font fallback](#font-fallback), under the lines
@@ -1562,16 +1563,21 @@ circle. Lao has the generic engine, and a font's layout for Lao (`lao `) does no
 apply: its sara am stays whole, and its marks keep the places that their glyphs
 have. Lines of Thai and Lao end only at blanks.
 
-Devanagari has the Indic engine (`indic`), in fonts with `dev2` layout. Text falls
-into syllables, each one cluster. A ra and virama before another consonant become a
-reph, the last consonant without a form below is the base, those before it take
-`half` forms, and a virama and ra after it `blwf`. The vowel sign i goes before the
-consonants. The basic features from `nukt` to `cjct` then apply one after the
-other, each to its own glyphs; the reph moves after the base and its forms below;
-and the presentation features and `abvm`, `blwm`, `kern` and `dist` follow. A
-syllable that begins with a mark stands on a dotted circle. Glyphs of Devanagari
-have whole pixels whatever the rendering hint, as those of Arabic do, and the
-dandas belong to its runs.
+Devanagari, Bengali, Tamil and Malayalam have the Indic engine (`indic`), in fonts
+with their newer layouts. Their vowel signs of two parts first come apart into the
+characters that Unicode decomposes them into. Text then falls into syllables, each
+one cluster. A ra and virama before another consonant become a reph. The base is the
+last consonant that the font has no form for after a virama, below (`blwf`), after
+(`pstf`) or before the base (`pref`). Those before it take `half` forms, and a
+virama and consonant after it `blwf`. In Malayalam a virama before ra after the base
+goes after the ra. The vowel signs that are written first (i in Devanagari; i, e and
+ai in Bengali; e, ee and ai in Tamil and Malayalam) go before the consonants. The
+basic features from `nukt` to `cjct` then apply one after the other, each to its own
+glyphs; the reph moves after the base and its forms below, before those after it; and
+the presentation features and `abvm`, `blwm`, `kern` and `dist` follow. A syllable
+that begins with a mark stands on a dotted circle. Glyphs of Devanagari have whole
+pixels whatever the rendering hint, as those of Arabic do, but those of the other
+three follow the hint. The dandas belong to Devanagari's runs.
 
 Zero-width spaces and joiners, direction marks and the other formatting characters
 belong to the runs around them and are shaped with them: the font's features see

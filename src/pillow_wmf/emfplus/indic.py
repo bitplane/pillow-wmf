@@ -1,14 +1,20 @@
-"""The Indic engine of the shaping library that GDI+'s text goes through, for Devanagari in fonts with ``dev2``.
+"""The Indic engine of the shaping library that GDI+'s text goes through, for the scripts of India in fonts with
+their newer layouts, such as ``dev2``.
 
-Text falls into syllables. In one of consonants, a ra and virama before
-another consonant become a reph, the last consonant that has no form below is
-the base, those before it take half forms, and a virama and ra after it the
-form below. The vowel sign i goes before all of them. The basic features then
+Text falls into syllables, after vowel signs of two parts have come apart. In
+one of consonants, a ra and virama before another consonant become a reph, the
+last consonant that has no form below or after it in the font is the base,
+those before it take half forms, and a virama with a consonant after it the
+form below. In Malayalam a virama before ra after the base goes after the ra.
+The vowel signs that are written first go before all of them. The basic features then
 apply one after the other, each to its own glyphs, and the reph moves after the
 base and its forms below. The other features then apply to all glyphs. A
 syllable that begins with a mark gets a dotted circle for a base. The glyphs of
 a syllable are one cluster.
 """
+
+import unicodedata
+from dataclasses import dataclass
 
 from ..opentype import Entry
 
@@ -20,30 +26,69 @@ CIRCLE = "◌"
 TAIL = (MATRA, PRE_MATRA, SIGN, NUKTA)
 
 
-def category(character: str) -> int:
-    code = ord(character)
-    if character == "र":
+@dataclass(frozen=True)
+class Script:
+    """A script of India. Its block has the same layout as that of Devanagari."""
+
+    tag: str
+    block: int
+    # The vowel signs that are written before the consonants.
+    pre_matras: str
+    # Whether a virama before ra after the base goes after the ra.
+    ra_after: bool = False
+
+    @property
+    def ra(self) -> str:
+        return chr(self.block + 0x30)
+
+
+DEVANAGARI = Script("dev2", 0x900, "\u093f\u094e")
+SCRIPTS = {
+    "dev2": DEVANAGARI,
+    "bng2": Script("bng2", 0x980, "\u09bf\u09c7\u09c8"),
+    "tml2": Script("tml2", 0xB80, "\u0bc6\u0bc7\u0bc8"),
+    "mlm2": Script("mlm2", 0xD00, "\u0d46\u0d47\u0d48", ra_after=True),
+}
+
+
+def category(character: str, script: Script = DEVANAGARI) -> int:
+    offset = ord(character) - script.block
+    if not 0 <= offset < 0x80:
+        return {"‍": JOINER, "‌": NON_JOINER}.get(character, OTHER)
+    if character == script.ra:
         return RA
-    if 0x915 <= code <= 0x939 or 0x958 <= code <= 0x95F or 0x978 <= code <= 0x97F:
+    if 0x15 <= offset <= 0x39 or 0x58 <= offset <= 0x5F or 0x78 <= offset <= 0x7F:
         return CONSONANT
-    if character == "्":
+    if offset == 0x4D:
         return VIRAMA
-    if character == "़":
+    if offset == 0x3C:
         return NUKTA
-    if character in "िॎ":
+    if character in script.pre_matras:
         return PRE_MATRA
-    if 0x93A <= code <= 0x94F or 0x955 <= code <= 0x957 or code in (0x962, 0x963):
+    if 0x3A <= offset <= 0x4F or 0x55 <= offset <= 0x57 or offset in (0x62, 0x63):
         return MATRA
-    if 0x900 <= code <= 0x903 or 0x951 <= code <= 0x954:
+    if 0 <= offset <= 3 or 0x51 <= offset <= 0x54:
         return SIGN
-    if 0x904 <= code <= 0x914 or 0x960 <= code <= 0x961 or 0x972 <= code <= 0x977:
+    if 4 <= offset <= 0x14 or 0x60 <= offset <= 0x61 or 0x72 <= offset <= 0x77:
         return VOWEL
-    return {"‍": JOINER, "‌": NON_JOINER}.get(character, OTHER)
+    return OTHER
 
 
-def syllables(text: str) -> list[tuple[int, int, str]]:
+def split(text: str, script: Script) -> tuple[str, list[int]]:
+    """The text with its vowel signs of two parts apart, and where each character came from."""
+    result, sources = [], []
+    for at, character in enumerate(text):
+        parts = character
+        if category(character, script) == MATRA and (decomposition := unicodedata.decomposition(character)):
+            parts = "".join(chr(int(code, 16)) for code in decomposition.split())
+        result.append(parts)
+        sources += [at] * len(parts)
+    return "".join(result), sources
+
+
+def syllables(text: str, script: Script = DEVANAGARI) -> list[tuple[int, int, str]]:
     """Start, end and kind of each syllable: consonant, vowel, broken (without a base) or other."""
-    kinds = [category(character) for character in text]
+    kinds = [category(character, script) for character in text]
     found, at = [], 0
     while at < len(text):
         start, kind = at, kinds[at]
@@ -74,16 +119,17 @@ def syllables(text: str) -> list[tuple[int, int, str]]:
     return found
 
 
-def shaped(text: str, cmap, shaper, kind) -> tuple[list[Entry], list[int], list[int]]:
+def shaped(text: str, cmap, shaper, kind, script: Script = DEVANAGARI) -> tuple[list[Entry], list[int], list[int]]:
     """The glyphs in their order, each with its own place as its cluster, the first glyph of each character, and the
     places of the glyphs of joiners."""
     layout = shaper.substitutions
+    original, (text, sources) = text, split(text, script)
     buffer: list[Entry] = []
     clusters = [0] * len(text)
     joiners: set[int] = set()
-    for start, end, name in syllables(text):
+    for start, end, name in syllables(text, script):
         first = len(buffer)
-        entries, roles = _syllable(text, start, end, name, cmap, kind)
+        entries, roles = _syllable(text, start, end, name, cmap, kind, script, layout)
         for stage in BASIC:
             _apply(layout, entries, stage)
         _move_reph(entries, roles)
@@ -95,7 +141,8 @@ def shaped(text: str, cmap, shaper, kind) -> tuple[list[Entry], list[int], list[
     blanks = [at for at, entry in enumerate(buffer) if id(entry) in joiners]
     for at, entry in enumerate(buffer):
         entry.cluster, entry.members = at, (at,)
-    return buffer, clusters, blanks
+    first_parts = {source: at for at, source in reversed(list(enumerate(sources)))}
+    return buffer, [clusters[first_parts[at]] for at in range(len(original))], blanks
 
 
 def _apply(layout, entries: list[Entry], stage: str) -> None:
@@ -104,9 +151,20 @@ def _apply(layout, entries: list[Entry], stage: str) -> None:
             layout.apply(entries, index, frozenset((stage,)))
 
 
-def _syllable(text, start, end, name, cmap, kind) -> tuple[list[Entry], dict[int, str]]:
+def _form(layout, cmap, kind, virama: str, consonant: str) -> str | None:
+    """The feature of the font that has a form below, after or before the base for a consonant after a virama."""
+    glyphs = cmap(virama + consonant)
+    for feature in ("blwf", "pstf", "pref"):
+        entries = [Entry(glyph, 0, frozenset((feature,)), kind(glyph), ()) for glyph in glyphs]
+        _apply(layout, entries, feature)
+        if [entry.glyph for entry in entries] != glyphs:
+            return feature
+    return None
+
+
+def _syllable(text, start, end, name, cmap, kind, script, layout) -> tuple[list[Entry], dict[int, str]]:
     characters = list(text[start:end])
-    kinds = [category(character) for character in characters]
+    kinds = [category(character, script) for character in characters]
     if name == "broken":
         characters.insert(0, CIRCLE)
         kinds.insert(0, CONSONANT)
@@ -121,9 +179,14 @@ def _syllable(text, start, end, name, cmap, kind) -> tuple[list[Entry], dict[int
             and kinds[2] not in (JOINER, NON_JOINER)
         )
         candidates = consonants[1:] if reph else consonants
-        base = candidates[-1]
-        if len(candidates) > 1 and kinds[base] == RA and kinds[base - 1] == VIRAMA:
-            base = candidates[-2]  # Ra after a virama has a form below.
+        # The base is the last consonant that has no form below, after or before it after a virama.
+        number = len(candidates) - 1
+        while number > 0 and kinds[candidates[number] - 1] == VIRAMA:
+            at = candidates[number]
+            if _form(layout, cmap, kind, characters[at - 1], characters[at]) is None:
+                break
+            number -= 1
+        base = candidates[number]
         for at in range(len(characters)):
             if reph and at < 2:
                 roles[at] = "reph"
@@ -133,12 +196,22 @@ def _syllable(text, start, end, name, cmap, kind) -> tuple[list[Entry], dict[int
                 roles[at] = "base"
             elif kinds[at] in (VIRAMA, CONSONANT, RA, JOINER, NON_JOINER):
                 roles[at] = "below"
+        # Forms after the base stay after a reph.
+        for at in range(base + 2, len(characters)):
+            after = kinds[at - 1] == VIRAMA and kinds[at] in (CONSONANT, RA)
+            if after and _form(layout, cmap, kind, characters[at - 1], characters[at]) == "pstf":
+                roles[at - 1] = roles[at] = "post"
         # A virama before a non-joiner keeps its consonant whole.
         for at, value in enumerate(kinds):
             if value == NON_JOINER and at >= 2 and kinds[at - 1] == VIRAMA and roles[at - 1] == "half":
                 roles[at - 1] = roles[at - 2] = "explicit"
     elif name in ("vowel", "broken"):
         roles[0] = "base"
+    if script.ra_after:
+        for at in range(len(characters) - 1):
+            if roles[at] == "below" and kinds[at] == VIRAMA and kinds[at + 1] == RA:
+                characters[at : at + 2] = characters[at + 1], characters[at]
+                kinds[at : at + 2] = kinds[at + 1], kinds[at]
     roles = [
         "joiner" if value in (JOINER, NON_JOINER) and role != "below" else role
         for value, role in zip(kinds, roles, strict=True)

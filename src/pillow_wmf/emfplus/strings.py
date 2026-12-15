@@ -1426,7 +1426,7 @@ class _Block(_Layout):
         adjusted = False
         as_path = realization.source is None
         arabic = run.script in (ARABIC, SYRIAC)
-        # Arabic and Devanagari have whole pixels whatever the hint.
+        # Arabic and the scripts of India have whole pixels whatever the hint.
         in_pixels = arabic or run.script == DEVANAGARI
         wanted = not self.metrics.monospaced and (self.grid_fitted or leading < 0 or trailing < 0)
         wanted = wanted and run.script != CONTROL

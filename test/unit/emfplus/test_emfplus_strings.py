@@ -278,7 +278,7 @@ def test_fonts_without_opentype_layout_draw_letters_as_they_are():
 @pytest.mark.parametrize(
     ("text", "format", "reason"),
     [
-        ("\u0995", {}, "these characters are not yet supported in several lines of text"),
+        ("\u0c15", {}, "these characters are not yet supported in several lines of text"),
         (
             "\u4e00",
             {
@@ -851,3 +851,18 @@ def test_khmer_and_myanmar():
     assert shaped("កិុ", 30) == ["kka", "ki", "circle", "ku"]
     assert shaped("ကြ", 23) == ["medra_mka"]
     assert shaped("င်္ကိ", 23) == ["mka", "kinzi", "mi"]
+
+
+def test_bengali_tamil_and_malayalam():
+    """Vowel signs before the consonant and of two parts, forms after the base and the reph before them, and
+    Malayalam's virama after a ra."""
+    face = FontFace.from_path(FONTS / "indic.ttf")
+    with TTFont(FONTS / "indic.ttf") as font:
+        names = font.getGlyphOrder()
+    cmap = lambda text: [face.cmap.get(ord(character), 0) for character in text]  # noqa: E731
+    shaped = lambda text, script: [names[glyph] for glyph in Shaping().shape(face, text, script, cmap).glyphs]  # noqa: E731
+    assert shaped("কো", 11) == ["be", "bka", "baa"]
+    assert shaped("র্ক্যি", 11) == ["bi", "bka", "breph", "bya.post"]
+    assert shaped("க்ஷெ", 15) == ["te", "tk_ssa"]
+    assert shaped("ക്രെ", 18) == ["me", "mka", "mra", "mvirama"]
+    assert shaped("ന്‍", 18)[0] == "mna.chillu"

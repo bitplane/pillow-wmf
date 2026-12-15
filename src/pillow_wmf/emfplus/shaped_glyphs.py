@@ -39,7 +39,7 @@ from ..shaping import STAGES, ArabicShaper, attaches, joining_forms, ordered_tex
 from ..substitution import Substitutions
 from . import hangul, indic
 from .east_asia import BOPOMOFO, HAN, HANGUL, HIRAGANA, IDEOGRAPH, KANA, KATAKANA, YI
-from .line_breaking import ARABIC, DEVANAGARI, HEBREW, SYRIAC, THAI
+from .line_breaking import ARABIC, HEBREW, INDIC, SYRIAC, THAI
 from .marks import CIRCLE, composed, ordered_points, pointed
 
 # The scripts of ``line_breaking`` and what fonts call them. Characters without a script of their own are Latin.
@@ -49,7 +49,7 @@ TAGS = {
     4: "cyrl",
     5: "armn",
     6: "hebr",
-    18: "thai",
+    THAI: "thai",
     24: "geor",
     28: "ogam",
     29: "runr",
@@ -282,8 +282,8 @@ class ScriptShaper:
             scripts, layouts = (tag, "DFLT"), (_ArabicSubstitutions, ArabicPositioner)
         if script in ENGINES:
             layouts = _UniversalSubstitutions, _UniversalPositions
-        if script == DEVANAGARI:
-            scripts, layouts = ("dev2",), (_IndicSubstitutions, _IndicPositions)
+        if script in INDIC:
+            scripts, layouts = (INDIC[script],), (_IndicSubstitutions, _IndicPositions)
         if face.layout_scripts.isdisjoint(scripts):
             return None
         with NumberedFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
@@ -393,10 +393,11 @@ class Shaping:
         if script in (ARABIC, SYRIAC):
             forms = syriac_forms if script == SYRIAC else joining_forms
             return _arabic(text, cmap, shaper, backward=backward, forms=forms)
-        if script == DEVANAGARI:
+        if script in INDIC:
             if shaper is None or shaper.substitutions is None:
-                raise UnsupportedOperation("Devanagari is not yet supported in fonts without dev2 features")
-            return _indic(text, cmap, shaper, known, backward=backward)
+                tag = INDIC[script]
+                raise UnsupportedOperation(f"scripts of India are not yet supported in fonts without {tag} features")
+            return _indic(text, cmap, shaper, known, indic.SCRIPTS[INDIC[script]], backward=backward)
         if script == HEBREW and known.hidden is not None:
             return _hebrew(text, cmap, shaper, known, backward=backward)
         if script == THAI and shaper is not None:
@@ -555,9 +556,9 @@ def _thai(text: str, cmap, shaper: ScriptShaper, known: _Face, *, backward: bool
     return run
 
 
-def _indic(text: str, cmap, shaper: ScriptShaper, known: _Face, *, backward: bool) -> ShapedRun:
+def _indic(text: str, cmap, shaper: ScriptShaper, known: _Face, script: indic.Script, *, backward: bool) -> ShapedRun:
     """A syllable is one cluster. Positions find a mark's base in the order of the glyphs, as they are reordered."""
-    buffer, clusters, blanks = indic.shaped(text, cmap, shaper, known.kind)
+    buffer, clusters, blanks = indic.shaped(text, cmap, shaper, known.kind, script)
     marks = frozenset(at for at, entry in enumerate(buffer) if entry.mark_class == MARK) - set(blanks)
     if blanks:
         blank = cmap(" ")[0]
