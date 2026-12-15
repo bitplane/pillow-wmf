@@ -156,10 +156,10 @@ def mapped(font, characters, glyph):
 def crossings(digits, bare, directory):
     """Bare Liberation Serif and the digit face with cmaps that map chosen sets of characters.
 
-    Bare maps ASCII without one character, the run does not use, the high
-    end of it, or the run's own 1 and 8; space to 8; the digits alone or
-    with space; Latin-1 without one character; and 1252 without the run's
-    characters. The digit face maps 1252's printable characters, every one
+    Bare maps ASCII without one character the run does not use, without its
+    high end, or without the run's 1, which then draws as the face's .notdef;
+    space to 8; the digits alone or with space; Latin-1 without one
+    character; and 1252 without the 1. The digit face maps 1252's printable characters, every one
     but space and the 1 to its 8.
     """
     made = []
@@ -170,17 +170,17 @@ def crossings(digits, bare, directory):
         font.save(path)
         made.append((family, path))
 
-    run = {ord("1"), ord("8")}
+    one = {ord("1")}
     for family, characters in (
         ("Probe Ascii No Bang", ASCII - {0x21}),
         ("Probe Ascii No A", ASCII - {ord("A")}),
         ("Probe Ascii No Tilde", ASCII - {0x7E}),
-        ("Probe Ascii No Run", ASCII - run),
+        ("Probe Ascii No One", ASCII - one),
         ("Probe Space To 8", set(range(0x20, 0x39))),
         ("Probe Digits Only", set(range(0x30, 0x3A))),
         ("Probe Space And Digits", {0x20} | set(range(0x30, 0x3A))),
         ("Probe Latin1 No Bang", LATIN1 - {0x21}),
-        ("Probe 1252 No Run", CP1252 - run),
+        ("Probe 1252 No One", CP1252 - one),
     ):
         if len(family) > 31:
             raise ValueError(f"Face name longer than a LOGFONT holds: {family}")
@@ -312,7 +312,7 @@ def ink_columns(image):
     columns = [
         x for x in range(image.width) if any(image.getpixel((x, y)) != (255, 255, 255) for y in range(image.height))
     ]
-    return columns[0], columns[-1]
+    return (columns[0], columns[-1]) if columns else None
 
 
 def placement(face, quality, whole=WHOLE):
@@ -323,7 +323,10 @@ def placement(face, quality, whole=WHOLE):
     """
     run = render_wmf(run_wmf(face, b"18", X, quality), *SIZE).convert("RGB")
     alone = render_wmf(run_wmf(face, b"8", whole * 7 // 2, quality), *SIZE).convert("RGB")
-    first, last = ink_columns(alone)
+    ink = ink_columns(alone)
+    if ink is None:
+        return [], None
+    first, last = ink
     matches = []
     for shift in range(-8, 9):
         if first + shift < 0 or last + shift >= SIZE[0]:
@@ -360,14 +363,20 @@ def main():
             for family, path in crossings(digits, copies["Probe Face Bare"], directory)
         ]
         for label, family, path, mode in entries:
-            # Without the run's characters the run is two of the face's .notdef, which advances 85 pixels.
-            whole = 90 if family.endswith("No Run") else WHOLE
-            with loaded(path, mode, family, directory):
-                print(f"[{label}] {describe(family)}", flush=True)
-                for quality in (3, 0):  # NONANTIALIASED_QUALITY, and the file's DEFAULT_QUALITY
-                    pens, ink = placement(family, quality, whole)
-                    verdict = "precise" if pens == [whole - 1] else "whole" if pens == [whole] else f"pens {pens}"
-                    print(f"  quality {quality}: 8 at {verdict} (lone 8 at pen {whole} inks columns {ink})", flush=True)
+            # Without its 1 the run starts with the face's .notdef, which advances 85 pixels, and the 8 follows it.
+            whole = 90 if family.endswith("No One") else WHOLE
+            try:
+                with loaded(path, mode, family, directory):
+                    print(f"[{label}] {describe(family)}", flush=True)
+                    for quality in (3, 0):  # NONANTIALIASED_QUALITY, and the file's DEFAULT_QUALITY
+                        pens, ink = placement(family, quality, whole)
+                        verdict = "precise" if pens == [whole - 1] else "whole" if pens == [whole] else f"pens {pens}"
+                        print(
+                            f"  quality {quality}: 8 at {verdict} (lone 8 at pen {whole} inks columns {ink})",
+                            flush=True,
+                        )
+            except Exception as error:  # noqa: BLE001 -- one face's failure must not stop the others
+                print(f"[{label}] failed: {type(error).__name__}: {error}", flush=True)
 
 
 if __name__ == "__main__":
