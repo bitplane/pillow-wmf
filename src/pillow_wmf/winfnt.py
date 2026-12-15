@@ -166,14 +166,14 @@ class FntFont:
     def default_code(self) -> int:
         """The byte code of the default character.
 
-        Where ``default_char`` takes it past the last character, Windows reads
-        the stored value as a code itself; where that is past it too, it takes
-        the first character.
+        Windows adds ``default_char`` to ``first_char`` in a byte. Where that
+        passes the last character, it reads the stored value as a code
+        itself; any code still outside the font draws the first character.
         """
-        for code in (self.first_char + self.default_char, self.default_char):
-            if self.first_char <= code <= self.last_char:
-                return code
-        return self.first_char
+        code = self.first_char + self.default_char & 0xFF
+        if code > self.last_char:
+            code = self.default_char
+        return code if self.first_char <= code <= self.last_char else self.first_char
 
     def glyph(self, code: int) -> BitmapGlyph | VectorGlyph:
         """The glyph for a byte code; codes outside the font draw the default character."""

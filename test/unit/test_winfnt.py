@@ -93,19 +93,24 @@ def test_codes_outside_the_font_draw_the_default_character(raster):
 
 
 @pytest.mark.parametrize(
-    ("default", "drawn"),
+    ("name", "drawn"),
     (
-        (0x7F, 0x7F),
-        # Past the last character, Windows reads the stored 0x60 as a code;
-        (0x80, 0x60),
-        # where that is past it too, it draws the first character.
-        (0xB0, 0x20),
+        ("default-inside.fon", 0x7F),
+        # Past the last character, Windows reads the stored offset as a code;
+        ("default-past.fon", 0x60),
+        ("default-shifted.fon", 0x70),
+        # where that is outside the font too, it draws the first character,
+        ("default-outside.fon", 0x20),
+        ("default-above.fon", 0x30),
+        ("default-below.fon", 0x41),
+        # as it does where the sum, taken in a byte, comes before the first.
+        ("default-wrap.fon", 0x20),
     ),
 )
-def test_default_character_past_the_font_is_moved_into_it(raster, default, drawn):
-    font = read_fnt(strike(raster, default=default))
+def test_default_character_outside_the_font_moves_into_it(raster, name, drawn):
+    font = read_fnt(raster["default_fnt"](*raster["DEFAULT_FAMILIES"][name]))
     assert font.default_code == drawn
-    assert font.glyph(0x10) == font.glyph(0xFF) == font.glyph(drawn)
+    assert font.glyph(font.first_char - 1) == font.glyph(0x100) == font.glyph(drawn)
 
 
 def test_bare_fnt_is_one_font(raster):

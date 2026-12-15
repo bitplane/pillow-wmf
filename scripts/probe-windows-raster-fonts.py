@@ -199,16 +199,23 @@ def cases():
 def default_faces():
     """Module file name -> (bytes, family, cell height) of each default-character face.
 
-    The vector face's default character is 0xF0 past its first, 0x20; their sum passes 0xFF.
+    The vector faces run from 0x20 to 0xFF. Two have glyphs placed by their
+    codes, one with its default character 0x7F and one 0xF0 past its first;
+    a third has the usual glyphs and the latter default.
     """
     from vector_font import DESCRIPTION, LOADABLE, vector_fnt_bytes
 
     faces = {name: (data, DEFAULT_FAMILIES[name][0], 14) for name, data in default_modules().items()}
-    family = "Pillow WMF Vector Beyond"
-    font = bytearray(vector_fnt_bytes(face=family, unique=True, **LOADABLE))
-    font[97] = 0xF0  # dfDefaultChar
-    module = fon_bytes([bytes(font)], module=family, description=DESCRIPTION % family.encode())
-    faces["default-vector.fon"] = (module, family, 40)
+    for name, family, unique, default in (
+        ("default-vector.fon", "Pillow WMF Vector Beyond", True, 0xF0),
+        ("default-vector-control.fon", "Pillow WMF Vector Marked", True, None),
+        ("default-vector-plain.fon", "Pillow WMF Vector Crosses", False, 0xF0),
+    ):
+        font = bytearray(vector_fnt_bytes(face=family, unique=unique, **LOADABLE))
+        if default is not None:
+            font[97] = default  # dfDefaultChar
+        module = fon_bytes([bytes(font)], module=family, description=DESCRIPTION % family.encode())
+        faces[name] = (module, family, 40)
     return faces
 
 
