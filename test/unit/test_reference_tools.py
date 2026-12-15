@@ -10,6 +10,7 @@ import pytest
 from PIL import Image
 
 from pillow_wmf import Font, Recorder, render
+from pillow_wmf.wmf.objects import Region
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
@@ -71,6 +72,21 @@ def test_full_generator_check_validates_round_trips_and_normalization(monkeypatc
 
     monkeypatch.setitem(check.__globals__, "all_cases", cases)
     monkeypatch.setitem(check.__globals__, "LOCAL_CASES", {"small"})
+    assert check() == 1
+
+
+def test_a_region_of_no_scans_is_checked_for_its_bytes_alone(monkeypatch, load_script):
+    check = load_script("generate-wmf-fixtures.py")["check_cases"]
+
+    def cases():
+        recorder = Recorder()
+        handle = recorder.create_region(Region((0, 0, 0, 0), ()))
+        recorder.select_object(handle)
+        recorder.select_object(recorder.create_brush(0, 0xFF, 0))
+        yield "null", recorder
+
+    monkeypatch.setitem(check.__globals__, "all_cases", cases)
+    monkeypatch.setitem(check.__globals__, "LOCAL_CASES", set())
     assert check() == 1
 
 
