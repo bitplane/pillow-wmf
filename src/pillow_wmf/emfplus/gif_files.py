@@ -12,14 +12,16 @@ colors that GDI+ gives the indexes are read here.
   which is opaque black if the transparent color is bright.
 - Several frames without a delay or a loop are no animation, and GDI+ draws all
   of them over each other from the background color, or the transparent color
-  of the first frame. A frame disposed of by restoring the background fills its
-  box with that color again; one disposed of by restoring the previous picture
-  puts back what lay under it. There is no search for nearest colors then.
+  of the first frame, on a canvas grown to cover every frame. A frame disposed
+  of by restoring the background fills its box with that color again; one
+  disposed of by restoring the previous picture puts back what lay under it.
+  There is no search for nearest colors then.
 - If the codes of a frame stop without their end code, the pixels that they do
   not reach have the index 0.
-- A block of unknown type before the first image, a code size of 12 bits, or a
-  frame without pixels leave the image undrawn. A later frame of such a code
+- A block of unknown type before the first image, a code size beyond 8 bits, or
+  a frame without pixels leave the image undrawn. A later frame of such a code
   size, or whose descriptor the file cuts off, ends the frames that are drawn.
+  A code size of 0 in any frame leaves the image undrawn.
 - A code beyond the table counts as the code of the next entry.
 - If the file ends inside the data of a frame that is drawn, what GDI+ shows
   depends on what was in memory before, and the image is refused.
@@ -38,7 +40,6 @@ BLACK, EMPTY = (0, 0, 0, 255), (0, 0, 0, 0)
 IMAGE, EXTENSION, TRAILER = 0x2C, 0x21, 0x3B
 CONTROL = 0xF9
 RESTORE_BACKGROUND, RESTORE_PREVIOUS = 2, 3
-UNDRAWN_CODE_SIZE = 12  # Of the code sizes that Windows was seen to refuse.
 LARGEST_CODE_SIZE = 8
 LONGEST_CODE = 12  # Bits.
 
@@ -49,7 +50,7 @@ class Frame:
     table: bytes  # The frame's own color table, or else the common one.
     transparent: int | None
     disposal: int
-    code_size: int
+    code_size: int | None  # None where the file ends before it.
     interlaced: bool
     blocks: bytes  # The data sub-blocks with their sizes.
     complete: bool  # Whether the file has all the data of its sub-blocks.
@@ -99,15 +100,17 @@ def parse(data: bytes) -> GifFile:
             break
         if at + 10 > len(data):
             if not frames:
-                frames.append(Frame((0, 0, 0, 0), table, None, 0, 0, False, b"", False))
+                frames.append(Frame((0, 0, 0, 0), table, None, 0, None, False, b"", False))
             break  # A later frame whose descriptor the file cuts off is left out.
         left, top, width, height, descriptor = struct.unpack_from("<HHHHB", data, at + 1)
         if not (width and height):
             raise UnreadableImage("A GIF image with a frame without pixels")
         own = _table(data, at + 10, descriptor)
         at += 10 + len(own)
-        code_size = data[at] if at < len(data) else 0
-        if code_size >= UNDRAWN_CODE_SIZE:
+        code_size = data[at] if at < len(data) else None
+        if code_size == 0:
+            raise UnreadableImage("A GIF image with a code size of 0")
+        if code_size is not None and code_size > LARGEST_CODE_SIZE:
             if frames:
                 break  # Windows draws the frames before it.
             raise UnreadableImage(f"A GIF image with codes of {code_size} bits")
@@ -123,12 +126,12 @@ def parse(data: bytes) -> GifFile:
 
 def indexes(frame: Frame) -> Image.Image:
     """The color indexes of a frame in mode L, with 0 where its codes do not reach."""
-    if not frame.complete:
-        raise UnsupportedOperation("a GIF image that ends inside the data of a frame, whose pixels depend on memory")
-    if not 2 <= frame.code_size <= LARGEST_CODE_SIZE:
-        raise UnsupportedOperation(f"a GIF image with codes of {frame.code_size} bits")
     left, top, right, bottom = frame.box
     size = right - left, bottom - top
+    if frame.code_size is None or frame.code_size < 2:
+        return Image.new("L", size)  # GDI+ reads no codes of 1 bit.
+    if not frame.complete:
+        raise UnsupportedOperation("a GIF image that ends inside the data of a frame")
     single = (
         b"GIF89a"
         + struct.pack("<HHBBB", *size, 0, 0, 0)
@@ -238,7 +241,7 @@ def one_frame(gif: GifFile, *, animated: bool) -> Image.Image:
     colors = [color if color[3] else background for color in palette]
     canvas = gif.canvas
     if animated:
-        canvas = max(canvas[0], frame.box[2]), max(canvas[1], frame.box[3])
+        canvas = covering((frame,), canvas)
     elif frame.box != (0, 0, *canvas):
         used = palette[:table] or [BLACK]
 
@@ -251,10 +254,15 @@ def one_frame(gif: GifFile, *, animated: bool) -> Image.Image:
     return result
 
 
+def covering(frames: tuple[Frame, ...], canvas: tuple[int, int]) -> tuple[int, int]:
+    """``canvas`` grown to cover ``frames``."""
+    return max(canvas[0], *(frame.box[2] for frame in frames)), max(canvas[1], *(frame.box[3] for frame in frames))
+
+
 def all_frames(gif: GifFile) -> Image.Image:
     """Every frame over the others, as GDI+ draws several frames that are no animation."""
     background = first_color(gif)
-    result = Image.new("RGBA", gif.canvas, background)
+    result = Image.new("RGBA", covering(gif.frames, gif.canvas), background)
     for frame in gif.frames:
         under = result.copy() if frame.disposal == RESTORE_PREVIOUS else None
         found = indexes(frame)

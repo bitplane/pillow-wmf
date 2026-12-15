@@ -171,3 +171,28 @@ def test_headers_of_no_pixels_and_interlaced_data_that_ends_early(damaged):
         assert found[0] == whole[0][:4] + BLACK * 7 + whole[0][32:36] + BLACK * 2 and found[1:] == [BLACK * 11] * 7
     first = rows(files[11])[0]  # Of a pass cut short, the bytes it has: the red of the first pixel.
     assert first[:4] == bytes((0, 0, whole[0][2], 255)) and first[4:] == BLACK * 10
+
+
+def test_gif_codes_of_unusual_sizes(damaged):
+    files = list(damaged["gif_code_size_files"]())
+    gif, frame, pattern, whole = damaged["gif"], damaged["frame"], damaged["pattern"], damaged["WHOLE"]
+    for undrawn in (*files[:1], *files[2:8], *files[11:]):  # Codes of none, and of 9 to 11 bits in a first frame.
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(undrawn))
+    assert rows(files[1]) == [BLACK * 11] * 8  # Codes of 1 bit.
+    first = rows(gif([frame(whole, pattern(whole))]))
+    assert rows(files[9]) == rows(files[10]) == first  # A later frame of 9 or 11 bits ends the frames.
+    boxed = rows(files[8])
+    assert boxed[0] == first[0] and boxed[2][12:36] == BLACK * 6 != first[2][12:36]
+
+
+def test_gif_frames_beyond_the_canvas(damaged):
+    """Several still frames grow the canvas to cover them all; one frame, or an animation's later ones, do not."""
+    files = [load_image(Bitmap.from_file(data)) for data in damaged["gif_beyond_files"]()]
+    sizes = [(image.width, image.height) for image in files]
+    assert sizes[:5] == [(11, 8)] * 5
+    assert sizes[5:15] == [(13, 8), (11, 9), (13, 9), (206, 104), (16, 8), (14, 11), (13, 9), (13, 9), (13, 9), (13, 9)]
+    assert sizes[15:19] == [(14, 11), (15, 8), (11, 11), (16, 8)] and sizes[19:22] == [(11, 8)] * 3
+    teal = bytes((107, 95, 33, 255))  # The background color, 77.
+    assert files[8].row(103)[:4] == files[9].row(0)[44:48] == teal  # It fills what is new.
+    assert files[12].row(0)[44:52] == files[14].row(8)[:8] == bytes(8)  # Or the transparent one.
