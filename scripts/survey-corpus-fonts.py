@@ -157,7 +157,7 @@ def review_images(root, output, groups, fonts, size):
                 native = image.convert("RGB")
             native.save(output / f"{index}-windows.png")
             fonts.substitutions.clear()
-            actual = render(source.read_bytes(), native.size, fonts=fonts)
+            actual = render(source.read_bytes(), native.size, fonts=fonts, playback="gdi")
             actual.save(output / f"{index}-ours.png")
             difference = ImageChops.difference(actual, native)
             item["differing_pixels"] = sum(p != (0, 0, 0) for p in difference.get_flattened_data())

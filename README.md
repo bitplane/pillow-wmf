@@ -22,17 +22,19 @@ A WMF that carries an intact embedded EMF, as `GetWinMetaFileBits` writes
 it, renders that EMF instead of its records, as `SetWinMetaFileBits` would.
 What cannot be drawn exactly raises rather than produce partial art.
 
-Files are drawn as GDI draws them, which ignores EMF+ (GDI+) records. A file that
-has both shows its GDI drawing, and one with EMF+ alone raises. To draw a file as
-GDI+ would instead, with its EMF+ records:
+An EMF with EMF+ (GDI+) records is drawn as GDI+ draws it on a bitmap of its own,
+as programs do that convert a file. If something in it cannot be drawn yet and the
+file also has the GDI drawing that it may carry beside them, that is drawn instead,
+and `image.info["wmf_fallback"]` says what was missing. All other files are drawn as
+GDI draws them. Another mode can be asked for:
 
 ```python
 with Image.open("drawing.emf") as image:
-    image.load(playback="gdi+", size=(640, 480))
+    image.load(playback="gdi", size=(640, 480))
 ```
 
-That is the picture GDI+ draws on a bitmap of its own, as programs do that convert
-a file. `playback="gdi+window"` gives the one it draws in a window instead.
+`"gdi"` ignores EMF+ records, as `PlayEnhMetaFile` does, `"gdi+"` draws every file as
+GDI+ does on a bitmap, and `"gdi+window"` as it does in a window.
 [docs/emfplus.md](docs/emfplus.md#playback) says what differs and what is still
 missing. `image.info["wmf_playback"]` tells which mode was used.
 

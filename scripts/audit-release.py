@@ -50,7 +50,7 @@ def compare(relative):
         with Image.open(reference) as image:
             native = image.convert("RGB")
         FONTS.substitutions.clear()
-        actual = render(data, native.size, fonts=FONTS)
+        actual = render(data, native.size, fonts=FONTS, playback="gdi")
         difference = ImageChops.difference(native, actual)
         count = sum(pixel != (0, 0, 0) for pixel in difference.get_flattened_data())
         status = comparison_status(count, FONTS.substitutions)

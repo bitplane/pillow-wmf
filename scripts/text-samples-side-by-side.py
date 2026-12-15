@@ -41,7 +41,7 @@ def main():
     fonts = SystemFontCollection()
     for source in sorted(arguments.native.glob("*.emf")):
         native = Image.open(source.with_suffix(".png")).convert("RGB")
-        local = render(source.read_bytes(), native.size, fonts=fonts)
+        local = render(source.read_bytes(), native.size, fonts=fonts, playback="gdi")
         pair(native, local).save(arguments.output / f"{source.stem}.png")
         pair(native.crop(CROP), local.crop(CROP), ZOOM).save(arguments.output / f"{source.stem}-zoom.png")
         print(arguments.output / f"{source.stem}.png")

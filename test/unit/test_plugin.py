@@ -146,10 +146,11 @@ def test_errors_name_the_format_and_the_mode_that_helps():
     writer = Writer()
     writer.add(FillRects(0xFFFF0000, ((0, 0, 9, 9),), color_brush=True))
     data = writer.metafile(bounds=(0, 0, 9, 9), frame=(0, 0, 250, 250)).to_bytes()
+    with Image.open(BytesIO(data)) as image, pytest.raises(OSError, match='Cannot render EMF: .*playback="gdi.+"'):
+        image.load(playback="gdi")
     with Image.open(BytesIO(data)) as image:
-        with pytest.raises(OSError, match='Cannot render EMF: .*playback="gdi.+"'):
-            image.load()
-        image.load(playback="gdi+")
+        image.load()
+        assert image.info["wmf_playback"] == "gdi+" and image.getpixel((4, 4)) == (255, 0, 0)
         with pytest.raises(ValueError, match="EMF is already loaded"):
             image.load(playback="gdi")
     damaged = BytesIO(Recorder().to_bytes()[:-6] + b"\1\0\0\0\0\0")

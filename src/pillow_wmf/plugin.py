@@ -59,8 +59,9 @@ class WmfImageFile(ImageFile.ImageFile):
         Opening validates only the headers; records are read and parsed here,
         so malformed records, like unsupported drawing, raise OSError rather
         than returning partial art. Invalid caller options raise ValueError.
-        ``playback`` is "gdi", the default, "gdi+" or "gdi+window", as in ``render``,
-        which also describes ``info["wmf_playback"]`` and the other entries of ``info``.
+        ``playback`` is "gdi", "gdi+" or "gdi+window", and by default the one that
+        ``render`` chooses, which also describes ``info["wmf_playback"]`` and the
+        other entries of ``info``.
         """
         if self._im is not None:
             if any(option is not None for option in (size, dpi, fonts, playback)):
@@ -85,7 +86,7 @@ class WmfImageFile(ImageFile.ImageFile):
         target = tuple(target)
         Image._decompression_bomb_check(target)
         fonts = SystemFontCollection() if fonts is None else fonts
-        playback = PlaybackMode.GDI if playback is None else PlaybackMode(playback)
+        playback = None if playback is None else PlaybackMode(playback)
         try:
             # Bound the read before parsing; header sizes are only advisory.
             self.fp.seek(0)
