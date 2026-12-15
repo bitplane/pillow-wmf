@@ -4,35 +4,49 @@ Windows drew the 8 of a real file's "18", in Times New Roman at a height of
 -384 in a 448 window shown at 128 pixels, at pen 60: the precise reference
 point 4.5625 plus the device advance 55. A controlled face of the same em and
 advances lands at 59, as the advance converted to 192 logical units and back
-gives. This probe draws the same run in the system face, in private copies of
-it made on the runner with one kind of table removed each, and in a controlled
-face, and reports which pen each run's 8 equals: it draws the 8 alone at both
-candidate pens, in images of their own, and compares pixels. It also reports
-what GDI says about each face. Copies of system fonts stay on the runner; only
-text is uploaded.
+gives. This probe draws the same run in several faces and reports which pen
+each run's 8 equals: it draws the 8 alone at both candidate pens, in images of
+their own, and compares Windows' pixels with its own. It also reports what GDI
+says about each face.
+
+The faces: the system Times New Roman, unmodified; Liberation Serif, fetched
+at run time from its pinned release and loaded privately and publicly; private
+copies of Liberation Serif, renamed as its licence asks, without shaping
+tables, without hinting, or without both; and the controlled digit faces,
+loaded privately, publicly, and installed for the user. Only text is uploaded.
 """
 
 import argparse
 import ctypes
+import hashlib
 import os
 import platform
+import shutil
+import tarfile
 import tempfile
+import urllib.request
+from contextlib import contextmanager
 from ctypes import wintypes
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
 from fontTools.ttLib.tables.ttProgram import Program
-from windows_wmf_render import bind, check, private_fonts, reference_surface, render_wmf
+from windows_wmf_render import bind, check, reference_surface, render_wmf
 
 from pillow_wmf import Recorder
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[1]
+LIBERATION = "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz"
+LIBERATION_SHA256 = "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0"
+LIBERATION_SERIF = "liberation-fonts-ttf-2.1.5/LiberationSerif-Regular.ttf"
 SIZE = (128, 128)
 X, Y, HEIGHT = 16, 352, -384  # Device reference point (4.5625, 100.5625) at 2/7.
 PRECISE, WHOLE = 59, 60
 SHAPING = ("kern", "GSUB", "GPOS", "GDEF", "JSTF", "BASE", "morx", "DSIG")
 HINTING = ("fpgm", "prep", "cvt ", "hdmx", "LTSH", "VDMX", "gasp")
+FR_PRIVATE = 0x10
+USER_FONTS = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"
 
 
 class LogFont(ctypes.Structure):
@@ -42,16 +56,25 @@ class LogFont(ctypes.Structure):
     _fields_ += [("face", ctypes.c_wchar * 32)]
 
 
-def renamed(font, family):
-    for record in font["name"].names:
-        if record.nameID in (1, 3, 4, 16, 17, 21, 22):
-            record.string = family
-        elif record.nameID == 6:
-            record.string = family.replace(" ", "")
+GDI = ctypes.WinDLL("gdi32", use_last_error=True) if os.name == "nt" else None
+
+
+def fetch_liberation_serif(directory):
+    archive = directory / "liberation.tar.gz"
+    with urllib.request.urlopen(LIBERATION, timeout=300) as response:  # noqa: S310 -- a fixed https URL
+        archive.write_bytes(response.read())
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if digest != LIBERATION_SHA256:
+        raise RuntimeError(f"Unexpected Liberation archive: {digest}")
+    target = directory / "LiberationSerif-Regular.ttf"
+    with tarfile.open(archive) as bundle:
+        target.write_bytes(bundle.extractfile(bundle.getmember(LIBERATION_SERIF)).read())
+    archive.unlink()
+    return target
 
 
 def variants(source, directory):
-    """Private copies of a system face: renamed only, then without shaping tables, hinting, or both."""
+    """Renamed copies of an OFL face: as it is, then without shaping tables, hinting, or both."""
     made = []
     for family, drop_shaping, drop_hinting in (
         ("Probe Face Copy", False, False),
@@ -60,7 +83,11 @@ def variants(source, directory):
         ("Probe Face Bare", True, True),
     ):
         with TTFont(source) as font:
-            renamed(font, family)
+            for record in font["name"].names:
+                if record.nameID in (1, 3, 4, 16, 17, 21, 22):
+                    record.string = family
+                elif record.nameID == 6:
+                    record.string = family.replace(" ", "")
             for tag in (SHAPING if drop_shaping else ()) + (HINTING if drop_hinting else ()):
                 if tag in font:
                     del font[tag]
@@ -75,6 +102,39 @@ def variants(source, directory):
             font.save(path)
         made.append((family, path))
     return made
+
+
+@contextmanager
+def loaded(path, mode, family, directory):
+    """A face loaded for this process only, for every process, or installed for the user; none for the system face."""
+    if mode == "system":
+        yield
+        return
+    add = bind(GDI, "AddFontResourceExW", ctypes.c_int, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
+    remove = bind(GDI, "RemoveFontResourceExW", wintypes.BOOL, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
+    installed = None
+    if mode == "user":
+        import winreg  # noqa: PLC0415 -- Windows only
+
+        fonts = Path(os.environ["LOCALAPPDATA"]) / "Microsoft/Windows/Fonts"
+        fonts.mkdir(parents=True, exist_ok=True)
+        installed = fonts / f"probe-{path.name}"
+        shutil.copyfile(path, installed)
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, USER_FONTS) as key:
+            winreg.SetValueEx(key, f"{family} (TrueType)", 0, winreg.REG_SZ, str(installed))
+        path = installed
+    flags = FR_PRIVATE if mode == "private" else 0
+    check(add(str(path), flags, None), f"AddFontResourceExW({path}, {flags})")
+    try:
+        yield
+    finally:
+        check(remove(str(path), flags, None), "RemoveFontResourceExW")
+        if installed is not None:
+            import winreg  # noqa: PLC0415 -- Windows only
+
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, USER_FONTS) as key:
+                winreg.DeleteValue(key, f"{family} (TrueType)")
+            installed.unlink(missing_ok=True)
 
 
 def run_wmf(face, text, x, quality):
@@ -156,17 +216,27 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     print(f"Windows: {platform.platform()}", flush=True)
-    system = Path(os.environ["WINDIR"]) / "Fonts" / "times.ttf"
     with tempfile.TemporaryDirectory() as directory:
-        copies = variants(system, Path(directory))
-        controlled = [ROOT / "test/fonts/digits.ttf", ROOT / "test/fonts/digits-hinted.ttf"]
-        with private_fonts([path for _, path in copies] + controlled):
-            faces = ["Times New Roman"] + [family for family, _ in copies]
-            faces += ["Pillow WMF Digits", "Pillow WMF Digits Hinted"]
-            for face in faces:
-                print(f"[{face}] {describe(face)}", flush=True)
+        directory = Path(directory)
+        serif = fetch_liberation_serif(directory)
+        hinted = ROOT / "test/fonts/digits-hinted.ttf"
+        # (label, family, path, how it is loaded)
+        entries = [
+            ("system Times New Roman", "Times New Roman", None, "system"),
+            ("Liberation Serif, private", "Liberation Serif", serif, "private"),
+            ("Liberation Serif, public", "Liberation Serif", serif, "public"),
+        ]
+        entries += [(f"{family}, private", family, path, "private") for family, path in variants(serif, directory)]
+        entries += [
+            (f"Pillow WMF Digits Hinted, {mode}", "Pillow WMF Digits Hinted", hinted, mode)
+            for mode in ("private", "public", "user")
+        ]
+        entries.append(("Pillow WMF Digits, private", "Pillow WMF Digits", ROOT / "test/fonts/digits.ttf", "private"))
+        for label, family, path, mode in entries:
+            with loaded(path, mode, family, directory):
+                print(f"[{label}] {describe(family)}", flush=True)
                 for quality in (3, 0):  # NONANTIALIASED_QUALITY, and the file's DEFAULT_QUALITY
-                    found = placement(face, quality)
+                    found = placement(family, quality)
                     verdict = "precise" if found[PRECISE] else "whole" if found[WHOLE] else "neither"
                     print(f"  quality {quality}: 8 at {verdict} {found}", flush=True)
 
