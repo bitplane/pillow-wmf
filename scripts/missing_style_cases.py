@@ -461,8 +461,101 @@ def compact_follow_ups(follow_ups, mapper):
     return {"widths": widths, "charsets": charsets, "ps_named": ps_named}
 
 
+def compact_public(public, mapper):
+    """The findings of ``public-small.json`` that the tests read, checked to be as compact as they claim.
+
+    - ``public_remaining``: for each raster default, the strikes of ``strikes`` left
+      when its modules were withdrawn.
+    - ``public_rows``: for each "pass|family|cell|leading" of ``small_grid``, and
+      "withdrawn|family|none|none" with nothing installed, the heights of
+      ``SMALL_HEIGHTS`` at which weight 0 realized a raster face, for each
+      face: "height:cell/leading", the strike's cell height and internal
+      leading, apart by spaces.
+
+    Each controlled strike, installed for the session, was weighed like the
+    system's strikes beside it. At every height and width the face realized
+    is the first raster default the hints name with a strike as high as the
+    request, where a 2-pixel request counts a strike 3 pixels high, and with
+    a width, that wide on average. Weight 600 realized the same as 0,
+    emboldened, and 400 the default face.
+    """
+    from pillow_wmf import BitmapFontFace  # noqa: PLC0415
+    from pillow_wmf.text import DEFAULT_HEIGHT, RASTER_DEFAULTS, hinted_category  # noqa: PLC0415
+
+    faces, realized = public["faces"], public["realized"]
+    system = {}
+    for font in mapper["strikes"]:
+        if font["face"] in RASTER_FACES:
+            height, _ascent, leading, _external, average = font["metrics"][:5]
+            resolution = font["metrics"][9]
+            file = mapper["faces"][mapper["realized"][font["realized"]][0]][3]
+            system.setdefault(font["face"], []).append((height, leading, average, resolution, file))
+    # The modules each withdrawal removed.
+    withdrawn = {
+        family: {name for name in names if public["installed"][f"withdrawn|{name}"]}
+        for family, names in SYSTEM_RASTER_FILES.items()
+    }
+    remaining = {
+        family: [
+            [cell, leading, resolution]
+            for cell, leading, _average, resolution, file in system[family]
+            if file not in withdrawn[family]
+        ]
+        for family in SMALL_FACES
+    }
+    modules = {
+        key: BitmapFontFace.from_bytes(data)[0].strikes[0].average_width for key, data in small_modules().items()
+    }
+
+    def candidates(pass_name, family, cell, leading):
+        """Each raster face's strikes: cell height, internal leading and average width."""
+        found = {}
+        for face, strikes in system.items():
+            if pass_name == "withdrawn" and face == family:
+                strikes = [strike for strike in strikes if strike[4] not in withdrawn[family]]
+            found[face] = [strike[:3] for strike in strikes]
+        if cell != "none":
+            found[family] = [*found[family], (int(cell), int(leading), modules[family, int(cell), int(leading)])]
+        return found
+
+    def expected(found, hint, weight, height, width):
+        if weight in (400, 700):
+            return None
+        size, character = abs(height) or DEFAULT_HEIGHT, height < 0
+        for face in RASTER_DEFAULTS[hinted_category(hint)]:
+            for strike_cell, strike_leading, average in found[face]:
+                high = strike_cell - strike_leading if character else strike_cell
+                if (high == size or size == 2 and high == 3) and width in (0, average):
+                    return face
+        return None
+
+    rows = {}
+    for key, indices in public["grid"].items():
+        pass_name, family, cell, leading, last = key.split("|")
+        found, hint = candidates(pass_name, family, cell, leading), SMALL_FACES[family]
+        if last == "width":
+            points = [(int(cell), 0, width) for width in SMALL_WIDTHS]
+        else:
+            points = [(height, int(last), 0) for height in SMALL_HEIGHTS]
+        entries = {}
+        for (height, weight, width), index in zip(points, indices, strict=True):
+            face, cell_height, internal, *_rest, simulations = realized[index]
+            name, _full, style = faces[face][:3]
+            want = expected(found, hint, weight, height, width)
+            if (None if style else name) != want or want and bool(simulations & 1) != (weight == 600):
+                raise ValueError(f"{key} at {height}/{width}: {name}, not {want}")
+            if want and last == "0":
+                entries.setdefault(name, []).append(f"{height}:{cell_height}/{internal}")
+        if last == "0" and entries:
+            rows["|".join((pass_name, family, cell, leading))] = {
+                name: " ".join(found) for name, found in entries.items()
+            }
+    return {"public_remaining": remaining, "public_rows": rows}
+
+
 def mapper_text(compact):
-    """Compacted findings as JSON text, an entry a line: ``python missing_style_cases.py mapper.json follow-ups.json``."""
+    """Compacted findings as JSON text, an entry a line:
+    ``python missing_style_cases.py mapper.json follow-ups.json public-small.json``."""
     import json  # noqa: PLC0415
 
     def dumps(value):
@@ -623,5 +716,6 @@ if __name__ == "__main__":
     import json
     import sys
 
-    mapper, follow_ups = (json.loads(Path(path).read_text(encoding="utf-8")) for path in sys.argv[1:3])
-    sys.stdout.write(mapper_text({**compact_mapper(mapper), **compact_follow_ups(follow_ups, mapper)}))
+    mapper, follow_ups, public = (json.loads(Path(path).read_text(encoding="utf-8")) for path in sys.argv[1:4])
+    compact = {**compact_mapper(mapper), **compact_follow_ups(follow_ups, mapper), **compact_public(public, mapper)}
+    sys.stdout.write(mapper_text(compact))

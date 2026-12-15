@@ -8,7 +8,9 @@ heights at which a raster face was realized instead, the faces OUT_TT_ONLY_PRECI
 realized there, the one font OUT_PS_ONLY_PRECIS realized, the realizations
 of every weight at some heights, and, from its ``follow-ups.json``, the raster
 faces realized for requests with a width, the families realized in every
-other charset, and which named faces OUT_PS_ONLY_PRECIS keeps. No pixels are
+other charset, and which named faces OUT_PS_ONLY_PRECIS keeps; and, from its
+``public-small.json``, what controlled strikes a few pixels high realized,
+installed for the session under each raster default's name. No pixels are
 kept, nor any metric of a system face but its strikes' heights.
 
 Faces of boxes stand in for the default faces, and raster faces with the
@@ -18,6 +20,7 @@ same strikes for Windows' raster ones.
 import json
 import sys
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -323,3 +326,58 @@ def test_no_raster_default_outside_the_ansi_charsets(collection, charsets, row):
                     assert family != default_face(charset, hint)
                 for height in cases.CHARSET_HEIGHTS:
                     assert collection.raster_default(request(height, weight, 0, hint, charset=charset), SCALE) is None
+
+
+@cache
+def raster_stand_in(family, strikes):
+    return tuple(BitmapFontFace.from_bytes(cases.raster_bytes(family, [list(strike) for strike in strikes])))
+
+
+def public_rows():
+    """Each pass's rows: the controlled strikes installed beside the system's, or in place of the default's own."""
+    for pass_name in cases.PUBLIC_PASSES:
+        for family in cases.SMALL_FACES:
+            strikes = [(cell, leading) for cell, leading in cases.SMALL_STRIKES]
+            if pass_name == "withdrawn":
+                strikes.append(("none", "none"))
+            for cell, leading in strikes:
+                yield f"{pass_name}|{family}|{cell}|{leading}"
+
+
+@pytest.mark.parametrize("row", list(public_rows()))
+def test_every_raster_default_takes_a_2_pixel_request_in_a_3_pixel_strike(collection, row):
+    """Installed for the session, a controlled strike under a raster default's name is weighed with the system's.
+
+    Under every raster default a request 2 pixels high, of the cell or of
+    the character, takes a strike 3 pixels high where none is 2 pixels high,
+    and no other height takes a strike one pixel off: a 1-pixel request does
+    not take a 2-pixel strike, nor a 3-pixel request a 4-pixel one. Within a
+    face the strike of the exact height wins, and of strikes that cost the
+    same, the system's, listed first.
+    """
+    pass_name, family, cell, leading = row.split("|")
+    faces = [face for face in collection._faces.values() if isinstance(face, FontFace)]
+    for name, strikes in MAPPER["strikes"].items():
+        if pass_name == "withdrawn" and name == family:
+            strikes = MAPPER["public_remaining"][name]
+        strikes = [tuple(strike) for strike in strikes]
+        if name == family and cell != "none":
+            strikes.append((int(cell), int(leading), 96))
+        if strikes:
+            faces += raster_stand_in(name, tuple(strikes))
+    fonts = FontCollection(faces)
+    hint = cases.SMALL_FACES[family]
+    want = {}
+    for name, entries in MAPPER["public_rows"].get(row, {}).items():
+        for entry in entries.split():
+            height, strike = entry.split(":")
+            cell_height, internal = strike.split("/")
+            want[int(height)] = name, int(cell_height), int(internal)
+    for height in cases.SMALL_HEIGHTS:
+        font = request(height, 0, 0, hint)
+        face = fonts.resolve(font, scale=SCALE)
+        got = face.family
+        if isinstance(face, BitmapFontFace):
+            strike = face.choose(font, SCALE)[0]
+            got = face.family, strike.pixel_height, strike.internal_leading
+        assert got == want.get(height, DEFAULT_FACES[hinted_category(hint)]), height
