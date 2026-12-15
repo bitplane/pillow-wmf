@@ -195,3 +195,27 @@ def test_realized_size_cache_evicts_least_recently_used(face):
     assert len(face._sizes) == 32
     assert face.at_size(10) is first
     assert all(key[0] != 11 for key in face._sizes)
+
+
+@pytest.mark.parametrize("size", [10.0, 700.0])
+@pytest.mark.parametrize("hint", ["FITTED", "UNFITTED"])
+def test_gdiplus_leaves_out_a_glyph_whose_outline_cannot_be_read(load_script, size, hint):
+    """And keeps its advance, as GDI+'s sheet shows, whether the glyph is a bitmap or, too large for one, a path.
+
+    No line of DrawString at the larger size fits the picture.
+    """
+    text = load_script("emfplus_text_fixtures.py")
+    strings = load_script("emfplus_string_fixtures.py")
+    picture = load_script("emfplus_fixtures.py")["picture"]
+    face = FontFace.from_path(BROKEN / "damaged-glyph.ttf")
+    images = []
+    for draw in ("text", "string")[: 2 if size < 100 else 1]:
+        sheet = strings["StringSheet"](hint=text[hint])
+        if draw == "text":
+            sheet.text("ABA", (4, 100), size, family=face.family)
+        else:
+            sheet.string("ABA", (4, 0, 120, 120), size, corners=False, family=face.family)
+        image = render(picture(sheet).to_bytes(), (128, 128), fonts=FontCollection([face]))
+        assert image.info["wmf_font_substitutions"] == ()
+        images.append((draw, image.convert("L").getextrema()))
+    assert all(low == 0 for _, (low, _) in images)

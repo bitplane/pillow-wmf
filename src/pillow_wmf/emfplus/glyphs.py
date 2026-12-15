@@ -15,10 +15,9 @@ import freetype as ft
 from PIL import Image
 
 from ..binary import ResourceLimitError
-from ..font import FontFace, Glyph, GlyphCache, _unpack_bitmap
+from ..font import FontFace, Glyph, GlyphCache, UnrealizedFont, _unpack_bitmap, load_glyph
 from ..font_scaler import OBLIQUE as SHEAR
 from ..font_scaler import _fix_div, _fix_mul, em_scaler, fix, hypotenuse
-from ..gdi import UnsupportedOperation
 from ..geometry import charge_bitmap_work, charge_painting
 from ..numeric import float32
 from ..text_transform import OBLIQUE, TransformedFont, _from_on_curve, _spread
@@ -228,8 +227,23 @@ class GlyphSource(TransformedFont):
                 self._masks.store(key, mask)
         return mask
 
+    def _device_contours(self, index, *, arcs=False):
+        try:
+            return super()._device_contours(index, arcs=arcs)
+        except UnrealizedFont:
+            return index, [], True  # GDI+ leaves out a glyph whose outline it cannot read.
+
     def _load(self, index: int):
-        """The face's glyph slot with an outline in 26.6 pixels."""
+        """The face's glyph slot with an outline in 26.6 pixels, or None without one.
+
+        GDI+ leaves out a glyph whose outline it cannot read, and keeps its advance.
+        """
+        try:
+            return self._loaded(index)
+        except ft.FT_Exception:
+            return None
+
+    def _loaded(self, index: int):
         face = self._ft_face()
         instructed = self.hinted and self.fitted
         scale = self._scaler()
@@ -241,7 +255,7 @@ class GlyphSource(TransformedFont):
             if self.whole:
                 width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
             face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
-            face.load_glyph(index, self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
+            load_glyph(face, index, self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
             xx, xy, yx, yy = scale.turn
         else:
             face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
@@ -270,8 +284,8 @@ class GlyphSource(TransformedFont):
             if (bounds.xMax - bounds.xMin) * (bounds.yMax - bounds.yMin) > max_pixels:
                 raise ResourceLimitError("Glyph pixel limit exceeded")
             slot.render(ft.FT_RENDER_MODE_MONO)
-        except ft.FT_Exception as error:
-            raise UnsupportedOperation(f"Glyph {index}: {error}") from error
+        except ft.FT_Exception:
+            return empty  # GDI+ leaves out a glyph whose outline it cannot read, and keeps its advance.
         bitmap = slot.bitmap
         size, left, top = (bitmap.width, bitmap.rows), slot.bitmap_left + across, down - slot.bitmap_top
         pixels = _unpack_bitmap(bitmap, mono=True)
@@ -374,8 +388,8 @@ class CompatibleMeasures:
         if self.tabled and (pixels := _scaled_width(self.face, index, self.tabled, em)) is not None:
             pixels += bool(source.embolden and pixels)
             return _fix_div(pixels << 16, em)
-        if source.hinted and width:
-            pixels = source._load(index).advance.x + 32 >> 6
+        if source.hinted and width and (slot := source._load(index)) is not None:
+            pixels = slot.advance.x + 32 >> 6
         else:
             pixels = source._scaler().across(width) + 32 >> 6
         pixels += bool(source.embolden and width)
