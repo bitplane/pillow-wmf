@@ -411,7 +411,8 @@ def turned_axis_cases():
     Each run is drawn plain, underlined, and in an opaque box.
     """
     for style in ({}, {"underline": 1}, {"opaque": True}):
-        # The base, then the side, vanishes; then each is just kept.
+        # The base, then the side, vanishes; then each is just kept, though
+        # the flat em is under a sixteenth of a pixel tall, which GDI refuses.
         yield oriented_text(FLAT, -40, 5, 900, 900, **style)
         yield oriented_text(FLAT, -40, 10, 900, 900, **style)
         yield oriented_text(NARROW, -12, 10, 900, 900, **style)

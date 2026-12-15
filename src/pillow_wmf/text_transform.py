@@ -60,16 +60,23 @@ def fills_outlines(box, quality) -> bool:
     return box[1] > limit or box[0] > 2 * limit
 
 
-def realizes(bounds, matrix) -> bool:
+# The least 16.16 entry, in pixels per notional unit, that keeps an axis of
+# the matrix GDI asks for, and of the one the font driver realizes, which is
+# turned by the orientation.
+REQUESTED_ENTRY, REALIZED_ENTRY = Fraction(1, 65536), Fraction(3, 2 * 65536)
+
+
+def realizes(bounds, matrix, least=REQUESTED_ENTRY) -> bool:
     """Whether the font driver realizes a notional-to-device matrix; text in a font it refuses draws nothing.
 
     Device pixels per notional unit are 16.16: each must lie below 32768,
-    and they must not all round away along either axis. The bitmap of the
-    font-wide box must also stay below 4 GB at one bit per pixel.
+    and each row and column must keep an entry of at least ``least``. The
+    bitmap of the font-wide box must also stay below 4 GB at one bit per
+    pixel.
     """
     if any(not isfinite(value) or abs(value) >= 32768 for value in matrix):
         return False
-    a, b, c, d = (abs(value) >= 2**-16 for value in matrix)
+    a, b, c, d = (abs(value) >= least for value in matrix)
     if not ((a or b) and (c or d) and (a or c) and (b or d)):
         return False
     width, height = device_box(bounds, matrix)

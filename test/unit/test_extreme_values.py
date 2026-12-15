@@ -400,6 +400,87 @@ def test_a_run_along_an_escapement_draws_nothing_where_its_glyph_axes_are_parall
     assert not ink(dc)
 
 
+def turned_text(transform, height, width, escapement, orientation, *, underline=0, characters="A"):
+    """A run in an opaque box whose corners the transform maps to (3, 3) and (13, 13)."""
+    m11, m12, m21, m22, dx, dy = transform
+    determinant = m11 * m22 - m12 * m21
+
+    def logical(x, y):
+        x, y = x - dx, y - dy
+        return round((m22 * x - m21 * y) / determinant), round((m11 * y - m12 * x) / determinant)
+
+    dc = RasterContext(16, 16, trace_calls=False, fonts=FontCollection([FontFace.from_path(LAYOUT)]))
+    dc.set_graphics_mode(2)
+    dc.set_world_transform(*map(float, transform))
+    request = FontRequest(-height, width, escapement, orientation, 400, underline=underline, quality=3, face_name=FACE)
+    dc.select_object(dc.create_font(request))
+    dc.set_text_alignment(24)
+    dc.set_background_mode(1)
+    dc.set_background_color(0x00FFFF)
+    dc.ext_text_out(*logical(4, 12), UnicodeText(characters), 2, (*logical(3, 3), *logical(13, 13)))
+    return dc
+
+
+FLAT, NARROW = (1, 0, 0, 0.001, 0, 0), (0.001, 0, 0, 1, 0, 0)
+BOX = {(x, y) for x in range(3, 13) for y in range(3, 13)}
+
+
+@pytest.mark.parametrize(
+    "transform,height,width,escapement",
+    [
+        (FLAT, 40, 5, 900),  # The glyphs' base, which places a run along them.
+        (NARROW, 12, 10, 900),  # Their side, across which a run is aligned.
+        (FLAT, 40, 5, 2700),  # The base, where the run follows its own escapement.
+    ],
+)
+def test_glyphs_their_orientation_turns_out_of_an_axis_are_not_realized(transform, height, width, escapement):
+    """Turned, the font driver's matrix loses a row and column in 16.16; not even the opaque box is drawn."""
+    for underline in (0, 1):
+        assert not ink(turned_text(transform, height, width, escapement, 900, underline=underline, characters="A B"))
+
+
+@pytest.mark.parametrize(
+    "transform,height,width,turn",
+    [
+        (FLAT, 40, 5, 850),  # Only the row down the device.
+        ((0.008, 0, 0, 0.008, 0, 0), 1000, 1, 450),  # Only the glyphs' base.
+        ((-10, 2, -10, 1.9999998, 5.8, 1.3), 12, 2, 450),  # A shear #306's fuzz found.
+    ],
+)
+def test_a_turned_matrix_without_a_row_or_column_is_not_realized(transform, height, width, turn):
+    for escapement in (turn, 2700):
+        assert not ink(turned_text(transform, height, width, escapement, turn, underline=1))
+
+
+def test_the_realized_matrix_needs_entries_of_two_16_16_units():
+    """The matrix GDI asks for keeps an axis on one unit; the one the driver realizes needs two."""
+    # 1.4 units across, then 14: upright, the matrix asked for is the one realized.
+    upright = (0.01, 0, 0, 1, 0, 0)
+    assert not ink(turned_text(upright, 12, 1, 0, 0))
+    assert ink(turned_text(upright, 12, 10, 0, 0)) == BOX
+    # Asked for with 1.4 units across, but turned to 2.6 units across and drawn.
+    assert ink(turned_text(NARROW, 40, 10, 900, 900)) == BOX
+
+
+@pytest.mark.parametrize("width", [10, 20, 400])
+def test_an_em_under_a_sixteenth_of_a_pixel_tall_is_not_realized(width):
+    """Not even where the orientation turns its height across the device, 40 pixels long."""
+    assert not ink(turned_text(FLAT, 40, width, 900, 900))
+    assert not ink(turned_text(FLAT, 40, width, 2700, 900))
+
+
+def test_a_turned_entry_past_16_16_is_not_realized():
+    """A default em through a vanishing y scale, which the orientation turns across the device."""
+    assert not ink(turned_text((1, 0, 0, 2e-7, 0, 0), 0, 100, 450, 450))
+    assert ink(turned_text((1, 0, 0, 1e-6, 0, 0), 0, 100, 450, 450)) == BOX
+    # As #306's fuzz found it, which overflowed float32.
+    found = (-1.65, -10000, -1e-38, 1e-20, 3.8, 8.4)
+    dc = advanced(*found, size=16, fonts=FontCollection([FontFace.from_path(LAYOUT)]))
+    dc.select_object(dc.create_font(FontRequest(0, 1, 0, 100, 400, quality=3, face_name=FACE)))
+    dc.ext_text_out(0, 0, UnicodeText("A B"))
+    assert not ink(dc)
+
+
 def test_sheared_points_convert_y_first_and_overflowing_sums_convert_nothing():
     def mapped(world, points):
         mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
