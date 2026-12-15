@@ -11,9 +11,8 @@ which has no device metrics, on a page that reflects y.
 ``ink`` sheets draw the glyphs over nothing from their cells' tops; ``cells``
 sheets draw opaque text in the colour of its background on the baseline,
 which shows the cell's ascent and descent without any glyph, and
-``cleartype-cells`` do so in ClearType quality. ClearType cells leave out
-the upright page, where Windows' cell covers ClearType ink that ours does
-not. Each is drawn by PlayEnhMetaFile and by GDI+ after GetDC.
+``cleartype-cells`` do so in ClearType quality. Each is drawn by
+PlayEnhMetaFile and by GDI+ after GetDC.
 """
 
 import struct
@@ -60,8 +59,6 @@ def sheet(kind):
     else:
         records += [fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(TA_BASELINE)]
     for column, (face, reflected, advances) in enumerate(COLUMNS):
-        if kind == "cleartype-cells" and not reflected:
-            continue
         records += font(column + 1, face, quality)
         for row, viewport in enumerate(VIEWPORTS):
             page = viewport / WINDOW
