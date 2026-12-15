@@ -31,11 +31,11 @@ SIMPLE = re.compile(
     "\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd]*"
 )
 # Letters, digits and signs that are read from right to left.
-_HEBREW = "\u05be\u05c0\u05c3\u05c5-\u05c7\u05d0-\u05ea\u05ef-\u05f4\ufb1d\ufb1f-\ufb28\ufb2a-\ufb4f"
-_ARABIC = "\u0606-\u060b\u060e\u060f\u0616-\u064a\u0659-\u0669\u066b-\u066f\u0671-\u06d5\u06e5\u06e6\u06ee-\u06ff"
+_HEBREW = "\u05be\u05c0\u05c3\u05c5-\u05ff\ufb1d\ufb1f-\ufb28\ufb2a-\ufb4f"
+_ARABIC = "\u0600-\u060b\u060e\u060f\u0616-\u064a\u0659-\u0669\u066b-\u066f\u0671-\u06d5\u06dd\u06e5\u06e6\u06ee-\u06ff"
 # These are Latin to GDI+, which only draws them.
-_ARABIC_FORMS = "\ufb50-\ufbc1\ufbd3-\ufd3d\ufd50-\ufdcf\ufdf0-\ufdff\ufe70-\ufefc"
-_SYRIAC = "\u0700-\u070e\u0710\u0712-\u072f\u074d-\u074f"
+_ARABIC_FORMS = "\ufb50-\ufd3d\ufd40-\ufdcf\ufdf0-\ufdff\ufe70-\ufefe"
+_SYRIAC = "\u0700-\u070e\u0710\u0712-\u072f\u074b-\u074f"
 # GDI+ has no script of its own for N'Ko, whose letters are Latin to it and go from left to right.
 _NKO = "\u07c0-\u07fa"
 # Thaana's letters, and its vowel signs.
@@ -43,9 +43,9 @@ _THAANA, _THAANA_MARKS = "\u0780-\u07a5\u07b1", "\u07a6-\u07b0"
 # GDI+ looks for the directions of text only with these, or from the right. It does not with Thaana.
 RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}{_SYRIAC}]")
 # Letters, digits and signs of Thai and Lao, and their vowels and tone marks above and below.
-_THAI, _THAI_MARKS = "\u0e01-\u0e30\u0e32\u0e33\u0e3f-\u0e46\u0e4f-\u0e5b", "\u0e31\u0e34-\u0e3a\u0e47-\u0e4e"
-_LAO = "\u0e81\u0e82\u0e84\u0e86-\u0e8a\u0e8c-\u0ea3\u0ea5\u0ea7-\u0eb0\u0eb2\u0eb3\u0ebd\u0ec0-\u0ec4\u0ec6\u0ed0-\u0ed9\u0edc-\u0edf"
-_LAO_MARKS = "\u0eb1\u0eb4-\u0ebc\u0ec8-\u0ece"
+_THAI, _THAI_MARKS = "\u0e00-\u0e30\u0e32\u0e33\u0e3f-\u0e46\u0e4f-\u0e7f", "\u0e31\u0e34-\u0e3e\u0e47-\u0e4e"
+_LAO = "\u0e80-\u0eb0\u0eb2\u0eb3\u0ebd-\u0ec7\u0ed0-\u0eff"
+_LAO_MARKS = "\u0eb1\u0eb4-\u0ebc\u0ec8-\u0ecf"
 # Letters and signs of Devanagari, Bengali, Tamil and Malayalam, and their vowel signs, virama and other marks.
 _DEVANAGARI = (
     "\u0904-\u0939\u093d\u0950\u0958-\u0961\u0964-\u097f\u0980\u0984-\u09bb\u09bd\u09ce-\u09d0\u09d8-\u09e1"
@@ -74,15 +74,15 @@ _MORE_INDIC_MARKS = (
     "\u0a70\u0a71"
 )
 # Marks of any script, and those that begin a run where the text before is of another one than theirs.
-_MARKS = "\u0300-\u034e\u0350-\u0362\u20d0-\u20ff\ufe20-\ufe2f"
+_MARKS = "\u0300-\u0362\u20d0-\u20ff\ufe20-\ufe2f"
 _OWN_MARKS = (
-    "\u0483-\u0489\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\ufb1e"
-    "\u0610-\u0615\u064b-\u0658\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0711\u0730-\u074a"
+    "\u0483-\u0489\u0590-\u05bd\u05bf\u05c1\u05c2\u05c4\ufb1e"
+    "\u0610-\u0615\u064b-\u0658\u0670\u06d6-\u06dc\u06de-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0711\u0730-\u074a"
     f"{_THAI_MARKS}{_LAO_MARKS}"
     f"{_DEVANAGARI_MARKS}{_MORE_INDIC_MARKS}{_THAANA_MARKS}"
 )
 # Formatting characters with a run of their own, and those that join the one before them.
-_FORMATTING, _JOINERS = "\u200e\u200f\u202a-\u202e", "\u200b-\u200d\ufeff"
+_FORMATTING, _JOINERS = "\u200e\u200f\u202a-\u202e\u206a-\u206f", "\u200b-\u200d\ufeff"
 # Sinhala, Tibetan, Mongolian, Khmer and Myanmar, whose engines shape clusters, and their marks and signs.
 _UNIVERSAL = "\u0d80-\u0dff\u0f00-\u0fff\u1000-\u109f\u1780-\u17ff\u1800-\u18af"
 _UNIVERSAL_MARKS = "\u102c-\u103f\u1056-\u1059\u17b4-\u17d3\u0dca\u0dcf-\u0ddf\u0df2\u0df3\u0f0c\u0f18\u0f19\u0f35\u0f37\u0f39\u0f3e\u0f3f\u0f71-\u0fbd\u0fc0-\u0fc3\u0fc6\u18a9"
@@ -98,7 +98,7 @@ SUPPORTED = re.compile(
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
     f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}{_THAI}{_LAO}{_DEVANAGARI}{_MORE_INDIC}\u1200-\u137f\u13a0-\u13ff\u1400-\u167f{_THAANA}{_THAANA_MARKS}"
-    f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff]*"
+    f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff\ufff9-\ufffb\ufdd0-\ufdef\ufffe\u02e5-\u02e9\u24ea]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
 DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u2009\u3000"
@@ -126,7 +126,7 @@ SCRIPTS = {
         4: "\u0400\u0402-\u040f\u0450\u0452-\u052f",
         5: "\u0530-\u0588\u058a-\u058f\ufb13-\ufb1c",
         HEBREW: "\u0590-\u05f4\u20aa\ufb1d-\ufb4f",
-        ARABIC: "\u0600-\u06ff\u0750-\u077f\ufd3e\ufd3f",
+        ARABIC: "\u0600-\u06ff\u0750-\u077f\ufd3e\ufd3f\u24ea",
         SYRIAC: "\u0700-\u074f",
         THAI: "\u0e01-\u0e7f",
         LAO: "\u0e80-\u0eff",
@@ -153,7 +153,7 @@ SCRIPTS = {
         30: "\u1780-\u17da\u17dc-\u17ff",
         22: "\u0f00-\u0f39\u0f3e-\u0fff",
         31: "\u1810-\u18af",
-        CONTROL: "\t\u000b\r\n\u001c-\u001f\u0085\u180b-\u180f\u200b-\u200f\u2029-\u202e\ufeff\uffff",
+        CONTROL: "\t\u000b\r\n\u001c-\u001f\u0085\u180b-\u180f\u200b-\u200f\u2029-\u202e\u206a-\u206f\ufeff\uffff",
         **east_asia.SCRIPTS,
     }.items()
 }

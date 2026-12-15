@@ -278,7 +278,7 @@ def test_fonts_without_opentype_layout_draw_letters_as_they_are():
 @pytest.mark.parametrize(
     ("text", "format", "reason"),
     [
-        ("\ufff9", {}, "these characters are not yet supported in several lines of text"),
+        ("\u07b2", {}, "these characters are not yet supported in several lines of text"),
         (
             "\u4e00",
             {

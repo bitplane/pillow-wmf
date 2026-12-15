@@ -109,9 +109,7 @@ These are omissions, each with its reason:
 
 A string is left out as a whole if it has any of these:
 
-- characters beyond U+FFFF, and the special and unassigned characters that
-  `line_breaking.SUPPORTED` leaves out, such as Arabic's number signs and the
-  interlinear annotations;
+- characters beyond U+FFFF, U+0000, and the unassigned characters of Thaana;
 - Syriac letters in fonts without OpenType features for them, and the scripts of
   India in fonts without their newer layouts (`dev2`, `bng2`, `gur2`, `gjr2`, `ory2`,
   `tml2`, `tel2`, `knd2`, `mlm2`);
@@ -1620,6 +1618,23 @@ characters from U+0001 to U+0008, U+000E to U+001F and U+007F to U+009F are
 ordinary for breaking lines, and form feeds, U+2028, U+2029 and soft hyphens are like
 hyphens: a line can end after them. A soft hyphen (U+00AD) has no width and no ink,
 unless a line ends after it. There it is placed by itself, with its glyph and width.
+
+GDI+ has classes and scripts of its own for some characters, which `line_breaking`
+gives them:
+
+- A code point that no character has yet, in the blocks of Hebrew, Syriac, Thai, Lao,
+  Hangul and the Arabic presentation forms, is a letter of its block, or a mark where
+  the block's marks are: U+0590, U+0E3B to U+0E3E and U+0ECF. It is drawn by the
+  engine of its script with the font's glyph, if the font has one.
+- The Arabic signs that span digits, U+0600 to U+0605 and U+06DD, are Arabic
+  characters that do not join, and U+06DE is an Arabic mark. The circled digit zero
+  (U+24EA) is a digit of the Arabic script, though it goes from left to right.
+- The deprecated formatting characters U+206A to U+206F are control characters with
+  a run of their own, drawn with their glyphs as U+202A to U+202E are.
+- The combining grapheme joiner (U+034F) is a mark without a width or ink.
+- The interlinear annotations (U+FFF9 to U+FFFB), the noncharacters U+FDD0 to U+FDEF
+  and U+FFFE, and the tone letters (U+02E5 to U+02E9) are ordinary characters, drawn
+  with their glyphs.
 
 Text with Hebrew, Arabic or Syriac letters, or with `DIRECTION_RIGHT_TO_LEFT`, is always a
 block. GDI+ has a bidirectional analysis of its own, that of Unicode before version
