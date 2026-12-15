@@ -8,10 +8,13 @@ of text need, are measured one by one.
 
 import struct
 from io import BytesIO
+from itertools import pairwise
 from threading import Lock
 
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont, TTLibError
+
+from .components import Composites
 
 # What fontTools raises for damaged or unsupported files.
 FONT_ERRORS = (OSError, TTLibError, KeyError, ValueError, IndexError, AssertionError, struct.error)
@@ -203,6 +206,13 @@ class TrueTypeBoxes(_Boxes):
                 if count > contours or last >= points:
                     found.add(index)
         return frozenset(found)
+
+    def composites(self):
+        """The font's composite glyphs and their components; None for a font without any."""
+        count = len(self._starts) - 1
+        if not any(self._data[start] & 0x80 for start, end in pairwise(self._starts) if end - start >= 10):
+            return None
+        return Composites(self._glyph, count)
 
 
 class OutlineBoxes(_Boxes):

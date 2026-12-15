@@ -130,6 +130,24 @@ def test_committed_reach_shapes_font_is_reproducible(load_script):
             assert (font["glyf"][name].xMax > pen.bounds[2]) == (shape == "bulge")
 
 
+def test_committed_composite_font_is_reproducible(load_script):
+    factory = load_script("composite_font.py")
+    data = factory["font_bytes"]()
+    assert data == factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
+    with TTFont(BytesIO(data)) as font:
+        assert font["name"].getDebugName(1) == factory["FAMILY"]
+        glyf, cmap = font["glyf"], font.getBestCmap()
+        # A places the comb 10 pixels right at 20 to the em, J 10.9 and 0.9 up; a and j the same without rounding.
+        for letter, flags in (("A", factory["ROUND"]), ("a", 0)):
+            for index in range(10):
+                (component,) = glyf[cmap[ord(letter) + index]].components
+                assert (component.glyphName, component.x, component.y) == ("comb", 500 + 5 * index, 5 * index)
+                assert component.flags & 0x1E04 == flags
+        # Every letter's left bearing is its ink's start, so that no phantom point moves it.
+        for name in factory["LETTERS"]:
+            assert font["hmtx"][name][1] == glyf[name].xMin
+
+
 def test_committed_curve_font_is_reproducible(load_script):
     factory = load_script("curve_font.py")
     data = factory["font_bytes"]()

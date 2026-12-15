@@ -15,6 +15,7 @@ import freetype as ft
 from PIL import Image
 
 from ..binary import ResourceLimitError
+from ..components import shift_outline, sized_offsets
 from ..font import FontFace, Glyph, GlyphCache, UnrealizedFont, _unpack_bitmap, load_glyph
 from ..font_scaler import OBLIQUE as SHEAR
 from ..font_scaler import _fix_div, _fix_mul, em_scaler, fix, hypotenuse
@@ -149,6 +150,7 @@ class GlyphSource(TransformedFont):
             pixels=pixels,
             hinted=options.pop("hinted", face.hinted),
             whole=face.scaled_widths.whole_pixels,
+            composites=face.composites,
             **options,
         )
 
@@ -164,6 +166,9 @@ class GlyphSource(TransformedFont):
 
     def _smeared(self) -> bool:
         return self.embolden and 0 < self.pixels <= 50
+
+    def _rounds_across(self) -> bool:
+        return self.smoothing is not Smoothing.CLEAR_TYPE
 
     def _strength(self) -> int:
         if self._smeared():
@@ -256,6 +261,12 @@ class GlyphSource(TransformedFont):
                 width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
             face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
             load_glyph(face, index, self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
+            if self.composites is not None:
+                size = face.size
+                offsets = sized_offsets(size.x_scale, size.y_scale, hinted=True, across=self._rounds_across())
+                shifts = self.composites.contour_shifts(index, offsets)
+                if shifts is not None:
+                    shift_outline(face.glyph.outline, shifts)
             xx, xy, yx, yy = scale.turn
         else:
             face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
@@ -264,6 +275,8 @@ class GlyphSource(TransformedFont):
                 b, d = b + float(OBLIQUE) * a, d + float(OBLIQUE) * c
             xx, xy, yx, yy = (floor(value * 64 * 65536 + 0.5) for value in (a, -c, b, -d))
         ft.FT_Outline_Transform(byref(face.glyph.outline._FT_Outline), byref(ft.Matrix(xx, yx, xy, yy)))
+        if not instructed:
+            self._place_components(index, face.glyph.outline)
         return face.glyph
 
     def _render_outline(self, index: int, across: int, down: int, max_pixels: int) -> Glyph:

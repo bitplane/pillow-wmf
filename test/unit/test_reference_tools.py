@@ -141,6 +141,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "astral.ttf",
             "bidi.ttf",
             "charsets.ttf",
+            "composite.ttf",
             "controls.ttf",
             "courier.ttf",
             "cp932.ttf",
