@@ -1395,22 +1395,26 @@ def corpus_state(writer, attributes):
     writer.define(attributes, ImageAttributes(WrapMode.TILE_FLIP_XY))
 
 
-def printed(wmf_file, size, *, preamble):
-    """A file for a printer of 600 dots per inch that draws a WMF ``size`` pixels large, as large in x as in y,
-    from its top left corner."""
-    writer = Writer(dpi=(600, 600), display=False)
+def printed(wmf_file, size, *, preamble=False, drawn=None, dpi=600, display=False):
+    """A file for a device of ``dpi`` dots per inch, a printer unless ``display``, that draws a WMF ``size``
+    pixels large from its top left corner, or ``drawn`` pixels large if that is given."""
+    drawn = drawn or size
+    writer = Writer(dpi=(dpi, dpi), display=display)
     if preamble:
         corpus_state(writer, 1)
     else:
         writer.add(state.SetPageTransform(unit=UnitType.PIXEL, scale=1.0))
     writer.define(0, embedded(wmf_file))
     source = (0.0, 0.0, *map(float, size))
-    corners = Points.floats(((0.0, 0.0), (float(size[0]), 0.0), (0.0, float(size[1]))))
+    corners = Points.floats(((0.0, 0.0), (float(drawn[0]), 0.0), (0.0, float(drawn[1]))))
     writer.add(DrawImagePoints(1 if preamble else NO_OBJECT, UnitType.PIXEL, source, corners, image=0))
     # The frame reaches beyond the drawing, so that the cell takes the drawing alone.
-    box = (0, 0, size[0] + 9, size[1] + 9)
-    frame = tuple(round(edge * 2540 / 600) for edge in box)
-    return writer.metafile(bounds=box, frame=frame, device=PRINTER)
+    box = (0, 0, drawn[0] + 9, drawn[1] + 9)
+    if dpi == 600:
+        frame, device = tuple(round(edge * 2540 / 600) for edge in box), PRINTER
+    else:
+        frame, device = tuple(edge * FRAME_UNITS_PER_PIXEL for edge in box), DEVICE
+    return writer.metafile(bounds=box, frame=frame, device=device)
 
 
 # What ``wmf_pens_in_state`` changes for each pair of cells: the WMF's own mapping and units per inch, the state
@@ -1455,6 +1459,47 @@ def wmf_pens_in_state():
     return picture(writer)
 
 
+# Cells of ``wmf_pens_in_files``: a cell of ``PEN_CELLS``, the resolution of the file that draws it and whether
+# that is a printer's, and whether the file draws the WMF as large in x as in y, so that the cell stretches it.
+FILE_CELLS = (
+    (0, 96, True, True),
+    (0, 96, False, True),
+    (0, 600, True, True),
+    (0, 600, False, False),
+    (1, 600, False, True),
+    (1, 96, False, True),
+    (2, 96, False, True),
+    (2, 600, True, True),
+    (4, 600, False, True),
+    (5, 600, False, True),
+    (7, 600, False, True),
+    (8, 600, False, True),
+    (9, 600, False, True),
+    (10, 600, False, True),
+    (6, 600, False, True),
+    (13, 600, False, True),
+)
+
+
+def wmf_pens_in_files():
+    """Cells of ``wmf_pens``, each drawn by a file of its own: for a display or a printer, at 96 or 600 dots per
+    inch, and stretched by the cell or drawn by the file at the cell's scale. Each cell is one row of
+    ``FILE_CELLS``, from the left and then down."""
+    writer = Writer()
+    writer.add(FillRects(0xFFFFFFFF, ((0.0, 0.0, 128.0, 128.0),), color_brush=True))
+    for index, (cell, dpi, display, stretched) in enumerate(FILE_CELLS):
+        style, width, scale_x, scale_y = PEN_CELLS[cell]
+        size = round(30 / scale_x), round(30 / scale_y)
+        drawn = size if stretched else (30, 30)
+        inner = printed(pen_wmf(style, width, scale_x, scale_y), size, drawn=drawn, dpi=dpi, display=display)
+        writer.define(index, embedded(inner))
+        x, y = index % 4 * 32 + 1.0, index // 4 * 32 + 1.0
+        corners = Points.floats(((x, y), (x + 30, y), (x, y + 30)))
+        source = (0.0, 0.0, *map(float, drawn))
+        writer.add(DrawImagePoints(NO_OBJECT, UnitType.PIXEL, source, corners, image=index))
+    return picture(writer)
+
+
 def cases():
     yield "emfplus-images-formats", formats()
     yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
@@ -1478,3 +1523,4 @@ def cases():
     yield "emfplus-images-wmf-pens", wmf_pens()
     yield "emfplus-images-wmf-pens-in-world", wmf_pens_in_world()
     yield "emfplus-images-wmf-pens-in-state", wmf_pens_in_state()
+    yield "emfplus-images-wmf-pens-in-files", wmf_pens_in_files()
