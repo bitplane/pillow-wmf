@@ -781,6 +781,45 @@ def upright_slants(sheet):
         sheet.string(text, rect, size, family=UPRIGHT, style=style, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
 
 
+def upright_cff(sheet):
+    """Upright text in the font with PostScript outlines: across the top in italic fitted to the grid at four sizes,
+    unfitted at two, and the same in the TrueType font; across the bottom in bold and in bold italic, fitted and not,
+    the font unstyled, ``DrawDriverString`` in italic, and Latin letters turned sideways in bold last.
+    """
+    text = "\u4e00\u3042\u30fc\uac00"
+    flags = VERTICAL | Flag.NO_FONT_FALLBACK
+    top = (
+        (UPRIGHT_CFF, ITALIC, FITTED, 7.6, 12),
+        (UPRIGHT_CFF, ITALIC, FITTED, 9.6, 14),
+        (UPRIGHT_CFF, ITALIC, FITTED, 12.4, 16),
+        (UPRIGHT_CFF, ITALIC, FITTED, 14.6, 19),
+        (UPRIGHT_CFF, ITALIC, UNFITTED, 9.6, 14),
+        (UPRIGHT_CFF, ITALIC, UNFITTED, 12.4, 16),
+        (UPRIGHT, ITALIC, FITTED, 12.4, 16),
+    )
+    bottom = (
+        (UPRIGHT_CFF, BOLD, FITTED, 9.6, 14),
+        (UPRIGHT_CFF, BOLD | ITALIC, FITTED, 9.6, 14),
+        (UPRIGHT_CFF, BOLD | ITALIC, UNFITTED, 9.6, 14),
+        (UPRIGHT_CFF, 0, FITTED, 12.4, 16),
+        (UPRIGHT_CFF, BOLD, FITTED, 12.4, 16),
+        (UPRIGHT_CFF, BOLD | ITALIC, FITTED, 12.4, 16),
+    )
+    for y, cells in ((2, top), (66, bottom)):
+        x = 2
+        for family, style, hint, size, width in cells:
+            sheet.hint(hint)
+            string = text[:3] if size > 14 else text
+            sheet.string(string, (x, y, width - 2, 60), size, family=family, style=style, flags=flags)
+            x += width + 1
+    sheet.hint(FITTED)
+    glyphs = CHARACTERS | DriverStringOption.VERTICAL | ADVANCE
+    sheet.text("\u4e00\u3042\u30fc", (100, 70), 9.6, options=glyphs, family=UPRIGHT_CFF, style=ITALIC)
+    for x, hint in ((110, FITTED), (120, UNFITTED)):
+        sheet.hint(hint)
+        sheet.string("A A", (x, 66, 6, 40), 9.6, family=UPRIGHT_CFF, style=BOLD, flags=flags, corners=False)
+
+
 def upright_vert_marks(sheet):
     """Dakuten without an anchor after the long vowel mark, whose forms show whether it stands upright or is turned and
     whether ``vert`` replaced it: after it alone, between kana, and the same without the dakuten. The first three
@@ -1901,6 +1940,7 @@ SHEETS = {
     "upright-joins": upright_joins,
     "upright-bold-italic": upright_bold_italic,
     "upright-slants": upright_slants,
+    "upright-cff": upright_cff,
     "upright-marks": upright_marks,
     "upright-vert-marks": upright_vert_marks,
     "upright-vert-tables": upright_vert_tables,
