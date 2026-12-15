@@ -1,4 +1,4 @@
-"""The bitmap that GDI+ draws a metafile on, and the device context it lends to GDI."""
+"""What GDI+ draws a metafile on, a bitmap or a window, and the device context it lends to GDI."""
 
 from collections.abc import Iterable
 from functools import partial
@@ -15,7 +15,7 @@ from .aliased import Drawn
 from .antialias import WHOLE_PIXELS, Grid
 from .areas import Box
 from .blending import SAMPLES, blend_run, covered, mixed_channel, paint, paint_channels, premultiplied
-from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing, divide_255
+from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing, divide_255, over, unpremultiplied
 from .driver_strings import ClearTypeRun, Layer, TextEngine
 from .inks import Ink
 from .inks import paint as paint_ink
@@ -96,11 +96,16 @@ class Graphics:
         return RasterContext(
             *(size or self.image.size),
             background=UNTOUCHED,
+            surface=self._lent() if size is None else None,
             fonts=self.fonts,
             trace_calls=False,
             geometry=self._gdi_geometry,
             **self._options,
         )
+
+    def _lent(self) -> Surface | None:
+        """What GDI draws on, if that is the picture itself."""
+        return None
 
     def _charge_whole(self, work: int, size: tuple[int, int]) -> None:
         self.charge(work + size[0] * size[1] // WHOLE_PIXELS_PER_UNIT)
@@ -194,7 +199,7 @@ class Graphics:
                     # Whatever is under it makes no difference.
                     charge_painting(end - start)
                     charge_bitmap_work(FILL_WORK)
-                    self._fill((start, y, end, y + 1), compositing.combined(pixel, pixel))
+                    self._fill((start, y, end, y + 1), pixel)
                 else:
                     self.blend(start, y, pixel * (end - start), compositing)
 
@@ -211,7 +216,8 @@ class Graphics:
             )
 
     def _fill(self, box: tuple[int, int, int, int], pixel: bytes) -> None:
-        blue, green, red, alpha = pixel
+        """Replace what is in a box by a premultiplied BGRA pixel."""
+        blue, green, red, alpha = unpremultiplied(pixel)
         self.image.paste((red, green, blue), box)
         if self.alpha is None and alpha != OPAQUE:
             self.alpha = Image.new("L", self.image.size, OPAQUE)
@@ -326,3 +332,47 @@ class Graphics:
             self.image.paste(Image.composite(self.image.crop(box), black, self.alpha.crop(box)), box)
             self.alpha.paste(OPAQUE, box)
         paint_channels(self.image, runs, color, contrast)
+
+
+class WindowGraphics(Graphics):
+    """A picture in a window, or of any other device context with 32 bits to a pixel.
+
+    GDI+ lends GDI the device context itself, so GDI draws on the picture and
+    sees what is there. The picture has no opacity: where GDI+ copies a
+    translucent colour, what it stores is that colour over black.
+    """
+
+    def _lent(self) -> Surface:
+        return self.surface
+
+    def composite(self, context: RasterContext) -> None:
+        """What GDI has drawn is in the picture already."""
+
+    def release(self, context: RasterContext) -> None:
+        """Free the bitmap of a ``gdi_context``, unless it is the picture."""
+        if context.surface is not self.surface:
+            super().release(context)
+
+    def _fill(self, box: tuple[int, int, int, int], pixel: bytes) -> None:
+        blue, green, red, _ = pixel
+        self.image.paste((red, green, blue), box)
+
+    def blend(self, x: int, y: int, pixels: bytes, compositing: Compositing = SOURCE_OVER) -> None:
+        if compositing.gamma and not compositing.copy:
+            super().blend(x, y, pixels, compositing)
+            return
+        count = len(pixels) // 4
+        with self.geometry.activate():
+            charge_painting(count)
+            charge_bitmap_work(RUN_WORK)
+        box = x, y, x + count, y + 1
+        if not compositing.copy:
+            if blend_run(self.image, x, y, pixels, compositing):
+                return
+            with self.geometry.activate():
+                charge_bitmap_work(count * MIXED_PIXEL_WORK)
+            under = self.image.crop(box).convert("RGBA").tobytes("raw", "BGRA")
+            pixels = b"".join(
+                over(pixels[index : index + 4], under[index : index + 4]) for index in range(0, len(pixels), 4)
+            )
+        self.image.paste(Image.frombytes("RGB", (count, 1), pixels, "raw", "BGRX"), box)

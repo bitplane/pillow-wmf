@@ -24,12 +24,25 @@ shows it.
 
 ## Playback
 
-Windows has two ways to draw a metafile, with different results. For an EMF:
+Windows has several ways to draw a metafile, with different results. Choose the
+mode by the program whose picture you want:
 
-| `playback` | Windows API | EMF+ records | GDI records |
+| Mode | The picture of a program that |
+| --- | --- |
+| `"gdi"`, the default | Uses GDI alone, and so `PlayEnhMetaFile` or `PlayMetaFile` |
+| `"gdi+window"` | Draws the file in a window with GDI+, as .NET's `Graphics.DrawImage` in a `Paint` event |
+| `"gdi+"` | Draws the file on a bitmap with GDI+, as .NET's `Graphics.FromImage(bitmap)` to convert it |
+
+For an EMF they differ in the records that play, and in what GDI's find:
+
+| Mode | EMF+ records | GDI records | GDI draws on |
 | --- | --- | --- | --- |
-| `"gdi"`, the default | `PlayEnhMetaFile` | Ignored | All |
-| `"gdi+"` | GDI+'s `Graphics::DrawImage`, on a bitmap | All | After `GetDC`; all in a file without EMF+ |
+| `"gdi"` | Ignored | All | The picture |
+| `"gdi+window"` | All | After `GetDC`; all in a file without EMF+ | [The picture](#gdi-records-in-a-window) |
+| `"gdi+"` | All | The same | [A bitmap of its own](#gdi-records-on-a-bitmap) |
+
+The last two mostly differ where a file leaves smoothed text to GDI, which has dark
+edges with `"gdi+"`, and in raster operations.
 
 ```python
 from PIL import Image
@@ -38,20 +51,21 @@ from pillow_wmf import render
 picture = render(data, (640, 480), playback="gdi+")
 
 with Image.open("drawing.emf") as image:
-    image.load(playback="gdi+", size=(640, 480))
-    print(image.info["wmf_playback"])  # "gdi+"
+    image.load(playback="gdi+window", size=(640, 480))
+    print(image.info["wmf_playback"])  # "gdi+window"
 ```
 
-"gdi+" is what programs that draw metafiles with GDI+ show, such as those of
-.NET. It matters even for a file without EMF+, since GDI+ changes
+The GDI+ modes matter even for a file without EMF+, since GDI+ changes
 [GDI records](#changes-to-gdi-records) and places the picture
-[differently](#placement). [WMF files](#wmf-files) play in both modes too. If the drawing leaves the bitmap translucent,
-`info["wmf_alpha"]` holds its opacity; see [Compositing](#compositing).
+[differently](#placement). [WMF files](#wmf-files) play in every mode too. If the
+drawing leaves a bitmap translucent, `info["wmf_alpha"]` holds its opacity; see
+[Compositing](#compositing). A window has none.
 
 Both functions raise if anything cannot be drawn exactly: `render`
 `UnsupportedOperation`, and Pillow `OSError`. `emfplus.play` draws what it can and
 returns an `Omission` for the rest. That of an EMF+ record has the index of the
-comment that the record is in:
+comment that the record is in. It draws on a `Graphics` as on a bitmap, and on a
+`WindowGraphics` as in a window:
 
 ```python
 from pillow_wmf import SystemFontCollection, emf
@@ -164,6 +178,21 @@ GDI gets the destination less its last row and column to fit the frame to
 (see [Placement](#placement)), and the whole destination as its clip. A
 destination one pixel wide or high draws nothing.
 
+### GDI records in a window
+
+A window has a device context, and GDI+ lends that to GDI. Records therefore draw
+on the picture itself: raster operations, smoothed text and `AlphaBlend` combine with
+what is there, and no colour is lost. The destination, the clip, the changes to
+records and all EMF+ drawing are as on a bitmap. The same holds for any device
+context with 32 bits to a pixel, such as one in memory.
+
+Such a picture has no opacity. A translucent `Clear` or `SourceCopy` stores the
+colour with its opacity multiplied in, which is that colour over black; on a bitmap
+it makes the [bitmap translucent](#compositing).
+
+A metafile in an image record that GDI+ [plays on a bitmap](#metafiles), as it does
+with mirrored ones, has that bitmap here too.
+
 ### Changes to GDI records
 
 GDI+ passes most records on to GDI, which plays them as `PlayEnhMetaFile`
@@ -213,8 +242,7 @@ GDI+ draws a WMF in one of two ways, for which `emfplus.play_wmf` takes the
 bytes of the whole file.
 
 **With valid placeable bounds**, the bounds fill the destination, all of it,
-and the records play one by one into the second bitmap described above. Valid
-means a correct checksum, and neither width nor height zero; reversed bounds
+and the records play one by one on what GDI draws on in the mode. Valid means a correct checksum, and neither width nor height zero; reversed bounds
 are put in order. An embedded EMF is ignored. The records reach GDI with other
 changes than those of an EMF:
 
@@ -830,7 +858,7 @@ first. A translucent `Clear` or copy makes it translucent, as do the edges of
 anti-aliased shapes in `SourceCopy`, which store colours with the opacity that
 their coverage leaves. `Graphics.alpha` then holds the opacity of every pixel.
 `render` still returns RGB, and has the opacity in `info["wmf_alpha"]`. What GDI
-draws is opaque.
+draws is opaque. A picture [in a window](#gdi-records-in-a-window) is always opaque.
 
 GDI+ computes in these steps, each of which rounds:
 
@@ -1499,7 +1527,7 @@ Playback:
 | Module | Holds |
 | --- | --- |
 | `player` | `play`, which records play, the EMF+ state and the EMF+ records |
-| `graphics` | `Graphics`, the target bitmap, and the bitmap for GDI |
+| `graphics` | `Graphics`, the target bitmap, and the bitmap for GDI; `WindowGraphics`, where that is the target |
 | `table`, `saves` | `ObjectTable`, the objects that records name; `SavedStates`, the states that they save and restore |
 | `gdi_records`, `dib_scaling` | `GdiRecords`, the `emf.player.Playback` with GDI+'s changes, and the bitmaps that GDI+ scales |
 | `wmf_picture`, `wmf_records`, `display_recorder` | `play_wmf` and the conversion of a WMF, `WmfRecords`, and the recording DC for the conversion |

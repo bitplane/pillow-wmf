@@ -11,7 +11,8 @@ class PlaybackMode(StrEnum):
     """Which Windows API a picture is drawn like; see docs/emfplus.md."""
 
     GDI = "gdi"  # PlayMetaFile and PlayEnhMetaFile, which ignore EMF+ records.
-    GDI_PLUS = "gdi+"  # GDI+'s Graphics::DrawImage, which plays them.
+    GDI_PLUS = "gdi+"  # GDI+'s Graphics::DrawImage on a bitmap, which plays them.
+    GDI_PLUS_WINDOW = "gdi+window"  # The same in a window, where GDI draws on the picture itself.
 
 
 class PlaybackError(ValueError):
