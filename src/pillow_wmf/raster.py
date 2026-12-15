@@ -2021,7 +2021,12 @@ class RasterContext(ExecutionContext[DrawingState]):
                 reversed_box = right < left
         left, right = sorted((left, right))
         top, bottom = sorted((top, bottom))
-        if self.mapping.graphics_mode == GM_ADVANCED:
+        # In GM_COMPATIBLE an ExtCreatePen pen draws the far edges of an ellipse's box, and a
+        # geometric one those of a rectangle's, which CreatePen pens and paths leave out.
+        far = self._state.pen.geometric or (name == "ellipse" and self._state.pen.cosmetic)
+        if self.mapping.graphics_mode == GM_ADVANCED or (
+            far and name in ("rectangle", "ellipse") and not self._state.recording_path
+        ):
             right, bottom = right + 1, bottom + 1
         if right > left and bottom > top:
             drawing_bounds = advanced_bounds

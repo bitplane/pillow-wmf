@@ -11,7 +11,7 @@ play in one of three ways:
   destination is mirrored, and for a WMF that is not upright.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from ..binary import Limits, ResourceLimitError
@@ -33,7 +33,7 @@ from .image_records import destination
 from .images import MetafileImage
 from .metafile_bitmap import MetafileBitmap, with_margin
 from .placement import Rect, source_axis
-from .single import Matrix, add, divide, f32, root, sub
+from .single import SCALES, Matrix, add, divide, f32, root, sub
 from .validation import placeable_bounds
 
 if TYPE_CHECKING:
@@ -52,7 +52,8 @@ class Placement:
 
     The destination is in pixels of the target. It is in units of ``world``
     if the device context has that transform, and in pixels of ``bitmap`` if
-    the records play on one.
+    the records play on one. ``extended`` is whether a WMF's pens become
+    ExtCreatePen pens (see ``wmf_records``).
     """
 
     rect: Rect
@@ -60,6 +61,7 @@ class Placement:
     coordinates: Coordinates = Coordinates()
     world: Matrix | None = None
     bitmap: MetafileBitmap | None = None
+    extended: bool = False
 
     @classmethod
     def whole(cls, graphics: Graphics, rect: Rect, coordinates: Coordinates | None = None) -> "Placement":
@@ -200,6 +202,15 @@ def place(
     return Placement(rect, clip, inner, world, bitmap)
 
 
+def extends_pens(state: "State", nesting: Nesting) -> bool:
+    """Whether GDI+ gives an upright WMF's pens to GDI as ExtCreatePen pens.
+
+    It does in a file whose frame it scales to the destination, and in any
+    file that is itself an image of another.
+    """
+    return bool(state.coordinates.container.kind & SCALES) or nesting.depth > 1
+
+
 def play_metafile_image(
     record: DrawImage | DrawImagePoints,
     image: MetafileImage,
@@ -233,6 +244,8 @@ def play_metafile_image(
         return ()
     if where.bitmap is not None:
         graphics.charge_bitmap(where.bitmap.size)
+    elif window is not None and where.world is None and extends_pens(state, nesting):
+        where = replace(where, extended=True)
     options = {"strict": False, "limits": limits, "placement": where, "outer": state}
     if window is not None:
         # The window is the source rectangle, whichever part of the file that is.

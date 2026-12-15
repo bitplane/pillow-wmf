@@ -121,6 +121,7 @@ def play_placeable(
         rect=placement.rect,
         bounds=bounds,
         interpolation=outer.interpolation,
+        extended=placement.extended,
     )
     player.begin()
     omissions = player.run()

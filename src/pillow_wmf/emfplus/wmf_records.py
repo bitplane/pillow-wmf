@@ -6,10 +6,11 @@ things about them. A WMF without placeable bounds becomes an EMF first; see
 ``wmf_picture``.
 """
 
+import heapq
 import struct
 from dataclasses import fields, replace
 
-from ..constants import BS_HATCHED, BS_NULL, BS_SOLID, MM_ANISOTROPIC, PS_INSIDEFRAME, PS_NULL
+from ..constants import BS_HATCHED, BS_NULL, BS_SOLID, MM_ANISOTROPIC, PS_DASHDOTDOT, PS_INSIDEFRAME, PS_NULL, PS_SOLID
 from ..gdi import Call, InvalidOperation, UnsupportedOperation
 from ..numeric import float32 as single
 from ..objects import FontRequest
@@ -19,6 +20,7 @@ from ..wmf import RecordType, UnknownRecord, bitmaps, fixed, variable
 from ..wmf.player import Playback
 from .constants import InterpolationMode
 from .gdi_records import (
+    PS_GEOMETRIC,
     SYSTEM_FONT,
     Dib,
     GdiRecords,
@@ -74,7 +76,10 @@ def _int16(value: int) -> int:
 
 
 class WmfRecords(Playback):
-    """Plays the records of a WMF whose ``bounds`` (left, top, width, height) fill ``rect``."""
+    """Plays the records of a WMF whose ``bounds`` (left, top, width, height) fill ``rect``.
+
+    ``extended`` is whether its pens become ExtCreatePen pens.
+    """
 
     def __init__(
         self,
@@ -82,10 +87,12 @@ class WmfRecords(Playback):
         rect: Rect,
         bounds: tuple[int, int, int, int],
         interpolation: int = InterpolationMode.BILINEAR,
+        extended: bool = False,
         **options,
     ):
         super().__init__(*args, **options)
         self.interpolation = interpolation
+        self.extended = extended
         self.bounds = bounds
         left, top, right, bottom = rect
         # The viewport that the file's own is mapped to, once it has set an
@@ -225,8 +232,37 @@ class WmfRecords(Playback):
         return record
 
     def create_pen(self, index, record):
-        """Pens of unknown styles keep their colour as it is."""
-        return record if record.style == PS_NULL or record.style > PS_INSIDEFRAME else self.recolored(index, record)
+        """Pens of unknown styles keep their colour as it is.
+
+        With ``extended``, a solid or dashed pen becomes an ExtCreatePen pen:
+        a cosmetic one of its style if it is under one and a half pixels wide
+        in x and in y, and otherwise a solid geometric one.
+        """
+        if record.style == PS_NULL or record.style > PS_INSIDEFRAME:
+            return record
+        record = self.recolored(index, record)
+        if not self.extended or record.style > PS_DASHDOTDOT:
+            return record
+        style, width = (record.style, 1) if self._thin(record.width) else (PS_GEOMETRIC | PS_SOLID, record.width)
+        arguments = {"style": style, "width": width, "color": record.color, "brush_style": BS_SOLID, "hatch": 0}
+        self._create(index, record.kind, "ext_create_pen", arguments | {"entries": (), "bitmap": None})
+        return None
+
+    def _thin(self, width: int) -> bool:
+        """Whether a pen is under one and a half pixels wide in x and in y, measured over 128 pixels."""
+        mapping = self.backend.mapping
+        near = mapping.device_logical_point(0, 0)
+        ends = mapping.device_logical_point(128, 0), mapping.device_logical_point(0, 128)
+        return all(2 * width * 128 < 3 * abs(end[axis] - near[axis]) for axis, end in enumerate(ends))
+
+    def _create(self, index, kind, name, arguments) -> None:
+        """Fill the next slot with an object that another call than the record's makes."""
+        if not self.free:
+            return
+        slot = heapq.heappop(self.free)
+        self.free_slots.remove(slot)
+        ok, handle = self.invoke(index, kind, name, arguments)
+        self.slots[slot] = handle if ok else self.UNAVAILABLE
 
     def create_brush(self, index, record):
         if record.style == BS_NULL:
