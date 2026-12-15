@@ -838,9 +838,14 @@ class RasterPainter:
         return [points for points, _ in widen(self.widen_shape, paths)]
 
     def _figure_pixels(self, segments, closed, *, miter=False):
-        if miter and self.state.mapping.rotated and not self.realized_pen.cosmetic:
-            # Mitred CreatePen frames under rotation place their bodies on the
-            # pen perpendicular, as geometric pens with non-round joins do.
+        # A wholly collapsed figure still has a pen footprint. There is
+        # no nonzero tangent with which to form a closed-path join.
+        collapsed = len(segments) == 1 and segments[0].start == segments[0].end
+        widened = self.state.mapping.rotated or self.realized_pen.expanded and not collapsed
+        if miter and widened and not self.realized_pen.cosmetic:
+            # Mitred CreatePen frames of an elliptical pen, or under rotation,
+            # place their bodies on the pen perpendicular, as geometric pens
+            # with non-round joins do.
             scale = tuple(float(value) for value in self.state.mapping.rotated_pen_scale(self.state.pen.width))
             width = self.state.pen.width
             shape = PenShape(
@@ -866,9 +871,6 @@ class RasterPainter:
             return set(self.contour_pixels(tuple(outline), fill_mode=WINDING))
         pen = self.realized_pen
         pixels: set[tuple[int, int]] = set()
-        # A wholly collapsed figure still has a pen footprint. There is
-        # no nonzero tangent with which to form a closed-path join.
-        collapsed = len(segments) == 1 and segments[0].start == segments[0].end
         for index, segment in enumerate(segments):
             start, end = segment.start, segment.end
             if pen.cosmetic:

@@ -39,16 +39,17 @@ ROUND = [
 SQUARE = [*["..###########"] * 3, *["..###.....###"] * 5, *["..###########"] * 3]
 
 
-def test_round_joined_geometric_pen_rounds_the_corners():
-    # GM_ADVANCED, as EMF playback: the box includes its far edges.
-    assert drawn(geometric(), mode=2) == ROUND
-    assert drawn(geometric(), mode=1, box=(3, 3, 12, 12)) == ROUND
+@pytest.mark.parametrize("mode", (1, 2))
+def test_round_joined_geometric_pen_rounds_the_corners(mode):
+    # The box includes its far edges in either mode, as the WMF pens that GDI+ makes
+    # geometric show (emfplus-images-wmf-pens-in-state).
+    assert drawn(geometric(), mode=mode) == ROUND
 
 
 @pytest.mark.parametrize("mode,box", [(1, (3, 3, 12, 12)), (2, (3, 3, 11, 11))])
 def test_create_pen_and_mitred_geometric_pens_keep_square_corners(mode, box):
     assert drawn(lambda context: context.create_pen(0, 3, 0x0000FF), mode=mode, box=box) == SQUARE
-    assert drawn(geometric(PS_JOIN_MITER), mode=mode, box=box) == SQUARE
+    assert drawn(geometric(PS_JOIN_MITER), mode=mode) == SQUARE
 
 
 def test_clockwise_rectangles_start_from_the_opposite_edge():
