@@ -278,7 +278,7 @@ def test_fonts_without_opentype_layout_draw_letters_as_they_are():
 @pytest.mark.parametrize(
     ("text", "format", "reason"),
     [
-        ("\u0c15", {}, "these characters are not yet supported in several lines of text"),
+        ("\u0780", {}, "these characters are not yet supported in several lines of text"),
         (
             "\u4e00",
             {
@@ -866,3 +866,17 @@ def test_bengali_tamil_and_malayalam():
     assert shaped("க்ஷெ", 15) == ["te", "tk_ssa"]
     assert shaped("ക്രെ", 18) == ["me", "mka", "mra", "mvirama"]
     assert shaped("ന്‍", 18)[0] == "mna.chillu"
+
+
+def test_gurmukhi_gujarati_oriya_telugu_and_kannada():
+    """A reph only where the font has one for ra and virama, and Kannada's forms below the base after the vowel
+    signs, before the reph."""
+    face = FontFace.from_path(FONTS / "indic-more.ttf")
+    with TTFont(FONTS / "indic-more.ttf") as font:
+        names = font.getGlyphOrder()
+    cmap = lambda text: [face.cmap.get(ord(character), 0) for character in text]  # noqa: E731
+    shaped = lambda text, script: [names[glyph] for glyph in Shaping().shape(face, text, script, cmap).glyphs]  # noqa: E731
+    assert shaped("ਕਿ", 12) == ["gi", "gka"]
+    assert shaped("କୌ", 14) == ["oe", "oka", "oau.length"]
+    assert shaped("ర్క", 16) == ["tra", "tka.below"]
+    assert shaped("ರ್ಕ್ಕೊ", 17) == ["nka", "ne", "nuu", "nka.below", "nreph"]

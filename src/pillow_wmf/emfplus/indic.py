@@ -36,6 +36,10 @@ class Script:
     pre_matras: str
     # Whether a virama before ra after the base goes after the ra.
     ra_after: bool = False
+    # Signs outside the places that Devanagari has them.
+    signs: str = ""
+    # Whether the forms below the base go after the vowel signs.
+    below_last: bool = False
 
     @property
     def ra(self) -> str:
@@ -48,6 +52,11 @@ SCRIPTS = {
     "bng2": Script("bng2", 0x980, "\u09bf\u09c7\u09c8"),
     "tml2": Script("tml2", 0xB80, "\u0bc6\u0bc7\u0bc8"),
     "mlm2": Script("mlm2", 0xD00, "\u0d46\u0d47\u0d48", ra_after=True),
+    "gur2": Script("gur2", 0xA00, "\u0a3f", signs="\u0a70\u0a71"),
+    "gjr2": Script("gjr2", 0xA80, "\u0abf"),
+    "ory2": Script("ory2", 0xB00, "\u0b47\u0b48\u0b4b\u0b4c"),
+    "tel2": Script("tel2", 0xC00, ""),
+    "knd2": Script("knd2", 0xC80, "", below_last=True),
 }
 
 
@@ -57,6 +66,8 @@ def category(character: str, script: Script = DEVANAGARI) -> int:
         return {"‍": JOINER, "‌": NON_JOINER}.get(character, OTHER)
     if character == script.ra:
         return RA
+    if character in script.signs:
+        return SIGN
     if 0x15 <= offset <= 0x39 or 0x58 <= offset <= 0x5F or 0x78 <= offset <= 0x7F:
         return CONSONANT
     if offset == 0x4D:
@@ -78,12 +89,17 @@ def split(text: str, script: Script) -> tuple[str, list[int]]:
     """The text with its vowel signs of two parts apart, and where each character came from."""
     result, sources = [], []
     for at, character in enumerate(text):
-        parts = character
-        if category(character, script) == MATRA and (decomposition := unicodedata.decomposition(character)):
-            parts = "".join(chr(int(code, 16)) for code in decomposition.split())
+        parts = _parts(character, script)
         result.append(parts)
         sources += [at] * len(parts)
     return "".join(result), sources
+
+
+def _parts(character: str, script: Script) -> str:
+    decomposition = unicodedata.decomposition(character)
+    if category(character, script) not in (MATRA, PRE_MATRA) or not decomposition:
+        return character
+    return "".join(_parts(chr(int(code, 16)), script) for code in decomposition.split())
 
 
 def syllables(text: str, script: Script = DEVANAGARI) -> list[tuple[int, int, str]]:
@@ -151,15 +167,24 @@ def _apply(layout, entries: list[Entry], stage: str) -> None:
             layout.apply(entries, index, frozenset((stage,)))
 
 
+def _substitutes(layout, cmap, kind, feature: str, characters: str) -> bool:
+    """Whether a feature of the font changes the glyphs of some characters."""
+    glyphs = cmap(characters)
+    entries = [Entry(glyph, 0, frozenset((feature,)), kind(glyph), ()) for glyph in glyphs]
+    _apply(layout, entries, feature)
+    return [entry.glyph for entry in entries] != glyphs
+
+
 def _form(layout, cmap, kind, virama: str, consonant: str) -> str | None:
     """The feature of the font that has a form below, after or before the base for a consonant after a virama."""
-    glyphs = cmap(virama + consonant)
-    for feature in ("blwf", "pstf", "pref"):
-        entries = [Entry(glyph, 0, frozenset((feature,)), kind(glyph), ()) for glyph in glyphs]
-        _apply(layout, entries, feature)
-        if [entry.glyph for entry in entries] != glyphs:
-            return feature
-    return None
+    return next(
+        (
+            feature
+            for feature in ("blwf", "pstf", "pref")
+            if _substitutes(layout, cmap, kind, feature, virama + consonant)
+        ),
+        None,
+    )
 
 
 def _syllable(text, start, end, name, cmap, kind, script, layout) -> tuple[list[Entry], dict[int, str]]:
@@ -177,6 +202,8 @@ def _syllable(text, start, end, name, cmap, kind, script, layout) -> tuple[list[
             and len(kinds) > 2
             and kinds[1] == VIRAMA
             and kinds[2] not in (JOINER, NON_JOINER)
+            # Only where the font has a reph for ra and virama.
+            and _substitutes(layout, cmap, kind, "rphf", characters[0] + characters[1])
         )
         candidates = consonants[1:] if reph else consonants
         # The base is the last consonant that has no form below, after or before it after a virama.
@@ -228,6 +255,8 @@ def _syllable(text, start, end, name, cmap, kind, script, layout) -> tuple[list[
     pre = [item for item in entries if item[0] == PRE_MATRA]
     rest = [item for item in entries if item[0] != PRE_MATRA]
     ordered = rest[:first] + pre + rest[first:]
+    if script.below_last:
+        ordered = [item for item in ordered if item[1] != "below"] + [item for item in ordered if item[1] == "below"]
     # Entries are the same objects until the features merge them, so they keep their roles.
     return [entry for _, _, entry in ordered], {id(entry): role for _, role, entry in ordered}
 
