@@ -24,11 +24,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, RasterContext, UnsupportedOperation, render
 from pillow_wmf.binary import FormatError
 from pillow_wmf.bitmap_font import BitmapFontFace, font_codepage
 from pillow_wmf.font import Glyph
+from pillow_wmf.text import default_face
 from pillow_wmf.text_encoding import UNMAPPED, glyph_code_character
 from pillow_wmf.winfnt import fon_resources
 from pillow_wmf.wmf.objects import Font
@@ -503,3 +505,76 @@ def test_stock_fonts_and_no_font_keep_their_device_size(load_script):
         image = render(script["metafile_cases"]()[name][1], (640, 240), fonts=fonts).convert("L")
         box = image.point(lambda value: 255 if value < 128 else 0).getbbox()
         assert box[3] - box[1] == upright[1][1]
+
+
+# The faces Windows realized for the controlled raster face, and for a vector
+# face, asked for in each charset it lacks: one for each hint of
+# CHARSET_HINTS. At every height, weight, quality and slant probed, with or
+# without the reference fonts loaded, each was the face a missing family
+# realizes. FF_SCRIPT and FF_DECORATIVE hints are left out: there Windows
+# weighs every installed face.
+CHARSET_HINTS = (0x00, 0x01, 0x02, 0x12, 0x22, 0x31, 0x32)
+WESTERN = ("Arial", "Courier New", "Arial", "Times New Roman", "Arial", "Courier New", "Courier New")
+WINDOWS_CHARSET_FACES = {
+    2: ("Wingdings", "Webdings", "Wingdings", "Symbol", "Wingdings", "Wingdings", "Wingdings"),
+    77: WESTERN,
+    128: ("MS PGothic", "MS Gothic", "MS PGothic", "PMingLiU", "MS PGothic", "MS Gothic", "MS PGothic"),
+    129: ("Gulim", "GulimChe", "Gulim", "PMingLiU", "Gulim", "GulimChe", "Gulim"),
+    134: ("SimSun", "NSimSun", "SimSun", "PMingLiU", "SimSun", "NSimSun", "SimSun"),
+    136: ("PMingLiU", "MingLiU", "PMingLiU", "PMingLiU", "PMingLiU", "MingLiU", "PMingLiU"),
+    **dict.fromkeys((161, 162, 163, 177, 178, 186, 204, 238, 255), WESTERN),
+    222: ("Leelawadee UI", "MingLiU", "Leelawadee UI", "PMingLiU", "Leelawadee UI", "MingLiU", "MingLiU"),
+}
+# Where Windows weighed every installed face for a missing family too, and
+# ``default_face`` leaves the choice to the host: FF_ROMAN in the East Asian
+# and Thai charsets, and fixed pitch in Thai.
+WEIGHED = {(128, 0x12), (129, 0x12), (134, 0x12), (222, 0x12), (222, 0x01), (222, 0x31), (222, 0x32)}
+
+
+@pytest.mark.parametrize("module", ["raster.fon", "vector.fon"])
+def test_a_face_in_a_charset_it_lacks_takes_a_missing_family_s_face(module):
+    face = BitmapFontFace.from_path(ROOT / "test/fonts" / module)[0]
+    for charset, faces in WINDOWS_CHARSET_FACES.items():
+        for hint, windows in zip(CHARSET_HINTS, faces, strict=True):
+            substitute = default_face(charset, hint)
+            assert (windows == substitute) == ((charset, hint) not in WEIGHED), (charset, hint)
+            fonts = FontCollection([face])
+            name = face.family.encode()
+            fonts.resolve(Font(height=14, weight=400, charset=charset, pitch_and_family=hint, face_name=name))
+            assert [record.reason for record in fonts.substitutions] == [
+                f"charset {charset}; Windows substitutes {substitute!r}"
+            ]
+
+
+@pytest.mark.parametrize(
+    "height,hint,selected,cell,stands_in",
+    [
+        # Issue #290's run: Arial in a 14 pixel cell, its advances 8, 7 and 2
+        # from Arial's own device tables, which Liberation Sans lacks.
+        (14, 0x00, "Arial", (17, 14), False),
+        (18, 0x00, "Arial", (25, 18), True),
+        (-14, 0x00, "Arial", (21, 16), True),
+        (-24, 0x00, "Arial", (37, 27), True),
+        (14, 0x12, "Times New Roman", (17, 14), False),
+        (14, 0x31, "Courier New", (21, 14), False),
+    ],
+)
+def test_a_raster_face_in_a_charset_it_lacks_draws_windows_face(raster, height, hint, selected, cell, stands_in):
+    """The face and the extent of "AB|" that Windows realized, at weight 400 and NONANTIALIASED_QUALITY.
+
+    Greek, Central European, Cyrillic and OEM requests realized the same.
+    Where Liberation Sans has Arial's cell, its opaque run is that size.
+    """
+    for charset in (161, 204, 238, 255):
+        fonts = FontCollection([raster])
+        dc = RasterContext(128, 128, fonts=fonts)
+        dc.set_background_mode(2)
+        dc.set_background_color(0x00FFFF)
+        font = Font(height=height, weight=400, quality=3, charset=charset, pitch_and_family=hint, face_name=FAMILY)
+        dc.select_object(dc.create_font(font))
+        dc.text_out(2, 0, b"AB|")
+        assert fonts.substitutions == [
+            FontSubstitution(FAMILY.decode(), "Liberation Sans", f"charset {charset}; Windows substitutes {selected!r}")
+        ]
+        if stands_in:
+            assert ImageChops.invert(dc.image.convert("RGB")).getbbox() == (2, 0, 2 + cell[0], cell[1])
