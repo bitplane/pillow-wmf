@@ -26,6 +26,7 @@ STRINGS = [
         "hebrew",
         "arabic",
         "arabic-marks",
+        "legacy-arabic",
         "marks",
         "plain-marks",
         "upright",
