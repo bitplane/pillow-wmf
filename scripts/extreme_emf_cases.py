@@ -514,7 +514,27 @@ def base_threshold_cases():
         yield boxed((1.0, 0.0, 0.0, 0.0001, 0.0, 0.0), -1000, round(units * 70.4), 900, FACE)
 
 
+def fine_threshold_cases():
+    """Opaque boxes, as for ``threshold_cases``, of glyph bases of 3.1 to 3.9 units, and ems near 0.04 pixels
+    tall, upright and turned a quarter with a base of about 14 units."""
+
+    def boxed(transform, height, width, turn, face):
+        return oriented_text(transform, height, width, turn, turn, opaque=True, clipped=True, at=(4, 60), face=face)
+
+    for units in (3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 3.9):
+        yield boxed((units * 463 / 65536, 0.0, 0.0, 1.0, 0.0, 0.0), -12, 1, 0, FACE)
+    for units in (3.25, 3.5, 3.75):
+        yield boxed((units * 640 / 65536, 0.0, 0.0, 1.0, 0.0, 0.0), -12, 1, 0, STATE)
+    heights = (0.0385, 0.039, 0.0395, 0.04, 0.0402, 0.0405, 0.0408)
+    for turn, width in ((0, 1), (900, 100)):
+        for pixels in heights:
+            yield boxed((1.0, 0.0, 0.0, pixels / 40, 0.0, 0.0), -40, width, turn, FACE)
+    for pixels in (0.0395, 0.04, 0.0405):
+        yield boxed((1.0, 0.0, 0.0, pixels / 40, 0.0, 0.0), -40, 1, 0, STATE)
+
+
 def cases():
+    yield "emf-extreme-transform-realize-fine", sheet(16, fine_threshold_cases())
     yield "emf-extreme-transform-realize-bases", sheet(16, base_threshold_cases())
     yield "emf-extreme-transform-realize-thresholds", sheet(16, threshold_cases())
     yield "emf-extreme-transform-narrow-glyphs", sheet(16, narrow_glyph_cases())
