@@ -1271,6 +1271,68 @@ def large_metafiles():
     return sheet.finished()
 
 
+# Cells of ``wmf_pens``: a pen's style and width, and the scale of the WMF in x and y.
+PEN_CELLS = (
+    (0, 1, 0.48, 0.66),
+    (0, 1, 0.5, 0.5),
+    (0, 10, 0.069, 0.44),
+    (0, 10, 0.44, 0.069),
+    (0, 2, 0.48, 0.66),
+    (0, 2, 0.66, 0.48),
+    (0, 3, 0.3, 0.32),
+    (0, 0, 0.48, 0.66),
+    (1, 1, 0.48, 0.66),
+    (1, 10, 0.069, 0.44),
+    (6, 10, 0.44, 0.069),
+    (0, 1, 2.5, 1.5),
+    (0, 1, 1.5, 3.0),
+    (0, 3, 0.48, 0.66),
+    (0, 10, 0.3, 0.3),
+    (0, 10, 0.3, 0.303),
+)
+
+
+def pen_wmf(style, width, scale_x, scale_y):
+    """Small and larger ellipses and rectangles, and lines, as many pixels apart at any scale."""
+    bounds = round(30 / scale_x), round(30 / scale_y)
+    dc = wmf.Drawing((0, 0, *bounds))
+
+    def at(*pixels):
+        return tuple(round(value * bounds[index % 2] / 30) for index, value in enumerate(pixels))
+
+    dc.brush(0x00FF00)
+    dc.pen(style, width, wmf.BLUE)
+    dc.ellipse(*at(3, 3, 6, 6))
+    dc.ellipse(*at(9, 3, 13, 6))
+    dc.rectangle(*at(17, 3, 21, 6))
+    dc.ellipse(*at(3, 10, 14, 18))
+    dc.rectangle(*at(17, 10, 27, 18))
+    dc.move_to(*at(24, 4))
+    dc.line_to(*at(28, 4))
+    dc.move_to(*at(4, 22))
+    dc.line_to(*at(4, 28))
+    dc.move_to(*at(9, 22))
+    dc.line_to(*at(16, 28))
+    dc.polyline((at(20, 22), at(27, 22), at(27, 28)))
+    return dc.to_bytes()
+
+
+def wmf_pens():
+    """Placeable WMFs drawn upright at scales of their own in x and y, with pens of each width and style.
+
+    Each cell is one row of ``PEN_CELLS``, from the left and then down.
+    """
+    writer = Writer()
+    writer.add(FillRects(0xFFFFFFFF, ((0.0, 0.0, 128.0, 128.0),), color_brush=True))
+    for index, (style, width, scale_x, scale_y) in enumerate(PEN_CELLS):
+        writer.define(index, embedded(pen_wmf(style, width, scale_x, scale_y)))
+        source = (0.0, 0.0, float(round(30 / scale_x)), float(round(30 / scale_y)))
+        x, y = index % 4 * 32 + 1.0, index // 4 * 32 + 1.0
+        corners = Points.floats(((x, y), (x + 30, y), (x, y + 30)))
+        writer.add(DrawImagePoints(NO_OBJECT, UnitType.PIXEL, source, corners, image=index))
+    return picture(writer)
+
+
 def cases():
     yield "emfplus-images-formats", formats()
     yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
@@ -1291,3 +1353,4 @@ def cases():
     yield "emfplus-images-compositing", composited()
     yield "emfplus-images-options", options()
     yield "emfplus-images-large-metafiles", large_metafiles()
+    yield "emfplus-images-wmf-pens", wmf_pens()
