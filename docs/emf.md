@@ -743,6 +743,10 @@ left-bottom one, which decides how round corners rasterize. In `GM_ADVANCED`
 those are the corners of the logical box, so a mirroring transform turns the
 walk with it.
 
+A geometric pen has the device shape of a `CreatePen` pen of its width, but is never
+a hairline: under a scale that leaves it less than 1.5 pixels across, it is still an
+ellipse, such as 1.25 by 2.25 pixels for a width of 3 at 0.42 across and 0.75 down.
+
 `ExtCreatePen` accepts a zero width only for a solid geometric pen, which
 draws like a geometric pen of width one with its caps and joins; a styled
 geometric pen of zero width fails to create. The background mode does not

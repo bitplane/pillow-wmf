@@ -53,10 +53,14 @@ class PenGeometry:
     expanded: bool = False
 
 
-def realize_pen(width: int, scale_x=1, scale_y=1, *, geometric=False) -> PenGeometry:
-    """Realize CreatePen width in device space, including the hairline rule."""
+def realize_pen(width: int, scale_x=1, scale_y=1, *, geometric=False, hairline=True) -> PenGeometry:
+    """Realize CreatePen width in device space, including the hairline rule.
+
+    Without ``hairline`` a pen is never cosmetic, as an ExtCreatePen geometric
+    one, but otherwise realized as a CreatePen one.
+    """
     diameters = tuple(fixed(width * abs(scale)) for scale in (scale_x, scale_y))
-    cosmetic = not geometric and diameters[0] < 24
+    cosmetic = hairline and not geometric and diameters[0] < 24
     circular = abs(scale_x) == abs(scale_y) if geometric else diameters[0] == diameters[1]
     # Hairline eligibility and small circular outlines use the 28.4 diameter;
     # rounding the original scale directly misses the half-sixteenth band
