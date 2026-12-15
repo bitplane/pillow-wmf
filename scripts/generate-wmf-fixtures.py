@@ -130,10 +130,17 @@ def all_cases():
     yield from region_clip_cases()
 
 
+def raw_region(recorder, region):
+    """Create a region with its scans and bounds as given, which the recorder would write as clean bands."""
+    handle = recorder.create_region(region)
+    recorder.records[-1] = replace(recorder.records[-1], region=region)
+    return handle
+
+
 def region_clip_cases():
     ring = Region((8, 12, 112, 108), (Scan(12, 32, (8, 112)), Scan(32, 88, (8, 32, 88, 112)), Scan(88, 108, (8, 112))))
     recorder = mapped()
-    handle = recorder.create_region(ring)
+    handle = raw_region(recorder, ring)
     recorder.select_object(handle)
     recorder.select_object(recorder.create_pen(5, 1, 0))
     recorder.select_object(recorder.create_brush(0, 0x00CC8844, 0))
@@ -141,7 +148,7 @@ def region_clip_cases():
     yield "region-clip-slot-zero-object", recorder
     recorder = mapped()
     recorder.select_object(recorder.create_pen(5, 1, 0))
-    handle = recorder.create_region(Region((0, 0, 0, 0), ()))
+    handle = raw_region(recorder, Region((0, 0, 0, 0), ()))
     recorder.intersect_clip_rect(32, 32, 64, 64)
     recorder.select_object(handle)
     recorder.select_object(recorder.create_brush(0, 0x00CC8844, 0))
@@ -159,7 +166,7 @@ def region_clip_cases():
             recorder = mapped()
             recorder.select_object(recorder.create_pen(5, 1, 0))
             recorder.set_viewport_extent(scale, scale)
-            handle = recorder.create_region(region)
+            handle = raw_region(recorder, region)
             recorder.select_clip_region(handle)
             recorder.delete_object(handle)
             recorder.set_viewport_extent(128, 128)
@@ -169,7 +176,7 @@ def region_clip_cases():
     for operation in ("replace", "offset", "restore", "clear", "select-object", "intersect", "exclude"):
         recorder = mapped()
         recorder.select_object(recorder.create_pen(5, 1, 0))
-        handle = recorder.create_region(ring)
+        handle = raw_region(recorder, ring)
         recorder.intersect_clip_rect(40, 40, 64, 64)
         recorder.select_clip_region(handle)
         if operation == "offset":
@@ -1245,14 +1252,14 @@ def region_paint_cases():
         r.set_viewport_origin(112 if extent < 0 else 7, 0)
         for width in range(1, 21):
             top = (width - 1) * 6 + 1
-            region = r.create_region(Region((5, top, 125, top + 5), (Scan(top, top + 5, (5, 125)),)))
+            region = raw_region(r, Region((5, top, 125, top + 5), (Scan(top, top + 5, (5, 125)),)))
             r.frame_region(region, brush, width, 1)
             r.delete_object(region)
         yield f"region-frame-width-atlas-{extent}", r
     for origin, size in product(range(4), ((1, 1), (5, 7), (19, 23))):
         r = mapped()
         brush = r.create_brush(0, 0x00663399, 0)
-        region = r.create_region(Region((5, 3, 67, 63), (Scan(3, 63, (5, 67)),)))
+        region = raw_region(r, Region((5, 3, 67, 63), (Scan(3, 63, (5, 67)),)))
         r.set_viewport_extent(96, 144)
         r.set_window_origin(origin, origin)
         r.set_viewport_origin(7, 9)
@@ -1267,7 +1274,7 @@ def region_paint_cases():
     ):
         r = mapped()
         brush = r.create_brush(0, 0x00663399, 0)
-        region = r.create_region(Region((5, 3, 67, 63), (Scan(3, 63, (5, 67)),)))
+        region = raw_region(r, Region((5, 3, 67, 63), (Scan(3, 63, (5, 67)),)))
         r.set_viewport_extent(*extent)
         r.set_window_origin(index % 5 - 2, index % 7 - 3)
         r.set_viewport_origin(7, 9)
@@ -1284,7 +1291,7 @@ def region_paint_cases():
         r.rectangle(8, 8, 55, 55)
         r.ellipse(67, 8, 120, 55)
         r.polygon(((67, 67), (120, 67), (120, 120), (67, 120)))
-        region = r.create_region(Region((8, 67, 55, 120), (Scan(67, 120, (8, 55)),)))
+        region = raw_region(r, Region((8, 67, 55, 120), (Scan(67, 120, (8, 55)),)))
         r.paint_region(region)
         yield f"brush-independent-rop-{mode}", r
     for operation, extent in product(
@@ -1294,7 +1301,8 @@ def region_paint_cases():
         r = mapped()
         brush = r.create_brush(0, 0x00663399, 0)
         r.select_object(brush)
-        handle = r.create_region(
+        handle = raw_region(
+            r,
             Region(
                 (1, 1, 111, 111),
                 (
@@ -1302,7 +1310,7 @@ def region_paint_cases():
                     Scan(31, 79, (1, 31, 79, 111)),
                     Scan(79, 111, (1, 111)),
                 ),
-            )
+            ),
         )
         r.set_viewport_extent(*extent)
         r.set_viewport_origin(80 if extent[0] < 0 else 7, 80 if extent[1] < 0 else 7)
@@ -1327,7 +1335,7 @@ def region_paint_cases():
         r.rectangle(0, 0, 128, 128)
         brush = r.create_brush(1 if state == "null" else 2 if state in ("hatch", "transparent") else 0, 0x00CC7733, 5)
         r.select_object(brush)
-        handle = r.create_region(shape)
+        handle = raw_region(r, shape)
         r.set_background_color(0x002299EE)
         r.set_background_mode(1 if state == "transparent" else 2)
         if state in ("mapped", "reflected"):
@@ -1348,7 +1356,7 @@ def region_paint_cases():
     for width, height in ((0, 0), (0, 4), (4, 0), (-3, 4), (3, -4), (1, 1), (18, 27), (60, 60)):
         r = mapped()
         brush = r.create_brush(0, 0x00663399, 0)
-        handle = r.create_region(shape)
+        handle = raw_region(r, shape)
         r.frame_region(handle, brush, width, height)
         yield f"region-frame-size-{width}-{height}", r
 
@@ -1363,10 +1371,8 @@ def region_paint_probe_case(operation, style, mode, extent, size, scans, index):
     other = r.create_brush(2, 0x002194EF, 4)
     r.select_object(other if operation in ("fill_region", "frame_region") else brush)
     # Allocate brushes before a possibly failed region, avoiding slot reuse.
-    wire_region = Region((0, 0, 1, 1), scans)
-    region = r.create_region(wire_region)
     # Deliberately inconsistent bounds test that playback uses the scan data.
-    r.records[-1] = replace(r.records[-1], region=wire_region)
+    region = raw_region(r, Region((0, 0, 1, 1), scans))
     r.set_viewport_extent(*extent)
     r.set_window_origin(index % 5 - 2, index % 7 - 3)
     r.set_viewport_origin(96 if extent[0] < 0 else 7, 96 if extent[1] < 0 else 9)
@@ -1437,7 +1443,7 @@ def flood_cases():
             if topology == "clip-hole":
                 r.exclude_clip_rect(30, 20, 40, 40)
             if topology == "clip-islands":
-                r.select_clip_region(r.create_region(Region((8, 8, 60, 60), (Scan(8, 60, (8, 25, 35, 60)),))))
+                r.select_clip_region(raw_region(r, Region((8, 8, 60, 60), (Scan(8, 60, (8, 25, 35, 60)),))))
             seed = (12, 12)
             if topology == "outside":
                 seed = (-1, 12)
@@ -1551,7 +1557,7 @@ def dib_brush_cases():
             elif shape == "polygon":
                 r.polygon(((x, y), (x + 29, y + 9), (x + 7, y + 29)))
             elif shape == "region":
-                region = r.create_region(Region((x, y, x + 29, y + 29), (Scan(y, y + 29, (x, x + 29)),)))
+                region = raw_region(r, Region((x, y, x + 29, y + 29), (Scan(y, y + 29, (x, x + 29)),)))
                 r.paint_region(region)
                 r.delete_object(region)
             else:
