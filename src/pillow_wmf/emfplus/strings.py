@@ -1539,6 +1539,9 @@ class _Block(_Layout):
             points = [(x, down) for down in accumulate(steps[:-1], follow, initial=y_)]
         else:
             points = [(across, y_) for across in accumulate(steps[:-1], follow, initial=x)]
+        spread = run.upright and bool(run.stacked) and realization.compatible and not as_path
+        if spread:
+            offsets = self._side_by_side(run, offsets)
         if not (offsets and any(map(any, offsets))):
             offsets = None
         if backward:
@@ -1554,6 +1557,7 @@ class _Block(_Layout):
                 realization,
                 as_path=as_path,
                 stacked=run.stacked,
+                side_by_side=spread,
                 marks=run.marks,
                 attached=run.attached,
                 widths=run.widths,
@@ -1615,6 +1619,40 @@ class _Block(_Layout):
             result.append(tuple(place))
         return result
 
+    def _side_by_side(self, run: _Glyphs, offsets: Sequence[tuple[int, int]] | None) -> list[tuple[int, int]]:
+        """The offsets of upright glyphs fitted to the grid, with the glyphs of a cluster side by side across the column.
+
+        GDI+ has them from DirectWrite, which turns a cluster of sideways glyphs in whole pixels: the middle of each
+        glyph is half its own width, rounded down, after its pen, and the pens begin half the cluster's advances,
+        rounded down, before the middle of the column. A simulated italic moves each glyph down the column by its
+        middle's lean, in whole pixels. Each glyph then hangs by its own width.
+        """
+        cells = self.upright.cells(compatible=True, natural=self.natural)
+        _, factor, back = self._pixel_advance(True)
+        pixels = (lambda units: floor(float32(units * factor) + 0.5)) if factor != 1 else (lambda units: units)
+        glyphs, stacked, widths = run.glyphs, run.stacked, run.widths
+        result = list(offsets) if offsets else [(0, 0)] * len(glyphs)
+        in_block = lambda value: _rounded(f32(float32(value * back) * self.scale))  # noqa: E731
+        lean = OBLIQUE if self.upright.italic else 0
+        at = 0
+        while at < len(glyphs):
+            end = at
+            while end in stacked:
+                end += 1
+            places = range(at, end + 1)
+            if end > at:
+                advances = [
+                    0 if place in run.marks else pixels(widths.get(place, cells(glyphs[place])[0])) for place in places
+                ]
+                pen = 1 - sum(advances) >> 1
+                for place, advance in zip(places, advances, strict=True):
+                    middle = (pixels(cells(glyphs[place])[0]) >> 1) + pen
+                    along, up = result[place]
+                    result[place] = along + in_block(lean * middle + 0x8000 >> 16), up + in_block(middle)
+                    pen += advance
+            at = end + 1
+        return result
+
     def _hung(
         self,
         points: list[PointF],
@@ -1623,6 +1661,7 @@ class _Block(_Layout):
         *,
         as_path: bool,
         stacked: Container[int] = (),
+        side_by_side: bool = False,
         marks: Container[int] = (),
         attached: Mapping[int, int] | None = None,
         widths: Mapping[int, int] | None = None,
@@ -1630,7 +1669,8 @@ class _Block(_Layout):
         """The origins of upright glyphs, which hang from the line in their cells.
 
         The glyphs of a cluster stand side by side as in horizontal text, and the cluster in the middle of its cell.
-        ``widths`` replace those of some glyphs, and ``attached`` marks keep their places from their bases' origins.
+        If they are ``side_by_side`` already, each glyph hangs by its own width. ``widths`` replace those of some
+        glyphs, and ``attached`` marks keep their places from their bases' origins.
         """
         widths = widths or {}
         text = self.upright
@@ -1646,19 +1686,20 @@ class _Block(_Layout):
             end = at
             while end in stacked:
                 end += 1
-            # A cluster of several glyphs stands in its cell by the font's own widths, whatever the hint.
-            measure = cells if end == at else design
-            sizes = [
-                0 if place in marks else widths.get(place, measure(glyphs[place])[0]) for place in range(at, end + 1)
-            ]
-            pen, whole = 0, sum(sizes)
-            for place, width in zip(range(at, end + 1), sizes, strict=True):
+            places = range(at, end + 1)
+            if side_by_side and end > at:
+                hangs = [cells(glyphs[place])[0] for place in places]
+            else:
+                # A cluster of several glyphs stands in its cell by the font's own widths, whatever the hint.
+                measure = cells if end == at else design
+                sizes = [0 if place in marks else widths.get(place, measure(glyphs[place])[0]) for place in places]
                 # Centring a cluster narrower by twice the pen moves the glyph along by the pen.
+                hangs = [sum(sizes) - 2 * pen for pen in accumulate(sizes[:-1], initial=0)]
+            for place, hang in zip(places, hangs, strict=True):
                 _, height, top = cells(glyphs[place])
-                across, down = text.hung((whole - 2 * pen, height, top), matrix)
+                across, down = text.hung((hang, height, top), matrix)
                 x, y = points[place]
                 result.append((add(x, across), add(y, down)))
-                pen += width
             at = end + 1
         for mark, at in (attached or {}).items():
             # The mark's offset from its place already holds its way from its base's.

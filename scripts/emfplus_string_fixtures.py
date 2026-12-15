@@ -959,9 +959,7 @@ def hangul(sheet):
             sheet.string(text, (x, 2 + 18 * row, 58, 16), 9.5, family=HANGUL_FAMILY)
         sheet.string("\u1100\u1161\u11a8\u1113\u1176\u11c3", (x, 58, 18, 30), 8.7, family=HANGUL_FAMILY)
         sheet.string("\uac00\u1113\u1176A", (x + 24, 58, 30, 16), 10.4, family=HANGUL_FAMILY, style=BOLD)
-        if hint != FITTED:
-            # A cluster of old jamo in vertical text, without grid fitting only: with it the cell is an open case.
-            sheet.string("\uac00\u1100\u1176\u11a8\u1161", (x, 94, 14, 32), 7.9, family=HANGUL_FAMILY, flags=VERTICAL)
+        sheet.string("\uac00\u1100\u1176\u11a8\u1161", (x, 94, 14, 32), 7.9, family=HANGUL_FAMILY, flags=VERTICAL)
 
 
 HANGUL_CLUSTERS = (
