@@ -303,10 +303,11 @@ def test_incomplete_png_files_end_in_zeros(encoders):
     for options in ({"cut": 50}, {"short": 40}):
         rows = load(png(2, 8, interlaced=True, **options))[1]
         assert rows[:5] + rows[6:7] == whole[:5] + whole[6:7] and rows[7] == b"\0\0\0\xff" * 11 != whole[7]
-    # Where the file ends earlier, all pixels are zeros; where only its data does, Windows shows what was in memory.
-    assert load(png(2, 8, interlaced=True, cut=160))[1] == [b"\0\0\0\xff" * 11] * 8
-    with pytest.raises(UnsupportedOperation, match="memory"):
-        load(png(2, 8, interlaced=True, short=279 - 142))
+    # Where the file ends earlier, all pixels are zeros; where only its data does, all but the first pass.
+    black = b"\0\0\0\xff"
+    assert load(png(2, 8, interlaced=True, cut=160))[1] == [black * 11] * 8
+    rows = load(png(2, 8, interlaced=True, short=279 - 142))[1]
+    assert rows[1:] == [black * 11] * 7 and rows[0] == whole[0][:4] + black * 7 + whole[0][32:36] + black * 2
 
 
 def test_missing_png_rows_are_black_or_transparent(encoders):

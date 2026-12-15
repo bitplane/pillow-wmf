@@ -5,7 +5,6 @@ import zlib
 from collections.abc import Iterator, Sequence
 from functools import lru_cache
 
-from ..gdi import UnsupportedOperation
 from .pixels import UnreadableImage
 
 Color = tuple[int, int, int, int]  # Red, green, blue and alpha.
@@ -120,7 +119,7 @@ def complete_png(data: bytes, header: bytes) -> bytes:
     If only the compressed data ends, it keeps what it has of the last row.
     An interlaced file is read so only if its data reaches the last pass, which
     has whole rows. If the file ends earlier, its pixels are all zeros; if only
-    the compressed data does, what Windows shows depends on what was in memory.
+    the compressed data does, the bytes it has of the first pass stay.
 
     Where the compressed data is damaged, also in its checksum, Windows keeps
     the bands of rows that it finished before the row in which it found the
@@ -151,7 +150,9 @@ def complete_png(data: bytes, header: bytes) -> bytes:
         if name == b"IDAT" and length:
             start = start or at
             parts.append(data[at + 8 : at + 8 + length])
-    if not parts or not bits:
+    if not parts:
+        raise UnreadableImage("Windows does not draw a PNG image without pixel data")
+    if not bits:
         return data
     rows, ended, damaged = inflated(b"".join(parts), expected)
     complete = len(rows) == expected
@@ -161,12 +162,9 @@ def complete_png(data: bytes, header: bytes) -> bytes:
         band = -(-PNG_BAND // size)  # Rows with their filter bytes.
         rows = b"" if interlaced else rows[: finished // band * band * size]
     elif not complete:
-        if len(rows) < last_pass and ended:
-            raise UnsupportedOperation(
-                "an interlaced PNG image whose data ends before its last pass, whose pixels depend on memory"
-            )
         if len(rows) < last_pass:
-            rows = b""  # Where the file ends so early, nothing of it.
+            # Where only the compressed data ends, what it has of the first pass stays.
+            rows = rows[: row_size(passes[0][0]) * passes[0][1]] if ended else b""
         elif not ended:
             rest = (len(rows) - last_pass) % size
             rows = rows[: len(rows) - rest + rest // PNG_PIECE * PNG_PIECE]

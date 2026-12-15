@@ -242,6 +242,8 @@ def _grey(image: Image.Image, transparent: bytes | None) -> Image.Image:
 def _load_gif(data: bytes, limit: int) -> StoredPixels:
     image = _open(data, "GIF", limit)
     gif = gif_files.parse(data)
+    if not all(gif.canvas):
+        raise UnreadableImage(f"Windows does not draw a GIF image of {gif.canvas[0]}x{gif.canvas[1]} pixels")
     several = _several_frames(image, len(gif.frames))
     # An animation shows its first frame. Without delay or loop, GDI+ draws all frames over each other.
     animated = several and bool(image.info.get("duration") or "loop" in image.info)
@@ -454,6 +456,8 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
     sizes = BMP_MASK_HEADERS if compression == BMP_MASKS else BMP_RUN_HEADERS if compression in BMP_RUNS else None
     if size < 40 or sizes and size not in sizes or not known:
         raise UnsupportedOperation(f"BMP images with {bits} bits, compression {compression} and header size {size}")
+    if width < 1 or not height:
+        raise UnreadableImage(f"A BMP image of {width}x{abs(height)} pixels")
     check_size(width, abs(height), limit)
     offset, used = _bmp_pixels_start(offset, size, bits, compression, used, len(data))
     if bits <= 8:

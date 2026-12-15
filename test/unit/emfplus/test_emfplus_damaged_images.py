@@ -157,3 +157,17 @@ def test_details_of_damage(damaged):
         with pytest.raises(UnreadableImage):
             load_image(Bitmap.from_file(undrawn))
     assert rows(files[12]) == rows(files[13]) == [BLACK * 11] * 8  # Cut before the last pass.
+
+
+def test_headers_of_no_pixels_and_interlaced_data_that_ends_early(damaged):
+    files = list(damaged["header_files"]())
+    for undrawn in (*files[:6], files[13]):  # No width or height, no pixel data, a chunk beyond the file.
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(undrawn))
+    # Where the compressed data of an interlaced file ends before its last pass, the first pass stays.
+    whole = rows(damaged["interlaced_png"](2, 7))
+    for data in files[6:10]:
+        found = rows(data)
+        assert found[0] == whole[0][:4] + BLACK * 7 + whole[0][32:36] + BLACK * 2 and found[1:] == [BLACK * 11] * 7
+    first = rows(files[11])[0]  # Of a pass cut short, the bytes it has: the red of the first pixel.
+    assert first[:4] == bytes((0, 0, whole[0][2], 255)) and first[4:] == BLACK * 10
