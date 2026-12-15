@@ -20,12 +20,12 @@ import ctypes
 import platform
 import sys
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from ctypes import wintypes
 from pathlib import Path
 
 from raster_font import FAMILY, FONT_PATH, STRIKES, fixed_glyphs, fnt_bytes, fon_bytes, strike_glyphs
-from vector_font import DESCRIPTION, vector_fnt_bytes
+from vector_font import DESCRIPTION, LOADABLE, vector_fnt_bytes
 from windows_wmf_render import bind, check, module_versions, private_fonts, reference_surface
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,7 +78,7 @@ class TextMetric(ctypes.Structure):
 
 
 def modules():
-    """The probe's own controlled faces: file name -> module bytes."""
+    """The probe's own controlled faces: face name -> module bytes."""
     result = {}
     for name, bits in RASTER_VARIANTS.items():
         glyphs = strike_glyphs if bits & 1 else fixed_glyphs  # The low bit marks variable pitch.
@@ -92,9 +92,9 @@ def modules():
             )
             for height, ascent, leading in STRIKES
         ]
-        result[f"{name}.fon"] = fon_bytes(fonts, module=name)
-    font = vector_fnt_bytes(face=VECTOR, pitch_and_family=0x21)
-    result[f"{VECTOR}.fon"] = fon_bytes([font], module=VECTOR, description=DESCRIPTION % VECTOR.encode())
+        result[name] = fon_bytes(fonts, module=name)
+    font = vector_fnt_bytes(face=VECTOR, **LOADABLE)
+    result[VECTOR] = fon_bytes([font], module=VECTOR, description=DESCRIPTION % VECTOR.encode())
     return result
 
 
@@ -141,8 +141,7 @@ class Probe:
             flush=True,
         )
 
-    def run(self, env):
-        faces = (FAMILY, MISSING, *RASTER_VARIANTS, VECTOR)
+    def run(self, env, faces):
         for face in faces:
             for charset in CHARSETS:
                 for height in HEIGHTS:
@@ -176,22 +175,40 @@ def reference_fonts():
     return [path for path in fonts if path != FONT_PATH], sorted((ROOT / "test/fonts/broken").glob("*.ttf"))
 
 
+@contextmanager
+def optional_fonts(gdi, paths):
+    """Load each module for this process alone, and log how many fonts it gave; yield those that gave any."""
+    add = bind(gdi, "AddFontResourceExW", ctypes.c_int, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
+    remove = bind(gdi, "RemoveFontResourceExW", wintypes.BOOL, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
+    loaded = {}
+    try:
+        for name, path in paths.items():
+            count = add(str(path.resolve()), 0x10, None)  # FR_PRIVATE
+            print(f"module {name!a} fonts={count} error={ctypes.get_last_error() if not count else 0}", flush=True)
+            if count:
+                loaded[name] = path
+        yield tuple(loaded)
+    finally:
+        for path in loaded.values():
+            remove(str(path.resolve()), 0x10, None)
+
+
 def main():
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     sys.stdout.reconfigure(errors="backslashreplace")
     print(f"Windows raster charset probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
     with tempfile.TemporaryDirectory() as directory, reference_surface(128, 128) as (gdi, dc, _), ExitStack() as fonts:
-        paths = [FONT_PATH]
-        for name, data in modules().items():
-            path = Path(directory) / name
-            path.write_bytes(data)
-            paths.append(path)
-        fonts.enter_context(private_fonts(paths))
+        paths = {FAMILY: FONT_PATH}
+        for index, (name, data) in enumerate(modules().items()):
+            paths[name] = Path(directory) / f"probe-{index}.fon"
+            paths[name].write_bytes(data)
+        loaded = fonts.enter_context(optional_fonts(gdi, paths))
+        faces = (*loaded[:1], MISSING, *loaded[1:]) if FAMILY in loaded else (MISSING, *loaded)
         probe = Probe(gdi, dc)
-        probe.run("alone")
+        probe.run("alone", faces)
         fonts.enter_context(private_fonts(*reference_fonts()))
-        probe.run("reference")
+        probe.run("reference", faces)
 
 
 if __name__ == "__main__":
