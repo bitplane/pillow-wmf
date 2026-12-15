@@ -4,7 +4,9 @@ from PIL import Image
 
 from .binary import ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
+from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
+from .emf.records import record_type
 from .emfplus import Graphics, WindowGraphics, play_wmf
 from .emfplus import play as play_gdi_plus
 from .emfplus.validation import file_header
@@ -19,6 +21,13 @@ from .wmf import Limits
 from .wmf import loader as wmf_loader
 
 GDI_PLUS_TARGETS = {PlaybackMode.GDI_PLUS: Graphics, PlaybackMode.GDI_PLUS_WINDOW: WindowGraphics}
+EMPTY_FALLBACK = "The file says that it has a GDI fallback, but it has no GDI records, so GDI draws nothing"
+NOT_GDI = frozenset({EmfRecordType.HEADER, EmfRecordType.COMMENT, EmfRecordType.EOF})
+
+
+def _gdi_records(metafile) -> bool:
+    """Whether an EMF has records besides its header, comments and end, which GDI could draw."""
+    return any(record_type(record) not in NOT_GDI for record in metafile.records)
 
 
 def draw(loader, data: bytes, size, playback: PlaybackMode | None, *, placement=None, limits=None, fonts, **options):
@@ -63,8 +72,11 @@ def _drawn(loader, data, size, playback, metafile, placement, limits, fonts, opt
             target.image.info["wmf_alpha"] = target.alpha
     else:
         target = RasterContext(*size, fonts=fonts, trace_calls=False, **options)
-        if metafile is not None:
+        if loader is emf_loader:
+            metafile = metafile if metafile is not None else emf_loader.read(data, limits)
             emf_loader.fit(metafile, target, limits)
+            if (header := file_header(metafile)) is not None and header.dual and not _gdi_records(metafile):
+                target.image.info["wmf_warning"] = EMPTY_FALLBACK
         else:
             loader.play_into(target, data, placement, limits)
     target.image.info["wmf_playback"] = playback.value
@@ -106,7 +118,8 @@ def render(
     it would in a window. By default an EMF with an EMF+ header plays as "gdi+",
     and other files as "gdi". A file that also has a GDI fallback plays that
     instead if anything in it cannot be drawn as GDI+ does, and its
-    ``info["wmf_fallback"]`` says what that was. Most files that have EMF+ leave text
+    ``info["wmf_fallback"]`` says what that was. If GDI draws such a file blank
+    because it has no GDI records at all, ``info["wmf_warning"]`` says so. Most files that have EMF+ leave text
     to GDI, which on a bitmap does not see the picture and gives smoothed letters
     dark edges. Both GDI+ modes also change plain files: for one, the placeable
     bounds of a WMF then fill the canvas. The image's ``info["wmf_playback"]``

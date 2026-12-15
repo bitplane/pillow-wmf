@@ -50,7 +50,9 @@ Without a mode, `render` and `load` choose one by the file:
 - If something in it is [missing](#what-is-missing) and it is a dual file, which
   carries a GDI drawing beside its EMF+ records, that plays as `"gdi"` instead.
   `info["wmf_fallback"]` then says what was missing, and `info["wmf_playback"]` is
-  `"gdi"`. A file with EMF+ alone raises.
+  `"gdi"`. A file with EMF+ alone raises. A dual file without any GDI records
+  then draws nothing, and `info["wmf_warning"]` says so, as it does whenever
+  `"gdi"` plays such a file.
 - Every other file plays as `"gdi"`, which places and draws it as `PlayEnhMetaFile`
   and `PlayMetaFile` do.
 

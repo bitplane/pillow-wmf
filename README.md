@@ -25,8 +25,9 @@ What cannot be drawn exactly raises rather than produce partial art.
 An EMF with EMF+ (GDI+) records is drawn as GDI+ draws it on a bitmap of its own,
 as programs do that convert a file. If something in it cannot be drawn yet and the
 file also has the GDI drawing that it may carry beside them, that is drawn instead,
-and `image.info["wmf_fallback"]` says what was missing. All other files are drawn as
-GDI draws them. Another mode can be asked for:
+and `image.info["wmf_fallback"]` says what was missing. A file that says it has
+that GDI drawing but has none is drawn blank by GDI, and `image.info["wmf_warning"]`
+then says so. All other files are drawn as GDI draws them. Another mode can be asked for:
 
 ```python
 with Image.open("drawing.emf") as image:
