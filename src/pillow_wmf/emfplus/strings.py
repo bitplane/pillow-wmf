@@ -824,6 +824,15 @@ class _Block(_Layout):
                 edges.update(found.span())
         # A glyph cannot belong to two runs of Line Services: with a mark on one of these GDI+ draws nothing.
         self.broken = not edges.isdisjoint(self.joined)
+        # A soft hyphen has neither width nor ink, unless a line ends after it. The glyphs then are here.
+        self.soft: dict[int, tuple[int, int]] = {}
+        for at, character in enumerate(text):
+            if character == "\u00ad" and at not in self.joined and at + 1 not in self.joined:
+                index = self.clusters[at]
+                self.soft[index] = at, self.glyphs[index]
+                self.glyphs[index] = self.blank
+                self.empty.add(index)
+        self.shown: set[int] = set()
         for start, end in self.hidden.items():
             edges.update((start, end))
             self.empty.update(range(self.clusters[start], self._glyphs_before(end)))
@@ -951,6 +960,11 @@ class _Block(_Layout):
         glyphs, empty, marks = self.glyphs[first:last], range(0), range(0)
         if self.empty:
             empty = {at for at in range(last - first) if first + at in self.empty}
+        hyphens = {index - first: self.soft[index] for index in range(first, last) if index in self.soft}
+        for at, (place, glyph) in hyphens.items():
+            if place in self.shown:
+                glyphs[at] = glyph
+                empty.discard(at)
         if self.marks:
             marks = {at for at in range(last - first) if first + at in self.marks}
         run = self.runs[bisect_right(self.starts, start) - 1]
@@ -971,6 +985,9 @@ class _Block(_Layout):
         advances = [self._ideal_units(width, upright=run.upright) for width in widths] + [0] * (
             len(glyphs) - len(widths)
         )
+        for at in hyphens:
+            if at in empty:
+                advances[at] = 0
         unit = self._ideal_unit
         offsets = [tuple(_rounded(float32(value * unit)) for value in offset) for offset in offsets]
         offsets += [(0, 0)] * (len(glyphs) - len(widths))
@@ -1083,14 +1100,14 @@ class _Block(_Layout):
             margin = max(width - self.leading - self.trailing, 0)
         trailing = bool(self.flags & Flag.MEASURE_TRAILING_SPACES)
         anywhere = trimming in (StringTrimming.CHARACTER, StringTrimming.ELLIPSIS_CHARACTER)
-        line = self.paragraphs.line(start, margin, anywhere=anywhere)
+        line = self._hyphenated(self.paragraphs.line(start, margin, anywhere=anywhere))
         trimmed, ellipsis = False, None
         if trimming not in (StringTrimming.NONE, StringTrimming.ELLIPSIS_PATH) and not (line.complete and not last):
             _, advances = self.ellipsis
             if trimming in (StringTrimming.ELLIPSIS_CHARACTER, StringTrimming.ELLIPSIS_WORD):
                 trimmed = True
                 if margin // 2 >= sum(advances):
-                    line = self.paragraphs.line(start, margin - sum(advances), anywhere=anywhere)
+                    line = self._hyphenated(self.paragraphs.line(start, margin - sum(advances), anywhere=anywhere))
                     ellipsis = line.length
             else:
                 trimmed = not line.complete
@@ -1105,6 +1122,20 @@ class _Block(_Layout):
                 left = _quotient(left, 2)
         pieces = list(self._pieces(line.start, line.measured))
         return _Placed(line, left + self.leading, length, pieces, trimmed, ellipsis)
+
+    def _hyphenated(self, line: Line) -> Line:
+        """A line that ends after a soft hyphen, which then has its glyph and width."""
+        at = line.end - 1
+        index = self.clusters[at] if line.end > line.start and not line.complete else None
+        if index not in self.soft:
+            return line
+        self.shown.add(at)
+        # Line Services places the hyphen by itself.
+        if self.parts[place := bisect_left(self.parts, at)] != at:
+            self.parts.insert(place, at)
+        width = self._ideal_width(self.soft[index][1], upright=False)
+        positions = [*line.positions[:-1], line.positions[-1] + width]
+        return replace(line, positions=positions, length=line.length + width, full=line.full + width)
 
     def _shorten(self, lines: list[_Placed]) -> bool:
         """Put an ellipsis into lines that are too long, before the last backslash if there is one and it fits."""

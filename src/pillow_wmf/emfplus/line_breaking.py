@@ -47,7 +47,7 @@ _FORMATTING, _JOINERS = "\u200e\u200f\u202a-\u202e", "\u200b-\u200d\ufeff"
 # The same without form feeds and spaces for ideographs, but with these, and with text from right to left.
 # The Arabic letters from U+0750 on go from left to right, as GDI+ is older than they are.
 SUPPORTED = re.compile(
-    "[\u0020-~\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
+    "[\u0001-\u0008\u000b\u000c\u000e-\u001f\u0020-~\u007f-\u009f\u00ad\u2028\u2029\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
     f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}"
@@ -73,7 +73,7 @@ SCRIPTS = {
         29: "\u16a0-\u16ff",
         32: "\u2800-\u28ff",
         PRIVATE: "\ue000-\uf8ff",
-        CONTROL: "\t\r\n\u200b-\u200f\u2029-\u202e\ufeff\uffff",
+        CONTROL: "\t\u000b\r\n\u001c-\u001f\u0085\u200b-\u200f\u2029-\u202e\ufeff\uffff",
         **east_asia.SCRIPTS,
     }.items()
 }
@@ -125,7 +125,7 @@ CLASSES = {
         7: "%\u00a2\u00b0\u2030-\u2037\u20a7\u2103\u2109\u2126",
         8: "\uff10-\uff19\ue000-\uf8ff",
         9: "0-9\u0660-\u0669\u066b\u066c\u06f0-\u06f9",
-        10: "\\-\u2000-\u2006\u2008-\u200b\u2010\u2012\u2013",
+        10: "\u000c\u00ad\u2028\u2029\\-\u2000-\u2006\u2008-\u200b\u2010\u2012\u2013",
         12: "\u00a0\u0360-\u0362\u2007\u202f\ufeff",
         13: "/",
         14: "\"'\u00ab\u00bb\u2018-\u201f\u2039\u203a",

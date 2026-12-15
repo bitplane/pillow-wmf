@@ -115,13 +115,9 @@ A string is left out as a whole if it has any of these:
   Mongolian and others, and characters beyond U+FFFF;
 - marks and positions of Arabic letters that go from left to right (U+0750 to
   U+077F);
-- a mark on a dash, a joiner or a no-break space;
 - characters of another font, from [font fallback](#font-fallback), under the lines
   of an underlined or struck out font or of a hotkey, or in numbers whose digits
   the format would substitute;
-- in a block, form feeds, U+2028 and U+2029, soft hyphens and other control
-  characters;
-- the ellipsis for paths in text with a bidirectional analysis;
 - upright characters that are read from right to left, in a simulated italic, in
   fonts with PostScript outlines, or with positions from GPOS (`vkrn`, `vpal`, marks);
 - fonts with a Korean language system for Hangul.
@@ -1530,6 +1526,18 @@ that does not belong to the character before is a piece of its own. With
 `DISPLAY_FORMAT_CONTROL`, or for the embeddings and overrides (U+202A to U+202E),
 the font's own glyphs for them are drawn.
 
+Dashes, no-break spaces and hyphens, the wider spaces and the joiners are runs of
+their own for Line Services. A combining mark on one of them would make a glyph
+belong to two runs: GDI+ then draws nothing of the text.
+
+In a block the other control characters are glyphs like any other, which are drawn
+if the font has them. U+2029, U+2028 and form feeds end no line, as GDI+ gives Line
+Services the end of a paragraph only at the end of the text. Line feeds do. The
+characters from U+0001 to U+0008, U+000E to U+001F and U+007F to U+009F are
+ordinary for breaking lines, and form feeds, U+2028, U+2029 and soft hyphens are like
+hyphens: a line can end after them. A soft hyphen (U+00AD) has no width and no ink,
+unless a line ends after it. There it is placed by itself, with its glyph and width.
+
 Text with Hebrew or Arabic letters, or with `DIRECTION_RIGHT_TO_LEFT`, is always a
 block. GDI+ has a bidirectional analysis of its own, that of Unicode before version
 6.3. It is in `directions`, which also tells where its levels are not those of GDI's
@@ -1587,6 +1595,11 @@ text itself changes: the ellipsis takes the place of characters before the last
 backslash, as many as the begin of the line needs to fit, or else of characters in
 the middle, with as much room on either side. The characters that it replaces are
 kept as hidden dots, and the lines are laid out again.
+
+GDI+ measures the begin of a line in the order of the text, also in text of both
+directions: each object of another direction counts from its own begin. Where it
+takes away the character after an object, Line Services gives it the last
+character inside the object, which goes as well.
 
 #### Upright text
 
