@@ -64,9 +64,11 @@ from kerning_font import (
     UPRIGHT,
     UPRIGHT_ANCHORS,
     UPRIGHT_CFF,
+    UPRIGHT_HEIGHTS,
     UPRIGHT_JOINS,
     UPRIGHT_POSITIONS,
     UPRIGHT_VERT,
+    UPRIGHT_WIDTHS,
     VERT_FONTS,
 )
 from kerning_font import FAMILY as KERNED
@@ -846,6 +848,40 @@ def upright_cff_origins(sheet):
             sheet.string(text, rect, size, family=family, style=style, flags=flags, corners=False)
 
 
+def upright_origins(sheet):
+    """Single upright glyphs, moved across the column so that by the cell of the realized font fitted to the grid
+    their origins lie 0.45 to 1.35 of a pixel past a pixel's edge, a tenth further in each column. By rows: the
+    Hangul syllable in bold italic, italic, bold and unstyled; in bold italic an ideograph with the syllable's advance
+    and ink, syllables of an em and wider, the syllable unfitted, in ``DrawDriverString``, and larger.
+    """
+    rows = (
+        (UPRIGHT, BOLD | ITALIC, FITTED, "\uac00", 10, 0.5),
+        (UPRIGHT, ITALIC, FITTED, "\uac00", 10, 0.0),
+        (UPRIGHT, BOLD, FITTED, "\uac00", 10, 0.5),
+        (UPRIGHT, 0, FITTED, "\uac00", 10, 0.0),
+        (UPRIGHT_WIDTHS, BOLD | ITALIC, FITTED, "\u4e00", 10, 0.5),
+        (UPRIGHT_WIDTHS, BOLD | ITALIC, FITTED, "\uac01", 10, 0.0),
+        (UPRIGHT_WIDTHS, BOLD | ITALIC, FITTED, "\uac02", 10, 0.5),
+        (UPRIGHT, BOLD | ITALIC, UNFITTED, "\uac00", 10, 0.549),
+        (UPRIGHT, BOLD | ITALIC, FITTED, None, 10, 0.0),
+        (UPRIGHT, BOLD | ITALIC, FITTED, "\uac00", 11, 0.35),
+    )
+    flags = VERTICAL | Flag.NO_FONT_FALLBACK | Flag.NO_CLIP
+    for row, (family, style, hint, text, size, start) in enumerate(rows):
+        sheet.hint(hint)
+        for column in range(10):
+            # ``start`` is where the origin lies without a move.
+            move = 12 * column + 0.45 + 0.1 * column - start
+            sheet.add(Save(0), SetWorldTransform((1.0, 0.0, 0.0, 1.0, move, 12 * row)))
+            if text is None:
+                options = CHARACTERS | DriverStringOption.VERTICAL
+                sheet.text("\uac00", (5, 1), size, options=options, family=family, style=style)
+            else:
+                rect = (0, -1, 15, 16)
+                sheet.string(text, rect, size, family=family, style=style, flags=flags, corners=False)
+            sheet.add(Restore(0))
+
+
 def upright_vert_marks(sheet):
     """Dakuten without an anchor after the long vowel mark, whose forms show whether it stands upright or is turned and
     whether ``vert`` replaced it: after it alone, between kana, and the same without the dakuten. The first three
@@ -956,6 +992,36 @@ def upright_joins(sheet):
             sheet.hint(hint)
             rect = (2 + 25 * column, 2 + 63 * row, 23, 60)
             sheet.string(string, rect, 9, family=UPRIGHT_JOINS, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
+
+
+def upright_mark_heights(sheet):
+    """Marks with heights of their own in vertical text, on upright kana that have an anchor for them, ka, and that
+    have none, ki: dakuten shorter than the kana's cells, handakuten taller, and both. Plain kana follows each
+    cluster. In the top band the first six columns are fitted to the grid and the last six are not, and the text
+    reads from left to right; the middle band reads from right to left. The bottom band has dakuten without a height
+    in another font, read both ways, fitted and not.
+    """
+    texts = [base + marks + "\u3042" for marks in ("\u3099", "\u309a", "\u3099\u309a") for base in ("\u30ab", "\u30ad")]
+    plain = "\u30ab\u3099\u3042", "\u30ad\u3099\u3042"
+    cells = [
+        (UPRIGHT_HEIGHTS, backward, hint, text, (1 + 10.5 * column, top, 14, 40))
+        for backward, top in ((False, 2), (True, 42))
+        for column, (hint, text) in enumerate((hint, text) for hint in HINTS for text in texts)
+    ]
+    cells += [
+        (UPRIGHT_ANCHORS, backward, hint, text, (1 + 16 * column, 88, 14, 38))
+        for column, (backward, hint, text) in enumerate(
+            (backward, hint, text) for backward in (False, True) for hint in HINTS for text in plain
+        )
+    ]
+    flags = VERTICAL | Flag.NO_FONT_FALLBACK
+    for family, backward, hint, text, rect in cells:
+        sheet.hint(hint)
+        if backward:
+            # An override makes them read from right to left, where a letter of Hebrew, which the font lacks, has
+            # GDI+ analyse the text.
+            text = "\u202e" + text + "\u202c\u05d0"
+        sheet.string(text, rect, 8, family=family, flags=flags, corners=False)
 
 
 def fallback(sheet):
@@ -1964,10 +2030,12 @@ SHEETS = {
     "upright-rest": upright_rest,
     "upright-anchors": upright_anchors,
     "upright-joins": upright_joins,
+    "upright-mark-heights": upright_mark_heights,
     "upright-bold-italic": upright_bold_italic,
     "upright-slants": upright_slants,
     "upright-cff": upright_cff,
     "upright-cff-origins": upright_cff_origins,
+    "upright-origins": upright_origins,
     "upright-marks": upright_marks,
     "upright-vert-marks": upright_vert_marks,
     "upright-vert-tables": upright_vert_tables,

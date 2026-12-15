@@ -52,6 +52,8 @@ STRINGS = [
         "upright-vert-unused",
         "upright-vert-mark-class",
         "upright-vert-split",
+        "upright-mark-heights",
+        "upright-widths",
         "dbcs",
         "fallback",
         "state",
