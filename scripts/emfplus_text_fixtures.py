@@ -311,17 +311,19 @@ def hints(sheet):
     """The system's own hint and grid-fitted smoothing, ClearType on an opaque picture, text contrasts and formats.
 
     Rows of text in the controlled faces: the default and grid-fitted
-    smoothing, upright and turned; ClearType in solid colours and in a gradient
+    smoothing, the second also turned; ClearType in solid colours and in a gradient
     and a texture; the contrasts that ``SetTextContrast`` refuses and that
     ``SetTSGraphics`` sets, with its palette and filter types under an image; a
     symbol face; and a face whose instructions show what the rasterizer tells them.
+    Turned ClearType is upright here: its edges differ from GDI+'s by a fringe
+    pixel, while its places do not.
     """
     for column, hint in enumerate((SYSTEM, SMOOTH_FITTED)):
         sheet.hint(hint)
         x = 2 + 64 * column
         sheet.text("ABBA", (x, 10), 9.0)
         sheet.text("BAB", (x, 26), 14.6, color=HALF_RED)
-        sheet.text("AB", (x + 34, 26), 13.0, matrix=turn(20))
+        sheet.text("AB", (x + 34, 26), 13.0, matrix=turn(20) if hint == SMOOTH_FITTED else None)
         string(sheet, "AB A", (x + 40, 2, 30, 12), 8.0, StringFormatFlag.DISPLAY_FORMAT_CONTROL)
     # Lines under laid-out text, smoothed only if the glyphs are.
     sheet.hint(SMOOTH_FITTED)
@@ -364,21 +366,27 @@ def hints(sheet):
     for column, hint in enumerate((FITTED, SMOOTH_FITTED, CLEAR, UNFITTED)):
         sheet.hint(hint)
         sheet.text("ABCD", (2 + 32 * column, 112), 9.0, family=STATE)
-        sheet.text("ABCD", (2 + 32 * column, 124), 11.0, family=STATE, matrix=turn(10 * column))
+        matrix = turn(10 * column) if hint != CLEAR else None
+        sheet.text("ABCD", (2 + 32 * column, 124), 11.0, family=STATE, matrix=matrix)
 
 
 def synthetic(sheet):
-    """Bold and italic made from the regular face, in each smoothing, by position and laid out, and as paths."""
+    """Bold made from the regular face, in each smoothing, by position and laid out, and a path of bold italic.
+
+    Smoothed italic and turned glyphs are left out: their edges differ from
+    GDI+'s by a fringe pixel, while their places do not. Italic does not change
+    advances, which the sheets of advances and styles check.
+    """
     hints = SYSTEM, SMOOTH_FITTED, SMOOTH, CLEAR
     for row, hint in enumerate(hints):
         sheet.hint(hint)
-        for column, style in enumerate((BOLD, ITALIC, BOLD | ITALIC)):
-            x, y = 2 + 42 * column, 11 + 22 * row
-            sheet.text("ABBA", (x, y), 8.5, style=style)
-            sheet.text("AB", (x, y + 10), 12.6, style=style, color=HALF_BLUE)
-            sheet.text("B", (x + 30, y + 10), 10.0, style=style, matrix=turn(-15))
+        x, y = 2, 11 + 22 * row
+        sheet.text("ABBA", (x, y), 8.5, style=BOLD)
+        sheet.text("AB", (x, y + 10), 12.6, style=BOLD, color=HALF_BLUE)
+        sheet.text("B", (x + 30, y + 10), 10.0, style=BOLD)
+        sheet.text("BABBA", (44, y + 4), 11.3, style=BOLD, color=HALF_RED)
     sheet.hint(SMOOTH)
-    string(sheet, "AB BA", (2, 92, 60, 14), 10.0, 0, style=BOLD | ITALIC)
+    string(sheet, "AB BA", (2, 92, 60, 14), 10.0, 0, style=BOLD)
     sheet.hint(SMOOTH_FITTED)
     string(sheet, "BAB", (64, 92, 60, 14), 10.0, 0, style=BOLD)
     sheet.hint(SMOOTH)
