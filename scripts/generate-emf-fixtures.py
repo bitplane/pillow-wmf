@@ -386,6 +386,7 @@ def drawings():
     yield from runpy.run_path(str(Path(__file__).with_name("frame_micrometre_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("escapement_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("scaled_em_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("upright_cell_fixtures.py")))["cases"]()
 
 
 def main(argv=None):
