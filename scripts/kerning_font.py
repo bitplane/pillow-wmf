@@ -53,6 +53,7 @@ HANGUL = "Pillow WMF Hangul"
 # The files and families that a family links to, in order.
 LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT))}
 CONTROLS = "Pillow WMF Controls"
+SPECIALS = "Pillow WMF Specials"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
@@ -794,6 +795,61 @@ def controls_font_bytes():
     return font_bytes(CONTROLS, CONTROLS_GLYPHS, CONTROLS_FEATURES, unicode=0b11 | 1 << 11 | 1 << 13, pages=0b1100001)
 
 
+# Characters that GDI+ has its own classes and scripts for, and code points unassigned in its blocks: each a small box
+# of its own place, by four across and rising row by row.
+SPECIAL_CHARACTERS = [
+    *range(0x600, 0x606),
+    0x6DD,
+    0x6DE,
+    0x24EA,
+    0x34F,
+    *range(0x206A, 0x2070),
+    *range(0xFFF9, 0xFFFC),
+] + [*range(0x2E5, 0x2EA), 0xFDD0, 0x5EB, 0x74B, 0xE3B, 0xE83, 0xD7A4, 0xFEFD]
+SPECIALS_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 600, (40, 0, 560, 700)),
+    "B": (0x42, 540, (60, 0, 460, 300)),
+    "one": (0x31, 450, (100, 0, 160, 600)),
+    "two": (0x32, 450, (100, 0, 400, 100)),
+    "arabicone": (0x661, 450, (100, 0, 160, 450)),
+    "arabictwo": (0x662, 450, (100, 300, 400, 400)),
+    "alef": (0x627, 300, (40, 0, 100, 650)),
+    "alef.fina": (None, 320, (40, 0, 100, 550)),
+    "beh": (0x628, 500, (0, 0, 500, 120)),
+    "beh.init": (None, 420, (0, 120, 420, 240)),
+    "beh.medi": (None, 380, (0, 240, 380, 360)),
+    "beh.fina": (None, 460, (0, 360, 460, 480)),
+    "he.alef": (0x5D0, 600, (40, 0, 560, 500)),
+    "alaph": (0x710, 300, (40, 0, 100, 600)),
+    "alaph.fina": (None, 320, (40, 0, 100, 500)),
+    "kokai": (0xE01, 520, (40, 0, 480, 400)),
+    "ko": (0xE81, 520, (40, 100, 480, 500)),
+    "ga": (0xAC00, 900, (100, 0, 800, 650)),
+    **{name: (code, 0, None) for name, code in (("zwnj", 0x200C), ("zwj", 0x200D), ("lrm", 0x200E), ("rlm", 0x200F))},
+    **{
+        f"u{code:04X}": (code, 400, (40 + at % 4 * 80, at // 4 * 100 - 150, 100 + at % 4 * 80, at // 4 * 100 - 50))
+        for at, code in enumerate(SPECIAL_CHARACTERS)
+    },
+}
+SPECIALS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem arab dflt;
+languagesystem syrc dflt;
+feature init { script arab; sub beh by beh.init; } init;
+feature medi { script arab; sub beh by beh.medi; } medi;
+feature fina { script arab; sub [alef beh] by [alef.fina beh.fina]; script syrc; sub alaph by alaph.fina; } fina;
+"""
+
+
+def specials_font_bytes():
+    # Basic Latin, Latin-1, Hebrew, Arabic, Thai, Lao and Hangul.
+    return font_bytes(
+        SPECIALS, SPECIALS_GLYPHS, SPECIALS_FEATURES, unicode=0b11 | 1 << 11 | 1 << 13 | 1 << 24 | 1 << 25
+    )
+
+
 def hangul_font_bytes():
     return font_bytes(HANGUL, HANGUL_GLYPHS, HANGUL_FEATURES, unicode=0b1 | 1 << 24 | 1 << 28, pages=1 | 1 << 19)
 
@@ -810,6 +866,7 @@ FILES = {
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,
+    "specials.ttf": specials_font_bytes,
     "hangul.ttf": hangul_font_bytes,
     "universal.ttf": universal_font_bytes,
     "khmer-myanmar.ttf": khmer_myanmar_font_bytes,

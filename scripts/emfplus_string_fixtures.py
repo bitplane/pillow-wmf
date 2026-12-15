@@ -38,6 +38,7 @@ from kerning_font import (
     MARKS,
     PLAIN_MARKS,
     PLAIN_THAANA,
+    SPECIALS,
     SYLLABICS,
     THAANA,
     UNIVERSAL,
@@ -1195,6 +1196,43 @@ def thaana(sheet):
             sheet.string(text, (2 + 64 * column, y + 28, 22, 30), 8.0, family=family, **options)
 
 
+def specials(sheet):
+    """Characters of GDI+'s own classes and scripts, and code points unassigned in its blocks, each between others,
+    from either side: the Arabic signs that span digits, a circled zero, formatting and annotation characters, tone
+    letters, a noncharacter, and a gap in Hebrew, Syriac, Thai, Lao, Hangul and the Arabic presentation forms.
+    """
+    digits, beh, alef = "\u0661\u0662", "\u0628", "\u0627"
+    texts = (
+        f"\u0600{digits} \u0601{digits[0]}",
+        f"\u0602{digits} \u0603{digits[0]}",
+        f"\u0604{digits} \u0605{digits[0]}",
+        f"\u06dd{digits} \u06de{beh}",
+        f"\u060012 {beh}{beh}",
+        f"{beh}{alef} \u06dd{digits}",
+        "A\u24ea1",
+        f"\u24ea {beh}{beh}",
+        "A\u034fB",
+        "A\u206aB\u206fA",
+        "A\u206b\u206c\u206d\u206eB",
+        "A\ufff9B\ufffaA\ufffbB",
+        "A\u02e5\u02e6\u02e7\u02e8\u02e9B",
+        "A\ufdd0B",
+        "\u05d0\u05eb\u05d0",
+        "\u0710\u074b\u0710",
+        "\u0e01\u0e3b\u0e01",
+        "\u0e81\u0e83\u0e81",
+        "\uac00\ud7a4\uac00",
+        f"{beh}\ufefd{beh}",
+    )
+    flags = Flag.NO_WRAP | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK
+    for index, text in enumerate(texts):
+        for direction, more in enumerate((0, LEFTWARD)):
+            column, row = 2 * (index % 2) + direction, index // 2
+            sheet.hint(HINTS[(row + direction) % 2])
+            rect = (2 + 32 * column, 2 + 12.5 * row, 29, 11)
+            sheet.string(text, rect, 7.0, family=SPECIALS, flags=flags | more, trimming=0)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -1247,6 +1285,7 @@ SHEETS = {
     "devanagari": devanagari,
     "indic": indic,
     "indic-more": indic_more,
+    "specials": specials,
 }
 
 

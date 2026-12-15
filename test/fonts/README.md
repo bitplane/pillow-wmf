@@ -114,6 +114,17 @@ two digits and the comma, whose forms only `nko ` features reach. Both have A,
 1 and the space. The generator is
 [`scripts/joining_fonts.py`](../../scripts/joining_fonts.py).
 
+`specials.ttf` (family "Pillow WMF Specials") has boxes of original geometry,
+dedicated to the public domain under CC0 1.0, for characters that GDI+ has classes
+and scripts of its own for: the Arabic signs that span digits, the circled digit
+zero, formatting and annotation characters, tone letters, a noncharacter, and a code
+point unassigned in each of Hebrew, Syriac, Thai, Lao, Hangul and the Arabic
+presentation forms. Each has a small box of its own place. It has letters of those
+scripts to stand beside them, Arabic and European digits, and the joiners and
+direction marks without a width; `arab` and `syrc` features give beh, alef and
+alaph their forms. The generator is
+[`scripts/kerning_font.py`](../../scripts/kerning_font.py).
+
 `kerning.ttf` (family "Pillow WMF Kerning") has boxes of original test geometry,
 dedicated to the public domain under CC0 1.0, for text that GDI+ shapes: a few
 Latin and Cyrillic letters, dashes, and spaces of several widths. Its GSUB and

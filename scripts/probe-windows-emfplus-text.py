@@ -55,6 +55,7 @@ FONTS = [
             "state",
             "symbols",
             "controls",
+            "specials",
             "hangul",
             "syriac",
             "nko",
