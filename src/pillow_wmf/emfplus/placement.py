@@ -28,16 +28,15 @@ def gdi_rectangle(rect: Rect) -> Rect:
 def frame_scale(header: Header, axis: int, *, micrometres: bool = False) -> float:
     """Device pixels per hundredth of a millimetre, through dots per inch.
 
-    With ``micrometres`` the header's size in micrometres stands for its
-    size in millimetres, where it has one.
+    With ``micrometres``, and a size in micrometres in the header, it is the
+    pixels over that size in hundredths of a millimetre instead.
     """
     pixels, millimetres = header.device[axis], header.millimetres[axis]
     if pixels <= 0 or millimetres <= 0:
         raise PlaybackError("EMF header has no reference device size")
-    size = f32(millimetres)
     if micrometres and header.micrometres is not None and header.micrometres[axis] > 0:
-        size = divide(f32(header.micrometres[axis]), 1000.0)
-    return divide(f32(divide(f32(pixels), size) * float32(25.4)), 2540.0)
+        return divide(f32(pixels), divide(f32(header.micrometres[axis]), 10.0))
+    return divide(f32(divide(f32(pixels), f32(millimetres)) * float32(25.4)), 2540.0)
 
 
 def source_axis(header: Header, axis: int, *, micrometres: bool = False) -> tuple[float, float]:
@@ -51,9 +50,9 @@ def frame_world(header: Header, rect: Rect) -> tuple[float, ...]:
     """The world transform under which GDI+ has GDI fit the frame onto itself, for the destination ``rect``.
 
     GDI+ maps the frame onto ``rect`` as for EMF+ records, but measures it in
-    pixels by the header's size in micrometres, and takes those pixels back to
-    hundredths of a millimetre; the frame's corner goes to the corner of
-    ``rect``. GDI multiplies its frame fit by this, so a fit of 85/64 can come
+    pixels by the header's size in micrometres where it has one, and takes
+    those pixels back to hundredths of a millimetre; the frame's corner goes
+    to the corner of ``rect``. GDI multiplies its frame fit by this, so a fit of 85/64 can come
     out a little smaller: a line at 90 then lies below 119.53125 pixels, where
     1912.5 sixteenths would round up.
     """
