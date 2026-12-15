@@ -82,6 +82,13 @@ def test_committed_digit_fonts_are_reproducible(load_script):
             assert font["head"].unitsPerEm == 2048
             assert font["hmtx"]["one"] == font["hmtx"]["eight"] == (1024, 362)
             assert ("fpgm" in font) == ("hdmx" in font) == ("gasp" in font) == hinted
+    for name, (family, pair) in factory["KERNED"].items():
+        data = factory["font_bytes"](kerned=name)
+        assert data == factory["FONT_PATH"].with_name(name).read_bytes()
+        with TTFont(BytesIO(data)) as font:
+            assert font["name"].getDebugName(1) == family
+            assert font["kern"].kernTables[0].kernTable == {pair: factory["KERNING"]}
+            assert "fpgm" not in font
 
 
 def test_committed_gray_reach_font_is_reproducible(load_script):

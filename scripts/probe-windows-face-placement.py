@@ -13,7 +13,8 @@ The faces: the system Times New Roman, unmodified; Liberation Serif, fetched
 at run time from its pinned release and loaded privately and publicly; private
 copies of Liberation Serif, renamed as its licence asks, without shaping
 tables, without hinting, or without both; and the controlled digit faces,
-loaded privately, publicly, and installed for the user. Only text is uploaded.
+loaded privately, publicly, and installed for the user, and copies of the
+unhinted one with a kern table of one pair. Only text is uploaded.
 """
 
 import argparse
@@ -22,6 +23,7 @@ import hashlib
 import os
 import platform
 import shutil
+import struct
 import tarfile
 import tempfile
 import urllib.request
@@ -47,6 +49,16 @@ SHAPING = ("kern", "GSUB", "GPOS", "GDEF", "JSTF", "BASE", "morx", "DSIG")
 HINTING = ("fpgm", "prep", "cvt ", "hdmx", "LTSH", "VDMX", "gasp")
 FR_PRIVATE = 0x10
 USER_FONTS = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"
+
+
+class GlyphMetrics(ctypes.Structure):
+    _fields_ = [
+        ("width", wintypes.UINT),
+        ("height", wintypes.UINT),
+        ("origin", wintypes.POINT),
+        ("advance_x", ctypes.c_short),
+        ("advance_y", ctypes.c_short),
+    ]
 
 
 class LogFont(ctypes.Structure):
@@ -174,6 +186,11 @@ def describe(face):
         extent_ex = bind(
             gdi, "GetTextExtentExPointW", wintypes.BOOL, ptr, ctypes.c_wchar_p, integer, integer, ptr, ptr, ptr
         )
+        glyph_metrics = bind(
+            gdi, "GetGlyphOutlineW", wintypes.DWORD, ptr, wintypes.UINT, wintypes.UINT, ptr, wintypes.DWORD, ptr, ptr
+        )
+        kerning = bind(gdi, "GetKerningPairsW", wintypes.DWORD, ptr, wintypes.DWORD, ptr)
+        identity = ctypes.create_string_buffer(struct.pack("<HhHhHhHh", 0, 1, 0, 0, 0, 0, 0, 1))
         check(window(dc, 448, 448, None), "SetWindowExtEx")
         mapper(dc, 1)
         logfont = LogFont(HEIGHT, 0, 0, 0, 400, 0, 0, 0, 0, 4, 2, 3, 16, face)
@@ -189,25 +206,51 @@ def describe(face):
                 widths.append(width.value)
             prefixes, total = (ctypes.c_int * 2)(), wintypes.SIZE()
             check(extent_ex(dc, "18", 2, 0x7FFFFFFF, None, prefixes, ctypes.byref(total)), "GetTextExtentExPointW")
+            advances, origins = [], []
+            for character in "18":
+                glyph = GlyphMetrics()
+                if glyph_metrics(dc, ord(character), 0, ctypes.byref(glyph), 0, None, identity) == 0xFFFFFFFF:
+                    raise OSError("GetGlyphOutlineW failed")
+                advances.append(glyph.advance_x)
+                origins.append(glyph.origin.x)
             return (
-                f"selected={selected.value!r} language_info=0x{language(dc):08x} "
-                f"char_widths={widths} logical_prefixes={list(prefixes)}"
+                f"selected={selected.value!r} language_info=0x{language(dc):08x} kerning_pairs={kerning(dc, 0, None)} "
+                f"char_widths={widths} logical_prefixes={list(prefixes)} "
+                f"device_advances={advances} black_box_origins={origins}"
             )
         finally:
             select(dc, previous)
             delete(font)
 
 
+def ink_columns(image):
+    """The first and last columns with any non-white pixel."""
+    columns = [
+        x for x in range(image.width) if any(image.getpixel((x, y)) != (255, 255, 255) for y in range(image.height))
+    ]
+    return columns[0], columns[-1]
+
+
 def placement(face, quality):
-    """Which candidate pen the run's 8 equals, by the pixels right of the 1."""
+    """The pen of the run's 8: where Windows' own lone 8, drawn at pen 60, matches the run's pixels exactly.
+
+    Each shift of the lone 8 is tried, and only the columns of its ink are
+    compared, so the 1's ink elsewhere does not matter. None if no shift matches.
+    """
     run = render_wmf(run_wmf(face, b"18", X, quality), *SIZE).convert("RGB")
-    # A lone 8 whose logical x rounds to each candidate pen.
-    alone = {
-        pen: render_wmf(run_wmf(face, b"8", pen * 7 // 2, quality), *SIZE).convert("RGB") for pen in (PRECISE, WHOLE)
-    }
-    box = (52, 0, 128, 128)  # Right of the 1's ink, which ends before column 50.
-    pixels = run.crop(box).tobytes()
-    return {pen: image.crop(box).tobytes() == pixels for pen, image in alone.items()}
+    alone = render_wmf(run_wmf(face, b"8", WHOLE * 7 // 2, quality), *SIZE).convert("RGB")
+    first, last = ink_columns(alone)
+    matches = []
+    for shift in range(-8, 9):
+        if first + shift < 0 or last + shift >= SIZE[0]:
+            continue
+        if all(
+            run.getpixel((x + shift, y)) == alone.getpixel((x, y))
+            for x in range(first, last + 1)
+            for y in range(SIZE[1])
+        ):
+            matches.append(WHOLE + shift)
+    return matches, (first, last)
 
 
 def main():
@@ -232,13 +275,20 @@ def main():
             for mode in ("private", "public", "user")
         ]
         entries.append(("Pillow WMF Digits, private", "Pillow WMF Digits", ROOT / "test/fonts/digits.ttf", "private"))
+        entries += [
+            (f"{family}, private", family, ROOT / "test/fonts" / name, "private")
+            for name, family in (
+                ("digits-kerned.ttf", "Pillow WMF Digits Kerned"),
+                ("digits-kerned-18.ttf", "Pillow WMF Digits Kerned 18"),
+            )
+        ]
         for label, family, path, mode in entries:
             with loaded(path, mode, family, directory):
                 print(f"[{label}] {describe(family)}", flush=True)
                 for quality in (3, 0):  # NONANTIALIASED_QUALITY, and the file's DEFAULT_QUALITY
-                    found = placement(family, quality)
-                    verdict = "precise" if found[PRECISE] else "whole" if found[WHOLE] else "neither"
-                    print(f"  quality {quality}: 8 at {verdict} {found}", flush=True)
+                    pens, ink = placement(family, quality)
+                    verdict = "precise" if pens == [PRECISE] else "whole" if pens == [WHOLE] else f"pens {pens}"
+                    print(f"  quality {quality}: 8 at {verdict} (lone 8 at pen {WHOLE} inks columns {ink})", flush=True)
 
 
 if __name__ == "__main__":

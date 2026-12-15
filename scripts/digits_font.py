@@ -4,7 +4,8 @@ Each digit is a bar 160 units wide and 220 high, from 362 units after its
 origin. The hinted copy adds what a hinted text face has: a font program, a
 control value table and a pre-program that set up the grid, instructions that
 round each glyph's advance, ``hdmx``, ``LTSH`` and ``gasp`` tables, and the
-``head`` flags of a whole-pixel em whose advances instructions may change. The
+``head`` flags of a whole-pixel em whose advances instructions may change.
+Two unhinted copies have a kern table of one pair, which GDI then reports. The
 geometry and programs are original and dedicated to the public domain under CC0 1.0.
 """
 
@@ -16,6 +17,12 @@ FAMILY = "Pillow WMF Digits"
 HINTED_FAMILY = "Pillow WMF Digits Hinted"
 FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/digits.ttf"
 HINTED_PATH = FONT_PATH.with_name("digits-hinted.ttf")
+# Unhinted copies with a kern table: its one pair, of two 1s, or of the 1 and the 8.
+KERNED = {
+    "digits-kerned.ttf": ("Pillow WMF Digits Kerned", ("one", "one")),
+    "digits-kerned-18.ttf": ("Pillow WMF Digits Kerned 18", ("one", "eight")),
+}
+KERNING = -100
 EM, ADVANCE, ASCENT, DESCENT = 2048, 1024, 1825, 443
 BAR = (362, 0, 522, 220)
 # Sets up the grid: a function that rounds a point, scan control with dropouts, a cut-in.
@@ -31,12 +38,12 @@ def program(text):
     return result
 
 
-def font_bytes(hinted=False):
+def font_bytes(hinted=False, kerned=None):
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
     from fontTools.ttLib import newTable
 
-    family = HINTED_FAMILY if hinted else FAMILY
+    family = HINTED_FAMILY if hinted else KERNED[kerned][0] if kerned else FAMILY
     names = [".notdef", "space", "one", "eight"]
     builder = FontBuilder(EM, isTTF=True)
     builder.setupGlyphOrder(names)
@@ -109,6 +116,15 @@ def font_bytes(hinted=False):
         gasp.version = 1
         gasp.gaspRange = {8: 0x0A, 16: 0x05, 0xFFFF: 0x0F}
         font["gasp"] = gasp
+    if kerned:
+        from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
+
+        table = KernTable_format_0()
+        table.version, table.coverage, table.format = 0, 1, 0
+        table.kernTable = {KERNED[kerned][1]: KERNING}
+        font["kern"] = newTable("kern")
+        font["kern"].version = 0
+        font["kern"].kernTables = [table]
     stream = BytesIO()
     builder.save(stream)
     return stream.getvalue()
@@ -117,4 +133,6 @@ def font_bytes(hinted=False):
 if __name__ == "__main__":
     FONT_PATH.write_bytes(font_bytes())
     HINTED_PATH.write_bytes(font_bytes(hinted=True))
-    print(FONT_PATH, HINTED_PATH)
+    for name in KERNED:
+        FONT_PATH.with_name(name).write_bytes(font_bytes(kerned=name))
+    print(FONT_PATH, HINTED_PATH, *KERNED)
