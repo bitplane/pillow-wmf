@@ -144,8 +144,7 @@ reading-raster-scaled-items
 reading-raster-fifths-items-right
 text-symbols
 text-face-charsets
-text-raster-substitute
-text-raster-substitute-proof
+text-raster-strike-limits
 text-symbol-gaps
 cp932-natural
 cp932-split
