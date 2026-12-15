@@ -29,7 +29,7 @@ from pillow_wmf.emfplus.constants import (
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
-from pillow_wmf.emfplus.line_breaking import ARABIC, DEVANAGARI, LAO, THAI, by_dictionary
+from pillow_wmf.emfplus.line_breaking import ARABIC, DEVANAGARI, LAO, SURROGATE, THAI, by_dictionary, code_units
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.validation import NO_OBJECT
@@ -836,6 +836,21 @@ def test_universal_engine():
     assert [names[glyph] for glyph in run.glyphs][:2] == ["kombuva", "circle"]
     run = shaped("ᠠᠡᠠ", 31)
     assert [names[glyph] for glyph in run.glyphs] == ["mona.init", "mone.medi", "mona.fina"]
+
+
+def test_characters_beyond_the_basic_plane():
+    """Each is two code units of one cluster with one glyph, as a ligature or a mark would be, and glyph 0 where
+    the font lacks it. A surrogate without its other half is a character of its own."""
+    face = FontFace.from_path(FONTS / "astral.ttf")
+    with TTFont(FONTS / "astral.ttf") as font:
+        names = font.getGlyphOrder()
+    shaped = lambda text: Shaping().shape(face, code_units(text), SURROGATE, characters_of(face))  # noqa: E731
+    run = shaped("\U00010330\U00010331\U00020000\U0001d167")
+    assert [names[glyph] for glyph in run.glyphs] == ["ahsa_bairkan", "ideograph", "tremolo"]
+    assert run.clusters == [0, 0, 0, 0, 1, 1, 1, 1]
+    run = shaped("\U0001f601\udc00\ud800")
+    assert [names[glyph] for glyph in run.glyphs] == [".notdef"] * 3
+    assert run.clusters == [0, 0, 1, 2]
 
 
 def test_khmer_and_myanmar():

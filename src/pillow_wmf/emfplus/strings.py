@@ -66,6 +66,7 @@ from .line_breaking import (
     Paragraphs,
     Tabs,
     by_dictionary,
+    code_units,
     runs,
 )
 from .objects import Font, StringFormat
@@ -1958,7 +1959,16 @@ def string_layers(
     if not text.size > 0 or not isfinite(text.size) or stage.matrix.inverse() is None:
         return []
     cmap = lambda characters: list(engine.character_glyphs(face, characters))  # noqa: E731
-    parts = record.text, record.layout, format, font.style, text, mode, lambda text: engine.realize(text, mode), cmap
+    parts = (
+        code_units(record.text),
+        record.layout,
+        format,
+        font.style,
+        text,
+        mode,
+        lambda text: engine.realize(text, mode),
+        cmap,
+    )
     charge_bitmap_work(STRING_WORK + CHARACTER_WORK * len(record.text))
     layout = _Line(*parts)
     result = layout.draw()

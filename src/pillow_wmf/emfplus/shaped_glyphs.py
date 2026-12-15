@@ -39,7 +39,7 @@ from ..shaping import STAGES, ArabicShaper, attaches, joining_forms, ordered_tex
 from ..substitution import Substitutions
 from . import hangul, indic
 from .east_asia import BOPOMOFO, HAN, HANGUL, HIRAGANA, IDEOGRAPH, KANA, KATAKANA, YI
-from .line_breaking import ARABIC, HEBREW, INDIC, SYRIAC, THAANA, THAI
+from .line_breaking import ARABIC, HEBREW, INDIC, SYRIAC, THAANA, THAI, paired
 from .marks import CIRCLE, composed, ordered_points, pointed
 
 # The scripts of ``line_breaking`` and what fonts call them. Characters without a script of their own are Latin.
@@ -420,17 +420,30 @@ class Shaping:
 def _generic(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool) -> ShapedRun:
     glyphs, buffer, at = cmap(text), [], 0
     while at < len(text):
-        count, character = composed(text, at)
-        glyph = cmap(character)[0] if count else 0
-        if not glyph:
-            count, glyph = 1, glyphs[at]
+        # The surrogates of a character beyond U+FFFF are one glyph, which is glyph 0 if the font lacks it.
+        if whole := paired(text, at):
+            count, glyph = 2, cmap(whole)[0]
+        else:
+            count, character = composed(text, at)
+            glyph = cmap(character)[0] if count else 0
+            if not glyph:
+                count, glyph = 1, glyphs[at]
         buffer.append(Entry(glyph, at, EVERY, known.kind(glyph), tuple(range(at, at + count))))
         at += count
-    attached = [character == "\u200d" or unicodedata.category(character)[0] == "M" for character in text]
+    attached = [_attached(text, at) for at in range(len(text))]
     if shaper is not None and shaper.substitutions:
         shaper.substitute(buffer)
     blanks = [at for at, entry in enumerate(buffer) if len(entry.members) == 1 and text[entry.members[0]] in NARROW]
     return _finished(buffer, attached, blanks, cmap, shaper, known.kind, backward=backward)
+
+
+def _attached(text: str, at: int) -> bool:
+    """Whether a character belongs to the one before: a joiner, a mark, and the second surrogate of a pair."""
+    character = text[at]
+    if "\udc00" <= character <= "\udfff" and at and paired(text, at - 1):
+        return True
+    character = paired(text, at) or character
+    return character == "\u200d" or unicodedata.category(character)[0] == "M"
 
 
 def _hangul(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool, upright: bool):

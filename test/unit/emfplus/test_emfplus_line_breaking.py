@@ -13,8 +13,10 @@ from pillow_wmf.emfplus.line_breaking import (
     NUMBER,
     SIMPLE,
     SUPPORTED,
+    SURROGATE,
     Paragraphs,
     Tabs,
+    code_units,
     line_class,
     runs,
 )
@@ -284,3 +286,18 @@ def test_supported_characters():
 def test_ethiopic_punctuation_has_a_class_of_its_own():
     assert {line_class(character) for character in "\u1361\u1362\u1368"} == {22}
     assert line_class("\u1200") == line_class("\u13a0") == 11 and line_class("\ua4d0") == 8
+
+
+def test_characters_beyond_the_basic_plane():
+    """GDI+ counts their surrogates, which have a script of their own, and the second of which stays with the first."""
+    text = code_units("A\U00020000\U00010330 \U0001f600")
+    assert text == "A\ud840\udc00\ud800\udf30 \ud83d\ude00" and code_units("A\ud800") == "A\ud800"
+    assert SUPPORTED.fullmatch(text) and SIMPLE.fullmatch(text) is None
+    assert list(runs(text)) == [(0, 1, LATIN), (1, 8, SURROGATE)]
+    assert list(runs(text[:5] + "A" + text[6:])) == [(0, 1, LATIN), (1, 5, SURROGATE), (5, 6, LATIN), (6, 8, SURROGATE)]
+    assert line_class("\ud840") == 11 and line_class("\udc00") == line_class("\udfff") == 20
+    # No line ends before a second half, and one that must end in the middle of a word keeps the pair, which
+    # shares a glyph.
+    assert lines(code_units("A\U00020000\U00020000 A"), 50) == [(code_units("A\U00020000\U00020000 "), 50), ("A", 10)]
+    paragraphs = Paragraphs(code_units("\U00020000" * 3), [0, 20] * 3, joined={1, 3, 5})
+    assert paragraphs.line(0, 30).end == 2 and paragraphs.line(0, 30, anywhere=True).end == 2

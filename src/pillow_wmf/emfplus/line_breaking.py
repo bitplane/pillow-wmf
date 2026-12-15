@@ -91,6 +91,8 @@ _UNKNOWN = (
     "\u07c0-\u08ff\u1380-\u139f\u1700-\u177f\u18b0-\u1dff\u2b00-\u2e7f\u31c0-\u31ef\ua500-\uabff\ufe00-\ufe1f"
     "\uff00\uff5f\uff60\uffdd-\uffdf\uffe7\uffef"
 )
+# The halves of characters beyond U+FFFF, which strings have as code units of UTF-16, as GDI+ does.
+SURROGATES, LOW_SURROGATES = "\ud800-\udfff", "\udc00-\udfff"
 # The same without form feeds and spaces for ideographs, but with these, and with text from right to left.
 # The Arabic letters from U+0750 on go from left to right, as GDI+ is older than they are.
 SUPPORTED = re.compile(
@@ -98,7 +100,7 @@ SUPPORTED = re.compile(
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
     f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}{_THAI}{_LAO}{_DEVANAGARI}{_MORE_INDIC}\u1200-\u137f\u13a0-\u13ff\u1400-\u167f{_THAANA}{_THAANA_MARKS}"
-    f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff\ufff9-\ufffb\ufdd0-\ufdef\ufffe\u02e5-\u02e9\u24ea]*"
+    f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff\ufff9-\ufffb\ufdd0-\ufdef\ufffe\u02e5-\u02e9\u24ea{SURROGATES}]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
 DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u2009\u3000"
@@ -119,6 +121,7 @@ INDIC = dict(
     )
 )
 PRIVATE = 42  # Characters for private use.
+SURROGATE = 43  # Either half of a character beyond U+FFFF, whatever its script. It has no OpenType script.
 SCRIPTS = {
     script: re.compile(f"[{characters}]")
     for script, characters in {
@@ -148,6 +151,7 @@ SCRIPTS = {
         29: "\u16a0-\u16ff",
         32: "\u2800-\u28ff",
         PRIVATE: "\ue000-\uf8ff",
+        SURROGATE: SURROGATES,
         19: "\u0d80-\u0dff",
         23: "\u1000-\u109f",
         30: "\u1780-\u17da\u17dc-\u17ff",
@@ -210,7 +214,7 @@ CLASSES = {
         13: "/",
         14: "\"'\u00ab\u00bb\u2018-\u201f\u2039\u203a",
         15: ",.:;\u0589\u2022",
-        20: "\u0300-\u035f\u0363-\u036f\u20d0-\u20ff\ufe20-\ufe2f" + _OWN_MARKS + _UNIVERSAL_MARKS,
+        20: LOW_SURROGATES + "\u0300-\u035f\u0363-\u036f\u20d0-\u20ff\ufe20-\ufe2f" + _OWN_MARKS + _UNIVERSAL_MARKS,
         11: "",
         16: "",
         BLANK: " ",
@@ -259,6 +263,20 @@ def directly(before: int, after: int) -> bool:
 def across(before: int, after: int) -> bool:
     """Whether a line can end between two classes with blanks between them."""
     return PAIRS[before][after] != "1"
+
+
+def code_units(text: str) -> str:
+    """The text with each character beyond U+FFFF as its two surrogates, which GDI+ counts as two characters."""
+    if not text or max(text) <= "\uffff":
+        return text
+    return "".join(map(chr, memoryview(text.encode("utf-16-le", "surrogatepass")).cast("H")))
+
+
+def paired(text: str, at: int) -> str:
+    """The character beyond U+FFFF whose surrogates begin at ``at``, or nothing."""
+    if "\ud800" <= text[at] <= "\udbff" and at + 1 < len(text) and "\udc00" <= text[at + 1] <= "\udfff":
+        return chr(0x10000 + (ord(text[at]) - 0xD800 << 10) + ord(text[at + 1]) - 0xDC00)
+    return ""
 
 
 @lru_cache(4096)

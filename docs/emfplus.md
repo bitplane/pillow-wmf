@@ -109,7 +109,7 @@ These are omissions, each with its reason:
 
 A string is left out as a whole if it has any of these:
 
-- characters beyond U+FFFF, U+0000, and the unassigned characters of Thaana;
+- U+0000, and the unassigned characters of Thaana;
 - Syriac letters in fonts without OpenType features for them, and the scripts of
   India in fonts without their newer layouts (`dev2`, `bng2`, `gur2`, `gjr2`, `ory2`,
   `tml2`, `tel2`, `knd2`, `mlm2`);
@@ -1635,6 +1635,15 @@ gives them:
 - The interlinear annotations (U+FFF9 to U+FFFB), the noncharacters U+FDD0 to U+FDEF
   and U+FFFE, and the tone letters (U+02E5 to U+02E9) are ordinary characters, drawn
   with their glyphs.
+- A character beyond U+FFFF is two characters to GDI+, its surrogates, which `strings`
+  keeps as UTF-16 code units as GDI+ does. Both halves have a script of their own,
+  whatever the character's script, so that a run holds all such characters next to
+  each other, and the spaces among them. It has no OpenType script: the generic
+  engine shapes it with the font's features for the default script. The second half
+  stays with the first, as a mark does, and the pair is one cluster with the glyph
+  that the font's format 12 character map gives the character, glyph 0 if it has
+  none. A pair is ordinary for breaking lines, and such text is always a block. A
+  surrogate without its other half is a character of its own with glyph 0.
 
 Text with Hebrew, Arabic or Syriac letters, or with `DIRECTION_RIGHT_TO_LEFT`, is always a
 block. GDI+ has a bidirectional analysis of its own, that of Unicode before version
