@@ -288,6 +288,31 @@ def test_extended_pens_translate_with_their_style(pen, call):
     assert not omissions
 
 
+@pytest.mark.parametrize("depth,usage", ((1, 0), (1, 1), (4, 0), (4, 1), (8, 0), (8, 1), (24, 0), (24, 1)))
+def test_dib_pattern_pens_convert_a_core_header(depth, usage):
+    # WMF playback creates no brush from a core header; EMF playback converts it for pens as for brushes.
+    from pillow_wmf.bitmap import encode_dib
+
+    samples = tuple((x + y) % 2 if depth <= 8 else 0xFF << 8 * ((x + y) % 3) for y in range(3) for x in range(3))
+    colors = (((255, 0, 0), (0, 0, 255)), (13, 16))[usage] if depth <= 8 else ()
+
+    def stroked(header_size):
+        dib = encode_dib(
+            3, 3, samples, depth=depth, colors=colors, header_size=header_size, color_usage=usage * (depth <= 8)
+        ).data
+        bits = 3 * ((3 * depth + 31) // 32 * 4)
+        head = dib[:-bits]
+        pen = bitmaps.ExtCreatePen(
+            1, 52, len(head), 52 + len(head), bits, 0x10000, 4, 6, usage, 0, data=dib + bytes(-len(dib) % 4)
+        )
+        records = [pen, fixed.SelectObject(1), fixed.MoveToEx(0, 6), fixed.LineTo(12, 6)]
+        context = RasterContext(12, 12, background=(0, 255, 255), trace_calls=False)
+        play(Metafile.build(records, frame=UNIT_FRAME), context, rect=(0, 0, 128, 128))
+        return context.image.tobytes()
+
+    assert stroked(12) == stroked(40) != RasterContext(12, 12, background=(0, 255, 255)).image.tobytes()
+
+
 def test_relative_save_levels():
     calls, omissions = run(
         [fixed.SaveDC(), fixed.SaveDC(), fixed.RestoreDC(-2), fixed.RestoreDC(-1), fixed.SaveDC(), fixed.RestoreDC(1)]
