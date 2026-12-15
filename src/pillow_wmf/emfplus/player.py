@@ -19,6 +19,7 @@ from ..emf.records import ENVELOPE_SIZE
 from ..emf.records import record_type as emf_record_type
 from ..gdi import UnsupportedOperation
 from ..playback import Omission, PlaybackError, PlaybackLimitError
+from ..wmf.file import Metafile as WmfMetafile
 from . import aliased, drawing, fixed, system
 from .antialias import grid_of
 from .areas import EMPTY, Area
@@ -475,7 +476,7 @@ STATE_CHANGES = {
 
 
 def play(
-    metafile: Metafile,
+    metafile: Metafile | WmfMetafile | bytes,
     graphics: Graphics,
     *,
     strict: bool = False,
@@ -484,8 +485,19 @@ def play(
 ) -> tuple[Omission, ...]:
     """Draw a metafile as ``Graphics::DrawImage`` does; return diagnostics for unsupported work.
 
-    The picture frame fills ``rect``, in pixels of ``graphics``, which defaults
-    to all of it. An omission names the EMF record; that of an EMF+ record is
-    the comment that holds it.
+    ``metafile`` is an ``emf.Metafile``, a ``wmf.Metafile``, or the bytes of
+    either kind of file. A WMF plays as ``play_wmf`` plays it. The picture
+    frame fills ``rect``, in pixels of ``graphics``, which defaults to all of
+    it. An omission names the EMF record; that of an EMF+ record is the comment
+    that holds it.
     """
+    from ..emf import loader as emf_loader
+    from .wmf_picture import play_wmf
+
+    if isinstance(metafile, bytes) and emf_loader.accepts(metafile[: emf_loader.HEADER_BYTES]):
+        metafile = emf_loader.read(metafile, limits)
+    elif isinstance(metafile, bytes | WmfMetafile):
+        return play_wmf(metafile, graphics, strict=strict, limits=limits, rect=rect)
+    if not isinstance(metafile, Metafile):
+        raise TypeError(f"Expected an emf.Metafile, a wmf.Metafile or bytes, not {type(metafile).__name__}")
     return Player(metafile, graphics, strict=strict, limits=limits, rect=rect).run()

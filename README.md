@@ -25,8 +25,9 @@ What cannot be drawn exactly raises rather than produce partial art.
 An EMF with EMF+ (GDI+) records is drawn as GDI+ draws it on a bitmap of its own,
 as programs do that convert a file. If something in it cannot be drawn yet and the
 file also has the GDI drawing that it may carry beside them, that is drawn instead,
-and `image.info["wmf_fallback"]` says what was missing. All other files are drawn as
-GDI draws them. Another mode can be asked for:
+and `image.info["wmf_fallback"]` says what was missing. A file that says it has
+that GDI drawing but has none is drawn blank by GDI, and `image.info["wmf_warning"]`
+then says so. All other files are drawn as GDI draws them. Another mode can be asked for:
 
 ```python
 with Image.open("drawing.emf") as image:
@@ -43,6 +44,9 @@ with the closest installed one, as Windows does, or with a bundled font where
 none will do. `image.info["wmf_font_substitutions"]` lists each substitution
 after loading, and the `pillow_wmf` logger gives a warning for each. Such text
 is not what Windows with the original font would draw.
+
+The keys that the plugin adds to `image.info` start with `wmf_`, the prefix of
+`pillow_wmf`, for EMF files as well as WMF files.
 
 ## License
 

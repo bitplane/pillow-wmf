@@ -50,7 +50,9 @@ Without a mode, `render` and `load` choose one by the file:
 - If something in it is [missing](#what-is-missing) and it is a dual file, which
   carries a GDI drawing beside its EMF+ records, that plays as `"gdi"` instead.
   `info["wmf_fallback"]` then says what was missing, and `info["wmf_playback"]` is
-  `"gdi"`. A file with EMF+ alone raises.
+  `"gdi"`. A file with EMF+ alone raises. A dual file without any GDI records
+  then draws nothing, and `info["wmf_warning"]` says so, as it does whenever
+  `"gdi"` plays such a file.
 - Every other file plays as `"gdi"`, which places and draws it as `PlayEnhMetaFile`
   and `PlayMetaFile` do.
 
@@ -86,8 +88,10 @@ omissions = play(emf.Metafile.from_bytes(data), graphics)
 graphics.image.save("drawing.png")
 ```
 
-`play` takes the target rectangle in pixels as `rect`, for a metafile within a
-picture. For a turned or mirrored one, put the file into an
+`play` takes an `emf.Metafile`, a `wmf.Metafile`, or the bytes of either kind of
+file, and plays a WMF as `emfplus.play_wmf` does, which takes a WMF's bytes or its
+`wmf.Metafile`. Anything else raises `TypeError`. Both take the target rectangle
+in pixels as `rect`, for a metafile within a picture. For a turned or mirrored one, put the file into an
 [image record](#metafiles).
 
 ### What is missing
@@ -1018,14 +1022,16 @@ for the bitmaps of GDI records that change their size. It can also be used
 alone:
 
 ```python
-from pillow_wmf.emfplus.bitmap_target import BitmapTarget
+from pillow_wmf.emfplus import Graphics
+from pillow_wmf.emfplus.compositing import SOURCE_OVER
 from pillow_wmf.emfplus.constants import InterpolationMode
 from pillow_wmf.emfplus.image_drawing import draw_image
 from pillow_wmf.emfplus.image_files import load_image
+from pillow_wmf.emfplus.image_records import Target
 
-target = BitmapTarget(320, 200)
+graphics = Graphics(320, 200)
 draw_image(
-    target,
+    Target(graphics, SOURCE_OVER),
     load_image(bitmap),  # The Bitmap object of an Object record.
     record.source,
     record.rect,  # Or the three points of DrawImagePoints.
@@ -1033,6 +1039,7 @@ draw_image(
     interpolation=InterpolationMode.HIGH_QUALITY_BICUBIC,
     attributes=attributes,  # An ImageAttributes object or None.
 )
+picture = graphics.image
 ```
 
 `world_to_device` is the whole transform of the drawing, including the half
@@ -1655,7 +1662,6 @@ The pixels, which depend on no file:
 | `image_drawing`, `image_geometry` | The place of an [image](#images), and GDI+'s choice of steps and filters |
 | `reduction`, `sampling` | The filters |
 | `image_effects`, `effect_tables`, `effect_filters`, `red_eye` | [Effects](#effects), and the one that waits for its record |
-| `bitmap_target` | A 32-bit bitmap with the default blending, for use without `Graphics` |
 | `driver_strings`, `glyphs` | [Text](#text) at given positions, and the glyphs of a font |
 | `strings`, `line_breaking`, `directions`, `shaped_glyphs`, `marks`, `east_asia`, `fallback` | The layout of [strings](#strings): in lines and blocks, where lines end, text from right to left, marks, East Asia, font fallback, and the features of fonts |
 

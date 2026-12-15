@@ -133,7 +133,7 @@ def play_placeable(
 
 
 def play_wmf(
-    data: bytes,
+    data: bytes | Metafile,
     graphics: Graphics,
     *,
     strict: bool = False,
@@ -142,9 +142,15 @@ def play_wmf(
 ) -> tuple[Omission, ...]:
     """Draw a WMF file as ``Graphics::DrawImage`` does; return diagnostics for unsupported work.
 
-    ``rect``, in pixels of ``graphics``, defaults to all of it. If the file
-    becomes an EMF first, omissions of drawing that name a record of the EMF.
+    ``data`` is the file, or a ``wmf.Metafile`` with its placeable header if
+    it has one. ``rect``, in pixels of ``graphics``, defaults to all of it. If
+    the file becomes an EMF first, omissions of drawing that name a record of
+    the EMF.
     """
+    if isinstance(data, Metafile):
+        data = data.to_bytes()
+    if not isinstance(data, bytes):
+        raise TypeError(f"Expected the bytes of a WMF file or a wmf.Metafile, not {type(data).__name__}")
     limits = limits if limits is not None else Limits()
     metafile = wmf_loader.read(data, limits)
     bounds = placeable_bounds(data)

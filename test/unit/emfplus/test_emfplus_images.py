@@ -11,13 +11,13 @@ from types import SimpleNamespace
 from zlib import compressobj, decompress
 
 import pytest
+from PIL import Image
 
 from pillow_wmf.binary import FormatError, ResourceLimitError
 from pillow_wmf.emf import Metafile
 from pillow_wmf.emfplus import Graphics, image_drawing, play, sampling
 from pillow_wmf.emfplus.areas import Area
-from pillow_wmf.emfplus.bitmap_target import BitmapTarget
-from pillow_wmf.emfplus.compositing import over, unpremultiplied
+from pillow_wmf.emfplus.compositing import SOURCE_OVER, over, unpremultiplied
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
 from pillow_wmf.emfplus.constants import PixelFormat, UnitType, WrapMode
 from pillow_wmf.emfplus.decoders import bmp_run_pixels, complete_png, grey_level
@@ -61,17 +61,27 @@ def stored(width, colors):
     return StoredPixels.from_bitmap(Bitmap.create(width, len(colors) // width, PixelFormat.ARGB_32BPP, bgra(*colors)))
 
 
-class Canvas(BitmapTarget):
-    """Remembers the runs it got."""
+class Canvas:
+    """Straight ARGB pixels with the default blending, which remembers the runs it got."""
 
     def __init__(self, width, height, background=0xFFFFFFFF):
-        super().__init__(width, height, background)
+        self.width, self.height = width, height
+        self.pixels = bytearray(background.to_bytes(4, "little") * (width * height))
         self.runs = []
 
     def blend(self, x, y, pixels):
         assert x >= 0 and x + len(pixels) // 4 <= self.width and 0 <= y < self.height
         self.runs.append((x, y, len(pixels) // 4))
-        super().blend(x, y, pixels)
+        at = 4 * (y * self.width + x)
+        under = bytes(self.pixels[at : at + len(pixels)])
+        self.pixels[at : at + len(pixels)] = b"".join(
+            SOURCE_OVER.combined(pixels[index : index + 4], under[index : index + 4])
+            for index in range(0, len(pixels), 4)
+        )
+
+    @property
+    def image(self):
+        return Image.frombytes("RGBA", (self.width, self.height), bytes(self.pixels), "raw", "BGRA")
 
     def row(self, y):
         return self.image.crop((0, y, self.width, y + 1)).tobytes()

@@ -570,6 +570,29 @@ def test_a_dual_file_with_something_missing_draws_its_fallback():
             render(data, (16, 16), fonts=fonts, playback="gdi+")
 
 
+def test_gdi_notes_a_fallback_without_gdi_records():
+    """GDI draws nothing of a dual file that has only EMF+, which is not refused."""
+    fonts = FontCollection()
+    for drawing, warned in ((False, True), (True, False)):
+        writer = Writer(dual=True)
+        writer.define(1, TEXTURE)
+        writer.add(fill((0, 0, 4, 4)), FillEllipse(1, (0, 0, 4, 4)))
+        if drawing:
+            writer.gdi(*square(6, 0))
+        data = finish(writer).to_bytes()
+        image = render(data, (16, 16), fonts=fonts)
+        assert image.info["wmf_playback"] == "gdi" and "FILLELLIPSE" in image.info["wmf_fallback"]
+        asked = render(data, (16, 16), fonts=fonts, playback="gdi")
+        for drawn in (image, asked):
+            assert ("GDI records" in drawn.info.get("wmf_warning", "")) == warned
+        with Image.open(BytesIO(data)) as opened:
+            opened.load(size=(16, 16), fonts=fonts)
+            assert opened.info.get("wmf_warning") == image.info.get("wmf_warning")
+    writer = Writer(dual=True)
+    writer.add(fill((0, 0, 4, 4)))
+    assert "wmf_warning" not in render(finish(writer).to_bytes(), (16, 16), fonts=fonts).info
+
+
 def test_a_fallback_lists_only_its_own_font_substitutions(monkeypatch):
     rendering = sys.modules["pillow_wmf.render"]
 
