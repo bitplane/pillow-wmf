@@ -18,6 +18,22 @@ def test_paletteindex_flag_is_independent_of_other_high_bits():
         assert logical_color(flags << 24 | 0x563412) == expected
 
 
+@pytest.mark.parametrize(
+    "colorref,expected",
+    (
+        (0x30FF0000, (0, 0, 0)),  # DIBINDEX bits under another high-byte bit.
+        (0x10FF00FF, (0, 0, 0)),
+        (0x77FF0000, PaletteIndex(0)),  # PALETTEINDEX takes precedence.
+        (0x300000FF, (255, 0, 0)),  # Without 0xFF in the third byte, plain RGB.
+        (0x2EFF00FF, (255, 0, 255)),  # Without the 0x10 bit, plain RGB.
+    ),
+)
+def test_dibindex_bits_name_the_reference_dibs_missing_colour_table(colorref, expected):
+    from pillow_wmf.raster import logical_color
+
+    assert logical_color(colorref) == expected
+
+
 @pytest.mark.parametrize("depth,pixels", ((1, b"\x40\0\0\0"), (4, b"\x01\x00\0\0"), (8, b"\0\1\0\0")))
 def test_palette_writer_matches_independent_word_table_bytes(depth, pixels):
     source = encode_dib(3, 1, (0, 1, 0), depth=depth, color_usage=1, colors=(2, 1))

@@ -352,6 +352,21 @@ emfplus-wmf-embedded
 emfplus-wmf-embedded-placeable
 """
 
+# Features that real files use, built from scratch: colours, extents, transfers and accepted records.
+USAGE = """
+usage-colorrefs
+usage-colorrefs-palette
+usage-extents
+usage-lometric-dib
+usage-rop2
+usage-blits
+usage-background-modes
+usage-records
+usage-header-version100
+usage-header-disk
+usage-header-version100-disk
+"""
+
 LOCAL_CASES = frozenset(
-    (MAPPING + CURVES + STATE + LAYOUT_PALETTE + BITMAP16 + DIB + HALFTONE + FILL + GDIPLUS).split()
+    (MAPPING + CURVES + STATE + LAYOUT_PALETTE + BITMAP16 + DIB + HALFTONE + FILL + GDIPLUS + USAGE).split()
 )
