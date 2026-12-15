@@ -39,6 +39,8 @@ STRINGS = [
         "symbols",
         "controls",
         "turned-arabic",
+        "turned-deletion",
+        "turned-alternate",
         "specials",
         "gaps",
         "hangul",

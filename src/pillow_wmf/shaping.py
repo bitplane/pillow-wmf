@@ -233,8 +233,18 @@ class ArabicShaper(Substitutions):
             for entry in self.substituted(text, glyphs, forms)
         ]
 
-    def substituted(self, text, glyphs, forms):
-        """What becomes of the glyphs of single characters, which take the given forms."""
+    def substituted(self, text, glyphs, forms, *, deleting=True):
+        """What becomes of the glyphs of single characters, which take the given forms.
+
+        Without ``deleting`` a substitution by no glyphs leaves the glyph.
+        """
+        self.keeping = not deleting
+        try:
+            return self._substituted(text, glyphs, forms)
+        finally:
+            self.keeping = False
+
+    def _substituted(self, text, glyphs, forms):
         buffer = []
         for index, (character, glyph, form) in enumerate(zip(text, glyphs, forms, strict=True)):
             features = _GLOBAL | ({form} if form else set())
