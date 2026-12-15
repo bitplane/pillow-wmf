@@ -1,6 +1,6 @@
 # pillow-wmf
 
-Open Windows Metafiles (WMF) and Enhanced Metafiles (EMF) with Pillow.
+Open Windows Metafiles (WMF) and Enhanced Metafiles (EMF/EMF+) with Pillow.
 
 ```sh
 pip install pillow-wmf
