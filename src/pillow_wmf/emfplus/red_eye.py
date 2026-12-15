@@ -11,9 +11,11 @@ from ..numeric import float32
 from .areas import Box
 from .single import add, divide, f32, rounded, sub
 
+UNSIGNED = 0xFFFFFFFF
 SECTORS = 60  # Of 6 degrees, around the pupil.
 TWO_THIRDS = float32(0.667)
 NEAR = 121.0  # The square of 11 pixels.
+FADINGS = (26, -0.25), (41, -0.5), (81, float32(-0.66)), (UNSIGNED + 1, -0.75)  # By contrast.
 
 
 def _distance(across: float, down: float) -> float:
@@ -46,6 +48,14 @@ def _byte(value: float) -> int:
     return rounded(value) & 255
 
 
+def _reduced(blue: float, green: float, red: float, base: float, allowed: float) -> bytes | None:
+    """The pixel with at most ``allowed`` more red than ``base``, or None if it has no more."""
+    if not allowed < sub(red, base):
+        return None
+    more = f32(f32(sub(sub(red, base), allowed) * 5) * 0.0625)
+    return bytes((_byte(add(more, blue)), _byte(add(more, green)), _byte(add(add(more, base), allowed))))
+
+
 class RedEyes:
     """``rows`` are the straight BGRA pixels of the image. ``correct`` returns the new pixels of an area."""
 
@@ -55,8 +65,10 @@ class RedEyes:
         self.dark_x = self.dark_y = 0.0  # and of the dark ones.
         self.brightest = 0
         self.glint_x = self.glint_y = 0.0
-        self.middle_dark: int | None = None  # What 30% and
-        self.middle_light: int | None = None  # 70% of the pixels are darker than.
+        # What 30% and 70% of the pixels are darker than. Unknown until an area has
+        # fewer black ones (level 0): GDI+ leaves what its memory held.
+        self.middle_dark: int | None = None
+        self.middle_light: int | None = None
 
     def _pixels(self, box: Box) -> Iterator[tuple[int, int, float, float, float]]:
         """Position, blue, green and red of everything that is not transparent."""
@@ -178,27 +190,38 @@ class RedEyes:
         ]
         return tuple(map(list, zip(*means, strict=True)))
 
-    def _fading(self) -> float:
-        """How fast the correction weakens towards the edge of a pupil that stands out."""
+    def _fadings(self) -> set[float]:
+        """How fast the correction may weaken towards the edge of a pupil that stands out.
+
+        GDI+ compares the two levels as unsigned numbers. Where it has not set
+        one, it reads whatever its memory held: then any factor can follow.
+        """
         if self.middle_dark is None or self.middle_light is None:
-            # GDI+ never sets these where a third of the pixels are black.
-            raise UnsupportedOperation("red eyes in a mostly black area")
-        contrast = self.middle_light - self.middle_dark
-        steps = (26, -0.25), (41, -0.5), (81, float32(-0.66))
-        return next((factor for limit, factor in steps if contrast < limit), -0.75)
+            return {factor for _, factor in FADINGS}
+        contrast = (self.middle_light - self.middle_dark) & UNSIGNED
+        return {next(factor for limit, factor in FADINGS if contrast < limit)}
+
+    def _limits(self, x: int, y: int, radius: float) -> set[float]:
+        """Near a reflection close to the centre, red may stay only as far as it is from the reflection."""
+        if not self.glint < f32(radius * TWO_THIRDS):
+            return {255.0}
+        near = f32(_distance(sub(x, self.glint_x), sub(y, self.glint_y)) * 5)
+        if self.middle_light is None:
+            return {255.0, near}
+        return {near if ((self.brightest - self.middle_light) & UNSIGNED) > 40 else 255.0}
 
     def _corrected(
         self, x: int, y: int, blue: float, green: float, red: float, box: Box, pale: bool, excess, brightness
     ) -> bytes | None:
+        """None for a pixel that stays."""
         if not pale and not (green < red and blue < red):
             return None
         across, down = sub(x, self.x), sub(y, self.y)
         distance, radius = _length(across, down), self.radius
         if not distance < radius:
             return None
-        glint = self.glint
         if pale:
-            factor = self._darkening(x, y, box, glint)
+            factor = self._darkening(x, y, box, self.glint)
             blue, green, red = (f32(value * factor) for value in (blue, green, red))
         if not (green < red and blue < red):
             return None
@@ -214,23 +237,20 @@ class RedEyes:
                 allowed = f32(add(part, 1) * mean)
         if self.clear:
             edge = sub(distance, radius)
-            part = divide(f32(f32(edge * edge) * self._fading()), f32(radius * radius))
-            weight = add(part, 1)
+            square, scale = f32(edge * edge), f32(radius * radius)
+            weights = {add(divide(f32(square * factor), scale), 1) for factor in self._fadings()}
         else:
-            weight = add(divide(divide(distance, radius), 3), TWO_THIRDS)
-        allowed = min(f32(weight * mean), allowed)
-        highest = 255.0
-        if self.middle_light is None:
-            raise UnsupportedOperation("red eyes in a mostly black area")
-        if self.brightest - self.middle_light > 40 and glint < f32(radius * TWO_THIRDS):
-            highest = f32(_distance(sub(x, self.glint_x), sub(y, self.glint_y)) * 5)
-        allowed = min(allowed, highest)
+            weights = {add(divide(divide(distance, radius), 3), TWO_THIRDS)}
         # The larger one of the others leads.
         base = max(green, blue)
-        if not allowed < sub(red, base):
-            return None
-        more = f32(f32(sub(sub(red, base), allowed) * 5) * 0.0625)
-        return bytes((_byte(add(more, blue)), _byte(add(more, green)), _byte(add(add(more, base), allowed))))
+        results = {
+            _reduced(blue, green, red, base, min(f32(weight * mean), allowed, highest))
+            for weight in weights
+            for highest in self._limits(x, y, radius)
+        }
+        if len(results) > 1:
+            raise UnsupportedOperation("red eyes where GDI+ reads levels it never set")
+        return results.pop()
 
     def _darkening(self, x: int, y: int, box: Box, glint: float) -> float:
         """The factor for an overexposed pupil, whose reflection and edge stay light."""
