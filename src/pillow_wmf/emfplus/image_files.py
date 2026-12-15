@@ -263,7 +263,7 @@ def _load_gif(data: bytes, limit: int) -> StoredPixels:
             return _rgba(gif_files.all_frames(gif))
         first = gif.frames[0]
         whole = (0, 0, *gif.canvas)
-        plain = first.code_size is not None and first.code_size >= 2 and not first.cut
+        plain = first.code_size >= 2 and not first.cut
         if (
             plain
             and first.box == whole

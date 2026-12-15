@@ -188,9 +188,12 @@ def test_gif_codes_of_unusual_sizes(damaged):
 
 
 def test_gif_files_that_end_before_a_code_size(damaged):
-    """Of whole words, so no padding is read as one: no first frame is drawn, and a later one ends the frames."""
+    """Of whole words, so no padding is read as one: no first frame is drawn, and a later one ends the frames.
+
+    A first frame whose descriptor or color table the file cuts off is not drawn either.
+    """
     files = list(damaged["gif_code_size_byte_files"]())
-    for undrawn in (files[0], *files[2:5]):
+    for undrawn in (files[0], *files[2:5], *files[10:]):
         with pytest.raises(UnreadableImage):
             load_image(Bitmap.from_file(undrawn))
     assert rows(files[1]) == [BLACK * 11] * 8  # One byte of padding, a code size of 0.
