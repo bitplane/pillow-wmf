@@ -26,6 +26,19 @@ def test_committed_device_metrics_font_is_reproducible(load_script):
         assert font["glyf"]["A"].coordinates == TTFont(factory["FONT_PATH"])["glyf"]["A"].coordinates
 
 
+def test_committed_reach_font_is_reproducible(load_script):
+    factory = load_script("reach_font.py")
+    data = factory["font_bytes"]()
+    assert data == factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
+    with TTFont(BytesIO(data)) as font:
+        assert font["name"].getDebugName(1) == factory["FAMILY"]
+        assert font["head"].unitsPerEm == 1024
+        # Each letter's ink ends its reach past the advance of 4 pixels.
+        for name, reach in factory["LETTERS"].items():
+            assert (font["glyf"][name].xMax, font["hmtx"][name][0]) == (256 + reach, 256)
+        assert font["hmtx"]["7"] == (448, 0)
+
+
 def test_font_metrics_distinguish_layout_from_ink_bounds(load_script):
     factory = load_script("test_font.py")
     with TTFont(BytesIO(factory["font_bytes"]())) as font:
