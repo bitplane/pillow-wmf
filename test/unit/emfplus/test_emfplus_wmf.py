@@ -344,7 +344,7 @@ def test_an_embedded_emf_replaces_the_records():
     assert box(drawn(dc.to_bytes(placeable=BOUNDS))[0], BLUE)
 
 
-def test_render_and_pillow_accept_wmfs():
+def test_render_and_pillow_accept_wmfs(monkeypatch):
     dc = Recorder()
     square(dc, 16, 16, 32)
     data = dc.to_bytes(placeable=BOUNDS)
@@ -353,8 +353,11 @@ def test_render_and_pillow_accept_wmfs():
     with Image.open(BytesIO(data)) as opened:
         opened.load(size=(64, 64), fonts=FontCollection(), playback="gdi+")
         assert opened.tobytes() == image.tobytes() and opened.info["wmf_playback"] == "gdi+"
-    dc.dib_stretch_blt(0, 0, 60, 60, 7, 0, 8, 6, SRCCOPY, dib(8, 6))
-    with pytest.raises(UnsupportedOperation, match="one row or column"):
+    # What is left out ends the drawing.
+    dc.dib_stretch_blt(0, 0, 60, 60, 0, 0, 8, 6, SRCCOPY, dib(8, 6))
+    refused = lambda self, index, record, *_: self.omissions.omit(index, record.kind, "refused")  # noqa: E731
+    monkeypatch.setattr(WmfRecords, "_scale_dib", refused)
+    with pytest.raises(UnsupportedOperation, match="refused"):
         render(dc.to_bytes(placeable=BOUNDS), (64, 64), playback="gdi+")
 
 

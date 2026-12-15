@@ -105,7 +105,7 @@ These are omissions, each with its reason:
 | [Text](#text) | With a font that the collection cannot supply or replace, and with upright characters in vertical text that are slanted or in a font with PostScript outlines |
 | [`DrawString`](#strings) | The strings listed below |
 | [Metafiles](#metafiles) in an image record | Those in which something else is missing |
-| GDI records | What [GDI's own playback](emf.md) omits, and a scaled bitmap of which one row or column is left |
+| GDI records | What [GDI's own playback](emf.md) omits |
 
 A string is left out as a whole if it has any of these:
 
@@ -215,7 +215,7 @@ does. These it changes first, or carries out with other calls:
 | Record | GDI+ |
 | --- | --- |
 | `Rectangle` | Draws the polygon of the four corners |
-| `CreatePen` | Creates an extended pen, so that wide pens keep their dashes. A pen at most one pixel wide is cosmetic, any other geometric |
+| `CreatePen` | Creates an extended pen, so that wide pens keep their dashes. A pen at most one pixel wide is cosmetic, any other geometric. Every pen is cosmetic under a transform that GDI cannot invert in its 28.4 units |
 | `ExtCreatePen` | A pen at most one pixel wide becomes cosmetic, and keeps only its line style. With a hatch or a pattern it cannot be created |
 | Fonts | Only TrueType faces, also for the stock fonts and the initial font |
 | Colours | Always RGB. A palette index is looked up in the selected palette when the record plays, as are those of bitmaps and pattern brushes |
