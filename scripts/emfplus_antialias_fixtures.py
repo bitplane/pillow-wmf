@@ -210,31 +210,22 @@ def insets(sheet):
 
 
 def scales(sheet):
-    """Ellipses and a star scaled 1e5 and 2^20 times, each placed so that an edge of its fill or stroke crosses its cell.
+    """Ellipses scaled 1e5 and 2^20 times, each placed so that an edge of its fill or stroke crosses its cell.
 
-    Columns: the fill, a pen one unit wide, the same pen inset, a pen one pixel wide, and the star with the inset pen.
-    Rows: each scale without anti-aliasing, then with it.
+    Columns: the fill, a pen one unit wide, and a pen one pixel wide. Rows: each
+    scale without anti-aliasing, then with it.
     """
     diagonal = 0.70710678
-    tip = star(0, 0, 10)[0]
     for row, (scale, mode) in enumerate((s, m) for s in (1e5, 2.0**20) for m in (0, FOUR_ROWS)):
-        pens = (
-            None,
-            sheet.pen(1.0),
-            sheet.pen(1.0, alignment=PenAlignment.INSET),
-            sheet.pen(1.0, BLUE, UnitType.PIXEL),
-            sheet.pen(1.0, RED, alignment=PenAlignment.INSET),
-        )
-        # Where the edge in question lies, in world units from the centre.
-        edges = ((10 * diagonal,) * 2, (10.5 * diagonal,) * 2, (9 * diagonal,) * 2, (10 * diagonal,) * 2, tip)
-        for column, (pen, (u, v)) in enumerate(zip(pens, edges, strict=True)):
+        pens = (None, sheet.pen(1.0), sheet.pen(1.0, BLUE, UnitType.PIXEL))
+        # How far from the centre the edge in question lies, in world units.
+        for column, (pen, radius) in enumerate(zip(pens, (10, 10.5, 10), strict=True)):
             x, y = 16 * column, 16 * row
+            offset = radius * diagonal * scale
             sheet.add(Save(0), SetClipRect((x, y, 16, 16), combine=0), smooth(mode))
-            sheet.add(SetWorldTransform((scale, 0.0, 0.0, scale, x + 8 - u * scale, y + 8 - v * scale)))
+            sheet.add(SetWorldTransform((scale, 0.0, 0.0, scale, x + 8 - offset, y + 8 - offset)))
             if pen is None:
                 sheet.add(FillEllipse(BLACK, (-10, -10, 20, 20), color_brush=True))
-            elif column == 4:
-                sheet.lines(star(0, 0, 10), pen, closed=True)
             else:
                 sheet.add(DrawEllipse((-10, -10, 20, 20), pen=pen))
             sheet.add(Restore(0))

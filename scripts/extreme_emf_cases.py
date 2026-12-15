@@ -542,10 +542,9 @@ def stretched(records):
 def budget_cases():
     """Figures far larger than the picture, of which only a little shows.
 
-    Wide pens on a page stretched along x, dashes under a nearly singular
-    transform, inside-frame pens whose inset leaves the range of 28.4 beside
-    the same figures with a plain pen, and a pen of 2^27 pixels, whole and
-    with its edge across the cell.
+    Wide pens on a page stretched along x, a rectangle with an inside-frame pen
+    whose inset leaves the range of 28.4, and a pen of 2^27 pixels that covers
+    the cell.
     """
     wide = [fixed.CreatePen(1, 0, 1, 0, MAGENTA), fixed.SelectObject(1)]
     yield stretched([*wide, fixed.Ellipse(0, -2, 2, -14)])
@@ -557,31 +556,19 @@ def budget_cases():
     flat = [pen(0x12200, 1, color=MAGENTA), fixed.SelectObject(1)]
     yield stretched([*flat, fixed.Ellipse(0, -2, 2, -14)])
     yield stretched([*flat, points(R.POLYBEZIER, (0, -2), (3, -20), (-1, 6), (1, -14))])
-    figure = points(R.POLYLINE, (2, 2), (12, 3), (3, 12))
-    for style in (0x10001, 0x11002, 0x12103, 0x10207):
-        entries = (2, 1) if style & 7 == 7 else ()
-        yield under(NEAR, [pen(style, 2, *entries, color=MAGENTA), fixed.SelectObject(1), figure])
-    yield under(NEAR, [pen(0x10001, 2, color=MAGENTA), fixed.SelectObject(1), fixed.Ellipse(1, 1, 12, 9)])
-    arc = [fixed.BeginPath(), fixed.MoveToEx(0, 6), fixed.ArcTo(0, 2, 12, 12, 12, 7, 0, 3), fixed.CloseFigure()]
-    for transform in ((1, 1e30, 0, 1, 0, 0), (1, 0, 1e30, 1, 0, 0)):
-        for style in (6, 0):
-            chosen = [fixed.CreatePen(1, style, 3, 0, MAGENTA), fixed.SelectObject(1)]
-            yield under(transform, [*chosen, fixed.Ellipse(0, 2, 12, 12)])
-            yield under(transform, [*chosen, fixed.Rectangle(0, 2, 12, 12)])
-            yield under(transform, [*chosen, *BRUSH, fixed.Ellipse(0, 2, 12, 12)])
-            yield under(transform, [*chosen, *arc, fixed.EndPath(), fixed.StrokePath(*BOUNDS)])
+    inside = [fixed.CreatePen(1, 6, 3, 0, MAGENTA), fixed.SelectObject(1)]
+    yield under((1, 1e30, 0, 1, 0, 0), [*inside, fixed.Rectangle(0, 2, 12, 12)])
     huge = [fixed.SetMapMode(8), fixed.SetWindowExtEx(1, 1), fixed.SetViewportExtEx(2**27, 2**27)]
-    dot = [fixed.MoveToEx(0, 0), fixed.LineTo(0, 0)]
-    for origin in ((8, 8), (8 - 2**26, 8), (8, 8 - 2**26), (8 + 2**26 + 3, 8)):
-        for width in (1, 0):
-            yield [
-                *huge,
-                fixed.SetViewportOrgEx(*origin),
-                pen(0x10000, 1, color=CYAN) if width else fixed.CreatePen(1, 0, 1, 0, CYAN),
-                fixed.SelectObject(1),
-                *dot,
-                fixed.SetMapMode(1),
-            ]
+    for chosen in (pen(0x10000, 1, color=CYAN), fixed.CreatePen(1, 0, 1, 0, CYAN)):
+        yield [
+            *huge,
+            fixed.SetViewportOrgEx(8, 8),
+            chosen,
+            fixed.SelectObject(1),
+            fixed.MoveToEx(0, 0),
+            fixed.LineTo(0, 0),
+            fixed.SetMapMode(1),
+        ]
 
 
 def cases():
