@@ -1750,6 +1750,208 @@ def recorder_gap_scenarios():
     yield "brush-styles", None, brush_styles
 
 
+def inferred_recorder_scenarios():
+    """Recorder cases #263 inferred without a probe.
+
+    1bpp pattern tables of one colour, FillPath after text in a path, and
+    an empty string with ETO_OPAQUE in a path.
+    """
+
+    def mono_pattern_uniform(dc):
+        # 1bpp patterns whose tables are black and black, or white and white.
+        bits = bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0))
+        buffers = [
+            ctypes.create_string_buffer(dib_info(2, 2, 1, colors) + bits)
+            for colors in ((0x000000, 0x000000), (0xFFFFFF, 0xFFFFFF))
+        ]
+        created = []
+        for index, packed in enumerate(buffers):
+            brush = dib_pattern_brush(packed, 0)
+            created.append(bool(brush))
+            select(dc, brush)
+            rectangle(dc, 5 + 12 * index, 5, 15 + 12 * index, 15)
+        for index, packed in enumerate(buffers):
+            logbrush = LogBrush(6, 0, ctypes.cast(packed, ctypes.c_void_p).value)
+            pen = ext_create_pen(0x00010000, 4, ctypes.byref(logbrush), 0, None)
+            created.append(bool(pen))
+            select(dc, pen)
+            move_to(dc, 10 + 15 * index, 40, None)
+            line_to(dc, 10 + 15 * index, 60)
+        return tuple(created)
+
+    yield "mono-pattern-uniform", None, mono_pattern_uniform
+
+    def text_path_fill(mode, options=0, text="AB"):
+        def draw(dc):
+            # FillPath after text in a path: its bounds show what the path held.
+            text_font(dc, -20)
+            set_bk_mode(dc, mode)
+            rect = (60, 60, 90, 80) if options else None
+            results = (begin_path(dc), wide(dc, 10, 10, text, options=options, rect=rect), end_path(dc))
+            return (*results, fill_path(dc))
+
+        return draw
+
+    yield "text-path-fill-transparent", None, text_path_fill(1)
+    yield "text-path-fill-opaque", None, text_path_fill(2)
+    yield "text-path-fill-rectangle", None, text_path_fill(1, 2)
+
+    def text_path_empty(mode, finish):
+        def draw(dc):
+            # An empty string with ETO_OPAQUE in a path, then the path used.
+            text_font(dc, -20)
+            set_bk_mode(dc, mode)
+            results = (begin_path(dc), wide(dc, 10, 10, "", options=2, rect=(20, 20, 50, 40)), end_path(dc))
+            if finish == "clip":
+                results += (select_clip_path(dc, 5),)
+                rectangle(dc, 0, 0, 100, 100)
+            else:
+                results += (fill_path(dc),)
+            return results
+
+        return draw
+
+    yield "text-path-empty-transparent", None, text_path_empty(1, "clip")
+    yield "text-path-empty-opaque", None, text_path_empty(2, "clip")
+    yield "text-path-empty-fill", None, text_path_empty(1, "fill")
+
+
+get_text_face = api("GetTextFaceW", integer, ptr, integer, ctypes.c_wchar_p)
+get_path = api("GetPath", integer, ptr, ctypes.POINTER(wintypes.POINT), ctypes.POINTER(ctypes.c_ubyte), integer)
+CURVE_FACE = "Pillow WMF Curves"
+RASTER_FONTS = [Path(__file__).resolve().parents[1] / f"test/fonts/{name}.fon" for name in ("raster", "vector")]
+
+
+def drawn_spans(bits, size=128):
+    """Each row's runs of one colour other than white, as y:x0-x1#rrggbb, x1 exclusive."""
+    data = ctypes.string_at(bits, size * size * 4)
+    rows = []
+    for y in range(size):
+        row, x = data[4 * size * y : 4 * size * (y + 1)], 0
+        runs = []
+        while x < size:
+            color = row[4 * x : 4 * x + 3]
+            end = x + 1
+            while end < size and row[4 * end : 4 * end + 3] == color:
+                end += 1
+            if color != b"\xff\xff\xff":
+                runs.append(f"{x}-{end}#{color[2]:02x}{color[1]:02x}{color[0]:02x}")
+            x = end
+        if runs:
+            rows.append(f"{y}:" + ",".join(runs))
+    return " ".join(rows) or "none"
+
+
+def device_path(dc):
+    """The DC's path in 28.4 device units, as (type,x16,y16), read under a 1/16 page scale."""
+    save_dc(dc)
+    set_graphics_mode(dc, 1)
+    set_map_mode(dc, 8)
+    set_window_org(dc, 0, 0, None)
+    set_viewport_org(dc, 0, 0, None)
+    set_window_ext(dc, 16, 16, None)
+    set_viewport_ext(dc, 1, 1, None)
+    count = get_path(dc, None, None, 0)
+    result = f"count={count}"
+    if count > 0:
+        pts, kinds = (wintypes.POINT * count)(), (ctypes.c_ubyte * count)()
+        get_path(dc, pts, kinds, count)
+        result += " " + " ".join(f"({kinds[i]},{pts[i].x},{pts[i].y})" for i in range(count))
+    restore_dc(dc, -1)
+    return result
+
+
+def realized_face(dc):
+    face = ctypes.create_unicode_buffer(64)
+    get_text_face(dc, 64, face)
+    return face.value
+
+
+def drawing_path_scenarios():
+    """Text in a path bracket on a drawing DC: the 32bpp reference DIB, not a recording DC.
+
+    Each case builds the path on a fresh DIB DC and reports, in its result:
+    the calls' results and the realized face; what the DIB holds after EndPath
+    (whether the text painted); the path in 28.4 device units; the pixels
+    FillPath paints with the black brush; and, from the path built again,
+    the pixels BLACKNESS paints through SelectClipPath's region. Text is red
+    on a green background, so painted text and cells show. Nothing is
+    recorded.
+    """
+
+    def readback(build, fonts=()):
+        def draw(_dc):
+            with private_fonts(fonts), reference_surface(128, 128) as (_, target, bits):
+                set_text_color(target, 0x0000FF)
+                set_bk_color(target, 0x00FF00)
+                built, face = build(target)
+                lines = [f"calls={built} face={face!r}", "painted=" + drawn_spans(bits), device_path(target)]
+                select(target, stock(4))
+                lines.append(f"fill={fill_path(target)} " + drawn_spans(bits))
+                ctypes.memset(bits, 255, 128 * 128 * 4)
+                build(target)
+                clipped = select_clip_path(target, 5)
+                pat_blt(target, 0, 0, 128, 128, 0x00000042)
+                lines.append(f"clip={clipped} " + drawn_spans(bits))
+                select_clip_rgn(target, None)
+            return tuple(lines)
+
+        return draw
+
+    def text(height=-20, face=TEXT_FACE, mode=1, x=10, y=10, string="AB", options=0, rect=None, dx=None, **fields):
+        def build(dc):
+            font = text_font(dc, height, face, **fields)
+            set_bk_mode(dc, mode)
+            results = (begin_path(dc), wide(dc, x, y, string, options, rect, dx), end_path(dc))
+            face_name = realized_face(dc)
+            select(dc, stock(13))
+            delete(font)
+            return results, face_name
+
+        return build
+
+    # The controlled face at a 20-pixel em puts every outline point on a whole pixel.
+    yield "dib-text-path-transparent", None, readback(text())
+    yield "dib-text-path-opaque", None, readback(text(mode=2))
+    yield "dib-text-path-rectangle", None, readback(text(string="A", options=2, rect=(60, 60, 90, 80)))
+    yield "dib-text-path-rectangle-opaque", None, readback(text(mode=2, string="A", options=2, rect=(60, 60, 90, 80)))
+    # A clipping rectangle cutting through both glyphs.
+    yield "dib-text-path-clipped", None, readback(text(options=4, rect=(14, 10, 30, 40)))
+    yield "dib-text-path-empty", None, readback(text(string="", options=2, rect=(20, 20, 50, 40)))
+    yield "dib-text-path-empty-opaque", None, readback(text(mode=2, string="", options=2, rect=(20, 20, 50, 40)))
+    yield "dib-text-path-advances", None, readback(text(dx=(15, 9)))
+    # 13 pixels to the em puts outline points between 28.4 units.
+    yield "dib-text-path-fractional", None, readback(text(height=-13))
+    yield "dib-text-path-turned", None, readback(text(x=40, y=100, escapement=900, orientation=900))
+    # Quadratic curves: an all-off-curve contour, a counter, and two off-curve points in a row.
+    yield "dib-text-path-curves", None, readback(text(height=-16, face=CURVE_FACE, string="OD"))
+    yield "dib-text-path-curves-fractional", None, readback(text(height=-13, face=CURVE_FACE, string="OD"))
+
+    def scaled(dc):
+        # A quarter scale puts the TA_BASELINE origins between pixels, at
+        # device (10.5, 20.5) and (40.75, 20.75).
+        set_map_mode(dc, 8)
+        set_window_ext(dc, 400, 400, None)
+        set_viewport_ext(dc, 100, 100, None)
+        font = text_font(dc, -80)
+        set_bk_mode(dc, 1)
+        set_text_align(dc, 24)
+        results = (begin_path(dc), wide(dc, 42, 82, "A"), wide(dc, 163, 83, "A"), end_path(dc))
+        face_name = realized_face(dc)
+        select(dc, stock(13))
+        delete(font)
+        set_map_mode(dc, 8)
+        set_window_ext(dc, 128, 128, None)
+        set_viewport_ext(dc, 128, 128, None)
+        set_text_align(dc, 0)
+        return results, face_name
+
+    yield "dib-text-path-scaled", None, readback(scaled)
+    # The controlled raster and vector faces.
+    yield "dib-text-path-raster", None, readback(text(height=14, face="Pillow WMF Raster"), RASTER_FONTS)
+    yield "dib-text-path-vector", None, readback(text(height=-20, face="Pillow WMF Vector"), RASTER_FONTS)
+
+
 def main():
     print(f"Windows EMF recording probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
@@ -1762,6 +1964,8 @@ def main():
         *stale_path_scenarios(),
         *null_object_scenarios(),
         *recorder_gap_scenarios(),
+        *inferred_recorder_scenarios(),
+        *drawing_path_scenarios(),
     ):
         with private_fonts(FONTS), reference_surface(128, 128) as (_, reference, _bits):
             rect = wintypes.RECT(*frame) if frame else None

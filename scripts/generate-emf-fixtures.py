@@ -351,6 +351,7 @@ def drawings():
     yield from runpy.run_path(str(Path(__file__).with_name("emf_feature_fixtures.py")))["cases"](Drawing)
     yield from runpy.run_path(str(Path(__file__).with_name("dib_malformed_cases.py")))["emf_cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("core_dib_pattern_cases.py")))["emf_cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("pal_indices_pattern_cases.py")))["emf_cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("alpha_flag_cases.py")))["emf_cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("alpha_bitfields_cases.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("malformed_emf_cases.py")))["cases"]()
@@ -389,6 +390,7 @@ def drawings():
     yield from runpy.run_path(str(Path(__file__).with_name("scaled_em_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("upright_cell_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("cleartype_reach_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("text_path_fixtures.py")))["cases"](Drawing)
 
 
 def main(argv=None):
