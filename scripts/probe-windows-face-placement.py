@@ -12,8 +12,8 @@ says about each face.
 The faces: the system Times New Roman, unmodified; Liberation Serif, fetched
 at run time from its pinned release; a renamed copy of it without shaping
 tables or hinting ("Bare"), as its licence allows; the controlled digit face;
-and faces between the digit face and Bare that differ in one thing each, built
-on the runner. Only text is uploaded.
+and faces between the digit face and Bare that differ in one face-level thing
+each, built on the runner. Only text is uploaded.
 """
 
 import argparse
@@ -44,8 +44,6 @@ LIBERATION_SERIF = "liberation-fonts-ttf-2.1.5/LiberationSerif-Regular.ttf"
 SIZE = (128, 128)
 X, Y, HEIGHT = 16, 352, -384  # Device reference point (4.5625, 100.5625) at 2/7.
 PRECISE, WHOLE = 59, 60
-# Left side bearings of the digit face's 8 whose device fractions at this scale are about 0, 1/4, 1/2 and 3/4.
-LSB_UNITS = (374, 378, 383, 387)
 SHAPING = ("kern", "GSUB", "GPOS", "GDEF", "JSTF", "BASE", "morx", "DSIG")
 HINTING = ("fpgm", "prep", "cvt ", "hdmx", "LTSH", "VDMX", "gasp")
 FR_PRIVATE = 0x10
@@ -122,12 +120,17 @@ def renamed(font, family):
 
 
 def crossings(digits, bare, directory):
-    """Faces between the controlled digit face and bare Liberation Serif, each differing in one thing.
+    """Faces between the controlled digit face and bare Liberation Serif, each differing in one face-level thing.
 
-    The digit face with its 8 starting at other left side bearings, or with
-    Liberation's 8; bare Liberation with the digit face's 1 and 8, with its
-    OS/2 and post tables, or with its head flags.
+    Bare Liberation with the digit face's cmap, hhea metrics or name table, or
+    cut to the digit face's four glyphs; the digit face padded to Liberation's
+    glyph count, made long enough for long loca offsets, given a Macintosh
+    cmap subtable, or Liberation's hhea metrics or name table.
     """
+    from fontTools import subset  # noqa: PLC0415
+    from fontTools.pens.ttGlyphPen import TTGlyphPen  # noqa: PLC0415
+    from fontTools.ttLib.tables._c_m_a_p import cmap_format_6  # noqa: PLC0415
+
     made = []
 
     def save(font, family):
@@ -136,31 +139,63 @@ def crossings(digits, bare, directory):
         font.save(path)
         made.append((family, path))
 
-    for bearing in LSB_UNITS:
-        with TTFont(digits) as font:
-            glyph = font["glyf"]["eight"]
-            shift = bearing - font["hmtx"]["eight"][1]
-            glyph.coordinates.translate((shift, 0))
-            glyph.recalcBounds(font["glyf"])
-            font["hmtx"]["eight"] = (font["hmtx"]["eight"][0], bearing)
-            save(font, f"Probe Digits Lsb {bearing}")
-    with TTFont(digits) as font, TTFont(bare) as liberation:
-        font["glyf"]["eight"] = liberation["glyf"]["eight"]
-        font["hmtx"]["eight"] = liberation["hmtx"]["eight"]
-        save(font, "Probe Digits Real Eight")
+    hhea_fields = ("ascent", "descent", "lineGap", "caretSlopeRise", "caretSlopeRun", "caretOffset")
     with TTFont(bare) as font, TTFont(digits) as source:
-        for name in ("one", "eight"):
-            font["glyf"][name] = source["glyf"][name]
-            font["hmtx"][name] = source["hmtx"][name]
-        save(font, "Probe Bare Digit Glyphs")
+        font["cmap"] = source["cmap"]
+        save(font, "Probe Bare Digit Cmap")
     with TTFont(bare) as font, TTFont(digits) as source:
-        font["OS/2"] = source["OS/2"]
-        font["post"] = source["post"]
-        font["post"].formatType = 3.0  # Its fields, without glyph names for glyphs it never had.
-        save(font, "Probe Bare Digit Tables")
+        for field in hhea_fields:
+            setattr(font["hhea"], field, getattr(source["hhea"], field))
+        save(font, "Probe Bare Digit Hhea")
     with TTFont(bare) as font, TTFont(digits) as source:
-        font["head"].flags = source["head"].flags
-        save(font, "Probe Bare Digit Head Flags")
+        font["name"] = source["name"]
+        save(font, "Probe Bare Digit Name")
+    with TTFont(bare) as font:
+        options = subset.Options()
+        options.glyph_names = True
+        options.name_IDs = ["*"]
+        options.name_languages = ["*"]
+        options.notdef_outline = True
+        options.layout_features = []
+        subsetter = subset.Subsetter(options)
+        subsetter.populate(unicodes=[0x20, 0x31, 0x38])
+        subsetter.subset(font)
+        save(font, "Probe Bare Four Glyphs")
+    with TTFont(digits) as font, TTFont(bare) as source:
+        order = font.getGlyphOrder()
+        extra = [f"pad{index:04d}" for index in range(len(source.getGlyphOrder()) - len(order))]
+        empty = TTGlyphPen(None).glyph()
+        font.setGlyphOrder(order + extra)
+        for name in extra:
+            font["glyf"][name] = empty
+            font["hmtx"][name] = (0, 0)
+        font["maxp"].numGlyphs = len(order + extra)
+        save(font, "Probe Digits Many Glyphs")
+    with TTFont(digits) as font:
+        # An unmapped glyph of 60000 points puts the glyph table past short loca offsets.
+        pen = TTGlyphPen(None)
+        pen.moveTo((0, 0))
+        for index in range(1, 60000):
+            pen.lineTo((index % 2 * 30000, index % 20000))  # Long steps take whole words.
+        pen.closePath()
+        font.setGlyphOrder(font.getGlyphOrder() + ["filler"])
+        font["glyf"]["filler"] = pen.glyph()
+        font["hmtx"]["filler"] = (1024, 0)
+        font["maxp"].numGlyphs += 1
+        save(font, "Probe Digits Long Loca")
+    with TTFont(digits) as font:
+        table = cmap_format_6(6)
+        table.platformID, table.platEncID, table.language = 1, 0, 0
+        table.cmap = {32: "space", ord("1"): "one", ord("8"): "eight"}
+        font["cmap"].tables.append(table)
+        save(font, "Probe Digits Mac Cmap")
+    with TTFont(digits) as font, TTFont(bare) as source:
+        for field in hhea_fields:
+            setattr(font["hhea"], field, getattr(source["hhea"], field))
+        save(font, "Probe Digits Liberation Hhea")
+    with TTFont(digits) as font, TTFont(bare) as source:
+        font["name"] = source["name"]
+        save(font, "Probe Digits Liberation Name")
     return made
 
 
