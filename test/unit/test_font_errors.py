@@ -7,7 +7,7 @@ from pathlib import Path
 import freetype as ft
 import pytest
 from fontTools.ttLib import TTFont
-from PIL import Image
+from PIL import Image, ImageChops
 
 from pillow_wmf import (
     Font,
@@ -45,6 +45,14 @@ WINDOWS_LOADED = {
     "no-cell.ttf": ("8ec861ab4be73d3a0460207bc7559e98a431eb63f0d2fcd7df1e9effbd28eb08", 0),
     "no-outlines.ttf": ("f3edb2abb4ad3c6c3b6b7589510588b3ee4459ff805e9fb8caa929ac3c0acb73", 0),
     "zero-em.ttf": ("8959b87831b8317a91e8b3b241ef01f66579fe3c67baaa330a4dd3e811d71049", 0),
+    "intact.ttf": ("6b1a3d1faf7f1802c399f5e31d9dccf48d96a04dde6465759da6f1092c050f69", 1),
+    "damaged-glyph.ttf": ("984f291eefcee9bb9daf87ec8d415640c5db75da64dc2e354254ca5a06e04fbc", 1),
+    "fpgm-fault.ttf": ("cb7d3e0b60dede60f10a94682c3d8869ae72d36a7fd475b08fdc9bd30d12e4e5", 1),
+    "prep-fault.ttf": ("8a8e557c175f378ec2a00718c5fd2e378ce1c2e9fad0feec9fa96e4db3c8f1ca", 1),
+    "notdef-only.ttf": ("55a0b7bae03afec6f5c023ce55598b51b62e307dcc60141001823c50445f2415", 1),
+    "strikes.ttf": ("31a1210433fb46f80eaee617be4bfba6e82ecdc230be6cde529a78d24a4796e1", 1),
+    "strikes-unlent.ttf": ("7b56d1e603d005dd14514b85876ceb213d71a74a9c9357237f3bb4f6c4e6a176", 1),
+    "strikes-drawn.ttf": ("fc2ac1353dcb933afeb7c26e011bfc473b253eb79d37b117ce89234aa6e702b6", 1),
 }
 
 
@@ -102,6 +110,67 @@ def test_extreme_font_sizes_draw_or_do_nothing_in_both_playback_modes(face, heig
     with Image.open(BytesIO(data)) as image:
         image.load(size=(16, 16), fonts=fonts)
     assert face.at_size(16) is not None
+
+
+def _text(face, text, *, height=-24, escapement=0, quality=3, size=64):
+    recorder = Recorder()
+    recorder.set_background_mode(2)
+    recorder.set_background_color(0xC0C0C0)
+    recorder.select_object(
+        recorder.create_font(
+            Font(
+                height=height,
+                escapement=escapement,
+                orientation=escapement,
+                quality=quality,
+                face_name=face.family.encode(),
+            )
+        )
+    )
+    recorder.text_out(4, 8, text)
+    return render(recorder.to_bytes(), (size, size), fonts=FontCollection([face]))
+
+
+@pytest.mark.parametrize("name", ["strikes.ttf", "strikes-unlent.ttf", "notdef-only.ttf"])
+@pytest.mark.parametrize("escapement", [0, 450, 900])
+@pytest.mark.parametrize("height", [-2, -5, -16, -24, -300])
+def test_faces_whose_only_outline_is_notdefs_draw_outlines_at_every_size(name, escapement, height):
+    """FreeType scales no glyph of such a face while it has strikes; Windows draws its outlines where no strike fits.
+
+    A and B have none: their cells are drawn, with the outlines' advances. Strikes
+    are #301.
+    """
+    face = FontFace.from_path(BROKEN / name)
+    font = face.at_size(-height)
+    assert [font.glyph(c, 1 << 20).size for c in "AB"] == [(0, 0), (0, 0)]
+    assert [font.glyph(c, 1 << 20).advance for c in "AB"] == [round(0.6 * -height), round(0.4 * -height)]
+    colors = dict(
+        (color, count) for count, color in _text(face, b"AB", height=height, escapement=escapement).getcolors()
+    )
+    assert set(colors) <= {(255, 255, 255), (192, 192, 192)}
+    assert (192, 192, 192) in colors or height == -2
+
+
+@pytest.mark.parametrize("name", ["fpgm-fault.ttf", "prep-fault.ttf"])
+@pytest.mark.parametrize("quality", [3, 4, 5])
+@pytest.mark.parametrize("escapement", [0, 900, 450])
+def test_failing_font_programs_leave_glyphs_unhinted(name, quality, escapement):
+    """Windows draws such a face as the same face without the program."""
+    broken, intact = FontFace.from_path(BROKEN / name), FontFace.from_path(BROKEN / "intact.ttf")
+    assert not ImageChops.difference(
+        _text(broken, b"ABBA", quality=quality, escapement=escapement),
+        _text(intact, b"ABBA", quality=quality, escapement=escapement),
+    ).getbbox()
+
+
+@pytest.mark.parametrize("quality", [0, 3, 4, 5, 6])
+@pytest.mark.parametrize("escapement", [0, 450, 900, 1800])
+def test_text_with_a_glyph_whose_outline_cannot_be_read_draws_nothing(quality, escapement):
+    """Not even its opaque cell, as Windows' sheet shows; text without that glyph draws."""
+    face = FontFace.from_path(BROKEN / "damaged-glyph.ttf")
+    blank = [(64 * 64, (255, 255, 255))]
+    assert _text(face, b"ABA", quality=quality, escapement=escapement).getcolors() == blank
+    assert _text(face, b"AA", quality=quality, escapement=escapement).getcolors() != blank
 
 
 def test_freetype_error_retains_cause(face, monkeypatch):

@@ -188,18 +188,18 @@ def test_glyph_limits_are_resource_errors():
         render(data, (16, 16), fonts=FontCollection([face]), max_bitmap_pixels=1000)
 
 
-def test_freetype_glyph_failures_are_unsupported_not_escaped(monkeypatch):
+def test_freetype_glyph_failures_draw_no_text(monkeypatch):
+    """A glyph FreeType reads no outline for: Windows draws no text with it."""
+
     def refuse(*_):
         raise freetype.FT_Exception(0x14)
 
     monkeypatch.setattr("pillow_wmf.font._Face.load_glyph", refuse)
     face = FontFace.from_path(Path(__file__).resolve().parents[1] / "fonts/layout.ttf")
     data = _text_wmf(Font(height=-16, face_name=b"Pillow WMF Test"))
-    with pytest.raises(UnsupportedOperation, match="Cannot realize glyph"):
-        render(data, (16, 16), fonts=FontCollection([face]))
-    with Image.open(BytesIO(data)) as image, pytest.raises(OSError) as caught:
+    assert render(data, (16, 16), fonts=FontCollection([face])).getcolors() == [(256, (255, 255, 255))]
+    with Image.open(BytesIO(data)) as image:
         image.load(size=(16, 16), fonts=FontCollection([face]))
-    assert isinstance(caught.value.__cause__, UnsupportedOperation)
 
 
 def test_open_reads_headers_and_load_parses_records(monkeypatch):

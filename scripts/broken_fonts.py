@@ -1,5 +1,5 @@
-"""TrueType faces with tables that leave no outline, em, cell or average width, or that FreeType does not
-scale or hint, and EMF sheets drawn with them.
+"""TrueType faces with tables that leave no outline, em, cell or average width, that FreeType does not scale
+or hint, or with a damaged glyph, and EMF sheets drawn with them.
 
 ``python scripts/broken_fonts.py`` writes the faces to ``test/fonts/broken``,
 where the font globs of the tests do not reach them. The reference workflow
@@ -269,7 +269,7 @@ def damaged_sheet(d, family):
     d.add(fixed.Rectangle(4, 116, 60, 126))
 
 
-# The faces Windows loads that draw no text, and those whose bitmaps or instructions FreeType does not use.
+# The faces Windows loads that draw no text, and the measured ones.
 SHEETS = {
     "no-average.ttf": sheet,
     "negative-average.ttf": sheet,
