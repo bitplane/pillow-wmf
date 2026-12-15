@@ -33,7 +33,6 @@ from pillow_wmf.emfplus.line_breaking import ARABIC, DEVANAGARI, LAO, SURROGATE,
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.validation import NO_OBJECT
-from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
 
 FAMILY = "Pillow WMF Test"
@@ -489,9 +488,13 @@ def test_devanagari(text, names):
     assert [order[index] for index in run.glyphs] == names
 
 
-def test_devanagari_needs_the_newer_layout(kerned):
-    with pytest.raises(UnsupportedOperation, match="dev2"):
-        Shaping().shape(kerned, "\u0915", DEVANAGARI, characters_of(kerned))
+def test_devanagari_without_its_layout_keeps_its_glyphs():
+    """No vowel sign moves before its consonant, and a sign without one gets no dotted circle."""
+    face = FontFace.from_path(FONTS / "plain-scripts.ttf")
+    cmap = characters_of(face)
+    run = Shaping().shape(face, "\u0915\u093f \u093f", DEVANAGARI, cmap)
+    assert run.glyphs == cmap("\u0915\u093f \u093f")
+    assert run.clusters == [0, 0, 2, 2]  # A mark belongs to what is before it.
 
 
 @pytest.mark.parametrize(

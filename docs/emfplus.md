@@ -110,9 +110,7 @@ These are omissions, each with its reason:
 A string is left out as a whole if it has any of these:
 
 - U+0000, and the unassigned characters of Thaana;
-- Syriac letters in fonts without OpenType features for them, and the scripts of
-  India in fonts without their newer layouts (`dev2`, `bng2`, `gur2`, `gjr2`, `ory2`,
-  `tml2`, `tel2`, `knd2`, `mlm2`);
+- the scripts of India in fonts with a GPOS table but no GSUB table for them;
 - Arabic letters that go from left to right (U+0750 to U+077F) after a mark that
   begins their run, or that GPOS moves without any marks among them;
 - characters of another font, from [font fallback](#font-fallback), under the lines
@@ -1578,7 +1576,11 @@ have. Lines of Thai and Lao end only at blanks.
 
 The nine scripts of India that GDI+ knows (Devanagari, Bengali, Gurmukhi, Gujarati,
 Oriya, Tamil, Telugu, Kannada and Malayalam) have the Indic engine (`indic`), in
-fonts with their newer layouts. Their vowel signs of two parts first come apart into
+fonts with their newer layouts (`dev2`, `bng2` and so on) or else their older ones
+(`deva`, `beng` and so on), which it takes for the same. In a font without a layout for
+the script, as for Khmer, Myanmar and the other scripts of the clusters' engine, there
+is no engine of their own: each character has its glyph in the order of the text, and
+nothing gets a dotted circle. Their vowel signs of two parts first come apart into
 the characters that Unicode decomposes them into. Text then falls into syllables, each
 one cluster. A ra and virama before another consonant become a reph where the font
 has a reph for the two. The base is the
@@ -1675,7 +1677,8 @@ the letters, and GDI+ never stretches them with a kashida. Presentation forms ar
 drawn as they are. In a font without OpenType forms for Arabic the letters keep their
 own glyphs, whatever presentation forms its character map has, and so do Hebrew letters
 with points in a font without OpenType layout: no forms, no lam-alef and no composed
-letters, and marks and points stand where they are.
+letters, and marks and points stand where they are. Syriac letters in a font without
+OpenType forms for them do the same.
 
 GDI+ is older than the Arabic letters from U+0750 to U+077F, and reads them from
 left to right. Their engine turns the text around and takes their forms from that

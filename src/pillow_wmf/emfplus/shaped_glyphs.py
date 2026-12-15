@@ -144,6 +144,17 @@ class _Positions(Positions):
 
 
 # The basic features of Indic scripts, each for its own glyphs and one after the other, and those for all after.
+OLDER_LAYOUTS = {
+    "dev2": "deva",
+    "bng2": "beng",
+    "gur2": "guru",
+    "gjr2": "gujr",
+    "ory2": "orya",
+    "tml2": "taml",
+    "tel2": "telu",
+    "knd2": "knda",
+    "mlm2": "mlym",
+}
 INDIC_STAGES = ("nukt", "akhn", "rphf", "rkrf", "pref", "blwf", "abvf", "half", "pstf", "vatu", "cjct")
 INDIC_PRESENTATION = ("init", "pres", "abvs", "blws", "psts", "haln", "calt", "clig", "liga", "rlig", "locl", "ccmp")
 
@@ -289,7 +300,8 @@ class ScriptShaper:
         if script in ENGINES:
             layouts = _UniversalSubstitutions, _UniversalPositions
         if script in INDIC:
-            scripts, layouts = (INDIC[script],), (_IndicSubstitutions, _IndicPositions)
+            # The older layout of a script serves where the font lacks the newer one.
+            scripts, layouts = (INDIC[script], OLDER_LAYOUTS[INDIC[script]]), (_IndicSubstitutions, _IndicPositions)
         if face.layout_scripts.isdisjoint(scripts):
             return None
         with NumberedFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
@@ -399,8 +411,12 @@ class Shaping:
         if script in (ARABIC, SYRIAC):
             forms = syriac_forms if script == SYRIAC else joining_forms
             return _arabic(text, cmap, shaper, backward=backward, forms=forms)
+        if script in INDIC and shaper is None:
+            # Without a layout for the script the engines of India and of clusters do nothing of their own: each
+            # character has its glyph, in the order of the text, and no mark gets a dotted circle.
+            return _generic(text, cmap, shaper, known, backward=backward)
         if script in INDIC:
-            if shaper is None or shaper.substitutions is None:
+            if shaper.substitutions is None:
                 tag = INDIC[script]
                 raise UnsupportedOperation(f"scripts of India are not yet supported in fonts without {tag} features")
             return _indic(text, cmap, shaper, known, indic.SCRIPTS[INDIC[script]], backward=backward)
@@ -412,7 +428,7 @@ class Shaping:
             return _thai(text, cmap, shaper, known, backward=backward)
         if script == HANGUL:
             return _hangul(text, cmap, shaper, known, backward=backward, upright=upright)
-        if script in ENGINES and not upright:
+        if script in ENGINES and not upright and shaper is not None:
             return _clustered(text, ENGINES[script], cmap, shaper, known, backward=backward)
         return _generic(text, cmap, shaper, known, backward=backward)
 
@@ -647,8 +663,6 @@ def _without_circles(run: ShapedRun, shown: Sequence[str], text: str) -> ShapedR
 
 def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, forms=joining_forms) -> ShapedRun:
     if not (shaper and shaper.substitutions):
-        if forms is syriac_forms and any(forms(text)):
-            raise UnsupportedOperation("Syriac is not yet supported in fonts without OpenType forms")
         # Without OpenType forms the letters keep their own glyphs, whatever presentation forms the font has, and
         # marks stand where they are.
         return _finished(
