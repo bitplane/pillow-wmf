@@ -26,6 +26,7 @@ from emfplus_image_fixtures import HEIGHT, WIDTH, chunk, png, stored
 from emfplus_lossy_images import FILES as LOSSY_FILES
 from emfplus_refused_tiff_fixtures import (
     BITS,
+    CIELAB,
     COLORMAP,
     GREY,
     JPEG_AC_TABLES,
@@ -41,6 +42,7 @@ from emfplus_refused_tiff_fixtures import (
     ROWS_PER_STRIP,
     SAMPLE_FORMAT,
     SAMPLES,
+    SEPARATED,
     SHORT,
     STRIP_COUNTS,
     STRIP_OFFSETS,
@@ -49,6 +51,7 @@ from emfplus_refused_tiff_fixtures import (
     TILE_LENGTH,
     TILE_OFFSETS,
     TILE_WIDTH,
+    WHITE_IS_ZERO,
     YCBCR,
     jpeg_page,
     jpeg_parts,
@@ -60,7 +63,8 @@ from emfplus_refused_tiff_fixtures import (
     tiff,
 )
 
-FILL_ORDER, DEFLATE, LZW, PACKBITS = 266, 8, 5, 32773
+FILL_ORDER, DEFLATE, LZW, PACKBITS, CCITT_RLE = 266, 8, 5, 32773, 2
+BYTE, RATIONAL = 1, 5
 UNSPECIFIED, PREMULTIPLIED, STRAIGHT = 0, 1, 2
 
 
@@ -211,7 +215,10 @@ def _replaced(data, fields):
     later = start + 2 + 12 * len(fields) + 4
     directory, extra = struct.pack("<H", len(fields)), b""
     for tag, (kind, values) in sorted(fields.items()):
-        packed = struct.pack(f"<{len(values)}{'H' if kind == SHORT else 'I'}", *values)
+        form = {BYTE: "B", SHORT: "H", RATIONAL: "I"}.get(kind, "I")
+        packed = struct.pack(f"<{len(values)}{form}", *values)
+        if kind == RATIONAL:
+            values = values[::2]
         if len(packed) > 4:
             packed, extra = struct.pack("<I", later + len(extra)), extra + packed + bytes(len(packed) % 2)
         directory += struct.pack("<HHI", tag, kind, len(values)) + packed.ljust(4, b"\0")
@@ -381,7 +388,111 @@ def header_files():
     yield tiff([page(2, 8, GREY, strips=rows(2, 8, planes=True), entries={PLANAR: (SHORT, [2])})])  # No extra.
 
 
+# Rules of Windows' TIFF decoder that no other sheet shows.
+def without(fields_and_strips, *tags):
+    fields, strips = fields_and_strips
+    return {tag: value for tag, value in fields.items() if tag not in tags}, strips
+
+
+def ccitt_rows():
+    """Modified Huffman rows, each a byte: white, three black, white."""
+    white = ["00110101", "000111", "0111", "1000", "1011", "1100", "1110", "1111", "10011"]
+    out = b""
+    for y in range(HEIGHT):
+        bits = white[y] + "10" + white[8 - y]
+        bits += "0" * (-len(bits) % 8)
+        out += int(bits, 2).to_bytes(len(bits) // 8, "big")
+    return out
+
+
+def old_lzw(data):
+    """LZW of the old kind: codes of nine bits from the lowest bit, with a clear code often enough."""
+    codes = []
+    for at, value in enumerate(data):
+        if at % 200 == 0:
+            codes.append(256)
+        codes.append(value)
+    codes.append(257)
+    number = sum(code << 9 * index for index, code in enumerate(codes))
+    return number.to_bytes(-(-len(codes) * 9 // 8), "little")
+
+
+def float_predicted(values, width):
+    """32-bit floating point numbers as the floating point predictor stores them: in each row the bytes of every
+    number from the highest, in planes, each byte less the one before it."""
+    out = b""
+    for at in range(0, len(values), width):
+        numbers = struct.pack(f">{width}f", *values[at : at + width])
+        planes = bytes(numbers[plane::4][x] for plane in range(4) for x in range(width))
+        out += bytes((planes[x] - (planes[x - 1] if x else 0)) & 0xFF for x in range(len(planes)))
+    return out
+
+
+def decompile_files():
+    """Rules read from Windows' decoder: predictors, kinds of tags, samples and tags it cannot read."""
+    rgb, grey = rows(3, 8), rows(1, 8)
+    deflated = {PREDICTOR: (SHORT, [4])}
+    yield tiff([page(3, 8, RGB, compression=DEFLATE, strips=[stored(rgb)], entries=deflated)])  # Predictor 4.
+    yield tiff([page(3, 8, RGB, compression=DEFLATE, strips=[stored(rgb)], entries={PREDICTOR: (SHORT, [0xFFFF])})])
+    floats = [((x * 29 + y * 7) % 256) / 255 for y in range(HEIGHT) for x in range(WIDTH)]
+    numbers = struct.pack(f"<{len(floats)}f", *floats)
+    predictor = {PREDICTOR: (SHORT, [2]), SAMPLE_FORMAT: (SHORT, [3])}
+    yield tiff([page(1, 32, GREY, compression=DEFLATE, strips=[stored(numbers)], entries=predictor)])
+    # A predictor beside compressions that have none: it is ignored.
+    two = {PREDICTOR: (SHORT, [2])}
+    yield tiff([page(3, 8, RGB, entries=two)])
+    yield tiff([page(1, 8, GREY, compression=PACKBITS, strips=[packbits(grey)], entries=two)])
+    yield tiff([page(1, 1, WHITE_IS_ZERO, compression=CCITT_RLE, strips=[ccitt_rows()])])
+    yield tiff([page(1, 1, WHITE_IS_ZERO, compression=CCITT_RLE, strips=[ccitt_rows()], entries=two)])
+    # Places and sizes of strips that are not integers of 16 or 32 bits.
+    plain = tiff([page(3, 8, RGB)])
+    found = _entries(plain)
+    fields = {tag: (LONG if tag in (STRIP_OFFSETS, STRIP_COUNTS) else SHORT, values) for tag, values in found.items()}
+    yield _replaced(plain, fields | {STRIP_OFFSETS: (BYTE, found[STRIP_OFFSETS])})
+    yield _replaced(plain, fields | {STRIP_COUNTS: (RATIONAL, [found[STRIP_COUNTS][0], 1])})
+    # CMYK and CIELab of too few samples.
+    yield tiff([page(3, 8, SEPARATED)])
+    yield tiff([page(2, 8, CIELAB)])
+    # White as zero, in planes, beside a sample of no meaning.
+    yield tiff([page(2, 8, WHITE_IS_ZERO, extra=(0,), strips=rows(2, 8, planes=True), entries={PLANAR: (SHORT, [2])})])
+    yield tiff([page(5, 2, RGB, extra=(2, 0))])  # RGB and alpha of 2 bits, and a sample of no meaning.
+    # Bits per sample and rows per strip whose values lie beyond the file.
+    fields = {tag: (LONG if tag in (STRIP_OFFSETS, STRIP_COUNTS) else SHORT, values) for tag, values in found.items()}
+    beyond = _replaced(plain, fields)
+    yield _pointed_beyond(beyond, BITS)
+    yield _pointed_beyond(beyond, ROWS_PER_STRIP, kind=LONG, count=3)
+    # Damage that is still refused: LZW of the old kind, and the floating point predictor, cut short.
+    yield tiff([page(3, 8, RGB, compression=LZW, strips=[old_lzw(rgb)[:150]])])
+    predicted_floats = float_predicted(floats, WIDTH)
+    float_predictor = {PREDICTOR: (SHORT, [3]), SAMPLE_FORMAT: (SHORT, [3])}
+    yield tiff(
+        [page(1, 32, GREY, compression=DEFLATE, strips=[stored(predicted_floats)[:150]], entries=float_predictor)]
+    )
+    yield tiff([page(3, 8, RGB, compression=LZW, strips=[old_lzw(rgb)])])  # Whole, to compare.
+    yield tiff([page(1, 32, GREY, compression=DEFLATE, strips=[stored(predicted_floats)], entries=float_predictor)])
+
+
+def _pointed_beyond(data, tag, *, kind=SHORT, count=None):
+    """The file with the entry of ``tag`` pointing at values beyond its end."""
+    (start,) = struct.unpack_from("<I", data, 4)
+    (entries,) = struct.unpack_from("<H", data, start)
+    out = bytearray(data)
+    for at in range(start + 2, start + 2 + 12 * entries, 12):
+        if struct.unpack_from("<H", out, at)[0] == tag:
+            values = count or struct.unpack_from("<I", out, at + 4)[0]
+            struct.pack_into("<HII", out, at + 2, kind, max(values, 3), len(data) + 1000)
+    return bytes(out)
+
+
+def probe_files():
+    """CMYK without samples per pixel, whose colours Windows converts by its own profile: drawn or not."""
+    fields, strips = page(4, 8, SEPARATED)
+    yield tiff([without((fields, strips), SAMPLES)])
+
+
 def cases():
     yield "emfplus-images-tiff-sample-rules", sheet_of(rules_cases())
     yield "emfplus-images-damaged-strips", sheet_of(damaged_cases())
     yield "emfplus-images-tiff-header-rules", sheet_of(header_files())
+    yield "emfplus-images-tiff-decompile-rules", sheet_of(decompile_files())
+    yield "emfplus-images-tiff-decompile-probe", sheet_of(probe_files())
