@@ -82,7 +82,6 @@ FONTS = [
             "indic-positions",
             "indic-alternates",
             "hangul-more",
-            "turned-deletion",
             "system",
             "ms-sans-serif",
             "courier",

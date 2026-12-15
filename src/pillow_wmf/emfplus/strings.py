@@ -60,7 +60,6 @@ from .line_breaking import (
     RIGHT_TO_LEFT,
     SIMPLE,
     SPECIAL,
-    SUPPORTED,
     SYRIAC,
     THAANA,
     Line,
@@ -743,9 +742,6 @@ class _Block(_Layout):
         self.literal = frozenset(at for at, character in enumerate(text) if character == HIDDEN)
         if format.hotkey_prefix:
             text = self._hide(text, format.hotkey_prefix)
-        plain = text.replace(HIDDEN, " ").replace("\t", " ").replace("\n", " ")
-        if SUPPORTED.fullmatch(plain) is None:
-            raise UnsupportedOperation("these characters are not yet supported in several lines of text")
         charge_painting(len(text))
         self.tracking, self.shaping = format.tracking, shaping
         # What an ellipsis has taken the place of: where it begins and ends.
@@ -814,7 +810,7 @@ class _Block(_Layout):
                 self.clusters += range(base, base + len(places))
                 for at, glyph in zip(places, self.cmap(text[run.start : run.end]), strict=True):
                     # Other formatting characters are drawn if the font has them.
-                    if text[at] in "\t\n" + HIDDEN + self.invisible or not glyph:
+                    if text[at] in "\t\n\r" + HIDDEN + self.invisible or not glyph:
                         self.empty.add(len(self.glyphs))
                         glyph = self.blank
                     self.glyphs.append(glyph)
@@ -842,6 +838,7 @@ class _Block(_Layout):
                 # lie from their bases instead.
                 starts = sorted({*shaped.clusters, len(shaped.glyphs)})
                 placed = shaped.marks if shaped.shaper is not None and shaped.shaper.positions else frozenset()
+                self._anchored(shaped, starts)
                 stacked = set()
                 for begin, end in pairwise(starts):
                     letters = [at for at in range(begin, end) if at not in placed]
@@ -870,6 +867,17 @@ class _Block(_Layout):
             edges.update((start, end))
             self.empty.update(range(self.clusters[start], self._glyphs_before(end)))
         self.parts = sorted(edges)
+
+    def _anchored(self, shaped: ShapedRun, starts: Sequence[int]) -> None:
+        """Refuse upright clusters with a mark that GPOS does not attach to its base."""
+        attached: Container[int] = ()
+        if shaped.shaper is not None and shaped.shaper.positions:
+            found: dict = {}
+            shaped.positioned(0, len(shaped.glyphs), [0] * len(shaped.glyphs), self.units, found)
+            attached = found.get("attached", {})
+        for begin, end in pairwise(starts):
+            if end - begin > 1 and any(at in shaped.marks and at not in attached for at in range(begin, end)):
+                raise UnsupportedOperation("marks on upright characters without anchors are not yet supported")
 
     def _fallen_back(self, run: _Run, visible: str, shaping: Shaping) -> Iterator[tuple[int, int, tuple]]:
         """The pieces of a run that one face draws: where they begin and end, their face if another one, and glyphs.
@@ -1044,20 +1052,23 @@ class _Block(_Layout):
         found: dict = {}
         widths, offsets = shaped.positioned(first, last, widths, self.units, found)
         attached = {mark: at for mark, at in found.get("attached", {}).items() if mark < count and at < count}
-        if run.upright and "attached" in found and not {at for at in marks if at < count} <= attached.keys():
-            raise UnsupportedOperation("marks on upright characters without anchors are not yet supported")
         advances = [self._ideal_units(width, upright=run.upright) for width in widths] + [0] * (
             len(glyphs) - len(widths)
         )
         for at in hyphens:
             if at in empty:
                 advances[at] = 0
+        # The glyphs of an upright cluster but its last stand in its place.
+        for at in range(len(advances)):
+            if base + first + at in self.stacked:
+                advances[at] = 0
         unit = self._ideal_unit
         offsets = [tuple(_rounded(float32(value * unit)) for value in offset) for offset in offsets]
         offsets += [(0, 0)] * (len(glyphs) - len(widths))
         last = min(last, first + count)
         place = lambda advances, size: shaped.positioned(first, last, advances[: last - first], size)  # noqa: E731
-        stacked = {at for at in range(count) if first + at in self.stacked}
+        # The glyphs of the block are counted from the run's first one here.
+        stacked = {at for at in range(count) if base + first + at in self.stacked}
         cursive = {at: width for at, width in found.get("widths", {}).items() if at < count}
         return _Glyphs(
             glyphs[:count],

@@ -185,7 +185,6 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "thaana.ttf",
             "thai.ttf",
             "turned-arabic.ttf",
-            "turned-deletion.ttf",
             "universal.ttf",
             "upright-anchors.ttf",
             "upright-positions.ttf",

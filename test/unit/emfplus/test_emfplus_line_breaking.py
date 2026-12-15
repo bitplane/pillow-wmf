@@ -12,7 +12,6 @@ from pillow_wmf.emfplus.line_breaking import (
     LATIN,
     NUMBER,
     SIMPLE,
-    SUPPORTED,
     SURROGATE,
     Paragraphs,
     Tabs,
@@ -291,17 +290,15 @@ def test_runs_of_directions():
     assert list(runs("א(ב)")) == [(0, 4, HEBREW)] == list(runs("א(ב)", [2] * 4))
 
 
-def test_supported_characters():
-    assert SUPPORTED.fullmatch("Grüße, Жук: 12 €")
-    assert SUPPORTED.fullmatch("א(ב) \u0628\u0644\u0627\u060c \u0661\u0662 \ufefb")
-    for character in "́אا一­​\t":
+def test_characters_that_need_a_block():
+    for character in "́אا一­​\t\r":
         assert SIMPLE.fullmatch(character) is None
-    # So can marks and formatting characters, though not on a line of the short way.
+    # So do marks and formatting characters.
     for character in "\u05b0\u064e\u200f\u200d\u061c\u0750\u00ad\u2029\x01\x0b\x85\u07ca\u1b13\ua984\ufe00\u1200\u13a0\u1401\ua4d0\u0af0\u0b71\u0cf1":
-        assert SUPPORTED.fullmatch(character) and SIMPLE.fullmatch(character) is None
-    # Form feeds and line separators can be on either.
+        assert SIMPLE.fullmatch(character) is None
+    # Form feeds and line separators can be on a line of the short way.
     for character in "\f\u2028":
-        assert SIMPLE.fullmatch(character) and SUPPORTED.fullmatch(character)
+        assert SIMPLE.fullmatch(character)
 
 
 def test_ethiopic_punctuation_has_a_class_of_its_own():
@@ -313,7 +310,7 @@ def test_characters_beyond_the_basic_plane():
     """GDI+ counts their surrogates, which have a script of their own, and the second of which stays with the first."""
     text = code_units("A\U00020000\U00010330 \U0001f600")
     assert text == "A\ud840\udc00\ud800\udf30 \ud83d\ude00" and code_units("A\ud800") == "A\ud800"
-    assert SUPPORTED.fullmatch(text) and SIMPLE.fullmatch(text) is None
+    assert SIMPLE.fullmatch(text) is None
     assert list(runs(text)) == [(0, 1, LATIN), (1, 8, SURROGATE)]
     assert list(runs(text[:5] + "A" + text[6:])) == [(0, 1, LATIN), (1, 5, SURROGATE), (5, 6, LATIN), (6, 8, SURROGATE)]
     assert line_class("\ud840") == 11 and line_class("\udc00") == line_class("\udfff") == 20

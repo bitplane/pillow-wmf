@@ -58,7 +58,6 @@ from kerning_font import (
     SYLLABICS,
     THAANA,
     TURNED_ARABIC,
-    TURNED_DELETION,
     UNIVERSAL,
     UPRIGHT,
     UPRIGHT_ANCHORS,
@@ -739,21 +738,19 @@ def upright_rest(sheet):
 
 def upright_bold_italic(sheet):
     """Upright characters in a simulated bold italic, fitted to the grid: in vertical blocks at three sizes, the
-    second one underlined, in the font with PostScript outlines, and in ``DrawDriverString`` last. The ideographic
-    comma, whose ink lies far from its origin, is left out.
+    second one underlined, and in ``DrawDriverString`` last.
+
+    Only the smallest size has the ideograph and none has the ideographic comma. At other sizes Windows' rasterizer
+    draws them a pixel further along or across the column, as it emboldens their slanted outlines: ``upright_slants``.
     """
     text = "A\u4e00\u3042B\u300c\u30fc\u4e00\u3042\u3042"
     sheet.hint(FITTED)
-    columns = (
-        (UPRIGHT, BOLD | ITALIC, text, 7.6),
-        (UPRIGHT, BOLD | ITALIC | UNDERLINE, text, 9.1),
-        (UPRIGHT, BOLD | ITALIC, text, 10.3),
-        (UPRIGHT_CFF, BOLD | ITALIC, text.replace("B", ""), 7.6),
-        (EASTERN, BOLD | ITALIC, "A\u4e00\u3042B\u30fc\u3042", 8.2),
-    )
-    for column, (family, style, string, size) in enumerate(columns):
+    columns = ((BOLD | ITALIC, text, 7.6), (BOLD | ITALIC | UNDERLINE, text, 9.1), (BOLD | ITALIC, text, 10.3))
+    for column, (style, string, size) in enumerate(columns):
+        if column:
+            string = string.replace("\u4e00", "")
         rect = (2 + 22 * column, 2, 19, 96)
-        sheet.string(string, rect, size, family=family, style=style, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
+        sheet.string(string, rect, size, family=UPRIGHT, style=style, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
     glyphs = CHARACTERS | DriverStringOption.VERTICAL
     for row, size in enumerate((6.3, 8.9)):
         x = 10 + 26 * row
@@ -763,6 +760,24 @@ def upright_bold_italic(sheet):
         sheet.text(
             "\u4e00\u30fc\u3042", (x + 60, 102), size, options=glyphs, family=UPRIGHT, style=BOLD | ITALIC, step=(0, 8)
         )
+
+
+def upright_slants(sheet):
+    """The ideograph that Windows draws a pixel further along the column in a simulated bold italic fitted to the
+    grid, in italic and in bold alone, fitted, and in both unfitted, at the sizes where it moves. Then the font with
+    PostScript outlines in italic and in bold alone, fitted.
+    """
+    text = "A\u4e00\u3042B\u300c\u30fc\u4e00\u3042\u3042"
+    cells = [
+        (UPRIGHT, style, hint, size, text)
+        for style, hint in ((ITALIC, FITTED), (BOLD, FITTED), (BOLD | ITALIC, UNFITTED))
+        for size in (9.1, 10.3)
+    ]
+    cells += [(UPRIGHT_CFF, style, FITTED, 7.6, text.replace("B", "")) for style in (ITALIC, BOLD)]
+    for column, (family, style, hint, size, string) in enumerate(cells):
+        sheet.hint(hint)
+        rect = (2 + 15.5 * column, 2, 14, 120)
+        sheet.string(string, rect, size, family=family, style=style, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
 
 
 def upright_anchors(sheet):
@@ -775,23 +790,6 @@ def upright_anchors(sheet):
             rect = (2 + 31 * column, 2 + 63 * row, 28, 60)
             options = {"flags": VERTICAL | Flag.NO_FONT_FALLBACK}
             sheet.string(string, rect, 9, family=UPRIGHT_ANCHORS, **options)
-
-
-def upright_marks(sheet):
-    """Dakuten in vertical text after upright glyphs that have no anchor for it, in runs where GPOS attaches marks to
-    others: after ki, which lacks the anchor that ka has, after a long vowel mark and after a Hangul syllable. Each text
-    is fitted to the grid in the first four columns and not in the last four.
-    """
-    texts = (
-        (UPRIGHT_ANCHORS, "\u30ad\u3099\u30ab"),
-        (UPRIGHT_ANCHORS, "\u30ab\u3099\u30ad\u3099\u30ab"),
-        (UPRIGHT_POSITIONS, "\u3042\u30fc\u3099\u3042"),
-        (UPRIGHT_POSITIONS, "\uac00\u3099\u3042\u3099"),
-    )
-    flags = VERTICAL | Flag.NO_FONT_FALLBACK
-    for column, (hint, (family, text)) in enumerate((hint, text) for hint in HINTS for text in texts):
-        sheet.hint(hint)
-        sheet.string(text, (2 + 16 * column, 2, 13, 70), 9, family=family, flags=flags)
 
 
 def fallback(sheet):
@@ -1009,24 +1007,6 @@ def turned_arabic(sheet):
             sheet.hint(hint)
             rect = (2 + 64 * column, 2 + 12.5 * row, 60, 12)
             sheet.string(text, rect, 8.3, family=family, flags=Flag.NO_FONT_FALLBACK)
-
-
-def turned_deletion(sheet):
-    """Arabic letters that GDI+ reads from left to right, in a font whose composition deletes noon: with marks, where
-    noon is a letter of its own or carries the mark, and without marks.
-    """
-    texts = (
-        "\u0750\u064e\u0751",
-        "\u0751\u0750\u064e",
-        "\u0750\u0751\u064e\u0750",
-        "\u0750\u064e\u0751\u0750\u064e",
-        "A\u0750\u0751\u0750",
-    )
-    for row, text in enumerate(texts):
-        for column, hint in enumerate(HINTS):
-            sheet.hint(hint)
-            rect = (2 + 64 * column, 2 + 14 * row, 60, 12)
-            sheet.string(text, rect, 8.3, family=TURNED_DELETION, flags=Flag.NO_FONT_FALLBACK)
 
 
 def backward_paths(sheet):
@@ -1789,7 +1769,7 @@ SHEETS = {
     "upright-rest": upright_rest,
     "upright-anchors": upright_anchors,
     "upright-bold-italic": upright_bold_italic,
-    "upright-marks": upright_marks,
+    "upright-slants": upright_slants,
     "arabic": arabic,
     "formatting": formatting,
     "marks": marks,
@@ -1809,7 +1789,6 @@ SHEETS = {
     "returns": returns,
     "marked": marked,
     "turned-arabic": turned_arabic,
-    "turned-deletion": turned_deletion,
     "backward-paths": backward_paths,
     "hangul": hangul,
     "hangul-clusters": hangul_clusters,

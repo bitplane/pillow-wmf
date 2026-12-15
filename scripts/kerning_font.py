@@ -22,9 +22,7 @@ registry key ``FontLink\\SystemLink`` does.
 A font for control characters has boxes for them, which show where its own
 glyphs are drawn. Its dashes, joiners and no-break spaces carry marks, as do its
 Latin letters and two Arabic letters from U+0750 on, which read from left to
-right. It has Hebrew letters and a backslash for paths read from right to left. Two
-fonts have only its Arabic letters, with a dotted circle, kerning and placements, and
-the second one deletes noon.
+right. It has Hebrew letters and a backslash for paths read from right to left.
 
 Another has glyphs with boxes and advances for carriage returns and line feeds.
 
@@ -68,7 +66,6 @@ LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGH
 CONTROLS = "Pillow WMF Controls"
 SPECIALS = "Pillow WMF Specials"
 TURNED_ARABIC = "Pillow WMF Turned Arabic"
-TURNED_DELETION = "Pillow WMF Turned Deletion"
 GAPS = "Pillow WMF Gaps"
 RETURNS = "Pillow WMF Returns"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
@@ -947,16 +944,6 @@ feature mark {
 """
 
 
-# The same, but its composition deletes noon.
-TURNED_DELETION_FEATURES = TURNED_ARABIC_FEATURES + "feature ccmp { sub noon by NULL; } ccmp;\n"
-
-
-def turned_deletion_font_bytes():
-    return font_bytes(
-        TURNED_DELETION, TURNED_ARABIC_GLYPHS, TURNED_DELETION_FEATURES, unicode=0b11 | 1 << 13, pages=0b1000001
-    )
-
-
 def turned_arabic_font_bytes():
     return font_bytes(
         TURNED_ARABIC, TURNED_ARABIC_GLYPHS, TURNED_ARABIC_FEATURES, unicode=0b11 | 1 << 13, pages=0b1000001
@@ -1157,7 +1144,6 @@ FILES = {
     "plain-thaana.ttf": plain_thaana_font_bytes,
     "astral.ttf": astral_font_bytes,
     "turned-arabic.ttf": turned_arabic_font_bytes,
-    "turned-deletion.ttf": turned_deletion_font_bytes,
     "hyphens.ttf": hyphens_font_bytes,
     "hyphens-large.ttf": hyphens_large_font_bytes,
     "hyphens-dash.ttf": hyphens_dash_font_bytes,
