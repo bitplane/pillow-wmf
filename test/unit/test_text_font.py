@@ -66,6 +66,19 @@ def test_committed_reach_shapes_font_is_reproducible(load_script):
             assert (font["glyf"][name].xMax > pen.bounds[2]) == (shape == "bulge")
 
 
+def test_committed_curve_font_is_reproducible(load_script):
+    factory = load_script("curve_font.py")
+    data = factory["font_bytes"]()
+    assert data == factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
+    with TTFont(BytesIO(data)) as font:
+        assert font["name"].getDebugName(1) == factory["FAMILY"]
+        glyphs = font["glyf"]
+        # The ring's outer contour has no on-curve point; the bowl two off-curve points in a row.
+        assert list(glyphs["O"].flags[:4]) == [0, 0, 0, 0]
+        assert list(glyphs["D"].flags) == [1, 1, 1, 0, 0, 1]
+        assert not glyphs["O"].program.getBytecode()
+
+
 def test_font_metrics_distinguish_layout_from_ink_bounds(load_script):
     factory = load_script("test_font.py")
     with TTFont(BytesIO(factory["font_bytes"]())) as font:

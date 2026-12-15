@@ -232,7 +232,8 @@ def layout_text(
     elif horizontal == 6 and precise_origin is not None and device_run:
         # Half the 28.4 advance, toward zero, before rounding the reference point.
         origin_x = rounded(precise_origin[0] - Fraction(int(run_width * 16) // 2, 16))
-    baseline = y + (font.ascent if vertical == 0 else -font.descent if vertical == 8 else 0)
+    ascent, descent = getattr(font, "alignment_cell", None) or (font.ascent, font.descent)
+    baseline = y + (ascent if vertical == 0 else -descent if vertical == 8 else 0)
     if placement is not None and escapement % 900 and horizontal == 6:
         # A turned run under a transform moves back along its device baseline
         # by the mapped run length (or half of it), truncated to 28.4.

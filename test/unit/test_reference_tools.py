@@ -144,6 +144,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "controls.ttf",
             "courier.ttf",
             "cp932.ttf",
+            "curves.ttf",
             "dbcs.ttf",
             "devanagari.ttf",
             "device-metrics.ttf",

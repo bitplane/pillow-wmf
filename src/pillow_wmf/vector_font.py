@@ -341,7 +341,7 @@ from .bitmap_font import (
     font_codepage,
     pitch_family_cost,
 )
-from .font import Glyph, GlyphCache, simulates_bold
+from .font import Glyph, GlyphCache, StrokedPath, simulates_bold
 from .gdi_math import sincos_degrees
 from .mapping import rounded
 from .numeric import efloat_sqrt, float32
@@ -1513,6 +1513,7 @@ class VectorStrike(CodedGlyphs):
             overflow=offset,
             outline=(*strokes, *second),
             stroked=True,
+            path_source=StrokedPath((*strokes, *second)),
         )
 
     def _render(self, source, max_pixels):
@@ -1556,6 +1557,8 @@ class VectorStrike(CodedGlyphs):
         mask = bytearray(width * height)
         for x, y in pixels:
             mask[(y - top) * width + x - left] = 255
+        across, down = self.bold_step if shift else (0, 0)
+        second = [[(x + across, y + down) for x, y in stroke] for stroke in strokes] if shift else []
         return Glyph(
             (width, height),
             (left, top),
@@ -1564,6 +1567,7 @@ class VectorStrike(CodedGlyphs):
             ink_span=(0, advance),
             background_ink_span=(0, advance),
             overflow=overflow,
+            path_source=StrokedPath((*strokes, *second)),
         )
 
 

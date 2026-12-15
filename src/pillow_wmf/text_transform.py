@@ -145,10 +145,17 @@ class TransformedFont:
                     glyph = Glyph((0, 0), (0, 0), b"", 0, index, 1)
                 else:
                     glyph = self._outline(index) if self.outlined else self._render(index, max_pixels)
-                self._glyphs[index] = glyph
+                self._glyphs[index] = glyph = replace(glyph, path_source=self)
         if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         return glyph
+
+    def path_figures(self, index: int) -> tuple:
+        """The glyph's contours as path figures from its origin, in 28.4: (start, commands, closed) each."""
+        if self.blank:
+            return ()
+        _, contours, _ = self._device_contours(index, arcs=True)
+        return tuple((*figure, True) for figure in map(_arc_commands, contours) if figure is not None)
 
     def _device_matrix(self):
         """The matrix glyph outlines are realized through.
@@ -1076,22 +1083,45 @@ def _flatten(raw, half=lambda value: value / 2):
     return contour
 
 
-def _arc_polygon(raw):
-    """A 26.6 contour of (point, on-curve) pairs as a 28.4 polygon, its arcs flattened as a path's curves are.
+def _arc_commands(raw):
+    """A 26.6 contour of (point, on-curve) pairs as a 28.4 path figure: its start, then lines and cubic curves.
 
     The driver drops the two lowest bits of each coordinate, y pointing up,
     and turns arcs into cubic curves in integers that truncate toward zero.
+    A contour of off-curve points only starts halfway between its last and
+    first points, taken before the bits are dropped. None for no points.
     """
+    if raw and not any(on for _, on in raw):
+        (ax, ay), (bx, by) = raw[-1][0], raw[0][0]
+        raw = [((int((ax + bx) / 2), int((ay + by) / 2)), 1), *raw]
     points = [((x >> 2, -(-y >> 2)), on) for (x, y), on in raw]
     expanded = _from_on_curve(points, lambda value: int((value + 1) / 2))
-    polygon = []
-    for i, (point, on) in enumerate(expanded or ()):
+    if not expanded:
+        return None
+    commands = []
+    for i, (point, on) in enumerate(expanded):
+        start, after_line = expanded[i - 1]
         if on:
-            polygon.append(point)
+            if i and after_line:
+                commands.append((start, point))  # Otherwise the curve before ends here.
             continue
-        ends = expanded[i - 1][0], expanded[(i + 1) % len(expanded)][0]
-        controls = (tuple(int((2 * point[k] + end[k] + 2) / 3) for k in (0, 1)) for end in ends)
-        polygon += flatten_cubic((ends[0], *controls, ends[1]))[:-1]
+        end = expanded[(i + 1) % len(expanded)][0]
+        controls = (tuple(int((2 * point[k] + side[k] + 2) / 3) for k in (0, 1)) for side in (start, end))
+        commands.append((start, *controls, end))
+    return expanded[0][0], tuple(commands)
+
+
+def _arc_polygon(raw):
+    """A 26.6 contour of (point, on-curve) pairs as a 28.4 polygon, its arcs flattened as a path's curves are."""
+    figure = _arc_commands(raw)
+    if figure is None:
+        return []
+    start, commands = figure
+    polygon = [start]
+    for command in commands:
+        polygon += flatten_cubic(command) if len(command) == 4 else [command[1]]
+    if len(polygon) > 1 and polygon[-1] == start:
+        polygon.pop()
     return polygon
 
 

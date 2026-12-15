@@ -826,6 +826,10 @@ class FontRun:
         return self.primary.descent
 
     @property
+    def alignment_cell(self):
+        return getattr(self.primary, "alignment_cell", None)
+
+    @property
     def break_character(self):
         return self.primary.break_character
 

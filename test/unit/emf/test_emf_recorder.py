@@ -1414,6 +1414,60 @@ def recorder_gap_scenarios():
     yield "brush-styles", None, brush_styles
 
 
+def inferred_recorder_scenarios():
+    """Recorder cases first inferred without a probe."""
+
+    def mono_pattern_uniform(r):
+        # A table of black and black, or white and white, goes without the marker too.
+        bits = bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0))
+        bitmaps = [dib(2, 2, 1, bits, colors=colors) for colors in ((0, 0), (0xFFFFFF, 0xFFFFFF))]
+        for index, bitmap in enumerate(bitmaps):
+            r.select_object(r.create_dib_pattern_brush(5, 0, bitmap))
+            r.rectangle(5 + 12 * index, 5, 15 + 12 * index, 15)
+        for index, bitmap in enumerate(bitmaps):
+            r.select_object(r.ext_create_pen(0x00010000, 4, 0, brush_style=6, bitmap=bitmap))
+            r.move_to(10 + 15 * index, 40)
+            r.line_to(10 + 15 * index, 60)
+
+    yield "mono-pattern-uniform", None, mono_pattern_uniform
+
+    def text_path_fill(mode, options=0):
+        # FillPath's bounds are those of what text added to the path.
+        def draw(r):
+            text_font(r, -20)
+            r.set_background_mode(mode)
+            r.begin_path()
+            r.ext_text_out(10, 10, "AB", options, (60, 60, 90, 80) if options else None)
+            r.end_path()
+            r.fill_path()
+
+        return draw
+
+    yield "text-path-fill-transparent", None, text_path_fill(1)
+    yield "text-path-fill-opaque", None, text_path_fill(2)
+    yield "text-path-fill-rectangle", None, text_path_fill(1, 2)
+
+    def text_path_empty(mode, finish):
+        # An empty string with ETO_OPAQUE in a path.
+        def draw(r):
+            text_font(r, -20)
+            r.set_background_mode(mode)
+            r.begin_path()
+            r.ext_text_out(10, 10, "", 2, (20, 20, 50, 40))
+            r.end_path()
+            if finish == "clip":
+                r.select_clip_path(5)
+                r.rectangle(0, 0, 100, 100)
+            else:
+                r.fill_path()
+
+        return draw
+
+    yield "text-path-empty-transparent", None, text_path_empty(1, "clip")
+    yield "text-path-empty-opaque", None, text_path_empty(2, "clip")
+    yield "text-path-empty-fill", None, text_path_empty(1, "fill")
+
+
 SCENARIOS = [
     *scenarios(),
     *more_scenarios(),
@@ -1426,6 +1480,7 @@ SCENARIOS = [
     *stale_path_scenarios(),
     *null_object_scenarios(),
     *recorder_gap_scenarios(),
+    *inferred_recorder_scenarios(),
 ]
 
 
@@ -1608,3 +1663,50 @@ def test_native_dib_pattern_pens_play_despite_their_header_marker():
     metafile = Metafile.from_bytes(bytes.fromhex(NATIVE["dib-pattern-pen"]))
     context = RasterContext(64, 64, background=(255, 255, 255), trace_calls=False)
     assert play(metafile, context, rect=(0, 0, 64, 64)) == ()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "pal-indices-patterns",
+        "mono-pattern-uniform",
+        "text-path-transparent",
+        "text-path-opaque",
+        "text-path-rectangle",
+        "text-path-scaled",
+        "text-path-fill-transparent",
+        "text-path-fill-opaque",
+        "text-path-fill-rectangle",
+        "text-path-empty-transparent",
+        "text-path-empty-opaque",
+        "text-path-empty-fill",
+    ],
+)
+def test_live_recording_records_what_windows_records(name):
+    """The drawing context creates DIB_PAL_INDICES patterns and draws text in a path, so nothing is lost."""
+    from pillow_wmf import RecordingContext
+
+    frame, draw = next((frame, draw) for scenario, frame, draw in SCENARIOS if scenario == name)
+    context = RecordingContext(RasterContext(128, 128, fonts=FONTS), Recorder(fonts=FONTS))
+    draw(context)
+    native = defined_bytes(bytes.fromhex(NATIVE[name]))
+    assert context.recorder.to_bytes(frame=frame).hex() == native.hex()
+
+
+def test_text_in_a_path_replays_as_drawn_live():
+    """Playback adds the text to the path as the live drawing context did."""
+    from pillow_wmf import RecordingContext
+
+    context = RecordingContext(RasterContext(128, 128, fonts=FONTS), Recorder(fonts=FONTS))
+    text_font(context, -20)
+    context.set_background_mode(2)
+    context.select_object(context.create_brush(0, 0xFF0000, 0))
+    context.begin_path()
+    context.ext_text_out(10, 10, "AB", 2, (60, 60, 90, 80))
+    context.end_path()
+    context.fill_path()
+    replay = RasterContext(128, 128, fonts=FONTS)
+    play(Metafile.from_bytes(context.recorder.to_bytes(frame=(0, 0, 3388, 3383))), replay, rect=(0, 0, 128, 128))
+    assert context.image.tobytes() == replay.image.tobytes()
+    assert context.image.getpixel((11, 14))[:3] == (255, 255, 255)  # A glyph: a hole in its opaque cell.
+    assert context.image.getpixel((10, 14))[:3] == (0, 0, 255)
