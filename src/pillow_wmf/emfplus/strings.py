@@ -858,8 +858,6 @@ class _Block(_Layout):
         script = run.script
         if script == NUMBER and self.format.digit_language & 0x3FF in ARABIC_DIGITS:
             script = ARABIC
-        if run.upright and run.level & 1:
-            raise UnsupportedOperation("upright characters from right to left are not yet supported")
         options = {"backward": bool(run.level & 1), "upright": run.upright}
         if not visible:
             # Hidden ampersands alone.
@@ -1465,7 +1463,7 @@ class _Block(_Layout):
         if not (offsets and any(map(any, offsets))):
             offsets = None
         if backward:
-            points = self._backward(points, glyphs, offsets, as_path=as_path)
+            points = self._backward(points, glyphs, offsets, as_path=as_path, upright=run.upright)
         elif offsets:
             points = [self._shifted(point, offset) for point, offset in zip(points, offsets, strict=True)]
         if not as_path:
@@ -1492,9 +1490,18 @@ class _Block(_Layout):
         return drawn, span.moved if begins else 0, span.short if ends else 0, shifted
 
     def _backward(
-        self, points: list[PointF], glyphs: Sequence[int], offsets: Sequence[tuple[int, int]] | None, *, as_path: bool
+        self,
+        points: list[PointF],
+        glyphs: Sequence[int],
+        offsets: Sequence[tuple[int, int]] | None,
+        *,
+        as_path: bool,
+        upright: bool = False,
     ) -> list[PointF]:
-        """The left ends of glyphs for their right ones, which are an advance away as the font has it at the size."""
+        """The left ends of glyphs for their right ones, which are an advance away as the font has it at the size.
+
+        That of ``upright`` glyphs is the height of their cells.
+        """
         if as_path:
             unit, factor = divide(f32(self.size * self.scale), float(self.units)), self.tracking
             width = lambda index: design_advance(self.face, index, embolden=self.text.bold)  # noqa: E731
@@ -1502,6 +1509,9 @@ class _Block(_Layout):
             matrix = self.text.turned
             unit, factor = self.per_pixel, root(add(f32(matrix.m12 * matrix.m12), f32(matrix.m11 * matrix.m11)))
             width = self._realized_advance
+        if upright:
+            cells = self.upright.cells(compatible=self.realization.compatible and not as_path, natural=self.natural)
+            width = lambda index: cells(index)[1]  # noqa: E731
         widths = {index: _rounded(f32(f32(width(index) * unit) * factor)) for index in set(glyphs)}
         axis, result = int(self.vertical), []
         for index, point, (along, up) in zip(glyphs, points, offsets or [(0, 0)] * len(glyphs), strict=True):

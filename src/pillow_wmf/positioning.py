@@ -12,8 +12,12 @@ the later glyph follows the earlier, or under the RightToLeft flag the
 earlier follows the later along with every glyph already joined to it. A
 mark takes no advance and lies from its base by their anchors, which depends
 on the direction, as glyphs are placed from the one before.
+
+GDI+ positions upright glyphs in vertical text as they stand: a value's
+YPlacement moves a glyph down the column, and its YAdvance changes nothing.
 """
 
+from .gdi import UnsupportedOperation
 from .opentype import MARK, OpenTypeLayout
 
 
@@ -21,6 +25,8 @@ class Positions(OpenTypeLayout):
     """The GPOS lookups of a face for a script."""
 
     TAG, EXTENSION, RULE, RECORD = "GPOS", 9, "Pos", "PosLookupRecord"
+    # Whether the glyphs stand upright in vertical text.
+    UPRIGHT = False
 
     def __init__(self, font, scripts=None):
         super().__init__(font, scripts)
@@ -101,7 +107,7 @@ class Positions(OpenTypeLayout):
         enabled ones that can have an effect, if this is known. ``backward``
         is for text that runs right to left.
         """
-        run = _Run(entries, advances, size, self.units_per_em, backward=backward)
+        run = (_UprightRun if self.UPRIGHT else _Run)(entries, advances, size, self.units_per_em, backward=backward)
         for index in sorted(self.enabled() if lookups is None else lookups):
             lookup, position = self.lookups[index], 0
             while position < len(entries):
@@ -270,6 +276,24 @@ class _Run(list):
                 reach += self.advances[index]
             self.advances[index] = 0
         return self.advances, [tuple(place) for place in self.places]
+
+
+class _UprightRun(_Run):
+    """Upright glyphs in vertical text, whose offsets are down the column and across it."""
+
+    def adjust(self, position, value):
+        if value is None:
+            return
+        right, up, advance = value
+        if right[0] or right[1] or advance[0] or advance[1]:
+            raise UnsupportedOperation("positions of upright characters across the column are not yet supported")
+        self.places[position][0] -= self._pixels(up, 1)
+
+    def join(self, earlier, later, leaving, entering, moving):
+        raise UnsupportedOperation("cursive upright characters are not yet supported")
+
+    def attach(self, mark, base, target, anchor):
+        raise UnsupportedOperation("marks on upright characters are not yet supported")
 
 
 def _value(record):

@@ -158,6 +158,7 @@ class _UprightSubstitutions(Substitutions):
 
 class _UprightPositions(Positions):
     FEATURES = frozenset(("vert", "mark", "mkmk", "dist", "vkrn", "vpal"))
+    UPRIGHT = True
 
 
 class _HangulSubstitutions(Substitutions):
@@ -170,6 +171,7 @@ class _UprightHangulSubstitutions(Substitutions):
 
 class _UprightHangulPositions(Positions):
     FEATURES, LANGUAGE = frozenset(("vert", "vkrn", "vpal")), "KOR "
+    UPRIGHT = True
 
 
 class _UniversalSubstitutions(Substitutions):
@@ -374,10 +376,7 @@ class Shaping:
             return _hangul(text, cmap, shaper, known, backward=backward, upright=upright)
         if script in ENGINES and not upright:
             return _clustered(text, ENGINES[script], cmap, shaper, known, backward=backward)
-        run = _generic(text, cmap, shaper, known, backward=backward)
-        if upright and run.shaper is not None:
-            raise UnsupportedOperation("positions of upright characters are not yet supported")
-        return run
+        return _generic(text, cmap, shaper, known, backward=backward)
 
 
 def _generic(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool) -> ShapedRun:
@@ -488,8 +487,6 @@ def _clusters(text: str, engine: _Engine) -> list[int]:
             base = unicodedata.category(character)[0] in "LNM" or character in "\u00a0\u200c\u200d" + CIRCLE
             vowel = character in engine.vowels
     return starts
-
-
 
 
 def _thai(text: str, cmap, shaper: ScriptShaper, known: _Face, *, backward: bool) -> ShapedRun:

@@ -6,7 +6,10 @@ from pathlib import Path
 import pytest
 from fontTools.ttLib import TTFont
 
+from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.joining import joining_type
+from pillow_wmf.opentype import Entry
+from pillow_wmf.positioning import _UprightRun
 from pillow_wmf.shaping import ArabicShaper, clusters, joining_forms, ordered_text
 
 FONT = Path(__file__).resolve().parents[1] / "fonts/arabic.ttf"
@@ -212,3 +215,14 @@ def test_scripts_of_syriac_and_nko():
 
     assert [script(character)[0] for character in "ܐ܏ܰߊ"] == [SYRIAC, SYRIAC, SYRIAC, LATIN]
     assert RIGHT_TO_LEFT.match("ܐ") and not RIGHT_TO_LEFT.match("ߊ")
+
+
+def test_upright_glyphs_move_down_the_column():
+    """A value's YPlacement moves an upright glyph down the column, its YAdvance is not read."""
+    entries = [Entry(glyph, glyph, frozenset(), 1, (glyph,)) for glyph in range(2)]
+    run = _UprightRun(entries, [8, 8], (8, 8), 1000)
+    none = (0, None)
+    run.adjust(1, (none, (-80, None), none))
+    assert run.settled() == ([8, 8], [(0, 0), (1, 0)])
+    with pytest.raises(UnsupportedOperation):
+        run.adjust(0, ((50, None), none, none))

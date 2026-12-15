@@ -16,7 +16,8 @@ from PIL import Image
 
 from ..binary import ResourceLimitError
 from ..font import FontFace, Glyph, GlyphCache, _unpack_bitmap
-from ..font_scaler import _fix_div, em_scaler, fix, hypotenuse
+from ..font_scaler import OBLIQUE as SHEAR
+from ..font_scaler import _fix_div, _fix_mul, em_scaler, fix, hypotenuse
 from ..gdi import UnsupportedOperation
 from ..geometry import charge_bitmap_work, charge_painting
 from ..numeric import float32
@@ -130,6 +131,8 @@ class GlyphSource(TransformedFont):
     hinted: bool = False
     # Whether the face asks for whole pixels per em.
     whole: bool = False
+    # Whether the glyphs stand upright in vertical text. A simulated italic slants them along it then.
+    upright: bool = False
     _masks: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
     @classmethod
@@ -153,7 +156,12 @@ class GlyphSource(TransformedFont):
     # The differences from GDI's transformed text
 
     def _scaler(self):
-        return em_scaler(self.em, self.units_per_em, oblique=self.oblique, fitted=self.fitted, whole=self.whole)
+        em, oblique = self.em, self.oblique
+        if oblique and self.upright:
+            # The em's x axis leans along the y axis, as that of the text turned sideways would lean along its x axis.
+            xx, xy, yx, yy = em
+            em, oblique = (xx - _fix_mul(yx, SHEAR), xy - _fix_mul(yy, SHEAR), yx, yy), False
+        return em_scaler(em, self.units_per_em, oblique=oblique, fitted=self.fitted, whole=self.whole)
 
     def _smeared(self) -> bool:
         return self.embolden and 0 < self.pixels <= 50
@@ -431,8 +439,6 @@ def design_advance(face: FontFace, index: int, *, embolden: bool) -> int:
 def upright_cell(face: FontFace, index: int, *, embolden: bool = False) -> tuple[int, int]:
     """The height of a glyph's cell in vertical text, and how far its top is above the baseline, in font units."""
     metrics = face.upright_metrics
-    if not face.truetype:
-        raise UnsupportedOperation("upright characters of PostScript outlines are not yet supported")
     if index in metrics.cells:
         height, free = metrics.cells[index]
         top = free + face.ink_heights.get(index, (0, 0))[1]
@@ -495,7 +501,15 @@ def font_box(face: FontFace, linear: Linear, *, oblique: bool) -> tuple[int, int
 
 
 def realize(
-    face: FontFace, size: float, matrix: Matrix, smoothing: Smoothing, hint_fitted: bool, *, bold: bool, italic: bool
+    face: FontFace,
+    size: float,
+    matrix: Matrix,
+    smoothing: Smoothing,
+    hint_fitted: bool,
+    *,
+    bold: bool,
+    italic: bool,
+    upright: bool = False,
 ) -> Realization | None:
     """How glyphs of a size are drawn through ``matrix``, from font units to pixels.
 
@@ -518,7 +532,9 @@ def realize(
     per_unit = divide(float(face.units_per_em), size)
     whole = fitted or face.scaled_widths.whole_pixels
     em, pixels = raster_em(size, tuple(f32(per_unit * value) for value in linear), whole=whole)
-    source = GlyphSource.create(face, em, pixels, fitted=fitted, smoothing=drawn, oblique=italic, embolden=bold)
+    source = GlyphSource.create(
+        face, em, pixels, fitted=fitted, smoothing=drawn, oblique=italic, embolden=bold, upright=upright
+    )
     width, height = (box[0] + bold + 7) & ~7, box[1] + bold
     bits = {Smoothing.NONE: 1, Smoothing.GRAY: 4 if hint_fitted else 8, Smoothing.CLEAR_TYPE: 8}[smoothing]
     return Realization(source, drawn, hint_fitted, separate=2 * (width * bits // 8 * height + 24) > 0x20000)

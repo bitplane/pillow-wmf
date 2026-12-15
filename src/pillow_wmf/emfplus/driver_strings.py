@@ -18,7 +18,7 @@ from math import cos, floor, isfinite, nan, pi, sin, sqrt
 from PIL import Image, ImageChops
 
 from ..font import FontFace, Glyph
-from ..font_scaler import fix
+from ..font_scaler import OBLIQUE, fix
 from ..gdi import UnsupportedOperation
 from ..geometry import charge_bitmap_work, charge_painting
 from ..numeric import float32
@@ -199,10 +199,11 @@ class Text:
 
     def cells(self, *, compatible: bool, natural: bool = False) -> Callable[[int], tuple[int, int, int]]:
         """The function from an upright glyph to its width, and the height and top of its cell, in font units."""
-        if self.italic:
-            raise UnsupportedOperation("slanted upright characters are not yet supported")
         face, bold, found = self.face, self.bold, None
-        if compatible:
+        if compatible and bold and self.italic:
+            raise UnsupportedOperation("slanted bold upright characters fitted to the grid are not yet supported")
+        # Glyphs of PostScript outlines keep the cells of their design.
+        if compatible and face.truetype:
             linear = sideways(self.em_linear(self.baseline))
             found = CompatibleMeasures.create(face, self.size, linear, embolden=bold, natural=natural)
         if found is None:
@@ -223,6 +224,9 @@ class Text:
         """
         (width, _, top), metrics = cell, self.face.design_metrics
         x = sub(f32((metrics.ascent - width + metrics.descent) * 0.5), float(metrics.descent))
+        if self.italic:
+            # A simulated italic slants the glyph down the column, about the middle of the em.
+            top -= OBLIQUE / 0x10000 * self.face.units_per_em / 2
         return _vector(self.baseline if matrix is None else matrix, x, float(top))
 
     def drawn(self) -> bool:
@@ -445,7 +449,14 @@ class TextEngine:
     def realize(self, text: Text, mode: TextMode) -> Realization | None:
         """How the glyphs of a text are drawn, or None if not at all."""
         realization = realize(
-            text.face, text.size, text.turned, mode.smoothing, mode.fitted, bold=text.bold, italic=text.italic
+            text.face,
+            text.size,
+            text.turned,
+            mode.smoothing,
+            mode.fitted,
+            bold=text.bold,
+            italic=text.italic,
+            upright=text.upright,
         )
         return realization and self._shared(realization)
 
@@ -475,7 +486,17 @@ class TextEngine:
         new = realization.source
         if new is None:
             return realization
-        key = id(new.data), new.index, new.em, new.pixels, new.fitted, new.smoothing, new.oblique, new.embolden
+        key = (
+            id(new.data),
+            new.index,
+            new.em,
+            new.pixels,
+            new.fitted,
+            new.smoothing,
+            new.oblique,
+            new.embolden,
+            new.upright,
+        )
         source = self._sources.pop(key, new)
         self._sources[key] = source
         while len(self._sources) > SOURCES:

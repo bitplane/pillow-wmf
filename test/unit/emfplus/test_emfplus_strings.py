@@ -281,8 +281,12 @@ def test_fonts_without_opentype_layout_draw_letters_as_they_are():
         ("\u0995", {}, "these characters are not yet supported in several lines of text"),
         (
             "\u4e00",
-            {"flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK, "style": FontStyle.ITALIC},
-            "slanted upright characters are not yet supported",
+            {
+                "flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK,
+                "style": FontStyle.BOLD | FontStyle.ITALIC,
+                "hint": FITTED,
+            },
+            "slanted bold upright characters fitted to the grid are not yet supported",
         ),
     ],
 )

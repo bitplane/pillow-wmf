@@ -102,7 +102,7 @@ These are omissions, each with its reason:
 | --- | --- |
 | [Image files](#formats), also in a texture | Kinds whose pixels are not known to be those of Windows |
 | [Effects](#effects) | Red eyes in a mostly black area |
-| [Text](#text) | With a font that the collection cannot supply or replace, and with upright characters in vertical text that are slanted or in a font with PostScript outlines |
+| [Text](#text) | With a font that the collection cannot supply or replace, and with upright characters in vertical text in a simulated bold italic fitted to the grid |
 | [`DrawString`](#strings) | The strings listed below |
 | [Metafiles](#metafiles) in an image record | Those in which something else is missing |
 | GDI records | What [GDI's own playback](emf.md) omits, and a scaled bitmap of which one row or column is left |
@@ -121,8 +121,8 @@ A string is left out as a whole if it has any of these:
   the format would substitute;
 - a line that ends inside a word of Thai or Lao, or before one of more than one
   consonant, which GDI+ breaks with Uniscribe's dictionary;
-- upright characters that are read from right to left, in a simulated italic, in
-  fonts with PostScript outlines, or with positions from GPOS (`vkrn`, `vpal`, marks);
+- upright characters in a simulated bold italic fitted to the grid, or that GPOS
+  moves across the column, joins cursively or attaches marks to;
 - in Hangul, tone marks, and marks on a hyphen or dash that more text follows in the
   same run.
 
@@ -1678,9 +1678,12 @@ way:
 | Place | The top of the cell is on the line, as far up as the font's top bearing and the glyph's top say, or the ascender. The cell is centred across, by the glyph's advance width and GDI's ascent and descent |
 | Clusters | A cluster of several glyphs advances by one cell, that of its last glyph. Its glyphs stand side by side by their advance widths in the font, and the cluster is centred across as one glyph of their sum |
 | Forms | `DrawDriverString` takes the single substitutions of `vert`, in the default language of `DFLT` if the font has one. A block applies `vert`, `locl`, `ccmp`, `rlig` and `rvrn` |
-| Whole pixels | The top and the bottom of the cell are rounded to pixels, with halves up for the top and down for the bottom. Simulated bold makes the cell a pixel higher |
+| Whole pixels | The top and the bottom of the cell of a TrueType glyph are rounded to pixels, with halves up for the top and down for the bottom. Simulated bold makes the cell a pixel higher. Glyphs with PostScript outlines keep the cells of their design |
 | Simulated bold without whole pixels | Makes the cell and its top a fiftieth of the em higher |
 | Rounding and bearings in a block | Are measured across the device, whatever the direction of the text |
+| Simulated italic | Slants the outline down the column by the lean of horizontal text, about the middle of the em; the glyph is otherwise realized as an upright one, so that simulated bold widens its pixels as there |
+| Right to left | A glyph is drawn the height of its cell before the end of its place |
+| Positions | A block applies `vkrn`, `vpal`, `mark`, `mkmk` and `dist` of GPOS, for Hangul `vkrn` and `vpal`. A YPlacement moves the glyph down the column as its font units do, and a YAdvance changes nothing |
 
 Their measures are in `glyphs.upright_cell` and `CompatibleMeasures.cell`.
 
