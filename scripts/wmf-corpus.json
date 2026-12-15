@@ -1,0 +1,92 @@
+{
+ "release": {
+  "repository": "bitplane/wmf-test-data",
+  "tag": "v2",
+  "url": "https://github.com/{repository}/releases/download/{tag}/{asset}",
+  "licence": "unclear",
+  "note": "Real WMFs and Windows' pictures of them. Their licences are unclear, so none of them, nor our renders of them, may be added to this repository or published."
+ },
+ "size": "128x128",
+ "corpora": {
+  "borderart": {
+   "files": "be636b1620e99fc87eb2460a6730d43cf729d20b0df7156209078ddfe429a117",
+   "pictures": "6aeaba468208cbfa140864caf4dde068a2f34ef343bc003c63df6a898781940f"
+  },
+  "cappuccino2": {
+   "files": "700a07517d8f71147183a048c10421f27728a4783b09a3007e46f2e3c0c47bd5",
+   "pictures": "b00c37014cbf80b3bb3fab6b23fa1612e1a40f2ab48f05446e7218af1f73fab7"
+  },
+  "christmas1000": {
+   "files": "7dbef21e26c4115182702bef86cee9e171d41708fd308d465b761524cbaf05a8",
+   "pictures": "1ffff991438a80fd242577e5f7c517f2c8422cb078b1e8542dfbd459a622e635"
+  },
+  "doverceltic": {
+   "files": "6e30da5007ad64480961aec81dea3cf17181eded183e34f47edbe758913b5a73",
+   "pictures": "b6552c005aad8e9d52ba53d41ff589a7f0578517c7361bfe455bde87e8110d3c"
+  },
+  "govdocs": {
+   "files": "f164feb1fe358e429474b5981d6a418fd90039d7f4719d8cf0456718b5c85c2e",
+   "pictures": "8746d4889c60df8888764a5ae77c07fef4eac70fada62e236c0915b6faa20abf"
+  },
+  "malformed": {
+   "files": "e2e078f29fb3e051a00090db785ea99d9f8c7f1342317a53ba9ecd271b854090",
+   "pictures": "9b6540530cba06eb0bf68286e1d448908b5eb5f570cd5cd5846d6d07ce5e4c7b"
+  },
+  "masterclips": {
+   "files": "3f82b37d02b4a297a6413543829575d49e2023b47c4e057c7f0e417530e7982b",
+   "pictures": "478053b77c5defb8aa6d1dac5490c86190522711378aa50349474c5b2bdbcf7f"
+  },
+  "mso97": {
+   "files": "f6d1a9517b70bc5ec6bbacbff91792177e07c104dabb251f0e54c5661ec4fb01",
+   "pictures": "5809d423349211aa5e7f467b66620a11f4e1ca0cf00ef785b4556379ed236f6e"
+  },
+  "pillow-wmf-synthetic": {
+   "files": "49f4adcd67377c16c904ae91e69cd39c28684891e295b884783951f86a7ff919",
+   "pictures": "a7f9814ec9a92a2a0ad6c32dae05d71ae5192ff67cf99e52791d13ba652162db"
+  },
+  "wmffuzz": {
+   "files": "c110516ab02f118f004a04cfab2c90e61144d35813c68ff3f60ef78f49845e58",
+   "pictures": "f3b7441c9f7813ee6bd229af441472f9031f8af5cfcfd87908693298d38b3071"
+  },
+  "zennox2": {
+   "files": "28439ebaa8aa13e7019a9b972cddb8aed678f4f7a045e6677cb27a3f7b8863f2",
+   "pictures": "bbdfd54d435aa49bbea6e6c48d3a95524be8ec2399b7d1dcd5832444877f63c9"
+  }
+ },
+ "fonts": {
+  "package": "ttf-mscorefonts-installer",
+  "directory": "truetype/msttcorefonts",
+  "files": {
+   "Andale_Mono.ttf": "48d9bc613917709d3b0e0f4a6d4fe33a5c544c5035dffe9e90bc11e50e822071",
+   "Arial.ttf": "35c0f3559d8db569e36c31095b8a60d441643d95f59139de40e23fada819b833",
+   "Arial_Black.ttf": "dad7c04acb26e23dfe4780e79375ca193ddaf68409317e81577a30674668830e",
+   "Arial_Bold.ttf": "4044aa6b5bebbc36980206b45b0aaaaa5681552a48bcadb41746d5d1d71fd7b4",
+   "Arial_Bold_Italic.ttf": "2f371cd9d96b3ac544519d85c16dc43ceacdfcea35090ee8ddf3ec5857c50328",
+   "Arial_Italic.ttf": "70ade233175a6a6675e4501461af9326e6f78b1ffdf787ca0da5ab0fc8c9cfd6",
+   "Comic_Sans_MS.ttf": "b82c53776058f291382ff7e008d4675839d2dc21eb295c66391f6fb0655d8fc0",
+   "Comic_Sans_MS_Bold.ttf": "873361465d994994762d0b9845c99fc7baa2a600442ea8db713a7dd19f8b0172",
+   "Courier_New.ttf": "6715838c52f813f3821549d3f645db9a768bd6f3a43d8f85a89cb6875a546c61",
+   "Courier_New_Bold.ttf": "edf8a7c5bfcac2e1fe507faab417137cbddc9071637ef4648238d0768c921e02",
+   "Courier_New_Bold_Italic.ttf": "66dbfa20b534fba0e203da140fec7276a45a1069e424b1b9c35547538128bbe8",
+   "Courier_New_Italic.ttf": "f3f6b09855b6700977e214aab5eb9e5be6813976a24f894bd7766e92c732fbe1",
+   "Georgia.ttf": "7d0bb20c632bb59e81a0885f573bd2173f71f73204de9058feb68ce032227072",
+   "Georgia_Bold.ttf": "82d2fbadb88a8632d7f2e8ad50420c9fd2e7d3cbc0e90b04890213a711b34b93",
+   "Georgia_Bold_Italic.ttf": "c983e037d8e4e694dd0fb0ba2e625bca317d67a41da2dc81e46a374e53d0ec8a",
+   "Georgia_Italic.ttf": "1523f19bda6acca42c47c50da719a12dd34f85cc2606e6a5af15a7728b377b60",
+   "Impact.ttf": "00f1fc230ac99f9b97ba1a7c214eb5b909a78660cb3826fca7d64c3af5a14848",
+   "Times_New_Roman.ttf": "4e98adeff8ccc8ef4e3ece8d4547e288ff85fdc9c7ca711a4599c234874bbe86",
+   "Times_New_Roman_Bold.ttf": "4357b63cef20c01661a53c5dae70ffd20cb4765503aaed6d38b17a57c5a90bff",
+   "Times_New_Roman_Bold_Italic.ttf": "192e1b0d18e90334e999a99f8c32808d6a2e74b3698b8cd90c943c2249a46549",
+   "Times_New_Roman_Italic.ttf": "c25ae529b4cecdbca148b6ccb862ee0abad770af8b1fd29c8dba619d1b8da78a",
+   "Trebuchet_MS.ttf": "ec3ffb302488251e1b67fb09dd578b364c5339e27c1cfb26eb627666236453d0",
+   "Trebuchet_MS_Bold.ttf": "f65941f9487c0a0a3b7445996ecbbd24466d7ae76ea2a597ced55f438fa63838",
+   "Trebuchet_MS_Bold_Italic.ttf": "c0a6bdf31f9f2953b2f08a0c1734c892bc825f0fb17c604d420f7acf203a213b",
+   "Trebuchet_MS_Italic.ttf": "db56fdac7d3ba20b7aededcb6ee86c46687489d17b759e1708ea4e2d21e38410",
+   "Verdana.ttf": "96ed14949ca4b7392cff235b9c41d55c125382abbe0c0d3c2b9dd66897cae0cb",
+   "Verdana_Bold.ttf": "c8f5065ba91680f596af3b0378e2c3e713b95a523be3d56ae185ca2b8f5f0b23",
+   "Verdana_Bold_Italic.ttf": "698e220f48f4a40e77af7eb34958c8fd02f1e18c3ba3f365d93bfa2ed4474c80",
+   "Verdana_Italic.ttf": "91b59186656f52972531a11433c866fd56e62ec4e61e2621a2dba70c8f19a828",
+   "Webdings.ttf": "10d099c88521b1b9e380b7690cbe47b54bb19396ca515358cfdc15ac249e2f5d"
+  }
+ }
+}

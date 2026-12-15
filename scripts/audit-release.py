@@ -1,4 +1,15 @@
-"""Ad-hoc strict release comparisons and a newly-unblocked text review page."""
+"""Compare our pictures of the real WMFs with Windows' pictures of them.
+
+    python -I scripts/fetch-wmf-corpus.py CORPUS
+    python -I scripts/audit-release.py CORPUS --output REPORT [--previous OLD/results.jsonl]
+
+Fonts are the files wmf-corpus.json lists, found under ``--font-root`` and
+checked against their checksums, so two audits on different machines compare
+like with like. ``--previous`` writes comparison.json: which files lost or
+gained a match, and which differ in more or fewer pixels than before. A
+``--baseline`` of earlier blockers adds a review page of those files; its
+images are renders of corpus files, so they must never be published.
+"""
 
 import argparse
 import json
@@ -7,6 +18,7 @@ import multiprocessing
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict
+from hashlib import sha256
 from html import escape
 from pathlib import Path
 
@@ -17,17 +29,58 @@ from pillow_wmf import SystemFontCollection, render
 from pillow_wmf.wmf.loader import read
 from pillow_wmf.wmf.variable import ExtTextOut, TextOut
 
+MANIFEST = Path(__file__).resolve().parent / "wmf-corpus.json"
 
-def initialize(root, output, font_directories, candidates):
+
+def font_paths(fonts, root):
+    """The manifest's font files under ``root``, each checked against its checksum."""
+    directory, paths, wrong = Path(root) / fonts["directory"], [], []
+    for name, expected in sorted(fonts["files"].items()):
+        path = directory / name
+        if not path.is_file() or sha256(path.read_bytes()).hexdigest() != expected:
+            wrong.append(name)
+        paths.append(path)
+    if wrong:
+        raise ValueError(f"Install {fonts['package']}: missing or different in {directory}: {', '.join(wrong)}")
+    return paths
+
+
+def compare_audits(previous, current):
+    """What changed between two audits' results, by file."""
+    before = {r["file"]: r for r in previous}
+    changes = {key: [] for key in ("lost_exact", "new_exact", "worse", "better", "new_errors", "fixed_errors")}
+    for item in current:
+        old = before.get(item["file"])
+        if old is None:
+            continue
+        name, status, was = item["file"], item["status"], old["status"]
+        if was == "exact" and status != "exact":
+            changes["lost_exact"].append(name)
+        elif status == "exact" and was != "exact":
+            changes["new_exact"].append(name)
+        failed, failing = was in ("blocked", "error"), status in ("blocked", "error")
+        if failing and not failed:
+            changes["new_errors"].append(name)
+        elif failed and not failing:
+            changes["fixed_errors"].append(name)
+        elif (
+            "differing_pixels" in item
+            and "differing_pixels" in old
+            and item["differing_pixels"] != old["differing_pixels"]
+        ):
+            changes["worse" if item["differing_pixels"] > old["differing_pixels"] else "better"].append(name)
+    text = {r["file"] for r in current if r["has_text"]}
+    return {
+        "counts": {key: len(names) for key, names in changes.items()},
+        "worse_without_text": sorted(set(changes["worse"]) - text),
+        "files": {key: sorted(names) for key, names in changes.items()},
+    }
+
+
+def initialize(root, output, paths, candidates):
     global ROOT, OUTPUT, FONTS, CANDIDATES, FONT_PATHS, TASK_COUNT
     ROOT, OUTPUT, CANDIDATES = Path(root), Path(output), candidates
-    paths = [
-        p
-        for directory in font_directories
-        for p in Path(directory).rglob("*")
-        if p.suffix.lower() in {".ttf", ".ttc", ".otf"}
-    ]
-    FONT_PATHS, TASK_COUNT = paths, 0
+    FONT_PATHS, TASK_COUNT = list(paths), 0
     FONTS = SystemFontCollection(paths=FONT_PATHS)
     # The report lists every file's substitutions.
     logging.getLogger("pillow_wmf").setLevel(logging.ERROR)
@@ -121,16 +174,20 @@ Text-bearing differences do not establish whether their non-text drawing is corr
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--font-root", type=Path, default=Path("/usr/share/fonts"))
+    parser.add_argument("--baseline", type=Path, help="Earlier blockers to show on the review page")
+    parser.add_argument("--previous", type=Path, help="An earlier audit's results.jsonl to compare with")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--resume", action="store_true", help="Continue this audit using its saved results")
     parser.add_argument("--retry-results", type=Path, help="Only retry earlier blockers and non-text mismatches")
     args = parser.parse_args()
-    baseline = json.loads(args.baseline.read_text())
-    directories = baseline["font_directories"]
-    if not directories or any(not Path(p).is_dir() for p in directories):
-        parser.error("Baseline portable font directories must still exist")
+    manifest = json.loads(MANIFEST.read_text())
+    try:
+        fonts = font_paths(manifest["fonts"], args.font_root)
+    except ValueError as error:
+        parser.error(str(error))
+    baseline = json.loads(args.baseline.read_text()) if args.baseline else {"reviews": {}, "groups": []}
     candidates = {name: r["error"] for name, r in baseline["reviews"].items() if r["status"] == "blocked"}
     for group in baseline["groups"]:
         if group["status"] == "blocked" and "charset" in group.get("error", ""):
@@ -160,7 +217,7 @@ def main():
             max_workers=args.workers,
             mp_context=multiprocessing.get_context("spawn"),
             initializer=initialize,
-            initargs=(args.root, args.output, directories, candidates),
+            initargs=(args.root, args.output, fonts, candidates),
         ) as pool,
     ):
         pending = {pool.submit(compare, name): name for name in sources if name not in completed}
@@ -172,6 +229,13 @@ def main():
                 write_page(args.output, results, candidates, len(sources))
                 print(f"{len(results)}/{len(sources)} {dict(Counter(r['status'] for r in results))}", flush=True)
     write_page(args.output, results, candidates, len(sources))
+    if args.previous:
+        previous = [json.loads(line) for line in args.previous.read_text().splitlines()]
+        comparison = compare_audits(previous, results)
+        (args.output / "comparison.json").write_text(json.dumps(comparison, indent=1), encoding="utf-8")
+        print(
+            json.dumps(comparison["counts"]), f"{len(comparison['worse_without_text'])} worse without text", flush=True
+        )
     print(args.output / "index.html", flush=True)
 
 
