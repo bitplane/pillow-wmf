@@ -54,7 +54,7 @@ STRINGS = [
         "upright-vert-split",
         "upright-mark-heights",
         "upright-widths",
-        "upright-wide-marks",
+        "upright-mark-shapes",
         "dbcs",
         "fallback",
         "state",

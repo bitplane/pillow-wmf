@@ -69,8 +69,8 @@ from kerning_font import (
     UPRIGHT_HEIGHTS,
     UPRIGHT_JOINS,
     UPRIGHT_POSITIONS,
+    UPRIGHT_SHAPES,
     UPRIGHT_VERT,
-    UPRIGHT_WIDE_MARKS,
     UPRIGHT_WIDTHS,
     VERT_FONTS,
 )
@@ -1039,7 +1039,7 @@ def upright_rtl_unanchored(sheet, hint=FITTED):
         # An override makes them read from right to left, where a letter of Hebrew, which the font lacks, has GDI+
         # analyse the text.
         text = "\u202e\u30ad" + marks + "\u202c\u05d0"
-        sheet.string(text, (x, y, 14, 30), 8, family=UPRIGHT_WIDE_MARKS, flags=flags, corners=False)
+        sheet.string(text, (x, y, 14, 30), 8, family=UPRIGHT_SHAPES, flags=flags, corners=False)
 
 
 def fallback(sheet):
