@@ -56,6 +56,7 @@ LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGH
 CONTROLS = "Pillow WMF Controls"
 SPECIALS = "Pillow WMF Specials"
 TURNED_ARABIC = "Pillow WMF Turned Arabic"
+GAPS = "Pillow WMF Gaps"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
@@ -923,6 +924,35 @@ def specials_font_bytes():
     )
 
 
+# Thaana's letters and the code points unassigned after them, U+0000 and U+FFFF, each with a box of its own.
+GAPS_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 600, (40, 0, 560, 700)),
+    "B": (0x42, 540, (60, 0, 460, 300)),
+    "haa": (0x780, 520, (40, 0, 480, 400)),
+    "shaviyani": (0x781, 500, (40, 100, 460, 500)),
+    "naa": (0x7B1, 480, (40, 0, 440, 250)),
+    "abafili": (0x7A6, 0, (-260, 620, -60, 820)),
+    "u07B2": (0x7B2, 400, (40, 0, 100, 600)),
+    "u07B7": (0x7B7, 400, (160, 300, 220, 600)),
+    "u07BF": (0x7BF, 400, (280, -150, 340, 300)),
+    "null": (0x0, 400, (40, 500, 360, 560)),
+    "uFFFF": (0xFFFF, 400, (40, -150, 360, -90)),
+    "shaviyani_shaviyani": (None, 900, (40, 100, 860, 200)),
+}
+GAPS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem thaa dflt;
+feature rlig { script thaa; sub shaviyani shaviyani by shaviyani_shaviyani; } rlig;
+"""
+
+
+def gaps_font_bytes():
+    # Basic Latin and Thaana.
+    return font_bytes(GAPS, GAPS_GLYPHS, GAPS_FEATURES, unicode=0b1, pages=0b1)
+
+
 def hangul_font_bytes():
     return font_bytes(HANGUL, HANGUL_GLYPHS, HANGUL_FEATURES, unicode=0b1 | 1 << 24 | 1 << 28, pages=1 | 1 << 19)
 
@@ -940,6 +970,7 @@ FILES = {
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,
     "specials.ttf": specials_font_bytes,
+    "gaps.ttf": gaps_font_bytes,
     "hangul.ttf": hangul_font_bytes,
     "universal.ttf": universal_font_bytes,
     "khmer-myanmar.ttf": khmer_myanmar_font_bytes,

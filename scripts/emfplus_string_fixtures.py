@@ -34,6 +34,7 @@ from kerning_font import (
     ASTRAL,
     CONTROLS,
     FALLBACK,
+    GAPS,
     HEBREW,
     KHMER_MYANMAR,
     MARKS,
@@ -1428,6 +1429,28 @@ def fallback_lines(sheet):
             sheet.string(text, (2 + 64 * column, 74 + 17 * row, 60, 15), 11.0, family=FALLBACK, **options)
 
 
+def gaps(sheet):
+    """Code points unassigned after Thaana's letters, U+0000 and U+FFFF, between letters, from either side."""
+    haa, naa, abafili = "\u0780\u07b1\u07a6"
+    texts = (
+        f"{haa}\u07b2{haa}",
+        f"\u07b7{abafili}{haa} \u07bf",
+        "A\u07b2B",
+        f"{naa}\u07bf{naa}",
+        "A\u0000B",
+        f"{haa}\u0000{haa}",
+        "A\uffffB",
+        f"{haa}\uffff{haa}",
+    )
+    flags = Flag.NO_WRAP | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK
+    for index, text in enumerate(texts):
+        for direction, more in enumerate((0, LEFTWARD)):
+            column, row = 2 * (index % 2) + direction, index // 2
+            sheet.hint(HINTS[(row + direction) % 2])
+            rect = (2 + 32 * column, 2 + 16 * row, 29, 14)
+            sheet.string(text, rect, 8.0, family=GAPS, flags=flags | more, trimming=0)
+
+
 SHEETS = {
     "edges-2": edges_2,
     "fallback-lines": fallback_lines,
@@ -1487,6 +1510,7 @@ SHEETS = {
     "indic-more": indic_more,
     "specials": specials,
     "scripts-without-layout": scripts_without_layout,
+    "gaps": gaps,
 }
 
 

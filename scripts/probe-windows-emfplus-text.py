@@ -57,6 +57,7 @@ FONTS = [
             "controls",
             "turned-arabic",
             "specials",
+            "gaps",
             "hangul",
             "syriac",
             "nko",

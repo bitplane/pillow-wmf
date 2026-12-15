@@ -40,6 +40,7 @@ STRINGS = [
         "controls",
         "turned-arabic",
         "specials",
+        "gaps",
         "hangul",
         "syriac",
         "nko",

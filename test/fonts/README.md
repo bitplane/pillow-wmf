@@ -125,6 +125,11 @@ direction marks without a width; `arab` and `syrc` features give beh, alef and
 alaph their forms. The generator is
 [`scripts/kerning_font.py`](../../scripts/kerning_font.py).
 
+`gaps.ttf` (family "Pillow WMF Gaps"), from the same generator and under the same
+terms, has boxes for Thaana's letters and a fili, for code points unassigned after
+them, and for U+0000 and U+FFFF; a ligature of `thaa` makes it a font with Thaana's
+layout.
+
 `kerning.ttf` (family "Pillow WMF Kerning") has boxes of original test geometry,
 dedicated to the public domain under CC0 1.0, for text that GDI+ shapes: a few
 Latin and Cyrillic letters, dashes, and spaces of several widths. Its GSUB and
