@@ -1148,8 +1148,9 @@ of the image, so that its edges count as the edges of an image.
 - Below that radius, GDI+ stores the columns wrongly: only the first rows are
   blurred in both directions, as many as the height divided by the width, rounded
   up. The others are blurred along the row alone. `Sharpen` uses the same blur.
-- The table for opacity does not apply to a bitmap of 24 bits, or to a JPEG or
-  24-bit BMP file. Windows decodes PNG, GIF and TIFF files with opacity, also
+- The table for opacity does not apply to a bitmap of 24 bits, to a JPEG file,
+  or to a BMP file of 24 bits or with masks but none for alpha. Windows decodes
+  PNG, GIF and TIFF files with opacity, also
   where they have none, so it applies to them. A PNG is stored premultiplied,
   and its colours are taken apart again for an effect.
 - Red eyes are an omission in an area where 30% of the pixels are black or more:
