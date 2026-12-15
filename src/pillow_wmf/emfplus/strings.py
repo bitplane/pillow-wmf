@@ -59,6 +59,7 @@ from .line_breaking import (
     SIMPLE,
     SPECIAL,
     SUPPORTED,
+    SYRIAC,
     Line,
     Paragraphs,
     Tabs,
@@ -1422,7 +1423,7 @@ class _Block(_Layout):
         span = _Span(glyphs, list(advances), leading, trailing, run.marks, upright=run.upright)
         adjusted = False
         as_path = realization.source is None
-        arabic = run.script == ARABIC
+        arabic = run.script in (ARABIC, SYRIAC)
         wanted = not self.metrics.monospaced and (self.grid_fitted or leading < 0 or trailing < 0)
         wanted = wanted and run.script != CONTROL
         if not as_path and (wanted or arabic):

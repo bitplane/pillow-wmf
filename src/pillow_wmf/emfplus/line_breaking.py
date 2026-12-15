@@ -35,12 +35,15 @@ _HEBREW = "\u05be\u05c0\u05c3\u05c5-\u05c7\u05d0-\u05ea\u05ef-\u05f4\ufb1d\ufb1f
 _ARABIC = "\u0606-\u060b\u060e\u060f\u0616-\u064a\u0659-\u0669\u066b-\u066f\u0671-\u06d5\u06e5\u06e6\u06ee-\u06ff"
 # These are Latin to GDI+, which only draws them.
 _ARABIC_FORMS = "\ufb50-\ufbc1\ufbd3-\ufd3d\ufd50-\ufdcf\ufdf0-\ufdff\ufe70-\ufefc"
-RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}]")
+_SYRIAC = "\u0700-\u070e\u0710\u0712-\u072f\u074d-\u074f"
+# GDI+ has no script of its own for N'Ko, whose letters are Latin to it and go from left to right.
+_NKO = "\u07c0-\u07fa"
+RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}{_SYRIAC}]")
 # Marks of any script, and those that begin a run where the text before is of another one than theirs.
 _MARKS = "\u0300-\u034e\u0350-\u0362\u20d0-\u20ff\ufe20-\ufe2f"
 _OWN_MARKS = (
     "\u0483-\u0489\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\ufb1e"
-    "\u0610-\u0615\u064b-\u0658\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed"
+    "\u0610-\u0615\u064b-\u0658\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0711\u0730-\u074a"
 )
 # Formatting characters with a run of their own, and those that join the one before them.
 _FORMATTING, _JOINERS = "\u200e\u200f\u202a-\u202e", "\u200b-\u200d\ufeff"
@@ -50,7 +53,7 @@ SUPPORTED = re.compile(
     "[\u0001-\u0008\u000b\u000c\u000e-\u001f\u0020-~\u007f-\u009f\u00ad\u2028\u2029\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
-    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}"
+    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}"
     f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
@@ -58,7 +61,7 @@ DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u20
 # Each of them, or several of the same, is shaped and placed by itself.
 SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE) + "|[\u200c\u200d]")
 BLANKS = " " + WIDE
-LATIN, HEBREW, ARABIC, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 44, 65, 66
+LATIN, HEBREW, ARABIC, SYRIAC, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 8, 44, 65, 66
 PRIVATE = 42  # Characters for private use.
 SCRIPTS = {
     script: re.compile(f"[{characters}]")
@@ -68,6 +71,7 @@ SCRIPTS = {
         5: "\u0530-\u0588\u058a-\u058f\ufb13-\ufb1c",
         HEBREW: "\u0590-\u05f4\u20aa\ufb1d-\ufb4f",
         ARABIC: "\u0600-\u06ff\u0750-\u077f\ufd3e\ufd3f",
+        SYRIAC: "\u0700-\u074f",
         24: "\u10a0-\u10ff",
         28: "\u1681-\u169f",
         29: "\u16a0-\u16ff",

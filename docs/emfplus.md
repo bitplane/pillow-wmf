@@ -111,8 +111,9 @@ These are omissions, each with its reason:
 A string is left out as a whole if it has any of these:
 
 - characters that need an engine of their own for their script: those of India and
-  South-East Asia, Syriac, Thaana, Tibetan, Mongolian and others, and characters
-  beyond U+FFFF;
+  South-East Asia, Thaana, Tibetan, Mongolian and others, and characters beyond
+  U+FFFF;
+- Syriac letters in fonts without OpenType features for them;
 - marks and positions of Arabic letters that go from left to right (U+0750 to
   U+077F);
 - characters of another font, from [font fallback](#font-fallback), under the lines
@@ -1539,7 +1540,7 @@ ordinary for breaking lines, and form feeds, U+2028, U+2029 and soft hyphens are
 hyphens: a line can end after them. A soft hyphen (U+00AD) has no width and no ink,
 unless a line ends after it. There it is placed by itself, with its glyph and width.
 
-Text with Hebrew or Arabic letters, or with `DIRECTION_RIGHT_TO_LEFT`, is always a
+Text with Hebrew, Arabic or Syriac letters, or with `DIRECTION_RIGHT_TO_LEFT`, is always a
 block. GDI+ has a bidirectional analysis of its own, that of Unicode before version
 6.3. It is in `directions`, which also tells where its levels are not those of GDI's
 text in `pillow_wmf.bidi`. Without right-to-left letters and without the flag there
@@ -1570,6 +1571,15 @@ drawn as they are. In a font without OpenType forms for Arabic the letters keep 
 own glyphs, whatever presentation forms its character map has, and so do Hebrew letters
 with points in a font without OpenType layout: no forms, no lam-alef and no composed
 letters, and marks and points stand where they are.
+
+Syriac is shaped as Arabic is, from the script `syrc` or `DFLT`, with whole pixels
+too, but no letter takes its isolated form. Alaph, which joins only the letter
+before it, has forms of its own: med2 where it joins that letter and another
+follows, fin3 at the end of a word after Dalath or Rish, and fin2 at the end of a
+word after another letter that does not join it. The abbreviation mark (U+070F)
+stays in the run, lets the letters on its two sides join, and is drawn without a
+width. GDI+ has no script for N'Ko: its letters are Latin to it, go from left to
+right and keep their nominal glyphs.
 
 A format that asks for the digits of another script, by `NATIONAL` or `TRADITIONAL`
 `digit_substitution` and a `digit_language` that has some, makes runs of the numbers

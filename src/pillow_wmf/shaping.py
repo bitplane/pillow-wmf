@@ -46,7 +46,11 @@ from .positioning import ArabicPositioner
 from .substitution import Substitutions
 from .uniscribe import SEEN, justification_class
 
-STAGES = (("ccmp", "locl"), ("isol", "fina", "medi", "init"), ("rlig", "rclt", "calt", "liga", "mset"))
+STAGES = (
+    ("ccmp", "locl"),
+    ("isol", "fina", "fin2", "fin3", "medi", "med2", "init"),
+    ("rlig", "rclt", "calt", "liga", "mset"),
+)
 _GLOBAL = frozenset(("ccmp", "locl", "rlig", "rclt", "calt", "liga", "mset"))
 
 
@@ -112,6 +116,36 @@ def joining_forms(text):
             ahead = after in ("D", "R", "C") and kind in ("D", "L")
             forms[index] = "medi" if before and ahead else "fina" if before else "init" if ahead else "isol"
         previous = kind
+    return forms
+
+
+ALAPH = "\u0710"
+# Unicode's joining group of Dalath and Rish.
+DALATH_RISH = frozenset("\u0715\u0716\u072a\u072f")
+
+
+def syriac_forms(text):
+    """``joining_forms`` as DirectWrite takes it for Syriac.
+
+    No letter takes its isolated form. Alaph, which joins only the letter
+    before it, takes forms of its own: med2 where it joins that letter and
+    another letter follows, fin3 at the end of a word after Dalath or Rish,
+    which do not join it, and fin2 at the end of a word after another letter
+    that does not join it.
+    """
+    forms = joining_forms(text)
+    letters = [index for index, character in enumerate(text) if _joining(character) != "T"]
+    for place, index in enumerate(letters):
+        after = letters[place + 1] if place + 1 < len(letters) else None
+        followed = after is not None and _joining(text[after]) != "U"
+        if text[index] == ALAPH and forms[index] == "fina":
+            forms[index] = "med2" if followed else "fina"
+        elif text[index] == ALAPH and forms[index] == "isol":
+            before = letters[place - 1] if place else None
+            previous = text[before] if before is not None and _joining(text[before]) != "U" else None
+            forms[index] = None if previous is None or followed else "fin3" if previous in DALATH_RISH else "fin2"
+        elif forms[index] == "isol":
+            forms[index] = None
     return forms
 
 

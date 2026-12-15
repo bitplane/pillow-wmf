@@ -34,11 +34,11 @@ from ..font_tables import NumberedFont
 from ..gdi import UnsupportedOperation
 from ..opentype import MARK, Entry
 from ..positioning import ArabicPositioner, Positions
-from ..shaping import STAGES, ArabicShaper, attaches, joining_forms, ordered_text
+from ..shaping import STAGES, ArabicShaper, attaches, joining_forms, ordered_text, syriac_forms
 from ..substitution import Substitutions
 from . import hangul
 from .east_asia import BOPOMOFO, HAN, HANGUL, HIRAGANA, IDEOGRAPH, KANA, KATAKANA, YI
-from .line_breaking import ARABIC, HEBREW
+from .line_breaking import ARABIC, HEBREW, SYRIAC
 from .marks import CIRCLE, composed, ordered_points, pointed
 
 # The scripts of ``line_breaking`` and what fonts call them. Characters without a script of their own are Latin.
@@ -51,6 +51,8 @@ EVERY = frozenset(("any",))
 FORMATTING = "\u200c\u200d\u200e\u200f"
 # What has no width in any engine but that of Hebrew.
 NARROW = frozenset(FORMATTING + "\u200b\ufeff\u061c\u180b\u180c\u180d\u180e")
+# What the engines of Arabic and Syriac draw without a width, whatever the font says: the Syriac abbreviation mark.
+UNADVANCED = frozenset("\u070f")
 
 
 class _Substitutions(Substitutions):
@@ -151,8 +153,9 @@ class ScriptShaper:
         if script == HANGUL:
             scripts = "hang", "DFLT"
             layouts = (_UprightHangulSubstitutions, _UprightHangulPositions) if upright else (_HangulSubstitutions,)
-        if script == ARABIC:
-            scripts, layouts = ("arab", "DFLT"), (_ArabicSubstitutions, ArabicPositioner)
+        if script in (ARABIC, SYRIAC):
+            tag = "arab" if script == ARABIC else "syrc"
+            scripts, layouts = (tag, "DFLT"), (_ArabicSubstitutions, ArabicPositioner)
         if face.layout_scripts.isdisjoint(scripts):
             return None
         with NumberedFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
@@ -253,8 +256,9 @@ class Shaping:
         if (*key, script, upright) not in self._shapers:
             self._shapers[*key, script, upright] = ScriptShaper.create(face, script, upright=upright)
         known, shaper = self._faces[key], self._shapers[*key, script, upright]
-        if script == ARABIC:
-            return _arabic(text, cmap, shaper, backward=backward)
+        if script in (ARABIC, SYRIAC):
+            forms = syriac_forms if script == SYRIAC else joining_forms
+            return _arabic(text, cmap, shaper, backward=backward, forms=forms)
         if script == HEBREW and known.hidden is not None:
             return _hebrew(text, cmap, shaper, known, backward=backward)
         if script == HANGUL:
@@ -328,8 +332,10 @@ def _without_circles(run: ShapedRun, shown: Sequence[str], text: str) -> ShapedR
     return run
 
 
-def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool) -> ShapedRun:
+def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, forms=joining_forms) -> ShapedRun:
     if not (shaper and shaper.substitutions):
+        if forms is syriac_forms and any(forms(text)):
+            raise UnsupportedOperation("Syriac is not yet supported in fonts without OpenType forms")
         # Without OpenType forms the letters keep their own glyphs, whatever presentation forms the font has, and
         # marks stand where they are.
         return _finished(
@@ -345,12 +351,12 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool) -> 
     text = ordered_text(text)
     shown = "".join(CIRCLE + mark for mark in text[:leading]) + text[leading:]
     layout, reading = shaper.substitutions, shown
-    if not backward and any(joining_forms(text)):
+    if not backward and any(forms(text)):
         # Letters that go from left to right are taken for text that someone has turned around already.
         if any(map(attaches, text)):
             raise UnsupportedOperation("marks of Arabic from left to right are not yet supported")
         reading = shown[::-1]
-    buffer = layout.substituted(reading, cmap(reading), joining_forms(reading))
+    buffer = layout.substituted(reading, cmap(reading), forms(reading))
     if reading is not shown:
         if shaper.touches({entry.glyph for entry in buffer}):
             raise UnsupportedOperation("positions of Arabic from left to right are not yet supported")
@@ -366,9 +372,10 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool) -> 
             for entry in reversed(buffer)
         ]
     blanks = [at for at, entry in enumerate(buffer) if shown[entry.cluster] in NARROW]
+    unadvanced = frozenset(at for at, entry in enumerate(buffer) if shown[entry.cluster] in UNADVANCED)
     attached = [attaches(character) for character in shown]
     kind = lambda glyph: layout.glyph_class(glyph, " ")  # noqa: E731
-    run = _finished(buffer, attached, blanks, cmap, shaper, kind, backward=backward, always=True)
+    run = _finished(buffer, attached, blanks, cmap, shaper, kind, backward=backward, always=True, unadvanced=unadvanced)
     if layout.classes is None:
         run.marks = frozenset()  # They have no width, but GDI+ takes them for letters.
     return _without_circles(run, shown, text)
@@ -384,6 +391,7 @@ def _finished(
     *,
     backward: bool,
     always: bool = False,
+    unadvanced: frozenset[int] = frozenset(),
 ) -> ShapedRun:
     """The run of shaped glyphs. ``attached`` tells which characters belong to the one before."""
     marks = frozenset(at for at, entry in enumerate(buffer) if entry.mark_class == MARK) - set(blanks)
@@ -401,7 +409,7 @@ def _finished(
             base = last
         clusters.append(base)
     result = ShapedRun([entry.glyph for entry in buffer], clusters, backward=backward)
-    result.narrow, result.marks = marks | frozenset(blanks), marks
+    result.narrow, result.marks = marks | frozenset(blanks) | unadvanced, marks
     if shaper is not None and shaper.touches(set(result.glyphs)):
         # Where a font moves nothing in the whole run, it does not in a part of it. A cursive join can take away
         # an advance.
