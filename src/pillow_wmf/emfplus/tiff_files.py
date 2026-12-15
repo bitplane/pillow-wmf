@@ -10,7 +10,8 @@ otherwise; Pillow then decodes the samples.
   first colour of a palette, white where zero is white, no ink in CMYK; no
   picture in other colour spaces, such as YCbCr.
 - JPEG of the old kind is the file where JPEGInterchangeFormat points, with or
-  without its length; there is no picture without it.
+  without its length; there is no picture without it, unless tables in tags
+  describe one, which is drawn although Windows draws something else.
 - A strip of one of the simple compressions that ends early keeps the bytes
   that it has and is zeros after them; one without compression is zeros, and
   PackBits stops at a run that lacks bytes the image needs. One of deflate or
@@ -49,7 +50,9 @@ STRIP_OFFSETS, ORIENTATION, SAMPLES, ROWS_PER_STRIP, STRIP_COUNTS = 273, 274, 27
 TILE_WIDTH, TILE_OFFSETS, TILE_COUNTS, SAMPLE_FORMAT = 322, 324, 325, 339
 FLOATING, SIGNED, FLOAT = 3, 2, 3  # The predictor of floating point numbers; sample formats.
 PLANAR, PREDICTOR, EXTRA_SAMPLES, JPEG_FORMAT, JPEG_LENGTH = 284, 317, 338, 513, 514
-JPEG_Q_TABLES = 519
+JPEG_RESTART, JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES, SUBSAMPLING = 515, 519, 520, 521, 530
+# Windows draws something unexplained for these, the same each time; this is the picture the tables describe.
+REBUILT_JPEG = "JPEG of the old kind in TIFF rebuilt from the tables in its tags, where Windows draws something else"
 WHITE_IS_ZERO, GREY, RGB, PALETTE, SEPARATED, YCBCR, CIELAB, COLORMAP = 0, 1, 2, 3, 5, 6, 8, 320
 PREMULTIPLIED, STRAIGHT = 1, 2
 RAW, LZW, DEFLATE, OLD_DEFLATE, PACKBITS, OLD_JPEG, JPEG = 1, 5, 8, 32946, 32773, 6, 7
@@ -198,17 +201,61 @@ def complete_strip(data: bytes, found: Directory) -> bytes | None:
     return decoded.ljust(size, b"\0") if len(decoded) < size else None
 
 
-def old_jpeg(data: bytes, found: Directory) -> bytes:
-    """The JPEG file of a picture in JPEG of the old kind: from where JPEGInterchangeFormat points, for its length
-    if there is one."""
+def old_jpeg(data: bytes, found: Directory) -> tuple[bytes, bool]:
+    """The JPEG file of a picture in JPEG of the old kind, and whether it was rebuilt from tables in tags.
+
+    It is where JPEGInterchangeFormat points, for its length if there is one.
+    Without it, the tables in tags and the entropy-coded data of the strips
+    make a baseline file.
+    """
     start, size = found.value(data, JPEG_FORMAT), found.value(data, JPEG_LENGTH)
-    if start is None:
-        if found.values(data, JPEG_Q_TABLES):
-            raise UnsupportedOperation("TIFF images in JPEG of the old kind with tables in tags")
+    if start is not None:
+        return (data[start : start + size] if size is not None else data[start:]), False
+    offsets, counts = found.values(data, STRIP_OFFSETS), found.values(data, STRIP_COUNTS)
+    if not found.values(data, JPEG_Q_TABLES) or not offsets or not counts:
         raise UnreadableImage(
             "Windows does not open a TIFF image in JPEG of the old kind without JPEGInterchangeFormat"
         )
-    return data[start : start + size] if size is not None else data[start:]
+    entropy = b"".join(data[at : at + count] for at, count in zip(offsets, counts, strict=False))
+    rebuilt = _jpeg_of_tables(data, found, entropy)
+    if rebuilt is None:
+        raise UnsupportedOperation("TIFF images in JPEG of the old kind without a table for each sample")
+    return rebuilt, True
+
+
+def _jpeg_of_tables(data: bytes, found: Directory, entropy: bytes) -> bytes | None:
+    """A baseline JPEG file of 8-bit samples from the tables in tags, with each table's place as its number."""
+    places = [found.values(data, tag) for tag in (JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES)]
+    samples = found.value(data, SAMPLES, 1)
+    if any(not tables or len(tables) < samples for tables in places):
+        return None
+    quantisation, dc, ac = places
+    width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
+    across, down = (found.values(data, SUBSAMPLING) or [2, 2])[:2] if samples == 3 else (1, 1)
+
+    def segment(marker: int, body: bytes) -> bytes:
+        return bytes((0xFF, marker)) + struct.pack(">H", len(body) + 2) + body
+
+    def huffman(kind: int, number: int, at: int) -> bytes:
+        counts = data[at : at + 16]
+        return bytes((kind << 4 | number,)) + counts + data[at + 16 : at + 16 + sum(counts)]
+
+    out = b"\xff\xd8"
+    out += b"".join(
+        segment(0xDB, bytes((index,)) + data[at : at + 64]) for index, at in enumerate(quantisation[:samples])
+    )
+    frame = struct.pack(">BHHB", 8, height, width, samples)
+    for index in range(samples):
+        sampling = across << 4 | down if index == 0 else 0x11
+        frame += bytes((index + 1, sampling, index))
+    out += segment(0xC0, frame)
+    for index in range(samples):
+        out += segment(0xC4, huffman(0, index, dc[index]) + huffman(1, index, ac[index]))
+    restart = found.value(data, JPEG_RESTART)
+    if restart:
+        out += segment(0xDD, struct.pack(">H", restart))
+    scan = bytes((samples,)) + b"".join(bytes((index + 1, index << 4 | index)) for index in range(samples))
+    return out + segment(0xDA, scan + b"\0\x3f\0") + entropy + b"\xff\xd9"
 
 
 def damaged_strip(data: bytes, found: Directory) -> bytes | None:

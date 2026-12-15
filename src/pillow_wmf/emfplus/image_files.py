@@ -579,8 +579,11 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
         return _tiff_zeros(data, found, size, limit)
     compression = found.value(data, tiff_files.COMPRESSION, tiff_files.RAW)
     if compression == tiff_files.OLD_JPEG:
-        picture = _load_jpeg(tiff_files.old_jpeg(data, found), limit)
+        jpeg, rebuilt = tiff_files.old_jpeg(data, found)
+        picture = _load_jpeg(jpeg, limit)
         picture.without_alpha = False  # The decoder of TIFF gives alpha for a table to change.
+        if rebuilt:
+            picture.approximation = tiff_files.REBUILT_JPEG
         return picture
     samples, bits = found.value(data, tiff_files.SAMPLES, 1), found.values(data, TIFF_BITS, [1])
     photometric, extra = found.value(data, TIFF_PHOTOMETRIC), found.values(data, TIFF_EXTRA_SAMPLES, [])
