@@ -3484,6 +3484,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             # A quarter turn bounds its bitmaps by the Windows cell.
             bounds=(face.bounds[0], -face.descent, face.bounds[2], face.ascent) if quarter else face.bounds,
             outlined=fills_outlines(device_box(face.bounds, matrix), quality),
+            device_metrics=face.device_metrics if face.rounds_scales else None,
+            average_width=face.average_width,
         )
         if glyph_indices is None:
             indices = []
