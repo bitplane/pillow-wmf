@@ -234,7 +234,7 @@ class ShapedRun:
             kept += 1
         return self if kept == len(self.glyphs) else self.head(len(self.clusters), kept)
 
-    def positioned(self, start: int, end: int, advances: Sequence[int], size: int):
+    def positioned(self, start: int, end: int, advances: Sequence[int], size: int, found: dict | None = None):
         """Advances and offsets along the text and up of some of the glyphs, at a number of units to the em.
 
         What draws glyphs from right to left puts them an advance before their right ends, but takes the font's one
@@ -252,7 +252,9 @@ class ShapedRun:
             moved, offsets = self.shaper.positioned(entries, advances[::-1], size, backward=True)
             advances, offsets = moved[::-1], offsets[::-1]
         elif self.shaper is not None and self.shaper.positions:
-            advances, offsets = self.shaper.positioned(self.entries[start:end], advances, size, backward=self.backward)
+            advances, offsets = self.shaper.positioned(
+                self.entries[start:end], advances, size, backward=self.backward, found=found
+            )
         for at in narrow:
             advances[at] = 0
         if self.backward:
@@ -319,12 +321,12 @@ class ScriptShaper:
                 layout.apply(buffer, index, EVERY | tags if common else frozenset(tags))
                 present = {entry.glyph for entry in buffer}
 
-    def positioned(self, entries: list[Entry], advances: Sequence[int], size: int, *, backward: bool):
+    def positioned(self, entries: list[Entry], advances: Sequence[int], size: int, *, backward: bool, found=None):
         present = {entry.glyph for entry in entries}
         lookups = [
             index for index in self.positions.enabled() if not self._coverage(self.positions, index).isdisjoint(present)
         ]
-        return self.positions.position(entries, advances, (size, size), lookups, backward=backward)
+        return self.positions.position(entries, advances, (size, size), lookups, backward=backward, found=found)
 
 
 def _first_glyphs(table) -> frozenset[int]:

@@ -217,12 +217,22 @@ def test_scripts_of_syriac_and_nko():
     assert RIGHT_TO_LEFT.match("ܐ") and not RIGHT_TO_LEFT.match("ߊ")
 
 
-def test_upright_glyphs_move_down_the_column():
-    """A value's YPlacement moves an upright glyph down the column, its YAdvance is not read."""
+def test_upright_glyphs_move_as_they_stand():
+    """A value's placements move an upright glyph down the column and across it, its advances change nothing."""
     entries = [Entry(glyph, glyph, frozenset(), 1, (glyph,)) for glyph in range(2)]
     run = _UprightRun(entries, [8, 8], (8, 8), 1000)
-    none = (0, None)
-    run.adjust(1, (none, (-80, None), none))
-    assert run.settled() == ([8, 8], [(0, 0), (1, 0)])
+    run.adjust(1, ((250, None), (-80, None), (500, None)))
+    assert run.settled() == ([8, 8], [(0, 0), (1, 2)])
+
+
+def test_upright_marks_and_cursive_joins():
+    """A mark lies from its base's origin; a join moves the later glyph down and gives the earlier one a width."""
+    entries = [Entry(0, 0, frozenset(), 1, (0,)), Entry(1, 1, frozenset(), 3, (1,)), Entry(2, 2, frozenset(), 1, (2,))]
+    run = _UprightRun(entries, [8, 0, 8], (8, 8), 1000, backward=False)
+    point = lambda x, y: ((x, None), (y, None))  # noqa: E731
+    run.attach(1, 0, point(500, 250), point(-125, 750))
+    run.join(0, 2, point(700, -125), point(200, 875), 2)
+    assert run.settled() == ([8, 0, 8], [(0, 0), (-4, 5), (8, 0)])
+    assert run.attached == {1: 0} and run.widths == {0: 500}
     with pytest.raises(UnsupportedOperation):
-        run.adjust(0, ((50, None), none, none))
+        run.join(0, 2, point(700, -125), point(200, 875), 0)

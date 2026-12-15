@@ -122,8 +122,8 @@ A string is left out as a whole if it has any of these:
   the format would substitute;
 - a line that ends inside a word of Thai or Lao, or before one of more than one
   consonant, which GDI+ breaks with Uniscribe's dictionary;
-- upright characters in a simulated bold italic fitted to the grid, or that GPOS
-  moves across the column, joins cursively or attaches marks to;
+- upright characters in a simulated bold italic fitted to the grid, marks on them
+  that GPOS has no anchors for, and their cursive joins and marks from right to left;
 - in Hangul, tone marks, and marks on a hyphen or dash that more text follows in the
   same run.
 
@@ -1700,7 +1700,7 @@ way:
 | Rounding and bearings in a block | Are measured across the device, whatever the direction of the text |
 | Simulated italic | Slants the outline down the column by the lean of horizontal text, about the middle of the em; the glyph is otherwise realized as an upright one, so that simulated bold widens its pixels as there |
 | Right to left | A glyph is drawn the height of its cell before the end of its place |
-| Positions | A block applies `vkrn`, `vpal`, `mark`, `mkmk` and `dist` of GPOS, for Hangul `vkrn` and `vpal`. A YPlacement moves the glyph down the column as its font units do, and a YAdvance changes nothing |
+| Positions | A block applies `vkrn`, `vpal`, `mark`, `mkmk` and `dist` of GPOS, for Hangul `vkrn` and `vpal`. A placement moves the glyph down the column and across it as its font units do, and the advances change nothing. A mark lies from the origin of its base by their anchors, and takes no part in the cluster. A cursive join moves the later glyph down the column by the difference of the anchors' heights, and gives the earlier one the distance of the anchors across as its width, by which it is centred |
 
 Their measures are in `glyphs.upright_cell` and `CompatibleMeasures.cell`.
 
