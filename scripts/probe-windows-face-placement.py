@@ -134,8 +134,6 @@ CP1252 = {
 }
 LATIN1 = set(range(0x20, 0x7F)) | set(range(0xA0, 0x100))
 ASCII = set(range(0x20, 0x7F))
-# The last characters of the contiguous ranges from space that the probe maps.
-RANGE_ENDS = (0x40, 0x48, 0x50, 0x58, 0x5F, 0x60, 0x68, 0x6F, 0x70, 0x78)
 
 
 def mapped(font, characters, glyph):
@@ -158,9 +156,10 @@ def mapped(font, characters, glyph):
 def crossings(digits, bare, directory):
     """Bare Liberation Serif and the digit face with cmaps that map chosen sets of characters.
 
-    Bare maps the run's space, 1 and 8 with one higher character, or every
-    character from space to a last one, so that the number of characters
-    mapped and the last of them can be told apart. The digit face maps 1252's printable characters, every one
+    Bare maps every character from space to 0x71 through 0x77, or space to
+    0x70 and from one to eight characters from 0xA0, or 89 code points of
+    which eight share a glyph, so the number of characters mapped, which of
+    them, and the number of glyphs can be told apart. The digit face maps 1252's printable characters, every one
     but space and the 1 to its 8.
     """
     made = []
@@ -171,15 +170,19 @@ def crossings(digits, bare, directory):
         font.save(path)
         made.append((family, path))
 
-    run = {0x20, ord("1"), ord("8")}
-    faces = [(f"Probe Run Plus {code:02X}", run | {code}) for code in (0x50, 0x60, 0x7E, 0xFF)]
-    faces += [(f"Probe Range 20-{last:02X}", set(range(0x20, last + 1))) for last in RANGE_ENDS]
-    for family, characters in faces:
+    base = set(range(0x20, 0x71))  # 81 characters, all of them precise.
+    faces = [(f"Probe Range 20-{last:02X}", set(range(0x20, last + 1)), None) for last in range(0x71, 0x78)]
+    # The same counts without any of 0x71 to 0x78: 0x20 to 0x70 and the first characters from 0xA0.
+    faces += [(f"Probe R70 Plus {extra}", base | set(range(0xA0, 0xA0 + extra)), None) for extra in range(1, 9)]
+    # 89 code points, eight of them sharing the 8's glyph: 82 glyphs.
+    faces.append(("Probe Shared Glyphs 89", base | set(range(0xA0, 0xA8)), set(range(0xA0, 0xA8))))
+    for family, characters, shared in faces:
         if len(family) > 31:
             raise ValueError(f"Face name longer than a LOGFONT holds: {family}")
         with TTFont(bare) as font:
             best = font.getBestCmap()
-            mapped(font, [code for code in characters if code in best], best.__getitem__)
+            names = {code: "eight" if shared and code in shared else best[code] for code in characters if code in best}
+            mapped(font, names, names.__getitem__)
             save(font, family)
     with TTFont(digits) as font:
         glyphs = {ord(" "): "space", ord("1"): "one"}
