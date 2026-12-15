@@ -1500,10 +1500,11 @@ def null_object_scenarios():
         return tuple(created)
 
     def clip_path_inside_bracket(dc):
-        # SelectClipPath while the path is still open, then once it is closed.
+        # SelectClipPath while the path is still open, then RGN_DIFF once
+        # it is closed: the rectangle's bounds show which one took the path.
         begin_path(dc)
         rectangle(dc, 10, 10, 40, 40)
-        results = select_clip_path(dc, 5), end_path(dc), select_clip_path(dc, 1)
+        results = select_clip_path(dc, 5), end_path(dc), select_clip_path(dc, 4)
         rectangle(dc, 0, 0, 60, 60)
         return results
 
