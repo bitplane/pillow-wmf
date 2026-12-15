@@ -103,7 +103,6 @@ def layout_text(
     measured=False,
     reflected=False,
     ansi_run=False,
-    recorded_scales=False,
 ):
     """Place independently realized glyphs; explicit advances replace metrics."""
     if characters is None and glyph_indices is None:
@@ -235,12 +234,10 @@ def layout_text(
         and not escapement % 3600
         and getattr(getattr(font, "primary", None), "quality", 3) in (3, 4)
     )
-    if horizontal == 2 and precise_origin is not None and not (device_run and not advances):
-        # Subtract the advance before rounding the aligned reference point.
-        # Glyphs placed from the precise point move back by their whole device
-        # advance, unless a GM_COMPATIBLE record's scales size the font.
-        back = Fraction(total // 65536) if precise_steps and not raster and not recorded_scales else run_width
-        origin_x = rounded(precise_origin[0] - back)
+    if horizontal == 2 and precise_origin is not None and advances:
+        # Explicit advances: subtract them before rounding the aligned reference
+        # point. Without, the rounded point moves back by whole pixels.
+        origin_x = rounded(precise_origin[0] - run_width)
     elif horizontal == 6 and precise_origin is not None and device_run:
         # Half the 28.4 advance, toward zero, before rounding the reference point.
         origin_x = rounded(precise_origin[0] - Fraction(int(run_width * 16) // 2, 16))
