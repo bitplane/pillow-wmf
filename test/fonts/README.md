@@ -192,3 +192,10 @@ and `narrow.fon` one whose header gives no average width (Narrow). Regenerate th
 `.venv/bin/python scripts/font_edge_fixtures.py`; the cases the `font-edges`
 probe draws with further modules are in
 [`scripts/font_edge_cases.py`](../../scripts/font_edge_cases.py).
+
+`thai.ttf` (family "Pillow WMF Thai") and `plain-thai.ttf` (family "Pillow WMF
+Plain Thai") have boxes of original geometry, dedicated to the public domain under
+CC0 1.0, for Thai and Lao letters, vowels and marks. The first has OpenType forms
+and anchors for marks; the second has none, but has the glyphs for private use
+from U+F700 to U+F71A that Windows' older Thai fonts have for marks moved down or
+to the left. The generator is [`scripts/thai_font.py`](../../scripts/thai_font.py).

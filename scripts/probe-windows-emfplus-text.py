@@ -57,6 +57,8 @@ FONTS = [
             "nko",
             "universal",
             "khmer-myanmar",
+            "thai",
+            "plain-thai",
         )
     ),
     ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf",

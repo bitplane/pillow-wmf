@@ -530,7 +530,7 @@ def test_omissions(fonts):
     texture = writer.define(1, TextureBrush(0, replace(unknown, bitmap_type=BitmapType.COMPRESSED)))
     plain = string("A", (10, 30), font)
     writer.add(
-        DrawString(0xFF000000, NO_OBJECT, (0, 0, 50, 50), "\u0e01", font=font, color_brush=True),
+        DrawString(0xFF000000, NO_OBJECT, (0, 0, 50, 50), "\u0915", font=font, color_brush=True),
         replace(plain, brush=texture, color_brush=False),
         DrawString(texture, NO_OBJECT, (0, 0, 50, 50), "A", font=font),
     )

@@ -118,6 +118,8 @@ A string is left out as a whole if it has any of these:
 - characters of another font, from [font fallback](#font-fallback), under the lines
   of an underlined or struck out font or of a hotkey, or in numbers whose digits
   the format would substitute;
+- a line that ends inside a word of Thai or Lao, or before one of more than one
+  consonant, which GDI+ breaks with Uniscribe's dictionary;
 - upright characters that are read from right to left, in a simulated italic, in
   fonts with PostScript outlines, or with positions from GPOS (`vkrn`, `vpal`, marks);
 - in Hangul, tone marks, and marks on a hyphen or dash that more text follows in the
@@ -1550,6 +1552,14 @@ three marks where Unicode has a character for both and the font has its glyph
 and does not count as a letter when a line is filled. One that begins a run of
 Arabic or Hebrew stands on a dotted circle, U+25CC. Hebrew's engine puts points in
 their canonical order first.
+
+Thai has an engine of its own in a font with OpenType layout for it, and the
+generic one in any other font, which uses no glyphs for private use. The engine
+takes sara am (U+0E33) apart into nikhahit and sara aa, and moves the nikhahit
+before the marks above the letter. A mark that begins a run stands on a dotted
+circle. Lao has the generic engine, and a font's layout for Lao (`lao `) does not
+apply: its sara am stays whole, and its marks keep the places that their glyphs
+have. Lines of Thai and Lao end only at blanks.
 
 Zero-width spaces and joiners, direction marks and the other formatting characters
 belong to the runs around them and are shaped with them: the font's features see
