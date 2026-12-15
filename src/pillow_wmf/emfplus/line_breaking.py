@@ -39,7 +39,7 @@ _SYRIAC = "\u0700-\u070e\u0710\u0712-\u072f\u074b-\u074f"
 # GDI+ has no script of its own for N'Ko, whose letters are Latin to it and go from left to right.
 _NKO = "\u07c0-\u07fa"
 # Thaana's letters, and its vowel signs.
-_THAANA, _THAANA_MARKS = "\u0780-\u07a5\u07b1", "\u07a6-\u07b0"
+_THAANA, _THAANA_MARKS = "\u0780-\u07a5\u07b1-\u07bf", "\u07a6-\u07b0"
 # GDI+ looks for the directions of text only with these, or from the right. It does not with Thaana.
 RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}{_SYRIAC}]")
 # Letters, digits and signs of Thai and Lao, and their vowels and tone marks above and below.
@@ -100,7 +100,7 @@ SUPPORTED = re.compile(
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
     f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}{_THAI}{_LAO}{_DEVANAGARI}{_MORE_INDIC}\u1200-\u137f\u13a0-\u13ff\u1400-\u167f{_THAANA}{_THAANA_MARKS}"
-    f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff\ufff9-\ufffb\ufdd0-\ufdef\ufffe\u02e5-\u02e9\u24ea{SURROGATES}]*"
+    f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff\ufff9-\ufffb\u0000\ufdd0-\ufdef\ufffe\u02e5-\u02e9\u24ea{SURROGATES}]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
 DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u2009\u3000"

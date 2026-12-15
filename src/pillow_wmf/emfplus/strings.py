@@ -673,6 +673,8 @@ class _Glyphs:
     # give upright glyphs.
     attached: Mapping[int, int] = field(default_factory=dict)
     widths: Mapping[int, int] = field(default_factory=dict)
+    # Glyphs whose advance in whole pixels is that of glyph 0.
+    defaulted: Container[int] = ()
 
 
 @dataclass
@@ -730,6 +732,8 @@ class _Block(_Layout):
         self.seams = seams
         self.hotkeys: list[int] = []
         self.hotkey_prefix = format.hotkey_prefix
+        # U+FFFF in the text itself, which GDI+ also puts in the place of a hotkey's ampersand. It has a glyph.
+        self.literal = frozenset(at for at, character in enumerate(text) if character == HIDDEN)
         if format.hotkey_prefix:
             text = self._hide(text, format.hotkey_prefix)
         plain = text.replace(HIDDEN, " ").replace("\t", " ").replace("\n", " ")
@@ -790,7 +794,7 @@ class _Block(_Layout):
             if whole.script == CONTROL:
                 pieces.append((whole, None))
                 continue
-            shown = [at for at in range(whole.start, whole.end) if text[at] != HIDDEN]
+            shown = [at for at in range(whole.start, whole.end) if text[at] != HIDDEN or at in self.literal]
             for start, end, shaped in self._fallen_back(whole, "".join(characters[at] for at in shown), shaping):
                 # Hidden ampersands belong to the next character.
                 first = shown[start] if start else whole.start
@@ -808,7 +812,7 @@ class _Block(_Layout):
                         glyph = self.blank
                     self.glyphs.append(glyph)
                 continue
-            shown = [at for at in places if text[at] != HIDDEN]
+            shown = [at for at in places if text[at] != HIDDEN or at in self.literal]
             shaped, blank = found, self.cmaps(run.face)(" ")[0] if run.face else self.blank
             self.glyphs += shaped.glyphs
             self.empty.update(base + at for at in shaped.narrow)
@@ -993,6 +997,11 @@ class _Block(_Layout):
                 for at, glyph in enumerate(result.glyphs)
             ]
             result = replace(result, advances=advances)
+        if "\0" in self.characters[start:end]:
+            # Fitted to the grid, U+0000 has the advance of glyph 0, though its own glyph is drawn.
+            first = self.clusters[start]
+            nulls = {self.clusters[at] - first for at in range(start, end) if self.characters[at] == "\0"}
+            result = replace(result, defaulted=frozenset(nulls))
         return result
 
     def _shaped_ideal(self, start: int, end: int, stop: int | None = None) -> _Glyphs:
@@ -1733,11 +1742,12 @@ class _Block(_Layout):
     def _fitted(self, run: _Glyphs) -> tuple[list[int], list[tuple[int, int]] | None]:
         """Advances and offsets of whole pixels, in units of the block."""
         advance, factor, back = self._pixel_advance(run.upright)
-        pixels = {index: advance(index) for index in set(run.glyphs)}
+        pixels = {index: advance(index) for index in {*run.glyphs, *([0] if run.defaulted else [])}}
         if factor != 1:
             pixels = {index: floor(float32(units * factor) + 0.5) for index, units in pixels.items()}
         in_block = lambda value: _rounded(f32(float32(value * back) * self.scale))  # noqa: E731
-        advances, offsets = [pixels[index] for index in run.glyphs], None
+        advances = [pixels[0 if at in run.defaulted else index] for at, index in enumerate(run.glyphs)]
+        offsets = None
         if run.positioned is not None:
             moved, offsets = run.positioned(advances, floor(float32(factor * self.units) + 0.5))
             advances[: len(moved)] = moved

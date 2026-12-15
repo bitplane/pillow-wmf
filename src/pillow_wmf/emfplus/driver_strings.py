@@ -479,7 +479,8 @@ class TextEngine:
     def character_glyphs(self, face: FontFace, characters: str) -> tuple[int, ...]:
         if self.fonts.symbolic(face):
             characters = self.fonts.symbol_text(face, characters)
-        return tuple(face.cmap.get(code, 0) for code in map(ord, characters))
+        # Windows takes no glyph for U+FFFF from a font, whose character map ends with it.
+        return tuple(0 if code == 0xFFFF else face.cmap.get(code, 0) for code in map(ord, characters))
 
     def _shared(self, realization: Realization) -> Realization:
         """With the source that was used before for the same glyphs, as it has their masks."""

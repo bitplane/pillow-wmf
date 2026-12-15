@@ -109,7 +109,6 @@ These are omissions, each with its reason:
 
 A string is left out as a whole if it has any of these:
 
-- U+0000, and the unassigned characters of Thaana;
 - the scripts of India in fonts with a GPOS table but no GSUB table for them;
 - a line that ends inside a word of Thai or Lao, or before one of more than one
   consonant, which GDI+ breaks with Uniscribe's dictionary;
@@ -1619,8 +1618,8 @@ unless a line ends after it. There it is placed by itself, with its glyph and wi
 GDI+ has classes and scripts of its own for some characters, which `line_breaking`
 gives them:
 
-- A code point that no character has yet, in the blocks of Hebrew, Syriac, Thai, Lao,
-  Hangul and the Arabic presentation forms, is a letter of its block, or a mark where
+- A code point that no character has yet, in the blocks of Hebrew, Syriac, Thaana,
+  Thai, Lao, Hangul and the Arabic presentation forms, is a letter of its block, or a mark where
   the block's marks are: U+0590, U+0E3B to U+0E3E and U+0ECF. It is drawn by the
   engine of its script with the font's glyph, if the font has one.
 - The Arabic signs that span digits, U+0600 to U+0605 and U+06DD, are Arabic
@@ -1631,7 +1630,10 @@ gives them:
 - The combining grapheme joiner (U+034F) is a mark without a width or ink.
 - The interlinear annotations (U+FFF9 to U+FFFB), the noncharacters U+FDD0 to U+FDEF
   and U+FFFE, and the tone letters (U+02E5 to U+02E9) are ordinary characters, drawn
-  with their glyphs.
+  with their glyphs. So is U+0000, but fitted to the grid it has the advance of glyph 0.
+- U+FFFF, which GDI+ also puts in the place of a hotkey's ampersand, belongs to the run
+  before it. Where the text has it itself, it has glyph 0, whatever glyph the font's
+  character map gives it, with that glyph's width, and Thaana's engine hides it.
 - A character beyond U+FFFF is two characters to GDI+, its surrogates, which `strings`
   keeps as UTF-16 code units as GDI+ does. Both halves have a script of their own,
   whatever the character's script, so that a run holds all such characters next to
