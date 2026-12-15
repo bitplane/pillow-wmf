@@ -109,21 +109,22 @@ def interlaced(kind, depth, end, *, filtered=True, cut=False):
 
 
 def interlaced_files():
-    ends = pass_ends(2, 8)
-    yield interlaced(2, 8, ends[0])  # The first pass only.
-    yield interlaced(2, 8, ends[3])  # Four passes.
-    yield interlaced(2, 8, ends[3] + 20)  # Into the first row of the fifth.
-    yield interlaced(2, 8, ends[4] + 40)  # Into the second row of the sixth.
-    yield interlaced(2, 8, ends[5] + 34)  # The first row of the last pass and a part of the second.
+    """Files whose data reaches the last pass. Where it ends earlier, Windows shows what was in memory."""
+    ends = pass_ends(2, 8)  # Where each pass ends.
+    yield interlaced(2, 8, ends[5] + 34)  # The first row of the last pass.
     yield interlaced(2, 8, ends[6] - 5)  # All but the end of the last row.
     yield interlaced(2, 8, ends[5] + 34, filtered=False)
     yield interlaced(2, 8, ends[5] + 34, cut=True)  # The file itself ends there.
-    yield interlaced(2, 8, ends[3] + 20, cut=True)
+    yield interlaced(2, 8, ends[5] + 50, cut=True)  # In the middle of a row.
+    yield interlaced(2, 8, ends[5] + 50)
+    yield interlaced(2, 8, ends[5])  # Nothing of the last pass.
+    yield interlaced(2, 8, ends[5], cut=True)
     yield interlaced(6, 8, pass_ends(6, 8)[5] + 46)
-    yield interlaced(3, 4, pass_ends(3, 4)[4] + 7)
+    yield interlaced(6, 8, pass_ends(6, 8)[5] + 46, cut=True)
+    yield interlaced(3, 4, pass_ends(3, 4)[5] + 9)
     yield interlaced(0, 8, pass_ends(0, 8)[5] + 13)
     yield interlaced(0, 16, pass_ends(0, 16)[5] + 25)
-    yield interlaced(2, 8, 0)  # No rows at all.
+    yield interlaced(0, 16, pass_ends(0, 16)[5] + 25, cut=True)
 
 
 # GIF.
@@ -254,14 +255,16 @@ def gif_palette_files():
 
 
 def gif_damaged_files():
+    """Damage. Where the file ends inside the data of a frame that is drawn, Windows shows what was in memory."""
     whole = frame(WHOLE, pattern(WHOLE))
-    image = whole.index(b"\x2c") + 11  # The code size, then the blocks.
-    yield gif([whole[: image + 40]], end=b"")  # The file ends inside the data.
-    yield gif([whole[: image + 1]], end=b"")  # It ends after the code size.
-    yield gif([whole[:image]], end=b"")  # After the image descriptor.
+    data = whole.index(b"\x2c") + 11  # After the code size.
+    yield gif([whole[:data]], end=b"")  # No data at all.
     yield gif([whole[:-1]], end=b"")  # Without the last block's end and the trailer.
     codes = lzw(pattern(WHOLE))
     yield gif([frame(WHOLE, (), data=codes[: len(codes) // 2])])  # Without the end code.
+    yield gif([frame(WHOLE, (), data=codes[: len(codes) // 2], own=4)])  # Index 0 is not black here.
+    yield gif([frame(PART, (), data=lzw(pattern(PART))[:9], own=16)], background=77)
+    yield gif([frame(WHOLE, (), data=codes[: len(codes) // 3])], colors=16)
     wrong = bytearray(codes)
     wrong[20] |= 0xF0  # Codes that are not in the table yet.
     yield gif([frame(WHOLE, (), data=bytes(wrong))])
@@ -270,15 +273,10 @@ def gif_damaged_files():
     yield gif([frame(WHOLE, pattern(WHOLE), size=12)])
     yield gif([frame(WHOLE, pattern(WHOLE))], colors=0)  # No color table at all.
     yield gif([frame((0, 0, 0, HEIGHT), [])])
-    yield gif([frame(WHOLE, pattern(WHOLE)), frame(PART, pattern(PART, 7))[:-30]], end=b"")
-    part = frame(PART, pattern(PART))
-    yield gif([part[: part.index(b"\x2c") + 11 + 12]], end=b"", background=77)  # A part of a frame that ends early.
-    shown = frame(PART, pattern(PART, every=2, transparent=6), control=(0, 0, 6))
-    yield gif([shown[: shown.index(b"\x2c") + 11 + 12]], end=b"")
     animated = (0, 10, None)
     second = frame(WHOLE, pattern(WHOLE, 7), control=animated)
-    yield gif([frame(WHOLE, pattern(WHOLE), control=animated), second[:-40]], end=b"")
-    yield gif([frame(WHOLE, pattern(WHOLE, count=8), size=3)[:-12]], colors=8, end=b"")
+    yield gif([frame(WHOLE, pattern(WHOLE), control=animated), second[:-40]], end=b"")  # Not drawn.
+    yield gif([frame(WHOLE, (), data=lzw(pattern(WHOLE, count=8), 3)[:20], size=3)], colors=8)
 
 
 def cases():

@@ -1210,9 +1210,9 @@ pixels are known, and raises `UnsupportedOperation` for the others:
 
 | File | Accepted | Refused |
 | --- | --- | --- |
-| PNG | 1 to 16 bits per channel; files that end early | 16-bit RGB with a transparent colour; interlaced files that end early; other damage |
+| PNG | 1 to 16 bits per channel; files that end early, interlaced ones in their last pass | Interlaced files that end before their last pass; other damage |
 | JPEG | Grey, YCbCr in any sampling, RGB | CMYK; progressive files that end early |
-| GIF | One frame, or an animation | Several frames that are no animation |
+| GIF | One frame, several, or an animation; indexes beyond the colour table; codes without their end | Files that end inside the data of a frame that is drawn |
 | BMP | 1 to 32 bits; the usual masks of 5-5-5, 5-6-5 and 8-8-8; runs of 4-bit and 8-bit indexes | Other masks and headers |
 | TIFF | Up to 8 bits per sample, lossless, or RGB and YCbCr in JPEG; RGB with alpha | CMYK, several pages |
 
@@ -1221,25 +1221,41 @@ pixels are known, and raises `UnsupportedOperation` for the others:
   be noticed.
 - The higher byte of a 16-bit channel counts. Windows takes 16-bit greys
   through linear light instead, in `decoders.grey_level`, unless the file
-  names a transparent one. For a transparent colour in RGB it compares all 16
-  bits, of which Pillow only gives the higher ones.
-- The rows that are missing at the end of a PNG are zeros: transparent with
-  alpha, and otherwise black or the first colour of the palette. The row in
-  which the file ends counts as missing. Windows also shows the passes of an
-  interlaced file that it could not read to their end, but without undoing
-  their filters.
+  names a transparent one. A transparent colour in RGB is one whose 16 bits
+  all match in every channel; a `tRNS` chunk of another size than 6 bytes is
+  ignored.
+- The rows that are missing at the end of a PNG are zeros, and its filters
+  apply to them: transparent with alpha, and otherwise black or the first
+  colour of the palette. The row in which the file ends counts as missing, but
+  if only the compressed data ends, the rest of its last row is zeros. An
+  interlaced file is read so if its data reaches the last pass, whose rows are
+  whole ones. If it ends earlier, what Windows shows depends on memory, and
+  the file is refused.
 - JPEG has the same pixels as in Pillow. If a file that is not progressive ends
   early, the rest of it is grey.
 - What the runs of a BMP leave out is black, and what reaches beyond a row is
   cut off.
 - A 16-bit BMP repeats the high bits of a channel in the low ones.
-- An animated GIF shows its first frame. Several frames without a delay or a
-  loop are no animation, and GDI+ draws all of them over each other.
+- GIF is read in [`gif_files.py`](../src/pillow_wmf/emfplus/gif_files.py). An
+  animated GIF shows its first frame. Several frames without a delay or a loop
+  are no animation, and GDI+ draws all of them over each other from the
+  background colour, or the transparent colour of the first frame; a frame
+  disposed of by restoring the background fills its box with that colour, and
+  one disposed of by restoring the previous picture, the first one included,
+  puts back what lay under it.
 - A GIF frame that does not fill its canvas lies on the transparent colour, or
-  else on the background colour. If it is not an animation, GDI+ then searches
-  the nearest colour of the palette for every pixel, by the higher four bits of
-  each channel. A transparent pixel gets the colour nearest to transparent
-  black, which is opaque black if the transparent colour is bright.
+  else on the background colour. If it is not an animation and has one frame,
+  GDI+ then searches the nearest colour of the palette for every pixel, by the
+  higher four bits of each channel. A transparent pixel gets the colour nearest
+  to transparent black, which is opaque black if the transparent colour is
+  bright.
+- An index beyond the colour table is opaque black, the background index too,
+  and without any table every pixel is black. Pixels that codes without their
+  end code do not reach have the index 0. A block of unknown type before the
+  first image, codes of 12 bits or a frame without pixels leave the image
+  undrawn (`UnreadableImage`). If the file ends inside the data of a frame
+  that is drawn, what Windows shows depends on memory, and the file is
+  refused.
 - Windows does not open TIFF files with YCbCr colours outside of JPEG, so GDI+
   draws nothing (`UnreadableImage`).
 - The fourth sample of a TIFF is alpha, even if its meaning is not specified.
@@ -1649,7 +1665,7 @@ The pixels, which depend on no file:
 | `blending`, `compositing` | A colour on the pixels of spans; the arithmetic of every [mode and quality](#compositing) |
 | `inks` | `Ink`, the source of pixels for a [brush](#brushes), and the runs that it paints |
 | `hatches`, `gradients`, `path_gradients`, `textures` | The pixels of each kind of brush |
-| `pixels`, `image_files`, `decoders` | Rows of premultiplied pixels of a raw bitmap or an image file, and what Windows' decoders do where Pillow does something else |
+| `pixels`, `image_files`, `decoders`, `gif_files` | Rows of premultiplied pixels of a raw bitmap or an image file, and what Windows' decoders do where Pillow does something else |
 | `image_drawing`, `image_geometry` | The place of an [image](#images), and GDI+'s choice of steps and filters |
 | `reduction`, `sampling` | The filters |
 | `image_effects`, `effect_tables`, `effect_filters`, `red_eye` | [Effects](#effects), and the one that waits for its record |

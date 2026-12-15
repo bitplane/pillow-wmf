@@ -291,8 +291,14 @@ def test_incomplete_png_files_end_in_zeros(encoders):
         assert png_rows(complete_png(png(2, 8, cut=cut), header)) == rows[: complete * size].ljust(8 * size, b"\0")
     # Where the compressed data ends by itself, the start of a row counts.
     assert png_rows(complete_png(png(2, 8, short=40), header)) == rows[:-40] + bytes(40)
-    for options in ({"cut": 40}, {"short": 40}):
-        with pytest.raises(UnsupportedOperation):
+    # An interlaced file is read so where its data reaches the last pass, of the odd rows.
+    whole = load(png(2, 8, interlaced=True))[1]
+    for options in ({"cut": 50}, {"short": 40}):
+        rows = load(png(2, 8, interlaced=True, **options))[1]
+        assert rows[:5] + rows[6:7] == whole[:5] + whole[6:7] and rows[7] == b"\0\0\0\xff" * 11 != whole[7]
+    # Where it ends earlier, Windows shows what was in memory.
+    for options in ({"cut": 160}, {"short": 279 - 142}):
+        with pytest.raises(UnsupportedOperation, match="memory"):
             load(png(2, 8, interlaced=True, **options))
 
 
@@ -355,12 +361,69 @@ def test_gif_canvases(encoders):
         load_image(Bitmap.from_file(bytes(data)), limit=1000)
 
 
-def test_gif_frames_that_are_no_animation_are_refused(encoders):
+@pytest.fixture(scope="module")
+def refused():
+    return runpy.run_path(str(ROOT / "scripts/emfplus_refused_image_fixtures.py"))
+
+
+def test_gif_frames_that_are_no_animation_are_drawn_over_each_other(encoders, refused):
     data = encoders["gif"](frames=2)
     still = data.replace(b"\x21\xf9\x04\0\x0a", b"\x21\xf9\x04\0\0")
     assert still != data
-    with pytest.raises(UnsupportedOperation):
-        load(still)
+    red, green, blue = encoders["COLORS"][1]
+    assert load(still)[1][0][:4] == bytes((blue, green, red, 255)) != load(data)[1][0][:4]
+    gif, frame, pattern = refused["gif"], refused["frame"], refused["pattern"]
+    whole, part = refused["WHOLE"], refused["PART"]
+    red, green, blue = encoders["COLORS"][77]
+    background = bytes((blue, green, red, 255))
+    for disposal in (2, 3):  # Restoring the background, or what lay under the first frame.
+        rows = load(
+            gif([frame(whole, pattern(whole), control=(disposal, 0, None)), frame(part, pattern(part))], background=77)
+        )[1]
+        assert rows[0] == background * 11 and rows[2][:12] == background * 3
+    rows = load(gif([frame(whole, pattern(whole), control=(1, 0, None)), frame(part, pattern(part))], background=77))[1]
+    assert rows[0] == load(gif([frame(whole, pattern(whole))]))[1][0]
+
+
+def test_gif_indexes_beyond_the_table_are_black(refused):
+    gif, frame, pattern, part = refused["gif"], refused["frame"], refused["pattern"], refused["PART"]
+    rows = load(gif([frame(part, pattern(part))], colors=4, background=9))[1]
+    assert rows[0] == b"\0\0\0\xff" * 11 and rows[2][20:24] == b"\0\0\0\xff" != rows[2][16:20]
+    assert load(gif([frame(refused["WHOLE"], pattern(refused["WHOLE"]))], colors=0))[1][3] == b"\0\0\0\xff" * 11
+
+
+def test_damaged_gif_files(refused):
+    gif, frame, pattern, lzw, whole = (
+        refused["gif"],
+        refused["frame"],
+        refused["pattern"],
+        refused["lzw"],
+        refused["WHOLE"],
+    )
+    data = frame(whole, pattern(whole))
+    for undrawn in (
+        gif([b"\x99" + data]),
+        gif([frame(whole, pattern(whole), size=12)]),
+        gif([frame((0, 0, 0, 8), [])]),
+    ):
+        with pytest.raises(UnreadableImage):
+            load(undrawn)
+    with pytest.raises(UnsupportedOperation, match="memory"):
+        load(gif([data[:-30]], end=b""))
+    # Where the codes stop without their end, the rest has the index 0, here not black.
+    codes = lzw(pattern(whole))
+    rows = load(gif([frame(whole, (), data=codes[: len(codes) // 2], own=4)]))[1]
+    red, green, blue = refused["COLORS"][255]
+    assert rows[7] == bytes((blue, green, red, 255)) * 11
+
+
+def test_16_bit_colors_are_transparent_only_with_all_their_bits(refused):
+    rows = load(refused["png_16_transparent"]())[1]
+    alpha = [row[3 + 4 * x] for row in rows for x in range(11)]
+    keys = [refused["key_variant"](x, y) == refused["KEY"] for y in range(8) for x in range(11)]
+    assert alpha == [0 if key else 255 for key in keys] and 0 in alpha
+    for other in ({"key": (0x1234, 0x5678, 0x9A00)}, {"size": 2}, {"size": 8}):
+        assert {row[3 + 4 * x] for row in load(refused["png_16_transparent"](**other))[1] for x in range(11)} == {255}
 
 
 def test_file_sizes_are_checked_before_decoding(encoders):

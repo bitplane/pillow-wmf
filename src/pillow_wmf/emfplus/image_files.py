@@ -18,8 +18,9 @@ from ..binary import ResourceLimitError
 from ..gdi import UnsupportedOperation
 from ..geometry import charge_bitmap_work
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS, FILTERED_PIXEL_WORK
+from . import gif_files
 from .constants import PixelFormat
-from .decoders import PNG, bmp_run_pixels, complete_png, grey_level, partial_gif, png_chunk
+from .decoders import PNG, PNG_RGB, bmp_run_pixels, complete_png, grey_level, png_chunk, without_chunk
 from .images import Bitmap
 from .pixels import (
     REFERENCE_DPI,
@@ -134,25 +135,43 @@ def _inches(per_metre: int) -> float:
 
 
 def _load_png(data: bytes, limit: int) -> StoredPixels:
-    image = _open(data, "PNG", limit)
     header = png_chunk(data, b"IHDR")
+    resolution, transparent = png_chunk(data, b"pHYs"), png_chunk(data, b"tRNS")
+    colors_16 = header is not None and header[8:10] == bytes((16, PNG_RGB))
+    if colors_16 and transparent is not None:
+        data = without_chunk(data, b"tRNS")  # Its 16-bit colour is compared here, with all its bits.
+    image = _open(data, "PNG", limit)
     if header is None or len(header) < 13:
         raise UnreadableImage("PNG image without a header")
     charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK)  # To see whether all rows are there.
     complete = complete_png(data, header)
     if complete is not data:
         image = _open(complete, "PNG", limit)
-    resolution, transparent = png_chunk(data, b"pHYs"), png_chunk(data, b"tRNS")
     dpi = REFERENCE_DPI
     if resolution is not None and len(resolution) >= 9 and resolution[8] == 1:
         dpi = _dots_per_inch(*struct.unpack_from(">II", resolution))
     if header[8] > 8:
         if image.mode == "I;16":
             return _rgba(_grey(image, transparent), dpi)
+        if colors_16:
+            # Windows ignores a transparent colour of another size than three 16-bit samples.
+            return _rgba(_keyed(image, complete, transparent) if transparent and len(transparent) == 6 else image, dpi)
         if transparent is not None:
-            # Only the higher byte of a colour is left here, but the lower one has to be the same, too.
-            raise UnsupportedOperation("a PNG image of 16-bit colours with a transparent one")
+            raise UnsupportedOperation("a PNG image of 16 bits per sample with a transparent colour")
     return _rgba(image, dpi)
+
+
+def _keyed(image: Image.Image, data: bytes, key: bytes) -> Image.Image:
+    """16-bit colours by their higher bytes, transparent where all bits are those of ``key``."""
+    low = Image.open(BytesIO(data), formats=["PNG"])
+    # Read as little-endian samples, the lower bytes become the higher ones that Pillow keeps.
+    low.tile = [tile._replace(args="RGB;16L") for tile in low.tile]
+    high, low = _decoded(image).tobytes(), _decoded(low).tobytes()
+    wanted = (bytes(key[0::2]), bytes(key[1::2]))
+    alpha = bytes(0 if (high[at : at + 3], low[at : at + 3]) == wanted else 255 for at in range(0, len(high), 3))
+    result = image.convert("RGBA")
+    result.putalpha(Image.frombytes("L", image.size, alpha))
+    return result
 
 
 def _grey(image: Image.Image, transparent: bytes | None) -> Image.Image:
@@ -168,18 +187,24 @@ def _grey(image: Image.Image, transparent: bytes | None) -> Image.Image:
 
 def _load_gif(data: bytes, limit: int) -> StoredPixels:
     image = _open(data, "GIF", limit)
+    gif = gif_files.parse(data)
     several = _several_frames(image)
     # An animation shows its first frame. Without delay or loop, GDI+ draws all frames over each other.
-    if several and not image.info.get("duration") and "loop" not in image.info:
-        raise UnsupportedOperation("GIF images with several frames that are not an animation")
-    canvas = struct.unpack_from("<HH", data, 6)
-    if image.size != canvas or image.tile and image.tile[0][1] != (0, 0, *canvas):
-        charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK)
-        try:
-            image = partial_gif(data, image, animated=several)
-        except DAMAGED as error:
-            raise UnsupportedOperation(f"a damaged GIF image: {error}") from None
-    return _rgba(image)
+    animated = several and bool(image.info.get("duration") or "loop" in image.info)
+    charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK * (len(gif.frames) if several else 1))
+    try:
+        if several and not animated:
+            return _rgba(gif_files.all_frames(gif))
+        first = gif.frames[0]
+        whole = (0, 0, *gif.canvas)
+        if first.box == whole and first.table and image.size == gif.canvas and image.tile and image.tile[0][1] == whole:
+            try:
+                return _rgba(image)
+            except UnsupportedOperation:
+                pass  # Codes without their end, for instance.
+        return _rgba(gif_files.one_frame(gif, animated=animated))
+    except DAMAGED as error:
+        raise UnsupportedOperation(f"a damaged GIF image: {error}") from None
 
 
 def _load_jpeg(data: bytes, limit: int) -> StoredPixels:
