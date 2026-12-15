@@ -17,6 +17,15 @@ def test_committed_font_is_reproducible_and_loadable(load_script):
     assert font.getlength("A B") == 54
 
 
+def test_committed_device_metrics_font_is_reproducible(load_script):
+    factory = load_script("test_font.py")
+    data = factory["device_font_bytes"]()
+    assert data == factory["device_font_bytes"]() == factory["DEVICE_FONT_PATH"].read_bytes()
+    with TTFont(BytesIO(data)) as font:
+        assert font["name"].getDebugName(1) == "Pillow WMF Device Metrics"
+        assert font["glyf"]["A"].coordinates == TTFont(factory["FONT_PATH"])["glyf"]["A"].coordinates
+
+
 def test_font_metrics_distinguish_layout_from_ink_bounds(load_script):
     factory = load_script("test_font.py")
     with TTFont(BytesIO(factory["font_bytes"]())) as font:

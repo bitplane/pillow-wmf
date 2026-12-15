@@ -1,4 +1,4 @@
-"""Build the project's small, unhinted font for layout experiments.
+"""Build the project's small, unhinted font for layout experiments, and its copy with device metrics.
 
 The outlines are original test geometry, not extracted from another font.
 FontTools is a development dependency; native probes use the committed TTF.
@@ -9,6 +9,7 @@ from pathlib import Path
 
 FAMILY = "Pillow WMF Test"
 FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/layout.ttf"
+DEVICE_FONT_PATH = FONT_PATH.with_name("device-metrics.ttf")
 
 
 def font_bytes():
@@ -94,4 +95,5 @@ def device_font_bytes():
 if __name__ == "__main__":
     FONT_PATH.parent.mkdir(parents=True, exist_ok=True)
     FONT_PATH.write_bytes(font_bytes())
-    print(FONT_PATH)
+    DEVICE_FONT_PATH.write_bytes(device_font_bytes())
+    print(FONT_PATH, DEVICE_FONT_PATH)
