@@ -13,6 +13,7 @@ text-em-height
 text-layout-and-clip
 text-cell-height
 text-minimum-em
+text-scaled-positions
 escape-rgb-device
 embedded-emf-multiple-chunks
 embedded-emf-drawing-then-comments

@@ -63,6 +63,7 @@ def cases():
     yield "text-layout-and-clip", recorder
 
     yield "text-minimum-em", minimum_em()
+    yield "text-scaled-positions", scaled_positions()
 
     namespace = runpy.run_path(str(Path(__file__).with_name("text_layout_cases.py")))
     promoted = {
@@ -133,4 +134,44 @@ def minimum_em():
             fields = {"weight": 400, "quality": 3, "face_name": b"Pillow WMF Test".ljust(32, b"\0")} | style
             recorder.select_object(recorder.create_font(Font(height=em, width=average, **fields)))
             recorder.text_out((2 + 42 * column) * width // 128, (2 + 12 * row) * height // 128, b"AB A")
+    return recorder
+
+
+# The layout font and its copies that differ only in what says they are hinted (``test_font.py``).
+HINTING_FACES = (
+    b"Pillow WMF Test",
+    b"Pillow WMF Test Instructed",
+    b"Pillow WMF Test Advances",
+    b"Pillow WMF Test Hinted",
+)
+
+
+def scaled_positions():
+    """Runs without advances under scales that leave reference points between pixels, in faces hinted or not.
+
+    Each glyph lands either at its whole pixels from the rounded reference
+    point, or where its offset from the precise point rounds to.
+    """
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_viewport_extent(128, 128)
+    recorder.set_background_mode(1)
+    plain, hinted = HINTING_FACES[0], HINTING_FACES[3]
+    # (window width and height, font height, alignment, and the faces at their logical x)
+    rows = (
+        ((448, 448), -52, 0, zip(HINTING_FACES, (9, 121, 233, 345), strict=True)),  # Smaller alike.
+        ((80, 80), -8, 0, zip(HINTING_FACES, (2, 22, 42, 62), strict=True)),  # Larger alike.
+        ((200, 128), -13, 0, zip(HINTING_FACES, (5, 52, 96, 155), strict=True)),  # Narrower.
+        ((96, 160), -16, 0, zip(HINTING_FACES, (2, 26, 50, 74), strict=True)),  # Wider.
+        ((160, 12000), -24, 0, zip(HINTING_FACES, (3, 43, 82, 123), strict=True)),  # Squashed below the 2 pixel em.
+        ((200, 128), -13, 2, ((plain, 49), (hinted, 96))),  # TA_RIGHT
+        ((200, 128), -13, 6, ((plain, 124), (hinted, 174))),  # TA_CENTER
+    )
+    for row, ((width, height), em, alignment, cells) in enumerate(rows):
+        recorder.set_window_extent(width, height)
+        recorder.set_text_alignment(alignment)
+        for face, x in cells:
+            fields = {"weight": 400, "quality": 3, "face_name": face.ljust(32, b"\0")}
+            recorder.select_object(recorder.create_font(Font(height=em, width=0, **fields)))
+            recorder.text_out(x, (2 + 18 * row) * height // 128, b"ABA")
     return recorder

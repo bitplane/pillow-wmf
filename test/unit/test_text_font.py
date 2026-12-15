@@ -27,6 +27,21 @@ def test_committed_device_metrics_font_is_reproducible(load_script):
         assert font["glyf"]["A"].coordinates == TTFont(factory["FONT_PATH"])["glyf"]["A"].coordinates
 
 
+def test_committed_hinting_variants_are_reproducible(load_script):
+    factory = load_script("test_font.py")
+    plain = TTFont(factory["FONT_PATH"])
+    for name, (family, flags, instructed) in factory["HINTING_VARIANTS"].items():
+        data = factory["hinting_variant_bytes"](name)
+        assert data == factory["FONT_PATH"].with_name(name).read_bytes()
+        with TTFont(BytesIO(data)) as font:
+            assert font["name"].getDebugName(1) == family
+            assert font["head"].flags == flags
+            for glyph in ("A", "B"):
+                assert font["glyf"][glyph].coordinates == plain["glyf"][glyph].coordinates
+                assert font["hmtx"][glyph] == plain["hmtx"][glyph]
+                assert bool(font["glyf"][glyph].program.getBytecode()) == instructed
+
+
 def test_committed_reach_font_is_reproducible(load_script):
     factory = load_script("reach_font.py")
     data = factory["font_bytes"]()
