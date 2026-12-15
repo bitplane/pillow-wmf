@@ -54,6 +54,7 @@ HANGUL = "Pillow WMF Hangul"
 LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT))}
 CONTROLS = "Pillow WMF Controls"
 SPECIALS = "Pillow WMF Specials"
+TURNED_ARABIC = "Pillow WMF Turned Arabic"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
@@ -828,6 +829,34 @@ def controls_font_bytes():
     return font_bytes(CONTROLS, CONTROLS_GLYPHS, CONTROLS_FEATURES, unicode=0b11 | 1 << 11 | 1 << 13, pages=0b1100001)
 
 
+# The Arabic letters that GDI+ reads from left to right, with a dotted circle for marks before them, kerning between
+# them and a placement of the last form of noon.
+TURNED_ARABIC_GLYPHS = {
+    name: CONTROLS_GLYPHS[name]
+    for name in (".notdef", "space", "A", "fatha", "beh", "beh.init", "beh.medi", "beh.fina")
+    + ("noon", "noon.init", "noon.medi", "noon.fina")
+} | {"circle": (0x25CC, 700, (100, 250, 600, 350))}
+TURNED_ARABIC_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem arab dflt;
+markClass [fatha] <anchor -120 560> @ARABIC;
+feature init { sub [beh noon] by [beh.init noon.init]; } init;
+feature medi { sub [beh noon] by [beh.medi noon.medi]; } medi;
+feature fina { sub [beh noon] by [beh.fina noon.fina]; } fina;
+feature kern { pos [beh beh.init beh.medi beh.fina] [noon noon.init noon.medi noon.fina] -150; } kern;
+feature dist { pos noon.fina <0 120 0 0>; } dist;
+feature mark {
+    pos base [beh beh.init beh.medi beh.fina noon noon.init noon.medi noon.fina circle] <anchor 260 440> mark @ARABIC;
+} mark;
+"""
+
+
+def turned_arabic_font_bytes():
+    return font_bytes(
+        TURNED_ARABIC, TURNED_ARABIC_GLYPHS, TURNED_ARABIC_FEATURES, unicode=0b11 | 1 << 13, pages=0b1000001
+    )
+
+
 # Characters that GDI+ has its own classes and scripts for, and code points unassigned in its blocks: each a small box
 # of its own place, by four across and rising row by row.
 SPECIAL_CHARACTERS = [
@@ -907,6 +936,7 @@ FILES = {
     "thaana.ttf": thaana_font_bytes,
     "plain-thaana.ttf": plain_thaana_font_bytes,
     "astral.ttf": astral_font_bytes,
+    "turned-arabic.ttf": turned_arabic_font_bytes,
 }
 
 

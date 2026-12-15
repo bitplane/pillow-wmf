@@ -42,6 +42,7 @@ from kerning_font import (
     SPECIALS,
     SYLLABICS,
     THAANA,
+    TURNED_ARABIC,
     UNIVERSAL,
     UPRIGHT,
     UPRIGHT_ANCHORS,
@@ -905,6 +906,24 @@ def marked(sheet):
             sheet.string(text, (2 + 64 * column, 2 + 20 * row, 60, 18), 8.3, family=CONTROLS, **options)
 
 
+def turned_arabic(sheet):
+    """Arabic letters that GDI+ reads from left to right: marks before the first of a run, in a font with a dotted
+    circle and in one without, and runs without marks whose glyphs GPOS moves, by kerning and a placement."""
+    leading = (
+        "\u064e\u0750\u064e\u0751",
+        "\u064e\u064e\u0751\u0750\u064e",
+        "\u064e\u0750\u0751",
+        "A \u064e\u0750\u064e",
+    )
+    rows = [(text, family) for family in (TURNED_ARABIC, CONTROLS) for text in leading]
+    rows += [("\u0750\u0751\u0750\u0751", TURNED_ARABIC), ("\u0751\u0750 \u0750\u0751", TURNED_ARABIC)]
+    for row, (text, family) in enumerate(rows):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + 64 * column, 2 + 12.5 * row, 60, 12)
+            sheet.string(text, rect, 8.3, family=family, flags=Flag.NO_FONT_FALLBACK)
+
+
 def backward_paths(sheet):
     """The ellipsis for paths in text with a bidirectional analysis: Hebrew, from either side."""
     texts = (
@@ -1356,6 +1375,7 @@ SHEETS = {
     "embeddings": embeddings,
     "controls": controls,
     "marked": marked,
+    "turned-arabic": turned_arabic,
     "backward-paths": backward_paths,
     "hangul": hangul,
     "syriac-nko": syriac_nko,

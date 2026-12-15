@@ -55,6 +55,7 @@ FONTS = [
             "state",
             "symbols",
             "controls",
+            "turned-arabic",
             "specials",
             "hangul",
             "syriac",
