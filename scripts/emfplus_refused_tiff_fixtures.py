@@ -519,6 +519,43 @@ def float_sheet():
     return sheet.finished()
 
 
+def remaining_files():
+    """Layouts left after the others, as (file, size)."""
+    small, photo = (WIDTH, HEIGHT), (24, 20)
+    tiles = {TILE_WIDTH: (SHORT, [16]), TILE_LENGTH: (SHORT, [16])}
+
+    def clamped(x, y, channels, bits):
+        return levels(min(x, WIDTH - 1), min(y, HEIGHT - 1), channels, bits)
+
+    # Samples read as greys, in tiles: of planes, and one RGB of 16 bits of samples side by side.
+    for channels, bits, kind, extra in (
+        (3, 16, RGB, ()),
+        (5, 8, RGB, (2, 0)),
+        (2, 8, GREY, (0,)),
+        (4, 8, SEPARATED, ()),
+    ):
+        planes = rows(channels, bits, width=16, height=16, planes=True, values=clamped)
+        entries = tiles | {PLANAR: (SHORT, [2])}
+        yield tiff([page(channels, bits, kind, extra=extra, strips=planes, entries=entries)]), small
+    tile = rows(3, 16, width=16, height=16, values=clamped)
+    yield tiff([page(3, 16, RGB, strips=[tile], entries=tiles)]), small
+    # Integers of 32 bits in several samples.
+    for channels, extra in ((3, ()), (4, (2,))):
+        wide = [v * 0x1010101 for y in range(HEIGHT) for x in range(WIDTH) for v in levels(x, y, channels, 8)]
+        yield tiff([page(channels, 32, RGB, extra=extra, strips=[struct.pack(f"<{len(wide)}I", *wide)])]), small
+    # JPEG in other colour spaces: CIELab, white as zero, and greys declared of 16 bits.
+    yield tiff([jpeg_page(3, CIELAB, LOSSY_FILES["jpeg-444"], photo)]), photo
+    yield tiff([jpeg_page(1, WHITE_IS_ZERO, LOSSY_FILES["jpeg-grey"], photo)]), photo
+    yield tiff([jpeg_page(1, GREY, LOSSY_FILES["jpeg-grey"], photo, bits=16)]), photo
+    # A compression that Windows does not know, in the other colour spaces: a mask, ICCLab, ITULab, LogL and none.
+    for kind, channels in ((4, 1), (ICCLAB, 3), (10, 3), (32844, 1), (7, 3)):
+        yield tiff([page(channels, 8, kind, compression=UNKNOWN)]), small
+    # Greys of 32 bits where zero is white: floating point numbers, and integers.
+    yield tiff([page(1, 32, WHITE_IS_ZERO, strips=[floats(1)], entries={SAMPLE_FORMAT: (SHORT, [3])})]), small
+    wide = [v * 0x1010101 for y in range(HEIGHT) for x in range(WIDTH) for v in levels(x, y, 1, 8)]
+    yield tiff([page(1, 32, WHITE_IS_ZERO, strips=[struct.pack(f"<{len(wide)}I", *wide)])]), small
+
+
 def page_files():
     """Several pages, and orientations that are not a single number."""
     one, two = page(3, 8, RGB), page(1, 8, GREY)
@@ -565,3 +602,4 @@ def cases():
     yield "emfplus-images-tiff-damaged", sheet_of(damaged_files())
     yield "emfplus-images-tiff-layouts", marked_sheet(layout_files())
     yield "emfplus-images-tiff-floats", float_sheet()
+    yield "emfplus-images-tiff-remaining", marked_sheet(remaining_files())

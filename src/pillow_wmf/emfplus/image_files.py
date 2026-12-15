@@ -607,18 +607,26 @@ def _tiff_samples(
         tiff_files.PREDICTOR: None,
     }
     strip = tiff_files.complete_strip(data, found)
+    tile_width = found.value(data, tiff_files.TILE_WIDTH)
     if found.value(data, tiff_files.PLANAR, 1) != 2:
         grey[tiff_files.WIDTH] = [width * samples]
+        if tile_width:
+            grey[tiff_files.TILE_WIDTH] = [tile_width * samples]
         image = _open(tiff_files.rewritten(data, found, grey, strip), "TIFF", limit)
         values = _tiff_values(image, bits, predictor and samples)
         return image, [values[channel::samples] for channel in range(samples)]
-    offsets, counts = found.values(data, tiff_files.STRIP_OFFSETS), found.values(data, tiff_files.STRIP_COUNTS)
+    places, sizes = (
+        (tiff_files.TILE_OFFSETS, tiff_files.TILE_COUNTS)
+        if tile_width
+        else (tiff_files.STRIP_OFFSETS, tiff_files.STRIP_COUNTS)
+    )
+    offsets, counts = found.values(data, places), found.values(data, sizes)
     if not offsets or not counts or len(counts) != len(offsets) or len(offsets) % samples:
-        raise UnsupportedOperation("TIFF images of these samples in planes of tiles")
+        raise UnsupportedOperation("TIFF images whose planes have different numbers of strips or tiles")
     each, planes, first = len(offsets) // samples, [], None
     for channel in range(samples):
         part = slice(channel * each, (channel + 1) * each)
-        plane = grey | {tiff_files.STRIP_OFFSETS: offsets[part], tiff_files.STRIP_COUNTS: counts[part]}
+        plane = grey | {places: offsets[part], sizes: counts[part]}
         image = _open(tiff_files.rewritten(data, found, plane), "TIFF", limit)
         first = first or image
         planes.append(_tiff_values(image, bits, predictor and 1))

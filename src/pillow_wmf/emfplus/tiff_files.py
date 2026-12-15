@@ -43,7 +43,7 @@ FORMS = {1: "B", 2: "B", 3: "H", 4: "I", 6: "b", 8: "h", 9: "i"}
 SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8}
 WIDTH, HEIGHT, BITS, COMPRESSION, PHOTOMETRIC = 256, 257, 258, 259, 262
 STRIP_OFFSETS, ORIENTATION, SAMPLES, ROWS_PER_STRIP, STRIP_COUNTS = 273, 274, 277, 278, 279
-TILE_WIDTH, SAMPLE_FORMAT = 322, 339
+TILE_WIDTH, TILE_OFFSETS, TILE_COUNTS, SAMPLE_FORMAT = 322, 324, 325, 339
 FLOATING, SIGNED, FLOAT = 3, 2, 3  # The predictor of floating point numbers; sample formats.
 PLANAR, PREDICTOR, EXTRA_SAMPLES, JPEG_FORMAT, JPEG_LENGTH = 284, 317, 338, 513, 514
 JPEG_Q_TABLES = 519
@@ -113,7 +113,7 @@ def rewritten(data: bytes, found: Directory, changes: dict, strip: bytes | None 
         if values is None:
             entries.pop(tag, None)
             continue
-        kind = LONG if tag in (STRIP_OFFSETS, STRIP_COUNTS, WIDTH, HEIGHT) else SHORT
+        kind = LONG if tag in (STRIP_OFFSETS, STRIP_COUNTS, TILE_OFFSETS, TILE_COUNTS, WIDTH, HEIGHT) else SHORT
         packed = struct.pack(f"{order}{len(values)}{FORMS[kind]}", *values)
         if len(packed) > 4:
             placed[tag] = len(later)
