@@ -78,8 +78,6 @@ def states(d):
             font(d, STATE, -height, quality=quality)
             words(d, 3 + 62 * column, y, "ABCD")
         y += height + 2
-    font(d, STATE, -13, quality=NATURAL)
-    words(d, 3, y, "ABCD")
     for column, quality in enumerate((CLEAR_TYPE, PLAIN)):
         d.add(fixed.SetWorldTransform(1.5, 0.0, 0.0, 0.75, 3.0 + 62 * column, 102.0))
         font(d, STATE, -15, quality=quality)

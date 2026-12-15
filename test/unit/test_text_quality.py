@@ -103,6 +103,15 @@ def test_instructions_learn_that_glyphs_are_stretched():
         assert [font.glyph(character, 1000).advance for character in "ABCD"] == widths
 
 
+def test_natural_widths_lack_what_a_glyph_moves_across_itself():
+    """A limit: Windows gives 12, 4, 6 and 16 pixels here, since it makes these moves with ClearType.
+
+    FreeType ignores every move across with ClearType, Windows only those in functions that it knows.
+    """
+    font = FontFace.from_path(ROOT / "test/fonts/state.ttf").at_size(13, width=12.984, quality=6)
+    assert [font.glyph(character, 1000).advance for character in "ABCD"] == [4, 4, 4, 4]
+
+
 def test_tables_decide_on_widths_before_instructions():
     face = FontFace.from_path(ROOT / "test/fonts/state.ttf")
     a, b = (face.cmap[ord(character)] for character in "AC")
