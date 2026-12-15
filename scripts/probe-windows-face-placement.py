@@ -12,8 +12,8 @@ says about each face.
 The faces: the system Times New Roman, unmodified; Liberation Serif, fetched
 at run time from its pinned release; a renamed copy of it without shaping
 tables or hinting ("Bare"), as its licence allows; the controlled digit face;
-and faces between the digit face and Bare that differ in one face-level thing
-each, built on the runner. Only text is uploaded.
+and Bare and the digit face with cmaps that map chosen character sets, built
+on the runner. Only text is uploaded.
 """
 
 import argparse
@@ -43,7 +43,7 @@ LIBERATION_SHA256 = "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268
 LIBERATION_SERIF = "liberation-fonts-ttf-2.1.5/LiberationSerif-Regular.ttf"
 SIZE = (128, 128)
 X, Y, HEIGHT = 16, 352, -384  # Device reference point (4.5625, 100.5625) at 2/7.
-PRECISE, WHOLE = 59, 60
+WHOLE = 60  # The pen whole device advances give; precise placement gives 59.
 SHAPING = ("kern", "GSUB", "GPOS", "GDEF", "JSTF", "BASE", "morx", "DSIG")
 HINTING = ("fpgm", "prep", "cvt ", "hdmx", "LTSH", "VDMX", "gasp")
 FR_PRIVATE = 0x10
@@ -119,18 +119,41 @@ def renamed(font, family):
             record.string = family.replace(" ", "")
 
 
+# The characters Windows-1252 maps from its printable bytes.
+CP1252 = {
+    ord(bytes([byte]).decode("cp1252"))
+    for byte in range(0x20, 0x100)
+    if byte != 0x7F and byte not in (0x81, 0x8D, 0x8F, 0x90, 0x9D)
+}
+LATIN1 = set(range(0x20, 0x7F)) | set(range(0xA0, 0x100))
+ASCII = set(range(0x20, 0x7F))
+
+
+def mapped(font, characters, glyph):
+    """Replace the font's cmap by Unicode subtables that map ``characters`` through ``glyph``."""
+    from fontTools.ttLib import newTable  # noqa: PLC0415
+    from fontTools.ttLib.tables._c_m_a_p import cmap_format_4  # noqa: PLC0415
+
+    mapping = {code: glyph(code) for code in sorted(characters)}
+    tables = []
+    for platform_id, encoding in ((0, 3), (3, 1)):
+        table = cmap_format_4(4)
+        table.platformID, table.platEncID, table.language = platform_id, encoding, 0
+        table.cmap = dict(mapping)
+        tables.append(table)
+    font["cmap"] = newTable("cmap")
+    font["cmap"].tableVersion = 0
+    font["cmap"].tables = tables
+
+
 def crossings(digits, bare, directory):
-    """Faces between the controlled digit face and bare Liberation Serif, each differing in one face-level thing.
+    """Bare Liberation Serif and the digit face with cmaps that map chosen sets of characters.
 
-    Bare Liberation with the digit face's cmap, hhea metrics or name table, or
-    cut to the digit face's four glyphs; the digit face padded to Liberation's
-    glyph count, made long enough for long loca offsets, given a Macintosh
-    cmap subtable, or Liberation's hhea metrics or name table.
+    Bare maps ASCII only; Latin-1's printable characters, with and without one
+    character that the run does not use; exactly Windows-1252's printable
+    characters; and 1252's without the run's own 1 and 8. The digit face maps
+    1252's printable characters, every one but space and the 1 to its 8.
     """
-    from fontTools import subset  # noqa: PLC0415
-    from fontTools.pens.ttGlyphPen import TTGlyphPen  # noqa: PLC0415
-    from fontTools.ttLib.tables._c_m_a_p import cmap_format_6  # noqa: PLC0415
-
     made = []
 
     def save(font, family):
@@ -139,63 +162,23 @@ def crossings(digits, bare, directory):
         font.save(path)
         made.append((family, path))
 
-    hhea_fields = ("ascent", "descent", "lineGap", "caretSlopeRise", "caretSlopeRun", "caretOffset")
-    with TTFont(bare) as font, TTFont(digits) as source:
-        font["cmap"] = source["cmap"]
-        save(font, "Probe Bare Digit Cmap")
-    with TTFont(bare) as font, TTFont(digits) as source:
-        for field in hhea_fields:
-            setattr(font["hhea"], field, getattr(source["hhea"], field))
-        save(font, "Probe Bare Digit Hhea")
-    with TTFont(bare) as font, TTFont(digits) as source:
-        font["name"] = source["name"]
-        save(font, "Probe Bare Digit Name")
-    with TTFont(bare) as font:
-        options = subset.Options()
-        options.glyph_names = True
-        options.name_IDs = ["*"]
-        options.name_languages = ["*"]
-        options.notdef_outline = True
-        options.layout_features = []
-        subsetter = subset.Subsetter(options)
-        subsetter.populate(unicodes=[0x20, 0x31, 0x38])
-        subsetter.subset(font)
-        save(font, "Probe Bare Four Glyphs")
-    with TTFont(digits) as font, TTFont(bare) as source:
-        order = font.getGlyphOrder()
-        extra = [f"pad{index:04d}" for index in range(len(source.getGlyphOrder()) - len(order))]
-        empty = TTGlyphPen(None).glyph()
-        font.setGlyphOrder(order + extra)
-        for name in extra:
-            font["glyf"][name] = empty
-            font["hmtx"][name] = (0, 0)
-        font["maxp"].numGlyphs = len(order + extra)
-        save(font, "Probe Digits Many Glyphs")
+    for family, characters in (
+        ("Probe Map Ascii", ASCII),
+        ("Probe Map Latin1", LATIN1),
+        ("Probe Map Latin1 Without Exclamation", LATIN1 - {0x21}),
+        ("Probe Map Latin1 Without Y Diaeresis", LATIN1 - {0xFF}),
+        ("Probe Map 1252", CP1252),
+        ("Probe Map 1252 Without Euro", CP1252 - {0x20AC}),
+        ("Probe Map 1252 Without Run", CP1252 - {ord("1"), ord("8")}),
+    ):
+        with TTFont(bare) as font:
+            best = font.getBestCmap()
+            mapped(font, [code for code in characters if code in best], best.__getitem__)
+            save(font, family)
     with TTFont(digits) as font:
-        # An unmapped glyph of 60000 points puts the glyph table past short loca offsets.
-        pen = TTGlyphPen(None)
-        pen.moveTo((0, 0))
-        for index in range(1, 60000):
-            pen.lineTo((index % 2 * 30000, index % 20000))  # Long steps take whole words.
-        pen.closePath()
-        font.setGlyphOrder(font.getGlyphOrder() + ["filler"])
-        font["glyf"]["filler"] = pen.glyph()
-        font["hmtx"]["filler"] = (1024, 0)
-        font["maxp"].numGlyphs += 1
-        save(font, "Probe Digits Long Loca")
-    with TTFont(digits) as font:
-        table = cmap_format_6(6)
-        table.platformID, table.platEncID, table.language = 1, 0, 0
-        table.cmap = {32: "space", ord("1"): "one", ord("8"): "eight"}
-        font["cmap"].tables.append(table)
-        save(font, "Probe Digits Mac Cmap")
-    with TTFont(digits) as font, TTFont(bare) as source:
-        for field in hhea_fields:
-            setattr(font["hhea"], field, getattr(source["hhea"], field))
-        save(font, "Probe Digits Liberation Hhea")
-    with TTFont(digits) as font, TTFont(bare) as source:
-        font["name"] = source["name"]
-        save(font, "Probe Digits Liberation Name")
+        glyphs = {ord(" "): "space", ord("1"): "one"}
+        mapped(font, CP1252, lambda code: glyphs.get(code, "eight"))
+        save(font, "Probe Digits Map 1252")
     return made
 
 
@@ -314,14 +297,14 @@ def ink_columns(image):
     return columns[0], columns[-1]
 
 
-def placement(face, quality):
-    """The pen of the run's 8: where Windows' own lone 8, drawn at pen 60, matches the run's pixels exactly.
+def placement(face, quality, whole=WHOLE):
+    """The pen of the run's 8: where Windows' own lone 8, drawn at pen ``whole``, matches the run's pixels exactly.
 
     Each shift of the lone 8 is tried, and only the columns of its ink are
     compared, so the 1's ink elsewhere does not matter. None if no shift matches.
     """
     run = render_wmf(run_wmf(face, b"18", X, quality), *SIZE).convert("RGB")
-    alone = render_wmf(run_wmf(face, b"8", WHOLE * 7 // 2, quality), *SIZE).convert("RGB")
+    alone = render_wmf(run_wmf(face, b"8", whole * 7 // 2, quality), *SIZE).convert("RGB")
     first, last = ink_columns(alone)
     matches = []
     for shift in range(-8, 9):
@@ -332,7 +315,7 @@ def placement(face, quality):
             for x in range(first, last + 1)
             for y in range(SIZE[1])
         ):
-            matches.append(WHOLE + shift)
+            matches.append(whole + shift)
     return matches, (first, last)
 
 
@@ -359,12 +342,14 @@ def main():
             for family, path in crossings(digits, copies["Probe Face Bare"], directory)
         ]
         for label, family, path, mode in entries:
+            # Without the run's characters the run is two of the face's .notdef, which advances 85 pixels.
+            whole = 90 if family.endswith("Without Run") else WHOLE
             with loaded(path, mode, family, directory):
                 print(f"[{label}] {describe(family)}", flush=True)
                 for quality in (3, 0):  # NONANTIALIASED_QUALITY, and the file's DEFAULT_QUALITY
-                    pens, ink = placement(family, quality)
-                    verdict = "precise" if pens == [PRECISE] else "whole" if pens == [WHOLE] else f"pens {pens}"
-                    print(f"  quality {quality}: 8 at {verdict} (lone 8 at pen {WHOLE} inks columns {ink})", flush=True)
+                    pens, ink = placement(family, quality, whole)
+                    verdict = "precise" if pens == [whole - 1] else "whole" if pens == [whole] else f"pens {pens}"
+                    print(f"  quality {quality}: 8 at {verdict} (lone 8 at pen {whole} inks columns {ink})", flush=True)
 
 
 if __name__ == "__main__":

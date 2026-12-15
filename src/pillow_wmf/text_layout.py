@@ -103,6 +103,7 @@ def layout_text(
     measured=False,
     reflected=False,
     ansi_run=False,
+    whole_advances=False,
 ):
     """Place independently realized glyphs; explicit advances replace metrics."""
     if characters is None and glyph_indices is None:
@@ -170,6 +171,7 @@ def layout_text(
     offsets = [0]
     vertical_offsets = [0]
     mapped_offsets = [0]
+    device_offsets = [0]
     total = 0
     # Raster fonts advance by whole device pixels, not rounded through
     # logical units, and pad an opaque run by a fixed overhang.
@@ -204,6 +206,7 @@ def layout_text(
                 # The accumulated device advance uses nearest-even ties before
                 # conversion to logical coordinates, whose rounding is distinct.
                 device_offset = round(Fraction(total, 65536))
+                device_offsets.append(device_offset)
                 mapped_offsets.append(rounded(float32(device_offset * float32(1 / float32(float(scale))))) * scale)
         offsets.append(
             mapped_offsets[-1] if getattr(font, "fractional_advances", False) else rounded(mapped_offsets[-1])
@@ -231,8 +234,11 @@ def layout_text(
     # ``extra_pixel_after`` says the device puts it after.
     center_offset = width // 2 if mirrored_layout or extra_pixel_after else floor(run_width / 2 + Fraction(1, 2))
     origin_x = x - (width if horizontal == 2 else center_offset if horizontal == 6 else 0)
-    # Without advances, each glyph rounds from the precise reference point.
+    # Without advances, each glyph rounds from the precise reference point, by
+    # its whole device advances in a face that maps its code page, otherwise by
+    # the logical units they round to.
     precise_steps = not advances and precise_origin is not None and not escapement % 3600
+    device_steps = precise_steps and whole_advances and len(device_offsets) == len(offsets)
     if horizontal == 2 and precise_origin is not None and advances:
         # Explicit advances: subtract them before rounding the aligned reference
         # point. Without, the rounded point moves back by whole pixels.
@@ -281,7 +287,9 @@ def layout_text(
             start = floor(precise_origin[1] * 16) + 8
             steps = [int(abs(step) * 16 + Fraction(1, 2)) * (-1 if step < 0 else 1) for step in vertical_offsets]
             vertical_offsets = [((start + step) >> 4) - (start >> 4) for step in steps]
-    if precise_steps:
+    if device_steps:
+        offsets = list(device_offsets)
+    elif precise_steps:
         start = precise_origin[0]
         offsets = [rounded(start + mapped) - rounded(start) for mapped in mapped_offsets]
     positioned = []

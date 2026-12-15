@@ -830,6 +830,24 @@ class FontFace:
                 self._grayscale_ranges = dict(font["gasp"].gaspRange) if "gasp" in font else {}
         return self._grayscale_ranges
 
+    def maps_code_page(self, codepage: int) -> bool:
+        """Whether the face maps every character of a code page's printable bytes, 0x20 to 0xFF.
+
+        GDI then places a run without advances by whole device advances from
+        the precise reference point, not through logical units.
+        """
+        cached = self.__dict__.setdefault("_code_page_maps", {})
+        if codepage not in cached:
+            characters = set()
+            for byte in range(0x20, 0x100):
+                try:
+                    characters.add(ord(bytes([byte]).decode(f"cp{codepage}")))
+                except (UnicodeDecodeError, LookupError):
+                    continue
+            characters.discard(0x7F)
+            cached[codepage] = not self.symbol and characters <= self.cmap.keys()
+        return cached[codepage]
+
     def smoothed_in_gray(self, pixels: int) -> bool:
         """Whether ANTIALIASED_QUALITY smooths the face at a size in pixels per em. Without a say it does not at 9 to 17."""
         ranges = self.grayscale_ranges
