@@ -473,6 +473,78 @@ def palettes(writer):
     writer.get_dc(*records)
 
 
+def red_stripes(depth, compression=0, width=8, height=8):
+    """Diagonal stripes of red and black in a bitmap of 16 or 32 bits with palette indexes, as (info, bits).
+
+    Bit fields are the usual ones: five, six and five bits, or eight each.
+    """
+    red = {(16, 0): 0x7C00, (16, 3): 0xF800, (32, 0): 0xFF0000, (32, 3): 0xFF0000}[depth, compression]
+    stride = (width * depth + 31) // 32 * 4
+    rows = bytearray(stride * height)
+    for y in range(height):
+        for x in range(width):
+            if (x + 2 * y) % 6 < 3:
+                rows[y * stride + x * depth // 8 : y * stride + (x + 1) * depth // 8] = red.to_bytes(
+                    depth // 8, "little"
+                )
+    masks = {16: (0xF800, 0x07E0, 0x001F), 32: (0xFF0000, 0xFF00, 0xFF)}[depth] if compression == 3 else ()
+    info = struct.pack("<IiiHHIIiiII", 40, width, height, 1, depth, compression, len(rows), 0, 0, 0, 0)
+    return info + struct.pack(f"<{len(masks)}I", *masks), bytes(rows)
+
+
+def palette_edges(writer):
+    """Palettes resized and the default one selected in a GetDC part, and palette indexes of more than 8 bits."""
+    writer.add(fill(0xFFFFFFFF, (0, 0, 128, 128)))
+    cells = iter([(4 + 20 * column, 4 + 20 * row) for row in range(6) for column in range(6)])
+    slot = iter(range(20, 200))
+
+    def cell(*records, shape=fixed.Rectangle):
+        x, y = next(cells)
+        return (*records, shape(x, y, x + 18, y + 18))
+
+    def solid(index):
+        return brush(next(slot), PALETTEINDEX | index)
+
+    def bits(source, size=8):
+        x, y = next(cells)
+        offset = 1 if size == 16 else 5
+        return dib_bits(x + offset, y + offset, size, size, source, (0, 0, 8, 8), usage=1)
+
+    red, lime, blue, yellow = (255, 0, 0, 0), (0, 255, 0, 0), (0, 0, 255, 0), (255, 255, 0, 0)
+    cyan, magenta, white = (0, 255, 255, 0), (255, 0, 255, 0), (255, 255, 255, 0)
+    records = [*pen(1, 0, 1, 0)]
+    records += cell(variable.CreatePalette(9, (red, lime, blue, yellow)), fixed.SelectPalette(9), *solid(2))
+    # Made longer, then an entry set in the new part.
+    records += cell(fixed.ResizePalette(9, 6), variable.SetPaletteEntries(9, 5, (magenta,)), *solid(5))
+    # Made shorter and longer again: the entries that come back are black.
+    records += cell(fixed.ResizePalette(9, 2), fixed.ResizePalette(9, 4), *solid(3))
+    records += cell(*solid(1))
+    # A palette that is not there.
+    records += cell(fixed.ResizePalette(30, 1), *solid(1))
+    # Another palette, not selected, made shorter.
+    records += cell(variable.CreatePalette(10, (cyan, white)), fixed.ResizePalette(10, 1), *solid(1))
+    records += cell(fixed.SelectPalette(10), *solid(1))
+    # The selected palette made longer.
+    records += cell(fixed.ResizePalette(10, 3), variable.SetPaletteEntries(10, 2, (magenta,)), *solid(2))
+    records += cell(fixed.ResizePalette(10, 0), *solid(0))
+    # The default palette, after another, and beyond its 20 entries.
+    records += cell(fixed.SelectPalette(DEFAULT_PALETTE), *solid(13))
+    records += cell(*solid(20))
+    records += cell(variable.SetPaletteEntries(9, 0, (cyan,)), *solid(17))
+    records += cell(fixed.SelectPalette(9), *solid(0))
+    records += cell(fixed.SelectPalette(DEFAULT_PALETTE), *pen(2, 0, 4, PALETTEINDEX | 16), *solid(19))
+    # Palette indexes of 16 and 32 bits, with and without bit fields, have no table, unscaled and scaled.
+    records += [*pen(3, 0, 1, 0), fixed.SelectPalette(9)]
+    for depth, compression in ((16, 0), (32, 0), (32, 3)):
+        records.append(bits(red_stripes(depth, compression)))
+    for depth, compression in ((16, 0), (32, 3), (16, 3)):
+        records.append(bits(red_stripes(depth, compression), 16))
+    # And as pattern brushes.
+    for depth, compression in ((16, 0), (32, 0), (32, 3)):
+        records += cell(*pattern_brush(next(slot), red_stripes(depth, compression), 1))
+    writer.get_dc(*records)
+
+
 def run_coded(width, height, *, gaps=False, absolute=False, four=False):
     """Run-length encoded bands of four colours, with escapes for absolute runs, a move, and an early end."""
     table = bytes((40, 40, 200, 0, 60, 160, 40, 0, 220, 60, 60, 0, 250, 250, 210, 0))
@@ -696,6 +768,7 @@ def cases():
         ("rectangles", rectangles, picture),
         ("colors", colors, picture),
         ("palettes", palettes, picture),
+        ("palette-edges", palette_edges, picture),
         ("large-dibs", large_dibs, picture),
         ("blits", blits, picture),
         ("scales", scales, picture),

@@ -338,11 +338,13 @@ emfplus-window-wmf-state
 emfplus-wmf-transfers
 emfplus-wmf-scales
 emfplus-wmf-brushes
+emfplus-wmf-record-edges
 emfplus-wmf-text
 emfplus-wmf-stock-fonts
 emfplus-wmf-window
 emfplus-wmf-bounds
 emfplus-wmf-unscaled
+emfplus-wmf-conversion-edges
 emfplus-wmf-embedded
 emfplus-wmf-embedded-placeable
 """
