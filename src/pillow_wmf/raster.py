@@ -414,6 +414,15 @@ def ext_pen_created(a) -> bool:
     return line_style != PS_ALTERNATE and (a["width"] > 0 or line_style == PS_SOLID)
 
 
+def brush_created(a) -> bool:
+    """Whether CreateBrushIndirect makes a brush of these arguments; otherwise it returns NULL.
+
+    Bitmap brushes need a bitmap handle a LOGBRUSH cannot carry here, other
+    styles are unknown, and GDI has twelve hatches: creation fails.
+    """
+    return a["style"] in (BS_SOLID, BS_NULL) or a["style"] == BS_HATCHED and a["hatch"] in range(12)
+
+
 def _overflows(paths) -> bool:
     """Whether the paths' 28.4 extent overflows 32 bits; native drawing then fails."""
     points = [point for path in paths for command in path.commands for point in command]
@@ -1026,11 +1035,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_get_stock_object = _store_object
 
     def _prepare_create_brush(self, a):
-        if a["style"] not in (BS_SOLID, BS_NULL, BS_HATCHED) or (
-            a["style"] == BS_HATCHED and a["hatch"] not in range(12)
-        ):
-            # Bitmap brushes need a bitmap handle a LOGBRUSH cannot carry here,
-            # and GDI has twelve hatches: creation fails.
+        if not brush_created(a):
             return None
         if a["style"] == BS_HATCHED and a["hatch"] in (6, 7):
             return Brush(logical_color(a["color"]))  # GDI's internal solid and dithered hatches.

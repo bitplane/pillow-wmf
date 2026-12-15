@@ -1248,6 +1248,172 @@ def null_object_scenarios():
     yield "clip-path-inside-bracket", None, clip_path_inside_bracket
 
 
+def versioned_dib(size, colors, bits):
+    """A 2x2 1bpp packed DIB with a BITMAPV4HEADER (108) or BITMAPV5HEADER (124), sRGB."""
+    header = struct.pack("<IiiHHIIiiII", size, 2, 2, 1, 1, 0, 0, 0, 0, len(colors), 0)
+    header += bytes(16) + struct.pack("<I", 0x73524742) + bytes(48)
+    if size == 124:
+        header += struct.pack("<4I", 4, 0, 0, 0)
+    return BitmapData("dib", header + b"".join(struct.pack("<I", color) for color in colors) + bits)
+
+
+def recorder_gap_scenarios():
+    """Text in a path, path state across SaveDC, and DIB pattern and brush edges."""
+
+    def text_path(mode):
+        # Text adds no glyph outlines to a recording DC's path: transparent
+        # text leaves it empty, so SelectClipPath fails; opaque text adds its
+        # background cell.
+        def draw(r):
+            text_font(r, -20)
+            r.set_background_mode(mode)
+            r.begin_path()
+            r.text_out(10, 10, b"AB")
+            r.end_path()
+            r.select_clip_path(5)
+            r.rectangle(0, 0, 100, 100)
+
+        return draw
+
+    yield "text-path-transparent", None, text_path(1)
+    yield "text-path-opaque", None, text_path(2)
+
+    def text_path_rectangle(r):
+        # The ETO_OPAQUE rectangle joins the path; nothing is painted.
+        text_font(r, -20)
+        r.set_background_mode(1)
+        r.begin_path()
+        r.ext_text_out(10, 10, "A", 2, (60, 60, 90, 80))
+        r.end_path()
+        r.select_clip_path(5)
+        r.rectangle(0, 0, 50, 50)
+
+    yield "text-path-rectangle", None, text_path_rectangle
+
+    def text_path_scaled(r):
+        r.set_map_mode(8)
+        r.set_window_extent(400, 400)
+        r.set_viewport_extent(100, 100)
+        text_font(r, -80)
+        r.set_background_mode(1)
+        r.set_text_alignment(24)
+        r.begin_path()
+        r.ext_text_out(42, 82, "A")
+        r.ext_text_out(163, 83, "A")
+        r.end_path()
+        r.select_clip_path(5)
+        r.rectangle(0, 0, 400, 400)
+
+    yield "text-path-scaled", None, text_path_scaled
+
+    # SaveDC saves the path, open or closed, and RestoreDC brings it back.
+    def path_restore_closed(r):
+        r.begin_path()
+        r.rectangle(10, 10, 40, 40)
+        r.end_path()
+        r.save_dc()
+        r.select_clip_path(5)
+        r.restore_dc(-1)
+        r.select_clip_path(5)
+        r.rectangle(0, 0, 100, 100)
+
+    def path_restore_before_begin(r):
+        r.save_dc()
+        r.begin_path()
+        r.rectangle(10, 10, 40, 40)
+        r.end_path()
+        r.restore_dc(-1)
+        r.select_clip_path(5)
+        r.rectangle(0, 0, 100, 100)
+
+    def path_restore_open(r):
+        r.save_dc()
+        r.begin_path()
+        r.rectangle(10, 10, 40, 40)
+        r.restore_dc(-1)
+        r.rectangle(50, 50, 70, 70)
+        r.end_path()
+        r.select_clip_path(5)
+        r.rectangle(0, 0, 100, 100)
+
+    def path_restore_into_open(r):
+        r.begin_path()
+        r.rectangle(10, 10, 40, 40)
+        r.save_dc()
+        r.ellipse(50, 50, 80, 80)
+        r.restore_dc(-1)
+        r.end_path()
+        r.select_clip_path(5)
+        r.rectangle(0, 0, 100, 100)
+
+    def path_restore_widened(r):
+        r.select_object(r.create_pen(0, 10, 0))
+        r.begin_path()
+        r.rectangle(20, 20, 40, 40)
+        r.end_path()
+        r.save_dc()
+        r.widen_path()
+        r.restore_dc(-1)
+        r.select_clip_path(5)
+        r.select_object(r.get_stock_object(7))
+        r.rectangle(0, 0, 100, 100)
+
+    yield "path-restore-closed", None, path_restore_closed
+    yield "path-restore-before-begin", None, path_restore_before_begin
+    yield "path-restore-open", None, path_restore_open
+    yield "path-restore-into-open", None, path_restore_into_open
+    yield "path-restore-widened", None, path_restore_widened
+
+    def mono_pattern_variants(r):
+        # Every 1bpp RGB pattern gets a fresh BITMAPINFOHEADER; only a black
+        # and white one, in either order, goes without the marker.
+        bits = bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0))
+        bitmaps = (
+            dib(2, 2, 1, bits, colors=(0x0000FF, 0x00FF00)),
+            dib(2, 2, 1, bits, colors=(0xFFFFFF, 0x000000)),
+            dib(2, 2, 1, bits, colors=(0x0000FF,)),
+            core_dib(1, ((255, 0, 0), (0, 0, 255)), bits),
+            versioned_dib(108, (0x000000, 0xFFFFFF), bits),
+            versioned_dib(124, (0x000000, 0xFFFFFF), bits),
+            versioned_dib(108, (0x0000FF, 0x00FF00), bits),
+        )
+        for index, bitmap in enumerate(bitmaps):
+            r.select_object(r.create_dib_pattern_brush(5, 0, bitmap))
+            r.rectangle(5 + 12 * index, 5, 15 + 12 * index, 15)
+        for index, bitmap in enumerate((bitmaps[0], bitmaps[5])):
+            r.select_object(r.ext_create_pen(0x00010000, 4, 0, brush_style=6, bitmap=bitmap))
+            r.move_to(10 + 15 * index, 40)
+            r.line_to(10 + 15 * index, 60)
+
+    yield "mono-pattern-variants", None, mono_pattern_variants
+
+    def pal_indices_patterns(r):
+        # DIB_PAL_INDICES patterns keep their header, without a colour table.
+        bits = bytes((0x12, 0x34, 0, 0, 0x56, 0x78, 0, 0))
+        bitmaps = {depth: dib(2, 2, depth, bits if depth < 24 else bytes(range(16))) for depth in (1, 4, 8, 24)}
+        r.select_object(r.create_brush(0, 0x0000FF, 0))
+        for index, depth in enumerate((1, 4, 8, 24)):
+            r.select_object(r.create_dib_pattern_brush(5, 2, bitmaps[depth]))
+            r.rectangle(5 + 15 * index, 5, 15 + 15 * index, 15)
+        for index, depth in enumerate((1, 8, 24)):
+            r.select_object(r.ext_create_pen(0x00010000, 4, 2, brush_style=6, bitmap=bitmaps[depth]))
+            r.move_to(10 + 15 * index, 40)
+            r.line_to(10 + 15 * index, 60)
+
+    yield "pal-indices-patterns", None, pal_indices_patterns
+
+    def brush_styles(r):
+        # Only the hatches GDI has are created; its internal ones are solid.
+        r.select_object(r.create_brush(0, 0x0000FF, 0))
+        brushes = ((3, 0), (4, 0), (5, 0), (7, 0), (8, 0), (9, 0), (10, 0), (0xFFFF, 0))
+        brushes += ((2, 6), (2, 8), (2, 11), (2, 12), (2, 0xFFFF))
+        for index, (style, hatch) in enumerate(brushes):
+            r.select_object(r.create_brush(style, 0x00FF00, hatch))
+            r.rectangle(5 + 8 * index, 5, 12 + 8 * index, 30)
+
+    yield "brush-styles", None, brush_styles
+
+
 SCENARIOS = [
     *scenarios(),
     *more_scenarios(),
@@ -1259,6 +1425,7 @@ SCENARIOS = [
     *zero_width_pen_scenarios(),
     *stale_path_scenarios(),
     *null_object_scenarios(),
+    *recorder_gap_scenarios(),
 ]
 
 

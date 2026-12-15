@@ -49,7 +49,7 @@ from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDe
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import BitmapData, EncodedText, FontRequest, RegionGeometry
-from ..raster import POSITION_INVALIDATING_CALLS, ext_pen_created
+from ..raster import POSITION_INVALIDATING_CALLS, brush_created, ext_pen_created
 from ..stroke import realize_pen
 from ..trace import CREATED_KINDS, TraceContext
 from ..world import modified as modified_world
@@ -71,25 +71,42 @@ CORE_HEADER = struct.pack("<I", 12)
 def _monochrome_pattern(bitmap, color_usage: int) -> bool:
     """Whether GDI keeps a DIB pattern as a monochrome bitmap: 1bpp, with RGB colours.
 
-    Its BITMAPINFOHEADER is written afresh, and no marker precedes it.
+    Whatever its header, its BITMAPINFOHEADER is written afresh, declaring
+    no colours used, with both table entries.
     """
     data = bitmap.data
-    if color_usage != 0 or len(data) < 16 or data[:4] not in (CORE_HEADER, struct.pack("<I", 40)):
+    if color_usage != 0 or len(data) < 16:
         return False
-    depth_offset = 10 if data[:4] == CORE_HEADER else 14
+    size = struct.unpack_from("<I", data)[0]
+    if size != 12 and not 40 <= size <= 248:
+        return False
+    depth_offset = 10 if size == 12 else 14
     return data[depth_offset : depth_offset + 2] == b"\x01\x00"
 
 
 def _pattern_marker(bitmap, color_usage: int) -> bytes:
-    """What precedes a DIB pattern's BITMAPINFO."""
-    return bytes(4) if _monochrome_pattern(bitmap, color_usage) else BRUSH_MARKER
+    """What precedes a DIB pattern's BITMAPINFO.
+
+    A monochrome pattern of black and white, in either order, has no
+    marker; any other colours, like every other pattern, have one.
+    """
+    if _monochrome_pattern(bitmap, color_usage):
+        colours = read_dib(bitmap).colors[:2]
+        colours = (*colours, *((0, 0, 0),) * (2 - len(colours)))
+        if set(colours) == {(0, 0, 0), (255, 255, 255)}:
+            return bytes(4)
+    return BRUSH_MARKER
 
 
 # Native recording writes LOGFONTEXDV: empty full name, style and script,
 # then a design vector with no axes.
 FONT_EXTENSION = bytes(256) + struct.pack("<II", 0x08007664, 0)
 NULL_BRUSH = 5
+BS_SOLID = 0
 BS_NULL = 1
+BS_HATCHED = 2
+# Hatches from here on are GDI's internal solid ones.
+HS_API_MAX = 6
 PT_MOVETO = 6
 RGN_COPY = 5
 FLOODFILLBORDER = 0
@@ -209,13 +226,18 @@ def mask_bitmap(bitmap) -> tuple[bytes, bytes]:
     return _dib_header(layout.width, layout.height, 1, 0, len(bits)), bits
 
 
+def _pattern_layout(bitmap, color_usage: int):
+    """A DIB pattern's layout; DIB_PAL_INDICES ones have no colour table, whatever their header."""
+    return read_dib(bitmap, color_usage=color_usage if bitmap.data[:4] == CORE_HEADER or color_usage == 2 else 0)
+
+
 def packed_bitmap(bitmap, color_usage: int = 0) -> tuple[bytes, bytes]:
     """A packed DIB re-encoded as CreateDIBPatternBrushPt records it.
 
     A core header becomes a BITMAPINFOHEADER, and its RGBTRIPLE colours
     RGBQUADs; so does a monochrome one's, declaring no colours used.
     """
-    layout = read_dib(bitmap, color_usage=color_usage if bitmap.data[:4] == CORE_HEADER else 0)
+    layout = _pattern_layout(bitmap, color_usage)
     if not layout.complete:
         # Missing samples are recorded as zeros.
         bitmap = replace(bitmap, data=bitmap.data.ljust(layout.offset + layout.stride * abs(layout.height), b"\0"))
@@ -718,7 +740,7 @@ class Recorder(TraceContext):
         padding = b"" if entries else bytes(4)
         info = bits = b""
         if a["bitmap"] is not None:
-            if read_dib(a["bitmap"]).compression in (1, 2):
+            if _pattern_layout(a["bitmap"], color).compression in (1, 2):
                 # As for DIB pattern brushes, creation from an RLE DIB fails.
                 self._created(state, _Object("pen", null=True))
                 return
@@ -757,6 +779,12 @@ class Recorder(TraceContext):
 
     def _record_create_brush(self, a, state, records):
         style, color, hatch = a["style"], a["color"], a["hatch"]
+        if not brush_created(a):
+            self._created(state, _Object("brush", null=True))  # CreateBrushIndirect returns NULL.
+            return
+        if style == BS_HATCHED and hatch >= HS_API_MAX:
+            # GDI's internal hatches are solid brushes, recorded as such.
+            style, hatch = BS_SOLID, 0
         if style == BS_NULL:
             # CreateBrushIndirect returns the stock NULL_BRUSH for BS_NULL.
             self._created(state, _Object("brush", stock=NULL_BRUSH, style=BS_NULL))
@@ -813,7 +841,7 @@ class Recorder(TraceContext):
         self._created(state, _Object("brush", create))
 
     def _record_create_dib_pattern_brush(self, a, state, records):
-        if read_dib(a["bitmap"]).compression in (1, 2):
+        if _pattern_layout(a["bitmap"], a["color_usage"]).compression in (1, 2):
             # Native creation from an RLE DIB fails, leaving nothing to record.
             self._created(state, _Object("brush", null=True))
             return
@@ -954,7 +982,8 @@ class Recorder(TraceContext):
             bounds = _intersection(bounds, clip) if bounds is not None and clip is not None else None
         if opaque is not None:
             bounds = _union(bounds, opaque)
-        bounds = self._clipped(state, bounds)
+        # Text in a path paints nothing and records no bounds.
+        bounds = None if state.recording_path else self._clipped(state, bounds)
         records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, recorded, bounds))
         self._draw(state, bounds)
         if position is not None:
@@ -1473,6 +1502,9 @@ class Recorder(TraceContext):
         """
         shadow = state.shadow
         graphics_mode = state.graphics_mode
+        if call.name in ("text_out", "ext_text_out"):
+            self._follow_text(call, state)
+            return
         if call.name == "arc_to" and graphics_mode != GM_ADVANCED:
             # The figure the recording DC builds: see _record_arc_to.
             a = call.kwargs
@@ -1518,6 +1550,30 @@ class Recorder(TraceContext):
             shadow.invoke(call)
         except InvalidOperation:
             pass  # The call failed before changing the path, as natively.
+
+    def _follow_text(self, call: Call, state: _State) -> None:
+        """Add what text paints behind its glyphs to the shadow DC's path.
+
+        A recording DC adds no glyph outlines to a path: only the ETO_OPAQUE
+        rectangle and, in OPAQUE background mode, the run's background.
+        """
+        text = self._text_shadow(state)
+        try:
+            layout, rectangle = text._prepare_text(call.kwargs)
+        except InvalidOperation:
+            return  # The call failed before changing the path, as natively.
+        figures = []
+        if call.kwargs.get("options", 0) & ETO_OPAQUE and rectangle is not None:
+            left, top, right, bottom = (16 * value for value in rectangle)
+            figures.append(DevicePath.rectangle(left, top, right, bottom))
+        if layout.background is not None:
+            points = [(round(16 * x), round(16 * y)) for x, y in layout.background]
+            figures.append(DevicePath.polyline(points, closed=True))
+        shadow = state.shadow
+        for figure in figures:
+            shadow._record_figure(figure)
+        if figures:
+            state.figures = None  # The shadow DC holds them.
 
     def _record_close_figure(self, a, state, records):
         records.append(fixed.CloseFigure())
@@ -1935,6 +1991,8 @@ _PATH_CALLS = frozenset(
         "close_figure",
         "end_path",
         "flatten_path",
+        "text_out",
+        "ext_text_out",
     )
 )
 
@@ -1980,6 +2038,14 @@ _SAVED = (
     "justification",
     "text_position",
     "layout",
+    # The path: RestoreDC brings back the bracket and figures SaveDC saw.
+    "path",
+    "recording_path",
+    "has_path",
+    "figures",
+    "shadow",
+    "shadow_pen",
+    "widened",
 )
 
 _SIMPLE = {
