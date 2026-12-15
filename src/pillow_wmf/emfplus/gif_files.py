@@ -1,7 +1,8 @@
 """GIF files as GDI+ draws them, where that is not Pillow's first frame.
 
-Pillow decodes the indexes of each frame; the blocks of the file and the
-colors that GDI+ gives the indexes are read here.
+Pillow decodes the indexes of a frame whose codes it reads without fault;
+other frames are read as GDI+ reads them, in ``_lines``. The blocks of the
+file and the colors that GDI+ gives the indexes are read here.
 
 - A color index beyond the color table is opaque black, the background color
   too. Without any color table at all, every pixel is black.
@@ -17,16 +18,19 @@ colors that GDI+ gives the indexes are read here.
   disposed of by restoring the previous picture puts back what lay under it.
   There is no search for nearest colors then.
 - If the codes of a frame stop without their end code, the pixels that they do
-  not reach have the index 0.
+  not reach have the index 0. Codes after an end code are read on, from an
+  empty table, while the frame lacks pixels.
 - A block of unknown type before the first image, a code size beyond 8 bits, or
   a frame without pixels leave the image undrawn. A later frame of such a code
   size, or whose descriptor the file cuts off, ends the frames that are drawn.
-  A code size of 0 with data leaves the image undrawn, unless it is in a later
-  frame of an animation, which shows its first frame only. Codes of 1 bit, or
-  of 0 without data, are not read: their frame has the index 0.
-- A code beyond the table counts as the code of the next entry.
-- If the file ends inside the data of a frame that is drawn, what GDI+ shows
-  depends on what was in memory before, and the image is refused.
+- Codes of a code size of 0 are read as if it were 2. Codes of 1 bit are read
+  as well, but the frame is all its transparent index, or else 0.
+- A code beyond the table counts as the code of the next entry; right after a
+  clear code, as the index in its lower bits.
+- If the file ends inside a sub-block, the row being decoded ends there, and
+  GDI+ reads the bytes after the size of that sub-block as sub-blocks.
+- Codes that GDI+ cannot read leave the image undrawn; in a later frame of an
+  animation, which shows its first frame only, they do not matter.
 """
 
 import struct
@@ -34,7 +38,6 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageFile
 
-from ..gdi import UnsupportedOperation
 from .pixels import UnreadableImage
 
 Color = tuple[int, int, int, int]  # Red, green, blue and alpha.
@@ -44,6 +47,8 @@ CONTROL = 0xF9
 RESTORE_BACKGROUND, RESTORE_PREVIOUS = 2, 3
 LARGEST_CODE_SIZE = 8
 LONGEST_CODE = 12  # Bits.
+TABLE_SIZE = 1 << LONGEST_CODE
+BUFFER_WIDTH = 12000  # Rows narrower than this have a buffer of codes as large as for it.
 
 
 @dataclass(frozen=True)
@@ -54,8 +59,8 @@ class Frame:
     disposal: int
     code_size: int | None  # None where the file ends before it.
     interlaced: bool
-    blocks: bytes  # The data sub-blocks with their sizes, without one that the file cuts short.
-    cut: bool  # Whether the file ends inside the data.
+    blocks: bytes  # The data sub-blocks with their sizes; if the file cuts one short, all the rest of the file.
+    cut: bool  # Whether the file ends inside a sub-block.
 
 
 @dataclass(frozen=True)
@@ -76,12 +81,11 @@ def _sub_blocks(data: bytes, at: int) -> tuple[bytes, int, bool]:
 
     The data ends where the file does, as if at a terminator, unless that is inside a sub-block.
     """
-    start = last = at
+    start = at
     while at < len(data) and data[at]:
-        last = at
         at += data[at] + 1
     if at > len(data):
-        return data[start:last], len(data), True
+        return data[start:], len(data), True
     return data[start:at], at + 1, False
 
 
@@ -119,8 +123,6 @@ def parse(data: bytes) -> GifFile:
                 break  # Windows draws the frames before it.
             raise UnreadableImage(f"A GIF image with codes of {code_size} bits")
         blocks, at, cut = _sub_blocks(data, at + 1)
-        if code_size == 0 and blocks and not frames:
-            raise UnreadableImage("A GIF image with a code size of 0")
         disposal, transparent = control or (0, None)
         box = (left, top, left + width, top + height)
         frames.append(Frame(box, own or table, transparent, disposal, code_size, bool(descriptor & 0x40), blocks, cut))
@@ -129,47 +131,35 @@ def parse(data: bytes) -> GifFile:
 
 
 def indexes(frame: Frame) -> Image.Image:
-    """The color indexes of a frame in mode L, with 0 where its codes do not reach."""
+    """The color indexes of a frame in mode L. Raises ``UnreadableImage`` where GDI+'s decoder fails."""
     left, top, right, bottom = frame.box
     size = right - left, bottom - top
-    if frame.code_size is None or frame.code_size < 2:
+    if frame.code_size is None:
         return Image.new("L", size)
-    interlaced = frame.interlaced and not frame.cut
-    single = (
-        b"GIF89a"
-        + struct.pack("<HHBBB", *size, 0, 0, 0)
-        + b"\x2c"
-        + struct.pack("<HHHHB", 0, 0, *size, 0x40 if interlaced else 0)
-        + bytes((frame.code_size,))
-        + frame.blocks
-        + b"\0\x3b"
-    )
-    image, failed = _decoded(single)
-    if failed:
-        # A code beyond the table counts as the next one, which repeats the first index of the code before.
-        within = _within_table(frame.blocks, frame.code_size)
-        if within != frame.blocks:
-            image, failed = _decoded(single.replace(frame.blocks, within, 1))
-    if image is None or image.size != size:
-        raise UnsupportedOperation("a damaged GIF image")
-    if image.mode != "L":
-        image = Image.frombytes("L", image.size, image.tobytes())
-    if frame.cut:
-        image = _cut(image, frame.interlaced)
-    return image
-
-
-def _cut(image: Image.Image, interlaced: bool) -> Image.Image:
-    """Rows of a frame whose file ends inside its data: each one row later, in the order they are decoded."""
-    width, height = image.size
-    rows = [bytes(width), *(image.tobytes()[y * width : (y + 1) * width] for y in range(height - 1))]
-    if interlaced:
-        order = [*range(0, height, 8), *range(4, height, 8), *range(2, height, 4), *range(1, height, 2)]
-        placed = [bytes(width)] * height
+    if frame.code_size >= 2 and not frame.cut:
+        single = (
+            b"GIF89a"
+            + struct.pack("<HHBBB", *size, 0, 0, 0)
+            + b"\x2c"
+            + struct.pack("<HHHHB", 0, 0, *size, 0x40 if frame.interlaced else 0)
+            + bytes((frame.code_size,))
+            + frame.blocks
+            + b"\0\x3b"
+        )
+        image, failed = _decoded(single)
+        if not failed and image is not None and image.size == size:
+            return image if image.mode == "L" else Image.frombytes("L", size, image.tobytes())
+    rows = _lines(frame.blocks, frame.code_size, *size)
+    if frame.code_size == 1:
+        # The rows are read, but the frame is all its transparent index, or else 0.
+        return Image.new("L", size, frame.transparent or 0)
+    if frame.interlaced:
+        order = [*range(0, size[1], 8), *range(4, size[1], 8), *range(2, size[1], 4), *range(1, size[1], 2)]
+        placed = [b""] * size[1]
         for row, y in zip(rows, order, strict=True):
             placed[y] = row
         rows = placed
-    return Image.frombytes("L", image.size, b"".join(rows))
+    return Image.frombytes("L", size, b"".join(rows))
 
 
 def _decoded(data: bytes) -> tuple[Image.Image | None, bool]:
@@ -184,39 +174,126 @@ def _decoded(data: bytes) -> tuple[Image.Image | None, bool]:
     return image, False
 
 
-def _within_table(blocks: bytes, code_size: int) -> bytes:
-    """Sub-blocks of codes in which each code beyond the table is that of the next entry; else ``blocks``."""
-    codes, at = bytearray(), 0
-    while at < len(blocks):
-        codes += blocks[at + 1 : at + 1 + blocks[at]]
-        at += blocks[at] + 1
-    size = len(codes)
-    codes += bytes(2)
-    clear = 1 << code_size
-    width, following, previous, position, changed = code_size + 1, clear + 2, False, 0, False
-    while position + width <= 8 * size:
-        start, shift, mask = position // 8, position % 8, (1 << width) - 1
-        word = int.from_bytes(codes[start : start + 3], "little")
-        code = word >> shift & mask
-        if code == clear:
-            width, following, previous = code_size + 1, clear + 2, False
-        elif code == clear + 1:
-            break
-        else:
-            if previous and code > following:
-                word = word & ~(mask << shift) | following << shift
-                codes[start : start + 3] = word.to_bytes(3, "little")
-                changed = True
-            if previous and following < 1 << LONGEST_CODE:
+class _Codes:
+    """The state of GDI+'s decoder of codes, which reads on from call to call.
+
+    Each entry of ``table`` holds the last index of its string in the lowest
+    byte, the length of the string less one from bit 8, and the code of the
+    string without its last index from bit 20. The entry after the last one
+    that is complete waits for its last index, which is the first index of the
+    code that follows.
+    """
+
+    def __init__(self, code_size: int) -> None:
+        self.size = max(code_size, 2)
+        self.clear = 1 << self.size
+        self.width = self.size + 1
+        self.limit = 1 << self.width  # The entry at which codes grow by a bit.
+        self.table = [*range(self.clear), *bytes(TABLE_SIZE + 1 - self.clear)]
+        self.next = self.clear + 1
+        self.bit = 0  # The first unread bit of the first unread byte.
+        self.pending = 0  # The last indexes of a string that did not fit in the row before.
+
+    def expand(self, row: bytearray, at: int, data: bytearray, start: int) -> tuple[int, int]:
+        """Indexes from ``row[at]`` to its end, from the codes in ``data[start:]``: the bytes read and indexes written."""
+        table, room, written = self.table, len(row) - at, 0
+        if self.pending:
+            entry, left = table[self.next], self.pending
+            while left:
+                entry = table[entry >> 20]
+                if left <= room:
+                    row[at + left - 1] = entry & 0xFF
+                    written += 1
+                left -= 1
+            self.pending -= written
+            at += written
+        room -= written
+        place, end = start, len(data)
+        while room:
+            bits = self.bit + self.width
+            if end - place < 4 and end - place < (bits + 7) >> 3:
+                break
+            code = int.from_bytes(data[place : place + 4], "little") >> self.bit & (1 << self.width) - 1
+            self.bit = bits & 7
+            place += bits >> 3
+            if code & ~1 == self.clear:
+                self.next, self.width = self.clear + 1, self.size + 1
+                self.limit = 1 << self.width
+                if code != self.clear:
+                    break  # The end code. Codes after it are read on the next call.
+                continue
+            following = self.next
+            if following < code:  # A code beyond the table.
+                code = code & self.clear - 1 if following == self.clear + 1 else following
+            entry = table[code]
+            length = entry >> 8 & 0xFFF
+            first, step = entry, length
+            while step:
+                step -= 1
+                first = table[first >> 20]
+                if step < room:
+                    row[at + step] = first & 0xFF
+            table[following] = table[following] & ~0xFF | first & 0xFF
+            if length < room:
+                row[at + length] = table[code] & 0xFF
+                at, room, written = at + length + 1, room - length - 1, written + length + 1
+            else:
+                self.pending = length + 1 - room
+                at, written, room = at + room, written + room, 0
+            if following < TABLE_SIZE:
                 following += 1
-                if following == 1 << width and width < LONGEST_CODE:
-                    width += 1
-            previous = True
-        position += width
-    if not changed:
-        return blocks
-    data = bytes(codes[:size])
-    return b"".join(bytes((len(data[at : at + 255]),)) + data[at : at + 255] for at in range(0, len(data), 255))
+                self.next = following
+                if following == self.limit and self.width < LONGEST_CODE:
+                    self.limit += 1 << self.width
+                    self.width += 1
+            table[following] = (length + 1) << 8 | code << 20
+        return place - start, written
+
+
+def _lines(stream: bytes, code_size: int, width: int, height: int) -> list[bytes]:
+    """The rows of a frame in the order they are decoded, from the sub-blocks in ``stream`` and what follows them.
+
+    GDI+ reads sub-blocks into a buffer of codes whenever fewer than three bytes
+    of codes are left in it, until it holds enough or a terminator or the end
+    of the file comes. A sub-block that the file cuts short ends the row being
+    decoded with zeros, and its size is read; the next reading takes its bytes
+    as sub-blocks. Where codes run out, the rest of the row is zeros. Codes
+    are read until the row is full or an end code comes; if that end code is
+    the first code read and ends inside its first byte, with more than two
+    bytes of codes left, GDI+ fails.
+    """
+    codes, data, start, place, ended, rows = _Codes(code_size), bytearray(), 0, 0, False, []
+    enough = max(width, BUFFER_WIDTH) // 3 * 2 - 256
+    for _ in range(height):
+        row, at = bytearray(width), 0
+        while at < width:
+            if not ended and len(data) - start < 3:
+                del data[:start]
+                start = 0
+                cut = False
+                while len(data) < enough:
+                    if place >= len(stream) or not stream[place]:
+                        ended = True
+                        break
+                    size = stream[place]
+                    place += 1
+                    if len(stream) - place < size:
+                        cut = True
+                        break
+                    data += stream[place : place + size]
+                    place += size
+                if cut:
+                    break
+            if start == len(data):
+                break
+            read, written = codes.expand(row, at, data, start)
+            if not (read or written):
+                if len(data) - start > 2:
+                    raise UnreadableImage("Windows does not draw a GIF image whose codes it cannot read")
+                break
+            start, at = start + read, at + written
+        rows.append(bytes(row))
+    return rows
 
 
 def _colors(frame: Frame) -> list[Color]:
