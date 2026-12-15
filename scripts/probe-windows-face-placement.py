@@ -10,11 +10,10 @@ their own, and compares Windows' pixels with its own. It also reports what GDI
 says about each face.
 
 The faces: the system Times New Roman, unmodified; Liberation Serif, fetched
-at run time from its pinned release and loaded privately and publicly; private
-copies of Liberation Serif, renamed as its licence asks, without shaping
-tables, without hinting, or without both; and the controlled digit faces,
-loaded privately, publicly, and installed for the user, and copies of the
-unhinted one with a kern table of one pair. Only text is uploaded.
+at run time from its pinned release; a renamed copy of it without shaping
+tables or hinting ("Bare"), as its licence allows; the controlled digit face;
+and faces between the digit face and Bare that differ in one thing each, built
+on the runner. Only text is uploaded.
 """
 
 import argparse
@@ -45,6 +44,8 @@ LIBERATION_SERIF = "liberation-fonts-ttf-2.1.5/LiberationSerif-Regular.ttf"
 SIZE = (128, 128)
 X, Y, HEIGHT = 16, 352, -384  # Device reference point (4.5625, 100.5625) at 2/7.
 PRECISE, WHOLE = 59, 60
+# Left side bearings of the digit face's 8 whose device fractions at this scale are about 0, 1/4, 1/2 and 3/4.
+LSB_UNITS = (374, 378, 383, 387)
 SHAPING = ("kern", "GSUB", "GPOS", "GDEF", "JSTF", "BASE", "morx", "DSIG")
 HINTING = ("fpgm", "prep", "cvt ", "hdmx", "LTSH", "VDMX", "gasp")
 FR_PRIVATE = 0x10
@@ -95,11 +96,7 @@ def variants(source, directory):
         ("Probe Face Bare", True, True),
     ):
         with TTFont(source) as font:
-            for record in font["name"].names:
-                if record.nameID in (1, 3, 4, 16, 17, 21, 22):
-                    record.string = family
-                elif record.nameID == 6:
-                    record.string = family.replace(" ", "")
+            renamed(font, family)
             for tag in (SHAPING if drop_shaping else ()) + (HINTING if drop_hinting else ()):
                 if tag in font:
                     del font[tag]
@@ -113,6 +110,57 @@ def variants(source, directory):
             path = directory / f"{family.replace(' ', '-').lower()}.ttf"
             font.save(path)
         made.append((family, path))
+    return made
+
+
+def renamed(font, family):
+    for record in font["name"].names:
+        if record.nameID in (1, 3, 4, 16, 17, 21, 22):
+            record.string = family
+        elif record.nameID == 6:
+            record.string = family.replace(" ", "")
+
+
+def crossings(digits, bare, directory):
+    """Faces between the controlled digit face and bare Liberation Serif, each differing in one thing.
+
+    The digit face with its 8 starting at other left side bearings, or with
+    Liberation's 8; bare Liberation with the digit face's 1 and 8, with its
+    OS/2 and post tables, or with its head flags.
+    """
+    made = []
+
+    def save(font, family):
+        renamed(font, family)
+        path = directory / f"{family.replace(' ', '-').lower()}.ttf"
+        font.save(path)
+        made.append((family, path))
+
+    for bearing in LSB_UNITS:
+        with TTFont(digits) as font:
+            glyph = font["glyf"]["eight"]
+            shift = bearing - font["hmtx"]["eight"][1]
+            glyph.coordinates.translate((shift, 0))
+            glyph.recalcBounds(font["glyf"])
+            font["hmtx"]["eight"] = (font["hmtx"]["eight"][0], bearing)
+            save(font, f"Probe Digits Lsb {bearing}")
+    with TTFont(digits) as font, TTFont(bare) as liberation:
+        font["glyf"]["eight"] = liberation["glyf"]["eight"]
+        font["hmtx"]["eight"] = liberation["hmtx"]["eight"]
+        save(font, "Probe Digits Real Eight")
+    with TTFont(bare) as font, TTFont(digits) as source:
+        for name in ("one", "eight"):
+            font["glyf"][name] = source["glyf"][name]
+            font["hmtx"][name] = source["hmtx"][name]
+        save(font, "Probe Bare Digit Glyphs")
+    with TTFont(bare) as font, TTFont(digits) as source:
+        font["OS/2"] = source["OS/2"]
+        font["post"] = source["post"]
+        font["post"].formatType = 3.0  # Its fields, without glyph names for glyphs it never had.
+        save(font, "Probe Bare Digit Tables")
+    with TTFont(bare) as font, TTFont(digits) as source:
+        font["head"].flags = source["head"].flags
+        save(font, "Probe Bare Digit Head Flags")
     return made
 
 
@@ -262,25 +310,18 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         directory = Path(directory)
         serif = fetch_liberation_serif(directory)
-        hinted = ROOT / "test/fonts/digits-hinted.ttf"
+        digits = ROOT / "test/fonts/digits.ttf"
+        copies = dict(variants(serif, directory))
         # (label, family, path, how it is loaded)
         entries = [
             ("system Times New Roman", "Times New Roman", None, "system"),
             ("Liberation Serif, private", "Liberation Serif", serif, "private"),
-            ("Liberation Serif, public", "Liberation Serif", serif, "public"),
+            ("Probe Face Bare, private", "Probe Face Bare", copies["Probe Face Bare"], "private"),
+            ("Pillow WMF Digits, private", "Pillow WMF Digits", digits, "private"),
         ]
-        entries += [(f"{family}, private", family, path, "private") for family, path in variants(serif, directory)]
         entries += [
-            (f"Pillow WMF Digits Hinted, {mode}", "Pillow WMF Digits Hinted", hinted, mode)
-            for mode in ("private", "public", "user")
-        ]
-        entries.append(("Pillow WMF Digits, private", "Pillow WMF Digits", ROOT / "test/fonts/digits.ttf", "private"))
-        entries += [
-            (f"{family}, private", family, ROOT / "test/fonts" / name, "private")
-            for name, family in (
-                ("digits-kerned.ttf", "Pillow WMF Digits Kerned"),
-                ("digits-kerned-18.ttf", "Pillow WMF Digits Kerned 18"),
-            )
+            (f"{family}, private", family, path, "private")
+            for family, path in crossings(digits, copies["Probe Face Bare"], directory)
         ]
         for label, family, path, mode in entries:
             with loaded(path, mode, family, directory):
