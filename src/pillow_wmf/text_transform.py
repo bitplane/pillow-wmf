@@ -329,11 +329,11 @@ class TransformedFont:
         if scale is None or not outline.n_contours:
             return index, [], True
         raw = _raw_contours(outline, 64 if arcs else 8)
-        # Each point is scaled by itself, and moved with its component to the grid.
-        shifts = chain(self._component_shifts(index, scale) or (), repeat((0, 0)))
+        # The points of a component are scaled without its offset, which is scaled by itself and may be rounded.
+        offsets = chain(self._component_offsets(index, scale) or (), repeat((0, 0, 0, 0)))
         stage = [
-            [(scale.across(u) + dx, scale.up(v) + dy, on) for (u, v), on in contour]
-            for contour, (dx, dy) in zip(raw, shifts, strict=False)
+            [(scale.across(u - ax) + x, scale.up(v - ay) + y, on) for (u, v), on in contour]
+            for contour, (ax, ay, x, y) in zip(raw, offsets, strict=False)
         ]
         if self.embolden:
             # The points are emboldened between the two steps of their scaling.
@@ -361,15 +361,22 @@ class TransformedFont:
     def _place_components(self, index, outline) -> None:
         """Move the components of a composite glyph that FreeType put on the device, y up, to where the scaler does."""
         scale = self._scaler()
-        shifts = None if scale is None else self._component_shifts(index, scale)
-        if shifts is not None:
-            shift_outline(outline, tuple((x, -y) for x, y in (scale.place(*shift) for shift in shifts)))
+        offsets = None if scale is None else self._component_offsets(index, scale)
+        if offsets is not None:
+            shifts = (scale.place(x - scale.across(ax), y - scale.up(ay)) for ax, ay, x, y in offsets)
+            shift_outline(outline, tuple((x, -y) for x, y in shifts))
 
-    def _component_shifts(self, index, scale):
-        """How far the scaler moves each contour of a composite glyph from where FreeType put it, scaled; or None."""
-        if self.composites is None or not scale.fitted:
+    def _component_offsets(self, index, scale):
+        """For each contour of a composite glyph, its component's offset in font units and as the scaler places it;
+        None for a simple glyph."""
+        if self.composites is None:
             return None
-        return self.composites.contour_shifts(index, scaled_offsets(scale.across, scale.up))
+        # Outlines in font units have no grid, and ClearType keeps fractions across the em.
+        rounds = (scale.fitted and self._rounds_across(), scale.fitted)
+        return self.composites.contour_offsets(index, scaled_offsets(scale.scale, rounds=rounds))
+
+    def _rounds_across(self) -> bool:
+        return self.quality in (3, 4)
 
     def _cropped(self, pixels):
         """The pixels within the font-wide bitmap, which leaves no room for simulated bold.

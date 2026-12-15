@@ -9,8 +9,8 @@ ROUND_XY_TO_GRID, rounds it to whole pixels there, with or without
 instructions. A matched point moves its component as far as the point it is
 matched to moved.
 
-``Composites`` reads the components; ``contour_shifts`` says how far each
-contour of a glyph that FreeType assembled lies from where GDI puts it.
+``Composites`` reads the components and says where FreeType and GDI put each
+contour of a glyph that FreeType assembled.
 """
 
 import struct
@@ -26,6 +26,8 @@ SCALED_OFFSET = 0x800
 DEPTH = 32
 
 type Shift = tuple[int, int]
+# Where FreeType put something and where GDI puts it instead: (across, down) each.
+type Offset = tuple[int, int, int, int]
 
 
 @dataclass(frozen=True)
@@ -117,25 +119,34 @@ class Composites:
             self._sizes[index] = size
         return self._sizes[index]
 
-    def contour_shifts(self, index: int, offset: Callable[[Component], Shift]) -> tuple[Shift, ...] | None:
-        """How far to move each contour of a glyph that FreeType assembled; None for a glyph none of whose moves.
+    def contour_offsets(self, index: int, offset: Callable[[Component], Offset]) -> tuple[Offset, ...] | None:
+        """For each contour of a glyph that FreeType assembled, the offset it applied and where GDI puts the contour
+        instead; None for a simple glyph.
 
-        ``offset`` gives, for a component placed by an offset, how far GDI puts
-        it from where FreeType does, in the units of the outline.
+        ``offset`` gives both, (applied across, applied down, GDI's across,
+        GDI's down), for a component placed by an offset.
         """
         if not self.components(index):
             return None
         segments = self._segments(index, offset, 0)
-        if segments is None or not any(shift != (0, 0) for _, _, shift in segments):
+        if segments is None:
             return None
-        return tuple(shift for contours, _, shift in segments for _ in range(contours))
+        return tuple(placed for contours, _, placed in segments for _ in range(contours))
+
+    def contour_shifts(self, index: int, offset: Callable[[Component], Offset]) -> tuple[Shift, ...] | None:
+        """How far to move each contour of a glyph that FreeType assembled; None for a glyph none of whose moves."""
+        offsets = self.contour_offsets(index, offset)
+        if offsets is None:
+            return None
+        shifts = tuple((x - ax, y - ay) for ax, ay, x, y in offsets)
+        return shifts if any(shift != (0, 0) for shift in shifts) else None
 
     def _segments(self, index, offset, depth):
-        """Runs of (contours, points, shift) in the order FreeType assembles them; None where it would fail."""
+        """Runs of (contours, points, offsets) in the order FreeType assembles them; None where it would fail."""
         components = self.components(index)
         if not components:
             contours, points = self.size(index)
-            return [(contours, points, (0, 0))]
+            return [(contours, points, (0, 0, 0, 0))]
         if depth >= DEPTH:
             return None
         segments = []
@@ -144,28 +155,35 @@ class Composites:
             if child is None:
                 return None
             if component.transform is not None:
-                xx, yx, xy, yy = component.transform
-                child = [
-                    (c, p, (_fix_mul(x, xx) + _fix_mul(y, xy), _fix_mul(x, yx) + _fix_mul(y, yy)))
-                    for c, p, (x, y) in child
-                ]
+                child = [(c, p, _transformed(placed, component.transform)) for c, p, placed in child]
             if component.flags & ARGS_ARE_XY:
-                dx, dy = offset(component)
+                moved = offset(component)
             else:
                 # The component moves with the point of the glyph that its point is matched to.
                 ours, theirs = component.arguments
-                parent, own = _point_shift(segments, ours), _point_shift(child, theirs)
+                parent, own = _point_offsets(segments, ours), _point_offsets(child, theirs)
                 if parent is None or own is None:
                     return None
-                dx, dy = parent[0] - own[0], parent[1] - own[1]
-            segments += [(c, p, (x + dx, y + dy)) for c, p, (x, y) in child]
+                moved = tuple(mine - its for mine, its in zip(parent, own, strict=True))
+            segments += [(c, p, tuple(a + b for a, b in zip(placed, moved, strict=True))) for c, p, placed in child]
         return segments
 
 
-def _point_shift(segments, point) -> Shift | None:
-    for _, points, shift in segments:
+def _transformed(offsets: Offset, transform) -> Offset:
+    xx, yx, xy, yy = transform
+    ax, ay, x, y = offsets
+    return (
+        _fix_mul(ax, xx) + _fix_mul(ay, xy),
+        _fix_mul(ax, yx) + _fix_mul(ay, yy),
+        _fix_mul(x, xx) + _fix_mul(y, xy),
+        _fix_mul(x, yx) + _fix_mul(y, yy),
+    )
+
+
+def _point_offsets(segments, point) -> Offset | None:
+    for _, points, offsets in segments:
         if point < points:
-            return shift
+            return offsets
         point -= points
     return None
 
@@ -175,32 +193,35 @@ def to_grid(value: int) -> int:
     return (value + 32) & ~63
 
 
-def sized_offsets(x_scale: int, y_scale: int, *, hinted: bool) -> Callable[[Component], Shift]:
-    """GDI's place less FreeType's, in 26.6, for components that FreeType loads at a size of 16.16 scales.
+def sized_offsets(x_scale: int, y_scale: int, *, hinted: bool, across: bool = True) -> Callable[[Component], Offset]:
+    """Where FreeType and GDI put a component, in 26.6, for a glyph that FreeType loads at a size of 16.16 scales.
 
-    Hinted, FreeType rounds the offset down the em to whole pixels, not across it.
+    Hinted, FreeType rounds the offset down the em to whole pixels, not
+    across it. Without ``across`` GDI does not either: so with ClearType.
     """
 
-    def offset(component: Component) -> Shift:
-        if not component.flags & ROUND_XY:
-            return 0, 0
+    def offset(component: Component) -> Offset:
         x, y = component.offset()
         x, y = _fix_mul(x, x_scale), _fix_mul(y, y_scale)
-        return to_grid(x) - x, 0 if hinted else to_grid(y) - y
+        if not component.flags & ROUND_XY:
+            return x, y, x, y
+        return x, to_grid(y) if hinted else y, to_grid(x) if across else x, to_grid(y)
 
     return offset
 
 
-def scaled_offsets(across: Callable[[int], int], up: Callable[[int], int]) -> Callable[[Component], Shift]:
-    """GDI's place less FreeType's, in 26.6, for components that FreeType loads in font units and that are scaled
-    by ``across`` and ``up`` to the grid."""
+def scaled_offsets(
+    scale: Callable[[int, int], tuple[int, int]], *, rounds: tuple[bool, bool] = (True, True)
+) -> Callable[[Component], Offset]:
+    """Where FreeType puts a component, in font units, and GDI, in 26.6, for a glyph that FreeType loads in font units
+    and that ``scale`` scales to the grid. ``rounds`` says along which axes the grid rounds offsets."""
 
-    def offset(component: Component) -> Shift:
-        if not component.flags & ROUND_XY:
-            return 0, 0
+    def offset(component: Component) -> Offset:
         x, y = component.offset()
-        x, y = across(x), up(y)
-        return to_grid(x) - x, to_grid(y) - y
+        placed = scale(x, y)
+        if component.flags & ROUND_XY:
+            placed = tuple(to_grid(value) if grid else value for value, grid in zip(placed, rounds, strict=True))
+        return x, y, *placed
 
     return offset
 

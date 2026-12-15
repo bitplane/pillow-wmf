@@ -164,28 +164,30 @@ class StrokedPath:
 
 
 GLYPH_CACHE_BYTES = 4 << 20
-# Samples a pixel across that GDI's ClearType rasterizer takes of an outline.
+# Samples a pixel across that GDI's ClearType and grayscale rasterizers take of an outline.
 CLEARTYPE_SAMPLES = 6
+GRAY_SAMPLES = 4
 
 
-def cleartype_end(right) -> int:
+def cleartype_end(right, samples=CLEARTYPE_SAMPLES) -> int:
     """The pixel after the last that ClearType samples cover of ink ending ``right`` pixels from the origin.
 
-    GDI samples ClearType ink CLEARTYPE_SAMPLES times a pixel across, at the
-    samples' centres, so ink that passes a pixel's edge by less than half a
-    sample covers nothing there. The ink ends at its outline's control box,
-    curves' off-curve points included, however its end is shaped.
+    GDI samples ClearType ink CLEARTYPE_SAMPLES times a pixel across, and
+    grayscale ink GRAY_SAMPLES times, at the samples' centres, so ink that
+    passes a pixel's edge by less than half a sample covers nothing there. The
+    ink ends at its outline's control box, curves' off-curve points included,
+    however its end is shaped.
     """
     # The last sample whose centre lies inside the ink.
-    last = ceil(right * CLEARTYPE_SAMPLES - Fraction(1, 2)) - 1
-    return last // CLEARTYPE_SAMPLES + 1
+    last = ceil(right * samples - Fraction(1, 2)) - 1
+    return last // samples + 1
 
 
-def cleartype_start(left) -> int:
+def cleartype_start(left, samples=CLEARTYPE_SAMPLES) -> int:
     """The first pixel that ClearType samples cover of ink starting ``left`` pixels from the origin; see ``cleartype_end``."""
     # The first sample whose centre lies inside the ink.
-    first = floor(left * CLEARTYPE_SAMPLES - Fraction(1, 2)) + 1
-    return first // CLEARTYPE_SAMPLES
+    first = floor(left * samples - Fraction(1, 2)) + 1
+    return first // samples
 
 
 class GlyphCache(dict):
@@ -409,6 +411,13 @@ class RasterFont:
             elif masks is not None and self.quality == 3:
                 styled = masks.glyph(index, max_pixels)
                 size, bearing, pixels = styled.size, styled.bearing, styled.pixels
+            elif self.quality == 4 and not self.escapement:
+                # Grayscale ink covers no column that none of its samples does.
+                columns = (
+                    cleartype_start(Fraction(ink_bounds.xMin, 64), GRAY_SAMPLES),
+                    cleartype_end(Fraction(ink_bounds.xMax, 64), GRAY_SAMPLES),
+                )
+                size, bearing, pixels = _columns(size, bearing, pixels, *columns)
             glyph = Glyph(
                 size,
                 bearing,
@@ -462,7 +471,9 @@ class RasterFont:
         if self.composites is None:
             return
         size = self.font.size
-        shifts = self.composites.contour_shifts(index, sized_offsets(size.x_scale, size.y_scale, hinted=hinted))
+        # ClearType keeps the offset's fraction across the em, as it keeps the outline's there.
+        offsets = sized_offsets(size.x_scale, size.y_scale, hinted=hinted, across=self.quality in (3, 4))
+        shifts = self.composites.contour_shifts(index, offsets)
         if shifts is not None:
             shift_outline(self.font.glyph.outline, shifts)
 
@@ -511,6 +522,18 @@ class RasterFont:
             first_column=floor(start + Fraction(1, 2)),
             source=self.outlines,
         )
+
+
+def _columns(size, bearing, pixels, start, end):
+    """A one-channel mask cut to the columns from ``start`` to before ``end``, from the origin."""
+    (width, height), (left, top) = size, bearing
+    first, last = max(start, left), min(end, left + width)
+    if (first, last) == (left, left + width) or not height:
+        return size, bearing, pixels
+    if last <= first:
+        return (0, 0), (0, 0), b""
+    rows = (pixels[row * width + first - left : row * width + last - left] for row in range(height))
+    return (last - first, height), (first, top), b"".join(rows)
 
 
 def _unpack_bitmap(bitmap, *, mono):

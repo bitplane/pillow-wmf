@@ -167,6 +167,9 @@ class GlyphSource(TransformedFont):
     def _smeared(self) -> bool:
         return self.embolden and 0 < self.pixels <= 50
 
+    def _rounds_across(self) -> bool:
+        return self.smoothing is not Smoothing.CLEAR_TYPE
+
     def _strength(self) -> int:
         if self._smeared():
             return 0
@@ -260,7 +263,8 @@ class GlyphSource(TransformedFont):
             load_glyph(face, index, self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
             if self.composites is not None:
                 size = face.size
-                shifts = self.composites.contour_shifts(index, sized_offsets(size.x_scale, size.y_scale, hinted=True))
+                offsets = sized_offsets(size.x_scale, size.y_scale, hinted=True, across=self._rounds_across())
+                shifts = self.composites.contour_shifts(index, offsets)
                 if shifts is not None:
                     shift_outline(face.glyph.outline, shifts)
             xx, xy, yx, yy = scale.turn

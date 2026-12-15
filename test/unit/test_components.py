@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontFace
-from pillow_wmf.components import Component, _components, sized_offsets, to_grid
+from pillow_wmf.components import Component, _components, scaled_offsets, sized_offsets, to_grid
 
 ROOT = Path(__file__).resolve().parents[2]
 # 16.16 pixels per unit at 20 pixels to an em of 1000.
@@ -37,6 +37,9 @@ def test_offsets_round_to_whole_pixels_only_where_the_component_asks(face):
     assert shifts(face, "P") == ((32, 32),) * 3
     # Hinted, FreeType has already rounded down the em.
     assert shifts(face, "F", hinted=True) == ((32, 0),) * 3
+    # ClearType keeps the fraction across.
+    offsets = sized_offsets(SCALE, SCALE, hinted=True, across=False)
+    assert face.composites.contour_shifts(face.cmap[ord("F")], offsets) is None
 
 
 def test_each_level_of_a_composite_of_composites_rounds_its_own_offset(face):
@@ -53,7 +56,7 @@ def test_a_matched_point_moves_its_component_with_the_point(face):
     assert composites.contour_shifts(index, sized_offsets(SCALE, SCALE, hinted=False)) is None
 
     def offset(component: Component):
-        return (64, 0) if component.glyph == composites.components(index)[0].glyph else (0, 0)
+        return (0, 0, 64, 0) if component.glyph == composites.components(index)[0].glyph else (0, 0, 0, 0)
 
     # The comb moves a pixel, and the dot on its point with it.
     assert composites.contour_shifts(index, offset) == ((64, 0),) * 4
@@ -65,3 +68,22 @@ def test_glyphs_drawn_by_the_scan_rules_take_rounded_offsets(face):
     assert placed.pixels == comb.pixels
     # 10.5 pixels across and 0.5 up, as whole pixels.
     assert placed.bearing == (comb.bearing[0] + 11, comb.bearing[1] - 1)
+
+
+def test_scaled_offsets_are_scaled_by_themselves(face):
+    """Outlines in font units keep FreeType's offset there, and are placed by the offset scaled and rounded."""
+    offsets = scaled_offsets(lambda x, y: (x * 2, y * 3), rounds=(True, False))
+    assert face.composites.contour_offsets(face.cmap[ord("f")], offsets) == ((525, 25, 1050, 75),) * 3
+    assert face.composites.contour_offsets(face.cmap[ord("F")], offsets) == ((525, 25, 1024, 75),) * 3
+    assert face.composites.contour_offsets(face.cmap[ord("|")], offsets) is None
+
+
+def test_grayscale_masks_leave_out_columns_that_no_sample_covers(face):
+    """A post ends 13 pixels and a 25th past its origin: no sample of 4 a pixel reaches the 14th pixel.
+
+    At 6 25ths one does.
+    """
+    font = face.at_size(20, quality=4)
+    short, long = font.glyph("\u00c1", 10**6), font.glyph("\u00c2", 10**6)
+    assert short.bearing[0] + short.size[0] == 13
+    assert long.bearing[0] + long.size[0] == 14

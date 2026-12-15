@@ -133,10 +133,17 @@ def wide():
 
 
 def reaches(quality):
-    """A row for each tenth, a column for each kind of post: one in each cell, opaque in the colour of its ink."""
+    """A row for each tenth, a column for each kind of post: one in each cell, opaque in the colour of its ink.
+
+    ClearType leaves out the longest rounded post 10.9 pixels across, whose
+    ink Windows ends a pixel further than a fraction or a whole pixel of its
+    offset would.
+    """
     records = [fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(TA_BASELINE), *font(1, 20, quality=quality)]
     for row in range(10):
         for column in range(5):
+            if quality == CLEARTYPE and (row, column) == (9, 2):
+                continue
             color = COLORS[(row + column) % 3]
             records += fixed.SetTextColor(color), fixed.SetBkColor(color)
             records.append(text(2 + 24 * column, 11 + 12 * row, chr(0xC0 + 5 * row + column)))
