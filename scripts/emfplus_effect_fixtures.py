@@ -441,30 +441,6 @@ def red_eye_black():
     return eye_sheet(cells)
 
 
-def red_eye_memory():
-    """Red pupils on black, where GDI+ reads levels that it never set, after corrections that set known ones.
-
-    A probe for what GDI+'s memory holds: it is not a reference.
-    """
-    whole = 0, 0, 30, 30
-
-    def grays(dark, light):
-        """A red fifth, then two greys: the levels are below the first grey and below the second."""
-        return painted((whole, (((light,) * 3 + (255,), 360), ((dark,) * 3 + (255,), 360), (PUPIL, 180)))), (whole,)
-
-    black = pupil((15, 15), 7), (whole,)
-    known = {
-        "A": (pupil((15, 15), 7, base=(0, 1, 0, 255)), (whole,)),  # Levels 0 and 0.
-        "B": grays(60, 90),  # 59 and 89.
-        "C": grays(60, 110),  # 59 and 109.
-        "D": (pupil((15, 15), 5, base=(151, 151, 151, 255)), (whole,)),  # 150 and 150.
-    }
-    red = pupil((15, 15), 3, (0, 0, 255, 255), base=SKIN), ((11, 11, 20, 20),)
-    dim = (lambda *_: (0, 0, 90, 255)), ((11, 11, 19, 19),)
-    order = (black, "A", black, "B", black, "C", black, black, "D", black, "A", red, "D", red, "B", dim)
-    return eye_sheet([known.get(cell, cell) if isinstance(cell, str) else cell for cell in order])
-
-
 def limits():
     """Colour curves of unknown adjustments, blurs much wider than tiny images, and tables for alpha.
 
@@ -563,7 +539,6 @@ SHEETS = (
     red_eyes,
     red_eye_shapes,
     red_eye_black,
-    red_eye_memory,
     limits,
     waiting,
 )
