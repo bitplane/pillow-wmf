@@ -349,6 +349,9 @@ class _State:
     bounds: Rect | None = None
     path: Rect | None = None
     recording_path: bool = False
+    # Whether the DC holds a path: from BeginPath until a call consumes or
+    # discards it. Without one, WidenPath and SelectClipPath fail.
+    has_path: bool = False
     # Path figures as (28.4 device points, closed), while they can be traced;
     # None once a figure the recorder does not trace joins the path.
     figures: list | None = field(default_factory=list)
@@ -1396,7 +1399,7 @@ class Recorder(TraceContext):
         from ..raster import RasterContext
 
         records.append(fixed.BeginPath())
-        state.recording_path, state.path = True, None
+        state.recording_path, state.path, state.has_path = True, None, True
         state.figures, state.widened = [], False
         state.shadow, state.shadow_pen = RasterContext(1, 1, trace_calls=False), None
         state.shadow.begin_path()
@@ -1485,6 +1488,8 @@ class Recorder(TraceContext):
 
     def _record_widen_path(self, a, state, records):
         records.append(fixed.WidenPath())
+        if not state.has_path:
+            return
         shadow = state.shadow
         if shadow is None:
             state.widened = True
@@ -1545,12 +1550,14 @@ class Recorder(TraceContext):
 
     def _record_abort_path(self, a, state, records):
         records.append(fixed.AbortPath())
-        state.recording_path, state.path = False, None
+        state.recording_path, state.path, state.has_path = False, None, False
 
     def _consume_path(self, state, records, record_type):
         records.append(record_type(*(state.path or (0, 0, -1, -1))))
         self._draw(state, state.path)
         state.path = None
+        if not state.recording_path:
+            state.has_path = False  # Drawing a closed path discards it.
 
     def _record_fill_path(self, a, state, records):
         self._consume_path(state, records, fixed.FillPath)
@@ -1562,11 +1569,11 @@ class Recorder(TraceContext):
         self._consume_path(state, records, fixed.StrokeAndFillPath)
 
     def _record_select_clip_path(self, a, state, records):
-        box = self._clip_path_box(state)
+        box = self._clip_path_box(state) if state.has_path else None
         records.append(fixed.SelectClipPath(a["mode"]))
         if box is not None:
             self._combine_clip(state, box, a["mode"])
-        state.path, state.figures, state.shadow = None, [], None
+        state.path, state.figures, state.shadow, state.has_path = None, [], None, False
 
     # Regions and clipping
 

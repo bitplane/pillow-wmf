@@ -1379,6 +1379,46 @@ def records(data):
         position += size
 
 
+def stale_path_scenarios():
+    """WidenPath and SelectClipPath where no path is open, or after drawing consumed it.
+
+    Each draw returns the calls' results; the last rectangle's bounds show the clip.
+    """
+
+    def rectangle_path(dc):
+        begin_path(dc)
+        rectangle(dc, 10, 10, 40, 40)
+        end_path(dc)
+
+    def without_path(dc):
+        results = widen_path(dc), select_clip_path(dc, 1)
+        rectangle(dc, 0, 0, 60, 60)
+        return results
+
+    def twice(dc):
+        rectangle_path(dc)
+        results = widen_path(dc), select_clip_path(dc, 1), select_clip_path(dc, 3)
+        rectangle(dc, 0, 0, 60, 60)
+        return results
+
+    def after_select(dc):
+        rectangle_path(dc)
+        results = select_clip_path(dc, 1), widen_path(dc), select_clip_path(dc, 3)
+        rectangle(dc, 0, 0, 60, 60)
+        return results
+
+    def after_fill(dc):
+        rectangle_path(dc)
+        results = fill_path(dc), widen_path(dc), select_clip_path(dc, 1)
+        rectangle(dc, 0, 0, 60, 60)
+        return results
+
+    yield "clip-path-widen-without-path", None, without_path
+    yield "clip-path-widen-twice", None, twice
+    yield "clip-path-widen-after-select", None, after_select
+    yield "clip-path-after-fill", None, after_fill
+
+
 def main():
     print(f"Windows EMF recording probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
@@ -1388,6 +1428,7 @@ def main():
         *gap_scenarios(),
         *text_scenarios(),
         *completion_scenarios(),
+        *stale_path_scenarios(),
     ):
         with private_fonts(FONTS), reference_surface(128, 128) as (_, reference, _bits):
             rect = wintypes.RECT(*frame) if frame else None
