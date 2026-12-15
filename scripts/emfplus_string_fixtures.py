@@ -1451,7 +1451,30 @@ def gaps(sheet):
             sheet.string(text, rect, 8.0, family=GAPS, flags=flags | more, trimming=0)
 
 
+def soft_hyphens(sheet):
+    """Lines of Hebrew that end after a soft hyphen, at sizes where the letters and the hyphen round differently.
+
+    Each row has one size. Its columns: the soft hyphen fitted to the grid and not, the same letters before a line
+    feed, and those letters alone. The box ends within the gimel that follows the hyphen.
+    """
+    alef, bet, gimel = "\u05d0\u05d1\u05d2"
+    texts = (
+        f"{alef}{bet}\u00ad{gimel}{alef}",
+        f"{alef}{bet}\u00ad{gimel}{alef}",
+        f"{alef}{bet}\n{gimel}{alef}",
+        f"{alef}{bet}",
+    )
+    for row, size in enumerate((5.2, 5.7, 6.0, 6.6, 7.3, 8.1, 9.0)):
+        # The margins, the letters and the hyphen, and half of the gimel.
+        width = round(size * (1 / 3 + 1.03 * (0.6 + 0.56 + 0.36 + 0.22)), 1)
+        for column, text in enumerate(texts):
+            sheet.hint(HINTS[column == 1])
+            rect = (2 + 32 * column, 2 + 18 * row, width, 0)
+            sheet.string(text, rect, size, family=CONTROLS, flags=Flag.NO_FONT_FALLBACK)
+
+
 SHEETS = {
+    "soft-hyphens": soft_hyphens,
     "edges-2": edges_2,
     "fallback-lines": fallback_lines,
     "upright-paths": upright_paths,
