@@ -14,7 +14,9 @@ says otherwise:
 - damage in one of several strips, tiles or planes, damage with the horizontal
   predictor, and 16-bit samples of big-endian files that are damaged;
 - PNG files with damaged chunks after their pixels;
-- JPEG of the old kind with fewer tables in tags than samples.
+- headers that Windows does not open: JPEG of the old kind without the tables in
+  tags that it uses, JPEG in strips that its decoder refuses, ten samples,
+  indexes without colours and the predictor of fewer than 8 bits.
 """
 
 import struct
@@ -24,6 +26,7 @@ from emfplus_image_fixtures import HEIGHT, WIDTH, chunk, png, stored
 from emfplus_lossy_images import FILES as LOSSY_FILES
 from emfplus_refused_tiff_fixtures import (
     BITS,
+    COLORMAP,
     GREY,
     JPEG_AC_TABLES,
     JPEG_DC_TABLES,
@@ -37,6 +40,7 @@ from emfplus_refused_tiff_fixtures import (
     RGB,
     ROWS_PER_STRIP,
     SAMPLE_FORMAT,
+    SAMPLES,
     SHORT,
     STRIP_COUNTS,
     STRIP_OFFSETS,
@@ -49,7 +53,6 @@ from emfplus_refused_tiff_fixtures import (
     jpeg_page,
     jpeg_parts,
     levels,
-    marked_sheet,
     packbits,
     page,
     predicted,
@@ -355,18 +358,30 @@ def old_jpeg(counts, *, jpeg=LOSSY_FILES["jpeg-444"], size=(24, 20)):
     return tiff([page(channels, 8, kind, compression=OLD_JPEG, strips=[blob, entropy], entries=entries)])
 
 
-def old_jpeg_cells():
-    """As (file, size)."""
-    photo = (24, 20)
-    yield old_jpeg((1, 3, 3)), photo  # One quantisation table for three samples.
-    yield old_jpeg((2, 2, 2)), photo
-    yield old_jpeg((3, 1, 3)), photo
-    yield old_jpeg((3, 3, 1)), photo
-    yield old_jpeg((3, 3, 3)), photo  # A table for each sample.
-    yield old_jpeg((1, 1, 1), jpeg=LOSSY_FILES["jpeg-grey"]), photo  # Grey, of one sample.
+def header_files():
+    """Headers that Windows does not open, and samples that it reads otherwise than Pillow."""
+    yield old_jpeg((1, 3, 3))  # One quantisation table for three samples of YCbCr, which use two.
+    yield old_jpeg((3, 1, 3))
+    yield old_jpeg((3, 3, 1))
+    grey = LOSSY_FILES["jpeg-grey"]
+    yield tiff([jpeg_page(1, GREY, grey[2:], (24, 20))])  # JPEG in a strip without its start.
+    yield tiff([jpeg_page(1, GREY, grey.replace(b"\xff\xdb\x00\x43\x00", b"\xff\xdb\x00\x43\x0f", 1), (24, 20))])
+    fields, strips = page(3, 8, RGB)
+    del fields[SAMPLES]
+    yield tiff([(fields, strips)])  # RGB without samples per pixel, which are three.
+    yield tiff([page(9, 8, RGB, extra=(STRAIGHT, 0, 0, 0, 0))])
+    yield tiff([page(10, 8, RGB, extra=(STRAIGHT, 0, 0, 0, 0, 0))])  # Ten samples.
+    fields, strips = page(1, 8, PALETTE)
+    del fields[COLORMAP]
+    yield tiff([(fields, strips)])  # Indexes without colours.
+    predictor = {PREDICTOR: (SHORT, [2])}
+    for bits in (2, 1):
+        yield tiff([page(1, bits, GREY, compression=DEFLATE, strips=[stored(rows(1, bits))], entries=predictor)])
+    yield tiff([page(2, 8, PALETTE, extra=(PREMULTIPLIED,))])
+    yield tiff([page(2, 8, GREY, strips=rows(2, 8, planes=True), entries={PLANAR: (SHORT, [2])})])  # No extra.
 
 
 def cases():
     yield "emfplus-images-tiff-sample-rules", sheet_of(rules_cases())
     yield "emfplus-images-damaged-strips", sheet_of(damaged_cases())
-    yield "emfplus-images-tiff-old-jpeg-tables", marked_sheet(old_jpeg_cells(), columns=2, size=(48, 40), step=(51, 42))
+    yield "emfplus-images-tiff-header-rules", sheet_of(header_files())
