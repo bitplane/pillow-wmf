@@ -1419,8 +1419,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         layout = read_dib(a["source"], max_pixels=self.max_bitmap_pixels)
         alpha = None
         if alpha_format:
-            if layout.depth != 32 or layout.compression != 0 or not layout.complete:
-                return NATIVE_FAILURE  # Per-pixel alpha needs a 32-bit BI_RGB source.
+            # Per-pixel alpha needs a 32-bit source in BGRA order: BI_RGB, or
+            # bit fields with the same masks. A header's alpha mask is ignored.
+            bgra = layout.compression == 0 or (layout.compression == 3 and layout.masks == (0xFF0000, 0xFF00, 0xFF))
+            if layout.depth != 32 or not bgra or not layout.complete:
+                return NATIVE_FAILURE
             # The fourth byte of each BGRA sample, in top-down order.
             rows = [
                 layout.data[layout.offset + row * layout.stride : layout.offset + (row + 1) * layout.stride][3::4]
