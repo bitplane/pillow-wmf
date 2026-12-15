@@ -39,6 +39,7 @@ from .glyphs import (
     compatible_advances,
     design_advance,
     design_outline,
+    raster_em,
     realize,
     sideways,
     upright_cell,
@@ -213,7 +214,7 @@ class Text:
         return lru_cache(None)(measure)
 
     def hung(
-        self, index: int, cell: tuple[int, int, int], matrix: Matrix | None = None, *, from_ink: bool = False
+        self, index: int, cell: tuple[float, int, int], matrix: Matrix | None = None, *, from_ink: bool = False
     ) -> PointF:
         """How far the origin of an upright glyph is from its place on the baseline, through a matrix for font units.
 
@@ -237,6 +238,22 @@ class Text:
             length = 64 * sqrt(m11 * m11 + m12 * m12)
             across, down = sub(across, m11 / length), sub(down, m12 / length)
         return across, down
+
+    def alone(self, index: int, width: float, realization: Realization) -> float:
+        """The width in font units by which an upright glyph that stands alone in its cell is centred across the
+        column, for one whose cell is ``width`` wide.
+
+        In a simulated italic of TrueType outlines fitted to the grid, that is the glyph's advance at the em's whole
+        pixels before it is rounded to a pixel, with the pixel of simulated bold.
+        """
+        if not (self.italic and realization.compatible and self.face.truetype):
+            return width
+        _, pixels = raster_em(self.size, sideways(self.em_linear(self.baseline)), whole=True)
+        if not pixels:
+            return width
+        units = self.face.units_per_em
+        scaled = self.face.design_advances.get(index, 0) * pixels / units
+        return width + (scaled - floor(scaled + 0.5)) * units / pixels
 
     def slants_from_ink(self, realization: Realization) -> bool:
         """Whether upright glyphs slant about the left of their ink: in a simulated italic of PostScript outlines
@@ -311,7 +328,10 @@ class _DriverText(Text):
         if not self.upright:
             return places
         cells, from_ink = self.cells(compatible=realization.compatible), self.slants_from_ink(realization)
-        hung = {index: self.hung(index, cells(index), from_ink=from_ink) for index in set(self.glyphs) - {NO_GLYPH}}
+        hung = {}
+        for index in set(self.glyphs) - {NO_GLYPH}:
+            width, height, top = cells(index)
+            hung[index] = self.hung(index, (self.alone(index, width, realization), height, top), from_ink=from_ink)
         return [
             (add(x, across), add(y, down))
             for (x, y), (across, down) in zip(

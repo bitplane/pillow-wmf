@@ -1000,6 +1000,9 @@ def upright_mark_heights(sheet):
     cluster. In the top band the first six columns are fitted to the grid and the last six are not, and the text
     reads from left to right; the middle band reads from right to left. The bottom band has dakuten without a height
     in another font, read both ways, fitted and not.
+
+    From right to left the cells leave out the marks on ki, which have no anchor: Windows draws none of their ink
+    where it could be seen.
     """
     texts = [base + marks + "\u3042" for marks in ("\u3099", "\u309a", "\u3099\u309a") for base in ("\u30ab", "\u30ad")]
     plain = "\u30ab\u3099\u3042", "\u30ad\u3099\u3042"
@@ -1014,6 +1017,7 @@ def upright_mark_heights(sheet):
             (backward, hint, text) for backward in (False, True) for hint in HINTS for text in plain
         )
     ]
+    cells = [cell for cell in cells if not (cell[1] and cell[3].startswith("\u30ad"))]
     flags = VERTICAL | Flag.NO_FONT_FALLBACK
     for family, backward, hint, text, rect in cells:
         sheet.hint(hint)
