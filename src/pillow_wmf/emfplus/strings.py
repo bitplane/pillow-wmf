@@ -938,6 +938,12 @@ class _Block(_Layout):
                 # The glyphs of all that share the first one.
                 shown = [index for index in range(first, end) if index not in self.empty]
                 result.append(sum(width(glyphs[index], upright=index in self.uprights) for index in shown))
+            if run.script == ARABIC:
+                for found in SPECIAL.finditer(self.characters, run.start, run.end):
+                    if found.start() not in joined:
+                        for at in range(*found.span()):
+                            if result[at]:
+                                result[at] = self._nominal_width(self._block_of(run), glyphs[clusters[at]], ARABIC)
         for run in self.runs:
             if run.script == CONTROL:
                 result[run.start : run.end] = self._control_widths(
@@ -952,16 +958,20 @@ class _Block(_Layout):
         return [0 if at in self.empty else _rounded(width(self.glyphs[at])) for at in places]
 
     def _nominal_widths(self) -> list[int]:
-        """The widths of characters by themselves. GDI+ takes Arabic ones for narrower, as they join."""
+        """The widths of characters by themselves."""
         result = []
         for run in self.runs:
             block = self._block_of(run)
-            unit, glyphs = divide(block.size, float(block.units)), block.cmap(self.characters[run.start : run.end])
-            factor = f32(f32(unit * self.scale) * self.tracking)
-            if run.script == ARABIC:
-                factor *= 0.4
-            result += [_rounded(f32(block.face.design_advances.get(glyph, 0) * factor)) for glyph in glyphs]
+            glyphs = block.cmap(self.characters[run.start : run.end])
+            result += [self._nominal_width(block, glyph, run.script) for glyph in glyphs]
         return result
+
+    def _nominal_width(self, block: "_Block", glyph: int, script: int) -> int:
+        """The width of a character by itself. GDI+ takes Arabic ones for narrower, as they join."""
+        factor = f32(f32(divide(block.size, float(block.units)) * self.scale) * self.tracking)
+        if script == ARABIC:
+            factor *= 0.4
+        return _rounded(f32(block.face.design_advances.get(glyph, 0) * factor))
 
     def _pieces(self, start: int, end: int) -> Iterator[tuple[int, int]]:
         """What is shaped by itself of the characters between two places."""
@@ -973,6 +983,19 @@ class _Block(_Layout):
 
     def _ideal(self, start: int, end: int, stop: int | None = None) -> _Glyphs:
         """The glyphs of characters that are shaped together, of which those up to ``stop`` are drawn."""
+        result = self._shaped_ideal(start, end, stop)
+        run = self.runs[bisect_right(self.starts, start) - 1]
+        if run.script == ARABIC and start not in self.joined and SPECIAL.fullmatch(self.characters[start:end]):
+            # Line Services places a special character by itself, with the width that GDI+ gives it as a character.
+            block = self._block_of(run)
+            advances = [
+                0 if at in result.empty else self._nominal_width(block, glyph, run.script)
+                for at, glyph in enumerate(result.glyphs)
+            ]
+            result = replace(result, advances=advances)
+        return result
+
+    def _shaped_ideal(self, start: int, end: int, stop: int | None = None) -> _Glyphs:
         first, last = self.clusters[start], self._glyphs_before(end)
         count = last - first if stop is None else self._glyphs_before(stop) - first
         glyphs, empty, marks = self.glyphs[first:last], range(0), range(0)
@@ -987,7 +1010,7 @@ class _Block(_Layout):
             marks = {at for at in range(last - first) if first + at in self.marks}
         run = self.runs[bisect_right(self.starts, start) - 1]
         if (block := self._block_of(run)) is not self:
-            return block._ideal(start, end, stop)
+            return block._shaped_ideal(start, end, stop)
         if run.script == CONTROL:
             return _Glyphs(glyphs[:count], self._control_widths(range(first, first + count)), script=CONTROL)
         if run.start not in self.kerned:

@@ -1593,6 +1593,10 @@ the font's own glyphs for them are drawn.
 Dashes, no-break spaces and hyphens, the wider spaces and the joiners are runs of
 their own for Line Services. A combining mark on one of them would make a glyph
 belong to two runs: GDI+ then draws nothing of the text.
+Line Services places such a character by the width that GDI+ gives it as a
+character, which in Arabic text is 0.4 of its advance, as GDI+ takes Arabic
+characters for narrower because they join. Its glyph is drawn there, but what follows
+begins that much later.
 
 In a block the other control characters are glyphs like any other, which are drawn
 if the font has them. U+2029, U+2028 and form feeds end no line, as GDI+ gives Line
