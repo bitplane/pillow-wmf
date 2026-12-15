@@ -399,7 +399,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 9
+    assert len(files) == 11
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -729,3 +729,35 @@ def test_lines_are_strokes_of_the_pattern(fonts):
     assert both.crop(under).tobytes() == filled.crop(under).tobytes()
     stem = left, top, left + 9, top + 30
     assert both.crop(stem).tobytes() == glyph.crop(stem).tobytes() != filled.crop(stem).tobytes()
+
+
+def test_universal_engine():
+    """Pre-base vowel signs move before their letter and a dotted circle, split vowel signs come apart, and marks
+    without a letter stand on a circle."""
+    face = FontFace.from_path(FONTS / "universal.ttf")
+    with TTFont(FONTS / "universal.ttf") as font:
+        names = font.getGlyphOrder()
+    cmap = lambda text: [face.cmap.get(ord(character), 0) for character in text]  # noqa: E731
+    shaped = lambda text, script: Shaping().shape(face, text, script, cmap)  # noqa: E731
+    run = shaped("කොකා", 19)
+    assert [names[glyph] for glyph in run.glyphs] == ["kombuva_sika", "aela.psts", "sika", "aela.psts"]
+    assert run.clusters == [0, 0, 2, 2]
+    run = shaped("ෙA", 19)
+    assert [names[glyph] for glyph in run.glyphs][:2] == ["kombuva", "circle"]
+    run = shaped("ᠠᠡᠠ", 31)
+    assert [names[glyph] for glyph in run.glyphs] == ["mona.init", "mone.medi", "mona.fina"]
+
+
+def test_khmer_and_myanmar():
+    """Vowel signs and medials move before the letter, kinzi after it, and a second Khmer vowel sign stands on a
+    dotted circle."""
+    face = FontFace.from_path(FONTS / "khmer-myanmar.ttf")
+    with TTFont(FONTS / "khmer-myanmar.ttf") as font:
+        names = font.getGlyphOrder()
+    cmap = lambda text: [face.cmap.get(ord(character), 0) for character in text]  # noqa: E731
+    shaped = lambda text, script: [names[glyph] for glyph in Shaping().shape(face, text, script, cmap).glyphs]  # noqa: E731
+    assert shaped("ក្រា", 30) == ["kro.pre", "kka", "kaa"]
+    assert shaped("កោ", 30) == ["ke_kka", "koo"]
+    assert shaped("កិុ", 30) == ["kka", "ki", "circle", "ku"]
+    assert shaped("ကြ", 23) == ["medra_mka"]
+    assert shaped("င်္ကိ", 23) == ["mka", "kinzi", "mi"]

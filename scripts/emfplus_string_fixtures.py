@@ -28,7 +28,7 @@ from emfplus_text_fixtures import (
     turn,
 )
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
-from kerning_font import CONTROLS, FALLBACK, HEBREW, MARKS, PLAIN_MARKS, UPRIGHT
+from kerning_font import CONTROLS, FALLBACK, HEBREW, KHMER_MYANMAR, MARKS, PLAIN_MARKS, UNIVERSAL, UPRIGHT
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
 from test_font import FAMILY
@@ -686,6 +686,58 @@ def fallback(sheet):
         sheet.string("\u3042A", (x + 20, 78, 30, 16), 12.7, family=FALLBACK, style=ITALIC)
 
 
+def universal(sheet):
+    """Scripts of the universal engine: Tibetan, Sinhala and Mongolian, which GDI+ knows, and Balinese, which it
+    takes for Latin.
+
+    Tibetan has a subjoined letter and vowel signs above and below. Sinhala's pre-base vowel sign moves before its
+    letter, where a ligature with it shows the move; the vowel sign of two parts may split. Mongolian letters take
+    joining forms. Vowel signs without a letter stand on a dotted circle. A narrow box breaks Tibetan after the tsheg.
+    """
+    flags = Flag.NO_FONT_FALLBACK
+    texts = (
+        "\u0f40\u0f72\u0f0b\u0f41\u0f90\u0f74\u0f0bA",
+        "\u0d9a\u0dd9\u0d9a\u0dca \u0d9a\u0ddc\u0d9a\u0dcf",
+        "\u1820\u1821\u1820 \u1821 \u1820\u1820",
+        "\u0f72\u0f40 \u0dd9A \u0dca",
+        "\u1b13\u1b38\u1b13\u1b13 A",
+    )
+    for column, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        x = 2 + 64 * column
+        for row, text in enumerate(texts):
+            sheet.string(text, (x, 2 + 18 * row, 60, 16), 8.2, family=UNIVERSAL, flags=flags)
+        sheet.string("\u0f40\u0f72\u0f0b\u0f41\u0f74\u0f0b\u0f40", (x, 94, 20, 32), 7.6, family=UNIVERSAL, flags=flags)
+
+
+def khmer_myanmar(sheet):
+    """Khmer and Myanmar, each in an engine of its own.
+
+    Khmer's vowel sign e moves before its letter, where a ligature with it shows the move, and a letter after coeng
+    becomes subscript, or pre-base for ro. A vowel sign of two parts splits. Myanmar's vowel sign e and medial ra move
+    before the letter, a letter after virama stacks, and nga with asat and virama becomes kinzi above the next
+    letter. Vowel signs without a letter stand on a dotted circle. Narrow boxes show where lines end.
+    """
+    flags = Flag.NO_FONT_FALLBACK
+    texts = (
+        "\u1780\u17c1 \u1780\u17d2\u1780\u17b6 \u1780\u17d2\u179a\u17b6",
+        "\u1780\u17c4 \u1780\u17b7\u17bb A\u17c1",
+        "\u1000\u1031 \u1000\u103c \u1000\u1039\u1000\u102c",
+        "\u1004\u103a\u1039\u1000\u102d \u1000\u103b\u102c A\u1031",
+    )
+    for column, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        x = 2 + 64 * column
+        for row, text in enumerate(texts):
+            sheet.string(text, (x, 2 + 18 * row, 60, 16), 8.2, family=KHMER_MYANMAR, flags=flags)
+        sheet.string(
+            "\u1780\u17c1\u1780\u17b6\u1780\u17c4 \u1780", (x, 76, 22, 48), 7.6, family=KHMER_MYANMAR, flags=flags
+        )
+        sheet.string(
+            "\u1000\u1031\u1000\u102c\u1000\u103c \u1000", (x + 30, 76, 22, 48), 7.6, family=KHMER_MYANMAR, flags=flags
+        )
+
+
 def overflow(sheet):
     """Lines too long for their box, which GDI+ still aligns, and right-to-left glyphs too large for bitmaps.
 
@@ -889,6 +941,8 @@ SHEETS = {
     "east-asia": east_asia,
     "upright": upright,
     "fallback": fallback,
+    "universal": universal,
+    "khmer-myanmar": khmer_myanmar,
     "overflow": overflow,
     "embeddings": embeddings,
     "controls": controls,

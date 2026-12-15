@@ -55,6 +55,8 @@ FONTS = [
             "hangul",
             "syriac",
             "nko",
+            "universal",
+            "khmer-myanmar",
         )
     ),
     ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf",

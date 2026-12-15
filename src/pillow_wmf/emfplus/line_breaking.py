@@ -47,13 +47,21 @@ _OWN_MARKS = (
 )
 # Formatting characters with a run of their own, and those that join the one before them.
 _FORMATTING, _JOINERS = "\u200e\u200f\u202a-\u202e", "\u200b-\u200d\ufeff"
+# Sinhala, Tibetan, Mongolian, Khmer and Myanmar, whose engines shape clusters, and their marks and signs.
+_UNIVERSAL = "\u0d80-\u0dff\u0f00-\u0fff\u1000-\u109f\u1780-\u17ff\u1800-\u18af"
+_UNIVERSAL_MARKS = "\u102c-\u103f\u1056-\u1059\u17b4-\u17d3\u0dca\u0dcf-\u0ddf\u0df2\u0df3\u0f0c\u0f18\u0f19\u0f35\u0f37\u0f39\u0f3e\u0f3f\u0f71-\u0fbd\u0fc0-\u0fc3\u0fc6\u18a9"
+# Blocks that GDI+ has no classes for. It takes their characters for Latin letters, and DirectWrite shapes them so.
+_UNKNOWN = (
+    "\u07c0-\u08ff\u1380-\u139f\u1700-\u177f\u18b0-\u1dff\u2b00-\u2e7f\u31c0-\u31ef\ua500-\uabff\ufe00-\ufe1f"
+    "\uff00\uff5f\uff60\uffdd-\uffdf\uffe7\uffef"
+)
 # The same without form feeds and spaces for ideographs, but with these, and with text from right to left.
 # The Arabic letters from U+0750 on go from left to right, as GDI+ is older than they are.
 SUPPORTED = re.compile(
     "[\u0001-\u0008\u000b\u000c\u000e-\u001f\u0020-~\u007f-\u009f\u00ad\u2028\u2029\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
-    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}"
+    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}"
     f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
@@ -77,7 +85,12 @@ SCRIPTS = {
         29: "\u16a0-\u16ff",
         32: "\u2800-\u28ff",
         PRIVATE: "\ue000-\uf8ff",
-        CONTROL: "\t\u000b\r\n\u001c-\u001f\u0085\u200b-\u200f\u2029-\u202e\ufeff\uffff",
+        19: "\u0d80-\u0dff",
+        23: "\u1000-\u109f",
+        30: "\u1780-\u17da\u17dc-\u17ff",
+        22: "\u0f00-\u0f39\u0f3e-\u0fff",
+        31: "\u1810-\u18af",
+        CONTROL: "\t\u000b\r\n\u001c-\u001f\u0085\u180b-\u180f\u200b-\u200f\u2029-\u202e\ufeff\uffff",
         **east_asia.SCRIPTS,
     }.items()
 }
@@ -92,7 +105,7 @@ NEUTRAL = re.compile(
     "\u226a\u226b\u226e\u226f\u2282\u2283\u2286\u2287\u2295\u2299\u22a5\u22bf\u2312\u2500-\u254b\u2550-\u2574"
     "\u2581-\u258f\u2592-\u2595\u25a0\u25a1\u25a3-\u25a9\u25b2\u25b3\u25b6\u25b7\u25bc\u25bd\u25c0\u25c1\u25c6-\u25c8"
     "\u25cb\u25ce-\u25d1\u25e2-\u25e5\u25ef\u2605\u2606\u2609\u260e\u260f\u261c\u261e\u2640\u2642\u2660\u2661"
-    "\u2663-\u2665\u2667-\u266a\u266c\u266d\u266f\u273d\u2800-\u28ff\u060c\u060d\u066a\u06e9\u20aa\ufb29\ufd3e\ufd3f"
+    "\u2663-\u2665\u2667-\u266a\u266c\u266d\u266f\u273d\u2800-\u28ff\u0f3a-\u0f3d\u17db\u1800-\u180a\u060c\u060d\u066a\u06e9\u20aa\ufb29\ufd3e\ufd3f"
     f"{east_asia.NEUTRAL}]"
 )
 _STAYING, _OWN, _ENDING, _JOINING = (
@@ -125,16 +138,16 @@ CLASSES = {
         3: "\u2027\u203c\u2044",
         4: "!?",
         5: "\u2014\u2024-\u2026",
-        6: "$\\\\\u00a3\u00a5\u20a1\u20a2\u20a4\u20a9-\u20ab\u2116",
+        6: "$\\\\\u17db\u00a3\u00a5\u20a1\u20a2\u20a4\u20a9-\u20ab\u2116",
         7: "%\u00a2\u00b0\u2030-\u2037\u20a7\u2103\u2109\u2126",
         8: "\uff10-\uff19\ue000-\uf8ff",
-        9: "0-9\u0660-\u0669\u066b\u066c\u06f0-\u06f9",
+        9: "0-9\u0f20-\u0f33\u1040-\u1049\u17e0-\u17e9\u1810-\u1819\u0660-\u0669\u066b\u066c\u06f0-\u06f9",
         10: "\u000c\u00ad\u2028\u2029\\-\u2000-\u2006\u2008-\u200b\u2010\u2012\u2013",
         12: "\u00a0\u0360-\u0362\u2007\u202f\ufeff",
         13: "/",
         14: "\"'\u00ab\u00bb\u2018-\u201f\u2039\u203a",
         15: ",.:;\u0589\u2022",
-        20: "\u0300-\u035f\u0363-\u036f\u20d0-\u20ff\ufe20-\ufe2f" + _OWN_MARKS,
+        20: "\u0300-\u035f\u0363-\u036f\u20d0-\u20ff\ufe20-\ufe2f" + _OWN_MARKS + _UNIVERSAL_MARKS,
         11: "",
         16: "",
         BLANK: " ",
