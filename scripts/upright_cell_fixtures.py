@@ -13,6 +13,11 @@ as the column over the cell's top; SmallTextOut with such a rectangle;
 SmallTextOut without one; and ExtTextOutW of a run whose advance lands short
 of a half, where a cell rounded up differs from one rounded to nearest.
 Each is drawn by PlayEnhMetaFile and by GDI+ after GetDC.
+
+The ``chars`` sheet draws runs of the same two glyphs in the frame and
+scale of emf-text-records-up-2-5, in its face and characters and in
+others: a run with a character outside the ANSI code page floors its
+logical extent where one of ANSI characters rounds it.
 """
 
 import struct
