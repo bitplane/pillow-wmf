@@ -11,7 +11,8 @@ which has no device metrics, on a page that reflects y.
 ``ink`` sheets draw the glyphs over nothing from their cells' tops; ``cells``
 sheets draw opaque text in the colour of its background on the baseline,
 which shows the cell's ascent and descent without any glyph, and
-``cleartype-cells`` do so in ClearType quality. Each is drawn by
+``cleartype-cells`` do so in ClearType quality. Cells leave out the upright
+page, whose length without advances is still open. Each is drawn by
 PlayEnhMetaFile and by GDI+ after GetDC.
 """
 
@@ -59,6 +60,8 @@ def sheet(kind):
     else:
         records += [fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(TA_BASELINE)]
     for column, (face, reflected, advances) in enumerate(COLUMNS):
+        if kind != "ink" and not reflected:
+            continue
         records += font(column + 1, face, quality)
         for row, viewport in enumerate(VIEWPORTS):
             page = viewport / WINDOW
