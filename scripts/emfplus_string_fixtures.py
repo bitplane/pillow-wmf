@@ -686,6 +686,34 @@ def overflow(sheet):
         sheet.add(Restore(0))
 
 
+def embeddings(sheet):
+    """Embeddings and overrides, nested, unclosed and closed too often, and numbers between strong letters.
+
+    The face has no terminators: a percent or dollar sign is its missing glyph.
+    """
+    lre, rle, pdf, lro, rlo = "\u202a\u202b\u202c\u202d\u202e"
+    texts = (
+        f"A {rle}ab 12{pdf} B",
+        f"a {lre}AB 12{pdf} b",
+        f"A {rlo}AB 12{pdf} B",
+        f"a {lro}ab 12{pdf} b",
+        f"A {rle}b {lre}AB{pdf} a{pdf} B",
+        f"a {rlo}A {lre}B1{pdf} 2{pdf} b",
+        f"A {rle}ab 12 B",
+        f"a {rlo}AB, 12",
+        f"A {pdf}ab{pdf} B",
+        "a 1,2.3 b  A 1.2, a",
+        "b 1+2+ A  a +12 B",
+        "a 12% b  A $1,2 a",
+    )
+    for row, text in enumerate(texts):
+        for column, flags in enumerate((0, LEFTWARD)):
+            sheet.hint(HINTS[(row + column) % 2])
+            rect = (2 + 64 * column, 2 + 10.5 * row, 59, 8)
+            options = {"flags": flags | Flag.NO_WRAP | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK, "trimming": 0}
+            sheet.string(text.translate(READ), rect, 6.6, family=BIDI, **options)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -720,6 +748,7 @@ SHEETS = {
     "upright": upright,
     "fallback": fallback,
     "overflow": overflow,
+    "embeddings": embeddings,
 }
 
 
