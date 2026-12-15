@@ -177,6 +177,8 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "plain-scripts.ttf",
             "plain-thaana.ttf",
             "plain-thai.ttf",
+            "reach-near.ttf",
+            "reach-shapes.ttf",
             "reach.ttf",
             "reading.ttf",
             "returns.ttf",

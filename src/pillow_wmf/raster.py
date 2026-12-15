@@ -3580,7 +3580,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             logical, previous, bold, device = [], 0, 0, 0
             for index in indices:
                 bold += 1 if font.embolden and face.design_advances.get(index, 0) else 0
-                device += font.glyph_advance(index)[0]
+                device += font.glyph_advance(index, bold=False)[0]
                 position = _round_half_away(Fraction(device + 16 * bold) / Fraction(scale))
                 logical.append(position - previous)
                 previous = position
@@ -3662,7 +3662,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         for place, index in enumerate(indices):
             units = face.design_advances.get(index, 0)
             total += units
-            device += font.glyph_advance(index)[0]
+            # A rotating run adds simulated bold's pixel itself.
+            device += font.glyph_advance(index, bold=not rotating)[0]
             if font.embolden and units and (rotating or not compatible):
                 # Simulated bold widens each glyph by a device pixel, which a whole-pixel advance holds already.
                 bold += 16 / Fraction(scale)
@@ -3681,7 +3682,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             # Widths follow the glyphs' own baseline, not the escapement.
             glyph_scale = math.hypot(float(matrix[0]), float(matrix[2])) * 16 * upem / float(em_width)
         widths = tuple(
-            Fraction(font.glyph_advance(index)[0] + (16 if rotating and font.embolden else 0)) / Fraction(glyph_scale)
+            Fraction(font.glyph_advance(index, bold=not rotating)[0] + (16 if rotating and font.embolden else 0))
+            / Fraction(glyph_scale)
             for index in indices
         )
         # GM_COMPATIBLE converts the cell by the page's y scale, however the font turns.

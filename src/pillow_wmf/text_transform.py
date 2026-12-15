@@ -27,7 +27,7 @@ import freetype as ft
 
 from .binary import ResourceLimitError
 from .embolden import embolden
-from .font import _FREETYPE, Glyph, _Face, _unpack_bitmap, whole_em
+from .font import _FREETYPE, Glyph, _Face, _unpack_bitmap, cleartype_end, cleartype_start, whole_em
 from .font_scaler import OBLIQUE as SHEAR
 from .font_scaler import scaler
 from .gdi import UnsupportedOperation
@@ -213,14 +213,18 @@ class TransformedFont:
         bitmap = slot.bitmap
         channels = 1 if self.quality in (3, 4) else 3
         pixels = _unpack_bitmap(bitmap, mono=self.quality == 3)
-        return Glyph(
-            (bitmap.width // channels, bitmap.rows),
-            (slot.bitmap_left, -slot.bitmap_top),
-            pixels,
-            0,
-            index,
-            channels,
-        )
+        (width, height), (left, top) = (bitmap.width // channels, bitmap.rows), (slot.bitmap_left, -slot.bitmap_top)
+        if self.turned_samples() and not self.matrix[0] and height:
+            # No sample covers ink along the run before the glyph's sampled start or past its end.
+            pitch = len(pixels) // height
+            start, end = cleartype_start(self._span(index)[0]), self._sampled_end(index)
+            if self.matrix[2] < 0:
+                start, end = -end, -start
+            first = max(top, start)
+            last = max(first, min(top + height, end))
+            pixels = pixels[(first - top) * pitch : (last - top) * pitch]
+            top, height = first, last - first
+        return Glyph((width, height), (left, top), pixels, 0, index, channels)
 
     def _scan(self, index, max_pixels):
         """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""
@@ -366,16 +370,18 @@ class TransformedFont:
         """
         return self._advance(index, self._device_matrix() if self.advance_matrix is None else self.advance_matrix)
 
-    def glyph_advance(self, index: int) -> tuple[int, tuple[int, int]]:
+    def glyph_advance(self, index: int, *, bold=True) -> tuple[int, tuple[int, int]]:
         """The driver's 28.4 advance length (fxD) and vector (ptqD) along the glyph's own baseline.
 
-        A scale-only realization rounds the advance to whole pixels; others
-        scale the notional width without rounding.
+        A scale-only realization rounds the advance to whole pixels, and
+        holds simulated bold's pixel unless ``bold`` is false; others scale
+        the notional width without rounding, and never hold it.
         """
         matrix = self._device_matrix()
         a, b, c, _ = matrix
         if not b and not c:
-            return 16 * self._advance_pixels(index, matrix), tuple(v >> 32 for v in self._advance(index, matrix))
+            vector = tuple(v >> 32 for v in self._advance(index, matrix, bold))
+            return 16 * self._advance_pixels(index, matrix, bold), vector
         units = self.design_advances.get(index, 0)
         length = float32(sqrt(float(a) ** 2 + float(c) ** 2) * 16)
         width = _round_half_away(float32(units * length))
@@ -384,23 +390,24 @@ class TransformedFont:
             return width, tuple(width if value > 0 else -width if value else 0 for value in (a, c))
         return width, tuple(floor(float32(units * float32(16 * value))) for value in (a, c))
 
-    def _advance(self, index, matrix):
+    def _advance(self, index, matrix, bold=True):
         a, b, c, _ = matrix
-        pixels = self._advance_pixels(index, matrix)
+        pixels = self._advance_pixels(index, matrix, bold)
         if not b and not c:
             return ((pixels if a >= 0 else -pixels) * 16 << 32, 0)
         # Whole pixels laid along the transformed x axis.
         length = sqrt(float(a) ** 2 + float(c) ** 2)
         return tuple(_round_half_away(Fraction(pixels * float(value) / length) * 16 * (1 << 32)) for value in (a, c))
 
-    def _advance_pixels(self, index, matrix):
+    def _advance_pixels(self, index, matrix, bold=True):
+        """The whole pixels a glyph advances, with simulated bold's unless ``bold`` is false."""
         a, b, c, _ = matrix
         units = self.design_advances.get(index, 0)
         if not b and not c:
             scale = Fraction(_round_half_away(abs(Fraction(a)) * 65536), 65536)
             pixels = _round_half_away(units * scale)
-            return pixels + (1 if self.embolden and pixels else 0)
-        bold = 1 if self.embolden and units else 0
+            return pixels + (1 if bold and self.embolden and pixels else 0)
+        bold = 1 if bold and self.embolden and units else 0
         # Rounded half up at the transformed x axis's whole pixels per em.
         em = int(sqrt(float(a) ** 2 + float(c) ** 2) * self.units_per_em + 0.5)
         return int(Fraction(units * em, self.units_per_em) + Fraction(1, 2)) + bold
@@ -500,6 +507,52 @@ class TransformedFont:
         if not a and not d:
             return (self.offset(-units)[0] or (1 if b < 0 else -1), 0)
         return self.offset(-units)
+
+    def turned_samples(self) -> bool:
+        """Whether ClearType samples the glyphs along the run as it would upright.
+
+        So it does turned by a quarter or a half. GDI samples each glyph
+        CLEARTYPE_SAMPLES times a pixel along the run: see ``cleartype_end``.
+        """
+        a, b, c, d = self.matrix
+        return self.quality not in (3, 4) and (not a and not d or not b and not c and a < 0 < d)
+
+    def _span(self, index: int) -> tuple[Fraction, Fraction]:
+        """Where the glyph's ink starts and ends along the run, in pixels from its origin.
+
+        The ink is the outline's control box, sheared for italic. Turned by
+        a quarter, its ends are in 28.4, the driver's units; turned by a half,
+        they are exact. The caller holds the font's lock.
+        """
+        face = self._ft_face()
+        face.load_glyph(index if 0 <= index < face.num_glyphs else 0, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+        shear = OBLIQUE if self.oblique else 0
+        xs = [x + shear * y for x, y in face.glyph.outline.points] or [0]
+        length = self.frame().base_length
+        if self.matrix[0]:
+            return min(xs) * Fraction(length) / 16, max(xs) * Fraction(length) / 16
+        return tuple(Fraction(_round_half_away(float32(float(x) * length)), 16) for x in (min(xs), max(xs)))
+
+    def _sampled_end(self, index: int) -> int:
+        end = self._span(index)[1] + self.embolden
+        if self.bounds is not None and not self.matrix[0]:
+            # The font-wide bitmap leaves no room for simulated bold.
+            right = self.bounds[2] + (_round_half_away(OBLIQUE * self.bounds[3]) if self.oblique else 0)
+            end = min(end, Fraction(_round_half_away(abs(Fraction(self.matrix[2])) * right * 16), 16))
+        return cleartype_end(end)
+
+    def sampled_end(self, index: int) -> int:
+        """The whole pixels along the run from the origin that ClearType's samples of the glyph's ink cover.
+
+        Simulated bold adds a pixel, within the font-wide bitmap.
+        """
+        with self._lock:
+            return self._sampled_end(index)
+
+    def sampled_start(self, index: int) -> int:
+        """The first whole pixel along the run from the origin that ClearType's samples of the glyph's ink cover."""
+        with self._lock:
+            return cleartype_start(self._span(index)[0])
 
     def ink(self, index: int) -> tuple[int, int]:
         """The glyph's black-box start and end along the baseline, 28.4."""
@@ -852,6 +905,7 @@ def opaque_area(
         vector = tuple(_round_half_away(Fraction(units) * Fraction(float32(16 * value))) for value in (a, c))
         logical = _round_half_away(Fraction(along(vector)) / Fraction(recorded_scale)) + spacing
         length = _round_half_away(float32(logical * recorded_scale))
+    sampled = drawn and bool(run.offsets) and font.turned_samples()
     if drawn and run.offsets:
         offsets = run.offsets
         bx, by = frame.base
@@ -862,8 +916,18 @@ def opaque_area(
             offsets = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets]
             if bx < 0:
                 offsets = [(-x, y) for x, y in offsets]
-        length = max(length, *(along(o) + ((font.ink(i)[1] + 15) & ~15) for o, i in zip(offsets, indices, strict=True)))
-    left, right = min(left, position) if explicit else 0, length + max(0, right - position)
+        if sampled:
+            ends = [16 * font.sampled_end(i) for i in indices]
+            left = min(0, *(along(o) + 16 * font.sampled_start(i) for o, i in zip(offsets, indices, strict=True)))
+        else:
+            ends = [(font.ink(i)[1] + 15) & ~15 for i in indices]
+        length = max(length, *(along(o) + end for o, end in zip(offsets, ends, strict=True)))
+    if sampled:
+        # The cell covers the pixels of the glyphs' ClearType samples, which hold all their ink.
+        right = length
+    else:
+        # The cell also reaches as far past the run's end as the ink does past its advances.
+        left, right = min(left, position) if explicit else 0, length + max(0, right - position)
     top, bottom = frame.ascent, -frame.descent
     bx, by = frame.base
     sx, sy = frame.side
