@@ -2,7 +2,7 @@ from struct import pack
 
 import pytest
 
-from pillow_wmf import FormatError, RasterContext, Recorder, UnsupportedOperation
+from pillow_wmf import FormatError, RasterContext, Recorder
 from pillow_wmf.bitmap import decode_dib, encode_dib, read_dib
 from pillow_wmf.palette import LogicalPalette, PaletteIndex
 from pillow_wmf.wmf.objects import BitmapData, Palette
@@ -25,8 +25,44 @@ def test_palette_writer_matches_independent_word_table_bytes(depth, pixels):
     layout = read_dib(source, color_usage=1)
     assert layout.colors == (2, 1)
     assert layout.decode(palette=COLORS).pixels == bytes(COLORS[2] + COLORS[1] + COLORS[2])
-    with pytest.raises(UnsupportedOperation, match="requires"):
+    with pytest.raises(ValueError, match="requires a logical palette"):
         layout.decode()
+    with pytest.raises(ValueError, match="requires a logical palette"):
+        layout.decode(palette=())
+
+
+@pytest.mark.parametrize("transform", (None, (0.8, 0.6, -0.6, 0.8, 4, 0)))
+@pytest.mark.parametrize("usage", (1, 2))
+def test_palette_dibs_always_resolve_through_a_logical_palette_with_entries(usage, transform):
+    """A DC holds the default palette until another is selected, and no file empties it.
+
+    Creating a palette of no entries creates none, and resizing one to none
+    fails, so the guard of ``DIBLayout.decode`` is no refusal: no transfer,
+    stretch, rotated copy or pattern brush reaches it, whatever the depth.
+    """
+    from pillow_wmf.palette import DEFAULT_COLORS
+
+    dc = RasterContext(8, 8)
+    dc.select_palette(dc.create_palette(None))
+    dc.select_palette(dc.create_palette(Palette(entries=())))
+    dc.resize_palette(0)
+    if transform:
+        dc.set_graphics_mode(2)
+        dc.set_world_transform(*transform)
+    for depth, rle in ((1, False), (4, False), (4, True), (8, False), (8, True)):
+        source = encode_dib(1, 1, (0,), depth=depth, color_usage=usage, colors=(2,) * (usage == 1), rle=rle)
+        for mode in (3, 4):
+            dc.set_stretch_mode(mode)
+            dc.set_dib_to_device(0, 0, 1, 1, 0, 0, 0, 1, usage, source)
+            dc.stretch_dib(0, 0, 3, 3, 0, 0, 1, 1, 0xCC0020, usage, source)
+            dc.stretch_dib(0, 0, 3, 3, 0, 0, 1, 1, 0x660046, usage, source)
+        dc.select_object(dc.create_dib_pattern_brush(5, usage, source))
+        dc.pat_blt(0, 0, 3, 3, 0xF00021)
+    dc.set_graphics_mode(2)
+    dc.modify_world_transform(1, 0, 0, 1, 0, 0, 1)
+    indexed = encode_dib(1, 1, (0,), depth=4, colors=(2,), color_usage=1)
+    dc.stretch_dib(5, 5, 1, 1, 0, 0, 1, 1, 0xCC0020, 1, indexed)
+    assert dc.image.getpixel((5, 5)) == DEFAULT_COLORS[2]
 
 
 @pytest.mark.parametrize("header", (12, 40, 108, 124))

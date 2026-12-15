@@ -7,7 +7,6 @@ from struct import pack, pack_into, unpack_from
 from PIL import Image
 
 from .binary import FormatError, ResourceLimitError
-from .gdi import UnsupportedOperation
 from .geometry import charge_bitmap_work
 from .limits import DEFAULT_MAX_BITMAP_PIXELS as DEFAULT_MAX_BITMAP_PIXELS
 from .objects import BitmapData
@@ -233,10 +232,9 @@ class DIBLayout:
         if self.compression not in (0, 1, 2, 3):
             raise RejectedBitmap(f"DIB compression {self.compression} has no RGB decoder")
         if self.color_usage and self.depth <= 8:
-            if palette is None:
-                raise UnsupportedOperation("DIB palette resolution requires a logical palette")
             if not palette:
-                raise FormatError("Empty DIB logical palette")
+                # Every DC holds a logical palette with entries, so this is a caller's error.
+                raise ValueError("DIB palette resolution requires a logical palette with entries")
             indexes = self.colors if self.color_usage == 1 else range(1 << self.depth)
             colors = tuple(palette[i % len(palette)] for i in indexes)
             return replace(self, colors=colors, color_usage=0).decode(
