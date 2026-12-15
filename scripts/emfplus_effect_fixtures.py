@@ -331,11 +331,10 @@ def pale_eye(center, radius, *, glint=None, hole=0, ring=4):
 def red_eye_shapes():
     """Overexposed pupils of several sizes, with and without a reflection, and areas that GDI+ passes over.
 
-    The last two cells are the same: a red pupil in an area that is mostly
-    black, where GDI+ leaves some of its measurements unset.
+    A red pupil in an area that is mostly black is left out: GDI+ leaves some of
+    its measurements unset there, and draws what follows from memory.
     """
     size = 40, 40
-    black = argb(*size, lambda x, y, *_: (0, 0, 0, 255) if hypot(x - 20, y - 20) > 8 else (30, 20, 200, 255))
     white = argb(*size, lambda x, y, *_: (255, 255, 255, 255) if x < 26 else (40, 30, 200, 255))
     images = (
         argb(*size, pale_eye((20, 20), 12)),
@@ -344,7 +343,6 @@ def red_eye_shapes():
         argb(*size, pale_eye((20, 20), 5, ring=3)),
         argb(*size, pale_eye((20, 20), 12, hole=12)),
         white,
-        black,
     )
     sheet = Sheet(*images)
     whole = (0, 0, *size)
@@ -356,8 +354,6 @@ def red_eye_shapes():
         (3, ((8, 8, 32, 32),)),
         (4, (whole,)),
         (5, ((0, 0, 24, 40), (20, 0, 40, 40))),
-        (6, (whole,)),
-        (6, (whole,)),
     )
     for index, (image, boxes) in enumerate(areas):
         sheet.effect(effects.RedEyeCorrection(boxes))
