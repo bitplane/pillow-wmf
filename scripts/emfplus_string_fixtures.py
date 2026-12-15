@@ -964,6 +964,48 @@ def hangul(sheet):
             sheet.string("\uac00\u1100\u1176\u11a8\u1161", (x, 94, 14, 32), 7.9, family=HANGUL_FAMILY, flags=VERTICAL)
 
 
+HANGUL_CLUSTERS = (
+    ("\u1113\u1176", 10.2),
+    ("\u1113\u1161\u11a8", 11.1),
+    ("\u1113\u1161\u11c3", 10.6),
+    ("\u1100\u1176\u11a8", 7.0),
+    ("\u1113\u1176\u11a8", 9.7),
+    ("\u1113\u1161", 9.3),
+    ("\u1100\u1176\u11c3", 7.9),
+    ("\u1113\u1176", 12.0),
+    ("\u1100\u1176", 8.4),
+    ("\u1113\u1176\u11c3", 10.6),
+    ("\u1113\u1161\u11c3", 10.2),
+    ("\u1100\u1176\u11a8", 7.5),
+    ("\u1113\u1161\u11a8", 11.5),
+    ("\u1100\u1176\u11c3", 8.8),
+    ("\u1113\u1176\u11a8", 8.4),
+    ("\u1113\u1161", 9.7),
+    ("\u1113\u1176\u11c3", 11.1),
+    ("\u1113\u1176", 7.9),
+    ("\u1100\u1176", 11.5),
+    ("\u1113\u1161\u11a8", 7.0),
+    ("\u1113\u1176\u11a8", 10.6),
+    ("\u1100\u1176\u11c3", 7.5),
+    ("\u1113\u1161\u11c3", 9.3),
+    ("\u1113\u1176\u11c3", 12.0),
+)
+
+
+def hangul_clusters(sheet):
+    """Upright clusters of two and three old jamo in vertical text, one in each column, whose glyphs stand side by
+    side across it. Their widths and sizes vary, so that where grid fitting puts each glyph shows how it divides
+    the cluster. The first three rows are fitted to the grid, the last one is not.
+    """
+    flags = VERTICAL | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK
+    cells = [(text, size, FITTED) for text, size in HANGUL_CLUSTERS]
+    cells += [(text, size, UNFITTED) for text, size in HANGUL_CLUSTERS[::3]]
+    for at, (text, size, hint) in enumerate(cells):
+        sheet.hint(hint)
+        rect = (2 + 15 * (at % 8), 2 + 31 * (at // 8), 15, 28)
+        sheet.string(text, rect, size, family=HANGUL_FAMILY, corners=False, flags=flags)
+
+
 def syriac_nko(sheet):
     """Syriac and N'Ko, which join as Arabic does: every form of the faces' letters, Alaph after each kind of
     letter, a ligature, marks, digits and Latin, each read from the left and from the right.
@@ -1502,6 +1544,7 @@ SHEETS = {
     "turned-arabic": turned_arabic,
     "backward-paths": backward_paths,
     "hangul": hangul,
+    "hangul-clusters": hangul_clusters,
     "syriac-nko": syriac_nko,
     "arabic-numbers": arabic_numbers,
     "thai": thai,
