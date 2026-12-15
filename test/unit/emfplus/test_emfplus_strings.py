@@ -277,7 +277,11 @@ def test_fonts_without_opentype_layout_draw_letters_as_they_are():
 @pytest.mark.parametrize(
     ("text", "format", "reason"),
     [
-        ("\u07b2", {}, "these characters are not yet supported in several lines of text"),
+        (
+            "A",
+            {"family": "Pillow WMF Missing"},
+            "Font face unavailable: 'pillow wmf missing', weight=400, italic=False",
+        ),
         (
             "\u4e00",
             {
