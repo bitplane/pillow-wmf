@@ -118,7 +118,7 @@ from pathlib import Path
 
 from .binary import ResourceLimitError
 from .dbcs import LEAD_RANGES
-from .font import Glyph, GlyphCache, simulates_bold, weight_cost
+from .font import Glyph, GlyphCache, mapper_weight_cost, simulates_bold
 from .gdi import UnsupportedOperation
 from .mapping import rounded
 from .numeric import float32
@@ -392,7 +392,7 @@ class BitmapFontFace:
         slant = 0 if bool(request.italic) == self.italic else 1 if request.italic else 4
         if not request.weight:
             return best[0] + slant + (abs(self.weight - 400) * 19 >> 7)
-        return best[0] + slant + (weight_cost(self.weight, request.weight, outline=False) * 73 >> 8)
+        return best[0] + slant + mapper_weight_cost(self.weight, request.weight, outline=False)
 
     def choose(self, request, scale):
         """The strike and factors for a request at a device scale, as ``select`` gives them."""

@@ -19,6 +19,7 @@ from .font_tables import FONT_ERRORS, NumberedFont, character_ranges, has_symbol
 from .gdi import UnsupportedOperation
 from .objects import FontRequest
 from .text import (
+    BUNDLED_SYMBOLS,
     DEFAULT_FONT,
     OUTLINE_PRECISIONS,
     FontCollection,
@@ -368,10 +369,16 @@ class SystemFontCollection(FontCollection):
         """The face ``resolve`` gives: the host's faces and the bundled ones are all supplied."""
         return self.resolve(request, outline=outline)
 
-    def resolve(self, request, *, outline=False):
+    def resolve(self, request, *, outline=False, scale=None):
         request = request or self.default_font
         effective = self._selection_request(request)
-        face = self._resolve(effective)
+        raster = self._installed_raster_default(effective, scale) if scale is not None and not outline else None
+        if raster is not None:
+            face = self._resolve(replace(effective, face_name=raster.encode("latin-1").ljust(32, b"\0")))
+            self._report(request, face, "family")
+        else:
+            # Where Windows draws a raster default the host lacks, the family's substitution is reported anyway.
+            face = self._resolve(effective)
         if effective != request:
             self._report_charset(request, effective, face)
         if isinstance(face, BitmapFontFace) and (outline or request.out_precision in OUTLINE_PRECISIONS):
@@ -383,6 +390,22 @@ class SystemFontCollection(FontCollection):
             face = self._resolve(replacement, raster=substitute == "System")
             self._report(request, face, f"{kind} face; Windows substitutes {substitute!r}")
         return face
+
+    def has_family(self, request):
+        name = self._name(request).casefold()
+        if name in BUNDLED_SYMBOLS:
+            return True
+        return any(entry.usable and entry.family.casefold() == name for entry in self.inventory)
+
+    def _installed_raster_default(self, request, scale):
+        """The raster face Windows draws a missing family in, where the host has it; see ``raster_default``."""
+        name = self._name(request).casefold()
+        families = {entry.family.casefold() for entry in self.inventory if entry.usable}
+        if not name or name in families:
+            return None
+        found = self.raster_default(request, scale)
+        rasters = {entry.family.casefold() for entry in self.inventory if entry.usable and entry.raster}
+        return found[0] if found is not None and found[0].casefold() in rasters else None
 
     def _report_charset(self, request, effective, face):
         encoding = {0: "ANSI", 1: "ANSI", 2: "Symbol", 255: "OEM"}.get(effective.charset)

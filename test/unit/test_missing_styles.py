@@ -10,7 +10,8 @@ GDI+ play it, and ``emfplus`` the styles of GDI+'s generic family that
 draw the same as each missing family and style. No pixels are kept.
 
 Faces of boxes stand in here for the system faces Windows realized, under
-their names.
+their names, and raster faces with the strikes of Windows' for its raster
+ones.
 """
 
 import json
@@ -20,7 +21,7 @@ from pathlib import Path
 import pytest
 from PIL import ImageChops
 
-from pillow_wmf import FontCollection, render
+from pillow_wmf import BitmapFontFace, FontCollection, render
 from pillow_wmf.emfplus.driver_strings import resolve
 from pillow_wmf.emfplus.objects import Font as PlusFont
 from pillow_wmf.font import FontFace, simulates_bold
@@ -28,13 +29,8 @@ from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = json.loads(Path(__file__).with_name("missing_styles.json").read_text())
+MAPPER = json.loads(Path(__file__).with_name("missing_face_mapper.json").read_text())
 FAMILIES = ("Arial", "Times New Roman", "Courier New", "Microsoft Sans Serif")
-# Windows draws these in a raster face, MS Sans Serif or MS Serif, which
-# the mapper preferred to the default face at weights other than 400 and 700.
-RASTER = {name for name, (_, style, *_) in NATIVE["requests"].items() if style is None}
-# Courier New Italic and Bold Italic cost the mapper the same at 550, and
-# Windows takes the first face of its list.
-TIED = {name for name in NATIVE["requests"] if name.split("|")[1:3] == ["550", "1"]}
 
 
 @pytest.fixture(scope="module")
@@ -59,6 +55,8 @@ def fonts(cases):
             else ((400, False), (700, False), (400, True), (700, True))
         )
         faces += [FontFace(cases.face_bytes(family, weight, italic)) for weight, italic in styles]
+    for family, strikes in MAPPER["strikes"].items():
+        faces += BitmapFontFace.from_bytes(cases.raster_bytes(family, strikes))
     return lambda: FontCollection(faces)
 
 
@@ -67,21 +65,21 @@ def gdi_font(fields):
     return Font(face_name=fields.pop("face").encode(), **fields)
 
 
-def case_marks(name):
-    if name in RASTER:
-        return [pytest.mark.xfail(strict=True, reason="Windows draws a raster face")]
-    if name in TIED:
-        return [pytest.mark.xfail(strict=True, reason="Windows breaks the tie by the order of its faces")]
-    return []
-
-
-@pytest.mark.parametrize("name", [pytest.param(name, marks=case_marks(name)) for name in NATIVE["requests"]])
+@pytest.mark.parametrize("name", list(NATIVE["requests"]))
 def test_gdi_draws_a_missing_family_in_the_style_windows_does(cases, fonts, name):
-    face_name, style, weight, _, drawn = NATIVE["requests"][name]
+    face_name, style, weight, italic, drawn = NATIVE["requests"][name]
     request = gdi_font(cases.requests()[name])
-    face = fonts().resolve(request)
+    face = fonts().resolve(request, scale=(1, 1))
     assert face.family == face_name
-    bold = simulates_bold(face.weight, request.weight)
+    raster = style is None
+    assert isinstance(face, BitmapFontFace) == raster
+    bold = simulates_bold(face.weight, request.weight, outline=not raster)
+    if raster:
+        # A raster face has no other style: Windows simulates bold and italic,
+        # and the request draws as an explicit one at 400 or 700.
+        assert bold == (weight >= 700)
+        assert drawn == [f"{weight}/{int(bool(italic))}"]
+        return
     # Windows' style, and whether it emboldens a regular face: it draws as no explicit request.
     assert (face.weight >= 700, face.italic) == ("Bold" in style, "Italic" in style)
     assert bold == (weight >= 700 and "Bold" not in style) == (not drawn)

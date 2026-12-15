@@ -12,6 +12,23 @@ Writes ``results.json`` to the output directory:
 - ``emfplus``: GDI+'s generic sans-serif family, and which EMF+ pictures of
   strings in a missing family draw the same as those in the generic one.
 
+and ``mapper.json``, which draws nothing:
+
+- ``tables``: the registry's FontMapper and FontSubstitutes tables.
+- ``strikes``: every raster and vector font installed, as EnumFontFamiliesEx
+  lists it, with the file GDI realizes it from.
+- ``named``: what each raster and vector family realizes when requested
+  by name at each of the grid's heights, at weight 0 with DEFAULT and PROOF
+  quality: "family|quality" -> indices in ``realized``.
+- ``faces``: the faces realized: face name, outline full and style
+  names (empty for a raster or vector face), file name and size.
+- ``realized``: what each request realized: the index of its face, then
+  ``GetTextMetrics``' height, internal leading, average width, weight,
+  slant and charset, and the simulations ``GetFontRealizationInfo`` reports (0xFFFF
+  where it fails).
+- ``grid`` and ``sweep``: for ``missing_style_cases.mapper_grid`` and
+  ``weight_sweep``, the index in ``realized`` of each request's.
+
 Every system face is compared only with itself: no pixel of one is kept.
 """
 
@@ -20,6 +37,7 @@ import ctypes
 import hashlib
 import json
 import sys
+import time
 from ctypes import wintypes
 from pathlib import Path
 
@@ -109,6 +127,11 @@ class OutlineTextMetric(ctypes.Structure):
     ]
 
 
+class RealizationInfo(ctypes.Structure):
+    _fields_ = [(name, wintypes.DWORD) for name in ("size", "flags", "cache", "instance", "files")]
+    _fields_ += [("face_index", wintypes.WORD), ("simulations", wintypes.WORD)]
+
+
 class XForm(ctypes.Structure):
     _fields_ = [(name, ctypes.c_float) for name in ("m11", "m12", "m21", "m22", "dx", "dy")]
 
@@ -127,6 +150,9 @@ class Gdi:
             "SetBkMode": (integer, ptr, integer),
             "ExtTextOutW": (boolean, ptr, integer, integer, wintypes.UINT, ptr, ctypes.c_wchar_p, wintypes.UINT, ptr),
             "GdiFlush": (boolean,),
+            "GetFontRealizationInfo": (boolean, ptr, ctypes.POINTER(RealizationInfo)),
+            "GetFontFileInfo": (boolean, dword, dword, ptr, ctypes.c_size_t, ptr),
+            "EnumFontFamiliesExW": (integer, ptr, ctypes.POINTER(LogFont), ptr, wintypes.LPARAM, dword),
         }
         for name, (result, *arguments) in signatures.items():
             setattr(self, name, bind(gdi, name, result, *arguments))
@@ -238,6 +264,179 @@ def probe_emfplus(results):
             print(f"emfplus {family}|{style}: draws as {generic} {same}", flush=True)
 
 
+VERSION_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+FONT_TABLES = ("FontMapper", "FontSubstitutes")
+ENUMERATE = ctypes.WINFUNCTYPE(
+    ctypes.c_int, ctypes.POINTER(LogFont), ctypes.POINTER(TextMetric), wintypes.DWORD, wintypes.LPARAM
+)
+
+
+class Mapper:
+    """What GDI's mapper realizes for requests on one DC, with no drawing."""
+
+    def __init__(self, module, dc):
+        self.api, self.dc = Gdi(module), dc
+        self.faces, self.realized = [], []
+        self._faces, self._realized = {}, {}
+
+    def realize(self, fields):
+        """The index in ``realized`` of what LOGFONT ``fields`` realize."""
+        api, dc = self.api, self.dc
+        values = dict(fields)
+        request = LogFont(face=values.pop("face"), **values)
+        font = check(api.CreateFontIndirectW(ctypes.byref(request)), "CreateFontIndirectW")
+        previous = check(api.SelectObject(dc, font), "SelectObject")
+        try:
+            name, metric = ctypes.create_unicode_buffer(64), TextMetric()
+            check(api.GetTextFaceW(dc, 64, name), "GetTextFaceW")
+            check(api.GetTextMetricsW(dc, ctypes.byref(metric)), "GetTextMetricsW")
+            info = RealizationInfo(size=ctypes.sizeof(RealizationInfo))
+            if not api.GetFontRealizationInfo(dc, ctypes.byref(info)):
+                info.simulations = 0xFFFF
+            path, size = self.file(info.instance) if info.simulations != 0xFFFF else (None, None)
+            # Without the file, the face is told by its names and the size of its data.
+            key = (name.value, path, size, info.face_index) if path else None
+            face = self._faces.get(key)
+            if face is None:
+                full, style = outline_names(api, dc)
+                if key is None:
+                    size = api.GetFontData(dc, 0, 0, None, 0)
+                    key = name.value, full, style, None if size == 0xFFFFFFFF else size
+                    face = self._faces.get(key)
+                if face is None:
+                    face = self._faces[key] = len(self.faces)
+                    self.faces.append([name.value, full or "", style or "", *key[1:3]])
+        finally:
+            api.SelectObject(dc, previous)
+            api.DeleteObject(font)
+        result = (face, metric.height, metric.internal_leading, metric.average_width, metric.weight)
+        result += (metric.italic, metric.charset, info.simulations)
+        index = self._realized.get(result)
+        if index is None:
+            index = self._realized[result] = len(self.realized)
+            self.realized.append(list(result))
+        return index
+
+    def file(self, instance):
+        """The name and size of the font file of a realization, or None and None."""
+        buffer = ctypes.create_string_buffer(16 + 2 * 1024)
+        needed = ctypes.c_size_t()
+        if not self.api.GetFontFileInfo(instance, 0, buffer, len(buffer), ctypes.byref(needed)):
+            return None, None
+        size = int.from_bytes(buffer.raw[8:16], "little")
+        path = buffer.raw[16:].decode("utf-16-le", "replace").split("\0", 1)[0]
+        return path.replace("/", "\\").rsplit("\\", 1)[-1], size
+
+    def families(self):
+        """The raster and vector families installed."""
+        families = []
+
+        def add(font, _metric, font_type, _parameter):
+            if not font_type & 4 and font.contents.face not in families:  # Not TRUETYPE_FONTTYPE.
+                families.append(font.contents.face)
+            return 1
+
+        callback = ENUMERATE(add)
+        self.api.EnumFontFamiliesExW(self.dc, ctypes.byref(LogFont(charset=1)), callback, 0, 0)
+        return families
+
+    def strikes(self, families):
+        """The fonts of raster and vector families, as EnumFontFamiliesEx lists them, and what requesting each realizes."""
+        fonts = []
+
+        def add(font, metric, font_type, _parameter):
+            font, metric = font.contents, metric.contents
+            fonts.append(
+                {
+                    "face": font.face,
+                    "type": font_type,
+                    "charset": font.charset,
+                    "pitch_and_family": metric.pitch_and_family,
+                    "metrics": [
+                        metric.height,
+                        metric.ascent,
+                        metric.internal_leading,
+                        metric.external_leading,
+                        metric.average_width,
+                        metric.maximum_width,
+                        metric.weight,
+                        metric.italic,
+                        metric.aspect_x,
+                        metric.aspect_y,
+                    ],
+                }
+            )
+            return 1
+
+        callback = ENUMERATE(add)
+        for family in families:
+            self.api.EnumFontFamiliesExW(self.dc, ctypes.byref(LogFont(charset=1, face=family)), callback, 0, 0)
+        for font in fonts:
+            request = {
+                "height": font["metrics"][0],
+                "weight": font["metrics"][6],
+                "italic": font["metrics"][7],
+                "charset": font["charset"],
+                "out_precision": 6 if font["type"] & 1 else 3,  # OUT_RASTER_PRECIS or OUT_STROKE_PRECIS
+                "pitch_and_family": font["pitch_and_family"] & 0xF0,
+                "face": font["face"],
+            }
+            font["realized"] = self.realize(request)
+        return fonts
+
+
+def font_tables():
+    import winreg  # noqa: PLC0415 - Windows only
+
+    tables = {}
+    for table in FONT_TABLES:
+        entries = tables[table] = {}
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"{VERSION_KEY}\{table}") as key:
+                for index in range(winreg.QueryInfoKey(key)[1]):
+                    name, value, _ = winreg.EnumValue(key, index)
+                    entries[name] = value
+        except OSError as error:
+            entries["error"] = str(error)
+    return tables
+
+
+def probe_mapper(output):
+    """Which face and strike the mapper realizes for every request of the grid and the sweep.
+
+    ``named`` asks for each raster and vector family by name, at every
+    height of the grid, at weight 0 and with DEFAULT and PROOF quality.
+    """
+    results, mapper = {"tables": font_tables()}, None
+    try:
+        with reference_surface(16, 16) as (module, dc, _bits):
+            mapper = Mapper(module, dc)
+            families = mapper.families()
+            results["strikes"] = mapper.strikes(families)
+            for strike in results["strikes"]:
+                face = mapper.faces[mapper.realized[strike["realized"]][0]]
+                print(f"strike {strike['face']}: {strike['metrics']} realizes {face}", flush=True)
+            named = results["named"] = {}
+            for family in families:
+                for quality in (0, 2):
+                    fields = {"weight": 0, "italic": 0, "charset": 1, "quality": quality, "face": family}
+                    named[f"{family}|{quality}"] = [
+                        mapper.realize({**fields, "height": height}) for height in cases.MAPPER_HEIGHTS
+                    ]
+            for section, cases_of in (("grid", cases.mapper_grid), ("sweep", cases.weight_sweep)):
+                started, found = time.perf_counter(), results.setdefault(section, {})
+                for key, requests in cases_of():
+                    found[key] = [mapper.realize(fields) for fields in requests]
+                    faces = sorted({mapper.faces[mapper.realized[index][0]][0] for index in found[key]})
+                    print(f"{section} {key}: {faces}", flush=True)
+                print(f"{section}: {len(found)} rows in {time.perf_counter() - started:.1f}s", flush=True)
+    finally:
+        if mapper is not None:
+            results["faces"], results["realized"] = mapper.faces, mapper.realized
+        text = json.dumps(results, separators=(",", ":"), sort_keys=True)
+        (output / "mapper.json").write_text(text, encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -249,6 +448,11 @@ def main():
     results = {key: {} for key in ("requests", "metafiles", "emfplus")}
     failed = []
     try:
+        try:
+            probe_mapper(output)
+        except Exception as error:  # noqa: BLE001 - every section reports on its own
+            failed.append(probe_mapper.__name__)
+            print(f"probe_mapper: {type(error).__name__}: {error}", flush=True)
         for section in (probe_requests, probe_metafiles, probe_emfplus):
             try:
                 section(results)
