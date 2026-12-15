@@ -15,12 +15,14 @@ on the direction, as glyphs are placed from the one before.
 
 GDI+ positions upright glyphs in vertical text as they stand: a value's
 placement moves a glyph down the column and across it, and its advances change
-nothing. A mark lies from the origin of its base by their anchors. A cursive
-join moves the later glyph down the column by the anchors' heights, and the
-earlier one takes their distance across as its width.
+nothing. A mark's place lies from its base's by their anchors, so that from
+left to right it lies from the base's origin, and from right to left, where
+each glyph is drawn the height of its own cell before the end of its place,
+from the end of the base's place. A cursive join levels the moving glyph down
+the column by the anchors' heights, and the earlier glyph, or from right to
+left the later one, takes their distance across as its width.
 """
 
-from .gdi import UnsupportedOperation
 from .opentype import MARK, OpenTypeLayout
 
 
@@ -300,19 +302,30 @@ class _UprightRun(_Run):
             self.places[position][1] += self._pixels(right, 0)
 
     def join(self, earlier, later, leaving, entering, moving):
-        if moving == earlier or self.backward:
-            raise UnsupportedOperation("cursive upright characters from right to left are not yet supported")
         level = self._pixels(leaving[1], 1) - self._pixels(entering[1], 1)
-        self.places[later][0] = self.places[earlier][0] - level
-        self.widths[earlier] = leaving[0][0] - entering[0][0]
+        still = later if moving == earlier else earlier
+        before = self.places[moving][0]
+        self.places[moving][0] = self.places[still][0] + (level if moving == earlier else -level)
+        if moving == earlier:
+            # Glyphs already joined to the moving one keep to it.
+            follower, shift = self.joined.get(moving), self.places[moving][0] - before
+            while follower is not None:
+                self.places[follower][0] += shift
+                follower = self.joined.get(follower)
+        self.joined[later] = earlier
+        if self.backward:
+            self.widths[later] = entering[0][0] - leaving[0][0]
+        else:
+            self.widths[earlier] = leaving[0][0] - entering[0][0]
 
     def attach(self, mark, base, target, anchor):
-        if self.backward:
-            raise UnsupportedOperation("marks on upright characters from right to left are not yet supported")
         target, anchor = self._anchor(target), self._anchor(anchor)
-        moved = -sum(self.advances[base:mark])
+        moved = sum(self.advances[base:mark])
         along, across = self.places[base]
-        self.places[mark] = [along + moved - target[1] + anchor[1], across + target[0] - anchor[0]]
+        self.places[mark] = [
+            along + (moved if self.backward else -moved) - target[1] + anchor[1],
+            across + target[0] - anchor[0],
+        ]
         self.attached[mark] = base
 
 
