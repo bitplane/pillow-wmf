@@ -30,6 +30,7 @@ from pillow_wmf.emfplus.constants import (
     MetafileType,
     PixelFormat,
     PixelOffsetMode,
+    SmoothingMode,
     UnitType,
     WrapMode,
 )
@@ -39,6 +40,7 @@ from pillow_wmf.emfplus.fixed import ResetWorldTransform, SetInterpolationMode, 
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage, Palette, row_size
 from pillow_wmf.emfplus.objects import ImageAttributes
 from pillow_wmf.emfplus.validation import file_header
+from pillow_wmf.mapping import ReferenceDevice
 
 NO_OBJECT = 0xFFFFFFFF
 WIDER, NARROWER = 1 + 2**-22, 1 + 2**-23  # Transforms that the frame takes to exactly 1 and -1.
@@ -1292,10 +1294,21 @@ PEN_CELLS = (
 )
 
 
-def pen_wmf(style, width, scale_x, scale_y):
-    """Small and larger ellipses and rectangles, and lines, as many pixels apart at any scale."""
+def pen_wmf(style, width, scale_x, scale_y, *, inch=1440, window=None):
+    """Small and larger ellipses and rectangles, and lines, as many pixels apart at any scale.
+
+    ``window`` is ``bounds`` for a file that sets its own mapping, as office suites write them, and
+    ``tenth`` for one that sets a window a tenth as large before that.
+    """
     bounds = round(30 / scale_x), round(30 / scale_y)
-    dc = wmf.Drawing((0, 0, *bounds))
+    dc = wmf.Drawing((0, 0, *bounds, inch))
+    if window is not None:
+        dc.set_map_mode(8)
+        if window == "tenth":
+            dc.set_window_origin(0, 0)
+            dc.set_window_extent(bounds[0] // 10, bounds[1] // 10)
+        dc.set_window_origin(0, 0)
+        dc.set_window_extent(*bounds)
 
     def at(*pixels):
         return tuple(round(value * bounds[index % 2] / 30) for index, value in enumerate(pixels))
@@ -1364,6 +1377,84 @@ def wmf_pens_in_world():
     return picture(writer)
 
 
+PRINTER = ReferenceDevice((4800, 6896), (203, 292))  # 600 dots per inch, as files of office suites have.
+
+
+def corpus_state(writer, attributes):
+    """What office suites set before they draw an image: half-pixel offsets, smoothing, pixel units,
+    nearest-neighbour filtering and image attributes ``attributes``."""
+    writer.add(
+        SetPixelOffsetMode(mode=PixelOffsetMode.HALF),
+        state.SetAntiAliasMode(anti_alias=True, mode=SmoothingMode.ANTI_ALIAS_8X4),
+        state.SetPageTransform(unit=UnitType.PIXEL, scale=1.0),
+        SetInterpolationMode(mode=Mode.HIGH_QUALITY_BICUBIC),
+        state.GetDC(),
+        SetWorldTransform((1.0, 0.0, 0.0, 1.0, 0.0, 0.0)),
+        SetInterpolationMode(mode=Mode.NEAREST_NEIGHBOR),
+    )
+    writer.define(attributes, ImageAttributes(WrapMode.TILE_FLIP_XY))
+
+
+def printed(wmf_file, size, *, preamble):
+    """A file for a printer of 600 dots per inch that draws a WMF ``size`` pixels large, as large in x as in y,
+    from its top left corner."""
+    writer = Writer(dpi=(600, 600), display=False)
+    if preamble:
+        corpus_state(writer, 1)
+    else:
+        writer.add(state.SetPageTransform(unit=UnitType.PIXEL, scale=1.0))
+    writer.define(0, embedded(wmf_file))
+    source = (0.0, 0.0, *map(float, size))
+    corners = Points.floats(((0.0, 0.0), (float(size[0]), 0.0), (0.0, float(size[1]))))
+    writer.add(DrawImagePoints(1 if preamble else NO_OBJECT, UnitType.PIXEL, source, corners, image=0))
+    # The frame reaches beyond the drawing, so that the cell takes the drawing alone.
+    box = (0, 0, size[0] + 9, size[1] + 9)
+    frame = tuple(round(edge * 2540 / 600) for edge in box)
+    return writer.metafile(bounds=box, frame=frame, device=PRINTER)
+
+
+# What ``wmf_pens_in_state`` changes for each pair of cells: the WMF's own mapping and units per inch, the state
+# of the file before the draw, and whether the WMF is in a file of its own that the cell stretches.
+STATES = (
+    ("plain", {}, False, False),
+    ("window", {"window": "bounds"}, False, False),
+    ("inch", {"inch": 152}, False, False),
+    ("preamble", {}, True, False),
+    ("printed", {}, False, True),
+    ("printed-preamble", {}, True, True),
+    ("replica", {"window": "bounds", "inch": 152}, True, True),
+    ("tenth", {"window": "tenth"}, False, False),
+)
+
+
+def wmf_pens_in_state():
+    """The markers and the arrow of ``wmf_pens`` (its cells 1 and 3) in each of ``STATES``, two cells each."""
+    writer = Writer()
+    writer.add(FillRects(0xFFFFFFFF, ((0.0, 0.0, 128.0, 128.0),), color_brush=True))
+    for index in range(16):
+        _, options, preamble, nested = STATES[index // 2]
+        style, width, scale_x, scale_y = PEN_CELLS[index % 2 * 2]
+        size = round(30 / scale_x), round(30 / scale_y)
+        wmf_file = pen_wmf(style, width, scale_x, scale_y, **options)
+        x, y = index % 4 * 32 + 1.0, index // 4 * 32 + 1.0
+        corners = Points.floats(((x, y), (x + 30, y), (x, y + 30)))
+        writer.add(state.Save(stack_index=index))
+        if nested:
+            writer.define(index, embedded(printed(wmf_file, size, preamble=preamble)))
+            source = (0.0, 0.0, *map(float, size))
+            writer.add(DrawImagePoints(NO_OBJECT, UnitType.PIXEL, source, corners, image=index))
+        else:
+            attributes = NO_OBJECT
+            if preamble:
+                attributes = 50
+                corpus_state(writer, attributes)
+            writer.define(index, embedded(wmf_file))
+            source = (0.0, 0.0, *map(float, size))
+            writer.add(DrawImagePoints(attributes, UnitType.PIXEL, source, corners, image=index))
+        writer.add(state.Restore(stack_index=index))
+    return picture(writer)
+
+
 def cases():
     yield "emfplus-images-formats", formats()
     yield "emfplus-images-filters", filters(PixelOffsetMode.DEFAULT)
@@ -1386,3 +1477,4 @@ def cases():
     yield "emfplus-images-large-metafiles", large_metafiles()
     yield "emfplus-images-wmf-pens", wmf_pens()
     yield "emfplus-images-wmf-pens-in-world", wmf_pens_in_world()
+    yield "emfplus-images-wmf-pens-in-state", wmf_pens_in_state()
