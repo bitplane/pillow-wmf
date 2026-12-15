@@ -113,8 +113,6 @@ A string is left out as a whole if it has any of these:
 - characters that need an engine of their own for their script: those of India and
   South-East Asia, Hangul jamo and the marks of Hangul, Syriac, Thaana, Tibetan,
   Mongolian and others, and characters beyond U+FFFF;
-- Arabic letters and Hebrew points in fonts without OpenType features for them, as
-  the shaping library has state machines of its own for them there;
 - marks and positions of Arabic letters that go from left to right (U+0750 to
   U+077F);
 - a mark on a dash, a joiner or a no-break space;
@@ -1559,7 +1557,10 @@ Arabic has the forms, ligatures and cursive joins that `shaping` finds for GDI, 
 the script `arab` or `DFLT`. With grid fitting or not, its glyphs have whole pixels. If
 a run without blanks is too short, the rest goes to its two ends and not between
 the letters, and GDI+ never stretches them with a kashida. Presentation forms are
-drawn as they are.
+drawn as they are. In a font without OpenType forms for Arabic the letters keep their
+own glyphs, whatever presentation forms its character map has, and so do Hebrew letters
+with points in a font without OpenType layout: no forms, no lam-alef and no composed
+letters, and marks and points stand where they are.
 
 A format that asks for the digits of another script, by `NATIONAL` or `TRADITIONAL`
 `digit_substitution` and a `digit_language` that has some, makes runs of the numbers

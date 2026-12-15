@@ -253,6 +253,24 @@ def test_hotkeys(fonts):
     assert drawn(fonts, "B&A\nA", (10, 10, 60, 60), hotkey_prefix=2) == plain
 
 
+def test_fonts_without_opentype_layout_draw_letters_as_they_are():
+    """Neither the presentation forms in the character map nor a lam-alef: as GDI+ draws them in such a font."""
+    legacy = FontFace.from_path(FONTS / "legacy-arabic.ttf")
+    fonts, family, flags = FontCollection([legacy]), legacy.family, Flag.NO_FONT_FALLBACK
+    joined = "\u0628\u0644\u0627"
+    forms = "\ufe91\ufefc"  # Of an initial beh and a final lam-alef.
+    shown = drawn(fonts, joined, (10, 10, 100, 40), family=family, flags=flags)
+    # A space without a width between them, which would part letters that join, changes nothing.
+    assert ink(shown) is not None
+    assert spans(shown) == spans(
+        drawn(fonts, joined[0] + "\u200b" + joined[1:], (10, 10, 100, 40), family=family, flags=flags)
+    )
+    assert shown != drawn(fonts, forms, (10, 10, 100, 40), family=family, flags=flags)
+    # Points stand where they are, beside the letter, without a precomposed character from the map.
+    pointed = drawn(fonts, "\u05d1\u05bc", (10, 10, 100, 40), family=family, flags=flags)
+    assert pointed != drawn(fonts, "\ufb31", (10, 10, 100, 40), family=family, flags=flags)
+
+
 # What is missing
 
 
@@ -260,13 +278,7 @@ def test_hotkeys(fonts):
     ("text", "format", "reason"),
     [
         ("\u0e01", {}, "these characters are not yet supported in several lines of text"),
-        ("\u05b0", {}, "Hebrew points are not yet supported in fonts without OpenType features"),
         ("A\u2028B\nA", {}, "these characters are not yet supported in several lines of text"),
-        (
-            "\u0628",
-            {"flags": Flag.NO_FONT_FALLBACK},
-            "Arabic is not yet supported in fonts without OpenType forms",
-        ),
         (
             "\u4e00",
             {"flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK, "style": FontStyle.ITALIC},

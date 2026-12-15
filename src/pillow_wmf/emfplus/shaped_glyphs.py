@@ -39,7 +39,7 @@ from ..shaping import STAGES, ArabicShaper, attaches, joining_forms, ordered_tex
 from ..substitution import Substitutions
 from .east_asia import BOPOMOFO, HAN, HANGUL, HIRAGANA, IDEOGRAPH, KANA, KATAKANA, YI
 from .line_breaking import ARABIC, HEBREW
-from .marks import CIRCLE, composed, is_point, ordered_points, pointed
+from .marks import CIRCLE, composed, ordered_points, pointed
 
 # The scripts of ``line_breaking`` and what fonts call them. Characters without a script of their own are Latin.
 TAGS = {1: "latn", 3: "grek", 4: "cyrl", 5: "armn", 6: "hebr", 24: "geor", 28: "ogam", 29: "runr", 32: "brai"}
@@ -267,9 +267,6 @@ class Shaping:
         if script == HANGUL and _HANGUL_OTHERS.search(text):
             # The engine for Hangul composes these by itself.
             raise UnsupportedOperation("marks on Hangul are not yet supported")
-        if script == HEBREW and any(map(is_point, text)):
-            # The shaping library composes letters by itself then.
-            raise UnsupportedOperation("Hebrew points are not yet supported in fonts without OpenType features")
         compose = script != HANGUL
         run = _generic(text, cmap, shaper, known, backward=backward, compose=compose)
         if upright and run.shaper is not None:
@@ -326,12 +323,11 @@ def _without_circles(run: ShapedRun, shown: Sequence[str], text: str) -> ShapedR
 
 def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool) -> ShapedRun:
     if not (shaper and shaper.substitutions):
-        if any(joining_forms(text)) or any(map(attaches, text)):
-            # The shaping library looks for the characters of Arabic presentation forms then.
-            raise UnsupportedOperation("Arabic is not yet supported in fonts without OpenType forms")
+        # Without OpenType forms the letters keep their own glyphs, whatever presentation forms the font has, and
+        # marks stand where they are.
         return _finished(
             [Entry(glyph, at, EVERY, 0, (at,)) for at, glyph in enumerate(cmap(text))],
-            [False] * len(text),
+            [attaches(character) for character in text],
             [at for at, character in enumerate(text) if character in NARROW],
             cmap,
             shaper,
