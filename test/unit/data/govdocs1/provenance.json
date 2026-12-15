@@ -1,0 +1,55 @@
+{
+ "corpus": "Digital Corpora govdocs1, https://digitalcorpora.org/corpora/file-corpora/files/",
+ "licence": "Public domain in the United States (17 USC 105): each source document was made by federal staff, per its URL and its Office document properties below.",
+ "metadata": "https://digitalcorpora.s3.amazonaws.com/corpora/files/govdocs1/dump.sql gives each docid's URL and SHA-1",
+ "files": {
+  "018367-image2.emf": {
+   "docid": 18367,
+   "url": "http://www.usdoj.gov/jmd/2009justification/office/fy09-aeca-justification.docx",
+   "document_sha1": "96cead8d76013652a237c8b6dfb652e7f43e998a",
+   "member": "word/media/image2.emf",
+   "creator": "Department of Justice",
+   "company": "Civil Division",
+   "sha256": "61dd726a5c030e75c7b2963355a3158bbc5bba1920959ee935684c13d3ceb030",
+   "kind": "EMF+ dual, Office 2007 chart, 600 dpi printer reference",
+   "playback": ["gdi+", "gdi"],
+   "substitutions": ["Times New Roman"]
+  },
+  "448024-image3.emf": {
+   "docid": 448024,
+   "url": "http://science.nature.nps.gov/im/units/ncrn/products/protocols/Forest%2520Protocol%25202%2520NRR.docx",
+   "document_sha1": "95bd29709f58d379f381fa83a64cbeaea67336af",
+   "member": "word/media/image3.emf",
+   "creator": "Geoff Sanders",
+   "company": "National Park Service",
+   "sha256": "ee83d990729c9fc9a46264fd416b708b7895c9d13391fe3577fbed6fc20e6bd5",
+   "kind": "plain EMF, statistics chart from a non-Microsoft producer",
+   "playback": ["gdi"],
+   "substitutions": ["Arial"]
+  },
+  "263281-image27.wmf": {
+   "docid": 263281,
+   "url": "http://www.ncdc.noaa.gov/oa/climate/cdmp/fy09proposals/Other/HurricaneData.pptx",
+   "document_sha1": "8a84807839db0bf334f0db12eecd51e8ae422e68",
+   "member": "ppt/media/image27.wmf",
+   "creator": "Thomas Heeb",
+   "company": "US Dept of Commerce",
+   "sha256": "231b7951d6d86b02f29fc6855ab818baed4f6302e614692ed67af346931ddb37",
+   "kind": "non-placeable WMF, Office chart with an MSGR escape",
+   "playback": ["gdi"],
+   "substitutions": ["Arial"]
+  },
+  "434103-image10.wmf": {
+   "docid": 434103,
+   "url": "http://www.ngs.noaa.gov/heightmod/3_NGS_Roman_Summary.pptx",
+   "document_sha1": "9fb54ae71513de1b2926652feaf3f1e9565264da",
+   "member": "ppt/media/image10.wmf",
+   "creator": "dan.roman",
+   "company": "NOS",
+   "sha256": "e3a98e13c08cec3e07c2e79c3133d06ef0761be949eaebf0bb97750a7d3c402b",
+   "kind": "non-placeable WMF, MathType equation with Math escapes",
+   "playback": ["gdi"],
+   "substitutions": ["Symbol", "Times New Roman"]
+  }
+ }
+}
