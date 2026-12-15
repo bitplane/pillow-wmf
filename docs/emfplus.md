@@ -1951,6 +1951,7 @@ The scripts that make them have one subject each:
 | [`emfplus_fixtures.py`](../scripts/emfplus_fixtures.py) | Playback, GDI+'s device context, and what fits nowhere else |
 | [`emfplus_record_fixtures.py`](../scripts/emfplus_record_fixtures.py) | Records that only other programs than GDI+ could write |
 | [`emfplus_gdi_fixtures.py`](../scripts/emfplus_gdi_fixtures.py) | GDI records that GDI+ plays |
+| [`emfplus_get_dc_corpus_fixtures.py`](../scripts/emfplus_get_dc_corpus_fixtures.py) | The GDI records after `GetDC` that real files have, with their values |
 | [`emfplus_wmf_fixtures.py`](../scripts/emfplus_wmf_fixtures.py) | WMF files |
 | [`emfplus_coordinate_fixtures.py`](../scripts/emfplus_coordinate_fixtures.py) | Transforms and states |
 | [`emfplus_clipping_fixtures.py`](../scripts/emfplus_clipping_fixtures.py) | Clips and regions |
@@ -1962,6 +1963,7 @@ The scripts that make them have one subject each:
 | [`emfplus_image_fixtures.py`](../scripts/emfplus_image_fixtures.py) | Images |
 | [`emfplus_effect_fixtures.py`](../scripts/emfplus_effect_fixtures.py) | Image effects |
 | [`emfplus_turned_fixtures.py`](../scripts/emfplus_turned_fixtures.py) | Turned and mirrored metafiles |
+| [`emfplus_degenerate_fixtures.py`](../scripts/emfplus_degenerate_fixtures.py) | Degenerate geometry: shapes, pens, brushes and images where sizes, turns or transforms vanish |
 | [`emfplus_text_fixtures.py`](../scripts/emfplus_text_fixtures.py) | Text in the controlled font, unsmoothed or clipped to the insides of strokes |
 | [`emfplus_string_fixtures.py`](../scripts/emfplus_string_fixtures.py) | The same for strings that GDI+ lays out |
 
