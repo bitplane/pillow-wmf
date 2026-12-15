@@ -313,8 +313,8 @@ def test_drawing_that_is_not_supported_is_always_reported():
     writer.define(1, TEXTURE)
     writer.define(2, Pen(1.0, TEXTURE))
     writer.define(3, Path.create([(0, 0), (9, 0), (9, 9)], (0, 1, 1)))
-    cap = CustomLineCap(0, 0.0, line_path=Path.create([(0, 0), (1, 1)], (0, 1)))
-    writer.define(4, Pen(0.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
+    cap = CustomLineCap(0, 0.0, line_path=Path.create([(0, 0), (1, 1)], (0, 1)), width_scale=-1.0)
+    writer.define(4, Pen(1.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
     line = Points.floats([(0, 0), (9, 9)])
     writer.add(
         FillEllipse(1, (0, 0, 4, 4)),
@@ -326,7 +326,7 @@ def test_drawing_that_is_not_supported_is_always_reported():
     assert [tuple(item.reason.removeprefix("EMF+ ").split(": ")) for item in omissions] == [
         ("FILLELLIPSE", "Texture brushes with an image file of unknown format are not yet supported"),
         ("DRAWLINES", "Texture brushes with an image file of unknown format are not yet supported"),
-        ("DRAWLINES", "Stroked caps of lines without a width are not yet supported"),
+        ("DRAWLINES", "Stroked caps of a negative size are not yet supported"),
         ("STROKEFILLPATH", "Texture brushes with an image file of unknown format are not yet supported"),
     ]
     assert set(image.get_flattened_data()) == {WHITE}
@@ -337,8 +337,8 @@ def test_a_record_is_drawn_whole_or_not_at_all():
     writer = Writer()
     writer.define(0, SolidBrush(0xFFFF0000))
     writer.define(1, Path.create([(0, 0), (9, 0), (9, 9)], (0, 1, 1)))
-    cap = CustomLineCap(0, 0.0, line_path=Path.create([(0, 0), (1, 1)], (0, 1)))
-    writer.define(2, Pen(0.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
+    cap = CustomLineCap(0, 0.0, line_path=Path.create([(0, 0), (1, 1)], (0, 1)), width_scale=-1.0)
+    writer.define(2, Pen(1.0, SolidBrush(0xFF000000), end_cap=0xFF, custom_end_cap=cap))
     writer.add(fixed.StrokeFillPath(2, 0, NO_OBJECT, path=1))
     image, omissions = drawn(finish(writer))
     assert len(omissions) == 1 and set(image.get_flattened_data()) == {WHITE}

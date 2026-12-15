@@ -95,9 +95,11 @@ class _Capper:
 
     def _stroke(self, shape: CapShape, outline: Outline, end: PointF, *line) -> Outline:
         size = f32(shape.scale * self.pen.width)
-        if size <= 0:
-            # GDI+ strokes the points that it finds in memory.
-            raise UnsupportedOperation("Stroked caps of lines without a width")
+        if not size:
+            return Outline()  # A pen without a width has no stroked caps.
+        if size < 0:
+            # A cap that a negative scale turns. GDI+ strokes points that it finds in memory then.
+            raise UnsupportedOperation("Stroked caps of a negative size")
         depth = shape.stroke_depth if abs(shape.stroke_depth) >= EPSILON else 1.0
         x, y = _shorten(*line, _square(depth, size), divide(shape.inset, depth))
         spot = tuple(f32(size * value) for value in shape.stroke_spot)
