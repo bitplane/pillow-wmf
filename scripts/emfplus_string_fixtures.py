@@ -28,7 +28,7 @@ from emfplus_text_fixtures import (
     patterns,
     turn,
 )
-from indic_font import DEVANAGARI, INDIC, INDIC_MORE
+from indic_font import DEVANAGARI, INDIC, INDIC_MORE, OLD_DEVANAGARI, PLAIN_SCRIPTS
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
 from kerning_font import (
     ASTRAL,
@@ -1273,6 +1273,44 @@ def astral(sheet):
         sheet.text(text, (94, 114 + 10 * row), 4.4, options=CHARACTERS, step=(3, 0), family=ASTRAL)
 
 
+def scripts_without_layout(sheet):
+    """Syriac, Devanagari, Bengali, Tamil and Khmer in a font without OpenType layout, and Devanagari in one of the
+    older layout ``deva`` only: whether vowel signs move before their consonant or split, a reph moves, and a sign
+    without a consonant stands on a dotted circle.
+    """
+    ka, ga, ta, ra, ssa, a = "\u0915\u0917\u0924\u0930\u0937\u0905"
+    virama, nukta, anusvara, i, o = "\u094d\u093c\u0902\u093f\u094b"
+    devanagari = (
+        f"{ka}{i} {ra}{virama}{ka} {ka}{virama}{ssa}",
+        f"{i} {ka}{virama} {ga}{nukta}{i}{ka}{o}",
+        f"{ka}{virama}{ta} {a}{anusvara}\u0964",
+    )
+    bka, bra, bssa, bv, bi, bo, bau = "\u0995\u09b0\u09b7\u09cd\u09bf\u09cb\u09cc"
+    tka, tssa, tv, te, to, tau = "\u0b95\u0bb7\u0bcd\u0bc6\u0bca\u0bcc"
+    kka, kro, coeng, ke, kaa, koo, ki, ku = "\u1780\u179a\u17d2\u17c1\u17b6\u17c4\u17b7\u17bb"
+    alaph, beth, dalath, lamadh, pthaha = "\u0710\u0712\u0715\u0720\u0730"
+    cells = [
+        *((text, column) for text in devanagari for column in (0, 1)),
+        (f"{bka}{bi} {bka}{bo} {bka}{bau}", 0),
+        (f"{bra}{bv}{bka} {bi} {bka}{bv}{bssa}", 0),
+        (f"{tka}{te} {tka}{to} {tka}{tau}", 0),
+        (f"{te} {tka}{tv}{tssa}{te}", 0),
+        (f"{kka}{ke} {kka}{koo} {kka}{kaa}", 0),
+        (f"{kka}{coeng}{kro} {ke} {kka}{ki}{ku}", 0),
+        (f"{alaph}{beth}{dalath} {beth}{pthaha}{alaph}", 0),
+        (f"{lamadh}{alaph} {pthaha} {beth}{beth}", 0),
+    ]
+    flags = Flag.NO_WRAP | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK
+    for index, (text, old) in enumerate(cells):
+        column, row = index % 2, index // 2
+        family = OLD_DEVANAGARI if old else PLAIN_SCRIPTS
+        # Syriac reads from right to left also in a paragraph from the left; the second column is one from the right.
+        more = LEFTWARD if index >= 12 and column else 0
+        sheet.hint(HINTS[(row + column) % 2])
+        rect = (2 + 64 * column, 2 + 14 * row, 60, 13)
+        sheet.string(text, rect, 8.5, family=family, flags=flags | more, trimming=0)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -1327,6 +1365,7 @@ SHEETS = {
     "indic": indic,
     "indic-more": indic_more,
     "specials": specials,
+    "scripts-without-layout": scripts_without_layout,
 }
 
 

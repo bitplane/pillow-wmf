@@ -53,6 +53,8 @@ STRINGS = [
         "devanagari",
         "indic",
         "indic-more",
+        "plain-scripts",
+        "old-devanagari",
     )
 ] + [ROOT / "test/fonts/upright-cff.otf"]
 FAMILY = "Pillow WMF Test"

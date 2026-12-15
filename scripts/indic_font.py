@@ -24,12 +24,17 @@ A third font has Gurmukhi, Gujarati, Oriya, Telugu and Kannada in ``gur2``,
 two parts, reph, half forms, forms below and after the base, conjuncts, and the
 signs above of Gurmukhi.
 
+A fourth font has the letters of Syriac, Devanagari, Bengali, Tamil and Khmer, the
+same boxes for the same characters, but no OpenType layout at all: no GSUB, GPOS or
+GDEF. A fifth has the Devanagari font's layout under the older script ``deva`` only.
+
 FontTools is a development dependency; native probes use the committed TTFs.
 """
 
-from kerning_font import FONTS, font_bytes
+from kerning_font import FONTS, KHMER_MYANMAR_GLYPHS, font_bytes
 
 DEVANAGARI, INDIC, INDIC_MORE = "Pillow WMF Devanagari", "Pillow WMF Indic", "Pillow WMF Indic More"
+PLAIN_SCRIPTS, OLD_DEVANAGARI = "Pillow WMF Plain Scripts", "Pillow WMF Old Devanagari"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box.
 GLYPHS = {
@@ -345,6 +350,38 @@ feature blwm { pos base @BASES <anchor 280 -20> mark @BELOW; } blwm;
 BITS = {"unicode": 0b1 | 1 << 15, "pages": 0b1}
 
 
+SYRIAC_BOXES = {
+    "alaph": (0x710, 300, (40, 0, 100, 600)),
+    "beth": (0x712, 500, (0, 0, 500, 160)),
+    "dalath": (0x715, 440, (40, 0, 400, 300)),
+    "rish": (0x72A, 450, (40, 100, 410, 400)),
+    "lamadh": (0x720, 520, (40, 0, 100, 700)),
+    "pthaha": (0x730, 0, (-260, 620, -60, 820)),
+}
+
+
+def _plain_glyphs():
+    """The glyphs of characters in those fonts, named by their code points, with only the space and A of their own."""
+    kept = {".notdef": (None, 500, (50, 0, 400, 500))}
+    blocks = (0, 0x100), (0x700, 0x750), (0x900, 0xA00), (0x980, 0xA00), (0xB80, 0xC00), (0x1780, 0x1800)
+    for glyphs in (GLYPHS, INDIC_GLYPHS, KHMER_MYANMAR_GLYPHS, SYRIAC_BOXES):
+        for code, advance, box in glyphs.values():
+            if code in (0x25CC, 0x200C, 0x200D) or code is not None and any(a <= code < b for a, b in blocks):
+                kept[f"u{code:04X}"] = (code, advance, box)
+    return kept
+
+
+def plain_scripts_font_bytes():
+    """Syriac, Devanagari, Bengali, Tamil, Khmer and Basic Latin, without OpenType layout."""
+    bits = 0b1 | 1 << 15 | 1 << 16 | 1 << 20
+    return font_bytes(PLAIN_SCRIPTS, _plain_glyphs(), "", unicode=bits, pages=0b1)
+
+
+def old_devanagari_font_bytes():
+    """The Devanagari font with its layout under ``deva``, the script of the older layout, instead of ``dev2``."""
+    return font_bytes(OLD_DEVANAGARI, GLYPHS | FORMS, FEATURES.replace("dev2", "deva"), **BITS)
+
+
 def devanagari_font_bytes():
     return font_bytes(DEVANAGARI, GLYPHS | FORMS, FEATURES, **BITS)
 
@@ -364,6 +401,8 @@ FILES = {
     "devanagari.ttf": devanagari_font_bytes,
     "indic.ttf": indic_font_bytes,
     "indic-more.ttf": indic_more_font_bytes,
+    "plain-scripts.ttf": plain_scripts_font_bytes,
+    "old-devanagari.ttf": old_devanagari_font_bytes,
 }
 
 

@@ -262,3 +262,9 @@ dedicated to the public domain under CC0 1.0, for Devanagari consonants, vowel
 signs, a virama and marks. Its `dev2` layout has half forms, a reph, a form of ra
 below, a conjunct, a ligature of two forms and anchors for marks above and below.
 The generator is [`scripts/indic_font.py`](../../scripts/indic_font.py).
+
+`old-devanagari.ttf` (family "Pillow WMF Old Devanagari") is the same font with its
+layout under the older script `deva` only, and `plain-scripts.ttf` (family "Pillow
+WMF Plain Scripts") has the boxes of the Syriac, Devanagari, Bengali, Tamil and Khmer
+characters of these fonts, the dotted circle and the joiners, but no OpenType layout:
+no GSUB, GPOS or GDEF. Both come from the same generator, under the same terms.
