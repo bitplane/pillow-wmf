@@ -94,6 +94,17 @@ lam-alef ligatures and the tatweel too, and each form a bar of its own. Fatha, k
 and the Hebrew points have no advance and lie left of their origin. Its Hebrew letters
 include the shin with a shin dot and the bet with a dagesh in one character.
 
+`syriac.ttf` (family "Pillow WMF Syriac") and `nko.ttf` (family "Pillow WMF
+NKo") have original marker geometry, dedicated to the public domain under CC0
+1.0, built as `arabic.ttf` is. The Syriac face has Alaph, Beth, Dalath, Rish and
+Lamadh with their contextual forms, among them the fin2, fin3 and med2 forms of
+Alaph, a Lamadh-Alaph ligature (rlig), Pthaha (a GDEF mark), the abbreviation
+mark and the full stop, all reached through `syrc` features. The N'Ko face has
+two letters with their four forms, the lajanyalan, a tone mark (a GDEF mark),
+two digits and the comma, whose forms only `nko ` features reach. Both have A,
+1 and the space. The generator is
+[`scripts/joining_fonts.py`](../../scripts/joining_fonts.py).
+
 `kerning.ttf` (family "Pillow WMF Kerning") has boxes of original test geometry,
 dedicated to the public domain under CC0 1.0, for text that GDI+ shapes: a few
 Latin and Cyrillic letters, dashes, and spaces of several widths. Its GSUB and

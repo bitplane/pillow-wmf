@@ -182,3 +182,10 @@ def test_positions_round_to_pixels_a_half_up(marks_font):
     shaped = shaper.shape(BEH + SHADDA, cmap, cmap[32])
     # 250 and 60 units at 10 pixels an em are 2.5 and 0.6: 3 less 1.
     assert shaper.positioner.position(shaped, [5, 2], (10, 10)) == ([5, 0], [(0, 0), (2, 1)])
+
+
+def test_syriac_and_nko_fonts_are_reproducible(load_script):
+    script = load_script("joining_fonts.py")
+    fonts = Path(__file__).parents[1] / "fonts"
+    assert script["syriac_font_bytes"]() == (fonts / "syriac.ttf").read_bytes()
+    assert script["nko_font_bytes"]() == (fonts / "nko.ttf").read_bytes()

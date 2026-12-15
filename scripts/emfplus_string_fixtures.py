@@ -27,6 +27,7 @@ from emfplus_text_fixtures import (
     patterns,
     turn,
 )
+from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
 from kerning_font import CONTROLS, FALLBACK, HEBREW, MARKS, PLAIN_MARKS, UPRIGHT
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
@@ -826,6 +827,34 @@ def hangul(sheet):
             sheet.string("\uac00\u1100\u1176\u11a8\u1161", (x, 94, 14, 32), 7.9, family=HANGUL_FAMILY, flags=VERTICAL)
 
 
+def syriac_nko(sheet):
+    """Syriac and N'Ko, which join as Arabic does: every form of the faces' letters, Alaph after each kind of
+    letter, a ligature, marks, digits and Latin, each read from the left and from the right.
+    """
+    alaph, beth, dalath, rish, lamadh, pthaha, sam, stop = "\u0710\u0712\u0715\u072a\u0720\u0730\u070f\u0700"
+    a, ba, joiner, tone, zero, one, comma = "\u07ca\u07d3\u07fa\u07eb\u07c0\u07c1\u07f8"
+    syriac = (
+        beth * 3 + " " + beth,
+        alaph + " " + beth + alaph + " " + dalath + alaph + " " + rish + alaph,
+        alaph + beth + " " + beth + alaph + beth + " " + dalath + alaph + beth,
+        lamadh + alaph + " " + lamadh * 3 + " " + beth + pthaha + beth,
+        beth + sam + beth + " " + stop + "A " + beth + beth + " 11",
+    )
+    nko = (
+        ba * 3 + " " + a + " " + ba + a,
+        ba + joiner + ba + " " + a + tone + ba,
+        zero + one + comma + " A " + ba + ba + " 1",
+    )
+    for row, (text, family) in enumerate(
+        [(text, SYRIAC_FAMILY) for text in syriac] + [(text, NKO_FAMILY) for text in nko]
+    ):
+        for column, flags in enumerate((0, LEFTWARD)):
+            sheet.hint(HINTS[(row + column) % 2])
+            rect = (2 + 64 * column, 2 + 15.5 * row, 59, 13)
+            options = {"flags": flags | Flag.NO_WRAP | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK, "trimming": 0}
+            sheet.string(text, rect, 11.0, family=family, **options)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -866,6 +895,7 @@ SHEETS = {
     "marked": marked,
     "backward-paths": backward_paths,
     "hangul": hangul,
+    "syriac-nko": syriac_nko,
 }
 
 

@@ -36,6 +36,8 @@ STRINGS = [
         "symbols",
         "controls",
         "hangul",
+        "syriac",
+        "nko",
     )
 ]
 FAMILY = "Pillow WMF Test"
