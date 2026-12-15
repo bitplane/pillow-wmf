@@ -208,6 +208,12 @@ EXPECTED = {
         True,
         True,
     ),
+    "face-placement": (
+        "scripts/probe-windows-face-placement.py --output face-placement",
+        "face-placement",
+        True,
+        True,
+    ),
     "degenerate-shapes": ("scripts/probe-windows-degenerate-shapes.py", "degenerate-shapes", True, True),
     "current-position": ("scripts/probe-windows-current-position.py", "current-position", True, True),
     "corpus-boundaries": ("scripts/probe-windows-corpus-boundaries.py", "corpus-boundaries", True, True),

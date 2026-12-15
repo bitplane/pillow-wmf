@@ -19,6 +19,7 @@ on:
           - corpus-headers
           - corpus-palettes
           - corpus-placement
+          - face-placement
           - colorrefs
           - mapping
           - precision
