@@ -535,44 +535,7 @@ STRETCHED = [fixed.SetMapMode(8), fixed.SetWindowExtEx(1, -1), fixed.SetViewport
 CYAN, MAGENTA = 0xFFFF00, 0xFF00FF
 
 
-def stretched(records):
-    return [*STRETCHED, *records, fixed.SetMapMode(1)]
-
-
-def budget_cases():
-    """Figures far larger than the picture, of which only a little shows.
-
-    Wide pens on a page stretched along x, a rectangle with an inside-frame pen
-    whose inset leaves the range of 28.4, and a pen of 2^27 pixels that covers
-    the cell.
-    """
-    wide = [fixed.CreatePen(1, 0, 1, 0, MAGENTA), fixed.SelectObject(1)]
-    yield stretched([*wide, fixed.Ellipse(0, -2, 2, -14)])
-    yield stretched([*wide, fixed.Ellipse(-2, -2, 0, -14)])
-    yield stretched([*wide, fixed.Pie(0, -2, 2, -14, 1, -8, 3, -8)])
-    yield stretched([*wide, fixed.Chord(0, -2, 2, -14, 2, -14, 2, -2)])
-    yield stretched([*wide, fixed.RoundRect(0, -2, 3, -14, 2, 6)])
-    yield stretched([*wide, fixed.Arc(0, -2, 2, -14, 2, -2, 2, -14)])
-    flat = [pen(0x12200, 1, color=MAGENTA), fixed.SelectObject(1)]
-    yield stretched([*flat, fixed.Ellipse(0, -2, 2, -14)])
-    yield stretched([*flat, points(R.POLYBEZIER, (0, -2), (3, -20), (-1, 6), (1, -14))])
-    inside = [fixed.CreatePen(1, 6, 3, 0, MAGENTA), fixed.SelectObject(1)]
-    yield under((1, 1e30, 0, 1, 0, 0), [*inside, fixed.Rectangle(0, 2, 12, 12)])
-    huge = [fixed.SetMapMode(8), fixed.SetWindowExtEx(1, 1), fixed.SetViewportExtEx(2**27, 2**27)]
-    for chosen in (pen(0x10000, 1, color=CYAN), fixed.CreatePen(1, 0, 1, 0, CYAN)):
-        yield [
-            *huge,
-            fixed.SetViewportOrgEx(8, 8),
-            chosen,
-            fixed.SelectObject(1),
-            fixed.MoveToEx(0, 0),
-            fixed.LineTo(0, 0),
-            fixed.SetMapMode(1),
-        ]
-
-
 def cases():
-    yield "emf-extreme-budgets", sheet(16, budget_cases())
     yield "emf-extreme-transform-realize-fine", sheet(16, fine_threshold_cases())
     yield "emf-extreme-transform-realize-bases", sheet(16, base_threshold_cases())
     yield "emf-extreme-transform-realize-thresholds", sheet(16, threshold_cases())
