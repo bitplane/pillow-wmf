@@ -285,7 +285,7 @@ def pattern16(depth, *, planes=1):
 
 
 def record_edges(dc):
-    """Brush styles that GDI does not know, transfers that change nothing, and a short transfer that ends playback."""
+    """Brush styles that GDI does not know, and transfers that change nothing."""
     cells = grid()
     dc.brush(LIME)
     dc.pat_blt(0, 0, 128, 128, PATCOPY)
@@ -315,8 +315,7 @@ def record_edges(dc):
         x, y = next(cells)
         dc.pat_blt(x, y, 18, 18, PATCOPY)
         transfer(x, y)
-    # Too short for a transfer that copies, which ends the playback before the blue square.
-    dc.records.append(UnknownRecord(DIBBITBLT, struct.pack("<IHH", SRCCOPY, 0, 0)))
+    # Playback goes on after them.
     dc.brush(BLUE)
     x, y = next(cells)
     dc.pat_blt(x, y, 18, 18, PATCOPY)

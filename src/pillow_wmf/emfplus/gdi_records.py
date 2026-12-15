@@ -257,8 +257,10 @@ class GdiRecords(Playback):
         return record
 
     def resize_palette(self, index, record):
-        if entries := self.palettes.get(record.object_index):
-            entries[:] = entries[: record.count] + [(0, 0, 0)] * (min(record.count, 1024) - len(entries))
+        """GDI refuses a size of no entries or of more than 1024, and the palette stays as it was."""
+        entries = self.palettes.get(record.object_index)
+        if entries and 1 <= record.count <= 1024:
+            entries[:] = entries[: record.count] + [(0, 0, 0)] * (record.count - len(entries))
         return record
 
     def select_palette(self, index, record):
