@@ -50,6 +50,13 @@ FR_PRIVATE = 0x10
 USER_FONTS = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"
 
 
+class TextMetrics(ctypes.Structure):
+    _fields_ = [(name, wintypes.LONG) for name in ("height", "ascent", "descent", "internal", "external")]
+    _fields_ += [(name, wintypes.LONG) for name in ("average", "maximum", "weight", "overhang", "aspect_x", "aspect_y")]
+    _fields_ += [(name, ctypes.c_wchar) for name in ("first", "last", "default", "break_char")]
+    _fields_ += [(name, ctypes.c_ubyte) for name in ("italic", "underline", "struck", "pitch_family", "charset")]
+
+
 class GlyphMetrics(ctypes.Structure):
     _fields_ = [
         ("width", wintypes.UINT),
@@ -149,10 +156,11 @@ def mapped(font, characters, glyph):
 def crossings(digits, bare, directory):
     """Bare Liberation Serif and the digit face with cmaps that map chosen sets of characters.
 
-    Bare maps ASCII only; Latin-1's printable characters, with and without one
-    character that the run does not use; exactly Windows-1252's printable
-    characters; and 1252's without the run's own 1 and 8. The digit face maps
-    1252's printable characters, every one but space and the 1 to its 8.
+    Bare maps ASCII without one character, the run does not use, the high
+    end of it, or the run's own 1 and 8; space to 8; the digits alone or
+    with space; Latin-1 without one character; and 1252 without the run's
+    characters. The digit face maps 1252's printable characters, every one
+    but space and the 1 to its 8.
     """
     made = []
 
@@ -162,15 +170,20 @@ def crossings(digits, bare, directory):
         font.save(path)
         made.append((family, path))
 
+    run = {ord("1"), ord("8")}
     for family, characters in (
-        ("Probe Map Ascii", ASCII),
-        ("Probe Map Latin1", LATIN1),
-        ("Probe Map Latin1 Without Exclamation", LATIN1 - {0x21}),
-        ("Probe Map Latin1 Without Y Diaeresis", LATIN1 - {0xFF}),
-        ("Probe Map 1252", CP1252),
-        ("Probe Map 1252 Without Euro", CP1252 - {0x20AC}),
-        ("Probe Map 1252 Without Run", CP1252 - {ord("1"), ord("8")}),
+        ("Probe Ascii No Bang", ASCII - {0x21}),
+        ("Probe Ascii No A", ASCII - {ord("A")}),
+        ("Probe Ascii No Tilde", ASCII - {0x7E}),
+        ("Probe Ascii No Run", ASCII - run),
+        ("Probe Space To 8", set(range(0x20, 0x39))),
+        ("Probe Digits Only", set(range(0x30, 0x3A))),
+        ("Probe Space And Digits", {0x20} | set(range(0x30, 0x3A))),
+        ("Probe Latin1 No Bang", LATIN1 - {0x21}),
+        ("Probe 1252 No Run", CP1252 - run),
     ):
+        if len(family) > 31:
+            raise ValueError(f"Face name longer than a LOGFONT holds: {family}")
         with TTFont(bare) as font:
             best = font.getBestCmap()
             mapped(font, [code for code in characters if code in best], best.__getitem__)
@@ -256,6 +269,7 @@ def describe(face):
             gdi, "GetGlyphOutlineW", wintypes.DWORD, ptr, wintypes.UINT, wintypes.UINT, ptr, wintypes.DWORD, ptr, ptr
         )
         kerning = bind(gdi, "GetKerningPairsW", wintypes.DWORD, ptr, wintypes.DWORD, ptr)
+        metrics = bind(gdi, "GetTextMetricsW", wintypes.BOOL, ptr, ctypes.POINTER(TextMetrics))
         identity = ctypes.create_string_buffer(struct.pack("<HhHhHhHh", 0, 1, 0, 0, 0, 0, 0, 1))
         check(window(dc, 448, 448, None), "SetWindowExtEx")
         mapper(dc, 1)
@@ -279,8 +293,12 @@ def describe(face):
                     raise OSError("GetGlyphOutlineW failed")
                 advances.append(glyph.advance_x)
                 origins.append(glyph.origin.x)
+            value = TextMetrics()
+            check(metrics(dc, ctypes.byref(value)), "GetTextMetricsW")
+            characters = [f"U+{ord(getattr(value, name)):04X}" for name in ("first", "last", "default", "break_char")]
             return (
                 f"selected={selected.value!r} language_info=0x{language(dc):08x} kerning_pairs={kerning(dc, 0, None)} "
+                f"first_last_default_break={characters} pitch_family=0x{value.pitch_family:02x} charset={value.charset} "
                 f"char_widths={widths} logical_prefixes={list(prefixes)} "
                 f"device_advances={advances} black_box_origins={origins}"
             )
@@ -343,7 +361,7 @@ def main():
         ]
         for label, family, path, mode in entries:
             # Without the run's characters the run is two of the face's .notdef, which advances 85 pixels.
-            whole = 90 if family.endswith("Without Run") else WHOLE
+            whole = 90 if family.endswith("No Run") else WHOLE
             with loaded(path, mode, family, directory):
                 print(f"[{label}] {describe(family)}", flush=True)
                 for quality in (3, 0):  # NONANTIALIASED_QUALITY, and the file's DEFAULT_QUALITY
