@@ -80,6 +80,16 @@ def strikes(*, outlines=False, bitmaps=True, lent=True):
     return change
 
 
+def damaged(font):
+    """B's outline ends a contour at point 65535, past its points: FreeType loads no outline for it."""
+    from fontTools.ttLib.tables._g_l_y_f import Glyph
+
+    glyf = font["glyf"]
+    data = bytearray(glyf["B"].compile(glyf))
+    struct.pack_into(">H", data, 10, 0xFFFF)
+    glyf["B"] = Glyph(bytes(data))
+
+
 def instructions(tag):
     """A font program or control value program of one undefined instruction, 0x7B, which FreeType does not run."""
 
@@ -107,6 +117,8 @@ BROKEN = {
     "hhea-cell.ttf": ("Pillow WMF Hhea Cell", (("OS/2", "usWinAscent", 0), ("OS/2", "usWinDescent", 0))),
     "no-average.ttf": ("Pillow WMF No Average", (("OS/2", "xAvgCharWidth", 0),)),
     "negative-average.ttf": ("Pillow WMF Negative Average", (("OS/2", "xAvgCharWidth", -500),)),
+    "intact.ttf": ("Pillow WMF Intact", ()),
+    "damaged-glyph.ttf": ("Pillow WMF Damaged Glyph", (damaged,)),
     "strikes.ttf": ("Pillow WMF Strikes", (strikes(),)),
     "strikes-unlent.ttf": ("Pillow WMF Strikes Unlent", (strikes(lent=False),)),
     "strikes-drawn.ttf": ("Pillow WMF Strikes Drawn", (strikes(outlines=True),)),
@@ -114,10 +126,26 @@ BROKEN = {
     "fpgm-fault.ttf": ("Pillow WMF Fpgm Fault", (instructions("fpgm"),)),
     "prep-fault.ttf": ("Pillow WMF Prep Fault", (instructions("prep"),)),
 }
+# The faces whose head, hhea and maxp tables measure their glyphs. The others leave those bounds 0, which Windows
+# draws no text for.
+MEASURED = (
+    "intact.ttf",
+    "damaged-glyph.ttf",
+    "strikes.ttf",
+    "strikes-unlent.ttf",
+    "strikes-drawn.ttf",
+    "notdef-only.ttf",
+    "fpgm-fault.ttf",
+    "prep-fault.ttf",
+)
 
 
-def font_bytes(family, changes=()):
-    """A face whose A and B are boxes, with an 800 by 200 cell and an average width of 500, then ``changes``."""
+def font_bytes(family, changes=(), *, measured=False):
+    """A face whose A and B are boxes, with an 800 by 200 cell and an average width of 500, then ``changes``.
+
+    A ``measured`` face has the bounds of its glyphs in head, hhea and maxp;
+    a damaged glyph keeps the bounds it had.
+    """
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
 
@@ -164,10 +192,12 @@ def font_bytes(family, changes=()):
     builder.setupPost()
     builder.font["head"].created = builder.font["head"].modified = 3786912000
     font = builder.font
-    font.recalcBBoxes = font.recalcTimestamp = False
+    font.recalcBBoxes, font.recalcTimestamp = measured, False
     stream = BytesIO()
     font.save(stream)
-    font = type(font)(BytesIO(stream.getvalue()), recalcBBoxes=False, recalcTimestamp=False)
+    font = type(font)(BytesIO(stream.getvalue()), recalcBBoxes=measured, recalcTimestamp=False)
+    if damaged in changes:
+        font.recalcBBoxes = False
     for change in changes:
         if isinstance(change, str):
             del font[change]
@@ -183,13 +213,21 @@ def font_bytes(family, changes=()):
 
 def broken_fonts():
     """File name -> bytes."""
-    return {name: font_bytes(family, changes) for name, (family, changes) in BROKEN.items()}
+    return {name: font_bytes(family, changes, measured=name in MEASURED) for name, (family, changes) in BROKEN.items()}
 
 
-def select(d, family, height, width=0):
+def select(d, family, height, width=0, escapement=0):
     face = family.encode("utf-16-le").ljust(64, b"\0")
     # NONANTIALIASED_QUALITY: whole pixels, which a sheet compares exactly.
-    logfont = LogFont(height=height, width=width, weight=400, quality=3, face_name=face)
+    logfont = LogFont(
+        height=height,
+        width=width,
+        escapement=escapement,
+        orientation=escapement,
+        weight=400,
+        quality=3,
+        face_name=face,
+    )
     d.select(
         lambda slot: variable.ExtCreateFontIndirectW(slot, logfont, bytes(256) + struct.pack("<II", 0x08007664, 0))
     )
@@ -217,10 +255,25 @@ def strike_sheet(d, family):
     d.add(fixed.Rectangle(4, 116, 60, 126))
 
 
+def damaged_sheet(d, family):
+    """On baselines: ABA at an em of 24 pixels, at it 20 pixels wide, and turned 45 degrees from 80, 104. Then a
+    box."""
+    d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
+    for y, width in ((24, 0), (56, 20)):
+        select(d, family, -24, width)
+        d.add(ext_text_w(d, 4, y, "ABA"))
+    select(d, family, -24, escapement=450)
+    d.add(ext_text_w(d, 80, 104, "ABA"))
+    d.brush(0, 0)
+    d.add(fixed.Rectangle(4, 116, 60, 126))
+
+
 # The faces Windows loads that draw no text, and those whose bitmaps or instructions FreeType does not use.
 SHEETS = {
     "no-average.ttf": sheet,
     "negative-average.ttf": sheet,
+    "intact.ttf": sheet,
+    "damaged-glyph.ttf": damaged_sheet,
     "strikes.ttf": strike_sheet,
     "strikes-unlent.ttf": strike_sheet,
     "strikes-drawn.ttf": strike_sheet,
