@@ -19,7 +19,6 @@ from PIL import Image, ImageChops
 
 from ..font import FontFace, Glyph
 from ..font_scaler import OBLIQUE, fix
-from ..gdi import UnsupportedOperation
 from ..geometry import charge_bitmap_work, charge_painting
 from ..numeric import float32
 from ..objects import FontRequest
