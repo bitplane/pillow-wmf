@@ -22,7 +22,7 @@ from .effect_filters import REPEATED, TRANSPARENT, blur, sharpen
 from .image_geometry import Rect, ceiling
 from .pixels import REFERENCE_DPI, ROW_CACHE, PixelSource, StoredPixels, premultiply
 from .records import ENVELOPE_SIZE, Record, UnknownRecord, record_type
-from .red_eye import RedEyes
+from .red_eye import Memory, RedEyes
 from .single import add, divide, f32, floor_int, rounded
 from .validation import EFFECT_RANGES, effect_accepted
 
@@ -328,10 +328,12 @@ def _blurred(image: StoredPixels, box: Box, effect: effects.Blur) -> list[bytes]
     return [row[start:end] for row in rows[box[1] - source[1] : box[3] - source[1]]]
 
 
-def _without_red_eyes(image: StoredPixels, box: Box, effect: effects.RedEyeCorrection) -> list[bytes] | None:
+def _without_red_eyes(
+    image: StoredPixels, box: Box, effect: effects.RedEyeCorrection, memory: Memory | None
+) -> list[bytes] | None:
     if not effect.areas:
         return None
-    eyes = RedEyes(_cut(image, (0, 0, image.width, image.height)))
+    eyes = RedEyes(_cut(image, (0, 0, image.width, image.height)), memory)
     left, top, right, bottom = box
     rows = [bytearray(row[4 * left : 4 * right]) for row in eyes.rows[top:bottom]]
     for area in effect.areas:
@@ -344,8 +346,13 @@ def _without_red_eyes(image: StoredPixels, box: Box, effect: effects.RedEyeCorre
     return [bytes(row) for row in rows]
 
 
-def apply(effect: effects.Effect, image: StoredPixels, area: Rect) -> tuple[PixelSource, int, int] | None:
-    """The changed part of an image that shows ``area``, and where it begins; None if GDI+ draws nothing."""
+def apply(
+    effect: effects.Effect, image: StoredPixels, area: Rect, red_eyes: Memory | None = None
+) -> tuple[PixelSource, int, int] | None:
+    """The changed part of an image that shows ``area``, and where it begins; None if GDI+ draws nothing.
+
+    ``red_eyes`` is what earlier red-eye corrections of the picture left.
+    """
     left, top = floor_int(area.x), floor_int(area.y)
     shown = left, top, ceiling(area.right) + 1, ceiling(area.bottom) + 1
     whole = 0, 0, image.width, image.height
@@ -364,7 +371,7 @@ def apply(effect: effects.Effect, image: StoredPixels, area: Rect) -> tuple[Pixe
             charge_bitmap_work((box[2] - box[0]) * (box[3] - box[1]) * SHARPEN_WORK)
             rows = sharpen(_cut(image, box), effect.radius, effect.amount)
         case effects.RedEyeCorrection():
-            rows = _without_red_eyes(image, box, effect)
+            rows = _without_red_eyes(image, box, effect, red_eyes)
         case _:
             raise TypeError(f"{type(effect).__name__} is no effect")
     return None if rows is None else (_Rows(rows), *box[:2])
