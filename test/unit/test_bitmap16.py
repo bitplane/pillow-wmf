@@ -2,7 +2,7 @@ from struct import pack, pack_into
 
 import pytest
 
-from pillow_wmf import FormatError, Metafile, RasterContext, Recorder, UnsupportedOperation, play
+from pillow_wmf import FormatError, Metafile, PlaceableHeader, RasterContext, Recorder, play
 from pillow_wmf.bitmap import RejectedBitmap
 from pillow_wmf.bitmap16 import encode_bitmap16, read_bitmap16
 from pillow_wmf.wmf.objects import BitmapData
@@ -35,7 +35,7 @@ def test_24bit_word_aligned_scanlines_are_not_dib_dword_scanlines():
 
 def test_indexed_device_bitmap_has_no_implicit_dib_palette():
     source = encode_bitmap16(3, 1, (2, 1, 0), depth=4)
-    with pytest.raises(UnsupportedOperation, match="device colour table"):
+    with pytest.raises(ValueError, match="device colour table"):
         read_bitmap16(source).decode()
     colors = ((7, 11, 13), (17, 23, 29), (31, 37, 41))
     assert read_bitmap16(source).decode(colors=colors).pixels == bytes(colors[2] + colors[1] + colors[0])
@@ -108,7 +108,7 @@ def test_native_pattern_layout_is_explicit_not_guessed_from_length():
 def test_device_16bit_masks_are_not_assumed_to_be_dib_rgb555():
     source = encode_bitmap16(1, 1, (0x7E0,), depth=16)
     layout = read_bitmap16(source)
-    with pytest.raises(UnsupportedOperation, match="device channel masks"):
+    with pytest.raises(ValueError, match="device channel masks"):
         layout.decode()
     assert layout.decode(masks=(0xF800, 0x7E0, 0x1F)).pixels == b"\0\xff\0"
 
@@ -225,3 +225,74 @@ def test_short_embedded_bitmap_fails_before_pattern_rop_dispatch():
     source = encode_bitmap16(1, 1, (0,), depth=8)
     dc.bit_blt(0, 0, 4, 4, 0, 0, 0x000042, BitmapData("bitmap16", source.data[:10]))
     assert dc.image.getpixel((0, 0)) == (255, 255, 255)
+
+
+def test_only_bitmap16_and_pattern_storage_is_read():
+    """Files give transfers and pattern brushes only Bitmap16 or pattern storage, so a DIB is a caller's error."""
+    with pytest.raises(ValueError, match="Caller passed dib storage"):
+        read_bitmap16(BitmapData("dib", bytes(48)))
+
+
+# Planes and bits per pixel that make every device depth, and two that CreateBitmap fails.
+DEVICE_FORMATS = ((1, 1), (1, 2), (2, 2), (1, 4), (1, 7), (1, 8), (2, 4), (1, 12), (1, 16), (3, 8), (1, 24),
+                  (1, 25), (4, 8), (1, 32), (2, 32), (1, 33))  # fmt: skip
+
+
+def _legacy_bitmaps():
+    """A WMF with each format as a transfer's bitmap and as a pattern brush."""
+    dc = Recorder()
+    width, height = 3, 2
+    for planes, bits in DEVICE_FORMATS:
+        stride = ((width * planes * bits + 15) // 16) * 2
+        samples = bytes((0x5A + 37 * i) & 0xFF for i in range(stride * height))
+        header = pack("<hhhhBB", 0, width, height, stride, planes, bits)
+        source = BitmapData("bitmap16", header + samples)
+        for rop in (0xCC0020, 0x660046, 0xF00021, 0xB8074A):
+            dc.bit_blt(1, 1, width, height, 0, 0, rop, source)
+            dc.stretch_blt(1, 1, 6, 4, 0, 0, width, height, rop, source)
+        pattern = BitmapData("pattern16", header + bytes(26) + samples)
+        brush = dc.create_pattern_brush(pattern)
+        dc.select_object(brush)
+        dc.pat_blt(0, 0, 8, 8, 0xF00021)
+        dc.rectangle(0, 0, 8, 8)
+        dc.bit_blt(1, 1, width, height, 0, 0, 0xB8074A, source)
+        dc.delete_object(brush)
+    return dc
+
+
+def test_playback_gives_bitmap16_only_what_it_can_decode(monkeypatch):
+    """Playback decodes a Bitmap16 only for a pattern brush on the RGB device: a monochrome one, an 8-bit one with
+    the device's colours, or a 32-bit one. Transfers never decode theirs. GDI+ makes other patterns solid black, and
+    its recording of a WMF writes only monochrome brushes, which play as 1-bit patterns, and DIB ones. So no file of
+    any depth reaches the guards of ``decode`` or ``read_bitmap16``."""
+    from pillow_wmf import bitmap16, emf, raster, transfer
+    from pillow_wmf.emf import recorder
+    from pillow_wmf.emfplus import Graphics, play_wmf
+    from pillow_wmf.emfplus.wmf_picture import converted
+    from pillow_wmf.wmf import Limits
+
+    formats, decoded = set(), set()
+    read, decode = bitmap16.read_bitmap16, bitmap16.Bitmap16Layout.decode
+
+    def reading(bitmap, **options):
+        formats.add(bitmap.format)
+        return read(bitmap, **options)
+
+    def decoding(layout, *, colors=None, masks=None, **options):
+        decoded.add((layout.depth, colors is not None, masks is not None))
+        return decode(layout, colors=colors, masks=masks, **options)
+
+    for module in (raster, transfer, recorder):
+        monkeypatch.setattr(module, "read_bitmap16", reading)
+    monkeypatch.setattr(bitmap16.Bitmap16Layout, "decode", decoding)
+
+    dc = _legacy_bitmaps()
+    metafile = Metafile.from_bytes(dc.to_bytes())
+    assert play(metafile, RasterContext(16, 16), strict=True) == ()
+    assert play_wmf(dc.to_bytes(placeable=PlaceableHeader(0, 0, 16, 16)), Graphics(16, 16), strict=True) == ()
+    assert play_wmf(dc.to_bytes(), Graphics(16, 16), strict=True) == ()
+    recording, omissions = converted(metafile, Graphics(16, 16), Limits(), True)
+    assert omissions == ()
+    assert emf.play(recording, RasterContext(16, 16), strict=True) == ()
+    assert formats == {"bitmap16", "pattern16"}
+    assert decoded == {(1, False, False), (8, True, False), (32, False, False)}
