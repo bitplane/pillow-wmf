@@ -57,7 +57,9 @@ from kerning_font import (
     SPECIALS,
     SYLLABICS,
     THAANA,
+    TURNED_ALTERNATE,
     TURNED_ARABIC,
+    TURNED_DELETION,
     UNIVERSAL,
     UPRIGHT,
     UPRIGHT_ANCHORS,
@@ -1022,6 +1024,35 @@ def turned_arabic(sheet):
             sheet.string(text, rect, 8.3, family=family, flags=Flag.NO_FONT_FALLBACK)
 
 
+TURNED_TEXTS = (
+    "\u0750\u064e\u0751",
+    "\u0751\u0750\u064e",
+    "\u0750\u0751\u064e\u0750",
+    "\u0750\u064e\u0751\u0750\u064e",
+    "A\u0750\u0751\u0750",
+)
+
+
+def turned_deletion(sheet):
+    """Arabic letters that GDI+ reads from left to right, in a font whose composition deletes noon: with marks, where
+    noon is a letter of its own or carries the mark, and without marks. GDI+ keeps noon.
+    """
+    for row, text in enumerate(TURNED_TEXTS):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + 64 * column, 2 + 14 * row, 60, 12)
+            sheet.string(text, rect, 8.3, family=TURNED_DELETION, flags=Flag.NO_FONT_FALLBACK)
+
+
+def turned_alternate(sheet):
+    """The same in a font whose composition replaces noon by a glyph of its own, which takes no joining forms."""
+    for row, text in enumerate(TURNED_TEXTS):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + 64 * column, 2 + 14 * row, 60, 12)
+            sheet.string(text, rect, 8.3, family=TURNED_ALTERNATE, flags=Flag.NO_FONT_FALLBACK)
+
+
 def backward_paths(sheet):
     """The ellipsis for paths in text with a bidirectional analysis: Hebrew, from either side."""
     texts = (
@@ -1803,6 +1834,8 @@ SHEETS = {
     "returns": returns,
     "marked": marked,
     "turned-arabic": turned_arabic,
+    "turned-deletion": turned_deletion,
+    "turned-alternate": turned_alternate,
     "backward-paths": backward_paths,
     "hangul": hangul,
     "hangul-clusters": hangul_clusters,

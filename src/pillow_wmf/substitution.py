@@ -13,6 +13,8 @@ class Substitutions(OpenTypeLayout):
     """The GSUB lookups of a face for a script."""
 
     TAG, EXTENSION, RULE, RECORD = "GSUB", 7, "Sub", "SubstLookupRecord"
+    # Whether a multiple substitution by no glyphs leaves the glyph instead of deleting it.
+    keeping = False
 
     def _subtable(self, kind, table):
         ids = self._glyph
@@ -78,6 +80,8 @@ class Substitutions(OpenTypeLayout):
                     sequence = table[glyph]
                     entry = buffer[position]
                     if not sequence:
+                        if self.keeping:
+                            return position + 1
                         del buffer[position]
                         return position
                     copies = [Entry(g, entry.cluster, entry.features, self.glyph_class(g), ()) for g in sequence[1:]]

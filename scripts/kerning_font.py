@@ -23,6 +23,8 @@ A font for control characters has boxes for them, which show where its own
 glyphs are drawn. Its dashes, joiners and no-break spaces carry marks, as do its
 Latin letters and two Arabic letters from U+0750 on, which read from left to
 right. It has Hebrew letters and a backslash for paths read from right to left.
+Three fonts have only its Arabic letters, with a dotted circle, kerning and
+placements: the second one's composition deletes noon, the third one's replaces it.
 
 Another has glyphs with boxes and advances for carriage returns and line feeds.
 
@@ -66,6 +68,7 @@ LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGH
 CONTROLS = "Pillow WMF Controls"
 SPECIALS = "Pillow WMF Specials"
 TURNED_ARABIC = "Pillow WMF Turned Arabic"
+TURNED_DELETION, TURNED_ALTERNATE = "Pillow WMF Turned Deletion", "Pillow WMF Turned Alternate"
 GAPS = "Pillow WMF Gaps"
 RETURNS = "Pillow WMF Returns"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
@@ -944,6 +947,24 @@ feature mark {
 """
 
 
+# The same, but its composition deletes noon, or replaces it by a glyph of its own.
+TURNED_DELETION_FEATURES = TURNED_ARABIC_FEATURES + "feature ccmp { sub noon by NULL; } ccmp;\n"
+TURNED_ALTERNATE_GLYPHS = TURNED_ARABIC_GLYPHS | {"noon.alt": (None, 560, (40, 300, 520, 400))}
+TURNED_ALTERNATE_FEATURES = TURNED_ARABIC_FEATURES + "feature ccmp { sub noon by noon.alt; } ccmp;\n"
+
+
+def turned_deletion_font_bytes():
+    return font_bytes(
+        TURNED_DELETION, TURNED_ARABIC_GLYPHS, TURNED_DELETION_FEATURES, unicode=0b11 | 1 << 13, pages=0b1000001
+    )
+
+
+def turned_alternate_font_bytes():
+    return font_bytes(
+        TURNED_ALTERNATE, TURNED_ALTERNATE_GLYPHS, TURNED_ALTERNATE_FEATURES, unicode=0b11 | 1 << 13, pages=0b1000001
+    )
+
+
 def turned_arabic_font_bytes():
     return font_bytes(
         TURNED_ARABIC, TURNED_ARABIC_GLYPHS, TURNED_ARABIC_FEATURES, unicode=0b11 | 1 << 13, pages=0b1000001
@@ -1144,6 +1165,8 @@ FILES = {
     "plain-thaana.ttf": plain_thaana_font_bytes,
     "astral.ttf": astral_font_bytes,
     "turned-arabic.ttf": turned_arabic_font_bytes,
+    "turned-deletion.ttf": turned_deletion_font_bytes,
+    "turned-alternate.ttf": turned_alternate_font_bytes,
     "hyphens.ttf": hyphens_font_bytes,
     "hyphens-large.ttf": hyphens_large_font_bytes,
     "hyphens-dash.ttf": hyphens_dash_font_bytes,

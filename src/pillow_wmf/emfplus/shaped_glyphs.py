@@ -32,7 +32,6 @@ from itertools import chain, pairwise
 
 from ..font import FontFace
 from ..font_tables import NumberedFont
-from ..gdi import UnsupportedOperation
 from ..opentype import MARK, Entry
 from ..positioning import ArabicPositioner, Positions
 from ..shaping import STAGES, ArabicShaper, attaches, joining_forms, ordered_text, syriac_forms
@@ -679,7 +678,8 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
         if any(map(attaches, text)):
             return _without_circles(_turned(shown, cmap, shaper, forms), shown, text)
         reading = shown[::-1]
-    buffer = layout.substituted(reading, cmap(reading), forms(reading))
+    # GDI+ deletes no glyph of the letters that it reads from left to right.
+    buffer = layout.substituted(reading, cmap(reading), forms(reading), deleting=reading is shown)
     if reading is not shown:
         last = len(shown) - 1
         buffer = [
@@ -728,7 +728,7 @@ def _turned(text: str, cmap, shaper: ScriptShaper, forms) -> ShapedRun:
             entry.mark_class,
             tuple(order[at] for at in entry.members),
         )
-        for entry in reversed(layout.substituted(reading, cmap(reading), forms(reading)))
+        for entry in reversed(layout.substituted(reading, cmap(reading), forms(reading), deleting=False))
     ]
     blanks = [at for at, entry in enumerate(buffer) if text[entry.cluster] in NARROW]
     unadvanced = frozenset(at for at, entry in enumerate(buffer) if text[entry.cluster] in UNADVANCED)
@@ -742,8 +742,6 @@ def _turned(text: str, cmap, shaper: ScriptShaper, forms) -> ShapedRun:
     for at, entry in enumerate(buffer):
         for member in entry.members:
             first.setdefault(group_of[member], at)
-    if len(first) < len(groups):
-        raise UnsupportedOperation("Arabic letters from left to right without glyphs are not yet supported")
     run.clusters, run.turned = [first[group_of[at]] for at in range(len(text))], True
     if run.entries is not None:
         # Positioning finds the letter of a mark among the glyphs before it in the text turned around.
