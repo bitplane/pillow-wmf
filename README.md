@@ -39,6 +39,12 @@ GDI+ does on a bitmap, and `"gdi+window"` as it does in a window.
 [docs/emfplus.md](docs/emfplus.md#playback) says what differs and what is still
 missing. `image.info["wmf_playback"]` tells which mode was used.
 
+The GDI+ modes match GDI+ started as version 1, as .NET Framework, .NET Core 3
+and most other programs start it. .NET 5 and later start version 2, which
+smooths the edges of images and guesses the frames of WMFs, so their pictures
+can differ. A WMF without placeable bounds is converted for GDI+ as on a display of
+1024 x 768 pixels; Windows on another display can convert it differently.
+
 A font the file asks for need not be installed. Text in a missing font is drawn
 with the closest installed one, as Windows does, or with a bundled font where
 none will do. `image.info["wmf_font_substitutions"]` lists each substitution

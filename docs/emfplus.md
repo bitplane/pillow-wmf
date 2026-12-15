@@ -44,6 +44,19 @@ For an EMF they differ in the records that play, and in what GDI's find:
 The last two mostly differ where a file leaves smoothed text to GDI, which has dark
 edges with `"gdi+"`, and in raster operations.
 
+Both match GDI+ started as version 1, which `GdiplusStartup` asks for by default
+and which .NET Framework, .NET Core 3 and most other programs use. .NET 5 and later
+start version 2. That version anti-aliases the edges of images in the smoothing
+modes that ask for it, guesses the frame of a WMF without bounds from the window
+that the file sets, and can blend and scale with [other code](#arithmetic), so the
+pictures of those programs can differ. Matching version 2 would take a playback
+mode of its own.
+
+A WMF without valid placeable bounds becomes an EMF before GDI+ draws it, as on a
+display of 1024 x 768 pixels on 271 x 203 mm: see [WMF files](#wmf-files). Windows
+records that conversion on the display it runs on, so on another display the
+picture can come out differently.
+
 Without a mode, `render` and `load` choose one by the file:
 
 - An EMF with an [EMF+ header](#which-records-play) plays as `"gdi+"`.
