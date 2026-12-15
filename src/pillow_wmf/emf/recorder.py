@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import cos, floor, radians, sin
 
+from ..binary import ResourceLimitError
 from ..bitmap import encode_dib24, read_dib
 from ..bitmap16 import read_bitmap16
 from ..constants import (
@@ -44,7 +45,7 @@ from ..constants import (
 from ..ellipse import advanced_arc, arc_figure
 from ..gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from ..geometry import DevicePath, coverage_spans
-from ..limits import DEFAULT_LIMITS
+from ..limits import DEFAULT_LIMITS, MAX_CLIP_PATH_ROWS
 from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, _round_half_away
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
@@ -257,6 +258,13 @@ def _log_font(request: FontRequest) -> LogFont:
     encoded = name.encode("utf-16-le")[: FACE_NAME_BYTES - 2]
     values = {key: getattr(request, key) for key in LogFont.__dataclass_fields__ if key != "face_name"}
     return LogFont(**values, face_name=encoded.ljust(FACE_NAME_BYTES, b"\0"))
+
+
+def _fill_box(contours, left, top, right, bottom, fill_mode) -> Rect:
+    """``_region_box`` of the contours' fill, scanned row by row within the given pixel bounds."""
+    if bottom - top > MAX_CLIP_PATH_ROWS:
+        raise ResourceLimitError("Clip path row limit exceeded")
+    return _region_box(coverage_spans(contours, left, top, right, bottom, fill_mode=fill_mode), contours)
 
 
 def _region_box(spans, contours) -> Rect:
@@ -1517,8 +1525,7 @@ class Recorder(TraceContext):
             xs = [x for points in contours for x, _ in points]
             ys = [y for points in contours for _, y in points]
             left, top, right, bottom = min(xs) // 16 - 1, min(ys) // 16 - 1, max(xs) // 16 + 2, max(ys) // 16 + 2
-            spans = coverage_spans(contours, left, top, right, bottom, fill_mode=state.fill_mode)
-            return _region_box(spans, contours)
+            return _fill_box(contours, left, top, right, bottom, state.fill_mode)
         if figures is None:
             raise UnsupportedOperation("SelectClipPath of this path is not recorded")
         figures = [(points, closed) for points, closed in figures if points]
@@ -1530,8 +1537,7 @@ class Recorder(TraceContext):
         left, top = (min(xs) - margin) // 16, (min(ys) - margin) // 16
         right, bottom = (max(xs) + margin) // 16 + 1, (max(ys) + margin) // 16 + 1
         contours = tuple(list(points) for points, _ in figures)
-        spans = coverage_spans(contours, left, top, right, bottom, fill_mode=state.fill_mode)
-        return _region_box(spans, contours)
+        return _fill_box(contours, left, top, right, bottom, state.fill_mode)
 
     def _record_end_path(self, a, state, records):
         records.append(fixed.EndPath())

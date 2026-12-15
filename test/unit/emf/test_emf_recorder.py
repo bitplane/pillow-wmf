@@ -1178,6 +1178,20 @@ def test_every_call_playback_draws_is_recorded():
     assert drawn <= recorded | set(_SIMPLE)
 
 
+@pytest.mark.parametrize("widen", [False, True])
+def test_a_huge_clip_path_is_refused_before_its_rows_are_scanned(widen):
+    from pillow_wmf.binary import ResourceLimitError
+
+    recorder = Recorder()
+    recorder.begin_path()
+    recorder.ellipse(-(2**26), -(2**26), 2**26, 2**26)
+    recorder.end_path()
+    if widen:
+        recorder.widen_path()
+    with pytest.raises(ResourceLimitError, match="Clip path"):
+        recorder.select_clip_path(1)
+
+
 def test_font_limited_text_is_refused_before_anything_is_written():
     # Without the face, the recording DC cannot measure the text it records.
     recorder = Recorder(fonts=FontCollection([]))
