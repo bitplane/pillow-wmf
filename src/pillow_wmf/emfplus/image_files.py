@@ -73,6 +73,9 @@ JPEG_SEGMENTS_BETWEEN_SCANS = {0xC4, 0xCC, 0xDA, 0xDB, 0xDD, 0xFE, *range(0xE0, 
 ICON = b"\0\0\1\0"
 EXIF_DENSITY, EXIF_UNIT = (282, 283), 296
 ICON_ENTRY = struct.Struct("<BBBBHHII")
+# What Windows draws in icons: DIBs with a header of 40 bytes, of these depths and compressions, and PNG files.
+ICON_HEADER, ICON_BITS, ICON_PNG_ALPHA = 40, (1, 4, 8, 16, 24, 32), (4, 6)
+ICON_COMPRESSIONS = {0: ICON_BITS, 1: (8,), 2: (4,), BMP_MASKS: (16, 32)}
 
 
 def load_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> StoredPixels:
@@ -485,59 +488,77 @@ def _load_bmp(data: bytes, limit: int) -> StoredPixels:
 
 
 def _load_icon(data: bytes, limit: int) -> StoredPixels:
-    """The largest picture of an icon, a DIB whose AND mask leaves pixels out unless it has 32 bits.
-
-    GDI+ draws the largest, also where a smaller one comes first. Icons whose
-    largest picture is a PNG file, or not the only one of its size, are not known.
-    """
+    """The last picture of an icon, whatever the sizes: a PNG file, or a DIB whose AND mask leaves pixels out."""
     (count,) = struct.unpack_from("<H", data, 4)
-    entries = []
-    for index in range(count):
-        at = 6 + ICON_ENTRY.size * index
-        if at + ICON_ENTRY.size > len(data):
-            raise UnreadableImage("A truncated icon directory")
-        width, height, _, _, _, _, size, offset = ICON_ENTRY.unpack_from(data, at)
-        entries.append(((width or 256) * (height or 256), data[offset : offset + size]))
-    if not entries:
+    if count == 0:
         raise UnreadableImage("An icon without pictures")
-    entries.sort(key=lambda entry: entry[0], reverse=True)
-    if len(entries) > 1 and entries[0][0] == entries[1][0]:
-        raise UnsupportedOperation("icons with several pictures of the largest size")
-    picture = entries[0][1]
+    at = 6 + ICON_ENTRY.size * (count - 1)
+    if at + ICON_ENTRY.size > len(data):
+        raise UnreadableImage("A truncated icon directory")
+    width, height, _, _, _, _, size, offset = ICON_ENTRY.unpack_from(data, at)
+    if offset + size > len(data):
+        raise UnreadableImage("Windows does not draw an icon whose picture lies beyond it")
+    picture = data[offset : offset + size]
     if picture.startswith(PNG):
-        raise UnsupportedOperation("icons of PNG images")
+        header = png_chunk(picture, b"IHDR")
+        if header is None or len(header) < 13 or header[8] != 8 or header[9] not in ICON_PNG_ALPHA:
+            raise UnreadableImage("Windows draws only PNG pictures of 8-bit samples with alpha in icons")
+        return _load_png(picture, limit)
+    return _icon_dib(picture, width or 256, height or 256, limit)
+
+
+def _icon_dib(picture: bytes, width: int, height: int, limit: int) -> StoredPixels:
+    """A DIB of the larger of the sizes that the directory and its header give, whose AND mask ends its data.
+
+    The mask is there also where that is not after the pixels: in a picture
+    that ends early, or that has more bytes than it needs.
+    """
     try:
-        size, width, height, _, bits, compression, _, _, _, used = struct.unpack_from("<IiiHHIIiiI", picture)
+        size, own_width, own_height, _, bits, compression, _, _, _, used = struct.unpack_from("<IiiHHIIiiI", picture)
     except struct.error:
         raise UnreadableImage("A truncated icon picture") from None
-    height //= 2
-    if size != 40 or compression or bits not in (1, 4, 8, 24, 32) or width < 1 or height < 1:
-        raise UnsupportedOperation(f"icons of {bits}-bit pictures with compression {compression}")
+    if size != ICON_HEADER or bits not in ICON_BITS:
+        raise UnreadableImage(f"Windows does not draw icons of {bits}-bit pictures with a header of {size} bytes")
+    if compression == BMP_MASKS and bits not in (16, 32):
+        compression = 0  # The masks are ignored, and their place is the palette's or the pixels'.
+    if bits not in ICON_COMPRESSIONS.get(compression, ()):
+        raise UnreadableImage(f"Windows does not draw icons of {bits}-bit pictures with compression {compression}")
+    width, height = max(width, own_width), max(height, own_height // 2)
+    masks = struct.unpack_from("<III", picture, size) if compression == BMP_MASKS and len(picture) >= size + 12 else ()
+    if 0 in masks:
+        raise UnreadableImage("Windows does not draw icons of bit fields with an empty colour")
     check_size(width, height, limit)
     colors = min(used or 1 << bits, 1 << bits) if bits <= 8 else 0
+    start = size + 4 * colors + 4 * len(masks)
     stride, mask_stride = (width * bits + 31) // 32 * 4, (width + 31) // 32 * 4
-    start = size + 4 * colors
-    pixels = picture[start : start + stride * height]
-    mask = picture[start + stride * height : start + (stride + mask_stride) * height]
-    if len(pixels) < stride * height or bits < 32 and len(mask) < mask_stride * height:
-        raise UnsupportedOperation("a truncated icon")
-    charge_bitmap_work(width * height * FILTERED_PIXEL_WORK)
-    if bits <= 8:
-        palette = [0xFF000000 | color for (color,) in struct.iter_unpack("<I", picture[size:start])]
-        rows = indexed_rows(bits, palette, bytes)
+    end = len(picture) - mask_stride * height
+    if compression in BMP_RUNS:
+        if end < start:
+            raise UnreadableImage("Windows does not draw an icon of runs that are shorter than its AND mask")
+        pixels = picture[:end]  # The runs end where the mask begins.
+    elif len(picture) < start + stride * height:
+        raise UnreadableImage("Windows does not draw an icon whose pixels end early")
     else:
-        rows = STRAIGHT_ROWS[PixelFormat.ARGB_32BPP] if bits == 32 else ROWS[PixelFormat.RGB_24BPP]
+        pixels = picture
+    mask = picture[end:]
+    charge_bitmap_work(width * height * FILTERED_PIXEL_WORK)
+    if bits == 32 and masks in ((), BMP_32BPP_MASKS):
+        rows = picture[start : start + stride * height]
+        if any(rows[3::4]):
+            # Alpha, and without the AND mask.
+            rows = b"".join(rows[at : at + stride] for at in range(len(rows) - stride, -1, -stride))
+            straight = STRAIGHT_ROWS[PixelFormat.ARGB_32BPP]
+            return StoredPixels(width, height, stride, rows, ROWS[PixelFormat.ARGB_32BPP], straight=straight)
+    head = struct.pack("<IiiHHIIiiII", size, width, height, 1, bits, compression, 0, 0, 0, used, 0)
+    decoded = _load_bmp(b"BM" + struct.pack("<IHHI", 14 + len(pixels), 0, 0, 14 + start) + head + pixels[size:], limit)
     result = bytearray()
-    for y in reversed(range(height)):
-        row = bytearray(rows(pixels[y * stride : (y + 1) * stride], width))
-        if bits < 32:
-            bits_of_mask = int.from_bytes(mask[y * mask_stride : (y + 1) * mask_stride], "big")
-            for x in range(width):
-                if bits_of_mask >> (8 * mask_stride - 1 - x) & 1:
-                    row[4 * x : 4 * x + 4] = bytes(4)
+    for y in range(height):
+        row = bytearray(decoded.straight_row(y))
+        bits_of_mask = int.from_bytes(mask[(height - 1 - y) * mask_stride : (height - y) * mask_stride], "big")
+        for x in range(width):
+            if bits_of_mask >> (8 * mask_stride - 1 - x) & 1:
+                row[4 * x : 4 * x + 4] = bytes(4)
         result += row
-    if bits == 32 and not any(result[3::4]):
-        raise UnsupportedOperation("icons of 32 bits without alpha")
     straight = STRAIGHT_ROWS[PixelFormat.ARGB_32BPP]
     return StoredPixels(width, height, 4 * width, bytes(result), ROWS[PixelFormat.ARGB_32BPP], straight=straight)
 

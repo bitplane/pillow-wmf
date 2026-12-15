@@ -469,17 +469,77 @@ def test_icons(encoders):
     assert (masked.width, masked.height) == (5, 3)
     assert [masked.row(y)[4 * y + 3] for y in range(3)] == [0, 0, 0]
     assert masked.row(0)[7] == 255
-    # The largest picture, wherever it is.
-    chosen = load_image(Bitmap.from_file(icon([(3, 2, dib(3, 2, 8)), (6, 4, dib(6, 4, 32, mask=lambda x, y: 0))])))
-    assert (chosen.width, chosen.height) == (6, 4)
-    refused = (
-        icon([(3, 2, dib(3, 2, 8)), (11, 8, png(6, 8))]),
-        icon([(4, 4, dib(4, 4, 8)), (4, 4, dib(4, 4, 24))]),
-        icon([(4, 4, dib(4, 4, 32, mask=lambda x, y: 0)[:40] + bytes(64) + bytes(16))]),
-    )
-    for data in refused:
-        with pytest.raises(UnsupportedOperation, match="icons"):
+    # The last picture, whatever the sizes, and in the size of its entry in the directory.
+    last = load_image(Bitmap.from_file(icon([(6, 4, dib(6, 4, 32, mask=lambda x, y: 0)), (3, 2, dib(3, 2, 8))])))
+    assert (last.width, last.height) == (3, 2)
+    taller = load_image(Bitmap.from_file(icon([(3, 4, dib(3, 2, 8))])))
+    assert (taller.width, taller.height) == (3, 4)
+    # PNG files of 8-bit samples with alpha.
+    assert load(icon([(3, 2, dib(3, 2, 8)), (11, 8, png(6, 8))]))[1] == load(png(6, 8))[1]
+    assert load(icon([(11, 8, png(4, 8))]))[1] == load(png(4, 8))[1]
+
+
+def test_icons_of_32_bits_without_alpha_use_their_mask(encoders):
+    icon, dib = encoders["icon"], encoders["icon_dib"]
+    data = bytearray(dib(4, 2, 32, mask=lambda x, y: x == 1))
+    data[43 : 40 + 32 : 4] = bytes(8)
+    _, rows = load(icon([(4, 2, bytes(data))]))
+    assert [row[3::4] for row in rows] == [b"\xff\0\xff\xff"] * 2
+
+
+def test_the_mask_of_an_icon_is_the_end_of_its_picture(encoders):
+    icon, dib = encoders["icon"], encoders["icon_dib"]
+    picture = dib(5, 3, 24, mask=lambda x, y: 0)
+    # Four more bytes are the mask of the top row.
+    _, rows = load(icon([(5, 3, picture + b"\xff" * 4)]))
+    assert [row[3::4] for row in rows] == [bytes(5), b"\xff" * 5, b"\xff" * 5]
+    # Without its mask, the last bytes of the pixels are the mask: 7F, a blue level of the top row, in the middle one.
+    _, rows = load(icon([(5, 3, picture[:-12])]))
+    assert [row[3::4] for row in rows] == [b"\xff" * 5, b"\xff" + bytes(4), b"\xff" * 5]
+
+
+def test_icons_that_windows_does_not_draw(encoders):
+    icon, dib, png = encoders["icon"], encoders["icon_dib"], encoders["png"]
+    picture = dib(4, 4, 24)
+    beyond = bytearray(icon([(4, 4, picture)]))
+    beyond[14:18] = pack("<I", len(picture) + 8)
+    for data in (
+        icon([]),
+        icon([(11, 8, png(2, 8))]),
+        icon([(11, 8, png(6, 16))]),
+        icon([(4, 4, pack("<I", 108) + picture[4:])]),
+        icon([(4, 4, picture[:14] + pack("<H", 2) + picture[16:])]),
+        icon([(4, 4, picture[:-40])]),
+        icon([(4, 4, picture[:16] + pack("<I", 4) + picture[20:])]),
+        icon(
+            [(4, 4, pack("<IiiHHIIiiII", 40, 4, 8, 1, 16, 3, 0, 0, 0, 0, 0) + pack("<3I", 0, 0x3E0, 0x1F) + bytes(48))]
+        ),
+        bytes(beyond),
+    ):
+        with pytest.raises(UnreadableImage):
             load_image(Bitmap.from_file(data))
+
+
+def test_icons_of_bit_fields(encoders):
+    icon, dib = encoders["icon"], encoders["icon_dib"]
+    plain = dib(4, 2, 8, mask=lambda x, y: 0)
+    # At 8 bits the masks are ignored, and no bytes are kept for them before the palette.
+    fields = plain[:16] + pack("<I", 3) + plain[20:]
+    assert load(icon([(4, 2, fields)]))[1] == load(icon([(4, 2, plain)]))[1]
+    # At 32 bits, alpha counts only with the usual masks.
+    header = pack("<IiiHHIIiiII", 40, 1, 2, 1, 32, 3, 0, 0, 0, 0, 0)
+    for masks, alpha in (((0xFF0000, 0xFF00, 0xFF), 0x80), ((0xFF, 0xFF00, 0xFF0000), 0xFF)):
+        _, rows = load(icon([(1, 1, header + pack("<3I", *masks) + bytes((1, 2, 3, 0x80)) + bytes(4))]))
+        assert rows[0][3] == alpha
+
+
+def test_icons_are_as_large_as_their_directory_or_their_picture(encoders):
+    icon, dib = encoders["icon"], encoders["icon_dib"]
+    picture = dib(4, 2, 8)
+    narrow = picture[:4] + pack("<i", 2) + picture[8:]
+    assert load(icon([(4, 2, narrow)]))[0].width == 4
+    assert load(icon([(2, 2, picture)]))[0].width == 4
+    assert load(icon([(4, 1, picture)]))[0].height == 2
 
 
 # Filters
