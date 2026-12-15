@@ -28,6 +28,12 @@ WRAPPED = "structural: wraps a refusal raised beneath it"
 UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Windows draws no text there"
 
 REFUSALS = {
+    ("raster.py", "RasterContext._prepare_realized_text", "GDI cannot realize the font"): UNREALIZED,
+    (
+        "raster.py",
+        "RasterContext._prepare_realized_text",
+        "GDI cannot realize the outline face standing in for a raster one",
+    ): UNREALIZED,
     ("font.py", "FontFace.check_outline", "Glyph {} has more points or contours than maxp allows"): UNREALIZED,
     ("font.py", "RasterFont._glyph_index", "Glyph {} has more points or contours than maxp allows"): UNREALIZED,
     ("font.py", "RasterFont.glyph_index", "Glyph {} has no outline: {}"): UNREALIZED,
