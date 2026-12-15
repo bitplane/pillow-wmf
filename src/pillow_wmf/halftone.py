@@ -11,7 +11,6 @@ from itertools import pairwise, repeat
 from operator import mul
 
 from .bitmap import RGBBitmap
-from .gdi import UnsupportedOperation
 from .geometry import charge_bitmap_work
 from .halftone_power import FD6, round_ratio, tent_power
 from .halftone_rows import reduced_rows
@@ -426,7 +425,8 @@ class HalftoneReduction:
 
     def __init__(self, bitmap, x, y, source_width, source_height, width, height, *, fixup=False):
         if not (0 < width <= source_width and 0 < height <= source_height):
-            raise UnsupportedOperation("HALFTONE enlargement or reflected extents")
+            # halftone_bitmap passes positive extents no larger than the source's.
+            raise ValueError("A HALFTONE reduction needs positive extents no larger than the source's")
         self.bitmap = bitmap
         self.x, self.y = x, y
         self.source_width, self.source_height = source_width, source_height

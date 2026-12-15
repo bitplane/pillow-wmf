@@ -455,7 +455,8 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
     if max_pixels < 0:
         raise ValueError("Bitmap pixel limit must be nonnegative")
     if bitmap.format != "dib":
-        raise UnsupportedOperation("Unsupported packed bitmap format")
+        # Players give every DIB call a packed DIB; Bitmap16 goes to read_bitmap16.
+        raise ValueError(f"Expected a packed DIB, not {bitmap.format}")
     if color_usage not in (0, 1, 2):
         raise RejectedBitmap(f"DIB colour usage {color_usage}")
     data = bitmap.data

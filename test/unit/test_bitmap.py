@@ -2,7 +2,7 @@ from struct import pack, pack_into, unpack_from
 
 import pytest
 
-from pillow_wmf import FormatError, RasterContext, UnsupportedOperation
+from pillow_wmf import FormatError, RasterContext
 from pillow_wmf.bitmap import RejectedBitmap, RGBBitmap, decode_dib, encode_dib, encode_dib24, read_dib
 from pillow_wmf.wmf.objects import BitmapData
 
@@ -105,11 +105,12 @@ def test_optional_colour_table_is_skipped_not_decoded_as_pixels():
         decode_dib(BitmapData("dib", bytes(data)))
 
 
-def test_unknown_palette_usage_is_rejected_and_legacy_bitmap_unsupported():
+def test_unknown_palette_usage_is_rejected_and_legacy_bitmap_is_a_caller_error():
+    """A WMF's BitBlt and StretchBlt carry Bitmap16s, read by ``read_bitmap16``; every other call carries a DIB."""
     bitmap = encode_dib24(RGBBitmap(1, 1, bytes(3)))
     with pytest.raises(RejectedBitmap):
         decode_dib(bitmap, color_usage=3)
-    with pytest.raises(UnsupportedOperation):
+    with pytest.raises(ValueError, match="packed DIB"):
         decode_dib(BitmapData("bitmap16", bytes(20)))
 
 

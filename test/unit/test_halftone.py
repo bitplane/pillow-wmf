@@ -3,7 +3,7 @@ from itertools import product
 
 import pytest
 
-from pillow_wmf import RasterContext, UnsupportedOperation
+from pillow_wmf import RasterContext
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.blit import StretchAxis
 from pillow_wmf.halftone import (
@@ -53,8 +53,31 @@ def test_constants_survive_all_reduction_directions(width, height):
 
 @pytest.mark.parametrize("size", ((4, 2), (2, 4), (0, 2)))
 def test_reduction_view_requires_positive_non_enlarging_dimensions(size):
-    with pytest.raises(UnsupportedOperation, match="HALFTONE"):
+    with pytest.raises(ValueError, match="HALFTONE"):
         HalftoneReduction(RGBBitmap(3, 3, bytes(27)), 0, 0, 3, 3, *size)
+
+
+@pytest.mark.parametrize("mode", [3, 4])
+def test_transfers_of_every_sign_and_scale_reach_only_axes_and_filters_that_take_them(mode):
+    """Enlargements and reflections reach the filter as positive extents, and scaled transfers the stretch axes.
+
+    The guards of ``HalftoneReduction`` and ``BlitAxis.unscaled`` are no
+    refusals: playback cannot reach them, whatever a record holds.
+    """
+    pixels = bytes((x * 29 + y * 7 + c) & 255 for y in range(9) for x in range(11) for c in range(3))
+    source = encode_dib24(RGBBitmap(11, 9, pixels))
+    extents = (-23, -11, -5, -1, 1, 5, 11, 23)
+    context = RasterContext(32, 32)
+    context.set_stretch_mode(mode)
+    for page in (None, (3, 2)):
+        if page:
+            context.set_map_mode(8)
+            context.set_window_extent(*page)
+            context.set_viewport_extent(2, 3)
+        for width, height, src_width, src_height in product(extents, (-9, 4, 9), (-11, 11), (-9, 9)):
+            context.stretch_dib(12, 12, width, height, 0, 0, src_width, src_height, 0xCC0020, 0, source)
+            context.dib_stretch_blt(12, 12, width, height, 0, 0, src_width, src_height, 0xCC0020, source)
+            context.dib_bit_blt(12, 12, width, height, 1, 1, 0x660046, source)
 
 
 def test_source_clipping_retains_fractional_coverage_and_black_unavailable_cells():

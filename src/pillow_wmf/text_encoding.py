@@ -4,7 +4,6 @@ import unicodedata
 
 from .dbcs import LEAD_RANGES, DecodedText, decode_dbcs
 from .environment_codepages import CODECS, decode_environment
-from .gdi import UnsupportedOperation
 
 C1_CONTROLS = "".join(map(chr, range(0x80, 0xA0)))
 
@@ -55,7 +54,8 @@ def decode_single_byte(data, codepage):
     if codepage in CODECS:
         return decode_environment(data, codepage)
     if codepage not in CODEPAGE_BITS or codepage in LEAD_RANGES:
-        raise UnsupportedOperation(f"Unsupported text code page: {codepage}")
+        # Charsets and the environments FontCollection accepts name only table pages.
+        raise ValueError(f"No single-byte table for code page {codepage}")
     decoded = data.decode(f"cp{codepage}", errors="surrogateescape")
     overrides = UNDEFINED_BYTE_MAPPINGS.get(codepage, {})
     return "".join(

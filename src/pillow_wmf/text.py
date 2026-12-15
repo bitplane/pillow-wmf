@@ -535,7 +535,8 @@ class FontCollection:
             return UTF8_CODEPAGE, None  # The Windows UTF-8 extension.
         if encoding := TEXT_CHARSETS.get(charset):
             return encoding
-        raise UnsupportedOperation(f"Unsupported text charset: {charset}")
+        # Charsets Windows does not define decode as the substitute's first charset.
+        raise ValueError(f"Charset {charset} has no code page")
 
     def decode(self, request, face, data):
         return self.decode_run(request, face, data).text

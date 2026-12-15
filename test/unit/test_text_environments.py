@@ -7,7 +7,10 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import Font, FontCollection, FontFace, RasterContext, SystemFontCollection, UnsupportedOperation
-from pillow_wmf.text import decode_codepage
+from pillow_wmf.bitmap_font import font_codepage
+from pillow_wmf.environment_codepages import MAC_CODECS, OEM_CODECS
+from pillow_wmf.mac_dbcs import CODECS as MAC_DBCS_CODECS
+from pillow_wmf.text import CODEPAGE_BITS, decode_codepage
 
 FONT = Path(__file__).parents[1] / "fonts/environment.ttf"
 
@@ -91,6 +94,27 @@ def test_oem_and_mac_are_explicit_and_do_not_change_face_name_encoding():
     assert FontCollection([face]).decode(request, face, b"\x80\x82") == "Çé"
     with pytest.raises(UnsupportedOperation, match="charset"):
         FontCollection([face]).decode(replace(request, charset=77), face, b"\x80")
+
+
+def test_every_charset_decodes_in_every_accepted_environment():
+    """A file's charset selects only code pages with tables, so no text is refused for its code page.
+
+    A charset Windows does not define takes the first charset of the face
+    drawing it; a raster or vector face's own charset decodes as
+    ``font_codepage`` says.
+    """
+    environments = [
+        *({"ansi_codepage": page} for page in CODEPAGE_BITS),
+        *({"oem_codepage": page} for page in (*OEM_CODECS, 874, 932, 936, 949, 950, 1258)),
+        *({"mac_codepage": page} for page in (*MAC_CODECS, *MAC_DBCS_CODECS)),
+    ]
+    every = bytes(range(256))
+    for options in environments:
+        fonts = FontCollection(**options)
+        for charset in range(256):
+            if charset != 2 and not fonts._undefined(charset):
+                assert decode_codepage(every, fonts._encoding_for(charset)[0]).byte_lengths
+            assert decode_codepage(every, font_codepage(charset, fonts.ansi_codepage)).byte_lengths
 
 
 @pytest.mark.parametrize("options,error", [({"oem_codepage": 65001}, "OEM"), ({"mac_codepage": 65001}, "Macintosh")])

@@ -193,7 +193,7 @@ def test_empty_dbcs_runs_and_single_byte_api_rejection(codepage):
     decoded = decode_dbcs(b"", codepage)
     assert decoded.text == ""
     assert decoded.byte_lengths == ()
-    with pytest.raises(UnsupportedOperation, match="code page"):
+    with pytest.raises(ValueError, match="code page"):
         decode_single_byte(b"A", codepage)
 
 

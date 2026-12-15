@@ -1169,6 +1169,15 @@ def test_recordings_play_back():
     ]
 
 
+def test_every_call_playback_draws_is_recorded():
+    """Recording refuses only a call no player makes and no drawing context draws."""
+    from pillow_wmf.emf.recorder import _SIMPLE
+
+    drawn = {name.removeprefix("_apply_") for name in dir(RasterContext) if name.startswith("_apply_")}
+    recorded = {name.removeprefix("_record_") for name in dir(Recorder) if name.startswith("_record_")}
+    assert drawn <= recorded | set(_SIMPLE)
+
+
 def test_font_limited_text_is_refused_before_anything_is_written():
     # Without the face, the recording DC cannot measure the text it records.
     recorder = Recorder(fonts=FontCollection([]))
