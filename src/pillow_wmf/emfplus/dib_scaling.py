@@ -3,7 +3,6 @@
 import struct
 from functools import partial
 
-from ..gdi import UnsupportedOperation
 from ..geometry import charge_painting
 from .areas import Box
 from .constants import InterpolationMode, PixelFormat, WrapMode
@@ -24,13 +23,12 @@ COARSE = bytes(value & 252 for value in range(256))
 HEADERS_WITH_TABLE = (40, 108, 124)
 
 
-class Unreadable(UnsupportedOperation):
-    """A run-length bitmap that GDI+ cannot read, which it leaves to GDI."""
-
-
-def readable(header: bytes, table: bytes) -> bool:
+def readable(header: bytes, table: bytes, bits: bytes) -> bool:
     """Whether GDI+ makes a bitmap of its own from this one. It leaves others to GDI."""
-    return _converter(header, table) is not None
+    if _converter(header, table) is None:
+        return False
+    width, height = struct.unpack_from("<ii", header, 4)
+    return struct.unpack_from("<I", header, 16)[0] != BI_RLE8 or _unpacked_runs(bits, width, height) is not None
 
 
 def _converter(header: bytes, table: bytes):
@@ -64,33 +62,40 @@ def read(header: bytes, table: bytes, bits: bytes) -> StoredPixels:
     return StoredPixels(width, rows, stride, bits, _converter(header, table))
 
 
-def _unpacked_runs(data: bytes, width: int, height: int) -> bytes:
-    """Rows of run-length encoded indexes with their padding. Runs that leave pixels out are ``Unreadable``."""
-    if height < 0:
-        raise Unreadable("a run-length encoded BMP image from top to bottom")
+def _unpacked_runs(data: bytes, width: int, height: int) -> bytes | None:
+    """Rows of run-length encoded indexes with their padding, in the order of the file.
+
+    What the runs leave out has the index 0, and what reaches beyond a row is
+    cut off. None where GDI+ leaves the bitmap to GDI: without runs, or with
+    runs beyond its last row.
+    """
+    rows = [bytearray(width) for _ in range(abs(height))]
     padding = bytes(-width % 4)
-    at, rows, row = 0, [], bytearray()
-    while len(rows) < height:
-        pair = data[at : at + 2]
-        if len(pair) < 2:
-            raise Unreadable("a truncated BMP image")
-        count, value = pair
+    at = x = y = 0
+    if not data:
+        return None
+    while at + 1 < len(data):
+        count, value = data[at : at + 2]
         at += 2
-        if count:
-            row += bytes((value,)) * count
-        elif value > 2:
-            row += data[at : at + value]
-            at += value + value % 2
-        elif value < 2 and len(row) == width:
-            rows.append(bytes(row) + padding)
-            row.clear()
-            if value == 1:
-                break
+        if count or value > 2:
+            if y >= len(rows):
+                return None
+            indexes = bytes((value,)) * count if count else data[at : at + value]
+            if not count:
+                at += value + value % 2
+            visible = indexes[: max(width - x, 0)]
+            rows[y][x : x + len(visible)] = visible
+            x += len(indexes)
+        elif value == 0:
+            x, y = 0, y + 1
+        elif value == 1:
+            break
+        elif at + 1 < len(data):
+            x, y = x + data[at], y + data[at + 1]
+            at += 2
         else:
-            raise Unreadable("a run-length encoded BMP image with gaps")
-        if len(row) > width:
-            raise Unreadable("a run-length encoded BMP image with too long rows")
-    return b"".join(rows)
+            break
+    return b"".join(bytes(row) + padding for row in rows)
 
 
 class _Rows:
