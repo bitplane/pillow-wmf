@@ -29,9 +29,7 @@ delete its PNG and push that deletion; the job will create and commit it again.
 The [Update Windows reference images](../../../.github/workflows/update-goldens.yml)
 workflow runs on WMF/PNG changes to `master` and can be dispatched manually.
 It commits only PNG outputs. Pull that bot commit before developing against
-the new images. If branch protection prevents the bot pushing, grant GitHub
-Actions write permission and allow its push, or use a dedicated reference-image
-branch and merge the generated commit manually.
+the new images.
 
 The workflow generates only 128×128 references. Linux preflight skips Windows
 when no PNGs are missing and no native probe was requested. Each named probe's
@@ -55,12 +53,3 @@ Unsupported WMF calls fail explicitly; differences report the number of pixels.
 
 `corpus-his99012.wmf` and `corpus-fdo39256-2.wmf` are unmodified imports from LibreOffice's
 [wmffuzzer seed corpus](https://dev-www.libreoffice.org/corpus/wmffuzzer_seed_corpus.zip).
-Their 128×128 Windows references cover a single-precision coordinate boundary
-and nonuniform pen discrepancy, respectively.
-
-Original geometric cases in `scripts/pen_integration_fixtures.py` cover
-fractional inside-frame ellipse rims (`ellipse-fractional-rims-*`), anisotropic
-stroke-only ellipses (`ellipse-anisotropic-unfilled-*`), subpixel minor-axis
-pen realization (`pen-subpixel-minor-axis-paths`) and shallow polygon strokes
-with a collapsed pen axis (`pen-collapsed-shallow-polygons`). They contain no
-imported artwork.

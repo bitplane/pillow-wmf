@@ -427,8 +427,7 @@ def render_emf_plus(
 
     GDI+ draws into a 32-bit ARGB bitmap at 96 DPI that was cleared to opaque
     white, with the settings of a new Graphics. Its source rectangle is the
-    header frame in pixels of the header's device, plus one on both axes; see
-    docs/emfplus.md. With ``window`` it draws on a device context instead,
+    header frame in pixels of the header's device, plus one on both axes. With ``window`` it draws on a device context instead,
     which has no opacity. ``load`` makes the GDI+ image. GDI+ must find each of
     ``families``, for text in EMF+ records. ``version`` and ``target`` exist for
     probes.

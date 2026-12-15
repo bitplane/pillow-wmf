@@ -16,8 +16,7 @@ header summarizes the drawing.
   bounds. Regions are written inline as region data, never as objects.
 
 The recording DC starts in MM_TEXT and GM_COMPATIBLE on ``device``. Text
-records as EMR_EXTTEXTOUTW, measured with the recorder's fonts; see
-``docs/emf.md``.
+records as EMR_EXTTEXTOUTW, measured with the recorder's fonts.
 """
 
 from __future__ import annotations
