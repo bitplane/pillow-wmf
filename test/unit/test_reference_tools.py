@@ -195,6 +195,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "upright-anchors.ttf",
             "upright-joins.ttf",
             "upright-positions.ttf",
+            "upright-vert.ttf",
             "upright.ttf",
             "utf8.ttf",
             "cff.otf",

@@ -51,6 +51,7 @@ FONTS = [
             "upright-positions",
             "upright-anchors",
             "upright-joins",
+            "upright-vert",
             "dbcs",
             "fallback",
             "state",
