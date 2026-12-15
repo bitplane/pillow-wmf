@@ -822,8 +822,8 @@ class _Block(_Layout):
             # One that belongs to the character before it is nothing special.
             if found.start() not in self.joined:
                 edges.update(found.span())
-        if not edges.isdisjoint(self.joined):
-            raise UnsupportedOperation("marks on dashes, joiners and no-break spaces are not yet supported")
+        # A glyph cannot belong to two runs of Line Services: with a mark on one of these GDI+ draws nothing.
+        self.broken = not edges.isdisjoint(self.joined)
         for start, end in self.hidden.items():
             edges.update((start, end))
             self.empty.update(range(self.clusters[start], self._glyphs_before(end)))
@@ -1119,27 +1119,30 @@ class _Block(_Layout):
         for placed in lines:
             if free <= 0 or placed.length <= room:
                 continue
-            if self.backward or any(run.level for run in self.runs):
-                raise UnsupportedOperation("the ellipsis for paths is not yet supported in right-to-left text")
-            line = placed.line
+            # GDI+ measures in logical order, as each subline of another direction counts from its own begin.
+            line, places = placed.line, [*placed.line.positions[:-1], placed.length]
             count = line.end - line.start - (result[line.end - 1] == "\n")
             found = max(self.characters.rfind("\\", line.start, line.start + count) - line.start, 0)
-            size, taken = line.positions[found], 0
+            size, taken = places[found], 0
             limit = size - placed.length + free
             if limit < 1:
                 # In the middle then, with as much before it as after it.
                 found = self._boundary(line, count // 2, 1)
-                size, limit = line.positions[found], _quotient(free, 2)
+                size, limit = places[found], _quotient(free, 2)
                 after = placed.length - size
                 while found < count and (limit < after or taken < len(mark)):
                     following = self._boundary(line, found + 1, 1)
                     taken, found = taken + following - found, following
-                    after = placed.length - line.positions[found]
+                    after = placed.length - places[found]
                 limit = free - limit
             first, least = found - taken, taken + len(mark)
             while first > 0 and (limit < size or found - first < least):
                 first = self._boundary(line, first - 1, -1)
-                size = line.positions[first]
+                # Asked for the character after the end of a subline of another direction, Line Services
+                # answers with the last character in it, which goes as well.
+                if first > 0 and self._level(line.start + first - 1) > self._level(line.start + first):
+                    first = self._boundary(line, first - 1, -1)
+                size = places[first]
             while first > 0 and self.hotkey_prefix and self.characters[line.start + first - 1] == HIDDEN:
                 first -= 1
             if found - first < len(mark):
@@ -1152,6 +1155,10 @@ class _Block(_Layout):
         if changed:
             self._analyse(result)
         return changed
+
+    def _level(self, at: int) -> int:
+        """The embedding level of a character."""
+        return self.runs[bisect_right(self.starts, at) - 1].level
 
     def _boundary(self, line: Line, at: int, step: int) -> int:
         """The next place on a line, from one on, that is not between characters of one glyph."""
@@ -1181,7 +1188,7 @@ class _Block(_Layout):
 
     def draw(self) -> list[Drawn]:
         """What is drawn in turn."""
-        if not self.across >= 0 or not self.characters:
+        if not self.across >= 0 or not self.characters or self.broken:
             return []
         # GDI+ gives up where it reaches a run that is too long for its tables.
         too_long = min((run.start for run in self.runs if (run.end - run.start) * 3 // 2 + 16 > 0xFFFF), default=None)
