@@ -708,7 +708,9 @@ class FontFace:
     hhea table says); such data raises ``FormatError``, and the face is
     missing as it is on Windows. Where OS/2 xAvgCharWidth is 0, Windows takes
     half the width of head's font-wide box, rounded down, as the average
-    width; where it is not positive, Windows ignores a requested width.
+    width. Where that is negative, Windows ignores a requested width. Where
+    it is 0, GM_COMPATIBLE ignores one too, but GM_ADVANCED draws no text at
+    all with one.
 
     Windows draws no text at all, not even its opaque cell, with a TrueType
     face whose font-wide box has no width (head xMax not past xMin; its

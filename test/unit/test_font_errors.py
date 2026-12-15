@@ -63,10 +63,10 @@ WINDOWS_LOADED = {
     "inverted-box.ttf": ("1a29a007dc94690825c6acc60a644717e0130a76fa55b3fefd5e38f37e2545d9", 1),
     "sliver-box.ttf": ("2f24f7220ef9b6e92a7c90436cc404f47f1f2b58d727bb21f8dcf7cf25867815", 1),
     "sliver-average.ttf": ("21fcf3b238ba51de78fca395880511cec74d424fe72883fe77a179692f0a21ac", 1),
-    "ring.ttf": ("504e707c7413aac65946745ebb5161270f1b0f8a05716ae3ed4a50b5328777a5", 1),
-    "short-points.ttf": ("4dd18651f2625016553a1e36b685714b2b4e49a8db05a2d6e5e8808352aec975", 1),
-    "short-contours.ttf": ("b344ea252ffc6ff5b2cd877bdc20ba47562067ef37a879c16dabf74aa29a55d0", 1),
-    "short-composite.ttf": ("07b831a70a477b162ae1bebd517b301729782c10238b9a44b7feffbfa3c41492", 1),
+    "ring.ttf": ("8a717de6183a6d5a8ddc9f93c1d1282bc15a654f295fc66a5e4383f0bb263298", 1),
+    "short-points.ttf": ("677b51691ebf547f71a0f780c308e5f2a23ab2e2c2a316e1fc82ec8847b36d2e", 1),
+    "short-contours.ttf": ("a3373fceff1ce9b57272f39e158df313e65a11aa2c0e3aa762296caa57e67d22", 1),
+    "short-composite.ttf": ("84501118e1b2604e6333e2e2602d45b8e718c8f83d205f5b8f7694516f1c80ba", 1),
     "fpgm-fault.ttf": ("cb7d3e0b60dede60f10a94682c3d8869ae72d36a7fd475b08fdc9bd30d12e4e5", 1),
     "prep-fault.ttf": ("8a8e557c175f378ec2a00718c5fd2e378ce1c2e9fad0feec9fa96e4db3c8f1ca", 1),
     "notdef-only.ttf": ("55a0b7bae03afec6f5c023ce55598b51b62e307dcc60141001823c50445f2415", 1),
@@ -230,6 +230,34 @@ def test_text_with_a_glyph_past_maxp_draws_nothing_under_a_turned_world(glyphs):
         images.append(dc.image.getcolors())
     assert images[0] == [(64 * 64, (255, 255, 255))]
     assert images[1] != images[0]
+
+
+@pytest.mark.parametrize(("name", "drawn"), [("ring.ttf", ["AB", "AA", "AC"]), ("short-points.ttf", ["AA", "AC"])])
+def test_maxp_bounds_simple_glyphs_alone(name, drawn):
+    """B has 8 points in 2 contours, as does the composite C; maxp allows the ring face exactly that, and
+    short-points one point fewer, for simple glyphs alone."""
+    face = FontFace.from_path(BROKEN / name)
+    blank = [(64 * 64, (255, 255, 255))]
+    assert [text for text in ("AB", "AA", "AC") if _text(face, text.encode()).getcolors() != blank] == drawn
+
+
+@pytest.mark.parametrize("advanced", [False, True])
+def test_a_requested_width_over_an_average_width_of_0(advanced):
+    """A box 1 unit wide halves to an average width of 0: GM_COMPATIBLE ignores the width, and GM_ADVANCED draws no
+    text at all."""
+    face = FontFace.from_path(BROKEN / "sliver-average.ttf")
+    assert face.average_width == 0
+    dc = RasterContext(64, 64, fonts=FontCollection([face]))
+    if advanced:
+        dc.set_graphics_mode(2)
+    dc.set_background_mode(2)
+    dc.set_background_color(0xC0C0C0)
+    for width in (0, 20):
+        dc.select_object(dc.create_font(FontRequest(height=-24, width=width, quality=3, face_name=face.family)))
+        dc.ext_text_out(4, 4 + 30 * bool(width), UnicodeText("  "))
+    cells = [dc.image.crop((0, top, 64, top + 30)).getcolors() for top in (0, 30)]
+    assert cells[0] != [(64 * 30, (255, 255, 255))]
+    assert cells[1] == ([(64 * 30, (255, 255, 255))] if advanced else cells[0])
 
 
 def test_zero_average_width_is_half_the_box_width_rounded_down():

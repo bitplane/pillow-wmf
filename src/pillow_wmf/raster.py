@@ -3371,10 +3371,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         """Whether text in an outline font drops its requested width; see ``FontFace.ignores_width``."""
         if not request.width or isinstance(face, BitmapFontFace):
             return False
-        if face.average_width <= 0:
+        if face.average_width < 0:
             return True  # In either graphics mode; see ``FontFace``.
         if not self._compatible_text():
-            return False
+            return False  # An average width of 0 then draws no text; see ``_font_realizes``.
         scales = self._font_xform if self._font_xform and all(self._font_xform) else self.mapping.linear_scale
         return all(map(math.isfinite, scales)) and face.ignores_width(request, scales)
 
@@ -3397,8 +3397,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             height = abs(request.height) / font.pixel_height
             width = abs(request.width) / max(1, font.average_width) or height
             return max(abs(m11) * width, abs(m12) * width, abs(m21) * height, abs(m22) * height) < 2**15
-        if not face.draws_text:
-            return False
+        if not face.draws_text or request.width and not face.average_width:
+            return False  # See ``FontFace``.
         if request.height > 0:
             height = request.height / (face.ascent + face.descent)
         elif request.height < 0:

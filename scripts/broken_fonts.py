@@ -135,7 +135,8 @@ def zeroed(*fields):
 
 
 def ring(font):
-    """B as two bars, 8 points in 2 contours, and C, advancing 1200, as a composite of A and A moved 600 across.
+    """B as two bars, 8 points in 2 contours, and C, advancing 1250, as a composite of A and A moved 625 across:
+    15 pixels at an em of 24, which rounding to the grid leaves.
 
     The face is measured again: maxp allows 8 points in 2 contours, for
     simple glyphs and for composites.
@@ -151,10 +152,10 @@ def ring(font):
     font["glyf"]["B"] = pen.glyph()
     pen = TTGlyphPen(font.getGlyphSet())
     pen.addComponent("A", (1, 0, 0, 1, 0, 0))
-    pen.addComponent("A", (1, 0, 0, 1, 600, 0))
+    pen.addComponent("A", (1, 0, 0, 1, 625, 0))
     font.setGlyphOrder([*font.getGlyphOrder(), "C"])
     font["glyf"]["C"] = pen.glyph()
-    font["hmtx"]["C"] = (1200, 50)
+    font["hmtx"]["C"] = (1250, 50)
     for name in "BC":
         font["glyf"][name].recalcBounds(font["glyf"])
     for table in font["cmap"].tables:
@@ -423,6 +424,16 @@ def ring_sheet(d, family):
     d.add(fixed.Rectangle(4, 116, 60, 126))
 
 
+def space_sheet(d, family):
+    """As ``sheet`` with two spaces, which have no outline, in place of AB."""
+    d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
+    for y, height, width, mode in ((24, -24, 0, 1), (52, -24, 20, 1), (80, 24, 0, 1), (108, -24, 20, 2)):
+        select(d, family, height, width)
+        d.add(ext_text_w(d, 4, y, "  ", mode=mode))
+    d.brush(0, 0)
+    d.add(fixed.Rectangle(4, 116, 60, 126))
+
+
 # The faces Windows loads.
 SHEETS = {
     "zero-average.ttf": sheet,
@@ -434,8 +445,9 @@ SHEETS = {
     "zero-average-empty.ttf": sheet,
     "zero-average-odd.ttf": width_sheet,
     "inverted-box.ttf": bounds_sheet,
-    "sliver-box.ttf": bounds_sheet,
-    "sliver-average.ttf": sheet,
+    # Windows draws a narrow part of each glyph of these faces; their spaces show the cells.
+    "sliver-box.ttf": space_sheet,
+    "sliver-average.ttf": space_sheet,
     "ring.ttf": ring_sheet,
     **dict.fromkeys(SHORT, ring_sheet),
     "strikes.ttf": strike_sheet,
