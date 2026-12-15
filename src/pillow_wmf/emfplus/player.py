@@ -103,15 +103,17 @@ class Player:
         self.graphics = graphics
         self.nesting = nesting if nesting is not None else Nesting.of(self.limits)
         self.header = file_header(metafile)
-        gdi_rect = parent = None
+        whole = placement is None
         if placement is None:
             rect = rect if rect is not None else (0, 0, graphics.surface.width, graphics.surface.height)
-            container = emf_plus_transform(metafile.header, rect)
-            coordinates = Coordinates(container=container) if self.header is not None else Coordinates()
+            coordinates = Coordinates()
+            if self.header is not None:
+                coordinates = Coordinates(container=emf_plus_transform(metafile.header, rect))
             placement = Placement.whole(graphics, rect, coordinates)
-            left, top, right, bottom = gdi_rectangle(rect)
-            if right > left and bottom > top:  # Less its last pixel, a destination one pixel wide is empty.
-                gdi_rect, parent = tuple(metafile.header.frame), frame_world(metafile.header, container, rect[:2])
+        gdi_rect = parent = None
+        left, top, right, bottom = gdi_rectangle(placement.rect)
+        if whole and right > left and bottom > top:  # Less its last pixel, a destination one pixel wide is empty.
+            gdi_rect, parent = tuple(metafile.header.frame), frame_world(metafile.header, placement.rect)
         self.clip = placement.clip.area  # Of the GDI records. The state has that of EMF+.
         self.bitmap = placement.bitmap
         self.context = placement.context(graphics)
