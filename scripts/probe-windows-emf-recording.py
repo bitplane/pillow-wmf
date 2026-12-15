@@ -1419,6 +1419,60 @@ def stale_path_scenarios():
     yield "clip-path-after-fill", None, after_fill
 
 
+def core_dib(depth, colors, bits):
+    """A packed DIB with a BITMAPCOREHEADER: 2x2, with an RGBTRIPLE colour table."""
+    header = struct.pack("<IHHHH", 12, 2, 2, 1, depth)
+    return header + b"".join(bytes((blue, green, red)) for red, green, blue in colors) + bits
+
+
+def null_object_scenarios():
+    """Objects whose creation may fail, and NULL objects given to drawing calls.
+
+    Each draw returns whether each object was created, then the calls' results.
+    """
+
+    def core_dib_patterns(dc):
+        select(dc, solid_brush(0x0000FF))
+        mono = ctypes.create_string_buffer(
+            core_dib(1, ((0, 0, 0), (255, 255, 255)), bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0)))
+        )
+        rgb = ctypes.create_string_buffer(
+            core_dib(24, (), bytes((0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0)))
+        )
+        brushes = dib_pattern_brush(mono, 0), dib_pattern_brush(rgb, 0)
+        for index, brush in enumerate(brushes):
+            select(dc, brush)
+            rectangle(dc, 10 + 30 * index, 10, 30 + 30 * index, 30)
+        logbrush = LogBrush(6, 0, ctypes.cast(mono, ctypes.c_void_p).value)
+        pen = ext_create_pen(0x00010000, 4, ctypes.byref(logbrush), 0, None)
+        select(dc, pen)
+        line_to(dc, 60, 60)
+        return tuple(bool(handle) for handle in (*brushes, pen))
+
+    def null_objects(dc):
+        # An RLE DIB pattern brush is not created; region calls get NULL.
+        palette = b"".join(struct.pack("<I", value) for value in (0x0000FF, 0x00FF00, 0xFF0000, 0xFFFFFF))
+        bits = bytes((4, 1, 4, 2, 0, 0, 8, 3, 0, 0, 2, 0, 0, 2, 2, 1, 0, 0, 0, 1))
+        header = struct.pack("<IiiHHIIiiII", 40, 8, 4, 1, 8, 1, len(bits), 0, 0, 4, 0)
+        failed = dib_pattern_brush(ctypes.create_string_buffer(header + palette + bits), 0)
+        region = create_rect_rgn(10, 10, 40, 40)
+        results = (
+            bool(failed),
+            fill_rgn(dc, region, failed),
+            frame_rgn(dc, region, failed, 2, 3),
+            fill_rgn(dc, None, stock(4)),
+            frame_rgn(dc, None, stock(4), 2, 3),
+            paint_rgn(dc, None),
+            invert_rgn(dc, None),
+            delete(failed),
+        )
+        rectangle(dc, 0, 0, 60, 60)
+        return results
+
+    yield "core-dib-patterns", None, core_dib_patterns
+    yield "null-objects", None, null_objects
+
+
 def main():
     print(f"Windows EMF recording probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
@@ -1429,6 +1483,7 @@ def main():
         *text_scenarios(),
         *completion_scenarios(),
         *stale_path_scenarios(),
+        *null_object_scenarios(),
     ):
         with private_fonts(FONTS), reference_surface(128, 128) as (_, reference, _bits):
             rect = wintypes.RECT(*frame) if frame else None
