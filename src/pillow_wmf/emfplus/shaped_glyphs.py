@@ -23,7 +23,6 @@ hidden, too, and no other font is asked for such a character.
 Runs are in the order of the text, also those that are read from right to left.
 """
 
-import re
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -37,14 +36,14 @@ from ..opentype import MARK, Entry
 from ..positioning import ArabicPositioner, Positions
 from ..shaping import STAGES, ArabicShaper, attaches, joining_forms, ordered_text
 from ..substitution import Substitutions
+from . import hangul
 from .east_asia import BOPOMOFO, HAN, HANGUL, HIRAGANA, IDEOGRAPH, KANA, KATAKANA, YI
 from .line_breaking import ARABIC, HEBREW
 from .marks import CIRCLE, composed, ordered_points, pointed
 
 # The scripts of ``line_breaking`` and what fonts call them. Characters without a script of their own are Latin.
 TAGS = {1: "latn", 3: "grek", 4: "cyrl", 5: "armn", 6: "hebr", 24: "geor", 28: "ogam", 29: "runr", 32: "brai"}
-# Combining marks and the tone marks of Hangul.
-_HANGUL_OTHERS = re.compile("[\u0300-\u036f\u1dc0-\u1dff\u302e\u302f\ufe00-\ufe0f]")
+JAMO = hangul.FEATURES[1:]
 TAGS |= {HANGUL: "hang", BOPOMOFO: "bopo", HAN: "hani", IDEOGRAPH: "hani", YI: "yi  "} | dict.fromkeys(
     (KANA, HIRAGANA, KATAKANA), "kana"
 )
@@ -71,15 +70,15 @@ class _UprightPositions(Positions):
 
 
 class _HangulSubstitutions(Substitutions):
-    FEATURES = frozenset(("locl", "rclt", "ccmp"))
+    FEATURES, LANGUAGE = frozenset(("locl", "rclt", "ccmp", *JAMO)), "KOR "
 
 
 class _UprightHangulSubstitutions(Substitutions):
-    FEATURES = frozenset(("vert", "locl", "ccmp"))
+    FEATURES, LANGUAGE = frozenset(("vert", "locl", "ccmp", *JAMO)), "KOR "
 
 
 class _UprightHangulPositions(Positions):
-    FEATURES = frozenset(("vert", "vkrn", "vpal"))
+    FEATURES, LANGUAGE = frozenset(("vert", "vkrn", "vpal")), "KOR "
 
 
 class _ArabicSubstitutions(ArabicShaper):
@@ -150,14 +149,13 @@ class ScriptShaper:
         scripts = TAGS.get(script, "DFLT"), "latn", "DFLT"
         layouts = (_UprightSubstitutions, _UprightPositions) if upright else (_Substitutions, _Positions)
         if script == HANGUL:
+            scripts = "hang", "DFLT"
             layouts = (_UprightHangulSubstitutions, _UprightHangulPositions) if upright else (_HangulSubstitutions,)
         if script == ARABIC:
             scripts, layouts = ("arab", "DFLT"), (_ArabicSubstitutions, ArabicPositioner)
         if face.layout_scripts.isdisjoint(scripts):
             return None
         with NumberedFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
-            if script == HANGUL and _korean(font):
-                raise UnsupportedOperation("Korean language systems of fonts are not yet supported")
             found = [layout(font, scripts) if layout.supports(font, scripts) else None for layout in layouts]
             found += [None] * (2 - len(found))
         found = [layout if layout and layout.enabled() else None for layout in found]
@@ -177,10 +175,15 @@ class ScriptShaper:
         return self._covered[key]
 
     def substitute(self, buffer: list[Entry]) -> None:
-        present = {entry.glyph for entry in buffer}
-        for index in sorted(self.substitutions.enabled()):
-            if not self._coverage(self.substitutions, index).isdisjoint(present):
-                self.substitutions.apply(buffer, index, EVERY)
+        """Apply the lookups in their order. Those of the features for jamo reach only the entries that have them."""
+        layout, present = self.substitutions, {entry.glyph for entry in buffer}
+        for index in sorted(layout.enabled()):
+            if not self._coverage(layout, index).isdisjoint(present):
+                tags = {tag for tag in JAMO if index in layout.features.get(tag, ())}
+                common = index in layout.required or any(
+                    index in layout.features.get(tag, ()) for tag in layout.FEATURES - set(JAMO)
+                )
+                layout.apply(buffer, index, EVERY | tags if common else frozenset(tags))
                 present = {entry.glyph for entry in buffer}
 
     def positioned(self, entries: list[Entry], advances: Sequence[int], size: int, *, backward: bool):
@@ -189,16 +192,6 @@ class ScriptShaper:
             index for index in self.positions.enabled() if not self._coverage(self.positions, index).isdisjoint(present)
         ]
         return self.positions.position(entries, advances, (size, size), lookups, backward=backward)
-
-
-def _korean(font: NumberedFont) -> bool:
-    """Whether a font has a language system for Korean, which the engine for Hangul asks for."""
-    for tag in ("GSUB", "GPOS"):
-        table = font[tag].table if tag in font else None
-        for record in getattr(getattr(table, "ScriptList", None), "ScriptRecord", ()):
-            if any(language.LangSysTag == "KOR " for language in record.Script.LangSysRecord):
-                return True
-    return False
 
 
 def _first_glyphs(table) -> frozenset[int]:
@@ -264,22 +257,18 @@ class Shaping:
             return _arabic(text, cmap, shaper, backward=backward)
         if script == HEBREW and known.hidden is not None:
             return _hebrew(text, cmap, shaper, known, backward=backward)
-        if script == HANGUL and _HANGUL_OTHERS.search(text):
-            # The engine for Hangul composes these by itself.
-            raise UnsupportedOperation("marks on Hangul are not yet supported")
-        compose = script != HANGUL
-        run = _generic(text, cmap, shaper, known, backward=backward, compose=compose)
+        if script == HANGUL:
+            return _hangul(text, cmap, shaper, known, backward=backward, upright=upright)
+        run = _generic(text, cmap, shaper, known, backward=backward)
         if upright and run.shaper is not None:
             raise UnsupportedOperation("positions of upright characters are not yet supported")
         return run
 
 
-def _generic(
-    text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool, compose: bool = True
-) -> ShapedRun:
+def _generic(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool) -> ShapedRun:
     glyphs, buffer, at = cmap(text), [], 0
     while at < len(text):
-        count, character = composed(text, at) if compose else (0, "")
+        count, character = composed(text, at)
         glyph = cmap(character)[0] if count else 0
         if not glyph:
             count, glyph = 1, glyphs[at]
@@ -290,6 +279,24 @@ def _generic(
         shaper.substitute(buffer)
     blanks = [at for at, entry in enumerate(buffer) if len(entry.members) == 1 and text[entry.members[0]] in NARROW]
     return _finished(buffer, attached, blanks, cmap, shaper, known.kind, backward=backward)
+
+
+def _hangul(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool, upright: bool):
+    """Clusters and dotted circles of the engine for Hangul, which composes nothing. Its features for jamo apply
+    only to the jamo that it gives them to."""
+    shaped = hangul.clusters(text)
+    shown = [character for character, _, _ in shaped]
+    buffer = [
+        Entry(glyph, at, EVERY if feature is None else EVERY | {feature}, known.kind(glyph), (at,))
+        for at, (glyph, (_, feature, _)) in enumerate(zip(cmap("".join(shown)), shaped, strict=True))
+    ]
+    if shaper is not None and shaper.substitutions:
+        shaper.substitute(buffer)
+    attached = [not begins for _, _, begins in shaped]
+    run = _finished(buffer, attached, [], cmap, shaper, known.kind, backward=backward)
+    if upright and run.shaper is not None:
+        raise UnsupportedOperation("positions of upright characters are not yet supported")
+    return _without_circles(run, shown, text)
 
 
 def _hebrew(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool) -> ShapedRun:

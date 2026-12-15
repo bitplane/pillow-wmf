@@ -29,6 +29,7 @@ from emfplus_text_fixtures import (
 )
 from kerning_font import CONTROLS, FALLBACK, HEBREW, MARKS, PLAIN_MARKS, UPRIGHT
 from kerning_font import FAMILY as KERNED
+from kerning_font import HANGUL as HANGUL_FAMILY
 from test_font import FAMILY
 
 from pillow_wmf.emfplus.constants import (
@@ -803,6 +804,28 @@ def backward_paths(sheet):
                 sheet.string(text, rect, 7.1, family=CONTROLS, **options)
 
 
+def hangul(sheet):
+    """Hangul in the engine for it, with Korean features: syllables, modern jamo as glyphs of their own, and old
+    ones in clusters with the forms of ljmo, vjmo and tjmo. A mark after a syllable stands on a dotted circle, and
+    one after a hyphen on that. Lines end between modern jamo too.
+    """
+    texts = (
+        "\uac00\ub098 \u1100\u1161\u11a8",
+        "\u1113\u1176\u11c3\u1100\u1176\u11a8A",
+        "\uac00\u0301 \u1161\u1100-\u0301",
+    )
+    for column, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        x = 2 + 64 * column
+        for row, text in enumerate(texts):
+            sheet.string(text, (x, 2 + 18 * row, 58, 16), 9.5, family=HANGUL_FAMILY)
+        sheet.string("\u1100\u1161\u11a8\u1113\u1176\u11c3", (x, 58, 18, 30), 8.7, family=HANGUL_FAMILY)
+        sheet.string("\uac00\u1113\u1176A", (x + 24, 58, 30, 16), 10.4, family=HANGUL_FAMILY, style=BOLD)
+        if hint != FITTED:
+            # A cluster of old jamo in vertical text, without grid fitting only: with it the cell is an open case.
+            sheet.string("\uac00\u1100\u1176\u11a8\u1161", (x, 94, 14, 32), 7.9, family=HANGUL_FAMILY, flags=VERTICAL)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -842,6 +865,7 @@ SHEETS = {
     "controls": controls,
     "marked": marked,
     "backward-paths": backward_paths,
+    "hangul": hangul,
 }
 
 

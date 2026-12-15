@@ -127,6 +127,11 @@ no-break spaces carry marks, as do its Latin letters and two Arabic letters from
 U+0750 on with their forms. Hebrew letters and a backslash serve paths read from
 right to left.
 
+`hangul.ttf` (family "Pillow WMF Hangul"), from the same generator and under the same
+terms, has two syllables, modern and old jamo, a hyphen, an acute and a dotted circle.
+Its `ljmo`, `vjmo` and `tjmo` features give the jamo other forms, `ccmp` joins two
+modern jamo, and the language system for Korean also changes one syllable.
+
 `upright.ttf` (family "Pillow WMF Upright"), from the same generator and under the
 same terms, has an ideograph, kana, Hangul, brackets and punctuation of East Asia
 for vertical text. A `vmtx` table gives some glyphs cells of their own heights, and

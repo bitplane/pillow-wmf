@@ -111,8 +111,8 @@ These are omissions, each with its reason:
 A string is left out as a whole if it has any of these:
 
 - characters that need an engine of their own for their script: those of India and
-  South-East Asia, Hangul jamo and the marks of Hangul, Syriac, Thaana, Tibetan,
-  Mongolian and others, and characters beyond U+FFFF;
+  South-East Asia, Syriac, Thaana, Tibetan, Mongolian and others, and characters
+  beyond U+FFFF;
 - marks and positions of Arabic letters that go from left to right (U+0750 to
   U+077F);
 - characters of another font, from [font fallback](#font-fallback), under the lines
@@ -120,7 +120,8 @@ A string is left out as a whole if it has any of these:
   the format would substitute;
 - upright characters that are read from right to left, in a simulated italic, in
   fonts with PostScript outlines, or with positions from GPOS (`vkrn`, `vpal`, marks);
-- fonts with a Korean language system for Hangul.
+- in Hangul, tone marks, and marks on a hyphen or dash that more text follows in the
+  same run.
 
 A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
 at all. So is a metafile that an image record plays.
@@ -1485,8 +1486,8 @@ does by default:
 | GPOS, for each part that is placed by itself | `kern`, `mark`, `mkmk` and `dist` |
 
 They come from the default language of the run's script, or of `latn` or `DFLT` where
-the font does not have it. Hangul has an engine with `locl`, `rclt` and `ccmp` only, and no
-positions; it leaves syllables as they are. A `kern` table outside GPOS has no effect. The tables
+the font does not have it. Hangul has an [engine of its own](#hangul). A `kern` table
+outside GPOS has no effect. The tables
 themselves are read and applied by the code that also serves GDI's Arabic text,
 `substitution` and `positioning`. Kerning is in units of the font for
 the length of a line, and in whole pixels with grid fitting. It does not reach
@@ -1620,6 +1621,26 @@ way:
 
 Their measures are in `glyphs.upright_cell` and `CompatibleMeasures.cell`.
 
+#### Hangul
+
+The engine for Hangul (`hangul`) composes nothing: each syllable and each modern jamo
+is a glyph of its own and a cluster, so that lines can end between modern jamo. A run
+of a leading jamo and a vowel, and perhaps a trailing one, is one cluster if any of
+them is old. A state machine finds these, and `hangul.TABLE` has its transitions.
+
+| Table | Features |
+| --- | --- |
+| GSUB | `locl`, `rclt` and `ccmp`, and `ljmo`, `vjmo` and `tjmo` for the three parts of a cluster of jamo only |
+| GPOS | None |
+
+They come from the script `hang`, or else `DFLT`, and there from the language system
+`KOR ` if the font has one, or else the default one. Upright text takes `vert`, `locl`
+and `ccmp` instead, with the features of jamo. A combining mark after a syllable, a
+jamo or another character of the run stands on a dotted circle, U+25CC, as a cluster
+of the two. After a hyphen, a dash, a bullet, U+00A0, U+00D7 or a dotted circle the
+marks belong to that character. Tone marks are runs of their own in GDI+, and the engine
+does not see them.
+
 #### Font fallback
 
 GDI+ draws the characters of a block that the font lacks in another face, unless the
@@ -1713,7 +1734,7 @@ The pixels, which depend on no file:
 | `reduction`, `sampling` | The filters |
 | `image_effects`, `effect_tables`, `effect_filters`, `red_eye` | [Effects](#effects), and the one that waits for its record |
 | `driver_strings`, `glyphs` | [Text](#text) at given positions, and the glyphs of a font |
-| `strings`, `line_breaking`, `directions`, `shaped_glyphs`, `marks`, `east_asia`, `fallback` | The layout of [strings](#strings): in lines and blocks, where lines end, text from right to left, marks, East Asia, font fallback, and the features of fonts |
+| `strings`, `line_breaking`, `directions`, `shaped_glyphs`, `marks`, `east_asia`, `hangul`, `fallback` | The layout of [strings](#strings): in lines and blocks, where lines end, text from right to left, marks, East Asia, font fallback, and the features of fonts |
 
 Geometry does not depend on how an outline is filled: `scan.polygons` gives the
 fixed-point figures to both rasterisers. Coverage does not depend on the colour,
@@ -1907,7 +1928,7 @@ compare them together with Windows:
 | `images`, `image_records`, `metafile_images` | `images-`, `turned-` | Images alone and in playback, and metafiles in image records |
 | `effects` | `effects-` | Image effects |
 | `text` | `text-` | Text at given positions |
-| `strings`, `line_breaking`, `directions`, `marks`, `east_asia` | `string-` | The layout of strings, and the bidirectional analysis |
+| `strings`, `line_breaking`, `directions`, `marks`, `east_asia`, `hangul`, `fallback` | `string-` | The layout of strings, the bidirectional analysis, Hangul and font fallback |
 | `work` | | That every kind of work counts, and that what does not show is not done |
 
 The external corpus of [real files](emfplus-corpus.md) has a survey that checks

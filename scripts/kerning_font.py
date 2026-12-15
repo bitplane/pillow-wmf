@@ -23,6 +23,10 @@ glyphs are drawn. Its dashes, joiners and no-break spaces carry marks, as do its
 Latin letters and two Arabic letters from U+0750 on, which read from left to
 right. It has Hebrew letters and a backslash for paths read from right to left.
 
+A font for Hangul has syllables and modern and old jamo, with other forms for
+the features of jamo, and a language system for Korean whose ``ccmp`` differs from
+the default one's.
+
 The last font has characters of East Asia for vertical text. Some have another
 form there, and all have heights of their own. Its typographic metrics differ
 from those for Windows.
@@ -37,6 +41,7 @@ FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 UPRIGHT = "Pillow WMF Upright"
 FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
+HANGUL = "Pillow WMF Hangul"
 # The files and families that a family links to, in order.
 LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT))}
 CONTROLS = "Pillow WMF Controls"
@@ -303,6 +308,47 @@ feature mark {
     } arabic;
 } mark;
 """
+HANGUL_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "hyphen": (0x2D, 340, (40, 250, 300, 330)),
+    "acute": (0x301, 0, (-140, 600, -60, 800)),
+    "circle": (0x25CC, 700, (100, 250, 600, 350)),
+    "ga": (0xAC00, 920, (80, 0, 840, 700)),
+    "ga.kor": (None, 920, (80, 300, 840, 400)),
+    "na": (0xB098, 900, (100, 100, 300, 700)),
+    "kiyeok": (0x1100, 500, (40, 400, 460, 700)),
+    "kiyeok.ljmo": (None, 400, (40, 600, 360, 700)),
+    "a": (0x1161, 300, (100, 0, 200, 700)),
+    "a.vjmo": (None, 260, (100, 0, 160, 500)),
+    "trailing": (0x11A8, 500, (40, 0, 460, 200)),
+    "trailing.tjmo": (None, 420, (40, 0, 380, 100)),
+    "kiyeok_a": (None, 800, (40, 300, 760, 700)),
+    "old": (0x1113, 560, (40, 450, 520, 700)),
+    "old.ljmo": (None, 480, (40, 550, 440, 700)),
+    "oldvowel": (0x1176, 340, (120, 100, 220, 700)),
+    "oldvowel.vjmo": (None, 300, (120, 200, 180, 600)),
+    "oldtrailing": (0x11C3, 520, (40, 0, 480, 250)),
+    "oldtrailing.tjmo": (None, 440, (40, 0, 400, 150)),
+}
+HANGUL_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem hang dflt;
+languagesystem hang KOR;
+table GDEF { GlyphClassDef [ga na kiyeok a trailing old oldvowel oldtrailing circle hyphen], [kiyeok_a], [acute], ; } GDEF;
+feature ccmp {
+    script hang;
+    language dflt;
+    sub kiyeok a by kiyeok_a;
+    language KOR exclude_dflt;
+    sub kiyeok a by kiyeok_a;
+    sub ga by ga.kor;
+} ccmp;
+feature ljmo { sub [kiyeok old] by [kiyeok.ljmo old.ljmo]; } ljmo;
+feature vjmo { sub [a oldvowel] by [a.vjmo oldvowel.vjmo]; } vjmo;
+feature tjmo { sub [trailing oldtrailing] by [trailing.tjmo oldtrailing.tjmo]; } tjmo;
+"""
 UPRIGHT_FEATURES = """
 languagesystem DFLT dflt;
 languagesystem latn dflt;
@@ -428,6 +474,10 @@ def controls_font_bytes():
     return font_bytes(CONTROLS, CONTROLS_GLYPHS, CONTROLS_FEATURES, unicode=0b11 | 1 << 11 | 1 << 13, pages=0b1100001)
 
 
+def hangul_font_bytes():
+    return font_bytes(HANGUL, HANGUL_GLYPHS, HANGUL_FEATURES, unicode=0b1 | 1 << 24 | 1 << 28, pages=1 | 1 << 19)
+
+
 FILES = {
     "kerning.ttf": font_bytes,
     "hebrew.ttf": hebrew_font_bytes,
@@ -437,6 +487,7 @@ FILES = {
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,
+    "hangul.ttf": hangul_font_bytes,
 }
 
 

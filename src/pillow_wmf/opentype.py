@@ -44,11 +44,12 @@ class OpenTypeLayout:
     """The lookups of one OpenType layout table for a script, and the GDEF classes of a face, by glyph index.
 
     ``SCRIPTS`` are the tags to look for, of which the first one in the font
-    counts. With ``FEATURES`` only the lookups they need are read.
+    counts. With ``FEATURES`` only the lookups they need are read. The script's
+    language system for ``LANGUAGE`` counts if it has one, and else its default.
     """
 
     TAG, EXTENSION = "", 0
-    SCRIPTS, FEATURES = ("arab",), None
+    SCRIPTS, FEATURES, LANGUAGE = ("arab",), None, None
     # How fontTools names the table's contextual rules and their lookup records.
     RULE, RECORD = "", ""
 
@@ -69,7 +70,8 @@ class OpenTypeLayout:
         table = font[self.TAG].table
         found = {record.ScriptTag: record.Script for record in reversed(table.ScriptList.ScriptRecord)}
         script = next(found[tag] for tag in scripts or self.SCRIPTS if tag in found)
-        language = script.DefaultLangSys
+        languages = {record.LangSysTag: record.LangSys for record in script.LangSysRecord or ()}
+        language = languages.get(self.LANGUAGE, script.DefaultLangSys)
         indices = [] if language is None else list(language.FeatureIndex)
         required = getattr(language, "ReqFeatureIndex", 0xFFFF)
         records = table.FeatureList.FeatureRecord

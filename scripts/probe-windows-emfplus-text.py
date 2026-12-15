@@ -52,6 +52,7 @@ FONTS = [
             "state",
             "symbols",
             "controls",
+            "hangul",
         )
     ),
     ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf",
