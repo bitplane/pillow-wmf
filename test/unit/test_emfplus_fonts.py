@@ -26,6 +26,7 @@ STRINGS = [
         "hebrew",
         "arabic",
         "arabic-marks",
+        "legacy-arabic",
         "marks",
         "plain-marks",
         "upright",
@@ -33,6 +34,10 @@ STRINGS = [
         "fallback",
         "state",
         "symbols",
+        "controls",
+        "hangul",
+        "syriac",
+        "nko",
     )
 ]
 FAMILY = "Pillow WMF Test"

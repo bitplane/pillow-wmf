@@ -18,6 +18,7 @@ def test_arabic_fonts_are_reproducible(load_script):
     script = load_script("arabic_font.py")
     assert script["font_bytes"]() == FONT.read_bytes()
     assert script["marks_font_bytes"]() == MARKS_FONT.read_bytes()
+    assert script["legacy_font_bytes"]() == FONT.with_name("legacy-arabic.ttf").read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -181,3 +182,33 @@ def test_positions_round_to_pixels_a_half_up(marks_font):
     shaped = shaper.shape(BEH + SHADDA, cmap, cmap[32])
     # 250 and 60 units at 10 pixels an em are 2.5 and 0.6: 3 less 1.
     assert shaper.positioner.position(shaped, [5, 2], (10, 10)) == ([5, 0], [(0, 0), (2, 1)])
+
+
+def test_syriac_and_nko_fonts_are_reproducible(load_script):
+    script = load_script("joining_fonts.py")
+    fonts = Path(__file__).parents[1] / "fonts"
+    assert script["syriac_font_bytes"]() == (fonts / "syriac.ttf").read_bytes()
+    assert script["nko_font_bytes"]() == (fonts / "nko.ttf").read_bytes()
+
+
+def test_syriac_forms():
+    """No isolated forms, and Alaph's own forms where it does not join or another letter follows it."""
+    from pillow_wmf.shaping import syriac_forms
+
+    alaph, beth, dalath, rish, waw, sam = "ܐܒܕܪܘ܏"
+    assert syriac_forms(beth + beth + beth + " " + beth) == ["init", "medi", "fina", None, None]
+    assert syriac_forms(alaph + " " + beth + alaph + " " + dalath + alaph + " " + rish + alaph) == [
+        None, None, "init", "fina", None, None, "fin3", None, None, "fin3",
+    ]  # fmt: skip
+    assert syriac_forms(alaph + beth + " " + beth + alaph + beth + " " + dalath + alaph + beth) == [
+        None, None, None, "init", "med2", None, None, None, None, None,
+    ]  # fmt: skip
+    assert syriac_forms(waw + alaph) == [None, "fin2"]
+    assert syriac_forms(beth + sam + beth) == ["init", None, "fina"]
+
+
+def test_scripts_of_syriac_and_nko():
+    from pillow_wmf.emfplus.line_breaking import LATIN, RIGHT_TO_LEFT, SYRIAC, script
+
+    assert [script(character)[0] for character in "ܐ܏ܰߊ"] == [SYRIAC, SYRIAC, SYRIAC, LATIN]
+    assert RIGHT_TO_LEFT.match("ܐ") and not RIGHT_TO_LEFT.match("ߊ")

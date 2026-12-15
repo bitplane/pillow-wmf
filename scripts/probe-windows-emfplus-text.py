@@ -43,6 +43,7 @@ FONTS = [
             "hebrew",
             "arabic",
             "arabic-marks",
+            "legacy-arabic",
             "marks",
             "plain-marks",
             "upright",
@@ -50,6 +51,10 @@ FONTS = [
             "fallback",
             "state",
             "symbols",
+            "controls",
+            "hangul",
+            "syriac",
+            "nko",
         )
     ),
     ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf",

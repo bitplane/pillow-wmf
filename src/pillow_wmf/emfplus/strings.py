@@ -59,6 +59,7 @@ from .line_breaking import (
     SIMPLE,
     SPECIAL,
     SUPPORTED,
+    SYRIAC,
     Line,
     Paragraphs,
     Tabs,
@@ -662,6 +663,8 @@ class _Glyphs:
     script: int = LATIN
     # Whether the glyphs are not turned, in vertical text.
     upright: bool = False
+    # Upright glyphs that the next one shares a cluster with.
+    stacked: Container[int] = ()
 
 
 @dataclass
@@ -770,8 +773,9 @@ class _Block(_Layout):
         self.empty: set[int] = set()
         self.marks: set[int] = set()
         self.joined: set[int] = set()
-        # Glyphs that are not turned, in vertical text.
+        # Glyphs that are not turned, in vertical text, and those among them that share a cluster with the next.
         self.uprights: set[int] = set()
+        self.stacked: set[int] = set()
         self.kerned: dict[int, tuple[int, ShapedRun]] = {}
         pieces = []
         for whole in self.runs:
@@ -815,6 +819,11 @@ class _Block(_Layout):
                     self.glyphs.append(blank)
             if run.upright:
                 self.uprights.update(range(base, len(self.glyphs)))
+                # The glyphs of a cluster stand at its place, and only the last one advances.
+                starts = sorted({*shaped.clusters, len(shaped.glyphs)})
+                stacked = {base + at for begin, end in pairwise(starts) for at in range(begin, end - 1)}
+                self.empty.update(stacked)
+                self.stacked.update(stacked)
             self.joined.update(at for at in places[1:] if self.clusters[at] == self.clusters[at - 1])
         # Where GDI+ shapes a text in parts: between runs, beside special characters and, later, at the begin of lines.
         edges = {edge for run in self.runs for edge in (run.start, run.end)}
@@ -822,8 +831,17 @@ class _Block(_Layout):
             # One that belongs to the character before it is nothing special.
             if found.start() not in self.joined:
                 edges.update(found.span())
-        if not edges.isdisjoint(self.joined):
-            raise UnsupportedOperation("marks on dashes, joiners and no-break spaces are not yet supported")
+        # A glyph cannot belong to two runs of Line Services: with a mark on one of these GDI+ draws nothing.
+        self.broken = not edges.isdisjoint(self.joined)
+        # A soft hyphen has neither width nor ink, unless a line ends after it. The glyphs then are here.
+        self.soft: dict[int, tuple[int, int]] = {}
+        for at, character in enumerate(text):
+            if character == "\u00ad" and at not in self.joined and at + 1 not in self.joined:
+                index = self.clusters[at]
+                self.soft[index] = at, self.glyphs[index]
+                self.glyphs[index] = self.blank
+                self.empty.add(index)
+        self.shown: set[int] = set()
         for start, end in self.hidden.items():
             edges.update((start, end))
             self.empty.update(range(self.clusters[start], self._glyphs_before(end)))
@@ -951,6 +969,11 @@ class _Block(_Layout):
         glyphs, empty, marks = self.glyphs[first:last], range(0), range(0)
         if self.empty:
             empty = {at for at in range(last - first) if first + at in self.empty}
+        hyphens = {index - first: self.soft[index] for index in range(first, last) if index in self.soft}
+        for at, (place, glyph) in hyphens.items():
+            if place in self.shown:
+                glyphs[at] = glyph
+                empty.discard(at)
         if self.marks:
             marks = {at for at in range(last - first) if first + at in self.marks}
         run = self.runs[bisect_right(self.starts, start) - 1]
@@ -961,7 +984,10 @@ class _Block(_Layout):
         if run.start not in self.kerned:
             width = partial(self._ideal_width, upright=run.upright)
             advances = [0 if at in empty else width(glyphs[at]) for at in range(count)]
-            return _Glyphs(glyphs[:count], advances, empty=empty, script=run.script, upright=run.upright)
+            stacked = {at for at in range(count) if first + at in self.stacked}
+            return _Glyphs(
+                glyphs[:count], advances, empty=empty, script=run.script, upright=run.upright, stacked=stacked
+            )
         base, shaped = self.kerned[run.start]
         first, last = first - base, min(last - base, len(shaped.glyphs))
         # GDI+ measures a font without its simulated bold, unless that has as many units as a block.
@@ -971,12 +997,18 @@ class _Block(_Layout):
         advances = [self._ideal_units(width, upright=run.upright) for width in widths] + [0] * (
             len(glyphs) - len(widths)
         )
+        for at in hyphens:
+            if at in empty:
+                advances[at] = 0
         unit = self._ideal_unit
         offsets = [tuple(_rounded(float32(value * unit)) for value in offset) for offset in offsets]
         offsets += [(0, 0)] * (len(glyphs) - len(widths))
         last = min(last, first + count)
         place = lambda advances, size: shaped.positioned(first, last, advances[: last - first], size)  # noqa: E731
-        return _Glyphs(glyphs[:count], advances[:count], offsets[:count], place, empty, marks, run.script, run.upright)
+        stacked = {at for at in range(count) if first + at in self.stacked}
+        return _Glyphs(
+            glyphs[:count], advances[:count], offsets[:count], place, empty, marks, run.script, run.upright, stacked
+        )
 
     def _measure(self, start: int, end: int) -> list[int]:
         """The widths of characters with kerning, as ``_character_widths`` has them without."""
@@ -1083,14 +1115,14 @@ class _Block(_Layout):
             margin = max(width - self.leading - self.trailing, 0)
         trailing = bool(self.flags & Flag.MEASURE_TRAILING_SPACES)
         anywhere = trimming in (StringTrimming.CHARACTER, StringTrimming.ELLIPSIS_CHARACTER)
-        line = self.paragraphs.line(start, margin, anywhere=anywhere)
+        line = self._hyphenated(self.paragraphs.line(start, margin, anywhere=anywhere))
         trimmed, ellipsis = False, None
         if trimming not in (StringTrimming.NONE, StringTrimming.ELLIPSIS_PATH) and not (line.complete and not last):
             _, advances = self.ellipsis
             if trimming in (StringTrimming.ELLIPSIS_CHARACTER, StringTrimming.ELLIPSIS_WORD):
                 trimmed = True
                 if margin // 2 >= sum(advances):
-                    line = self.paragraphs.line(start, margin - sum(advances), anywhere=anywhere)
+                    line = self._hyphenated(self.paragraphs.line(start, margin - sum(advances), anywhere=anywhere))
                     ellipsis = line.length
             else:
                 trimmed = not line.complete
@@ -1106,6 +1138,20 @@ class _Block(_Layout):
         pieces = list(self._pieces(line.start, line.measured))
         return _Placed(line, left + self.leading, length, pieces, trimmed, ellipsis)
 
+    def _hyphenated(self, line: Line) -> Line:
+        """A line that ends after a soft hyphen, which then has its glyph and width."""
+        at = line.end - 1
+        index = self.clusters[at] if line.end > line.start and not line.complete else None
+        if index not in self.soft:
+            return line
+        self.shown.add(at)
+        # Line Services places the hyphen by itself.
+        if self.parts[place := bisect_left(self.parts, at)] != at:
+            self.parts.insert(place, at)
+        width = self._ideal_width(self.soft[index][1], upright=False)
+        positions = [*line.positions[:-1], line.positions[-1] + width]
+        return replace(line, positions=positions, length=line.length + width, full=line.full + width)
+
     def _shorten(self, lines: list[_Placed]) -> bool:
         """Put an ellipsis into lines that are too long, before the last backslash if there is one and it fits."""
         room = _rounded(f32(self.across * self.scale))
@@ -1119,27 +1165,30 @@ class _Block(_Layout):
         for placed in lines:
             if free <= 0 or placed.length <= room:
                 continue
-            if self.backward or any(run.level for run in self.runs):
-                raise UnsupportedOperation("the ellipsis for paths is not yet supported in right-to-left text")
-            line = placed.line
+            # GDI+ measures in logical order, as each subline of another direction counts from its own begin.
+            line, places = placed.line, [*placed.line.positions[:-1], placed.length]
             count = line.end - line.start - (result[line.end - 1] == "\n")
             found = max(self.characters.rfind("\\", line.start, line.start + count) - line.start, 0)
-            size, taken = line.positions[found], 0
+            size, taken = places[found], 0
             limit = size - placed.length + free
             if limit < 1:
                 # In the middle then, with as much before it as after it.
                 found = self._boundary(line, count // 2, 1)
-                size, limit = line.positions[found], _quotient(free, 2)
+                size, limit = places[found], _quotient(free, 2)
                 after = placed.length - size
                 while found < count and (limit < after or taken < len(mark)):
                     following = self._boundary(line, found + 1, 1)
                     taken, found = taken + following - found, following
-                    after = placed.length - line.positions[found]
+                    after = placed.length - places[found]
                 limit = free - limit
             first, least = found - taken, taken + len(mark)
             while first > 0 and (limit < size or found - first < least):
                 first = self._boundary(line, first - 1, -1)
-                size = line.positions[first]
+                # Asked for the character after the end of a subline of another direction, Line Services
+                # answers with the last character in it, which goes as well.
+                if first > 0 and self._level(line.start + first - 1) > self._level(line.start + first):
+                    first = self._boundary(line, first - 1, -1)
+                size = places[first]
             while first > 0 and self.hotkey_prefix and self.characters[line.start + first - 1] == HIDDEN:
                 first -= 1
             if found - first < len(mark):
@@ -1152,6 +1201,10 @@ class _Block(_Layout):
         if changed:
             self._analyse(result)
         return changed
+
+    def _level(self, at: int) -> int:
+        """The embedding level of a character."""
+        return self.runs[bisect_right(self.starts, at) - 1].level
 
     def _boundary(self, line: Line, at: int, step: int) -> int:
         """The next place on a line, from one on, that is not between characters of one glyph."""
@@ -1181,7 +1234,7 @@ class _Block(_Layout):
 
     def draw(self) -> list[Drawn]:
         """What is drawn in turn."""
-        if not self.across >= 0 or not self.characters:
+        if not self.across >= 0 or not self.characters or self.broken:
             return []
         # GDI+ gives up where it reaches a run that is too long for its tables.
         too_long = min((run.start for run in self.runs if (run.end - run.start) * 3 // 2 + 16 > 0xFFFF), default=None)
@@ -1370,7 +1423,7 @@ class _Block(_Layout):
         span = _Span(glyphs, list(advances), leading, trailing, run.marks, upright=run.upright)
         adjusted = False
         as_path = realization.source is None
-        arabic = run.script == ARABIC
+        arabic = run.script in (ARABIC, SYRIAC)
         wanted = not self.metrics.monospaced and (self.grid_fitted or leading < 0 or trailing < 0)
         wanted = wanted and run.script != CONTROL
         if not as_path and (wanted or arabic):
@@ -1412,7 +1465,7 @@ class _Block(_Layout):
         if not as_path:
             points = self.matrix.transform(points)
         if run.upright:
-            points = self._hung(points, glyphs, realization, as_path=as_path)
+            points = self._hung(points, glyphs, realization, as_path=as_path, stacked=run.stacked, marks=run.marks)
         drawn: list[Drawn] = [text.placed(tuple(glyphs), points)]
         rules = []
         for at, stop in keys:
@@ -1458,16 +1511,45 @@ class _Block(_Layout):
             result.append(tuple(place))
         return result
 
-    def _hung(self, points: list[PointF], glyphs: Sequence[int], realization: Realization, *, as_path: bool):
-        """The origins of upright glyphs, which hang from the line in their cells."""
+    def _hung(
+        self,
+        points: list[PointF],
+        glyphs: Sequence[int],
+        realization: Realization,
+        *,
+        as_path: bool,
+        stacked: Container[int] = (),
+        marks: Container[int] = (),
+    ):
+        """The origins of upright glyphs, which hang from the line in their cells.
+
+        The glyphs of a cluster stand side by side as in horizontal text, and the cluster in the middle of its cell.
+        """
         text = self.upright
         cells = text.cells(compatible=realization.compatible and not as_path, natural=self.natural)
+        design = text.cells(compatible=False)
         matrix = text.baseline
         if as_path:
             unit = divide(self.size, float(self.units))
             matrix = Matrix(unit, 0.0, 0.0, unit)
-        hung = {index: text.hung(cells(index), matrix) for index in set(glyphs)}
-        return [(add(x, hung[index][0]), add(y, hung[index][1])) for index, (x, y) in zip(glyphs, points, strict=True)]
+        result, at = [], 0
+        while at < len(glyphs):
+            end = at
+            while end in stacked:
+                end += 1
+            # A cluster of several glyphs stands in its cell by the font's own widths, whatever the hint.
+            measure = cells if end == at else design
+            widths = [0 if place in marks else measure(glyphs[place])[0] for place in range(at, end + 1)]
+            pen, whole = 0, sum(widths)
+            for place, width in zip(range(at, end + 1), widths, strict=True):
+                # Centring a cluster narrower by twice the pen moves the glyph along by the pen.
+                _, height, top = cells(glyphs[place])
+                across, down = text.hung((whole - 2 * pen, height, top), matrix)
+                x, y = points[place]
+                result.append((add(x, across), add(y, down)))
+                pen += width
+            at = end + 1
+        return result
 
     @cached_property
     def _realized_advance(self) -> Callable[[int], int]:

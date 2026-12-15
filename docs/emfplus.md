@@ -111,22 +111,18 @@ These are omissions, each with its reason:
 A string is left out as a whole if it has any of these:
 
 - characters that need an engine of their own for their script: those of India and
-  South-East Asia, Hangul jamo and the marks of Hangul, Syriac, Thaana, Tibetan,
-  Mongolian and others, and characters beyond U+FFFF;
-- Arabic letters and Hebrew points in fonts without OpenType features for them, as
-  the shaping library has state machines of its own for them there;
+  South-East Asia, Thaana, Tibetan, Mongolian and others, and characters beyond
+  U+FFFF;
+- Syriac letters in fonts without OpenType features for them;
 - marks and positions of Arabic letters that go from left to right (U+0750 to
   U+077F);
-- a mark on a dash, a joiner or a no-break space;
 - characters of another font, from [font fallback](#font-fallback), under the lines
   of an underlined or struck out font or of a hotkey, or in numbers whose digits
   the format would substitute;
-- in a block, form feeds, U+2028 and U+2029, soft hyphens and other control
-  characters;
-- the ellipsis for paths in text with a bidirectional analysis;
 - upright characters that are read from right to left, in a simulated italic, in
   fonts with PostScript outlines, or with positions from GPOS (`vkrn`, `vpal`, marks);
-- fonts with a Korean language system for Hangul.
+- in Hangul, tone marks, and marks on a hyphen or dash that more text follows in the
+  same run.
 
 A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
 at all. So is a metafile that an image record plays.
@@ -1491,8 +1487,8 @@ does by default:
 | GPOS, for each part that is placed by itself | `kern`, `mark`, `mkmk` and `dist` |
 
 They come from the default language of the run's script, or of `latn` or `DFLT` where
-the font does not have it. Hangul has an engine with `locl`, `rclt` and `ccmp` only, and no
-positions; it leaves syllables as they are. A `kern` table outside GPOS has no effect. The tables
+the font does not have it. Hangul has an [engine of its own](#hangul). A `kern` table
+outside GPOS has no effect. The tables
 themselves are read and applied by the code that also serves GDI's Arabic text,
 `substitution` and `positioning`. Kerning is in units of the font for
 the length of a line, and in whole pixels with grid fitting. It does not reach
@@ -1532,7 +1528,19 @@ that does not belong to the character before is a piece of its own. With
 `DISPLAY_FORMAT_CONTROL`, or for the embeddings and overrides (U+202A to U+202E),
 the font's own glyphs for them are drawn.
 
-Text with Hebrew or Arabic letters, or with `DIRECTION_RIGHT_TO_LEFT`, is always a
+Dashes, no-break spaces and hyphens, the wider spaces and the joiners are runs of
+their own for Line Services. A combining mark on one of them would make a glyph
+belong to two runs: GDI+ then draws nothing of the text.
+
+In a block the other control characters are glyphs like any other, which are drawn
+if the font has them. U+2029, U+2028 and form feeds end no line, as GDI+ gives Line
+Services the end of a paragraph only at the end of the text. Line feeds do. The
+characters from U+0001 to U+0008, U+000E to U+001F and U+007F to U+009F are
+ordinary for breaking lines, and form feeds, U+2028, U+2029 and soft hyphens are like
+hyphens: a line can end after them. A soft hyphen (U+00AD) has no width and no ink,
+unless a line ends after it. There it is placed by itself, with its glyph and width.
+
+Text with Hebrew, Arabic or Syriac letters, or with `DIRECTION_RIGHT_TO_LEFT`, is always a
 block. GDI+ has a bidirectional analysis of its own, that of Unicode before version
 6.3. It is in `directions`, which also tells where its levels are not those of GDI's
 text in `pillow_wmf.bidi`. Without right-to-left letters and without the flag there
@@ -1559,7 +1567,19 @@ Arabic has the forms, ligatures and cursive joins that `shaping` finds for GDI, 
 the script `arab` or `DFLT`. With grid fitting or not, its glyphs have whole pixels. If
 a run without blanks is too short, the rest goes to its two ends and not between
 the letters, and GDI+ never stretches them with a kashida. Presentation forms are
-drawn as they are.
+drawn as they are. In a font without OpenType forms for Arabic the letters keep their
+own glyphs, whatever presentation forms its character map has, and so do Hebrew letters
+with points in a font without OpenType layout: no forms, no lam-alef and no composed
+letters, and marks and points stand where they are.
+
+Syriac is shaped as Arabic is, from the script `syrc` or `DFLT`, with whole pixels
+too, but no letter takes its isolated form. Alaph, which joins only the letter
+before it, has forms of its own: med2 where it joins that letter and another
+follows, fin3 at the end of a word after Dalath or Rish, and fin2 at the end of a
+word after another letter that does not join it. The abbreviation mark (U+070F)
+stays in the run, lets the letters on its two sides join, and is drawn without a
+width. GDI+ has no script for N'Ko: its letters are Latin to it, go from left to
+right and keep their nominal glyphs.
 
 A format that asks for the digits of another script, by `NATIONAL` or `TRADITIONAL`
 `digit_substitution` and a `digit_language` that has some, makes runs of the numbers
@@ -1587,6 +1607,11 @@ backslash, as many as the begin of the line needs to fit, or else of characters 
 the middle, with as much room on either side. The characters that it replaces are
 kept as hidden dots, and the lines are laid out again.
 
+GDI+ measures the begin of a line in the order of the text, also in text of both
+directions: each object of another direction counts from its own begin. Where it
+takes away the character after an object, Line Services gives it the last
+character inside the object, which goes as well.
+
 #### Upright text
 
 In vertical text the characters of East Asia stay upright: the runs of UTF-16 code
@@ -1599,12 +1624,33 @@ way:
 | --- | --- |
 | Advance | The height of the glyph's cell: from the font's `vmtx` table, or else its typographic ascender and descender |
 | Place | The top of the cell is on the line, as far up as the font's top bearing and the glyph's top say, or the ascender. The cell is centred across, by the glyph's advance width and GDI's ascent and descent |
+| Clusters | A cluster of several glyphs advances by one cell, that of its last glyph. Its glyphs stand side by side by their advance widths in the font, and the cluster is centred across as one glyph of their sum |
 | Forms | `DrawDriverString` takes the single substitutions of `vert`, in the default language of `DFLT` if the font has one. A block applies `vert`, `locl`, `ccmp`, `rlig` and `rvrn` |
 | Whole pixels | The top and the bottom of the cell are rounded to pixels, with halves up for the top and down for the bottom. Simulated bold makes the cell a pixel higher |
 | Simulated bold without whole pixels | Makes the cell and its top a fiftieth of the em higher |
 | Rounding and bearings in a block | Are measured across the device, whatever the direction of the text |
 
 Their measures are in `glyphs.upright_cell` and `CompatibleMeasures.cell`.
+
+#### Hangul
+
+The engine for Hangul (`hangul`) composes nothing: each syllable and each modern jamo
+is a glyph of its own and a cluster, so that lines can end between modern jamo. A run
+of a leading jamo and a vowel, and perhaps a trailing one, is one cluster if any of
+them is old. A state machine finds these, and `hangul.TABLE` has its transitions.
+
+| Table | Features |
+| --- | --- |
+| GSUB | `locl`, `rclt` and `ccmp`, and `ljmo`, `vjmo` and `tjmo` for the three parts of a cluster of jamo only |
+| GPOS | None |
+
+They come from the script `hang`, or else `DFLT`, and there from the language system
+`KOR ` if the font has one, or else the default one. Upright text takes `vert`, `locl`
+and `ccmp` instead, with the features of jamo. A combining mark after a syllable, a
+jamo or another character of the run stands on a dotted circle, U+25CC, as a cluster
+of the two. After a hyphen, a dash, a bullet, U+00A0, U+00D7 or a dotted circle the
+marks belong to that character. Tone marks are runs of their own in GDI+, and the engine
+does not see them.
 
 #### Font fallback
 
@@ -1699,7 +1745,7 @@ The pixels, which depend on no file:
 | `reduction`, `sampling` | The filters |
 | `image_effects`, `effect_tables`, `effect_filters`, `red_eye` | [Effects](#effects), and the one that waits for its record |
 | `driver_strings`, `glyphs` | [Text](#text) at given positions, and the glyphs of a font |
-| `strings`, `line_breaking`, `directions`, `shaped_glyphs`, `marks`, `east_asia`, `fallback` | The layout of [strings](#strings): in lines and blocks, where lines end, text from right to left, marks, East Asia, font fallback, and the features of fonts |
+| `strings`, `line_breaking`, `directions`, `shaped_glyphs`, `marks`, `east_asia`, `hangul`, `fallback` | The layout of [strings](#strings): in lines and blocks, where lines end, text from right to left, marks, East Asia, font fallback, and the features of fonts |
 
 Geometry does not depend on how an outline is filled: `scan.polygons` gives the
 fixed-point figures to both rasterisers. Coverage does not depend on the colour,
@@ -1893,7 +1939,7 @@ compare them together with Windows:
 | `images`, `image_records`, `metafile_images` | `images-`, `turned-` | Images alone and in playback, and metafiles in image records |
 | `effects` | `effects-` | Image effects |
 | `text` | `text-` | Text at given positions |
-| `strings`, `line_breaking`, `directions`, `marks`, `east_asia` | `string-` | The layout of strings, and the bidirectional analysis |
+| `strings`, `line_breaking`, `directions`, `marks`, `east_asia`, `hangul`, `fallback` | `string-` | The layout of strings, the bidirectional analysis, Hangul and font fallback |
 | `work` | | That every kind of work counts, and that what does not show is not done |
 
 The external corpus of [real files](emfplus-corpus.md) has a survey that checks

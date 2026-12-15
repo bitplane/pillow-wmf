@@ -253,6 +253,24 @@ def test_hotkeys(fonts):
     assert drawn(fonts, "B&A\nA", (10, 10, 60, 60), hotkey_prefix=2) == plain
 
 
+def test_fonts_without_opentype_layout_draw_letters_as_they_are():
+    """Neither the presentation forms in the character map nor a lam-alef: as GDI+ draws them in such a font."""
+    legacy = FontFace.from_path(FONTS / "legacy-arabic.ttf")
+    fonts, family, flags = FontCollection([legacy]), legacy.family, Flag.NO_FONT_FALLBACK
+    joined = "\u0628\u0644\u0627"
+    forms = "\ufe91\ufefc"  # Of an initial beh and a final lam-alef.
+    shown = drawn(fonts, joined, (10, 10, 100, 40), family=family, flags=flags)
+    # A space without a width between them, which would part letters that join, changes nothing.
+    assert ink(shown) is not None
+    assert spans(shown) == spans(
+        drawn(fonts, joined[0] + "\u200b" + joined[1:], (10, 10, 100, 40), family=family, flags=flags)
+    )
+    assert shown != drawn(fonts, forms, (10, 10, 100, 40), family=family, flags=flags)
+    # Points stand where they are, beside the letter, without a precomposed character from the map.
+    pointed = drawn(fonts, "\u05d1\u05bc", (10, 10, 100, 40), family=family, flags=flags)
+    assert pointed != drawn(fonts, "\ufb31", (10, 10, 100, 40), family=family, flags=flags)
+
+
 # What is missing
 
 
@@ -260,13 +278,6 @@ def test_hotkeys(fonts):
     ("text", "format", "reason"),
     [
         ("\u0e01", {}, "these characters are not yet supported in several lines of text"),
-        ("\u05b0", {}, "Hebrew points are not yet supported in fonts without OpenType features"),
-        ("A\u2028B\nA", {}, "these characters are not yet supported in several lines of text"),
-        (
-            "\u0628",
-            {"flags": Flag.NO_FONT_FALLBACK},
-            "Arabic is not yet supported in fonts without OpenType forms",
-        ),
         (
             "\u4e00",
             {"flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK, "style": FontStyle.ITALIC},
@@ -388,7 +399,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 7
+    assert len(files) == 9
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -548,10 +559,10 @@ def test_hebrew_hides_what_is_missing():
 # left of its anchor and 0.06 right of it. Both letters have theirs above, at 0.26 and at 0.3.
 
 
-def marked(text, *, font="marks.ttf", **options):
+def marked(text, *, font="marks.ttf", em=50.0, rect=(10, 10, 0, 0), **options):
     face = FontFace.from_path(FONTS / font)
     fonts, options = FontCollection([face]), {**PLAIN, "flags": Flag.NO_CLIP, **options}
-    return drawn(fonts, text, (10, 10, 0, 0), 50.0, family=face.family, **options)
+    return drawn(fonts, text, rect, em, family=face.family, **options)
 
 
 def test_marks_by_anchors():
@@ -583,6 +594,25 @@ def test_formatting_characters():
     # A non-joiner stands between the letters of a ligature, and a mark to the right makes the bracket Hebrew's.
     assert spans(marked("fi\n")) != spans(marked("f\u200ci\n"))
     assert spans(marked("\u05d0(\u200f")) != spans(marked("\u05d0("))
+
+
+def test_control_characters():
+    """In a block U+2029 ends no line, and a soft hyphen shows only where one ends after it."""
+    controls = lambda text, width=100: marked(text, font="controls.ttf", em=20.0, rect=(10, 10, width, 0))  # noqa: E731
+    line = lambda image: ink(image.crop((0, 0, 128, 30)))  # noqa: E731
+    # A is 12.4 pixels wide, B 10.8 and the separator of paragraphs 11.
+    assert line(controls("AB\u2029BA\nA"))[2] > 10 + 12.4 + 10.8 + 11 + 10.8
+    assert controls("AAA\u00adBBB\nA") == controls("AAABBB\nA")
+    # After 37.2 pixels of A the hyphen has ink from 0.8 to 6.4.
+    assert line(controls("AAA\u00adBBB", 50))[2] == 53
+
+
+def test_marks_on_dashes_and_joiners():
+    """GDI+ hands these characters to Line Services as runs of their own, and a mark on one draws nothing."""
+    face = FontFace.from_path(FONTS / "controls.ttf")
+    for text in ("A\u2013\u0301B\nA", "A\u200c\u0323B\nA", "A\u00a0\u0323B\nA"):
+        image, reasons = playing(FontCollection([face]), text, (10, 10, 100, 60), family=face.family, **PLAIN)
+        assert reasons == [] and ink(image) is None
 
 
 def test_points_without_a_letter():

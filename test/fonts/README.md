@@ -87,6 +87,24 @@ kind of lookup Arabic uses: cursive joins between the forms of heh, pair and
 contextual kerning, and marks on letters, on the two halves of a lam-alef and
 on other marks. Its underline is thick enough to show at any size.
 
+`legacy-arabic.ttf` (family "Pillow WMF Legacy Arabic"), from the same generator
+and under the same terms, has no OpenType layout, as old fonts have none. Its Arabic
+alef, beh, lam and heh have each of their presentation forms in the character map, the
+lam-alef ligatures and the tatweel too, and each form a bar of its own. Fatha, kasra
+and the Hebrew points have no advance and lie left of their origin. Its Hebrew letters
+include the shin with a shin dot and the bet with a dagesh in one character.
+
+`syriac.ttf` (family "Pillow WMF Syriac") and `nko.ttf` (family "Pillow WMF
+NKo") have original marker geometry, dedicated to the public domain under CC0
+1.0, built as `arabic.ttf` is. The Syriac face has Alaph, Beth, Dalath, Rish and
+Lamadh with their contextual forms, among them the fin2, fin3 and med2 forms of
+Alaph, a Lamadh-Alaph ligature (rlig), Pthaha (a GDEF mark), the abbreviation
+mark and the full stop, all reached through `syrc` features. The N'Ko face has
+two letters with their four forms, the lajanyalan, a tone mark (a GDEF mark),
+two digits and the comma, whose forms only `nko ` features reach. Both have A,
+1 and the space. The generator is
+[`scripts/joining_fonts.py`](../../scripts/joining_fonts.py).
+
 `kerning.ttf` (family "Pillow WMF Kerning") has boxes of original test geometry,
 dedicated to the public domain under CC0 1.0, for text that GDI+ shapes: a few
 Latin and Cyrillic letters, dashes, and spaces of several widths. Its GSUB and
@@ -112,6 +130,18 @@ WMF Fallback Link"), from the same generator and under the same terms, are for f
 fallback. The first has a few Latin letters and links to the second and to
 `upright.ttf`, as the reference workflow registers them for Windows. The second has
 kana and characters for private use, in a cell smaller than that of the first.
+
+`controls.ttf` (family "Pillow WMF Controls"), from the same generator and under the
+same terms, has boxes for control characters, separators of lines and paragraphs and
+the soft hyphen, which show where its own glyphs are drawn. Its dashes, joiners and
+no-break spaces carry marks, as do its Latin letters and two Arabic letters from
+U+0750 on with their forms. Hebrew letters and a backslash serve paths read from
+right to left.
+
+`hangul.ttf` (family "Pillow WMF Hangul"), from the same generator and under the same
+terms, has two syllables, modern and old jamo, a hyphen, an acute and a dotted circle.
+Its `ljmo`, `vjmo` and `tjmo` features give the jamo other forms, `ccmp` joins two
+modern jamo, and the language system for Korean also changes one syllable.
 
 `upright.ttf` (family "Pillow WMF Upright"), from the same generator and under the
 same terms, has an ideograph, kana, Hangul, brackets and punctuation of East Asia

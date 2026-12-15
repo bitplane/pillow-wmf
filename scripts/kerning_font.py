@@ -18,6 +18,15 @@ kana and characters for private use, smaller in its cell. ``LINKS`` makes the
 second and the font for vertical text the links of the first, as Windows'
 registry key ``FontLink\\SystemLink`` does.
 
+A font for control characters has boxes for them, which show where its own
+glyphs are drawn. Its dashes, joiners and no-break spaces carry marks, as do its
+Latin letters and two Arabic letters from U+0750 on, which read from left to
+right. It has Hebrew letters and a backslash for paths read from right to left.
+
+A font for Hangul has syllables and modern and old jamo, with other forms for
+the features of jamo, and a language system for Korean whose ``ccmp`` differs from
+the default one's.
+
 The last font has characters of East Asia for vertical text. Some have another
 form there, and all have heights of their own. Its typographic metrics differ
 from those for Windows.
@@ -32,8 +41,10 @@ FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 UPRIGHT = "Pillow WMF Upright"
 FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
+HANGUL = "Pillow WMF Hangul"
 # The files and families that a family links to, in order.
 LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT))}
+CONTROLS = "Pillow WMF Controls"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
@@ -237,6 +248,107 @@ FALLBACK_LINK_GLYPHS = {
     "private": (0xE000, 820, (100, 400, 700, 560)),
     "enduser": (0xE800, 900, (120, 0, 780, 200)),
 }
+CONTROLS_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "B": (0x42, 540, (60, 0, 460, 700)),
+    "period": (0x2E, 250, (60, 0, 180, 120)),
+    "hyphen": (0x2D, 340, (40, 250, 300, 330)),
+    "backslash": (0x5C, 400, (40, 0, 120, 700)),
+    "start": (0x01, 450, (40, 600, 410, 700)),
+    "vertical": (0x0B, 460, (40, 500, 420, 600)),
+    "formfeed": (0x0C, 470, (40, 400, 430, 500)),
+    "unit": (0x1F, 480, (40, 300, 440, 400)),
+    "delete": (0x7F, 490, (40, 200, 450, 300)),
+    "nextline": (0x85, 510, (40, 100, 470, 200)),
+    "nbsp": (0xA0, 300, None),
+    "softhyphen": (0xAD, 360, (40, 450, 320, 530)),
+    "zwnj": (0x200C, 310, (0, 700, 310, 800)),
+    "zwj": (0x200D, 320, (0, 700, 320, 800)),
+    "nbhyphen": (0x2011, 340, (40, 210, 300, 330)),
+    "endash": (0x2013, 500, (0, 250, 500, 330)),
+    "emdash": (0x2014, 1000, (0, 250, 1000, 330)),
+    "linesep": (0x2028, 530, (40, 600, 490, 760)),
+    "parasep": (0x2029, 550, (40, -100, 510, 60)),
+    "zwnbsp": (0xFEFF, 330, (0, -200, 330, -100)),
+    "acute": (0x301, 0, (-140, 600, -60, 800)),
+    "dotbelow": (0x323, 0, (-120, -180, -40, -80)),
+    "fatha": (0x64E, 0, (-200, 600, -40, 680)),
+    "alef": (0x5D0, 600, (-80, 0, 520, 600)),
+    "bet": (0x5D1, 560, (40, 0, 640, 140)),
+    "gimel": (0x5D2, 440, (60, 0, 360, 450)),
+    "beh": (0x750, 640, (40, 0, 600, 300)),
+    "beh.init": (None, 500, (40, 0, 500, 260)),
+    "beh.medi": (None, 420, (0, 0, 420, 220)),
+    "beh.fina": (None, 580, (0, 0, 540, 180)),
+    "noon": (0x751, 600, (40, 0, 560, 400)),
+    "noon.init": (None, 460, (40, 0, 460, 360)),
+    "noon.medi": (None, 400, (0, 0, 400, 320)),
+    "noon.fina": (None, 540, (0, 0, 500, 280)),
+}
+CONTROLS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem hebr dflt;
+languagesystem arab dflt;
+markClass [acute] <anchor -100 560> @ABOVE;
+markClass [dotbelow] <anchor -80 -40> @BELOW;
+markClass [fatha] <anchor -120 560> @ARABIC;
+feature init { script arab; sub [beh noon] by [beh.init noon.init]; } init;
+feature medi { script arab; sub [beh noon] by [beh.medi noon.medi]; } medi;
+feature fina { script arab; sub [beh noon] by [beh.fina noon.fina]; } fina;
+feature mark {
+    lookup latin {
+        pos base [A B hyphen endash emdash nbhyphen nbsp zwj zwnj zwnbsp]
+            <anchor 200 520> mark @ABOVE <anchor 200 -20> mark @BELOW;
+    } latin;
+    lookup arabic {
+        pos base [beh beh.init beh.medi beh.fina noon noon.init noon.medi noon.fina] <anchor 260 440> mark @ARABIC;
+    } arabic;
+} mark;
+"""
+HANGUL_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "hyphen": (0x2D, 340, (40, 250, 300, 330)),
+    "acute": (0x301, 0, (-140, 600, -60, 800)),
+    "circle": (0x25CC, 700, (100, 250, 600, 350)),
+    "ga": (0xAC00, 920, (80, 0, 840, 700)),
+    "ga.kor": (None, 920, (80, 300, 840, 400)),
+    "na": (0xB098, 900, (100, 100, 300, 700)),
+    "kiyeok": (0x1100, 500, (40, 400, 460, 700)),
+    "kiyeok.ljmo": (None, 400, (40, 600, 360, 700)),
+    "a": (0x1161, 300, (100, 0, 200, 700)),
+    "a.vjmo": (None, 260, (100, 0, 160, 500)),
+    "trailing": (0x11A8, 500, (40, 0, 460, 200)),
+    "trailing.tjmo": (None, 420, (40, 0, 380, 100)),
+    "kiyeok_a": (None, 800, (40, 300, 760, 700)),
+    "old": (0x1113, 560, (40, 450, 520, 700)),
+    "old.ljmo": (None, 480, (40, 550, 440, 700)),
+    "oldvowel": (0x1176, 340, (120, 100, 220, 700)),
+    "oldvowel.vjmo": (None, 300, (120, 200, 180, 600)),
+    "oldtrailing": (0x11C3, 520, (40, 0, 480, 250)),
+    "oldtrailing.tjmo": (None, 440, (40, 0, 400, 150)),
+}
+HANGUL_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem hang dflt;
+languagesystem hang KOR;
+table GDEF { GlyphClassDef [ga na kiyeok a trailing old oldvowel oldtrailing circle hyphen], [kiyeok_a], [acute], ; } GDEF;
+feature ccmp {
+    script hang;
+    language dflt;
+    sub kiyeok a by kiyeok_a;
+    language KOR exclude_dflt;
+    sub kiyeok a by kiyeok_a;
+    sub ga by ga.kor;
+} ccmp;
+feature ljmo { sub [kiyeok old] by [kiyeok.ljmo old.ljmo]; } ljmo;
+feature vjmo { sub [a oldvowel] by [a.vjmo oldvowel.vjmo]; } vjmo;
+feature tjmo { sub [trailing oldtrailing] by [trailing.tjmo oldtrailing.tjmo]; } tjmo;
+"""
 UPRIGHT_FEATURES = """
 languagesystem DFLT dflt;
 languagesystem latn dflt;
@@ -358,6 +470,14 @@ def fallback_link_font_bytes():
     return font_bytes(FALLBACK_LINK, FALLBACK_LINK_GLYPHS, "", **options)
 
 
+def controls_font_bytes():
+    return font_bytes(CONTROLS, CONTROLS_GLYPHS, CONTROLS_FEATURES, unicode=0b11 | 1 << 11 | 1 << 13, pages=0b1100001)
+
+
+def hangul_font_bytes():
+    return font_bytes(HANGUL, HANGUL_GLYPHS, HANGUL_FEATURES, unicode=0b1 | 1 << 24 | 1 << 28, pages=1 | 1 << 19)
+
+
 FILES = {
     "kerning.ttf": font_bytes,
     "hebrew.ttf": hebrew_font_bytes,
@@ -366,6 +486,8 @@ FILES = {
     "upright.ttf": upright_font_bytes,
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
+    "controls.ttf": controls_font_bytes,
+    "hangul.ttf": hangul_font_bytes,
 }
 
 

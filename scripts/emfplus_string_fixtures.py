@@ -7,6 +7,7 @@ more of kerning_font.py. Most cells show their layout rectangle by its corners.
 """
 
 from arabic_font import FAMILY as ARABIC
+from arabic_font import LEGACY_FAMILY as LEGACY
 from arabic_font import MARKS_FAMILY as JOINED
 from bidi_font import FAMILY as BIDI
 from dbcs_cases import EXTENDED_FAMILY as EASTERN
@@ -26,8 +27,10 @@ from emfplus_text_fixtures import (
     patterns,
     turn,
 )
-from kerning_font import FALLBACK, HEBREW, MARKS, PLAIN_MARKS, UPRIGHT
+from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
+from kerning_font import CONTROLS, FALLBACK, HEBREW, MARKS, PLAIN_MARKS, UPRIGHT
 from kerning_font import FAMILY as KERNED
+from kerning_font import HANGUL as HANGUL_FAMILY
 from test_font import FAMILY
 
 from pillow_wmf.emfplus.constants import (
@@ -488,6 +491,35 @@ def arabic(sheet):
             sheet.string(text.translate(READ), rect, 5.2, family=(ARABIC, JOINED)[index // 2], flags=flags)
 
 
+def legacy(sheet):
+    """Arabic letters and Hebrew points in a font without OpenType layout. Each presentation form has a bar of its own.
+
+    Arabic is written with its letters, with marks, and with presentation forms themselves; Hebrew with points
+    that the font has, and with letters and points that it also has in one character.
+    """
+    beh, lam, alef, heh, tatweel, fatha, kasra = "\u0628\u0644\u0627\u0647\u0640\u064e\u0650"
+    arabic = (
+        beh + lam + beh,
+        lam + alef + " " + beh + lam + alef,
+        heh + heh + heh + " " + heh,
+        beh + fatha + beh + kasra + " " + beh + tatweel + beh,
+        "\ufe91\ufee0\ufe90 \ufefb",
+        alef + heh + lam + alef,
+    )
+    bet, vav, lamed, final_mem = "\u05d1\u05d5\u05dc\u05dd"
+    hebrew = (
+        bet + QAMATS + DAGESH,
+        SHIN + SHIN_DOT + lamed + vav + HOLAM + final_mem,
+        bet + DAGESH + " " + SHIN + SHIN_DOT,
+        "\u05d0" + PATAH + bet + QAMATS,
+    )
+    for row, text in enumerate((*arabic, *hebrew)):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + 64 * column, 1 + 12.6 * row, 60, 11)
+            sheet.string(text, rect, 9.5, family=LEGACY, corners=False, flags=LEFTWARD * (row % 2))
+
+
 def formatting(sheet):
     """Direction marks, joiners and others have no width, though the font has boxes for them, but change what is beside.
 
@@ -714,6 +746,115 @@ def embeddings(sheet):
             sheet.string(text.translate(READ), rect, 6.6, family=BIDI, **options)
 
 
+def controls(sheet):
+    """Separators of lines and paragraphs, form feeds, soft hyphens and other control characters in blocks.
+
+    The font of the first columns has boxes for them, which show where its own glyphs are drawn. That of the last
+    one lacks them.
+    """
+    flags = Flag.NO_FONT_FALLBACK
+    texts = (
+        "AB\u2028BA",
+        "AB\u2029BA",
+        "AB\x0cBA",
+        "A\x01B\x0bA\x1fB",
+        "A\x7fB\x85A\x1cB",
+        "AAA\u00adBBB",
+    )
+    for row, text in enumerate(texts):
+        for column, (width, family, more) in enumerate(
+            ((40, CONTROLS, 0), (26, CONTROLS, Flag.DISPLAY_FORMAT_CONTROL), (26, KERNED, 0))
+        ):
+            sheet.hint(HINTS[(row + column) % 2])
+            rect = (2 + 42 * column, 2 + 20 * row, width, 18)
+            sheet.string(text, rect, 7.4, family=family, flags=flags | more)
+    # A soft hyphen where the line ends.
+    sheet.hint(FITTED)
+    sheet.string("AA\u00adB\u00adA\u00adBB", (2, 122, 20, 0), 6.0, family=CONTROLS, flags=flags)
+
+
+def marked(sheet):
+    """Marks on dashes, joiners and no-break spaces."""
+    flags = Flag.NO_FONT_FALLBACK
+    texts = (
+        "A\u2013\u0301B\u2014\u0323",
+        "A\u00a0\u0301B\u2011\u0301A",
+        "A\u200d\u0301B\u200c\u0323A",
+        "A\ufeff\u0301B \u2013\u0301\u0323",
+    )
+    for row, text in enumerate(texts):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            sheet.string(text, (2 + 64 * column, 2 + 20 * row, 60, 18), 8.3, family=CONTROLS, flags=flags)
+
+
+def backward_paths(sheet):
+    """The ellipsis for paths in text with a bidirectional analysis: Hebrew, from either side."""
+    texts = (
+        "\u05d0\u05d1\\\u05d2\u05d0\u05d1\u05d2\\\u05d1\u05d0",
+        "AB\\\u05d0\u05d1\u05d2\u05d0\\BA",
+        "\u05d0\u05d1\u05d2\u05d0\u05d1\u05d2\u05d0\u05d1",
+        "\u05d0\\AB\\\u05d1\u05d2\u05d0\u05d2\u05d1",
+    )
+    for row, text in enumerate(texts):
+        for column, leftward in enumerate((False, True)):
+            for line, hint in enumerate(HINTS):
+                sheet.hint(hint)
+                options = {"trimming": StringTrimming.ELLIPSIS_PATH, "flags": Flag.NO_WRAP | LEFTWARD * leftward}
+                rect = (2 + 64 * column, 2 + 30 * row + 12 * line, 40 + 10 * line, 10)
+                sheet.string(text, rect, 7.1, family=CONTROLS, **options)
+
+
+def hangul(sheet):
+    """Hangul in the engine for it, with Korean features: syllables, modern jamo as glyphs of their own, and old
+    ones in clusters with the forms of ljmo, vjmo and tjmo. A mark after a syllable stands on a dotted circle, and
+    one after a hyphen on that. Lines end between modern jamo too.
+    """
+    texts = (
+        "\uac00\ub098 \u1100\u1161\u11a8",
+        "\u1113\u1176\u11c3\u1100\u1176\u11a8A",
+        "\uac00\u0301 \u1161\u1100-\u0301",
+    )
+    for column, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        x = 2 + 64 * column
+        for row, text in enumerate(texts):
+            sheet.string(text, (x, 2 + 18 * row, 58, 16), 9.5, family=HANGUL_FAMILY)
+        sheet.string("\u1100\u1161\u11a8\u1113\u1176\u11c3", (x, 58, 18, 30), 8.7, family=HANGUL_FAMILY)
+        sheet.string("\uac00\u1113\u1176A", (x + 24, 58, 30, 16), 10.4, family=HANGUL_FAMILY, style=BOLD)
+        if hint != FITTED:
+            # A cluster of old jamo in vertical text, without grid fitting only: with it the cell is an open case.
+            sheet.string("\uac00\u1100\u1176\u11a8\u1161", (x, 94, 14, 32), 7.9, family=HANGUL_FAMILY, flags=VERTICAL)
+
+
+def syriac_nko(sheet):
+    """Syriac and N'Ko, which join as Arabic does: every form of the faces' letters, Alaph after each kind of
+    letter, a ligature, marks, digits and Latin, each read from the left and from the right.
+    """
+    alaph, beth, dalath, rish, lamadh, pthaha, sam, stop = "\u0710\u0712\u0715\u072a\u0720\u0730\u070f\u0700"
+    a, ba, joiner, tone, zero, one, comma = "\u07ca\u07d3\u07fa\u07eb\u07c0\u07c1\u07f8"
+    syriac = (
+        beth * 3 + " " + beth,
+        alaph + " " + beth + alaph + " " + dalath + alaph + " " + rish + alaph,
+        alaph + beth + " " + beth + alaph + beth + " " + dalath + alaph + beth,
+        lamadh + alaph + " " + lamadh * 3 + " " + beth + pthaha + beth,
+        beth + sam + beth + " " + stop + "A " + beth + beth + " 11",
+    )
+    nko = (
+        ba * 3 + " " + a + " " + ba + a,
+        ba + joiner + ba + " " + a + tone + ba,
+        zero + one + comma + " A " + ba + ba + " 1",
+    )
+    for row, (text, family) in enumerate(
+        [(text, SYRIAC_FAMILY) for text in syriac] + [(text, NKO_FAMILY) for text in nko]
+    ):
+        for column, flags in enumerate((0, LEFTWARD)):
+            sheet.hint(HINTS[(row + column) % 2])
+            rect = (2 + 64 * column, 2 + 15.5 * row, 59, 13)
+            options = {"flags": flags | Flag.NO_WRAP | Flag.NO_CLIP | Flag.NO_FONT_FALLBACK, "trimming": 0}
+            sheet.string(text, rect, 11.0, family=family, **options)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -739,6 +880,7 @@ SHEETS = {
     "reading-details": reading_details,
     "reading-transforms": reading_transforms,
     "hebrew": hebrew,
+    "legacy": legacy,
     "arabic": arabic,
     "formatting": formatting,
     "marks": marks,
@@ -749,6 +891,11 @@ SHEETS = {
     "fallback": fallback,
     "overflow": overflow,
     "embeddings": embeddings,
+    "controls": controls,
+    "marked": marked,
+    "backward-paths": backward_paths,
+    "hangul": hangul,
+    "syriac-nko": syriac_nko,
 }
 
 
