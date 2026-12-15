@@ -9,6 +9,10 @@ in the realized family draws the same pixels.
 ``emfplus`` EMF+ strings in a missing family and in the generic one.
 ``face_bytes`` builds faces of boxes for tests, under the names of the faces
 Windows realized.
+
+``mapper_grid`` and ``weight_sweep`` ask only which face and strike the
+mapper realizes for a missing family, over heights, weights, hints,
+precisions and qualities, and draw nothing.
 """
 
 from io import BytesIO
@@ -49,6 +53,67 @@ def requests():
                         name = f"{face}|{weight}|{italic}|{hint:#04x}|{charset}"
                         result[name] = request(face, weight, italic, hint=hint, charset=charset)
     return result
+
+
+# The mapper's choice for a missing family at every height, weight, slant,
+# hint, precision and quality: the raster faces it weighs against the
+# default TrueType face have strikes of a few heights only.
+MAPPER_HEIGHTS = (0, *range(1, 81), *range(-1, -81, -1), 100, -100)
+MAPPER_WEIGHTS = (0, 100, 300, 400, 500, 550, 600, 700, 900)
+MAPPER_HINTS = (0x00, 0x01, 0x02, 0x10, 0x12, 0x22, 0x30, 0x31, 0x32, 0x42, 0x52)
+# OUT_DEFAULT, TT, RASTER, TT_ONLY and OUTLINE; DEFAULT, DRAFT, PROOF,
+# ANTIALIASED and CLEARTYPE quality; the other precisions and qualities each
+# with ANTIALIASED or OUT_TT_PRECIS.
+PRECISIONS, QUALITIES = (0, 4, 6, 7, 8), (0, 1, 2, 4, 5)
+MAPPER_SETTINGS = (
+    *((precision, quality, 0) for precision in PRECISIONS for quality in QUALITIES),
+    *((precision, 4, 0) for precision in (1, 2, 3, 5, 9, 10)),
+    *((4, quality, 0) for quality in (3, 6)),
+    (0, 3, 0),
+    (0, 0, 1),
+    (4, 4, 1),
+)
+# Every weight, at heights about the raster strikes'.
+SWEEP_WEIGHTS = tuple(range(1001))
+SWEEP_HEIGHTS = (-32, -33, -31, 37, 38, 36, 13, 14, 12, -11, -13, -16, 16, 8, 10, 15)
+SWEEP_HINTS = (0x00, 0x12, 0x22, 0x31)
+SWEEP_SETTINGS = ((4, 4, 0), (0, 0, 0))
+
+
+def mapper_request(height, weight, italic, hint, precision, quality, charset):
+    """LOGFONT fields of a request in the missing family."""
+    return {
+        "height": height,
+        "weight": weight,
+        "italic": italic,
+        "charset": charset,
+        "out_precision": precision,
+        "quality": quality,
+        "pitch_and_family": hint,
+        "face": ABSENT,
+    }
+
+
+def mapper_grid():
+    """Key -> (the heights' requests): "precision|quality|charset|hint|italic|weight"."""
+    for precision, quality, charset in MAPPER_SETTINGS:
+        for hint in MAPPER_HINTS:
+            for italic in (0, 1):
+                for weight in MAPPER_WEIGHTS:
+                    key = f"{precision}|{quality}|{charset}|{hint:#04x}|{italic}|{weight}"
+                    settings = italic, hint, precision, quality, charset
+                    yield key, [mapper_request(height, weight, *settings) for height in MAPPER_HEIGHTS]
+
+
+def weight_sweep():
+    """Key -> (the weights' requests): "precision|quality|charset|hint|italic|height"."""
+    for precision, quality, charset in SWEEP_SETTINGS:
+        for hint in SWEEP_HINTS:
+            for italic in (0, 1):
+                for height in SWEEP_HEIGHTS:
+                    key = f"{precision}|{quality}|{charset}|{hint:#04x}|{italic}|{height}"
+                    settings = italic, hint, precision, quality, charset
+                    yield key, [mapper_request(height, weight, *settings) for weight in SWEEP_WEIGHTS]
 
 
 # Glyph name -> code, advance and box, in a 1000-unit em.
