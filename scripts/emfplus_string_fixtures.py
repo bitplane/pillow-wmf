@@ -869,18 +869,21 @@ def controls(sheet):
 
 
 def marked(sheet):
-    """Marks on dashes, joiners and no-break spaces."""
+    """Marks on dashes, joiners and no-break spaces, and on Arabic letters that read from left to right."""
     flags = Flag.NO_FONT_FALLBACK
     texts = (
         "A\u2013\u0301B\u2014\u0323",
         "A\u00a0\u0301B\u2011\u0301A",
         "A\u200d\u0301B\u200c\u0323A",
         "A\ufeff\u0301B \u2013\u0301\u0323",
+        "\u0750\u064e\u0751\u0750\u064e",
+        "\u0751\u064e\u0750 \u0750\u064e",
     )
     for row, text in enumerate(texts):
         for column, hint in enumerate(HINTS):
             sheet.hint(hint)
-            sheet.string(text, (2 + 64 * column, 2 + 20 * row, 60, 18), 8.3, family=CONTROLS, flags=flags)
+            options = {"flags": flags | LEFTWARD * (row == 5 and column == 1)}
+            sheet.string(text, (2 + 64 * column, 2 + 20 * row, 60, 18), 8.3, family=CONTROLS, **options)
 
 
 def backward_paths(sheet):

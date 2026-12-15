@@ -114,8 +114,8 @@ A string is left out as a whole if it has any of these:
   Thaana and others, and characters beyond U+FFFF;
 - Syriac letters in fonts without OpenType features for them, and Devanagari in
   fonts without the newer layout `dev2`;
-- marks and positions of Arabic letters that go from left to right (U+0750 to
-  U+077F);
+- Arabic letters that go from left to right (U+0750 to U+077F) after a mark that
+  begins their run, or that GPOS moves without any marks among them;
 - characters of another font, from [font fallback](#font-fallback), under the lines
   of an underlined or struck out font or of a hotkey, or in numbers whose digits
   the format would substitute;
@@ -1623,6 +1623,17 @@ drawn as they are. In a font without OpenType forms for Arabic the letters keep 
 own glyphs, whatever presentation forms its character map has, and so do Hebrew letters
 with points in a font without OpenType layout: no forms, no lam-alef and no composed
 letters, and marks and points stand where they are.
+
+GDI+ is older than the Arabic letters from U+0750 to U+077F, and reads them from
+left to right. Their engine turns the text around and takes their forms from that
+order, so the first letter has its final form. Without marks it turns each character
+around. With marks it turns each letter around with the marks after it, shapes and
+positions the glyphs as text from right to left, and turns them back, so each
+cluster's glyphs begin with its marks and DirectWrite has the cluster start at its
+letter. GDI+ gives Line Services the glyphs of a run only as far as the start of
+its last character's cluster, and those after it that start no cluster. So the
+letter of a last cluster with marks is drawn nowhere and has no width, and its
+marks stand where they would without a letter.
 
 Syriac is shaped as Arabic is, from the script `syrc` or `DFLT`, with whole pixels
 too, but no letter takes its isolated form. Alaph, which joins only the letter

@@ -200,6 +200,9 @@ class ShapedRun:
     # The places of glyphs without a width, and those among them that are marks.
     narrow: frozenset[int] = frozenset()
     marks: frozenset[int] = frozenset()
+    # Whether the glyphs were shaped and are positioned turned around, as the engine of Arabic does for its letters
+    # from left to right with marks.
+    turned: bool = False
     # The glyphs that DirectWrite has clusters start at, or None for the first glyph of each cluster.
     starts: frozenset[int] | None = None
 
@@ -215,6 +218,7 @@ class ShapedRun:
             self.backward,
             within(self.narrow),
             within(self.marks),
+            self.turned,
             None if self.starts is None else within(self.starts),
         )
 
@@ -241,7 +245,13 @@ class ShapedRun:
         for at in narrow:
             advances[at] = 0
         offsets = [(0, 0)] * len(advances)
-        if self.shaper is not None and self.shaper.positions:
+        if self.shaper is not None and self.shaper.positions and self.turned:
+            # Positioned turned around as text from right to left, where a mark goes an advance further than its
+            # letter, and turned back: the mark comes first, where its letter is.
+            entries = self.entries[start:end][::-1]
+            moved, offsets = self.shaper.positioned(entries, advances[::-1], size, backward=True)
+            advances, offsets = moved[::-1], offsets[::-1]
+        elif self.shaper is not None and self.shaper.positions:
             advances, offsets = self.shaper.positioned(self.entries[start:end], advances, size, backward=self.backward)
         for at in narrow:
             advances[at] = 0
@@ -613,7 +623,7 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
     if not backward and any(forms(text)):
         # Letters that go from left to right are taken for text that someone has turned around already.
         if any(map(attaches, text)):
-            raise UnsupportedOperation("marks of Arabic from left to right are not yet supported")
+            return _turned(text, cmap, shaper, forms)
         reading = shown[::-1]
     buffer = layout.substituted(reading, cmap(reading), forms(reading))
     if reading is not shown:
@@ -638,6 +648,66 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
     if layout.classes is None:
         run.marks = frozenset()  # They have no width, but GDI+ takes them for letters.
     return _without_circles(run, shown, text)
+
+
+def _turned(text: str, cmap, shaper: ScriptShaper, forms) -> ShapedRun:
+    """Arabic letters with marks that GDI+ reads from left to right.
+
+    The engine turns the text around, each letter with the marks after it, shapes and positions it so, and turns the
+    glyphs back. Each cluster then begins with its marks, and its letter is the glyph that DirectWrite has its cluster
+    start at, so GDI+ leaves out the letter of a last cluster with marks.
+    """
+    if attaches(text[0]):
+        raise UnsupportedOperation("marks before Arabic letters from left to right are not yet supported")
+    groups: list[list[int]] = []
+    for at, character in enumerate(text):
+        if attaches(character):
+            groups[-1].append(at)
+        else:
+            groups.append([at])
+    order = [at for group in reversed(groups) for at in group]
+    reading = "".join(text[at] for at in order)
+    layout = shaper.substitutions
+    buffer = [
+        Entry(
+            entry.glyph,
+            order[entry.cluster],
+            entry.features,
+            entry.mark_class,
+            tuple(order[at] for at in entry.members),
+        )
+        for entry in reversed(layout.substituted(reading, cmap(reading), forms(reading)))
+    ]
+    blanks = [at for at, entry in enumerate(buffer) if text[entry.cluster] in NARROW]
+    unadvanced = frozenset(at for at, entry in enumerate(buffer) if text[entry.cluster] in UNADVANCED)
+    attached = [attaches(character) for character in text]
+    kind = lambda glyph: layout.glyph_class(glyph, " ")  # noqa: E731
+    run = _finished(buffer, attached, blanks, cmap, shaper, kind, backward=False, always=True, unadvanced=unadvanced)
+    if layout.classes is None:
+        run.marks = frozenset()
+    group_of = {at: number for number, group in enumerate(groups) for at in group}
+    first: dict[int, int] = {}
+    for at, entry in enumerate(buffer):
+        for member in entry.members:
+            first.setdefault(group_of[member], at)
+    if len(first) < len(groups):
+        raise UnsupportedOperation("Arabic letters from left to right without glyphs are not yet supported")
+    run.clusters, run.turned = [first[group_of[at]] for at in range(len(text))], True
+    if run.entries is not None:
+        # Positioning finds the letter of a mark among the glyphs before it in the text turned around.
+        place = {at: number for number, at in enumerate(order)}
+        run.entries = [
+            Entry(
+                entry.glyph,
+                place[entry.cluster],
+                entry.features,
+                entry.mark_class,
+                tuple(map(place.get, entry.members)),
+            )
+            for entry in run.entries
+        ]
+    run.starts = frozenset(at for at, entry in enumerate(buffer) if not attached[entry.cluster])
+    return run
 
 
 def _finished(
