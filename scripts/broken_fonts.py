@@ -43,32 +43,41 @@ def _table(tag, data):
     return table
 
 
-def strikes(font):
-    """Outlines for .notdef alone, as FontForge writes a bitmap font, so FreeType scales no glyph.
+def strikes(*, outlines=False, bitmaps=True, lent=True):
+    """Outlines for .notdef alone, as FontForge writes a bitmap font, so FreeType scales no glyph; with ``outlines``,
+    A and B keep theirs.
 
-    A one-bit strike at 24 pixels per em has A as a bar 3 pixels wide and
-    14 high, and B as one 8 wide and 3 high, with advances of 18 and 12
-    pixels where the outlines have 14 and 10. EBSC lends the strike to 20.
+    With ``bitmaps``, a one-bit strike at 24 pixels per em has A as a bar 3
+    pixels wide and 14 high, and B as one 8 wide and 3 high, with advances of
+    18 and 12 pixels where the outlines have 14 and 10. With ``lent`` too,
+    EBSC lends the strike to 20.
     """
-    from fontTools.ttLib.tables._g_l_y_f import Glyph
 
-    for name in ("A", "B"):
-        font["glyf"][name] = Glyph()
-    # SmallGlyphMetrics (height, width, x bearing, y bearing, advance), then byte-aligned rows.
-    images = (
-        struct.pack("<BBbbB", 14, 3, 2, 14, 18) + b"\xe0" * 14,
-        struct.pack("<BBbbB", 3, 8, 1, 8, 12) + b"\xff" * 3,
-    )
-    lines = struct.pack(">bbBbbbbbbbxx", 19, -5, 18, 1, 0, 0, 1, 0, 14, 0)
-    # One size whose subtable of index format 1 holds glyphs 2 and 3 in image format 1.
-    subtable = struct.pack(">HHI3I", 1, 1, 4, 0, len(images[0]), sum(map(len, images)))
-    array = struct.pack(">HHI", 2, 3, 8)
-    size = (
-        struct.pack(">4I", 56, len(array + subtable), 1, 0) + lines + lines + struct.pack(">HHBBBb", 2, 3, 24, 24, 1, 1)
-    )
-    font["EBLC"] = _table("EBLC", struct.pack(">II", 0x20000, 1) + size + array + subtable)
-    font["EBDT"] = _table("EBDT", struct.pack(">I", 0x20000) + b"".join(images))
-    font["EBSC"] = _table("EBSC", struct.pack(">II", 0x20000, 1) + lines + lines + bytes((20, 20, 24, 24)))
+    def change(font):
+        from fontTools.ttLib.tables._g_l_y_f import Glyph
+
+        if not outlines:
+            for name in ("A", "B"):
+                font["glyf"][name] = Glyph()
+        if not bitmaps:
+            return
+        # SmallGlyphMetrics (height, width, x bearing, y bearing, advance), then byte-aligned rows.
+        images = (
+            struct.pack("<BBbbB", 14, 3, 2, 14, 18) + b"\xe0" * 14,
+            struct.pack("<BBbbB", 3, 8, 1, 8, 12) + b"\xff" * 3,
+        )
+        lines = struct.pack(">bbBbbbbbbbxx", 19, -5, 18, 1, 0, 0, 1, 0, 14, 0)
+        # One size whose subtable of index format 1 holds glyphs 2 and 3 in image format 1.
+        subtable = struct.pack(">HHI3I", 1, 1, 4, 0, len(images[0]), sum(map(len, images)))
+        array = struct.pack(">HHI", 2, 3, 8)
+        size = struct.pack(">4I", 56, len(array + subtable), 1, 0) + lines + lines
+        size += struct.pack(">HHBBBb", 2, 3, 24, 24, 1, 1)
+        font["EBLC"] = _table("EBLC", struct.pack(">II", 0x20000, 1) + size + array + subtable)
+        font["EBDT"] = _table("EBDT", struct.pack(">I", 0x20000) + b"".join(images))
+        if lent:
+            font["EBSC"] = _table("EBSC", struct.pack(">II", 0x20000, 1) + lines + lines + bytes((20, 20, 24, 24)))
+
+    return change
 
 
 def instructions(tag):
@@ -98,7 +107,10 @@ BROKEN = {
     "hhea-cell.ttf": ("Pillow WMF Hhea Cell", (("OS/2", "usWinAscent", 0), ("OS/2", "usWinDescent", 0))),
     "no-average.ttf": ("Pillow WMF No Average", (("OS/2", "xAvgCharWidth", 0),)),
     "negative-average.ttf": ("Pillow WMF Negative Average", (("OS/2", "xAvgCharWidth", -500),)),
-    "strikes.ttf": ("Pillow WMF Strikes", (strikes,)),
+    "strikes.ttf": ("Pillow WMF Strikes", (strikes(),)),
+    "strikes-unlent.ttf": ("Pillow WMF Strikes Unlent", (strikes(lent=False),)),
+    "strikes-drawn.ttf": ("Pillow WMF Strikes Drawn", (strikes(outlines=True),)),
+    "notdef-only.ttf": ("Pillow WMF Notdef Only", (strikes(bitmaps=False),)),
     "fpgm-fault.ttf": ("Pillow WMF Fpgm Fault", (instructions("fpgm"),)),
     "prep-fault.ttf": ("Pillow WMF Prep Fault", (instructions("prep"),)),
 }
@@ -210,6 +222,9 @@ SHEETS = {
     "no-average.ttf": sheet,
     "negative-average.ttf": sheet,
     "strikes.ttf": strike_sheet,
+    "strikes-unlent.ttf": strike_sheet,
+    "strikes-drawn.ttf": strike_sheet,
+    "notdef-only.ttf": strike_sheet,
     "fpgm-fault.ttf": sheet,
     "prep-fault.ttf": sheet,
 }

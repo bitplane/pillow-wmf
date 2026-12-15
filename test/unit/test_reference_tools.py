@@ -239,7 +239,10 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "no-average.ttf",
             "no-cell.ttf",
             "no-outlines.ttf",
+            "notdef-only.ttf",
             "prep-fault.ttf",
+            "strikes-drawn.ttf",
+            "strikes-unlent.ttf",
             "strikes.ttf",
             "zero-em.ttf",
         ]
