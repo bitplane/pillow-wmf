@@ -13,9 +13,9 @@ from pillow_wmf import (
     RecordingContext,
     RegionGeometry,
     TraceContext,
-    UnsupportedOperation,
     play,
 )
+from pillow_wmf.emf import Recorder as EmfRecorder
 
 
 @pytest.mark.parametrize("factory", [TraceContext, Recorder, lambda: RasterContext(16, 16)])
@@ -72,21 +72,72 @@ def test_unrepresentable_wmf_command_does_not_draw():
     assert not drawing.calls and not recorder.records and not context.calls
 
 
-def test_unrenderable_command_does_not_enter_the_recording():
+def test_a_failed_creation_returns_a_null_handle_and_records_nothing():
+    # Natively, CreateBrushIndirect of an unknown style returns NULL.
     context = RecordingContext(RasterContext(16, 16), Recorder())
-    with pytest.raises(UnsupportedOperation):
-        context.create_brush(999, 0, 0)
-    assert not context.recorder.records and not context.calls
-    assert context.create_pen(0, 1, 0).serial == 1
+    brush = context.create_brush(999, 0, 0)
+    assert context.drawing.is_null_object(context._handles[brush][0])
+    context.select_object(brush)
+    context.delete_object(brush)
+    assert not context.recorder.records
+    assert context.create_pen(0, 1, 0).serial == 2
 
 
-def test_native_null_creations_and_changed_playback_semantics_are_rejected():
+def test_calls_on_failed_objects_record_what_null_records(face):
+    """As on Windows: nothing, except the clip reset a NULL region selects."""
+    from pillow_wmf.bitmap import encode_dib
+
+    def raster():
+        return RasterContext(24, 24, fonts=FontCollection([face]))
+
+    for recorder in (Recorder(), EmfRecorder()):
+        context = RecordingContext(raster(), recorder)
+        rle = encode_dib(2, 2, (0, 1, 1, 0), depth=8, colors=((255, 0, 0), (0, 0, 255)), rle=True)
+        failed = context.create_dib_pattern_brush(5, 0, rle)
+        missing = context.create_region(None)
+        context.select_object(context.create_brush(0, 0x00FF00, 0))
+        region = context.create_region(RegionGeometry(((2, 2, 20, 20),)))
+        black = context.create_brush(0, 0, 0)
+        context.select_clip_region(region)
+        empty = len(recorder.records)
+        context.select_object(failed)
+        context.fill_region(region, failed)
+        context.frame_region(region, failed, 2, 2)
+        context.fill_region(missing, black)
+        context.paint_region(missing)
+        context.invert_region(missing)
+        context.select_object(missing)
+        context.delete_object(failed)
+        with pytest.raises(InvalidOperation, match="RGN_COPY"):
+            context.ext_select_clip_region(missing, 1)
+        assert len(recorder.records) == empty
+        context.select_clip_region(missing)
+        context.rectangle(0, 0, 24, 24)
+        if isinstance(recorder, Recorder):
+            replay = raster()
+            assert play(Metafile.from_bytes(recorder.to_bytes()), replay, strict=True) == ()
+            assert context.image.tobytes() == replay.image.tobytes()
+        else:
+            # The clip was reset: the rectangle's bounds cover the canvas.
+            assert recorder.bounds == (0, 0, 23, 23)
+
+
+@pytest.mark.parametrize("brush_style", [0, 1])
+def test_both_contexts_fail_the_pens_extcreatepen_fails(brush_style):
+    # A zero-width dashed geometric pen is not created, whatever its brush.
+    context = RecordingContext(RasterContext(16, 16), EmfRecorder())
+    pen = context.ext_create_pen(0x00010001, 0, 0, brush_style=brush_style)
+    assert context.drawing.is_null_object(context._handles[pen][0])
+    context.select_object(pen)
+    assert not context.recorder.records
+
+
+def test_a_utf8_font_is_recorded_as_windows_records_it():
+    """WMF playback reads charset 254 as DEFAULT_CHARSET: its text is the one replay difference."""
     context = RecordingContext(RasterContext(16, 16), Recorder())
-    with pytest.raises(UnsupportedOperation, match="successful object"):
-        context.create_region(None)
-    with pytest.raises(UnsupportedOperation, match="different drawing semantics"):
-        context.create_font(FontRequest(charset=254))
-    assert not context.calls and not context.recorder.records and not context.drawing.calls
+    context.select_object(context.create_font(FontRequest(charset=254)))
+    (record,) = (record for record in context.recorder.records if hasattr(record, "font"))
+    assert record.font.charset == 254
 
 
 @pytest.mark.parametrize("failing_side", [0, 1])

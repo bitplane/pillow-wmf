@@ -1419,6 +1419,136 @@ def stale_path_scenarios():
     yield "clip-path-after-fill", None, after_fill
 
 
+def core_dib(depth, colors, bits):
+    """A packed DIB with a BITMAPCOREHEADER: 2x2, with an RGBTRIPLE colour table."""
+    header = struct.pack("<IHHHH", 12, 2, 2, 1, depth)
+    return header + b"".join(bytes((blue, green, red)) for red, green, blue in colors) + bits
+
+
+def null_object_scenarios():
+    """Objects whose creation may fail, and NULL objects given to drawing calls.
+
+    Each draw returns whether each object was created, then the calls' results.
+    """
+
+    def core_dib_patterns(dc):
+        select(dc, solid_brush(0x0000FF))
+        mono = ctypes.create_string_buffer(
+            core_dib(1, ((0, 0, 0), (255, 255, 255)), bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0)))
+        )
+        rgb = ctypes.create_string_buffer(
+            core_dib(24, (), bytes((0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0)))
+        )
+        brushes = dib_pattern_brush(mono, 0), dib_pattern_brush(rgb, 0)
+        for index, brush in enumerate(brushes):
+            select(dc, brush)
+            rectangle(dc, 10 + 30 * index, 10, 30 + 30 * index, 30)
+        logbrush = LogBrush(6, 0, ctypes.cast(mono, ctypes.c_void_p).value)
+        pen = ext_create_pen(0x00010000, 4, ctypes.byref(logbrush), 0, None)
+        select(dc, pen)
+        line_to(dc, 60, 60)
+        return tuple(bool(handle) for handle in (*brushes, pen))
+
+    def null_objects(dc):
+        # An RLE DIB pattern brush is not created; region calls get NULL.
+        palette = b"".join(struct.pack("<I", value) for value in (0x0000FF, 0x00FF00, 0xFF0000, 0xFFFFFF))
+        bits = bytes((4, 1, 4, 2, 0, 0, 8, 3, 0, 0, 2, 0, 0, 2, 2, 1, 0, 0, 0, 1))
+        header = struct.pack("<IiiHHIIiiII", 40, 8, 4, 1, 8, 1, len(bits), 0, 0, 4, 0)
+        failed = dib_pattern_brush(ctypes.create_string_buffer(header + palette + bits), 0)
+        region = create_rect_rgn(10, 10, 40, 40)
+        results = (
+            bool(failed),
+            fill_rgn(dc, region, failed),
+            frame_rgn(dc, region, failed, 2, 3),
+            fill_rgn(dc, None, stock(4)),
+            frame_rgn(dc, None, stock(4), 2, 3),
+            paint_rgn(dc, None),
+            invert_rgn(dc, None),
+            delete(failed),
+        )
+        rectangle(dc, 0, 0, 60, 60)
+        return results
+
+    def ext_create_pen_outcomes(dc):
+        # Extended pens whose style, brush or user style ExtCreatePen may
+        # refuse; each is selected for one vertical line. The last is valid.
+        packed = ctypes.create_string_buffer(dib_info(2, 2, 24) + bytes(range(16)))
+        pattern = ctypes.cast(packed, ctypes.c_void_p).value
+        pens = (
+            (0x00000000, 1, LogBrush(2, 0x0000FF, 1), ()),  # Cosmetic, hatched.
+            (0x00000000, 1, LogBrush(6, 0, pattern), ()),  # Cosmetic, DIB pattern.
+            (0x00000006, 1, LogBrush(0, 0x0000FF, 0), ()),  # Cosmetic, inside frame.
+            (0x00010008, 6, LogBrush(0, 0x0000FF, 0), ()),  # Geometric, alternate.
+            (0x00000300, 1, LogBrush(0, 0x0000FF, 0), ()),  # End cap 3.
+            (0x00013000, 6, LogBrush(0, 0x0000FF, 0), ()),  # Join 3.
+            (0x00010000, 6, LogBrush(3, 0, 0), ()),  # BS_PATTERN without a bitmap.
+            (0x00010000, 6, LogBrush(5, 0, 0), ()),  # BS_DIBPATTERN without a handle.
+            (0x00010000, 6, LogBrush(4, 0, 0), ()),  # BS_INDEXED.
+            (0x00010000, 6, LogBrush(7, 0, 0), ()),  # BS_PATTERN8X8.
+            (0x00000007, 1, LogBrush(0, 0x0000FF, 0), (0, 3)),  # Cosmetic user style with a zero entry.
+            (0x00010007, 6, LogBrush(0, 0x0000FF, 0), (0, 0)),  # Geometric user style of zeros.
+            (0x00010000, 6, LogBrush(0, 0x0000FF, 0), ()),
+        )
+        created = []
+        for index, (style, width, brush, entries) in enumerate(pens):
+            # lpStyle must be NULL unless the pen has a user style.
+            array = ctypes.cast((dword * len(entries))(*entries), ctypes.c_void_p) if entries else None
+            pen = ext_create_pen(style, width, ctypes.byref(brush), len(entries), array)
+            created.append(bool(pen))
+            select(dc, pen)
+            move_to(dc, 10 + 8 * index, 10, None)
+            line_to(dc, 10 + 8 * index, 60)
+        return tuple(created)
+
+    def clip_path_inside_bracket(dc):
+        # SelectClipPath while the path is still open, then RGN_DIFF once
+        # it is closed: the rectangle's bounds show which one took the path.
+        begin_path(dc)
+        rectangle(dc, 10, 10, 40, 40)
+        results = select_clip_path(dc, 5), end_path(dc), select_clip_path(dc, 4)
+        rectangle(dc, 0, 0, 60, 60)
+        return results
+
+    def dib_pattern_markers(dc):
+        # Which DIB patterns lose the marker before their BITMAPINFO: an info
+        # header 1bpp brush and pen, core 4bpp and DIB_PAL_COLORS brushes,
+        # and core 24bpp and 1bpp pens.
+        info = ctypes.create_string_buffer(
+            dib_info(2, 2, 1, (0x000000, 0xFFFFFF)) + bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0))
+        )
+        mono = ctypes.create_string_buffer(
+            core_dib(1, ((0, 0, 0), (255, 255, 255)), bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0)))
+        )
+        colours = tuple((17 * i, 255 - 17 * i, 0) for i in range(16))
+        nibbles = ctypes.create_string_buffer(core_dib(4, colours, bytes((0x12, 0, 0, 0, 0x34, 0, 0, 0))))
+        indices = ctypes.create_string_buffer(
+            struct.pack("<IHHHH", 12, 2, 2, 1, 1) + struct.pack("<2H", 0, 1) + bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0))
+        )
+        rgb = ctypes.create_string_buffer(
+            core_dib(24, (), bytes((0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0)))
+        )
+        created = []
+        for index, (packed, usage) in enumerate(((info, 0), (nibbles, 0), (indices, 1))):
+            brush = dib_pattern_brush(packed, usage)
+            created.append(bool(brush))
+            select(dc, brush)
+            rectangle(dc, 10 + 20 * index, 10, 25 + 20 * index, 25)
+        for index, packed in enumerate((info, rgb, mono, mono)):
+            logbrush = LogBrush(6, 0, ctypes.cast(packed, ctypes.c_void_p).value)
+            pen = ext_create_pen(0x00010000, 4, ctypes.byref(logbrush), 0, None)
+            created.append(bool(pen))
+            select(dc, pen)
+            move_to(dc, 10 + 15 * index, 40, None)
+            line_to(dc, 10 + 15 * index, 60)
+        return tuple(created)
+
+    yield "core-dib-patterns", None, core_dib_patterns
+    yield "dib-pattern-markers", None, dib_pattern_markers
+    yield "null-objects", None, null_objects
+    yield "ext-create-pen-outcomes", None, ext_create_pen_outcomes
+    yield "clip-path-inside-bracket", None, clip_path_inside_bracket
+
+
 def main():
     print(f"Windows EMF recording probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
@@ -1429,6 +1559,7 @@ def main():
         *text_scenarios(),
         *completion_scenarios(),
         *stale_path_scenarios(),
+        *null_object_scenarios(),
     ):
         with private_fonts(FONTS), reference_surface(128, 128) as (_, reference, _bits):
             rect = wintypes.RECT(*frame) if frame else None

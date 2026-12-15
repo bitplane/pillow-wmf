@@ -1152,6 +1152,102 @@ def stale_path_scenarios():
     yield "clip-path-after-fill", None, after_fill
 
 
+def core_dib(depth, colors, bits):
+    """A 2x2 packed DIB with a BITMAPCOREHEADER and an RGBTRIPLE colour table."""
+    table = b"".join(bytes((blue, green, red)) for red, green, blue in colors)
+    return BitmapData("dib", struct.pack("<IHHHH", 12, 2, 2, 1, depth) + table + bits)
+
+
+def null_object_scenarios():
+    """Objects whose creation may fail, and failed objects given to drawing calls."""
+
+    def core_dib_patterns(r):
+        # Patterns from core-header DIBs are created, their headers converted.
+        r.select_object(r.create_brush(0, 0x0000FF, 0))
+        mono = core_dib(1, ((0, 0, 0), (255, 255, 255)), bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0)))
+        rgb = core_dib(24, (), bytes((0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0)))
+        for index, bitmap in enumerate((mono, rgb)):
+            r.select_object(r.create_dib_pattern_brush(5, 0, bitmap))
+            r.rectangle(10 + 30 * index, 10, 30 + 30 * index, 30)
+        r.select_object(r.ext_create_pen(0x00010000, 4, 0, brush_style=6, bitmap=mono))
+        r.line_to(60, 60)
+
+    def null_objects(r):
+        # Region calls given a brush or region whose creation failed record nothing.
+        palette = b"".join(struct.pack("<I", value) for value in (0x0000FF, 0x00FF00, 0xFF0000, 0xFFFFFF))
+        bits = bytes((4, 1, 4, 2, 0, 0, 8, 3, 0, 0, 2, 0, 0, 2, 2, 1, 0, 0, 0, 1))
+        header = struct.pack("<IiiHHIIiiII", 40, 8, 4, 1, 8, 1, len(bits), 0, 0, 4, 0)
+        failed = r.create_dib_pattern_brush(5, 0, BitmapData("dib", header + palette + bits))
+        region = r.create_region(RegionGeometry(((10, 10, 40, 40),)))
+        missing = r.create_region(None)
+        black = r.get_stock_object(4)
+        r.fill_region(region, failed)
+        r.frame_region(region, failed, 2, 3)
+        r.fill_region(missing, black)
+        r.frame_region(missing, black, 2, 3)
+        r.paint_region(missing)
+        r.invert_region(missing)
+        r.delete_object(failed)
+        r.rectangle(0, 0, 60, 60)
+
+    def clip_path_inside_bracket(r):
+        # SelectClipPath fails while the path is open and keeps it for RGN_DIFF.
+        r.begin_path()
+        r.rectangle(10, 10, 40, 40)
+        r.select_clip_path(5)
+        r.end_path()
+        r.select_clip_path(4)
+        r.rectangle(0, 0, 60, 60)
+
+    def dib_pattern_markers(r):
+        # A 1bpp RGB pattern, from either header, is written with a fresh
+        # header and no marker; core 4bpp and DIB_PAL_COLORS ones keep it.
+        info = dib(2, 2, 1, bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0)), colors=(0x000000, 0xFFFFFF))
+        mono = core_dib(1, ((0, 0, 0), (255, 255, 255)), bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0)))
+        colours = tuple((17 * i, 255 - 17 * i, 0) for i in range(16))
+        nibbles = core_dib(4, colours, bytes((0x12, 0, 0, 0, 0x34, 0, 0, 0)))
+        indices = BitmapData(
+            "dib",
+            struct.pack("<IHHHH", 12, 2, 2, 1, 1) + struct.pack("<2H", 0, 1) + bytes((0x40, 0, 0, 0, 0x80, 0, 0, 0)),
+        )
+        rgb = core_dib(24, (), bytes((0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0)))
+        for index, (bitmap, usage) in enumerate(((info, 0), (nibbles, 0), (indices, 1))):
+            r.select_object(r.create_dib_pattern_brush(5, usage, bitmap))
+            r.rectangle(10 + 20 * index, 10, 25 + 20 * index, 25)
+        for index, bitmap in enumerate((info, rgb, mono, mono)):
+            r.select_object(r.ext_create_pen(0x00010000, 4, 0, brush_style=6, bitmap=bitmap))
+            r.move_to(10 + 15 * index, 40)
+            r.line_to(10 + 15 * index, 60)
+
+    def ext_create_pen_outcomes(r):
+        # ExtCreatePen fails for all but the last: nothing is recorded for them.
+        pens = (
+            (0x00000000, 1, 0x0000FF, 2, 1, ()),  # Cosmetic, hatched.
+            (0x00000000, 1, 0, 6, 0, (), PACKED),  # Cosmetic, DIB pattern.
+            (0x00000006, 1, 0x0000FF, 0, 0, ()),  # Cosmetic, inside frame.
+            (0x00010008, 6, 0x0000FF, 0, 0, ()),  # Geometric, alternate.
+            (0x00000300, 1, 0x0000FF, 0, 0, ()),  # End cap 3.
+            (0x00013000, 6, 0x0000FF, 0, 0, ()),  # Join 3.
+            (0x00010000, 6, 0, 3, 0, ()),  # BS_PATTERN without a bitmap.
+            (0x00010000, 6, 0, 5, 0, ()),  # BS_DIBPATTERN without one.
+            (0x00010000, 6, 0, 4, 0, ()),  # BS_INDEXED.
+            (0x00010000, 6, 0, 7, 0, ()),  # BS_PATTERN8X8.
+            (0x00000007, 1, 0x0000FF, 0, 0, (0, 3)),  # Cosmetic user style with a zero entry.
+            (0x00010007, 6, 0x0000FF, 0, 0, (0, 0)),  # Geometric user style of zeros.
+            (0x00010000, 6, 0x0000FF, 0, 0, ()),
+        )
+        for index, (style, width, color, brush_style, hatch, entries, *bitmap) in enumerate(pens):
+            r.select_object(r.ext_create_pen(style, width, color, brush_style, hatch, entries, *bitmap))
+            r.move_to(10 + 8 * index, 10)
+            r.line_to(10 + 8 * index, 60)
+
+    yield "core-dib-patterns", None, core_dib_patterns
+    yield "dib-pattern-markers", None, dib_pattern_markers
+    yield "ext-create-pen-outcomes", None, ext_create_pen_outcomes
+    yield "null-objects", None, null_objects
+    yield "clip-path-inside-bracket", None, clip_path_inside_bracket
+
+
 SCENARIOS = [
     *scenarios(),
     *more_scenarios(),
@@ -1162,6 +1258,7 @@ SCENARIOS = [
     *position_scenarios(),
     *zero_width_pen_scenarios(),
     *stale_path_scenarios(),
+    *null_object_scenarios(),
 ]
 
 
@@ -1173,7 +1270,12 @@ def test_recordings_match_native_bytes(name, frame, draw):
 
 
 def defined_bytes(data: bytes) -> bytes:
-    """Zero what GDI leaves uninitialized: the padding after an odd-length text string."""
+    """Zero what GDI leaves uninitialized.
+
+    That is the padding after an odd-length text string, and the style entry
+    an extended pen without a user style carries: two recordings of the same
+    DIB pattern pen held 0 and 1 there.
+    """
     data = bytearray(data)
     position = 0
     while position < len(data):
@@ -1183,6 +1285,8 @@ def defined_bytes(data: bytes) -> bytes:
             if chars % 2:
                 start = position + offset + 2 * chars
                 data[start : start + 2] = bytes(2)
+        elif kind == 95 and not struct.unpack_from("<I", data, position + 48)[0]:  # EMR_EXTCREATEPEN
+            data[position + 52 : position + 56] = bytes(4)
         position += size
     return bytes(data)
 
@@ -1210,12 +1314,79 @@ def test_recordings_play_back():
 
 
 def test_every_call_playback_draws_is_recorded():
-    """Recording refuses only a call no player makes and no drawing context draws."""
+    """Every GDI operation has a recording; preparation rejects any other name first."""
     from pillow_wmf.emf.recorder import _SIMPLE
+    from pillow_wmf.gdi import OPERATION_NAMES, Call, UnsupportedOperation
 
     drawn = {name.removeprefix("_apply_") for name in dir(RasterContext) if name.startswith("_apply_")}
     recorded = {name.removeprefix("_record_") for name in dir(Recorder) if name.startswith("_record_")}
-    assert drawn <= recorded | set(_SIMPLE)
+    assert drawn | OPERATION_NAMES <= recorded | set(_SIMPLE)
+    recorder = Recorder()
+    with pytest.raises(UnsupportedOperation, match="^draw_unicorn$"):
+        recorder.invoke(Call.make("draw_unicorn"))
+    # The recorder's own guard is an internal error, never a refusal.
+    with pytest.raises(ValueError, match="No EMF recording"):
+        recorder._record(Call.make("draw_unicorn"), recorder._state)
+
+
+def _pens(r):
+    """Pens of every kind, including DIB pattern pens whose bitmaps the drawing context rejects."""
+    truncated = BitmapData("dib", PACKED.data[:-6])
+    rle = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 8, 1, 2, 0, 0, 0, 0) + bytes(1024) + bytes(2))
+    yield r.create_pen(0, 1, 0)
+    yield r.create_pen(2, 0, 0)
+    yield r.create_pen(6, 7, 0)
+    yield r.ext_create_pen(0x00012200, 9, 0)
+    yield r.ext_create_pen(0x00010101, 5, 0, brush_style=2, hatch=3)
+    for bitmap in (PACKED, truncated, rle):
+        yield r.ext_create_pen(0x00010000, 6, 0, brush_style=6, bitmap=bitmap)
+
+
+def _path_shapes(r):
+    yield lambda: r.ellipse(10, 12, 50, 40)
+    yield lambda: r.arc_to(10, 12, 50, 40, 0, 0, 60, 60)
+    yield lambda: r.angle_arc(30, 30, 15, 20.0, 200.0)
+    yield lambda: r.pie(10, 12, 50, 40, 0, 0, 60, 60)
+    yield lambda: r.polyline(((5, 5), (40, 9), (20, 50)))
+    yield lambda: r.poly_draw(((5, 5), (40, 9), (20, 50), (9, 9)), bytes((6, 4, 4, 4)))
+
+
+@pytest.mark.parametrize("widen", [False, True])
+def test_select_clip_path_records_every_path_whatever_the_pen(widen):
+    """The shadow DC follows every path, so a clip path is always recorded.
+
+    Neither the pen nor the figures can make SelectClipPath unrecordable.
+    """
+    probe = Recorder()
+    for pen_index, shape_index in ((p, s) for p in range(len(list(_pens(probe)))) for s in range(6)):
+        recorder = Recorder()
+        recorder.select_object(list(_pens(recorder))[pen_index])
+        recorder.begin_path()
+        list(_path_shapes(recorder))[shape_index]()
+        recorder.end_path()
+        if widen:
+            recorder.widen_path()
+        recorder.select_clip_path(1)
+        recorder.rectangle(0, 0, 60, 60)
+        assert type(recorder.records[-2]).__name__ == "SelectClipPath"
+        assert recorder.bounds != (0, 0, 59, 59), (pen_index, shape_index)
+
+
+def test_a_pattern_pen_widens_by_its_geometry_whatever_its_bitmap_holds():
+    def clipped(bitmap):
+        recorder = Recorder()
+        recorder.select_object(recorder.ext_create_pen(0x00010000, 6, 0, brush_style=6, bitmap=bitmap))
+        recorder.begin_path()
+        recorder.ellipse(10, 12, 50, 40)
+        recorder.end_path()
+        recorder.widen_path()
+        recorder.select_clip_path(1)
+        recorder.rectangle(0, 0, 60, 60)
+        return recorder.bounds
+
+    # The recording DC creates the pen from a short bitmap, recording zeros
+    # for the missing samples; the drawing context cannot decode it.
+    assert clipped(BitmapData("dib", PACKED.data[:-6])) == clipped(PACKED) == (7, 10, 51, 41)
 
 
 @pytest.mark.parametrize("widen", [False, True])

@@ -20,7 +20,6 @@ from pillow_wmf.clip import region_outlines
 from pillow_wmf.emf import Metafile, UnknownRecord, fixed
 from pillow_wmf.emf.player import Fails, _complete_dib
 from pillow_wmf.font_scaler import scaler
-from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.gdi_math import ArcEnd, angle_arc
 from pillow_wmf.geometry import coverage_spans
 from pillow_wmf.gradient import triangle_spans
@@ -325,12 +324,9 @@ def test_stacked_copies_of_a_large_glyph_draw_once(fonts, monkeypatch):
     ],
 )
 def test_user_style_entries_gdi_accepts(style, entries, made):
+    # ExtCreatePen returns NULL for entries it refuses.
     dc = RasterContext(8, 8)
-    if made:
-        assert dc.ext_create_pen(style, 1, 0, entries=entries) is not None
-    else:
-        with pytest.raises(InvalidOperation):
-            dc.ext_create_pen(style, 1, 0, entries=entries)
+    assert dc.is_null_object(dc.ext_create_pen(style, 1, 0, entries=entries)) is not made
 
 
 def test_angle_arcs_draw_at_most_eight_turns():

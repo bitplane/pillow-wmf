@@ -78,8 +78,8 @@ class PreparedCall:
 
     Callers must not construct or modify these tokens. Preparation may warm
     caches but does not publish handles, append commands or draw pixels.
-    Backends flag predicted null creations and recorders flag operations whose
-    playback semantics differ, so a recording pair can reject them in advance.
+    Backends flag predicted null creations, so a recording pair can leave
+    them unrecorded in advance.
     """
 
     owner: object = field(repr=False)
@@ -87,7 +87,6 @@ class PreparedCall:
     call: Call
     payload: object = field(default=None, repr=False)
     null_object: bool = False
-    replay_equivalent: bool = True
 
 
 class GDI:

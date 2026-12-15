@@ -164,19 +164,19 @@ def test_bitmap_brush_pens_fail_creation():
 
 
 @pytest.mark.parametrize(
-    ("pen", "error"),
+    "pen",
     [
-        ({"style": 0x00000000, "width": 1, "color": 0, "brush_style": 2, "hatch": 1}, "InvalidOperation"),
-        ({"style": 0x00010008, "width": 3, "color": 0}, "InvalidOperation"),  # Geometric alternate.
-        ({"style": 0x00000007, "width": 1, "color": 0}, "InvalidOperation"),  # User style without entries.
+        {"style": 0x00000000, "width": 1, "color": 0, "brush_style": 2, "hatch": 1},  # Cosmetic, hatched.
+        {"style": 0x00010008, "width": 3, "color": 0},  # Geometric alternate.
+        {"style": 0x00000007, "width": 1, "color": 0},  # User style without entries.
     ],
 )
-def test_extended_pens_that_cannot_be_created(pen, error):
+def test_extended_pens_that_cannot_be_created(pen):
+    """ExtCreatePen returns NULL, as the native recordings of such pens show."""
     from pillow_wmf.raster import RasterContext
 
-    with pytest.raises(Exception) as caught:
-        RasterContext(4, 4).ext_create_pen(**pen)
-    assert type(caught.value).__name__ == error
+    context = RasterContext(4, 4)
+    assert context.is_null_object(context.ext_create_pen(**pen))
 
 
 def widened(style, width=5):

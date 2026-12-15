@@ -415,3 +415,60 @@ def test_play_names_what_it_takes(source):
         emfplus.play(source, Graphics(8, 8))
     with pytest.raises(TypeError, match="Expected"):
         play_wmf(source, Graphics(8, 8))
+
+
+def _damaged_dibs():
+    """Packed DIBs of every header, depth and compression, whole, short and empty of samples."""
+    from itertools import product
+
+    for header_size, depth, compression in product((12, 40, 64, 108, 7), (1, 4, 8, 16, 24, 32, 3), (0, 1, 2, 3, 4)):
+        if header_size == 12:
+            head = struct.pack("<IHHHH", 12, 3, 2, 1, depth)
+        else:
+            head = struct.pack("<IiiHHIIiiII", header_size, 3, 2, 1, depth, compression, 0, 0, 0, 0, 0)
+            head = (head + struct.pack("<3I", 0xF800, 0x07E0, 0x1F)).ljust(max(header_size, 52), b"\0")
+        whole = head + bytes(1024 + 64)
+        for data in (whole, whole[: len(head) + 5], head):
+            yield BitmapData("dib", data)
+
+
+def test_the_display_recording_takes_every_call_a_wmf_can_make_of_a_damaged_bitmap():
+    """GDI's recording either records the call or, as GDI does, makes nothing of it.
+
+    Nothing a WMF holds makes the recording refuse a call.
+    """
+    from contextlib import suppress
+
+    from pillow_wmf.emfplus.display_recorder import DisplayRecorder
+    from pillow_wmf.gdi import Call, InvalidOperation
+
+    transfer = {"x": 1, "y": 1, "src_x": 0, "src_y": 0, "rop": 0xCC0020}
+    stretch = {"width": 6, "height": 4, "src_width": 3, "src_height": 2}
+    for bitmap in _damaged_dibs():
+        recorder = DisplayRecorder()
+        for usage in (0, 1):
+            for name, arguments in (
+                ("create_dib_pattern_brush", {"style": 5, "color_usage": usage, "bitmap": bitmap}),
+                ("stretch_dib", transfer | stretch | {"color_usage": usage, "source": bitmap}),
+                ("dib_bit_blt", transfer | {"width": 3, "height": 2, "source": bitmap}),
+                ("dib_stretch_blt", transfer | stretch | {"source": bitmap}),
+                (
+                    "set_dib_to_device",
+                    {"x": 1, "y": 1, "width": 3, "height": 2, "src_x": 0, "src_y": 0}
+                    | {"start_scan": 0, "scan_count": 2, "color_usage": usage, "source": bitmap},
+                ),
+            ):
+                # A call GDI fails is rejected before the recording changes.
+                with suppress(InvalidOperation):
+                    recorder.invoke(Call.make(name, **arguments))
+
+
+def test_a_core_header_pattern_brush_is_recorded():
+    dc = Recorder()
+    from pillow_wmf.bitmap import encode_dib
+
+    core = encode_dib(1, 1, (0,), depth=1, colors=((0, 0, 0), (255, 255, 255)), header_size=12)
+    dc.select_object(dc.create_dib_pattern_brush(5, 0, core))
+    square(dc, 10, 10, 20)
+    _, omissions = converted(wmf.Metafile.from_bytes(dc.to_bytes()), Graphics(8, 8), Limits(), strict=True)
+    assert not omissions
