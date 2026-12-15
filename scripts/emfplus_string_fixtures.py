@@ -1330,7 +1330,108 @@ def scripts_without_layout(sheet):
         sheet.string(text, rect, 8.5, family=family, flags=flags | more, trimming=0)
 
 
+def edges_2(sheet):
+    """Adjustments that end in the blanks or need none, and text from right to left in glyphs drawn as paths.
+
+    The upper rows have lines and blocks with so much tracking that only the blanks can take the difference to the
+    rounded advances, and a block whose advances are whole pixels already. The lower rows show a band of glyphs that
+    are so high that they are paths, but narrow: each glyph of the font is a bar at its origin, and the band crosses
+    them all.
+    """
+    for column, across in enumerate((NEAR, FAR)):
+        x = 2 + 64 * column
+        sheet.hint(FITTED)
+        sheet.string("A B", (x, 2, 60, 9), 8.0, tracking=2.6, alignment=across)
+        sheet.string("A B\nB A", (x, 15, 60, 20), 7.0, tracking=2.6, alignment=across)
+        sheet.hint(HINTS[column])
+        sheet.string("AB BA", (x, 40, 60, 24), 20.0, tracking=1.0, flags=LEFTWARD, corners=False)
+    # The em is 700 pixels high and 25 wide, which leaves bars of a pixel. Each row is a band of the bars, from 200 to
+    # 250 units above the baseline.
+    alef, bet = "אב"
+    rows = (
+        (f"{alef}{bet} {bet}{alef}", LEFTWARD, NEAR, 1.03),
+        (f"{alef}{bet} {bet}{alef}", LEFTWARD, FAR, 1.03),
+        (f"{alef}{bet} {bet}{alef}", LEFTWARD, NEAR, 1.5),
+        (f"A {alef}{bet}{alef} B", 0, NEAR, 1.03),
+        (f"{alef} 1+1 {bet}", LEFTWARD, CENTER, 1.03),
+        (f"B{alef}{bet}{bet}A", 0, FAR, 1.2),
+    )
+    for row, (text, flags, across, tracking) in enumerate(rows):
+        sheet.hint(HINTS[row % 2])
+        top = 66 + 10 * row
+        sheet.add(Save(0), SetClipRect((0, top, 128, 7), combine=0))
+        # 7 pixels to a unit down and a quarter across: the baseline is 175 pixels below the top of the band.
+        sheet.add(SetWorldTransform((0.25, 0.0, 0.0, 7.0, 4.0, top + 172.0 - 7.0 * 90.0 - 0.875 * 100.0 / 8)))
+        options = {"alignment": across, "flags": flags | Flag.NO_WRAP | Flag.NO_CLIP, "tracking": tracking}
+        sheet.string(text, (0, 0, 480, 100), 100.0, family=BIDI, corners=False, trimming=0, **options)
+        sheet.add(Restore(0))
+
+
+def upright_paths(sheet):
+    """Upright characters in vertical text, in glyphs so wide that they are paths, but low.
+
+    Each band shows the left ends of the glyphs, which stand in their cells one under the other: a string, the
+    same in a ``DrawDriverString`` with the advances of the font, and a string that an override reads from right to
+    left. Its Hebrew letter, which the font lacks, is glyph 0, turned.
+    """
+    text = "あ一가あ"
+    bands = (
+        ("string", text, FITTED, 0),
+        ("string", "‮" + text + "‬א", UNFITTED, 0),
+        ("driver", text, FITTED, 0),
+    )
+    for band, (kind, string, hint, flags) in enumerate(bands):
+        top = 2 + 42 * band
+        sheet.hint(hint)
+        sheet.add(Save(0), SetClipRect((0, top, 128, 40), combine=0))
+        # 8.2 pixels to a unit across, 0.09 down.
+        sheet.add(SetWorldTransform((8.2, 0.0, 0.0, 0.09, -115.0, top)))
+        if kind == "string":
+            options = {"flags": VERTICAL | Flag.NO_FONT_FALLBACK | Flag.NO_CLIP | flags}
+            sheet.string(string, (0, 0, 100, 600), 100.0, family=UPRIGHT, corners=False, **options)
+        else:
+            # Without the advances of the font, which a transform with unequal axes would scale otherwise.
+            glyphs = CHARACTERS | DriverStringOption.VERTICAL
+            sheet.text(string, (64, 0), 100.0, options=glyphs, family=UPRIGHT, step=(0, 97))
+        sheet.add(Restore(0))
+
+
+def fallback_lines(sheet):
+    """Font fallback beside characters of the font in one run, under lines and hotkeys, and in numbers.
+
+    The kana and the full-width digits and plus come from the first link, the ideograph from the second. The first
+    link has its underline and strikeout lower and higher than the font. The numbers are among letters for which
+    a format asks for Arabic or Thai digits, and for none in the last row.
+    """
+    kana, ideograph, one, two, plus = "\u3042\u4e00\uff11\uff12\uff0b"
+    rows = (
+        (f"{kana} {kana}.{kana} A", 0, 0, {}),
+        (f"A{kana}B {kana}", UNDERLINE, 0, {}),
+        (f"A{kana}{ideograph}B", STRIKEOUT, 0, {}),
+        (f"{kana}A{kana}", UNDERLINE | STRIKEOUT, 0, {}),
+        (f"A&{kana}B {kana}&A", 0, HotkeyPrefix.SHOW, {}),
+    )
+    for row, (text, style, prefix, _) in enumerate(rows):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            options = {"hotkey_prefix": prefix} if prefix else {"flags": 0}
+            sheet.string(text, (2 + 64 * column, 2 + 14 * row, 60, 13), 11.0, family=FALLBACK, style=style, **options)
+    numbers = (
+        (f"A{one}.{two}B", 2, 0x0401),
+        (f"{plus}{one} A{two}{one}", 2, 0x041E),
+        (f"A{one}.{two}B", 1, 0x0401),
+    )
+    for row, (text, kind, language) in enumerate(numbers):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            options = {"digit_substitution": kind, "digit_language": language}
+            sheet.string(text, (2 + 64 * column, 74 + 17 * row, 60, 15), 11.0, family=FALLBACK, **options)
+
+
 SHEETS = {
+    "edges-2": edges_2,
+    "fallback-lines": fallback_lines,
+    "upright-paths": upright_paths,
     "line": line,
     "alignment": alignment,
     "fitting": fitting,

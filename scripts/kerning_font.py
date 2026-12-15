@@ -14,7 +14,8 @@ Hebrew letters with combining marks, the second one without any OpenType layout.
 Their formatting characters have boxes that nothing should show, except for U+202A.
 
 Two more are for font fallback: one with a few Latin letters, and one with
-kana and characters for private use, smaller in its cell. ``LINKS`` makes the
+kana, characters for private use and full-width digits, smaller in its cell,
+whose underline is lower and strikeout higher. ``LINKS`` makes the
 second and the font for vertical text the links of the first, as Windows'
 registry key ``FontLink\\SystemLink`` does.
 
@@ -261,6 +262,10 @@ FALLBACK_LINK_GLYPHS = {
     "kana": (0x3042, 960, (80, -120, 420, 640)),
     "private": (0xE000, 820, (100, 400, 700, 560)),
     "enduser": (0xE800, 900, (120, 0, 780, 200)),
+    # Full-width digits and a plus sign, which numbers take in, at the average advance of the others.
+    "onewide": (0xFF11, 728, (300, 0, 420, 600)),
+    "twowide": (0xFF12, 728, (200, 0, 600, 240)),
+    "pluswide": (0xFF0B, 728, (160, 260, 560, 380)),
 }
 CONTROLS_GLYPHS = {
     ".notdef": (None, 500, (50, 0, 400, 500)),
@@ -421,12 +426,15 @@ def font_bytes(
     windows=(850, 150),
     cff=False,
     more_unicode=0,
+    underline=(-80, 50),
+    strikeout=(0, 0),
 ):
     """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages,
     ``more_unicode`` those of the second word of blocks.
 
     ``typographic`` has the ascender and descender that Windows does not take for horizontal text, and ``cells`` the
-    heights and free tops of some glyphs in vertical text. A ``cff`` font has PostScript outlines.
+    heights and free tops of some glyphs in vertical text. A ``cff`` font has PostScript outlines. ``underline`` and
+    ``strikeout`` are the positions and thicknesses of these lines.
     """
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
@@ -479,8 +487,10 @@ def font_bytes(
         ulUnicodeRange2=more_unicode,
         ulCodePageRange1=pages,
         ulCodePageRange2=0,
+        yStrikeoutPosition=strikeout[0],
+        yStrikeoutSize=strikeout[1],
     )
-    builder.setupPost(keepGlyphNames=not cff, underlinePosition=-80, underlineThickness=50)
+    builder.setupPost(keepGlyphNames=not cff, underlinePosition=underline[0], underlineThickness=underline[1])
     if cells is not None:
         tops = {name: typographic[0] - (box[3] if box else 0) for name, (_, _, box) in shapes.items()}
         height = typographic[0] - typographic[1]
@@ -822,6 +832,7 @@ def fallback_font_bytes():
 
 def fallback_link_font_bytes():
     options = {"unicode": 0b1, "pages": 1 | 1 << 17, "windows": (760, 180)}
+    options |= {"underline": (-220, 110), "strikeout": (300, 90)}
     return font_bytes(FALLBACK_LINK, FALLBACK_LINK_GLYPHS, "", **options)
 
 
