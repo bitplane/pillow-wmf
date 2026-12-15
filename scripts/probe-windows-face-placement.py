@@ -134,6 +134,8 @@ CP1252 = {
 }
 LATIN1 = set(range(0x20, 0x7F)) | set(range(0xA0, 0x100))
 ASCII = set(range(0x20, 0x7F))
+# The last characters of the contiguous ranges from space that the probe maps.
+RANGE_ENDS = (0x40, 0x48, 0x50, 0x58, 0x5F, 0x60, 0x68, 0x6F, 0x70, 0x78)
 
 
 def mapped(font, characters, glyph):
@@ -156,10 +158,9 @@ def mapped(font, characters, glyph):
 def crossings(digits, bare, directory):
     """Bare Liberation Serif and the digit face with cmaps that map chosen sets of characters.
 
-    Bare maps ASCII without one character the run does not use, without its
-    high end, or without the run's 1, which then draws as the face's .notdef;
-    space to 8; the digits alone or with space; Latin-1 without one
-    character; and 1252 without the 1. The digit face maps 1252's printable characters, every one
+    Bare maps the run's space, 1 and 8 with one higher character, or every
+    character from space to a last one, so that the number of characters
+    mapped and the last of them can be told apart. The digit face maps 1252's printable characters, every one
     but space and the 1 to its 8.
     """
     made = []
@@ -170,18 +171,10 @@ def crossings(digits, bare, directory):
         font.save(path)
         made.append((family, path))
 
-    one = {ord("1")}
-    for family, characters in (
-        ("Probe Ascii No Bang", ASCII - {0x21}),
-        ("Probe Ascii No A", ASCII - {ord("A")}),
-        ("Probe Ascii No Tilde", ASCII - {0x7E}),
-        ("Probe Ascii No One", ASCII - one),
-        ("Probe Space To 8", set(range(0x20, 0x39))),
-        ("Probe Digits Only", set(range(0x30, 0x3A))),
-        ("Probe Space And Digits", {0x20} | set(range(0x30, 0x3A))),
-        ("Probe Latin1 No Bang", LATIN1 - {0x21}),
-        ("Probe 1252 No One", CP1252 - one),
-    ):
+    run = {0x20, ord("1"), ord("8")}
+    faces = [(f"Probe Run Plus {code:02X}", run | {code}) for code in (0x50, 0x60, 0x7E, 0xFF)]
+    faces += [(f"Probe Range 20-{last:02X}", set(range(0x20, last + 1))) for last in RANGE_ENDS]
+    for family, characters in faces:
         if len(family) > 31:
             raise ValueError(f"Face name longer than a LOGFONT holds: {family}")
         with TTFont(bare) as font:
