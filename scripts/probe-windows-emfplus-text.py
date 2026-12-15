@@ -34,7 +34,21 @@ from windows_wmf_render import HANDLE_OUT
 
 ROOT = Path(__file__).resolve().parents[1]
 FONTS = [
-    *(ROOT / f"test/fonts/{name}.ttf" for name in ("layout", "kerning", "bidi", "hebrew", "arabic", "arabic-marks")),
+    *(
+        ROOT / f"test/fonts/{name}.ttf"
+        for name in (
+            "layout",
+            "kerning",
+            "bidi",
+            "hebrew",
+            "arabic",
+            "arabic-marks",
+            "marks",
+            "plain-marks",
+            "upright",
+            "dbcs",
+        )
+    ),
     ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf",
 ]
 SIZE = 128, 128

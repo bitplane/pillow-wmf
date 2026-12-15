@@ -5,8 +5,8 @@ end between two of them, with or without blanks in between. It fills a line up
 to the first character that crosses the right margin and looks back from there.
 Without a place to break, the line ends before that character.
 
-A character is one UTF-16 code unit here. The classes are those for fonts
-without a code page of East Asia. Combining marks, and scripts other than Arabic
+A character is one UTF-16 code unit here. Some have another class in fonts with
+a code page of East Asia. Combining marks, and scripts other than Arabic
 that need an engine of their own, are not supported. Dashes and
 some spaces have rules of their own, as ``DASHES``, ``UNBROKEN`` and ``WIDE``
 say. The widths are whole numbers in any unit. Where they depend on the
@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from itertools import accumulate
 
+from . import east_asia
+
 # In the tables regular expressions stand for sets of characters.
 # Those that need no engine for their script, also on a single line.
 SIMPLE = re.compile(
@@ -29,37 +31,48 @@ SIMPLE = re.compile(
     "\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd]*"
 )
 # Letters, digits and signs that are read from right to left.
-_HEBREW = "\u05be\u05c0\u05c3\u05c6\u05d0-\u05ea\u05ef-\u05f4\ufb1d\ufb1f-\ufb28\ufb2a-\ufb4f"
-_ARABIC = "\u0606-\u060b\u060e\u060f\u061d-\u061f\u0620-\u064a\u0660-\u0669\u066b-\u066f\u0671-\u06d5\u06e5\u06e6\u06ee-\u06ff"
+_HEBREW = "\u05be\u05c0\u05c3\u05c5-\u05c7\u05d0-\u05ea\u05ef-\u05f4\ufb1d\ufb1f-\ufb28\ufb2a-\ufb4f"
+_ARABIC = "\u0606-\u060b\u060e\u060f\u0616-\u064a\u0659-\u0669\u066b-\u066f\u0671-\u06d5\u06e5\u06e6\u06ee-\u06ff"
 # These are Latin to GDI+, which only draws them.
 _ARABIC_FORMS = "\ufb50-\ufbc1\ufbd3-\ufd3d\ufd50-\ufdcf\ufdf0-\ufdff\ufe70-\ufefc"
 RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}]")
-# The same without form feeds and spaces for ideographs, but with text from right to left.
+# Marks of any script, and those that begin a run where the text before is of another one than theirs.
+_MARKS = "\u0300-\u034e\u0350-\u0362\u20d0-\u20ff\ufe20-\ufe2f"
+_OWN_MARKS = (
+    "\u0483-\u0489\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\ufb1e"
+    "\u0610-\u0615\u064b-\u0658\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed"
+)
+# Formatting characters with a run of their own, and those that join the one before them.
+_FORMATTING, _JOINERS = "\u200e\u200f\u202a-\u202e", "\u200b-\u200d\ufeff"
+# The same without form feeds and spaces for ideographs, but with these, and with text from right to left.
+# The Arabic letters from U+0750 on go from left to right, as GDI+ is older than they are.
 SUPPORTED = re.compile(
     "[\u0020-~\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
-    "\u060c\u060d\u066a\u06e9\ufd3e\ufd3f]*"
+    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}"
+    f"{''.join(east_asia.SCRIPTS.values())}]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
-DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011", "\u2002\u2003\u2009"
+DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u2009\u3000"
 # Each of them, or several of the same, is shaped and placed by itself.
-SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE))
+SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE) + "|[\u200c\u200d]")
 BLANKS = " " + WIDE
-LATIN, HEBREW, ARABIC, CONTROL, BRACKETS = 1, 6, 7, 44, 65
+LATIN, HEBREW, ARABIC, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 44, 65, 66
 SCRIPTS = {
     script: re.compile(f"[{characters}]")
     for script, characters in {
         3: "\u0370-\u0390\u03a2\u03aa-\u03b0\u03c2\u03ca-\u03ff\u1f00-\u1fff",
-        4: "\u0400\u0402-\u040f\u0450\u0452-\u0482\u048a-\u052f",
+        4: "\u0400\u0402-\u040f\u0450\u0452-\u052f",
         5: "\u0530-\u0588\u058a-\u058f\ufb13-\ufb1c",
-        HEBREW: "\u05be-\u05f4\u20aa\ufb1d-\ufb4f",
-        ARABIC: "\u0600-\u06ff\ufd3e\ufd3f",
+        HEBREW: "\u0590-\u05f4\u20aa\ufb1d-\ufb4f",
+        ARABIC: "\u0600-\u06ff\u0750-\u077f\ufd3e\ufd3f",
         24: "\u10a0-\u10ff",
         28: "\u1681-\u169f",
         29: "\u16a0-\u16ff",
         32: "\u2800-\u28ff",
-        CONTROL: "\t\r\n",
+        CONTROL: "\t\r\n\u200b-\u200f\u2029-\u202e\ufeff\uffff",
+        **east_asia.SCRIPTS,
     }.items()
 }
 # Characters that stay in the run of any script.
@@ -73,18 +86,33 @@ NEUTRAL = re.compile(
     "\u226a\u226b\u226e\u226f\u2282\u2283\u2286\u2287\u2295\u2299\u22a5\u22bf\u2312\u2500-\u254b\u2550-\u2574"
     "\u2581-\u258f\u2592-\u2595\u25a0\u25a1\u25a3-\u25a9\u25b2\u25b3\u25b6\u25b7\u25bc\u25bd\u25c0\u25c1\u25c6-\u25c8"
     "\u25cb\u25ce-\u25d1\u25e2-\u25e5\u25ef\u2605\u2606\u2609\u260e\u260f\u261c\u261e\u2640\u2642\u2660\u2661"
-    "\u2663-\u2665\u2667-\u266a\u266c\u266d\u266f\u273d\u2800-\u28ff\u060c\u060d\u066a\u06e9\u20aa\ufb29\ufd3e\ufd3f]"
+    "\u2663-\u2665\u2667-\u266a\u266c\u266d\u266f\u273d\u2800-\u28ff\u060c\u060d\u066a\u06e9\u20aa\ufb29\ufd3e\ufd3f"
+    f"{east_asia.NEUTRAL}]"
+)
+_STAYING, _OWN, _ENDING, _JOINING = (
+    re.compile(f"[{characters}]")
+    for characters in (_MARKS, _OWN_MARKS + east_asia.MARKS, "\t\r\n" + _FORMATTING, _JOINERS + "\uffff")
 )
 # Characters that are runs of their own where they are read from right to left, as they change sides there.
 PAIRED = re.compile(
     "[()<>\\[\\]{}\u00ab\u00bb\u2039\u203a\u2045\u2046\u207d\u207e\u208d\u208e\u2201-\u2204\u2208-\u220d\u2211\u2215\u2216"
     "\u221a-\u221d\u221f-\u2222\u2224\u2226\u222b-\u2233\u2239\u223b-\u224c\u2252-\u2255\u225f\u2260\u2262\u2264-\u226b"
     "\u226e-\u228c\u228f-\u2292\u2298\u22a2\u22a3\u22a6-\u22b8\u22be\u22bf\u22c9-\u22cd\u22d0\u22d1\u22d6-\u22ed\u22f0\u22f1"
-    "\u2308-\u230b\u2320\u2321\u2329\u232a]+"
+    "\u2308-\u230b\u2320\u2321\u2329\u232a\u3008-\u3011\u3014-\u301b]+"
 )
+# Digits with signs beside them, and separators between two of them. They are runs of their own where the format
+# asks for the digits of another script.
+_DIGITS = "0-9\u00b2\u00b3\u00b9\u06f0-\u06f9\u2070\u2074-\u2079\u2080-\u2089\u2460-\u249b\u24ea\uff10-\uff19"
+_SIGNS = (
+    "#-%+\\-\u00a2-\u00a5\u00b0\u00b1\u066a\u2030-\u2034\u207a\u207b\u208a\u208b\u20a0-\u20b1\u212e\u2212\u2213\ufb29"
+    "\ufe5f\ufe62\ufe63\ufe69\ufe6a\uff03-\uff05\uff0b\uff0d\uffe0\uffe1\uffe5\uffe6"
+)
+_SIGN = re.compile(f"[{_SIGNS}]")
+_SEPARATORS = ",.:\u00a0\u060c\ufe50\ufe52\ufe55\uff0c\uff0e\uff1a"
+NUMBERS = re.compile(f"[{_SIGNS}]*[{_DIGITS}](?:[{_DIGITS}{_SIGNS}]|[{_SEPARATORS}](?=[{_DIGITS}]))*")
 ANY, OPENING, ORDINARY, BLANK = 0, 1, 11, 21  # ``ANY`` is the class of everything where lines can end at any character.
 CLASSES = {
-    number: re.compile(f"[{characters}]")
+    number: re.compile(f"[{characters}{east_asia.CLASSES.get(number, '')}]")
     for number, characters in {
         1: "(\\[{\u2045",
         2: ")\\]}\u2046",
@@ -95,15 +123,19 @@ CLASSES = {
         7: "%\u00a2\u00b0\u2030-\u2037\u20a7\u2103\u2109\u2126",
         8: "\uff10-\uff19",
         9: "0-9\u0660-\u0669\u066b\u066c\u06f0-\u06f9",
-        10: "\\-\u2000-\u2006\u2008-\u200a\u2010\u2012\u2013",
-        12: "\u00a0\u2007\u202f",
+        10: "\\-\u2000-\u2006\u2008-\u200b\u2010\u2012\u2013",
+        12: "\u00a0\u0360-\u0362\u2007\u202f\ufeff",
         13: "/",
         14: "\"'\u00ab\u00bb\u2018-\u201f\u2039\u203a",
         15: ",.:;\u0589\u2022",
-        20: "\u0363-\u036f",
+        20: "\u0300-\u035f\u0363-\u036f\u20d0-\u20ff\ufe20-\ufe2f" + _OWN_MARKS,
+        11: "",
+        16: "",
         BLANK: " ",
     }.items()
+    if characters or number in east_asia.CLASSES
 }
+_WIDE_CLASSES = {number: re.compile(f"[{characters}]") for number, characters in east_asia.WIDE.items()}
 # For a class and, as the index, the one after it: 0 or 4 allows a break, 2 and 3 only at blanks, and 1 none at all.
 PAIRS = (
     "00000000000000000000010",
@@ -150,22 +182,38 @@ def across(before: int, after: int) -> bool:
 def script(character: str) -> tuple[int, bool]:
     """The number GDI+ has for a character's script, and whether the character stays in runs of other scripts."""
     number = next((number for number, characters in SCRIPTS.items() if characters.match(character)), LATIN)
-    return number, bool(NEUTRAL.match(character)) or character == HIDDEN
+    return number, bool(NEUTRAL.match(character))
 
 
 @lru_cache(4096)
-def line_class(character: str) -> int:
+def line_class(character: str, wide: bool = False) -> int:
+    """The class of a character, which is another one for some with ``wide``, in fonts of East Asia."""
+    if wide:
+        for number, characters in _WIDE_CLASSES.items():
+            if characters.match(character):
+                return number
     return next((number for number, characters in CLASSES.items() if characters.match(character)), ORDINARY)
 
 
-def runs(text: str, levels: Sequence[int] | None = None) -> Iterator[tuple[int, int, int]]:
-    """The runs of one script and level: start, end and script. Tabs and line ends are runs of their own."""
-    if levels is None:
-        yield from _scripts(text)
-        return
-    edges = {at for at in range(1, len(text)) if levels[at] != levels[at - 1]}
-    paired = {at for found in PAIRED.finditer(text) for at in range(*found.span()) if levels[at] & 1}
-    edges |= {edge for at in paired for edge in (at, at + 1) if not (edge in paired and edge - 1 in paired)}
+def runs(
+    text: str, levels: Sequence[int] | None = None, *, numbers: bool = False, vertical: bool = False
+) -> Iterator[tuple[int, int, int]]:
+    """The runs of one script and level: start, end and script. Tabs and line ends are runs of their own.
+
+    With ``numbers`` they are, too, and in ``vertical`` text what stays upright.
+    """
+    edges, own = set(), {}
+    if levels is not None:
+        edges = {at for at in range(1, len(text)) if levels[at] != levels[at - 1]}
+        for found in PAIRED.finditer(text):
+            own.update((at, BRACKETS) for at in range(*found.span()) if levels[at] & 1)
+    if vertical:
+        edges.update(edge for found in east_asia.UPRIGHT.finditer(text) for edge in found.span())
+        turned = east_asia.UPRIGHT.sub(lambda found: " " * len(found[0]), text)
+    for start, end in _numbers(turned if vertical else text) if numbers else ():
+        own.update((at, NUMBER) for at in range(start, end))
+        edges.update((start, end))
+    edges |= {at + step for at in own for step in (0, 1) if own.get(at + step) != own.get(at + step - 1)}
     edges = sorted(edges | {len(text)})
     number = 0
     for start, end, current in _scripts(text):
@@ -173,21 +221,63 @@ def runs(text: str, levels: Sequence[int] | None = None) -> Iterator[tuple[int, 
             while edges[number] <= start:
                 number += 1
             edge = min(end, edges[number])
-            yield start, edge, BRACKETS if start in paired else current
+            yield start, edge, own.get(start, current)
             start = edge
 
 
+def _numbers(text: str) -> Iterator[tuple[int, int]]:
+    """Where numbers begin and end with the signs beside them."""
+    last = -1
+    for found in NUMBERS.finditer(text):
+        start, end = found.span()
+        if start and _SIGN.match(text, start):
+            # GDI+ loses one sign after a bracket, or after a separator that has ended a number.
+            start += bool(PAIRED.match(text[start - 1]) or (last == start - 1 and text[last] in _SEPARATORS))
+        yield start, end
+        last = end
+
+
 def _scripts(text: str) -> Iterator[tuple[int, int, int]]:
+    """Without marks and formatting characters a run ends only where a letter is of another script."""
     start, current = 0, LATIN
+    marked = False  # GDI+ looks at more from the first mark, formatting character or line end on.
+    neutral = joiner = -2
     for at, character in enumerate(text):
         number, stays = script(character)
-        if number == current or (stays and current != CONTROL) or character == HIDDEN:
-            continue
-        if at > start:
-            yield start, at, current
-        start, current = at, number
+        begin = None
+        ending, joining = bool(_ENDING.match(character)), bool(_JOINING.match(character))
+        marking, own = bool(_STAYING.match(character)), bool(_OWN.match(character))
+        if not marked and (ending or joining or marking or own):
+            marked = True
+            if at == 0:
+                current = number
+            elif _neutral(text[at - 1]):
+                neutral = at - 1
+        if current == CONTROL and number != CONTROL:
+            begin = at
+        elif marking or joining:
+            joiner = at if joining else joiner
+        elif own:
+            if current != number:
+                # With a joiner the mark takes a sign, such as a space, into its run.
+                begin = neutral if joiner == at - 1 and neutral == at - 2 else at
+        elif ending:
+            if current != CONTROL:
+                begin = at
+        elif stays:
+            neutral = at if _neutral(character) else neutral
+        elif current != number:
+            begin = at
+        if begin is not None:
+            if begin > start:
+                yield start, begin, current
+            start, current = max(begin, start), number
     if start < len(text):
         yield start, len(text), current
+
+
+def _neutral(character: str) -> bool:
+    return bool(NEUTRAL.match(character)) and character not in "0123456789"
 
 
 @dataclass(frozen=True)
@@ -291,7 +381,8 @@ class Paragraphs:
     those of the bidirectional analysis if there was one, and ``base`` is that
     of the paragraphs. Positions are distances in the order of the text,
     whatever its direction. ``nominal`` are the widths by which GDI+ chooses how
-    many characters it has measured at once, if they are others.
+    many characters it has measured at once, if they are others. ``wide`` is for
+    fonts with a code page of East Asia.
     """
 
     def __init__(
@@ -304,10 +395,12 @@ class Paragraphs:
         levels: Sequence[int] | None = None,
         base: int = 0,
         nominal: Sequence[int] | None = None,
+        *,
+        wide: bool = False,
     ):
         self.text, self.widths, self.tabs, self.measure, self.joined = text, widths, tabs, measure, joined
         self.levels = _Levels(text, levels, base)
-        self.nominal = nominal or widths
+        self.nominal, self.wide = nominal or widths, wide
         self.blanks = [blank for blank in BLANKS if blank in text]
         self._found: dict[str, tuple[int, int]] = {}
 
@@ -318,7 +411,7 @@ class Paragraphs:
             return BLANK if text[at] == " " else ANY
         while text[at] == HIDDEN and at + 1 < len(text):
             at += 1
-        return line_class(text[at])
+        return line_class(text[at], self.wide)
 
     def _next(self, character: str, start: int) -> int:
         """The next place of a character that lines are cut at, or the end of the text."""

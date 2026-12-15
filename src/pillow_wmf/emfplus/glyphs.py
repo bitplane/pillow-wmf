@@ -373,6 +373,26 @@ class CompatibleMeasures:
         pixels += bool(source.embolden and width)
         return floor(float32(pixels * abs(across if em > abs(xy) else up)) * 65536 + 0.5)
 
+    def cell(self, index: int) -> tuple[int, int]:
+        """The height of an upright glyph's cell in vertical text, and how far its top is above the baseline.
+
+        The measures are those of a transform for such glyphs, see ``sideways``. Both edges of the cell are at
+        whole pixels, and one between two pixels goes up.
+        """
+        xx, xy, yx, yy = (value / 65536 for value in self.source.em)
+        determinant = float32(float32(yy * xx) - float32(xy * yx))
+        if not self.across and not self.up:
+            return 0, 0
+        factor = float32(1 / determinant)
+        back = abs(float32(factor * xx) if abs(yy) > abs(yx) else float32(-xy * factor))
+        height, top = upright_cell(self.face, index)
+        units, em = self.face.units_per_em, max(abs(value) for value in self.source.em[2:])
+        above = (2 * top * em + (units << 10)) // (units << 11) + 32 & -64
+        below = above + (-((height * em - units // 2) // units) + 0x200 >> 10) + 32 & -64
+        tall = above - below >> 6
+        tall += bool(self.source.embolden and tall)
+        return tuple(floor(float32(pixels * back) * 65536 + 0.5) for pixels in (tall, above >> 6))
+
     def ink(self, index: int) -> tuple[int, int]:
         """Where a glyph begins and ends. DirectWrite looks at sixths of a pixel across, and whole ones down."""
         across, up = self.across, self.up
@@ -406,6 +426,28 @@ def design_advance(face: FontFace, index: int, *, embolden: bool) -> int:
     if embolden and width and index in face.ink_spans:
         width += (face.units_per_em + 25) // 50
     return width
+
+
+def upright_cell(face: FontFace, index: int, *, embolden: bool = False) -> tuple[int, int]:
+    """The height of a glyph's cell in vertical text, and how far its top is above the baseline, in font units."""
+    metrics = face.upright_metrics
+    if not face.truetype:
+        raise UnsupportedOperation("upright characters of PostScript outlines are not yet supported")
+    if index in metrics.cells:
+        height, free = metrics.cells[index]
+        top = free + face.ink_heights.get(index, (0, 0))[1]
+    else:
+        height, top = metrics.ascent + metrics.descent, metrics.ascent
+    if embolden and height and index in face.ink_spans:
+        wider = (face.units_per_em + 25) // 50
+        height, top = height + wider, top + wider
+    return height, top
+
+
+def sideways(linear: Linear) -> Linear:
+    """The transform by which DirectWrite measures upright glyphs: it takes them for turned against the text."""
+    m11, m12, m21, m22 = linear
+    return -m21, -m22, m11, m12
 
 
 @dataclass(frozen=True)

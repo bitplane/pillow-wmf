@@ -10,6 +10,7 @@ from pillow_wmf.emfplus.line_breaking import (
     HEBREW,
     HIDDEN,
     LATIN,
+    NUMBER,
     SIMPLE,
     SUPPORTED,
     Paragraphs,
@@ -18,11 +19,11 @@ from pillow_wmf.emfplus.line_breaking import (
 )
 
 
-def lines(text, margin, *, tabs=None, anywhere=False, base=None):
+def lines(text, margin, *, tabs=None, anywhere=False, base=None, wide=False):
     """Each line with its length. With ``base`` there is a bidirectional analysis."""
     widths = [0 if character == HIDDEN else 10 for character in text]
     directions = {} if base is None else {"levels": levels(text, right_to_left=bool(base)), "base": base}
-    paragraphs, at, result = Paragraphs(text, widths, tabs or Tabs((), 40), **directions), 0, []
+    paragraphs, at, result = Paragraphs(text, widths, tabs or Tabs((), 40), **directions, wide=wide), 0, []
     while at < len(text):
         line = paragraphs.line(at, margin, anywhere=anywhere)
         assert line.start == at < line.end and line.length <= line.full
@@ -123,6 +124,44 @@ def test_directions(text, margin, base, expected):
     assert lines(text, margin, base=base) == expected
 
 
+def test_marks_and_formatting_characters_at_the_end_of_a_line():
+    assert lines("AA\u200bBB", 45) == [("AA\u200b", 30), ("BB", 20)]
+    assert lines("AA \ufeffBB", 45) == [("AA \ufeff", 40), ("BB", 20)]
+    assert lines("AA\u0301 B", 45) == [("AA\u0301 ", 30), ("B", 10)]
+
+
+@pytest.mark.parametrize(
+    ("text", "margin", "expected"),
+    [
+        # Between ideographs and kana a line can end anywhere.
+        ("\u4e00\u3042\u4e00", 20, ["\u4e00\u3042", "\u4e00"]),
+        ("AA\u4e00A", 30, ["AA\u4e00", "A"]),
+        # It does not begin with a full stop, a small kana or a closing bracket, and does not end with an opening one.
+        ("\u4e00\u4e00\u3002\u4e00", 20, ["\u4e00", "\u4e00\u3002", "\u4e00"]),
+        ("\u4e00\u4e00\u3063", 20, ["\u4e00", "\u4e00\u3063"]),
+        ("\u4e00\u300c\u4e00\u300d", 20, ["\u4e00", "\u300c\u4e00", "\u300d"]),
+        # Words of Hangul do not stay together either.
+        ("\uac00\uac00 \uac00\uac00", 40, ["\uac00\uac00 \uac00", "\uac00"]),
+        # Wide blanks can cross the margin.
+        ("\u4e00\u4e00\u3000\u4e00", 20, ["\u4e00\u4e00\u3000", "\u4e00"]),
+    ],
+)
+def test_east_asia(text, margin, expected):
+    for wide in (False, True):
+        assert [line for line, _ in lines(text, margin, wide=wide)] == expected
+
+
+def test_fonts_of_east_asia():
+    """Some signs and quotation marks are as wide as ideographs there, and have their rules."""
+    for text, narrow, wide in (
+        ("AA\u00d7A", ["AA\u00d7", "A"], ["AA\u00d7", "A"]),
+        ("A\u00d7AA", ["A\u00d7A", "A"], ["A\u00d7", "AA"]),
+        ("\u4e00\u201cAA", ["\u4e00\u201cA", "A"], ["\u4e00", "\u201cAA"]),
+    ):
+        assert [line for line, _ in lines(text, 30)] == narrow
+        assert [line for line, _ in lines(text, 30, wide=True)] == wide
+
+
 def test_blanks_that_lose_their_width():
     text = "אב גד AA"
     line = Paragraphs(text, [10] * len(text), levels=levels(text)).line(0, 25)
@@ -194,6 +233,32 @@ def test_runs():
     assert list(runs("")) == []
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Common marks stay in any run, and the others belong to a script.
+        ("\u0436\u0301\u05b8\u05d0\u0301", [(0, 2, LATIN), (2, 5, HEBREW)]),
+        # Joiners stay too, but at the begin they are formatting characters as the direction marks always are.
+        ("A\u200dB\u200e\u200fC", [(0, 3, LATIN), (3, 5, CONTROL), (5, 6, LATIN)]),
+        ("\u200dA", [(0, 1, CONTROL), (1, 2, LATIN)]),
+        ("\t\u200c1", [(0, 2, CONTROL), (2, 3, LATIN)]),
+        # A mark after a joiner after a sign takes all of them into its run.
+        ("A \u200d\u05b8", [(0, 1, LATIN), (1, 4, HEBREW)]),
+        ("A1\u200d\u05b8", [(0, 3, LATIN), (3, 4, HEBREW)]),
+    ],
+)
+def test_runs_of_marks(text, expected):
+    assert list(runs(text)) == expected
+
+
+def test_runs_of_numbers():
+    """Signs belong to a number, and separators only between digits."""
+    text = "a -1,2.5% (3) -(-4"
+    assert list(runs(text)) == [(0, len(text), LATIN)]
+    expected = [(0, 2, LATIN), (2, 9, NUMBER), (9, 11, LATIN), (11, 12, NUMBER), (12, 17, LATIN), (17, 18, NUMBER)]
+    assert list(runs(text, numbers=True)) == expected
+
+
 def test_runs_of_directions():
     text = "א(ב)1 ab \u0628\u060c"
     analysed = [1, 1, 1, 1, 2, 0, 0, 0, 0, 1, 1]
@@ -207,9 +272,9 @@ def test_supported_characters():
     assert SUPPORTED.fullmatch("א(ב) \u0628\u0644\u0627\u060c \u0661\u0662 \ufefb")
     for character in "́אا一­​\t":
         assert SIMPLE.fullmatch(character) is None
-    # Marks, formatting characters, and Arabic that GDI+ takes for text from left to right.
-    for character in "\u05b0\u064e\u200f\u061c\u0750":
-        assert SUPPORTED.fullmatch(character) is None
+    # So can marks and formatting characters, though not on a line of the short way.
+    for character in "\u05b0\u064e\u200f\u200d\u061c\u0750":
+        assert SUPPORTED.fullmatch(character) and SIMPLE.fullmatch(character) is None
     # Others can be drawn on a single line only.
     for character in "\f\u2028":
         assert SIMPLE.fullmatch(character) and SUPPORTED.fullmatch(character) is None

@@ -209,6 +209,30 @@ def test_trimming(fonts):
     assert ink(image)[2] <= 80
 
 
+@pytest.mark.parametrize(
+    ("text", "width", "expected"),
+    [
+        ("C:\\\\AAA\\\\B.t", 400, "C:\\\\AAA\\\\B.t"),
+        # As much of the begin as there is room for: 60 or 30, as the end takes 30 and the ellipsis 20.
+        ("C:\\\\AAAAAA\\\\B.t", 110, "C:\\\\AA\u2026\\\\B.t"),
+        ("C:\\\\AAAAAA\\\\B.t", 80, "C:\\\\\u2026\\\\B.t"),
+        # Without a backslash, or with too much behind it, both sides have the same room.
+        ("AAAAAAAAAA", 80, "AA\u2026AA"),
+        ("A\\\\AAAAAAAAA", 80, "A\\\\\u2026AA"),
+        # None where the ellipsis does not fit.
+        ("AAAAAAAAAA", 15, "AAAAAAAAAA"),
+    ],
+)
+def test_ellipsis_in_paths(text, width, expected):
+    """In Liberation Sans at 20 pixels an A is 13.3 wide, a dot and a backslash 5.6, and C 14.4."""
+    text, expected = (value.replace("\\\\", "\\") for value in (text, expected))
+    sans = FontFace.bundled_sans()
+    options = {"family": sans.family, **PLAIN, "flags": Flag.NO_WRAP | Flag.NO_CLIP, "size": 256}
+    fonts, rect = FontCollection([sans]), (2, 2, width, 40)
+    image = drawn(fonts, text, rect, trimming=StringTrimming.ELLIPSIS_PATH, **options)
+    assert spans(image) == spans(drawn(fonts, expected, (2, 2, 400, 40), **options))
+
+
 def test_decoration(fonts):
     """Lines under text are as long as it is, and at least one pixel wide."""
     plain = drawn(fonts, "AB", (10, 10, 60, 40))
@@ -234,7 +258,8 @@ def test_hotkeys(fonts):
 @pytest.mark.parametrize(
     ("text", "format", "reason"),
     [
-        ("\u05b0", {}, "these characters are not yet supported in several lines of text"),
+        ("\u0e01", {}, "these characters are not yet supported in several lines of text"),
+        ("\u05b0", {}, "Hebrew points are not yet supported in fonts without OpenType features"),
         ("A\u2028B\nA", {}, "these characters are not yet supported in several lines of text"),
         ("xyz", {}, "font fallback is not yet supported"),
         ("\u05d0", {}, "font fallback is not yet supported"),
@@ -244,15 +269,9 @@ def test_hotkeys(fonts):
             "Arabic is not yet supported in fonts without OpenType forms",
         ),
         (
-            "一",
-            {"flags": Flag.DIRECTION_VERTICAL},
-            "upright characters in vertical text are not yet supported",
-        ),
-        ("A AAAAAA A", {"flags": Flag.NO_WRAP, "trimming": 5}, "the ellipsis for paths is not yet supported"),
-        (
-            "1",
-            {"digit_substitution": 2, "digit_language": 0x401, "flags": Flag.NO_FONT_FALLBACK, "ranges": ((0, 1),)},
-            "the digits of other scripts are not yet supported",
+            "\u4e00",
+            {"flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK, "style": FontStyle.ITALIC},
+            "slanted upright characters are not yet supported",
         ),
     ],
 )
@@ -269,33 +288,55 @@ def test_omissions(fonts, text, format, reason):
         (DigitSubstitution.NATIONAL, 0x0409),
         (DigitSubstitution.TRADITIONAL, 0x0407),
         (DigitSubstitution.NATIONAL, 0),
+        (DigitSubstitution.NATIONAL, 0x0401),
+        (DigitSubstitution.TRADITIONAL, 0x041E),
     ],
 )
 def test_digits_that_stay(digits, language):
-    """Only a few languages have other digits, and only two kinds of substitution ask for them."""
+    """DirectWrite draws the digits of the text in any case, though some are in runs of their own then."""
     sans = FontFace.bundled_sans()
     fonts, options = FontCollection([sans]), {"family": sans.family, "digit_language": language}
     plain = drawn(fonts, "a 12\n3", (2, 2, 0, 0), family=sans.family)
     margins = {"leading_margin": 1 / 6, "trailing_margin": 1 / 6, "tracking": 1.03}
     image = drawn(fonts, "a 12\n3", (2, 2, 0, 0), digit_substitution=digits, **options, **margins)
     assert spans(image) == spans(plain)
-    # Arabic has some, though not for text without digits.
-    other = {"digit_substitution": DigitSubstitution.NATIONAL, "digit_language": 0x0401, "family": sans.family}
-    assert (
-        playing(fonts, "a 12\n3", (2, 2, 0, 0), **other)[1] and not playing(fonts, "a b\nc", (2, 2, 0, 0), **other)[1]
-    )
+
+
+def test_digits_to_substitute_make_a_block():
+    """A line with them is laid out as a block, whose runs of numbers fill the line by themselves."""
+    sans = FontFace.bundled_sans()
+    fonts = FontCollection([sans])
+    options = {"family": sans.family, "hint": FITTED, "digit_language": 0x0401}
+    text, rect = "A12+3.4 B", (2, 2, 100, 20)
+    line = drawn(fonts, text, rect, digit_substitution=DigitSubstitution.NONE, **options)
+    block = drawn(fonts, text, rect, digit_substitution=DigitSubstitution.NATIONAL, **options)
+    assert spans(block) != spans(line)
+
+
+def test_upright_characters_in_vertical_text():
+    """They are not turned, and are as far apart as their cells are high: 20 and 18.8 pixels at this size."""
+    face = FontFace.from_path(FONTS / "upright.ttf")
+    fonts, options = FontCollection([face]), {"family": face.family, "flags": Flag.DIRECTION_VERTICAL, **PLAIN}
+    image = drawn(fonts, "\u4e00\u3042\u4e00", (40, 2, 0, 0), em=20.0, hint=FITTED, **options)
+    bars = spans(image, axis=1)
+    assert len(bars) == 3 and bars[2][0] - bars[0][0] == 39
+    # A bar across is still one across, and the letters beside them are turned.
+    (left, right), (top, bottom) = spans(image.crop((0, bars[0][0], 128, bars[0][1])))[0], bars[0]
+    assert right - left > 4 * (bottom - top)
+    turned = drawn(fonts, "AB", (40, 2, 0, 0), em=20.0, hint=FITTED, **options)
+    assert ink(turned)[2] - ink(turned)[0] < ink(turned)[3] - ink(turned)[1]
 
 
 def test_fonts_of_east_asia(face):
-    """Their characters have other classes, which only those of ASCII share."""
+    """In fonts with a code page of East Asia a line can end at either side of more characters."""
     eastern = FontFace(face.data)
     eastern.codepages |= 1 << 17
-    options = {"flags": Flag.NO_FONT_FALLBACK}
-    for text, reasons in (
-        ("A\nB", []),
-        ("\u00a7\nB", ["these characters are not yet supported in several lines of text"]),
-    ):
-        assert playing(FontCollection([eastern]), text, (0, 0, 0, 0), **options)[1] == reasons
+    options = {"flags": Flag.NO_FONT_FALLBACK, **PLAIN}
+    # The font shows glyph 0 for a section sign, which belongs to the word elsewhere.
+    for font, expected in ((face, "A\nAA\u00a7B"), (eastern, "A AA\u00a7\nB")):
+        fonts = FontCollection([font])
+        image = drawn(fonts, "A AA\u00a7B", (2, 2, 60, 0), **options)
+        assert spans(image) == spans(drawn(fonts, expected, (2, 2, 0, 0), **options))
 
 
 # Ligatures and kerning
@@ -306,10 +347,16 @@ def kerned():
     return FontFace.from_path(FONTS / "kerning.ttf")
 
 
+def characters_of(face):
+    """The glyphs of single characters."""
+    return lambda text: [face.cmap.get(ord(character), 0) for character in text]
+
+
 def test_kerning_fonts_are_reproducible(load_script):
-    script = load_script("kerning_font.py")
-    assert script["font_bytes"]() == (FONTS / "kerning.ttf").read_bytes()
-    assert script["hebrew_font_bytes"]() == (FONTS / "hebrew.ttf").read_bytes()
+    files = load_script("kerning_font.py")["FILES"]
+    assert len(files) == 5
+    for name, data in files.items():
+        assert data() == (FONTS / name).read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -325,7 +372,7 @@ def test_kerning_fonts_are_reproducible(load_script):
 )
 def test_substitutions(kerned, text, script, names, clusters):
     order = GLYPHS
-    run = Shaping().shape(kerned, [kerned.cmap.get(ord(character), 0) for character in text], script)
+    run = Shaping().shape(kerned, text, script, characters_of(kerned))
     assert run.clusters == clusters
     assert [order[index] for index in run.glyphs] == [name if name in order else ".notdef" for name in names]
 
@@ -344,7 +391,7 @@ def test_substitutions(kerned, text, script, names, clusters):
     ],
 )
 def test_kerning(kerned, text, script, advances, offsets):
-    run = Shaping().shape(kerned, [kerned.cmap[ord(character)] for character in text], script)
+    run = Shaping().shape(kerned, text, script, characters_of(kerned))
     if advances is None:
         assert run.entries is None
         return
@@ -464,11 +511,72 @@ def test_hebrew_hides_what_is_missing():
         assert spans(plain) and playing(fonts, "A*\n", rect, flags=0, **options)[1]
 
 
+# Marks. The font has a from 0.04 to 0.48 in 0.54, A from 0.02 to 0.56 in 0.62, and an acute of 0.12 that is 0.06
+# left of its anchor and 0.06 right of it. Both letters have theirs above, at 0.26 and at 0.3.
+
+
+def marked(text, *, font="marks.ttf", **options):
+    face = FontFace.from_path(FONTS / font)
+    fonts, options = FontCollection([face]), {**PLAIN, "flags": Flag.NO_CLIP, **options}
+    return drawn(fonts, text, (10, 10, 0, 0), 50.0, family=face.family, **options)
+
+
+def test_marks_by_anchors():
+    image = marked("A\u0301a")
+    assert spans(image.crop((0, 50 - 28, 128, 60))) == [(11, 38), (43, 65)]
+    # The top of the A is at 0.6, where the mark begins at 0.64, and that of the one above at 0.92.
+    assert spans(image.crop((0, 0, 128, 21))) == [(22, 28)]
+    higher = marked("A\u0301\u0300a")
+    assert ink(higher)[1] < ink(image)[1]
+    # One character of the font has another width, and the mark is not drawn.
+    assert spans(marked("a\u0301a")) == spans(marked("\u00e1a")) != spans(marked("aa"))
+
+
+def test_marks_without_layout():
+    """The acute has 0.24 of the line and its ink from 0.1 to 0.22, but belongs to the letter for line ends."""
+    assert spans(marked("A\u0301A\n", font="plain-marks.ttf")) == [(11, 38), (46, 52), (54, 81)]
+    face = FontFace.from_path(FONTS / "plain-marks.ttf")
+    fonts = FontCollection([face])
+    image = drawn(fonts, "AA\u0301", (10, 10, 70, 110), 50.0, family=face.family, **PLAIN)
+    assert spans(image.crop((0, 0, 128, 60))) == [(11, 38)]
+
+
+def test_formatting_characters():
+    """They have boxes in the font, which show only if the format asks for them."""
+    plain = marked("AA a\n")
+    for character in "\u200b\u200c\u200d\u200e\ufeff":
+        assert ImageChops.difference(plain, marked(f"A{character}A a\n")).getbbox() is None
+    assert spans(marked("A\u200eA a\n", flags=Flag.DISPLAY_FORMAT_CONTROL)) != spans(plain)
+    # A non-joiner stands between the letters of a ligature, and a mark to the right makes the bracket Hebrew's.
+    assert spans(marked("fi\n")) != spans(marked("f\u200ci\n"))
+    assert spans(marked("\u05d0(\u200f")) != spans(marked("\u05d0("))
+
+
+def test_points_without_a_letter():
+    """A dotted circle is 0.6 em wide, with a box from 0.1 to 0.5."""
+    assert spans(marked("\u05b8")) == [(15, 35)]
+    # The point is 0.12 wide, around 0.12 in the circle.
+    assert spans(marked("\u05d0\u05c1")) == [(13, 35), (38, 66)]
+
+
+def test_arabic_from_left_to_right():
+    """GDI+ does not know the letters from U+0750 on as Arabic ones, and the shaping library turns their forms around."""
+    face = FontFace.from_path(FONTS / "arabic.ttf")
+    glyphs = lambda text: [face.cmap[0x628 if character == "\u0750" else ord(character)] for character in text]  # noqa: E731
+    with TTFont(FONTS / "arabic.ttf") as font:
+        names = font.getGlyphOrder()
+    run = Shaping().shape(face, "\u0750\u0750\u0750", ARABIC, glyphs)
+    assert [names[index] for index in run.glyphs] == ["beh.fina", "beh.medi", "beh.init"]
+    assert run.clusters == [0, 1, 2]
+    run = Shaping().shape(face, "\u0750\u0627\u0644", ARABIC, glyphs)
+    assert [names[index] for index in run.glyphs] == ["beh", "lamalef"] and run.clusters == [0, 1, 1]
+
+
 def test_arabic_forms():
     """The letters join as in GDI's text."""
     face = FontFace.from_path(FONTS / "arabic.ttf")
     text = "\u0628\u0628\u0644\u0627\u0661"
-    shaped = Shaping().shape(face, [face.cmap[ord(character)] for character in text], ARABIC, text)
+    shaped = Shaping().shape(face, text, ARABIC, characters_of(face), backward=True)
     with TTFont(FONTS / "arabic.ttf") as font:
         names = font.getGlyphOrder()
     assert [names[index] for index in shaped.glyphs] == ["beh.init", "beh.medi", "lamalef.fina", "one"]
@@ -482,7 +590,7 @@ def test_reading_direction_turns_alignment(hebrew):
 
 
 def test_combining_marks_by_class(kerned):
-    """A character that the font has as a mark needs the rules for marks."""
+    """A character that the font has as a mark has no width, whatever it is."""
     data = BytesIO()
     with TTFont(FONTS / "kerning.ttf") as font:
         table = font["GDEF"] = newTable("GDEF")
@@ -493,8 +601,9 @@ def test_combining_marks_by_class(kerned):
         definitions.GlyphClassDef.classDefs = {"o": 3}
         font.save(data)
     fonts = FontCollection([FontFace(data.getvalue())])
-    reasons = playing(fonts, "Ao\nB", (2, 2, 0, 0), family="Pillow WMF Kerning")[1]
-    assert reasons == ["combining marks are not yet supported"]
+    # The line is 1.16 em long: o begins at 0.62 as i does, and has ink from 0.05 to 0.45, and i from 0.06 to 0.18.
+    shown = lambda text: spans(drawn(fonts, text + "\n", (2, 2, 0, 0), 50.0, family=kerned.family, **PLAIN))  # noqa: E731
+    assert shown("Aoi") == [(3, 30), (35, 56)] and shown("Ai") == [(3, 30), (36, 42)]
 
 
 # Extreme values

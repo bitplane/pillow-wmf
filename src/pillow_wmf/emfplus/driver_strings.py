@@ -8,9 +8,11 @@ only look like Windows'.
 """
 
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from functools import cached_property
+from functools import cached_property, lru_cache
+from itertools import chain, islice, pairwise
 from math import cos, floor, isfinite, nan, pi, sin, sqrt
 
 from PIL import Image, ImageChops
@@ -28,14 +30,19 @@ from .areas import Area, Box
 from .blending import SAMPLES, divide_255
 from .constants import DriverStringOption, FontStyle, TextRenderingHint, UnitType
 from .drawing import DrawDriverString
+from .east_asia import UPRIGHT
 from .glyphs import (
+    CompatibleMeasures,
     GlyphSource,
+    Linear,
     Realization,
     Smoothing,
     compatible_advances,
     design_advance,
     design_outline,
     realize,
+    sideways,
+    upright_cell,
 )
 from .inks import Ink
 from .objects import Font
@@ -48,13 +55,6 @@ NO_GLYPH = 0xFFFF
 # What GDI+ takes for a family that is not installed, in this order.
 GENERIC_FAMILIES = ("Microsoft Sans Serif", "Arial", "Tahoma")
 PER_INCH = {UnitType.POINT: 72.0, UnitType.INCH: 1.0, UnitType.DOCUMENT: 300.0, UnitType.MILLIMETER: float32(25.4)}
-# UTF-16 code units that stay upright in vertical text: those of East Asian scripts.
-UPRIGHT = (
-    *(range(0x1100, 0x1200), range(0x2460, 0x2500), range(0x25A0, 0x2800), range(0x2E80, 0x2FE0)),
-    *(range(0x3000, 0x31C0), range(0x3200, 0xA4D0), range(0xAC00, 0xD7B0), range(0xD840, 0xD8C0)),
-    *(range(0xDB80, 0xDC00), range(0xE000, 0xFB00), range(0xFE30, 0xFE50), range(0xFF00, 0xFF60)),
-    range(0xFFE0, 0xFFF0),
-)
 REACH = 2**30  # Pixels from the origin within which anything is drawn.
 SOURCES = 16  # Realized sizes that stay in memory.
 GLYPH_WORK, SCAN_WORK = 1000, 10  # Of a glyph in its place, and of a byte of the mask of a text.
@@ -159,6 +159,8 @@ class Text:
 
     # Whether the glyphs are turned by a quarter, as in vertical text.
     vertical = False
+    # Whether the glyphs of vertical text are not turned, as those of East Asia.
+    upright = False
     # A transform of the glyphs themselves, without a translation.
     shape: Matrix | None = None
 
@@ -188,7 +190,40 @@ class Text:
     @cached_property
     def turned(self) -> Matrix:
         """The same for the glyphs, which vertical text turns clockwise."""
-        return _quarter_turn(self.baseline) if self.vertical else self.baseline
+        return _quarter_turn(self.baseline) if self.vertical and not self.upright else self.baseline
+
+    def em_linear(self, matrix: Matrix) -> Linear:
+        """A matrix for font units as one for the em, in DirectWrite's order."""
+        per_unit = divide(float(self.face.units_per_em), self.size)
+        return tuple(f32(per_unit * value) for value in (matrix.m11, matrix.m12, matrix.m21, matrix.m22))
+
+    def cells(self, *, compatible: bool, natural: bool = False) -> Callable[[int], tuple[int, int, int]]:
+        """The function from an upright glyph to its width, and the height and top of its cell, in font units."""
+        if self.italic:
+            raise UnsupportedOperation("slanted upright characters are not yet supported")
+        face, bold, found = self.face, self.bold, None
+        if compatible:
+            linear = sideways(self.em_linear(self.baseline))
+            found = CompatibleMeasures.create(face, self.size, linear, embolden=bold, natural=natural)
+        if found is None:
+            measure = lambda index: (  # noqa: E731
+                design_advance(face, index, embolden=bold),
+                *upright_cell(face, index, embolden=bold),
+            )
+        else:
+            measure = lambda index: tuple(  # noqa: E731
+                face.units_per_em * value + 0x8000 >> 16 for value in (found.advance(index), *found.cell(index))
+            )
+        return lru_cache(None)(measure)
+
+    def hung(self, cell: tuple[int, int, int], matrix: Matrix | None = None) -> PointF:
+        """How far the origin of an upright glyph is from its place on the baseline, through a matrix for font units.
+
+        Without a matrix it is that of the realized font.
+        """
+        (width, _, top), metrics = cell, self.face.design_metrics
+        x = sub(f32((metrics.ascent - width + metrics.descent) * 0.5), float(metrics.descent))
+        return _vector(self.baseline if matrix is None else matrix, x, float(top))
 
     def drawn(self) -> bool:
         """Whether GDI+ draws text of this size through these transforms at all."""
@@ -217,7 +252,7 @@ class Text:
 
 
 class _DriverText(Text):
-    """One record being drawn."""
+    """The glyphs of one record, or some of them with one orientation."""
 
     def __init__(self, record: DrawDriverString, font: Font, face: FontFace, glyphs, stage: aliased.Stage, scale):
         super().__init__(font, face, glyphs, stage, scale)
@@ -236,48 +271,90 @@ class _DriverText(Text):
         x = f32(f32((metrics.descent - metrics.ascent) * self.unit) * 0.5)
         return _vector(self.shape, x, 0.0) if self.shape is not None else (x, 0.0)
 
-    def origins(self, realization: Realization) -> list[PointF]:
-        """Where each glyph begins, in pixels."""
+    def places(self, realization: Realization) -> list[PointF]:
+        """Where each glyph begins on the baseline, in pixels."""
         (dx, dy), mapped = self.offset, self.stage.matrix.mapper()
         if self.vertical:
             mapped = lambda x, y, whole=mapped: whole(add(dx, x), add(dy, y))  # noqa: E731
         if not self.options & DriverStringOption.REALIZED_ADVANCE:
             return [mapped(x, y) for x, y in self.positions]
-        matrix = self.baseline
-        along, down = (matrix.m21, matrix.m22) if self.vertical else (matrix.m11, matrix.m12)
-        length = sqrt(along * along + down * down)
-        along, down = (along / length, down / length) if length else (nan, nan)
+        along, down = self.direction
         x, y = mapped(*self.positions[0])
         result = [(x, y)]
-        for advance in self.advances(realization):
+        for advance in islice(self.advances(realization), len(self.glyphs) - 1):
             x, y = add(f32(advance * along), x), add(f32(advance * down), y)
             result.append((x, y))
         return result
 
+    def origins(self, realization: Realization) -> list[PointF]:
+        """Where each glyph begins, in pixels."""
+        places = self.places(realization)
+        if not self.upright:
+            return places
+        cells = self.cells(compatible=realization.compatible)
+        hung = {index: self.hung(cells(index)) for index in set(self.glyphs) - {NO_GLYPH}}
+        return [
+            (add(x, across), add(y, down))
+            for (x, y), (across, down) in zip(
+                places, (hung.get(index, (0.0, 0.0)) for index in self.glyphs), strict=True
+            )
+        ]
+
+    def following(self, realization: Realization) -> PointF:
+        """The position of a glyph after these, with the font's advances."""
+        (dx, dy), (along, down) = self.offset, self.direction
+        (x, y), advance = self.places(realization)[-1], deque(self.advances(realization), maxlen=1)[0]
+        x, y = self.stage.matrix.inverse().mapper()(add(f32(advance * along), x), add(f32(advance * down), y))
+        return sub(x, dx), sub(y, dy)
+
+    @cached_property
+    def direction(self) -> tuple[float, float]:
+        """The direction of the text in pixels, with a length of one."""
+        matrix = self.baseline
+        along, down = (matrix.m21, matrix.m22) if self.vertical else (matrix.m11, matrix.m12)
+        length = sqrt(along * along + down * down)
+        return (along / length, down / length) if length else (nan, nan)
+
     def advances(self, realization: Realization) -> Iterator[float]:
-        """The advances in pixels of all glyphs but the last."""
+        """The advances in pixels of all glyphs."""
         turned = self.turned
         linear = turned.m11, turned.m12, turned.m21, turned.m22
         length = root(add(f32(turned.m12 * turned.m12), f32(turned.m11 * turned.m11)))
-        if realization.compatible:
+        if self.upright:
+            cells = self.cells(compatible=realization.compatible)
+            width = lambda index: cells(index)[1]  # noqa: E731
+        elif realization.compatible:
             per_unit = divide(float(self.face.units_per_em), self.size)
             scaled = tuple(f32(per_unit * value) for value in linear)
             width = compatible_advances(self.face, self.size, scaled, embolden=self.bold)
         else:
             width = lambda index: design_advance(self.face, index, embolden=self.bold)  # noqa: E731
         widths: dict[int, float] = {NO_GLYPH: 0.0}
-        for index in self.glyphs[:-1]:
+        for index in self.glyphs:
             if index not in widths:
                 widths[index] = f32(width(index) * length)
             yield widths[index]
 
     def world_origins(self, realization: Realization) -> list[PointF]:
+        places = self._world_places(realization)
+        if not self.upright:
+            return places
+        cells, matrix = self.cells(compatible=False), Matrix(self.unit, 0.0, 0.0, self.unit)
+        if self.shape is not None:
+            matrix = (matrix @ self.shape).linear()
+        result = []
+        for index, (x, y) in zip(self.glyphs, places, strict=True):
+            across, down = self.hung(cells(index), matrix) if index != NO_GLYPH else (0.0, 0.0)
+            result.append((add(x, across), add(y, down)))
+        return result
+
+    def _world_places(self, realization: Realization) -> list[PointF]:
         dx, dy = self.offset
         if not self.options & DriverStringOption.REALIZED_ADVANCE:
             return [(add(dx, x), add(dy, y)) for x, y in self.positions]
         # Back from the pixels, by the offset there and forth again.
         back = self.stage.matrix.inverse().mapper()
-        points = (back(*point) for point in self.origins(realization))
+        points = (back(*point) for point in self.places(realization))
         return [(add(dx, sub(x, dx)), add(dy, sub(y, dy))) for x, y in points]
 
 
@@ -337,13 +414,33 @@ class TextEngine:
             return []
         request, face = resolve(self.fonts, font)
         glyphs = self._glyphs(record, request, face)
-        text = _DriverText(record, font, face, glyphs, stage, font_scale(font.unit, stage.dpi, page))
-        if not text.drawn():
+        make = lambda glyphs: _DriverText(  # noqa: E731
+            record, font, face, glyphs, stage, font_scale(font.unit, stage.dpi, page)
+        )
+        if not (text := make(glyphs)).drawn():
             return []
-        realization = self.realize(text, mode)
-        if realization is None:
-            return []
-        return self.draw(text, realization, color, mode.contrast, copy=copy, ink=ink)
+        spans, layers, begin = self._upright_spans(record, face), [], None
+        for start, end in pairwise(sorted({0, len(glyphs), *chain(*spans)})) if spans else ((0, len(glyphs)),):
+            if spans:
+                text = make(glyphs[start:end])
+                text.positions = text.positions[start:end] if begin is None else (begin,)
+                if (start, end) in spans:
+                    text.upright, variants = True, face.upright_metrics.variants
+                    text.glyphs = tuple(variants.get(index, index) for index in text.glyphs)
+            realization = self.realize(text, mode)
+            if realization is None:
+                return layers
+            layers += self.draw(text, realization, color, mode.contrast, copy=copy, ink=ink)
+            if spans and record.options & DriverStringOption.REALIZED_ADVANCE:
+                begin = text.following(realization)
+        return layers
+
+    def _upright_spans(self, record: DrawDriverString, face: FontFace) -> set[tuple[int, int]]:
+        """Where characters stay upright in vertical text. Glyphs never do."""
+        wanted = DriverStringOption.CMAP_LOOKUP | DriverStringOption.VERTICAL
+        if record.options & wanted != wanted or self.fonts.symbolic(face):
+            return set()
+        return {found.span() for found in UPRIGHT.finditer("".join(map(chr, record.glyphs)))}
 
     def realize(self, text: Text, mode: TextMode) -> Realization | None:
         """How the glyphs of a text are drawn, or None if not at all."""
@@ -362,11 +459,6 @@ class TextEngine:
     def _glyphs(self, record: DrawDriverString, request: FontRequest, face: FontFace) -> tuple[int, ...]:
         if not record.options & DriverStringOption.CMAP_LOOKUP:
             return record.glyphs
-        symbolic = self.fonts.symbolic(face)
-        if record.options & DriverStringOption.VERTICAL and not symbolic:
-            for unit in set(record.glyphs):
-                if any(unit in upright for upright in UPRIGHT):
-                    raise UnsupportedOperation("upright characters in vertical text are not yet supported")
         # GDI+ looks up each UTF-16 code unit by itself, and links no other font.
         glyphs = self.character_glyphs(face, "".join(map(chr, record.glyphs)))
         if 0 in glyphs:
@@ -442,7 +534,7 @@ class TextEngine:
         design = self._design(text)
         origins = text.world_origins(realization)
         matrix = Matrix()
-        if text.vertical:
+        if text.vertical and not text.upright:
             matrix = _quarter_turn(matrix)
         unit = text.unit
         values = matrix.m11, matrix.m12, matrix.m21, matrix.m22

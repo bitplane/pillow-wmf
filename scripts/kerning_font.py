@@ -9,7 +9,13 @@ outside GPOS would all be plain to see if Windows applied them. DirectWrite
 applies none of the three by default.
 
 A second font has Hebrew letters with ink outside their advances, brackets that
-differ, and kerning that moves glyphs to either side.
+differ, and kerning that moves glyphs to either side. Two more have Latin and
+Hebrew letters with combining marks, the second one without any OpenType layout.
+Their formatting characters have boxes that nothing should show, except for U+202A.
+
+The last font has characters of East Asia for vertical text. Some have another
+form there, and all have heights of their own. Its typographic metrics differ
+from those for Windows.
 
 FontTools is a development dependency; native probes use the committed TTFs.
 """
@@ -18,6 +24,8 @@ from io import BytesIO
 from pathlib import Path
 
 FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
+MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
+UPRIGHT = "Pillow WMF Upright"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box if it has any.
@@ -113,9 +121,124 @@ feature kern {
 } kern;
 """
 
+MARKS_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "period": (0x2E, 250, (60, 0, 180, 120)),
+    "parenleft": (0x28, 360, (120, -100, 300, 650)),
+    "parenright": (0x29, 320, (20, 150, 200, 500)),
+    "one": (0x31, 520, (160, 0, 360, 600)),
+    "A": (0x41, 620, (20, 0, 560, 600)),
+    "a": (0x61, 540, (40, 0, 480, 400)),
+    "f": (0x66, 320, (40, 0, 200, 620)),
+    "i": (0x69, 260, (60, 0, 180, 400)),
+    "fi": (None, 540, (40, 200, 480, 620)),
+    "aacute": (0xE1, 560, (40, 0, 500, 300)),
+    "grave": (0x300, 200, (40, 480, 160, 640)),
+    "acute": (0x301, 240, (100, 500, 220, 780)),
+    "dotbelow": (0x323, 180, (40, -180, 140, -80)),
+    "ring": (0x20DD, 700, (0, -60, 60, 700)),
+    "nonbreakingspace": (0xA0, 300, None),
+    "zwsp": (0x200B, 300, (0, 700, 300, 800)),
+    "zwnj": (0x200C, 310, (0, 700, 310, 800)),
+    "zwj": (0x200D, 320, (0, 700, 320, 800)),
+    "lrm": (0x200E, 330, (0, 700, 330, 800)),
+    "rlm": (0x200F, 340, (0, 700, 340, 800)),
+    "lre": (0x202A, 200, (40, -100, 160, 800)),
+    "dottedcircle": (0x25CC, 600, (100, 250, 500, 350)),
+    "alef": (0x5D0, 600, (-40, 0, 520, 420)),
+    "bet": (0x5D1, 560, (40, 0, 600, 140)),
+    "shin": (0x5E9, 700, (40, 0, 660, 300)),
+    "shindot": (0x5C1, 0, (-60, 480, 60, 600)),
+    "dagesh": (0x5BC, 0, (-50, 200, 50, 300)),
+    "holam": (0x5B9, 140, (20, 520, 120, 700)),
+    "qamats": (0x5B8, 160, (20, -180, 140, -60)),
+    "patah": (0x5B7, 260, (20, -140, 240, -80)),
+}
+MARKS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem hebr dflt;
+markClass [grave] <anchor 100 460> @ABOVE;
+markClass [acute] <anchor 160 480> @ABOVE;
+markClass [dotbelow] <anchor 90 -60> @BELOW;
+markClass [shindot] <anchor 0 460> @HEBREW_ABOVE;
+markClass [holam] <anchor 70 500> @HEBREW_ABOVE;
+markClass [dagesh] <anchor 0 250> @INSIDE;
+markClass [qamats] <anchor 80 -40> @HEBREW_BELOW;
+markClass [patah] <anchor 130 -40> @HEBREW_BELOW;
+feature liga { script latn; sub f i by fi; } liga;
+feature kern { script latn; pos A a -90; pos a <-40 0 -60 0> f; } kern;
+feature mark {
+    script latn;
+    lookup latin {
+        pos base [a aacute] <anchor 260 430> mark @ABOVE <anchor 240 -20> mark @BELOW;
+        pos base [A dottedcircle] <anchor 300 620> mark @ABOVE <anchor 300 -20> mark @BELOW;
+    } latin;
+    script hebr;
+    lookup hebrew {
+        pos base [alef bet dottedcircle]
+            <anchor 120 440> mark @HEBREW_ABOVE <anchor 260 230> mark @INSIDE <anchor 250 -20> mark @HEBREW_BELOW;
+        pos base shin
+            <anchor 620 320> mark @HEBREW_ABOVE <anchor 340 160> mark @INSIDE <anchor 350 -20> mark @HEBREW_BELOW;
+    } hebrew;
+} mark;
+feature mkmk { script latn; pos mark [grave acute] <anchor 130 760> mark @ABOVE; } mkmk;
+"""
 
-def font_bytes(family=FAMILY, glyphs=GLYPHS, features=FEATURES, *, unicode=0b11 | 1 << 9 | 1 << 31, pages=0b101):
-    """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages."""
+UPRIGHT_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "B": (0x42, 540, (60, 0, 460, 700)),
+    "one": (0x31, 520, (160, 0, 360, 650)),
+    "ideographicspace": (0x3000, 1000, None),
+    "comma": (0x3001, 1000, (60, -60, 260, 160)),
+    "comma.vert": (None, 960, (660, 560, 860, 780)),
+    "bracket": (0x300C, 1000, (600, 180, 940, 780)),
+    "bracket.vert": (None, 1000, (220, -80, 820, 260)),
+    "kana": (0x3042, 1000, (100, -50, 520, 700)),
+    "long": (0x30FC, 1000, (100, 320, 900, 440)),
+    "long.vert": (None, 1000, (440, -40, 560, 780)),
+    "ideograph": (0x4E00, 1100, (80, 280, 1020, 420)),
+    "syllable": (0xAC00, 920, (120, 40, 800, 640)),
+    "wideletter": (0xFF21, 1000, (200, 0, 800, 300)),
+}
+# The height of each cell in vertical text, and what is free above the ink.
+UPRIGHT_CELLS = {
+    "comma": (1000, 700),
+    "comma.vert": (640, 80),
+    "bracket.vert": (560, 180),
+    "kana": (940, 130),
+    "long": (1000, 400),
+    "long.vert": (1040, 60),
+    "ideograph": (1000, 450),
+    "syllable": (1120, 260),
+}
+UPRIGHT_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem hani dflt;
+languagesystem kana dflt;
+feature vert { sub comma by comma.vert; sub bracket by bracket.vert; sub long by long.vert; } vert;
+"""
+
+
+def font_bytes(
+    family=FAMILY,
+    glyphs=GLYPHS,
+    features=FEATURES,
+    *,
+    unicode=0b11 | 1 << 9 | 1 << 31,
+    pages=0b101,
+    typographic=(850, -150),
+    cells=None,
+):
+    """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages.
+
+    ``typographic`` has the ascender and descender that Windows does not take for horizontal text, and ``cells`` the
+    heights and free tops of some glyphs in vertical text.
+    """
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
@@ -152,8 +275,8 @@ def font_bytes(family=FAMILY, glyphs=GLYPHS, features=FEATURES, *, unicode=0b11 
         }
     )
     builder.setupOS2(
-        sTypoAscender=850,
-        sTypoDescender=-150,
+        sTypoAscender=typographic[0],
+        sTypoDescender=typographic[1],
         sTypoLineGap=0,
         usWinAscent=850,
         usWinDescent=150,
@@ -164,22 +287,55 @@ def font_bytes(family=FAMILY, glyphs=GLYPHS, features=FEATURES, *, unicode=0b11 
         ulCodePageRange2=0,
     )
     builder.setupPost(underlinePosition=-80, underlineThickness=50)
+    if cells is not None:
+        tops = {name: typographic[0] - (box[3] if box else 0) for name, (_, _, box) in shapes.items()}
+        height = typographic[0] - typographic[1]
+        builder.setupVerticalMetrics({name: cells.get(name, (height, tops[name])) for name in shapes})
+        builder.setupVerticalHeader(ascent=500, descent=-500, lineGap=0)
     addOpenTypeFeaturesFromString(builder.font, features)
     legacy = KernTable_format_0()
     legacy.version, legacy.coverage, legacy.tupleIndex, legacy.kernTable = 0, 1, None, {("A", "B"): -300}
-    builder.font["kern"] = kern = newTable("kern")
-    kern.version, kern.kernTables = 0, [legacy]
+    if "B" in shapes:
+        builder.font["kern"] = kern = newTable("kern")
+        kern.version, kern.kernTables = 0, [legacy]
     builder.font["head"].created = builder.font["head"].modified = 3786912000
     stream = BytesIO()
     builder.save(stream)
     return stream.getvalue()
 
 
+HEBREW_BITS = {"unicode": 0b1 | 1 << 11 | 1 << 31, "pages": 0b100001}
+
+
 def hebrew_font_bytes():
-    return font_bytes(HEBREW, HEBREW_GLYPHS, HEBREW_FEATURES, unicode=0b1 | 1 << 11 | 1 << 31, pages=0b100001)
+    return font_bytes(HEBREW, HEBREW_GLYPHS, HEBREW_FEATURES, **HEBREW_BITS)
+
+
+def marks_font_bytes():
+    return font_bytes(MARKS, MARKS_GLYPHS, MARKS_FEATURES, **HEBREW_BITS)
+
+
+def plain_marks_font_bytes():
+    """Without the points, which the shaping library composes by itself in such a font."""
+    glyphs = {name: shape for name, shape in MARKS_GLYPHS.items() if not 0x591 <= (shape[0] or 0) <= 0x5C7}
+    return font_bytes(PLAIN_MARKS, glyphs, "", **HEBREW_BITS)
+
+
+def upright_font_bytes():
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": UPRIGHT_CELLS}
+    return font_bytes(UPRIGHT, UPRIGHT_GLYPHS, UPRIGHT_FEATURES, **options)
+
+
+FILES = {
+    "kerning.ttf": font_bytes,
+    "hebrew.ttf": hebrew_font_bytes,
+    "marks.ttf": marks_font_bytes,
+    "plain-marks.ttf": plain_marks_font_bytes,
+    "upright.ttf": upright_font_bytes,
+}
 
 
 if __name__ == "__main__":
-    for name, data in (("kerning.ttf", font_bytes()), ("hebrew.ttf", hebrew_font_bytes())):
-        (FONTS / name).write_bytes(data)
+    for name, data in FILES.items():
+        (FONTS / name).write_bytes(data())
         print(FONTS / name)

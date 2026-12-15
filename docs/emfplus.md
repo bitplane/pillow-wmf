@@ -89,25 +89,29 @@ These are omissions, each with its reason:
 | [Image files](#formats), also in a texture | Kinds whose pixels are not known to be those of Windows |
 | [Effects](#effects) | Two rare cases |
 | [Custom line caps](#line-caps) | A stroked path on a pen without a width |
-| [Text](#text) | With a font that the collection cannot supply or replace, and with upright characters in vertical text |
+| [Text](#text) | With a font that the collection cannot supply or replace, and with upright characters in vertical text that are slanted or in a font with PostScript outlines |
 | [`DrawString`](#strings) | The strings listed below |
 | [Metafiles](#metafiles) in an image record | Those in which something else is missing |
 | GDI records | What [GDI's own playback](emf.md) omits, and a scaled bitmap of which one row or column is left |
 
 A string is left out as a whole if it has any of these:
 
-- characters that need an engine for their script other than that of Arabic, among
-  them all of East Asia, combining marks, and control and formatting characters;
-- Arabic in fonts without OpenType features for its forms;
+- characters that need an engine of their own for their script: those of India and
+  South-East Asia, Hangul jamo and the marks of Hangul, Syriac, Thaana, Tibetan,
+  Mongolian and others, and characters beyond U+FFFF;
+- Arabic letters and Hebrew points in fonts without OpenType features for them, as
+  the shaping library has state machines of its own for them there;
+- marks and positions of Arabic letters that go from left to right (U+0750 to
+  U+077F);
+- a mark on a dash, a joiner or a no-break space;
 - font fallback: characters that the face lacks, unless it is a symbol font or the
   format has `NO_FONT_FALLBACK`, which draws glyph 0;
-- in a block, form feeds and U+2028, characters that the font has as combining marks,
-  and text beyond ASCII in fonts with a code page of East Asia;
-- the ellipsis within a path, where the text does not fit;
-- digits of other scripts: `digit_substitution` by `NATIONAL` or `TRADITIONAL` for a
-  `digit_language` that has some, if the text of a block has digits. `NONE`, other
-  languages and `USER`, which is taken for that of an English Windows, leave digits
-  as they are.
+- in a block, form feeds, U+2028 and U+2029, soft hyphens and other control
+  characters;
+- the ellipsis for paths in text with a bidirectional analysis;
+- upright characters that are read from right to left, in a simulated italic, in
+  fonts with PostScript outlines, or with positions from GPOS (`vkrn`, `vpal`, marks);
+- fonts with a Korean language system for Hangul.
 
 A record that fills and strokes, such as `StrokeFillPath`, is drawn whole or not
 at all. So is a metafile that an image record plays.
@@ -1301,9 +1305,9 @@ text:
   instructions change advances is the glyph itself measured, below the size in
   its `LTSH` table.
 - `VERTICAL` turns the glyphs clockwise, and moves them by half the difference of
-  the font's ascent and descent, so that they are centred. Characters of East
-  Asian scripts stay upright in such text; they are an omission. With glyph
-  indices everything is turned.
+  the font's ascent and descent, so that they are centred. With glyph indices
+  everything is turned. Characters of East Asia stay upright, as described under
+  [upright text](#upright-text).
 - A glyph begins at the pixel nearest to its position, a half one to the right
   and down. Smoothed text has four positions in a pixel on both axes, and
   ClearType six across.
@@ -1430,7 +1434,8 @@ does by default:
 | GPOS, for each part that is placed by itself | `kern`, `mark`, `mkmk` and `dist` |
 
 They come from the default language of the run's script, or of `latn` or `DFLT` where
-the font does not have it. A `kern` table outside GPOS has no effect. The tables
+the font does not have it. Hangul has an engine with `locl`, `rclt` and `ccmp` only, and no
+positions; it leaves syllables as they are. A `kern` table outside GPOS has no effect. The tables
 themselves are read and applied by the code that also serves GDI's Arabic text,
 `substitution` and `positioning`. Kerning is in units of the font for
 the length of a line, and in whole pixels with grid fitting. It does not reach
@@ -1454,6 +1459,21 @@ blanks like U+0020. All of these are placed as runs of their own. The text's las
 distance repeats after the last stop; without stops it is the first offset, and
 without a format four ems. A line feed ends a line, and a carriage return before it
 has no effect.
+
+A combining mark belongs to the character before it, whatever the font says, and
+lines never end before it. The generic engine first composes a letter with up to
+three marks where Unicode has a character for both and the font has its glyph
+(`marks`). A mark has no width where the font's GDEF table calls its glyph a mark,
+and does not count as a letter when a line is filled. One that begins a run of
+Arabic or Hebrew stands on a dotted circle, U+25CC. Hebrew's engine puts points in
+their canonical order first.
+
+Zero-width spaces and joiners, direction marks and the other formatting characters
+belong to the runs around them and are shaped with them: the font's features see
+their glyphs, which then become blanks without a width. A joiner (U+200C, U+200D)
+that does not belong to the character before is a piece of its own. With
+`DISPLAY_FORMAT_CONTROL`, or for the embeddings and overrides (U+202A to U+202E),
+the font's own glyphs for them are drawn.
 
 Text with Hebrew or Arabic letters, or with `DIRECTION_RIGHT_TO_LEFT`, is always a
 block. GDI+ has a bidirectional analysis of its own, that of Unicode before version
@@ -1484,11 +1504,50 @@ a run without blanks is too short, the rest goes to its two ends and not between
 the letters, and GDI+ never stretches them with a kashida. Presentation forms are
 drawn as they are.
 
+A format that asks for the digits of another script, by `NATIONAL` or `TRADITIONAL`
+`digit_substitution` and a `digit_language` that has some, makes runs of the numbers
+in the text: digits with the signs beside them and the separators between them.
+DirectWrite is told of no substitution, and draws the digits as they are. Numbers
+for Arabic are shaped as Arabic. `USER` is taken for that of an English Windows.
+
+The characters of East Asia (`east_asia`) have scripts and classes of their own
+that GDI+ knows. A line can end at either side of ideographs, kana and syllables of
+Hangul, but not before a closing bracket, a full stop or a small kana, nor after an
+opening bracket. U+3000 is a blank. In a font with a code page of East Asia some
+signs and symbols of other scripts have the rules of ideographs, and quotation marks
+those of brackets.
+
 Lines are left out when less than a quarter of their height is free, or with
 `LINE_LIMIT` any of it. The last line before that is filled up by `trimming`: with
 characters, or with an ellipsis. With `NO_WRAP` every line is trimmed instead. An
 ellipsis is the font's own or three dots, and is left out if it needs more than
 half of the line.
+
+The ellipsis for paths, `ELLIPSIS_PATH`, lays out lines without a limit of length.
+Where one is longer than the room between the margins and the ellipsis fits, the
+text itself changes: the ellipsis takes the place of characters before the last
+backslash, as many as the begin of the line needs to fit, or else of characters in
+the middle, with as much room on either side. The characters that it replaces are
+kept as hidden dots, and the lines are laid out again.
+
+#### Upright text
+
+In vertical text the characters of East Asia stay upright: the runs of UTF-16 code
+units in `east_asia.UPRIGHT`, in `DrawString` and in a `DrawDriverString` of
+characters. GDI+ realizes the font a second time without the turn, and draws these
+runs with it. DirectWrite measures upright glyphs as if they were turned the other
+way:
+
+| Property | Rule |
+| --- | --- |
+| Advance | The height of the glyph's cell: from the font's `vmtx` table, or else its typographic ascender and descender |
+| Place | The top of the cell is on the line, as far up as the font's top bearing and the glyph's top say, or the ascender. The cell is centred across, by the glyph's advance width and GDI's ascent and descent |
+| Forms | `DrawDriverString` takes the single substitutions of `vert`, in the default language of `DFLT` if the font has one. A block applies `vert`, `locl`, `ccmp`, `rlig` and `rvrn` |
+| Whole pixels | The top and the bottom of the cell are rounded to pixels, with halves up for the top and down for the bottom. Simulated bold makes the cell a pixel higher |
+| Simulated bold without whole pixels | Makes the cell and its top a fiftieth of the em higher |
+| Rounding and bearings in a block | Are measured across the device, whatever the direction of the text |
+
+Their measures are in `glyphs.upright_cell` and `CompatibleMeasures.cell`.
 
 Underlines and strikeouts have whole pixels in thickness, and at least one. They
 follow the [compositing](#compositing) mode and are anti-aliased if gray text
@@ -1554,7 +1613,7 @@ The pixels, which depend on no file:
 | `image_effects`, `effect_tables`, `effect_filters`, `red_eye` | [Effects](#effects), and the one that waits for its record |
 | `bitmap_target` | A 32-bit bitmap with the default blending, for use without `Graphics` |
 | `driver_strings`, `glyphs` | [Text](#text) at given positions, and the glyphs of a font |
-| `strings`, `line_breaking`, `directions`, `shaped_glyphs` | The layout of [strings](#strings): in lines and blocks, where lines end, text from right to left, and the features of fonts |
+| `strings`, `line_breaking`, `directions`, `shaped_glyphs`, `marks`, `east_asia` | The layout of [strings](#strings): in lines and blocks, where lines end, text from right to left, marks, East Asia, and the features of fonts |
 
 Geometry does not depend on how an outline is filled: `scan.polygons` gives the
 fixed-point figures to both rasterisers. Coverage does not depend on the colour,
@@ -1736,7 +1795,7 @@ compare them together with Windows:
 | `images`, `image_records`, `metafile_images` | `images-`, `turned-` | Images alone and in playback, and metafiles in image records |
 | `effects` | `effects-` | Image effects |
 | `text` | `text-` | Text at given positions |
-| `strings`, `line_breaking`, `directions` | `string-` | The layout of strings, and the bidirectional analysis |
+| `strings`, `line_breaking`, `directions`, `marks`, `east_asia` | `string-` | The layout of strings, and the bidirectional analysis |
 | `work` | | That every kind of work counts, and that what does not show is not done |
 
 The external corpus of [real files](emfplus-corpus.md) has a survey that checks
