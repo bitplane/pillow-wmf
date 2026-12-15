@@ -39,7 +39,7 @@ def _visible(control: list[Point], clip: Clip) -> bool:
 
 
 def polygons(outline: Outline, matrix: Matrix, clip: Clip | None = None) -> Iterator[tuple[Polygon, bool]]:
-    """Each figure's vertices, and whether the path closes it. A curve outside ``clip`` is one line."""
+    """Each figure's vertices, and whether the path closes it. A curve outside ``clip`` is one line, and a large one is walked only near it."""
     points = fixed_points(outline, matrix)
     for part in outline.figures():
         if part.first == part.last:
@@ -52,8 +52,11 @@ def polygons(outline: Outline, matrix: Matrix, clip: Clip | None = None) -> Iter
                 index += 1
                 continue
             control = points[index - 1 : index + 3]
-            if clip is None or _visible(control, clip):
+            if clip is None:
                 vertices += flatten_cubic(tuple(control), CURVES)
+            elif _visible(control, clip):
+                box = (16 * clip[0] - 32, 16 * clip[1] - 32, 16 * clip[2] + 32, 16 * clip[3] + 32)
+                vertices += flatten_cubic(tuple(control), CURVES, visible=box)
             else:
                 vertices.append(control[-1])
             index += 3
@@ -61,12 +64,15 @@ def polygons(outline: Outline, matrix: Matrix, clip: Clip | None = None) -> Iter
         yield vertices, part.closed
 
 
-def flattened(outline: Outline, matrix: Matrix) -> Outline:
-    """The transformed outline without curves. Flattening rounds every point to a sixteenth of a pixel."""
+def flattened(outline: Outline, matrix: Matrix, clip: Clip | None = None) -> Outline:
+    """The transformed outline without curves. Flattening rounds every point to a sixteenth of a pixel.
+
+    Curves are flattened only near ``clip``, as for ``polygons``.
+    """
     if not outline.curved:
         return outline.transformed(matrix)
     builder = Builder()
-    for vertices, closed in polygons(outline, matrix):
+    for vertices, closed in polygons(outline, matrix, clip):
         builder.lines((f32(x) / 16, f32(y) / 16) for x, y in vertices)
         if closed:
             builder.close()

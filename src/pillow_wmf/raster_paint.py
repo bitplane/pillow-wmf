@@ -26,7 +26,7 @@ from .constants import (
     WINDING,
 )
 from .flood import flood_spans
-from .geometry import DevicePath, Polygon, charge_painting, coverage_spans
+from .geometry import Box, DevicePath, Polygon, charge_painting, coverage_spans, sides
 from .gradient import triangle_spans
 from .limits import FILTERED_PAINT, MAX_GATHERED_SAMPLES, SOLID_RUN
 from .mapping import _int32
@@ -631,6 +631,7 @@ class RasterPainter:
             self._brush_row(y, left, right, lambda x, y: self.brush_color_at(x, y, brush), period)
 
     def stroke_path(self, path: DevicePath, *, miter=False) -> None:
+        path = self._near_surface(path, miter=miter)
         if self.realized_pen.cosmetic:
             # Opaque style gaps are painted beneath foreground marks, even
             # when the figure retraces itself. Keep multiplicity in each pass.
@@ -891,19 +892,49 @@ class RasterPainter:
         reach = max(abs(value) for vertex in self.realized_pen.vertices for value in vertex)
         return reach * max(2, self.state.miter_limit) + 64
 
+    def _surface_box(self, miter=False) -> Box:
+        """Beyond this box nothing that a stroke or fill of a figure marks reaches the surface.
+
+        Round joins and caps stay within the pen's own extent on each axis.
+        """
+        pen = self.state.pen
+        if pen.style == PS_NULL:
+            across = down = 16
+        elif self.realized_pen.cosmetic:
+            across = down = 32
+        elif miter or (self.widen_shape.join, self.widen_shape.cap) not in (
+            (JOIN_ROUND, CAP_ROUND),
+            (JOIN_ROUND, CAP_FLAT),
+        ):
+            across = down = self._dash_reach
+        else:
+            vertices = self.realized_pen.vertices
+            across, down = (max(abs(vertex[axis]) for vertex in vertices) + 64 for axis in (0, 1))
+        return -across, -down, 16 * self._width + across, 16 * self._height + down
+
+    def _near_surface(self, path: DevicePath, *, miter=False) -> DevicePath:
+        """The path, to be drawn on the surface: its curves flattened only near it.
+
+        Not where a style runs along them, since every piece moves the style on.
+        """
+        pen = self.state.pen
+        if pen.style != PS_NULL and (
+            pen.geometric and pen.pattern if not self.realized_pen.cosmetic else pen.pattern or pen.style not in (0, 6)
+        ):
+            return path
+        return replace(path, visible=self._surface_box(miter))
+
     def _reaches_surface(self, segments) -> bool:
         """Whether a dash could mark the surface."""
-        xs = [x for segment in segments for x in (segment.start[0], segment.end[0])]
-        ys = [y for segment in segments for y in (segment.start[1], segment.end[1])]
-        reach = self._dash_reach
-        return (
-            max(xs) + reach >= 0
-            and max(ys) + reach >= 0
-            and min(xs) - reach <= 16 * self._width
-            and min(ys) - reach <= 16 * self._height
-        )
+        points = [point for segment in segments for point in (segment.start, segment.end)]
+        return not sides(points, self._dash_box)
 
-    def _dashes(self, segments, closed):
+    @cached_property
+    def _dash_box(self) -> Box:
+        reach = self._dash_reach
+        return -reach, -reach, 16 * self._width + reach, 16 * self._height + reach
+
+    def _dashes(self, segments, closed, visible=None):
         """A patterned geometric pen's dashes of one figure; see ``widener.dashes``."""
         pen = self.state.pen
         pattern = list(pen.pattern)
@@ -912,7 +943,7 @@ class RasterPainter:
             for index in range(0, len(pattern) - 1, 2):
                 dash = max(0, pattern[index] - pen.width)
                 pattern[index], pattern[index + 1] = dash, pattern[index + 1] + pattern[index] - dash
-        return dashes(self.widen_shape, segments, pattern, closed=closed)
+        return dashes(self.widen_shape, segments, pattern, closed=closed, visible=visible)
 
     @cached_property
     def widen_shape(self) -> PenShape:
@@ -939,12 +970,13 @@ class RasterPainter:
         ``visible`` leaves out dashes that lie off the surface.
         """
         pen = self.state.pen
+        box = self._dash_box if visible else None
         if pen.geometric and pen.pattern:
-            dashes = [dash for path in paths for dash in self._dashes(widener_segments(path), path.closed)]
+            dashes = [dash for path in paths for dash in self._dashes(widener_segments(path), path.closed, box)]
             if visible:
                 dashes = [dash for dash in dashes if dash[0] and self._reaches_surface(dash[0])]
-            return [points for points, _ in widen_dashes(self.widen_shape, dashes)]
-        return [points for points, _ in widen(self.widen_shape, paths)]
+            return [points for points, _ in widen_dashes(self.widen_shape, dashes, box)]
+        return [points for points, _ in widen(self.widen_shape, paths, self._surface_box() if visible else None)]
 
     def _figure_pixels(self, segments, closed, *, miter=False):
         # A wholly collapsed figure still has a pen footprint. There is
@@ -1019,6 +1051,7 @@ class RasterPainter:
 
     def paint_polygons(self, paths: tuple[DevicePath, ...], *, miter=False, reserve_outline=False, brush=None) -> None:
         brush = self.state.brush if brush is None else brush
+        paths = tuple(self._near_surface(path, miter=miter) for path in paths)
         paths = tuple(path for path in paths if path.segments)
         contours = tuple(path.vertices for path in paths)
         # Native copy-mode combined fill/stroke consumes the flattened contour.

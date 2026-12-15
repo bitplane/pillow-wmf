@@ -588,19 +588,21 @@ def test_pens_are_round_if_their_rounded_diameters_are():
     assert pen(1.1).expanded
 
 
-def test_dashes_without_end_are_a_resource_error():
+def test_dashes_far_off_the_surface_cost_only_those_that_show():
     dc = RasterContext(32, 32, trace_calls=False, max_geometry_points=20_000)
     dc.select_object(dc.ext_create_pen(0x10207, 2, 0, entries=(1, 1)))
     dc.move_to(0, 5)
-    with pytest.raises(ResourceLimitError):
-        dc.line_to(40_000, 6)
+    dc.line_to(40_000, 6)
+    assert {x for x, y in ink(dc) if y == 5} == {x for x in range(32) if x % 2 == 0}
 
 
 def test_dashes_off_the_surface_are_not_widened(monkeypatch):
     widened = []
     widen = raster_paint.widen_dashes
     monkeypatch.setattr(
-        raster_paint, "widen_dashes", lambda shape, dashes: widened.extend(dashes) or widen(shape, dashes)
+        raster_paint,
+        "widen_dashes",
+        lambda shape, dashes, visible: widened.extend(dashes) or widen(shape, dashes, visible),
     )
     dc = RasterContext(32, 32, trace_calls=False)
     dc.select_object(dc.ext_create_pen(0x10207, 2, 0, entries=(2, 2)))

@@ -530,6 +530,11 @@ def fine_threshold_cases():
         yield boxed((1.0, 0.0, 0.0, pixels / 40, 0.0, 0.0), -40, 1, 0, STATE)
 
 
+# A page that stretches x 32767 times and turns y over, as a WMF's extents can.
+STRETCHED = [fixed.SetMapMode(8), fixed.SetWindowExtEx(1, -1), fixed.SetViewportExtEx(32767, 1)]
+CYAN, MAGENTA = 0xFFFF00, 0xFF00FF
+
+
 def cases():
     yield "emf-extreme-transform-realize-fine", sheet(16, fine_threshold_cases())
     yield "emf-extreme-transform-realize-bases", sheet(16, base_threshold_cases())

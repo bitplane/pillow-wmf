@@ -58,19 +58,20 @@ def test_straight_cosmetic_drawing_does_not_spend_expansion_budget():
     assert render(data, (16, 16), max_geometry_points=0).tobytes() == render(data, (16, 16)).tobytes()
 
 
-def test_pillow_reports_geometry_exhaustion_as_oserror():
+def test_pillow_reports_geometry_exhaustion_as_oserror(monkeypatch):
     from io import BytesIO
 
     from PIL import Image
 
-    # Ellipses some 67 million device pixels across, inside the 28.4 range.
+    from pillow_wmf import plugin
+
+    draw = plugin.draw
+    monkeypatch.setattr(
+        plugin, "draw", lambda *arguments, **options: draw(*arguments, **options, max_geometry_points=500)
+    )
     source = Recorder()
-    source.select_object(source.create_pen(5, 0, 0))
-    source.set_window_extent(1, 1)
-    source.set_viewport_extent(32767, 32767)
-    source.scale_viewport_extent(32, 1, 32, 1)
-    for _ in range(60):
-        source.ellipse(-64, -64, 64, 64)
+    for _ in range(100):
+        source.ellipse(0, 0, 16, 16)
     with (
         Image.open(BytesIO(source.to_bytes())) as image,
         pytest.raises(OSError, match="geometry point limit") as caught,
@@ -114,3 +115,76 @@ def test_wide_rectangle_reuses_geometry_within_operation_only():
     assert limited.image.getpixel((2, 1)) == (255, 0, 0)
     with pytest.raises(ResourceLimitError):
         draw(0)
+
+
+def _unculled(monkeypatch):
+    """Draw as if the whole of every figure could show: flattened, widened and dashed throughout."""
+    from pillow_wmf import geometry, raster_paint, widener
+
+    monkeypatch.setattr(raster_paint.RasterPainter, "_near_surface", lambda self, path, miter=False: path)
+    monkeypatch.setattr(widener._Widener, "_beyond", lambda self, vertices: [0] * len(vertices))
+    monkeypatch.setattr(widener, "_skipped_periods", lambda *arguments: 0)
+    monkeypatch.setattr(geometry, "MAX_CURVE_POINTS", 1 << 30)
+
+
+def _stretched() -> bytes:
+    """A WMF's wide figures on a page that stretches x 32767 times, of which only a little shows."""
+    from pathlib import Path
+
+    data = bytearray(
+        (Path(__file__).parents[1] / "compatibility/wmf/ellipse-anisotropic-unfilled-wide.wmf").read_bytes()
+    )
+    offset, end = 18 + 22 * (data[:4] == bytes.fromhex("d7cdc69a")), len(data)
+    while offset + 6 <= end:
+        size, function = (
+            int.from_bytes(data[offset : offset + 4], "little"),
+            int.from_bytes(data[offset + 4 : offset + 6], "little"),
+        )
+        if function == 0x020C:  # SetWindowExt: y, x.
+            data[offset + 6 : offset + 10] = (-1).to_bytes(2, "little", signed=True) + (1).to_bytes(2, "little")
+        elif function == 0x020E:  # SetViewportExt.
+            data[offset + 6 : offset + 10] = (1).to_bytes(2, "little") + (32767).to_bytes(2, "little")
+        if not function or size < 3:
+            break
+        offset += 2 * size
+    return bytes(data)
+
+
+def test_figures_far_beyond_the_picture_cost_what_shows(monkeypatch):
+    data = _stretched()
+    drawn = render(data, (128, 128), max_geometry_points=50_000)
+    with monkeypatch.context() as patched:
+        _unculled(patched)
+        with pytest.raises(ResourceLimitError):
+            render(data, (128, 128), max_geometry_points=50_000)
+        assert render(data, (128, 128), max_geometry_points=10**8).tobytes() == drawn.tobytes()
+
+
+def test_dashes_far_beyond_the_picture_are_skipped(monkeypatch):
+    def draw(budget):
+        context = RasterContext(16, 16, max_geometry_points=budget)
+        context.select_object(context.ext_create_pen(0x10001, 2, 0xFF00FF))
+        context.move_to(-200_000, 5)
+        context.line_to(30, 9)
+        context.line_to(5, -200_000)
+        return context.image.tobytes()
+
+    drawn = draw(5_000)
+    with monkeypatch.context() as patched:
+        _unculled(patched)
+        with pytest.raises(ResourceLimitError):
+            draw(5_000)
+        assert draw(10**8) == drawn
+
+
+def test_large_curve_is_walked_only_near_the_visible_box():
+    from pillow_wmf.geometry import flatten_cubic
+
+    curve = ((0, 0), (40_000_000, 0), (40_000_000, 40_000_000), (0, 40_000_000))
+    whole = flatten_cubic(curve)
+    near = flatten_cubic(curve, visible=(-100, -100, 2000, 2000))
+    assert len(near) < len(whole) // 8
+    # Near the box the points are those of the whole walk, in order.
+    assert [point for point in whole if max(map(abs, point)) < 4_000_000] == [
+        point for point in near if max(map(abs, point)) < 4_000_000
+    ]

@@ -248,13 +248,29 @@ def _grown(box: RectF, by: float) -> RectF:
     return sub(x, by), sub(y, by), add(width, both), add(height, both)
 
 
+def _near(pen: PenStyle, stage: Stage, *, inset: bool) -> Clip | None:
+    """The clip grown by how far the stroke reaches, near which alone its curves need flattening.
+
+    Not where dashes or anchors are measured along them, nor where the stroke's
+    pixels or bounds count beyond the clip: an inset pen's, or a brush's.
+    """
+    if pen.dashed or pen.anchored or inset or stage.ink is not None:
+        return None
+    reach = pen.reach(stage.matrix, stage.dpi, 3)
+    if not reach < LIMIT:
+        return None
+    grown = int(reach) + 2
+    left, top, right, bottom = stage.clip
+    return left - grown, top - grown, right + grown, bottom + grown
+
+
 def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = False) -> Outline | None:
     """The area of a wide stroke on the device, or None where GDI+ fails and draws nothing."""
     matrix = stage.matrix
     inverse = matrix.inverse()
     if inverse is None:
         return None
-    line = flattened(figures, matrix).transformed(inverse)
+    line = flattened(figures, matrix, _near(pen, stage, inset=inset)).transformed(inverse)
     caps = Outline(winding=True)
     if pen.anchored:
         line, caps = capped(line, pen, matrix, 1.0 if stage.dpi > 2 * DISPLAY_DPI else 2.0)
