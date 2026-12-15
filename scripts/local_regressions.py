@@ -16,6 +16,7 @@ text-minimum-em
 text-scaled-positions
 text-gray-positions
 text-cleartype-alignment
+text-cleartype-placement-probe
 text-aligned-extents
 escape-rgb-device
 embedded-emf-multiple-chunks
