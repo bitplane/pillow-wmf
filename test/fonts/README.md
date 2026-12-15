@@ -214,6 +214,12 @@ the consonant, vowel signs of two parts with glyphs of their own, Bengali's reph
 ra below, ya after the consonant and half forms, a Tamil conjunct, and Malayalam's
 ra sign before the consonant, chillus and dot reph.
 
+`indic-more.ttf` (family "Pillow WMF Indic More"), from the same generator and under
+the same terms, has Gurmukhi, Gujarati, Oriya, Telugu and Kannada in their newer
+layouts: vowel signs before the consonant and of two parts with glyphs of their own,
+reph, half forms, forms below and after the base, conjuncts, and Gurmukhi's tippi and
+addak.
+
 `devanagari.ttf` (family "Pillow WMF Devanagari") has boxes of original geometry,
 dedicated to the public domain under CC0 1.0, for Devanagari consonants, vowel
 signs, a virama and marks. Its `dev2` layout has half forms, a reph, a form of ra

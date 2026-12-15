@@ -27,7 +27,7 @@ from emfplus_text_fixtures import (
     patterns,
     turn,
 )
-from indic_font import DEVANAGARI, INDIC
+from indic_font import DEVANAGARI, INDIC, INDIC_MORE
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
 from kerning_font import (
     CONTROLS,
@@ -1070,6 +1070,36 @@ def indic(sheet):
         sheet.string(text, (2 + 42 * column, 89, 30, 38), 8.0, family=INDIC, alignment=column % 3)
 
 
+def indic_more(sheet):
+    """Gurmukhi, Gujarati, Oriya, Telugu and Kannada in the Indic engine, in the third font of indic_font.py.
+
+    A row for each script: the vowel signs before the consonant and of two parts, reph, half forms, forms below and
+    after the base, conjuncts, Gurmukhi's tippi and addak, and Telugu's reph with a joiner. Signs without a consonant
+    get a dotted circle. The last cells break lines at spaces only.
+    """
+    texts = (
+        "\u0a15 \u0a15\u0a3f \u0a15\u0a4d\u0a30 \u0a15\u0a4d\u0a2f\u0a3f \u0a15\u0a71\u0a15 \u0a15\u0a70 \u0a3f",
+        "\u0a95\u0abf \u0ab0\u0acd\u0a95 \u0a95\u0acd\u0ab0 \u0a95\u0acd\u0aa4 \u0a95\u0acd\u0ab7\u0abf \u0ab0\u0acd\u0a95\u0abf",
+        "\u0b15\u0b47 \u0b15\u0b48 \u0b15\u0b4b \u0b15\u0b4c \u0b30\u0b4d\u0b15 \u0b15\u0b4d\u0b2f\u0b47 \u0b47",
+        "\u0c15\u0c46 \u0c15\u0c48 \u0c15\u0c4d\u0c15 \u0c30\u0c4d\u0c15 \u0c30\u0c4d\u200d\u0c15 \u0c15\u0c4d\u0c37",
+        "\u0c95\u0cbf \u0c95\u0cc0 \u0c95\u0cca \u0c95\u0ccb \u0cb0\u0ccd\u0c95 \u0c95\u0ccd\u0c95 \u0c95\u0ccd\u0cb7",
+        "\u0cb0\u0ccd\u0c95\u0ccd\u0c95\u0cca A\u0cc6 \u0c95\u0ccd \u0b30\u0b4d\u0b15\u0b4d\u0b2f",
+    )
+    for row, text in enumerate(texts):
+        sheet.hint(HINTS[row % 2])
+        rect = (2, 3 + 12 * row, 124, 11)
+        options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP}
+        sheet.string(text, rect, 9.0, family=INDIC_MORE, corners=False, **options)
+    sheet.hint(FITTED)
+    texts = (
+        "\u0a15\u0a3f \u0a95\u0acd\u0ab0 \u0ab0\u0acd\u0a95\u0abf",
+        "\u0b15\u0b4b \u0c15\u0c4d\u0c15 \u0c15\u0c48",
+        "\u0cb0\u0ccd\u0c95 \u0c95\u0cca \u0c95\u0ccd\u0c95",
+    )
+    for column, text in enumerate(texts):
+        sheet.string(text, (2 + 42 * column, 78, 30, 48), 8.0, family=INDIC_MORE, alignment=column % 3)
+
+
 SHEETS = {
     "line": line,
     "alignment": alignment,
@@ -1118,6 +1148,7 @@ SHEETS = {
     "thai": thai,
     "devanagari": devanagari,
     "indic": indic,
+    "indic-more": indic_more,
 }
 
 

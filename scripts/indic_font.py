@@ -19,12 +19,17 @@ which have a glyph of their own that shows where the engine does not split them;
 ra below and ya after a consonant in Bengali; a conjunct without half forms in Tamil;
 and Malayalam's ra sign before the consonant, its chillus and its dot reph.
 
+A third font has Gurmukhi, Gujarati, Oriya, Telugu and Kannada in ``gur2``,
+``gjr2``, ``ory2``, ``tel2`` and ``knd2``: vowel signs before the consonant and of
+two parts, reph, half forms, forms below and after the base, conjuncts, and the
+signs above of Gurmukhi.
+
 FontTools is a development dependency; native probes use the committed TTFs.
 """
 
 from kerning_font import FONTS, font_bytes
 
-DEVANAGARI, INDIC = "Pillow WMF Devanagari", "Pillow WMF Indic"
+DEVANAGARI, INDIC, INDIC_MORE = "Pillow WMF Devanagari", "Pillow WMF Indic", "Pillow WMF Indic More"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box.
 GLYPHS = {
@@ -219,6 +224,123 @@ feature blwm {
     pos base @MALAYALAM <anchor 280 -20> mark @MALAYALAM_BELOW;
 } blwm;
 """
+MORE_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (20, 0, 560, 200)),
+    "dottedcircle": (0x25CC, 600, (100, 200, 500, 420)),
+    "zwnj": (0x200C, 0, None),
+    "zwj": (0x200D, 0, None),
+    # Gurmukhi: consonants, virama, the vowel sign i before the consonant, tippi and addak above.
+    "gka": (0xA15, 600, (40, 0, 560, 580)),
+    "gya": (0xA2F, 560, (40, 0, 520, 500)),
+    "gra": (0xA30, 480, (40, 0, 440, 460)),
+    "gvirama": (0xA4D, 0, (-300, -300, -80, -80)),
+    "gi": (0xA3F, 260, (40, 0, 260, 760)),
+    "gtippi": (0xA70, 0, (-300, 700, -80, 920)),
+    "gaddak": (0xA71, 0, (-340, 660, -100, 880)),
+    "gra.below": (None, 0, (-380, -320, -140, -80)),
+    "gya.post": (None, 260, (40, -240, 240, 380)),
+    # Gujarati: consonants, virama, the vowel sign i before the consonant.
+    "jka": (0xA95, 600, (40, 0, 560, 540)),
+    "jta": (0xAA4, 540, (40, 0, 500, 600)),
+    "jra": (0xAB0, 460, (40, 0, 420, 420)),
+    "jssa": (0xAB7, 620, (40, 0, 580, 500)),
+    "jvirama": (0xACD, 0, (-300, -300, -80, -80)),
+    "ji": (0xABF, 260, (40, 0, 260, 720)),
+    "jka.half": (None, 380, (40, 0, 340, 380)),
+    "jreph": (None, 0, (-260, 700, -40, 960)),
+    "jra.below": (None, 0, (-380, -320, -140, -80)),
+    "jk_ssa": (None, 780, (40, -100, 740, 600)),
+    # Oriya: consonants, virama, the vowel sign e before the consonant and the second parts of others.
+    "oka": (0xB15, 600, (40, 0, 560, 520)),
+    "oya": (0xB2F, 560, (40, 0, 520, 460)),
+    "ora": (0xB30, 480, (40, 0, 440, 560)),
+    "ovirama": (0xB4D, 0, (-300, -300, -80, -80)),
+    "oe": (0xB47, 280, (40, 0, 260, 640)),
+    "oaa": (0xB3E, 260, (40, 0, 240, 500)),
+    "oai.length": (0xB56, 0, (-300, 640, -60, 860)),
+    "oau.length": (0xB57, 260, (40, 0, 240, 300)),
+    "oai": (0xB48, 640, (40, 0, 600, 200)),
+    "oo": (0xB4B, 660, (40, 0, 620, 260)),
+    "oau": (0xB4C, 680, (40, 0, 640, 320)),
+    "oreph": (None, 0, (-260, 700, -40, 960)),
+    "oya.post": (None, 260, (40, -240, 240, 360)),
+    # Telugu: consonants, virama, the vowel sign e and the second part of ai.
+    "tka": (0xC15, 600, (40, 0, 560, 500)),
+    "tra": (0xC30, 500, (40, 0, 460, 440)),
+    "tssa": (0xC37, 620, (40, 0, 580, 560)),
+    "tvirama": (0xC4D, 0, (-300, 640, -80, 860)),
+    "te": (0xC46, 0, (-320, 620, -80, 820)),
+    "tai.length": (0xC56, 0, (-300, -300, -80, -80)),
+    "tai": (0xC48, 0, (-340, 600, -60, 900)),
+    "tka.below": (None, 0, (-460, -340, -120, -100)),
+    "treph": (None, 300, (40, 300, 260, 700)),
+    "tk_ssa": (None, 800, (40, -120, 760, 560)),
+    # Kannada: consonants, virama, vowel signs of two parts and their parts.
+    "nka": (0xC95, 600, (40, 0, 560, 540)),
+    "nra": (0xCB0, 480, (40, 0, 440, 480)),
+    "nssa": (0xCB7, 640, (40, 0, 600, 600)),
+    "nvirama": (0xCCD, 0, (-300, 640, -80, 860)),
+    "ni": (0xCBF, 0, (-320, 620, -80, 820)),
+    "ne": (0xCC6, 0, (-340, 640, -60, 860)),
+    "nuu": (0xCC2, 300, (40, 0, 280, 360)),
+    "nlength": (0xCD5, 260, (40, 0, 240, 700)),
+    "nii": (0xCC0, 700, (40, 0, 660, 200)),
+    "no": (0xCCA, 720, (40, 0, 680, 260)),
+    "noo": (0xCCB, 740, (40, 0, 700, 320)),
+    "nka.below": (None, 0, (-460, -340, -120, -100)),
+    "nreph": (None, 280, (40, 400, 240, 800)),
+    "nk_ssa": (None, 800, (40, -120, 760, 600)),
+}
+MORE_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem gur2 dflt;
+languagesystem gjr2 dflt;
+languagesystem ory2 dflt;
+languagesystem tel2 dflt;
+languagesystem knd2 dflt;
+@BASES = [gka gya gra jka jta jra jssa jk_ssa oka oya ora tka tra tssa tk_ssa nka nra nssa nk_ssa dottedcircle];
+markClass [gtippi gaddak jreph oreph oai.length tvirama te tai nvirama ni ne] <anchor -170 600> @ABOVE;
+markClass [gvirama gra.below jvirama jra.below ovirama tai.length tka.below nka.below] <anchor -220 -20> @BELOW;
+feature akhn {
+    script gjr2;
+    sub jka jvirama jssa by jk_ssa;
+    script tel2;
+    sub tka tvirama tssa by tk_ssa;
+    script knd2;
+    sub nka nvirama nssa by nk_ssa;
+} akhn;
+feature rphf {
+    script gjr2;
+    sub jra jvirama by jreph;
+    script ory2;
+    sub ora ovirama by oreph;
+    script tel2;
+    sub tra tvirama zwj by treph;
+    script knd2;
+    sub nra nvirama by nreph;
+} rphf;
+feature blwf {
+    script gur2;
+    sub gvirama gra by gra.below;
+    script gjr2;
+    sub jvirama jra by jra.below;
+    script tel2;
+    sub tvirama tka by tka.below;
+    script knd2;
+    sub nvirama nka by nka.below;
+} blwf;
+feature half { script gjr2; sub jka jvirama by jka.half; } half;
+feature pstf {
+    script gur2;
+    sub gvirama gya by gya.post;
+    script ory2;
+    sub ovirama oya by oya.post;
+} pstf;
+feature abvm { pos base @BASES <anchor 300 600> mark @ABOVE; } abvm;
+feature blwm { pos base @BASES <anchor 280 -20> mark @BELOW; } blwm;
+"""
 # Devanagari and Basic Latin; no code page has Devanagari.
 BITS = {"unicode": 0b1 | 1 << 15, "pages": 0b1}
 
@@ -232,7 +354,17 @@ def indic_font_bytes():
     return font_bytes(INDIC, INDIC_GLYPHS, INDIC_FEATURES, unicode=0b1 | 1 << 16 | 1 << 20 | 1 << 23, pages=0b1)
 
 
-FILES = {"devanagari.ttf": devanagari_font_bytes, "indic.ttf": indic_font_bytes}
+def indic_more_font_bytes():
+    """Gurmukhi, Gujarati, Oriya, Telugu, Kannada and Basic Latin."""
+    bits = 0b1 | 1 << 17 | 1 << 18 | 1 << 19 | 1 << 21 | 1 << 22
+    return font_bytes(INDIC_MORE, MORE_GLYPHS, MORE_FEATURES, unicode=bits, pages=0b1)
+
+
+FILES = {
+    "devanagari.ttf": devanagari_font_bytes,
+    "indic.ttf": indic_font_bytes,
+    "indic-more.ttf": indic_more_font_bytes,
+}
 
 
 if __name__ == "__main__":
