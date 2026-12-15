@@ -61,6 +61,10 @@ STRINGS = [
         "hyphens-large",
         "hyphens-dash",
         "hyphens-notdef",
+        "returns",
+        "indic-positions",
+        "indic-alternates",
+        "hangul-more",
     )
 ] + [ROOT / "test/fonts/upright-cff.otf"]
 FAMILY = "Pillow WMF Test"

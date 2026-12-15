@@ -28,13 +28,22 @@ from emfplus_text_fixtures import (
     patterns,
     turn,
 )
-from indic_font import DEVANAGARI, INDIC, INDIC_MORE, OLD_DEVANAGARI, PLAIN_SCRIPTS
+from indic_font import (
+    DEVANAGARI,
+    INDIC,
+    INDIC_ALTERNATES,
+    INDIC_MORE,
+    INDIC_POSITIONS,
+    OLD_DEVANAGARI,
+    PLAIN_SCRIPTS,
+)
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
 from kerning_font import (
     ASTRAL,
     CONTROLS,
     FALLBACK,
     GAPS,
+    HANGUL_MORE,
     HEBREW,
     HYPHENS,
     HYPHENS_DASH,
@@ -44,6 +53,7 @@ from kerning_font import (
     MARKS,
     PLAIN_MARKS,
     PLAIN_THAANA,
+    RETURNS,
     SPECIALS,
     SYLLABICS,
     THAANA,
@@ -726,6 +736,63 @@ def upright_rest(sheet):
             sheet.string(string, rect, 7.6, family=family, style=style, **options)
 
 
+def upright_bold_italic(sheet):
+    """Upright characters in a simulated bold italic, fitted to the grid: in vertical blocks at three sizes, the
+    second one underlined, in a font without vertical metrics, and in ``DrawDriverString`` last.
+
+    Each glyph slants about the middle of its own advance, so the ideograph, which is wider than the em, moves
+    further down the column than the others.
+    """
+    text = "A\u4e00\u3042B\u300c\u30fc\u4e00\u3042\u3042"
+    sheet.hint(FITTED)
+    columns = ((BOLD | ITALIC, text, 7.6), (BOLD | ITALIC | UNDERLINE, text, 9.1), (BOLD | ITALIC, text, 10.3))
+    for column, (style, string, size) in enumerate(columns):
+        rect = (2 + 22 * column, 2, 19, 96)
+        sheet.string(string, rect, size, family=UPRIGHT, style=style, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
+    rect, string = (68, 2, 19, 96), "A\u4e00\u3042B\u30fc\u3042"
+    sheet.string(string, rect, 8.2, family=EASTERN, style=BOLD | ITALIC, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
+    glyphs = CHARACTERS | DriverStringOption.VERTICAL
+    for row, size in enumerate((6.3, 8.9)):
+        x = 10 + 26 * row
+        sheet.text(
+            "A\u4e00\u3042B\u30fc", (x, 102), size, options=glyphs | ADVANCE, family=UPRIGHT, style=BOLD | ITALIC
+        )
+        sheet.text(
+            "\u4e00\u30fc\u3042", (x + 60, 102), size, options=glyphs, family=UPRIGHT, style=BOLD | ITALIC, step=(0, 8)
+        )
+
+
+def upright_slants(sheet):
+    """Upright text in italic and in bold alone, fitted, and in both unfitted, at two sizes."""
+    text = "A\u4e00\u3042B\u300c\u30fc\u4e00\u3042\u3042"
+    cells = [
+        (style, hint, size)
+        for style, hint in ((ITALIC, FITTED), (BOLD, FITTED), (BOLD | ITALIC, UNFITTED))
+        for size in (9.1, 10.3)
+    ]
+    for column, (style, hint, size) in enumerate(cells):
+        sheet.hint(hint)
+        rect = (2 + 15.5 * column, 2, 14, 120)
+        sheet.string(text, rect, size, family=UPRIGHT, style=style, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
+
+
+def upright_marks(sheet):
+    """Dakuten in vertical text after upright glyphs that have no anchor for it, in runs where GPOS attaches marks to
+    others: after ki, which lacks the anchor that ka has, once and twice, and after a Hangul syllable, where the mark
+    begins a run. The first four columns are fitted to the grid, the last four are not.
+    """
+    texts = (
+        (UPRIGHT_ANCHORS, "\u30ad\u3099\u30ab"),
+        (UPRIGHT_ANCHORS, "\u30ab\u3099\u30ad\u3099\u30ab"),
+        (UPRIGHT_ANCHORS, "\u30ad\u3099\u3099\u30ab\u30ad"),
+        (UPRIGHT_POSITIONS, "\uac00\u3099\u3042\u3099"),
+    )
+    flags = VERTICAL | Flag.NO_FONT_FALLBACK
+    for column, (hint, (family, text)) in enumerate((hint, text) for hint in HINTS for text in texts):
+        sheet.hint(hint)
+        sheet.string(text, (2 + 16 * column, 2, 13, 70), 9, family=family, flags=flags)
+
+
 def upright_anchors(sheet):
     """Upright Katakana in vertical text that GPOS positions: a mark on its base in the same run, a placement and an
     advance across the column, and a cursive join. Each column has plain ka beside the positioned glyphs."""
@@ -894,6 +961,31 @@ def controls(sheet):
     sheet.string("\u05d0\u05d1\u00ad\u05d2\u05d0", (44, 122, 14, 0), 6.0, family=CONTROLS, flags=flags)
 
 
+def returns(sheet):
+    """Carriage returns without a line feed after them, in a font whose glyphs for them and for line feeds have boxes
+    and advances, with and without the flag that shows formatting characters, and in a font without such glyphs.
+    The fourth row is aligned far, the fifth has no rectangle, and the last one is Hebrew.
+    """
+    texts = (
+        "AB\rBA",
+        "AB\r\rBA",
+        "AB\n\rBA",
+        "\rBA\r",
+        "A\rB\r\nA",
+        "AAA\rBBB",
+        "\u05d0\u05d1\r\u05d2\u05d0",
+    )
+    for row, text in enumerate(texts):
+        for column, (width, family, more) in enumerate(
+            ((40, RETURNS, 0), (26, RETURNS, Flag.DISPLAY_FORMAT_CONTROL), (26, CONTROLS, 0))
+        ):
+            sheet.hint(HINTS[(row + column) % 2])
+            rect = (2 + 42 * column, 2 + 18 * row, width, 16) if row != 4 else (2 + 42 * column, 74, 0, 0)
+            options = {"alignment": FAR} if row == 3 else {}
+            flags = Flag.NO_FONT_FALLBACK | more
+            sheet.string(text, rect, 7.4, family=family, flags=flags, corners=row != 4, **options)
+
+
 def marked(sheet):
     """Marks on dashes, joiners and no-break spaces, and on Arabic letters that read from left to right."""
     flags = Flag.NO_FONT_FALLBACK
@@ -965,6 +1057,48 @@ def hangul(sheet):
         sheet.string("\u1100\u1161\u11a8\u1113\u1176\u11c3", (x, 58, 18, 30), 8.7, family=HANGUL_FAMILY)
         sheet.string("\uac00\u1113\u1176A", (x + 24, 58, 30, 16), 10.4, family=HANGUL_FAMILY, style=BOLD)
         sheet.string("\uac00\u1100\u1176\u11a8\u1161", (x, 94, 14, 32), 7.9, family=HANGUL_FAMILY, flags=VERTICAL)
+
+
+def hangul_tones(sheet):
+    """Hangul's tone marks, the first without an advance and the second with one: after syllables, without a
+    syllable, after clusters of modern and old jamo, twice, and after a hyphen. DrawString keeps them in runs of their
+    own. The last row has marks on a hyphen that more Hangul follows in the same run.
+    """
+    texts = (
+        "\uac00\u302e\ub098\u302f",
+        "\u302eA \u302f\uac00",
+        "\u1100\u1161\u302e\u1100\u1161\u11a8\u302f",
+        "\u1113\u1176\u302f\uac00\u302e\u302e",
+        "-\u302eA -\u302f\ub098",
+        "\uac00-\u0301\uac00 \u1100-\u0301\u0301\u1161",
+    )
+    for column, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        for row, text in enumerate(texts):
+            sheet.string(text, (2 + 64 * column, 2 + 18 * row, 58, 16), 9.5, family=HANGUL_MORE)
+
+
+def hangul_positions(sheet):
+    """Upright Hangul in vertical text, in a font that positions it in ``vpal`` and ``vkrn``: ga moves up and
+    advances less, na moves across the column, and ga before na kerns. The first form of an old jamo moves too.
+    Each text is fitted to the grid in the first four columns and not in the last four.
+    """
+    texts = (
+        "\uac00\ub098\uac00\uac00",
+        "\ub098\uac00\ub098A",
+        "\u1100\u1161\u11a8\uac00\ub098",
+        "\u1113\u1176\uac00\u1113\u1176\u11a8",
+    )
+    flags = VERTICAL | Flag.NO_FONT_FALLBACK
+    for column, (hint, text) in enumerate((hint, text) for hint in HINTS for text in texts):
+        sheet.hint(hint)
+        rect = (2 + 16 * column, 2, 13, 60)
+        sheet.string(text, rect, 8.3, family=HANGUL_MORE, flags=flags)
+    # The same in a font without positions.
+    for column, (hint, text) in enumerate((hint, text) for hint in HINTS for text in texts):
+        sheet.hint(hint)
+        rect = (2 + 16 * column, 66, 13, 60)
+        sheet.string(text, rect, 8.3, family=HANGUL_FAMILY, flags=flags)
 
 
 HANGUL_CLUSTERS = (
@@ -1169,6 +1303,33 @@ def indic_more(sheet):
     )
     for column, text in enumerate(texts):
         sheet.string(text, (2 + 42 * column, 78, 30, 48), 8.0, family=INDIC_MORE, alignment=column % 3)
+
+
+def indic_positions(sheet):
+    """Devanagari in fonts that position marks and kern in ``dev2`` but substitute nothing: one without GSUB and one
+    whose GSUB has only a stylistic alternate. Whether the vowel sign i moves before its consonant, signs without a
+    consonant stand on a dotted circle, and marks and kerning are positioned. The last cells break lines at spaces.
+    """
+    ka, ga, ta, pa, ra, ssa, a = "\u0915\u0917\u0924\u092a\u0930\u0937\u0905"
+    virama, nukta, anusvara, visarga = "\u094d\u093c\u0902\u0903"
+    i, ii, u, uu, e, ai, o = "\u093f\u0940\u0941\u0942\u0947\u0948\u094b"
+    texts = (
+        f"{ka} {ka}{i} {ka}{ii} {ka}{u} {ka}{uu}",
+        f"{ka}{ka}{ga} {ka}{ta} {ra}{virama}{ka} {ka}{virama}{ssa}",
+        f"{ka}{e}{anusvara} {ka}{ai} {ka}{o} {pa}{visarga} {ka}{nukta}{i}",
+        f"{virama}{ka} {i} {u} {a}{anusvara}\u0964 A{ka}{i}A",
+    )
+    for row, (family, text) in enumerate(
+        (family, text) for family in (INDIC_POSITIONS, INDIC_ALTERNATES) for text in texts
+    ):
+        sheet.hint(HINTS[row % 2])
+        rect = (2, 3 + 12 * row, 124, 11)
+        options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP | Flag.NO_FONT_FALLBACK}
+        sheet.string(text, rect, 9.0, family=family, corners=False, **options)
+    sheet.hint(FITTED)
+    for column, family in enumerate((INDIC_POSITIONS, INDIC_ALTERNATES)):
+        text = f"{ka}{i} {ka}{ka} {ka}{u}{anusvara}"
+        sheet.string(text, (2 + 64 * column, 101, 30, 26), 9.0, family=family, flags=Flag.NO_FONT_FALLBACK)
 
 
 def arabic_numbers(sheet):
@@ -1620,6 +1781,9 @@ SHEETS = {
     "legacy": legacy,
     "upright-rest": upright_rest,
     "upright-anchors": upright_anchors,
+    "upright-bold-italic": upright_bold_italic,
+    "upright-slants": upright_slants,
+    "upright-marks": upright_marks,
     "arabic": arabic,
     "formatting": formatting,
     "marks": marks,
@@ -1636,17 +1800,21 @@ SHEETS = {
     "overflow": overflow,
     "embeddings": embeddings,
     "controls": controls,
+    "returns": returns,
     "marked": marked,
     "turned-arabic": turned_arabic,
     "backward-paths": backward_paths,
     "hangul": hangul,
     "hangul-clusters": hangul_clusters,
+    "hangul-positions": hangul_positions,
+    "hangul-tones": hangul_tones,
     "syriac-nko": syriac_nko,
     "arabic-numbers": arabic_numbers,
     "thai": thai,
     "devanagari": devanagari,
     "indic": indic,
     "indic-more": indic_more,
+    "indic-positions": indic_positions,
     "specials": specials,
     "scripts-without-layout": scripts_without_layout,
     "gaps": gaps,

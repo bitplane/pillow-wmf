@@ -5,7 +5,10 @@ own, from the font. A run of jamo with an old one among them, leading, vowel
 and perhaps trailing jamo, is one cluster instead. The font's features
 ``ljmo``, ``vjmo`` and ``tjmo`` then apply to its three parts. A combining mark
 that nothing carries stands on a dotted circle, U+25CC. A dash or another
-character of ``BASES`` carries the marks after it.
+character of ``BASES`` carries the marks after it, and what follows them begins
+a cluster of its own. Hangul's tone marks never come here: ``DrawString`` keeps
+them in runs of their own, so the engine's rules for them are left out and raise
+``UnsupportedOperation``.
 
 A state machine reads one character after another. ``TABLE`` has the
 transitions as data: for each state and class of character the next state, the
@@ -178,9 +181,6 @@ def clusters(text: str) -> list[tuple[str, str | None, bool]]:
         elif action == Action.BASE_ENDS:
             if found == Kind.TONE:
                 raise UnsupportedOperation("tone marks of Hangul are not yet supported")
-            if found != Kind.END and taken - 1 > base:
-                # The engine loses count of the marks here.
-                raise UnsupportedOperation("marks on Hangul are not yet supported")
             result += [(text[at], None, at == base) for at in range(base, taken)]
             base = None
         elif action == Action.JAMO_END:

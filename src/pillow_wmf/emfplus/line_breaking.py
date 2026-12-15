@@ -6,10 +6,8 @@ to the first character that crosses the right margin and looks back from there.
 Without a place to break, the line ends before that character.
 
 A character is one UTF-16 code unit here. Some have another class in fonts with
-a code page of East Asia. Combining marks, and scripts other than Arabic
-that need an engine of their own, are not supported. Dashes and
-some spaces have rules of their own, as ``DASHES``, ``UNBROKEN`` and ``WIDE``
-say. Where a line would end inside a word of Thai or Lao (``by_dictionary``),
+a code page of East Asia. Dashes and some spaces have rules of their own, as
+``DASHES``, ``UNBROKEN`` and ``WIDE`` say. Where a line would end inside a word of Thai or Lao (``by_dictionary``),
 it can end after any word that ICU's dictionaries find, though Uniscribe's may
 find others. The widths are whole numbers in any unit. Where they depend on
 the characters around, as with kerning, GDI+ measures a little more than what
@@ -39,35 +37,20 @@ _ARABIC = "\u0600-\u060b\u060e\u060f\u0616-\u064a\u0659-\u0669\u066b-\u066f\u067
 # These are Latin to GDI+, which only draws them.
 _ARABIC_FORMS = "\ufb50-\ufd3d\ufd40-\ufdcf\ufdf0-\ufdff\ufe70-\ufefe"
 _SYRIAC = "\u0700-\u070e\u0710\u0712-\u072f\u074b-\u074f"
-# GDI+ has no script of its own for N'Ko, whose letters are Latin to it and go from left to right.
-_NKO = "\u07c0-\u07fa"
-# Thaana's letters, and its vowel signs.
-_THAANA, _THAANA_MARKS = "\u0780-\u07a5\u07b1-\u07bf", "\u07a6-\u07b0"
+# Thaana's vowel signs.
+_THAANA_MARKS = "\u07a6-\u07b0"
 # GDI+ looks for the directions of text only with these, or from the right. It does not with Thaana.
 RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}{_SYRIAC}]")
-# Letters, digits and signs of Thai and Lao, and their vowels and tone marks above and below.
-_THAI, _THAI_MARKS = "\u0e00-\u0e30\u0e32\u0e33\u0e3f-\u0e46\u0e4f-\u0e7f", "\u0e31\u0e34-\u0e3e\u0e47-\u0e4e"
-_LAO = "\u0e80-\u0eb0\u0eb2\u0eb3\u0ebd-\u0ec7\u0ed0-\u0eff"
+# The vowels and tone marks above and below of Thai and Lao.
+_THAI_MARKS = "\u0e31\u0e34-\u0e3e\u0e47-\u0e4e"
 _LAO_MARKS = "\u0eb1\u0eb4-\u0ebc\u0ec8-\u0ecf"
-# Letters and signs of Devanagari, Bengali, Tamil and Malayalam, and their vowel signs, virama and other marks.
-_DEVANAGARI = (
-    "\u0904-\u0939\u093d\u0950\u0958-\u0961\u0964-\u097f\u0980\u0984-\u09bb\u09bd\u09ce-\u09d0\u09d8-\u09e1"
-    "\u09e4-\u09ff\u0b80\u0b84-\u0bbb\u0bbd\u0bce-\u0bd0\u0bd8-\u0be1\u0be4-\u0bff\u0d00\u0d04-\u0d3b\u0d3d"
-    "\u0d4e-\u0d50\u0d58-\u0d61\u0d64-\u0d7f"
-)
+# The vowel signs, viramas and other marks of Devanagari, Bengali, Tamil and Malayalam.
 _DEVANAGARI_MARKS = (
     "\u0900-\u0903\u093a-\u093c\u093e-\u094f\u0951-\u0957\u0962\u0963\u0981-\u0983\u09bc\u09be-\u09cd\u09d1-\u09d7"
     "\u09e2\u09e3\u0b81-\u0b83\u0bbc\u0bbe-\u0bcd\u0bd1-\u0bd7\u0be2\u0be3\u0d01-\u0d03\u0d3c\u0d3e-\u0d4d"
     "\u0d51-\u0d57\u0d62\u0d63"
 )
 # The same for Gurmukhi, Gujarati, Oriya, Telugu and Kannada.
-_MORE_INDIC = (
-    "\u0a00\u0a04-\u0a3b\u0a3d\u0a4e-\u0a50\u0a58-\u0a61\u0a64-\u0a6f\u0a72-\u0a7f"
-    "\u0a80\u0a84-\u0abb\u0abd\u0ace-\u0ad0\u0ad8-\u0ae1\u0ae4-\u0aef\u0af0-\u0aff"
-    "\u0b00\u0b04-\u0b3b\u0b3d\u0b4e-\u0b50\u0b58-\u0b61\u0b64-\u0b6f\u0b70-\u0b7f"
-    "\u0c00\u0c04-\u0c3b\u0c3d\u0c4e-\u0c50\u0c58-\u0c61\u0c64-\u0c6f\u0c70-\u0c7f"
-    "\u0c80\u0c84-\u0cbb\u0cbd\u0cce-\u0cd0\u0cd8-\u0ce1\u0ce4-\u0cef\u0cf0-\u0cff"
-)
 _MORE_INDIC_MARKS = (
     "\u0a01-\u0a03\u0a3c\u0a3e-\u0a4d\u0a51-\u0a57\u0a62\u0a63"
     "\u0a81-\u0a83\u0abc\u0abe-\u0acd\u0ad1-\u0ad7\u0ae2\u0ae3"
@@ -86,25 +69,10 @@ _OWN_MARKS = (
 )
 # Formatting characters with a run of their own, and those that join the one before them.
 _FORMATTING, _JOINERS = "\u200e\u200f\u202a-\u202e\u206a-\u206f", "\u200b-\u200d\ufeff"
-# Sinhala, Tibetan, Mongolian, Khmer and Myanmar, whose engines shape clusters, and their marks and signs.
-_UNIVERSAL = "\u0d80-\u0dff\u0f00-\u0fff\u1000-\u109f\u1780-\u17ff\u1800-\u18af"
+# The marks and signs of Sinhala, Tibetan, Mongolian, Khmer and Myanmar, whose engines shape clusters.
 _UNIVERSAL_MARKS = "\u102c-\u103f\u1056-\u1059\u17b4-\u17d3\u0dca\u0dcf-\u0ddf\u0df2\u0df3\u0f0c\u0f18\u0f19\u0f35\u0f37\u0f39\u0f3e\u0f3f\u0f71-\u0fbd\u0fc0-\u0fc3\u0fc6\u18a9"
-# Blocks that GDI+ has no classes for. It takes their characters for Latin letters, and DirectWrite shapes them so.
-_UNKNOWN = (
-    "\u07c0-\u08ff\u1380-\u139f\u1700-\u177f\u18b0-\u1dff\u2b00-\u2e7f\u31c0-\u31ef\ua500-\uabff\ufe00-\ufe1f"
-    "\uff00\uff5f\uff60\uffdd-\uffdf\uffe7\uffef"
-)
 # The halves of characters beyond U+FFFF, which strings have as code units of UTF-16, as GDI+ does.
 SURROGATES, LOW_SURROGATES = "\ud800-\udfff", "\udc00-\udfff"
-# The same without form feeds and spaces for ideographs, but with these, and with text from right to left.
-# The Arabic letters from U+0750 on go from left to right, as GDI+ is older than they are.
-SUPPORTED = re.compile(
-    "[\u0001-\u0008\u000b\u000c\u000e-\u001f\u0020-~\u007f-\u009f\u00ad\u2028\u2029\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
-    "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
-    f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
-    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}{_THAI}{_LAO}{_DEVANAGARI}{_MORE_INDIC}\u1200-\u137f\u13a0-\u13ff\u1400-\u167f{_THAANA}{_THAANA_MARKS}"
-    f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff\ufff9-\ufffb\u0000\ufdd0-\ufdef\ufffe\u02e5-\u02e9\u24ea{SURROGATES}]*"
-)
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
 DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u2009\u3000"
 # Each of them, or several of the same, is shaped and placed by itself.

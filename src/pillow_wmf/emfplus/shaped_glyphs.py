@@ -411,14 +411,12 @@ class Shaping:
         if script in (ARABIC, SYRIAC):
             forms = syriac_forms if script == SYRIAC else joining_forms
             return _arabic(text, cmap, shaper, backward=backward, forms=forms)
-        if script in INDIC and shaper is None:
-            # Without a layout for the script the engines of India and of clusters do nothing of their own: each
-            # character has its glyph, in the order of the text, and no mark gets a dotted circle.
-            return _generic(text, cmap, shaper, known, backward=backward)
+        if script in INDIC and (shaper is None or shaper.substitutions is None):
+            # Without substitutions for the script the engines of India do nothing of their own: each character has
+            # its glyph, in the order of the text, no mark gets a dotted circle, and the font's positions for the
+            # script are not applied either.
+            return _generic(text, cmap, None, known, backward=backward)
         if script in INDIC:
-            if shaper.substitutions is None:
-                tag = INDIC[script]
-                raise UnsupportedOperation(f"scripts of India are not yet supported in fonts without {tag} features")
             return _indic(text, cmap, shaper, known, indic.SCRIPTS[INDIC[script]], backward=backward)
         if script == HEBREW and known.hidden is not None:
             return _hebrew(text, cmap, shaper, known, backward=backward)
@@ -475,8 +473,6 @@ def _hangul(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backw
         shaper.substitute(buffer)
     attached = [not begins for _, _, begins in shaped]
     run = _finished(buffer, attached, [], cmap, shaper, known.kind, backward=backward)
-    if upright and run.shaper is not None:
-        raise UnsupportedOperation("positions of upright characters are not yet supported")
     return _without_circles(run, shown, text)
 
 

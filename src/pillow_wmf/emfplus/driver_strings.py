@@ -200,8 +200,6 @@ class Text:
     def cells(self, *, compatible: bool, natural: bool = False) -> Callable[[int], tuple[int, int, int]]:
         """The function from an upright glyph to its width, and the height and top of its cell, in font units."""
         face, bold, found = self.face, self.bold, None
-        if compatible and bold and self.italic:
-            raise UnsupportedOperation("slanted bold upright characters fitted to the grid are not yet supported")
         # Glyphs of PostScript outlines keep the cells of their design.
         if compatible and face.truetype:
             linear = sideways(self.em_linear(self.baseline))
@@ -217,7 +215,7 @@ class Text:
             )
         return lru_cache(None)(measure)
 
-    def hung(self, cell: tuple[int, int, int], matrix: Matrix | None = None) -> PointF:
+    def hung(self, index: int, cell: tuple[int, int, int], matrix: Matrix | None = None) -> PointF:
         """How far the origin of an upright glyph is from its place on the baseline, through a matrix for font units.
 
         Without a matrix it is that of the realized font.
@@ -225,8 +223,9 @@ class Text:
         (width, _, top), metrics = cell, self.face.design_metrics
         x = sub(f32((metrics.ascent - width + metrics.descent) * 0.5), float(metrics.descent))
         if self.italic:
-            # A simulated italic slants the glyph down the column, about the middle of the em.
-            top -= OBLIQUE / 0x10000 * self.face.units_per_em / 2
+            # A simulated italic slants the glyph down the column, about the middle of its own advance in the design,
+            # without simulated bold, whatever the hint.
+            top -= OBLIQUE / 0x10000 * self.face.design_advances.get(index, 0) / 2
         return _vector(self.baseline if matrix is None else matrix, x, float(top))
 
     def drawn(self) -> bool:
@@ -296,7 +295,7 @@ class _DriverText(Text):
         if not self.upright:
             return places
         cells = self.cells(compatible=realization.compatible)
-        hung = {index: self.hung(cells(index)) for index in set(self.glyphs) - {NO_GLYPH}}
+        hung = {index: self.hung(index, cells(index)) for index in set(self.glyphs) - {NO_GLYPH}}
         return [
             (add(x, across), add(y, down))
             for (x, y), (across, down) in zip(
@@ -348,7 +347,7 @@ class _DriverText(Text):
             matrix = (matrix @ self.shape).linear()
         result = []
         for index, (x, y) in zip(self.glyphs, places, strict=True):
-            across, down = self.hung(cells(index), matrix) if index != NO_GLYPH else (0.0, 0.0)
+            across, down = self.hung(index, cells(index), matrix) if index != NO_GLYPH else (0.0, 0.0)
             result.append((add(x, across), add(y, down)))
         return result
 

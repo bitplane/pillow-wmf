@@ -284,20 +284,46 @@ def test_fonts_without_opentype_layout_draw_letters_as_they_are():
             {"family": "Pillow WMF Missing"},
             "Font face unavailable: 'pillow wmf missing', weight=400, italic=False",
         ),
-        (
-            "\u4e00",
-            {
-                "flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK,
-                "style": FontStyle.BOLD | FontStyle.ITALIC,
-                "hint": FITTED,
-            },
-            "slanted bold upright characters fitted to the grid are not yet supported",
-        ),
     ],
 )
 def test_omissions(fonts, text, format, reason):
     image, reasons = playing(fonts, text, (10, 10, 50, 50), **format)
     assert ink(image) is None and reasons == [reason]
+
+
+def upright_marks(text, family, hint=UNFITTED):
+    fonts = FontCollection(
+        [FontFace.from_path(FONTS / name) for name in ("upright-positions.ttf", "upright-anchors.ttf")]
+    )
+    options = {"flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK, "family": family, "em": 12.0, "hint": hint}
+    return playing(fonts, text, (10, 10, 30, 100), **options)
+
+
+@pytest.mark.parametrize("hint", [FITTED, UNFITTED])
+def test_upright_marks_without_anchors_stand_in_the_cell_of_their_base(hint):
+    """Ki lacks the anchor for dakuten that ka has. The mark stands where ki does, and ki keeps its cell."""
+    family = "Pillow WMF Upright Anchors"
+    alone, reasons = upright_marks("\u30ad\u30ab", family, hint)
+    marked, more = upright_marks("\u30ad\u3099\u30ab", family, hint)
+    assert reasons == more == []
+    assert spans(marked, axis=1)[-1] == spans(alone, axis=1)[-1]
+    assert ImageChops.difference(marked, alone).getbbox()[3] <= spans(alone, axis=1)[0][1]
+
+
+def test_upright_marks_without_anchors_on_vertical_forms_are_omitted():
+    image, reasons = upright_marks("\u3042\u30fc\u3099\u3042", "Pillow WMF Upright Positions")
+    assert ink(image) is None
+    assert reasons == ["marks on substituted upright characters without anchors are not yet supported"]
+
+
+def test_carriage_returns_without_line_feeds_are_hidden(fonts):
+    """They end no line and have neither width nor ink, also where the font has a glyph for them."""
+    returns = FontCollection([FontFace.from_path(FONTS / "returns.ttf")])
+    for collection, family in ((fonts, FAMILY), (returns, "Pillow WMF Returns")):
+        for flags in (0, Flag.DISPLAY_FORMAT_CONTROL):
+            options = {"family": family, "flags": flags, "em": 12.0}
+            plain = drawn(collection, "ABBA", (10, 10, 100, 100), **options)
+            assert drawn(collection, "\rAB\r\rBA\r", (10, 10, 100, 100), **options) == plain
 
 
 @pytest.mark.parametrize(
@@ -478,7 +504,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 30
+    assert len(files) == 32
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -617,6 +643,16 @@ def test_devanagari(text, names):
     order = face_order(face)
     run = Shaping().shape(face, text, DEVANAGARI, characters_of(face))
     assert [order[index] for index in run.glyphs] == names
+
+
+@pytest.mark.parametrize("name", ["indic-positions.ttf", "indic-alternates.ttf"])
+def test_devanagari_without_its_substitutions_is_not_positioned(name):
+    """A font with marks and kerning for ``dev2`` but no substitutions for it is shaped as one without any layout."""
+    face = FontFace.from_path(FONTS / name)
+    cmap = characters_of(face)
+    run = Shaping().shape(face, "\u0915\u093f \u0915\u0915\u0941\u0902 \u093f", DEVANAGARI, cmap)
+    assert run.glyphs == cmap("\u0915\u093f \u0915\u0915\u0941\u0902 \u093f")
+    assert run.shaper is None
 
 
 def test_devanagari_without_its_layout_keeps_its_glyphs():

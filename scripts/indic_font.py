@@ -28,6 +28,10 @@ A fourth font has the letters of Syriac, Devanagari, Bengali, Tamil and Khmer, t
 same boxes for the same characters, but no OpenType layout at all: no GSUB, GPOS or
 GDEF. A fifth has the Devanagari font's layout under the older script ``deva`` only.
 
+Two more have the Devanagari font's glyphs and only its positions in ``dev2``, marks
+above and below and kerning between ka and the next consonant, but none of its
+substitutions: the first has no GSUB, the second one with a stylistic alternate only.
+
 FontTools is a development dependency; native probes use the committed TTFs.
 """
 
@@ -35,6 +39,7 @@ from kerning_font import FONTS, KHMER_MYANMAR_GLYPHS, font_bytes
 
 DEVANAGARI, INDIC, INDIC_MORE = "Pillow WMF Devanagari", "Pillow WMF Indic", "Pillow WMF Indic More"
 PLAIN_SCRIPTS, OLD_DEVANAGARI = "Pillow WMF Plain Scripts", "Pillow WMF Old Devanagari"
+INDIC_POSITIONS, INDIC_ALTERNATES = "Pillow WMF Indic Positions", "Pillow WMF Indic Alternates"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box.
 GLYPHS = {
@@ -346,6 +351,17 @@ feature pstf {
 feature abvm { pos base @BASES <anchor 300 600> mark @ABOVE; } abvm;
 feature blwm { pos base @BASES <anchor 280 -20> mark @BELOW; } blwm;
 """
+POSITIONS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem dev2 dflt;
+@CONSONANTS = [ka ga ta na pa ya ra ssa dottedcircle];
+markClass [anusvara candrabindu eMatra aiMatra] <anchor -160 660> @ABOVE;
+markClass [uMatra uuMatra virama nukta] <anchor -220 -20> @BELOW;
+feature kern { script dev2; pos ka [ka ga ta] -160; } kern;
+feature abvm { script dev2; pos base @CONSONANTS <anchor 300 640> mark @ABOVE; } abvm;
+feature blwm { script dev2; pos base @CONSONANTS <anchor 280 -20> mark @BELOW; } blwm;
+"""
+ALTERNATES_FEATURES = POSITIONS_FEATURES + "feature salt { script dev2; sub ka by ka.half; } salt;\n"
 # Devanagari and Basic Latin; no code page has Devanagari.
 BITS = {"unicode": 0b1 | 1 << 15, "pages": 0b1}
 
@@ -382,6 +398,16 @@ def old_devanagari_font_bytes():
     return font_bytes(OLD_DEVANAGARI, GLYPHS | FORMS, FEATURES.replace("dev2", "deva"), **BITS)
 
 
+def indic_positions_font_bytes():
+    """Devanagari with positions but no substitutions."""
+    return font_bytes(INDIC_POSITIONS, GLYPHS, POSITIONS_FEATURES, **BITS)
+
+
+def indic_alternates_font_bytes():
+    """The same with a GSUB that has a stylistic alternate only, which GDI+ does not ask for."""
+    return font_bytes(INDIC_ALTERNATES, GLYPHS | {"ka.half": FORMS["ka.half"]}, ALTERNATES_FEATURES, **BITS)
+
+
 def devanagari_font_bytes():
     return font_bytes(DEVANAGARI, GLYPHS | FORMS, FEATURES, **BITS)
 
@@ -403,6 +429,8 @@ FILES = {
     "indic-more.ttf": indic_more_font_bytes,
     "plain-scripts.ttf": plain_scripts_font_bytes,
     "old-devanagari.ttf": old_devanagari_font_bytes,
+    "indic-positions.ttf": indic_positions_font_bytes,
+    "indic-alternates.ttf": indic_alternates_font_bytes,
 }
 
 

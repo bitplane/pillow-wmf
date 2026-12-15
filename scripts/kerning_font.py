@@ -24,12 +24,15 @@ glyphs are drawn. Its dashes, joiners and no-break spaces carry marks, as do its
 Latin letters and two Arabic letters from U+0750 on, which read from left to
 right. It has Hebrew letters and a backslash for paths read from right to left.
 
+Another has glyphs with boxes and advances for carriage returns and line feeds.
+
 Two fonts have its Hebrew letters with soft hyphens of other widths, one at an em of
 2048 units. Two copies of the first add a hyphen-minus, or have a narrower glyph 0.
 
 A font for Hangul has syllables and modern and old jamo, with other forms for
 the features of jamo, and a language system for Korean whose ``ccmp`` differs from
-the default one's.
+the default one's. A copy of it adds tone marks and positions upright glyphs in ``vpal``
+and ``vkrn``.
 
 A font for scripts of the universal engine has Tibetan, Sinhala and Mongolian
 letters with vowel signs, ligatures that show the order of the shaping stages and
@@ -57,13 +60,14 @@ UPRIGHT = "Pillow WMF Upright"
 UPRIGHT_CFF, UPRIGHT_POSITIONS = "Pillow WMF Upright CFF", "Pillow WMF Upright Positions"
 UPRIGHT_ANCHORS = "Pillow WMF Upright Anchors"
 FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
-HANGUL = "Pillow WMF Hangul"
+HANGUL, HANGUL_MORE = "Pillow WMF Hangul", "Pillow WMF Hangul More"
 # The files and families that a family links to, in order.
 LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT))}
 CONTROLS = "Pillow WMF Controls"
 SPECIALS = "Pillow WMF Specials"
 TURNED_ARABIC = "Pillow WMF Turned Arabic"
 GAPS = "Pillow WMF Gaps"
+RETURNS = "Pillow WMF Returns"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
@@ -378,6 +382,20 @@ feature ljmo { sub [kiyeok old] by [kiyeok.ljmo old.ljmo]; } ljmo;
 feature vjmo { sub [a oldvowel] by [a.vjmo oldvowel.vjmo]; } vjmo;
 feature tjmo { sub [trailing oldtrailing] by [trailing.tjmo oldtrailing.tjmo]; } tjmo;
 """
+# The same with Hangul's tone marks, the first without an advance and the second with one, and with positions for
+# upright glyphs: a placement and an advance down the column, one across it, and vertical kerning, also for the first
+# form of an old jamo.
+HANGUL_MORE_GLYPHS = HANGUL_GLYPHS | {
+    "tone": (0x302E, 0, (-200, 500, -80, 620)),
+    "tones": (0x302F, 260, (40, 300, 120, 700)),
+}
+HANGUL_MORE_FEATURES = (
+    HANGUL_FEATURES
+    + """
+feature vpal { script hang; pos ga <0 -80 0 -240>; pos na <300 0 0 0>; pos old.ljmo <0 120 0 0>; } vpal;
+feature vkrn { script hang; pos ga na <0 0 0 -200>; } vkrn;
+"""
+)
 UPRIGHT_FEATURES = """
 languagesystem DFLT dflt;
 languagesystem latn dflt;
@@ -1016,8 +1034,25 @@ def gaps_font_bytes():
     return font_bytes(GAPS, GAPS_GLYPHS, GAPS_FEATURES, unicode=0b1, pages=0b1)
 
 
+# Carriage returns and line feeds with boxes and advances of their own, as many fonts map them to a glyph.
+RETURNS_GLYPHS = {name: CONTROLS_GLYPHS[name] for name in (".notdef", "space", "A", "B", "alef", "bet", "gimel")} | {
+    "return": (0x0D, 480, (40, 300, 440, 400)),
+    "linefeed": (0x0A, 460, (40, 500, 420, 600)),
+}
+
+
+def returns_font_bytes():
+    # Basic Latin and Hebrew.
+    return font_bytes(RETURNS, RETURNS_GLYPHS, "", unicode=0b1 | 1 << 11, pages=0b100001)
+
+
 def hangul_font_bytes():
     return font_bytes(HANGUL, HANGUL_GLYPHS, HANGUL_FEATURES, unicode=0b1 | 1 << 24 | 1 << 28, pages=1 | 1 << 19)
+
+
+def hangul_more_font_bytes():
+    options = {"unicode": 0b1 | 1 << 24 | 1 << 28, "pages": 1 | 1 << 19}
+    return font_bytes(HANGUL_MORE, HANGUL_MORE_GLYPHS, HANGUL_MORE_FEATURES, **options)
 
 
 @dataclass(frozen=True)
@@ -1099,7 +1134,9 @@ FILES = {
     "controls.ttf": controls_font_bytes,
     "specials.ttf": specials_font_bytes,
     "gaps.ttf": gaps_font_bytes,
+    "returns.ttf": returns_font_bytes,
     "hangul.ttf": hangul_font_bytes,
+    "hangul-more.ttf": hangul_more_font_bytes,
     "universal.ttf": universal_font_bytes,
     "khmer-myanmar.ttf": khmer_myanmar_font_bytes,
     "syllabics.ttf": syllabics_font_bytes,

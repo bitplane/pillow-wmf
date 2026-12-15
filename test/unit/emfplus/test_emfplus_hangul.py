@@ -47,6 +47,12 @@ def test_classes():
         (GA + ACUTE, [(GA, None, True), (CIRCLE, None, True), (ACUTE, None, False)]),
         ("-" + ACUTE + ACUTE, [("-", None, True), (ACUTE, None, False), (ACUTE, None, False)]),
         ("-A", [("-", None, True), ("A", None, True)]),
+        # What follows the marks of a hyphen begins a cluster.
+        ("-" + ACUTE + "A", [("-", None, True), (ACUTE, None, False), ("A", None, True)]),
+        (
+            GA + "-" + ACUTE + ACUTE + GA,
+            [(GA, None, True), ("-", None, True), *[(ACUTE, None, False)] * 2, (GA, None, True)],
+        ),
     ],
 )
 def test_clusters(text, expected):
@@ -56,8 +62,7 @@ def test_clusters(text, expected):
 @pytest.mark.parametrize(
     ("text", "reason"),
     [
-        # Marks on a base that something follows, and tone marks, which DrawString keeps in runs of their own.
-        ("-" + ACUTE + "A", "marks on Hangul are not yet supported"),
+        # Tone marks, which DrawString keeps in runs of their own.
         (GA + "〮", "tone marks of Hangul are not yet supported"),
         ("〯", "tone marks of Hangul are not yet supported"),
     ],
