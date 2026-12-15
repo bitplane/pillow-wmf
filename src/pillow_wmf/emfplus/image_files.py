@@ -595,7 +595,7 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
         raise UnreadableImage("Windows does not open a TIFF image whose directory goes beyond the file")
     if not (found.value(data, tiff_files.WIDTH, 0) and found.value(data, tiff_files.HEIGHT, 0)):
         raise UnreadableImage("A TIFF image without pixels")
-    if not found.values(data, TIFF_BITS, [1]) or TIFF_BITS in found.entries and found.values(data, TIFF_BITS) is None:
+    if not found.values(data, TIFF_BITS, [1]):  # Without values that can be read, there is one bit.
         raise UnreadableImage("Windows does not open a TIFF image whose bits per sample have no value")
     if found.value(data, tiff_files.SAMPLES, 1) >= TIFF_MOST_SAMPLES:
         raise UnreadableImage(f"Windows does not open a TIFF image of {TIFF_MOST_SAMPLES} samples or more")
@@ -683,7 +683,7 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
     profiled = photometric in TIFF_PROFILED and compression != tiff_files.JPEG and bits[0] in (8, 16)
     wide = (
         photometric == PHOTOMETRIC_RGB
-        and (samples > 4 or bits[0] in (4, 16))
+        and (samples > 4 or bits[0] in (4, 16) or bits[0] == 1 and samples == 3)
         or (
             photometric == tiff_files.GREY
             and samples == 2
@@ -697,7 +697,7 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
         # are; so is a second one of grey that is declared alpha. Beside indexes it is ignored.
         changes[TIFF_EXTRA_SAMPLES] = [STRAIGHT]
     pixel_format = PixelFormat.PARGB_32BPP if extra[:1] == [PREMULTIPLIED] else PixelFormat.ARGB_32BPP
-    if wide and bits[0] not in (4, 8, 16):
+    if wide and bits[0] not in (4, 8, 16) and not (bits[0] == 1 and samples == 3):
         raise UnreadableImage(f"Windows does not open TIFF images of several samples of {bits[0]} bits")
     if wide:
         image, values = _tiff_samples(data, found, changes, samples, bits[0], limit)

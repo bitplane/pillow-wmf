@@ -389,11 +389,6 @@ def header_files():
 
 
 # Rules of Windows' TIFF decoder that no other sheet shows.
-def without(fields_and_strips, *tags):
-    fields, strips = fields_and_strips
-    return {tag: value for tag, value in fields.items() if tag not in tags}, strips
-
-
 def ccitt_rows():
     """Modified Huffman rows, each a byte: white, three black, white."""
     white = ["00110101", "000111", "0111", "1000", "1011", "1100", "1110", "1111", "10011"]
@@ -484,15 +479,8 @@ def _pointed_beyond(data, tag, *, kind=SHORT, count=None):
     return bytes(out)
 
 
-def probe_files():
-    """CMYK without samples per pixel, whose colours Windows converts by its own profile: drawn or not."""
-    fields, strips = page(4, 8, SEPARATED)
-    yield tiff([without((fields, strips), SAMPLES)])
-
-
 def cases():
     yield "emfplus-images-tiff-sample-rules", sheet_of(rules_cases())
     yield "emfplus-images-damaged-strips", sheet_of(damaged_cases())
     yield "emfplus-images-tiff-header-rules", sheet_of(header_files())
     yield "emfplus-images-tiff-decompile-rules", sheet_of(decompile_files())
-    yield "emfplus-images-tiff-decompile-probe", sheet_of(probe_files())

@@ -14,7 +14,9 @@ otherwise; Pillow then decodes the samples.
   describe one, which is drawn although Windows draws something else. Of
   YCbCr the first sample takes the first table and the others the second;
   other samples all take the first. Without these tables there is no picture.
-- The first value of bits per sample counts for all samples; RGB without
+- The first value of bits per sample counts for all samples, and without
+  values that can be read there is one bit; RGB of single bits has levels 0
+  and 255. RGB without
   samples per pixel has three and CMYK four. Planes of one sample are none.
   In fill order 2 the bits of each stored byte are turned, except in CCITT and
   JPEG; another fill order counts as 1.
@@ -324,6 +326,58 @@ def _accumulated(values: bytes, row: int, stride: int, bits: int, order: str) ->
     return numbers.tobytes()
 
 
+def _float_accumulated(values: bytes, row: int, stride: int) -> bytes:
+    """32-bit floating point numbers of the floating point predictor, as little-endian numbers.
+
+    In each row the bytes are added up ``stride`` apart; they hold the bytes of
+    the numbers in planes, the highest first.
+    """
+    out = bytearray()
+    for start in range(0, len(values) - row + 1, row):
+        line = bytearray(values[start : start + row])
+        for at in range(stride, row):
+            line[at] = line[at] + line[at - stride] & 0xFF
+        count = row // 4
+        out += bytes(line[(3 - byte) * count + number] for number in range(count) for byte in range(4))
+    return bytes(out) + values[len(out) :]
+
+
+def _old_lzw(data: bytes, size: int) -> bytes:
+    """Up to ``size`` bytes of LZW of the old kind, until its end or the first damage.
+
+    Codes are read from the lowest bit, and grow a bit when the table is full
+    rather than one code early. A code beyond the next entry is damage.
+    """
+    out = bytearray()
+    table: list[bytes] = [bytes((value,)) for value in range(256)] + [b"", b""]
+    previous: bytes | None = None
+    width, at, bits = 9, 0, 8 * len(data)
+    number = int.from_bytes(data, "little")
+    while at + width <= bits and len(out) < size:
+        code = number >> at & (1 << width) - 1
+        at += width
+        if code == LZW_END:
+            break
+        if code == LZW_CLEAR:
+            table, previous, width = table[:LZW_FIRST], None, 9
+            continue
+        if previous is None:
+            if code > LZW_END:
+                break  # A first code that is no index.
+            out += table[code]
+            previous = table[code]
+            continue
+        if code > len(table):
+            break
+        string = table[code] if code < len(table) else previous + previous[:1]
+        table.append(previous + string[:1])
+        if len(table) > (1 << width) - 1 and width < LZW_LONGEST:
+            width += 1
+        out += string
+        previous = string
+    return bytes(out[:size])
+
+
 def _lzw_of_old_kind(stored: bytes) -> bool:
     return stored[:1] == b"\0" and stored[1:2] != b"" and bool(stored[1] & 1)
 
@@ -339,9 +393,9 @@ def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | 
     """The file with each strip or tile as Windows' decoder leaves it, without compression; or None.
 
     Windows decodes each into zeros and keeps what its decoder wrote before it
-    stopped. Only one that decodes in whole has its horizontal predictor undone
-    and, in a big-endian file, its samples of 16 or 32 bits turned around; the
-    others keep their bytes as they are, read as little-endian.
+    stopped. Only one that decodes in whole has its predictor undone and, in a
+    big-endian file, its samples of 16 or 32 bits turned around; the others
+    keep their bytes as they are, read as little-endian.
 
     Without ``damaged``, None unless a strip ends early, which Pillow reads
     otherwise. None too for compressions and predictors this does not decode.
@@ -349,15 +403,15 @@ def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | 
     compression = found.value(data, COMPRESSION, RAW)
     undone = predictor(data, found)
     bits = found.values(data, BITS, [1])[0]
-    if compression not in (RAW, LZW, DEFLATE, OLD_DEFLATE, PACKBITS) or undone not in (1, 2):
+    if compression not in (RAW, LZW, DEFLATE, OLD_DEFLATE, PACKBITS) or undone not in (1, 2, FLOATING):
         return None
-    if undone == 2 and bits not in (8, 16):
+    if undone == 2 and bits not in (8, 16) or undone == FLOATING and bits != 32:
         return None
     if compression == RAW and undone == 1 and damaged:
         return None  # Pillow fails on samples that it does not read; decoding would change nothing.
     pieces = layout(data, found)
     stored = [data[offset : offset + count] for offset, count in zip(pieces.offsets, pieces.counts, strict=True)]
-    if compression == LZW and (not damaged or any(map(_lzw_of_old_kind, stored))):
+    if compression == LZW and not damaged:
         return None
     strips, whole = [], []
     for part, size in zip(stored, pieces.sizes, strict=True):
@@ -366,7 +420,7 @@ def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | 
         elif compression == PACKBITS:
             out = _packbits(part, size)
         elif compression == LZW:
-            out = _lzw(part, size)
+            out = _old_lzw(part, size) if _lzw_of_old_kind(part) else _lzw(part, size)
         else:
             out = inflated(part, size)[0]
         whole.append(len(out) == size)
@@ -375,11 +429,14 @@ def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | 
         return None
     order = found.order
     for index, strip in enumerate(strips):
-        if whole[index]:
-            if undone == 2:
-                strips[index] = _accumulated(strip, pieces.row, pieces.stride, bits, order)
-        elif order == ">" and bits in (16, 32):
-            strips[index] = _swapped(strip, bits)
+        if whole[index] and undone == 2:
+            strip = _accumulated(strip, pieces.row, pieces.stride, bits, order)
+        elif whole[index] and undone == FLOATING:
+            strip = _float_accumulated(strip, pieces.row, pieces.stride)
+        # Strips that do not decode, and floating point numbers undone, are little-endian.
+        if order == ">" and bits in (16, 32) and (not whole[index] or undone == FLOATING):
+            strip = _swapped(strip, bits)
+        strips[index] = strip
     out = bytearray(data)
     offsets = []
     for strip in strips:
@@ -525,7 +582,10 @@ def little_endian(image: Image.Image) -> Image.Image:
 
 
 def sample_values(image: Image.Image, bits: int) -> bytearray | array:
-    """The samples of a picture read as greys: bytes of 8 or 4 bits, the latter 0 to 15, or 16-bit numbers."""
+    """The samples of a picture read as greys: bytes of 8 or 4 bits, the latter 0 to 15, single bits as 0 or 255,
+    or 16-bit numbers."""
+    if bits == 1:
+        return bytearray(image.convert("L").tobytes())
     if bits != 16:
         values = bytearray(image.tobytes())
         return bytearray(value // 17 for value in values) if bits == 4 else values  # Pillow repeats 4 bits.
@@ -549,7 +609,7 @@ def undifferenced(values: bytearray | array, row: int, stride: int, bits: int) -
 
 def levels(values: bytearray | array, bits: int, *, linear: bool = True) -> bytes:
     """8-bit levels of samples: 4 bits repeat their bits, and 16 bits go through linear light, or keep the higher
-    byte without ``linear``."""
+    byte without ``linear``. Single bits are 0 or 255 already."""
     if bits == 4:
         return bytes(value * 17 for value in values)
     if bits != 16:

@@ -234,3 +234,46 @@ def test_interlaced_png_with_passes_of_no_columns(rules):
     header = struct.pack(">IIBBBBB", 2, 8, 8, 2, 0, 0, 1)
     data = b"\x89PNG\r\n\x1a\n" + rules["chunk"](b"IHDR", header) + rules["chunk"](b"IDAT", rules["stored"](b"\0" * 7))
     assert decoders.complete_png(data + rules["chunk"](b"IEND", b""), header).startswith(data[:33])
+
+
+def test_lzw_of_the_old_kind_and_floating_point_predictions(rules):
+    """Decoded here as Pillow decodes the whole strips, and until the damage where they are cut."""
+    plain = rules["rows"](3, 8)
+    codes = rules["old_lzw"](plain)
+    assert tiff_files._old_lzw(codes, len(plain)) == plain
+    assert plain.startswith(tiff_files._old_lzw(codes[:150], len(plain)))
+    floats = [x / 7 for x in range(14)]
+    predicted = rules["float_predicted"](floats, 7)
+    assert tiff_files._float_accumulated(predicted, 28, 1) == struct.pack("<14f", *floats)
+
+
+def test_rules_of_the_decoder(rules):
+    files = list(rules["decompile_files"]())
+    tiff, page, rgb, grey = rules["tiff"], rules["page"], rules["RGB"], rules["GREY"]
+    # Predictors it does not know or cannot undo, strip places and sizes that are not integers of 16 or 32 bits,
+    # CMYK and CIELab of too few samples, and RGB of 2 bits with alpha.
+    for index in (0, 1, 2, 7, 8, 9, 10, 12):
+        assert undrawn(files[index])
+    # A predictor beside compressions without one is ignored.
+    assert rows(files[3]) == rows(files[14]) == rows(tiff([page(3, 8, rgb)]))
+    assert rows(files[4]) == rows(tiff([page(1, 8, grey)]))
+    assert rows(files[6]) == rows(files[5])
+    # Bits per sample that cannot be read are one bit: RGB of single bits, each 0 or 255.
+    plain = rules["rows"](3, 8)
+    first = int.from_bytes(plain[5:10], "big")
+    levels = [255 * (first >> 39 - at & 1) for at in range(33)]
+    assert rows(files[13])[1] == b"".join(bytes((*levels[x : x + 3][::-1], 255)) for x in range(0, 33, 3))
+    # LZW of the old kind keeps what it decoded before it was cut; floating point predictions are not undone.
+    whole = rows(files[17])
+    assert rows(files[15])[:3] == whole[:3] and rows(files[15])[7] == BLACK * 11
+    assert rows(files[18]) != rows(files[16]) and rows(files[16])[4:] == [BLACK * 11] * 4
+
+
+def test_cmyk_without_samples_per_pixel_has_four(rules):
+    """Windows draws it, converted by its own colour profile; it is drawn here, said to be approximate."""
+    fields, strips = rules["page"](4, 8, rules["SEPARATED"])
+    del fields[rules["SAMPLES"]]
+    image = load_image(Bitmap.from_file(rules["tiff"]([(fields, strips)])))
+    whole = load_image(Bitmap.from_file(rules["tiff"]([rules["page"](4, 8, rules["SEPARATED"])])))
+    assert [image.row(y) for y in range(8)] == [whole.row(y) for y in range(8)]
+    assert image.approximation is not None
