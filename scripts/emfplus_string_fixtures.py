@@ -738,19 +738,19 @@ def upright_rest(sheet):
 
 def upright_bold_italic(sheet):
     """Upright characters in a simulated bold italic, fitted to the grid: in vertical blocks at three sizes, the
-    second one underlined, and in ``DrawDriverString`` last.
+    second one underlined, in a font without vertical metrics, and in ``DrawDriverString`` last.
 
-    Only the smallest size has the ideograph and none has the ideographic comma. At other sizes Windows' rasterizer
-    draws them a pixel further along or across the column, as it emboldens their slanted outlines: ``upright_slants``.
+    Each glyph slants about the middle of its own advance, so the ideograph, which is wider than the em, moves
+    further down the column than the others.
     """
     text = "A\u4e00\u3042B\u300c\u30fc\u4e00\u3042\u3042"
     sheet.hint(FITTED)
     columns = ((BOLD | ITALIC, text, 7.6), (BOLD | ITALIC | UNDERLINE, text, 9.1), (BOLD | ITALIC, text, 10.3))
     for column, (style, string, size) in enumerate(columns):
-        if column:
-            string = string.replace("\u4e00", "")
         rect = (2 + 22 * column, 2, 19, 96)
         sheet.string(string, rect, size, family=UPRIGHT, style=style, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
+    rect, string = (68, 2, 19, 96), "A\u4e00\u3042B\u30fc\u3042"
+    sheet.string(string, rect, 8.2, family=EASTERN, style=BOLD | ITALIC, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
     glyphs = CHARACTERS | DriverStringOption.VERTICAL
     for row, size in enumerate((6.3, 8.9)):
         x = 10 + 26 * row
@@ -763,21 +763,45 @@ def upright_bold_italic(sheet):
 
 
 def upright_slants(sheet):
-    """The ideograph that Windows draws a pixel further along the column in a simulated bold italic fitted to the
-    grid, in italic and in bold alone, fitted, and in both unfitted, at the sizes where it moves. Then the font with
-    PostScript outlines in italic and in bold alone, fitted.
-    """
+    """Upright text in italic and in bold alone, fitted, and in both unfitted, at two sizes."""
     text = "A\u4e00\u3042B\u300c\u30fc\u4e00\u3042\u3042"
     cells = [
-        (UPRIGHT, style, hint, size, text)
+        (style, hint, size)
         for style, hint in ((ITALIC, FITTED), (BOLD, FITTED), (BOLD | ITALIC, UNFITTED))
         for size in (9.1, 10.3)
     ]
-    cells += [(UPRIGHT_CFF, style, FITTED, 7.6, text.replace("B", "")) for style in (ITALIC, BOLD)]
-    for column, (family, style, hint, size, string) in enumerate(cells):
+    for column, (style, hint, size) in enumerate(cells):
         sheet.hint(hint)
         rect = (2 + 15.5 * column, 2, 14, 120)
-        sheet.string(string, rect, size, family=family, style=style, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
+        sheet.string(text, rect, size, family=UPRIGHT, style=style, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
+
+
+def upright_comma(sheet):
+    """The ideographic comma, whose ink lies far from its origin, upright in a simulated bold italic fitted to the
+    grid, at two sizes, then in italic and in bold alone."""
+    cells = [(BOLD | ITALIC, 7.6), (BOLD | ITALIC, 9.1), (ITALIC, 7.6), (BOLD, 7.6)]
+    sheet.hint(FITTED)
+    for column, (style, size) in enumerate(cells):
+        rect = (2 + 20 * column, 2, 18, 60)
+        text = "\u4e00\u3001\u3042\u3001A"
+        sheet.string(text, rect, size, family=UPRIGHT, style=style, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
+
+
+def upright_marks(sheet):
+    """Dakuten in vertical text after upright glyphs that have no anchor for it, in runs where GPOS attaches marks to
+    others: after ki, which lacks the anchor that ka has, once and twice, and after a Hangul syllable, where the mark
+    begins a run. The first four columns are fitted to the grid, the last four are not.
+    """
+    texts = (
+        (UPRIGHT_ANCHORS, "\u30ad\u3099\u30ab"),
+        (UPRIGHT_ANCHORS, "\u30ab\u3099\u30ad\u3099\u30ab"),
+        (UPRIGHT_ANCHORS, "\u30ad\u3099\u3099\u30ab\u30ad"),
+        (UPRIGHT_POSITIONS, "\uac00\u3099\u3042\u3099"),
+    )
+    flags = VERTICAL | Flag.NO_FONT_FALLBACK
+    for column, (hint, (family, text)) in enumerate((hint, text) for hint in HINTS for text in texts):
+        sheet.hint(hint)
+        sheet.string(text, (2 + 16 * column, 2, 13, 70), 9, family=family, flags=flags)
 
 
 def upright_anchors(sheet):
@@ -1770,6 +1794,8 @@ SHEETS = {
     "upright-anchors": upright_anchors,
     "upright-bold-italic": upright_bold_italic,
     "upright-slants": upright_slants,
+    "upright-marks": upright_marks,
+    "upright-comma": upright_comma,
     "arabic": arabic,
     "formatting": formatting,
     "marks": marks,

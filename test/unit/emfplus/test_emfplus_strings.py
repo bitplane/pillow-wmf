@@ -291,24 +291,29 @@ def test_omissions(fonts, text, format, reason):
     assert ink(image) is None and reasons == [reason]
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        # Dakuten after upright glyphs without an anchor for it, in a run where GPOS attaches marks: after ki, and
-        # after the long vowel mark of a run that does not begin the line.
-        "\u30ad\u3099\u30ab",
-        "\u3042\u30fc\u3099\u3042",
-    ],
-)
-def test_upright_marks_without_anchors_are_omitted(text):
+def upright_marks(text, family, hint=UNFITTED):
     fonts = FontCollection(
         [FontFace.from_path(FONTS / name) for name in ("upright-positions.ttf", "upright-anchors.ttf")]
     )
-    family = "Pillow WMF Upright Anchors" if "\u30ad" in text else "Pillow WMF Upright Positions"
-    options = {"flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK, "family": family, "em": 12.0}
-    image, reasons = playing(fonts, text, (10, 10, 30, 100), **options)
+    options = {"flags": Flag.DIRECTION_VERTICAL | Flag.NO_FONT_FALLBACK, "family": family, "em": 12.0, "hint": hint}
+    return playing(fonts, text, (10, 10, 30, 100), **options)
+
+
+@pytest.mark.parametrize("hint", [FITTED, UNFITTED])
+def test_upright_marks_without_anchors_stand_in_the_cell_of_their_base(hint):
+    """Ki lacks the anchor for dakuten that ka has. The mark stands where ki does, and ki keeps its cell."""
+    family = "Pillow WMF Upright Anchors"
+    alone, reasons = upright_marks("\u30ad\u30ab", family, hint)
+    marked, more = upright_marks("\u30ad\u3099\u30ab", family, hint)
+    assert reasons == more == []
+    assert spans(marked, axis=1)[-1] == spans(alone, axis=1)[-1]
+    assert ImageChops.difference(marked, alone).getbbox()[3] <= spans(alone, axis=1)[0][1]
+
+
+def test_upright_marks_without_anchors_on_vertical_forms_are_omitted():
+    image, reasons = upright_marks("\u3042\u30fc\u3099\u3042", "Pillow WMF Upright Positions")
     assert ink(image) is None
-    assert reasons == ["marks on upright characters without anchors are not yet supported"]
+    assert reasons == ["marks on substituted upright characters without anchors are not yet supported"]
 
 
 def test_carriage_returns_without_line_feeds_are_hidden(fonts):
