@@ -662,6 +662,8 @@ class _Glyphs:
     script: int = LATIN
     # Whether the glyphs are not turned, in vertical text.
     upright: bool = False
+    # Upright glyphs that the next one shares a cluster with.
+    stacked: Container[int] = ()
 
 
 @dataclass
@@ -770,8 +772,9 @@ class _Block(_Layout):
         self.empty: set[int] = set()
         self.marks: set[int] = set()
         self.joined: set[int] = set()
-        # Glyphs that are not turned, in vertical text.
+        # Glyphs that are not turned, in vertical text, and those among them that share a cluster with the next.
         self.uprights: set[int] = set()
+        self.stacked: set[int] = set()
         self.kerned: dict[int, tuple[int, ShapedRun]] = {}
         pieces = []
         for whole in self.runs:
@@ -815,6 +818,11 @@ class _Block(_Layout):
                     self.glyphs.append(blank)
             if run.upright:
                 self.uprights.update(range(base, len(self.glyphs)))
+                # The glyphs of a cluster stand at its place, and only the last one advances.
+                starts = sorted({*shaped.clusters, len(shaped.glyphs)})
+                stacked = {base + at for begin, end in pairwise(starts) for at in range(begin, end - 1)}
+                self.empty.update(stacked)
+                self.stacked.update(stacked)
             self.joined.update(at for at in places[1:] if self.clusters[at] == self.clusters[at - 1])
         # Where GDI+ shapes a text in parts: between runs, beside special characters and, later, at the begin of lines.
         edges = {edge for run in self.runs for edge in (run.start, run.end)}
@@ -975,7 +983,10 @@ class _Block(_Layout):
         if run.start not in self.kerned:
             width = partial(self._ideal_width, upright=run.upright)
             advances = [0 if at in empty else width(glyphs[at]) for at in range(count)]
-            return _Glyphs(glyphs[:count], advances, empty=empty, script=run.script, upright=run.upright)
+            stacked = {at for at in range(count) if first + at in self.stacked}
+            return _Glyphs(
+                glyphs[:count], advances, empty=empty, script=run.script, upright=run.upright, stacked=stacked
+            )
         base, shaped = self.kerned[run.start]
         first, last = first - base, min(last - base, len(shaped.glyphs))
         # GDI+ measures a font without its simulated bold, unless that has as many units as a block.
@@ -993,7 +1004,10 @@ class _Block(_Layout):
         offsets += [(0, 0)] * (len(glyphs) - len(widths))
         last = min(last, first + count)
         place = lambda advances, size: shaped.positioned(first, last, advances[: last - first], size)  # noqa: E731
-        return _Glyphs(glyphs[:count], advances[:count], offsets[:count], place, empty, marks, run.script, run.upright)
+        stacked = {at for at in range(count) if first + at in self.stacked}
+        return _Glyphs(
+            glyphs[:count], advances[:count], offsets[:count], place, empty, marks, run.script, run.upright, stacked
+        )
 
     def _measure(self, start: int, end: int) -> list[int]:
         """The widths of characters with kerning, as ``_character_widths`` has them without."""
@@ -1450,7 +1464,7 @@ class _Block(_Layout):
         if not as_path:
             points = self.matrix.transform(points)
         if run.upright:
-            points = self._hung(points, glyphs, realization, as_path=as_path)
+            points = self._hung(points, glyphs, realization, as_path=as_path, stacked=run.stacked, marks=run.marks)
         drawn: list[Drawn] = [text.placed(tuple(glyphs), points)]
         rules = []
         for at, stop in keys:
@@ -1496,16 +1510,45 @@ class _Block(_Layout):
             result.append(tuple(place))
         return result
 
-    def _hung(self, points: list[PointF], glyphs: Sequence[int], realization: Realization, *, as_path: bool):
-        """The origins of upright glyphs, which hang from the line in their cells."""
+    def _hung(
+        self,
+        points: list[PointF],
+        glyphs: Sequence[int],
+        realization: Realization,
+        *,
+        as_path: bool,
+        stacked: Container[int] = (),
+        marks: Container[int] = (),
+    ):
+        """The origins of upright glyphs, which hang from the line in their cells.
+
+        The glyphs of a cluster stand side by side as in horizontal text, and the cluster in the middle of its cell.
+        """
         text = self.upright
         cells = text.cells(compatible=realization.compatible and not as_path, natural=self.natural)
+        design = text.cells(compatible=False)
         matrix = text.baseline
         if as_path:
             unit = divide(self.size, float(self.units))
             matrix = Matrix(unit, 0.0, 0.0, unit)
-        hung = {index: text.hung(cells(index), matrix) for index in set(glyphs)}
-        return [(add(x, hung[index][0]), add(y, hung[index][1])) for index, (x, y) in zip(glyphs, points, strict=True)]
+        result, at = [], 0
+        while at < len(glyphs):
+            end = at
+            while end in stacked:
+                end += 1
+            # A cluster of several glyphs stands in its cell by the font's own widths, whatever the hint.
+            measure = cells if end == at else design
+            widths = [0 if place in marks else measure(glyphs[place])[0] for place in range(at, end + 1)]
+            pen, whole = 0, sum(widths)
+            for place, width in zip(range(at, end + 1), widths, strict=True):
+                # Centring a cluster narrower by twice the pen moves the glyph along by the pen.
+                _, height, top = cells(glyphs[place])
+                across, down = text.hung((whole - 2 * pen, height, top), matrix)
+                x, y = points[place]
+                result.append((add(x, across), add(y, down)))
+                pen += width
+            at = end + 1
+        return result
 
     @cached_property
     def _realized_advance(self) -> Callable[[int], int]:

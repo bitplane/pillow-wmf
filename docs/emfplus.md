@@ -1614,6 +1614,7 @@ way:
 | --- | --- |
 | Advance | The height of the glyph's cell: from the font's `vmtx` table, or else its typographic ascender and descender |
 | Place | The top of the cell is on the line, as far up as the font's top bearing and the glyph's top say, or the ascender. The cell is centred across, by the glyph's advance width and GDI's ascent and descent |
+| Clusters | A cluster of several glyphs advances by one cell, that of its last glyph. Its glyphs stand side by side by their advance widths in the font, and the cluster is centred across as one glyph of their sum |
 | Forms | `DrawDriverString` takes the single substitutions of `vert`, in the default language of `DFLT` if the font has one. A block applies `vert`, `locl`, `ccmp`, `rlig` and `rvrn` |
 | Whole pixels | The top and the bottom of the cell are rounded to pixels, with halves up for the top and down for the bottom. Simulated bold makes the cell a pixel higher |
 | Simulated bold without whole pixels | Makes the cell and its top a fiftieth of the em higher |
