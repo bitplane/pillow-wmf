@@ -74,6 +74,8 @@ FONTS = [
             "indic-more",
             "plain-scripts",
             "old-devanagari",
+            "hyphens",
+            "hyphens-large",
         )
     ),
     ROOT / "test/fonts/upright-cff.otf",

@@ -36,6 +36,8 @@ from kerning_font import (
     FALLBACK,
     GAPS,
     HEBREW,
+    HYPHENS,
+    HYPHENS_LARGE,
     KHMER_MYANMAR,
     MARKS,
     PLAIN_MARKS,
@@ -1493,9 +1495,37 @@ def soft_hyphens_2(sheet):
             x = round(x + width + 3)
 
 
+def soft_hyphens_3(sheet):
+    """Lines of Hebrew that end after a soft hyphen, in faces whose soft hyphens are 0.2 em wide at an em of 1000
+    units, and 1200 units at an em of 2048, at trackings of 1.0 and 1.2.
+
+    Rows go through three sizes, fitted to the grid and not. The last two cells of a row have a line feed for the
+    soft hyphen. The box ends within the gimel that follows the hyphen.
+    """
+    alef, bet, gimel = "\u05d0\u05d1\u05d2"
+    cells = (
+        (HYPHENS, 0.2, 1.0),
+        (HYPHENS, 0.2, 1.2),
+        (HYPHENS_LARGE, 1200 / 2048, 1.0),
+        (HYPHENS_LARGE, 1200 / 2048, 1.2),
+    )
+    cells += ((HYPHENS, None, 1.0), (HYPHENS_LARGE, None, 1.0))
+    for row, (size, hint) in enumerate((size, hint) for size in (5.7, 6.6, 7.3) for hint in HINTS):
+        sheet.hint(hint)
+        x = 2.0
+        for family, hyphen, tracking in cells:
+            ending = "\n" if hyphen is None else "\u00ad"
+            # The margins, the letters and the hyphen, and half of the gimel.
+            width = round(size * (1 / 3 + tracking * (0.6 + 0.56 + (hyphen or 0.0) + 0.22)), 1)
+            options = {"family": family, "flags": Flag.NO_FONT_FALLBACK, "tracking": tracking}
+            sheet.string(f"{alef}{bet}{ending}{gimel}{alef}", (x, 2 + 20 * row, width, 0), size, **options)
+            x = round(x + width + 3)
+
+
 SHEETS = {
     "soft-hyphens": soft_hyphens,
     "soft-hyphens-2": soft_hyphens_2,
+    "soft-hyphens-3": soft_hyphens_3,
     "edges-2": edges_2,
     "fallback-lines": fallback_lines,
     "upright-paths": upright_paths,

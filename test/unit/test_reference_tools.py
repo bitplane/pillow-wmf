@@ -149,6 +149,8 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "gaps.ttf",
             "hangul.ttf",
             "hebrew.ttf",
+            "hyphens-large.ttf",
+            "hyphens.ttf",
             "indic-more.ttf",
             "indic.ttf",
             "kerning.ttf",

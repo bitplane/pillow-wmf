@@ -57,6 +57,8 @@ STRINGS = [
         "indic-more",
         "plain-scripts",
         "old-devanagari",
+        "hyphens",
+        "hyphens-large",
     )
 ] + [ROOT / "test/fonts/upright-cff.otf"]
 FAMILY = "Pillow WMF Test"
