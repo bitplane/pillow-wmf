@@ -242,9 +242,9 @@ def test_runs_that_leave_pixels_out_are_scaled_by_gdi_plus(runs):
     assert source_of(arguments) == (0, 0, 4, 3) and arguments["source"].data == info + beyond
 
 
-def test_what_remains_of_a_scaled_bitmap_must_have_two_rows_and_columns():
-    _, omissions = play(stretch_dib(dib(8, 6), (7, 0, 8, 6), size=(16, 12)), strict=False)
-    assert "one row or column" in omissions[0].reason
+def test_one_column_that_remains_of_a_bitmap_is_scaled():
+    (arguments,) = calls(stretch_dib(dib(8, 6), (7, 0, 8, 6), size=(16, 12)), name="stretch_dib")
+    assert source_of(arguments) == (0, 0, 16, 12)
 
 
 def test_raster_operations():

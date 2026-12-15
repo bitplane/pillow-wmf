@@ -327,11 +327,16 @@ class GdiRecords(Playback):
         return self._mapped(self.transform.device)
 
     def cosmetic(self, width: int) -> bool:
-        """Whether a pen is at most one pixel wide, measured over 128 pixels of a row."""
-        try:
-            near, far = self._mapping.device_logical_point(0, 0), self._mapping.device_logical_point(128, 0)
-        except (ArithmeticError, ValueError):
-            return True  # GDI cannot map the points back.
+        """Whether a pen is at most one pixel wide, measured over 128 pixels of a row.
+
+        Any pen is, if GDI cannot map the points back: if its transform in 28.4 units has no inverse in binary32.
+        """
+        mapping = self._mapping
+        m11, m12, m21, m22 = (single(value * 16) for value in mapping.device_world[:4])
+        determinant = single(single(m11 * m22) - single(m12 * m21))
+        if not (math.isfinite(determinant) and determinant):
+            return True
+        near, far = mapping.device_logical_point(0, 0), mapping.device_logical_point(128, 0)
         return width * 128 <= abs(far[0] - near[0])
 
     def create_pen(self, index, record):
@@ -525,9 +530,6 @@ class GdiRecords(Playback):
 
     def _scale_dib(self, index, record, dib, source, flips, size):
         """Draw the bitmap as an image of the size that it has on the device."""
-        if abs(source[2]) < 2 or abs(source[3]) < 2:
-            self.omissions.omit(index, record.kind, "Scaling one row or column that remains of a bitmap")
-            return
         # Recording backends have no allowance.
         budget = getattr(self.backend, "geometry", None)
         with budget.activate() if budget is not None else nullcontext():

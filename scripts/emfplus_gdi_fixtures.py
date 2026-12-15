@@ -15,7 +15,9 @@ from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, text, variab
 from pillow_wmf.emf.objects import LogFont
 from pillow_wmf.emfplus import Writer
 from pillow_wmf.emfplus import fixed as state
-from pillow_wmf.emfplus.drawing import FillRects
+from pillow_wmf.emfplus.constants import MetafileType, UnitType
+from pillow_wmf.emfplus.drawing import DrawImage, FillRects
+from pillow_wmf.emfplus.images import MetafileImage
 
 YELLOW, GREEN = 0xFFFFE000, 0xFF00A000  # ARGB.
 COLORREF_GREEN, COLORREF_ORANGE, COLORREF_WHITE = 0x00A000, 0x0080FF, 0xFFFFFF
@@ -307,6 +309,55 @@ def scales(writer):
         dib_bits(0, 0, 40, 32, rgb, (0, 0, 24, 20)),
         fixed.SetWorldTransform(*IDENTITY),
     )
+
+
+def edges(writer):
+    """Scaled bitmaps of which one row or column is left after the cut to the bitmap, negative source extents
+    beyond its start, points that GDI cannot map back, and pictures one pixel wide or high, whose GDI records play
+    on a transform that GDI cannot set."""
+    rgb = rgb_dib(24, 20)
+    writer.add(fill(GREEN, (0, 64, 128, 64)))
+    writer.get_dc(
+        dib_bits(2, 2, 16, 30, rgb, (23, 0, 8, 20)),
+        dib_bits(20, 2, 30, 16, rgb, (0, 19, 24, 6)),
+        dib_bits(20, 20, 30, 12, rgb, (-7, 0, 8, 20)),
+        blit(52, 2, 16, 30, SRCCOPY, rgb, (23, 0), stretch=(8, 20)),
+        dib_bits(70, 2, 26, 30, rgb, (4, 2, -10, 15)),
+        dib_bits(98, 2, 26, 30, rgb, (2, 3, 12, -10)),
+        # A pen and transfers under a scale whose points GDI cannot map back, and transfers beyond its coordinates.
+        fixed.SetWorldTransform(3e38, 0.0, 0.0, 1.0, 10.0, 36.0),
+        *pen(3, 0, 1, 0x0000FF),
+        *line(0, 0, 50, 20),
+        dib_bits(0, 0, 4, 3, rgb, (0, 0, 24, 20)),
+        fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, float("nan"), 36.0),
+        *pen(5, 0, 1, 0x00A000),
+        *line(0, 0, 50, 20),
+        dib_bits(0, 0, 4, 3, rgb, (0, 0, 24, 20)),
+        fixed.SetWorldTransform(8.0, 0.0, 0.0, 8.0, 0.0, 0.0),
+        dib_bits(2**28, 5, 4, 3, rgb, (0, 0, 24, 20)),
+        dib_bits(-(2**28), 5, 4, 3, rgb, (0, 0, 24, 20)),
+        fixed.SetWorldTransform(*IDENTITY),
+        *line(4, 40, 26, 58),
+        fixed.SetWorldTransform(*IDENTITY),
+        *brush(4, COLORREF_ORANGE),
+        fixed.Rectangle(30, 36, 60, 60),
+    )
+    nested = writer.define(0, MetafileImage(MetafileType.EMF, nested_picture().to_bytes()))
+    whole = (0.0, 0.0, 40.0, 30.0)
+    for rect in ((4.0, 68.0, 1.0, 30.0), (10.0, 68.0, 30.0, 1.0), (44.0, 68.0, 0.4, 30.0), (60.0, 68.0, 40.0, 30.0)):
+        writer.add(DrawImage(0xFFFFFFFF, UnitType.PIXEL, whole, rect, image=nested))
+
+
+def nested_picture():
+    """A GDI picture of 40 by 30 pixels."""
+    records = (
+        *brush(1, COLORREF_BLUE),
+        fixed.Rectangle(2, 2, 30, 24),
+        blit(20, 10, 18, 16, SRCCOPY, rgb_dib(24, 20), (4, 3)),
+    )
+    bounds = (0, 0, 39, 29)
+    frame = tuple(edge * FRAME_UNITS_PER_PIXEL for edge in bounds)
+    return Metafile.build(records, bounds=bounds, frame=frame, device=DEVICE)
 
 
 PALETTEINDEX = 0x01000000
@@ -602,6 +653,7 @@ def cases():
         ("text", words, picture),
         ("scaled", scaled, lambda writer: picture(writer, 51)),
         ("offset", offset, offset_picture),
+        ("edges", edges, picture),
     ):
         writer = Writer(dual=draw is regions)
         draw(writer)

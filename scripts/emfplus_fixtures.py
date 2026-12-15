@@ -29,8 +29,8 @@ OTHER_IN_WINDOW = frozenset(
     for names in (
         ("brushes-hatch-states", "brushes-linear-blends", "brushes-linear-corners", "brushes-linear-states"),
         ("compositing-copies", "compositing-coverage", "compositing-modes", "compositing-text"),
-        ("compositing-translucent", "get-dc-blits", "get-dc-destination", "get-dc-scales", "images-compositing"),
-        ("get-dc-corpus-drawing",),
+        ("compositing-translucent", "get-dc-blits", "get-dc-destination", "get-dc-edges", "get-dc-scales"),
+        ("get-dc-corpus-drawing", "images-compositing"),
         ("plain-emf", "shapes-degenerate", "string-brushes", "text-brushes", "turned-clips", "turned-emf"),
         ("turned-emf-details",),
         ("turned-emf-parts", "turned-get-dc", "turned-get-dc-parts", "turned-modes", "wmf-state"),
