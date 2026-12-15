@@ -8,13 +8,16 @@ Files are written byte by byte, each of ``WIDTH`` by ``HEIGHT`` pixels:
   bits, the header of 52 bytes, runs in headers of 52, 56 and 124 bytes, and
   bit fields that the file cuts short;
 - 16-bit PNG files of grey or colours with alpha, whose ``tRNS`` chunk is not
-  allowed, beside the same files of 8 bits and keys of other sizes.
+  allowed, beside the same files of 8 bits and keys of other sizes;
+- PNG files of up to 8 bits whose ``tRNS`` chunk has a size that their colour
+  type does not allow, keys out of the range of their bits, and transparencies
+  of more entries than the palette or without one.
 """
 
 import struct
 
 from emfplus_damaged_image_fixtures import sheet_of
-from emfplus_image_fixtures import png
+from emfplus_image_fixtures import chunk, png
 from emfplus_refused_bmp_fixtures import BI_BITFIELDS, BI_RLE4, BI_RLE8, bmp, rle8_rows
 
 RGB555, RGB565, RGB888 = (0x7C00, 0x3E0, 0x1F), (0xF800, 0x7E0, 0x1F), (0xFF0000, 0xFF00, 0xFF)
@@ -99,7 +102,43 @@ def key_files():
     yield keyed(2, 16, b"")
 
 
+IHDR_END = 33  # Of the signature and the header chunk.
+
+
+def key_sizes():
+    """8-bit greys and colours with transparent colours of every size, and keys beyond 8 bits."""
+    grey, colour = 36, (51, 36, 255)  # The levels of the pixel (1, 1) of grey, and (2, 1) of colour.
+    for kind, key in ((0, struct.pack(">H", grey)), (2, struct.pack(">3H", *colour))):
+        longer = key * 4
+        for size in (0, 1, 2, 5, 6, 7, 8):
+            yield png(kind, 8, before=[(b"tRNS", longer[:size])])
+        yield png(kind, 8, before=[(b"tRNS", bytes(byte | 1 - at % 2 for at, byte in enumerate(key)))])  # High bytes 1.
+
+
+def low_grey_keys():
+    """Greys of 1, 2 and 4 bits with their own key, one out of range, and keys of one and three bytes."""
+    for depth in (1, 2, 4):
+        key = 1 << depth - 1  # The levels of ``png_row`` take every value of the bits.
+        for data in (struct.pack(">H", key), struct.pack(">H", key | 1 << depth), bytes((key,)), bytes((0, key, 0))):
+            yield png(0, depth, before=[(b"tRNS", data)])
+
+
+def palette_keys():
+    """Transparencies of as many entries as the palette, more, none, and before or without the palette."""
+    alphas = bytes((0, 255, 128, 37, 200) * 52)  # Enough for the 256 colours of 8 bits, and one more.
+    yield png(3, 2, before=[(b"tRNS", alphas[:4])])
+    yield png(3, 2, before=[(b"tRNS", alphas[:5])])
+    yield png(3, 1, before=[(b"tRNS", alphas[:3])])
+    yield png(3, 8, before=[(b"tRNS", alphas[:257])])
+    yield png(3, 2, before=[(b"tRNS", b"")])
+    data, transparent = png(3, 2), chunk(b"tRNS", alphas[:4])
+    palette = IHDR_END + 12 + 3 * 4  # The palette of 4 colours after the header.
+    yield data[:IHDR_END] + transparent + data[IHDR_END:]  # Before the palette.
+    yield data[:IHDR_END] + transparent + data[palette:]  # Without the palette.
+
+
 def cases():
     yield "emfplus-images-bmp-empty-fields", sheet_of(empty_field_files())
     yield "emfplus-images-bmp-layouts", sheet_of(layout_files())
     yield "emfplus-images-png-16-keys", sheet_of(key_files())
+    yield "emfplus-images-png-8-keys", sheet_of([*key_sizes(), *low_grey_keys(), *palette_keys()])

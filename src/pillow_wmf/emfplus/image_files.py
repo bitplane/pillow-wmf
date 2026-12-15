@@ -29,6 +29,7 @@ from .decoders import (
     grey_level,
     png_chunk,
     with_right_crcs,
+    with_windows_transparency,
     without_chunk,
 )
 from .images import Bitmap
@@ -197,6 +198,8 @@ def _load_png(data: bytes, limit: int) -> StoredPixels:
     if header is not None and header[8:9] == b"\x10" and transparent is not None:
         # Its 16-bit colour is compared here, with all its bits; with alpha, or of another size, it is ignored.
         data = without_chunk(data, b"tRNS")
+    elif header is not None and len(header) >= 13 and transparent is not None:
+        data = with_windows_transparency(data, header[8], header[9])
     image = _open(data, "PNG", limit)
     if header is None or len(header) < 13:
         raise UnreadableImage("PNG image without a header")

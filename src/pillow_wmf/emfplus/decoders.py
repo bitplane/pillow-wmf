@@ -13,7 +13,8 @@ PNG = b"\x89PNG\r\n\x1a\n"
 # Seven passes of left, top, and steps across and down.
 PNG_PASSES = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
 PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
-PNG_RGB = 2  # The colour type.
+PNG_GREY, PNG_RGB, PNG_PALETTE = 0, 2, 3  # Colour types.
+PNG_RGB_KEY = 6  # The size of a transparent colour.
 PNG_PIECE = 0xFE00  # Longer rows are inflated in pieces of this size.
 PNG_FILTERS = 5
 PNG_BAND = 256  # Of a damaged stream, Windows keeps whole bands of rows that take at least these many bytes.
@@ -96,6 +97,46 @@ def without_chunk(data: bytes, wanted: bytes) -> bytes:
     for start, end in reversed(found):
         data = data[:start] + data[end:]
     return data
+
+
+def with_windows_transparency(data: bytes, depth: int, kind: int) -> bytes:
+    """A file of up to 8 bits with its ``tRNS`` chunk as Windows reads it, in the form Pillow reads.
+
+    The key of a grey is its first two bytes, or one byte as the higher;
+    that of a colour is used only with all six. Only the bits of a sample are
+    compared. A palette takes as many transparencies as it has colours, also
+    from a chunk before it. A palette file without a palette is not drawn.
+    """
+    found, colours = None, None
+    for at, name, size in png_chunks(data):
+        if name == b"IDAT":
+            break
+        if name == b"PLTE" and colours is None:
+            colours = size // 3
+        if name == b"tRNS" and found is None:
+            found = at, size
+    if found is None or depth not in (1, 2, 4, 8):
+        return data
+    at, size = found
+    body = data[at + 8 : at + 8 + size]
+    top = (1 << depth) - 1
+    if kind == PNG_GREY and body or kind == PNG_RGB and size == PNG_RGB_KEY:
+        key = body[:2].ljust(2, b"\0") if kind == PNG_GREY else body
+        # Pillow compares samples of fewer bits as 8-bit levels.
+        levels = [(value & top) * (255 // top) for (value,) in struct.iter_unpack(">H", key)]
+        body = struct.pack(f">{len(levels)}H", *levels)
+    elif kind == PNG_PALETTE:
+        if colours is None:
+            raise UnreadableImage("Windows does not draw a PNG image of indexes without a palette")
+        body = body[:colours]
+    else:
+        body = b""
+    rest = data[at + 12 + size :]
+    if not body:
+        return data[:at] + rest
+    return (
+        data[:at] + struct.pack(">I", len(body)) + b"tRNS" + body + struct.pack(">I", zlib.crc32(b"tRNS" + body)) + rest
+    )
 
 
 def with_right_crcs(data: bytes) -> bytes:
