@@ -504,8 +504,8 @@ class CodedGlyphs:
         code page.
         """
         font = self.font
-        code = font.first_char + font.default_char
-        slot = self.cmap.get(ord(decode_single_byte(bytes((code & 0xFF,)), 1252)))
+        code = font.default_code
+        slot = self.cmap.get(ord(decode_single_byte(bytes((code,)), 1252)))
         return font.first_char + slot - 1 if slot else code
 
     def character_code(self, character):
@@ -527,7 +527,7 @@ class CodedGlyphs:
             text = decode_codepage(bytes(codes), self.codepage).text
             self._language_pack_codes = dict(zip(text, codes, strict=False))
         code = self._language_pack_codes.get(character)
-        default = self.font.first_char + self.font.default_char & 0xFF
+        default = self.font.default_code
         return None if code == default != 0x20 else code
 
     def finds(self, character, *, raw=False):

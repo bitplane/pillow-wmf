@@ -2,7 +2,9 @@
 
 ``python scripts/font_edge_fixtures.py`` writes ``test/fonts/edges.fon``
 (raster strikes that mix scales, aspects and equal cells, and an OEM face
-whose glyphs show their byte codes), ``test/fonts/vector.fon`` (several vector
+whose glyphs show their byte codes), ``test/fonts/defaults.fon`` (raster
+faces whose default character is inside, just past and far past their range),
+``test/fonts/vector.fon`` (several vector
 fonts of one face) and ``test/fonts/narrow.fon`` (a vector font without an
 average width). Their geometry is that of ``raster_font.py`` and
 ``vector_font.py``.
@@ -18,7 +20,7 @@ if str(Path(__file__).parent) not in sys.path:
 
 from emf_feature_fixtures import ext_text_a, ext_text_w
 from font_edge_cases import CODE_HEIGHT, code_font, strike
-from raster_font import FAMILY, STRIKES, fon_bytes
+from raster_font import DEFAULT_FAMILIES, FAMILY, STRIKES, default_fnt, fon_bytes
 from vector_font import DESCRIPTION, LOADABLE, vector_fnt_bytes
 
 from pillow_wmf.emf import fixed, variable
@@ -30,6 +32,7 @@ EQUAL, OEM = "Pillow WMF Raster Equal", "Pillow WMF Raster OEM"
 SEVERAL, NARROW = "Pillow WMF Several", "Pillow WMF Vector Narrow"
 ETO_RTLREADING, ETO_PDY = 0x80, 0x2000
 TA_RIGHT, TA_CENTER = 2, 6
+DEFAULTS = [DEFAULT_FAMILIES[name] for name in ("default-inside.fon", "default-past.fon", "default-outside.fon")]
 
 
 def font_modules():
@@ -44,6 +47,7 @@ def font_modules():
     narrow = vector_fnt_bytes(face=NARROW, average=0, **LOADABLE)
     return {
         "edges.fon": fon_bytes(raster, module="Pillow WMF Edges"),
+        "defaults.fon": fon_bytes([default_fnt(*font) for font in DEFAULTS], module="Pillow WMF Defaults"),
         # GDI loads no module whose vector fonts have different names.
         "vector.fon": fon_bytes(vector, module=SEVERAL, description=DESCRIPTION % SEVERAL.encode()),
         "narrow.fon": fon_bytes([narrow], module=NARROW, description=DESCRIPTION % NARROW.encode()),
@@ -97,6 +101,18 @@ def oem(d):
         d.add(ext_text_w(d, 4, 36 + 60 * row, "\x41\xc4\x81Ā", options=0x10))
 
 
+def defaults(d):
+    """Characters and a glyph index that raster faces lack, by their default characters inside, past and far past their range."""
+    opaque(d)
+    for row, (face, *_) in enumerate(DEFAULTS):
+        y = 4 + 42 * row
+        font(d, face, 14)
+        d.add(ext_text_w(d, 4, y, "A\u2026B"))
+        d.add(ext_text_w(d, 64, y, "A\xc0B"))
+        d.add(ext_text_a(d, 4, y + 20, b"A\x85B"))
+        d.add(ext_text_w(d, 64, y + 20, "A\u01b0B", options=0x10))
+
+
 def paired(d):
     """Paired advances in a raster face turned by quarters about the picture's centre."""
     opaque(d)
@@ -137,7 +153,7 @@ def parts(d):
 
 
 def cases(drawing):
-    for draw in (strikes, tall, oem, paired, vectors, parts):
+    for draw in (strikes, tall, oem, defaults, paired, vectors, parts):
         d = drawing(128)
         draw(d)
         yield f"emf-font-{draw.__name__}", d.metafile()

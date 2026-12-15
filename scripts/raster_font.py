@@ -38,6 +38,23 @@ MIXED_FAMILY, BREAK_FAMILY = "Pillow WMF Raster Mixed", "Pillow WMF Raster Break
 # and faces mixing a square 14 pixel strike with a non-square 19 pixel one.
 CGA_FAMILY, WIDE_FAMILY = "Pillow WMF Raster CGA", "Pillow WMF Raster Wide"
 MIXED_CGA_FAMILY, MIXED_WIDE_FAMILY = "Pillow WMF Raster Mixed CGA", "Pillow WMF Raster Mixed Wide"
+# Faces whose default character is inside the range, one past its end and far
+# past it (0xB0); each glyph draws its code, so a drawing names every glyph it
+# holds, and the break character is neither end of the range. File name ->
+# family, first and last codes, default and break characters. The first
+# three are test/fonts/defaults.fon; the rest are probe-only: a default past
+# the range whose stored offset is itself a code in it, one whose offset is
+# past the range too, one whose offset is below the range, and one whose sum
+# passes 0xFF.
+DEFAULT_FAMILIES = {
+    "default-inside.fon": ("Pillow WMF Raster Barcode", FIRST, LAST, LAST, 0x7C),
+    "default-past.fon": ("Pillow WMF Raster Past", FIRST, LAST, LAST + 1, 0x7C),
+    "default-outside.fon": ("Pillow WMF Raster Outside", FIRST, LAST, 0xB0, 0x7C),
+    "default-shifted.fon": ("Pillow WMF Raster Shifted", 0x30, LAST, 0xA0, 0x7C),
+    "default-above.fon": ("Pillow WMF Raster Above", 0x30, LAST, 0xF0, 0x7C),
+    "default-below.fon": ("Pillow WMF Raster Below", 0x41, 0x5A, 0x71, 0x5A),
+    "default-wrap.fon": ("Pillow WMF Raster Wrap", FIRST, 0xFF, 0x110, 0x7C),
+}
 FIXED_PITCH_FAMILY = 0x30  # FF_MODERN with the variable-pitch bit clear.
 DFF_ABCPROPORTIONAL, DFF_16COLOR = 0x08, 0x20
 
@@ -79,6 +96,19 @@ def strike_glyphs(height, ascent, leading):
     box = {(x, y) for x in range(width) for y in range(top, ascent) if x in (0, width - 1) or y in (top, ascent - 1)}
     default = glyph_rows(width, height, box)
     return {code: glyphs.get(code, default) for code in range(FIRST, LAST + 1)}
+
+
+def barcode_glyphs(first=FIRST, last=LAST, height=14, ascent=11, leading=2):
+    """Byte code -> rows: a stem, then the code's bits along the baseline, most significant first."""
+    top, base = leading, ascent - 1
+    return {
+        code: glyph_rows(
+            10 + code % 3,
+            height,
+            {(0, y) for y in range(top, base + 1)} | {(1 + bit, base) for bit in range(8) if code >> 7 - bit & 1},
+        )
+        for code in range(first, last + 1)
+    }
 
 
 def fixed_glyphs(height, ascent, leading):
@@ -498,6 +528,25 @@ def variant_modules():
             module=CGA_FAMILY,
         ),
     }
+
+
+def default_fnt(family, first, last, default, break_char):
+    """One 14 pixel strike of barcode glyphs."""
+    return fnt_bytes(
+        barcode_glyphs(first, last),
+        face=family,
+        ascent=11,
+        internal_leading=2,
+        first=first,
+        last=last,
+        default=default,
+        break_char=break_char,
+    )
+
+
+def default_modules():
+    """Font modules of one face each, by file name, each with its own default character."""
+    return {name: fon_bytes([default_fnt(*font)], module=font[0]) for name, font in DEFAULT_FAMILIES.items()}
 
 
 def main():

@@ -95,6 +95,12 @@ EXPECTED = {
         True,
         True,
     ),
+    "raster-default": (
+        "scripts/probe-windows-raster-fonts.py --output raster-fonts --default-only",
+        "raster-fonts",
+        True,
+        True,
+    ),
     "vector-fonts": (
         "scripts/probe-windows-vector-fonts.py --output vector-fonts",
         "vector-fonts",

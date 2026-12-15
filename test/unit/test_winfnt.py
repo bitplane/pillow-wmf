@@ -92,12 +92,25 @@ def test_codes_outside_the_font_draw_the_default_character(raster):
     assert font.glyph(0x10) == font.glyph(0xFF) == font.glyph(0x7F)
 
 
-def test_default_character_outside_the_font_is_refused(raster):
-    # Whether Windows loads such a module, and what it then draws, is not yet known.
-    font = read_fnt(strike(raster, default=0xB0))
-    assert font.glyph(0x41) is not None
-    with pytest.raises(UnsupportedOperation, match="Default character outside the font"):
-        font.glyph(0x10)
+@pytest.mark.parametrize(
+    ("name", "drawn"),
+    (
+        ("default-inside.fon", 0x7F),
+        # Past the last character, Windows reads the stored offset as a code;
+        ("default-past.fon", 0x60),
+        ("default-shifted.fon", 0x70),
+        # where that is outside the font too, it draws the first character,
+        ("default-outside.fon", 0x20),
+        ("default-above.fon", 0x30),
+        ("default-below.fon", 0x41),
+        # as it does where the sum, taken in a byte, comes before the first.
+        ("default-wrap.fon", 0x20),
+    ),
+)
+def test_default_character_outside_the_font_moves_into_it(raster, name, drawn):
+    font = read_fnt(raster["default_fnt"](*raster["DEFAULT_FAMILIES"][name]))
+    assert font.default_code == drawn
+    assert font.glyph(font.first_char - 1) == font.glyph(0x100) == font.glyph(drawn)
 
 
 def test_bare_fnt_is_one_font(raster):
@@ -191,6 +204,16 @@ def test_malformed_modules_are_rejected(raster, change, message):
     assert data[128:130] == pack("<H", 4) and data[150:152] == pack("<H", 0x8008)
     with pytest.raises(FormatError, match=message):
         read_fon(change(data))
+
+
+@pytest.mark.parametrize(("default", "loaded"), ((0x5F, 1), (0xF0, 0)))
+def test_vector_fonts_whose_default_character_is_past_the_font_are_not_loaded(load_script, default, loaded):
+    script = load_script("vector_font.py")
+    font = bytearray(script["vector_fnt_bytes"](**script["LOADABLE"]))
+    font[97] = default  # dfDefaultChar, after dfFirstChar 0x20 and dfLastChar 0xFF
+    module = load_script("raster_font.py")["fon_bytes"]([bytes(font)], module="Pillow WMF Vector")
+    assert len(read_fon(module)) == 1
+    assert len(read_fonts(module)) == loaded
 
 
 def test_vector_fonts_decode_to_strokes(load_script):

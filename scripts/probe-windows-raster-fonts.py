@@ -10,6 +10,10 @@ one and their results logged. Metafile cases play generated EMFs and WMFs.
 The drawn text holds only characters the raster face draws itself: control
 characters such as DEL are drawn with a system fallback face, through ANSI
 output as well as Unicode.
+
+``--default-only`` instead loads, one by one, modules whose default
+character is inside the range, one past it and far past it, and records how
+each loads and draws characters the font lacks, through GDI and a WMF.
 """
 
 import argparse
@@ -23,6 +27,7 @@ from raster_font import (
     BREAK_FAMILY,
     CGA_FAMILY,
     COLOUR_FAMILY,
+    DEFAULT_FAMILIES,
     EGA_FAMILY,
     FAMILY,
     FIXED_FAMILY,
@@ -35,6 +40,8 @@ from raster_font import (
     V1_FIXED_FAMILY,
     V3_FAMILY,
     WIDE_FAMILY,
+    default_modules,
+    fon_bytes,
     metafile_cases,
     variant_modules,
 )
@@ -189,6 +196,85 @@ def cases():
     return result
 
 
+def default_faces():
+    """Module file name -> (bytes, family, cell height) of each default-character face.
+
+    The vector faces run from 0x20 to 0xFF. Two have glyphs placed by their
+    codes, one with its default character 0x7F and one 0xF0 past its first;
+    a third has the usual glyphs and the latter default.
+    """
+    from vector_font import DESCRIPTION, LOADABLE, vector_fnt_bytes
+
+    faces = {name: (data, DEFAULT_FAMILIES[name][0], 14) for name, data in default_modules().items()}
+    for name, family, unique, default in (
+        ("default-vector.fon", "Pillow WMF Vector Beyond", True, 0xF0),
+        ("default-vector-control.fon", "Pillow WMF Vector Marked", True, None),
+        ("default-vector-plain.fon", "Pillow WMF Vector Crosses", False, 0xF0),
+    ):
+        font = bytearray(vector_fnt_bytes(face=family, unique=unique, **LOADABLE))
+        if default is not None:
+            font[97] = default  # dfDefaultChar
+        module = fon_bytes([bytes(font)], module=family, description=DESCRIPTION % family.encode())
+        faces[name] = (module, family, 40)
+    return faces
+
+
+def default_cases():
+    """Name -> (LOGFONT fields, setup steps) of each default-character face.
+
+    U+2026 is ANSI 0x85; glyph index 0x1B0 and U+0100 are outside every
+    font, A-grave outside all but those running to 0xFF.
+    """
+    result = {}
+    for name, (_, family, height) in default_faces().items():
+        key = name.removesuffix(".fon")
+        fields = {"height": height, "face": family}
+        result[f"{key}-ellipsis"] = (fields, (("text", "A\u2026B"),))
+        result[f"{key}-agrave"] = (fields, (("text", "A\xc0B"),))
+        result[f"{key}-amacron"] = (fields, (("text", "A\u0100B"),))
+        result[f"{key}-index"] = (fields, (("glyphs", (0x41, 0x1B0, 0x42)),))
+    return result
+
+
+def default_metafiles():
+    """Name -> WMF bytes drawing ANSI A, 0x85, B with each default-character face."""
+    from pillow_wmf import Font, Recorder
+
+    result = {}
+    for name, (_, family, height) in default_faces().items():
+        recorder = Recorder()
+        recorder.set_background_color(0xC0C0C0)
+        face = family.encode("latin-1").ljust(32, b"\0")
+        recorder.select_object(recorder.create_font(Font(face_name=face, height=height, weight=400)))
+        recorder.text_out(*ORIGIN, b"A\x85B")
+        result[f"wmf-{name.removesuffix('.fon')}"] = recorder.to_bytes()
+    return result
+
+
+def main_default(output):
+    cases, metafiles = default_cases(), default_metafiles()
+    # Each module alone, so one that native GDI refuses leaves the others' results.
+    for name, (data, family, _) in default_faces().items():
+        path = output / name
+        path.write_bytes(data)
+        with optional_fonts([path]):
+            try:
+                with reference_surface(*SIZE) as (gdi, dc, _):
+                    enumerate_strikes(gdi, dc, family)
+                for case, (fields, setup) in cases.items():
+                    if fields["face"] == family:
+                        with reference_surface(*SIZE) as (gdi, dc, bits):
+                            measure(gdi, dc, bits, case, fields, setup, output)
+                case = f"wmf-{path.stem}"
+                image = render_wmf(metafiles[case], *SIZE)
+                image.save(output / f"{case}.png")
+                dark = image.convert("L").point(lambda v: 255 if v < 128 else 0)
+                background = image.convert("L").point(lambda v: 255 if v < 250 else 0)
+                print(f"{case}: wmf ink={dark.getbbox()} cells={background.getbbox()}", flush=True)
+            except Exception as error:  # Reported, so the next module still runs.
+                print(f"{path.name}: failed {error!r}", flush=True)
+
+
 def capture(bits, width, height):
     pixels = ctypes.string_at(bits, width * height * 4)
     return Image.frombuffer("RGBA", (width, height), pixels, "raw", "BGRA", 0, 1).convert("RGB")
@@ -197,8 +283,12 @@ def capture(bits, width, height):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--default-only", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.default_only:
+        main_default(args.output)
+        return
     modules = []
     for name, data in variant_modules().items():
         path = args.output / name

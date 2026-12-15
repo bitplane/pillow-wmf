@@ -36,6 +36,7 @@ on:
           - text-styles
           - text-decorations
           - raster-fonts
+          - raster-default
           - vector-fonts
           - text-quality
           - wingdings

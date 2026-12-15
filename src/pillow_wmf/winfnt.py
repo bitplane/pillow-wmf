@@ -162,14 +162,25 @@ class FntFont:
     def vector(self) -> bool:
         return bool(self.type & TYPE_VECTOR)
 
+    @property
+    def default_code(self) -> int:
+        """The byte code of the default character, as Windows finds it for a raster font.
+
+        Windows adds ``default_char`` to ``first_char`` in a byte. Where that
+        passes the last character, it reads the stored value as a code
+        itself; any code still outside the font draws the first character.
+        """
+        code = self.first_char + self.default_char & 0xFF
+        if code > self.last_char:
+            code = self.default_char
+        return code if self.first_char <= code <= self.last_char else self.first_char
+
     def glyph(self, code: int) -> BitmapGlyph | VectorGlyph:
         """The glyph for a byte code; codes outside the font draw the default character."""
         if self.glyphs is None:
             raise UnsupportedOperation(self._undecoded_reason())
         if not self.first_char <= code <= self.last_char:
-            code = self.first_char + self.default_char
-            if not self.first_char <= code <= self.last_char:
-                raise UnsupportedOperation("Default character outside the font")
+            code = self.default_code
         return self.glyphs[code - self.first_char]
 
     def _undecoded_reason(self) -> str:
@@ -396,7 +407,12 @@ def read_fon(data: bytes) -> tuple[FntFont, ...]:
 def read_fonts(data: bytes) -> tuple[FntFont, ...]:
     """The fonts Windows loads from a ``.fon`` module or a bare ``.fnt`` file.
 
-    It loads no version 1.0 raster font and no version 3.0 colour font.
+    It loads no version 1.0 raster font, no version 3.0 colour font and no
+    vector font whose default character is past its last.
     """
     fonts = read_fon(data) if bytes(data[:2]) == b"MZ" else (read_fnt(data),)
-    return tuple(font for font in fonts if font.glyphs is not None)
+    return tuple(
+        font
+        for font in fonts
+        if font.glyphs is not None and not (font.vector and font.first_char + font.default_char > font.last_char)
+    )
