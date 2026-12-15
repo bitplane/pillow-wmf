@@ -24,10 +24,11 @@ Runs are in the order of the text, also those that are read from right to left.
 """
 
 import unicodedata
+from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from io import BytesIO
-from itertools import chain
+from itertools import chain, pairwise
 
 from ..font import FontFace
 from ..font_tables import NumberedFont
@@ -47,6 +48,23 @@ JAMO = hangul.FEATURES[1:]
 TAGS |= {HANGUL: "hang", BOPOMOFO: "bopo", HAN: "hani", IDEOGRAPH: "hani", YI: "yi  "} | dict.fromkeys(
     (KANA, HIRAGANA, KATAKANA), "kana"
 )
+# Scripts that GDI+ knows and the shaping library has its universal engine for.
+SINHALA, TIBETAN, MONGOLIAN = 19, 22, 31
+UNIVERSAL = {SINHALA: "sinh", TIBETAN: "tibt", MONGOLIAN: "mong"}
+TAGS |= UNIVERSAL
+POSITIONAL = ("isol", "init", "medi", "fina")
+# Features that reach only the entries that have them.
+SELECTIVE = frozenset((*JAMO, *POSITIONAL))
+# The universal engine's stages of substitution: in each cluster, by the joining of letters, and over the run.
+UNIVERSAL_STAGES = (
+    ("locl", "ccmp", "nukt", "akhn", "rphf", "pref", "rkrf", "half", "abvf", "blwf", "vatu", "cjct", "pstf"),
+    POSITIONAL,
+    ("pres", "abvs", "blws", "psts", "haln", "rlig", "rclt", "calt"),
+)
+# Vowel signs that go before their letter, those that the engine splits, and the signs that join letters.
+PRE_BASE = "\u0dd9\u0ddb"
+SPLIT = "\u0dda\u0ddc\u0ddd\u0dde\u0f73\u0f75\u0f81"
+HALANTS = "\u0dca\u0f84"
 EVERY = frozenset(("any",))
 FORMATTING = "\u200c\u200d\u200e\u200f"
 # What has no width in any engine but that of Hebrew.
@@ -81,6 +99,14 @@ class _UprightHangulSubstitutions(Substitutions):
 
 class _UprightHangulPositions(Positions):
     FEATURES, LANGUAGE = frozenset(("vert", "vkrn", "vpal")), "KOR "
+
+
+class _UniversalSubstitutions(Substitutions):
+    FEATURES = frozenset(chain(*UNIVERSAL_STAGES))
+
+
+class _UniversalPositions(Positions):
+    FEATURES = frozenset(("kern", "mark", "mkmk", "dist", "abvm", "blwm"))
 
 
 class _ArabicSubstitutions(ArabicShaper):
@@ -156,6 +182,8 @@ class ScriptShaper:
         if script in (ARABIC, SYRIAC):
             tag = "arab" if script == ARABIC else "syrc"
             scripts, layouts = (tag, "DFLT"), (_ArabicSubstitutions, ArabicPositioner)
+        if script in UNIVERSAL:
+            layouts = _UniversalSubstitutions, _UniversalPositions
         if face.layout_scripts.isdisjoint(scripts):
             return None
         with NumberedFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
@@ -177,14 +205,16 @@ class ScriptShaper:
             self._covered[key] = frozenset().union(*(_first_glyphs(table) for table in lookup.subtables))
         return self._covered[key]
 
-    def substitute(self, buffer: list[Entry]) -> None:
-        """Apply the lookups in their order. Those of the features for jamo reach only the entries that have them."""
+    def substitute(self, buffer: list[Entry], features: Sequence[str] | None = None) -> None:
+        """Apply the lookups in their order, of all features or of some. Those of the features for jamo and of the
+        forms of joined letters reach only the entries that have them."""
         layout, present = self.substitutions, {entry.glyph for entry in buffer}
-        for index in sorted(layout.enabled()):
+        wanted = layout.FEATURES if features is None else frozenset(features)
+        for index in sorted(layout.enabled(wanted) if features is not None else layout.enabled()):
             if not self._coverage(layout, index).isdisjoint(present):
-                tags = {tag for tag in JAMO if index in layout.features.get(tag, ())}
+                tags = {tag for tag in SELECTIVE & wanted if index in layout.features.get(tag, ())}
                 common = index in layout.required or any(
-                    index in layout.features.get(tag, ()) for tag in layout.FEATURES - set(JAMO)
+                    index in layout.features.get(tag, ()) for tag in wanted - SELECTIVE
                 )
                 layout.apply(buffer, index, EVERY | tags if common else frozenset(tags))
                 present = {entry.glyph for entry in buffer}
@@ -263,6 +293,8 @@ class Shaping:
             return _hebrew(text, cmap, shaper, known, backward=backward)
         if script == HANGUL:
             return _hangul(text, cmap, shaper, known, backward=backward, upright=upright)
+        if script in UNIVERSAL and not upright:
+            return _universal(text, cmap, shaper, known, backward=backward)
         run = _generic(text, cmap, shaper, known, backward=backward)
         if upright and run.shaper is not None:
             raise UnsupportedOperation("positions of upright characters are not yet supported")
@@ -301,6 +333,62 @@ def _hangul(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backw
     if upright and run.shaper is not None:
         raise UnsupportedOperation("positions of upright characters are not yet supported")
     return _without_circles(run, shown, text)
+
+
+def _universal(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool) -> ShapedRun:
+    """The universal engine: clusters of a letter and what belongs to it, vowel signs split and moved before the
+    letter, a dotted circle where the letter is missing, forms of joined letters, and features in stages."""
+    starts = _universal_clusters(text)
+    forms, shown, owners = joining_forms(text), [], []
+    for start, end in pairwise([*starts, len(text)]):
+        items = [(CIRCLE, start)] if _belongs(text[start]) else []
+        items += [(part, at) for at in range(start, end) for part in _split(text[at])]
+        items.sort(key=lambda item: item[0] not in PRE_BASE)
+        shown += [character for character, _ in items]
+        owners += [at for _, at in items]
+    buffer = []
+    for at, (glyph, owner) in enumerate(zip(cmap("".join(shown)), owners, strict=True)):
+        form = forms[owner] if shown[at] == text[owner] else None
+        buffer.append(Entry(glyph, at, EVERY | {form} if form else EVERY, known.kind(glyph), (at,)))
+    if shaper is not None and shaper.substitutions:
+        for stage in UNIVERSAL_STAGES:
+            shaper.substitute(buffer, stage)
+    blanks = [at for at, entry in enumerate(buffer) if shown[entry.cluster] in NARROW]
+    # Entries count the characters that are shown, and a cluster begins with its first glyph, wherever they went.
+    attached = [False] * len(shown)
+    run = _finished(buffer, attached, blanks, cmap, shaper, known.kind, backward=backward)
+    number = [bisect_right(starts, at) - 1 for at in range(len(text))]
+    first: dict[int, int] = {}
+    for at, entry in enumerate(buffer):
+        for member in entry.members:
+            first.setdefault(number[owners[member]], at)
+    run.clusters = [first[number[at]] for at in range(len(text))]
+    return run
+
+
+def _belongs(character: str) -> bool:
+    """Whether a character belongs to the letter before it."""
+    return unicodedata.category(character)[0] == "M" or character in "\u200c\u200d"
+
+
+def _universal_clusters(text: str) -> list[int]:
+    """Where clusters begin. Marks need a letter, and a letter after a halant joins the one before it."""
+    starts, base = [], False
+    for at, character in enumerate(text):
+        joined = base and (_belongs(character) or text[at - 1] in HALANTS and unicodedata.category(character) == "Lo")
+        if not joined:
+            starts.append(at)
+            # A cluster without its letter has a dotted circle for one.
+            base = unicodedata.category(character)[0] in "LNM" or character in "\u00a0\u200c\u200d" + CIRCLE
+    return starts
+
+
+def _split(character: str) -> list[str]:
+    """The parts of a vowel sign that the engine splits."""
+    if character not in SPLIT:
+        return [character]
+    parts = [chr(int(code, 16)) for code in unicodedata.decomposition(character).split()]
+    return [piece for part in parts for piece in _split(part)]
 
 
 def _hebrew(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool) -> ShapedRun:

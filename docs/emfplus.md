@@ -111,8 +111,7 @@ These are omissions, each with its reason:
 A string is left out as a whole if it has any of these:
 
 - characters that need an engine of their own for their script: those of India and
-  South-East Asia, Thaana, Tibetan, Mongolian and others, and characters beyond
-  U+FFFF;
+  South-East Asia but Sinhala, Thaana and others, and characters beyond U+FFFF;
 - Syriac letters in fonts without OpenType features for them;
 - marks and positions of Arabic letters that go from left to right (U+0750 to
   U+077F);
@@ -1636,6 +1635,22 @@ way:
 | Rounding and bearings in a block | Are measured across the device, whatever the direction of the text |
 
 Their measures are in `glyphs.upright_cell` and `CompatibleMeasures.cell`.
+
+#### The universal engine
+
+GDI+ knows Sinhala, Tibetan and Mongolian as scripts of their own, and the shaping
+library shapes them with its universal engine (`shaped_glyphs._universal`):
+
+| Step | Rule |
+| --- | --- |
+| Clusters | A letter or digit with the marks and signs after it, and a letter after a halant (U+0DCA, U+0F84). Marks after anything else stand on a dotted circle, U+25CC |
+| Split vowel signs | The Sinhala and Tibetan vowel signs that Unicode decomposes become their parts |
+| Order | Pre-base vowel signs (U+0DD9, U+0DDB) move to the begin of their cluster, before a dotted circle too |
+| GSUB | In stages: `locl`, `ccmp`, `nukt`, `akhn`, `rphf`, `pref`, `rkrf`, `half`, `abvf`, `blwf`, `vatu`, `cjct` and `pstf`; then `isol`, `init`, `medi` and `fina` by the joining of letters; then `pres`, `abvs`, `blws`, `psts`, `haln`, `rlig`, `rclt` and `calt` |
+| GPOS | `kern`, `mark`, `mkmk`, `dist`, `abvm` and `blwm` |
+
+The tables come from the script's tag (`sinh`, `tibt`, `mong`), or else `latn` or
+`DFLT`. The scripts that are newer than GDI+, such as Balinese, are Latin to it.
 
 #### Hangul
 
