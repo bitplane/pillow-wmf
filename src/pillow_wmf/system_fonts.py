@@ -241,6 +241,12 @@ FAMILIES = {
     "times": ("Liberation Serif", "Times New Roman", "DejaVu Serif"),
     "courier new": ("Liberation Mono", "Courier New", "DejaVu Sans Mono"),
     "courier": ("Liberation Mono", "Courier New", "DejaVu Sans Mono"),
+    # The stock fonts' faces: Windows' raster ones, and the dialogs' face that Windows maps to Microsoft Sans Serif.
+    "system": ("Liberation Sans", "Arial", "DejaVu Sans"),
+    "ms sans serif": ("Microsoft Sans Serif", "Liberation Sans", "Arial", "DejaVu Sans"),
+    "ms shell dlg": ("Microsoft Sans Serif", "Liberation Sans", "Arial", "DejaVu Sans"),
+    "terminal": ("Liberation Mono", "Courier New", "DejaVu Sans Mono"),
+    "fixedsys": ("Liberation Mono", "Courier New", "DejaVu Sans Mono"),
 }
 GENERICS = {
     "sans": ("Liberation Sans", "Arial", "DejaVu Sans"),

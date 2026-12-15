@@ -19,7 +19,7 @@ from pillow_wmf import (
     render,
 )
 from pillow_wmf.system_fonts import font_paths
-from pillow_wmf.text import keeps_family
+from pillow_wmf.text import STOCK_FONTS, keeps_family
 from pillow_wmf.wingdings import FALLBACK_FAMILY
 
 SOURCE = Path(__file__).parents[1] / "fonts/layout.ttf"
@@ -203,6 +203,33 @@ def test_family_substitution_and_default_are_reported_once(installed):
 def test_familiar_families_choose_matching_substitutes(installed, family, target):
     fonts = SystemFontCollection(paths=[installed("Liberation Sans"), installed(target)])
     assert fonts.resolve(request(family)).family == target
+
+
+STOCK_FACES = {
+    "System": "Liberation Sans",
+    "MS Sans Serif": "Microsoft Sans Serif",
+    "MS Shell Dlg": "Microsoft Sans Serif",
+    "Courier": "Liberation Mono",
+    "Terminal": "Liberation Mono",
+    "Fixedsys": "Liberation Mono",
+}
+
+
+@pytest.mark.parametrize("stock", [10, 11, 12, 13, 14, 16, 17])
+@pytest.mark.parametrize("precision", [0, 7])
+@pytest.mark.parametrize("hints", [True, False])
+@pytest.mark.parametrize("dialog", [True, False])
+def test_stock_faces_choose_matching_substitutes(installed, stock, precision, hints, dialog):
+    """The stock fonts' faces, as GDI and GDI+ ask for them or named alone, are drawn with the nearest kind and
+    reported. Without Microsoft Sans Serif the dialogs' faces take a sans serif one."""
+    families = ["DejaVu Sans", "Liberation Sans", "Liberation Mono", "Courier New"]
+    fonts = SystemFontCollection(paths=[installed(family) for family in families + ["Microsoft Sans Serif"] * dialog])
+    font = STOCK_FONTS[stock]
+    name = font.face_name
+    font = replace(font, out_precision=precision) if hints else request(name, out_precision=precision)
+    target = STOCK_FACES[name] if dialog or STOCK_FACES[name] in families else "Liberation Sans"
+    assert fonts.resolve(font).family == target
+    assert fonts.substitutions == [FontSubstitution(name, target, "family")]
 
 
 def test_pitch_family_guides_unknown_names(installed):
