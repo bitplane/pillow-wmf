@@ -21,7 +21,7 @@ import pytest
 from PIL import Image, ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext, render
-from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.bitmap_font import BitmapFontFace, is_control
 from pillow_wmf.objects import GlyphIndices, UnicodeText
 from pillow_wmf.text import substitutions_drawn
 from pillow_wmf.text_encoding import BLANK_CONTROLS, language_flags
@@ -142,8 +142,17 @@ def test_language_pack_falls_back_where_native_does(fonts, cases):
 
 @pytest.mark.parametrize("name", sorted(NATIVE["fallback"]))
 def test_runs_native_gdi_finishes_in_a_system_face_still_draw(fonts, cases, name):
-    image, _ = draw(fonts, cases[name])
-    assert image.getcolors(3) is not None
+    """Text the language pack does not find comes from a stand-in for Microsoft Sans Serif, which is reported;
+    control characters still draw the font's default character."""
+    with substitutions_drawn() as substitutions:
+        image, _ = draw(fonts, cases[name])
+    text = "".join(line for line in cases[name]["lines"] if isinstance(line, str))
+    if any(not is_control(character) and ord(character) > 0xFF for character in text):
+        assert {(s.requested, s.selected) for s in substitutions} == {("Microsoft Sans Serif", "Liberation Sans")}
+        assert len(image.getcolors(1 << 20)) > 3
+    else:
+        assert not substitutions
+        assert image.getcolors(3) is not None
 
 
 @pytest.mark.parametrize("name", sorted(NATIVE["substituted"]))

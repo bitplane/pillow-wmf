@@ -262,6 +262,16 @@ def _mul_div(number, numerator, denominator):
     return _round_away(Fraction(number * numerator, denominator))
 
 
+def _spaceless(face):
+    """Whether a raster face of a charset the language pack shapes has no code as low as the space."""
+    return (
+        isinstance(face, BitmapFontFace)
+        and not face.vector
+        and face.scripted
+        and min(strike.first_char for strike in face.strikes) > 0x20
+    )
+
+
 def _opened_by_space(layout, lay, font, characters, advances, scale):
     """A raster or vector run the language pack draws item by item, its box and rules those of a space before it.
 
@@ -2468,7 +2478,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         else:
             decoded = self.fonts.decode_run(request, face, data) if glyph_indices is None else None
         characters = decoded.text if decoded is not None else None
-        language_pack, reversed_reading = self._language_pack(options, characters)
+        language_pack, reversed_reading = self._language_pack(options, characters, face)
         if language_pack and has_arabic(characters) and self._analysed(face):
             steps = collapse_advances(advances, decoded.byte_lengths, byte_indexed=decoded.byte_indexed_advances)
             # The run takes the DC's own font and alignment; its parts map them.
@@ -3449,14 +3459,16 @@ class RasterContext(ExecutionContext[DrawingState]):
         """Whether text lays out as in GM_COMPATIBLE: in that mode, or from a compatible metafile record."""
         return self.mapping.graphics_mode != GM_ADVANCED or self._font_xform is not None
 
-    def _language_pack(self, options, characters):
+    def _language_pack(self, options, characters, face=None):
         """Whether GDI hands a run to the language pack, and whether the run reads right to left there.
 
         It does unless the run is glyph indices, paired advances or carries
         character extra, and then only when a character needs it: complex
         characters always, ASCII digits with ETO_NUMERICSLOCAL, and neutrals
-        when the DC's mirroring differs from the reading order. The language
-        pack reads the run right to left exactly when those two differ.
+        when the DC's mirroring differs from the reading order. A raster face
+        of a single-byte charset whose codes start past the space hands it
+        every run. The language pack reads the run right to left exactly when
+        the DC's mirroring and the reading order differ.
         """
         if (
             not characters
@@ -3471,7 +3483,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             COMPLEX | (DIGIT if options & ETO_NUMERICSLOCAL else 0) | (NEUTRAL if reading != self.mapping.rtl else 0)
         )
         flags = (language_flags(character) for character in characters)
-        if any(COMPLEX if flag is None else flag & tested for flag in flags):
+        if any(COMPLEX if flag is None else flag & tested for flag in flags) or _spaceless(face):
             return True, reading != self.mapping.rtl
         return False, False
 

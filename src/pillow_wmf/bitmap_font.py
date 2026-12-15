@@ -67,17 +67,20 @@ charset. GDI realizes it as follows:
   realization. Where playback scales the world, an orientation off the right
   angles then rules a raster face out.
 * **Control characters.** The language pack shapes runs that hold them, in
-  faces of a single-byte or UTF-8 charset; in others, and past it, the font
-  draws each as any character. It finds a code's character from the font's
-  first code to 0xFF, but none at U+0010 to U+001F nor any whose code is the
-  font's default character. U+0080 to U+009F draw the font's space without
-  its advance. Tabs, line ends and U+001C to U+001F it does not find draw
-  nothing. Any other such control, and text it does not find outside the
-  private use area, takes a system face natively: here a link supplied in
-  ``FontCollection(fallbacks=...)``, scaled to the strike's ascent and
-  descent, or else the font's default character. A run of control and other
-  characters opens with a space as wide as the run, which paints the
-  background and carries the rules.
+  faces of a single-byte or UTF-8 charset, and every run of such a raster
+  face whose codes start past the space; in other faces, and past it, the
+  font draws each character as any other. It finds a code's character from
+  the font's first code to 0xFF, but none at U+0010 to U+001F nor any whose
+  code is the font's default character, unless that is the space. U+0080
+  to U+009F draw the font's space without its advance. Tabs, line ends and
+  U+001C to U+001F it does not find draw nothing. Text it does not find
+  outside the private use area comes from Microsoft Sans Serif, sized from
+  the request (``FontCollection._language_pack_face``), or the first link in
+  ``FontCollection(fallbacks=...)`` that shapes. Any other control it does
+  not find takes a system face natively: here that link, scaled from the
+  strike's cell to its ascent and descent, or else the font's default
+  character. A run of control and other characters opens with a space as
+  wide as the run, which paints the background and carries the rules.
 * **Right to left.** A run the language pack draws in parts takes the
   advances Uniscribe gives each part, placed whole rather than split into
   Uniscribe's script items. A part read left to right takes the

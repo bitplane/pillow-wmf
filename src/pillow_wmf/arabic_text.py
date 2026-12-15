@@ -63,11 +63,11 @@ from .numeric import float32
 from .objects import GlyphIndices, UnicodeText
 from .opentype import MARK
 from .shaping import attaches, clusters
-from .text import StockFont, blank_control
+from .text import LANGUAGE_PACK_FACE, StockFont, blank_control
 from .text_layout import TextLayout
 from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kashidas, space_item
 
-FALLBACK_FACE = "Microsoft Sans Serif"
+FALLBACK_FACE = LANGUAGE_PACK_FACE
 ARABIC_CHARSET = 178
 # The scripts items are told apart by; others go by their Unicode names.
 ARABIC, NUMBER, NEUTRAL, COMMON, CONTROL, WESTERN = "ARABIC", "number", "neutral", "common", "control", "LATIN"
