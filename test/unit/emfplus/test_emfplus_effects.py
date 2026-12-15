@@ -16,6 +16,7 @@ from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.image_geometry import Rect
 from pillow_wmf.emfplus.images import Bitmap, Palette
 from pillow_wmf.emfplus.records import UnknownRecord
+from pillow_wmf.emfplus.red_eye import RedEyes
 from pillow_wmf.emfplus.system import SerializableObject
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.geometry import GeometryBudget
@@ -233,9 +234,46 @@ def test_red_eyes():
     # One area beyond the image, or none at all, leaves nothing to draw.
     assert changed(effects.RedEyeCorrection(((0, 0, 20, 20), (20, 0, 30, 9))), pixels, 20) is None
     assert changed(DEFAULTS[effects.RedEyeCorrection], pixels, 20) is None
-    with pytest.raises(UnsupportedOperation, match="black"):
+    with pytest.raises(UnsupportedOperation, match="never set"):
         changed(effects.RedEyeCorrection(((0, 0, 4, 4),)), [(0, 0, 90, 255)] * 16, 4)
     assert changed(effects.RedEyeCorrection(((0, 0, 2, 1),)), [(9, 9, 9, 0), WHITE + (255,)])[0][0][1] == (255,) * 4
+
+
+def corrected(rows, *boxes, levels=(None, None)):
+    """The corrected rows of the last area, starting from ``levels``."""
+    eyes = RedEyes([b"".join(bytes(pixel) for pixel in row) for row in rows])
+    eyes.middle_dark, eyes.middle_light = levels
+    for box in boxes:
+        result = eyes.correct(box)
+    return result, eyes
+
+
+def test_red_eyes_on_black_where_the_unset_levels_make_no_difference():
+    """GDI+ sets the levels only where at most 30% and 70% of an area is black, and otherwise reads its memory."""
+    black, pupil = (0, 0, 0, 255), (30, 20, 200, 255)
+    rows = [[pupil if (x - 24) ** 2 + (y - 24) ** 2 <= 16 else black for x in range(30)] for y in range(30)]
+    result, eyes = corrected(rows, (0, 0, 30, 30))
+    assert eyes.middle_dark is eyes.middle_light is None and not eyes.clear
+    assert result[24][4 * 24 : 4 * 25] != bytes(pupil)
+    # Centred, its correction fades as fast as the memory says.
+    rows = [[pupil if (x - 15) ** 2 + (y - 15) ** 2 <= 49 else black for x in range(30)] for y in range(30)]
+    with pytest.raises(UnsupportedOperation, match="never set"):
+        corrected(rows, (0, 0, 30, 30))
+    # Close around the pupil, the area is hardly black.
+    assert corrected(rows, (9, 9, 22, 22))[1].middle_dark == 21
+
+
+def test_red_eye_levels_are_unsigned_and_kept_from_the_area_before():
+    black, skin, pupil = (0, 0, 0, 255), (150, 170, 220, 255), (30, 20, 200, 255)
+    rows = [[black if x < 7 else pupil if x == 7 else skin for x in range(10)] for y in range(10)]
+    eyes = corrected(rows, (0, 0, 10, 10), levels=(165, 165))[1]
+    assert (eyes.middle_dark, eyes.middle_light) == (165, 21)
+    assert eyes._fadings() == {-0.75}  # 21 - 165 wraps.
+    eyes.middle_light = 170
+    assert eyes._fadings() == {-0.25}
+    # Exactly 30% and 70% black still set them: GDI+ rounds the share down.
+    rows = [[black if x < 3 else pupil if x == 3 else skin for x in range(10)] for y in range(10)]
+    assert corrected(rows, (0, 0, 10, 10))[1].middle_dark == 21
 
 
 # Parameters and records
