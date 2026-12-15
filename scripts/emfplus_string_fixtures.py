@@ -1473,8 +1473,29 @@ def soft_hyphens(sheet):
             sheet.string(text, rect, size, family=CONTROLS, flags=Flag.NO_FONT_FALLBACK)
 
 
+def soft_hyphens_2(sheet):
+    """More lines of Hebrew that end after a soft hyphen: two or four letters before it, at trackings of 1.0, 1.03 and
+    1.2.
+
+    Rows go through three sizes, fitted to the grid and not. The box ends within the gimel that follows the hyphen.
+    """
+    alef, bet, gimel = "\u05d0\u05d1\u05d2"
+    cells = ((2, 1.0), (2, 1.2), (4, 1.0), (4, 1.03), (4, 1.2))
+    for row, (size, hint) in enumerate((size, hint) for size in (5.7, 6.6, 7.3) for hint in HINTS):
+        sheet.hint(hint)
+        x = 2.0
+        for letters, tracking in cells:
+            text = (alef + bet) * (letters // 2) + "\u00ad" + gimel + alef
+            # The margins, the letters and the hyphen, and half of the gimel.
+            width = round(size * (1 / 3 + tracking * (0.58 * letters + 0.36 + 0.22)), 1)
+            options = {"family": CONTROLS, "flags": Flag.NO_FONT_FALLBACK, "tracking": tracking}
+            sheet.string(text, (x, 2 + 20 * row, width, 0), size, **options)
+            x = round(x + width + 3)
+
+
 SHEETS = {
     "soft-hyphens": soft_hyphens,
+    "soft-hyphens-2": soft_hyphens_2,
     "edges-2": edges_2,
     "fallback-lines": fallback_lines,
     "upright-paths": upright_paths,
