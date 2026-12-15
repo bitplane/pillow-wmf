@@ -63,6 +63,11 @@ def cases():
     yield "text-layout-and-clip", recorder
 
     yield "text-minimum-em", minimum_em()
+    yield "text-scaled-positions", scaled_positions()
+    yield "text-gray-positions", gray_positions()
+    yield "text-cleartype-alignment", cleartype_alignment()
+    yield "text-device-widths", device_widths()
+    yield "text-aligned-extents", runpy.run_path(str(Path(__file__).with_name("aligned_extent_fixtures.py")))["wmf"]()
 
     namespace = runpy.run_path(str(Path(__file__).with_name("text_layout_cases.py")))
     promoted = {
@@ -133,4 +138,144 @@ def minimum_em():
             fields = {"weight": 400, "quality": 3, "face_name": b"Pillow WMF Test".ljust(32, b"\0")} | style
             recorder.select_object(recorder.create_font(Font(height=em, width=average, **fields)))
             recorder.text_out((2 + 42 * column) * width // 128, (2 + 12 * row) * height // 128, b"AB A")
+    return recorder
+
+
+# The layout font and its copies that differ only in what says they are hinted (``test_font.py``).
+HINTING_FACES = (
+    b"Pillow WMF Test",
+    b"Pillow WMF Test Instructed",
+    b"Pillow WMF Test Advances",
+    b"Pillow WMF Test Hinted",
+)
+
+
+def scaled_positions():
+    """Runs without advances under scales that leave reference points between pixels, in faces hinted or not.
+
+    Each glyph lands either at its whole pixels from the rounded reference
+    point, or where its offset from the precise point rounds to.
+    """
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_viewport_extent(128, 128)
+    recorder.set_background_mode(1)
+    plain, hinted = HINTING_FACES[0], HINTING_FACES[3]
+    # (window width and height, font height, alignment, and the faces at their logical x)
+    rows = (
+        ((448, 448), -52, 0, zip(HINTING_FACES, (9, 121, 233, 345), strict=True)),  # Smaller alike.
+        ((80, 80), -8, 0, zip(HINTING_FACES, (2, 22, 42, 62), strict=True)),  # Larger alike.
+        ((200, 128), -13, 0, zip(HINTING_FACES, (5, 52, 96, 155), strict=True)),  # Narrower.
+        ((96, 160), -16, 0, zip(HINTING_FACES, (2, 26, 50, 74), strict=True)),  # Wider.
+        ((160, 12000), -24, 0, zip(HINTING_FACES, (3, 43, 82, 123), strict=True)),  # Squashed below the 2 pixel em.
+        ((200, 128), -13, 2, ((plain, 49), (hinted, 96))),  # TA_RIGHT
+        ((200, 128), -13, 6, ((plain, 124), (hinted, 174))),  # TA_CENTER
+    )
+    for row, ((width, height), em, alignment, cells) in enumerate(rows):
+        recorder.set_window_extent(width, height)
+        recorder.set_text_alignment(alignment)
+        for face, x in cells:
+            fields = {"weight": 400, "quality": 3, "face_name": face.ljust(32, b"\0")}
+            recorder.select_object(recorder.create_font(Font(height=em, width=0, **fields)))
+            recorder.text_out(x, (2 + 18 * row) * height // 128, b"ABA")
+    return recorder
+
+
+def gray_positions():
+    """The runs of ``scaled_positions`` at ANTIALIASED_QUALITY, in bars that gray smoothing leaves sharp.
+
+    The face is that of ``gray_reach_font.py``, at 16 pixels to the em, where
+    its blanks advance whole pixels and its bars' edges lie on them. Each run is
+    blanks, then a bar three pixels wide, on its baseline. The aligned runs
+    start where every rule for aligning them agrees.
+    """
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_viewport_extent(128, 128)
+    recorder.set_background_mode(1)
+    # (window width and height, font height, alignment, and each run with its logical x)
+    rows = (
+        ((448, 448), -56, 24, ((b"1B", 16), (b"3B", 163), (b"5B", 310))),  # Smaller alike.
+        ((80, 80), -10, 24, ((b"1B", 3), (b"3B", 29), (b"5B", 56))),  # Larger alike.
+        ((200, 128), -16, 24, ((b"1B", 10), (b"3B", 74), (b"5B", 146))),  # Narrower.
+        ((96, 160), -20, 24, ((b"1B", 4), (b"3B", 35), (b"5B", 67))),  # Wider.
+        ((200, 128), -16, 26, ((b"1B", 60), (b"3B", 121), (b"5B", 196))),  # TA_RIGHT
+        ((200, 128), -16, 30, ((b"11B", 32), (b"11B", 93), (b"11B", 157))),  # TA_CENTER
+    )
+    face = b"Pillow WMF Gray Reach".ljust(32, b"\0")
+    for row, ((width, height), em, alignment, runs) in enumerate(rows):
+        recorder.set_window_extent(width, height)
+        recorder.set_text_alignment(alignment)
+        recorder.select_object(recorder.create_font(Font(height=em, width=0, weight=400, quality=4, face_name=face)))
+        for run, x in runs:
+            recorder.text_out(x, (14 + 20 * row) * height // 128, run)
+    return recorder
+
+
+def cleartype_alignment():
+    """Right-aligned and centred runs without advances at CLEARTYPE_QUALITY and CLEARTYPE_NATURAL_QUALITY.
+
+    Text in the colour of its opaque background shows only its cell, whose
+    edges are whole pixels however the glyphs are smoothed. The face is that of
+    ``reach_font.py``, whose bars do not reach past their advances here.
+    """
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_viewport_extent(128, 128)
+    recorder.set_background_mode(2)
+    # For each column: window width and height, font height, then the run and its logical x
+    # right-aligned, and centred.
+    columns = (
+        ((51, 51), -6, (b"BB", 12), (b"1B", 6)),
+        ((51, 51), -6, (b"3B", 24), (b"2B", 20)),
+        ((200, 128), -16, (b"1B", 143), (b"1B", 124)),
+        ((200, 128), -16, (b"13B", 195), (b"13B", 176)),
+    )
+    face = b"Pillow WMF Reach".ljust(32, b"\0")
+    colors = (0x0000FF, 0x00FF00, 0xFF0000)
+    row = 0
+    for quality in (5, 6):
+        for alignment in (2, 26, 6):
+            recorder.set_text_alignment(alignment)
+            top = 2 + 21 * row + (13 if alignment & 24 else 0)
+            for column, ((width, height), em, right, centre) in enumerate(columns):
+                recorder.set_window_extent(width, height)
+                recorder.select_object(
+                    recorder.create_font(Font(height=em, width=0, weight=400, quality=quality, face_name=face))
+                )
+                color = colors[(row + column) % 3]
+                recorder.set_text_color(color)
+                recorder.set_background_color(color)
+                run, x = centre if alignment == 6 else right
+                recorder.text_out(x, top * height // 128, run)
+            row += 1
+    return recorder
+
+
+# Copies of the layout font whose advances are whole pixels as a hinted font's are (``test_font.py``).
+WIDTH_FACES = (b"Pillow WMF Test Hdmx", b"Pillow WMF Test Ltsh", b"Pillow WMF Test Rounded", b"Pillow WMF Test Widths")
+
+
+def device_widths():
+    """The first four rows of ``scaled_positions`` in faces with whole-pixel advances of their own.
+
+    The faces have an hdmx table, an LTSH table, instructions that round each
+    advance, or all three.
+    """
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_viewport_extent(128, 128)
+    recorder.set_background_mode(1)
+    rows = (
+        ((448, 448), -52, (9, 121, 233, 345)),
+        ((80, 80), -8, (2, 22, 42, 62)),
+        ((200, 128), -13, (5, 52, 96, 155)),
+        ((96, 160), -16, (2, 26, 50, 74)),
+    )
+    for row, ((width, height), em, xs) in enumerate(rows):
+        recorder.set_window_extent(width, height)
+        for face, x in zip(WIDTH_FACES, xs, strict=True):
+            fields = {"weight": 400, "quality": 3, "face_name": face.ljust(32, b"\0")}
+            recorder.select_object(recorder.create_font(Font(height=em, width=0, **fields)))
+            recorder.text_out(x, (2 + 18 * row) * height // 128, b"ABA")
     return recorder

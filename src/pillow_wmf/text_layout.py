@@ -103,6 +103,7 @@ def layout_text(
     measured=False,
     reflected=False,
     ansi_run=False,
+    whole_advances=False,
 ):
     """Place independently realized glyphs; explicit advances replace metrics."""
     if characters is None and glyph_indices is None:
@@ -170,6 +171,7 @@ def layout_text(
     offsets = [0]
     vertical_offsets = [0]
     mapped_offsets = [0]
+    device_offsets = [0]
     total = 0
     # Raster fonts advance by whole device pixels, not rounded through
     # logical units, and pad an opaque run by a fixed overhang.
@@ -204,6 +206,7 @@ def layout_text(
                 # The accumulated device advance uses nearest-even ties before
                 # conversion to logical coordinates, whose rounding is distinct.
                 device_offset = round(Fraction(total, 65536))
+                device_offsets.append(device_offset)
                 mapped_offsets.append(rounded(float32(device_offset * float32(1 / float32(float(scale))))) * scale)
         offsets.append(
             mapped_offsets[-1] if getattr(font, "fractional_advances", False) else rounded(mapped_offsets[-1])
@@ -211,7 +214,12 @@ def layout_text(
     if advances and not vertical_advances and glyph_indices is None:
         offsets = _horizontal_script_offsets(characters, glyphs, mapped_offsets)
     run_width = (
-        total * scale if advances else -(-total // 65536) if raster else rounded((total // 65536) / scale) * scale
+        total * scale
+        if advances
+        else -(-total // 65536)
+        if raster
+        # The logical extent: the device advance through the float32 inverse scale, rounded.
+        else rounded(float32((total // 65536) * float32(1 / float32(float(scale))))) * scale
     )
     if escapement % 900 and not advances:
         run_width = Fraction(total, 65536)
@@ -226,8 +234,15 @@ def layout_text(
     # ``extra_pixel_after`` says the device puts it after.
     center_offset = width // 2 if mirrored_layout or extra_pixel_after else floor(run_width / 2 + Fraction(1, 2))
     origin_x = x - (width if horizontal == 2 else center_offset if horizontal == 6 else 0)
-    if horizontal == 2 and precise_origin is not None and not (device_run and not advances):
-        # Subtract the advance before rounding the aligned reference point.
+    # Without advances, each glyph rounds from the precise reference point: by
+    # its whole device advances in a face that GDI finds maps a few test
+    # characters (``FontFace.whole_advances``), otherwise by the logical units
+    # they round to.
+    precise_steps = not advances and precise_origin is not None and not escapement % 3600
+    device_steps = precise_steps and whole_advances and len(device_offsets) == len(offsets)
+    if horizontal == 2 and precise_origin is not None and advances:
+        # Explicit advances: subtract them before rounding the aligned reference
+        # point. Without, the rounded point moves back by whole pixels.
         origin_x = rounded(precise_origin[0] - run_width)
     elif horizontal == 6 and precise_origin is not None and device_run:
         # Half the 28.4 advance, toward zero, before rounding the reference point.
@@ -273,8 +288,9 @@ def layout_text(
             start = floor(precise_origin[1] * 16) + 8
             steps = [int(abs(step) * 16 + Fraction(1, 2)) * (-1 if step < 0 else 1) for step in vertical_offsets]
             vertical_offsets = [((start + step) >> 4) - (start >> 4) for step in steps]
-    if not advances and precise_origin is not None and not escapement % 3600:
-        # Each glyph rounds from the precise reference point.
+    if device_steps:
+        offsets = list(device_offsets)
+    elif precise_steps:
         start = precise_origin[0]
         offsets = [rounded(start + mapped) - rounded(start) for mapped in mapped_offsets]
     positioned = []
@@ -489,7 +505,12 @@ def layout_text(
         max(
             [origin_x + background_width]
             + [
-                ceil(origin_x + offset + (glyph.last_column if filtered else glyph.bearing[0] + glyph.size[0]))
+                (
+                    # ClearType ink counts from the glyph's logical offset in 28.4.
+                    ceil(origin_x + Fraction(rounded(offset * 16), 16) + glyph.last_column)
+                    if filtered
+                    else ceil(origin_x + offset + glyph.bearing[0] + glyph.size[0])
+                )
                 if covers_ink
                 else ceil(origin_x + offset + max(glyph.advance, (glyph.background_ink_span or (0, 0))[1]))
                 + cell_overhang

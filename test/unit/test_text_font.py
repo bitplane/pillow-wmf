@@ -27,6 +27,21 @@ def test_committed_device_metrics_font_is_reproducible(load_script):
         assert font["glyf"]["A"].coordinates == TTFont(factory["FONT_PATH"])["glyf"]["A"].coordinates
 
 
+def test_committed_hinting_variants_are_reproducible(load_script):
+    factory = load_script("test_font.py")
+    plain = TTFont(factory["FONT_PATH"])
+    for name, (family, flags, instructed) in factory["HINTING_VARIANTS"].items():
+        data = factory["hinting_variant_bytes"](name)
+        assert data == factory["FONT_PATH"].with_name(name).read_bytes()
+        with TTFont(BytesIO(data)) as font:
+            assert font["name"].getDebugName(1) == family
+            assert font["head"].flags == flags
+            for glyph in ("A", "B"):
+                assert font["glyf"][glyph].coordinates == plain["glyf"][glyph].coordinates
+                assert font["hmtx"][glyph] == plain["hmtx"][glyph]
+                assert bool(font["glyf"][glyph].program.getBytecode()) == instructed
+
+
 def test_committed_reach_font_is_reproducible(load_script):
     factory = load_script("reach_font.py")
     data = factory["font_bytes"]()
@@ -38,6 +53,55 @@ def test_committed_reach_font_is_reproducible(load_script):
         for name, reach in factory["LETTERS"].items():
             assert (font["glyf"][name].xMax, font["hmtx"][name][0]) == (256 + reach, 256)
         assert font["hmtx"]["7"] == (448, 0)
+
+
+def test_committed_device_width_variants_are_reproducible(load_script):
+    factory = load_script("test_font.py")
+    plain = TTFont(factory["FONT_PATH"])
+    for name, (family, hdmx, ltsh, rounded) in factory["DEVICE_WIDTH_VARIANTS"].items():
+        data = factory["device_width_variant_bytes"](name)
+        assert data == factory["FONT_PATH"].with_name(name).read_bytes()
+        with TTFont(BytesIO(data)) as font:
+            assert font["name"].getDebugName(1) == family
+            assert ("hdmx" in font, "LTSH" in font) == (hdmx, ltsh)
+            assert bool(font["glyf"]["A"].program.getBytecode()) == rounded
+            assert font["glyf"]["A"].coordinates == plain["glyf"]["A"].coordinates
+            if hdmx:
+                # The device advances are the linear ones rounded: A is 0.6 em.
+                assert font["hdmx"].hdmx[13]["A"] == 8
+                assert font["hdmx"].hdmx[15]["A"] == 9
+
+
+def test_committed_digit_fonts_are_reproducible(load_script):
+    factory = load_script("digits_font.py")
+    for hinted, path, family in ((False, "FONT_PATH", "FAMILY"), (True, "HINTED_PATH", "HINTED_FAMILY")):
+        data = factory["font_bytes"](hinted)
+        assert data == factory["font_bytes"](hinted) == factory[path].read_bytes()
+        with TTFont(BytesIO(data)) as font:
+            assert font["name"].getDebugName(1) == factory[family]
+            assert font["head"].unitsPerEm == 2048
+            assert font["hmtx"]["one"] == font["hmtx"]["eight"] == (1024, 362)
+            assert ("fpgm" in font) == ("hdmx" in font) == ("gasp" in font) == hinted
+    for name, (family, pair) in factory["KERNED"].items():
+        data = factory["font_bytes"](kerned=name)
+        assert data == factory["FONT_PATH"].with_name(name).read_bytes()
+        with TTFont(BytesIO(data)) as font:
+            assert font["name"].getDebugName(1) == family
+            assert font["kern"].kernTables[0].kernTable == {pair: factory["KERNING"]}
+            assert "fpgm" not in font
+
+
+def test_committed_gray_reach_font_is_reproducible(load_script):
+    factory = load_script("gray_reach_font.py")
+    data = factory["font_bytes"]()
+    assert data == factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
+    reach = TTFont(load_script("reach_font.py")["FONT_PATH"])
+    with TTFont(BytesIO(data)) as font:
+        assert font["name"].getDebugName(1) == factory["FAMILY"]
+        assert font["gasp"].gaspRange == {0xFFFF: 3}
+        assert font["glyf"]["B"].coordinates == reach["glyf"]["B"].coordinates
+        for name in ("B", "1", "3"):
+            assert font["hmtx"][name] == reach["hmtx"][name]
 
 
 def test_committed_reach_near_font_is_reproducible(load_script):

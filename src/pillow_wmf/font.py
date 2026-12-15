@@ -587,6 +587,11 @@ def default_em_height(m21, m22) -> Fraction:
     return Fraction(rounded(abs(value)) or 24)
 
 
+# The characters a face's cmap must map for GDI to place runs without
+# advances by whole device advances: '"', 'M', 'd' and 'r'.
+WHOLE_ADVANCE_CHARACTERS = (0x22, 0x4D, 0x64, 0x72)
+
+
 @dataclass(frozen=True)
 class ScaledWidths:
     """What a font says about whole pixels: those of its em, and those of its advances without its instructions."""
@@ -829,6 +834,18 @@ class FontFace:
             with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._grayscale_ranges = dict(font["gasp"].gaspRange) if "gasp" in font else {}
         return self._grayscale_ranges
+
+    @property
+    def whole_advances(self) -> bool:
+        """Whether GDI places a run without advances by whole device advances from the precise reference point.
+
+        It does when the cmap maps each of WHOLE_ADVANCE_CHARACTERS, a symbol
+        face's through its 0xF000 page too, and otherwise places each glyph
+        through the logical units its device offset rounds to.
+        """
+        return all(
+            code in self.cmap or (self.symbol and code | 0xF000 in self.cmap) for code in WHOLE_ADVANCE_CHARACTERS
+        )
 
     def smoothed_in_gray(self, pixels: int) -> bool:
         """Whether ANTIALIASED_QUALITY smooths the face at a size in pixels per em. Without a say it does not at 9 to 17."""

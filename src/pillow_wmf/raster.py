@@ -2770,6 +2770,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                 and abs(sx) != abs(sy)
             ),
             measured=self._measuring,
+            whole_advances=getattr(face, "whole_advances", False),
             # GDI rounds the logical extent of a run whose characters the
             # ANSI code page holds, and floors any other's.
             ansi_run=characters is not None

@@ -26,7 +26,6 @@ from threading import Lock
 import freetype as ft
 
 from .binary import ResourceLimitError
-from .bitmap_font import UnrealizedFont
 from .embolden import embolden
 from .font import (
     _FREETYPE,

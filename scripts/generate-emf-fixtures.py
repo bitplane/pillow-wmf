@@ -393,6 +393,7 @@ def drawings():
     yield from runpy.run_path(str(Path(__file__).with_name("scaled_em_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("upright_cell_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("cleartype_reach_fixtures.py")))["cases"]()
+    yield from runpy.run_path(str(Path(__file__).with_name("aligned_extent_fixtures.py")))["cases"]()
     yield from runpy.run_path(str(Path(__file__).with_name("text_path_fixtures.py")))["cases"](Drawing)
 
 
