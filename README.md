@@ -30,13 +30,19 @@ with Image.open("drawing.emf") as image:
     image.load(playback="gdi", size=(640, 480))
 ```
 
-[docs/emfplus.md](docs/emfplus.md) describes the modes.
-`image.info["wmf_playback"]` says which was used.
+`"gdi"` draws what `PlayEnhMetaFile` draws, ignoring EMF+. `"gdi+"` draws what
+GDI+ draws on a bitmap, and `"gdi+window"` what it draws in a window.
+`image.info["wmf_playback"]` says which was used. The GDI+ modes match GDI+
+started as version 1, as .NET Framework does; .NET 5 and later start version 2,
+whose pictures can differ.
 
 Fonts the file names needn't be installed. Missing ones are replaced with the
 closest installed font, or a bundled one, and listed in
 `image.info["wmf_font_substitutions"]`. Such text isn't exactly what Windows
 would draw with the original font.
+
+What isn't supported yet is tracked in the
+[issues](https://github.com/bitplane/pillow-wmf/issues).
 
 ## License
 

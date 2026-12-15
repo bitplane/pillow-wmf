@@ -6,8 +6,7 @@
 Reads every EMF under the given paths, also those inside WMFs and Office
 documents, and follows its EMF+ records as GDI+ does: object table, graphics
 state, and the checks of ``emfplus.validation``. A feature therefore counts
-where something is drawn with it, not where a file merely mentions it. See
-docs/emfplus-corpus.md.
+where something is drawn with it, not where a file merely mentions it.
 """
 
 import argparse

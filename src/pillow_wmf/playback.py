@@ -8,7 +8,7 @@ from .gdi import UnsupportedOperation
 
 
 class PlaybackMode(StrEnum):
-    """Which Windows API a picture is drawn like; see docs/emfplus.md."""
+    """Which Windows API a picture is drawn like."""
 
     GDI = "gdi"  # PlayMetaFile and PlayEnhMetaFile, which ignore EMF+ records.
     GDI_PLUS = "gdi+"  # GDI+'s Graphics::DrawImage on a bitmap, which plays them.

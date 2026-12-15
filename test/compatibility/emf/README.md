@@ -11,9 +11,12 @@ plugin fit the frame too. They are created by the same
 [reference workflow](../../../.github/workflows/update-goldens.yml) as the WMF
 references: commit new EMFs without PNGs and the job renders and commits them.
 
-The `emfplus-` fixtures are the exception: GDI+ draws their references, as
-[docs/emfplus.md](../../../docs/emfplus.md#references) says. Fixtures with another
-name keep their GDI references even if they contain EMF+ records.
+The `emfplus-` fixtures are the exception: their references are what GDI+ draws
+on a 32-bit ARGB bitmap at 96 DPI, through `render_emf_plus` in
+`scripts/windows_wmf_render.py`, with GDI+ started as version 1. Fixtures named
+`emfplus-window-*` are drawn in a window instead. Text in them uses only the
+fonts in [`test/fonts`](../../fonts/README.md). Fixtures with another name keep
+their GDI references even if they contain EMF+ records.
 
 `test_emf_layout.py` checks that the generator reproduces every committed EMF
 and that every reference matches exactly.
