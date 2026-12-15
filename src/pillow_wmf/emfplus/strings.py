@@ -61,6 +61,7 @@ from .line_breaking import (
     SPECIAL,
     SUPPORTED,
     SYRIAC,
+    THAANA,
     Line,
     Paragraphs,
     Tabs,
@@ -1474,7 +1475,7 @@ class _Block(_Layout):
         as_path = realization.source is None
         arabic = run.script in (ARABIC, SYRIAC)
         # Arabic and the scripts of India have whole pixels whatever the hint.
-        in_pixels = arabic or run.script == DEVANAGARI
+        in_pixels = arabic or run.script in (DEVANAGARI, THAANA)
         wanted = not self.metrics.monospaced and (self.grid_fitted or leading < 0 or trailing < 0)
         wanted = wanted and run.script != CONTROL
         if not as_path and (wanted or in_pixels):

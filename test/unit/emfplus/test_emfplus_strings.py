@@ -278,7 +278,7 @@ def test_fonts_without_opentype_layout_draw_letters_as_they_are():
 @pytest.mark.parametrize(
     ("text", "format", "reason"),
     [
-        ("\u0780", {}, "these characters are not yet supported in several lines of text"),
+        ("\ufff9", {}, "these characters are not yet supported in several lines of text"),
         (
             "\u4e00",
             {
@@ -880,3 +880,15 @@ def test_gurmukhi_gujarati_oriya_telugu_and_kannada():
     assert shaped("କୌ", 14) == ["oe", "oka", "oau.length"]
     assert shaped("ర్క", 16) == ["tra", "tka.below"]
     assert shaped("ರ್ಕ್ಕೊ", 17) == ["nka", "ne", "nuu", "nka.below", "nreph"]
+
+
+def test_thaana():
+    """A vowel sign without a letter stands on a dotted circle, and the engine for Hebrew hides glyph 0 where the
+    font has none for the formatting characters."""
+    face = FontFace.from_path(FONTS / "thaana.ttf")
+    with TTFont(FONTS / "thaana.ttf") as font:
+        names = font.getGlyphOrder()
+    cmap = lambda text: [face.cmap.get(ord(character), 0) for character in text]  # noqa: E731
+    run = Shaping().shape(face, "ަރހް 1", 9, cmap)
+    assert [names[glyph] for glyph in run.glyphs] == ["circle", "abafili", "raa", "haa_sukun", "space", "space"]
+    assert 5 in run.narrow

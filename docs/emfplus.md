@@ -109,7 +109,7 @@ These are omissions, each with its reason:
 
 A string is left out as a whole if it has any of these:
 
-- Thaana, characters beyond U+FFFF, and the special and unassigned characters that
+- characters beyond U+FFFF, and the special and unassigned characters that
   `line_breaking.SUPPORTED` leaves out, such as Arabic's number signs and the
   interlinear annotations;
 - Syriac letters in fonts without OpenType features for them, and the scripts of
@@ -1552,6 +1552,15 @@ generic engine, with the features of `ethi`, `cher` and `cans`. A line can end a
 Ethiopic's wordspace and other punctuation, U+1361 to U+1368, which have a class of
 their own. GDI+ takes Lisu (U+A4D0 to U+A4FF) for more Yi radicals: it is in Yi's
 runs, with the features of `yi  `, and lines end at either side of its characters.
+
+Thaana (U+0780 to U+07BF) is GDI+'s script 9. Its letters do not make GDI+ look for
+directions: from the left, Thaana stays in the order of the text, and only
+`DIRECTION_RIGHT_TO_LEFT` turns it around. In a font with `thaa` layout the engine
+for Hebrew shapes it. A vowel sign belongs to the letter before it, or else stands on
+a dotted circle, and the glyphs that the engine hides are those of the formatting
+characters, glyph 0 too where the font lacks them: such digits have neither ink nor
+width. Without the layout the generic engine shapes Thaana. Its glyphs have whole
+pixels whatever the rendering hint.
 
 A combining mark belongs to the character before it, whatever the font says, and
 lines never end before it. The generic engine first composes a letter with up to

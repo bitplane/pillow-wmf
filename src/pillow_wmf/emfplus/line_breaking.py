@@ -38,6 +38,9 @@ _ARABIC_FORMS = "\ufb50-\ufbc1\ufbd3-\ufd3d\ufd50-\ufdcf\ufdf0-\ufdff\ufe70-\ufe
 _SYRIAC = "\u0700-\u070e\u0710\u0712-\u072f\u074d-\u074f"
 # GDI+ has no script of its own for N'Ko, whose letters are Latin to it and go from left to right.
 _NKO = "\u07c0-\u07fa"
+# Thaana's letters, and its vowel signs.
+_THAANA, _THAANA_MARKS = "\u0780-\u07a5\u07b1", "\u07a6-\u07b0"
+# GDI+ looks for the directions of text only with these, or from the right. It does not with Thaana.
 RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}{_SYRIAC}]")
 # Letters, digits and signs of Thai and Lao, and their vowels and tone marks above and below.
 _THAI, _THAI_MARKS = "\u0e01-\u0e30\u0e32\u0e33\u0e3f-\u0e46\u0e4f-\u0e5b", "\u0e31\u0e34-\u0e3a\u0e47-\u0e4e"
@@ -76,7 +79,7 @@ _OWN_MARKS = (
     "\u0483-\u0489\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\ufb1e"
     "\u0610-\u0615\u064b-\u0658\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0711\u0730-\u074a"
     f"{_THAI_MARKS}{_LAO_MARKS}"
-    f"{_DEVANAGARI_MARKS}{_MORE_INDIC_MARKS}"
+    f"{_DEVANAGARI_MARKS}{_MORE_INDIC_MARKS}{_THAANA_MARKS}"
 )
 # Formatting characters with a run of their own, and those that join the one before them.
 _FORMATTING, _JOINERS = "\u200e\u200f\u202a-\u202e", "\u200b-\u200d\ufeff"
@@ -94,7 +97,7 @@ SUPPORTED = re.compile(
     "[\u0001-\u0008\u000b\u000c\u000e-\u001f\u0020-~\u007f-\u009f\u00ad\u2028\u2029\u00a0-\u00ac\u00ae-\u02e4\u02ea-\u02ff\u0363-\u0482\u048a-\u058f\u10a0-\u10ff\u1680-\u16ff"
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
-    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}{_THAI}{_LAO}{_DEVANAGARI}{_MORE_INDIC}\u1200-\u137f\u13a0-\u13ff\u1400-\u167f"
+    f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_SYRIAC}\u070f{_NKO}{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}{_UNKNOWN}{_UNIVERSAL}{_THAI}{_LAO}{_DEVANAGARI}{_MORE_INDIC}\u1200-\u137f\u13a0-\u13ff\u1400-\u167f{_THAANA}{_THAANA_MARKS}"
     f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
@@ -107,6 +110,7 @@ LATIN, HEBREW, ARABIC, SYRIAC, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 8, 44, 65, 6
 DEVANAGARI, BENGALI, GURMUKHI, GUJARATI, ORIYA, TAMIL, TELUGU, KANNADA, MALAYALAM = range(10, 19)
 THAI, LAO = 20, 21
 ETHIOPIC, CHEROKEE, CANADIAN = 25, 26, 27
+THAANA = 9
 INDIC = dict(
     zip(
         range(DEVANAGARI, MALAYALAM + 1),
@@ -130,6 +134,7 @@ SCRIPTS = {
         BENGALI: "\u0980-\u09f1\u09f4-\u09ff",
         GURMUKHI: "\u0a00-\u0a7f",
         ETHIOPIC: "\u1200-\u137f",
+        THAANA: "\u0780-\u07bf",
         CHEROKEE: "\u13a0-\u13ff",
         CANADIAN: "\u1400-\u167f",
         GUJARATI: "\u0a80-\u0aff",

@@ -39,7 +39,7 @@ from ..shaping import STAGES, ArabicShaper, attaches, joining_forms, ordered_tex
 from ..substitution import Substitutions
 from . import hangul, indic
 from .east_asia import BOPOMOFO, HAN, HANGUL, HIRAGANA, IDEOGRAPH, KANA, KATAKANA, YI
-from .line_breaking import ARABIC, HEBREW, INDIC, SYRIAC, THAI
+from .line_breaking import ARABIC, HEBREW, INDIC, SYRIAC, THAANA, THAI
 from .marks import CIRCLE, composed, ordered_points, pointed
 
 # The scripts of ``line_breaking`` and what fonts call them. Characters without a script of their own are Latin.
@@ -49,6 +49,7 @@ TAGS = {
     4: "cyrl",
     5: "armn",
     6: "hebr",
+    9: "thaa",
     THAI: "thai",
     24: "geor",
     25: "ethi",
@@ -405,6 +406,8 @@ class Shaping:
             return _indic(text, cmap, shaper, known, indic.SCRIPTS[INDIC[script]], backward=backward)
         if script == HEBREW and known.hidden is not None:
             return _hebrew(text, cmap, shaper, known, backward=backward)
+        if script == THAANA and shaper is not None and shaper.substitutions:
+            return _thaana(text, cmap, shaper, known, backward=backward)
         if script == THAI and shaper is not None:
             return _thai(text, cmap, shaper, known, backward=backward)
         if script == HANGUL:
@@ -591,6 +594,28 @@ def _hebrew(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backw
     if shaper is not None and shaper.substitutions:
         shaper.substitute(buffer)
     blanks = [at for at, entry in enumerate(buffer) if entry.glyph in known.hidden]
+    run = _finished(buffer, attached, blanks, cmap, shaper, known.kind, backward=backward)
+    return _without_circles(run, shown, text)
+
+
+def _thaana(text: str, cmap, shaper: ScriptShaper, known: _Face, *, backward: bool) -> ShapedRun:
+    """The engine for Hebrew shapes Thaana too. A vowel sign belongs to the letter before it, or stands on a dotted
+    circle, and the glyphs that it hides are those of formatting characters, glyph 0 too where the font lacks them."""
+    attached, shown = [], []
+    for at, character in enumerate(text):
+        if "\u07a6" <= character <= "\u07b0":
+            letter = at > 0 and ("\u0780" <= text[at - 1] <= "\u07a5" or text[at - 1] == "\u07b1")
+            if not letter:
+                attached.append(False)
+                shown.append(CIRCLE)
+            attached.append(True)
+        else:
+            attached.append(False)
+        shown.append(character)
+    buffer = [Entry(glyph, at, EVERY, known.kind(glyph), (at,)) for at, glyph in enumerate(cmap("".join(shown)))]
+    shaper.substitute(buffer)
+    hidden = frozenset(cmap(FORMATTING))
+    blanks = [at for at, entry in enumerate(buffer) if entry.glyph in hidden]
     run = _finished(buffer, attached, blanks, cmap, shaper, known.kind, backward=backward)
     return _without_circles(run, shown, text)
 
