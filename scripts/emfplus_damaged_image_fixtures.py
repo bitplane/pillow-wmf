@@ -602,13 +602,13 @@ def gif_beyond_files():
     yield gif([frame(over, pattern(over)), frame(PART, pattern(PART, 7))], background=77, loop=0)  # A loop only.
 
 
-def before_code_size(frames, last, *, own=0, padded=False, **options):
+def before_code_size(frames, last, *, own=0, padded=False, cut=None, **options):
     """``frames``, then ``last`` up to its code size, in a file of whole words that a comment after the header makes.
 
     EMF+ pads a file to whole words with zeros, which GDI+ reads as part of it; ``padded`` leaves one byte of
-    padding, read as a code size of 0.
+    padding, read as a code size of 0. ``cut`` is a number of bytes of the descriptor and color table instead.
     """
-    data = gif([*frames, last[: last.index(b"\x2c") + 10 + 3 * own]], end=b"", **options)
+    data = gif([*frames, last[: last.index(b"\x2c") + (10 + 3 * own if cut is None else cut)]], end=b"", **options)
     at = 13 + 3 * options.get("colors", 256)
     size = (-len(data) - padded) % 4 or 4
     return data[:at] + b"\x21\xfe" + bytes((size,)) + b"z" * size + b"\0" + data[at:]
@@ -630,6 +630,15 @@ def gif_code_size_byte_files():
     yield before_code_size([whole, part], frame((6, 4, 5, 4), pattern((6, 4, 5, 4), 40, count=4), own=4), own=4)
     first = frame(WHOLE, pattern(WHOLE), control=ANIMATED)
     yield before_code_size([first], frame(PART, pattern(PART, 7, count=4), own=4, control=ANIMATED), own=4)
+    # The descriptor of the first frame, or the color table it announces, cut off.
+    own = frame(WHOLE, pattern(WHOLE, count=4), own=4)
+    for cut in (1, 5, 9):
+        yield before_code_size([], whole, cut=cut)
+    for cut in (10, 15):
+        yield before_code_size([], own, cut=cut)
+    yield before_code_size([], frame(WHOLE, pattern(WHOLE), control=ANIMATED), cut=5)
+    yield before_code_size([], animated, cut=15)
+    yield before_code_size([], frame(PART, pattern(PART)), cut=9, background=77)
 
 
 def cases():
