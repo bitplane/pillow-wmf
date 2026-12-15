@@ -448,7 +448,7 @@ def test_mixed_strikes_are_not_one_face(load_script):
     fonts = [BitmapFontFace.from_bytes(regular)[0].strikes[0]]
     with pytest.raises(ValueError, match="share"):
         BitmapFontFace([*fonts, replace(fonts[0], weight=700, pixel_height=12)])
-    with pytest.raises(UnsupportedOperation, match="Vector font glyphs"):
+    with pytest.raises(ValueError, match="Vector font glyphs"):
         BitmapFontFace([replace(fonts[0], type=1, glyphs=None)])
 
 
