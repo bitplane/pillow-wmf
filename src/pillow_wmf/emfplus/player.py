@@ -40,7 +40,7 @@ from .metafile_images import Nesting, Placement, play_metafile_image
 from .objects import Font, ImageAttributes, StringFormat
 from .paths import Path
 from .pens import Pen
-from .placement import Rect, emf_plus_transform, gdi_rectangle
+from .placement import Rect, emf_plus_transform, frame_world, gdi_rectangle
 from .records import Record, UnknownRecord, interpret_record, record_type
 from .regions import Region
 from .saves import SavedStates
@@ -103,12 +103,17 @@ class Player:
         self.graphics = graphics
         self.nesting = nesting if nesting is not None else Nesting.of(self.limits)
         self.header = file_header(metafile)
+        whole = placement is None
         if placement is None:
             rect = rect if rect is not None else (0, 0, graphics.surface.width, graphics.surface.height)
             coordinates = Coordinates()
             if self.header is not None:
                 coordinates = Coordinates(container=emf_plus_transform(metafile.header, rect))
             placement = Placement.whole(graphics, rect, coordinates)
+        gdi_rect = parent = None
+        left, top, right, bottom = gdi_rectangle(placement.rect)
+        if whole and right > left and bottom > top:  # Less its last pixel, a destination one pixel wide is empty.
+            gdi_rect, parent = tuple(metafile.header.frame), frame_world(metafile.header, placement.rect)
         self.clip = placement.clip.area  # Of the GDI records. The state has that of EMF+.
         self.bitmap = placement.bitmap
         self.context = placement.context(graphics)
@@ -118,8 +123,8 @@ class Player:
             self.context,
             strict=strict,
             limits=self.limits,
-            rect=gdi_rectangle(placement.rect),
-            parent=astuple(world) if world is not None else None,
+            rect=gdi_rect or gdi_rectangle(placement.rect),
+            parent=parent or (astuple(world) if world is not None else None),
             interpolation=outer.interpolation,
         )
         self.omissions = self.gdi.omissions
