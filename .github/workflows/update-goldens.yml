@@ -18,6 +18,7 @@ on:
           - corpus-rejection
           - corpus-headers
           - corpus-palettes
+          - corpus-placement
           - colorrefs
           - mapping
           - precision

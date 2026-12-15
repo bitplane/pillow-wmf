@@ -151,6 +151,7 @@ PROBES = {
     "font-substitution": Probe("probe-windows-font-substitution.py", output="font-substitution"),
     "raster-charset": Probe("probe-windows-raster-charset.py", output="raster-charset"),
     **_family("probe-windows-text-samples.py", "text-samples", {"text-samples": ()}),
+    **_family("probe-windows-corpus-placement.py", "corpus-placement", {"corpus-placement": ()}),
     "degenerate-shapes": Probe("probe-windows-degenerate-shapes.py", output="degenerate-shapes"),
     "current-position": Probe("probe-windows-current-position.py", output="current-position"),
     "corpus-boundaries": Probe("probe-windows-corpus-boundaries.py", output="corpus-boundaries"),
