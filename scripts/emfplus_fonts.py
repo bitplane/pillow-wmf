@@ -20,7 +20,7 @@ compares the file behind each family with the one intended, and
 import ctypes
 import os
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
 from uuid import UUID
@@ -34,6 +34,7 @@ from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.system import Object
 
 KEY = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"
+LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"
 PREFIX = "Pillow WMF reference: "
 IID_FACTORY = "b859ee5a-d838-4b5b-a2e8-1adc7d93db48"
 IID_LOCAL_LOADER = "b2d9f3ec-c9fe-4a11-a2ec-d86208f7c0a2"
@@ -235,6 +236,42 @@ def installed_fonts(paths):
         finally:
             _forget(key)
             wait_for_gdi(before)
+
+
+@contextmanager
+def system_links(links):
+    """Link families as Windows' registry key ``FontLink\\SystemLink`` does, while the context lasts.
+
+    ``links`` maps a family to the files and families that it links to, in order.
+    GDI+ reads them at its first font fallback in a process, from the machine's
+    key, so this needs the rights of an administrator. The linked families must
+    be installed too. Nothing is done without links.
+    """
+    if not links:
+        yield
+        return
+    if os.name != "nt":
+        raise RuntimeError("Font links for GDI+ need Windows")
+    import winreg
+
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, LINK_KEY, 0, winreg.KEY_ALL_ACCESS) as key:
+        try:
+            for family, targets in links.items():
+                value = [f"{name},{target}" for name, target in targets]
+                winreg.SetValueEx(key, family, 0, winreg.REG_MULTI_SZ, value)
+            yield
+        finally:
+            for family in links:
+                with suppress(FileNotFoundError):
+                    winreg.DeleteValue(key, family)
+
+
+def linked_fonts(paths, needed, links) -> tuple[dict, list[Path]]:
+    """The links of the families of some font files, and the files of the families that they link to."""
+    families = {font_family(path) for path in needed}
+    chosen = {family: targets for family, targets in links.items() if family in families}
+    names = {name for targets in chosen.values() for name, _ in targets}
+    return chosen, [path for path in paths if path.name in names and path not in needed]
 
 
 def required_families(source: bytes, available) -> list[str]:

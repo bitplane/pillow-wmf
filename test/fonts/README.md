@@ -107,6 +107,12 @@ for the formatting characters, which nothing should show but U+202A. The first h
 GSUB, GPOS and GDEF tables with a ligature, kerning, marks on letters and on marks;
 the second has no OpenType layout and no Hebrew points.
 
+`fallback.ttf` (family "Pillow WMF Fallback") and `fallback-link.ttf` (family "Pillow
+WMF Fallback Link"), from the same generator and under the same terms, are for font
+fallback. The first has a few Latin letters and links to the second and to
+`upright.ttf`, as the reference workflow registers them for Windows. The second has
+kana and characters for private use, in a cell smaller than that of the first.
+
 `upright.ttf` (family "Pillow WMF Upright"), from the same generator and under the
 same terms, has an ideograph, kana, Hangul, brackets and punctuation of East Asia
 for vertical text. A `vmtx` table gives some glyphs cells of their own heights, and

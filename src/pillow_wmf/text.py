@@ -369,6 +369,22 @@ class FontCollection:
     def report_missing(self, request, face):
         """A face lacks characters that are drawn with its glyph 0. That is no substitution in supplied fonts."""
 
+    def report_fallback(self, request, face):
+        """Another face draws characters that the requested one lacks. Supplied fonts choose that themselves."""
+
+    def installed_face(self, family, request):
+        """The outline face of a family by its name, in the style nearest to a request, or None.
+
+        Aliases apply, but no other family stands in.
+        """
+        family = family.casefold()
+        face = self._select_face((self.aliases.get(family, family), request.weight or 400, bool(request.italic)))
+        return face if isinstance(face, FontFace) else None
+
+    def covering_face(self, request, codepoint):
+        """A face for a character where Windows' own fallback finds none. Supplied fonts have none."""
+        return None
+
     def arabic_fallback(self, request, characters):
         """The face that draws Arabic text the selected face cannot, or None to draw its nominal glyphs.
 

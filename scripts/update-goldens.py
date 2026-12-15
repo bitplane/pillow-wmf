@@ -40,11 +40,14 @@ def save(image, png: Path) -> None:
 
 
 def render_emf_plus_text(cases, fonts) -> None:
-    from emfplus_fonts import fonts_for, installed_fonts, required_families
+    from emfplus_fonts import fonts_for, installed_fonts, linked_fonts, required_families, system_links
+    from kerning_font import LINKS
     from windows_wmf_render import private_fonts, render_emf_plus
 
     sources = {fixture: fixture.read_bytes() for fixture, _, _ in cases}
-    with installed_fonts(fonts_for(sources.values(), fonts)) as available, private_fonts(fonts):
+    needed = fonts_for(sources.values(), fonts)
+    links, linked = linked_fonts(fonts, needed, LINKS)
+    with system_links(links), installed_fonts([*needed, *linked]) as available, private_fonts(fonts):
         for fixture, png, size in cases:
             source = sources[fixture]
             families = required_families(source, available)

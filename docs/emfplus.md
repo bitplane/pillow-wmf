@@ -104,8 +104,9 @@ A string is left out as a whole if it has any of these:
 - marks and positions of Arabic letters that go from left to right (U+0750 to
   U+077F);
 - a mark on a dash, a joiner or a no-break space;
-- font fallback: characters that the face lacks, unless it is a symbol font or the
-  format has `NO_FONT_FALLBACK`, which draws glyph 0;
+- characters of another font, from [font fallback](#font-fallback), under the lines
+  of an underlined or struck out font or of a hotkey, or in numbers whose digits
+  the format would substitute;
 - in a block, form feeds, U+2028 and U+2029, soft hyphens and other control
   characters;
 - the ellipsis for paths in text with a bidirectional analysis;
@@ -1496,7 +1497,7 @@ is no analysis. What it finds has these effects:
 Hebrew's shaping engine hides joiners and direction marks by their glyphs, in fonts
 with a GSUB table. A font that lacks one of these four characters has glyph 0 for
 it, and then everything that is missing in a run of Hebrew is hidden and has no
-width, and needs no font fallback.
+width, so that no other font is asked for it.
 
 Arabic has the forms, ligatures and cursive joins that `shaping` finds for GDI, from
 the script `arab` or `DFLT`. With grid fitting or not, its glyphs have whole pixels. If
@@ -1548,6 +1549,36 @@ way:
 | Rounding and bearings in a block | Are measured across the device, whatever the direction of the text |
 
 Their measures are in `glyphs.upright_cell` and `CompatibleMeasures.cell`.
+
+#### Font fallback
+
+GDI+ draws the characters of a block that the font lacks in another face, unless the
+format has `NO_FONT_FALLBACK` or the font is a symbol font. A `DrawDriverString` and a
+line never do: they draw glyph 0. In each run GDI+ shapes what is left with the font.
+The characters before the first glyph that it lacks keep their glyphs as a run of
+their own. Those that it lacks from there on are shaped by themselves with the face
+that `emfplus.fallback` chooses for them, as far as that face stays the same:
+
+| Characters | Faces, in this order |
+| --- | --- |
+| Scripts of East Asia | The font's links, then the default family and its links |
+| For private use, U+E7C7 to U+E864 | None, as only the font of end-user defined characters would have them |
+| Other characters for private use | The font's links, then the default family and its links |
+| All others | The family that GDI+ names for the script, such as Segoe UI for Armenian and Georgian, or else Microsoft Sans Serif, Arial or Tahoma; then the font's links and those of the default family |
+
+A face is taken only if it has a glyph for the character, in the style nearest to that
+of the font, which simulates what it lacks. The links of a family are those of
+`FontCollection.fallbacks`, the registry key `FontLink\SystemLink` on Windows. The
+default family is the substitute for "MS Shell Dlg" in the collection's `aliases`, or
+else MS UI Gothic, Gulim, PMingLiu or SimSun for the ANSI code page of East Asia.
+`SystemFontCollection` finally takes the best ranked installed face that has the
+character, as the host has other fonts than Windows. Without any face the character
+keeps the font's glyph 0, and is reported as missing. A face that stands in is reported
+as a substitution.
+
+The face is drawn larger by the ratio of the font's cell height to its own, both
+ascent and descent to the em, but at most by a tenth and never smaller. The height
+of lines and the baseline stay those of the font, and so do the tabs and the ellipsis.
 
 Underlines and strikeouts have whole pixels in thickness, and at least one. They
 follow the [compositing](#compositing) mode and are anti-aliased if gray text
@@ -1613,7 +1644,7 @@ The pixels, which depend on no file:
 | `image_effects`, `effect_tables`, `effect_filters`, `red_eye` | [Effects](#effects), and the one that waits for its record |
 | `bitmap_target` | A 32-bit bitmap with the default blending, for use without `Graphics` |
 | `driver_strings`, `glyphs` | [Text](#text) at given positions, and the glyphs of a font |
-| `strings`, `line_breaking`, `directions`, `shaped_glyphs`, `marks`, `east_asia` | The layout of [strings](#strings): in lines and blocks, where lines end, text from right to left, marks, East Asia, and the features of fonts |
+| `strings`, `line_breaking`, `directions`, `shaped_glyphs`, `marks`, `east_asia`, `fallback` | The layout of [strings](#strings): in lines and blocks, where lines end, text from right to left, marks, East Asia, font fallback, and the features of fonts |
 
 Geometry does not depend on how an outline is filled: `scan.polygons` gives the
 fixed-point figures to both rasterisers. Coverage does not depend on the colour,
@@ -1714,6 +1745,12 @@ fonts for the user while the references with EMF+ text are drawn:
   among the test fonts.
 - `update-goldens.py` therefore draws these references last, in a process of
   their own, when GDI's are finished.
+- `system_links` writes the links that `LINKS` in
+  [`scripts/kerning_font.py`](../scripts/kerning_font.py) has for the fonts of the
+  references into the machine's key `FontLink\SystemLink`, which GDI+ reads at its
+  first font fallback in a process, and deletes them at the end. That needs the
+  rights of an administrator, as the hosted runners have. The fonts that they link
+  to are installed with the others.
 
 The [`emfplus-text` probe](../scripts/probe-windows-emfplus-text.py) shows whether
 that works and that nothing stays behind. It also draws smoothed text for

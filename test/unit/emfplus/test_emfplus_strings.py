@@ -5,6 +5,7 @@ and a space 0.3. At 20 pixels per em the A is a box of 10 by 14 pixels.
 """
 
 import math
+import runpy
 from io import BytesIO
 from pathlib import Path
 
@@ -261,8 +262,6 @@ def test_hotkeys(fonts):
         ("\u0e01", {}, "these characters are not yet supported in several lines of text"),
         ("\u05b0", {}, "Hebrew points are not yet supported in fonts without OpenType features"),
         ("A\u2028B\nA", {}, "these characters are not yet supported in several lines of text"),
-        ("xyz", {}, "font fallback is not yet supported"),
-        ("\u05d0", {}, "font fallback is not yet supported"),
         (
             "\u0628",
             {"flags": Flag.NO_FONT_FALLBACK},
@@ -327,6 +326,41 @@ def test_upright_characters_in_vertical_text():
     assert ink(turned)[2] - ink(turned)[0] < ink(turned)[3] - ink(turned)[1]
 
 
+@pytest.fixture
+def linked():
+    """The fonts for fallback, as the reference workflow links them on Windows."""
+    script = runpy.run_path(str(Path(__file__).resolve().parents[3] / "scripts/kerning_font.py"))
+    names = ("fallback.ttf", "fallback-link.ttf", "upright.ttf")
+    links = {family: tuple(name for _, name in targets) for family, targets in script["LINKS"].items()}
+    return FontCollection([FontFace.from_path(FONTS / name) for name in names], fallbacks=links)
+
+
+def test_characters_that_the_font_lacks_come_from_its_links(linked):
+    """Kana from the first link, the ideograph from the second, each as a run of its own."""
+    options = {"family": "Pillow WMF Fallback", **PLAIN, "em": 20.0}
+    image = drawn(linked, "A\u3042\u4e00", (2, 2, 0, 0), **options)
+    lone = drawn(linked, "A\u3042\u4e00", (2, 2, 0, 0), flags=Flag.NO_FONT_FALLBACK, **options)
+    assert spans(image) != spans(lone)
+    # The ideograph is a bar 0.94 em wide, the kana 0.34 em at a size 1/0.94 larger than the font's.
+    columns = spans(image)
+    assert columns[1][1] - columns[1][0] == round(0.34 * 20 / 0.94) and columns[2][1] - columns[2][0] in (18, 19)
+
+
+def test_end_user_characters_keep_glyph_0(linked):
+    """GDI+ asks only the font of end-user defined characters for them, which nothing links to."""
+    options = {"family": "Pillow WMF Fallback", **PLAIN, "em": 20.0}
+    image, reasons = playing(linked, "\ue800", (2, 2, 0, 0), **options)
+    assert reasons == [] and spans(image) == spans(drawn(linked, "\ue800", (2, 2, 0, 0), flags=0x400, **options))
+    assert spans(drawn(linked, "\ue000", (2, 2, 0, 0), **options)) != spans(image)
+
+
+def test_lines_under_fallback_text_are_reported(linked):
+    options = {"family": "Pillow WMF Fallback", "style": FontStyle.UNDERLINE}
+    assert playing(linked, "A\u3042", (2, 2, 0, 0), **options)[1] == [
+        "lines under characters of a fallback font are not yet supported"
+    ]
+
+
 def test_fonts_of_east_asia(face):
     """In fonts with a code page of East Asia a line can end at either side of more characters."""
     eastern = FontFace(face.data)
@@ -354,7 +388,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 5
+    assert len(files) == 7
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -505,10 +539,9 @@ def test_hebrew_hides_what_is_missing():
         image = drawn(fonts, f"{ALEF}*", rect, flags=Flag.NO_FONT_FALLBACK | Flag.DIRECTION_RIGHT_TO_LEFT, **options)
         right = drawn(fonts, ALEF, rect, flags=Flag.DIRECTION_RIGHT_TO_LEFT, **options)
         assert (spans(image) == spans(right)) == hidden
-        _, reasons = playing(fonts, f"{ALEF}*", rect, flags=Flag.DIRECTION_RIGHT_TO_LEFT, **options)
-        assert reasons == ([] if hidden else ["font fallback is not yet supported"])
-        # Latin text shows the glyph or looks for another font.
-        assert spans(plain) and playing(fonts, "A*\n", rect, flags=0, **options)[1]
+        # Without a font to fall back on, the rest is glyph 0.
+        fallen = drawn(fonts, f"{ALEF}*", rect, flags=Flag.DIRECTION_RIGHT_TO_LEFT, **options)
+        assert spans(fallen) == spans(image) and spans(plain)
 
 
 # Marks. The font has a from 0.04 to 0.48 in 0.54, A from 0.02 to 0.56 in 0.62, and an acute of 0.12 that is 0.06
@@ -629,7 +662,7 @@ def test_extreme_values_stay_within_the_picture(fonts, hint):
                 more.setdefault("flags", flags)
                 # GDI+ ignores a format without a valid tracking, and then looks for other fonts.
                 _, reasons = playing(fonts, text, rect, em, hint=hint, size=64, **more)
-                assert reasons in ([], ["font fallback is not yet supported"])
+                assert reasons == []
 
 
 def test_long_text_is_laid_out_once(fonts):

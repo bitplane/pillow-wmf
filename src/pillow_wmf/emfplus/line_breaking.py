@@ -51,7 +51,7 @@ SUPPORTED = re.compile(
     "\u1e00-\u200a\u2010-\u2027\u202f-\u2069\u2070-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c\ufb29"
     f"\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd{_HEBREW}{_ARABIC}{_ARABIC_FORMS}"
     f"\u060c\u060d\u066a\u06e9\ufd3e\ufd3f\u0750-\u077f{_MARKS}{_OWN_MARKS}{_FORMATTING}{_JOINERS}"
-    f"{''.join(east_asia.SCRIPTS.values())}]*"
+    f"{''.join(east_asia.SCRIPTS.values())}\ue000-\uf8ff]*"
 )
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
 DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u2009\u3000"
@@ -59,6 +59,7 @@ DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u20
 SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE) + "|[\u200c\u200d]")
 BLANKS = " " + WIDE
 LATIN, HEBREW, ARABIC, CONTROL, BRACKETS, NUMBER = 1, 6, 7, 44, 65, 66
+PRIVATE = 42  # Characters for private use.
 SCRIPTS = {
     script: re.compile(f"[{characters}]")
     for script, characters in {
@@ -71,6 +72,7 @@ SCRIPTS = {
         28: "\u1681-\u169f",
         29: "\u16a0-\u16ff",
         32: "\u2800-\u28ff",
+        PRIVATE: "\ue000-\uf8ff",
         CONTROL: "\t\r\n\u200b-\u200f\u2029-\u202e\ufeff\uffff",
         **east_asia.SCRIPTS,
     }.items()
@@ -121,7 +123,7 @@ CLASSES = {
         5: "\u2014\u2024-\u2026",
         6: "$\\\\\u00a3\u00a5\u20a1\u20a2\u20a4\u20a9-\u20ab\u2116",
         7: "%\u00a2\u00b0\u2030-\u2037\u20a7\u2103\u2109\u2126",
-        8: "\uff10-\uff19",
+        8: "\uff10-\uff19\ue000-\uf8ff",
         9: "0-9\u0660-\u0669\u066b\u066c\u06f0-\u06f9",
         10: "\\-\u2000-\u2006\u2008-\u200b\u2010\u2012\u2013",
         12: "\u00a0\u0360-\u0362\u2007\u202f\ufeff",

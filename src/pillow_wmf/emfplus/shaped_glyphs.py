@@ -101,6 +101,20 @@ class ShapedRun:
     narrow: frozenset[int] = frozenset()
     marks: frozenset[int] = frozenset()
 
+    def head(self, characters: int, glyphs: int) -> "ShapedRun":
+        """The first characters, with the glyphs they have in the whole run."""
+        within = lambda places: frozenset(at for at in places if at < glyphs)  # noqa: E731
+        entries = None if self.entries is None else self.entries[:glyphs]
+        return ShapedRun(
+            self.glyphs[:glyphs],
+            self.clusters[:characters],
+            entries,
+            self.shaper,
+            self.backward,
+            within(self.narrow),
+            within(self.marks),
+        )
+
     def positioned(self, start: int, end: int, advances: Sequence[int], size: int):
         """Advances and offsets along the text and up of some of the glyphs, at a number of units to the em.
 

@@ -62,7 +62,10 @@ def fonts():
     faces = [FontFace.from_path(path) for path in sorted((ROOT / "test/fonts").glob("*.ttf"))]
     for path in sorted((ROOT / "test/fonts").glob("*.fon")):
         faces += BitmapFontFace.from_path(path)
-    return FontCollection([*faces, FontFace.bundled_sans()])
+    # Linked as the reference workflow links them in Windows' registry.
+    links = runpy.run_path(str(ROOT / "scripts" / "kerning_font.py"))["LINKS"]
+    fallbacks = {family: tuple(name for _, name in targets) for family, targets in links.items()}
+    return FontCollection([*faces, FontFace.bundled_sans()], fallbacks=fallbacks)
 
 
 @pytest.mark.parametrize("source_path,png_path,playback", COMPARISONS, ids=IDS)

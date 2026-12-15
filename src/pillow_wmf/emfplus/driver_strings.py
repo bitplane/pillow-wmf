@@ -165,7 +165,7 @@ class Text:
     shape: Matrix | None = None
 
     def __init__(self, font: Font, face: FontFace, glyphs: Sequence[int], stage: aliased.Stage, scale: float):
-        self.face, self.glyphs, self.stage = face, glyphs, stage
+        self.face, self.glyphs, self.stage, self.font, self.scale = face, glyphs, stage, font, scale
         self.size = f32(scale * font.em_size) if scale != 1 else font.em_size
         self.bold = bool(font.style & FontStyle.BOLD) and face.weight <= 500
         self.italic = bool(font.style & FontStyle.ITALIC) and not face.italic
