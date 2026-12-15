@@ -36,6 +36,10 @@ BITMAP_WORK_FACTOR = 64
 # charges are in units of about 10 nanoseconds.
 CANVAS_WORK = 1024
 FILTERED_PIXEL_WORK = 4
+# What a painted pixel and a generated point take besides, in the same units, where
+# a ``WorkClock`` counts all of them: their time, measured on files that do nothing else.
+PAINTED_PIXEL_WORK = 4
+POINT_WORK = 800
 SAMPLED_PIXEL_WORK = 64
 # Pixels one context may visit while painting, overlapping figures included.
 # Solid runs cost next to nothing; a filtered source pixel counts several times.
