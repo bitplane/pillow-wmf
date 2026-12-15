@@ -18,6 +18,8 @@ from pillow_wmf.emf.objects import LogFont
 from pillow_wmf.emfplus import Writer
 
 COLORREF_BLUE, COLORREF_RED, COLORREF_PALE = 0xC04000, 0x2020D0, 0xC0F0FF
+# Colours whose channels are 0 or 255, which smoothed text in them keeps exactly.
+FULL_CYAN, FULL_BLUE, FULL_MAGENTA, FULL_GREEN = 0xFFFF00, 0xFF0000, 0xFF00FF, 0x00FF00
 PALETTERGB = 0x02000000  # A COLORREF that GDI+ takes as RGB.
 WHITE_BRUSH, BLACK_BRUSH, NULL_PEN, BLACK_PEN = 0x80000000, 0x80000004, 0x80000008, 0x80000007
 TA_UPDATECP, TA_BASELINE, TA_RTLREADING = 1, 24, 256
@@ -188,22 +190,23 @@ def text_sheet(writer):
     )
     # The qualities that real files ask for. Gray text is not smoothed at this size. The edges of
     # smoothed glyphs only need to look right, so those have the colour of their background, and
-    # their opaque cells, which ClearType widens, show where they are.
+    # their opaque cells, which ClearType widens, show where they are. Smoothing keeps a channel
+    # unchanged only if it is 0 or 255.
     writer.get_dc(
         *font(9, quality=ANTIALIASED),
         fixed.SetTextColor(0),
         words(2, 89, "ABA"),
         fixed.SetBkMode(2),
-        fixed.SetBkColor(COLORREF_PALE),
-        fixed.SetTextColor(COLORREF_PALE),
+        fixed.SetBkColor(FULL_CYAN),
+        fixed.SetTextColor(FULL_CYAN),
         *font(10, quality=CLEARTYPE),
         words(34, 89, "ABA"),
-        fixed.SetBkColor(COLORREF_BLUE),
-        fixed.SetTextColor(COLORREF_BLUE),
+        fixed.SetBkColor(FULL_BLUE),
+        fixed.SetTextColor(FULL_BLUE),
         *font(11, quality=0),
         words(66, 89, "ABA"),
-        fixed.SetBkColor(COLORREF_RED),
-        fixed.SetTextColor(COLORREF_RED),
+        fixed.SetBkColor(FULL_MAGENTA),
+        fixed.SetTextColor(FULL_MAGENTA),
         *font(12, quality=CLEARTYPE_NATURAL, weight=700),
         words(98, 89, "ABA", dx=[8, 6, 8]),
         fixed.SetBkMode(1),
@@ -228,8 +231,8 @@ def text_sheet(writer):
         *font(13, quality=0, escapement=900, weight=700),
         fixed.SetTextAlign(TA_BASELINE),
         fixed.SetBkMode(2),
-        fixed.SetBkColor(COLORREF_GREEN),
-        fixed.SetTextColor(COLORREF_GREEN),
+        fixed.SetBkColor(FULL_GREEN),
+        fixed.SetTextColor(FULL_GREEN),
         words(80, 126, "AB", dx=[8, 6]),
         fixed.SetBkMode(1),
         fixed.SetTextAlign(0),
