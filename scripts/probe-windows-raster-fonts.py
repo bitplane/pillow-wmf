@@ -10,6 +10,10 @@ one and their results logged. Metafile cases play generated EMFs and WMFs.
 The drawn text holds only characters the raster face draws itself: control
 characters such as DEL are drawn with a system fallback face, through ANSI
 output as well as Unicode.
+
+``--default-only`` instead loads, one by one, modules whose default
+character is inside the range, one past it and far past it, and records how
+each loads and draws characters the font lacks, through GDI and a WMF.
 """
 
 import argparse
@@ -23,6 +27,7 @@ from raster_font import (
     BREAK_FAMILY,
     CGA_FAMILY,
     COLOUR_FAMILY,
+    DEFAULT_FAMILIES,
     EGA_FAMILY,
     FAMILY,
     FIXED_FAMILY,
@@ -35,6 +40,7 @@ from raster_font import (
     V1_FIXED_FAMILY,
     V3_FAMILY,
     WIDE_FAMILY,
+    default_modules,
     metafile_cases,
     variant_modules,
 )
@@ -189,6 +195,61 @@ def cases():
     return result
 
 
+def default_cases():
+    """Name -> (LOGFONT fields, setup steps) of each default-character face.
+
+    U+2026 is ANSI 0x85; glyph index 0xB0 and A-grave are outside every font.
+    """
+    result = {}
+    for name, (family, _) in DEFAULT_FAMILIES.items():
+        key = name.removesuffix(".fon")
+        result[f"{key}-ellipsis"] = ({"height": 14, "face": family}, (("text", "A\u2026B"),))
+        result[f"{key}-agrave"] = ({"height": 14, "face": family}, (("text", "A\xc0B"),))
+        result[f"{key}-index"] = ({"height": 14, "face": family}, (("glyphs", (0x41, 0xB0, 0x42)),))
+    return result
+
+
+def default_metafiles():
+    """Name -> WMF bytes drawing ANSI A, 0x85, B with each default-character face."""
+    from pillow_wmf import Font, Recorder
+
+    result = {}
+    for name, (family, _) in DEFAULT_FAMILIES.items():
+        recorder = Recorder()
+        recorder.set_background_color(0xC0C0C0)
+        face = family.encode("latin-1").ljust(32, b"\0")
+        recorder.select_object(recorder.create_font(Font(face_name=face, height=14, weight=400)))
+        recorder.text_out(*ORIGIN, b"A\x85B")
+        result[f"wmf-{name.removesuffix('.fon')}"] = recorder.to_bytes()
+    return result
+
+
+def main_default(output):
+    modules = []
+    for name, data in default_modules().items():
+        path = output / name
+        path.write_bytes(data)
+        modules.append(path)
+    # Each module alone, so one that native GDI refuses leaves the others' results.
+    for path, (family, _) in zip(modules, DEFAULT_FAMILIES.values(), strict=True):
+        with optional_fonts([path]):
+            try:
+                with reference_surface(*SIZE) as (gdi, dc, _):
+                    enumerate_strikes(gdi, dc, family)
+                for name, (fields, setup) in default_cases().items():
+                    if fields["face"] == family:
+                        with reference_surface(*SIZE) as (gdi, dc, bits):
+                            measure(gdi, dc, bits, name, fields, setup, output)
+                name = f"wmf-{path.stem}"
+                image = render_wmf(default_metafiles()[name], *SIZE)
+                image.save(output / f"{name}.png")
+                dark = image.convert("L").point(lambda v: 255 if v < 128 else 0)
+                background = image.convert("L").point(lambda v: 255 if v < 250 else 0)
+                print(f"{name}: wmf ink={dark.getbbox()} cells={background.getbbox()}", flush=True)
+            except Exception as error:  # Reported, so the next module still runs.
+                print(f"{path.name}: failed {error!r}", flush=True)
+
+
 def capture(bits, width, height):
     pixels = ctypes.string_at(bits, width * height * 4)
     return Image.frombuffer("RGBA", (width, height), pixels, "raw", "BGRA", 0, 1).convert("RGB")
@@ -197,8 +258,12 @@ def capture(bits, width, height):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--default-only", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.default_only:
+        main_default(args.output)
+        return
     modules = []
     for name, data in variant_modules().items():
         path = args.output / name

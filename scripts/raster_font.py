@@ -38,6 +38,14 @@ MIXED_FAMILY, BREAK_FAMILY = "Pillow WMF Raster Mixed", "Pillow WMF Raster Break
 # and faces mixing a square 14 pixel strike with a non-square 19 pixel one.
 CGA_FAMILY, WIDE_FAMILY = "Pillow WMF Raster CGA", "Pillow WMF Raster Wide"
 MIXED_CGA_FAMILY, MIXED_WIDE_FAMILY = "Pillow WMF Raster Mixed CGA", "Pillow WMF Raster Mixed Wide"
+# Probe-only faces whose default character is inside the range, one past its
+# end and far past it (0xB0); each glyph draws its code, so a drawing names
+# every glyph it holds, and the break character is neither end of the range.
+DEFAULT_FAMILIES = {
+    "default-inside.fon": ("Pillow WMF Raster Barcode", LAST),
+    "default-past.fon": ("Pillow WMF Raster Past", LAST + 1),
+    "default-outside.fon": ("Pillow WMF Raster Outside", 0xB0),
+}
 FIXED_PITCH_FAMILY = 0x30  # FF_MODERN with the variable-pitch bit clear.
 DFF_ABCPROPORTIONAL, DFF_16COLOR = 0x08, 0x20
 
@@ -79,6 +87,19 @@ def strike_glyphs(height, ascent, leading):
     box = {(x, y) for x in range(width) for y in range(top, ascent) if x in (0, width - 1) or y in (top, ascent - 1)}
     default = glyph_rows(width, height, box)
     return {code: glyphs.get(code, default) for code in range(FIRST, LAST + 1)}
+
+
+def barcode_glyphs(height=14, ascent=11, leading=2):
+    """Byte code -> rows: a stem, then the code's bits along the baseline, most significant first."""
+    top, base = leading, ascent - 1
+    return {
+        code: glyph_rows(
+            10 + code % 3,
+            height,
+            {(0, y) for y in range(top, base + 1)} | {(1 + bit, base) for bit in range(8) if code >> 7 - bit & 1},
+        )
+        for code in range(FIRST, LAST + 1)
+    }
 
 
 def fixed_glyphs(height, ascent, leading):
@@ -497,6 +518,21 @@ def variant_modules():
             ],
             module=CGA_FAMILY,
         ),
+    }
+
+
+def default_modules():
+    """Probe-only font modules of one 14 pixel strike, by file name, each with its own default character."""
+    return {
+        name: fon_bytes(
+            [
+                fnt_bytes(
+                    barcode_glyphs(), face=family, ascent=11, internal_leading=2, default=default, break_char=ord("|")
+                )
+            ],
+            module=family,
+        )
+        for name, (family, default) in DEFAULT_FAMILIES.items()
     }
 
 
