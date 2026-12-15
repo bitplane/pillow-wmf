@@ -110,6 +110,7 @@ on:
           - clip-box
           - arabic
           - arabic-layout
+          - arabic-unrealized
           - bidi
           - emfplus-recording
           - emfplus-text

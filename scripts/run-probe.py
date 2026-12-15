@@ -160,7 +160,11 @@ PROBES = {
     **_family("probe-windows-font-edges.py", "font-edges", {"font-edges": (), "font-links": ("--links",)}),
     "clip-box": Probe("probe-windows-clip-box.py", output="clip-box"),
     "arabic": Probe("probe-windows-arabic.py", ("--output", "arabic"), "arabic"),
-    "arabic-layout": Probe("probe-windows-arabic-layout.py", ("--output", "arabic-layout"), "arabic-layout"),
+    **_family(
+        "probe-windows-arabic-layout.py",
+        "arabic-layout",
+        {"arabic-layout": (), "arabic-unrealized": ("--unrealized",)},
+    ),
     "bidi": Probe("probe-windows-bidi.py", output="bidi"),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),

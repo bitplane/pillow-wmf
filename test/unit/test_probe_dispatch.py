@@ -223,6 +223,12 @@ EXPECTED = {
         True,
         True,
     ),
+    "arabic-unrealized": (
+        "scripts/probe-windows-arabic-layout.py --output arabic-layout --unrealized",
+        "arabic-layout",
+        True,
+        True,
+    ),
     "bidi": ("scripts/probe-windows-bidi.py", "bidi", True, True),
     "emfplus-recording": ("scripts/probe-windows-emfplus-recording.py", "emfplus-recording", True, True),
     "emfplus-text": ("scripts/probe-windows-emfplus-text.py", "emfplus-text", True, True),
