@@ -55,6 +55,19 @@ def test_committed_reach_font_is_reproducible(load_script):
         assert font["hmtx"]["7"] == (448, 0)
 
 
+def test_committed_gray_reach_font_is_reproducible(load_script):
+    factory = load_script("gray_reach_font.py")
+    data = factory["font_bytes"]()
+    assert data == factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
+    reach = TTFont(load_script("reach_font.py")["FONT_PATH"])
+    with TTFont(BytesIO(data)) as font:
+        assert font["name"].getDebugName(1) == factory["FAMILY"]
+        assert font["gasp"].gaspRange == {0xFFFF: 3}
+        assert font["glyf"]["B"].coordinates == reach["glyf"]["B"].coordinates
+        for name in ("B", "1", "3"):
+            assert font["hmtx"][name] == reach["hmtx"][name]
+
+
 def test_committed_reach_near_font_is_reproducible(load_script):
     factory = load_script("reach_near_font.py")
     data = factory["font_bytes"]()

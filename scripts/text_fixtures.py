@@ -64,6 +64,9 @@ def cases():
 
     yield "text-minimum-em", minimum_em()
     yield "text-scaled-positions", scaled_positions()
+    yield "text-gray-positions", gray_positions()
+    yield "text-cleartype-alignment", cleartype_alignment()
+    yield "text-aligned-extents", runpy.run_path(str(Path(__file__).with_name("aligned_extent_fixtures.py")))["wmf"]()
 
     namespace = runpy.run_path(str(Path(__file__).with_name("text_layout_cases.py")))
     promoted = {
@@ -174,4 +177,75 @@ def scaled_positions():
             fields = {"weight": 400, "quality": 3, "face_name": face.ljust(32, b"\0")}
             recorder.select_object(recorder.create_font(Font(height=em, width=0, **fields)))
             recorder.text_out(x, (2 + 18 * row) * height // 128, b"ABA")
+    return recorder
+
+
+def gray_positions():
+    """The runs of ``scaled_positions`` at ANTIALIASED_QUALITY, in bars that gray smoothing leaves sharp.
+
+    The face is that of ``gray_reach_font.py``, at 16 pixels to the em, where
+    its blanks advance whole pixels and its bars' edges lie on them. Each run is
+    blanks, then a bar three pixels wide, on its baseline. The aligned runs
+    start where every rule for aligning them agrees.
+    """
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_viewport_extent(128, 128)
+    recorder.set_background_mode(1)
+    # (window width and height, font height, alignment, and each run with its logical x)
+    rows = (
+        ((448, 448), -56, 24, ((b"1B", 16), (b"3B", 163), (b"5B", 310))),  # Smaller alike.
+        ((80, 80), -10, 24, ((b"1B", 3), (b"3B", 29), (b"5B", 56))),  # Larger alike.
+        ((200, 128), -16, 24, ((b"1B", 10), (b"3B", 74), (b"5B", 146))),  # Narrower.
+        ((96, 160), -20, 24, ((b"1B", 4), (b"3B", 35), (b"5B", 67))),  # Wider.
+        ((200, 128), -16, 26, ((b"1B", 60), (b"3B", 121), (b"5B", 196))),  # TA_RIGHT
+        ((200, 128), -16, 30, ((b"11B", 32), (b"11B", 93), (b"11B", 157))),  # TA_CENTER
+    )
+    face = b"Pillow WMF Gray Reach".ljust(32, b"\0")
+    for row, ((width, height), em, alignment, runs) in enumerate(rows):
+        recorder.set_window_extent(width, height)
+        recorder.set_text_alignment(alignment)
+        recorder.select_object(recorder.create_font(Font(height=em, width=0, weight=400, quality=4, face_name=face)))
+        for run, x in runs:
+            recorder.text_out(x, (14 + 20 * row) * height // 128, run)
+    return recorder
+
+
+def cleartype_alignment():
+    """Right-aligned and centred runs without advances at CLEARTYPE_QUALITY and CLEARTYPE_NATURAL_QUALITY.
+
+    Text in the colour of its opaque background shows only its cell, whose
+    edges are whole pixels however the glyphs are smoothed. The face is that of
+    ``reach_font.py``, whose bars do not reach past their advances here.
+    """
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_viewport_extent(128, 128)
+    recorder.set_background_mode(2)
+    # For each column: window width and height, font height, then the run and its logical x
+    # right-aligned, and centred.
+    columns = (
+        ((51, 51), -6, (b"BB", 12), (b"1B", 6)),
+        ((51, 51), -6, (b"3B", 24), (b"2B", 20)),
+        ((200, 128), -16, (b"1B", 143), (b"1B", 124)),
+        ((200, 128), -16, (b"13B", 195), (b"13B", 176)),
+    )
+    face = b"Pillow WMF Reach".ljust(32, b"\0")
+    colors = (0x0000FF, 0x00FF00, 0xFF0000)
+    row = 0
+    for quality in (5, 6):
+        for alignment in (2, 26, 6):
+            recorder.set_text_alignment(alignment)
+            top = 2 + 21 * row + (13 if alignment & 24 else 0)
+            for column, ((width, height), em, right, centre) in enumerate(columns):
+                recorder.set_window_extent(width, height)
+                recorder.select_object(
+                    recorder.create_font(Font(height=em, width=0, weight=400, quality=quality, face_name=face))
+                )
+                color = colors[(row + column) % 3]
+                recorder.set_text_color(color)
+                recorder.set_background_color(color)
+                run, x = centre if alignment == 6 else right
+                recorder.text_out(x, top * height // 128, run)
+            row += 1
     return recorder

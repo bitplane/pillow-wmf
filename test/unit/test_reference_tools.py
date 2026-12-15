@@ -154,6 +154,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "fallback.ttf",
             "fixedsys.ttf",
             "gaps.ttf",
+            "gray-reach.ttf",
             "hangul-more.ttf",
             "hangul.ttf",
             "hebrew.ttf",
