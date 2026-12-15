@@ -111,8 +111,6 @@ A string is left out as a whole if it has any of these:
 
 - U+0000, and the unassigned characters of Thaana;
 - the scripts of India in fonts with a GPOS table but no GSUB table for them;
-- Arabic letters that go from left to right (U+0750 to U+077F) after a mark that
-  begins their run, or that GPOS moves without any marks among them;
 - characters of another font, from [font fallback](#font-fallback), under the lines
   of an underlined or struck out font or of a hotkey, or in numbers whose digits
   the format would substitute;
@@ -1689,7 +1687,10 @@ cluster's glyphs begin with its marks and DirectWrite has the cluster start at i
 letter. GDI+ gives Line Services the glyphs of a run only as far as the start of
 its last character's cluster, and those after it that start no cluster. So the
 letter of a last cluster with marks is drawn nowhere and has no width, and its
-marks stand where they would without a letter.
+marks stand where they would without a letter. Each mark before the first letter of
+a run stands on a dotted circle, U+25CC, of its own, which begins its cluster as a
+letter does: glyph 0 in a font without the circle. Letters without marks are
+positioned turned around as well.
 
 Syriac is shaped as Arabic is, from the script `syrc` or `DFLT`, with whole pixels
 too, but no letter takes its isolated form. Alaph, which joins only the letter

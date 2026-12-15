@@ -681,12 +681,10 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
     if not backward and any(forms(text)):
         # Letters that go from left to right are taken for text that someone has turned around already.
         if any(map(attaches, text)):
-            return _turned(text, cmap, shaper, forms)
+            return _without_circles(_turned(shown, cmap, shaper, forms), shown, text)
         reading = shown[::-1]
     buffer = layout.substituted(reading, cmap(reading), forms(reading))
     if reading is not shown:
-        if shaper.touches({entry.glyph for entry in buffer}):
-            raise UnsupportedOperation("positions of Arabic from left to right are not yet supported")
         last = len(shown) - 1
         buffer = [
             Entry(
@@ -705,6 +703,8 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
     run = _finished(buffer, attached, blanks, cmap, shaper, kind, backward=backward, always=True, unadvanced=unadvanced)
     if layout.classes is None:
         run.marks = frozenset()  # They have no width, but GDI+ takes them for letters.
+    # Positioned turned around too, as the engine shaped them.
+    run.turned = reading is not shown
     return _without_circles(run, shown, text)
 
 
@@ -715,8 +715,6 @@ def _turned(text: str, cmap, shaper: ScriptShaper, forms) -> ShapedRun:
     glyphs back. Each cluster then begins with its marks, and its letter is the glyph that DirectWrite has its cluster
     start at, so GDI+ leaves out the letter of a last cluster with marks.
     """
-    if attaches(text[0]):
-        raise UnsupportedOperation("marks before Arabic letters from left to right are not yet supported")
     groups: list[list[int]] = []
     for at, character in enumerate(text):
         if attaches(character):

@@ -728,6 +728,20 @@ def test_arabic_from_left_to_right():
     assert [names[index] for index in run.glyphs] == ["beh", "lamalef"] and run.clusters == [0, 1, 1]
 
 
+def test_arabic_from_left_to_right_after_marks_and_with_positions():
+    """A mark before these letters stands on a dotted circle of its own; without marks they are positioned turned."""
+    face = FontFace.from_path(FONTS / "turned-arabic.ttf")
+    with TTFont(FONTS / "turned-arabic.ttf") as font:
+        names = font.getGlyphOrder()
+    run = Shaping().shape(face, "\u064e\u0750\u0751", ARABIC, characters_of(face))
+    assert [names[index] for index in run.glyphs] == ["fatha", "circle", "beh.fina", "noon.init"]
+    assert run.clusters == [0, 2, 3]
+    run = Shaping().shape(face, "\u0750\u0751\u0750\u0751", ARABIC, characters_of(face))
+    assert [names[index] for index in run.glyphs] == ["beh.fina", "noon.medi", "beh.medi", "noon.init"]
+    # The kerning between beh and noon goes to beh in the turned text.
+    assert run.positioned(0, 4, [100] * 4, 1000)[0] == [100, 100, -50, 100]
+
+
 def test_arabic_forms():
     """The letters join as in GDI's text."""
     face = FontFace.from_path(FONTS / "arabic.ttf")
