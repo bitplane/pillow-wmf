@@ -250,6 +250,8 @@ def _load_gif(data: bytes, limit: int) -> StoredPixels:
     several = _several_frames(image, len(gif.frames))
     # An animation shows its first frame. Without delay or loop, GDI+ draws all frames over each other.
     animated = several and bool(image.info.get("duration") or "loop" in image.info)
+    if several and not animated and any(frame.code_size == 0 and frame.blocks for frame in gif.frames):
+        raise UnreadableImage("Windows does not draw GIF frames with a code size of 0")
     canvas = gif.canvas  # One still frame is cut off at its edges.
     if several:
         canvas = gif_files.covering(gif.frames[:1] if animated else gif.frames, canvas)
@@ -260,7 +262,7 @@ def _load_gif(data: bytes, limit: int) -> StoredPixels:
             return _rgba(gif_files.all_frames(gif))
         first = gif.frames[0]
         whole = (0, 0, *gif.canvas)
-        plain = first.code_size is not None and first.code_size >= 2
+        plain = first.code_size is not None and first.code_size >= 2 and not first.cut
         if (
             plain
             and first.box == whole
