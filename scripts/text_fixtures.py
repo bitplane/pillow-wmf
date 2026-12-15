@@ -66,7 +66,7 @@ def cases():
     yield "text-scaled-positions", scaled_positions()
     yield "text-gray-positions", gray_positions()
     yield "text-cleartype-alignment", cleartype_alignment()
-    yield "text-cleartype-placement-probe", cleartype_placement_probe()
+    yield "text-device-widths", device_widths()
     yield "text-aligned-extents", runpy.run_path(str(Path(__file__).with_name("aligned_extent_fixtures.py")))["wmf"]()
 
     namespace = runpy.run_path(str(Path(__file__).with_name("text_layout_cases.py")))
@@ -252,41 +252,30 @@ def cleartype_alignment():
     return recorder
 
 
-def cleartype_placement_probe():
-    """A probe, never a reference: ClearType runs without advances, each with copies of its bar at candidate pixels.
+# Copies of the layout font whose advances are whole pixels as a hinted font's are (``test_font.py``).
+WIDTH_FACES = (b"Pillow WMF Test Hdmx", b"Pillow WMF Test Ltsh", b"Pillow WMF Test Rounded", b"Pillow WMF Test Widths")
 
-    Each run is blanks and a bar of ``reach_font.py`` at 16 pixels to the em,
-    under the scales of ``gray_positions``. Below it, in MM_TEXT and the same
-    font, the bar is drawn alone where it would land rounded from the precise
-    reference point, and 14 pixels further right where it would land whole
-    pixels from the rounded one. Windows' run equals one of its own copies.
+
+def device_widths():
+    """The first four rows of ``scaled_positions`` in faces with whole-pixel advances of their own.
+
+    The faces have an hdmx table, an LTSH table, instructions that round each
+    advance, or all three.
     """
     recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_viewport_extent(128, 128)
     recorder.set_background_mode(1)
-    recorder.set_text_alignment(24)
-    face = b"Pillow WMF Reach".ljust(32, b"\0")
-    # (window width and height, font height, and each run with its logical x and its bar's device x if precise, if not)
     rows = (
-        ((448, 448), -56, ((b"1B", 16, 5, 6), (b"3B", 163, 49, 50), (b"5B", 310, 93, 94))),
-        ((80, 80), -10, ((b"1B", 3, 6, 7), (b"3B", 29, 50, 49), (b"5B", 56, 94, 95))),
-        ((200, 128), -16, ((b"1B", 10, 8, 7), (b"3B", 74, 51, 50), (b"5B", 146, 99, 98))),
-        ((96, 160), -20, ((b"1B", 4, 7, 6), (b"3B", 35, 49, 50), (b"5B", 67, 95, 94))),
+        ((448, 448), -52, (9, 121, 233, 345)),
+        ((80, 80), -8, (2, 22, 42, 62)),
+        ((200, 128), -13, (5, 52, 96, 155)),
+        ((96, 160), -16, (2, 26, 50, 74)),
     )
-    for row, ((width, height), em, runs) in enumerate(rows):
-        baseline = 16 + 32 * row
-        for column, (run, x, precise, whole) in enumerate(runs):
-            quality = 6 if column == 1 else 5  # CLEARTYPE_NATURAL_QUALITY in the middle
-            recorder.set_map_mode(8)
-            recorder.set_window_extent(width, height)
-            recorder.set_viewport_extent(128, 128)
-            recorder.select_object(
-                recorder.create_font(Font(height=em, width=0, weight=400, quality=quality, face_name=face))
-            )
-            recorder.text_out(x, baseline * height // 128, run)
-            recorder.set_map_mode(1)
-            recorder.select_object(
-                recorder.create_font(Font(height=-16, width=0, weight=400, quality=quality, face_name=face))
-            )
-            recorder.text_out(precise, baseline + 13, b"B")
-            recorder.text_out(whole + 14, baseline + 13, b"B")
+    for row, ((width, height), em, xs) in enumerate(rows):
+        recorder.set_window_extent(width, height)
+        for face, x in zip(WIDTH_FACES, xs, strict=True):
+            fields = {"weight": 400, "quality": 3, "face_name": face.ljust(32, b"\0")}
+            recorder.select_object(recorder.create_font(Font(height=em, width=0, **fields)))
+            recorder.text_out(x, (2 + 18 * row) * height // 128, b"ABA")
     return recorder

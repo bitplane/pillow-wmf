@@ -55,6 +55,23 @@ def test_committed_reach_font_is_reproducible(load_script):
         assert font["hmtx"]["7"] == (448, 0)
 
 
+def test_committed_device_width_variants_are_reproducible(load_script):
+    factory = load_script("test_font.py")
+    plain = TTFont(factory["FONT_PATH"])
+    for name, (family, hdmx, ltsh, rounded) in factory["DEVICE_WIDTH_VARIANTS"].items():
+        data = factory["device_width_variant_bytes"](name)
+        assert data == factory["FONT_PATH"].with_name(name).read_bytes()
+        with TTFont(BytesIO(data)) as font:
+            assert font["name"].getDebugName(1) == family
+            assert ("hdmx" in font, "LTSH" in font) == (hdmx, ltsh)
+            assert bool(font["glyf"]["A"].program.getBytecode()) == rounded
+            assert font["glyf"]["A"].coordinates == plain["glyf"]["A"].coordinates
+            if hdmx:
+                # The device advances are the linear ones rounded: A is 0.6 em.
+                assert font["hdmx"].hdmx[13]["A"] == 8
+                assert font["hdmx"].hdmx[15]["A"] == 9
+
+
 def test_committed_gray_reach_font_is_reproducible(load_script):
     factory = load_script("gray_reach_font.py")
     data = factory["font_bytes"]()
