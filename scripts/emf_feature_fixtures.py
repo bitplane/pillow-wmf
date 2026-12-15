@@ -1929,9 +1929,96 @@ FEATURES = (
 SCALE_NAMES = {128: "unit", 51: "up-2-5"}
 
 
+NOP, PATAND, SRCAND, SRCPAINT = 0x00AA0029, 0x00A000C9, 0x008800C6, 0x00EE0086
+BLACKONWHITE = 1
+ETO_OPAQUE, ETO_CLIPPED, ETO_NUMERICSLATIN = 0x02, 0x04, 0x800
+MWT_IDENTITY, MWT_SET = 1, 4
+STRIPES = rgb_dib(16, 12, lambda x, y: (255, 255, 255) if (x + y // 3) % 2 else (40, 60, 200))
+
+
+def _stretch_dib_rop(d, place, source, rop, crop=None):
+    """A StretchDIBits of ``source`` to design ``place`` (left, top, width, height) with ``rop``."""
+    info, bits = source
+    offset = 8 + struct.calcsize("<" + bitmaps.StretchDIBits.wire_layout)
+    width, height = struct.unpack_from("<ii", info, 4)
+    src_x, src_y, src_width, src_height = crop or (0, 0, width, abs(height))
+    left, top, across, down = place
+    fields = (d.u(left), d.u(top), src_x, src_y, src_width, src_height, offset, len(info), offset + len(info))
+    d.add(bitmaps.StretchDIBits(-1, -1, 1000, 1000, *fields, len(bits), 0, rop, d.u(across), d.u(down), info + bits))
+
+
+def corpus_options(d):
+    """Options that real files use: rops without a source and with one, a stretch mode, text options, a world
+    transform set outright, a cosmetic pen and text at 45 degrees, over stripes that show what the rops keep.
+    """
+    d.pen(PS_NULL, 0, 0)
+    for index, color in enumerate((0x2060E0, 0xE0C040, 0x40A040, 0xC040C0)):
+        d.brush(BS_SOLID, color)
+        d.add(fixed.Rectangle(*d.rect(32 * index, 0, 32 * index + 33, 50)))
+    # Blocks of the bits only: NOP keeps the picture, also with a source, and PATAND keeps where the brush is set.
+    blank = dict.fromkeys(bitmaps.BitBlt.fields, 0) | {"src_m11": 1.0, "src_m22": 1.0, "background": 0xFFFFFF}
+    blank |= {"bounds_left": -1, "bounds_top": -1, "bounds_right": 1000, "bounds_bottom": 1000}
+    place = lambda x, y, w, h: {"x": d.u(x), "y": d.u(y), "width": d.u(w), "height": d.u(h)}  # noqa: E731
+    d.add(bitmaps.BitBlt(**blank | place(4, 4, 20, 14) | {"rop": NOP}, data=b""))
+    fields, data = source_fields(bitmaps.BitBlt, SOURCE)
+    d.add(bitmaps.BitBlt(**fields | place(28, 4, 16, 12) | {"rop": NOP}, data=data))
+    d.brush(BS_HATCHED, 0x0000C0, HS_DIAGCROSS)
+    d.add(fixed.SetBkColor(0xF0F0F0))
+    d.add(bitmaps.BitBlt(**blank | place(48, 4, 24, 14) | {"rop": PATAND}, data=b""))
+    d.add(fixed.SetBkMode(TRANSPARENT))
+    d.add(bitmaps.BitBlt(**blank | place(76, 4, 20, 14) | {"rop": PATAND}, data=b""))
+    d.brush(BS_SOLID, 0x30C0F0)
+    d.add(bitmaps.BitBlt(**blank | place(100, 4, 24, 14) | {"rop": PATAND}, data=b""))
+    # StretchDIBits that AND and OR the source into the picture, 1:1, enlarged, reduced and cropped.
+    _stretch_dib_rop(d, (4, 22, 16, 12), SOURCE, SRCAND)
+    _stretch_dib_rop(d, (24, 22, 16, 12), SOURCE, SRCPAINT)
+    _stretch_dib_rop(d, (44, 22, 28, 24), SOURCE, SRCAND)
+    _stretch_dib_rop(d, (76, 22, 8, 6), SOURCE, SRCPAINT)
+    _stretch_dib_rop(d, (88, 22, 12, 10), SOURCE, SRCPAINT, crop=(4, 2, 8, 6))
+    # BLACKONWHITE keeps the dark pixels where a reduction drops some.
+    d.add(fixed.SetStretchBltMode(BLACKONWHITE))
+    _stretch_dib_rop(d, (104, 22, 8, 6), STRIPES, SRCCOPY)
+    _stretch_dib_rop(d, (116, 22, 6, 9), STRIPES, SRCCOPY)
+    _stretch_dib_rop(d, (104, 34, 8, 4), STRIPES, SRCAND)
+    _stretch_dib_rop(d, (76, 36, 20, 6), STRIPES, SRCCOPY)
+    _stretch_dib_rop(d, (4, 38, 32, 10), MASK, SRCCOPY)
+    # ExtTextOutW clipped to its rectangle, opaque, and with the option 0x804.
+    text_font(d, -d.u(11))
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkColor(0xA0E0F0), fixed.SetBkMode(TRANSPARENT))
+    d.add(ext_text_w(d, d.u(4), d.u(54), "AB BA", options=ETO_CLIPPED, rectangle=d.rect(6, 56, 26, 63)))
+    d.add(ext_text_w(d, d.u(36), d.u(54), "BA", options=ETO_OPAQUE, rectangle=d.rect(34, 52, 62, 70)))
+    d.add(ext_text_w(d, d.u(66), d.u(54), "AB", options=ETO_OPAQUE, rectangle=d.rect(70, 58, 80, 60)))
+    rectangle = d.rect(88, 55, 118, 61)
+    d.add(ext_text_w(d, d.u(86), d.u(54), "ABBA", options=ETO_NUMERICSLATIN | ETO_CLIPPED, rectangle=rectangle))
+    d.add(fixed.SetBkMode(OPAQUE))
+    d.add(ext_text_w(d, d.u(4), d.u(68), "A B", options=ETO_CLIPPED, rectangle=d.rect(8, 70, 24, 80)))
+    d.add(ext_text_w(d, d.u(86), d.u(68), "BAB", options=0x804, rectangle=d.rect(84, 66, 104, 84)))
+    d.add(fixed.SetBkMode(TRANSPARENT))
+    # A cosmetic pen, which stays one pixel wide under a world transform set outright, also twice in a row.
+    d.select(lambda slot: bitmaps.ExtCreatePen(slot, 0, 0, 0, 0, PS_SOLID, 1, BS_SOLID, 0x0000A0, 0))
+    d.brush(BS_SOLID, 0x80E0FF)
+    d.add(fixed.Rectangle(*d.rect(4, 86, 20, 100)))
+    d.add(fixed.ModifyWorldTransform(1.5, 0.0, 0.0, 0.5, float(d.u(24)), float(d.u(86)), MWT_SET))
+    d.add(fixed.Rectangle(0, 0, d.u(16), d.u(24)), fixed.Ellipse(d.u(4), d.u(4), d.u(14), d.u(20)))
+    d.add(fixed.ModifyWorldTransform(0.866, 0.5, -0.5, 0.866, float(d.u(64)), float(d.u(84)), MWT_SET))
+    d.add(fixed.Rectangle(0, 0, d.u(18), d.u(12)))
+    d.add(fixed.ModifyWorldTransform(2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2))  # Then multiplied on the right.
+    d.add(fixed.MoveToEx(0, 0), fixed.LineTo(d.u(6), d.u(4)))
+    d.add(fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, float(d.u(92)), float(d.u(86)), MWT_SET))
+    d.add(fixed.RoundRect(0, 0, d.u(30), d.u(14), d.u(8), d.u(6)))
+    d.add(fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, MWT_IDENTITY))
+    # Text at 45 degrees, with its letters upright and turned with it.
+    for column, orientation in enumerate((450, 0)):
+        text_font(d, -d.u(10), escapement=450, orientation=orientation)
+        d.add(ext_text_w(d, d.u(8 + 60 * column), d.u(124), "AB BA"))
+
+
 def cases(drawing_class):
     for name, draw, extents in FEATURES:
         for extent in extents:
             drawing = drawing_class(extent)
             draw(drawing)
             yield f"emf-{name}-{SCALE_NAMES[extent]}", drawing.metafile()
+    drawing = drawing_class(128)
+    corpus_options(drawing)
+    yield "emf-corpus-options", drawing.metafile()
