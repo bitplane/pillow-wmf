@@ -209,6 +209,7 @@ SMOOTHED = {
     shapes.hairline_dashes: EIGHT_ROWS,
     shapes.widths: FOUR_ROWS,
     shapes.joins: EIGHT_ROWS,
+    shapes.miter_limits: EIGHT_ROWS,
     shapes.caps: FOUR_ROWS,
     shapes.anchors: EIGHT_ROWS,
     shapes.dashes: FOUR_ROWS,

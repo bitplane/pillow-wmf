@@ -21,7 +21,16 @@ from emfplus_shape_fixtures import (
 )
 
 from pillow_wmf.emfplus import Points
-from pillow_wmf.emfplus.constants import DashCap, LineCap, LineJoin, LineStyle, PenAlignment, UnitType
+from pillow_wmf.emfplus.constants import (
+    DashCap,
+    HatchStyle,
+    LineCap,
+    LineJoin,
+    LineStyle,
+    PenAlignment,
+    SmoothingMode,
+    UnitType,
+)
 from pillow_wmf.emfplus.drawing import DrawArc, DrawBeziers, DrawCurve, DrawRects
 from pillow_wmf.emfplus.fixed import DrawPath, ResetWorldTransform, SetClipRect, SetWorldTransform
 from pillow_wmf.emfplus.paths import AdjustableArrowCap, CustomLineCap, Path
@@ -215,6 +224,65 @@ def many_directions(sheet):
             )
 
 
+def pen_options(sheet):
+    """Outset and right pens, plain and compound; custom caps on square and round base caps;
+    and pens of brushes that are not solid, smooth and dashed."""
+    from emfplus_brush_fixtures import oval, picture_of, shaded  # noqa: PLC0415 - they build on this module
+
+    from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, TextureBrush  # noqa: PLC0415
+    from pillow_wmf.emfplus.pens import Pen  # noqa: PLC0415
+
+    alignments = (PenAlignment.OUTSET, PenAlignment.RIGHT)
+    for index in range(8):
+        alignment, compound, width = (
+            alignments[index // 2 % 2],
+            (None, (0.0, 0.3, 0.7, 1.0))[index % 2],
+            (1.5, 4.0)[index // 4],
+        )
+        x, y = 32 * (index % 4), 32 * (index // 4)
+        pen = sheet.pen(width, HALF_RED, alignment=alignment, compound=compound)
+        sheet.lines([(5, 4), (27, 6), (23, 17), (7, 15)], pen, at=(x, y), closed=True)
+        sheet.lines([(5, 27), (15, 22), (28, 29)], pen, at=(x, y))
+    # Custom caps on square and round base caps, filled and stroked.
+    for index, base in enumerate((LineCap.SQUARE, LineCap.ROUND, LineCap.SQUARE, LineCap.ROUND)):
+        x, y = 32 * index, 64
+        cap = (
+            CustomLineCap(base, 1.0, fill_path=shape(HEAD))
+            if index < 2
+            else CustomLineCap(base, 0.5, line_path=shape(HEAD, OPEN))
+        )
+        for row, width in enumerate((1.6, 3.4)):
+            sheet.lines([(7, 7 + 15 * row), (25, 10 + 15 * row)], capped(sheet, width, start=cap, end=cap), at=(x, y))
+    # Pens of a hatch, a gradient, a texture and a path gradient, smooth and dashed.
+    brushes = (
+        HatchBrush(HatchStyle.DIAGONAL_CROSS, 0xFF0000C0, 0x80FFFF00),
+        LinearGradientBrush.create((0.0, 0.0, 9.0, 7.0), 0xFFFF0000, 0x800000FF, wrap_mode=0),
+        TextureBrush(0, picture_of(5, 4), None),
+        shaded(oval(96.0, 92.0, 30.0, 30.0), (111.0, 107.0), (0xFF0040C0, 0xFFE02000), inner=0xFF008000),
+    )
+    sheet.add(smooth(FOUR_ROWS))
+    for index, brush in enumerate(brushes):
+        x, y = 32 * index, 94
+        pen = sheet.define(
+            40 + index, Pen(3.2, brush, UnitType.WORLD, line_style=LineStyle.DASH, dash_cap=DashCap.ROUND)
+        )
+        sheet.lines([(3, 4), (28, 8), (6, 18)], pen, at=(x, y))
+        plain = sheet.define(44 + index, Pen(5.0, brush, UnitType.WORLD, join=LineJoin.ROUND))
+        sheet.lines([(18, 28), (29, 17)], plain, at=(x, y))
+    sheet.add(smooth(SmoothingMode.NONE))
+
+
+def zero_widths(sheet):
+    """Stroked caps of pens of no width, or less, which GDI+ draws from points that it finds in memory.
+
+    The same cell several times shows whether Windows draws the same each time.
+    """
+    for x, y, width, row in sheet.cells((0.0, 0.0, -1.0, -1.0), range(2)):
+        cap = stroked(HEAD, inset=0.5) if row == 0 else CustomLineCap(LineCap.FLAT, 0.0, shape(HEAD), shape(HEAD, OPEN))
+        pen = capped(sheet, width, BLACK, start=cap, end=cap)
+        sheet.lines([(6, 10), (26, 14), (12, 40)], pen, at=(x, y))
+
+
 SHEETS = {
     filled_caps: ((4, 3), FOUR_ROWS),
     stroked_caps: ((4, 3), EIGHT_ROWS),
@@ -225,6 +293,10 @@ SHEETS = {
     cap_transforms: ((4, 1), EIGHT_ROWS),
     cap_edges: ((5, 4), None),
     many_directions: ((3, 2), EIGHT_ROWS),
+}
+OTHER_SHEETS = {
+    "emfplus-shapes-pen-options": (pen_options, (4, 2)),
+    "emfplus-custom-zero-widths": (zero_widths, (4, 2)),
 }
 
 
@@ -238,3 +310,7 @@ def cases():
                     sheet.add(smooth(smoothing))
                 draw(sheet)
                 yield f"emfplus-{prefix}-{name}", picture(sheet)
+    for name, (draw, grid) in OTHER_SHEETS.items():
+        sheet = Sheet(*grid)
+        draw(sheet)
+        yield name, picture(sheet)
