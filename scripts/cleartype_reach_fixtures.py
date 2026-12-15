@@ -16,12 +16,21 @@ pixel past the advance, and bars that do not reach past it. ``ahead`` draws
 runs under the transform of ``world`` whose blanks' device advances map to
 logical units past them, so that the bar's origin in the logical extent
 lies after its device origin.
+
+``shapes`` draws, a row for each shape of ``test/fonts/reach-shapes.ttf``,
+single glyphs whose rightmost ink is a curve, a slant or a point. ``bold``
+draws a bar of each reach in simulated bold, eleven pixels apart. ``turned``
+draws them turned a quarter left, in the left three columns, and a quarter
+right, in the right three, each run going up or down from its origin.
 """
 
 import struct
 
 from emf_feature_fixtures import TEXT_SCALES, ext_text_w
 from reach_font import FAMILY, REACH, letter
+from reach_shapes_font import FAMILY as SHAPES_FAMILY
+from reach_shapes_font import SHAPES
+from reach_shapes_font import letter as shape_letter
 
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf.objects import LogFont
@@ -50,9 +59,16 @@ EQUAL = (25.0, 25.0)
 AHEAD = (("1", "11", "11111", "1111111"), (0, 8, 43, 64))
 
 
-def font(height, slot=1):
-    name = FAMILY.encode("utf-16-le").ljust(64, b"\0")
-    logfont = LogFont(height=-height, weight=400, quality=CLEARTYPE, face_name=name)
+def font(height, slot=1, *, family=FAMILY, weight=400, escapement=0):
+    name = family.encode("utf-16-le").ljust(64, b"\0")
+    logfont = LogFont(
+        height=-height,
+        escapement=escapement,
+        orientation=escapement,
+        weight=weight,
+        quality=CLEARTYPE,
+        face_name=name,
+    )
     extension = bytes(256) + struct.pack("<II", 0x08007664, 0)
     return [variable.ExtCreateFontIndirectW(slot, logfont, extension), fixed.SelectObject(slot)]
 
@@ -145,10 +161,44 @@ def ahead():
     return records
 
 
+def shapes():
+    """A row for each shape, a glyph of each reach ten pixels apart."""
+    records = [fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(TA_BASELINE), *font(16, family=SHAPES_FAMILY)]
+    for row, (shape, reaches) in enumerate(SHAPES.items()):
+        for column, reach in enumerate(reaches):
+            records += cell(row + column, 2 + 10 * column, 15 + 18 * row, shape_letter(shape, reach))
+    return records
+
+
+def bold():
+    """A bar of each reach in simulated bold, eleven pixels apart."""
+    records = [fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(TA_BASELINE), *font(16, weight=700)]
+    for index, reach in enumerate(REACH):
+        row, column = divmod(index, 11)
+        records += cell(row + column, 2 + 11 * column, 15 + 18 * row, letter(reach))
+    return records
+
+
+def turned():
+    """A bar of each reach turned a quarter left, going up, then a quarter right, going down."""
+    records = [fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(TA_BASELINE)]
+    for half, escapement in enumerate((900, 2700)):
+        records += font(16, half + 1, escapement=escapement)
+        for index, reach in enumerate(REACH):
+            column, row = divmod(index, 9)
+            # Cells 20 pixels across, a pixel apart.
+            x = 15 + 21 * column if half == 0 else 68 + 21 * column
+            y = 9 + 14 * row if half == 0 else 2 + 14 * row
+            records += cell(row + column, x, y, letter(reach))
+    return records
+
+
 def cases():
     pixels, millimetres = REFERENCE_DEVICE.pixels, REFERENCE_DEVICE.millimetres
     frame = (0, 0, *(round(128 * size * 100 / count) for size, count in zip(millimetres, pixels, strict=True)))
-    for name, records in (("whole", whole()), ("page", page()), ("world", world())):
+    sheets = ("whole", whole()), ("page", page()), ("world", world())
+    sheets += ("shapes", shapes()), ("bold", bold()), ("turned", turned())
+    for name, records in sheets:
         yield f"emf-text-cleartype-reach-{name}", Metafile.build(records, frame=frame, device=REFERENCE_DEVICE)
     for name, records in (("fine", fine()), ("ahead", ahead())):
         yield f"emf-text-cleartype-reach-{name}", Metafile.build(records, frame=(0, 0, 3200, 3200), device=SQUARE)

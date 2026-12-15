@@ -2,6 +2,7 @@
 
 from io import BytesIO
 
+from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 from PIL import ImageFont
 
@@ -37,6 +38,21 @@ def test_committed_reach_font_is_reproducible(load_script):
         for name, reach in factory["LETTERS"].items():
             assert (font["glyf"][name].xMax, font["hmtx"][name][0]) == (256 + reach, 256)
         assert font["hmtx"]["7"] == (448, 0)
+
+
+def test_committed_reach_shapes_font_is_reproducible(load_script):
+    factory = load_script("reach_shapes_font.py")
+    data = factory["font_bytes"]()
+    assert data == factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
+    with TTFont(BytesIO(data)) as font:
+        assert font["name"].getDebugName(1) == factory["FAMILY"]
+        glyphs = font.getGlyphSet()
+        for name, (shape, reach) in factory["LETTERS"].items():
+            pen = BoundsPen(glyphs)
+            glyphs[name].draw(pen)
+            # The ink ends its reach past the advance of 4 pixels, wherever its outline's points lie.
+            assert (pen.bounds[2], font["hmtx"][name][0]) == (256 + reach, 256), (shape, reach)
+            assert (font["glyf"][name].xMax > pen.bounds[2]) == (shape == "bulge")
 
 
 def test_font_metrics_distinguish_layout_from_ink_bounds(load_script):

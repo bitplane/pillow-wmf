@@ -25,25 +25,26 @@ def letter(reach):
     return next(name for name, value in LETTERS.items() if value == reach)
 
 
-def font_bytes():
+def build(family, outlines):
+    """A font of ``family`` whose letters are drawn by ``outlines``, from name to a pen's moves.
+
+    Each letter advances 4 pixels from a left bearing of one. The digits
+    1 to 9 are blank and advance that many pixels.
+    """
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
 
     digits = {str(width): width * PIXEL for width in range(1, 10)}
-    names = [".notdef", "space", *digits, *LETTERS]
+    outlines = {".notdef": bar(3 * PIXEL), **outlines}
+    names = [".notdef", "space", *digits, *(name for name in outlines if name != ".notdef")]
     builder = FontBuilder(16 * PIXEL, isTTF=True)
     builder.setupGlyphOrder(names)
-    builder.setupCharacterMap({ord(name): name for name in (*digits, *LETTERS)} | {32: "space"})
+    builder.setupCharacterMap({ord(name): name for name in names[2:]} | {32: "space"})
     glyphs, metrics = {}, {}
     for name in names:
         pen = TTGlyphPen(None)
-        right = {".notdef": 3 * PIXEL}.get(name, ADVANCE + LETTERS.get(name, 0))
-        if name == ".notdef" or name in LETTERS:
-            # A clockwise bar, filled.
-            pen.moveTo((PIXEL, 0))
-            for point in ((PIXEL, 10 * PIXEL), (right, 10 * PIXEL), (right, 0)):
-                pen.lineTo(point)
-            pen.closePath()
+        if name in outlines:
+            outlines[name](pen)
             metrics[name] = (ADVANCE, PIXEL)
         else:
             metrics[name] = (digits.get(name, ADVANCE), 0)
@@ -51,13 +52,14 @@ def font_bytes():
     builder.setupGlyf(glyphs)
     builder.setupHorizontalMetrics(metrics)
     builder.setupHorizontalHeader(ascent=13 * PIXEL, descent=-3 * PIXEL, lineGap=0)
+    compact = family.replace(" ", "")
     builder.setupNameTable(
         {
-            "familyName": FAMILY,
+            "familyName": family,
             "styleName": "Regular",
-            "uniqueFontIdentifier": "PillowWMFReach-Regular-1",
-            "fullName": FAMILY,
-            "psName": "PillowWMFReach-Regular",
+            "uniqueFontIdentifier": f"{compact}-Regular-1",
+            "fullName": family,
+            "psName": f"{compact}-Regular",
             "version": "Version 1.000",
             "licenseDescription": "Original test geometry dedicated to the public domain under CC0 1.0.",
             "licenseInfoURL": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -80,6 +82,27 @@ def font_bytes():
     stream = BytesIO()
     builder.save(stream)
     return stream.getvalue()
+
+
+def polygon(*points):
+    """A pen's moves for a clockwise polygon, filled."""
+
+    def draw(pen):
+        pen.moveTo(points[0])
+        for point in points[1:]:
+            pen.lineTo(point)
+        pen.closePath()
+
+    return draw
+
+
+def bar(right):
+    """A bar from one pixel after the origin to ``right``, 10 pixels high."""
+    return polygon((PIXEL, 0), (PIXEL, 10 * PIXEL), (right, 10 * PIXEL), (right, 0))
+
+
+def font_bytes():
+    return build(FAMILY, {name: bar(ADVANCE + reach) for name, reach in LETTERS.items()})
 
 
 if __name__ == "__main__":
