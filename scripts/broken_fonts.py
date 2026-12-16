@@ -434,6 +434,42 @@ def space_sheet(d, family):
     d.add(fixed.Rectangle(4, 116, 60, 126))
 
 
+# Faces whose bounds GDI scales to no area, so that it makes their glyphs as bitmaps at any size; intact first.
+EXTREME_FACES = (
+    "intact.ttf",
+    "zero-box.ttf",
+    "zero-box-height.ttf",
+    "zero-box-span.ttf",
+    "zeroed.ttf",
+    "zero-average-empty.ttf",
+    "inverted-box.ttf",
+    "sliver-box.ttf",
+    "sliver-average.ttf",
+)
+HUGE_EM = 65536  # One pixel more than a FreeType size holds.
+
+
+def extremes_sheet(d):
+    """A row for each of ``EXTREME_FACES``, of three tiles 42 by 14, each clipped to itself: A at an em of
+    ``HUGE_EM`` pixels, placed so that its box would begin 4 pixels into the tile; then A at an em of 8 pixels, 10**6
+    wide, and of 1 pixel, 100000 wide, on baselines 11 and 8 pixels down."""
+    d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
+    for row, name in enumerate(EXTREME_FACES):
+        family, _ = BROKEN[name]
+        y = row * 14
+        left, _, _, top = GLYPHS["A"][2]
+        tiles = (
+            (HUGE_EM, 0, 4 - left * HUGE_EM // 1000, 4 + top * HUGE_EM // 1000),
+            (8, 10**6, 2, 11),
+            (1, 100000, 2, 8),
+        )
+        for column, (height, width, x, baseline) in enumerate(tiles):
+            tile = column * 43
+            d.add(fixed.SaveDC(), fixed.IntersectClipRect(tile, y, tile + 42, y + 14))
+            select(d, family, -height, width)
+            d.add(ext_text_w(d, tile + x, y + baseline, "A"), fixed.RestoreDC(-1))
+
+
 # The faces Windows loads.
 SHEETS = {
     "zero-average.ttf": sheet,
@@ -465,6 +501,9 @@ def cases(drawing):
         d = drawing(128)
         draw(d, family)
         yield f"emf-font-broken-{name.removesuffix('.ttf')}", d.metafile()
+    d = drawing(128)
+    extremes_sheet(d)
+    yield "emf-font-broken-extremes", d.metafile()
 
 
 if __name__ == "__main__":
