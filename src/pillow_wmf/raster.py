@@ -3644,6 +3644,13 @@ class RasterContext(ExecutionContext[DrawingState]):
             average_width=face.average_width,
             composites=face.composites,
         )
+        if (
+            font.bounds is not None
+            and (font.matrix[1] or font.matrix[2])
+            and any(low >= high for low, high, _ in font.bitmap_box())
+        ):
+            # Nor one whose font-wide bitmap rounds to no pixels along an axis.
+            raise UnrealizedFont("The driver cannot realize the turned font")
         if glyph_indices is None:
             indices = []
             for character in characters:
@@ -3735,6 +3742,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         def pixels(points):
             return tuple((Fraction(x, 16), Fraction(y, 16)) for x, y in points)
 
+        ansi_run = characters is not None and set(characters) <= single_byte_characters(
+            font_codepage(None, self.fonts.ansi_codepage)
+        )
         glyphs = run.glyphs
         if font.outlined:
             # A glyph past the driver's em can leave the run's cell.
@@ -3749,7 +3759,9 @@ class RasterContext(ExecutionContext[DrawingState]):
                     font,
                     run,
                     indices,
-                    explicit=bool(explicit_advances) and not self._measuring,
+                    # As upright, the cell widens over protruding ink with explicit advances, or for characters
+                    # that the ANSI code page holds.
+                    explicit=(bool(explicit_advances) or ansi_run) and not self._measuring,
                     drawn=not self._measuring,
                     recorded_scale=scale if self._measuring and not explicit_advances and rotating else None,
                     spacing=text_state.character_extra * len(indices),
