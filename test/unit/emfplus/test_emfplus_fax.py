@@ -16,7 +16,6 @@ from pillow_wmf.emfplus import fax_files, tiff_files
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.pixels import UnreadableImage
-from pillow_wmf.gdi import UnsupportedOperation
 
 ROOT = Path(__file__).resolve().parents[3]
 WIDTH, HEIGHT = 32, 24
@@ -110,12 +109,10 @@ def test_runs_past_the_width_are_cut_at_whole_bytes():
     assert fax_files._row_bits([4, 7, 4, 7, 4, 6], 27) == bytes((0xF0, 0x1E, 0x03, 0xC0))
 
 
-def test_codes_that_are_not_compressed_are_refused(sheets):
+def test_codes_that_are_not_compressed_draw_nothing(sheets):
     for compression, tag in ((3, "t292"), (4, "t293")):
-        data = sheets["ccitt_page"](compression, **{tag: (4, [2])})
-        assert windows(data) == b"\xff" * (HEIGHT * ROW)
-        with pytest.raises(UnsupportedOperation):
-            load_image(Bitmap.from_file(data))
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(sheets["ccitt_page"](compression, **{tag: (4, [2])})))
 
 
 def test_a_vertical_mode_left_of_a0_is_a_run_of_their_distance():

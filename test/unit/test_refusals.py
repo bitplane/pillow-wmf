@@ -47,7 +47,6 @@ REFUSALS = {
         "_convertible",
         "{} images in {} without Pillow's ImageCms to convert them",
     ): "caller choice: Pillow without ImageCms cannot convert CMYK or CIELab colours",
-    ("emfplus/image_files.py", "_load_tiff", "Fax codes with the option of codes that are not compressed"): "#287",
     # The refusal an image's first decoding gave, kept with the image and raised again.
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
     ("emfplus/inks.py", "Ink._image", "Texture brushes with {}"): WRAPPED,
