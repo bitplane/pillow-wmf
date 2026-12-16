@@ -40,7 +40,7 @@ from .font import (
     whole_em,
 )
 from .font_scaler import OBLIQUE as SHEAR
-from .font_scaler import scaler
+from .font_scaler import _fix_mul, fix, scaler
 from .geometry import charge_painting, flatten_cubic
 from .numeric import efloat_sqrt, float32
 
@@ -310,6 +310,40 @@ class TransformedFont:
         left, top = min(xs) >> 4, min(ys) >> 4
         size = ((max(xs) + 15) >> 4) - left, ((max(ys) + 15) >> 4) - top
         return Glyph(size, (left, top), b"", 0, index, 1, outline=polygons)
+
+    def black_box_left(self, index) -> int:
+        """Where the driver's black box of a glyph through a plain scale starts, in whole pixels from its origin.
+
+        The rasterizer bounds the outline's points from the first pixel
+        centre they reach to past the last, at least a pixel each way. The
+        driver cuts that to the font's box: the head box's span through the
+        scale, 2 pixels wider on the left and 1 on the right, from the
+        ascent to the descent. A glyph outside that box, or one it cuts by
+        more than the em above or below, or by more than a quarter of its
+        width rounded up to 8 (at least 10) across, starts at its origin.
+        Past 32767 pixels the em wraps and turns the outline (see
+        ``font_scaler``), but the font's box keeps the true scale.
+        """
+        _, contours, _ = self._device_contours(index, arcs=True)
+        points = [point for contour in contours for point, _ in contour]
+        if not points:
+            return 0
+        xs, ys = [x for x, _ in points], [-y for _, y in points]
+        left, right = (min(xs) + 31) >> 6, (max(xs) + 32) >> 6
+        bottom, top = (min(ys) + 31) >> 6, (max(ys) + 32) >> 6
+        right, top = right + (left == right), top + (bottom == top)
+        across, down = fix(self.matrix[0]), fix(-self.matrix[3])
+        start, _, end, _ = self.bounds
+        first, last = (_fix_mul(start << 4, across) >> 4) - 2, ((_fix_mul(end << 4, across) + 15) >> 4) + 1
+        high, low = _fix_mul(down, -self.ascent), _fix_mul(down, self.descent)
+        if left > last or right < first or -top > low or -bottom < high:
+            return 0
+        if max(high + top, -bottom - low) > max(10, abs(_fix_mul(down, self.units_per_em))):
+            return 0
+        cuts = first - left, right - last
+        if max(cuts) > max(10, ((last - first + 7) & ~7) >> 2):
+            return 0
+        return max(left, first)
 
     def _device_contours(self, index, *, arcs=False):
         """The glyph drawn, its contours in 26.6 device units, and whether they keep the font's orientation.
