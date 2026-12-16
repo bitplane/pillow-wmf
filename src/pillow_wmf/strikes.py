@@ -17,8 +17,10 @@ A lent strike's bitmaps are scaled: their width, height and bearings each by
 its ratio of ems, rounded to the nearest pixel (halves away from zero), and
 each pixel of the result shows the source pixel under its centre. Simulated
 bold widens each row by a pixel to the right, as if the bitmap were drawn
-again a pixel along. (At a lent em Windows draws bold otherwise, in a way yet
-to be worked out.)
+again a pixel along. At a lent em it does not: the scaled width, and the left
+bearing, each grow by a pixel (away from the origin) where they are not 0,
+and the bitmap is scaled into the wider box. What spreads past the font's
+ink window is cut off as an outline's is.
 """
 
 import struct
@@ -59,6 +61,18 @@ def strike_sizes(location: bytes) -> dict[tuple[int, int], int]:
     return sizes
 
 
+def strike_ems(location: bytes) -> frozenset[tuple[int, int]]:
+    """The ems, in pixels across and down, of all an EBLC table's strikes, whatever their depth."""
+    if len(location) < 8:
+        return frozenset()
+    (count,) = struct.unpack_from(">I", location, 4)
+    return frozenset(
+        (location[at], location[at + 1])
+        for at in (8 + 48 * number + 44 for number in range(count))
+        if at + 2 <= len(location)
+    )
+
+
 def lent_sizes(scaling: bytes) -> dict[tuple[int, int], tuple[int, int]]:
     """An EBSC table's ems, in pixels across and down, each to the em of the strike it is lent."""
     if len(scaling) < 8:
@@ -80,16 +94,25 @@ def _nearest(value: Fraction) -> int:
     return magnitude if value >= 0 else -magnitude
 
 
-def scaled(bitmap: Bitmap, across: Fraction, down: Fraction) -> Bitmap:
-    """The bitmap of a lent strike, scaled by the ratios of its ems across and down; see the module."""
+def _bolder(pixels: int) -> int:
+    """A scaled width or left bearing of a lent strike under simulated bold: a pixel more, away from 0, unless 0."""
+    return pixels + (pixels > 0) - (pixels < 0)
+
+
+def scaled(bitmap: Bitmap, across: Fraction, down: Fraction, *, bold=False) -> Bitmap:
+    """The bitmap of a lent strike, scaled by the ratios of its ems across and down, in the box of simulated bold
+    where ``bold``; see the module."""
     if across == down == 1:
         return bitmap
     width, height = _nearest(bitmap.width * across), _nearest(bitmap.height * down)
+    left = _nearest(bitmap.left * across)
+    if bold:
+        width, left = _bolder(width), _bolder(left)
     columns = [floor((column + Fraction(1, 2)) * bitmap.width / width) for column in range(width)]
     lines = [floor((line + Fraction(1, 2)) * bitmap.height / height) for line in range(height)]
     rows = (bitmap.row(line) for line in lines)
     pixels = b"".join(bytes(row[column] for column in columns) for row in rows)
-    return Bitmap(width, height, _nearest(bitmap.left * across), _nearest(bitmap.top * down), pixels)
+    return Bitmap(width, height, left, _nearest(bitmap.top * down), pixels)
 
 
 def emboldened(bitmap: Bitmap) -> Bitmap:

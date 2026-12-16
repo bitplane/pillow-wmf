@@ -1,0 +1,219 @@
+"""GDI's smoothed TrueType ink: ClearType and grayscale glyph masks, and how they blend with the device.
+
+ClearType
+    The font driver scans the outline six times a pixel across, at each
+    sample's centre. Each pixel's three subpixels, red, green and blue from the
+    left, take two samples each. A subpixel's level, 0 to 6, adds the samples of
+    it and of the subpixels either side of it (the box filter), and the glyph
+    widens by a pixel either side to hold what spreads past it.
+
+    Down, it scans once a pixel, so that a row is in or out as a monochrome
+    one is, or, where it smooths ClearType vertically, five times. Then each
+    row of samples is filtered across as above, and a pixel's level of each
+    channel is the sum of its five rows' levels, weighted 4, 9, 10, 9 and 4 from
+    the top, over 36, rounded half up. Of the levels that filtering across can
+    give, the pixel takes those nearest these (by the sum of the squares of
+    their differences), the least, red first, where two are as near.
+
+    Each channel then blends on its own, in a gamma of 1.2: the destination and
+    the text colour go through ``round(255 * (c / 255) ** 1.2)``, mix by
+    ``level / 6`` in 20-bit fixed point, rounded, and come back through the
+    inverse curve. A pixel whose three levels are 0 keeps the destination, and
+    one whose three are 6 takes the text colour.
+
+Grayscale (ANTIALIASED_QUALITY)
+    The driver scans the outline four times a pixel each way, again at the
+    samples' centres. A pixel's count of samples, 0 to 16, is one more than its
+    level of 0 to 15, except that none and one are both 0. Level 0 keeps the
+    destination and 15 takes the text colour; in between, each channel moves
+    from the destination toward the text colour by GDI's 16.16 weight for the
+    level, one table where it brightens and another where it darkens, and the
+    sum truncates.
+"""
+
+from collections import defaultdict
+from functools import lru_cache
+from itertools import product
+
+CLEARTYPE_SAMPLES = 6
+# Rows of samples a pixel where ClearType smooths vertically, and their weights from the top.
+CLEARTYPE_ROWS = 5
+_ROW_WEIGHTS = (4, 9, 10, 9, 4)
+GRAY_SAMPLES = 4
+CLEARTYPE_LEVELS = 6
+GRAY_LEVELS = 15
+CLEARTYPE_GAMMA = 1.2
+
+# 16.16 weights of the text colour at each gray level: where it is the brighter, and where it is the darker.
+_BRIGHTENING = (
+    0,
+    26846,
+    31949,
+    36148,
+    39781,
+    43019,
+    45961,
+    48672,
+    51196,
+    53564,
+    55800,
+    57923,
+    59948,
+    61885,
+    63745,
+    65536,
+)
+_DARKENING = (0, 3650, 5587, 7612, 9735, 11971, 14339, 16863, 19574, 22516, 25754, 29387, 33586, 38689, 45597, 65536)
+
+
+def _filtered(left, here, right):
+    """The box filter's levels of a pixel from its subpixels' samples and its neighbours'."""
+    return left[2] + here[0] + here[1], sum(here), here[1] + here[2] + right[0]
+
+
+# The levels filtering across gives, least first, and the nearest of them to each other three.
+_FILTERED = sorted(
+    {_filtered(left, here, right) for left, here, right in product(product(range(3), repeat=3), repeat=3)}
+)
+_NEAREST = {
+    levels: min(_FILTERED, key=lambda kept: sum((a - b) ** 2 for a, b in zip(levels, kept, strict=True)))
+    for levels in product(range(CLEARTYPE_LEVELS + 1), repeat=3)
+}
+
+
+def _add_run(counts, start, stop, width):
+    """Add a run of samples, ``start`` to before ``stop``, to ``counts`` of each ``width`` samples."""
+    first, last = start // width, (stop - 1) // width
+    if first == last:
+        counts[first] += stop - start
+        return
+    counts[first] += (first + 1) * width - start
+    counts[last] += stop - last * width
+    counts[first + 1 : last] = [count + width for count in counts[first + 1 : last]]
+
+
+def _box(rows, width, channels):
+    """The rows of levels, ``channels`` a pixel, cut to the pixels that hold ink: their size, offset and bytes."""
+    inked = {
+        y: [x for x in range(width) if any(row[channels * x : channels * x + channels])] for y, row in rows.items()
+    }
+    inked = {y: xs for y, xs in inked.items() if xs}
+    if not inked:
+        return (0, 0), (0, 0), b""
+    left, right = min(xs[0] for xs in inked.values()), max(xs[-1] for xs in inked.values()) + 1
+    top, bottom = min(inked), max(inked) + 1
+    empty = bytes(channels * (right - left))
+    pixels = b"".join(
+        bytes(rows[y][channels * left : channels * right]) if y in inked else empty for y in range(top, bottom)
+    )
+    return (right - left, bottom - top), (left, top), pixels
+
+
+def cleartype_levels(runs, rows=1) -> tuple[tuple[int, int], tuple[int, int], bytes]:
+    """A ClearType glyph from the runs of samples an outline covers, as (row, start, stop) with six columns and
+    ``rows`` rows a pixel: its size, the offset of its first pixel and its levels, three a pixel, from the top row
+    down. See the module."""
+    runs = list(runs)
+    if not runs:
+        return (0, 0), (0, 0), b""
+    first = min(start for _, start, _ in runs) // CLEARTYPE_SAMPLES - 1
+    width = (max(stop for _, _, stop in runs) - 1) // CLEARTYPE_SAMPLES + 2 - first
+    base = first * CLEARTYPE_SAMPLES
+    counts = defaultdict(lambda: [0] * (3 * width))
+    for row, start, stop in runs:
+        _add_run(counts[row], start - base, stop - base, CLEARTYPE_SAMPLES // 3)
+    # Each subpixel's level is its samples and the subpixels' either side of it.
+    filtered = {}
+    for row, line in counts.items():
+        padded = [0, *line, 0]
+        filtered[row] = [padded[at] + padded[at + 1] + padded[at + 2] for at in range(3 * width)]
+    if rows > 1:
+        weights = sum(_ROW_WEIGHTS)
+        sums = defaultdict(lambda: [0] * (3 * width))
+        for row, line in filtered.items():
+            total, weight = sums[row // rows], _ROW_WEIGHTS[row % rows]
+            for at, level in enumerate(line):
+                if level:
+                    total[at] += weight * level
+        filtered = {}
+        for row, total in sums.items():
+            levels = (
+                _NEAREST[tuple((value + weights // 2) // weights for value in total[at : at + 3])]
+                for at in range(0, 3 * width, 3)
+            )
+            filtered[row] = [level for pixel in levels for level in pixel]
+    (size, (left, top), pixels) = _box(filtered, width, 3)
+    return size, (left + first, top), pixels
+
+
+def gray_levels(runs) -> tuple[tuple[int, int], tuple[int, int], bytes]:
+    """A grayscale glyph from the runs of samples an outline covers, as (row, start, stop) with four columns and
+    four rows a pixel: its size, the offset of its first pixel and its levels, a byte a pixel. See the module."""
+    runs = list(runs)
+    if not runs:
+        return (0, 0), (0, 0), b""
+    first = min(start for _, start, _ in runs) // GRAY_SAMPLES
+    width = (max(stop for _, _, stop in runs) - 1) // GRAY_SAMPLES + 1 - first
+    base = first * GRAY_SAMPLES
+    counts = defaultdict(lambda: [0] * width)
+    for row, start, stop in runs:
+        _add_run(counts[row // GRAY_SAMPLES], start - base, stop - base, GRAY_SAMPLES)
+    # A pixel that one sample covers is in the glyph's bitmap, at level 0: hold each count until the box is cut.
+    size, (left, top), held = _box(counts, width, 1)
+    return size, (left + first, top), bytes(max(count - 1, 0) for count in held)
+
+
+@lru_cache(maxsize=2)
+def _curves(gamma=CLEARTYPE_GAMMA):
+    encode = tuple(int(255 * (value / 255) ** gamma + 0.5) for value in range(256))
+    decode = tuple(int(255 * (value / 255) ** (1 / gamma) + 0.5) for value in range(256))
+    return encode, decode
+
+
+# The text colour's share of each ClearType level, in 20-bit fixed point.
+_CLEARTYPE_WEIGHTS = tuple(round((level << 20) / CLEARTYPE_LEVELS) for level in range(CLEARTYPE_LEVELS + 1))
+
+
+def cleartype_channel(foreground: int, background: int, level: int) -> int:
+    """One channel of a ClearType pixel whose levels are neither all 0 nor all 6; see the module."""
+    encode, decode = _curves()
+    under = encode[background]
+    return decode[under + (((encode[foreground] - under) * _CLEARTYPE_WEIGHTS[level] + (1 << 19)) >> 20)]
+
+
+def cleartype_pixel(foreground, background, levels):
+    """A ClearType pixel: (r, g, b) text colour over the destination's, by the pixel's three levels."""
+    if not any(levels):
+        return tuple(background)
+    if all(level == CLEARTYPE_LEVELS for level in levels):
+        return tuple(foreground)
+    return tuple(map(cleartype_channel, foreground, background, levels))
+
+
+def gray_channel(foreground: int, background: int, level: int) -> int:
+    """One channel of a grayscale pixel; see the module."""
+    weights = _BRIGHTENING if foreground >= background else _DARKENING
+    return ((background << 16) + (foreground - background) * weights[level]) >> 16
+
+
+def gray_pixel(foreground, background, level):
+    """A grayscale pixel: (r, g, b) text colour over the destination's, by the pixel's level."""
+    if not level:
+        return tuple(background)
+    if level == GRAY_LEVELS:
+        return tuple(foreground)
+    return tuple(gray_channel(f, b, level) for f, b in zip(foreground, background, strict=True))
+
+
+def smoothed_pixel(foreground, background, levels, smoothing: str):
+    """A pixel of ``smoothing`` ink, "cleartype" or "gray", with its levels (three or one)."""
+    if smoothing == "cleartype":
+        return cleartype_pixel(foreground, background, levels)
+    return gray_pixel(foreground, background, levels[0])
+
+
+@lru_cache(maxsize=64)
+def channel_tables(foreground: int, smoothing: str) -> tuple[tuple[int, ...], ...]:
+    """For each level, one channel's blend over each destination value, with text of value ``foreground``."""
+    blend, top = (cleartype_channel, CLEARTYPE_LEVELS) if smoothing == "cleartype" else (gray_channel, GRAY_LEVELS)
+    return tuple(tuple(blend(foreground, value, level) for value in range(256)) for level in range(top + 1))

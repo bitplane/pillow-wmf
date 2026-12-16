@@ -17,6 +17,7 @@ horizontal alignment by the whole or half total advance (halved toward zero),
 and each origin then rounds to a pixel, ``(p + 8) >> 4``.
 """
 
+from collections import defaultdict
 from ctypes import byref
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -45,6 +46,7 @@ from .font_scaler import _fix_mul, fix, scaler
 from .gdi_math import sincos_degrees
 from .geometry import charge_painting, flatten_cubic
 from .numeric import efloat_sqrt, float32
+from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES, cleartype_levels, gray_levels
 from .text_math import glyph_rotation
 
 
@@ -1364,20 +1366,35 @@ def _arc_polygon(raw):
     return polygon
 
 
-def _crossings(segments, value, axis, *, below=False):
-    """Where segments cross the line ``axis == value``, with their winding directions.
-
-    A segment has its lower end and not its upper one, or with ``below`` the other way round.
-    """
+def _crossings_by_line(segments, axis, *, below=False):
+    """Where segments cross the centre lines of ``axis``, with their winding directions: lists of them by the
+    line's pixel index. A segment has its lower end and not its upper one, or with ``below`` the other way round."""
     other = 1 - axis
-    found = []
+    found = defaultdict(list)
     for p, q in segments:
         if p[axis] == q[axis]:
             continue
-        low, high = sorted((p[axis], q[axis]))
-        if low < value <= high if below else low <= value < high:
-            position = p[other] + Fraction(value - p[axis]) * (q[other] - p[other]) / (q[axis] - p[axis])
-            found.append((position, 1 if q[axis] > p[axis] else -1))
+        low, high = (p[axis], q[axis]) if p[axis] < q[axis] else (q[axis], p[axis])
+        direction = 1 if q[axis] > p[axis] else -1
+        # Lines from the first centre at or past the lower end (past it with ``below``) to the upper end.
+        first = (low - 32) // 64 + 1 if below else -((32 - low) // 64)
+        stop = (high - 32) // 64 + 1 if below else -((32 - high) // 64)
+        for line in range(first, stop):
+            value = 64 * line + 32
+            found[line].append(
+                (p[other] + Fraction(value - p[axis]) * (q[other] - p[other]) / (q[axis] - p[axis]), direction)
+            )
+    return found
+
+
+def _vertices_by_line(contours, axis):
+    """Each contour's vertices on a centre line of ``axis``, as (contour, index), by the line's pixel index."""
+    found = defaultdict(list)
+    for contour in contours:
+        for index, point in enumerate(contour):
+            line, remainder = divmod(point[axis] - 32, 64)
+            if remainder == 0:
+                found[line].append((contour, index))
     return found
 
 
@@ -1419,8 +1436,9 @@ def scan_outline(contours, *, closed, dropout=True):
     # Exact edge centres are owned according to orientation, even on an edge
     # inside another contour. Record them independently of the winding spans.
     mark_edge = covered.add if closed else covered.discard
+    row_crossings = _crossings_by_line(segments, 1)
     for row in rows:
-        crossings = _crossings(segments, 64 * row + 32, 1)
+        crossings = row_crossings.get(row, [])
         for start, end in _spans(crossings):
             first = (start - 32) // 64 + 1
             stop = -((32 - end) // 64)
@@ -1444,28 +1462,108 @@ def scan_outline(contours, *, closed, dropout=True):
     # within the outline's extent (rounded half up in the rasterizer's y-up
     # frame): a choice outside it takes the other neighbour instead.
     left, bottom = (min(xs) + 31) // 64, (max(ys) + 32) // 64 - 1
+    lines = {
+        axis: (
+            _crossings_by_line(segments, axis),
+            _crossings_by_line(segments, axis, below=True) if not closed else None,
+            _vertices_by_line(contours, axis),
+        )
+        for axis in (0, 1)
+    }
     for row in rows:
-        for start, end in sorted(_dropout_spans(contours, segments, 64 * row + 32, 1, closed=closed)):
+        for start, end in sorted(_dropout_spans(64 * row + 32, 1, *lines[1], row, closed=closed)):
             first = -((32 - start) // 64)  # the first pixel whose centre is at or after the start
             if first * 64 + 32 > end and not covered & {(first - 1, row), (first, row)}:
                 covered.add((first - 1 if first - 1 >= left else first, row))  # the pixel to the left
     for column in columns:
-        for start, end in sorted(_dropout_spans(contours, segments, 64 * column + 32, 0, closed=closed)):
+        for start, end in sorted(_dropout_spans(64 * column + 32, 0, *lines[0], column, closed=closed)):
             first = -((32 - start) // 64)
             if first * 64 + 32 > end and not covered & {(column, first - 1), (column, first)}:
                 covered.add((column, first if first <= bottom else first - 1))  # the pixel below
     return covered
 
 
-def _dropout_spans(contours, segments, value, axis, *, closed):
-    """Interior stretches along a centre line, with vertices and ``closed`` edges that only touch it.
+def smoothed_mask(contours, quality, *, closed, dropout, rows=1):
+    """An upright glyph's ClearType or grayscale mask, from its contours of 26.6 device points, y down: its size,
+    the offset of its first pixel, its levels and their kind. GDI scans the outline more finely than the pixels
+    (see ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down."""
+    across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if quality == 4 else (CLEARTYPE_SAMPLES, rows)
+    # Whole numbers compare faster than fractions.
+    finer = [[(_whole(across * x), _whole(down * y)) for x, y in contour] for contour in contours]
+    if quality == 4:
+        return (*gray_levels(covered_runs(finer, closed=closed, dropout=dropout)), "gray")
+    return (*cleartype_levels(covered_runs(finer, closed=closed, dropout=dropout), rows), "cleartype")
+
+
+def _whole(value):
+    return value.numerator if isinstance(value, Fraction) and value.denominator == 1 else value
+
+
+def covered_runs(contours, *, closed, dropout):
+    """``scan_outline``'s pixels as runs along each row: (row, first column, column after the last).
+
+    Without dropout control a closed outline's runs come straight from its
+    spans, its centres on edges and its centre-aligned horizontal edges, so
+    that a large glyph costs its rows and not its pixels.
+    """
+    if dropout or not closed:
+        covered = sorted(scan_outline(contours, closed=closed, dropout=dropout), key=lambda pixel: pixel[::-1])
+        runs = []
+        for column, row in covered:
+            if runs and runs[-1][0] == row and runs[-1][2] == column:
+                runs[-1][2] += 1
+            else:
+                runs.append([row, column, column + 1])
+        return [tuple(run) for run in runs]
+    segments = [(p, q) for contour in contours for p, q in zip(contour, contour[1:] + contour[:1], strict=True)]
+    if not segments:
+        return []
+    ys = [p[1] for p, _ in segments]
+    charge_painting((max(ys) - min(ys)) // 64 * len(segments) // 4)
+    pieces = defaultdict(list)
+    for row, line in _crossings_by_line(segments, 1).items():
+        for start, end in _spans(line):
+            pieces[row].append(((start - 32) // 64 + 1, -((32 - end) // 64)))
+        for position, _ in line:
+            column, remainder = divmod(position - 32, 64)
+            if remainder == 0:
+                pieces[row].append((column, column + 1))
+    for (x, y), (next_x, next_y) in segments:
+        row, remainder = divmod(y - 32, 64)
+        if remainder == 0:
+            left, right = sorted((x, next_x)) if y == next_y else (x, x)
+            pieces[row].append((-((32 - left) // 64), (right - 32) // 64 + 1))
+    runs = []
+    for row in sorted(pieces):
+        merged = []
+        for start, stop in sorted(pieces[row]):
+            if stop <= start:
+                continue
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], stop)
+            else:
+                merged.append([start, stop])
+        runs += [(row, start, stop) for start, stop in merged]
+    return runs
+
+
+def device_contours(outline):
+    """A FreeType outline of 26.6 points, y up, as flattened contours, y down: see ``_flatten``."""
+    raw = ([((x, -y), on) for (x, y), on in contour] for contour in _raw_contours(outline))
+    flat = (_flatten(contour, half=lambda value: Fraction(value, 2)) for contour in raw)
+    return [contour for contour in flat if contour is not None]
+
+
+def _dropout_spans(value, axis, crossings, crossings_below, vertices, line, *, closed):
+    """Interior stretches along the centre line ``value`` of ``axis``, pixel ``line``, with vertices and ``closed``
+    edges that only touch it, from the line's crossings (``_crossings_by_line``) and vertices (``_vertices_by_line``).
 
     A vertex's stretch is empty.
     """
-    found = _spans(_crossings(segments, value, axis))
+    found = _spans(crossings.get(line, []))
     if not closed:
         # What is on one side of the line only has an edge on it.
-        others = _spans(_crossings(segments, value, axis, below=True))
+        others = _spans(crossings_below.get(line, []))
         if others != found:
             found = [
                 (max(start, first), min(end, last))
@@ -1474,17 +1572,14 @@ def _dropout_spans(contours, segments, value, axis, *, closed):
                 if max(start, first) <= min(end, last)
             ]
     other = 1 - axis
-    for contour in contours:
-        for index, point in enumerate(contour):
-            if point[axis] != value:
+    for contour, index in vertices.get(line, ()):
+        point, following = contour[index], contour[(index + 1) % len(contour)]
+        before, after = contour[index - 1][axis], following[axis]
+        end = point
+        if after == value and len(contour) > 2:
+            if not closed:
                 continue
-            following = contour[(index + 1) % len(contour)]
-            before, after = contour[index - 1][axis], following[axis]
-            end = point
-            if after == value and len(contour) > 2:
-                if not closed:
-                    continue
-                end, after = following, contour[(index + 2) % len(contour)][axis]
-            if (before - value) * (after - value) > 0:
-                found.append(tuple(sorted((point[other], end[other]))))
+            end, after = following, contour[(index + 2) % len(contour)][axis]
+        if (before - value) * (after - value) > 0:
+            found.append(tuple(sorted((point[other], end[other]))))
     return found
