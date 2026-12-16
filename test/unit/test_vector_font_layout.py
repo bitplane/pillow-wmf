@@ -432,3 +432,21 @@ def test_realized_metrics(fonts):
     assert face.realize(slanted, (2, 1)).slant == (2, 1)
     ruled = face.realize(Font(height=40, escapement=900, orientation=900, underline=1, face_name=b""), (1, 1))
     assert ruled.decorations == ((-2, 1),)
+
+
+def test_reflected_strokes_negate_and_hold_within_the_reflected_cell(fonts):
+    # The driver truncates each point toward zero, so a reflected stroke is
+    # the upright one negated, then held one pixel inside the reflected cell:
+    # no further right than one pixel left of the origin where x reflects,
+    # and no lower than one pixel above the ascent where y reflects.
+    face = fonts.resolve(Font(height=40, face_name=b"Pillow WMF Vector Padded"))
+    request = Font(height=40, face_name=b"")
+    upright = face.realize(request, (1, 1))
+    source = upright.font.glyph(ord("A"))
+    plain = [point for stroke in upright.strokes(source) for point in stroke]
+    for signs in ((-1, 1), (1, -1), (-1, -1)):
+        strike = face.realize(request, (1, 1), reflect=signs)
+        right = -16 if signs[0] < 0 else (upright.advance(source.width) - 1) * 16
+        bottom = ((strike.font.ascent if signs[1] < 0 else strike.font.pixel_height - strike.font.ascent) - 1) * 16
+        points = [point for stroke in strike.strokes(source) for point in stroke]
+        assert points == [(min(x * signs[0], right), min(y * signs[1], bottom)) for x, y in plain]

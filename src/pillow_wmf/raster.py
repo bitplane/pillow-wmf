@@ -20,6 +20,7 @@ from .bitmap_font import (
     font_codepage,
     paired_turn,
     quarter_turns,
+    reflected_run,
     transformed_run,
 )
 from .blit import EdgeStretchAxis, StretchAxis
@@ -2774,6 +2775,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if transform is not None:
             sx = sy = 1
             reference, precise_origin = precise_origin, None
+        reflection = self._vector_reflection(request, face) if transform is None else None
         font = self.fonts.layout_font(
             request,
             face,
@@ -2786,12 +2788,13 @@ class RasterContext(ExecutionContext[DrawingState]):
             ),
             aspect=self._font_aspect(),
             compatible=compatible,
+            reflect=reflection,
         )
         signs = (1, 1) if isinstance(face, BitmapFontFace) else self._font_signs()
         flipped = signs != (1, 1)
         # Reflected glyphs, and outlines of a size that wraps, can leave the run's cell.
         strike = getattr(font, "primary", None)
-        bounded = flipped or getattr(strike, "outlines", None) is not None
+        bounded = flipped or reflection is not None or getattr(strike, "outlines", None) is not None
         lay = partial(
             layout_text,
             font,
@@ -2840,6 +2843,15 @@ class RasterContext(ExecutionContext[DrawingState]):
         if turns == 0:
             # A reflected page draws raster text upright, but its cell as a turned run's.
             layout = transformed_run(layout, font.primary.bold, 0, *origin)
+            if reflection is not None:
+                layout = reflected_run(layout, reflection, *origin)
+        if reflection is not None:
+            # The glyphs show only within the run's box.
+            return replace(
+                layout,
+                glyphs=shown_within(layout.glyphs, (), layout.background, 0),
+                background=layout.background if self._state.background_mode == OPAQUE else None,
+            )
         if not bounded:
             return layout
         glyphs = layout.glyphs
@@ -3550,6 +3562,23 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _character_extra(self, advances):
         """The character extra a run takes: GM_ADVANCED adds none to explicit advances."""
         return 0 if advances and not self._compatible_text() else self._state.text_state.character_extra
+
+    def _vector_reflection(self, request, face):
+        """The signs (x, y) of an upright compatible vector run's font transform on the device; None if upright.
+
+        A metafile record's font scales replace the page's in GDI's font
+        transform, which keeps their signs and is then mapped through the
+        world-to-device transform, page reflection included.
+        """
+        if not getattr(face, "vector", False) or self._font_xform is None or not all(self._font_xform):
+            return None
+        if request.escapement % 3600 or request.orientation % 3600 or self.mapping.rotated:
+            return None
+        m11, _, _, m22 = self._linear_transform()
+        signs = tuple(
+            -1 if (scale < 0) != (axis < 0) else 1 for scale, axis in zip(self._font_xform, (m11, m22), strict=True)
+        )
+        return None if signs == (1, 1) else signs
 
     def _vector_transform(self):
         """The transform a vector run is laid out through, if any, and whether it keeps GM_COMPATIBLE's aspect.
