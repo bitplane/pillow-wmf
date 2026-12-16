@@ -56,6 +56,11 @@ def test_host_catalogue_is_shared_but_render_state_is_not(monkeypatch, installed
     assert first.substitutions and not second.substitutions
     assert second.resolve(None) is not first_face
     assert first._loaded is not second._loaded
+    # The parsed face is shared, its realized sizes are not.
+    (entry,) = first.inventory
+    first_loaded, second_loaded = first._load(entry), second._load(entry)
+    assert first_loaded is not second_loaded and first_loaded.data is second_loaded.data
+    assert first_loaded._sizes is not second_loaded._sizes
 
 
 def test_explicit_inventory_refresh_sees_replaced_files(installed):

@@ -6,6 +6,7 @@ import sys
 import unicodedata
 from array import array
 from bisect import bisect_right
+from copy import copy
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from pathlib import Path
@@ -234,6 +235,17 @@ def _stamped(path):
     return path, (status.st_size, status.st_mtime_ns)
 
 
+@lru_cache(maxsize=32)
+def _parsed_face(path, stamp, index, raster):
+    """A face as parsed from a file, None if it cannot be; shared, so never realized itself."""
+    try:
+        if raster:
+            return BitmapFontFace.from_path(path)[index]
+        return FontFace.from_path(path, index=index)
+    except (*FONT_ERRORS, UnsupportedOperation, FormatError):
+        return None
+
+
 @lru_cache(maxsize=1)
 def _host_paths():
     return tuple(font_paths())
@@ -283,7 +295,8 @@ class SystemFontCollection(FontCollection):
 
     Immutable catalogues are shared across jobs, including host discovery. They
     read only what the choice of a face needs, and the characters of a face when
-    a job first asks for them.
+    a job first asks for them. Parsed faces are shared too; each collection
+    realizes its own sizes from them, with its own FreeType handles.
     A new collection notices files whose size or modification time changed. Call
     clear_cache() after installing fonts, then construct a new collection.
     Existing jobs retain their inventory snapshot.
@@ -343,12 +356,13 @@ class SystemFontCollection(FontCollection):
     def clear_cache():
         """Refresh discovery/catalogues for future jobs; live jobs stay unchanged.
 
-        Loaded FreeType faces and substitution reports are never shared.
+        FreeType handles and substitution reports are never shared.
         Files replaced at existing paths need no refresh unless they keep their
         size and modification time.
         """
         _host_paths.cache_clear()
         _catalogue_snapshot.cache_clear()
+        _parsed_face.cache_clear()
 
     def _name(self, request):
         return self.face_name(request)
@@ -382,15 +396,12 @@ class SystemFontCollection(FontCollection):
 
     def _load(self, entry):
         if entry not in self._loaded:
-            try:
-                if not entry.usable:
-                    self._loaded[entry] = None
-                elif entry.raster:
-                    self._loaded[entry] = BitmapFontFace.from_path(entry.path)[entry.index]
-                else:
-                    self._loaded[entry] = FontFace.from_path(entry.path, index=entry.index)
-            except (*FONT_ERRORS, UnsupportedOperation, FormatError):
-                self._loaded[entry] = None
+            face = None
+            if entry.usable:
+                # A replaced file has another stamp, so is parsed again.
+                face = _parsed_face(*_stamped(entry.path), entry.index, entry.raster)
+            # The copy holds no realized sizes: those keep FreeType handles.
+            self._loaded[entry] = face and copy(face)
         return self._loaded[entry]
 
     def supplied_face(self, request, *, outline=False):
