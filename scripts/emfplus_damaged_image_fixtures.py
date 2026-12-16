@@ -700,6 +700,8 @@ def ccitt_files(compression):
     yield ccitt_page(compression, t256=(SHORT, [width + 8]))  # Rows wider than the codes.
     yield ccitt_page(compression, t256=(SHORT, [width - 5]))  # Narrower.
     yield ccitt_page(compression, t279=(LONG, [len(strip) + 300]))  # A size beyond the file.
+    if compression == 2:
+        yield ccitt_page(compression, t256=(SHORT, [21771]))  # Rows far wider than the codes.
 
 
 def retagged(data, old, new, count=None):
@@ -736,7 +738,6 @@ def tag_count_files():
 
 
 def tag_files():
-    yield ccitt_page(2, t256=(SHORT, [21771]))  # Rows far wider than the codes.
     yield ccitt_page(2, t277=(ASCII, [1]))  # Samples of a kind that is not a number.
     yield ccitt_page(2, t258=(ASCII, [1]))  # Bits per sample so.
     planes = tiff([page(2, 8, GREY, strips=rows(2, 8, planes=True), entries={PLANAR: (SHORT, [2])})])
@@ -745,6 +746,15 @@ def tag_files():
     yield tiff([page(3, 8, RGB, entries={PHOTOMETRIC: (SHORT, [RGB, GREY])})])  # Two colour spaces.
     yield retagged(tiff([page(3, 8, RGB)]), PHOTOMETRIC, PHOTOMETRIC, count=160)  # Values that lie beyond the file.
     yield retagged(planes, PHOTOMETRIC, PHOTOMETRIC, count=160)
+    # Strips without compression whose sizes fall short, where the pixels go on in the file: without rows per
+    # strip and with a single size, and with rows per strip and more sizes than strips.
+    plain = rows(3, 8)
+    fields, strips = page(3, 8, RGB, strips=[plain], entries={STRIP_COUNTS: (LONG, [99])})
+    del fields[ROWS_PER_STRIP]
+    yield tiff([(fields, strips)])
+    thirds = [plain[at : at + 3 * 33] for at in range(0, len(plain), 3 * 33)]
+    sizes = {ROWS_PER_STRIP: (SHORT, [3]), STRIP_COUNTS: (LONG, [50, 99, 66, 7])}
+    yield tiff([page(3, 8, RGB, strips=thirds, entries=sizes)])
     # A BITMAPCOREHEADER file that ends in its colours, and one whose pixels begin beyond its end.
     yield bmp(8, size=12)[:200]
     core = bmp(1, size=12)
