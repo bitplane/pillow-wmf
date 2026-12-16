@@ -881,7 +881,8 @@ class RasterPainter:
         pixels: set[tuple[int, int]] = set()
         if not self.realized_pen.cosmetic and not miter:
             # Wide pens fill the widened outlines by winding.
-            return set(self.contour_pixels(tuple(self.widened_outlines(paths, visible=True)), fill_mode=WINDING))
+            contours, counts = self._visible_outlines(paths)
+            return set(self.contour_pixels(contours, fill_mode=WINDING, counts=counts))
         for path in paths:
             pixels.update(self._figure_pixels(path.segments, path.closed, miter=miter))
         return pixels
@@ -964,22 +965,26 @@ class RasterPainter:
             self.state.pen.width,
         )
 
-    def widened_outlines(self, paths: tuple[DevicePath, ...], *, visible=False) -> list[Polygon]:
-        """WidenPath's closed outlines, as the native widener builds them.
+    def widened_outlines(self, paths: tuple[DevicePath, ...]) -> list[Polygon]:
+        """WidenPath's closed outlines, as the native widener builds them."""
+        if self.state.pen.geometric and self.state.pen.pattern:
+            dashes = [dash for path in paths for dash in self._dashes(widener_segments(path), path.closed)]
+            return [points for points, _, _ in widen_dashes(self.widen_shape, dashes)]
+        return [points for points, _ in widen(self.widen_shape, paths)]
 
-        ``visible`` leaves out dashes that lie off the surface.
+    def _visible_outlines(self, paths: tuple[DevicePath, ...]) -> tuple[tuple[Polygon, ...], tuple[int, ...]]:
+        """Outlines that wind as WidenPath's do on the surface, and how many times each one counts.
+
+        Dashes that lie off the surface are left out.
         """
-        pen = self.state.pen
-        box = self._dash_box if visible else None
-        picture = self._picture_box if visible else None
-        if pen.geometric and pen.pattern:
+        box, picture = self._dash_box, self._picture_box
+        if self.state.pen.geometric and self.state.pen.pattern:
             dashes = [dash for path in paths for dash in self._dashes(widener_segments(path), path.closed, box)]
-            if visible:
-                dashes = [dash for dash in dashes if dash[0] and self._reaches_surface(dash[0])]
-            return [points for points, _ in widen_dashes(self.widen_shape, dashes, box, picture)]
-        return [
-            points for points, _ in widen(self.widen_shape, paths, self._surface_box() if visible else None, picture)
-        ]
+            dashes = [dash for dash in dashes if dash[0] and self._reaches_surface(dash[0])]
+            figures = widen_dashes(self.widen_shape, dashes, box, picture)
+            return tuple(points for points, _, _ in figures), tuple(count for _, _, count in figures)
+        figures = widen(self.widen_shape, paths, self._surface_box(), picture)
+        return tuple(points for points, _ in figures), (1,) * len(figures)
 
     @cached_property
     def _picture_box(self) -> Box:
@@ -1041,18 +1046,18 @@ class RasterPainter:
                     pixels.update(self.contour_pixels((join,)))
         return pixels
 
-    def contour_spans(self, contours: tuple[Polygon, ...], *, fill_mode=ALTERNATE):
-        """Yield ``(y, start, end)`` covered runs, clipped to the image."""
+    def contour_spans(self, contours: tuple[Polygon, ...], *, fill_mode=ALTERNATE, counts=None):
+        """Yield ``(y, start, end)`` covered runs, clipped to the image; ``counts`` as for ``coverage_spans``."""
         if not contours:
             return
         left = max(0, min(p[0] for contour in contours for p in contour) // 16)
         top = max(0, min(p[1] for contour in contours for p in contour) // 16)
         right = min(self._width, max(p[0] for contour in contours for p in contour) // 16 + 1)
         bottom = min(self._height, max(p[1] for contour in contours for p in contour) // 16 + 1)
-        yield from coverage_spans(contours, left, top, right, bottom, fill_mode=fill_mode)
+        yield from coverage_spans(contours, left, top, right, bottom, fill_mode=fill_mode, counts=counts)
 
-    def contour_pixels(self, contours: tuple[Polygon, ...], *, fill_mode=ALTERNATE):
-        for y, start, end in self.contour_spans(contours, fill_mode=fill_mode):
+    def contour_pixels(self, contours: tuple[Polygon, ...], *, fill_mode=ALTERNATE, counts=None):
+        for y, start, end in self.contour_spans(contours, fill_mode=fill_mode, counts=counts):
             charge_painting(end - start)
             for x in range(start, end):
                 yield x, y

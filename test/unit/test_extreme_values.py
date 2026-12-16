@@ -622,6 +622,23 @@ def test_dashes_skipped_off_the_surface_keep_their_phase(entries, monkeypatch):
     assert line() == skipped
 
 
+def test_dashes_that_pile_up_on_one_point_are_widened_once(monkeypatch):
+    """A nearly singular transform makes a line thousands of world units long for each pixel of it."""
+    recorder = EMFRecorder()
+    recorder.set_graphics_mode(2)
+    recorder.set_world_transform(1.0, 1.0, 1.0, 1.0000001, 0.0, 0.0)
+    recorder.select_object(recorder.ext_create_pen(0x10001, 1, 0))
+    recorder.move_to(1, 1)
+    recorder.line_to(20, 20)
+    data = recorder.to_bytes(frame=(0, 0, 1000, 1000))
+    counted = render(data, (64, 64), max_geometry_points=5000)
+    dashes = raster_paint.dashes
+    monkeypatch.setattr(raster_paint, "dashes", lambda *args, visible, **options: dashes(*args, **options))
+    with pytest.raises(ResourceLimitError):
+        render(data, (64, 64), max_geometry_points=5000)
+    assert render(data, (64, 64)).tobytes() == counted.tobytes()
+
+
 def test_dashes_off_the_surface_are_not_widened(monkeypatch):
     widened = []
     widen = raster_paint.widen_dashes

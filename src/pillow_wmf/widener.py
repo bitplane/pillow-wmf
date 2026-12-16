@@ -594,31 +594,60 @@ def _fraction(line: StrokeSegment, chord: Point, length: float, distance: float)
     return tuple(line.start[axis] + _round_half_away(f(f(inverse * f(chord[axis])) * f(distance))) for axis in (0, 1))
 
 
-def _skipped_periods(line, chord, length, distance, left, period, visible) -> int:
-    """How many whole periods of a style, from a dash's start, draw only dashes beyond a side of ``visible``.
+def _exact_periods(distance, left, period) -> int:
+    """How many whole periods of a style a line has room for after ``distance``, with exact sums.
 
     Their single-precision sums are exact: whole lengths added to a distance
     that stays below its next power of two, and taken from what is left of
-    the line, both below 2^24. Dash ends move monotonically along the line,
-    so ends beyond the same side as the first one show that all between are.
+    the line, both below 2^24.
     """
     if not 0 < distance < 1 << 24 or not left < 1 << 24:
-        return 0
-    first = sides((_fraction(line, chord, length, distance),), visible)
-    if not first:
         return 0
     power = ldexp(1.0, frexp(distance)[1])
     most = int(min(power - distance, left) // period)
     while most > 0 and (distance + most * period >= power or most * period >= left):
         most -= 1
+    return most
+
+
+def _most_periods(most: int, holds) -> int:
+    """The largest count up to ``most`` that ``holds``, which holds for each count below one that it holds for."""
     low, high = 0, most
     while low < high:
         middle = (low + high + 1) // 2
-        if first & sides((_fraction(line, chord, length, distance + middle * period),), visible):
+        if holds(middle):
             low = middle
         else:
             high = middle - 1
     return low
+
+
+def _skipped_periods(line, chord, length, distance, left, period, visible) -> int:
+    """How many whole periods of a style, from a dash's start, draw only dashes beyond a side of ``visible``.
+
+    Dash ends move monotonically along the line, so ends beyond the same side
+    as the first one show that all between are.
+    """
+    most = _exact_periods(distance, left, period)
+    first = sides((_fraction(line, chord, length, distance),), visible) if most else 0
+    if not first:
+        return 0
+    return _most_periods(
+        most, lambda count: first & sides((_fraction(line, chord, length, distance + count * period),), visible)
+    )
+
+
+def _repeated_periods(line, chord, length, distance, left, period) -> int:
+    """How many whole periods of a style, from a dash's start, end every dash at the point where that dash starts.
+
+    Dash ends move monotonically along the line, so an end at the first
+    one's point shows that all between are there.
+    """
+    most = _exact_periods(distance, left, period)
+    if not most:
+        return 0
+    point = _fraction(line, chord, length, distance)
+    return _most_periods(most, lambda count: _fraction(line, chord, length, distance + count * period) == point)
 
 
 def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, closed=False, visible: Box | None = None):
@@ -630,11 +659,13 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
     Dash ends lie on the line by its unit vector. A dash keeps the direction,
     chord and joint kinds of the lines it covers.
 
-    Returns ``(segments, closed, seam, dash)`` figures. A closed figure drawn
-    as one dash stays closed; one whose last dash is still drawing at the
-    close runs that dash on into its first, ``seam`` being the closing joint.
-    Whole periods after the first dash whose ends lie beyond a side of the
-    ``visible`` box, grown by the pen's reach, may be left out.
+    Returns ``(segments, closed, seam, dash, count)`` figures, each drawn
+    ``count`` times over. A closed figure drawn as one dash stays closed; one
+    whose last dash is still drawing at the close runs that dash on into its
+    first, ``seam`` being the closing joint. Given the ``visible`` box, grown
+    by the pen's reach, whole periods after the first dash whose ends lie
+    beyond a side of it may be left out, and those whose dashes all start and
+    end at one point are one figure, counted once for each dash.
     """
     lines = [segment for segment in figure if segment.start != segment.end]
     if closed and lines and lines[-1].end != lines[0].start:
@@ -647,8 +678,10 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
     period = sum(entries) * (1 + len(entries) % 2)
     if not all(entry.is_integer() for entry in entries) or not period > 0:
         visible = None
+    per_period = len(entries) if len(entries) % 2 else len(entries) // 2
     index, remaining, drawing, steps = 0, entries[0], True, 0
     finished: list[list[StrokeSegment]] = []
+    counts: dict[int, int] = {}
     current: list[StrokeSegment] = []
     cursor, joint = lines[0].start, False
     for line in lines:
@@ -680,6 +713,12 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
                 remaining, drawing = entries[index], True
                 if visible is not None and not index:
                     skipped = _skipped_periods(line, chord, length, distance, left, period, visible)
+                    if not skipped:
+                        skipped = _repeated_periods(line, chord, length, distance, left, period)
+                        if skipped:
+                            point = _fraction(line, chord, length, distance)
+                            counts[len(finished)] = skipped * per_period
+                            finished.append([replace(line, start=point, end=point, curve=False, chord=chord)])
                     left, distance = f(left - skipped * period), f(distance + skipped * period)
                 cursor, joint = _fraction(line, chord, length, distance), False
                 continue
@@ -688,7 +727,7 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
     result = []
     if drawing and current:
         if closed and not finished:
-            return [(tuple(current), True, 0, False)]
+            return [(tuple(current), True, 0, False, 1)]
         if closed:
             tail = _drawn(current)
             finished[0] = current + finished[0]
@@ -701,7 +740,7 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
     for number, dash in enumerate(finished):
         pieces = _drawn(dash)
         seam = result_seam if number == 0 and result_seam is not None else 0
-        result.append((pieces, False, seam, True))
+        result.append((pieces, False, seam, True, counts.get(number, 1)))
     return result
 
 
@@ -712,9 +751,14 @@ def _drawn(dash: list[StrokeSegment]) -> tuple[StrokeSegment, ...]:
 
 
 def widen_dashes(shape: PenShape, figures, visible: Box | None = None, picture: Box | None = None):
-    """WidenPath's figures for dashed figures from ``dashes``; ``visible`` and ``picture`` as for ``widen``."""
+    """WidenPath's figures for dashed figures from ``dashes``, each with its dash's count.
+
+    ``visible`` and ``picture`` are as for ``widen``.
+    """
     widener = _Widener(shape, visible, picture)
-    for segments, closed, seam, dash in figures:
+    counts = []
+    for segments, closed, seam, dash, count in figures:
         if segments:
             widener.figure(segments, closed, seam, dash=dash)
-    return widener.figures
+            counts += [count] * (len(widener.figures) - len(counts))
+    return [(points, closed, count) for (points, closed), count in zip(widener.figures, counts, strict=True)]
