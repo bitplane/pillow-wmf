@@ -477,16 +477,18 @@ HUGE_FACES = (("intact.ttf", 200, 1000, "A"), ("zero-box-height.ttf", 200, 1000,
 HUGE_EMS = (32767, 32768, 49152, 65535)
 # Where A's advance of 600 units comes to 32767.8 pixels, and ems past 16 bits, the last a multiple of 32768.
 HUGER_EMS = (54613, 65537, 70000, 98304)
+# Ems where each face's character advances about 32769, 32800, 33000 and 34000 pixels.
+ADVANCE_EMS = ((54615, 54667, 55000, 56667), (54615, 54667, 55000, 56667), (65538, 65600, 66000, 68000))
 
 
-def huge_em_sheet(d, ems=HUGE_EMS):
-    """A row for each of ``HUGE_FACES`` (None is Pillow WMF Digits), of tiles 32 by 42 at ``ems``, each clipped
-    to itself: a character whose opaque cell would end 4 pixels into the tile, across and down."""
+def huge_em_sheet(d, ems=(HUGE_EMS,) * 3):
+    """A row for each of ``HUGE_FACES`` (None is Pillow WMF Digits), of tiles 32 by 42 at the row's ``ems``, each
+    clipped to itself: a character whose opaque cell would end 4 pixels into the tile, across and down."""
     d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
-    for row, (name, descent, em, character) in enumerate(HUGE_FACES):
+    for row, ((name, descent, em, character), heights) in enumerate(zip(HUGE_FACES, ems, strict=True)):
         family = BROKEN[name][0] if name else "Pillow WMF Digits"
         y = row * 43
-        for column, height in enumerate(ems):
+        for column, height in enumerate(heights):
             x = column * 32
             d.add(fixed.SaveDC(), fixed.IntersectClipRect(x, y, x + 31, y + 42))
             select(d, family, -height)
@@ -531,8 +533,11 @@ def cases(drawing):
     huge_em_sheet(d)
     yield "emf-font-huge-ems", d.metafile()
     d = drawing(128)
-    huge_em_sheet(d, HUGER_EMS)
+    huge_em_sheet(d, (HUGER_EMS,) * 3)
     yield "emf-font-huger-ems", d.metafile()
+    d = drawing(128)
+    huge_em_sheet(d, ADVANCE_EMS)
+    yield "emf-font-huge-advances", d.metafile()
 
 
 if __name__ == "__main__":
