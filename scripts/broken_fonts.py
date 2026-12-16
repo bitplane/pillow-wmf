@@ -495,6 +495,27 @@ def huge_em_sheet(d, ems=(HUGE_EMS,) * 3):
             d.add(ext_text_w(d, x + 4, y + 4 - descent * height // em, character), fixed.RestoreDC(-1))
 
 
+# Advances of Pillow WMF Digits' 1, half its em, drawn 4000 pixels left of their tile, so that the cell's end
+# stays far below 32768 pixels; then advances drawn 4 pixels into tiles at each column, ends 96 pixels apart.
+FAR_ADVANCES = (32800, 32825, 32850, 32875, 32900, 32925, 32950, 32975, 33000, 33100, 34000, 40000)
+NEAR_ADVANCES = (32780, 32800, 32850, 32900, 32950, 33000)
+
+
+def advance_sheet(d):
+    """Tiles 32 by 14, each clipped to itself, of a 1 in Pillow WMF Digits whose opaque cell would end 4 pixels
+    down: three rows of ``FAR_ADVANCES`` begun 4000 pixels left of the tile, then a row for each of
+    ``NEAR_ADVANCES`` begun 4 pixels into each tile."""
+    d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
+    tiles = [(advance, -4000) for advance in FAR_ADVANCES]
+    tiles += [(advance, 4) for advance in NEAR_ADVANCES for _ in range(4)]
+    for index, (advance, offset) in enumerate(tiles):
+        x, y = index % 4 * 32, index // 4 * 14
+        em = 2 * advance
+        d.add(fixed.SaveDC(), fixed.IntersectClipRect(x, y, x + 31, y + 14))
+        select(d, "Pillow WMF Digits", -em)
+        d.add(ext_text_w(d, x + offset, y + 4 - 443 * em // 2048, "1"), fixed.RestoreDC(-1))
+
+
 # The faces Windows loads.
 SHEETS = {
     "zero-average.ttf": sheet,
@@ -538,6 +559,9 @@ def cases(drawing):
     d = drawing(128)
     huge_em_sheet(d, ADVANCE_EMS)
     yield "emf-font-huge-advances", d.metafile()
+    d = drawing(128)
+    advance_sheet(d)
+    yield "emf-font-advance-ends", d.metafile()
 
 
 if __name__ == "__main__":
