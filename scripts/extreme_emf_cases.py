@@ -335,6 +335,12 @@ def range_cases():
     polyline = points(R.POLYLINE, (2, 2), (12, 3), (3, 12))
     yield under((1, 0, 3e38, 1, 0, 0), [doubled, pen(0x10001, 2), fixed.SelectObject(1), polyline])
     yield under(SHEAR, [pen(0x10000, 3), fixed.SelectObject(1), polyline])
+    # A solid pen through a row of NaN entries converts its width in place,
+    # as a pen of sixteenths: a pixel. Through (1, 1, 1, 1.0000001) a pen is
+    # thickened to half a pixel across its length: a diagonal.
+    yield under((1, 0, 3e38, 1, 0, 0), [doubled, pen(0x10000, 3), fixed.SelectObject(1), polyline])
+    for style, width in ((0x10000, 3), (0x10001, 2)):
+        yield under(NEAR, [pen(style, width), fixed.SelectObject(1), polyline])
     test = "Pillow WMF Test"
     for transform in (SHEAR, (1, 1e30, 0, 1, 0, 0), (3e38, 0, 0, 3e38, 0, 0)):
         yield under(transform, face_text("A", 4, 12, -12, test))
@@ -344,6 +350,9 @@ def range_cases():
     # Glyphs whose matrix is singular in the font driver's 16.16 still draw.
     yield under(NEAR, face_text("A", 0, 0, -12, test, options=0))
     yield under(NEAR, face_text("A", 0, 0, -12, test, escapement=300, options=0))
+    # Their opaque rectangle is a parallelogram without area.
+    yield under(NEAR, face_text("A", 0, 0, -12, test))
+    yield under(NEAR, face_text("A", 0, 0, -12, test, escapement=300))
 
 
 def dash_cases():
