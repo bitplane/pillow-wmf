@@ -643,7 +643,8 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
         return []  # A figure without length has no dashes.
     f = float32
     entries = [f(value) for value in pattern]
-    period = sum(entries)
+    # Dashes and gaps alternate, so an odd number of entries repeats only after two rounds.
+    period = sum(entries) * (1 + len(entries) % 2)
     if not all(entry.is_integer() for entry in entries) or not period > 0:
         visible = None
     index, remaining, drawing, steps = 0, entries[0], True, 0

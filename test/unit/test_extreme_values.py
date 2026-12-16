@@ -605,6 +605,23 @@ def test_dashes_far_off_the_surface_cost_only_those_that_show():
     assert {x for x, y in ink(dc) if y == 5} == {x for x in range(32) if x % 2 == 0}
 
 
+@pytest.mark.parametrize("entries", [(5,), (3, 2, 1), (2, 3, 4, 1, 2), (4, 4)])
+def test_dashes_skipped_off_the_surface_keep_their_phase(entries, monkeypatch):
+    """An odd number of entries swaps dashes and gaps each round, so the style repeats after two."""
+
+    def line():
+        dc = RasterContext(32, 32, trace_calls=False)
+        dc.select_object(dc.ext_create_pen(0x10207, 2, 0, entries=entries))
+        dc.move_to(-3599, 5)
+        dc.line_to(40, 23)
+        return dc.image.tobytes()
+
+    skipped = line()
+    dashes = raster_paint.dashes
+    monkeypatch.setattr(raster_paint, "dashes", lambda *args, visible, **options: dashes(*args, **options))
+    assert line() == skipped
+
+
 def test_dashes_off_the_surface_are_not_widened(monkeypatch):
     widened = []
     widen = raster_paint.widen_dashes
