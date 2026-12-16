@@ -22,7 +22,7 @@ from ..binary import ResourceLimitError
 from ..gdi import UnsupportedOperation
 from ..geometry import charge_bitmap_work
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS, FILTERED_PIXEL_WORK
-from . import color_profiles, fax_files, gif_files, tiff_files
+from . import color_profiles, gif_files, tiff_files
 from .constants import PixelFormat
 from .decoders import (
     PNG,
@@ -620,9 +620,6 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
         if rebuilt:
             picture.approximation = tiff_files.REBUILT_JPEG
         return picture
-    if compression in tiff_files.CCITT and tiff_files.fax_options(data, found) & fax_files.UNCOMPRESSED:
-        # Windows draws a pattern of grey pixels at every eighth pair of the device's columns, not the picture.
-        raise UnsupportedOperation("Fax codes with the option of codes that are not compressed")
     bits = found.values(data, TIFF_BITS, [1])
     predictor = tiff_files.predictor(data, found)
     sample_format = found.value(data, tiff_files.SAMPLE_FORMAT, 1)

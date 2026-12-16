@@ -24,8 +24,6 @@ ITU-T T.4 and T.6, with the long makeup codes in both colours.
 - The row where the decoder finds damage, and all rows after it in its strip
   or tile, are 1. Rows decode in the same way at any place of their strip,
   and each strip or tile begins again with a white row to refer to.
-- With the option of codes that are not compressed the rows are 1 here, where
-  Windows draws a pattern that is not the picture.
 """
 
 MODIFIED_HUFFMAN, GROUP_3, GROUP_4 = 2, 3, 4
@@ -264,9 +262,6 @@ def decoded(strips: list[bytes], rows: list[int], width: int, compression: int, 
     """The rows of ``strips`` or tiles of ``rows`` rows each and ``width`` pixels, one bit for each pixel and fax
     black as 1, as Windows reads them."""
     size = (width + 7) // 8
-    total = sum(rows)
-    if options & UNCOMPRESSED:
-        return b"\xff" * (size * total)  # The decoder is not made for codes that are not compressed.
     capacity = 4 * (width + 1)
     two_dimensions = compression == GROUP_3 and options & TWO_DIMENSIONS
     out = bytearray()

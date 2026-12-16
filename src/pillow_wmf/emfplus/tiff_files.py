@@ -500,11 +500,14 @@ def _fax_decoded(data: bytes, found: Directory) -> bytes:
     """The file with its strips or tiles of fax codes as Windows' decoder leaves them.
 
     Those in fill order 2 have the bits of each byte turned before they are
-    decoded. There is no picture of samples other than a single bit.
+    decoded. There is no picture of samples other than a single bit, nor with
+    the option of codes that are not compressed.
     """
     compression = found.value(data, COMPRESSION, RAW)
     if found.values(data, BITS, [1])[0] != 1 or found.value(data, SAMPLES, 1) != 1:
         raise UnreadableImage("Windows does not draw fax codes of samples other than a single bit")
+    if fax_options(data, found) & fax_files.UNCOMPRESSED:
+        raise UnreadableImage("Windows does not draw fax codes with the option of codes that are not compressed")
     pieces = layout(data, found)
     width = found.value(data, TILE_WIDTH if pieces.places == TILE_OFFSETS else WIDTH, 0)
     stored = [data[offset : offset + count] for offset, count in zip(pieces.offsets, pieces.counts, strict=True)]
