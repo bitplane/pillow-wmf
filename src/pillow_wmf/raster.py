@@ -118,7 +118,9 @@ from .text_transform import (
     decoration_areas,
     device_box,
     escapement_extents,
+    escapement_unit,
     fills_outlines,
+    font_transform,
     opaque_area,
     pixels_per_em,
     place_run,
@@ -825,7 +827,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         exact = self._state.fixed_position
         if exact is None:
             return self._path_point(*self._state.position)
-        transformed = not (self.mapping.identity_page and self.mapping.world == IDENTITY_TRANSFORM)
+        transformed = not self.mapping.identity
         if self.mapping.graphics_mode == GM_ADVANCED and transformed:
             return exact
         return exact[0] & ~15, exact[1] & ~15
@@ -2419,9 +2421,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         face = self._plain_face or self.fonts.resolve(request, scale=(abs(sx), abs(sy)))
         if self._ignores_width(request, face):
             request = replace(request, width=0)
-        if not self.mapping.inverts or not self._font_realizes(request, face):
+        if not (self.mapping.identity or self.mapping.inverts) or not self._font_realizes(request, face):
             # Not even the opaque rectangle is drawn, nor any other part of the
-            # run. Realizing any font takes the device-to-world matrix.
+            # run. Realizing any font takes the device-to-world matrix unless
+            # world-to-device is the identity.
             raise UnrealizedFont("GDI cannot realize the font")
         # Quarter turns of a raster run, zero for a reflected compatible page;
         # None draws it as mapped.
@@ -3485,6 +3488,23 @@ class RasterContext(ExecutionContext[DrawingState]):
             return False
         return self._glyphs_realize(request, face)
 
+    def _driver_transform(self, request, face, orientation):
+        """The float32 notional-to-device matrix GDI hands the font driver; see ``font_transform``.
+
+        GDI leaves the world-to-device matrix out where the world transform
+        and the page are both the identity.
+        """
+        world_to_device = None if self.mapping.identity else self._linear_transform()
+        return font_transform(
+            request.height,
+            request.width,
+            orientation,
+            face.units_per_em,
+            face.ascent + face.descent,
+            face.average_width,
+            world_to_device,
+        )
+
     def _linear_transform(self):
         """The world-to-device linear part (m11, m12, m21, m22), page scaling included."""
         if self.mapping.rotated:
@@ -3692,6 +3712,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         matrix, enlargement, blank = driver_matrix(matrix, upem)
         if advance_matrix and enlargement != 1:
             advance_matrix = tuple(value * enlargement for value in advance_matrix)
+        unit_matrix = None
+        if not compatible and enlargement == 1 and not blank and all(matrix):
+            unit_matrix = self._driver_transform(request, face, orientation)
         sine, cosine = text_rotation(request.escapement)
         upright, quarter = not (matrix[1] or matrix[2]), not (matrix[0] or matrix[3])
         quality = request.quality
@@ -3710,6 +3733,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             ink_spans=face.ink_spans,
             ink_heights=face.ink_heights,
             advance_matrix=advance_matrix,
+            unit_matrix=unit_matrix,
+            reversed_escapement=advance_matrix is not None and (request.escapement - orientation) % 3600 == 1800,
             oblique=bool(request.italic) and not face.italic,
             embolden=simulates_bold(face.weight, request.weight),
             blank=blank,
@@ -3749,6 +3774,11 @@ class RasterContext(ExecutionContext[DrawingState]):
             logical_length = 1.0
         world_baseline = (dx / logical_length, dy / logical_length) if device_em and determinant else (1.0, 0.0)
         baseline = baseline_vector(advance_matrix or matrix, world_baseline)
+        if advance_matrix is not None and not compatible:
+            # GDI turns the escapement's own unit vector into the device.
+            unit = escapement_unit(request.escapement, self._linear_transform())
+            if unit is not None:
+                baseline = unit[:2] + baseline[2:]
         world_side = (
             -float(m11) * float(sine) - float(m21) * float(cosine),
             -float(m12) * float(sine) - float(m22) * float(cosine),
