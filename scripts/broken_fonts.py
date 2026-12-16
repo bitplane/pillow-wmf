@@ -470,6 +470,25 @@ def extremes_sheet(d):
             d.add(ext_text_w(d, tile + x, y + baseline, "A"), fixed.RestoreDC(-1))
 
 
+# Faces of either em, with their descent and a character, and ems about the most a font may have.
+HUGE_FACES = (("intact.ttf", 200, 1000, "A"), ("zero-box-height.ttf", 200, 1000, "A"), (None, 443, 2048, "1"))
+HUGE_EMS = (32767, 32768, 49152, 65535)
+
+
+def huge_em_sheet(d):
+    """A row for each of ``HUGE_FACES`` (None is Pillow WMF Digits), of tiles 32 by 42 at ``HUGE_EMS``, each
+    clipped to itself: a character whose opaque cell would end 4 pixels into the tile, across and down."""
+    d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
+    for row, (name, descent, em, character) in enumerate(HUGE_FACES):
+        family = BROKEN[name][0] if name else "Pillow WMF Digits"
+        y = row * 43
+        for column, height in enumerate(HUGE_EMS):
+            x = column * 32
+            d.add(fixed.SaveDC(), fixed.IntersectClipRect(x, y, x + 31, y + 42))
+            select(d, family, -height)
+            d.add(ext_text_w(d, x + 4, y + 4 - descent * height // em, character), fixed.RestoreDC(-1))
+
+
 # The faces Windows loads.
 SHEETS = {
     "zero-average.ttf": sheet,
@@ -504,6 +523,9 @@ def cases(drawing):
     d = drawing(128)
     extremes_sheet(d)
     yield "emf-font-broken-extremes", d.metafile()
+    d = drawing(128)
+    huge_em_sheet(d)
+    yield "emf-font-huge-ems", d.metafile()
 
 
 if __name__ == "__main__":
