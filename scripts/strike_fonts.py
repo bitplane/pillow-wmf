@@ -445,8 +445,12 @@ class Run:
     world: tuple | None = None
 
 
+# Faces without strikes the sheets draw beside them: those of broken_fonts.py and gray_reach_font.py.
+PLAIN_FAMILIES = {"intact": "Pillow WMF Intact", "gray-reach": "Pillow WMF Gray Reach"}
+
+
 def family_of(face):
-    return STRIKES[f"strike-{face}.ttf"][0]
+    return PLAIN_FAMILIES.get(face) or STRIKES[f"strike-{face}.ttf"][0]
 
 
 def draw(d, runs):
@@ -598,6 +602,22 @@ def depths_sheet():
     return runs
 
 
+def cleartype_rows_sheet():
+    """AB transparent on white at CLEARTYPE quality, on baselines 30, 70 and 110: in the qualities face, which has
+    strikes at 12 and 20 but none at these ems, in the intact face (broken_fonts.py), which has neither strikes nor
+    a gasp table, and in the gray reach face, whose gasp table asks for smoothing without SYMMETRIC_SMOOTHING; at
+    ems of 13 from x 2, 21 from 30 and 27 from 70. Their outlines' horizontal edges fall between pixels.
+
+    It tells at which ems and in which faces Windows smooths ClearType ink vertically (partial rows above and below
+    the ink) or keeps whole rows: whether a face's own strikes, the size against 20 pixels, or its gasp table
+    decide it."""
+    runs = []
+    for row, face in enumerate(("qualities", "intact", "gray-reach")):
+        for x, height in ((2, 13), (30, 21), (70, 27)):
+            runs.append(Run(x, 30 + 40 * row, face, height, "AB", quality=CLEARTYPE))
+    return runs
+
+
 SHEETS = {
     "qualities": qualities_sheet,
     "scaled-down": scaled_down_sheet,
@@ -605,6 +625,7 @@ SHEETS = {
     "transforms": transforms_sheet,
     "formats": formats_sheet,
     "depths": depths_sheet,
+    "cleartype-rows": cleartype_rows_sheet,
 }
 
 
