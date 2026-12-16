@@ -935,3 +935,48 @@ def test_painting_has_a_cumulative_allowance():
     solid = RasterContext(64, 64, trace_calls=False, max_painted_pixels=64 * 64)
     for _ in range(30):
         solid.pat_blt(0, 0, 64, 64, 0xF00021)
+
+
+def test_pens_a_quarter_pixel_across_or_less_are_thickened_to_half_a_pixel():
+    def pen(world, width=3, geometric=True):
+        mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
+        return realize_transformed_pen(width, mapping, geometric=geometric).vertices
+
+    # Through (1, 1, 1, 1.0000001) the pen is a segment along the diagonal;
+    # across it the pen is half a pixel along the device axis nearest its normal.
+    assert pen((1.0, 1.0, 1.0, 1.0000001, 0.0, 0.0)) == ((-24, -24), (-8, 0), (24, 24), (24, 24), (8, 0), (-24, -24))
+    assert len(pen((1.0, 1.0, 1.0, 1.0000001, 0.0, 0.0), geometric=False)) == 6
+    # Wider than a quarter pixel, the ellipse is kept.
+    assert len(pen((1.0, 1.0, 1.0, 1.5, 0.0, 0.0))) > 6
+
+
+@pytest.mark.parametrize("world", [(1.0, 0.0, 3e37, 1.0, 8.0, 8.0), (1.0, 3e37, 0.0, 1.0, 8.0, 8.0)])
+def test_a_pen_through_a_row_that_overflows_converts_in_place_as_sixteenths(world):
+    mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
+    # Width 3 read as 28.4 is three sixteenths: the least pen, a pixel.
+    assert realize_transformed_pen(3, mapping, geometric=True).vertices == ((8, 0), (0, -8), (-8, 0), (0, 8))
+    # Sixteen times 2e37 still fits float32: the pen is 3 pixels across.
+    fits = tuple(2e37 if value == 3e37 else value for value in world)
+    mapping = replace(mapping, world=fits)
+    assert max(x for x, _ in realize_transformed_pen(3, mapping, geometric=True).vertices) == 24
+
+
+@pytest.mark.parametrize(
+    "world,drawn",
+    [
+        # A turned rectangle is filled as its parallelogram.
+        ((0.8660254, 0.5, -0.5, 0.8660254, 5.0717969, -2.9282032), {(6, 2), (2, 9), (14, 6), (9, 14)}),
+        # One along the diagonal has no area.
+        ((1.0, 1.0, 1.0, 1.0000001, -6.0, -6.0), set()),
+    ],
+)
+def test_an_opaque_rectangle_under_a_turning_transform_is_its_parallelogram(world, drawn):
+    dc = advanced(*world, size=16)
+    dc.set_background_color(0x00FFFF)
+    dc.ext_text_out(4, 12, UnicodeText(""), 2, (3, 3, 13, 13))
+    assert drawn <= ink(dc)
+    if not drawn:
+        assert not ink(dc)
+    else:
+        # A box around the corners would fill these.
+        assert not {(3, 3), (12, 3), (3, 12), (12, 12)} & ink(dc)
