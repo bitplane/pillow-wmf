@@ -65,7 +65,18 @@ class Call:
                 raise TypeError("Text must be EncodedText, UnicodeText or GlyphIndices")
             elif arguments.get("options", 0) & ETO_GLYPH_INDEX:
                 raise InvalidOperation("Character text cannot be used with ETO_GLYPH_INDEX; use GlyphIndices")
-        return cls(name, tuple(sorted((name, freeze(value)) for name, value in arguments.items())))
+        call = cls(name, tuple(sorted((name, freeze(value)) for name, value in arguments.items())))
+        # Made calls hold only GDI values, frozen, so adding immutable defaults needs no second pass.
+        object.__setattr__(call, "_made", True)
+        return call
+
+    def with_defaults(self, arguments):
+        """The call with every argument of ``arguments``: its own, and the operation's defaults."""
+        if not self.__dict__.get("_made"):
+            return Call.make(self.name, **arguments)
+        call = Call(self.name, tuple(sorted(arguments.items())))
+        object.__setattr__(call, "_made", True)
+        return call
 
     @property
     def kwargs(self) -> dict[str, object]:

@@ -311,7 +311,7 @@ class SystemFontCollection(FontCollection):
         """The configured default; else the System stock font when a System face is installed, else Arial."""
         if self._default_font is not None:
             return self._default_font
-        if any(entry.raster and entry.family.casefold() == "system" for entry in self.inventory):
+        if any(entry.raster for entry in self._families.get("system", ())):
             return DEFAULT_FONT
         return ARIAL_DEFAULT
 
@@ -326,6 +326,18 @@ class SystemFontCollection(FontCollection):
         else:
             paths = sorted({Path(path).resolve() for path in self._paths})
         return _catalogue_snapshot(tuple(map(_stamped, paths)))
+
+    @cached_property
+    def _families(self):
+        """The inventory's entries by casefolded family, in inventory order: the snapshot is fixed."""
+        families = {}
+        for entry in self.inventory:
+            families.setdefault(entry.family.casefold(), []).append(entry)
+        return {name: tuple(entries) for name, entries in families.items()}
+
+    @cached_property
+    def _usable_families(self):
+        return frozenset(name for name, entries in self._families.items() if any(entry.usable for entry in entries))
 
     @staticmethod
     def clear_cache():
@@ -409,7 +421,7 @@ class SystemFontCollection(FontCollection):
 
     def has_postscript_family(self, request):
         name = self._name(request).casefold()
-        return any(entry.usable and entry.postscript and entry.family.casefold() == name for entry in self.inventory)
+        return any(entry.usable and entry.postscript for entry in self._families.get(name, ()))
 
     def _raster_face(self, family, request):
         for entry in self._ranked(replace(request, face_name=family)):
@@ -420,8 +432,7 @@ class SystemFontCollection(FontCollection):
     def _installed_raster_default(self, request, scale):
         """The raster face Windows draws a missing family in, where the host has it; see ``raster_default``."""
         name = self._name(request).casefold()
-        families = {entry.family.casefold() for entry in self.inventory if entry.usable}
-        if not name or name in families:
+        if not name or name in self._usable_families:
             return None
         found = self.raster_default(request, scale)
         return found[0] if found is not None and found[1] is not None else None
@@ -445,7 +456,7 @@ class SystemFontCollection(FontCollection):
         """
         charset = self._charset(request)
         name = self._name(request).casefold()
-        installed = next((entry for entry in self.inventory if entry.family.casefold() == name and entry.usable), None)
+        installed = next((entry for entry in self._families.get(name, ()) if entry.usable), None)
         symbol = name in {"wingdings", "symbol", "webdings"} or installed is not None and installed.symbol
         if self._undefined(charset):
             if name == "symbol" or symbol and keeps_family(request.pitch_and_family, 0x12 if name == "webdings" else 2):
