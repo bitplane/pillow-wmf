@@ -288,8 +288,11 @@ class FontCollection:
         if default_font is not None and self.supplied_face(default_font) is None:
             raise ValueError(f"Invalid default font: {self.face_name(default_font)!r} is not supplied")
 
-    def realize(self, request, face, scale, *, advanced=False, aspect=1, compatible=False):
-        """Realize ``face``; ``compatible`` keeps a vector face's GM_COMPATIBLE aspect under a world transform."""
+    def realize(self, request, face, scale, *, advanced=False, aspect=1, compatible=False, reflect=None):
+        """Realize ``face``; ``compatible`` keeps a vector face's GM_COMPATIBLE aspect under a world transform.
+
+        ``reflect`` holds the signs ``(x, y)`` a vector face's strokes take on the device.
+        """
         if isinstance(face, BitmapFontFace):
             strike = face.realize(
                 request,
@@ -299,6 +302,7 @@ class FontCollection:
                 aspect=aspect,
                 codepage=font_codepage(face.charset, self.ansi_codepage),
                 **({"compatible": True} if compatible else {}),
+                **({"reflect": reflect} if reflect else {}),
             )
             links, control_fallback, shaping = self._strike_links(request, face, strike)
             missing = None
@@ -455,9 +459,13 @@ class FontCollection:
 
         return realized
 
-    def layout_font(self, request, face, scale, *, characters=None, advanced=False, aspect=1, compatible=False):
+    def layout_font(
+        self, request, face, scale, *, characters=None, advanced=False, aspect=1, compatible=False, reflect=None
+    ):
         """Prepare a run; controlled fonts never depend on host discovery."""
-        return self.realize(request, face, scale, advanced=advanced, aspect=aspect, compatible=compatible)
+        return self.realize(
+            request, face, scale, advanced=advanced, aspect=aspect, compatible=compatible, reflect=reflect
+        )
 
     def resolve(self, request, *, outline=False, scale=None):
         """The face drawing ``request``; ``outline`` when the transform rules out a raster face.

@@ -161,6 +161,20 @@ realizes a vector face as follows:
 * **Reflected pages.** A GM_COMPATIBLE run on a page reflected in one axis
   is drawn unreflected, its escapement and orientation negated; reflected
   in both, it is drawn as on an unreflected page.
+* **Reflected font scales.** A metafile record's font scales replace the
+  page's in GDI's font transform, which keeps their signs and then maps
+  through the world-to-device transform, page reflection included. An
+  upright run's strokes reflect per axis by the product of the two signs:
+  each point is the upright one negated, since the driver truncates toward
+  zero, and is held one pixel inside the reflected cell: no further right
+  than one pixel left of the origin where x reflects, no lower than one
+  pixel above the ascent where y reflects. Its pens step the other way
+  along a reflected axis by the same advances. GDI places such a run
+  through its simple box, the cell rounded out to whole pixels, only where
+  the world-to-device transform scales without reflecting; the box then
+  stays upright and the reflected glyphs show only within it. Otherwise
+  the general box takes one pixel more at the run's device end and
+  reflects with the run about the reference point.
 * **Turned backgrounds.** At right angles the opaque box also covers its
   far edge along the run. At other angles each corner is the reference point
   plus the turned offset to the baseline, the turned offset across it and
@@ -378,7 +392,16 @@ class VectorFontFace(BitmapFontFace):
         return min(self.strikes, key=lambda font: pitch_family_cost(font, pitch_and_family))
 
     def realize(
-        self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1, codepage=None, compatible=False
+        self,
+        request,
+        scale,
+        *,
+        missing_glyph="notdef",
+        advanced=False,
+        aspect=1,
+        codepage=None,
+        compatible=False,
+        reflect=None,
     ):
         """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's).
 
@@ -386,6 +409,9 @@ class VectorFontFace(BitmapFontFace):
         ``(m11, m12, m21, m22)``: the strike is laid out in logical units and
         placed through it. ``compatible`` lays a GM_COMPATIBLE run out through
         a turning or shearing transform the same way, keeping the font's aspect.
+        ``reflect`` holds the signs ``(x, y)`` an upright GM_COMPATIBLE run's
+        font transform takes on the device, where its font scales and the
+        page reflect it.
         """
         if missing_glyph not in ("error", "notdef"):
             raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
@@ -530,6 +556,7 @@ class VectorFontFace(BitmapFontFace):
             slant,
             codepage,
             missing_glyph,
+            reflect,
         )
         realized = self._sizes.get(key)
         if realized is None:
@@ -555,6 +582,7 @@ class VectorFontFace(BitmapFontFace):
                 slant=slant,
                 metrics=metrics,
                 scripted=self.scripted,
+                reflection=reflect,
             )
         return realized
 
@@ -601,6 +629,9 @@ class VectorStrike(CodedGlyphs):
     stroke_scale: float | None = None
     codepage: int = 1252
     scripted: bool = False
+    # The signs (x, y) of the font transform of an upright run its font
+    # scales and the page reflect, if any.
+    reflection: tuple | None = None
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
     _language_pack_codes: dict[str, int] | None = field(default=None, repr=False)
 
@@ -627,6 +658,7 @@ class VectorStrike(CodedGlyphs):
         metrics=None,
         stroke_scale=None,
         scripted=False,
+        reflection=None,
     ):
         cmap = font_characters(font, codepage, symbol)
         break_character = font_break_character(font, codepage, symbol)
@@ -671,6 +703,7 @@ class VectorStrike(CodedGlyphs):
             stroke_scale,
             codepage=codepage,
             scripted=scripted,
+            reflection=reflection,
         )
 
     @property
@@ -707,7 +740,7 @@ class VectorStrike(CodedGlyphs):
         unit, each axis truncated toward zero.
         """
         if self.matrix is None:
-            m11, m12 = float(self._device_x()), 0.0
+            m11, m12 = float(self._device_x()) * (self.reflection or (1, 1))[0], 0.0
         else:
             m11, m12 = float(self.matrix[0]), float(self.matrix[1])
         unit = float(self.horizontal * 16)
@@ -1435,19 +1468,21 @@ class VectorStrike(CodedGlyphs):
         font = self.font
         if self.matrix is not None:
             return self._turned_strokes(source)
-        right = (self.advance(source.width) - 1 + self.bold_offset) * 16
-        bottom = int((font.pixel_height - font.ascent) * self.vertical * 16) - 16
+        across, down = self.reflection or (1, 1)
+        right = (self.advance(source.width) - 1 + self.bold_offset) * 16 if across > 0 else -16
+        below = font.pixel_height - font.ascent if down > 0 else font.ascent
+        bottom = int(below * self.vertical * 16) - 16
 
         def place(x, y):
             # The driver scales in single precision, by the matrix entry
             # times 16, and truncates.
             scale = self.stroke_scale if self.stroke_scale is not None else float32(self.horizontal)
-            across, down = float32(scale * 16), float32(float32(self.vertical) * 16)
+            sx, sy = float32(scale * 16) * across, float32(float32(self.vertical) * 16) * down
             if self.italic:
-                horizontal = int(float32((x + (font.pixel_height - y) // 2) * across))
+                horizontal = int(float32((x + (font.pixel_height - y) // 2) * sx))
             else:
-                horizontal = min(int(float32(x * across)), right)
-            return horizontal, min(int(float32((y - font.ascent) * down)), bottom)
+                horizontal = min(int(float32(x * sx)), right)
+            return horizontal, min(int(float32((y - font.ascent) * sy)), bottom)
 
         return tuple(tuple(place(x, y) for x, y in stroke) for stroke in source.strokes)
 
