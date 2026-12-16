@@ -387,24 +387,31 @@ class TransformedFont:
         """
         if not pixels:
             return pixels
-        left, bottom, right, top = self.bounds
-        if self.oblique:
-            left, right = left + _round_half_away(OBLIQUE * bottom), right + _round_half_away(OBLIQUE * top)
-        margin = self.units_per_em >> 6
-        corners = [(u, v) for u in (left, right) for v in (bottom - margin, top + margin)]
-        em = pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
         limits = []
-        for axis, (p, q) in enumerate((self.matrix[:2], self.matrix[2:])):
-            edges = [_round_half_away((Fraction(p) * u + Fraction(q) * v) * 16) for u, v in corners]
-            low, high = min(edges) >> 4, (max(edges) + 15) >> 4
-            size = high - low + (max(0, 2 * em - 1) // 100 + 1 if self.embolden else 0)
-            most = max(10, em if axis else ((size + 7) & ~7) >> 2)
+        for axis, (low, high, most) in enumerate(self.bitmap_box()):
             values = [pixel[axis] for pixel in pixels]
             if low - min(values) > most or max(values) + 1 - high > most:
                 return set()
             limits.append((low, high))
         (x0, x1), (y0, y1) = limits
         return {(x, y) for x, y in pixels if x0 <= x < x1 and y0 <= y < y1}
+
+    def bitmap_box(self):
+        """The font-wide bitmap's first and past-last pixels across and down, and how far beyond them a glyph may
+        reach before it is dropped. See ``_cropped``."""
+        left, bottom, right, top = self.bounds
+        if self.oblique:
+            left, right = left + _round_half_away(OBLIQUE * bottom), right + _round_half_away(OBLIQUE * top)
+        margin = self.units_per_em >> 6
+        corners = [(u, v) for u in (left, right) for v in (bottom - margin, top + margin)]
+        em = pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
+        box = []
+        for axis, (p, q) in enumerate((self.matrix[:2], self.matrix[2:])):
+            edges = [_round_half_away((Fraction(p) * u + Fraction(q) * v) * 16) for u, v in corners]
+            low, high = min(edges) >> 4, (max(edges) + 15) >> 4
+            size = high - low + (max(0, 2 * em - 1) // 100 + 1 if self.embolden else 0)
+            box.append((low, high, max(10, em if axis else ((size + 7) & ~7) >> 2)))
+        return box
 
     def _mask(self, pixels, index, max_pixels):
         if not pixels:
@@ -938,6 +945,12 @@ def opaque_area(
     position = left = right = 0
     for index in indices:
         start, end = font.ink(index)
+        if drawn and font.bounds is not None:
+            # Ink that the font-wide bitmap leaves out does not widen the cell.
+            low, high = (_round_half_away(float32(units * frame.base_length)) for units in font.bounds[::2])
+            start, end = max(start, low), min(end, high)
+            if start >= end:
+                start = end = 0
         left, right = min(left, position + start), max(right, position + end)
         position += _round_half_away(float32(font.design_advances.get(index, 0) * frame.base_length))
 
@@ -1014,11 +1027,9 @@ def opaque_area(
                 if sx >= 0
                 else (cx - ((top + 15) >> 4), cx - (bottom >> 4))
             )
-            y0, y1 = (
-                (cy + (left >> 4), cy + ((right + 15) >> 4))
-                if by >= 0
-                else (cy - ((right + 15) >> 4), cy - (left >> 4))
-            )
+            # Protruding ink starts at the first pixel centre that it covers.
+            start = (left + 8) >> 4 if left < 0 else left >> 4
+            y0, y1 = (cy + start, cy + ((right + 15) >> 4)) if by >= 0 else (cy - ((right + 15) >> 4), cy - start)
             y1 += 1
         if drawn and font.quality not in (3, 4):
             # ClearType cells are a pixel wider on both sides.

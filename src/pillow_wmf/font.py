@@ -291,6 +291,9 @@ class RasterFont:
     # A font too large for glyph bitmaps draws each glyph from this
     # transformed font's outlines instead.
     outlines: object = None
+    # Upright glyphs keep only the columns from the origin of the font-wide bitmap that head's box sizes: the first
+    # and the one past the last, and how far beyond them a glyph may reach before it is dropped instead.
+    ink_window: tuple[int, int, int] | None = None
     # The transformed font whose outlines text adds to a path.
     path_outlines: object = None
     # Glyphs with more points or contours than maxp allows; see ``FontFace``.
@@ -426,6 +429,9 @@ class RasterFont:
                     cleartype_end(Fraction(ink_bounds.xMax, 64), GRAY_SAMPLES),
                 )
                 size, bearing, pixels = _columns(size, bearing, pixels, *columns)
+            window = self.ink_window if channels == 1 and pixels else None
+            if window is not None:
+                size, bearing, pixels = _windowed(size, bearing, pixels, *window)
             glyph = Glyph(
                 size,
                 bearing,
@@ -452,6 +458,16 @@ class RasterFont:
                 else sampled_end,
                 path_source=self.path_outlines,
             )
+            if window is not None:
+                # What the bitmap leaves out is no ink to the background either.
+                start, end, _ = window
+                glyph = replace(
+                    glyph,
+                    ink_span=_within(glyph.ink_span, start, end),
+                    background_ink_span=_within(glyph.background_ink_span, start, end),
+                    first_column=min(max(glyph.first_column, start), end - 1),
+                    last_column=max(min(glyph.last_column, end - 1), start),
+                )
             self._glyphs.store(index, glyph)
         if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
@@ -546,6 +562,20 @@ def _columns(size, bearing, pixels, start, end):
         return (0, 0), (0, 0), b""
     rows = (pixels[row * width + first - left : row * width + last - left] for row in range(height))
     return (last - first, height), (first, top), b"".join(rows)
+
+
+def _windowed(size, bearing, pixels, start, end, reach):
+    """A one-channel mask cut to the columns from ``start`` to before ``end``, from the origin; nothing if its ink
+    lies more than ``reach`` columns beyond either."""
+    (width, height), (left, _) = size, bearing
+    inked = [column for column in range(width) if any(pixels[row * width + column] for row in range(height))]
+    if not inked or start - (left + inked[0]) > reach or left + inked[-1] + 1 - end > reach:
+        return (0, 0), (0, 0), b""
+    return _columns(size, bearing, pixels, start, end)
+
+
+def _within(span, start, end):
+    return min(max(span[0], start), end), max(min(span[1], end), start)
 
 
 def _unpack_bitmap(bitmap, *, mono):
@@ -1260,6 +1290,20 @@ class FontFace:
                         (int(float32(float32(units + (self.units_per_em >> 6)) * scale) + 0.5) + 15) >> 4
                         for units in (self.ascent, self.descent)
                     )
+                ink_window = None
+                if not escapement and not synthetic_italic and self.truetype:
+                    # The driver sizes the bitmap from head's box in 28.4 pixels, with two columns more on the left
+                    # and one on the right; a glyph reaching more than a quarter of it, or 10 pixels, past is lost.
+                    left, right = (
+                        rounded(Fraction(units * mask_width * 16, self.units_per_em)) for units in self.bounds[::2]
+                    )
+                    start, end = (left >> 4) - 2, ((right + 15) >> 4) + 1
+                    span = (
+                        end
+                        - start
+                        + ((max(0, 2 * whole_em(size, self.units_per_em) - 1) // 100 + 1) if synthetic_bold else 0)
+                    )
+                    ink_window = start, end, max(10, ((span + 7) & ~7) >> 2)
                 self._sizes[key] = RasterFont(
                     font,
                     ascent,
@@ -1298,6 +1342,7 @@ class FontFace:
                     blank=blank,
                     composites=self.composites,
                     outlines=outlines,
+                    ink_window=ink_window,
                     overflowing=self.overflowing,
                     path_outlines=self._path_outlines(
                         size, width, escapement, synthetic_bold, synthetic_italic, blank, outlines
