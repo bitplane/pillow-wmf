@@ -112,6 +112,8 @@ def load_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> Stored
     raise UnreadableImage("Windows has no decoder for an image file of this format")
 
 
+INVERTED = bytes(range(255, -1, -1))
+
 # What Pillow raises for damaged files.
 DAMAGED = (EOFError, IndexError, OSError, SyntaxError, TypeError, ValueError, struct.error)
 
@@ -682,6 +684,8 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
     if photometric == tiff_files.CIELAB and bits[0] != 8:
         raise UnreadableImage(f"Windows does not open TIFF images in CIELab of {bits[0]} bits")
     profiled = photometric in TIFF_PROFILED and compression != tiff_files.JPEG and bits[0] in (8, 16)
+    # Planes of grey where zero is white, which is also grey of no colour space, and alpha.
+    white_alpha = photometric in (tiff_files.WHITE_IS_ZERO, None) and samples == 2 and bits[0] == 8 and planar
     wide = (
         photometric == PHOTOMETRIC_RGB
         and (samples > 4 or bits[0] in (4, 16) or bits[0] == 1 and samples == 3)
@@ -691,6 +695,7 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
             and bits[0] in (8, 16)
             and (extra[:1] == [UNSPECIFIED] or planar)
         )
+        or white_alpha
         or profiled
     )
     if extra and (not wide and samples == 4 or samples == 2 and photometric in (tiff_files.GREY, tiff_files.PALETTE)):
@@ -706,7 +711,9 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
         if profiled:
             return _profiled_samples(TIFF_PROFILED[photometric], values, bits[0], size, dpi)
         planes = [tiff_files.levels(plane, bits[0]) for plane in values]
-        if photometric == tiff_files.GREY:
+        if white_alpha:
+            planes[0] = planes[0].translate(INVERTED)
+        if photometric == tiff_files.GREY or white_alpha:
             if extra[:1] == [UNSPECIFIED]:
                 return _rgba(Image.frombytes("L", size, planes[0]), dpi)
             grey, alpha = (Image.frombytes("L", size, plane) for plane in planes[:2])

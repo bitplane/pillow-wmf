@@ -65,6 +65,23 @@ TILE_WIDTH, TILE_LENGTH, TILE_OFFSETS, TILE_COUNTS, SAMPLE_FORMAT = 322, 323, 32
 FILL_ORDER = 266
 FLOATING, SIGNED, FLOAT = 3, 2, 3  # The predictor of floating point numbers; sample formats.
 PLANAR, PREDICTOR, EXTRA_SAMPLES, JPEG_FORMAT, JPEG_LENGTH = 284, 317, 338, 513, 514
+ASCII = 2
+# Tags of one value.
+SINGLE = frozenset(
+    (
+        WIDTH,
+        HEIGHT,
+        COMPRESSION,
+        PHOTOMETRIC,
+        SAMPLES,
+        ROWS_PER_STRIP,
+        FILL_ORDER,
+        PLANAR,
+        PREDICTOR,
+        TILE_WIDTH,
+        TILE_LENGTH,
+    )
+)
 JPEG_RESTART, JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES, SUBSAMPLING = 515, 519, 520, 521, 530
 # Windows draws something unexplained for these, the same each time; this is the picture the tables describe.
 REBUILT_JPEG = "JPEG of the old kind in TIFF rebuilt from the tables in its tags, where Windows draws something else"
@@ -75,6 +92,7 @@ LZW_CLEAR, LZW_END, LZW_FIRST, LZW_LONGEST = 256, 257, 258, 12
 # The compressions of Windows' decoder: none, CCITT, LZW, JPEG, deflate and PackBits.
 KNOWN = {1, 2, 3, 4, 5, 6, 7, 8, 32773, 32946}
 CCITT = (2, 3, 4)
+MODIFIED_HUFFMAN = 2
 DEFAULT_SAMPLES = {RGB: 3, SEPARATED: 4}
 LINEAR_STEPS = 8192
 
@@ -83,6 +101,7 @@ LINEAR_STEPS = 8192
 class Directory:
     order: str
     entries: dict[int, tuple[int, int, bytes]]  # Tag: type, count, and the 4 bytes of the entry's value.
+    ignored: frozenset[int] = frozenset()  # Tags in the file that Windows does not read, left out of ``entries``.
 
     def values(self, data: bytes, tag: int, default=None):
         if tag not in self.entries:
@@ -102,7 +121,11 @@ class Directory:
 
 
 def directory(data: bytes) -> Directory | None:
-    """The first directory, or None where it cannot be read."""
+    """The first directory, or None where it cannot be read.
+
+    Windows reads no tag stored as text, and a tag of one value only where it
+    has exactly one: others count as missing.
+    """
     order = "<" if data[:2] == b"II" else ">"
     try:
         (start,) = struct.unpack_from(order + "I", data, 4)
@@ -115,7 +138,8 @@ def directory(data: bytes) -> Directory | None:
                 return None
     except struct.error:
         return None
-    return Directory(order, entries)
+    ignored = {tag for tag, (kind, count, _) in entries.items() if kind == ASCII or tag in SINGLE and count != 1}
+    return Directory(order, {tag: entry for tag, entry in entries.items() if tag not in ignored}, frozenset(ignored))
 
 
 def rewritten(data: bytes, found: Directory, changes: dict, strip: bytes | None = None) -> bytes:
@@ -220,6 +244,8 @@ def layout(data: bytes, found: Directory) -> Layout:
     chunky = 1 if planes > 1 else samples
     tile_width, tile_length = found.value(data, TILE_WIDTH), found.value(data, TILE_LENGTH)
     changes: dict = {}
+    if tile_width and not tile_length:
+        raise UnreadableImage("Windows does not open a TIFF image with a tile width but no tile length")
     if TILE_WIDTH in found.entries and tile_width and tile_length:
         places, sizes_tag = TILE_OFFSETS, TILE_COUNTS
         row = (tile_width * bits * chunky + 7) // 8
@@ -273,11 +299,15 @@ def normalised(data: bytes, found: Directory) -> bytes:
     first value of bits per sample for all samples, ignores
     planes of a single sample, and turns the bits of each byte of strips in fill
     order 2 before decoding them, except for CCITT and JPEG, which read them so
-    themselves; another fill order counts as 1.
+    themselves; another fill order counts as 1. Modified Huffman is read with
+    zero as white, also where the file says zero is black. Tags that Windows
+    does not read are left out.
     """
     bits = found.values(data, BITS, [1])
     compression = found.value(data, COMPRESSION, RAW)
-    changes: dict = {}
+    changes: dict = dict.fromkeys(found.ignored)
+    if compression == MODIFIED_HUFFMAN and found.value(data, PHOTOMETRIC) == GREY:
+        changes[PHOTOMETRIC] = [WHITE_IS_ZERO]
     samples = found.value(data, SAMPLES)
     if samples is None:
         samples = DEFAULT_SAMPLES.get(found.value(data, PHOTOMETRIC), 1)
@@ -414,8 +444,11 @@ def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | 
     if compression == LZW and not damaged:
         return None
     strips, whole = [], []
-    for part, size in zip(stored, pieces.sizes, strict=True):
+    for part, size, offset in zip(stored, pieces.sizes, pieces.offsets, strict=True):
         if compression == RAW:
+            # A single strip of rows without compression is read whole from where it begins, whatever its size.
+            if len(pieces.offsets) == 1:
+                part = data[offset : offset + size]
             out = part[:size] if len(part) >= size else b""
         elif compression == PACKBITS:
             out = _packbits(part, size)
