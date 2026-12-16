@@ -3,6 +3,7 @@
 Samples come as runs along a row of samples: (row, first column, column after the last).
 """
 
+from fractions import Fraction
 from io import BytesIO
 from itertools import product
 from pathlib import Path
@@ -19,6 +20,7 @@ from pillow_wmf.smoothing import (
     gray_pixel,
     smoothed_pixel,
 )
+from pillow_wmf.text_transform import TransformedFont, smoothed_mask
 
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
 
@@ -119,3 +121,22 @@ def test_the_cell_cuts_rows_of_a_glyph_beyond_it():
     tall = bytes(30)
     assert _within_cell((1, 30), (0, -25), tall, 1, 2, 2, 13) == ((1, 30), (0, -25), tall)
     assert _within_cell((1, 30), (0, -25), tall, 1, 2, 2, 24)[:2] == ((1, 4), (0, -2))
+
+
+@pytest.mark.parametrize("rows", [1, 5])
+@pytest.mark.parametrize("matrix", [(0, -16, -16, 0), (13.856, -8, -8, -13.856)])
+def test_turned_cleartype_ink_is_sampled_along_the_device_axes(matrix, rows):
+    # A quarter turn and a turn of 30 degrees, both 16 pixels per em of 1000 units.
+    notional = tuple(Fraction(value).limit_denominator(1000) / 1000 for value in matrix)
+    data = (FONTS / "layout.ttf").read_bytes()
+    font = TransformedFont(data, 0, notional, 1000, 700, 200, {}, quality=5, cleartype_rows=rows)
+    glyph = font.glyph(2, 10000)
+    _, contours, closed = font._device_contours(2)
+    size, bearing, pixels, smoothing = smoothed_mask(contours, 5, closed=closed, dropout=True, rows=rows)
+    assert (glyph.size, glyph.bearing, glyph.pixels, glyph.channels, glyph.smoothing) == (
+        size,
+        bearing,
+        pixels,
+        3,
+        "cleartype",
+    )

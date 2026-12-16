@@ -1059,6 +1059,9 @@ class FontFace:
         It takes one where the face has a strike of any depth at a square em,
         and where its gasp table does not ask for symmetric smoothing at the
         size; without a gasp table of version 1 or more, five everywhere else.
+        At 20 pixels or fewer the driver also keeps whole rows for a face of
+        bitmaps alone (EBLC without glyf), whose ink never comes from outlines
+        here; the table slots it checks beside that are never filled.
         """
         if square and (pixels, pixels) in self.strike_ems:
             return 1
