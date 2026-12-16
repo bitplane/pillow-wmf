@@ -15,12 +15,20 @@ from emfplus_refused_bmp_fixtures import bmp
 from emfplus_refused_image_fixtures import PART, WHOLE, frame, gif, lzw, pattern
 from emfplus_refused_jpeg_fixtures import segments
 from emfplus_refused_tiff_fixtures import (
+    ASCII,
     BITS,
     COMPRESSION,
+    GREY,
+    HEIGHT_TAG,
     LONG,
+    PHOTOMETRIC,
+    PLANAR,
     RGB,
     ROWS_PER_STRIP,
     SHORT,
+    STRIP_COUNTS,
+    TILE_WIDTH,
+    WIDTH_TAG,
     page,
     rows,
     tiff,
@@ -641,6 +649,83 @@ def gif_code_size_byte_files():
     yield before_code_size([], frame(PART, pattern(PART)), cut=9, background=77)
 
 
+# Damaged CCITT files, and tags damaged so that the decoder or the layout cannot read them (#287).
+CCITT_SIZE = 32, 24
+# One strip of a 1-bit picture of stripes and a box, as libtiff wrote it: Modified Huffman, Group 3 in one
+# dimension and Group 4, of black where zero.
+CCITT_STRIPS = {
+    2: b85decode(
+        "HGci@HU0ba_wV4x@7Umn@7w?#`}cq~z5DPrUj6>y$FQ(pn}Bd4-GDW24)1_9><IMWU*N~@*x-ln+yEW>_kcCM`|veh{r>0g*thT7fOqfRf"
+        "Hi*o@HPGW^Z"
+    ),
+    3: b85decode(
+        "025d5-v9}(@86&S_wV2V$M4wS0}tQ001@B6cmO81zkUEFtKYxC2ZJ8K2El%A04@YuumLr04)1^j*RUhd0PrvH0OR-UZ~=$!+yDsg-@E`5"
+        "Ti?F`6IJiu-~-R!umQL4+kgwde(V5EU%z|+CcnRafB"
+    ),
+    4: b85decode(
+        "Can8D@PY^+ltKs~f`kx31fc{FK?MjPf(R-IAc6}BAc6=egdqh91QaMiLM`D1g%Ffs1x5HlC_w}eK|%;1f(n8NAcDdOAc6`Z1Q0<&2q1zA"
+        "5J3bGP=W{`g2D(Of=~ef5C"
+    ),
+}
+
+
+def ccitt_page(compression, strip=None, **changes):
+    """A page of ``CCITT_STRIPS``; ``changes`` map tags, as ``t`` and their number, to entries or None."""
+    width, height = CCITT_SIZE
+    strip = CCITT_STRIPS[compression] if strip is None else strip
+    fields, strips = page(1, 1, GREY, compression=compression, strips=[strip])
+    fields |= {WIDTH_TAG: (SHORT, [width]), HEIGHT_TAG: (SHORT, [height]), ROWS_PER_STRIP: (SHORT, [height])}
+    for name, entry in changes.items():
+        if entry is None:
+            del fields[int(name[1:])]
+        else:
+            fields[int(name[1:])] = entry
+    return tiff([(fields, strips)])
+
+
+def ccitt_files():
+    width, height = CCITT_SIZE
+    for compression, strip in CCITT_STRIPS.items():
+        middle = len(strip) // 2
+        yield ccitt_page(compression)  # Undamaged, to compare.
+        yield ccitt_page(compression, strip[:middle])  # Cut short.
+        # Codes that do not exist.
+        yield ccitt_page(compression, strip[:middle] + b"\xff\xff\0\0" + strip[middle + 4 :])
+        yield ccitt_page(compression, strip[:middle] + bytes(len(strip) - middle))  # Zeros, as of a lost end.
+        yield ccitt_page(compression, t256=(SHORT, [width + 8]))  # Rows wider than the codes.
+        yield ccitt_page(compression, t256=(SHORT, [width - 5]))  # Narrower.
+        yield ccitt_page(compression, t257=(SHORT, [height + 6]), t278=(SHORT, [height + 6]))  # More rows.
+        yield ccitt_page(compression, t279=(LONG, [len(strip) + 300]))  # A size beyond the file.
+
+
+def retagged(data, old, new, count=None):
+    """A file whose entry of tag ``old`` is ``new``, and of ``count`` values if given, as damage leaves it."""
+    (start,) = struct.unpack_from("<I", data, 4)
+    (entries,) = struct.unpack_from("<H", data, start)
+    for at in range(start + 2, start + 2 + 12 * entries, 12):
+        if struct.unpack_from("<H", data, at)[0] == old:
+            kind, values = struct.unpack_from("<HI", data, at + 2)
+            entry = struct.pack("<HHI", new, kind, values if count is None else count)
+            return data[:at] + entry + data[at + 8 :]
+    raise ValueError(f"No tag {old}")
+
+
+def tag_files():
+    yield ccitt_page(2, t256=(SHORT, [21771]))  # Rows far wider than the codes.
+    yield ccitt_page(2, t277=(ASCII, [1]))  # Samples of a kind that is not a number.
+    yield ccitt_page(2, t258=(ASCII, [1]))  # Bits per sample so.
+    planes = tiff([page(2, 8, GREY, strips=rows(2, 8, planes=True), entries={PLANAR: (SHORT, [2])})])
+    yield retagged(planes, STRIP_COUNTS, TILE_WIDTH)  # A tile width of two values instead of sizes of strips.
+    yield retagged(tiff([page(3, 8, RGB)]), STRIP_COUNTS, TILE_WIDTH)
+    yield tiff([page(3, 8, RGB, entries={PHOTOMETRIC: (SHORT, [RGB, GREY])})])  # Two colour spaces.
+    yield retagged(tiff([page(3, 8, RGB)]), PHOTOMETRIC, PHOTOMETRIC, count=160)  # Values that lie beyond the file.
+    yield retagged(planes, PHOTOMETRIC, PHOTOMETRIC, count=160)
+    # A BITMAPCOREHEADER file that ends in its colours, and one whose pixels begin beyond its end.
+    yield bmp(8, size=12)[:200]
+    core = bmp(1, size=12)
+    yield core[:10] + struct.pack("<I", len(core) + 100) + core[14:]
+
+
 def cases():
     yield "emfplus-images-unknown-formats", sheet_of(unknown_files())
     yield "emfplus-images-png-damaged", sheet_of(png_files())
@@ -655,3 +740,5 @@ def cases():
     yield "emfplus-images-gif-cut-offsets", sheet_of(gif_cut_offset_files())
     yield "emfplus-images-gif-code-size-rules", sheet_of(gif_code_size_rule_files())
     yield "emfplus-images-gif-code-size-byte", sheet_of(gif_code_size_byte_files())
+    yield "emfplus-images-tiff-ccitt-damaged", sheet_of(ccitt_files(), size=CCITT_SIZE, columns=4)
+    yield "emfplus-images-damaged-tags", sheet_of(tag_files())

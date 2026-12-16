@@ -399,7 +399,8 @@ def _from_core(data: bytes) -> bytes:
     offset = max(offset, 14 + BMP_CORE + 3 * count)
     info = struct.pack("<IiiHHIIiiII", 40, width, height, 1, bits, 0, 0, 0, 0, count, 0)
     start = 14 + len(info) + len(colors)
-    return b"BM" + struct.pack("<IHHI", start + len(data) - offset, 0, 0, start) + info + colors + data[offset:]
+    pixels = data[offset:]  # None where they would begin beyond the end.
+    return b"BM" + struct.pack("<IHHI", start + len(pixels), 0, 0, start) + info + colors + pixels
 
 
 def _masked(pixels: bytes, width: int, height: int, bits: int, masks: tuple[int, ...]) -> bytes:
