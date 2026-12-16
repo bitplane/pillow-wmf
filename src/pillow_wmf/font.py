@@ -547,7 +547,10 @@ class RasterFont:
             advance=advance + bool(self.synthetic_bold and advance),
             ink_span=ink_span,
             background_ink_span=(floor(start), ceil(end)) if self.escapement % 900 else ink_span,
-            first_column=floor(start + Fraction(1, 2)),
+            # Through a plain scale, the column where the driver's black box starts.
+            first_column=floor(start + Fraction(1, 2))
+            if self.escapement or self.synthetic_bold or self.synthetic_italic
+            else self.outlines.black_box_left(index),
             source=self.outlines,
         )
 
@@ -1110,6 +1113,7 @@ class FontFace:
             oblique=italic,
             embolden=bold,
             blank=blank,
+            bounds=self.bounds,
             outlined=True,
             composites=self.composites,
         )

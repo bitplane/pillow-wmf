@@ -213,6 +213,14 @@ def test_the_font_drivers_em_wraps_at_32768_pixels(fonts):
     assert ink(dc) == {(x, y) for x in range(3, 13) for y in range(3, 13)}
 
 
+@pytest.mark.parametrize(("across", "left"), [(2, 0), (10, -2), (40, 0)])
+def test_a_squeezed_glyph_past_the_wrap_starts_its_black_box_where_the_wrapped_em_turns_it(across, left):
+    """At 100000 pixels the em wraps to -31072, which turns the glyph half round: A, from 50 to 550 of a 1000
+    unit em, lies left of its origin, cut to the font's box, which starts 2 pixels left of the head box."""
+    face = FontFace.from_path(Path(__file__).resolve().parents[1] / "fonts/broken/intact.ttf")
+    assert face.at_size(100_000, width=across).glyph("A", 1).first_column == left
+
+
 @pytest.mark.parametrize(("em", "corner", "drawn"), [(33_000, (-6884, 7825), False), (43_000, (-4770, 5422), True)])
 def test_a_turned_glyph_shows_within_the_bounds_of_its_cell(fonts, em, corner, drawn):
     """The wrapped em turns the glyph half round, towards the cell's far corner and past it."""
