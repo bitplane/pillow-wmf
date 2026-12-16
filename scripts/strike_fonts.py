@@ -478,26 +478,27 @@ def draw(d, runs):
 
 
 def qualities_sheet():
-    """The qualities face. Two rows of ABCD, transparent, at NONANTIALIASED and ANTIALIASED quality, on baselines 14
-    and 32: at an em of 12 from x 2 and of 20 from 34 (both strikes), and NONANTIALIASED also at 18 from 80 (lent
-    from 20). Then, opaque on gray and NONANTIALIASED, on the baseline 112: GHGD at 12 from 4, GHG at 15 (lent from
-    12) from 36, and HGH at 12 from 72.
+    """The qualities face. Five rows of ABCD, transparent, at NONANTIALIASED, ANTIALIASED, CLEARTYPE, DEFAULT and
+    CLEARTYPE_NATURAL quality, on baselines 14 to 86, 18 apart: at an em of 12 from x 2, of 20 from 34 (both
+    strikes), and of 18 from 80 (lent from 20). Then, opaque on gray and NONANTIALIASED, on the baseline 112: GHGD at
+    12 from 4, GHG at 15 (lent from 12) from 36, HGH at 12 from 72, and GHG at 12 in CLEARTYPE from 100.
 
-    It tells which qualities draw a strike, whether D falls back to its outline beside its bitmaps, and where the
-    bitmaps sit: bearings, advances and the opaque cell, whether it follows the strike's line metrics and covers
-    G's ink past its advance or H's above the cell.
-
-    Windows draws outlines in place of the strikes at CLEARTYPE, DEFAULT and CLEARTYPE_NATURAL quality, and
-    smooths the outlines ANTIALIASED draws at 18: the sheet leaves those out while their ink is not drawn as
-    Windows draws it.
+    It tells which qualities draw a strike, whether its bitmaps are smoothed, whether D falls back to its outline
+    beside them, and where the bitmaps sit: bearings, advances and the opaque cell, whether it follows the
+    strike's line metrics and covers G's ink past its advance or H's above the cell.
     """
     runs = []
-    for row, quality in enumerate((NONANTIALIASED, ANTIALIASED)):
+    for row, quality in enumerate((NONANTIALIASED, ANTIALIASED, CLEARTYPE, DEFAULT, CLEARTYPE_NATURAL)):
         y = 14 + 18 * row
-        for x, height in ((2, 12), (34, 20), (80, 18))[: 3 - row]:
+        for x, height in ((2, 12), (34, 20), (80, 18)):
             runs.append(Run(x, y, "qualities", height, "ABCD", quality=quality))
-    for x, height, text in ((4, 12, "GHGD"), (36, 15, "GHG"), (72, 12, "HGH")):
-        runs.append(Run(x, 112, "qualities", height, text, quality=NONANTIALIASED, opaque=True))
+    for x, height, text, quality in (
+        (4, 12, "GHGD", NONANTIALIASED),
+        (36, 15, "GHG", NONANTIALIASED),
+        (72, 12, "HGH", NONANTIALIASED),
+        (100, 12, "GHG", CLEARTYPE),
+    ):
+        runs.append(Run(x, 112, "qualities", height, text, quality=quality, opaque=True))
     return runs
 
 
@@ -538,8 +539,7 @@ TRANSFORMS = (
     ((6, 26), {"escapement": 450}),
     ((4, 20), {"weight": 700}),
     ((4, 20), {"italic": 1}),
-    # Simulated bold at an em of 18, lent from 20, which Windows draws in a way yet to be explained.
-    None,
+    ((4, 24), {"weight": 700, "height": 18}),
     ((4, 20), {"height": 6, "world": (2, 0, 0, 2)}),
     ((20, 28), {"world": (0, -1, 1, 0)}),
     ((6, 24), {"world": (0.866, -0.5, 0.5, 0.866)}),
@@ -554,16 +554,13 @@ TRANSFORMS = (
 def transforms_sheet():
     """The qualities face, transparent and NONANTIALIASED: BA in tiles 32 pixels square, four to a row. Row one:
     upright at an em of 12, the strike's; at escapements of 900, 1800 and 2700. Row two: at an escapement of 450;
-    simulated bold; simulated italic; and an empty tile. Row three, in GM_ADVANCED: at an em of 6 under a world
-    scale of 2; at 12 turned a quarter left, and 30 degrees left, by the world transform; and mirrored across by
-    it. Row four: at 12 under a world scale of 4/3 across, in GM_ADVANCED, and at 12 with a
+    simulated bold; simulated italic; simulated bold at an em of 18, lent from 20. Row three, in GM_ADVANCED: at an em
+    of 6 under a world scale of 2; at 12 turned a quarter left, and 30 degrees left, by the world transform; and
+    mirrored across by it. Row four: at 12 under a world scale of 4/3 across, in GM_ADVANCED, and at 12 with a
     requested width of 8, in GM_COMPATIBLE, both 16 pixels per em across, which EBSC lends the strike of 12 to; at
     12 with the natural width of 6 requested; and mirrored down by the world transform in GM_ADVANCED."""
     runs = []
-    for tile, cell in enumerate(TRANSFORMS):
-        if cell is None:
-            continue
-        (dx, dy), changes = cell
+    for tile, ((dx, dy), changes) in enumerate(TRANSFORMS):
         x, y = 32 * (tile % 4) + dx, 32 * (tile // 4) + dy
         changes = {"height": 12} | changes
         runs.append(Run(x, y, "qualities", text="BA", **changes))
@@ -588,14 +585,15 @@ def formats_sheet():
 
 
 def depths_sheet():
-    """The depth faces at an em of 20, their strikes', transparent on white: ABC from x 2 and 44 at NONANTIALIASED
-    and ANTIALIASED quality, on baselines 20, 50, 80 and 110 for depths of 2, 4 and 8 bits and the pair face.
+    """The depth faces at an em of 20, their strikes', transparent on white: ABC from x 2, 44 and 86 at
+    NONANTIALIASED, ANTIALIASED and CLEARTYPE quality, on baselines 20, 50, 80 and 110 for depths of 2, 4 and 8 bits
+    and the pair face.
 
-    It tells whether Windows draws strikes of more than one bit a pixel, at which qualities, and which of two
-    strikes of one size it takes. (At CLEARTYPE it draws the outlines, whose ink the sheet leaves out.)"""
+    It tells whether Windows draws strikes of more than one bit a pixel, at which qualities, how it maps their
+    levels, and which of two strikes of one size it takes."""
     runs = []
     for row, face in enumerate(("depth-2", "depth-4", "depth-8", "depth-pair")):
-        for x, quality in ((2, NONANTIALIASED), (44, ANTIALIASED)):
+        for x, quality in ((2, NONANTIALIASED), (44, ANTIALIASED), (86, CLEARTYPE)):
             runs.append(Run(x, 20 + 30 * row, face, 20, "ABC", quality=quality))
     return runs
 
