@@ -16,6 +16,7 @@ from pillow_wmf import (
     TraceContext,
     UnsupportedOperation,
 )
+from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import FormatError, Limits, LogFont, Metafile, UnknownRecord, bitmaps, fixed, text, variable
 from pillow_wmf.emf.player import embedded_metafile, fitted_rectangles, play, turned_rectangles
 from pillow_wmf.numeric import float32
@@ -734,7 +735,19 @@ def test_extreme_values_in_drawing_records_raise_only_documented_errors():
         else:
             outcomes["played"] += 1
     assert outcomes["played"] > 1000
-    assert outcomes["ResourceLimitError"] > 0
+    # A drawing budget runs out as a documented error too. Which random draws
+    # reach one depends on the sheets in the pool, so a styled pen 2**31 wide
+    # under a nearly degenerate transform is played on its own.
+    huge_pen = [
+        fixed.IntersectClipRect(0, 0, 16, 16),
+        fixed.SetWorldTransform(-1.0, 0.0, 1.7e38, -1.00003, 12.0, 12.0),
+        bitmaps.ExtCreatePen(1, 0, 0, 0, 0, 0x10003, 2**31, 0, 255, 0),
+        fixed.SelectObject(1),
+        variable.Polyline((0, 0, 15, 15), ((2, 2), (12, 3), (3, 12))),
+    ]
+    context = RasterContext(24, 24, fonts=fonts, trace_calls=False, max_geometry_points=20_000)
+    with pytest.raises(ResourceLimitError):
+        play(Metafile.build(huge_pen, frame=(0, 0, 2400, 2400)), context, rect=(0, 0, 24, 24))
 
 
 def multiformats(embedded: bytes, output=(0, 0, 100, 100), signature=0x464D4520) -> variable.Comment:
