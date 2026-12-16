@@ -20,6 +20,7 @@ from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
 from pillow_wmf.clip import region_outlines
 from pillow_wmf.emf import Metafile, UnknownRecord, fixed
 from pillow_wmf.emf.player import Fails, _complete_dib
+from pillow_wmf.emf.recorder import Recorder as EMFRecorder
 from pillow_wmf.font_scaler import scaler
 from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.gdi_math import ArcEnd, angle_arc
@@ -610,7 +611,7 @@ def test_dashes_off_the_surface_are_not_widened(monkeypatch):
     monkeypatch.setattr(
         raster_paint,
         "widen_dashes",
-        lambda shape, dashes, visible: widened.extend(dashes) or widen(shape, dashes, visible),
+        lambda shape, dashes, *boxes: widened.extend(dashes) or widen(shape, dashes, *boxes),
     )
     dc = RasterContext(32, 32, trace_calls=False)
     dc.select_object(dc.ext_create_pen(0x10207, 2, 0, entries=(2, 2)))
@@ -629,6 +630,43 @@ def test_repeated_widening_is_a_resource_error():
     with pytest.raises(ResourceLimitError):
         for _ in range(12):
             dc.widen_path()
+
+
+def stretched_pen(shape, width):
+    """A pen 32767 times wider than high: its joints walk hundreds of vertices, nearly all off the picture."""
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_window_extent(1, -1)
+    recorder.set_viewport_extent(32767, 1)
+    recorder.set_window_origin(11, 0)
+    recorder.set_viewport_origin(0, 40)
+    recorder.select_object(recorder.create_pen(0, width, 0))
+    getattr(recorder, shape)(2, 2, 20, 20, *(() if shape == "ellipse" else (2, 2, 20, 4)))
+    return recorder.to_bytes()
+
+
+@pytest.mark.parametrize(("shape", "width"), [("ellipse", 200), ("ellipse", 40), ("pie", 40)])
+def test_pen_vertices_beyond_the_picture_are_not_walked(shape, width, monkeypatch):
+    data = stretched_pen(shape, width)
+    culled = render(data, (64, 64))
+    monkeypatch.setattr(RasterPainter, "_picture_box", None)
+    assert render(data, (64, 64), max_geometry_points=10**9).tobytes() == culled.tobytes()
+    if width == 200:
+        with pytest.raises(ResourceLimitError):
+            render(data, (64, 64))
+
+
+@pytest.mark.parametrize("shape", ["rectangle", "ellipse", "round_rect"])
+def test_an_inside_frame_pen_too_wide_to_convert_insets_nothing_in_recorded_bounds(shape):
+    recorder = EMFRecorder()
+    recorder.set_graphics_mode(2)
+    recorder.set_world_transform(1.0, 1e30, 0.0, 1.0, 0.0, 0.0)
+    recorder.select_object(recorder.create_pen(6, 5, 0))
+    getattr(recorder, shape)(2, 2, 20, 20, *((5, 5) if shape == "round_rect" else ()))
+    data = recorder.to_bytes(frame=(0, 0, 1000, 1000))
+    left, top, right, bottom = struct.unpack_from("<4i", data, 8)
+    assert -64 < left <= right < 64 and -64 < top <= bottom < 64
+    render(data, (64, 64))
 
 
 # Gradients and regions

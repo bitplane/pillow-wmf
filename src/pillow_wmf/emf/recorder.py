@@ -45,7 +45,7 @@ from ..ellipse import advanced_arc, arc_figure
 from ..gdi import Call, Handle, InvalidOperation
 from ..geometry import DevicePath, coverage_spans
 from ..limits import DEFAULT_LIMITS, MAX_CLIP_PATH_ROWS
-from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, _round_half_away
+from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, _round_half_away
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import BitmapData, EncodedText, FontRequest, RegionGeometry
@@ -1179,7 +1179,9 @@ class Recorder(TraceContext):
             # Without a pen only the interior is drawn.
             box = (box[0], box[1], box[2] - 1, box[3] - 1)
         elif state.pen.style == PS_INSIDEFRAME:
-            width = round(abs(state.pen.width * state.mapping.linear_scale[0]))
+            width = abs(state.pen.width * state.mapping.linear_scale[0])
+            # A width too large to convert to 28.4 insets nothing.
+            width = round(width) if width * 16 < CONVERSION_LIMIT else 0
             box = (box[0] + width // 2, box[1] + width // 2, box[2] - (width - 1) // 2, box[3] - (width - 1) // 2)
         self._draw(state, self._stroked(state, box, frame=record_type is fixed.Rectangle))
 

@@ -971,12 +971,20 @@ class RasterPainter:
         """
         pen = self.state.pen
         box = self._dash_box if visible else None
+        picture = self._picture_box if visible else None
         if pen.geometric and pen.pattern:
             dashes = [dash for path in paths for dash in self._dashes(widener_segments(path), path.closed, box)]
             if visible:
                 dashes = [dash for dash in dashes if dash[0] and self._reaches_surface(dash[0])]
-            return [points for points, _ in widen_dashes(self.widen_shape, dashes, box)]
-        return [points for points, _ in widen(self.widen_shape, paths, self._surface_box() if visible else None)]
+            return [points for points, _ in widen_dashes(self.widen_shape, dashes, box, picture)]
+        return [
+            points for points, _ in widen(self.widen_shape, paths, self._surface_box() if visible else None, picture)
+        ]
+
+    @cached_property
+    def _picture_box(self) -> Box:
+        """The box of the surface's pixel samples."""
+        return 0, 0, 16 * (self._width - 1), 16 * (self._height - 1)
 
     def _figure_pixels(self, segments, closed, *, miter=False):
         # A wholly collapsed figure still has a pen footprint. There is
