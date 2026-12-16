@@ -156,14 +156,19 @@ def _text(face, text, *, height=-24, escapement=0, quality=3, size=64):
     return render(recorder.to_bytes(), (size, size), fonts=FontCollection([face]))
 
 
-@pytest.mark.parametrize("name", ["strikes.ttf", "strikes-unlent.ttf", "notdef-only.ttf"])
+@pytest.mark.parametrize(
+    ("name", "height"),
+    [
+        *((name, height) for name in ("strikes.ttf", "strikes-unlent.ttf") for height in (-2, -5, -16, -300)),
+        *(("notdef-only.ttf", height) for height in (-2, -5, -16, -24, -300)),
+    ],
+)
 @pytest.mark.parametrize("escapement", [0, 450, 900])
-@pytest.mark.parametrize("height", [-2, -5, -16, -24, -300])
 def test_faces_whose_only_outline_is_notdefs_draw_outlines_at_every_size(name, escapement, height):
     """FreeType scales no glyph of such a face while it has strikes; Windows draws its outlines where no strike fits.
 
-    A and B have none: their cells are drawn, with the outlines' advances. Strikes
-    are #301.
+    A and B have none: their cells are drawn, with the outlines' advances. The
+    strike's own em, 24, is in test_strikes.py (#301).
     """
     face = FontFace.from_path(BROKEN / name)
     font = face.at_size(-height)
