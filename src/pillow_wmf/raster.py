@@ -3680,6 +3680,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             device_metrics=face.device_metrics if face.rounds_scales else None,
             average_width=face.average_width,
             composites=face.composites,
+            strike=face.strike(matrix, quality=quality, italic=bool(request.italic) and not face.italic),
         )
         if (
             font.bounds is not None

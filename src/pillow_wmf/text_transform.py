@@ -140,6 +140,8 @@ class TransformedFont:
     average_width: int = 0
     # Where the components of composite glyphs go, for a TrueType face that has any.
     composites: object = None
+    # The face's strike, whose bitmaps stand in for the outlines it has; see ``strikes``.
+    strike: object = None
     _frame: object = field(default=None, repr=False)
     _glyphs: dict = field(default_factory=dict, repr=False)
     _reflections: dict = field(default_factory=dict, repr=False)
@@ -160,7 +162,7 @@ class TransformedFont:
                 a, b, c, d = self.matrix
                 matrix = (-a if across else a, -b if across else b, -c if down else c, -d if down else d)
                 self._reflections[key] = replace(
-                    self, matrix=matrix, _frame=None, _glyphs={}, _lock=Lock(), _reflections={}
+                    self, matrix=matrix, strike=None, _frame=None, _glyphs={}, _lock=Lock(), _reflections={}
                 )
             return self._reflections[key]
 
@@ -168,8 +170,13 @@ class TransformedFont:
         with self._lock:
             glyph = self._glyphs.get(index)
             if glyph is None:
+                drawn = (
+                    None if self.blank or self.strike is None else self.strike.device_bitmap(index, bold=self.embolden)
+                )
                 if self.blank:
                     glyph = Glyph((0, 0), (0, 0), b"", 0, index, 1)
+                elif drawn is not None:
+                    glyph = Glyph(*drawn, 0, index, 1)
                 else:
                     glyph = self._outline(index) if self.outlined else self._render(index, max_pixels)
                 self._glyphs[index] = glyph = replace(glyph, path_source=self)

@@ -24,6 +24,7 @@ from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
 from .numeric import efloat_sqrt, float32
 from .opentype import script_tags
+from .strikes import Bitmap, emboldened, lent_sizes, scaled, strike_sizes, turned, within_cell
 from .symbol import WINDOWS_SYMBOL_BYTES
 from .text_math import glyph_rotation
 
@@ -81,6 +82,43 @@ def _without_strikes(data, index):
         stream = BytesIO()
         font.save(stream)
     return stream.getvalue()
+
+
+class Strike:
+    """A face's strike of one bit a pixel, lent or not, whose bitmaps Windows draws in place of the outlines; see
+    ``strikes``. ``unit`` turns the glyphs onto the device (see ``turned``), and ``cell`` is the font's ascent
+    and descent in whole pixels, which bounds their rows."""
+
+    def __init__(self, data, index, number, *, scale=(1, 1), unit=(1, 0, 0, -1), cell=(0, 0)):
+        with _FREETYPE:
+            self.face = _Face.from_bytes(data, index=index)
+        self.face.select_size(number)
+        self.scale, self.unit, self.cell = scale, unit, cell
+        self._lock = Lock()
+
+    def bitmap(self, index) -> Bitmap | None:
+        """The glyph's bitmap, scaled where the strike is lent; None where the strike has none."""
+        with self._lock:
+            try:
+                self.face.load_glyph(index, ft.FT_LOAD_DEFAULT)
+            except ft.FT_Exception:
+                return None
+            slot = self.face.glyph
+            if slot.format != ft.FT_GLYPH_FORMAT_BITMAP or slot.bitmap.pixel_mode != ft.FT_PIXEL_MODE_MONO:
+                return None
+            bitmap = slot.bitmap
+            pixels = _unpack_bitmap(bitmap, mono=True)
+            drawn = Bitmap(bitmap.width, bitmap.rows, slot.bitmap_left, slot.bitmap_top, pixels)
+        return scaled(drawn, *self.scale)
+
+    def device_bitmap(self, index, *, bold=False):
+        """The glyph's size, bearing from its origin and pixels on the device; None where the strike has none."""
+        bitmap = self.bitmap(index)
+        if bitmap is None:
+            return None
+        if bold:
+            bitmap = emboldened(bitmap)
+        return turned(within_cell(bitmap, *self.cell), self.unit)
 
 
 # The most pixels per em that FreeType sizes a face to.
@@ -300,6 +338,8 @@ class RasterFont:
     overflowing: frozenset = frozenset()
     # Where the components of composite glyphs go, for a TrueType face that has any.
     composites: object = None
+    # The strike whose bitmaps the glyphs are drawn from, where it has them; see ``Strike``.
+    strike: Strike | None = None
     _glyphs: dict[int, Glyph] = field(default_factory=GlyphCache)
     # One FreeType face has one glyph slot: glyph realization is serialized.
     # Copies made with dataclasses.replace share the face, cache and lock.
@@ -364,6 +404,11 @@ class RasterFont:
                     advance = instructed if advance is None else advance
             else:
                 advance = rounded(self.design_advances[index] * self.advance_fixed)
+            glyph = self._strike_glyph(index, advance, max_pixels)
+            if glyph is not None:
+                self._glyphs.store(index, glyph)
+        if glyph is None:
+            # Not cached, and not in a strike: drawn from the outline, with the flags, masks and advance above.
             sampled_end = None
             if self.quality not in (3, 4) and not self.escapement % 3600 and not self.synthetic_bold:
                 # Instructions that turn themselves off leave the plain outline.
@@ -476,6 +521,32 @@ class RasterFont:
             # otherwise; the ink is drawn.
             return replace(glyph, advance=1, background_ink_span=(0, 0), overflow=0, covered=False)
         return glyph
+
+    def _strike_glyph(self, index, advance, max_pixels) -> Glyph | None:
+        """The glyph as the strike has it, advancing by ``advance``; None where the font has no strike or the
+        strike no bitmap of it."""
+        if self.strike is None or self.blank:
+            return None
+        drawn = self.strike.device_bitmap(index, bold=self.synthetic_bold)
+        if drawn is None:
+            return None
+        (width, height), (left, top), pixels = drawn
+        if self.ink_window is not None and pixels:
+            (width, height), (left, top), pixels = _windowed((width, height), (left, top), pixels, *self.ink_window)
+        if width * height > max_pixels:
+            raise ResourceLimitError("Glyph pixel limit exceeded")
+        return Glyph(
+            (width, height),
+            (left, top),
+            pixels,
+            advance + bool(self.synthetic_bold and advance),
+            index,
+            ink_span=(left, left + width),
+            background_ink_span=(left, left + width),
+            first_column=left,
+            last_column=left + width - 1,
+            path_source=self.path_outlines,
+        )
 
     def _sampled_end(self, index, hinted) -> int:
         """How many pixels past its origin an upright ClearType glyph's ink covers: see ``cleartype_end``.
@@ -869,6 +940,8 @@ class FontFace:
             self.outline_table = outlines
             self.device_metrics = {}
             self.rounds_scales = "VDMX" in font
+            self.strike_sizes = strike_sizes(font.getTableData("EBLC")) if "EBLC" in font else {}
+            self.lent_sizes = lent_sizes(font.getTableData("EBSC")) if "EBSC" in font and self.strike_sizes else {}
             if "VDMX" in font:
                 table = font["VDMX"]
                 # RasterContext has square device pixels. These ratios describe
@@ -1146,6 +1219,33 @@ class FontFace:
             composites=self.composites,
         )
 
+    def strike(self, matrix, *, quality, italic) -> Strike | None:
+        """The strike drawn through ``matrix``, a notional-to-device matrix as ``TransformedFont`` has it, where it
+        turns glyphs by quarter turns at most without reflecting them, and text is NONANTIALIASED without simulated
+        italic; see ``strikes``. Otherwise, or without one, None.
+
+        The em is in whole pixels each way: a font scaled a little unequally,
+        as a metafile's text records may scale it, still draws the strike of
+        the em both round to.
+        """
+        if not self.strike_sizes or quality != 3 or italic:
+            return None
+        a, b, c, d = (Fraction(value) for value in matrix)
+        if (a or d) and (b or c) or a * d - b * c >= 0:
+            return None
+        units = self.units_per_em
+        across, down = whole_em(abs(a or c) * units, units), whole_em(abs(b or d) * units, units)
+        source = (across, down) if (across, down) in self.strike_sizes else self.lent_sizes.get((across, down))
+        if source not in self.strike_sizes:
+            return None
+        scale = (Fraction(across, source[0]), Fraction(down, source[1]))
+        unit = tuple((value > 0) - (value < 0) for value in (a, b, c, d))
+        vertical = self._per_unit(down)
+        cell = self.device_metrics.get(down, (rounded(self.ascent * vertical), -rounded(self.descent * vertical)))
+        return Strike(
+            self.data, self.index, self.strike_sizes[source], scale=scale, unit=unit, cell=(cell[0], -cell[1])
+        )
+
     def _per_unit(self, pixels) -> Fraction:
         """Pixels per design unit as the font driver holds them, in 16.16."""
         return Fraction(round(Fraction(pixels) * 65536 / self.units_per_em), 65536)
@@ -1345,6 +1445,13 @@ class FontFace:
                     ),
                     blank=blank,
                     composites=self.composites,
+                    strike=None
+                    if escapement or outlines is not None
+                    else self.strike(
+                        (Fraction(width) / self.units_per_em, 0, 0, -Fraction(size) / self.units_per_em),
+                        quality=quality,
+                        italic=synthetic_italic,
+                    ),
                     outlines=outlines,
                     ink_window=ink_window,
                     overflowing=self.overflowing,
