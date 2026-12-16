@@ -83,6 +83,8 @@ def _without_strikes(data, index):
     return stream.getvalue()
 
 
+# The most pixels per em that FreeType sizes a face to.
+MOST_PIXELS_PER_EM = 0xFFFF
 # The longest advance of a glyph, in device pixels, that Windows draws: a signed 16-bit number; see RasterFont.
 LONGEST_ADVANCE = 32767
 
@@ -1053,8 +1055,8 @@ class FontFace:
             composites=self.composites,
         )
 
-    def _outlines(self, size, width, quality, escapement, bold, italic, blank):
-        """The font as filled outlines, at sizes where GDI makes no glyph bitmaps; otherwise None."""
+    def _outlines(self, size, width, quality, escapement, bold, italic, blank, *, forced=False):
+        """The font as filled outlines, at sizes where GDI makes no glyph bitmaps, or ``forced``; otherwise None."""
         from .text_transform import TransformedFont, device_box, fills_outlines  # noqa: PLC0415 - as _scan_masks
 
         sine, cosine = glyph_rotation(escapement)
@@ -1063,7 +1065,7 @@ class FontFace:
         if escapement:
             sine, cosine = Fraction(sine), Fraction(cosine)
             matrix = (cosine * across, -sine * down, -sine * across, -cosine * down)
-        if not fills_outlines(device_box(self.bounds, matrix), quality):
+        if not forced and not fills_outlines(device_box(self.bounds, matrix), quality):
             return None
         return TransformedFont(
             self.data,
@@ -1205,6 +1207,12 @@ class FontFace:
                 if len(self._sizes) >= 32:
                     self._sizes.pop(next(iter(self._sizes)))
                 outlines = self._outlines(size, width, quality, escapement, synthetic_bold, synthetic_italic, blank)
+                if outlines is None and max(mask_width, whole_em(size, self.units_per_em)) > MOST_PIXELS_PER_EM:
+                    # Bitmaps at an em FreeType holds no size for: Windows drew a face whose box has no height
+                    # there as it drew one whose box holds its glyphs, which fills their outlines.
+                    outlines = self._outlines(
+                        size, width, quality, escapement, synthetic_bold, synthetic_italic, blank, forced=True
+                    )
                 try:
                     answered = self.answered(stretched=stretched)
                     with _FREETYPE:
