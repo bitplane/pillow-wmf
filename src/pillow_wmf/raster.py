@@ -119,11 +119,11 @@ from .text_transform import (
     device_box,
     escapement_extents,
     fills_outlines,
-    keeps_base,
     opaque_area,
     pixels_per_em,
     place_run,
     realizes,
+    realizes_bitmap,
     run_length,
 )
 from .transfer import SourceTransfer as SourceTransfer
@@ -3483,10 +3483,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         em = math.floor(math.hypot(matrix[1], matrix[3]) * face.units_per_em + 0.5)
         if em >= 32768 and not em % 32768:
             return False
-        # Unturned, the matrix asked for is the one the driver realizes; a
-        # turned one is judged as it is realized.
-        compatible = self._font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED
-        return bool((request.escapement if compatible else request.orientation) % 3600) or keeps_base(matrix)
+        return self._glyphs_realize(request, face)
 
     def _linear_transform(self):
         """The world-to-device linear part (m11, m12, m21, m22), page scaling included."""
@@ -3581,15 +3578,11 @@ class RasterContext(ExecutionContext[DrawingState]):
             em_width = em_height * self._font_aspect()
         return em_height, em_width
 
-    def _transformed_text(
-        self, request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
-    ):
-        """Realize and place a run from its 28.4 origin through its full notional-to-device matrix.
-
-        See ``text_transform``.
+    def _glyph_frame(self, request, face):
+        """The request as an outline run lays it out, the linear transform it is laid out through, the em's logical
+        width and ``notional_matrix(angle, rotation=glyph_rotation, em_width=...)``, notional units to device pixels
+        with the em turned by an angle.
         """
-        text_state = self._state.text_state
-        explicit_advances = bool(advances)
         compatible = self._font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED
         upem = face.units_per_em
         m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
@@ -3605,7 +3598,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             # by the world transform, and turns mirrored text the other way.
             request = replace(request, escapement=-request.escapement)
 
-        def notional_matrix(angle, rotation=glyph_rotation):
+        def notional_matrix(angle, rotation=glyph_rotation, em_width=em_width):
             if compatible:
                 # A compatible-mode font rotates by its escapement in device
                 # space, after the world transform scales it.
@@ -3637,6 +3630,57 @@ class RasterContext(ExecutionContext[DrawingState]):
             # The world transform mirrors GM_ADVANCED angles itself; undo the
             # compatible-mode reflection of the escapement.
             request = replace(request, escapement=-request.escapement)
+        return request, (m11, m12, m21, m22), em_width, notional_matrix
+
+    def _glyphs_realize(self, request, face) -> bool:
+        """Whether the TrueType driver realizes an outline font as turned by its orientation (escapement in
+        GM_COMPATIBLE).
+
+        The matrix is judged as ``realizes`` and ``realizes_bitmap`` do. GDI
+        refuses a stretched font, too, whose unstretched counterpart (the
+        same font with no requested width) the driver would refuse by its
+        bitmap; such text draws nothing either.
+        """
+        compatible = self._font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED
+        request, (m11, _, _, m22), em_width, notional_matrix = self._glyph_frame(request, face)
+        angle = request.escapement if compatible else request.orientation
+        oblique = bool(request.italic) and not face.italic
+
+        def driven(em_width):
+            # An entry that vanishes in the font driver's 16.16 is none, so
+            # that a quarter turn not quite exact still lies along the axes.
+            return tuple(value if fix(value) else 0 for value in notional_matrix(angle, em_width=em_width))
+
+        matrix = driven(em_width)
+        if not realizes(face.bounds, matrix) or not realizes_bitmap(face, matrix, oblique=oblique):
+            return False
+        if request.width and not self._ignores_width(request, face):
+            if self.mapping.graphics_mode != GM_ADVANCED and self.mapping.world[:4] == IDENTITY_TRANSFORM[:4]:
+                # A compatible-mode font without a width is as wide as it is
+                # tall on the device, whatever the page's aspect.
+                plain_width, _ = self._logical_em(request, face)
+                plain_width *= abs(m22 / m11)
+            else:
+                _, plain_width = self._logical_em(replace(request, width=0), face)
+            plain = driven(plain_width * self._font_signs()[0])
+            if realizes(face.bounds, plain) and not realizes_bitmap(face, plain, oblique=oblique):
+                return False
+        return True
+
+    def _transformed_text(
+        self, request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
+    ):
+        """Realize and place a run from its 28.4 origin through its full notional-to-device matrix.
+
+        See ``text_transform``.
+        """
+        text_state = self._state.text_state
+        explicit_advances = bool(advances)
+        compatible = self._font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED
+        upem = face.units_per_em
+        if not self._glyphs_realize(request, face):
+            raise UnrealizedFont("The driver cannot realize the turned font")
+        request, (m11, m12, m21, m22), em_width, notional_matrix = self._glyph_frame(request, face)
         orientation = request.escapement if compatible else request.orientation
         matrix = notional_matrix(orientation)
         advance_matrix = (
@@ -3645,11 +3689,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         # An entry that vanishes in the font driver's 16.16 is none, so that a
         # quarter turn that is not quite exact still lies along the device axes.
         matrix = tuple(value if fix(value) else 0 for value in matrix)
-        if not realizes(face.bounds, matrix) or not keeps_base(matrix):
-            # The driver judges the font again once it is turned: a row or
-            # column of its matrix may be lost, an entry leave 16.16, or the
-            # glyphs' base be too short.
-            raise UnrealizedFont("The driver cannot realize the turned font")
         matrix, enlargement, blank = driver_matrix(matrix, upem)
         if advance_matrix and enlargement != 1:
             advance_matrix = tuple(value * enlargement for value in advance_matrix)
@@ -3682,13 +3721,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             composites=face.composites,
             strike=face.strike(matrix, quality=quality, italic=bool(request.italic) and not face.italic),
         )
-        if (
-            font.bounds is not None
-            and (font.matrix[1] or font.matrix[2])
-            and any(low >= high for low, high, _ in font.bitmap_box())
-        ):
-            # Nor one whose font-wide bitmap rounds to no pixels along an axis.
-            raise UnrealizedFont("The driver cannot realize the turned font")
         if glyph_indices is None:
             indices = []
             for character in characters:

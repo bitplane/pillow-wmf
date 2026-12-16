@@ -37,6 +37,7 @@ from .font import (
     _unpack_bitmap,
     cleartype_end,
     cleartype_start,
+    driver_matrix,
     whole_em,
 )
 from .font_scaler import OBLIQUE as SHEAR
@@ -85,19 +86,44 @@ def realizes(bounds, matrix) -> bool:
     return width * height < 2**35
 
 
-# The least glyph base, in 16.16 pixels per notional unit, of a font the
-# driver realizes: Windows refuses 3.75 and draws 3.8.
-LEAST_BASE = Fraction(151, 40 * 65536)
+def bitmap_extent(bounds, matrix, units_per_em, *, oblique=False) -> list[tuple[int, int]]:
+    """The font-wide bitmap's first and past-last device pixels across and down.
 
-
-def keeps_base(matrix) -> bool:
-    """Whether the glyphs' base, the realized matrix's first column, is long enough for the driver to realize them.
-
-    It is judged after the orientation turns the glyphs. Their side may be
-    far shorter, as the driver enlarges a short em.
+    It is the box of the font's bounds (sheared for italic), widened by 1/64
+    em up and down, through the matrix: its corners in 28.4, rounded half
+    away from zero, then out to whole pixels.
     """
-    a, _, c, _ = (Fraction(value) for value in matrix)
-    return a * a + c * c >= LEAST_BASE * LEAST_BASE
+    left, bottom, right, top = bounds
+    if oblique:
+        left, right = left + _round_half_away(OBLIQUE * bottom), right + _round_half_away(OBLIQUE * top)
+    margin = units_per_em >> 6
+    corners = [(u, v) for u in (left, right) for v in (bottom - margin, top + margin)]
+    extent = []
+    for p, q in (matrix[:2], matrix[2:]):
+        edges = [_round_half_away((Fraction(p) * u + Fraction(q) * v) * 16) for u, v in corners]
+        extent.append((min(edges) >> 4, (max(edges) + 15) >> 4))
+    return extent
+
+
+def realizes_bitmap(face, matrix, *, oblique=False) -> bool:
+    """Whether the driver realizes a font whose glyphs it does not only scale, by its font-wide bitmap.
+
+    A matrix that turns the glyphs, or one whose base leaves them blank (see
+    ``driver_matrix``), sizes that bitmap first, and the driver refuses the
+    font where it rounds to no pixels along an axis. A turn is judged as the
+    driver realizes it, enlarged; a scale as asked for. A quarter turn
+    bounds the bitmap by the Windows cell. Entries that vanish in 16.16 are
+    taken to be gone already.
+    """
+    realized, _, blank = driver_matrix(matrix, face.units_per_em)
+    turned = bool(realized[1] or realized[2])
+    if not (turned or blank):
+        return True
+    bounds = face.bounds
+    if not (realized[0] or realized[3]):
+        bounds = (bounds[0], -face.descent, bounds[2], face.ascent)
+    extent = bitmap_extent(bounds, realized if turned else matrix, face.units_per_em, oblique=oblique)
+    return all(low < high for low, high in extent)
 
 
 @dataclass
@@ -440,16 +466,10 @@ class TransformedFont:
     def bitmap_box(self):
         """The font-wide bitmap's first and past-last pixels across and down, and how far beyond them a glyph may
         reach before it is dropped. See ``_cropped``."""
-        left, bottom, right, top = self.bounds
-        if self.oblique:
-            left, right = left + _round_half_away(OBLIQUE * bottom), right + _round_half_away(OBLIQUE * top)
-        margin = self.units_per_em >> 6
-        corners = [(u, v) for u in (left, right) for v in (bottom - margin, top + margin)]
         em = pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
         box = []
-        for axis, (p, q) in enumerate((self.matrix[:2], self.matrix[2:])):
-            edges = [_round_half_away((Fraction(p) * u + Fraction(q) * v) * 16) for u, v in corners]
-            low, high = min(edges) >> 4, (max(edges) + 15) >> 4
+        extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em, oblique=self.oblique)
+        for axis, (low, high) in enumerate(extent):
             size = high - low + (max(0, 2 * em - 1) // 100 + 1 if self.embolden else 0)
             box.append((low, high, max(10, em if axis else ((size + 7) & ~7) >> 2)))
         return box
