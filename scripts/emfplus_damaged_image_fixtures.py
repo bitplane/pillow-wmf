@@ -843,3 +843,5 @@ def cases():
             f"emfplus-images-tiff-ccitt-damaged-{name}",
             sheet_of(ccitt_files(compression), size=CCITT_SIZE, scale=1, columns=3),
         )
+    yield "emfplus-images-tiff-fax-kinds", sheet_of(fax_kind_files(), size=CCITT_SIZE, scale=1, columns=3)
+    yield "emfplus-images-tiff-fax-others", sheet_of(fax_other_files(), size=CCITT_SIZE, scale=1, columns=3)
