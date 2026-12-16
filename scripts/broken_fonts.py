@@ -452,7 +452,8 @@ HUGE_EM = 65536  # One pixel more than a FreeType size holds.
 def extremes_sheet(d):
     """A row for each of ``EXTREME_FACES``, of three tiles 42 by 14, each clipped to itself: A at an em of
     ``HUGE_EM`` pixels, placed so that its box would begin 4 pixels into the tile; then A at an em of 8 pixels, 10**6
-    wide, and of 1 pixel, 100000 wide, on baselines 11 and 8 pixels down."""
+    wide, and of 1 pixel, 100000 wide, on baselines 11 and 8 pixels down. Faces of a sliver of a box draw a space,
+    as Windows draws only a narrow part of their glyphs."""
     d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
     for row, name in enumerate(EXTREME_FACES):
         family, _ = BROKEN[name]
@@ -467,22 +468,25 @@ def extremes_sheet(d):
             tile = column * 43
             d.add(fixed.SaveDC(), fixed.IntersectClipRect(tile, y, tile + 42, y + 14))
             select(d, family, -height, width)
-            d.add(ext_text_w(d, tile + x, y + baseline, "A"), fixed.RestoreDC(-1))
+            string = " " if name.startswith("sliver") else "A"
+            d.add(ext_text_w(d, tile + x, y + baseline, string), fixed.RestoreDC(-1))
 
 
 # Faces of either em, with their descent and a character, and ems about the most a font may have.
 HUGE_FACES = (("intact.ttf", 200, 1000, "A"), ("zero-box-height.ttf", 200, 1000, "A"), (None, 443, 2048, "1"))
 HUGE_EMS = (32767, 32768, 49152, 65535)
+# Where A's advance of 600 units comes to 32767.8 pixels, and ems past 16 bits, the last a multiple of 32768.
+HUGER_EMS = (54613, 65537, 70000, 98304)
 
 
-def huge_em_sheet(d):
-    """A row for each of ``HUGE_FACES`` (None is Pillow WMF Digits), of tiles 32 by 42 at ``HUGE_EMS``, each
-    clipped to itself: a character whose opaque cell would end 4 pixels into the tile, across and down."""
+def huge_em_sheet(d, ems=HUGE_EMS):
+    """A row for each of ``HUGE_FACES`` (None is Pillow WMF Digits), of tiles 32 by 42 at ``ems``, each clipped
+    to itself: a character whose opaque cell would end 4 pixels into the tile, across and down."""
     d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
     for row, (name, descent, em, character) in enumerate(HUGE_FACES):
         family = BROKEN[name][0] if name else "Pillow WMF Digits"
         y = row * 43
-        for column, height in enumerate(HUGE_EMS):
+        for column, height in enumerate(ems):
             x = column * 32
             d.add(fixed.SaveDC(), fixed.IntersectClipRect(x, y, x + 31, y + 42))
             select(d, family, -height)
@@ -526,6 +530,9 @@ def cases(drawing):
     d = drawing(128)
     huge_em_sheet(d)
     yield "emf-font-huge-ems", d.metafile()
+    d = drawing(128)
+    huge_em_sheet(d, HUGER_EMS)
+    yield "emf-font-huger-ems", d.metafile()
 
 
 if __name__ == "__main__":
