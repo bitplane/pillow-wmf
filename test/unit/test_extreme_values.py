@@ -980,3 +980,20 @@ def test_an_opaque_rectangle_under_a_turning_transform_is_its_parallelogram(worl
     else:
         # A box around the corners would fill these.
         assert not {(3, 3), (12, 3), (3, 12), (12, 12)} & ink(dc)
+
+
+@pytest.mark.parametrize(
+    "world,inverts",
+    [
+        ((4e-6, 0.0, 0.0, 4e-6, 36.0, 10.0), True),
+        # The inverted translation, 52 pixels over 1e-8, is past 2**32.
+        ((1e-8, 0.0, 0.0, 1e-8, 52.0, 10.0), False),
+        ((1e-8, 0.0, 0.0, 1e-8, 0.0, 0.0), True),
+        # The determinant underflows.
+        ((1e-38, 0.0, 0.0, 1e-38, 0.0, 0.0), False),
+        ((1.0, 1.0, 1.0, 1.0000001, 4.0, 4.0), True),
+    ],
+)
+def test_gdi_inverts_the_transform_in_single_precision(world, inverts):
+    mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
+    assert mapping.inverts is inverts

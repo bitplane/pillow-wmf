@@ -2419,8 +2419,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         face = self._plain_face or self.fonts.resolve(request, scale=(abs(sx), abs(sy)))
         if self._ignores_width(request, face):
             request = replace(request, width=0)
-        if not self._font_realizes(request, face):
-            # Not even the opaque rectangle is drawn, nor any other part of the run.
+        if not self.mapping.inverts or not self._font_realizes(request, face):
+            # Not even the opaque rectangle is drawn, nor any other part of the
+            # run. Realizing any font takes the device-to-world matrix.
             raise UnrealizedFont("GDI cannot realize the font")
         # Quarter turns of a raster run, zero for a reflected compatible page;
         # None draws it as mapped.
