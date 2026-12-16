@@ -23,11 +23,14 @@ from emfplus_refused_tiff_fixtures import (
     LONG,
     PHOTOMETRIC,
     PLANAR,
+    PREDICTOR,
     RGB,
     ROWS_PER_STRIP,
+    SAMPLES,
     SHORT,
     STRIP_COUNTS,
     TILE_WIDTH,
+    WHITE_IS_ZERO,
     WIDTH_TAG,
     page,
     rows,
@@ -41,6 +44,7 @@ from pillow_wmf.emfplus.images import Bitmap
 
 BLACK = 0xFF000000
 JPEG_SIZE = 24, 20
+FILL_ORDER = 266
 
 
 def sheet_of(files, *, size=(WIDTH, HEIGHT), scale=2, columns=5):
@@ -684,6 +688,7 @@ def ccitt_page(compression, strip=None, **changes):
 
 
 def ccitt_files(compression):
+    """Damaged CCITT files, not yet in a sheet: Windows keeps the rows before the damage, which #287 decides."""
     width, _ = CCITT_SIZE
     strip = CCITT_STRIPS[compression]
     middle = len(strip) // 2
@@ -707,6 +712,27 @@ def retagged(data, old, new, count=None):
             entry = struct.pack("<HHI", new, kind, values if count is None else count)
             return data[:at] + entry + data[at + 8 :]
     raise ValueError(f"No tag {old}")
+
+
+def tag_count_files():
+    """Tags of one value with several, or of a kind that is not a number, where the readings draw apart."""
+    plain = rows(3, 8)
+    yield tiff([page(3, 8, RGB, entries={PHOTOMETRIC: (SHORT, [GREY, RGB])})])
+    yield tiff([page(3, 8, RGB, entries={WIDTH_TAG: (SHORT, [WIDTH, 5])})])
+    yield tiff([page(3, 8, RGB, entries={HEIGHT_TAG: (SHORT, [HEIGHT, 4])})])
+    yield tiff([page(3, 8, RGB, entries={COMPRESSION: (SHORT, [1, 8])})])
+    yield tiff([page(3, 8, RGB, entries={SAMPLES: (SHORT, [3, 1])})])
+    yield tiff([page(3, 8, RGB, entries={PLANAR: (SHORT, [2, 1])})])
+    yield tiff([page(3, 8, RGB, entries={FILL_ORDER: (SHORT, [2, 1])})])
+    yield tiff([page(3, 8, RGB, compression=8, strips=[stored(plain)], entries={PREDICTOR: (SHORT, [2, 1])})])
+    thirds = [plain[at : at + 3 * 33] for at in range(0, len(plain), 3 * 33)]
+    yield tiff([page(3, 8, RGB, strips=thirds, entries={ROWS_PER_STRIP: (SHORT, [3, 8])})])
+    yield tiff([page(3, 8, RGB, entries={BITS: (ASCII, [8, 8, 8])})])
+    yield tiff([page(3, 8, RGB, entries={SAMPLES: (ASCII, [3])})])
+    yield tiff([page(3, 8, RGB, entries={PHOTOMETRIC: (ASCII, [RGB])})])
+    # Modified Huffman where zero is black, beside where zero is white.
+    yield ccitt_page(2)
+    yield ccitt_page(2, t262=(SHORT, [WHITE_IS_ZERO]))
 
 
 def tag_files():
@@ -739,9 +765,5 @@ def cases():
     yield "emfplus-images-gif-cut-offsets", sheet_of(gif_cut_offset_files())
     yield "emfplus-images-gif-code-size-rules", sheet_of(gif_code_size_rule_files())
     yield "emfplus-images-gif-code-size-byte", sheet_of(gif_code_size_byte_files())
-    for compression, name in ((2, "mh"), (3, "group3"), (4, "group4")):
-        yield (
-            f"emfplus-images-tiff-ccitt-damaged-{name}",
-            sheet_of(ccitt_files(compression), size=CCITT_SIZE, scale=1, columns=3),
-        )
     yield "emfplus-images-damaged-tags", sheet_of(tag_files())
+    yield "emfplus-images-tiff-tag-counts", sheet_of(tag_count_files())
