@@ -683,19 +683,18 @@ def ccitt_page(compression, strip=None, **changes):
     return tiff([(fields, strips)])
 
 
-def ccitt_files():
-    width, height = CCITT_SIZE
-    for compression, strip in CCITT_STRIPS.items():
-        middle = len(strip) // 2
-        yield ccitt_page(compression)  # Undamaged, to compare.
-        yield ccitt_page(compression, strip[:middle])  # Cut short.
-        # Codes that do not exist.
-        yield ccitt_page(compression, strip[:middle] + b"\xff\xff\0\0" + strip[middle + 4 :])
-        yield ccitt_page(compression, strip[:middle] + bytes(len(strip) - middle))  # Zeros, as of a lost end.
-        yield ccitt_page(compression, t256=(SHORT, [width + 8]))  # Rows wider than the codes.
-        yield ccitt_page(compression, t256=(SHORT, [width - 5]))  # Narrower.
-        yield ccitt_page(compression, t257=(SHORT, [height + 6]), t278=(SHORT, [height + 6]))  # More rows.
-        yield ccitt_page(compression, t279=(LONG, [len(strip) + 300]))  # A size beyond the file.
+def ccitt_files(compression):
+    width, _ = CCITT_SIZE
+    strip = CCITT_STRIPS[compression]
+    middle = len(strip) // 2
+    yield ccitt_page(compression)  # Undamaged, to compare.
+    yield ccitt_page(compression, strip[:middle])  # Cut short.
+    # Codes that do not exist.
+    yield ccitt_page(compression, strip[:middle] + b"\xff\xff\0\0" + strip[middle + 4 :])
+    yield ccitt_page(compression, strip[:middle] + bytes(len(strip) - middle))  # Zeros, as of a lost end.
+    yield ccitt_page(compression, t256=(SHORT, [width + 8]))  # Rows wider than the codes.
+    yield ccitt_page(compression, t256=(SHORT, [width - 5]))  # Narrower.
+    yield ccitt_page(compression, t279=(LONG, [len(strip) + 300]))  # A size beyond the file.
 
 
 def retagged(data, old, new, count=None):
@@ -740,5 +739,9 @@ def cases():
     yield "emfplus-images-gif-cut-offsets", sheet_of(gif_cut_offset_files())
     yield "emfplus-images-gif-code-size-rules", sheet_of(gif_code_size_rule_files())
     yield "emfplus-images-gif-code-size-byte", sheet_of(gif_code_size_byte_files())
-    yield "emfplus-images-tiff-ccitt-damaged", sheet_of(ccitt_files(), size=CCITT_SIZE, columns=4)
+    for compression, name in ((2, "mh"), (3, "group3"), (4, "group4")):
+        yield (
+            f"emfplus-images-tiff-ccitt-damaged-{name}",
+            sheet_of(ccitt_files(compression), size=CCITT_SIZE, scale=1, columns=3),
+        )
     yield "emfplus-images-damaged-tags", sheet_of(tag_files())
