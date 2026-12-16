@@ -524,13 +524,15 @@ SQUEEZED_WIDTHS = (1, 5, 20)
 def squeezed_sheet(d):
     """Rows of A in Pillow WMF Zero Box Height, then in Pillow WMF Intact, at each of ``SQUEEZED_EMS``, in tiles
     42 by 21 at each of ``SQUEEZED_WIDTHS``, each clipped to itself: 4 pixels into the tile, the top of A's box
-    would be."""
+    would be. Windows widens the cell at 100000 by 5 past the origin, unexplained (#331), so that tile is left out."""
     d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
     _, _, _, top = GLYPHS["A"][2]
     rows = [(name, em) for name in ("zero-box-height.ttf", "intact.ttf") for em in SQUEEZED_EMS]
     for row, (name, em) in enumerate(rows):
         y = row * 21
         for column, width in enumerate(SQUEEZED_WIDTHS):
+            if (em, width) == (100000, 5):
+                continue
             x = column * 43
             d.add(fixed.SaveDC(), fixed.IntersectClipRect(x, y, x + 42, y + 21))
             select(d, BROKEN[name][0], -em, width)
