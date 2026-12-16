@@ -118,8 +118,12 @@ INVERTED = bytes(range(255, -1, -1))
 DAMAGED = (EOFError, IndexError, OSError, SyntaxError, TypeError, ValueError, struct.error)
 
 
-class DamagedImage(UnsupportedOperation):
-    """The decoder stopped inside the pixels of a file."""
+class DamagedImage(UnreadableImage):
+    """Pillow's decoder stopped inside the pixels of a file.
+
+    Readers that know what Windows keeps of such a file catch it; elsewhere
+    nothing is drawn.
+    """
 
 
 def _open(data: bytes, name: str, limit: int) -> Image.Image:
@@ -285,7 +289,7 @@ def _load_gif(data: bytes, limit: int) -> StoredPixels:
         ):
             try:
                 return _rgba(image)
-            except UnsupportedOperation:
+            except DamagedImage:
                 pass  # Codes without their end, for instance.
         return _rgba(gif_files.one_frame(gif, animated=animated))
     except UnreadableImage:
