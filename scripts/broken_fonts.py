@@ -589,9 +589,12 @@ def clip_sheet(d, family):
 
 
 def turned_clip_sheet(d, family):
-    """As ``clip_sheet``, in columns from 120 up: the text turned a quarter left."""
+    """As ``clip_sheet``, in columns from 120 up: the text turned a quarter left. Windows draws nothing of the
+    sliver face's stretched columns, unexplained (#335), so they are left out."""
     d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(0))
     for x, height, width, mode in CLIP_ROWS:
+        if width and family == CLIPS["clip-sliver.ttf"][0]:
+            continue
         select(d, family, height, width, escapement=900)
         d.add(ext_text_w(d, x, 120, "EABCD", mode=mode))
 
