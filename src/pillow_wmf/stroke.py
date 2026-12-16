@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from math import floor, hypot
+from math import floor, hypot, isfinite, nan
 
 from .gdi_math import circle_control
 from .geometry import Point, Polygon, StrokeSegment, charge_geometry_points, flatten_cubic
@@ -138,6 +138,62 @@ def turns_left(first: Point, second: Point) -> bool:
     return first[0] * second[1] < second[0] * first[1]
 
 
+def _vectors(width: int, matrix) -> tuple[list[int], list[int]] | None:
+    """The pen's diameters (width, 0) and (0, -width) in 28.4, where a component cannot convert.
+
+    Each component is the float32 sum of its two float32 products through
+    the 28.4 matrix. One that is infinite, NaN or too large keeps its logical
+    value, read as 28.4. A row of the matrix that the scale to 28.4 takes
+    past float32 leaves neither of its entries usable: a pen under (-1, 0,
+    1.7e38, -1) is the least pen, as one through a row of NaNs is. None where
+    every component converts.
+    """
+    rows = [[float32(16 * value) for value in row] for row in (matrix[:2], matrix[2:])]
+    (m11, m12), (m21, m22) = (row if all(map(isfinite, row)) else [nan, nan] for row in rows)
+    vectors, failed = [], False
+    for x, y in ((width, 0), (0, -width)):
+        vector = []
+        for logical, a, b in ((x, m11, m21), (y, m12, m22)):
+            value = float32(float32(y * b) + float32(x * a))
+            converts = abs(value) < CONVERSION_LIMIT
+            failed |= not converts
+            vector.append(fixed(value / 16) if converts else logical)
+        vectors.append(vector)
+    return tuple(vectors) if failed else None
+
+
+def _thickened(first, second) -> PenGeometry | None:
+    """A pen whose ellipse is a quarter pixel or less across, as GDI thickens it; None for others.
+
+    ``first`` and ``second`` are the pen's 28.4 diameters. Halved, the longer
+    one, or half a pixel along x if it is shorter, keeps its length; across
+    it the pen is half a pixel, along the device axis nearest its normal.
+    """
+    halves = [tuple((value + (value >= 0)) >> 1 for value in vector) for vector in (first, second)]
+    if any(abs(value) >= 4096 for vector in halves for value in vector):
+        return None
+    (ax, ay), (bx, by) = halves
+    across = ay * bx - by * ax
+    lengths = ax * ax + ay * ay, bx * bx + by * by
+    major, length = (halves[0], lengths[0]) if lengths[0] > lengths[1] else (halves[1], lengths[1])
+    if length * 16 < across * across:
+        return None
+    if length < 64:
+        major = (8, 0)
+    mx, my = major
+    if abs(my) <= mx:
+        minor = (0, -8)
+    elif abs(mx) <= -my:
+        minor = (-8, 0)
+    elif abs(my) <= -mx:
+        minor = (0, 8)
+    else:
+        minor = (8, 0)
+    half = [major, minor, (-mx, -my)]
+    charge_geometry_points(2 * len(half))
+    return PenGeometry(tuple(half + [(-x, -y) for x, y in half]), False, expanded=True)
+
+
 def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> PenGeometry:
     """Realize a pen under a rotating or shearing world transform.
 
@@ -147,26 +203,46 @@ def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> 
     transformed logical radius vectors, each component's full diameter
     rounded to 28.4 and halved outward. Under such a transform a CreatePen
     pen is a hairline when its transformed x diameter is below 1.5 pixels;
-    a geometric pen never is.
+    a geometric pen never is. An ellipse a quarter pixel or less across is
+    thickened to half a pixel; see ``_thickened``.
     """
     m11, m12, m21, m22 = (float(value) for value in mapping.device_world[:4])
     if not width:
         return realize_pen(0)
-    # GDI compares the pen's two diameters once they are rounded to 28.4.
-    across, down = ([fixed(width * value) for value in row] for row in ((m11, m12), (m21, m22)))
+    # The diameters (width, 0) and (0, -width) in 28.4. A component that
+    # cannot convert, as through an infinite or NaN entry, keeps its logical
+    # value, read as 28.4, for GDI converts them in place.
+    vectors = _vectors(width, (m11, m12, m21, m22))
+    if vectors is not None:
+        across, (x, y) = vectors
+        down = [-x, -y]
+        scale = tuple(Fraction(floor(hypot(*pair)), 16 * width) for pair in zip(across, down, strict=True))
+    else:
+        # GDI compares the pen's two diameters once they are rounded to 28.4.
+        across, down = ([fixed(width * value) for value in row] for row in ((m11, m12), (m21, m22)))
+        scale = None
     if across in ([down[1], -down[0]], [-down[1], down[0]]):
-        pen = realize_pen(width, *mapping.rotated_pen_scale(width))
+        pen = realize_pen(width, *(scale or mapping.rotated_pen_scale(width)))
         if not pen.expanded:
             return pen
     elif not geometric and fixed(width * hypot(m11, m12)) < 24:
         return realize_pen(1)
+    elif (thickened := _thickened(across, [-down[0], -down[1]])) is not None:
+        return thickened
 
     def radius(value):
         diameter = fixed(abs(value))
         return (1 if value >= 0 else -1) * ((diameter + 1) // 2)
 
-    first = radius(width * m11), radius(width * m12)
-    second = radius(-width * m21), radius(-width * m22)
+    def halve(value):
+        return (value + (value >= 0)) >> 1
+
+    if vectors is not None:
+        first = halve(across[0]), halve(across[1])
+        second = halve(-down[0]), halve(-down[1])
+    else:
+        first = radius(width * m11), radius(width * m12)
+        second = radius(-width * m21), radius(-width * m22)
     if not turns_left(first, second):
         # Under a mirroring transform. The vertices of a pen always run the same way round.
         second = -second[0], -second[1]

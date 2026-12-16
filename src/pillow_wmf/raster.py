@@ -444,11 +444,27 @@ def brush_created(a) -> bool:
     return a["style"] in (BS_SOLID, BS_NULL) or a["style"] == BS_HATCHED and a["hatch"] in range(12)
 
 
+class TurnedRectangle(tuple):
+    """A text rectangle's exclusive device box, with the 28.4 parallelogram a rotating transform makes of it.
+
+    GDI fills the parallelogram for ETO_OPAQUE. For ETO_CLIPPED it clips the
+    run to the parallelogram's region instead, the opaque box with it.
+    """
+
+    corners: tuple[tuple[int, int], ...]
+
+    def __new__(cls, box, corners):
+        rectangle = super().__new__(cls, box)
+        rectangle.corners = corners
+        return rectangle
+
+
 def text_path_figures(layout, rectangle, options, *, outlines=True):
     """The figures text adds to an open path, in 28.4 device units, in GDI's order.
 
     The ETO_OPAQUE rectangle comes first, then in OPAQUE background mode the
-    run's background, each closed from its top-left corner clockwise. Unless
+    run's background, each closed from its top-left corner clockwise; a
+    turned rectangle is its parallelogram, from its lower-left corner. Unless
     ``outlines`` is false, as on a recording DC, each glyph follows from its
     pixel origin: an outline font's closed contours, a vector font's open
     strokes; then the underline and strikeout. None where the call fails:
@@ -462,7 +478,9 @@ def text_path_figures(layout, rectangle, options, *, outlines=True):
     if options & ETO_CLIPPED:
         return None
     figures = []
-    if options & ETO_OPAQUE and rectangle is not None:
+    if options & ETO_OPAQUE and isinstance(rectangle, TurnedRectangle):
+        figures.append(DevicePath.polyline(rectangle.corners, closed=True))
+    elif options & ETO_OPAQUE and rectangle is not None:
         left, top, right, bottom = rectangle
         figures.append(polygon(((left, top), (right, top), (right, bottom), (left, bottom))))
     if layout.background is not None:
@@ -2349,6 +2367,22 @@ class RasterContext(ExecutionContext[DrawingState]):
         except UnrealizedFont:
             return TextLayout(), None  # GDI fails text output in a font it cannot realize.
 
+    def _turned_rectangle(self, rectangle):
+        """A text rectangle under a rotating or shearing transform: the parallelogram of its corners.
+
+        GDI maps the lower-left, upper-left and upper-right corners to 28.4
+        together and completes the parallelogram from them. Its device box
+        runs from the floor of the least coordinate to the ceiling of the
+        greatest.
+        """
+        left, top, right, bottom = rectangle
+        first, second, third = self.mapping.fixed_points(((left, bottom), (left, top), (right, top)))
+        corners = (first, second, third, (third[0] - second[0] + first[0], third[1] - second[1] + first[1]))
+        xs, ys = ([corner[axis] for corner in corners] for axis in (0, 1))
+        shift = 1 if self.mapping.rtl else 0
+        box = (min(xs) // 16 + shift, min(ys) // 16, -(-max(xs) // 16) + shift, -(-max(ys) // 16))
+        return TurnedRectangle(box, corners)
+
     def _prepare_realized_text(self, args):
         options = args.get("options", 0)
         # Reading order and numeral substitution do not alter our supported
@@ -2369,7 +2403,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         if options & (ETO_OPAQUE | ETO_CLIPPED) and rectangle is None:
             raise InvalidOperation("Text output options require a rectangle")
         sx, sy = self.mapping.linear_scale
-        if rectangle is not None:
+        if rectangle is not None and self.mapping.rotated:
+            rectangle = self._turned_rectangle(rectangle)
+        elif rectangle is not None:
             rectangle = (*self._point(*rectangle[:2]), *self._point(*rectangle[2:]))
             left, top, right, bottom = rectangle
             rectangle = min(left, right), min(top, bottom), max(left, right), max(top, bottom)
@@ -2383,8 +2419,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         face = self._plain_face or self.fonts.resolve(request, scale=(abs(sx), abs(sy)))
         if self._ignores_width(request, face):
             request = replace(request, width=0)
-        if not self._font_realizes(request, face):
-            # Not even the opaque rectangle is drawn, nor any other part of the run.
+        if not self.mapping.inverts or not self._font_realizes(request, face):
+            # Not even the opaque rectangle is drawn, nor any other part of the
+            # run. Realizing any font takes the device-to-world matrix.
             raise UnrealizedFont("GDI cannot realize the font")
         # Quarter turns of a raster run, zero for a reflected compatible page;
         # None draws it as mapped.
@@ -3905,6 +3942,25 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._font_xform = None if a["x_scale"] is None else (float32(a["x_scale"]), float32(a["y_scale"]))
 
     def _draw_text(self, layout, rectangle, options):
+        if isinstance(rectangle, TurnedRectangle) and options & (ETO_OPAQUE | ETO_CLIPPED):
+            # The parallelogram is filled by winding, or becomes a region that
+            # clips the run and its opaque box for the call.
+            spans = list(self._painter().contour_spans((rectangle.corners,), fill_mode=WINDING))
+            clip = self._state.clip
+            if options & ETO_CLIPPED:
+                region = RegionMask.from_rectangles((start, y, end, y + 1) for y, start, end in spans)
+                self._state.clip = clip.combine(region, 1, (0, 0, self.surface.width, self.surface.height))
+                options &= ~ETO_CLIPPED
+            elif options & ETO_OPAQUE:
+                painter = self._painter()
+                for y, start, end in spans:
+                    painter.span(y, start, end, self._state.background_color, operation=R2_COPYPEN)
+                options &= ~ETO_OPAQUE
+            try:
+                self._draw_text(layout, tuple(rectangle), options)
+            finally:
+                self._state.clip = clip
+            return
         painter = self._painter()
         painter.text(layout, rectangle, options)
         if layout.position is not None:
