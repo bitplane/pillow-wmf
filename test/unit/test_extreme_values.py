@@ -4,6 +4,7 @@ import math
 import random
 import struct
 from dataclasses import replace
+from fractions import Fraction
 from functools import reduce
 from io import BytesIO
 from operator import and_, or_
@@ -35,7 +36,7 @@ from pillow_wmf.playback import DrawingError
 from pillow_wmf.raster_paint import RasterPainter
 from pillow_wmf.stroke import realize_transformed_pen, wrapped_frame
 from pillow_wmf.text_math import glyph_rotation
-from pillow_wmf.text_transform import TransformedFont, device_box, fills_outlines, realizes
+from pillow_wmf.text_transform import TransformedFont, device_box, fills_outlines, realizes, realizes_bitmap
 
 NAN, INF = float("nan"), float("inf")
 LEAST, MOST = -(2**31), 2**31 - 1
@@ -464,20 +465,79 @@ def test_a_turned_matrix_without_a_row_or_column_is_not_realized(transform, heig
         assert not ink(turned_text(transform, height, width, escapement, turn, underline=1))
 
 
-@pytest.mark.parametrize("face", [("layout.ttf", "Pillow WMF Test", 463), ("state.ttf", "Pillow WMF State", 640)])
-def test_the_realized_glyph_base_needs_over_3_75_units(face):
-    """In 16.16 pixels per notional unit, whatever the em or average width; the side needs far less."""
+@pytest.mark.parametrize(
+    "face,refused,drawn",
+    [
+        # The box is -50 to 550 units across, so 550 units must round to a
+        # 28.4 sixteenth of a pixel: from 3.7236 16.16 units per unit.
+        (("layout.ttf", "Pillow WMF Test", 463), 3.7, 3.73),
+        # 128 to 512 of 2048 units: from 4.
+        (("state.ttf", "Pillow WMF State", 640), 3.99, 4.01),
+    ],
+)
+def test_a_blank_upright_font_needs_a_bitmap_a_pixel_across(face, refused, drawn):
+    """A base so short that the glyphs are blank sizes the font-wide bitmap, which must keep a pixel across.
+
+    Windows refuses bases of 3.7 units and draws 3.8 in the test face, and
+    refuses 3.75 and draws 4 in the state face; the side needs far less.
+    """
     name, family, average = face
     collection = FontCollection([FontFace.from_path(FONTS / name)])
-    for units, drawn in ((3.75, False), (3.8, True)):
+    for units, shown in ((refused, False), (drawn, True)):
         upright = (units * average / 65536, 0, 0, 1, 0, 0)
         dc = turned_text(upright, 12, 1, 0, 0, face=family.encode(), fonts=collection)
-        assert (ink(dc) >= BOX) is drawn
+        assert (ink(dc) >= BOX) is shown
     # Turned a quarter, the base lies down the device, at 2.5 and 4 units.
     assert not ink(turned_text((1, 0, 0, 0.0001, 0, 0), 1000, 176, 900, 900))
     assert ink(turned_text((1, 0, 0, 0.0001, 0, 0), 1000, 282, 900, 900)) >= BOX
     # A side of 1.44 units, which the driver enlarges.
     assert ink(turned_text(NARROW, 22, 10, 900, 900)) >= BOX
+
+
+def test_the_font_wide_bitmap_is_judged_where_glyphs_turn_or_blank():
+    sliver = FontFace.from_path(FONTS / "broken/clip-sliver.ttf")  # 100 to 101 units across
+    em = Fraction(20, 1000)
+    # Turned a quarter, 2 to 2.02 pixels down the device: no pixel.
+    assert not realizes_bitmap(sliver, (0, -em, -em, 0))
+    assert realizes_bitmap(sliver, (0, -em * 26, -em * 26, 0))
+    # Only scaled, the glyphs are drawn whatever their box.
+    assert realizes_bitmap(sliver, (em, 0, 0, -em))
+    # Blank ones, with a base em of half a pixel or less, while the box keeps a pixel.
+    assert realizes_bitmap(sliver, (Fraction(1, 2000), 0, 0, -em))
+    assert not realizes_bitmap(sliver, (Fraction(1, 20000), 0, 0, -em))
+    # The driver enlarges an em that short, base and all, which leaves the glyphs unblank.
+    assert realizes_bitmap(sliver, (Fraction(1, 20000), 0, 0, Fraction(-1, 20000)))
+
+
+@pytest.mark.parametrize(
+    "transform,height,width,family,name",
+    [
+        # #335: the sliver face's em of 20 pixels unstretched keeps no pixel down the device.
+        (IDENTITY, 20, 16, "Pillow WMF Clip Sliver", "broken/clip-sliver.ttf"),
+        # #341: an em of 0.055 pixels unstretched keeps none either; the base is 28 units.
+        ((1, 0, 0, 0.055 / 40, 0, 0), 40, 144, "Pillow WMF Test", "layout.ttf"),
+    ],
+)
+def test_a_stretched_font_is_refused_with_its_unstretched_counterpart(transform, height, width, family, name):
+    """GDI realizes a font asked for with a width alongside the same font without one, and draws nothing where the
+    driver refuses that one, however it realizes the stretched font."""
+    collection = FontCollection([FontFace.from_path(FONTS / name)])
+
+    def drawn(width, escapement, orientation):
+        dc = turned_text(transform, height, width, escapement, orientation, face=family.encode(), fonts=collection)
+        return ink(dc) >= BOX
+
+    # The orientation turns the glyphs, not the escapement.
+    for escapement in (900, 0):
+        assert not drawn(width, escapement, 900)
+        assert not drawn(0, escapement, 900)
+        assert drawn(width, escapement, 0)
+
+
+def test_a_stretched_font_is_drawn_while_its_unstretched_counterpart_keeps_a_pixel():
+    # At an em of 0.057 pixels, the box's 550 units come to 0.5016 of a 28.4
+    # sixteenth, which rounds to one; the base is 28 units.
+    assert ink(turned_text((1, 0, 0, 0.057 / 40, 0, 0), 40, 139, 900, 900)) >= BOX
 
 
 def test_an_upright_em_is_realized_however_short_while_its_entries_keep_16_16_units():
