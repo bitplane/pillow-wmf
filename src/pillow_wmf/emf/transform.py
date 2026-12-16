@@ -199,8 +199,16 @@ class PlaybackTransform:
         self._saved: list[tuple[MetafilePage, Transform, Transform]] = []
 
     def matrix(self) -> Transform | None:
-        """The hidden DC's world-to-device transform times the fit; None when that overflows."""
-        return multiply(multiply(self.world, self.page.matrix(), checked=False), self.fit)
+        """The hidden DC's world-to-device transform times the fit; None when that overflows.
+
+        Playback reads the hidden DC's transform back from its 28.4 form: an
+        entry that sixteen times would leave float32 comes back infinite,
+        and the product with the fit is then NaN wherever it meets a zero.
+        """
+        f = float32
+        hidden = multiply(self.world, self.page.matrix(), checked=False)
+        hidden = tuple(f(f(value * 16) * 0.0625) for value in hidden[:4]) + hidden[4:]
+        return multiply(hidden, self.fit)
 
     def save(self) -> None:
         self._saved.append((copy(self.page), self.world, self.device))

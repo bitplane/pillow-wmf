@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from math import floor, hypot, isfinite, nan
+from math import floor, hypot
 
 from .gdi_math import circle_control
 from .geometry import Point, Polygon, StrokeSegment, charge_geometry_points, flatten_cubic
@@ -143,13 +143,10 @@ def _vectors(width: int, matrix) -> tuple[list[int], list[int]] | None:
 
     Each component is the float32 sum of its two float32 products through
     the 28.4 matrix. One that is infinite, NaN or too large keeps its logical
-    value, read as 28.4. A row of the matrix that the scale to 28.4 takes
-    past float32 leaves neither of its entries usable: a pen under (-1, 0,
-    1.7e38, -1) is the least pen, as one through a row of NaNs is. None where
-    every component converts.
+    value, read as 28.4: through an infinite entry, a zero component is NaN.
+    None where every component converts.
     """
-    rows = [[float32(16 * value) for value in row] for row in (matrix[:2], matrix[2:])]
-    (m11, m12), (m21, m22) = (row if all(map(isfinite, row)) else [nan, nan] for row in rows)
+    m11, m12, m21, m22 = (float32(16 * value) for value in matrix)
     vectors, failed = [], False
     for x, y in ((width, 0), (0, -width)):
         vector = []

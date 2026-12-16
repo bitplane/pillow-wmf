@@ -19,9 +19,10 @@ from pillow_wmf.bitmap import RGBBitmap, bitfield_color, read_dib
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
 from pillow_wmf.clip import region_outlines
-from pillow_wmf.emf import Metafile, UnknownRecord, fixed
+from pillow_wmf.emf import Header, Metafile, UnknownRecord, fixed
 from pillow_wmf.emf.player import Fails, _complete_dib
 from pillow_wmf.emf.recorder import Recorder as EMFRecorder
+from pillow_wmf.emf.transform import PlaybackTransform
 from pillow_wmf.font_scaler import scaler
 from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.gdi_math import ArcEnd, angle_arc
@@ -1021,14 +1022,20 @@ def test_pens_a_quarter_pixel_across_or_less_are_thickened_to_half_a_pixel():
 
 
 @pytest.mark.parametrize("world", [(1.0, 0.0, 3e37, 1.0, 8.0, 8.0), (1.0, 3e37, 0.0, 1.0, 8.0, 8.0)])
-def test_a_pen_through_a_row_that_overflows_converts_in_place_as_sixteenths(world):
-    mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
+def test_a_played_pen_through_a_row_that_overflows_converts_in_place_as_sixteenths(world):
+    """Playback reads the world back from 28.4, where sixteen times 3e37 is infinite; times
+    the frame fit, the rest of that row is NaN, and no component of the pen converts."""
+
+    def pen(world):
+        played = PlaybackTransform(Header.create((0, 0, -1, -1), (0, 0, 3387, 3387)), (0, 0, 128, 128))
+        played.apply(fixed.SetWorldTransform(*world))
+        mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=played.device)
+        return realize_transformed_pen(3, mapping, geometric=True).vertices
+
     # Width 3 read as 28.4 is three sixteenths: the least pen, a pixel.
-    assert realize_transformed_pen(3, mapping, geometric=True).vertices == ((8, 0), (0, -8), (-8, 0), (0, 8))
+    assert pen(world) == ((8, 0), (0, -8), (-8, 0), (0, 8))
     # Sixteen times 2e37 still fits float32: the pen is 3 pixels across.
-    fits = tuple(2e37 if value == 3e37 else value for value in world)
-    mapping = replace(mapping, world=fits)
-    assert max(x for x, _ in realize_transformed_pen(3, mapping, geometric=True).vertices) == 24
+    assert max(x for x, _ in pen(tuple(2e37 if value == 3e37 else value for value in world))) == 24
 
 
 @pytest.mark.parametrize(
