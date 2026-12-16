@@ -37,6 +37,11 @@ REFERENCES = {
     "invert_region": {"region": {"region"}},
 }
 SIGNATURES = {name: inspect.signature(getattr(GDI, name)) for name in OPERATION_NAMES}
+# Each operation's parameters after self, all positional-or-keyword, with their immutable defaults.
+PARAMETERS = {
+    name: tuple((parameter.name, parameter.default) for parameter in list(signature.parameters.values())[1:])
+    for name, signature in SIGNATURES.items()
+}
 
 
 _NO_SNAPSHOT = object()
@@ -86,9 +91,16 @@ class ExecutionContext[SavedState](GDI):
             raise UnsupportedOperation(call.name)
         if len(call.kwargs) != len(call.arguments):
             raise ValueError("Duplicate call arguments")
-        bound = SIGNATURES[call.name].bind(self, **call.kwargs)
-        bound.apply_defaults()
-        arguments = {name: value for name, value in bound.arguments.items() if name != "self"}
+        given = call.kwargs
+        parameters = PARAMETERS[call.name]
+        arguments = {name: given.get(name, default) for name, default in parameters}
+        if (
+            len(given) > len(parameters)
+            or not given.keys() <= arguments.keys()
+            or inspect.Parameter.empty in arguments.values()
+        ):
+            # Let the signature word the error.
+            SIGNATURES[call.name].bind(self, **given)
         for name, kinds in REFERENCES.get(call.name, {}).items():
             handle = arguments[name]
             if (
@@ -112,7 +124,7 @@ class ExecutionContext[SavedState](GDI):
             self._saved_index(arguments["saved_dc"])
         if call.name == "get_stock_object" and arguments["index"] not in STOCK_OBJECT_KINDS:
             raise InvalidOperation("Unknown stock object")
-        return Call.make(call.name, **arguments)
+        return call.with_defaults(arguments)
 
     def _result(self, call: Call) -> Handle | int | None:
         """Reserve a result value without publishing handles or save levels."""
