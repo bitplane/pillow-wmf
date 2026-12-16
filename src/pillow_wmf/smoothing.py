@@ -21,6 +21,10 @@ ClearType
     inverse curve. A pixel whose three levels are 0 keeps the destination, and
     one whose three are 6 takes the text colour.
 
+    A string's glyphs are combined before they blend: where two glyphs both
+    have ink in a pixel, each channel's levels add, up to 6, and the pixel
+    takes the nearest levels the filter can give, as above.
+
 Grayscale (ANTIALIASED_QUALITY)
     The driver scans the outline four times a pixel each way, again at the
     samples' centres. A pixel's count of samples, 0 to 16, is one more than its
@@ -79,6 +83,29 @@ _NEAREST = {
     levels: min(_FILTERED, key=lambda kept: sum((a - b) ** 2 for a, b in zip(levels, kept, strict=True)))
     for levels in product(range(CLEARTYPE_LEVELS + 1), repeat=3)
 }
+
+
+def combined_cleartype(glyphs):
+    """One ClearType glyph of the string from (left, top, (width, height), levels) of its glyphs; see the module."""
+    glyphs = [glyph for glyph in glyphs if glyph[2][0] and glyph[2][1]]
+    left = min(glyph[0] for glyph in glyphs)
+    top = min(glyph[1] for glyph in glyphs)
+    width = max(glyph[0] + glyph[2][0] for glyph in glyphs) - left
+    height = max(glyph[1] + glyph[2][1] for glyph in glyphs) - top
+    out = bytearray(3 * width * height)
+    for x0, y0, (w, h), levels in glyphs:
+        for row in range(h):
+            at = 3 * ((y0 - top + row) * width + x0 - left)
+            for column in range(w):
+                new = levels[3 * (row * w + column) : 3 * (row * w + column) + 3]
+                if not any(new):
+                    continue
+                here = at + 3 * column
+                old = out[here : here + 3]
+                if any(old):
+                    new = _NEAREST[tuple(min(a + b, CLEARTYPE_LEVELS) for a, b in zip(old, new, strict=True))]
+                out[here : here + 3] = bytes(new)
+    return left, top, (width, height), bytes(out)
 
 
 def _add_run(counts, start, stop, width):

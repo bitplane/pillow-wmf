@@ -3,11 +3,24 @@
 Samples come as runs along a row of samples: (row, first column, column after the last).
 """
 
+from io import BytesIO
 from itertools import product
+from pathlib import Path
 
 import pytest
+from fontTools.ttLib import TTFont
 
-from pillow_wmf.smoothing import cleartype_levels, cleartype_pixel, gray_levels, gray_pixel, smoothed_pixel
+from pillow_wmf.font import FontFace, _within_cell
+from pillow_wmf.smoothing import (
+    cleartype_levels,
+    cleartype_pixel,
+    combined_cleartype,
+    gray_levels,
+    gray_pixel,
+    smoothed_pixel,
+)
+
+FONTS = Path(__file__).resolve().parents[1] / "fonts"
 
 
 def test_cleartype_filters_each_subpixel_with_its_neighbours():
@@ -61,3 +74,48 @@ def test_gray_levels_are_one_less_than_the_samples_counted():
 def test_gray_blends_by_gdis_weights(level, value):
     assert gray_pixel((0, 0, 0), (255, 255, 255), level)[0] == value
     assert smoothed_pixel((0, 0, 0), (255, 255, 255), (level,), "gray")[0] == value
+
+
+def test_a_strings_glyphs_add_their_levels_where_both_have_ink():
+    first = (0, 0, (2, 1), bytes((1, 2, 3, 4, 5, 6)))
+    second = (1, 0, (2, 1), bytes((2, 2, 4, 0, 0, 0)))
+    left, top, size, levels = combined_cleartype([first, second])
+    assert (left, top, size) == (0, 0, (3, 1))
+    # (4, 5, 6) and (2, 2, 4) add to (6, 6, 6) at most; ink-free levels leave the pixel as it is.
+    assert levels == bytes((1, 2, 3, 6, 6, 6, 0, 0, 0))
+    # Sums the filter cannot give go to the nearest it can: (1, 0, 0) and (0, 6, 0) add to (1, 6, 0).
+    _, _, _, levels = combined_cleartype([(0, 0, (1, 1), bytes((1, 0, 0))), (0, 0, (1, 1), bytes((0, 6, 0)))])
+    assert levels == bytes((2, 4, 2))
+
+
+def _with_gasp_flags(flags):
+    """The gray reach face with gasp ``flags`` at every size: fontTools writes version 1 for flags past bit 1."""
+    font = TTFont(FONTS / "gray-reach.ttf")
+    font["gasp"].gaspRange = {0xFFFF: flags}
+    data = BytesIO()
+    font.save(data)
+    return FontFace(data.getvalue())
+
+
+def test_a_gasp_table_of_version_0_counts_as_none():
+    # The gray reach face's gasp table, of version 0, asks for gray smoothing without symmetric smoothing.
+    face = FontFace.from_path(FONTS / "gray-reach.ttf")
+    assert face.gasp_version == 0
+    assert [face.cleartype_rows(pixels, square=True) for pixels in (13, 21, 27)] == [5, 5, 5]
+    # Of version 1, it is read: without SYMMETRIC_SMOOTHING it keeps ClearType ink to whole rows.
+    face = _with_gasp_flags(0x7)
+    assert face.gasp_version == 1
+    assert face.cleartype_rows(21, square=True) == 1
+    assert _with_gasp_flags(0xF).cleartype_rows(21, square=True) == 5
+
+
+def test_the_cell_cuts_rows_of_a_glyph_beyond_it():
+    # Rows -3 to 2 about the baseline, one channel, in a cell of ascent 2 and descent 2.
+    pixels = bytes(range(6))
+    assert _within_cell((1, 6), (0, -3), pixels, 1, 2, 2, 21) == ((1, 4), (0, -2), bytes((1, 2, 3, 4)))
+    # Three channels a pixel cut whole.
+    assert _within_cell((1, 2), (0, -3), bytes(range(6)), 3, 2, 2, 21) == ((1, 1), (0, -2), bytes((3, 4, 5)))
+    # More rows beyond it than the em, or 10, and it keeps them all.
+    tall = bytes(30)
+    assert _within_cell((1, 30), (0, -25), tall, 1, 2, 2, 13) == ((1, 30), (0, -25), tall)
+    assert _within_cell((1, 30), (0, -25), tall, 1, 2, 2, 24)[:2] == ((1, 4), (0, -2))

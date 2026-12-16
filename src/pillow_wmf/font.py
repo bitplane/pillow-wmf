@@ -485,6 +485,9 @@ class RasterFont:
             elif masks is not None and self.quality == 3:
                 styled = masks.glyph(index, max_pixels)
                 size, bearing, pixels = styled.size, styled.bearing, styled.pixels
+            if not self.escapement:
+                ppem = self.pixels_per_em or self.font.size.y_ppem
+                size, bearing, pixels = _within_cell(size, bearing, pixels, channels, self.ascent, self.descent, ppem)
             window = self.ink_window if channels == 1 and pixels else None
             if window is not None:
                 size, bearing, pixels = _windowed(size, bearing, pixels, *window)
@@ -658,6 +661,21 @@ def _windowed(size, bearing, pixels, start, end, reach):
     if not inked or start - (left + inked[0]) > reach or left + inked[-1] + 1 - end > reach:
         return (0, 0), (0, 0), b""
     return _columns(size, bearing, pixels, start, end)
+
+
+def _within_cell(size, bearing, pixels, channels, ascent, descent, ppem):
+    """An upright glyph's mask without its rows above the cell's ascent or from its descent down, as the font
+    driver cuts them: unless more rows than ``ppem``, or 10, lie beyond either, when it keeps them all."""
+    (width, height), (left, top) = size, bearing
+    above, below = max(-ascent - top, 0), max(top + height - descent, 0)
+    limit = max(10, ppem)
+    if not (above or below) or above > limit or below > limit:
+        return size, bearing, pixels
+    height = max(height - above - below, 0)
+    stride = width * channels
+    if not height:
+        return (0, 0), (0, 0), b""
+    return (width, height), (left, top + above), pixels[above * stride : (above + height) * stride]
 
 
 def _within(span, start, end):
@@ -1006,7 +1024,14 @@ class FontFace:
         if not hasattr(self, "_grayscale_ranges"):
             with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
                 self._grayscale_ranges = dict(font["gasp"].gaspRange) if "gasp" in font else {}
+                self._gasp_version = font["gasp"].version if "gasp" in font else None
         return self._grayscale_ranges
+
+    @property
+    def gasp_version(self) -> int | None:
+        """The ``gasp`` table's version, read with its flags; None without the table."""
+        self.grayscale_ranges  # noqa: B018 - reads both
+        return self._gasp_version
 
     @property
     def whole_advances(self) -> bool:
@@ -1033,12 +1058,12 @@ class FontFace:
 
         It takes one where the face has a strike of any depth at a square em,
         and where its gasp table does not ask for symmetric smoothing at the
-        size; without a gasp table, five everywhere else.
+        size; without a gasp table of version 1 or more, five everywhere else.
         """
         if square and (pixels, pixels) in self.strike_ems:
             return 1
         ranges = self.grayscale_ranges
-        if not ranges:
+        if not ranges or not self.gasp_version:
             return CLEARTYPE_ROWS
         symmetric = next(
             (flags & GASP_SYMMETRIC_SMOOTHING for limit, flags in sorted(ranges.items()) if pixels <= limit), 0
