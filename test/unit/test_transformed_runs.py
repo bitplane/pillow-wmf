@@ -89,3 +89,19 @@ def test_an_outline_at_45_degrees_moves_off_the_pixel_centres():
     assert diagonal.diagonal and not scaler((0.01, 0.006, 0.006, -0.01), 1000).diagonal
     assert near.diagonal  # Each axis by itself: the rows, not the columns, are compared.
     assert not scaler((0.01, 0.0, 0.0, -0.01), 1000).diagonal
+
+
+def test_a_reflected_run_reflects_its_origins_and_box_about_the_reference_point():
+    # GDI's general box takes the reference pixel and one past the run's end:
+    # along x it reflects about that pixel's centre, across y about the point.
+    from pillow_wmf.bitmap_font import _box, reflected_run
+    from pillow_wmf.font import Glyph
+    from pillow_wmf.text_layout import TextLayout
+
+    # Each glyph's strokes are already reflected about its pen, one pixel
+    # left and two up from its mask: only the pens move.
+    glyph = Glyph((2, 3), (1, -2), b"\xff" * 6, 4)
+    layout = TextLayout(((11, 6, glyph), (15, 6, glyph)), background=_box(10, 0, 19, 10))
+    reflected = reflected_run(layout, (-1, -1), 10, 8)
+    assert [(left, top) for left, top, _ in reflected.glyphs] == [(11, 6), (7, 6)]
+    assert reflected.background == _box(2, 6, 11, 16)

@@ -823,6 +823,42 @@ def transformed_run(layout, bold, turns, x, y):
     )
 
 
+def reflected_run(layout, reflection, x, y):
+    """Reflect a run that a reflected page draws through GDI's general placement about its reference point (x, y).
+
+    ``reflection`` holds the signs (x, y) of the glyphs' transform; their
+    strokes are already reflected. Each glyph origin reflects about the
+    reference pixel. The box reflects along the run about the reference
+    pixel's centre, for it takes the reference pixel and one past the run's
+    device end, and across it about the reference point, from the descent
+    to the ascent; the rules and the current position move with it.
+    """
+    rx, ry = reflection
+
+    def across(left, right):
+        return (2 * x + 1 - right, 2 * x + 1 - left) if rx < 0 else (left, right)
+
+    def down(top, bottom):
+        return (2 * y - bottom, 2 * y - top) if ry < 0 else (top, bottom)
+
+    def box(corners):
+        (left, top), (right, bottom) = corners[0], corners[2]
+        (left, right), (top, bottom) = across(left, right), down(top, bottom)
+        return _box(left, top, right, bottom)
+
+    glyphs = []
+    for left, top, glyph in layout.glyphs:
+        pen = left - glyph.bearing[0], top - glyph.bearing[1]
+        pen = (2 * x - pen[0] if rx < 0 else pen[0]), (2 * y - pen[1] if ry < 0 else pen[1])
+        glyphs.append((pen[0] + glyph.bearing[0], pen[1] + glyph.bearing[1], glyph))
+    background = None if layout.background is None else box(layout.background)
+    decorations = tuple(box(contour) for contour in layout.decorations)
+    position = layout.position
+    if position is not None:
+        position = (2 * x - position[0] if rx < 0 else position[0]), position[1]
+    return replace(layout, glyphs=tuple(glyphs), background=background, decorations=decorations, position=position)
+
+
 def paired_turn(strike, glyphs, pens, turns, start, alignment, opaque):
     """Place a raster run with paired advances turned by quarters.
 
