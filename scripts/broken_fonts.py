@@ -516,6 +516,27 @@ def advance_sheet(d):
         d.add(ext_text_w(d, x + offset, y + 4 - 443 * em // 2048, "1"), fixed.RestoreDC(-1))
 
 
+# Ems past what FreeType holds, and widths that keep a face whose box has no height in glyph bitmaps.
+SQUEEZED_EMS = (66000, 70000, 100000)
+SQUEEZED_WIDTHS = (1, 5, 20)
+
+
+def squeezed_sheet(d):
+    """Rows of A in Pillow WMF Zero Box Height, then in Pillow WMF Intact, at each of ``SQUEEZED_EMS``, in tiles
+    42 by 21 at each of ``SQUEEZED_WIDTHS``, each clipped to itself: 4 pixels into the tile, the top of A's box
+    would be."""
+    d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
+    _, _, _, top = GLYPHS["A"][2]
+    rows = [(name, em) for name in ("zero-box-height.ttf", "intact.ttf") for em in SQUEEZED_EMS]
+    for row, (name, em) in enumerate(rows):
+        y = row * 21
+        for column, width in enumerate(SQUEEZED_WIDTHS):
+            x = column * 43
+            d.add(fixed.SaveDC(), fixed.IntersectClipRect(x, y, x + 42, y + 21))
+            select(d, BROKEN[name][0], -em, width)
+            d.add(ext_text_w(d, x + 4, y + 4 + top * em // 1000, "A"), fixed.RestoreDC(-1))
+
+
 # The faces Windows loads.
 SHEETS = {
     "zero-average.ttf": sheet,
@@ -562,6 +583,9 @@ def cases(drawing):
     d = drawing(128)
     advance_sheet(d)
     yield "emf-font-advance-ends", d.metafile()
+    d = drawing(128)
+    squeezed_sheet(d)
+    yield "emf-font-broken-squeezed", d.metafile()
 
 
 if __name__ == "__main__":
