@@ -3440,6 +3440,12 @@ class RasterContext(ExecutionContext[DrawingState]):
         matrix = (m11 * width, m21 * height, m12 * width, m22 * height)
         if not realizes(face.bounds, matrix):
             return False
+        # The rasterizer keeps the em in whole pixels as the size of a signed
+        # 16-bit number, and realizes none that wraps to 0 or -32768. The
+        # driver enlarges a shorter em than 2 pixels before it gets there.
+        em = math.floor(math.hypot(matrix[1], matrix[3]) * face.units_per_em + 0.5)
+        if em >= 32768 and not em % 32768:
+            return False
         # Unturned, the matrix asked for is the one the driver realizes; a
         # turned one is judged as it is realized.
         compatible = self._font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED

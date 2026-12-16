@@ -83,6 +83,10 @@ def _without_strikes(data, index):
     return stream.getvalue()
 
 
+# The longest advance of a glyph, in device pixels, that Windows draws: a signed 16-bit number; see RasterFont.
+LONGEST_ADVANCE = 32767
+
+
 @dataclass(frozen=True)
 class Glyph:
     size: tuple[int, int]
@@ -112,6 +116,8 @@ class Glyph:
     source: object = field(default=None, repr=False, compare=False)
     # The transformed font whose outlines text adds to a path; None where it adds none.
     path_source: object = field(default=None, repr=False, compare=False)
+    # Whether an opaque run's background widens over the glyph's ink.
+    covered: bool = True
 
     @property
     def cost(self) -> int:
@@ -447,6 +453,10 @@ class RasterFont:
             self._glyphs.store(index, glyph)
         if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
+        if abs(glyph.advance) > LONGEST_ADVANCE:
+            # Past it the run's background is one pixel wide, and covers none of the ink that it covers
+            # otherwise; the ink is drawn.
+            return replace(glyph, advance=1, background_ink_span=(0, 0), overflow=0, covered=False)
         return glyph
 
     def _sampled_end(self, index, hinted) -> int:
