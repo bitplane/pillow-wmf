@@ -89,6 +89,7 @@ WINDOWS_LOADED = {
     "strike-format-4-1.ttf": ("98c973f6c19682825e094ed46b93831d5409e604238d269a9fdf7b56d84692c0", 1),
     "strike-format-4-7.ttf": ("771dcc8cc77536eb256fa92e5c713081f372fac85e0c826f63bb5e1d7bc4b09c", 1),
     "strike-format-5-5.ttf": ("ba3fc0186160a029a657f9a9ba41e2e8a729eca705a1e6293951583c0a543848", 1),
+    "strike-large.ttf": ("35ade361e57dccb194dd1801531e1063c9171f77cb6b9f8ae5bb15fc399d326d", 1),
     "strike-qualities.ttf": ("0a2e97b8714ea8e50ae8e6fa1f71d4bd781affa65f604f967fbd3f42c109db22", 1),
     "strike-scaled.ttf": ("4181b191cb075db1d3f4751e6e9dc227111afa3aefd9fcca19e895ce9fd5481a", 1),
 }

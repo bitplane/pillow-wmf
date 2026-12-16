@@ -412,6 +412,24 @@ def _pair_face():
     return glyphs(DEPTH_ADVANCES), (with_strikes(strikes),)
 
 
+# The large face (strike-large.ttf): strikes at 50 and 51 pixels per em, either side of the em where simulated bold
+# may shift a bitmap by two pixels rather than one. A is vertical stripes two pixels apart, 10 wide and 8 high from
+# a pixel past the origin, ink in its last column; B the staircase. Their advances are 300 units.
+LARGE_ADVANCES = {"A": 300, "B": 300}
+LARGE_EMS = (50, 51)
+
+
+def _large_face():
+    def images(ppem):
+        def advance(name):
+            return outline_pixels(LARGE_ADVANCES[name], ppem) + 3
+
+        return {"A": Image(("#..#..#..#",) * 8, 1, 8, advance("A")), "B": Image(STAIRCASE, 0, 6, advance("B"))}
+
+    strikes = tuple(Strike(em, (Subtable(1, 1, images(em)),), line=(em * 4 // 5, -(em // 5))) for em in LARGE_EMS)
+    return glyphs(LARGE_ADVANCES), (with_strikes(strikes),)
+
+
 # File name -> family, and the glyphs and changes for broken_fonts.font_bytes.
 STRIKES = {
     "strike-scaled.ttf": ("Pillow WMF Strike Scaled", *_scaled_face()),
@@ -422,6 +440,7 @@ STRIKES = {
     },
     **{f"strike-depth-{depth}.ttf": (f"Pillow WMF Strike Depth {depth}", *_depth_face(depth)) for depth in (2, 4, 8)},
     "strike-depth-pair.ttf": ("Pillow WMF Strike Depth Pair", *_pair_face()),
+    "strike-large.ttf": ("Pillow WMF Strike Large", *_large_face()),
 }
 
 
@@ -443,6 +462,7 @@ class Run:
     italic: int = 0
     opaque: bool = False
     world: tuple | None = None
+    layout: int = 0
 
 
 # Faces without strikes the sheets draw beside them: those of broken_fonts.py and gray_reach_font.py.
@@ -473,6 +493,10 @@ def draw(d, runs):
             )
         )
         d.add(fixed.SetBkMode(OPAQUE if run.opaque else TRANSPARENT))
+        if run.layout:
+            # A mirrored DC (SetLayout's LAYOUT_RTL) for this run alone.
+            d.add(fixed.SetLayout(run.layout), ext_text_w(d, run.x, run.y, run.text), fixed.SetLayout(0))
+            continue
         if run.world is None:
             d.add(ext_text_w(d, run.x, run.y, run.text))
             continue
@@ -621,6 +645,44 @@ def cleartype_rows_sheet():
     return runs
 
 
+COS30, SIN30 = 0.8660254037844386, 0.5
+LAYOUT_RTL = 1
+
+
+def checks_sheet():
+    """Questions for Windows alone, transparent on white.
+
+    Row one, on the baseline 20: AB in the large face, bold and NONANTIALIASED, at its strikes' own ems: 50 from x 2
+    and 51 from 64. It tells how far simulated bold shifts a strike's bitmap there, and where it cuts it.
+
+    Row two, the qualities face at its strike's em of 20, NONANTIALIASED, on the baseline 50: AB on a page
+    reflected across, from x 40 (the text runs left), and on a page reflected down from 46; then AB from 84 on a
+    page 0.99875 as wide as high, an em of 19.975 by 20. Row three: AB from x 4 in a mirrored DC (LAYOUT_RTL), on
+    the baseline 84. They tell how a strike's bitmaps sit on reflected and mirrored pages, and whether a slightly
+    unequal em keeps the strike and its whole-em cell.
+
+    Row four, the intact face at an em of 16, an outline face without strikes or gasp table, on the baseline 124:
+    AB at escapement 900 in CLEARTYPE from x 10 and in ANTIALIASED from 30, then AB turned 30 degrees by the world
+    transform in CLEARTYPE from 48 and in ANTIALIASED from 88. They tell how turned text is smoothed.
+    """
+    runs = [Run(x, 20, "large", height, "AB", weight=700) for x, height in ((2, 50), (64, 51))]
+    runs += [
+        Run(40, 50, "qualities", 20, "AB", world=(-1, 0, 0, 1)),
+        Run(46, 50, "qualities", 20, "AB", world=(1, 0, 0, -1)),
+        Run(84, 50, "qualities", 20, "AB", world=(0.99875, 0, 0, 1)),
+        Run(4, 84, "qualities", 20, "AB", layout=LAYOUT_RTL),
+    ]
+    runs += [
+        Run(x, 124, "intact", 16, "AB", escapement=900, quality=quality)
+        for x, quality in ((10, CLEARTYPE), (30, ANTIALIASED))
+    ]
+    runs += [
+        Run(x, 124, "intact", 16, "AB", quality=quality, world=(COS30, -SIN30, SIN30, COS30))
+        for x, quality in ((48, CLEARTYPE), (88, ANTIALIASED))
+    ]
+    return runs
+
+
 SHEETS = {
     "qualities": qualities_sheet,
     "scaled-down": scaled_down_sheet,
@@ -629,6 +691,7 @@ SHEETS = {
     "formats": formats_sheet,
     "depths": depths_sheet,
     "cleartype-rows": cleartype_rows_sheet,
+    "checks": checks_sheet,
 }
 
 

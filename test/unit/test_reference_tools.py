@@ -286,6 +286,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "strike-format-4-1.ttf",
             "strike-format-4-7.ttf",
             "strike-format-5-5.ttf",
+            "strike-large.ttf",
             "strike-qualities.ttf",
             "strike-scaled.ttf",
             "strikes-drawn.ttf",
