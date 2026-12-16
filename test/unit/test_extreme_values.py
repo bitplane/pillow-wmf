@@ -19,9 +19,10 @@ from pillow_wmf.bitmap import RGBBitmap, bitfield_color, read_dib
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
 from pillow_wmf.clip import region_outlines
-from pillow_wmf.emf import Metafile, UnknownRecord, fixed
+from pillow_wmf.emf import Header, Metafile, UnknownRecord, fixed
 from pillow_wmf.emf.player import Fails, _complete_dib
 from pillow_wmf.emf.recorder import Recorder as EMFRecorder
+from pillow_wmf.emf.transform import PlaybackTransform
 from pillow_wmf.font_scaler import scaler
 from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.gdi_math import ArcEnd, angle_arc
@@ -36,7 +37,17 @@ from pillow_wmf.playback import DrawingError
 from pillow_wmf.raster_paint import RasterPainter
 from pillow_wmf.stroke import realize_transformed_pen, wrapped_frame
 from pillow_wmf.text_math import glyph_rotation
-from pillow_wmf.text_transform import TransformedFont, device_box, fills_outlines, realizes, realizes_bitmap
+from pillow_wmf.text_transform import (
+    TransformedFont,
+    _column,
+    _unit,
+    device_box,
+    escapement_unit,
+    fills_outlines,
+    font_transform,
+    realizes,
+    realizes_bitmap,
+)
 
 NAN, INF = float("nan"), float("inf")
 LEAST, MOST = -(2**31), 2**31 - 1
@@ -1011,14 +1022,20 @@ def test_pens_a_quarter_pixel_across_or_less_are_thickened_to_half_a_pixel():
 
 
 @pytest.mark.parametrize("world", [(1.0, 0.0, 3e37, 1.0, 8.0, 8.0), (1.0, 3e37, 0.0, 1.0, 8.0, 8.0)])
-def test_a_pen_through_a_row_that_overflows_converts_in_place_as_sixteenths(world):
-    mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
+def test_a_played_pen_through_a_row_that_overflows_converts_in_place_as_sixteenths(world):
+    """Playback reads the world back from 28.4, where sixteen times 3e37 is infinite; times
+    the frame fit, the rest of that row is NaN, and no component of the pen converts."""
+
+    def pen(world):
+        played = PlaybackTransform(Header.create((0, 0, -1, -1), (0, 0, 3387, 3387)), (0, 0, 128, 128))
+        played.apply(fixed.SetWorldTransform(*world))
+        mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=played.device)
+        return realize_transformed_pen(3, mapping, geometric=True).vertices
+
     # Width 3 read as 28.4 is three sixteenths: the least pen, a pixel.
-    assert realize_transformed_pen(3, mapping, geometric=True).vertices == ((8, 0), (0, -8), (-8, 0), (0, 8))
+    assert pen(world) == ((8, 0), (0, -8), (-8, 0), (0, 8))
     # Sixteen times 2e37 still fits float32: the pen is 3 pixels across.
-    fits = tuple(2e37 if value == 3e37 else value for value in world)
-    mapping = replace(mapping, world=fits)
-    assert max(x for x, _ in realize_transformed_pen(3, mapping, geometric=True).vertices) == 24
+    assert max(x for x, _ in pen(tuple(2e37 if value == 3e37 else value for value in world))) == 24
 
 
 @pytest.mark.parametrize(
@@ -1057,3 +1074,59 @@ def test_an_opaque_rectangle_under_a_turning_transform_is_its_parallelogram(worl
 def test_gdi_inverts_the_transform_in_single_precision(world, inverts):
     mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
     assert mapping.inverts is inverts
+
+
+# The singular text sheet's transform as a cell of the sheet composes it with the playback transform.
+SHEET_SINGULAR = (1.0010342597961426, 0.9988031387329102, 1.0010342597961426, 0.9988031983375549, 4.0, 4.0)
+
+
+def test_the_font_driver_takes_its_unit_vectors_from_gdis_single_precision_matrix():
+    """GDI multiplies the em scale into the 28.4 world-to-device matrix in float32; the driver
+    normalizes its columns with a truncated square root. Under a nearly singular world the
+    glyphs' base and side then come out exactly parallel, where the exact matrix leaves them
+    a float32 step apart."""
+    f = float32
+    matrix = font_transform(-12, 0, 0, 1000, 1000, 500, SHEET_SINGULAR[:4])
+    scale = f(f(12.0) / f(1000.0))
+    m11, m12, m21, m22 = (f(value * 16) for value in SHEET_SINGULAR[:4])
+    assert matrix == tuple(f(f(m * s) / 16) for m, s in ((m11, scale), (m21, -scale), (m12, scale), (m22, -scale)))
+    font = TransformedFont(b"", 0, matrix, 1000, 800, 200, {}, unit_matrix=matrix)
+    (bx, by), (sx, sy) = _unit(*_column(font, 0))[1], font.frame().side
+    assert f(f(sx * by) - f(bx * sy)) == 0
+    # Rounded once from the exact product, the entries leave a cross product.
+    m11, m12, m21, m22 = (Fraction(12, 1000) * Fraction(value) for value in SHEET_SINGULAR[:4])
+    exact = TransformedFont(b"", 0, (m11, -m21, m12, -m22), 1000, 800, 200, {})
+    (bx, by), (sx, sy) = _unit(*_column(exact, 0))[1], exact.frame().side
+    assert f(f(sx * by) - f(bx * sy)) != 0
+
+
+@pytest.mark.parametrize("escapement,drawn", [(0, True), (1800, True), (150, False), (900, False), (2700, False)])
+def test_an_escapement_needs_the_glyph_axes_apart_unless_it_follows_the_orientation(fonts, escapement, drawn):
+    """An escapement along the orientation or opposite it takes the glyphs' base as it is."""
+    dc = advanced(*SHEET_SINGULAR, size=16, fonts=fonts)
+    dc.select_object(dc.create_font(FontRequest(-12, 0, escapement, 0, 400, quality=3, face_name="Pillow WMF Test")))
+    dc.set_text_alignment(24)
+    dc.ext_text_out(0, 0, UnicodeText("A"), 0, None)
+    assert bool(ink(dc)) is drawn
+
+
+@pytest.mark.parametrize(
+    "escapement,transform,unit",
+    [
+        (0, (1, 0, 0, 1), (1.0, 0.0, 16.0)),
+        (900, (1, 0, 0, 1), (0.0, -1.0, 16.0)),
+        (1800, (2, 0, 0, -3), (-1.0, 0.0, 32.0)),
+        (2700, (2, 0, 0, -3), (0.0, -1.0, 48.0)),
+    ],
+)
+def test_escapements_along_the_axes_of_a_scale_take_its_entries(escapement, transform, unit):
+    assert escapement_unit(escapement, transform) == unit
+
+
+def test_gdi_inverts_the_transform_only_where_it_is_not_the_identity():
+    """Realizing a font skips the inverse where world-to-page and page-to-device are both the identity."""
+    page = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2)
+    assert page.identity
+    assert not replace(page, world=(1.0, 0.0, 0.0, 1.0, 0.0, 1.0)).identity
+    assert not replace(page, viewport_origin=(0, 1)).identity
+    assert not replace(page, window_extent=(2, 2), viewport_extent=(1, 1)).identity

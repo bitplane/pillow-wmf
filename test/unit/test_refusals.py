@@ -40,7 +40,7 @@ REFUSALS = {
     ("raster.py", "RasterContext._transformed_text", "The driver cannot realize the turned font"): UNREALIZED,
     ("text_transform.py", "TransformedFont._device_contours", "Glyph {} has no outline: {}"): UNREALIZED,
     ("text_transform.py", "TransformedFont._render", "Glyph {} has no outline: {}"): UNREALIZED,
-    ("text_transform.py", "_escapement_positions", "The glyphs' base and side are parallel"): UNREALIZED,
+    ("text_transform.py", "_escapement_split", "The glyphs' base and side are parallel"): UNREALIZED,
     ("bitmap_font.py", "CodedGlyphs.glyph", "Missing glyph for U+{}"): MISSING_GLYPH,
     (
         "emfplus/image_files.py",

@@ -1,5 +1,6 @@
 """Native EMF playback transforms. Expected float32 values were observed on Windows."""
 
+import math
 import struct
 
 import pytest
@@ -197,3 +198,17 @@ def test_scaled_extents_wrap_in_32_bits():
     transform = played([fixed.SetMapMode(8), fixed.SetWindowExtEx(1, 1), fixed.SetViewportExtEx(65536, 65536)])
     transform.apply(fixed.ScaleViewportExtEx(65537, 65536, 65537, 65536))
     assert transform.page.viewport_extent == (1, 1)
+
+
+@pytest.mark.parametrize("world,row", [((1.0, 0.0, 3e37, 1.0, 0.0, 0.0), 1), ((1.0, 3e37, 0.0, 1.0, 0.0, 0.0), 0)])
+def test_entries_that_overflow_28_4_come_back_infinite_and_meet_the_fit_as_nan(world, row):
+    """Playback reads the hidden DC's world-to-device back from 28.4 before it multiplies in the fit."""
+    transform = played([fixed.SetWorldTransform(*world)], frame=(0, 0, 3387, 3387))
+    entries = transform.device[2 * row : 2 * row + 2]
+    assert math.inf in entries and any(math.isnan(value) for value in entries)
+    assert all(math.isfinite(value) for value in transform.device[2 - 2 * row : 4 - 2 * row])
+    # Sixteen times 2e37 fits float32.
+    fits = played(
+        [fixed.SetWorldTransform(*(2e37 if value == 3e37 else value for value in world))], frame=(0, 0, 3387, 3387)
+    )
+    assert all(math.isfinite(value) for value in fits.device)

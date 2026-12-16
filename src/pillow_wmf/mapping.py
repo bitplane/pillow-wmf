@@ -194,6 +194,15 @@ class Mapping:
         )
 
     @property
+    def identity(self) -> bool:
+        """Whether world-to-device is the identity: GDI's world-to-page and page-to-device identity flags.
+
+        The world transform must be exactly the identity, translation
+        included, and the page an identity with both origins at zero.
+        """
+        return self.identity_page and self.world == IDENTITY_TRANSFORM
+
+    @property
     def linear_scale(self):
         """Signed linear transform for pen support and logical directions.
 
@@ -433,7 +442,7 @@ class Mapping:
 
     @property
     def inverts(self) -> bool:
-        """Whether GDI can invert the world-to-device matrix, as realizing a font needs.
+        """Whether GDI can invert the world-to-device matrix, as realizing a font needs unless it is the identity.
 
         It inverts the 28.4 matrix in float32 as ``device_logical_point``
         does. The inverse fails where the determinant is zero, or where the

@@ -43,9 +43,11 @@ from .font import (
 )
 from .font_scaler import OBLIQUE as SHEAR
 from .font_scaler import _fix_mul, fix, scaler
+from .gdi_math import sincos_degrees
 from .geometry import charge_painting, flatten_cubic
 from .numeric import efloat_sqrt, float32
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES, cleartype_levels, gray_levels
+from .text_math import glyph_rotation
 
 
 def _round_half_away(value) -> int:
@@ -151,6 +153,12 @@ class TransformedFont:
     # The matrix advances follow when the baseline (escapement) differs from
     # the glyph orientation; None when they agree.
     advance_matrix: tuple | None = None
+    # The float32 matrix GDI hands the font driver, from which the driver
+    # takes the glyphs' unit base and side vectors; None where it is the
+    # matrix rounded to float32.
+    unit_matrix: tuple | None = None
+    # Whether the escapement runs opposite the glyph orientation.
+    reversed_escapement: bool = False
     # Simulated styles: italic shears the notional outline; bold widens the
     # ink by a pixel along the baseline and adds a pixel to each advance.
     oblique: bool = False
@@ -187,10 +195,21 @@ class TransformedFont:
         key = across, down
         with self._lock:
             if key not in self._reflections:
-                a, b, c, d = self.matrix
-                matrix = (-a if across else a, -b if across else b, -c if down else c, -d if down else d)
+
+                def reflect(matrix):
+                    a, b, c, d = matrix
+                    return (-a if across else a, -b if across else b, -c if down else c, -d if down else d)
+
+                unit = None if self.unit_matrix is None else reflect(self.unit_matrix)
                 self._reflections[key] = replace(
-                    self, matrix=matrix, strike=None, _frame=None, _glyphs={}, _lock=Lock(), _reflections={}
+                    self,
+                    matrix=reflect(self.matrix),
+                    unit_matrix=unit,
+                    strike=None,
+                    _frame=None,
+                    _glyphs={},
+                    _lock=Lock(),
+                    _reflections={},
                 )
             return self._reflections[key]
 
@@ -579,8 +598,14 @@ class TransformedFont:
             self._frame = self._compute_frame()
         return self._frame
 
+    def unit_matrix_entries(self):
+        """The float32 matrix the driver takes the glyphs' unit vectors from."""
+        if self.unit_matrix is not None:
+            return self.unit_matrix
+        return tuple(float32(value) for value in self._device_matrix())
+
     def _compute_frame(self):
-        a, b, c, d = (float32(value) for value in self._device_matrix())
+        a, b, c, d = self.unit_matrix_entries()
         if not b and not c:
             up, down = self.vertical(self.ascent), self.vertical(-self.descent)
             if (cell := self._device_cell()) is not None:
@@ -732,10 +757,91 @@ EMBOLDEN_PER_MILLE = 20
 
 
 def _unit(x, y):
-    """A vector's single-precision length and unit vector."""
+    """A vector's single-precision length and unit vector, as the font driver takes them.
+
+    The length is GDI's square root, truncated to 24 bits.
+    """
     x, y = float32(x), float32(y)
-    length = float32(sqrt(float32(float32(x * x) + float32(y * y))))
+    length = efloat_sqrt(float32(float32(y * y) + float32(x * x)))
     return length, (float32(x / length), float32(y / length))
+
+
+def font_transform(height, width, orientation, units_per_em, cell, average_width, world_to_device):
+    """The float32 notional-to-device matrix (a, b, c, d) GDI hands the font driver in GM_ADVANCED.
+
+    GDI scales the em by the height over the em (or, for a positive height,
+    the cell) and the width over the average character width, each a
+    single-precision quotient; turns it by the orientation; then multiplies
+    it by the 28.4 world-to-device matrix in single precision and takes a
+    sixteenth. ``world_to_device`` is that matrix's linear part in pixels,
+    or None where it is the identity, which GDI then leaves out. None for a
+    default height, which these do not model.
+    """
+    f = float32
+    if height < 0:
+        down = f(f(-height) / f(units_per_em))
+    elif height > 0:
+        down = f(f(height) / f(cell))
+    else:
+        return None
+    across = f(f(abs(width)) / f(average_width)) if width and average_width > 0 else down
+    angle = orientation % 3600
+    if angle == 0:
+        left = (across, 0.0, 0.0, -down)
+    elif angle == 900:
+        left = (0.0, -across, -down, 0.0)
+    elif angle == 1800:
+        left = (-across, 0.0, 0.0, down)
+    elif angle == 2700:
+        left = (0.0, across, down, 0.0)
+    else:
+        sine, cosine = (f(value) for value in glyph_rotation(angle))
+        left = (f(cosine * across), -f(sine * across), -f(sine * down), -f(cosine * down))
+    if world_to_device is None:
+        l11, l12, l21, l22 = left
+    else:
+        r11, r12, r21, r22 = (f(value * 16) for value in world_to_device)
+        a11, a12, a21, a22 = left
+        if a12 or a21 or r12 or r21:
+            product = (
+                f(f(r21 * a12) + f(r11 * a11)),
+                f(f(r22 * a12) + f(r12 * a11)),
+                f(f(r21 * a22) + f(r11 * a21)),
+                f(f(r22 * a22) + f(r12 * a21)),
+            )
+        else:
+            product = (f(r11 * a11), 0.0, 0.0, f(r22 * a22))
+        l11, l12, l21, l22 = (f(value * 0.0625) for value in product)
+    # FD_XFORM rows (eXX, eXY), (eYX, eYY) as columns of (a, b, c, d).
+    return l11, l21, l12, l22
+
+
+def escapement_unit(escapement, world_to_device):
+    """GDI's device unit vector along an escapement, and the 28.4 length of a logical unit along it.
+
+    The escapement's world unit vector, its cosine taken as the sine of
+    the angle plus 90 degrees, goes through the world-to-device matrix in
+    single precision; GDI's truncated square root gives its length. None
+    where the transform collapses it.
+    """
+    f = float32
+    m11, m12, m21, m22 = world_to_device
+    angle = -escapement % 3600
+    if not (m12 or m21) and not angle % 900:
+        quarter = angle // 900
+        scale = f(m22 * 16) if quarter & 1 else f(m11 * 16)
+        if not scale:
+            return None
+        scale = -scale if quarter & 2 else scale
+        sign = -1.0 if scale < 0 else 1.0
+        return ((0.0, sign) if quarter & 1 else (sign, 0.0)) + (abs(scale),)
+    degrees = f(f(angle) / 10)
+    x, y = sincos_degrees(f(degrees + 90))[0], sincos_degrees(degrees)[0]
+    x, y = f(f(y * m21) + f(x * m11)), f(f(y * m22) + f(x * m12))
+    length = efloat_sqrt(f(f(x * x) + f(y * y)))
+    if not length:
+        return None
+    return f(x / length), f(y / length), f(length * 16)
 
 
 @dataclass(frozen=True)
@@ -876,6 +982,24 @@ def _gen_widths(alpha, beta, width, top, bottom, height):
     return extent(low), extent(high)
 
 
+def _escapement_split(font, ux, uy):
+    """How far the escapement's unit vector runs along the glyphs' unit base and side: (alpha, beta).
+
+    GDI takes an escapement opposite the orientation as the base reversed.
+    Otherwise it crosses the unit vectors in single precision, each product
+    rounded before the difference, and draws nothing where the glyphs' base
+    and side are parallel.
+    """
+    if font.reversed_escapement:
+        return -1.0, 0.0
+    (bx, by), (sx, sy) = _unit(*_column(font, 0))[1], font.frame().side
+    f = float32
+    cross = f(f(sx * by) - f(bx * sy))
+    if not cross:
+        raise UnrealizedFont("The glyphs' base and side are parallel")
+    return f(f(f(sx * uy) - f(ux * sy)) / cross), f(f(f(ux * by) - f(bx * uy)) / cross)
+
+
 def _escapement_positions(font, indices, advances, baseline, extra, break_extra, breaks, rises=None):
     """28.4 glyph origins along an escapement that differs from the glyph orientation.
 
@@ -887,18 +1011,7 @@ def _escapement_positions(font, indices, advances, baseline, extra, break_extra,
     """
     ux, uy, scale = baseline
     frame = font.frame()
-    (bx, by), (sx, sy) = _unit(*_column(font, 0))[1], frame.side
-    alpha, beta = 1.0, 0.0
-    if font.advance_matrix is not None:
-        # Single-precision cross products, each product rounded before the
-        # difference, the side's crossed with the base and the escapement.
-        f = float32
-        cross = f(f(sx * by) - f(bx * sy))
-        if not cross:
-            # Glyphs whose base and side are parallel leave the escapement no place along them.
-            raise UnrealizedFont("The glyphs' base and side are parallel")
-        alpha = f(f(f(sx * uy) - f(ux * sy)) / cross)
-        beta = f(f(f(ux * by) - f(bx * uy)) / cross)
+    alpha, beta = _escapement_split(font, ux, uy) if font.advance_matrix is not None else (1.0, 0.0)
     positions, carry, logical, risen, lift = [], 0, 0, 0, (0, 0)
     for number, index in enumerate(indices):
         width, (dx, dy) = font.glyph_advance(index)
@@ -966,11 +1079,8 @@ def escapement_extents(font, indices, baseline, spacing):
     """
     ux, uy, _ = baseline
     frame = font.frame()
-    length, (bx, by) = _unit(*_column(font, 0))
-    sx, sy = frame.side
-    cross = bx * sy - by * sx
-    alpha = float32((ux * sy - uy * sx) / cross)
-    beta = float32((bx * uy - by * ux) / cross)
+    length, _ = _unit(*_column(font, 0))
+    alpha, beta = _escapement_split(font, ux, uy)
     reach, extents, starts, ends = 0, [], [], []
     for index, extra in zip(indices, spacing, strict=True):
         width, _ = font.glyph_advance(index)
@@ -987,7 +1097,7 @@ def escapement_extents(font, indices, baseline, spacing):
 
 
 def _column(font, column):
-    a, b, c, d = font._device_matrix()
+    a, b, c, d = font.unit_matrix_entries()
     return (float32(a) * 16, float32(c) * 16) if column == 0 else (float32(b) * 16, float32(d) * 16)
 
 
