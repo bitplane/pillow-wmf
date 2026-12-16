@@ -515,6 +515,7 @@ def layout_text(
                 else ceil(origin_x + offset + max(glyph.advance, (glyph.background_ink_span or (0, 0))[1]))
                 + cell_overhang
                 for glyph, offset in zip(glyphs, mapped_offsets[:-1], strict=True)
+                if glyph.covered
             ]
         )
         + run_overhang
@@ -540,7 +541,7 @@ def layout_text(
         + [
             origin_x + rounded(offset) + glyph.first_column
             for glyph, offset in zip(glyphs, mapped_offsets[:-1], strict=True)
-            if glyph.size[0] and covers_ink and widens
+            if glyph.size[0] and covers_ink and widens and glyph.covered
         ]
     )
     cell = getattr(font, "opaque_cell", None)
