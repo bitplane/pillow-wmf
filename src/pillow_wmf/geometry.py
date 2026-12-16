@@ -415,10 +415,13 @@ def contains(polygons: tuple[Polygon, ...], x: int, y: int, *, fill_mode: int = 
     return winding != 0 if fill_mode == 2 else winding % 2 != 0
 
 
-def coverage_spans(polygons: tuple[Polygon, ...], left: int, top: int, right: int, bottom: int, *, fill_mode: int = 1):
+def coverage_spans(
+    polygons: tuple[Polygon, ...], left: int, top: int, right: int, bottom: int, *, fill_mode: int = 1, counts=None
+):
     """Yield ``(y, start, end)`` runs where ``contains`` holds within bounds.
 
-    This is exactly ``contains`` evaluated at every pixel, computed per row.
+    This is exactly ``contains`` evaluated at every pixel, computed per row,
+    each polygon repeated as many times as ``counts`` gives, by default once.
     An edge crossing sample row ``py`` satisfies ``cross * direction < 0``
     precisely for ``16 * x * |dy| < t``, so it contributes its direction to
     every pixel left of the integer cutoff ``ceil(t / (16 * |dy|))``.
@@ -428,7 +431,7 @@ def coverage_spans(polygons: tuple[Polygon, ...], left: int, top: int, right: in
         return
     first_sample, last_sample = 16 * top, 16 * (bottom - 1)
     edges = []
-    for polygon in polygons:
+    for polygon, count in zip(polygons, counts or (1,) * len(polygons), strict=True):
         for (x1, y1), (x2, y2) in zip(polygon, polygon[1:] + polygon[:1], strict=False):
             if y1 == y2:
                 continue
@@ -438,7 +441,7 @@ def coverage_spans(polygons: tuple[Polygon, ...], left: int, top: int, right: in
             direction = 1 if y2 > y1 else -1
             rise = high - low
             run = (x2 - x1) * direction
-            edges.append((low, high, x1 * rise - y1 * run, run, 16 * rise, direction))
+            edges.append((low, high, x1 * rise - y1 * run, run, 16 * rise, direction * count))
     edges.sort(key=lambda edge: edge[0])
     active = []
     pending = 0

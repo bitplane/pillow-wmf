@@ -20,6 +20,7 @@ from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
 from pillow_wmf.clip import region_outlines
 from pillow_wmf.emf import Metafile, UnknownRecord, fixed
 from pillow_wmf.emf.player import Fails, _complete_dib
+from pillow_wmf.emf.recorder import Recorder as EMFRecorder
 from pillow_wmf.font_scaler import scaler
 from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.gdi_math import ArcEnd, angle_arc
@@ -604,13 +605,47 @@ def test_dashes_far_off_the_surface_cost_only_those_that_show():
     assert {x for x, y in ink(dc) if y == 5} == {x for x in range(32) if x % 2 == 0}
 
 
+@pytest.mark.parametrize("entries", [(5,), (3, 2, 1), (2, 3, 4, 1, 2), (4, 4)])
+def test_dashes_skipped_off_the_surface_keep_their_phase(entries, monkeypatch):
+    """An odd number of entries swaps dashes and gaps each round, so the style repeats after two."""
+
+    def line():
+        dc = RasterContext(32, 32, trace_calls=False)
+        dc.select_object(dc.ext_create_pen(0x10207, 2, 0, entries=entries))
+        dc.move_to(-3599, 5)
+        dc.line_to(40, 23)
+        return dc.image.tobytes()
+
+    skipped = line()
+    dashes = raster_paint.dashes
+    monkeypatch.setattr(raster_paint, "dashes", lambda *args, visible, **options: dashes(*args, **options))
+    assert line() == skipped
+
+
+def test_dashes_that_pile_up_on_one_point_are_widened_once(monkeypatch):
+    """A nearly singular transform makes a line thousands of world units long for each pixel of it."""
+    recorder = EMFRecorder()
+    recorder.set_graphics_mode(2)
+    recorder.set_world_transform(1.0, 1.0, 1.0, 1.0000001, 0.0, 0.0)
+    recorder.select_object(recorder.ext_create_pen(0x10001, 1, 0))
+    recorder.move_to(1, 1)
+    recorder.line_to(20, 20)
+    data = recorder.to_bytes(frame=(0, 0, 1000, 1000))
+    counted = render(data, (64, 64), max_geometry_points=5000)
+    dashes = raster_paint.dashes
+    monkeypatch.setattr(raster_paint, "dashes", lambda *args, visible, **options: dashes(*args, **options))
+    with pytest.raises(ResourceLimitError):
+        render(data, (64, 64), max_geometry_points=5000)
+    assert render(data, (64, 64)).tobytes() == counted.tobytes()
+
+
 def test_dashes_off_the_surface_are_not_widened(monkeypatch):
     widened = []
     widen = raster_paint.widen_dashes
     monkeypatch.setattr(
         raster_paint,
         "widen_dashes",
-        lambda shape, dashes, visible: widened.extend(dashes) or widen(shape, dashes, visible),
+        lambda shape, dashes, *boxes: widened.extend(dashes) or widen(shape, dashes, *boxes),
     )
     dc = RasterContext(32, 32, trace_calls=False)
     dc.select_object(dc.ext_create_pen(0x10207, 2, 0, entries=(2, 2)))
@@ -629,6 +664,43 @@ def test_repeated_widening_is_a_resource_error():
     with pytest.raises(ResourceLimitError):
         for _ in range(12):
             dc.widen_path()
+
+
+def stretched_pen(shape, width):
+    """A pen 32767 times wider than high: its joints walk hundreds of vertices, nearly all off the picture."""
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_window_extent(1, -1)
+    recorder.set_viewport_extent(32767, 1)
+    recorder.set_window_origin(11, 0)
+    recorder.set_viewport_origin(0, 40)
+    recorder.select_object(recorder.create_pen(0, width, 0))
+    getattr(recorder, shape)(2, 2, 20, 20, *(() if shape == "ellipse" else (2, 2, 20, 4)))
+    return recorder.to_bytes()
+
+
+@pytest.mark.parametrize(("shape", "width"), [("ellipse", 200), ("ellipse", 40), ("pie", 40)])
+def test_pen_vertices_beyond_the_picture_are_not_walked(shape, width, monkeypatch):
+    data = stretched_pen(shape, width)
+    culled = render(data, (64, 64))
+    monkeypatch.setattr(RasterPainter, "_picture_box", None)
+    assert render(data, (64, 64), max_geometry_points=10**9).tobytes() == culled.tobytes()
+    if width == 200:
+        with pytest.raises(ResourceLimitError):
+            render(data, (64, 64))
+
+
+@pytest.mark.parametrize("shape", ["rectangle", "ellipse", "round_rect"])
+def test_an_inside_frame_pen_too_wide_to_convert_insets_nothing_in_recorded_bounds(shape):
+    recorder = EMFRecorder()
+    recorder.set_graphics_mode(2)
+    recorder.set_world_transform(1.0, 1e30, 0.0, 1.0, 0.0, 0.0)
+    recorder.select_object(recorder.create_pen(6, 5, 0))
+    getattr(recorder, shape)(2, 2, 20, 20, *((5, 5) if shape == "round_rect" else ()))
+    data = recorder.to_bytes(frame=(0, 0, 1000, 1000))
+    left, top, right, bottom = struct.unpack_from("<4i", data, 8)
+    assert -64 < left <= right < 64 and -64 < top <= bottom < 64
+    render(data, (64, 64))
 
 
 # Gradients and regions

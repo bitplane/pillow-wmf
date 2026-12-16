@@ -108,7 +108,7 @@ def test_dashes_are_logical_lengths_with_round_cap_ends_pulled_back():
     assert rounded[0][-1].end == (190, 115)
     # Dots with extending caps become zero-length dashes.
     dots = dashes(pen, figure((6, 6), (46, 6)), (0, 6))
-    assert dots[1] == ((StrokeSegment((192, 96), (192, 96), (640, 0), chord=(640, 0)),), False, 0, True)
+    assert dots[1] == ((StrokeSegment((192, 96), (192, 96), (640, 0), chord=(640, 0)),), False, 0, True, 1)
 
 
 def test_a_figure_without_length_has_no_dashes():
@@ -136,10 +136,10 @@ def test_closed_dashes_run_on_across_the_closing_vertex():
     square = figure((0, 0), (10, 0), (10, 10), (0, 10), (0, 0))
     figures = dashes(shape(3, CAP_FLAT, JOIN_MITER), square, (7, 2), closed=True)
     # The dash drawing at the close joins the first; its seam is that joint.
-    merged, _, seam, _ = figures[0]
+    merged, _, seam, _, _ = figures[0]
     assert seam == 1
     assert (merged[0].start, merged[0].end, merged[1].start) == ((0, 64), (0, 0), (0, 0))
-    assert all(seam == 0 for _, _, seam, _ in figures[1:])
+    assert all(seam == 0 for _, _, seam, _, _ in figures[1:])
 
 
 def test_axis_symmetric_pens_mirror_their_perpendiculars():
