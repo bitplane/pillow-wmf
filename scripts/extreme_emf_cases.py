@@ -5,6 +5,7 @@ their own, and a blue dot: the blue dot shows that playback went on. Figures
 that leave the drawing range must still cost no more than the pixels they show.
 """
 
+import math
 import runpy
 import struct
 from pathlib import Path
@@ -291,11 +292,11 @@ SHEAR = (-1.0, 0.0, 1.7e38, -1.00003, 12.0, 12.0)
 NEAR = (1.0, 1.0, 1.0, 1.0000001, 4.0, 4.0)
 
 
-def face_text(string, x, y, height, face, *, mode=2, escapement=0, options=2, background=2):
+def face_text(string, x, y, height, face, *, mode=2, escapement=0, orientation=0, charset=0, options=2, background=2):
     """A run in a named face on a yellow ground, by default within an opaque rectangle."""
     data = string.encode("utf-16-le")
     data += bytes(-len(data) % 4)
-    font = (1, height, 0, escapement, 0, 400, 0, 0, 0, 0, 0, 0, 3, 0)
+    font = (1, height, 0, escapement, orientation, 400, 0, 0, 0, charset, 0, 0, 3, 0)
     name = face.encode("utf-16-le").ljust(64, b"\0")
     record = words(*BOUNDS) + struct.pack("<Iff", mode, 1.0, 1.0)
     record += words(x, y, len(string), 0x4C, options, 3, 3, 13, 13, 0) + data
@@ -562,6 +563,175 @@ STRETCHED = [fixed.SetMapMode(8), fixed.SetWindowExtEx(1, -1), fixed.SetViewport
 CYAN, MAGENTA = 0xFFFF00, 0xFF00FF
 
 
+def turned(degrees, x=8.0, y=8.0):
+    """A rotation by ``degrees`` down the device from +x, about the device point (x, y)."""
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    return (c, s, -s, c, x - (x * c - y * s), y - (x * s + y * c))
+
+
+def opaque_box(rectangle, options=2, string=""):
+    """ExtTextOutW of a string, maybe empty, in the selected font within a rectangle, with ``options``."""
+    data = string.encode("utf-16-le")
+    data += bytes(-len(data) % 4)
+    record = words(*BOUNDS) + struct.pack("<Iff", 2, 1.0, 1.0)
+    record += words(4, 12, len(string), 0x4C, options, *rectangle, 0) + data
+    return [fixed.SetBkColor(0x00FFFF), raw(R.EXTTEXTOUTW, record)]
+
+
+def face_font(height):
+    """The test face at a height, selected, with baseline alignment."""
+    font = struct.pack("<I5i8B", 1, height, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 3, 0) + FACE
+    return [raw(R.EXTCREATEFONTINDIRECTW, font + bytes(228)), fixed.SelectObject(1), fixed.SetTextAlign(TA_BASELINE)]
+
+
+def pen_opaque_probe_cases():
+    """Wide pens under transforms whose rows overflow on the way to 28.4, thin pens, and opaque text rectangles
+    under rotating transforms.
+
+    Tiles, in order:
+
+    0-3. A solid geometric pen 3 wide (red) stroking the single point (0, 0),
+         which the transform puts at (8, 8), under (1, 2e37, 0, 1), (1, 3e37,
+         0, 1), (1, 0, 2e37, 1) and (1, 0, 3e37, 1). Sixteen times 2e37 fits
+         float32 and sixteen times 3e37 does not.
+    4-5. The same with a pen 5 wide under (1, 0, 2e37, 1) and (1, 0, 3e37, 1).
+    6.   A geometric pen 4 wide along (2, 40) to (14, 40) under the scale (1, 0,
+         0, 0.1, 0, 0.5): a pen 0.4 pixels across whose middle runs between
+         pixel centres, at y 4.5.
+    7.   The same under (1, 0.02, 0, 0.1, 0, 0.5), which shears it a little.
+    8.   A CreatePen pen 4 wide along the same line under (1, 0.02, 0, 0.1, 0,
+         0.5).
+    9-10. An empty ExtTextOutW with ETO_OPAQUE (yellow) of the rectangle (3, 3,
+         13, 13), turned 30 and 45 degrees about the tile's middle.
+    11.  The same under the shear (1, 0, 0.5, 1, -4, 0).
+    12.  The same turned 30 degrees about (8.3, 8.6), which leaves its corners
+         off whole sixteenths.
+    13.  The same under (0, 1.5, -1.5, 0, 20, -4): a quarter turn that scales,
+         its corners on half pixels.
+    14.  The same under (1, 1, 1, 1.0000001, -6, -6), which lays the rectangle
+         along the diagonal.
+    15.  A black A of 20 pixels from (4, 12) with ETO_OPAQUE and ETO_CLIPPED,
+         turned 30 degrees.
+    16.  The same with ETO_CLIPPED alone.
+    17.  The same with ETO_OPAQUE alone, in OPAQUE background mode: the run's
+         yellow cell and the rectangle overlap.
+    """
+    point = points(R.POLYLINE, (0, 0), (0, 0))
+    for width, rows in (
+        (3, ((1, 2e37, 0, 1), (1, 3e37, 0, 1), (1, 0, 2e37, 1), (1, 0, 3e37, 1))),
+        (5, ((1, 0, 2e37, 1), (1, 0, 3e37, 1))),
+    ):
+        for row in rows:
+            yield under((*row, 8, 8), [pen(0x10000, width), fixed.SelectObject(1), point])
+    line = points(R.POLYLINE, (2, 40), (14, 40))
+    yield under((1, 0, 0, 0.1, 0, 0.5), [pen(0x10000, 4), fixed.SelectObject(1), line])
+    yield under((1, 0.02, 0, 0.1, 0, 0.5), [pen(0x10000, 4), fixed.SelectObject(1), line])
+    yield under((1, 0.02, 0, 0.1, 0, 0.5), [fixed.CreatePen(1, 0, 4, 0, RED), fixed.SelectObject(1), line])
+    box = (3, 3, 13, 13)
+    for transform in (
+        turned(30),
+        turned(45),
+        (1, 0, 0.5, 1, -4, 0),
+        turned(30, 8.3, 8.6),
+        (0, 1.5, -1.5, 0, 20, -4),
+        (1, 1, 1, 1.0000001, -6, -6),
+    ):
+        yield under(transform, [fixed.SetBkMode(1), *opaque_box(box)])
+    for options, background in ((6, 1), (4, 1), (2, 2)):
+        yield under(turned(30), [*face_font(-20), fixed.SetBkMode(background), *opaque_box(box, options, "A")])
+
+
+def raster_page_probe_cases():
+    """Raster text under scales toward float32's least, and a vector face on pages that stretch an axis.
+
+    Tiles, in order:
+
+    0-11. "AB" in the raster test face, 11 units tall, at (0, 0) in OPAQUE
+         background mode (yellow), under the scale s (s, 0, 0, s, 4, 10) for s
+         of 1e-2, 1e-5, 4e-6, 1e-8, 2e-9, 1e-12, 1e-20, 1e-30, 1e-37, 4e-38,
+         2e-38 and 1e-38. In 16.16, 1e-5 rounds to a unit and 4e-6 to none.
+    12-13. "A(" and Hebrew alef in the bidi raster face, right to left, under s
+         of 1e-20 and 1e-38.
+    14-19. An A in the vector test face, 12 units tall, at (0, 0) in OPAQUE
+         background mode, in GM_COMPATIBLE, on an MM_ANISOTROPIC page whose
+         window extent is (1, -1) and viewport extent (N, 1), the viewport
+         origin at (2, 8), for N of 1, 64, 1024, 8192, 16384 and 32767.
+    20-25. The same with window extent (-1, 1) and viewport extent (1, N), the
+         viewport origin at (12, 2).
+    26-27. Unreflected: window extent (1, 1) and viewport extent (32767, 1),
+         origin (2, 8); then viewport extent (1, 32767), origin (12, 2).
+    """
+    raster, bidi = "Pillow WMF Raster", "Pillow WMF Bidi Raster"
+    for scale in (1e-2, 1e-5, 4e-6, 1e-8, 2e-9, 1e-12, 1e-20, 1e-30, 1e-37, 4e-38, 2e-38, 1e-38):
+        yield under((scale, 0, 0, scale, 4, 10), face_text("AB", 0, 0, 11, raster, options=0))
+    for scale in (1e-20, 1e-38):
+        run = face_text("A(א", 0, 0, 14, bidi, charset=177, options=0x80)
+        yield under((scale, 0, 0, scale, 10, 10), run)
+    several = "Pillow WMF Several"
+    pages = [((1, -1), (n, 1), (2, 8)) for n in (1, 64, 1024, 8192, 16384, 32767)]
+    pages += [((-1, 1), (1, n), (12, 2)) for n in (1, 64, 1024, 8192, 16384, 32767)]
+    pages += [((1, 1), (32767, 1), (2, 8)), ((1, 1), (1, 32767), (12, 2))]
+    for window, viewport, origin in pages:
+        page = [
+            fixed.SetMapMode(8),
+            fixed.SetWindowExtEx(*window),
+            fixed.SetViewportExtEx(*viewport),
+            fixed.SetViewportOrgEx(*origin),
+        ]
+        yield [*page, *face_text("A", 0, 0, 12, several, mode=1, options=0), fixed.SetMapMode(1)]
+
+
+# The singular text sheet's transform, whose glyph base and side cross by about 3e-8.
+SINGULAR = (1, 0.999, 1, 0.9990001, 4, 4)
+
+
+def turned_text_probe_cases():
+    """Runs along escapements under nearly singular transforms, a collapsed glyph, and turned fonts of tiny ems.
+
+    Tiles, in order:
+
+    0-9.  An A in the test face, 12 units tall, at (0, 0), transparent, under
+          (1, 0.999, 1, 0.9990001, 4, 4) along escapements of 0, 150, 300, 450,
+          600, 750, 900, 1350, 1800 and 2700, its orientation 0.
+    10.   The same along escapement 900 with orientation 900.
+    11-16. As tiles 0-9 under (1, 1, 1, 1.0000001, 4, 4), along escapements of
+          0, 300, 600, 900, 1800 and 2700.
+    17-22. An A in the Arabic marks face, 12 units tall, at (0, 0), transparent,
+          under (1, 0.999, 1, 0.9990001, dx, dy) for (dx, dy) of (4, 4), (4.25,
+          4), (4.5, 4), (4, 4.25), (4, 4.5) and (4.5, 4.5).
+    23-24. The same at (4, 4), 10 and 16 units tall.
+    25-40. Opaque boxes of a turned A, as ``threshold_cases`` draws them:
+          escapement and orientation 900, height -40 under (1, 0, 0, s), so
+          that the em asked for is 0.042, 0.05, 0.055, 0.057, 0.059, 0.065,
+          0.08 and 0.1 pixels tall, 2.75 to 6.55 16.16 units on the 1000 unit
+          em; the width makes the turned glyph base 28 units, then 14.
+    41-42. The em of 0.05 pixels and the base of 28 units, along escapement 900
+          with orientation 0, then along escapement 0 with orientation 900.
+    """
+    test = "Pillow WMF Test"
+    for escapement in (0, 150, 300, 450, 600, 750, 900, 1350, 1800, 2700):
+        yield under(SINGULAR, face_text("A", 0, 0, -12, test, escapement=escapement, options=0, background=1))
+    yield under(SINGULAR, face_text("A", 0, 0, -12, test, escapement=900, orientation=900, options=0, background=1))
+    for escapement in (0, 300, 600, 900, 1800, 2700):
+        yield under(NEAR, face_text("A", 0, 0, -12, test, escapement=escapement, options=0, background=1))
+    marks = "Pillow WMF Arabic Marks"
+    for dx, dy in ((4, 4), (4.25, 4), (4.5, 4), (4, 4.25), (4, 4.5), (4.5, 4.5)):
+        yield under((*SINGULAR[:4], dx, dy), face_text("A", 0, 0, 12, marks, options=0, background=1))
+    for height in (10, 16):
+        yield under(SINGULAR, face_text("A", 0, 0, height, marks, options=0, background=1))
+
+    def boxed(transform, width, escapement, orientation):
+        return oriented_text(transform, -40, width, escapement, orientation, opaque=True, clipped=True, at=(4, 60))
+
+    for base in (28, 14):
+        for pixels in (0.042, 0.05, 0.055, 0.057, 0.059, 0.065, 0.08, 0.1):
+            scale = pixels / 40
+            yield boxed((1.0, 0.0, 0.0, scale, 0.0, 0.0), round(base * 463 / (65536 * scale)), 900, 900)
+    scale = 0.05 / 40
+    for escapement, orientation in ((900, 0), (0, 900)):
+        yield boxed((1.0, 0.0, 0.0, scale, 0.0, 0.0), round(28 * 463 / (65536 * scale)), escapement, orientation)
+
+
 def cases():
     yield "emf-extreme-transform-realize-fine", sheet(16, fine_threshold_cases())
     yield "emf-extreme-transform-realize-bases", sheet(16, base_threshold_cases())
@@ -572,6 +742,9 @@ def cases():
     yield "emf-extreme-transform-dashes", sheet(16, dash_cases())
     yield "emf-extreme-transform-budgets", sheet(32, budget_cases())
     yield "emf-extreme-transform-singular-text", sheet(16, singular_text_cases())
+    yield "emf-extreme-transform-pens-opaque", sheet(16, pen_opaque_probe_cases())
+    yield "emf-extreme-transform-raster-pages", sheet(16, raster_page_probe_cases())
+    yield "emf-extreme-transform-turned-runs", sheet(16, turned_text_probe_cases())
     yield "emf-extreme-transforms", sheet(16, transform_cases())
     yield "emf-extreme-values", sheet(16, value_cases())
     yield "emf-extreme-fonts", sheet(16, font_cases())
