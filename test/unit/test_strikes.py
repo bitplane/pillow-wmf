@@ -7,6 +7,7 @@ strike's advances of 18 and 12 where the outlines have 14 and 10. A Windows
 sheet drew these bitmaps at 24 pixels per em, advancing by the outlines.
 """
 
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -52,3 +53,35 @@ def test_other_ems_and_requested_widths_draw_the_outlines(size, font):
     drawn = _glyphs("strikes-drawn.ttf", size, **font)
     plain = [FontFace.from_path(BROKEN / "intact.ttf").at_size(size, **font).glyph(c, 10**6) for c in "AB"]
     assert [(g.size, g.bearing, g.pixels) for g in drawn] == [(g.size, g.bearing, g.pixels) for g in plain]
+
+
+def test_the_strike_and_lent_sizes_come_from_eblc_and_ebsc():
+    from fontTools.ttLib import TTFont  # noqa: PLC0415 - only this test reads the tables
+
+    from pillow_wmf.strikes import lent_sizes, strike_sizes  # noqa: PLC0415
+
+    font = TTFont(BROKEN / "strike-qualities.ttf")
+    assert strike_sizes(font.getTableData("EBLC")) == {(12, 12): 0, (20, 20): 1}
+    assert lent_sizes(font.getTableData("EBSC")) == {(15, 15): (12, 12), (16, 12): (12, 12), (18, 18): (20, 20)}
+
+
+def test_a_lent_strike_samples_the_source_pixel_under_each_centre():
+    from pillow_wmf.strikes import Bitmap, scaled  # noqa: PLC0415
+
+    # 3 pixels at 20/12 are 5, from columns 0, 0, 1, 2 and 2; at a half, 2 (1.5 rounded away from zero).
+    row = Bitmap(3, 1, -3, 1, bytes((255, 0, 255)))
+    up = scaled(row, Fraction(20, 12), Fraction(1))
+    assert (up.width, up.left, up.pixels) == (5, -5, bytes((255, 255, 0, 255, 255)))
+    down = scaled(row, Fraction(1, 2), Fraction(1, 2))
+    assert (down.width, down.height, down.left, down.top, down.pixels) == (2, 1, -2, 1, bytes((255, 255)))
+
+
+def test_strike_bitmaps_keep_the_cell_rows_turn_by_quarters_and_embolden_rightwards():
+    from pillow_wmf.strikes import Bitmap, emboldened, turned, within_cell  # noqa: PLC0415
+
+    bar = Bitmap(1, 4, 1, 3, b"\xff" * 4)
+    assert within_cell(bar, 2, 1) == Bitmap(1, 3, 1, 2, b"\xff" * 3)
+    assert turned(bar, (1, 0, 0, -1)) == ((1, 4), (1, -3), b"\xff" * 4)
+    # A quarter turn left takes the glyph's x up and its y left.
+    assert turned(bar, (0, -1, -1, 0)) == ((4, 1), (-3, -2), b"\xff" * 4)
+    assert emboldened(Bitmap(2, 1, 0, 1, b"\xff\0")).pixels == b"\xff\xff\0"
