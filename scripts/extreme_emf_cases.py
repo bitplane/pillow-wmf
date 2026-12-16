@@ -671,13 +671,14 @@ def raster_page_probe_cases():
          2e-38 and 1e-38. In 16.16, 1e-5 rounds to a unit and 4e-6 to none.
     12-13. "A(" and Hebrew alef in the bidi raster face, right to left, under s
          of 1e-20 and 1e-38.
-    14-15. An A in the vector test face, 12 units tall, at (0, 0) in OPAQUE
+    14-19. An A in the vector test face, 12 units tall, at (0, 0) in OPAQUE
          background mode, in GM_COMPATIBLE, on an MM_ANISOTROPIC page whose
-         window extent is (1, 1) and viewport extent (32767, 1), the viewport
-         origin at (2, 8); then viewport extent (1, 32767), origin (12, 2).
-
-    Reflected pages, where Windows reflects a compatible record's vector run
-    and its box, are left for a probe of their own.
+         window extent is (1, -1) and viewport extent (N, 1), the viewport
+         origin at (2, 8), for N of 1, 64, 1024, 8192, 16384 and 32767.
+    20-25. The same with window extent (-1, 1) and viewport extent (1, N), the
+         viewport origin at (12, 2).
+    26-27. Unreflected: window extent (1, 1) and viewport extent (32767, 1),
+         origin (2, 8); then viewport extent (1, 32767), origin (12, 2).
     """
     raster, bidi = "Pillow WMF Raster", "Pillow WMF Bidi Raster"
     for scale in (1e-2, 1e-5, 4e-6, 1e-8, 2e-9, 1e-12, 1e-20, 1e-30, 1e-37, 4e-38, 2e-38, 1e-38):
@@ -686,7 +687,9 @@ def raster_page_probe_cases():
         run = face_text("A(א", 0, 0, 14, bidi, charset=177, options=0x80)
         yield under((scale, 0, 0, scale, 10, 10), run)
     several = "Pillow WMF Several"
-    pages = [((1, 1), (32767, 1), (2, 8)), ((1, 1), (1, 32767), (12, 2))]
+    pages = [((1, -1), (n, 1), (2, 8)) for n in (1, 64, 1024, 8192, 16384, 32767)]
+    pages += [((-1, 1), (1, n), (12, 2)) for n in (1, 64, 1024, 8192, 16384, 32767)]
+    pages += [((1, 1), (32767, 1), (2, 8)), ((1, 1), (1, 32767), (12, 2))]
     for window, viewport, origin in pages:
         page = [
             fixed.SetMapMode(8),
