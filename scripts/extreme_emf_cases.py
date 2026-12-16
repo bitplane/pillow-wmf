@@ -362,6 +362,30 @@ def dash_cases():
             yield under(transform, [pen(style, 2), fixed.SelectObject(1), points(R.POLYLINE, (2, 2), (12, 3), (3, 12))])
 
 
+def budget_cases():
+    """Small figures that walk far more pen vertices than reach the picture.
+
+    A page 32767 times wider than high makes a wide pen an ellipse hundreds of
+    thousands of pixels across and as high as the pen is wide; each round joint
+    of a curve walks hundreds of its vertices. Styled pens under a nearly
+    singular transform, which draw hundreds of dashes of no length at each
+    point of a line, are left out: Windows took longer than the reference job
+    allows to draw them.
+    """
+
+    def stretched(origin, width, records):
+        page = [fixed.SetMapMode(8), fixed.SetWindowExtEx(1, -1), fixed.SetViewportExtEx(32767, 1)]
+        page += [fixed.SetWindowOrgEx(11, 0), fixed.SetViewportOrgEx(0, origin)]
+        back = [fixed.SetMapMode(1), fixed.SetWindowOrgEx(0, 0), fixed.SetViewportOrgEx(0, 0)]
+        return [*page, fixed.CreatePen(1, 0, width, 0, RED), fixed.SelectObject(1), *records, *back]
+
+    yield stretched(40, 24, [fixed.Ellipse(2, 2, 20, 20)])
+    yield stretched(40, 24, [fixed.Pie(2, 2, 20, 20, 2, 2, 20, 4)])
+    # A geometric pen's round caps walk half the pen at each end.
+    yield stretched(40, 24, [pen(0x10000, 24), fixed.SelectObject(1), fixed.Arc(2, 2, 20, 20, 2, 2, 20, 4)])
+    yield stretched(24, 200, [fixed.Ellipse(2, 2, 20, 20)])
+
+
 def singular_text_cases():
     """Runs along an escapement under transforms that leave the glyphs' base and side parallel, or nearly.
 
@@ -722,6 +746,7 @@ def cases():
     yield "emf-extreme-transform-turned-axes", sheet(16, turned_axis_cases())
     yield "emf-extreme-transform-range", sheet(16, range_cases())
     yield "emf-extreme-transform-dashes", sheet(16, dash_cases())
+    yield "emf-extreme-transform-budgets", sheet(32, budget_cases())
     yield "emf-extreme-transform-singular-text", sheet(16, singular_text_cases())
     yield "emf-extreme-transform-pens-opaque", sheet(16, pen_opaque_probe_cases())
     yield "emf-extreme-transform-raster-pages", sheet(16, raster_page_probe_cases())
