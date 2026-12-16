@@ -692,35 +692,31 @@ def turned_text_probe_cases():
 
     Tiles, in order:
 
-    0-1.  An A in the test face, 12 units tall, at (0, 0), transparent, under
-          (1, 0.999, 1, 0.9990001, 4, 4) along escapements of 0 and 1800, its
-          orientation 0.
-    2.    The same along escapement 900 with orientation 900.
-    3-6.  As tiles 0-1 under (1, 1, 1, 1.0000001, 4, 4), along escapements of
-          0, 300, 600 and 1800.
-    7-12. An A in the Arabic marks face, 12 units tall, at (0, 0), transparent,
+    0-9.  An A in the test face, 12 units tall, at (0, 0), transparent, under
+          (1, 0.999, 1, 0.9990001, 4, 4) along escapements of 0, 150, 300, 450,
+          600, 750, 900, 1350, 1800 and 2700, its orientation 0.
+    10.   The same along escapement 900 with orientation 900.
+    11-16. As tiles 0-9 under (1, 1, 1, 1.0000001, 4, 4), along escapements of
+          0, 300, 600, 900, 1800 and 2700.
+    17-22. An A in the Arabic marks face, 12 units tall, at (0, 0), transparent,
           under (1, 0.999, 1, 0.9990001, dx, dy) for (dx, dy) of (4, 4), (4.25,
           4), (4.5, 4), (4, 4.25), (4, 4.5) and (4.5, 4.5).
-    13-14. The same at (4, 4), 10 and 16 units tall.
-    15-30. Opaque boxes of a turned A, as ``threshold_cases`` draws them:
+    23-24. The same at (4, 4), 10 and 16 units tall.
+    25-40. Opaque boxes of a turned A, as ``threshold_cases`` draws them:
           escapement and orientation 900, height -40 under (1, 0, 0, s), so
           that the em asked for is 0.042, 0.05, 0.055, 0.057, 0.059, 0.065,
           0.08 and 0.1 pixels tall, 2.75 to 6.55 16.16 units on the 1000 unit
           em; the width makes the turned glyph base 28 units, then 14. Below
           0.057 pixels the same font asked for without its width rounds to
           no bitmap, and GDI draws none of the stretched one either.
-    31-32. The em of 0.05 pixels and the base of 28 units, along escapement 900
+    41-42. The em of 0.05 pixels and the base of 28 units, along escapement 900
           with orientation 0, then along escapement 0 with orientation 900.
-
-    Escapements apart from the orientation under the nearly singular
-    transforms, which Windows does not draw as these rules do, are left for
-    probes of their own.
     """
     test = "Pillow WMF Test"
-    for escapement in (0, 1800):
+    for escapement in (0, 150, 300, 450, 600, 750, 900, 1350, 1800, 2700):
         yield under(SINGULAR, face_text("A", 0, 0, -12, test, escapement=escapement, options=0, background=1))
     yield under(SINGULAR, face_text("A", 0, 0, -12, test, escapement=900, orientation=900, options=0, background=1))
-    for escapement in (0, 300, 600, 1800):
+    for escapement in (0, 300, 600, 900, 1800, 2700):
         yield under(NEAR, face_text("A", 0, 0, -12, test, escapement=escapement, options=0, background=1))
     marks = "Pillow WMF Arabic Marks"
     for dx, dy in ((4, 4), (4.25, 4), (4.5, 4), (4, 4.25), (4, 4.5), (4.5, 4.5)):
