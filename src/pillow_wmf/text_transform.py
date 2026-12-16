@@ -178,6 +178,8 @@ class TransformedFont:
     composites: object = None
     # The face's strike, whose bitmaps stand in for the outlines it has; see ``strikes``.
     strike: object = None
+    # Rows of samples a pixel of ClearType ink; see ``FontFace.cleartype_rows``.
+    cleartype_rows: int = 1
     _frame: object = field(default=None, repr=False)
     _glyphs: dict = field(default_factory=dict, repr=False)
     _reflections: dict = field(default_factory=dict, repr=False)
@@ -275,6 +277,10 @@ class TransformedFont:
     def _render(self, index, max_pixels):
         if self.quality == 3:
             return self._scan(index, max_pixels)
+        if self.quality != 4 and not (self.embolden and self._smeared()):
+            # Simulated bold along the device axes widens the bitmap, not the outline; how it widens
+            # ClearType samples is not known, so FreeType's filtered ink stands in for that case.
+            return self._sampled(index, max_pixels)
         face = self._ft_face()
         if not 0 <= index < face.num_glyphs:
             index = 0
@@ -314,6 +320,22 @@ class TransformedFont:
             pixels = pixels[(first - top) * pitch : (last - top) * pitch]
             top, height = first, last - first
         return Glyph((width, height), (left, top), pixels, 0, index, channels)
+
+    def _sampled(self, index, max_pixels):
+        """ClearType ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
+        index, contours, closed = self._device_contours(index)
+        if not contours:
+            return Glyph((0, 0), (0, 0), b"", 0, index, 3, smoothing="cleartype")
+        xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
+        if ((max(xs) - min(xs)) // 64 + 3) * ((max(ys) - min(ys)) // 64 + 1) > max_pixels:
+            raise ResourceLimitError("Glyph pixel limit exceeded")
+        scale = self._scaler()
+        if scale.diagonal:
+            contours = [[(x + 1, y) for x, y in contour] for contour in contours]
+        (width, height), (left, top), pixels, smoothing = smoothed_mask(
+            contours, self.quality, closed=closed, dropout=scale.pixels_per_em <= 32, rows=self.cleartype_rows
+        )
+        return Glyph((width, height), (left, top), pixels, 0, index, 3, smoothing=smoothing)
 
     def _scan(self, index, max_pixels):
         """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""

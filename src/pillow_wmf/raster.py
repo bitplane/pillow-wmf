@@ -3774,6 +3774,10 @@ class RasterContext(ExecutionContext[DrawingState]):
             average_width=face.average_width,
             composites=face.composites,
             strike=face.strike(matrix, quality=quality, italic=bool(request.italic) and not face.italic),
+            cleartype_rows=face.cleartype_rows(
+                pixels_per_em(matrix[1], matrix[3], upem),
+                square=pixels_per_em(matrix[0], matrix[2], upem) == pixels_per_em(matrix[1], matrix[3], upem),
+            ),
         )
         if glyph_indices is None:
             indices = []
