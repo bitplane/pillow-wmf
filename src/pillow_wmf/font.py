@@ -24,7 +24,8 @@ from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
 from .numeric import efloat_sqrt, float32
 from .opentype import script_tags
-from .strikes import Bitmap, emboldened, lent_sizes, scaled, strike_sizes, turned, within_cell
+from .smoothing import CLEARTYPE_ROWS, CLEARTYPE_SAMPLES
+from .strikes import Bitmap, emboldened, lent_sizes, scaled, strike_ems, strike_sizes, turned, within_cell
 from .symbol import WINDOWS_SYMBOL_BYTES
 from .text_math import glyph_rotation
 
@@ -96,8 +97,9 @@ class Strike:
         self.scale, self.unit, self.cell = scale, unit, cell
         self._lock = Lock()
 
-    def bitmap(self, index) -> Bitmap | None:
-        """The glyph's bitmap, scaled where the strike is lent; None where the strike has none."""
+    def bitmap(self, index, *, bold=False) -> Bitmap | None:
+        """The glyph's bitmap, scaled where the strike is lent, and emboldened where ``bold``; None where the
+        strike has none."""
         with self._lock:
             try:
                 self.face.load_glyph(index, ft.FT_LOAD_DEFAULT)
@@ -109,15 +111,15 @@ class Strike:
             bitmap = slot.bitmap
             pixels = _unpack_bitmap(bitmap, mono=True)
             drawn = Bitmap(bitmap.width, bitmap.rows, slot.bitmap_left, slot.bitmap_top, pixels)
-        return scaled(drawn, *self.scale)
+        if self.scale != (1, 1):
+            return scaled(drawn, *self.scale, bold=bold)
+        return emboldened(drawn) if bold else drawn
 
     def device_bitmap(self, index, *, bold=False):
         """The glyph's size, bearing from its origin and pixels on the device; None where the strike has none."""
-        bitmap = self.bitmap(index)
+        bitmap = self.bitmap(index, bold=bold)
         if bitmap is None:
             return None
-        if bold:
-            bitmap = emboldened(bitmap)
         return turned(within_cell(bitmap, *self.cell), self.unit)
 
 
@@ -158,6 +160,9 @@ class Glyph:
     path_source: object = field(default=None, repr=False, compare=False)
     # Whether an opaque run's background widens over the glyph's ink.
     covered: bool = True
+    # How ``pixels`` blend: None for coverage, 0 to 255 a channel; "cleartype" or "gray" for GDI's levels of that
+    # ink (see ``smoothing``).
+    smoothing: str | None = None
 
     @property
     def cost(self) -> int:
@@ -210,30 +215,28 @@ class StrokedPath:
 
 
 GLYPH_CACHE_BYTES = 4 << 20
-# Samples a pixel across that GDI's ClearType and grayscale rasterizers take of an outline.
-CLEARTYPE_SAMPLES = 6
-GRAY_SAMPLES = 4
+# The gasp flag that asks ClearType to smooth vertically too.
+GASP_SYMMETRIC_SMOOTHING = 8
 
 
-def cleartype_end(right, samples=CLEARTYPE_SAMPLES) -> int:
+def cleartype_end(right) -> int:
     """The pixel after the last that ClearType samples cover of ink ending ``right`` pixels from the origin.
 
-    GDI samples ClearType ink CLEARTYPE_SAMPLES times a pixel across, and
-    grayscale ink GRAY_SAMPLES times, at the samples' centres, so ink that
-    passes a pixel's edge by less than half a sample covers nothing there. The
+    GDI samples ClearType ink CLEARTYPE_SAMPLES times a pixel across, at the
+    samples' centres (see ``smoothing``), so ink that passes a pixel's edge by less than half a sample covers nothing there. The
     ink ends at its outline's control box, curves' off-curve points included,
     however its end is shaped.
     """
     # The last sample whose centre lies inside the ink.
-    last = ceil(right * samples - Fraction(1, 2)) - 1
-    return last // samples + 1
+    last = ceil(right * CLEARTYPE_SAMPLES - Fraction(1, 2)) - 1
+    return last // CLEARTYPE_SAMPLES + 1
 
 
-def cleartype_start(left, samples=CLEARTYPE_SAMPLES) -> int:
+def cleartype_start(left) -> int:
     """The first pixel that ClearType samples cover of ink starting ``left`` pixels from the origin; see ``cleartype_end``."""
     # The first sample whose centre lies inside the ink.
-    first = floor(left * samples - Fraction(1, 2)) + 1
-    return first // samples
+    first = floor(left * CLEARTYPE_SAMPLES - Fraction(1, 2)) + 1
+    return first // CLEARTYPE_SAMPLES
 
 
 class GlyphCache(dict):
@@ -340,6 +343,8 @@ class RasterFont:
     composites: object = None
     # The strike whose bitmaps the glyphs are drawn from, where it has them; see ``Strike``.
     strike: Strike | None = None
+    # Rows of samples a pixel of ClearType ink; see ``FontFace.cleartype_rows``.
+    cleartype_rows: int = 1
     _glyphs: dict[int, Glyph] = field(default_factory=GlyphCache)
     # One FreeType face has one glyph slot: glyph realization is serialized.
     # Copies made with dataclasses.replace share the face, cache and lock.
@@ -445,35 +450,41 @@ class RasterFont:
             padding = 0 if self.quality in (3, 4) else 2  # LCD filtering can extend the mask horizontally.
             if (max(1, bounds.xMax - bounds.xMin) + padding) * max(1, bounds.yMax - bounds.yMin) > max_pixels:
                 raise ResourceLimitError("Glyph pixel limit exceeded")
-            slot.render(
-                {3: ft.FT_RENDER_MODE_MONO, 4: ft.FT_RENDER_MODE_NORMAL}.get(self.quality, ft.FT_RENDER_MODE_LCD)
-            )
-            bitmap = slot.bitmap
             channels = 1 if self.quality in (3, 4) else 3
-            expected_mode = {3: ft.FT_PIXEL_MODE_MONO, 4: ft.FT_PIXEL_MODE_GRAY}.get(self.quality, ft.FT_PIXEL_MODE_LCD)
-            if bitmap.pixel_mode != expected_mode:
-                # Outlines alone are loaded, and render in the mode asked for.
-                raise RuntimeError(f"FreeType rendered pixel mode {bitmap.pixel_mode}, not {expected_mode}")
-            pixels = _unpack_bitmap(bitmap, mono=self.quality == 3)
+            smoothing = None
+            if self.quality == 3 or self.escapement:
+                slot.render(
+                    {3: ft.FT_RENDER_MODE_MONO, 4: ft.FT_RENDER_MODE_NORMAL}.get(self.quality, ft.FT_RENDER_MODE_LCD)
+                )
+                bitmap = slot.bitmap
+                expected_mode = {3: ft.FT_PIXEL_MODE_MONO, 4: ft.FT_PIXEL_MODE_GRAY}.get(
+                    self.quality, ft.FT_PIXEL_MODE_LCD
+                )
+                if bitmap.pixel_mode != expected_mode:
+                    # Outlines alone are loaded, and render in the mode asked for.
+                    raise RuntimeError(f"FreeType rendered pixel mode {bitmap.pixel_mode}, not {expected_mode}")
+                pixels = _unpack_bitmap(bitmap, mono=self.quality == 3)
+                size, bearing = (bitmap.width // channels, bitmap.rows), (slot.bitmap_left, -slot.bitmap_top)
+            else:
+                # Upright smoothed ink is sampled as GDI samples it.
+                from .text_transform import device_contours, smoothed_mask  # noqa: PLC0415 - as _scan_masks
+
+                dropout = (self.pixels_per_em or self.font.size.y_ppem) <= 32
+                contours = device_contours(slot.outline)
+                size, bearing, pixels, smoothing = smoothed_mask(
+                    contours, self.quality, closed=True, dropout=dropout, rows=self.cleartype_rows
+                )
             ink_span = rounded(Fraction(ink_bounds.xMin, 64)), rounded(Fraction(ink_bounds.xMax, 64))
             # Unhinted oblique realization encloses ink in whole pixels;
             # decoration placement retains its separate nearest-pixel span.
             background_ink_span = (
                 (ink_bounds.xMin // 64, ceil(Fraction(ink_bounds.xMax, 64))) if self.escapement % 900 else ink_span
             )
-            size, bearing = (bitmap.width // channels, bitmap.rows), (slot.bitmap_left, -slot.bitmap_top)
             if self.blank:
                 size, bearing, pixels = (0, 0), (0, 0), b""
             elif masks is not None and self.quality == 3:
                 styled = masks.glyph(index, max_pixels)
                 size, bearing, pixels = styled.size, styled.bearing, styled.pixels
-            elif self.quality == 4 and not self.escapement:
-                # Grayscale ink covers no column that none of its samples does.
-                columns = (
-                    cleartype_start(Fraction(ink_bounds.xMin, 64), GRAY_SAMPLES),
-                    cleartype_end(Fraction(ink_bounds.xMax, 64), GRAY_SAMPLES),
-                )
-                size, bearing, pixels = _columns(size, bearing, pixels, *columns)
             window = self.ink_window if channels == 1 and pixels else None
             if window is not None:
                 size, bearing, pixels = _windowed(size, bearing, pixels, *window)
@@ -502,6 +513,7 @@ class RasterFont:
                 if sampled_end is None
                 else sampled_end,
                 path_source=self.path_outlines,
+                smoothing=smoothing,
             )
             if window is not None:
                 # What the bitmap leaves out is no ink to the background either.
@@ -941,6 +953,7 @@ class FontFace:
             self.device_metrics = {}
             self.rounds_scales = "VDMX" in font
             self.strike_sizes = strike_sizes(font.getTableData("EBLC")) if "EBLC" in font else {}
+            self.strike_ems = strike_ems(font.getTableData("EBLC")) if "EBLC" in font else frozenset()
             self.lent_sizes = lent_sizes(font.getTableData("EBSC")) if "EBSC" in font and self.strike_sizes else {}
             if "VDMX" in font:
                 table = font["VDMX"]
@@ -1013,6 +1026,24 @@ class FontFace:
         if not ranges:
             return not 9 <= pixels <= 17
         return next((bool(flags & 2) for limit, flags in sorted(ranges.items()) if pixels <= limit), False)
+
+    def cleartype_rows(self, pixels: int, *, square: bool) -> int:
+        """How many rows of samples a pixel GDI takes of ClearType ink at an em of ``pixels``: 5, smoothing it
+        vertically, or 1 (see ``smoothing``).
+
+        It takes one where the face has a strike of any depth at a square em,
+        and where its gasp table does not ask for symmetric smoothing at the
+        size; without a gasp table, five everywhere else.
+        """
+        if square and (pixels, pixels) in self.strike_ems:
+            return 1
+        ranges = self.grayscale_ranges
+        if not ranges:
+            return CLEARTYPE_ROWS
+        symmetric = next(
+            (flags & GASP_SYMMETRIC_SMOOTHING for limit, flags in sorted(ranges.items()) if pixels <= limit), 0
+        )
+        return CLEARTYPE_ROWS if symmetric else 1
 
     @property
     def scaled_widths(self) -> "ScaledWidths":
@@ -1425,6 +1456,11 @@ class FontFace:
                     scaled_widths=self.scaled_widths if self.hinted and self.outline_table == "glyf" else None,
                     square_em=0 if stretched else whole_em(size, self.units_per_em),
                     pixels_per_em=whole_em(size, self.units_per_em),
+                    # A font scaled a little unequally, as a metafile's text may be, has the strike's em too.
+                    cleartype_rows=self.cleartype_rows(
+                        whole_em(size, self.units_per_em),
+                        square=whole_em(mask_width, self.units_per_em) == whole_em(size, self.units_per_em),
+                    ),
                     escapement=escapement,
                     background_cell=background_cell,
                     alignment_cell=alignment_cell,

@@ -85,3 +85,24 @@ def test_strike_bitmaps_keep_the_cell_rows_turn_by_quarters_and_embolden_rightwa
     # A quarter turn left takes the glyph's x up and its y left.
     assert turned(bar, (0, -1, -1, 0)) == ((4, 1), (-3, -2), b"\xff" * 4)
     assert emboldened(Bitmap(2, 1, 0, 1, b"\xff\0")).pixels == b"\xff\xff\0"
+
+
+def test_simulated_bold_on_a_lent_strike_widens_its_box_and_left_bearing_not_its_ink():
+    from pillow_wmf.strikes import Bitmap, scaled  # noqa: PLC0415
+
+    # At 18 lent from 20 a row 8 wide from 2 scales to 7 from 2; bold makes those 8 from 3, and the 8 source
+    # pixels fill the 8 unchanged. A bearing that scales to 0 stays 0, and a negative one moves left.
+    row = Bitmap(8, 1, 2, 1, bytes((255, 0) * 4))
+    bold = scaled(row, Fraction(18, 20), Fraction(18, 20), bold=True)
+    assert (bold.width, bold.left, bold.pixels) == (8, 3, row.pixels)
+    assert scaled(Bitmap(1, 1, 0, 1, b"\xff"), Fraction(1, 2), Fraction(1), bold=True).left == 0
+    assert scaled(Bitmap(1, 1, -3, 1, b"\xff"), Fraction(1, 2), Fraction(1), bold=True).left == -3
+    assert scaled(Bitmap(0, 0, 0, 0, b""), Fraction(1, 2), Fraction(1), bold=True).width == 0
+
+
+def test_simulated_bold_at_a_lent_em_draws_the_source_columns_within_the_ink_window():
+    # The qualities face's B (an F 8 wide from 2 at 20) at 18: unscaled across in a box from 3, cut at the ink
+    # window's 10 pixels; A, 10 wide from 0, whole.
+    b, a = _glyphs("strike-qualities.ttf", 18, "BA", quality=3, synthetic_bold=True)
+    assert (_ink(b)[0], _ink(b)[2], _ink(a)[0], _ink(a)[2]) == (3, 10, 0, 10)
+    assert b.pixels[: b.size[0]] == b"\xff" * 7
