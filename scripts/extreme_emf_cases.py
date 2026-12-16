@@ -292,13 +292,27 @@ SHEAR = (-1.0, 0.0, 1.7e38, -1.00003, 12.0, 12.0)
 NEAR = (1.0, 1.0, 1.0, 1.0000001, 4.0, 4.0)
 
 
-def face_text(string, x, y, height, face, *, mode=2, escapement=0, orientation=0, charset=0, options=2, background=2):
+def face_text(
+    string,
+    x,
+    y,
+    height,
+    face,
+    *,
+    mode=2,
+    escapement=0,
+    orientation=0,
+    charset=0,
+    options=2,
+    background=2,
+    scales=(1, 1),
+):
     """A run in a named face on a yellow ground, by default within an opaque rectangle."""
     data = string.encode("utf-16-le")
     data += bytes(-len(data) % 4)
     font = (1, height, 0, escapement, orientation, 400, 0, 0, 0, charset, 0, 0, 3, 0)
     name = face.encode("utf-16-le").ljust(64, b"\0")
-    record = words(*BOUNDS) + struct.pack("<Iff", mode, 1.0, 1.0)
+    record = words(*BOUNDS) + struct.pack("<Iff", mode, *map(float, scales))
     record += words(x, y, len(string), 0x4C, options, 3, 3, 13, 13, 0) + data
     return [
         raw(R.EXTCREATEFONTINDIRECTW, struct.pack("<I5i8B", *font) + name + bytes(228)),
@@ -683,6 +697,31 @@ def raster_page_probe_cases():
         yield [*page, *face_text("A", 0, 0, 12, several, mode=1, options=0), fixed.SetMapMode(1)]
 
 
+def reflected_scale_probe_cases():
+    """Compatible text records whose font scales and page reflect, in a vector and a TrueType face.
+
+    Tiles, in order:
+
+    0-15.  An A in the vector test face, 10 units tall, at (0, 0) in OPAQUE
+           background mode (yellow), from an EXTTEXTOUTW record in
+           GM_COMPATIBLE on an MM_ANISOTROPIC page with viewport extent (1, 1)
+           and origin (8, 8): the window extent (1, 1), (1, -1), (-1, 1) and
+           (-1, -1), each with font scales (1, 1), (1, -1), (-1, 1) and (-1, -1).
+    16-31. The same in the TrueType test face, its em 8 units.
+    """
+    for face, height in (("Pillow WMF Several", 10), ("Pillow WMF Test", -8)):
+        for window in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+            for scales in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+                page = [
+                    fixed.SetMapMode(8),
+                    fixed.SetWindowExtEx(*window),
+                    fixed.SetViewportExtEx(1, 1),
+                    fixed.SetViewportOrgEx(8, 8),
+                ]
+                run = face_text("A", 0, 0, height, face, mode=1, options=0, scales=scales)
+                yield [*page, *run, fixed.SetMapMode(1)]
+
+
 # The singular text sheet's transform, whose glyph base and side cross by about 3e-8.
 SINGULAR = (1, 0.999, 1, 0.9990001, 4, 4)
 
@@ -749,6 +788,7 @@ def cases():
     yield "emf-extreme-transform-pens-opaque", sheet(16, pen_opaque_probe_cases())
     yield "emf-extreme-transform-raster-pages", sheet(16, raster_page_probe_cases())
     yield "emf-extreme-transform-turned-runs", sheet(16, turned_text_probe_cases())
+    yield "emf-extreme-transform-reflected-scales", sheet(16, reflected_scale_probe_cases())
     yield "emf-extreme-transforms", sheet(16, transform_cases())
     yield "emf-extreme-values", sheet(16, value_cases())
     yield "emf-extreme-fonts", sheet(16, font_cases())
