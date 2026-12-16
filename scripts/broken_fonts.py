@@ -10,7 +10,8 @@ sheet shows which face Windows drew. Only the faces Windows loads have
 sheets: text in another face stands in for those it refuses.
 
 The clip faces' glyphs are bars (``BARS``), and their head boxes are narrower
-than the bars, or shifted from them.
+than the bars, or shifted from them. The faces of ``strike_fonts.py``, with
+embedded bitmap strikes, are written here too.
 """
 
 import struct
@@ -22,6 +23,7 @@ from pathlib import Path
 if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
+import strike_fonts
 from emf_feature_fixtures import ext_text_w
 
 from pillow_wmf.emf import fixed, variable
@@ -374,6 +376,8 @@ def broken_fonts():
     fonts = {name: font_bytes(family, changes, measured=name in MEASURED) for name, (family, changes) in BROKEN.items()}
     for name, (family, changes) in CLIPS.items():
         fonts[name] = font_bytes(family, changes, measured=True, glyphs=BARS)
+    for name, (family, glyphs, changes) in strike_fonts.STRIKES.items():
+        fonts[name] = font_bytes(family, changes, measured=True, glyphs=glyphs)
     return fonts
 
 
@@ -651,6 +655,7 @@ def cases(drawing):
             d = drawing(128)
             draw(d, family)
             yield f"emf-font-broken-{name.removesuffix('.ttf')}{suffix}", d.metafile()
+    yield from strike_fonts.cases(drawing)
 
 
 if __name__ == "__main__":
