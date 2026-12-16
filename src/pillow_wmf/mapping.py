@@ -431,6 +431,33 @@ class Mapping:
             _round_half_away(f(f(x16 * i12) + f(y16 * i22))) + ty,
         )
 
+    @property
+    def inverts(self) -> bool:
+        """Whether GDI can invert the world-to-device matrix, as realizing a font needs.
+
+        It inverts the 28.4 matrix in float32 as ``device_logical_point``
+        does. The inverse fails where the determinant is zero, or where the
+        inverted translation is too large to convert to an integer: a scale
+        small enough that a translation of a few pixels is billions of
+        logical units.
+        """
+        f = float32
+        m11, m12, m21, m22, dx, dy = (f(value * 16) for value in self.device_world)
+        if m11 == m22 == 16 and not (m12 or m21):
+            return True
+        determinant = f(f(m22 * m11) - f(m21 * m12))
+        if not determinant:
+            return False
+        if not (dx or dy):
+            return True
+        i11, i22 = f(m22 / determinant), f(m11 / determinant)
+        if m12 or m21:
+            i12, i21 = -f(m12 / determinant), -f(m21 / determinant)
+            translation = f(f(i21 * dy) + f(i11 * dx)), f(f(i22 * dy) + f(i12 * dx))
+        else:
+            translation = f(i11 * dx), f(i22 * dy)
+        return all(isfinite(value) and abs(value) < CONVERSION_LIMIT for value in translation)
+
     def clip_displacement(self, x: int, y: int) -> tuple[int, int]:
         """OffsetClipRgn rounds transformed distances symmetrically at ties."""
         if self.world != IDENTITY_TRANSFORM:

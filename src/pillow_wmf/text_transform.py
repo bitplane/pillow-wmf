@@ -868,12 +868,15 @@ def _escapement_positions(font, indices, advances, baseline, extra, break_extra,
     (bx, by), (sx, sy) = _unit(*_column(font, 0))[1], frame.side
     alpha, beta = 1.0, 0.0
     if font.advance_matrix is not None:
-        cross = bx * sy - by * sx
+        # Single-precision cross products, each product rounded before the
+        # difference, the side's crossed with the base and the escapement.
+        f = float32
+        cross = f(f(sx * by) - f(bx * sy))
         if not cross:
             # Glyphs whose base and side are parallel leave the escapement no place along them.
             raise UnrealizedFont("The glyphs' base and side are parallel")
-        alpha = float32((ux * sy - uy * sx) / cross)
-        beta = float32((bx * uy - by * ux) / cross)
+        alpha = f(f(f(sx * uy) - f(ux * sy)) / cross)
+        beta = f(f(f(ux * by) - f(bx * uy)) / cross)
     positions, carry, logical, risen, lift = [], 0, 0, 0, (0, 0)
     for number, index in enumerate(indices):
         width, (dx, dy) = font.glyph_advance(index)
