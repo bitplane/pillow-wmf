@@ -257,25 +257,26 @@ class _Widener:
         bounds = self.picture
         vx, vy = self.vertex
         whole = not (vx | vy) & 15
+
+        def at(index, scale):
+            x, y = record[index]
+            x, y = scale * x, scale * y
+            if whole:
+                x -= (x > 0) - (x < 0)
+                y -= (y > 0) - (y < 0)
+            return vx + x, vy + y
+
         run, pending = 0, None
         for negative, start, stop, step in spans:
             scale = -sign if negative else sign
             index = start
             while index != stop:
-                x, y = record[index]
-                x, y = scale * x, scale * y
-                if whole:
-                    x -= (x > 0) - (x < 0)
-                    y -= (y > 0) - (y < 0)
-                point = (vx + x, vy + y)
-                beyond = (
-                    (point[0] < bounds[0])
-                    | (point[1] < bounds[1]) << 1
-                    | (point[0] > bounds[2]) << 2
-                    | (point[1] > bounds[3]) << 3
-                )
+                x, y = point = at(index, scale)
+                beyond = (x < bounds[0]) | (y < bounds[1]) << 1 | (x > bounds[2]) << 2 | (y > bounds[3]) << 3
                 if beyond & run:
+                    # The run goes on from the last span.
                     end = self._run_end(index, stop, step, scale, whole, run)
+                    pending = at(end, scale)
                 else:
                     if pending is not None:
                         target.append(pending)
@@ -287,13 +288,8 @@ class _Widener:
                             reach = self._run_end(index, stop, step, scale, whole, side)
                             if not run or (reach - end) * step > 0:
                                 run, end = side, reach
-                if end != index or pending is not None:
-                    x, y = record[end]
-                    x, y = scale * x, scale * y
-                    if whole:
-                        x -= (x > 0) - (x < 0)
-                        y -= (y > 0) - (y < 0)
-                    pending = (vx + x, vy + y)
+                    if end != index:
+                        pending = at(end, scale)
                 index = end + step
         if pending is not None:
             target.append(pending)
