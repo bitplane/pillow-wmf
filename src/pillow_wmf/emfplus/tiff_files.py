@@ -25,7 +25,8 @@ otherwise; Pillow then decodes the samples.
   is no picture.
 - Each strip or tile is decoded on its own into zeros, and keeps the bytes
   decoded before its data ends or is damaged; without compression it is all
-  zeros, and PackBits stops at a run that lacks bytes. LZW is damaged where
+  zeros, and PackBits stops at a run that lacks bytes. Strips of fax codes
+  are decoded as fax_files describes, where damage ends the picture. LZW is damaged where
   its first code is no clear code, or a code is not yet in the table. Only a
   strip that decodes whole has its predictor undone and, in a big-endian file,
   its samples of 16 bits turned; the others are read as little-endian. JPEG
@@ -53,6 +54,7 @@ from dataclasses import dataclass
 
 from PIL import Image
 
+from . import fax_files
 from .decoders import LIGHT, LIGHT_STEPS, inflated
 from .pixels import UnreadableImage
 
@@ -62,7 +64,7 @@ SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12:
 WIDTH, HEIGHT, BITS, COMPRESSION, PHOTOMETRIC = 256, 257, 258, 259, 262
 STRIP_OFFSETS, ORIENTATION, SAMPLES, ROWS_PER_STRIP, STRIP_COUNTS = 273, 274, 277, 278, 279
 TILE_WIDTH, TILE_LENGTH, TILE_OFFSETS, TILE_COUNTS, SAMPLE_FORMAT = 322, 323, 324, 325, 339
-FILL_ORDER = 266
+FILL_ORDER, T4_OPTIONS, T6_OPTIONS = 266, 292, 293
 FLOATING, SIGNED, FLOAT = 3, 2, 3  # The predictor of floating point numbers; sample formats.
 PLANAR, PREDICTOR, EXTRA_SAMPLES, JPEG_FORMAT, JPEG_LENGTH = 284, 317, 338, 513, 514
 ASCII = 2
@@ -428,9 +430,12 @@ def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | 
     keep their bytes as they are, read as little-endian.
 
     Without ``damaged``, None unless a strip ends early, which Pillow reads
-    otherwise. None too for compressions and predictors this does not decode.
+    otherwise; strips of fax codes are always decoded here. None too for
+    compressions and predictors this does not decode.
     """
     compression = found.value(data, COMPRESSION, RAW)
+    if compression in CCITT:
+        return _fax_decoded(data, found)
     undone = predictor(data, found)
     bits = found.values(data, BITS, [1])[0]
     if compression not in (RAW, LZW, DEFLATE, OLD_DEFLATE, PACKBITS) or undone not in (1, 2, FLOATING):
@@ -470,14 +475,46 @@ def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | 
         if order == ">" and bits in (16, 32) and (not whole[index] or undone == FLOATING):
             strip = _swapped(strip, bits)
         strips[index] = strip
+    return _with_strips(data, found, pieces, strips, {PREDICTOR: None})
+
+
+def _with_strips(data: bytes, found: Directory, pieces: Layout, strips: list[bytes], changes: dict) -> bytes:
+    """The file with ``strips`` in place of those of ``pieces``, without compression, and ``changes``."""
     out = bytearray(data)
     offsets = []
     for strip in strips:
         out += bytes(len(out) % 2)
         offsets.append(len(out))
         out += strip
-    changes = {COMPRESSION: [RAW], PREDICTOR: None, pieces.places: offsets, pieces.sizes_tag: list(pieces.sizes)}
+    changes = {COMPRESSION: [RAW], pieces.places: offsets, pieces.sizes_tag: list(pieces.sizes), **changes}
     return rewritten(bytes(out), found, changes)
+
+
+def _fax_decoded(data: bytes, found: Directory) -> bytes | None:
+    """The file with its strips of fax codes as Windows' decoder leaves them; None for tiles and other samples.
+
+    Strips in fill order 2 have the bits of each byte turned before they are
+    decoded. The decoder reads options of Group 3 and Group 4 only for their
+    own compression.
+    """
+    compression = found.value(data, COMPRESSION, RAW)
+    width = found.value(data, WIDTH, 0)
+    if found.values(data, BITS, [1])[0] != 1 or found.value(data, SAMPLES, 1) != 1 or not width:
+        return None
+    pieces = layout(data, found)
+    if pieces.places != STRIP_OFFSETS:
+        return None
+    stored = [data[offset : offset + count] for offset, count in zip(pieces.offsets, pieces.counts, strict=True)]
+    if found.value(data, FILL_ORDER, 1) == 2:
+        stored = [strip.translate(REVERSED) for strip in stored]
+    options = {fax_files.GROUP_3: T4_OPTIONS, fax_files.GROUP_4: T6_OPTIONS}.get(compression)
+    rows = [size // pieces.row for size in pieces.sizes]
+    pixels = fax_files.decoded(stored, rows, width, compression, found.value(data, options, 0) if options else 0)
+    strips, at = [], 0
+    for size in pieces.sizes:
+        strips.append(pixels[at : at + size])
+        at += size
+    return _with_strips(data, found, pieces, strips, {FILL_ORDER: None, T4_OPTIONS: None, T6_OPTIONS: None})
 
 
 def old_jpeg(data: bytes, found: Directory) -> tuple[bytes, bool]:
