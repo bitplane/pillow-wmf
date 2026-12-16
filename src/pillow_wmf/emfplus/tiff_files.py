@@ -26,7 +26,7 @@ otherwise; Pillow then decodes the samples.
 - Each strip or tile is decoded on its own into zeros, and keeps the bytes
   decoded before its data ends or is damaged; without compression it is all
   zeros, and PackBits stops at a run that lacks bytes. Strips of fax codes
-  are decoded as fax_files describes, where damage ends the picture. LZW is damaged where
+  and tiles are decoded as fax_files describes. LZW is damaged where
   its first code is no clear code, or a code is not yet in the table. Only a
   strip that decodes whole has its predictor undone and, in a big-endian file,
   its samples of 16 bits turned; the others are read as little-endian. JPEG
@@ -490,26 +490,28 @@ def _with_strips(data: bytes, found: Directory, pieces: Layout, strips: list[byt
     return rewritten(bytes(out), found, changes)
 
 
-def _fax_decoded(data: bytes, found: Directory) -> bytes | None:
-    """The file with its strips of fax codes as Windows' decoder leaves them; None for tiles and other samples.
+def fax_options(data: bytes, found: Directory) -> int:
+    """The options of Group 3 or Group 4; the decoder reads each only for its own compression."""
+    tag = {fax_files.GROUP_3: T4_OPTIONS, fax_files.GROUP_4: T6_OPTIONS}.get(found.value(data, COMPRESSION, RAW))
+    return found.value(data, tag, 0) if tag else 0
 
-    Strips in fill order 2 have the bits of each byte turned before they are
-    decoded. The decoder reads options of Group 3 and Group 4 only for their
-    own compression.
+
+def _fax_decoded(data: bytes, found: Directory) -> bytes:
+    """The file with its strips or tiles of fax codes as Windows' decoder leaves them.
+
+    Those in fill order 2 have the bits of each byte turned before they are
+    decoded. There is no picture of samples other than a single bit.
     """
     compression = found.value(data, COMPRESSION, RAW)
-    width = found.value(data, WIDTH, 0)
-    if found.values(data, BITS, [1])[0] != 1 or found.value(data, SAMPLES, 1) != 1 or not width:
-        return None
+    if found.values(data, BITS, [1])[0] != 1 or found.value(data, SAMPLES, 1) != 1:
+        raise UnreadableImage("Windows does not draw fax codes of samples other than a single bit")
     pieces = layout(data, found)
-    if pieces.places != STRIP_OFFSETS:
-        return None
+    width = found.value(data, TILE_WIDTH if pieces.places == TILE_OFFSETS else WIDTH, 0)
     stored = [data[offset : offset + count] for offset, count in zip(pieces.offsets, pieces.counts, strict=True)]
     if found.value(data, FILL_ORDER, 1) == 2:
         stored = [strip.translate(REVERSED) for strip in stored]
-    options = {fax_files.GROUP_3: T4_OPTIONS, fax_files.GROUP_4: T6_OPTIONS}.get(compression)
     rows = [size // pieces.row for size in pieces.sizes]
-    pixels = fax_files.decoded(stored, rows, width, compression, found.value(data, options, 0) if options else 0)
+    pixels = fax_files.decoded(stored, rows, width, compression, fax_options(data, found))
     strips, at = [], 0
     for size in pieces.sizes:
         strips.append(pixels[at : at + size])

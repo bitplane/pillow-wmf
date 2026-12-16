@@ -21,9 +21,11 @@ ITU-T T.4 and T.6, with the long makeup codes in both colours.
 - A row holds at most four runs for each pixel and one more, or it is damaged.
 - The decoder writes fax white as 1 and leaves 0 after the runs; Windows reads
   the opposite, fax black as 1, in the colour space of the file.
-- The row where the decoder finds damage, and all rows after it in the
-  image, are 1. Rows decode in the same way at any place of their strip, and
-  each strip begins again with a white row to refer to.
+- The row where the decoder finds damage, and all rows after it in its strip
+  or tile, are 1. Rows decode in the same way at any place of their strip,
+  and each strip or tile begins again with a white row to refer to.
+- With the option of codes that are not compressed the rows are 1 here, where
+  Windows draws a pattern that is not the picture.
 """
 
 MODIFIED_HUFFMAN, GROUP_3, GROUP_4 = 2, 3, 4
@@ -259,7 +261,8 @@ def _row_bits(runs: list[int], width: int) -> bytes:
 
 
 def decoded(strips: list[bytes], rows: list[int], width: int, compression: int, options: int = 0) -> bytes:
-    """The rows of ``strips`` of ``rows`` rows each, one bit for each pixel and fax black as 1, as Windows reads them."""
+    """The rows of ``strips`` or tiles of ``rows`` rows each and ``width`` pixels, one bit for each pixel and fax
+    black as 1, as Windows reads them."""
     size = (width + 7) // 8
     total = sum(rows)
     if options & UNCOMPRESSED:
@@ -270,6 +273,7 @@ def decoded(strips: list[bytes], rows: list[int], width: int, compression: int, 
     for strip, count in zip(strips, rows, strict=True):
         bits = _Bits(strip)
         reference = [width & 0xFFFF, 0]
+        end = len(out) + size * count
         try:
             for _ in range(count):
                 # Group 3 reads an EOL before each row, and the bit after it in two dimensions.
@@ -284,5 +288,5 @@ def decoded(strips: list[bytes], rows: list[int], width: int, compression: int, 
                 out += _row_bits(runs, width).translate(INVERTED)
                 reference = runs
         except _Damaged:
-            break
-    return bytes(out.ljust(size * total, b"\xff"))
+            out += b"\xff" * (end - len(out))
+    return bytes(out)

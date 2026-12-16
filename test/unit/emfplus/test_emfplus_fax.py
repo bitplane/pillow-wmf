@@ -1,8 +1,8 @@
 """Strips of fax codes as Windows' decoder reads them, damaged or not.
 
 The strips are those of scripts/emfplus_damaged_image_fixtures.py, whose sheets
-emfplus-images-tiff-ccitt-damaged-* and emfplus-images-tiff-fax-kinds Windows
-drew.
+emfplus-images-tiff-ccitt-damaged-*, emfplus-images-tiff-fax-kinds and
+emfplus-images-tiff-fax-others Windows drew.
 """
 
 import runpy
@@ -13,6 +13,10 @@ import pytest
 from PIL import Image
 
 from pillow_wmf.emfplus import fax_files, tiff_files
+from pillow_wmf.emfplus.image_files import load_image
+from pillow_wmf.emfplus.images import Bitmap
+from pillow_wmf.emfplus.pixels import UnreadableImage
+from pillow_wmf.gdi import UnsupportedOperation
 
 ROOT = Path(__file__).resolve().parents[3]
 WIDTH, HEIGHT = 32, 24
@@ -68,10 +72,31 @@ def test_the_damaged_row_and_those_after_it_are_ones(sheets, compression, kept):
     assert damaged[kept * ROW :] == b"\xff" * ((HEIGHT - kept) * ROW)
 
 
-def test_damage_ends_the_strips_after_it(sheets):
+def test_damage_ends_only_its_strip(sheets):
     top, bottom = sheets["FAX_STRIPS"][2]
     out = fax_files.decoded([top[: len(top) // 2], bottom], [12, 12], WIDTH, fax_files.MODIFIED_HUFFMAN)
-    assert out[12 * ROW :] == b"\xff" * (12 * ROW)
+    assert out[6 * ROW : 12 * ROW] == b"\xff" * (6 * ROW)
+    assert out[12 * ROW :] == pillow(sheets["ccitt_page"](2))[12 * ROW :]
+
+
+def test_tiles_decode_each_on_its_own(sheets):
+    tiles = sheets["FAX_STRIPS"]["tiles"]
+    sixteen = {"t322": (3, [16]), "t323": (3, [16])}
+    intact = pillow(sheets["ccitt_page"](4))
+    assert windows(sheets["ccitt_page"](4, tiles, **sixteen)) == intact
+    damaged = windows(sheets["ccitt_page"](4, [tiles[0][: len(tiles[0]) // 2], *tiles[1:]], **sixteen))
+    assert [row[:2] for row in rows_of(damaged)[7:16]] == [b"\xff\xff"] * 9  # The rest of the first tile.
+    assert [row[2:] for row in rows_of(damaged)] == [row[2:] for row in rows_of(intact)]
+
+
+def rows_of(pixels):
+    return [pixels[at : at + ROW] for at in range(0, len(pixels), ROW)]
+
+
+def test_samples_other_than_a_single_bit_draw_nothing(sheets):
+    for data in (sheets["ccitt_page"](4, t258=(3, [8])), sheets["ccitt_page"](2, t258=(3, [8]))):
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(data))
 
 
 def test_an_eol_inside_a_row_is_damage(sheets):
@@ -85,9 +110,12 @@ def test_runs_past_the_width_are_cut_at_whole_bytes():
     assert fax_files._row_bits([4, 7, 4, 7, 4, 6], 27) == bytes((0xF0, 0x1E, 0x03, 0xC0))
 
 
-def test_codes_that_are_not_compressed_are_not_read(sheets):
+def test_codes_that_are_not_compressed_are_refused(sheets):
     for compression, tag in ((3, "t292"), (4, "t293")):
-        assert windows(sheets["ccitt_page"](compression, **{tag: (4, [2])})) == b"\xff" * (HEIGHT * ROW)
+        data = sheets["ccitt_page"](compression, **{tag: (4, [2])})
+        assert windows(data) == b"\xff" * (HEIGHT * ROW)
+        with pytest.raises(UnsupportedOperation):
+            load_image(Bitmap.from_file(data))
 
 
 def test_a_vertical_mode_left_of_a0_is_a_run_of_their_distance():

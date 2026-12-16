@@ -733,7 +733,11 @@ def ccitt_files(compression):
 
 
 def fax_kind_files():
-    """Fax codes in white where zero, in two dimensions, with options the decoder refuses, and in two strips."""
+    """Fax codes in white where zero, in two dimensions, and in two strips.
+
+    With the option of codes that are not compressed, Windows drew a pattern of grey pixels at every eighth pair
+    of the device's columns, not the picture; those files are left out.
+    """
     strip = CCITT_STRIPS[4]
     yield ccitt_page(3, t262=(SHORT, [WHITE_IS_ZERO]))
     yield ccitt_page(4, t262=(SHORT, [WHITE_IS_ZERO]))
@@ -743,8 +747,6 @@ def fax_kind_files():
     yield ccitt_page(3, planes[: len(planes) // 2], t292=(LONG, [1]))
     yield ccitt_page(3, planes)  # Read in one dimension.
     yield ccitt_page(3, FAX_STRIPS["fill"], t292=(LONG, [4]))
-    yield ccitt_page(3, t292=(LONG, [2]))  # Codes that are not compressed may follow.
-    yield ccitt_page(4, t293=(LONG, [2]))
     top, bottom = FAX_STRIPS[2]
     yield ccitt_page(2, [top[: len(top) // 2], bottom], t278=(SHORT, [12]))  # The first cut short.
     yield ccitt_page(4, FAX_STRIPS[4], t278=(SHORT, [12]))
