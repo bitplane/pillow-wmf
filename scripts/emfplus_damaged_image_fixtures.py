@@ -673,11 +673,41 @@ CCITT_STRIPS = {
 }
 
 
+# More strips of the same picture as libtiff wrote them: Group 3 in two dimensions and with fill bits before
+# each EOL, and the top and bottom halves of the picture in Modified Huffman and Group 4.
+FAX_STRIPS = {
+    "2d": b85decode(
+        "02!<I?|=meAc6@%2k+m&0tg_22|x!A-?#t}K?D#%Kn81j_uvAA5J3bK0DKts03eV-KnCDNy8sYHyda<hHS7rV03n1F0C@fT8~{NC5J3e1"
+        "81LV_01^lwf(igLRqx;60uX`-AfN-c@7sU~Ac6=WpaV62{qO*x1Q0<e"
+    ),
+    "fill": b85decode(
+        "00A|A{qO(*HU0ba00H;!-~q?)*x&(&@7w?Z9sBoy0X4n*@BuYm{r&&};K#55uwR>i0dOMSfB`jb4)1^gHS7rV00H1%-~q?)*x&(&@7w?Z"
+        "9sBoy0X4n*@BuYm{r&&}=kM460k`klfB|>!-GBi#e*N$O0X6;m^Z"
+    ),
+    2: [
+        b85decode("HGci@HU0ba_wV4x@7Umn@7w?#`}cq~z5DPrUj6>y$FQ(pn}Bd4-GDW24)1^"),
+        b85decode("HS7rV;9ua!@7Umn@7w?#`}cq~z5DPrUj6>(@7TBR+kkiP-GDWI{qQyY`}6"),
+    ],
+    4: [
+        b85decode("Can8D@PY^+ltKs~f`kx31fc{FK?MjPf(R-IAc6}BAc6=egdqh91QaMiLM`D101yE"),
+        b85decode("Cb_U7Mi5kAgc5`hK?D>af(Rg}Ac6=iAc6=Wq7Xp@6d-~KAfW^hK?MjPf(R@if(Ru55CH"),
+    ],
+    # Tiles of 16 by 16 in Group 4, across and then down; the picture goes on below the image.
+    "tiles": [
+        b85decode("Can9y2q=UUAfW^lAcCNR3kV>h5eRA&C`G;&IxoTqC;)&6"),
+        b85decode("JmCbP1QZ~GSV094f`k+xf`SMw1Q!S{5Lkq;g2D-51QY;31O"),
+        b85decode("BeU%U5LiJ45Q2mfgb+}I31I{jLJAO2f(j5pP(cNR5K#yyK_~!#2m"),
+        b85decode("KH&ujAfW^m1Q1w31rUOS5`+*?f(c;+6haCRP=X2&K~O;j01yE"),
+    ],
+}
+
+
 def ccitt_page(compression, strip=None, **changes):
-    """A page of ``CCITT_STRIPS``; ``changes`` map tags, as ``t`` and their number, to entries or None."""
+    """A page of ``CCITT_STRIPS``, or of ``strip`` or a list of strips; ``changes`` map tags, as ``t`` and their
+    number, to entries or None."""
     width, height = CCITT_SIZE
     strip = CCITT_STRIPS[compression] if strip is None else strip
-    fields, strips = page(1, 1, GREY, compression=compression, strips=[strip])
+    fields, strips = page(1, 1, GREY, compression=compression, strips=strip if isinstance(strip, list) else [strip])
     fields |= {WIDTH_TAG: (SHORT, [width]), HEIGHT_TAG: (SHORT, [height]), ROWS_PER_STRIP: (SHORT, [height])}
     for name, entry in changes.items():
         if entry is None:
@@ -688,7 +718,7 @@ def ccitt_page(compression, strip=None, **changes):
 
 
 def ccitt_files(compression):
-    """Damaged CCITT files, not yet in a sheet: Windows keeps the rows before the damage, which #287 decides."""
+    """Damaged CCITT files: Windows keeps the rows before the damage, and those after are black in fax codes."""
     width, _ = CCITT_SIZE
     strip = CCITT_STRIPS[compression]
     middle = len(strip) // 2
@@ -700,8 +730,39 @@ def ccitt_files(compression):
     yield ccitt_page(compression, t256=(SHORT, [width + 8]))  # Rows wider than the codes.
     yield ccitt_page(compression, t256=(SHORT, [width - 5]))  # Narrower.
     yield ccitt_page(compression, t279=(LONG, [len(strip) + 300]))  # A size beyond the file.
-    if compression == 2:
-        yield ccitt_page(compression, t256=(SHORT, [21771]))  # Rows far wider than the codes.
+
+
+def fax_kind_files():
+    """Fax codes in white where zero, in two dimensions, with options the decoder refuses, and in two strips."""
+    strip = CCITT_STRIPS[4]
+    yield ccitt_page(3, t262=(SHORT, [WHITE_IS_ZERO]))
+    yield ccitt_page(4, t262=(SHORT, [WHITE_IS_ZERO]))
+    yield ccitt_page(4, strip[: len(strip) // 2], t262=(SHORT, [WHITE_IS_ZERO]))  # Cut short.
+    planes = FAX_STRIPS["2d"]
+    yield ccitt_page(3, planes, t292=(LONG, [1]))
+    yield ccitt_page(3, planes[: len(planes) // 2], t292=(LONG, [1]))
+    yield ccitt_page(3, planes)  # Read in one dimension.
+    yield ccitt_page(3, FAX_STRIPS["fill"], t292=(LONG, [4]))
+    yield ccitt_page(3, t292=(LONG, [2]))  # Codes that are not compressed may follow.
+    yield ccitt_page(4, t293=(LONG, [2]))
+    top, bottom = FAX_STRIPS[2]
+    yield ccitt_page(2, [top[: len(top) // 2], bottom], t278=(SHORT, [12]))  # The first cut short.
+    yield ccitt_page(4, FAX_STRIPS[4], t278=(SHORT, [12]))
+    turned = bytes(int(f"{byte:08b}"[::-1], 2) for byte in range(256))
+    yield ccitt_page(4, strip.translate(turned), t266=(SHORT, [2]))  # In fill order 2.
+
+
+def fax_other_files():
+    """Fax codes in tiles, whole and cut short, of samples that are not single bits, and of rows far too wide."""
+    tiles = FAX_STRIPS["tiles"]
+    sixteen = {"t322": (SHORT, [16]), "t323": (SHORT, [16])}
+    yield ccitt_page(4, tiles, **sixteen)
+    yield ccitt_page(4, [tiles[0][: len(tiles[0]) // 2], *tiles[1:]], **sixteen)
+    yield ccitt_page(4, [tiles[0], tiles[1][: len(tiles[1]) // 2], *tiles[2:]], **sixteen)
+    yield ccitt_page(4, t258=(SHORT, [8]))
+    yield ccitt_page(2, t258=(SHORT, [8]))
+    yield ccitt_page(4, t277=(SHORT, [2]), t258=(SHORT, [1, 1]))
+    yield ccitt_page(2, t256=(SHORT, [21771]))  # Rows far wider than the codes.
 
 
 def retagged(data, old, new, count=None):
@@ -777,3 +838,8 @@ def cases():
     yield "emfplus-images-gif-code-size-byte", sheet_of(gif_code_size_byte_files())
     yield "emfplus-images-damaged-tags", sheet_of(tag_files())
     yield "emfplus-images-tiff-tag-counts", sheet_of(tag_count_files())
+    for compression, name in ((2, "mh"), (3, "group3"), (4, "group4")):
+        yield (
+            f"emfplus-images-tiff-ccitt-damaged-{name}",
+            sheet_of(ccitt_files(compression), size=CCITT_SIZE, scale=1, columns=3),
+        )
