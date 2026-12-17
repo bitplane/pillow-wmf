@@ -428,6 +428,19 @@ class RasterFont:
             if self.synthetic_bold and self.quality not in (3, 4):
                 # With ClearType, those that its samples cover.
                 plain_end = cleartype_end(Fraction(max(xs)) / 64)
+            smear = None
+            if (
+                self.synthetic_bold
+                and self.quality in (5, 6)
+                and not self.escapement
+                and not self.synthetic_italic
+                and self.cleartype_rows == 1
+            ):
+                # The driver smears the samples, not the outline: see ``smoothing``.
+                from .text_transform import _strength, device_contours  # noqa: PLC0415 - as _scan_masks
+
+                strength = _strength(self.pixels_per_em or self.font.size.y_ppem)
+                smear = device_contours(slot.outline), (strength + 1, strength)
             if self.synthetic_bold:
                 ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
                 advance += bool(advance)  # An advance that rounds to nothing stays so.
@@ -470,9 +483,9 @@ class RasterFont:
                 from .text_transform import device_contours, smoothed_mask  # noqa: PLC0415 - as _scan_masks
 
                 dropout = (self.pixels_per_em or self.font.size.y_ppem) <= 32
-                contours = device_contours(slot.outline)
+                contours, bold = smear or (device_contours(slot.outline), (0, 0))
                 size, bearing, pixels, smoothing = smoothed_mask(
-                    contours, self.quality, closed=True, dropout=dropout, rows=self.cleartype_rows
+                    contours, self.quality, closed=True, dropout=dropout, rows=self.cleartype_rows, bold=bold
                 )
             ink_span = rounded(Fraction(ink_bounds.xMin, 64)), rounded(Fraction(ink_bounds.xMax, 64))
             # Unhinted oblique realization encloses ink in whole pixels;
