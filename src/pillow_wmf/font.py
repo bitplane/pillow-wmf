@@ -18,7 +18,7 @@ from PIL import Image
 from .binary import FormatError, ResourceLimitError
 from .components import shift_outline, sized_offsets
 from .font_queries import answering
-from .font_scaler import bold_reach, fix, hypotenuse, strike_em
+from .font_scaler import bold_reach, fix, hypotenuse, scaler, strike_em
 from .font_tables import Extents, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header
 from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
@@ -418,6 +418,27 @@ class RasterFont:
             if self.quality not in (3, 4) and not self.escapement % 3600 and not self.synthetic_bold:
                 # Instructions that turn themselves off leave the plain outline.
                 sampled_end = self._sampled_end(index, self.hinted and (masks is None or masks is not self.plain_masks))
+            smear = None
+            if (
+                self.synthetic_bold
+                and self.quality in (5, 6)
+                and not self.escapement
+                and not self.synthetic_italic
+                and self.cleartype_rows == 1
+                and self.pixels_per_em
+                and not self.hinted
+            ):
+                # The driver smears the samples, not the outline (see ``smoothing``), and scales the outline as for
+                # any bold: above 50 pixels per em, a little smaller.
+                from .text_transform import _strength, scaled_contours  # noqa: PLC0415 - as _scan_masks
+
+                units = self.font.units_per_EM
+                scale = scaler(
+                    (Fraction(self.advance_fixed), 0, 0, -Fraction(self.pixels_per_em, units)), units, embolden=True
+                )
+                load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+                strength = _strength(self.pixels_per_em)
+                smear = scaled_contours(self.font.glyph.outline, scale), (strength + 1, strength)
             load_glyph(self.font, index, flags)
             slot = self.font.glyph
             self._place_components(index, hinted=not flags & ft.FT_LOAD_NO_HINTING)
@@ -428,19 +449,6 @@ class RasterFont:
             if self.synthetic_bold and self.quality not in (3, 4):
                 # With ClearType, those that its samples cover.
                 plain_end = cleartype_end(Fraction(max(xs)) / 64)
-            smear = None
-            if (
-                self.synthetic_bold
-                and self.quality in (5, 6)
-                and not self.escapement
-                and not self.synthetic_italic
-                and self.cleartype_rows == 1
-            ):
-                # The driver smears the samples, not the outline: see ``smoothing``.
-                from .text_transform import _strength, device_contours  # noqa: PLC0415 - as _scan_masks
-
-                strength = _strength(self.pixels_per_em or self.font.size.y_ppem)
-                smear = device_contours(slot.outline), (strength + 1, strength)
             if self.synthetic_bold:
                 ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
                 advance += bool(advance)  # An advance that rounds to nothing stays so.

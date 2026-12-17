@@ -1602,6 +1602,14 @@ def covered_runs(contours, *, closed, dropout):
     return runs
 
 
+def scaled_contours(outline, scale):
+    """A FreeType outline in font units, y up, through the driver's ``scale`` as flattened 26.6 contours, y down:
+    see ``_flatten``."""
+    raw = ([(scale(u, v), on) for (u, v), on in contour] for contour in _raw_contours(outline))
+    flat = (_flatten(contour, half=lambda value: Fraction(value, 2)) for contour in raw)
+    return [contour for contour in flat if contour is not None]
+
+
 def device_contours(outline):
     """A FreeType outline of 26.6 points, y up, as flattened contours, y down: see ``_flatten``."""
     raw = ([((x, -y), on) for (x, y), on in contour] for contour in _raw_contours(outline))
