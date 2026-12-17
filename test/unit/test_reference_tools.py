@@ -263,6 +263,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "no-cell.ttf",
             "no-outlines.ttf",
             "notdef-only.ttf",
+            "one-row.ttf",
             "prep-fault.ttf",
             "ring.ttf",
             "short-composite.ttf",

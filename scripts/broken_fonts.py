@@ -123,6 +123,30 @@ def reach(font):
     font["hmtx"]["A"] = (1000, 50)
 
 
+def one_row(font):
+    """A a bar 250 units wide, B a triangle with its apex over the middle of a base 400 wide, and a gasp table of
+    version 1 that asks for grid fitting and smoothing at every size but not SYMMETRIC_SMOOTHING, so that GDI takes
+    one row of ClearType samples a pixel."""
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib import newTable
+
+    for name, points, advance in (
+        ("A", ((50, 0), (50, 700), (300, 700), (300, 0)), 350),
+        ("B", ((50, 0), (250, 700), (450, 0)), 500),
+    ):
+        pen = TTGlyphPen(None)
+        pen.moveTo(points[0])
+        for point in points[1:]:
+            pen.lineTo(point)
+        pen.closePath()
+        font["glyf"][name] = pen.glyph()
+        font["hmtx"][name] = (advance, 50)
+    table = newTable("gasp")
+    # GRIDFIT, DOGRAY and SYMMETRIC_GRIDFIT; the last makes fontTools write version 1.
+    table.gaspRange = {0xFFFF: 0x7}
+    font["gasp"] = table
+
+
 def unmeasured(*fields):
     """Set ``fields``, each (table, attribute, value), and save the font without measuring its glyphs again."""
 
@@ -273,6 +297,7 @@ BROKEN = {
     "notdef-only.ttf": ("Pillow WMF Notdef Only", (strikes(bitmaps=False),)),
     "fpgm-fault.ttf": ("Pillow WMF Fpgm Fault", (instructions("fpgm"),)),
     "prep-fault.ttf": ("Pillow WMF Prep Fault", (instructions("prep"),)),
+    "one-row.ttf": ("Pillow WMF One Row", (one_row,)),
 }
 # The faces whose head, hhea and maxp tables measure their glyphs: all that Windows loads. The others, which it
 # refuses, leave those bounds 0.
@@ -296,6 +321,7 @@ MEASURED = (
     "notdef-only.ttf",
     "fpgm-fault.ttf",
     "prep-fault.ttf",
+    "one-row.ttf",
 )
 
 
@@ -654,6 +680,9 @@ def cases(drawing):
             draw(d, family)
             yield f"emf-font-broken-{name.removesuffix('.ttf')}{suffix}", d.metafile()
     yield from strike_fonts.cases(drawing)
+    d = drawing(128)
+    strike_fonts.draw(d, strike_fonts.bold_cleartype_sheet())
+    yield "emf-font-bold-cleartype", d.metafile()
 
 
 if __name__ == "__main__":

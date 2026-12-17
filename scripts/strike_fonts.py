@@ -484,7 +484,11 @@ class Run:
 
 
 # Faces without strikes the sheets draw beside them: those of broken_fonts.py and gray_reach_font.py.
-PLAIN_FAMILIES = {"intact": "Pillow WMF Intact", "gray-reach": "Pillow WMF Gray Reach"}
+PLAIN_FAMILIES = {
+    "intact": "Pillow WMF Intact",
+    "gray-reach": "Pillow WMF Gray Reach",
+    "one-row": "Pillow WMF One Row",
+}
 
 
 def family_of(face):
@@ -678,10 +682,12 @@ def shrunk_sheet():
 
     Row one, NONANTIALIASED on the baseline 56: A bold at an em of 101 in the shrunk face from x 2, whose bold
     matrix scales to 99, which has a strike; then A in the shrunk face at its strikes' own ems, regular, 51 from 74
-    and 99 from 98, to show its strikes are drawn. A strike's A is eight rows of stripes above the baseline; an
-    outline's is a solid box that crosses it. Windows fills the bold A's outlines. A bold at 52, scaling to 51, in
-    the large face from 34 and in the shrunk face from 54 drew the strike emboldened, for a reason not yet read, so
-    those runs are left off.
+    and 99 from 98, to show its strikes are drawn, and A bold at 52 in the large face from 34 and in the shrunk
+    face from 54. A strike's A is eight rows of stripes above the baseline; an outline's is a solid box that crosses
+    it. Bold above 50 pixels per em takes a little off each axis's scale, and the strike is looked up at what each
+    rounds to; one is found only where both round to the same em. Bold narrows the em across slightly more, so at
+    101 the axes round to 100 and 99, and Windows fills the outlines; at 52 both round to 51, and it draws that
+    strike, emboldened.
 
     Rows two and three, A in the intact face in CLEARTYPE, turned by the world transform, on the baselines 101 and
     126 from x 8, 38, 68 and 98: turned 30 degrees at ems of 16, 13, 17 and 18, then turned 20 degrees at 12 and 16
@@ -690,6 +696,7 @@ def shrunk_sheet():
     a reason not yet read, so it is left off.
     """
     runs = [Run(2, 56, "shrunk", 101, "A", weight=700)]
+    runs += [Run(x, 56, face, 52, "A", weight=700) for x, face in ((34, "large"), (54, "shrunk"))]
     runs += [Run(x, 56, "shrunk", height, "A") for x, height in ((74, 51), (98, 99))]
     turns = ((30, 16), (30, 13), (30, 17), (30, 18), (20, 12), (20, 16), (45, 14), (45, 17))
     for number, (degrees, height) in enumerate(turns):
@@ -697,6 +704,30 @@ def shrunk_sheet():
             continue
         x, y = 8 + 30 * (number % 4), 101 + 25 * (number // 4)
         runs.append(Run(x, y, "intact", height, "A", quality=CLEARTYPE, world=_turned(degrees)))
+    return runs
+
+
+def bold_cleartype_sheet():
+    """Upright simulated bold in CLEARTYPE, transparent on white, in the one row face (broken_fonts.py), whose gasp
+    table has GDI take one row of samples a pixel. Its A is a bar, its B a triangle; their edges fall in different
+    fractions of a pixel. Bold widens the ink by a fiftieth of the em less half a hundredth, in whole pixels and
+    truncated, plus one across, and by the same less one up.
+
+    On the baseline 76, B at an em of 101 (two pixels up, three across) bold from x 2 and regular from 54; AB at 16
+    (none up, one across) bold from 102 on the baseline 30 and regular on 56. On the baseline 124, AB at 61 (one up,
+    two across) bold from x 2 and regular from 60.
+
+    It tells how simulated bold widens ClearType samples: across from the bar's partly covered right edge and the
+    triangle's slanted ones, and up from their tops and the triangle's apex.
+    """
+    runs = []
+    for bold_x, height, text, y, plain_x, plain_y in (
+        (2, 101, "B", 76, 54, 76),
+        (102, 16, "AB", 30, 102, 56),
+        (2, 61, "AB", 124, 60, 124),
+    ):
+        runs.append(Run(bold_x, y, "one-row", height, text, weight=700, quality=CLEARTYPE))
+        runs.append(Run(plain_x, plain_y, "one-row", height, text, quality=CLEARTYPE))
     return runs
 
 
