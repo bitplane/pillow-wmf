@@ -277,9 +277,7 @@ class TransformedFont:
     def _render(self, index, max_pixels):
         if self.quality == 3:
             return self._scan(index, max_pixels)
-        if self.quality != 4 and not (self.embolden and self._smeared()):
-            # Simulated bold along the device axes widens the bitmap, not the outline; how it widens
-            # ClearType samples is not known, so FreeType's filtered ink stands in for that case.
+        if self.quality != 4 and not (self.embolden and self._smeared() and not self._smears_samples()):
             return self._sampled(index, max_pixels)
         face = self._ft_face()
         if not 0 <= index < face.num_glyphs:
@@ -333,8 +331,14 @@ class TransformedFont:
         if scale.diagonal:
             contours = [[(x + 1, y) for x, y in contour] for contour in contours]
         rows = self.cleartype_rows
+        strength = self._strength() if self._smears_samples() else None
         (width, height), (left, top), pixels, smoothing = smoothed_mask(
-            contours, self.quality, closed=closed, dropout=scale.pixels_per_em <= 32, rows=rows
+            contours,
+            self.quality,
+            closed=closed,
+            dropout=scale.pixels_per_em <= 32,
+            rows=rows,
+            bold=(0, 0) if strength is None else (strength + 1, strength),
         )
         a, b, c, d = self.matrix
         if (b or c) and (a or d):
@@ -374,6 +378,12 @@ class TransformedFont:
         """Whether the scaler emboldens the finished bitmap instead of the outline: along the device axes."""
         a, b, c, d = self.matrix
         return self.embolden and (not (b or c) or not (a or d))
+
+    def _smears_samples(self) -> bool:
+        """Whether simulated bold smears ClearType samples in the way ``smoothing`` has it: upright and unreflected,
+        sampled once a pixel down. Elsewhere along the device axes FreeType's filtered ink stands in."""
+        a, b, c, d = self.matrix
+        return self.embolden and not b and not c and a > 0 and d < 0 and self.cleartype_rows == 1
 
     def _strength(self) -> int:
         """The whole pixels simulated bold adds vertically; it adds one more horizontally."""
@@ -1514,16 +1524,17 @@ def scan_outline(contours, *, closed, dropout=True):
     return covered
 
 
-def smoothed_mask(contours, quality, *, closed, dropout, rows=1):
+def smoothed_mask(contours, quality, *, closed, dropout, rows=1, bold=(0, 0)):
     """An upright glyph's ClearType or grayscale mask, from its contours of 26.6 device points, y down: its size,
     the offset of its first pixel, its levels and their kind. GDI scans the outline more finely than the pixels
-    (see ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down."""
+    (see ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down, smeared ``bold``
+    pixels across and up by simulated bold."""
     across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if quality == 4 else (CLEARTYPE_SAMPLES, rows)
     # Whole numbers compare faster than fractions.
     finer = [[(_whole(across * x), _whole(down * y)) for x, y in contour] for contour in contours]
     if quality == 4:
         return (*gray_levels(covered_runs(finer, closed=closed, dropout=dropout)), "gray")
-    return (*cleartype_levels(covered_runs(finer, closed=closed, dropout=dropout), rows), "cleartype")
+    return (*cleartype_levels(covered_runs(finer, closed=closed, dropout=dropout), rows, bold), "cleartype")
 
 
 def _whole(value):
@@ -1589,6 +1600,14 @@ def covered_runs(contours, *, closed, dropout):
                 merged.append([start, stop])
         runs += [(row, start, stop) for start, stop in merged]
     return runs
+
+
+def scaled_contours(outline, scale):
+    """A FreeType outline in font units, y up, through the driver's ``scale`` as flattened 26.6 contours, y down:
+    see ``_flatten``."""
+    raw = ([(scale(u, v), on) for (u, v), on in contour] for contour in _raw_contours(outline))
+    flat = (_flatten(contour, half=lambda value: Fraction(value, 2)) for contour in raw)
+    return [contour for contour in flat if contour is not None]
 
 
 def device_contours(outline):
