@@ -332,9 +332,13 @@ class TransformedFont:
         scale = self._scaler()
         if scale.diagonal:
             contours = [[(x + 1, y) for x, y in contour] for contour in contours]
+        rows = self.cleartype_rows
         (width, height), (left, top), pixels, smoothing = smoothed_mask(
-            contours, self.quality, closed=closed, dropout=scale.pixels_per_em <= 32, rows=self.cleartype_rows
+            contours, self.quality, closed=closed, dropout=scale.pixels_per_em <= 32, rows=rows
         )
+        a, b, c, d = self.matrix
+        if rows > 1 and (b or c) and (a or d):
+            top += _band_drop(min(ys), rows)
         return Glyph((width, height), (left, top), pixels, 0, index, 3, smoothing=smoothing)
 
     def _scan(self, index, max_pixels):
@@ -1519,6 +1523,18 @@ def smoothed_mask(contours, quality, *, closed, dropout, rows=1):
 
 def _whole(value):
     return value.numerator if isinstance(value, Fraction) and value.denominator == 1 else value
+
+
+def _band_drop(top, rows):
+    """How many pixels lower GDI puts turned ClearType ink sampled ``rows`` times a pixel down than its bands sit.
+
+    ``top`` is the outline's top, 26.6 y down. The driver's bitmap starts at the band holding the top of the
+    outline's extent in finer rows (rounded half up, y up), but a glyph turned off the axes is placed by that top
+    over ``rows`` in 16.16, rounded half up, where the band's own top is that quotient rounded up."""
+    extent = floor((-rows * top + 32) / 64)
+    quotient = extent * 65536 + rows // 2
+    quotient = quotient // rows if quotient >= 0 else -(-quotient // rows)
+    return -(-extent // rows) - (((quotient >> 15) + 1) >> 1)
 
 
 def covered_runs(contours, *, closed, dropout):
