@@ -329,11 +329,18 @@ class TransformedFont:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         scale = self._scaler()
         if scale.diagonal:
-            contours = [[(x + 1, y) for x, y in contour] for contour in contours]
+            # The scan moves the overscaled outline, so by a 64th of a sample.
+            shift = Fraction(1, CLEARTYPE_SAMPLES)
+            contours = [[(x + shift, y) for x, y in contour] for contour in contours]
         rows = self.cleartype_rows
         bold = (0, 0)
         if self._smeared():
             bold = sampled_bold(self._strength(), self.matrix)
+        a, b, c, d = self.matrix
+        across = down = None
+        if self.bounds is not None and (b or c):
+            # The font-wide bitmap cuts the columns before they are filtered, as ``_cropped`` cuts pixels.
+            across, down = self.bitmap_box()
         (width, height), (left, top), pixels, smoothing = smoothed_mask(
             contours,
             self.quality,
@@ -341,8 +348,17 @@ class TransformedFont:
             dropout=scale.pixels_per_em <= 32,
             rows=rows,
             bold=bold,
+            window=across,
         )
-        a, b, c, d = self.matrix
+        if down is not None and pixels:
+            low, high, most = down
+            if low - top > most or top + height - high > most:
+                return Glyph((0, 0), (0, 0), b"", 0, index, 3, smoothing=smoothing)
+            first, last = max(low, top), min(high, top + height)
+            if last <= first:
+                return Glyph((0, 0), (0, 0), b"", 0, index, 3, smoothing=smoothing)
+            pixels = pixels[(first - top) * 3 * width : (last - top) * 3 * width]
+            top, height = first, last - first
         if (b or c) and (a or d):
             # Off the axes GDI places the bitmap by its extent's corner over the samples a pixel, rounded.
             first = min(x for contour in contours for x, _ in contour)
@@ -1590,16 +1606,16 @@ def scan_outline(contours, *, closed, dropout=True, scale=(1, 1)):
     return covered
 
 
-def smoothed_mask(contours, quality, *, closed, dropout, rows=1, bold=(0, 0)):
+def smoothed_mask(contours, quality, *, closed, dropout, rows=1, bold=(0, 0), window=None):
     """An upright glyph's ClearType or grayscale mask, from its contours of 26.6 device points, y down: its size,
     the offset of its first pixel, its levels and their kind. GDI scans the outline more finely than the pixels
     (see ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down, smeared ``bold``
-    pixels across and up by simulated bold."""
+    pixels across and up by simulated bold, and cut to a ``window`` of columns (see ``cleartype_levels``)."""
     across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if quality == 4 else (CLEARTYPE_SAMPLES, rows)
     runs = covered_runs(contours, closed=closed, dropout=dropout, scale=(across, down))
     if quality == 4:
         return (*gray_levels(runs), "gray")
-    return (*cleartype_levels(runs, rows, bold), "cleartype")
+    return (*cleartype_levels(runs, rows, bold, window), "cleartype")
 
 
 def _rounded_over(extent, samples):

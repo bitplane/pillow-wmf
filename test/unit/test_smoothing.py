@@ -38,6 +38,16 @@ def test_a_pixel_covered_with_its_neighbours_is_level_6_in_each_channel():
     assert levels == bytes((0, 0, 2, 4, 6, 6, 6, 6, 6, 6, 6, 4, 2, 0, 0))
 
 
+def test_a_cleartype_window_cuts_columns_before_they_are_filtered():
+    # Pixels 0 to 2 covered, the window keeping pixels 0 and 1: pixel 2's samples go, yet the filter still spreads
+    # pixel 1's into it, as Windows' font-wide bitmap leaves it (#356).
+    _, (left, _), levels = cleartype_levels([(0, 0, 18)], window=(0, 2, 10))
+    assert left == -1
+    assert levels == bytes((0, 0, 2, 4, 6, 6, 6, 6, 4, 2, 0, 0))
+    # Ink more than the reach past the window is dropped.
+    assert cleartype_levels([(0, 0, 18)], window=(0, 1, 1)) == ((0, 0), (0, 0), b"")
+
+
 def test_vertical_cleartype_weights_five_rows_of_levels():
     # Pixels covered in the top three rows of five: weights 4, 9 and 10 of 36, so 6 is (23 * 6 + 18) // 36 = 4.
     (width, height), _, levels = cleartype_levels([(row, 0, 18) for row in range(3)], rows=5)

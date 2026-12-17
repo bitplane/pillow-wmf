@@ -653,9 +653,7 @@ def cleartype_rows_sheet():
     """AB transparent on white at CLEARTYPE quality, on baselines 30, 70 and 110: in the qualities face, which has
     strikes at 12 and 20 but none at these ems, in the intact face (broken_fonts.py), which has neither strikes nor
     a gasp table, and in the gray reach face, whose gasp table asks for smoothing without SYMMETRIC_SMOOTHING; at
-    ems of 13 from x 2, 21 from 30 and 27 from 70. Their outlines' horizontal edges fall between pixels. The gray
-    reach face leaves out the em of 21: there the right edge of its B, which the stretched em puts half a 26.6 unit
-    from a sample's centre, takes one sample fewer on Windows than at the other ems, for no reason known yet.
+    ems of 13 from x 2, 21 from 30 and 27 from 70. Their outlines' horizontal edges fall between pixels.
 
     It tells at which ems and in which faces Windows smooths ClearType ink vertically (partial rows above and below
     the ink) or keeps whole rows: whether a face's own strikes, the size against 20 pixels, or its gasp table
@@ -663,8 +661,7 @@ def cleartype_rows_sheet():
     runs = []
     for row, face in enumerate(("qualities", "intact", "gray-reach")):
         for x, height in ((2, 13), (30, 21), (70, 27)):
-            if (face, height) != ("gray-reach", 21):
-                runs.append(Run(x, 30 + 40 * row, face, height, "AB", quality=CLEARTYPE))
+            runs.append(Run(x, 30 + 40 * row, face, height, "AB", quality=CLEARTYPE))
     return runs
 
 
@@ -692,17 +689,14 @@ def shrunk_sheet():
 
     Rows two and three, A in the intact face in CLEARTYPE, turned by the world transform, on the baselines 101 and
     126 from x 8, 38, 68 and 98: turned 30 degrees at ems of 16, 13, 17 and 18, then turned 20 degrees at 12 and 16
-    and 45 degrees at 17 from x 98. Their corners fall in different fractions of a sample, so where their ink lands
-    tells how a turned glyph is placed. A turned 45 degrees at 14 from x 68 differed in the shade of one edge, for
-    a reason not yet read, so it is left off.
+    and 45 degrees at 14 and 17. Their corners fall in different fractions of a sample, so where their ink lands
+    tells how a turned glyph is placed.
     """
     runs = [Run(2, 56, "shrunk", 101, "A", weight=700)]
     runs += [Run(x, 56, face, 52, "A", weight=700) for x, face in ((34, "large"), (54, "shrunk"))]
     runs += [Run(x, 56, "shrunk", height, "A") for x, height in ((74, 51), (98, 99))]
     turns = ((30, 16), (30, 13), (30, 17), (30, 18), (20, 12), (20, 16), (45, 14), (45, 17))
     for number, (degrees, height) in enumerate(turns):
-        if (degrees, height) == (45, 14):
-            continue
         x, y = 8 + 30 * (number % 4), 101 + 25 * (number // 4)
         runs.append(Run(x, y, "intact", height, "A", quality=CLEARTYPE, world=_turned(degrees)))
     return runs
@@ -714,10 +708,10 @@ def bold_cleartype_sheet():
     fractions of a pixel. Bold widens the ink by a fiftieth of the em less half a hundredth, in whole pixels and
     truncated, plus one across, and by the same less one up.
 
-    On the baseline 76, B at an em of 101 regular from 54; AB at 16 (none up, one across) bold from 102 on the
-    baseline 30 and regular on 56. On the baseline 124, AB at 61 (one up, two across) bold from x 2 and regular from
-    60. B bold at 101 (two up, three across) from x 2 stopped its ink a pixel short at the foot of its right slope,
-    for a reason not yet read, so that run is left off.
+    On the baseline 76, B at an em of 101 (two pixels up, three across) bold from x 2 and regular from 54; AB at 16
+    (none up, one across) bold from 102 on the baseline 30 and regular on 56. On the baseline 124, AB at 61 (one up,
+    two across) bold from x 2 and regular from 60. The bold B reaches past the font-wide bitmap, which cuts its
+    columns before they are filtered.
 
     It tells how simulated bold widens ClearType samples: across from the bar's partly covered right edge and the
     triangle's slanted ones, and up from their tops and the triangle's apex.
@@ -728,38 +722,35 @@ def bold_cleartype_sheet():
         (102, 16, "AB", 30, 102, 56),
         (2, 61, "AB", 124, 60, 124),
     ):
-        if height != 101:
-            runs.append(Run(bold_x, y, "one-row", height, text, weight=700, quality=CLEARTYPE))
+        runs.append(Run(bold_x, y, "one-row", height, text, weight=700, quality=CLEARTYPE))
         runs.append(Run(plain_x, plain_y, "one-row", height, text, quality=CLEARTYPE))
     return runs
 
 
 def bold_cleartype_five_sheet():
     """Upright simulated bold in CLEARTYPE, transparent on white, in the five row face (broken_fonts.py): the bar and
-    triangle of the one row face without a gasp table, so that GDI takes five rows of samples a pixel.
+    triangle of the one row face without a gasp table, so that GDI takes five rows of samples a pixel. Each glyph
+    is at least 49 rows of samples high, or its em above 24.
 
     AB at 30 bold from x 2 and regular from 34, and at 16 bold from 70 and regular from 98, on the baseline 26; B at
-    61 bold from 2 and regular from 40 on the baseline 76; AB at 24 bold from 84 on the baseline 50; AB at 20 bold
-    from 2, and at 18 bold from 66, on the baseline 120.
+    61 bold from 2 and regular from 40 on the baseline 76; AB at 24 bold from 84 on the baseline 50 and regular from
+    84 on 76; AB at 20 bold from 2 and regular from 34, and at 18 bold from 66 and regular from 96, on the baseline
+    120.
 
     It tells how simulated bold widens ClearType samples taken five rows a pixel: across from the bar's right edge
-    and the triangle's slanted ones, and how far it reaches up.
-
-    The regular runs at 24, 20 and 18 are left out: Windows' five row smoothing of them is a few pixels from ours
-    without bold, for a reason not read (issue 340).
+    and the triangle's slanted ones, and whether it reaches up at all.
     """
     runs = []
     for bold_x, plain_x, y, plain_y, height, text in (
         (2, 34, 26, 26, 30, "AB"),
         (70, 98, 26, 26, 16, "AB"),
         (2, 40, 76, 76, 61, "B"),
-        (84, None, 50, None, 24, "AB"),
-        (2, None, 120, None, 20, "AB"),
-        (66, None, 120, None, 18, "AB"),
+        (84, 84, 50, 76, 24, "AB"),
+        (2, 34, 120, 120, 20, "AB"),
+        (66, 96, 120, 120, 18, "AB"),
     ):
         runs.append(Run(bold_x, y, "five-row", height, text, weight=700, quality=CLEARTYPE))
-        if plain_x is not None:
-            runs.append(Run(plain_x, plain_y, "five-row", height, text, quality=CLEARTYPE))
+        runs.append(Run(plain_x, plain_y, "five-row", height, text, quality=CLEARTYPE))
     return runs
 
 
@@ -777,8 +768,8 @@ def bold_cleartype_turns_sheet():
     It tells which way simulated bold widens ClearType ink when the glyphs are turned, slanted or reflected, sampled
     once or five times a pixel down.
 
-    Two runs are left out, their rules not read (issue 340): the one row face's bold turned 30 degrees, two pixels
-    a subpixel level apart on an edge, and the five row face's regular italic, a subpixel level lighter in one pixel.
+    Turned 30 degrees, the one row face's bold reaches past the font-wide bitmap, which cuts its columns before they
+    are filtered.
     """
     runs = [
         Run(6, 28, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, escapement=900),
@@ -790,10 +781,12 @@ def bold_cleartype_turns_sheet():
         Run(2, 58, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, italic=True),
         Run(34, 58, "one-row", 16, "AB", quality=CLEARTYPE, italic=True),
         Run(66, 58, "five-row", 16, "AB", weight=700, quality=CLEARTYPE, italic=True),
+        Run(98, 58, "five-row", 16, "AB", quality=CLEARTYPE, italic=True),
         Run(30, 90, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, world=(-1, 0, 0, 1)),
         Run(62, 90, "one-row", 16, "AB", quality=CLEARTYPE, world=(-1, 0, 0, 1)),
         Run(66, 82, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, world=(1, 0, 0, -1)),
         Run(98, 82, "one-row", 16, "AB", quality=CLEARTYPE, world=(1, 0, 0, -1)),
+        Run(2, 122, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, world=_turned(30)),
         Run(34, 122, "one-row", 16, "AB", quality=CLEARTYPE, world=_turned(30)),
         Run(66, 122, "five-row", 16, "AB", weight=700, quality=CLEARTYPE, world=_turned(30)),
         Run(98, 122, "five-row", 16, "AB", quality=CLEARTYPE, world=_turned(30)),
