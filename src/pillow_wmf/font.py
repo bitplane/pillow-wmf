@@ -18,7 +18,7 @@ from PIL import Image
 from .binary import FormatError, ResourceLimitError
 from .components import shift_outline, sized_offsets
 from .font_queries import answering
-from .font_scaler import fix, hypotenuse
+from .font_scaler import bold_reach, fix, hypotenuse, strike_em
 from .font_tables import Extents, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header
 from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
@@ -90,11 +90,11 @@ class Strike:
     ``strikes``. ``unit`` turns the glyphs onto the device (see ``turned``), and ``cell`` is the font's ascent
     and descent in whole pixels, which bounds their rows."""
 
-    def __init__(self, data, index, number, *, scale=(1, 1), unit=(1, 0, 0, -1), cell=(0, 0)):
+    def __init__(self, data, index, number, *, scale=(1, 1), unit=(1, 0, 0, -1), cell=(0, 0), reach=(1, 0)):
         with _FREETYPE:
             self.face = _Face.from_bytes(data, index=index)
         self.face.select_size(number)
-        self.scale, self.unit, self.cell = scale, unit, cell
+        self.scale, self.unit, self.cell, self.reach = scale, unit, cell, reach
         self._lock = Lock()
 
     def bitmap(self, index, *, bold=False) -> Bitmap | None:
@@ -113,7 +113,7 @@ class Strike:
             drawn = Bitmap(bitmap.width, bitmap.rows, slot.bitmap_left, slot.bitmap_top, pixels)
         if self.scale != (1, 1):
             return scaled(drawn, *self.scale, bold=bold)
-        return emboldened(drawn) if bold else drawn
+        return emboldened(drawn, *self.reach) if bold else drawn
 
     def device_bitmap(self, index, *, bold=False):
         """The glyph's size, bearing from its origin and pixels on the device; None where the strike has none."""
@@ -1278,14 +1278,15 @@ class FontFace:
             composites=self.composites,
         )
 
-    def strike(self, matrix, *, quality, italic) -> Strike | None:
+    def strike(self, matrix, *, quality, italic, bold=False) -> Strike | None:
         """The strike drawn through ``matrix``, a notional-to-device matrix as ``TransformedFont`` has it, where it
         turns glyphs by quarter turns at most without reflecting them, and text is NONANTIALIASED without simulated
         italic; see ``strikes``. Otherwise, or without one, None.
 
         The em is in whole pixels each way: a font scaled a little unequally,
         as a metafile's text records may scale it, still draws the strike of
-        the em both round to.
+        the em both round to. Simulated ``bold`` looks the strike up at the em
+        it leaves (see ``strikes``).
         """
         if not self.strike_sizes or quality != 3 or italic:
             return None
@@ -1294,6 +1295,12 @@ class FontFace:
             return None
         units = self.units_per_em
         across, down = whole_em(abs(a or c) * units, units), whole_em(abs(b or d) * units, units)
+        reach = (1, 0)
+        if bold:
+            if (ems := strike_em(matrix, units, embolden=True)) is None:
+                return None
+            across, down = ems
+            reach = bold_reach(matrix, units)
         source = (across, down) if (across, down) in self.strike_sizes else self.lent_sizes.get((across, down))
         if source not in self.strike_sizes:
             return None
@@ -1302,7 +1309,13 @@ class FontFace:
         vertical = self._per_unit(down)
         cell = self.device_metrics.get(down, (rounded(self.ascent * vertical), -rounded(self.descent * vertical)))
         return Strike(
-            self.data, self.index, self.strike_sizes[source], scale=scale, unit=unit, cell=(cell[0], -cell[1])
+            self.data,
+            self.index,
+            self.strike_sizes[source],
+            scale=scale,
+            unit=unit,
+            cell=(cell[0], -cell[1]),
+            reach=reach,
         )
 
     def _per_unit(self, pixels) -> Fraction:
@@ -1515,6 +1528,7 @@ class FontFace:
                         (Fraction(width) / self.units_per_em, 0, 0, -Fraction(size) / self.units_per_em),
                         quality=quality,
                         italic=synthetic_italic,
+                        bold=synthetic_bold,
                     ),
                     outlines=outlines,
                     ink_window=ink_window,

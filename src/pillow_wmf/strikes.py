@@ -13,11 +13,21 @@ The glyph advances as its outline does; the bitmap sits at its own bearings,
 and keeps only its rows within the font's cell. A glyph the strike has no
 bitmap for is drawn from its outline.
 
+Simulated bold above 50 pixels per em takes about a fiftieth of the matrix's
+whole pixels off it (see ``font_scaler``), and the strike is looked up at
+what that leaves along each axis, rounded. The axes can round apart, so that
+no strike fits and the outlines are drawn.
+
 A lent strike's bitmaps are scaled: their width, height and bearings each by
 its ratio of ems, rounded to the nearest pixel (halves away from zero), and
 each pixel of the result shows the source pixel under its centre. Simulated
-bold widens each row by a pixel to the right, as if the bitmap were drawn
-again a pixel along. At a lent em it does not: the scaled width, and the left
+bold widens each row by a pixel to the right and smears it there, each pixel
+inked where any of the ``across`` to its left is; the bitmap keeps one
+column more than it had, so that from 51 pixels per em, where ``across`` is
+2, its last columns are lost. It smears ``down`` rows downward within its
+own height in the same way, losing its last rows; ``across`` and ``down``
+are a fiftieth of the em less half a hundredth, truncated, one more across
+(``font_scaler.bold_reach``). At a lent em it does not: the scaled width, and the left
 bearing, each grow by a pixel (away from the origin) where they are not 0,
 and the bitmap is scaled into the wider box. What spreads past the font's
 ink window is cut off as an outline's is.
@@ -115,15 +125,22 @@ def scaled(bitmap: Bitmap, across: Fraction, down: Fraction, *, bold=False) -> B
     return Bitmap(width, height, left, _nearest(bitmap.top * down), pixels)
 
 
-def emboldened(bitmap: Bitmap) -> Bitmap:
-    """The bitmap widened by a pixel to the right, each pixel inked where it or the one to its left is."""
+def emboldened(bitmap: Bitmap, across: int = 1, down: int = 0) -> Bitmap:
+    """The bitmap widened by a pixel to the right, each pixel inked where it or any of the ``across`` to its left
+    is, and each row where it or any of the ``down`` above it is, from what fits: see the module."""
     if not bitmap.width:
         return bitmap
-    rows = []
-    for line in range(bitmap.height):
-        row = bitmap.row(line) + b"\0"
-        rows.append(bytes(max(row[column], row[column - 1] if column else 0) for column in range(bitmap.width + 1)))
-    return Bitmap(bitmap.width + 1, bitmap.height, bitmap.left, bitmap.top, b"".join(rows))
+    width = bitmap.width + 1
+    kept = max(0, width - across)
+    rows = [bitmap.row(line)[:kept].ljust(width, b"\0") for line in range(max(0, bitmap.height - down))]
+    rows = [bytes(max(row[max(0, column - across) : column + 1]) for column in range(width)) for row in rows]
+    blank = bytes(width)
+    rows += [blank] * (bitmap.height - len(rows))
+    smeared = [
+        bytes(max(pixels) for pixels in zip(*rows[max(0, line - down) : line + 1], strict=True))
+        for line in range(bitmap.height)
+    ]
+    return Bitmap(width, bitmap.height, bitmap.left, bitmap.top, b"".join(smeared))
 
 
 def within_cell(bitmap: Bitmap, ascent: int, descent: int) -> Bitmap:

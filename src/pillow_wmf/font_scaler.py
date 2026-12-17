@@ -116,13 +116,9 @@ def _reduced(value):
     return value + pixels if value < 0 else value - pixels
 
 
-def scaler(matrix, units_per_em, *, oblique=False, embolden=False) -> Scaler | None:
-    """How the driver scales through a notional-to-device matrix; None where it cannot.
-
-    ``matrix`` is as for ``text_transform.TransformedFont``. ``oblique``
-    shears for a simulated italic, and ``embolden`` makes room for simulated
-    bold above 50 pixels per em.
-    """
+def _driver_matrix(matrix, units_per_em, *, oblique=False, embolden=False):
+    """The driver's 16.16 matrix in pixels per em, (xx, xy, yx, yy), and its em in 16.16 pixels before any room
+    is made for simulated bold; None where it cannot scale. See ``scaler``."""
     a, b, c, d = matrix
     xx, xy, yx, yy = fix(a), -fix(c), fix(b), -fix(d)
     upem = units_per_em
@@ -154,6 +150,42 @@ def scaler(matrix, units_per_em, *, oblique=False, embolden=False) -> Scaler | N
     rest = [_fix_mul(value, em) for value in rest]
     if embolden and em + 0x8000 >> 16 > 50:
         rest = [_reduced(value) for value in rest]
+    return rest, em
+
+
+def strike_em(matrix, units_per_em, *, embolden=False) -> tuple[int, int] | None:
+    """The whole pixels per em across and down that the driver looks a strike up at, from its matrix after any
+    room made for simulated bold: each axis's larger entry, rounded. None where it cannot scale."""
+    driver = _driver_matrix(matrix, units_per_em, embolden=embolden)
+    if driver is None:
+        return None
+    rest = driver[0]
+    return max(map(abs, rest[:2])) + 0x8000 >> 16, max(map(abs, rest[2:])) + 0x8000 >> 16
+
+
+def bold_reach(matrix, units_per_em) -> tuple[int, int]:
+    """How many columns right and rows down the driver smears a strike's bitmap for simulated bold.
+
+    Both come from the whole pixels per em before any room is made for bold: a fiftieth of them less half a
+    hundredth, truncated; one more across."""
+    driver = _driver_matrix(matrix, units_per_em)
+    pixels = 0 if driver is None else driver[1] + 0x8000 >> 16
+    down = int(Fraction(20 * pixels - 10, 1000))
+    return down + 1, down
+
+
+def scaler(matrix, units_per_em, *, oblique=False, embolden=False) -> Scaler | None:
+    """How the driver scales through a notional-to-device matrix; None where it cannot.
+
+    ``matrix`` is as for ``text_transform.TransformedFont``. ``oblique``
+    shears for a simulated italic, and ``embolden`` makes room for simulated
+    bold above 50 pixels per em.
+    """
+    driver = _driver_matrix(matrix, units_per_em, oblique=oblique, embolden=embolden)
+    if driver is None:
+        return None
+    rest = driver[0]
+    upem = units_per_em
     scale_x, scale_y = max(map(abs, rest[:2])), max(map(abs, rest[2:]))
     if not scale_x or not scale_y:
         return None
