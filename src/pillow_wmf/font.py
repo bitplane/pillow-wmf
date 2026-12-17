@@ -420,24 +420,28 @@ class RasterFont:
                 sampled_end = self._sampled_end(index, self.hinted and (masks is None or masks is not self.plain_masks))
             smear = None
             if (
-                self.synthetic_bold
-                and self.quality in (5, 6)
+                self.quality in (5, 6)
                 and not self.escapement
-                and not self.synthetic_italic
+                and not (self.synthetic_bold and self.synthetic_italic)
                 and self.pixels_per_em
                 and not self.hinted
             ):
-                # The driver smears the samples, not the outline (see ``smoothing``), and scales the outline as for
-                # any bold: above 50 pixels per em, a little smaller.
+                # ClearType samples the driver's own 26.6 points, not FreeType's, which can lie a unit away; simulated
+                # italic is the driver's shear. Simulated bold smears the samples, not the outline (see
+                # ``smoothing``), and scales the outline as for any bold: above 50 pixels per em, a little smaller.
                 from .text_transform import _strength, sampled_bold, scaled_contours  # noqa: PLC0415 - as _scan_masks
 
                 units = self.font.units_per_EM
                 scale = scaler(
-                    (Fraction(self.advance_fixed), 0, 0, -Fraction(self.pixels_per_em, units)), units, embolden=True
+                    (Fraction(self.advance_fixed), 0, 0, -Fraction(self.pixels_per_em, units)),
+                    units,
+                    oblique=bool(self.synthetic_italic),
+                    embolden=bool(self.synthetic_bold),
                 )
-                load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-                bold = sampled_bold(_strength(self.pixels_per_em))
-                smear = scaled_contours(self.font.glyph.outline, scale), bold
+                if scale is not None:
+                    load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+                    bold = sampled_bold(_strength(self.pixels_per_em)) if self.synthetic_bold else (0, 0)
+                    smear = scaled_contours(self.font.glyph.outline, scale), bold
             load_glyph(self.font, index, flags)
             slot = self.font.glyph
             self._place_components(index, hinted=not flags & ft.FT_LOAD_NO_HINTING)

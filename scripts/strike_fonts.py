@@ -736,30 +736,28 @@ def bold_cleartype_sheet():
 
 def bold_cleartype_five_sheet():
     """Upright simulated bold in CLEARTYPE, transparent on white, in the five row face (broken_fonts.py): the bar and
-    triangle of the one row face without a gasp table, so that GDI takes five rows of samples a pixel.
+    triangle of the one row face without a gasp table, so that GDI takes five rows of samples a pixel. Each glyph
+    is at least 49 rows of samples high, or its em above 24.
 
     AB at 30 bold from x 2 and regular from 34, and at 16 bold from 70 and regular from 98, on the baseline 26; B at
-    61 bold from 2 and regular from 40 on the baseline 76; AB at 24 bold from 84 on the baseline 50; AB at 20 bold
-    from 2, and at 18 bold from 66, on the baseline 120.
+    61 bold from 2 and regular from 40 on the baseline 76; AB at 24 bold from 84 on the baseline 50 and regular from
+    84 on 76; AB at 20 bold from 2 and regular from 34, and at 18 bold from 66 and regular from 96, on the baseline
+    120.
 
     It tells how simulated bold widens ClearType samples taken five rows a pixel: across from the bar's right edge
-    and the triangle's slanted ones, and how far it reaches up.
-
-    The regular runs at 24, 20 and 18 are left out: Windows' five row smoothing of them is a few pixels from ours
-    without bold, for a reason not read (issue 340).
+    and the triangle's slanted ones, and whether it reaches up at all.
     """
     runs = []
     for bold_x, plain_x, y, plain_y, height, text in (
         (2, 34, 26, 26, 30, "AB"),
         (70, 98, 26, 26, 16, "AB"),
         (2, 40, 76, 76, 61, "B"),
-        (84, None, 50, None, 24, "AB"),
-        (2, None, 120, None, 20, "AB"),
-        (66, None, 120, None, 18, "AB"),
+        (84, 84, 50, 76, 24, "AB"),
+        (2, 34, 120, 120, 20, "AB"),
+        (66, 96, 120, 120, 18, "AB"),
     ):
         runs.append(Run(bold_x, y, "five-row", height, text, weight=700, quality=CLEARTYPE))
-        if plain_x is not None:
-            runs.append(Run(plain_x, plain_y, "five-row", height, text, quality=CLEARTYPE))
+        runs.append(Run(plain_x, plain_y, "five-row", height, text, quality=CLEARTYPE))
     return runs
 
 
