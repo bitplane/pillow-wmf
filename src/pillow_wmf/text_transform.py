@@ -277,8 +277,10 @@ class TransformedFont:
     def _render(self, index, max_pixels):
         if self.quality == 3:
             return self._scan(index, max_pixels)
-        if self.quality != 4 and not (self.embolden and self._smeared() and not self._smears_samples()):
-            return self._sampled(index, max_pixels)
+        if self.quality != 4:
+            sampled = self._sampled(index, max_pixels)
+            if sampled is not None:
+                return sampled
         face = self._ft_face()
         if not 0 <= index < face.num_glyphs:
             index = 0
@@ -320,7 +322,8 @@ class TransformedFont:
         return Glyph((width, height), (left, top), pixels, 0, index, channels)
 
     def _sampled(self, index, max_pixels):
-        """ClearType ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
+        """ClearType ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``. None for a glyph
+        whose simulated bold follows rules not read (see ``sampled_bold``)."""
         index, contours, closed = self._device_contours(index)
         if not contours:
             return Glyph((0, 0), (0, 0), b"", 0, index, 3, smoothing="cleartype")
@@ -331,14 +334,18 @@ class TransformedFont:
         if scale.diagonal:
             contours = [[(x + 1, y) for x, y in contour] for contour in contours]
         rows = self.cleartype_rows
-        strength = self._strength() if self._smears_samples() else None
+        bold = (0, 0)
+        if self._smeared():
+            bold = sampled_bold(rows, self._strength(), self.matrix)
+            if bold is None:
+                return None
         (width, height), (left, top), pixels, smoothing = smoothed_mask(
             contours,
             self.quality,
             closed=closed,
             dropout=scale.pixels_per_em <= 32,
             rows=rows,
-            bold=(0, 0) if strength is None else (strength + 1, strength),
+            bold=bold,
         )
         a, b, c, d = self.matrix
         if (b or c) and (a or d):
@@ -378,12 +385,6 @@ class TransformedFont:
         """Whether the scaler emboldens the finished bitmap instead of the outline: along the device axes."""
         a, b, c, d = self.matrix
         return self.embolden and (not (b or c) or not (a or d))
-
-    def _smears_samples(self) -> bool:
-        """Whether simulated bold smears ClearType samples in the way ``smoothing`` has it: upright and unreflected,
-        sampled once a pixel down. Elsewhere along the device axes FreeType's filtered ink stands in."""
-        a, b, c, d = self.matrix
-        return self.embolden and not b and not c and a > 0 and d < 0 and self.cleartype_rows == 1
 
     def _strength(self) -> int:
         """The whole pixels simulated bold adds vertically; it adds one more horizontally."""
@@ -1600,6 +1601,22 @@ def covered_runs(contours, *, closed, dropout):
                 merged.append([start, stop])
         runs += [(row, start, stop) for start, stop in merged]
     return runs
+
+
+def sampled_bold(rows, strength, matrix=(1, 0, 0, -1)):
+    """How many pixels simulated bold smears a ClearType glyph sampled ``rows`` times a pixel down, through a
+    ``matrix`` (as ``TransformedFont`` has it) along the device axes, as (right, down) for ``smoothed_mask``; None
+    where its rules are not known. ``strength`` is the bold's whole pixels, from the em. See ``smoothing``.
+
+    Sampled once a pixel down, the bitmap is smeared a pixel more than the strength along the glyph's x axis and the
+    strength along its y axis, whichever ways they lie on the device. Five times, the rules are not read.
+    """
+    if rows != 1:
+        return None
+    a, b, c, d = (0 if not value else 1 if value > 0 else -1 for value in matrix)
+    across = a * (strength + 1) if a else b * strength
+    down = c * (strength + 1) if c else d * strength
+    return across, down
 
 
 def scaled_contours(outline, scale):

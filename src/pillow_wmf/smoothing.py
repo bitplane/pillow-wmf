@@ -22,14 +22,17 @@ ClearType
     one whose three are 6 takes the text colour.
 
     Simulated bold along the device axes widens the ink pixel by pixel after
-    sampling, from each pixel's three subpixel counts. Rightward ``across``
-    pixels: a pixel that is blank takes the nearest inked one up to that far
-    to its left, and one with two inked among itself and those becomes full
-    (two samples in every subpixel). Then upward ``down`` rows: a blank pixel
-    takes the nearest inked one below it within that, and an inked one the
-    greater of itself and that one (red first, then green, then blue). Where
-    ``down`` is 2 or more, a pixel neither blank nor full whose four
-    neighbours are inked becomes full.
+    sampling, from each pixel's three subpixel counts: a pixel more than the
+    bold's strength along the glyph's x axis and the strength along its y,
+    whichever ways those lie on the device (upright, right and up). Rightward
+    ``across`` pixels: a pixel that is blank takes the nearest inked one up to
+    that far to its left, and one with two inked among itself and those
+    becomes full (two samples in every subpixel). Then upward ``down`` rows: a
+    blank pixel takes the nearest inked one below it within that, and an
+    inked one the greater of itself and that one (red first, then green, then
+    blue). Where ``down`` is 2 or more, a pixel neither blank nor full whose
+    four neighbours are inked becomes full. Leftward and downward the same
+    holds mirrored.
 
     A string's glyphs are combined before they blend: where two glyphs both
     have ink in a pixel, each channel's levels add, up to 6, and the pixel
@@ -149,12 +152,13 @@ def _box(rows, width, channels):
 def cleartype_levels(runs, rows=1, bold=(0, 0)) -> tuple[tuple[int, int], tuple[int, int], bytes]:
     """A ClearType glyph from the runs of samples an outline covers, as (row, start, stop) with six columns and
     ``rows`` rows a pixel: its size, the offset of its first pixel and its levels, three a pixel, from the top row
-    down. ``bold`` is how many pixels simulated bold smears it across and up. See the module."""
+    down. ``bold`` is how many pixels simulated bold smears it right and down (left and up if negative). See the
+    module."""
     runs = list(runs)
     if not runs:
         return (0, 0), (0, 0), b""
-    first = min(start for _, start, _ in runs) // CLEARTYPE_SAMPLES - 1
-    width = (max(stop for _, _, stop in runs) - 1) // CLEARTYPE_SAMPLES + 2 + bold[0] - first
+    first = min(start for _, start, _ in runs) // CLEARTYPE_SAMPLES - 1 - max(0, -bold[0])
+    width = (max(stop for _, _, stop in runs) - 1) // CLEARTYPE_SAMPLES + 2 + max(0, bold[0]) - first
     base = first * CLEARTYPE_SAMPLES
     counts = defaultdict(lambda: [0] * (3 * width))
     for row, start, stop in runs:
@@ -185,56 +189,75 @@ def cleartype_levels(runs, rows=1, bold=(0, 0)) -> tuple[tuple[int, int], tuple[
     return size, (left + first, top), pixels
 
 
+def _smeared_across(line, reach):
+    """A row of pixels each of which takes the nearest inked one up to ``reach`` to its left if blank, or becomes full
+    with another inked among them."""
+    smeared = []
+    for column, value in enumerate(line):
+        for left in line[max(0, column - reach) : column][::-1]:
+            if left:
+                if value:
+                    value = _FULL
+                    break
+                value = left
+        smeared.append(value)
+    return smeared
+
+
+def _smeared_up(pixels, width, reach):
+    """Rows of pixels, by row, each of which takes the nearest inked one up to ``reach`` below it if blank, or the
+    greater of the two if inked; reaching 2 or more, a partly inked pixel inked on all four sides becomes full."""
+    blank = [0] * width
+    smeared = {}
+    for row in range(min(pixels) - reach, max(pixels) + 1):
+        line = list(pixels.get(row, blank))
+        for column, value in enumerate(line):
+            for below in range(row + 1, row + reach + 1):
+                if under := pixels.get(below, blank)[column]:
+                    if value:
+                        value = max(value, under)
+                        break
+                    value = under
+            line[column] = value
+        smeared[row] = line
+    if reach > 1:
+        for row, line in smeared.items():
+            above, below = smeared.get(row - 1), smeared.get(row + 1)
+            if above is None or below is None:
+                continue
+            for column in range(1, width - 1):
+                if (
+                    0 < line[column] < _FULL
+                    and line[column - 1]
+                    and line[column + 1]
+                    and above[column]
+                    and below[column]
+                ):
+                    line[column] = _FULL
+    return smeared
+
+
 # A pixel's three subpixel counts as one number, red the most significant, and a full pixel's.
 _FULL = 0x2A
 
 
 def _bolder(counts, width, across, down):
-    """Rows of subpixel counts smeared by simulated bold: see the module."""
+    """Rows of subpixel counts smeared by simulated bold, ``across`` pixels right (left if negative) and ``down``
+    rows (up if negative): see the module."""
     pixels = {
         row: [line[at] << 4 | line[at + 1] << 2 | line[at + 2] for at in range(0, 3 * width, 3)]
         for row, line in counts.items()
     }
-    for row, line in pixels.items():
-        smeared = []
-        for column, value in enumerate(line):
-            for left in line[max(0, column - across) : column][::-1]:
-                if left:
-                    if value:
-                        value = _FULL
-                        break
-                    value = left
-            smeared.append(value)
-        pixels[row] = smeared
+    if across:
+        flip = across < 0
+        for row, line in pixels.items():
+            pixels[row] = _smeared_across(line[::-1], -across)[::-1] if flip else _smeared_across(line, across)
     if down and pixels:
-        blank = [0] * width
-        smeared = {}
-        for row in range(min(pixels) - down, max(pixels) + 1):
-            line = list(pixels.get(row, blank))
-            for column, value in enumerate(line):
-                for below in range(row + 1, row + down + 1):
-                    if under := pixels.get(below, blank)[column]:
-                        if value:
-                            value = max(value, under)
-                            break
-                        value = under
-                line[column] = value
-            smeared[row] = line
-        pixels = smeared
-        if down > 1:
-            for row, line in pixels.items():
-                above, below = pixels.get(row - 1), pixels.get(row + 1)
-                if above is None or below is None:
-                    continue
-                for column in range(1, width - 1):
-                    if (
-                        0 < line[column] < _FULL
-                        and line[column - 1]
-                        and line[column + 1]
-                        and above[column]
-                        and below[column]
-                    ):
-                        line[column] = _FULL
+        if down > 0:
+            pixels = {-row: line for row, line in pixels.items()}
+        pixels = _smeared_up(pixels, width, abs(down))
+        if down > 0:
+            pixels = {-row: line for row, line in pixels.items()}
     return {
         row: [part for value in line for part in (value >> 4, value >> 2 & 3, value & 3)]
         for row, line in pixels.items()

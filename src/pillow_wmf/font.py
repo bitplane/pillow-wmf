@@ -430,15 +430,15 @@ class RasterFont:
             ):
                 # The driver smears the samples, not the outline (see ``smoothing``), and scales the outline as for
                 # any bold: above 50 pixels per em, a little smaller.
-                from .text_transform import _strength, scaled_contours  # noqa: PLC0415 - as _scan_masks
+                from .text_transform import _strength, sampled_bold, scaled_contours  # noqa: PLC0415 - as _scan_masks
 
                 units = self.font.units_per_EM
                 scale = scaler(
                     (Fraction(self.advance_fixed), 0, 0, -Fraction(self.pixels_per_em, units)), units, embolden=True
                 )
                 load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-                strength = _strength(self.pixels_per_em)
-                smear = scaled_contours(self.font.glyph.outline, scale), (strength + 1, strength)
+                bold = sampled_bold(1, _strength(self.pixels_per_em))
+                smear = scaled_contours(self.font.glyph.outline, scale), bold
             load_glyph(self.font, index, flags)
             slot = self.font.glyph
             self._place_components(index, hinted=not flags & ft.FT_LOAD_NO_HINTING)
