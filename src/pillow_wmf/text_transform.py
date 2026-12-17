@@ -23,7 +23,6 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import chain, repeat
 from math import floor, isfinite, lcm, sqrt
-from numbers import Rational
 from threading import Lock
 
 import freetype as ft
@@ -1350,37 +1349,38 @@ def _flatten(raw, half=lambda value: value / 2):
     expanded = _from_on_curve(raw, half)
     if expanded is None:
         return None
+    coordinates = [value for point, _ in expanded for value in point]
+    if all(type(value) is int or type(value) is Fraction for value in coordinates):
+        # Whole numbers over one denominator, so that each point on an arc is one fraction of their sum.
+        common = lcm(*(value.denominator for value in coordinates if type(value) is Fraction))
+        whole = [(_times(x, common, common), _times(y, common, common)) for (x, y), _ in expanded]
+    else:
+        whole = None
     contour = []
     for i, (point, on) in enumerate(expanded):
         if on:
             contour.append(point)
             continue
-        p0, p2 = expanded[i - 1][0], expanded[(i + 1) % len(expanded)][0]
-        for step in range(1, 8):
-            contour.append((_on_arc(p0[0], point[0], p2[0], step), _on_arc(p0[1], point[1], p2[1], step)))
+        after = (i + 1) % len(expanded)
+        if whole is None:
+            p0, p2 = expanded[i - 1][0], expanded[after][0]
+            for step in range(1, 8):
+                t = Fraction(step, 8)
+                contour.append(tuple((1 - t) ** 2 * p0[k] + 2 * (1 - t) * t * point[k] + t * t * p2[k] for k in (0, 1)))
+            continue
+        (x0, y0), (x1, y1), (x2, y2) = whole[i - 1], whole[i], whole[after]
+        for first, middle, last in _ARC_WEIGHTS[1:]:
+            contour.append(
+                (
+                    Fraction(first * x0 + middle * x1 + last * x2, 64 * common),
+                    Fraction(first * y0 + middle * y1 + last * y2, 64 * common),
+                )
+            )
     return contour
 
 
 # (1 - t)², 2 (1 - t) t and t² in 64ths, for t in eighths.
 _ARC_WEIGHTS = tuple(((8 - step) ** 2, 2 * (8 - step) * step, step * step) for step in range(8))
-
-
-def _on_arc(start, control, end, step):
-    """A coordinate ``step`` eighths along a quadratic arc: (1 - t)² start + 2 (1 - t) t control + t² end, a
-    fraction for whole and fractional ends and control."""
-    first, middle, last = _ARC_WEIGHTS[step]
-    if type(start) is int and type(control) is int and type(end) is int:
-        return Fraction(first * start + middle * control + last * end, 64)
-    if isinstance(start, Rational) and isinstance(control, Rational) and isinstance(end, Rational):
-        common = lcm(start.denominator, control.denominator, end.denominator)
-        return Fraction(
-            first * start.numerator * (common // start.denominator)
-            + middle * control.numerator * (common // control.denominator)
-            + last * end.numerator * (common // end.denominator),
-            64 * common,
-        )
-    t = Fraction(step, 8)
-    return (1 - t) ** 2 * start + 2 * (1 - t) * t * control + t * t * end
 
 
 def _arc_commands(raw):
