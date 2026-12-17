@@ -336,6 +336,11 @@ class TransformedFont:
         bold = (0, 0)
         if self._smeared():
             bold = sampled_bold(self._strength(), self.matrix)
+        a, b, c, d = self.matrix
+        across = down = None
+        if self.bounds is not None and (b or c):
+            # The font-wide bitmap cuts the columns before they are filtered, as ``_cropped`` cuts pixels.
+            across, down = self.bitmap_box()
         (width, height), (left, top), pixels, smoothing = smoothed_mask(
             contours,
             self.quality,
@@ -343,8 +348,17 @@ class TransformedFont:
             dropout=scale.pixels_per_em <= 32,
             rows=rows,
             bold=bold,
+            window=across,
         )
-        a, b, c, d = self.matrix
+        if down is not None and pixels:
+            low, high, most = down
+            if low - top > most or top + height - high > most:
+                return Glyph((0, 0), (0, 0), b"", 0, index, 3, smoothing=smoothing)
+            first, last = max(low, top), min(high, top + height)
+            if last <= first:
+                return Glyph((0, 0), (0, 0), b"", 0, index, 3, smoothing=smoothing)
+            pixels = pixels[(first - top) * 3 * width : (last - top) * 3 * width]
+            top, height = first, last - first
         if (b or c) and (a or d):
             # Off the axes GDI places the bitmap by its extent's corner over the samples a pixel, rounded.
             first = min(x for contour in contours for x, _ in contour)

@@ -768,8 +768,8 @@ def bold_cleartype_turns_sheet():
     It tells which way simulated bold widens ClearType ink when the glyphs are turned, slanted or reflected, sampled
     once or five times a pixel down.
 
-    Two runs are left out, their rules not read (issue 340): the one row face's bold turned 30 degrees, two pixels
-    a subpixel level apart on an edge, and the five row face's regular italic, a subpixel level lighter in one pixel.
+    Turned 30 degrees, the one row face's bold reaches past the font-wide bitmap, which cuts its columns before they
+    are filtered.
     """
     runs = [
         Run(6, 28, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, escapement=900),
@@ -781,10 +781,12 @@ def bold_cleartype_turns_sheet():
         Run(2, 58, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, italic=True),
         Run(34, 58, "one-row", 16, "AB", quality=CLEARTYPE, italic=True),
         Run(66, 58, "five-row", 16, "AB", weight=700, quality=CLEARTYPE, italic=True),
+        Run(98, 58, "five-row", 16, "AB", quality=CLEARTYPE, italic=True),
         Run(30, 90, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, world=(-1, 0, 0, 1)),
         Run(62, 90, "one-row", 16, "AB", quality=CLEARTYPE, world=(-1, 0, 0, 1)),
         Run(66, 82, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, world=(1, 0, 0, -1)),
         Run(98, 82, "one-row", 16, "AB", quality=CLEARTYPE, world=(1, 0, 0, -1)),
+        Run(2, 122, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, world=_turned(30)),
         Run(34, 122, "one-row", 16, "AB", quality=CLEARTYPE, world=_turned(30)),
         Run(66, 122, "five-row", 16, "AB", weight=700, quality=CLEARTYPE, world=_turned(30)),
         Run(98, 122, "five-row", 16, "AB", quality=CLEARTYPE, world=_turned(30)),
