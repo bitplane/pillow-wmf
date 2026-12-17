@@ -22,7 +22,7 @@ from ctypes import byref
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import chain, repeat
-from math import floor, isfinite, sqrt
+from math import floor, isfinite, lcm, sqrt
 from threading import Lock
 
 import freetype as ft
@@ -1403,33 +1403,76 @@ def _arc_polygon(raw):
     return polygon
 
 
-def _crossings_by_line(segments, axis, *, below=False):
-    """Where segments cross the centre lines of ``axis``, with their winding directions: lists of them by the
-    line's pixel index. A segment has its lower end and not its upper one, or with ``below`` the other way round."""
+def _integral(contours):
+    """Contours of whole and fractional points as whole numbers, and how many of their units make one of the
+    originals.
+
+    The unit is fine enough for ``_crossings_by_line`` to give each crossing as a whole number: twice the finest
+    unit at or below it, plus one if it lies strictly between two. Such numbers keep the crossings' order among
+    themselves, against every point and against every pixel centre, so the scan is as exact as with fractions.
+    """
+    common = 1
+    for contour in contours:
+        for point in contour:
+            for value in point:
+                if type(value) is not int:
+                    common = lcm(common, value.denominator)
+    whole = [[(_times(x, common), _times(y, common)) for x, y in contour] for contour in contours]
+    longest = 0
+    for contour in whole:
+        for (x, y), (next_x, next_y) in zip(contour, contour[1:] + contour[:1], strict=True):
+            longest = max(longest, abs(next_x - x), abs(next_y - y))
+    # Unequal crossings of segments no longer than ``longest`` lie at least 1 / longest**2 apart.
+    spread = 2 << 2 * longest.bit_length()
+    return [[(x * spread, y * spread) for x, y in contour] for contour in whole], spread * common
+
+
+def _times(value, common):
+    return value * common if type(value) is int else value.numerator * (common // value.denominator)
+
+
+def _crossings_by_line(segments, axis, unit, *, below=False):
+    """Where segments of ``_integral`` points cross the centre lines of ``axis``, with their winding directions:
+    lists of them by the line's pixel index. A segment has its lower end and not its upper one, or with ``below``
+    the other way round. ``unit`` is the points' to a pixel's 64."""
     other = 1 - axis
+    half, whole = 32 * unit, 64 * unit
     found = defaultdict(list)
     for p, q in segments:
-        if p[axis] == q[axis]:
+        start, end = p[axis], q[axis]
+        if start == end:
             continue
-        low, high = (p[axis], q[axis]) if p[axis] < q[axis] else (q[axis], p[axis])
-        direction = 1 if q[axis] > p[axis] else -1
+        low, high = (start, end) if start < end else (end, start)
+        direction = 1 if end > start else -1
         # Lines from the first centre at or past the lower end (past it with ``below``) to the upper end.
-        first = (low - 32) // 64 + 1 if below else -((32 - low) // 64)
-        stop = (high - 32) // 64 + 1 if below else -((32 - high) // 64)
+        first = (low - half) // whole + 1 if below else -((half - low) // whole)
+        stop = (high - half) // whole + 1 if below else -((half - high) // whole)
+        position, slope = p[other], q[other] - p[other]
+        if not slope:
+            for line in range(first, stop):
+                found[line].append((position, direction))
+            continue
+        # The crossing is numerator / span; it is given as the even number at or below it, plus one if inexact.
+        span = end - start
+        numerator = position * span + (whole * first + half - start) * slope
+        step = whole * slope
+        if span < 0:
+            numerator, step, span = -numerator, -step, -span
+        span *= 2
         for line in range(first, stop):
-            value = 64 * line + 32
-            found[line].append(
-                (p[other] + Fraction(value - p[axis]) * (q[other] - p[other]) / (q[axis] - p[axis]), direction)
-            )
+            quotient, remainder = divmod(numerator, span)
+            found[line].append((2 * quotient + (remainder != 0), direction))
+            numerator += step
     return found
 
 
-def _vertices_by_line(contours, axis):
+def _vertices_by_line(contours, axis, unit):
     """Each contour's vertices on a centre line of ``axis``, as (contour, index), by the line's pixel index."""
+    half, whole = 32 * unit, 64 * unit
     found = defaultdict(list)
     for contour in contours:
         for index, point in enumerate(contour):
-            line, remainder = divmod(point[axis] - 32, 64)
+            line, remainder = divmod(point[axis] - half, whole)
             if remainder == 0:
                 found[line].append((contour, index))
     return found
@@ -1461,61 +1504,63 @@ def scan_outline(contours, *, closed, dropout=True):
     already covered is left alone; rows go first, then each column from the
     top. ``dropout`` false skips that step.
     """
+    contours, unit = _integral(contours)
+    half, whole = 32 * unit, 64 * unit
     segments = [(p, q) for contour in contours for p, q in zip(contour, contour[1:] + contour[:1], strict=True)]
     if not segments:
         return set()
     xs = [p[0] for p, _ in segments]
     ys = [p[1] for p, _ in segments]
-    columns = range(min(xs) // 64 - 1, max(xs) // 64 + 2)
-    rows = range(min(ys) // 64 - 1, max(ys) // 64 + 2)
+    columns = range(min(xs) // whole - 1, max(xs) // whole + 2)
+    rows = range(min(ys) // whole - 1, max(ys) // whole + 2)
     charge_painting(len(rows) * len(segments) // 4)
     covered = set()
     # Exact edge centres are owned according to orientation, even on an edge
     # inside another contour. Record them independently of the winding spans.
     mark_edge = covered.add if closed else covered.discard
-    row_crossings = _crossings_by_line(segments, 1)
+    row_crossings = _crossings_by_line(segments, 1, unit)
     for row in rows:
         crossings = row_crossings.get(row, [])
         for start, end in _spans(crossings):
-            first = (start - 32) // 64 + 1
-            stop = -((32 - end) // 64)
+            first = (start - half) // whole + 1
+            stop = -((half - end) // whole)
             covered.update((column, row) for column in range(first, stop))
         for position, _ in crossings:
-            column, remainder = divmod(position - 32, 64)
+            column, remainder = divmod(position - half, whole)
             if remainder == 0:
                 mark_edge((column, row))
 
     # Crossings use half-open edges and skip horizontals. Include every
     # centre-aligned vertex and the full width of each horizontal edge.
     for (x, y), (next_x, next_y) in segments:
-        row, remainder = divmod(y - 32, 64)
+        row, remainder = divmod(y - half, whole)
         if remainder == 0:
             left, right = sorted((x, next_x)) if y == next_y else (x, x)
-            for column in range(-((32 - left) // 64), (right - 32) // 64 + 1):
+            for column in range(-((half - left) // whole), (right - half) // whole + 1):
                 mark_edge((column, row))
     if not dropout:
         return covered
     # Dropout pixels stay inside the glyph bitmap, whose pixels have centres
     # within the outline's extent (rounded half up in the rasterizer's y-up
     # frame): a choice outside it takes the other neighbour instead.
-    left, bottom = (min(xs) + 31) // 64, (max(ys) + 32) // 64 - 1
+    left, bottom = (min(xs) + 31 * unit) // whole, (max(ys) + half) // whole - 1
     lines = {
         axis: (
-            _crossings_by_line(segments, axis),
-            _crossings_by_line(segments, axis, below=True) if not closed else None,
-            _vertices_by_line(contours, axis),
+            _crossings_by_line(segments, axis, unit),
+            _crossings_by_line(segments, axis, unit, below=True) if not closed else None,
+            _vertices_by_line(contours, axis, unit),
         )
         for axis in (0, 1)
     }
     for row in rows:
-        for start, end in sorted(_dropout_spans(64 * row + 32, 1, *lines[1], row, closed=closed)):
-            first = -((32 - start) // 64)  # the first pixel whose centre is at or after the start
-            if first * 64 + 32 > end and not covered & {(first - 1, row), (first, row)}:
+        for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
+            first = -((half - start) // whole)  # the first pixel whose centre is at or after the start
+            if first * whole + half > end and not covered & {(first - 1, row), (first, row)}:
                 covered.add((first - 1 if first - 1 >= left else first, row))  # the pixel to the left
     for column in columns:
-        for start, end in sorted(_dropout_spans(64 * column + 32, 0, *lines[0], column, closed=closed)):
-            first = -((32 - start) // 64)
-            if first * 64 + 32 > end and not covered & {(column, first - 1), (column, first)}:
+        for start, end in sorted(_dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed)):
+            first = -((half - start) // whole)
+            if first * whole + half > end and not covered & {(column, first - 1), (column, first)}:
                 covered.add((column, first if first <= bottom else first - 1))  # the pixel below
     return covered
 
@@ -1566,24 +1611,26 @@ def covered_runs(contours, *, closed, dropout):
             else:
                 runs.append([row, column, column + 1])
         return [tuple(run) for run in runs]
+    contours, unit = _integral(contours)
+    half, whole = 32 * unit, 64 * unit
     segments = [(p, q) for contour in contours for p, q in zip(contour, contour[1:] + contour[:1], strict=True)]
     if not segments:
         return []
     ys = [p[1] for p, _ in segments]
-    charge_painting((max(ys) - min(ys)) // 64 * len(segments) // 4)
+    charge_painting((max(ys) - min(ys)) // whole * len(segments) // 4)
     pieces = defaultdict(list)
-    for row, line in _crossings_by_line(segments, 1).items():
+    for row, line in _crossings_by_line(segments, 1, unit).items():
         for start, end in _spans(line):
-            pieces[row].append(((start - 32) // 64 + 1, -((32 - end) // 64)))
+            pieces[row].append(((start - half) // whole + 1, -((half - end) // whole)))
         for position, _ in line:
-            column, remainder = divmod(position - 32, 64)
+            column, remainder = divmod(position - half, whole)
             if remainder == 0:
                 pieces[row].append((column, column + 1))
     for (x, y), (next_x, next_y) in segments:
-        row, remainder = divmod(y - 32, 64)
+        row, remainder = divmod(y - half, whole)
         if remainder == 0:
             left, right = sorted((x, next_x)) if y == next_y else (x, x)
-            pieces[row].append((-((32 - left) // 64), (right - 32) // 64 + 1))
+            pieces[row].append((-((half - left) // whole), (right - half) // whole + 1))
     runs = []
     for row in sorted(pieces):
         merged = []
