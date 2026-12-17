@@ -32,7 +32,8 @@ ClearType
     inked one the greater of itself and that one (red first, then green, then
     blue). Where ``down`` is 2 or more, a pixel neither blank nor full whose
     four neighbours are inked becomes full. Leftward and downward the same
-    holds mirrored.
+    holds mirrored. Taking five rows of samples a pixel, each row of samples
+    is smeared so before the rows are weighed: ``down`` counts rows of samples.
 
     A string's glyphs are combined before they blend: where two glyphs both
     have ink in a pixel, each channel's levels add, up to 6, and the pixel

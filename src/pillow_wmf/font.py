@@ -382,7 +382,7 @@ class RasterFont:
             raise UnrealizedFont(f"Glyph {index} has more points or contours than maxp allows")
         glyph = self._glyphs.lookup(index)
         if glyph is None and self.outlines is not None:
-            glyph = replace(self._outline(index), path_source=self.path_outlines)
+            glyph = replace(self._outline(index, max_pixels), path_source=self.path_outlines)
             self._glyphs.store(index, glyph)
         if glyph is None:
             # Honour TrueType instructions without inventing auto-hints for
@@ -424,7 +424,6 @@ class RasterFont:
                 and self.quality in (5, 6)
                 and not self.escapement
                 and not self.synthetic_italic
-                and self.cleartype_rows == 1
                 and self.pixels_per_em
                 and not self.hinted
             ):
@@ -437,7 +436,7 @@ class RasterFont:
                     (Fraction(self.advance_fixed), 0, 0, -Fraction(self.pixels_per_em, units)), units, embolden=True
                 )
                 load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-                bold = sampled_bold(1, _strength(self.pixels_per_em))
+                bold = sampled_bold(_strength(self.pixels_per_em))
                 smear = scaled_contours(self.font.glyph.outline, scale), bold
             load_glyph(self.font, index, flags)
             slot = self.font.glyph
@@ -641,8 +640,8 @@ class RasterFont:
             for value, units, scale in zip(point, design, self.plain_scale, strict=True)
         )
 
-    def _outline(self, index):
-        glyph = self.outlines.glyph(index, 0)
+    def _outline(self, index, max_pixels):
+        glyph = self.outlines.glyph(index, max_pixels)
         advance = self.design_advances[index] * (
             Fraction(self.advance_scale) if self.escapement % 900 else self.advance_fixed
         )
@@ -1242,7 +1241,10 @@ class FontFace:
         )
 
     def _outlines(self, size, width, quality, escapement, bold, italic, blank, *, forced=False):
-        """The font as filled outlines, at sizes where GDI makes no glyph bitmaps, or ``forced``; otherwise None."""
+        """The font as filled outlines, at sizes where GDI makes no glyph bitmaps, or ``forced``; otherwise None.
+
+        Upright ClearType in simulated bold and italic comes from it too, as bitmaps: the driver slants the outline
+        through its matrix, as it turns one, and smears the samples as upright (see ``sampled_bold``)."""
         from .text_transform import TransformedFont, device_box, fills_outlines  # noqa: PLC0415 - as _scan_masks
 
         sine, cosine = glyph_rotation(escapement)
@@ -1251,7 +1253,8 @@ class FontFace:
         if escapement:
             sine, cosine = Fraction(sine), Fraction(cosine)
             matrix = (cosine * across, -sine * down, -sine * across, -cosine * down)
-        if not forced and not fills_outlines(device_box(self.bounds, matrix), quality):
+        outlined = forced or fills_outlines(device_box(self.bounds, matrix), quality)
+        if not outlined and not (bold and italic and quality in (5, 6) and not escapement and not self.hinted):
             return None
         return TransformedFont(
             self.data,
@@ -1267,8 +1270,12 @@ class FontFace:
             embolden=bold,
             blank=blank,
             bounds=self.bounds,
-            outlined=True,
+            outlined=outlined,
             composites=self.composites,
+            cleartype_rows=self.cleartype_rows(
+                whole_em(size, self.units_per_em),
+                square=whole_em(width, self.units_per_em) == whole_em(size, self.units_per_em),
+            ),
         )
 
     def _path_outlines(self, size, width, escapement, bold, italic, blank, outlines):

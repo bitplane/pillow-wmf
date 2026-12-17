@@ -278,9 +278,7 @@ class TransformedFont:
         if self.quality == 3:
             return self._scan(index, max_pixels)
         if self.quality != 4:
-            sampled = self._sampled(index, max_pixels)
-            if sampled is not None:
-                return sampled
+            return self._sampled(index, max_pixels)
         face = self._ft_face()
         if not 0 <= index < face.num_glyphs:
             index = 0
@@ -322,8 +320,7 @@ class TransformedFont:
         return Glyph((width, height), (left, top), pixels, 0, index, channels)
 
     def _sampled(self, index, max_pixels):
-        """ClearType ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``. None for a glyph
-        whose simulated bold follows rules not read (see ``sampled_bold``)."""
+        """ClearType ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
         index, contours, closed = self._device_contours(index)
         if not contours:
             return Glyph((0, 0), (0, 0), b"", 0, index, 3, smoothing="cleartype")
@@ -336,9 +333,7 @@ class TransformedFont:
         rows = self.cleartype_rows
         bold = (0, 0)
         if self._smeared():
-            bold = sampled_bold(rows, self._strength(), self.matrix)
-            if bold is None:
-                return None
+            bold = sampled_bold(self._strength(), self.matrix)
         (width, height), (left, top), pixels, smoothing = smoothed_mask(
             contours,
             self.quality,
@@ -1603,16 +1598,15 @@ def covered_runs(contours, *, closed, dropout):
     return runs
 
 
-def sampled_bold(rows, strength, matrix=(1, 0, 0, -1)):
-    """How many pixels simulated bold smears a ClearType glyph sampled ``rows`` times a pixel down, through a
-    ``matrix`` (as ``TransformedFont`` has it) along the device axes, as (right, down) for ``smoothed_mask``; None
-    where its rules are not known. ``strength`` is the bold's whole pixels, from the em. See ``smoothing``.
+def sampled_bold(strength, matrix=(1, 0, 0, -1)):
+    """How far simulated bold smears a ClearType glyph through a ``matrix`` (as ``TransformedFont`` has it) along the
+    device axes, as (pixels right, rows of samples down) for ``smoothed_mask``. ``strength`` is the bold's whole
+    pixels, from the em. See ``smoothing``.
 
-    Sampled once a pixel down, the bitmap is smeared a pixel more than the strength along the glyph's x axis and the
-    strength along its y axis, whichever ways they lie on the device. Five times, the rules are not read.
+    The samples are smeared a pixel more than the strength along the glyph's x axis and the strength along its y
+    axis, whichever ways they lie on the device: the driver takes those of the nearest quarter turn, so a slant
+    such as a simulated italic's smears as upright. Rows of samples, not of pixels, count the reach down.
     """
-    if rows != 1:
-        return None
     a, b, c, d = (0 if not value else 1 if value > 0 else -1 for value in matrix)
     across = a * (strength + 1) if a else b * strength
     down = c * (strength + 1) if c else d * strength
