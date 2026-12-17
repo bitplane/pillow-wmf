@@ -1425,9 +1425,9 @@ def _arc_polygon(raw):
     return polygon
 
 
-def _integral(contours):
-    """Contours of whole and fractional points as whole numbers, and how many of their units make one of the
-    originals.
+def _integral(contours, scale=(1, 1)):
+    """Contours of whole and fractional points, multiplied by ``scale`` across and down, as whole numbers, and how
+    many of their units make one of the originals.
 
     The unit is fine enough for ``_crossings_by_line`` to give each crossing as a whole number: twice the finest
     unit at or below it, plus one if it lies strictly between two. Such numbers keep the crossings' order among
@@ -1439,7 +1439,8 @@ def _integral(contours):
             for value in point:
                 if type(value) is not int:
                     common = lcm(common, value.denominator)
-    whole = [[(_times(x, common), _times(y, common)) for x, y in contour] for contour in contours]
+    across, down = scale[0] * common, scale[1] * common
+    whole = [[(_times(x, across, common), _times(y, down, common)) for x, y in contour] for contour in contours]
     longest = 0
     for contour in whole:
         for (x, y), (next_x, next_y) in zip(contour, contour[1:] + contour[:1], strict=True):
@@ -1449,8 +1450,9 @@ def _integral(contours):
     return [[(x * spread, y * spread) for x, y in contour] for contour in whole], spread * common
 
 
-def _times(value, common):
-    return value * common if type(value) is int else value.numerator * (common // value.denominator)
+def _times(value, factor, common):
+    """``value`` times ``factor``, a multiple of ``common``, which ``value``'s denominator divides."""
+    return value * factor if type(value) is int else value.numerator * (factor // value.denominator)
 
 
 def _crossings_by_line(segments, axis, unit, *, below=False):
@@ -1512,7 +1514,7 @@ def _spans(crossings):
     return out
 
 
-def scan_outline(contours, *, closed, dropout=True):
+def scan_outline(contours, *, closed, dropout=True, scale=(1, 1)):
     """Pixels a TrueType outline of 26.6 device points covers, y down.
 
     A pixel is covered when its centre lies inside the outline by the nonzero
@@ -1524,9 +1526,10 @@ def scan_outline(contours, *, closed, dropout=True):
     the left or below, or the other neighbour when that one lies outside the
     glyph bitmap. A stretch beside a pixel
     already covered is left alone; rows go first, then each column from the
-    top. ``dropout`` false skips that step.
+    top. ``dropout`` false skips that step. ``scale`` multiplies the points
+    across and down first.
     """
-    contours, unit = _integral(contours)
+    contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
     segments = [(p, q) for contour in contours for p, q in zip(contour, contour[1:] + contour[:1], strict=True)]
     if not segments:
@@ -1593,15 +1596,10 @@ def smoothed_mask(contours, quality, *, closed, dropout, rows=1, bold=(0, 0)):
     (see ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down, smeared ``bold``
     pixels across and up by simulated bold."""
     across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if quality == 4 else (CLEARTYPE_SAMPLES, rows)
-    # Whole numbers compare faster than fractions.
-    finer = [[(_whole(across * x), _whole(down * y)) for x, y in contour] for contour in contours]
+    runs = covered_runs(contours, closed=closed, dropout=dropout, scale=(across, down))
     if quality == 4:
-        return (*gray_levels(covered_runs(finer, closed=closed, dropout=dropout)), "gray")
-    return (*cleartype_levels(covered_runs(finer, closed=closed, dropout=dropout), rows, bold), "cleartype")
-
-
-def _whole(value):
-    return value.numerator if isinstance(value, Fraction) and value.denominator == 1 else value
+        return (*gray_levels(runs), "gray")
+    return (*cleartype_levels(runs, rows, bold), "cleartype")
 
 
 def _rounded_over(extent, samples):
@@ -1617,7 +1615,7 @@ def _rounded_over(extent, samples):
     return ((quotient >> 15) + 1) >> 1
 
 
-def covered_runs(contours, *, closed, dropout):
+def covered_runs(contours, *, closed, dropout, scale=(1, 1)):
     """``scan_outline``'s pixels as runs along each row: (row, first column, column after the last).
 
     Without dropout control a closed outline's runs come straight from its
@@ -1625,7 +1623,9 @@ def covered_runs(contours, *, closed, dropout):
     that a large glyph costs its rows and not its pixels.
     """
     if dropout or not closed:
-        covered = sorted(scan_outline(contours, closed=closed, dropout=dropout), key=lambda pixel: pixel[::-1])
+        covered = sorted(
+            scan_outline(contours, closed=closed, dropout=dropout, scale=scale), key=lambda pixel: pixel[::-1]
+        )
         runs = []
         for column, row in covered:
             if runs and runs[-1][0] == row and runs[-1][2] == column:
@@ -1633,7 +1633,7 @@ def covered_runs(contours, *, closed, dropout):
             else:
                 runs.append([row, column, column + 1])
         return [tuple(run) for run in runs]
-    contours, unit = _integral(contours)
+    contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
     segments = [(p, q) for contour in contours for p, q in zip(contour, contour[1:] + contour[:1], strict=True)]
     if not segments:
