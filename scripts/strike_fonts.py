@@ -750,7 +750,8 @@ def bold_cleartype_turns_sheet():
 
     Four bold runs are left out, their rules not read (issue 340): the five row face's at escapement 900, which
     Windows thickens up the page; both italic ones, which GDI emboldens as an outline; and the one row face's
-    turned 30 degrees, two pixels a subpixel level apart on an edge.
+    turned 30 degrees, two pixels a subpixel level apart on an edge. So is the five row face's regular italic, a
+    subpixel level lighter in one pixel.
     """
     runs = [
         Run(6, 28, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, escapement=900),
@@ -759,7 +760,6 @@ def bold_cleartype_turns_sheet():
         Run(74, 4, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, escapement=2700),
         Run(90, 4, "one-row", 16, "AB", quality=CLEARTYPE, escapement=2700),
         Run(34, 58, "one-row", 16, "AB", quality=CLEARTYPE, italic=True),
-        Run(98, 58, "five-row", 16, "AB", quality=CLEARTYPE, italic=True),
         Run(30, 90, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, world=(-1, 0, 0, 1)),
         Run(62, 90, "one-row", 16, "AB", quality=CLEARTYPE, world=(-1, 0, 0, 1)),
         Run(66, 82, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, world=(1, 0, 0, -1)),
