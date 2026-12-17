@@ -689,17 +689,14 @@ def shrunk_sheet():
 
     Rows two and three, A in the intact face in CLEARTYPE, turned by the world transform, on the baselines 101 and
     126 from x 8, 38, 68 and 98: turned 30 degrees at ems of 16, 13, 17 and 18, then turned 20 degrees at 12 and 16
-    and 45 degrees at 17 from x 98. Their corners fall in different fractions of a sample, so where their ink lands
-    tells how a turned glyph is placed. A turned 45 degrees at 14 from x 68 differed in the shade of one edge, for
-    a reason not yet read, so it is left off.
+    and 45 degrees at 14 and 17. Their corners fall in different fractions of a sample, so where their ink lands
+    tells how a turned glyph is placed.
     """
     runs = [Run(2, 56, "shrunk", 101, "A", weight=700)]
     runs += [Run(x, 56, face, 52, "A", weight=700) for x, face in ((34, "large"), (54, "shrunk"))]
     runs += [Run(x, 56, "shrunk", height, "A") for x, height in ((74, 51), (98, 99))]
     turns = ((30, 16), (30, 13), (30, 17), (30, 18), (20, 12), (20, 16), (45, 14), (45, 17))
     for number, (degrees, height) in enumerate(turns):
-        if (degrees, height) == (45, 14):
-            continue
         x, y = 8 + 30 * (number % 4), 101 + 25 * (number // 4)
         runs.append(Run(x, y, "intact", height, "A", quality=CLEARTYPE, world=_turned(degrees)))
     return runs

@@ -329,7 +329,9 @@ class TransformedFont:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         scale = self._scaler()
         if scale.diagonal:
-            contours = [[(x + 1, y) for x, y in contour] for contour in contours]
+            # The scan moves the overscaled outline, so by a 64th of a sample.
+            shift = Fraction(1, CLEARTYPE_SAMPLES)
+            contours = [[(x + shift, y) for x, y in contour] for contour in contours]
         rows = self.cleartype_rows
         bold = (0, 0)
         if self._smeared():

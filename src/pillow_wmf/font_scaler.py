@@ -86,8 +86,9 @@ class Scaler:
     turn: tuple[int, int, int, int]
     # The pixels per em that choose dropout control: those of the y axis's larger component.
     pixels_per_em: int
-    # Whether an axis lies at 45 degrees. The outline then moves by a 64th of a
-    # pixel before its bitmap is scanned, off the pixel centres along its edges.
+    # Whether an axis lies at 45 degrees. The outline then moves right by a 64th
+    # of a sample before its bitmap is scanned, off the centres along its edges:
+    # of a pixel, or of a ClearType column, once the points are overscaled.
     diagonal: bool = False
     # Whether the first step scales to the grid that instructions see, rather than keeping font units.
     fitted: bool = True
