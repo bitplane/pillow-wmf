@@ -167,11 +167,15 @@ def _box(rows, width, channels):
     return (right - left, bottom - top), (left, top), pixels
 
 
-def cleartype_levels(runs, rows=1, bold=(0, 0)) -> tuple[tuple[int, int], tuple[int, int], bytes]:
+def cleartype_levels(runs, rows=1, bold=(0, 0), window=None) -> tuple[tuple[int, int], tuple[int, int], bytes]:
     """A ClearType glyph from the runs of samples an outline covers, as (row, start, stop) with six columns and
     ``rows`` rows a pixel: its size, the offset of its first pixel and its levels, three a pixel, from the top row
     down. ``bold`` is how many pixels simulated bold smears it right and down (left and up if negative). See the
-    module."""
+    module.
+
+    A ``window`` of (first column, column after the last, reach) keeps only the subpixel counts in those columns,
+    before they are filtered, so that ink filtered from the last spreads a pixel past it; or none if counts lie
+    more than ``reach`` columns beyond either."""
     runs = list(runs)
     if not runs:
         return (0, 0), (0, 0), b""
@@ -183,6 +187,8 @@ def cleartype_levels(runs, rows=1, bold=(0, 0)) -> tuple[tuple[int, int], tuple[
         _add_run(counts[row], start - base, stop - base, CLEARTYPE_SAMPLES // 3)
     if any(bold):
         counts = _bolder(counts, width, *bold)
+    if window is not None and not (counts := _windowed(counts, first, *window)):
+        return (0, 0), (0, 0), b""
     # Each subpixel's level is its samples and the subpixels' either side of it. A row is one number, a byte a
     # subpixel, so that the filter and the weighing of rows are sums of whole rows; no byte passes 216.
     whole = (1 << 24 * width) - 1
@@ -199,6 +205,19 @@ def cleartype_levels(runs, rows=1, bold=(0, 0)) -> tuple[tuple[int, int], tuple[
         filtered = {row: line.to_bytes(3 * width) for row, line in filtered.items()}
     (size, (left, top), pixels) = _box(filtered, width, 3)
     return size, (left + first, top), pixels
+
+
+def _windowed(counts, first, start, end, reach):
+    """Rows of subpixel counts from the column ``first`` with only those from ``start`` to before ``end``; none if
+    any lie more than ``reach`` columns beyond either."""
+    inked = [first + at // 3 for line in counts.values() for at, count in enumerate(line) if count]
+    if not inked:
+        return counts
+    if start - min(inked) > reach or max(inked) + 1 - end > reach:
+        return {}
+    size = len(next(iter(counts.values())))
+    low, high = (min(max(3 * (column - first), 0), size) for column in (start, end))
+    return {row: [0] * low + line[low:high] + [0] * (size - max(low, high)) for row, line in counts.items()}
 
 
 def _smeared_across(line, reach):

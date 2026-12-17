@@ -496,7 +496,14 @@ class RasterFont:
                 dropout = (self.pixels_per_em or self.font.size.y_ppem) <= 32
                 contours, bold = smear or (device_contours(slot.outline), (0, 0))
                 size, bearing, pixels, smoothing = smoothed_mask(
-                    contours, self.quality, closed=True, dropout=dropout, rows=self.cleartype_rows, bold=bold
+                    contours,
+                    self.quality,
+                    closed=True,
+                    dropout=dropout,
+                    rows=self.cleartype_rows,
+                    bold=bold,
+                    # ClearType's columns are cut before they are filtered.
+                    window=self.ink_window if channels == 3 else None,
                 )
             ink_span = rounded(Fraction(ink_bounds.xMin, 64)), rounded(Fraction(ink_bounds.xMax, 64))
             # Unhinted oblique realization encloses ink in whole pixels;
