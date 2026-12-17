@@ -32,7 +32,7 @@ from .limits import FILTERED_PAINT, MAX_GATHERED_SAMPLES, SOLID_RUN
 from .mapping import _int32
 from .paint import pattern_rop2, rop2, rop2_row, rop3, rop3_row
 from .raster_state import Brush, DrawingState
-from .smoothing import CLEARTYPE_LEVELS, channel_tables, combined_cleartype, smoothed_pixel
+from .smoothing import CLEARTYPE_LEVELS, GRAY_LEVELS, channel_tables, combined_cleartype, smoothed_pixel
 from .stroke import (
     cosmetic_line,
     cosmetic_span,
@@ -58,22 +58,41 @@ def _covered(coverage: Image.Image, under: Image.Image, foreground: int) -> Imag
     )
 
 
+# For each level, a table that marks the pixels at that level.
+_LEVEL_MASKS = tuple(bytes(255 * (value == level) for value in range(256)) for level in range(GRAY_LEVELS + 1))
+# From this many pixels, ``_looked_up`` leaves the lookup to Pillow.
+POINTED_PIXELS = 1 << 14
+
+
+def _looked_up(image: Image.Image, table: bytes) -> Image.Image:
+    """``image.point(table)`` for an "L" image. Pillow checks the table entry by entry on every call, which costs a
+    small image more than looking its bytes up."""
+    if image.width * image.height >= POINTED_PIXELS:
+        return image.point(table)
+    return Image.frombytes("L", image.size, image.tobytes().translate(table))
+
+
+@lru_cache(maxsize=64)
+def _channel_tables(value: int, smoothing: str) -> tuple[bytes, ...]:
+    return tuple(bytes(table) for table in channel_tables(value, smoothing))
+
+
 def _smoothed(levels: Image.Image, under: Image.Image, foreground, smoothing: str) -> Image.Image:
     """``smoothed_pixel`` for every pixel at once: ``levels`` of ClearType ("RGB") or gray ("L") ink over ``under``."""
     planes = levels.split() if levels.mode == "RGB" else (levels,) * 3
     bands = []
     for plane, band, value in zip(planes, under.split(), foreground, strict=True):
-        tables = channel_tables(value, smoothing)
         result = band.copy()
-        for level, table in enumerate(tables):
-            if level or smoothing == "cleartype":
-                result.paste(band.point(table), None, plane.point([255 * (v == level) for v in range(256)]))
+        present = plane.histogram()
+        for level, table in enumerate(_channel_tables(value, smoothing)):
+            if present[level] and (level or smoothing == "cleartype"):
+                result.paste(_looked_up(band, table), None, _looked_up(plane, _LEVEL_MASKS[level]))
         bands.append(result)
     result = Image.merge("RGB", bands)
     if smoothing == "cleartype":
         # A pixel without ink keeps the destination, and one all ink takes the text colour.
-        none = reduce(ImageChops.lighter, planes).point([255 * (v == 0) for v in range(256)])
-        full = reduce(ImageChops.darker, planes).point([255 * (v == CLEARTYPE_LEVELS) for v in range(256)])
+        none = _looked_up(reduce(ImageChops.lighter, planes), _LEVEL_MASKS[0])
+        full = _looked_up(reduce(ImageChops.darker, planes), _LEVEL_MASKS[CLEARTYPE_LEVELS])
         result.paste(under, None, none)
         result.paste(tuple(foreground), None, full)
     return result
