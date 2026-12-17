@@ -337,8 +337,13 @@ class TransformedFont:
             contours, self.quality, closed=closed, dropout=scale.pixels_per_em <= 32, rows=rows
         )
         a, b, c, d = self.matrix
-        if rows > 1 and (b or c) and (a or d):
-            top += _band_drop(min(ys), rows)
+        if (b or c) and (a or d):
+            # Off the axes GDI places the bitmap by its extent's corner over the samples a pixel, rounded.
+            first = min(x for contour in contours for x, _ in contour)
+            extent = floor((CLEARTYPE_SAMPLES * first + 31) / 64)
+            left += _rounded_over(extent, CLEARTYPE_SAMPLES) - extent // CLEARTYPE_SAMPLES
+            extent = floor((-rows * min(ys) + 32) / 64)
+            top += -(-extent // rows) - _rounded_over(extent, rows)
         return Glyph((width, height), (left, top), pixels, 0, index, 3, smoothing=smoothing)
 
     def _scan(self, index, max_pixels):
@@ -1525,16 +1530,17 @@ def _whole(value):
     return value.numerator if isinstance(value, Fraction) and value.denominator == 1 else value
 
 
-def _band_drop(top, rows):
-    """How many pixels lower GDI puts turned ClearType ink sampled ``rows`` times a pixel down than its bands sit.
+def _rounded_over(extent, samples):
+    """A turned glyph's bitmap corner in whole pixels, as the driver gives it to GDI: the extent in finer samples
+    over ``samples`` in 16.16 (half added, truncated), then rounded half up.
 
-    ``top`` is the outline's top, 26.6 y down. The driver's bitmap starts at the band holding the top of the
-    outline's extent in finer rows (rounded half up, y up), but a glyph turned off the axes is placed by that top
-    over ``rows`` in 16.16, rounded half up, where the band's own top is that quotient rounded up."""
-    extent = floor((-rows * top + 32) / 64)
-    quotient = extent * 65536 + rows // 2
-    quotient = quotient // rows if quotient >= 0 else -(-quotient // rows)
-    return -(-extent // rows) - (((quotient >> 15) + 1) >> 1)
+    The driver's ClearType bitmap starts at the pixel holding the extent's corner: across, its left edge rounded
+    down; down, the top edge of the outline's extent, rounded half up, y up, over the rows a pixel rounded up. For a
+    glyph turned off the axes GDI places it by this quotient instead, which can put it a pixel to the right or a row
+    lower."""
+    quotient = extent * 65536 + samples // 2
+    quotient = quotient // samples if quotient >= 0 else -(-quotient // samples)
+    return ((quotient >> 15) + 1) >> 1
 
 
 def covered_runs(contours, *, closed, dropout):
