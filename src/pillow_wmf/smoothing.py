@@ -110,16 +110,34 @@ def combined_cleartype(glyphs):
     for x0, y0, (w, h), levels in glyphs:
         for row in range(h):
             at = 3 * ((y0 - top + row) * width + x0 - left)
-            for column in range(w):
-                new = levels[3 * (row * w + column) : 3 * (row * w + column) + 3]
-                if not any(new):
-                    continue
-                here = at + 3 * column
-                old = out[here : here + 3]
-                if any(old):
-                    new = _NEAREST[tuple(min(a + b, CLEARTYPE_LEVELS) for a, b in zip(old, new, strict=True))]
-                out[here : here + 3] = bytes(new)
+            new = levels[3 * row * w : 3 * (row + 1) * w]
+            old = out[at : at + 3 * w]
+            # Where nothing is drawn yet the glyph's row is copied; only where both have ink do levels add.
+            merged = bytearray(new)
+            for here in range((len(old) - len(old.lstrip(b"\0"))) // 3 * 3, len(old.rstrip(b"\0")), 3):
+                under, over = old[here : here + 3], new[here : here + 3]
+                if not any(over):
+                    merged[here : here + 3] = under
+                elif any(under):
+                    total = tuple(min(a + b, CLEARTYPE_LEVELS) for a, b in zip(under, over, strict=True))
+                    merged[here : here + 3] = _NEAREST[total]
+            out[at : at + 3 * w] = merged
     return left, top, (width, height), bytes(out)
+
+
+# Each weighed sum of five rows' levels over the weights, rounded half up, and the filter's nearest levels to each
+# three that it cannot give.
+_ROUNDED = bytes((value + sum(_ROW_WEIGHTS) // 2) // sum(_ROW_WEIGHTS) for value in range(256))
+_NEAREST_BYTES = {bytes(levels): bytes(kept) for levels, kept in _NEAREST.items() if levels != kept}
+
+
+def _nearest(levels):
+    """A row of levels, three a pixel, with each pixel's the nearest the filter can give."""
+    out = bytearray(levels)
+    for at in range((len(levels) - len(levels.lstrip(b"\0"))) // 3 * 3, len(levels.rstrip(b"\0")), 3):
+        if kept := _NEAREST_BYTES.get(levels[at : at + 3]):
+            out[at : at + 3] = kept
+    return bytes(out)
 
 
 def _add_run(counts, start, stop, width):
@@ -135,18 +153,17 @@ def _add_run(counts, start, stop, width):
 
 def _box(rows, width, channels):
     """The rows of levels, ``channels`` a pixel, cut to the pixels that hold ink: their size, offset and bytes."""
-    inked = {
-        y: [x for x in range(width) if any(row[channels * x : channels * x + channels])] for y, row in rows.items()
-    }
-    inked = {y: xs for y, xs in inked.items() if xs}
+    rows = {y: bytes(row) for y, row in rows.items()}
+    inked = {}
+    for y, row in rows.items():
+        if stripped := row.lstrip(b"\0"):
+            inked[y] = ((len(row) - len(stripped)) // channels, (len(row.rstrip(b"\0")) - 1) // channels + 1)
     if not inked:
         return (0, 0), (0, 0), b""
-    left, right = min(xs[0] for xs in inked.values()), max(xs[-1] for xs in inked.values()) + 1
+    left, right = min(xs[0] for xs in inked.values()), max(xs[1] for xs in inked.values())
     top, bottom = min(inked), max(inked) + 1
     empty = bytes(channels * (right - left))
-    pixels = b"".join(
-        bytes(rows[y][channels * left : channels * right]) if y in inked else empty for y in range(top, bottom)
-    )
+    pixels = b"".join(rows[y][channels * left : channels * right] if y in inked else empty for y in range(top, bottom))
     return (right - left, bottom - top), (left, top), pixels
 
 
@@ -166,26 +183,20 @@ def cleartype_levels(runs, rows=1, bold=(0, 0)) -> tuple[tuple[int, int], tuple[
         _add_run(counts[row], start - base, stop - base, CLEARTYPE_SAMPLES // 3)
     if any(bold):
         counts = _bolder(counts, width, *bold)
-    # Each subpixel's level is its samples and the subpixels' either side of it.
+    # Each subpixel's level is its samples and the subpixels' either side of it. A row is one number, a byte a
+    # subpixel, so that the filter and the weighing of rows are sums of whole rows; no byte passes 216.
+    whole = (1 << 24 * width) - 1
     filtered = {}
     for row, line in counts.items():
-        padded = [0, *line, 0]
-        filtered[row] = [padded[at] + padded[at + 1] + padded[at + 2] for at in range(3 * width)]
+        line = int.from_bytes(bytes(line))
+        filtered[row] = line + (line << 8 & whole) + (line >> 8)
     if rows > 1:
-        weights = sum(_ROW_WEIGHTS)
-        sums = defaultdict(lambda: [0] * (3 * width))
+        sums = defaultdict(int)
         for row, line in filtered.items():
-            total, weight = sums[row // rows], _ROW_WEIGHTS[row % rows]
-            for at, level in enumerate(line):
-                if level:
-                    total[at] += weight * level
-        filtered = {}
-        for row, total in sums.items():
-            levels = (
-                _NEAREST[tuple((value + weights // 2) // weights for value in total[at : at + 3])]
-                for at in range(0, 3 * width, 3)
-            )
-            filtered[row] = [level for pixel in levels for level in pixel]
+            sums[row // rows] += _ROW_WEIGHTS[row % rows] * line
+        filtered = {row: _nearest(total.to_bytes(3 * width).translate(_ROUNDED)) for row, total in sums.items()}
+    else:
+        filtered = {row: line.to_bytes(3 * width) for row, line in filtered.items()}
     (size, (left, top), pixels) = _box(filtered, width, 3)
     return size, (left + first, top), pixels
 
