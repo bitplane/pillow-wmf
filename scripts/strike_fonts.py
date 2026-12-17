@@ -19,7 +19,7 @@ the bitmap's left edge, and up from the baseline to its top edge.
 import struct
 from dataclasses import dataclass
 from fractions import Fraction
-from math import floor
+from math import cos, floor, radians, sin
 
 from emf_feature_fixtures import ext_text_w
 
@@ -430,6 +430,23 @@ def _large_face():
     return glyphs(LARGE_ADVANCES), (with_strikes(strikes),)
 
 
+# The shrunk face (strike-shrunk.ttf): the large face's bitmaps, in strikes at 51 and 99 pixels per em only. Simulated
+# bold above 50 pixels per em takes about a fiftieth of the em's whole pixels off its matrix, so ems of 52 and 101
+# scale to 51 and 99, which have strikes here, while the ems themselves have none.
+SHRUNK_EMS = (51, 99)
+
+
+def _shrunk_face():
+    def images(ppem):
+        def advance(name):
+            return outline_pixels(LARGE_ADVANCES[name], ppem) + 3
+
+        return {"A": Image(("#..#..#..#",) * 8, 1, 8, advance("A")), "B": Image(STAIRCASE, 0, 6, advance("B"))}
+
+    strikes = tuple(Strike(em, (Subtable(1, 1, images(em)),), line=(em * 4 // 5, -(em // 5))) for em in SHRUNK_EMS)
+    return glyphs(LARGE_ADVANCES), (with_strikes(strikes),)
+
+
 # File name -> family, and the glyphs and changes for broken_fonts.font_bytes.
 STRIKES = {
     "strike-scaled.ttf": ("Pillow WMF Strike Scaled", *_scaled_face()),
@@ -441,6 +458,7 @@ STRIKES = {
     **{f"strike-depth-{depth}.ttf": (f"Pillow WMF Strike Depth {depth}", *_depth_face(depth)) for depth in (2, 4, 8)},
     "strike-depth-pair.ttf": ("Pillow WMF Strike Depth Pair", *_pair_face()),
     "strike-large.ttf": ("Pillow WMF Strike Large", *_large_face()),
+    "strike-shrunk.ttf": ("Pillow WMF Strike Shrunk", *_shrunk_face()),
 }
 
 
@@ -649,6 +667,38 @@ COS30, SIN30 = 0.8660254037844386, 0.5
 LAYOUT_RTL = 1
 
 
+def _turned(degrees):
+    """The world transform (m11, m12, m21, m22) that turns text ``degrees`` anticlockwise on the page."""
+    cosine, sine = cos(radians(degrees)), sin(radians(degrees))
+    return (cosine, -sine, sine, cosine)
+
+
+def shrunk_sheet():
+    """Questions for Windows alone, transparent on white.
+
+    Row one, NONANTIALIASED on the baseline 56: A bold at an em of 101 in the shrunk face from x 2, whose bold
+    matrix scales to 99, which has a strike; A bold at 52 in the large face from 34 and in the shrunk face from 54,
+    each scaling to 51, which both faces have a strike at; then A in the shrunk face at its strikes' own ems,
+    regular, 51 from 74 and 99 from 98, to show its strikes are drawn. A strike's A is eight rows of stripes above
+    the baseline; an outline's is a solid box that crosses it. It tells whether simulated bold above 50 pixels per
+    em ever draws a strike, and which em it looks one up at.
+
+    Rows two and three, A in the intact face in CLEARTYPE, turned by the world transform, on the baselines 101 and
+    126 from x 8, 38, 68 and 98: turned 30 degrees at ems of 16, 13, 17 and 18, then turned 20 degrees at 12 and 16
+    and 45 degrees at 14 and 17. Their tops fall in different fifths of a pixel. Windows puts the A turned 30
+    degrees at 16 a row lower than its outline gives; the others tell whether that follows where the ink's top
+    falls when sampled once a pixel down against five times.
+    """
+    runs = [Run(2, 56, "shrunk", 101, "A", weight=700)]
+    runs += [Run(x, 56, face, 52, "A", weight=700) for x, face in ((34, "large"), (54, "shrunk"))]
+    runs += [Run(x, 56, "shrunk", height, "A") for x, height in ((74, 51), (98, 99))]
+    turns = ((30, 16), (30, 13), (30, 17), (30, 18), (20, 12), (20, 16), (45, 14), (45, 17))
+    for number, (degrees, height) in enumerate(turns):
+        x, y = 8 + 30 * (number % 4), 101 + 25 * (number // 4)
+        runs.append(Run(x, y, "intact", height, "A", quality=CLEARTYPE, world=_turned(degrees)))
+    return runs
+
+
 def checks_sheet():
     """Questions for Windows alone, transparent on white.
 
@@ -692,6 +742,7 @@ SHEETS = {
     "depths": depths_sheet,
     "cleartype-rows": cleartype_rows_sheet,
     "checks": checks_sheet,
+    "shrunk": shrunk_sheet,
 }
 
 
