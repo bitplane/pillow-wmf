@@ -256,6 +256,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
             "clip-short.ttf",
             "clip-sliver.ttf",
             "damaged-glyph.ttf",
+            "five-row.ttf",
             "fpgm-fault.ttf",
             "hhea-cell.ttf",
             "intact.ttf",

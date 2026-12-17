@@ -123,12 +123,10 @@ def reach(font):
     font["hmtx"]["A"] = (1000, 50)
 
 
-def one_row(font):
-    """A a bar 250 units wide, B a triangle with its apex over the middle of a base 400 wide, and a gasp table of
-    version 1 that asks for grid fitting and smoothing at every size but not SYMMETRIC_SMOOTHING, so that GDI takes
-    one row of ClearType samples a pixel."""
+def bar_and_triangle(font):
+    """A a bar 250 units wide, and B a triangle with its apex over the middle of a base 400 wide. Without a gasp
+    table GDI takes five rows of ClearType samples a pixel."""
     from fontTools.pens.ttGlyphPen import TTGlyphPen
-    from fontTools.ttLib import newTable
 
     for name, points, advance in (
         ("A", ((50, 0), (50, 700), (300, 700), (300, 0)), 350),
@@ -141,6 +139,14 @@ def one_row(font):
         pen.closePath()
         font["glyf"][name] = pen.glyph()
         font["hmtx"][name] = (advance, 50)
+
+
+def one_row(font):
+    """The glyphs of ``bar_and_triangle``, and a gasp table of version 1 that asks for grid fitting and smoothing
+    at every size but not SYMMETRIC_SMOOTHING, so that GDI takes one row of ClearType samples a pixel."""
+    from fontTools.ttLib import newTable
+
+    bar_and_triangle(font)
     table = newTable("gasp")
     # GRIDFIT, DOGRAY and SYMMETRIC_GRIDFIT; the last makes fontTools write version 1.
     table.gaspRange = {0xFFFF: 0x7}
@@ -298,6 +304,7 @@ BROKEN = {
     "fpgm-fault.ttf": ("Pillow WMF Fpgm Fault", (instructions("fpgm"),)),
     "prep-fault.ttf": ("Pillow WMF Prep Fault", (instructions("prep"),)),
     "one-row.ttf": ("Pillow WMF One Row", (one_row,)),
+    "five-row.ttf": ("Pillow WMF Five Row", (bar_and_triangle,)),
 }
 # The faces whose head, hhea and maxp tables measure their glyphs: all that Windows loads. The others, which it
 # refuses, leave those bounds 0.
@@ -322,6 +329,7 @@ MEASURED = (
     "fpgm-fault.ttf",
     "prep-fault.ttf",
     "one-row.ttf",
+    "five-row.ttf",
 )
 
 
@@ -683,6 +691,12 @@ def cases(drawing):
     d = drawing(128)
     strike_fonts.draw(d, strike_fonts.bold_cleartype_sheet())
     yield "emf-font-bold-cleartype", d.metafile()
+    d = drawing(128)
+    strike_fonts.draw(d, strike_fonts.bold_cleartype_five_sheet())
+    yield "emf-font-bold-cleartype-five", d.metafile()
+    d = drawing(128)
+    strike_fonts.draw(d, strike_fonts.bold_cleartype_turns_sheet())
+    yield "emf-font-bold-cleartype-turns", d.metafile()
 
 
 if __name__ == "__main__":
