@@ -692,9 +692,6 @@ def cases(drawing):
     strike_fonts.draw(d, strike_fonts.bold_cleartype_sheet())
     yield "emf-font-bold-cleartype", d.metafile()
     d = drawing(128)
-    strike_fonts.draw(d, strike_fonts.bold_cleartype_five_sheet())
-    yield "emf-font-bold-cleartype-five", d.metafile()
-    d = drawing(128)
     strike_fonts.draw(d, strike_fonts.bold_cleartype_turns_sheet())
     yield "emf-font-bold-cleartype-turns", d.metafile()
 

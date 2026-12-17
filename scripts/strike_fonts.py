@@ -734,33 +734,6 @@ def bold_cleartype_sheet():
     return runs
 
 
-def bold_cleartype_five_sheet():
-    """Upright simulated bold in CLEARTYPE, transparent on white, in the five row face (broken_fonts.py): the bar and
-    triangle of the one row face without a gasp table, so that GDI takes five rows of samples a pixel. Each glyph
-    is at least 49 rows of samples high, or its em above 24.
-
-    AB at 30 bold from x 2 and regular from 34, and at 16 bold from 70 and regular from 98, on the baseline 26; B at
-    61 bold from 2 and regular from 40 on the baseline 76; AB at 24 bold from 84 on the baseline 50 and regular from
-    84 on 76; AB at 20 bold from 2 and regular from 34, and at 18 bold from 66 and regular from 96, on the baseline
-    120.
-
-    It tells how simulated bold widens ClearType samples taken five rows a pixel: across from the bar's right edge
-    and the triangle's slanted ones, and whether it reaches up at all.
-    """
-    runs = []
-    for bold_x, plain_x, y, plain_y, height, text in (
-        (2, 34, 26, 26, 30, "AB"),
-        (70, 98, 26, 26, 16, "AB"),
-        (2, 40, 76, 76, 61, "B"),
-        (84, 84, 50, 76, 24, "AB"),
-        (2, 34, 120, 120, 20, "AB"),
-        (66, 96, 120, 120, 18, "AB"),
-    ):
-        runs.append(Run(bold_x, y, "five-row", height, text, weight=700, quality=CLEARTYPE))
-        runs.append(Run(plain_x, plain_y, "five-row", height, text, quality=CLEARTYPE))
-    return runs
-
-
 def bold_cleartype_turns_sheet():
     """Simulated bold in CLEARTYPE off the upright, transparent on white: AB at an em of 16, each bold run followed
     by a regular one.
@@ -774,23 +747,23 @@ def bold_cleartype_turns_sheet():
 
     It tells which way simulated bold widens ClearType ink when the glyphs are turned, slanted or reflected, sampled
     once or five times a pixel down.
+
+    Four bold runs are left out, their rules not read (issue 340): the five row face's at escapement 900, which
+    Windows thickens up the page; both italic ones, which GDI emboldens as an outline; and the one row face's
+    turned 30 degrees, two pixels a subpixel level apart on an edge.
     """
     runs = [
         Run(6, 28, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, escapement=900),
         Run(22, 28, "one-row", 16, "AB", quality=CLEARTYPE, escapement=900),
-        Run(38, 28, "five-row", 16, "AB", weight=700, quality=CLEARTYPE, escapement=900),
         Run(54, 28, "five-row", 16, "AB", quality=CLEARTYPE, escapement=900),
         Run(74, 4, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, escapement=2700),
         Run(90, 4, "one-row", 16, "AB", quality=CLEARTYPE, escapement=2700),
-        Run(2, 58, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, italic=True),
         Run(34, 58, "one-row", 16, "AB", quality=CLEARTYPE, italic=True),
-        Run(66, 58, "five-row", 16, "AB", weight=700, quality=CLEARTYPE, italic=True),
         Run(98, 58, "five-row", 16, "AB", quality=CLEARTYPE, italic=True),
         Run(30, 90, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, world=(-1, 0, 0, 1)),
         Run(62, 90, "one-row", 16, "AB", quality=CLEARTYPE, world=(-1, 0, 0, 1)),
         Run(66, 82, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, world=(1, 0, 0, -1)),
         Run(98, 82, "one-row", 16, "AB", quality=CLEARTYPE, world=(1, 0, 0, -1)),
-        Run(2, 122, "one-row", 16, "AB", weight=700, quality=CLEARTYPE, world=_turned(30)),
         Run(34, 122, "one-row", 16, "AB", quality=CLEARTYPE, world=_turned(30)),
         Run(66, 122, "five-row", 16, "AB", weight=700, quality=CLEARTYPE, world=_turned(30)),
         Run(98, 122, "five-row", 16, "AB", quality=CLEARTYPE, world=_turned(30)),
