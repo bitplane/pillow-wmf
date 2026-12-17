@@ -332,9 +332,18 @@ class TransformedFont:
         scale = self._scaler()
         if scale.diagonal:
             contours = [[(x + 1, y) for x, y in contour] for contour in contours]
+        rows = self.cleartype_rows
         (width, height), (left, top), pixels, smoothing = smoothed_mask(
-            contours, self.quality, closed=closed, dropout=scale.pixels_per_em <= 32, rows=self.cleartype_rows
+            contours, self.quality, closed=closed, dropout=scale.pixels_per_em <= 32, rows=rows
         )
+        a, b, c, d = self.matrix
+        if (b or c) and (a or d):
+            # Off the axes GDI places the bitmap by its extent's corner over the samples a pixel, rounded.
+            first = min(x for contour in contours for x, _ in contour)
+            extent = floor((CLEARTYPE_SAMPLES * first + 31) / 64)
+            left += _rounded_over(extent, CLEARTYPE_SAMPLES) - extent // CLEARTYPE_SAMPLES
+            extent = floor((-rows * min(ys) + 32) / 64)
+            top += -(-extent // rows) - _rounded_over(extent, rows)
         return Glyph((width, height), (left, top), pixels, 0, index, 3, smoothing=smoothing)
 
     def _scan(self, index, max_pixels):
@@ -1519,6 +1528,19 @@ def smoothed_mask(contours, quality, *, closed, dropout, rows=1):
 
 def _whole(value):
     return value.numerator if isinstance(value, Fraction) and value.denominator == 1 else value
+
+
+def _rounded_over(extent, samples):
+    """A turned glyph's bitmap corner in whole pixels, as the driver gives it to GDI: the extent in finer samples
+    over ``samples`` in 16.16 (half added, truncated), then rounded half up.
+
+    The driver's ClearType bitmap starts at the pixel holding the extent's corner: across, its left edge rounded
+    down; down, the top edge of the outline's extent, rounded half up, y up, over the rows a pixel rounded up. For a
+    glyph turned off the axes GDI places it by this quotient instead, which can put it a pixel to the right or a row
+    lower."""
+    quotient = extent * 65536 + samples // 2
+    quotient = quotient // samples if quotient >= 0 else -(-quotient // samples)
+    return ((quotient >> 15) + 1) >> 1
 
 
 def covered_runs(contours, *, closed, dropout):
