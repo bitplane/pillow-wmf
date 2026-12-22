@@ -10,29 +10,33 @@ device context is a memory DC.
 import math
 from dataclasses import replace
 
-from ..constants import GM_ADVANCED, MM_TEXT, PS_ALTERNATE, PS_INSIDEFRAME, PS_NULL
+from ..constants import (
+    BS_DIBPATTERN,
+    BS_NULL,
+    GM_ADVANCED,
+    MM_TEXT,
+    PS_ALTERNATE,
+    PS_DASHDOTDOT,
+    PS_GEOMETRIC,
+    PS_INSIDEFRAME,
+    PS_NULL,
+    STOCK_OBJECT,
+    SYSTEM_FONT,
+)
 from ..emf import bitmaps, fixed, variable
 from ..emf.constants import RecordType
-from ..emf.player import BS_DIBPATTERN, BS_NULL, STOCK_OBJECT, Playback
+from ..emf.player import Playback
 from ..emf.records import ENVELOPE_SIZE, UnknownRecord, interpret_record, record_type
-from ..mapping import Mapping, _int32
+from ..mapping import Mapping
 from ..numeric import float32 as single
+from ..numeric import int32
 from ..palette import DEFAULT_COLORS
 from ..text import STOCK_FONTS
 from . import dib_scaling
 from .dib import header_compression, read_dib, read_packed_dib
-from .shared_records import (
-    PS_GEOMETRIC,
-    SYSTEM_FONT,
-    GdiPlusRecords,
-    no_operation,
-    rounded,
-    true_type_stock_font,
-    uses_source,
-)
+from .shared_records import GdiPlusRecords, no_operation, rounded, true_type_stock_font, uses_source
 
 DEFAULT_PALETTE = STOCK_OBJECT | 15
-PS_DASHDOTDOT = 4
 
 # Records that GDI+ reads itself do nothing if they are shorter than this,
 # where the same record would end the playback if GDI checked it.
@@ -194,7 +198,7 @@ class GdiRecords(GdiPlusRecords, Playback):
             return record
         if record.brush_style in (0, 2):
             record = self.recolored(index, record)
-        if self.cosmetic(_int32(record.width)):
+        if self.cosmetic(int32(record.width)):
             style = record.style & 15
             record = replace(record, style=0 if style == PS_INSIDEFRAME else style, width=1)
         return record

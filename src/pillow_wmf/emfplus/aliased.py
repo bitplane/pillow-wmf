@@ -18,7 +18,8 @@ pixels are found as the spans are read.
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 
-from ..geometry import Polygon, bounded_geometry, charge_geometry_points
+from ..budget import bounded_geometry, charge_geometry_points
+from ..geometry import Polygon
 from ..numeric import float32
 from . import drawing, fixed, hairline, outline
 from .anchors import capped

@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 from functools import reduce
 
-from .geometry import charge_bitmap_work
+from .budget import charge_bitmap_work
 
 
 @dataclass(frozen=True)

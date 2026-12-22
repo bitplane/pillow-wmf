@@ -10,10 +10,11 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import floor, hypot
 
+from .budget import charge_geometry_points
 from .gdi_math import circle_control
-from .geometry import Point, charge_geometry_points, flatten_cubic
+from .geometry import Point, flatten_cubic
 from .mapping import CONVERSION_LIMIT, fixed
-from .numeric import float32
+from .numeric import float32, int32
 
 # Native circular pen silhouettes, in half-pixel units. Only one half is
 # stored; each opposite vertex is its exact negation. These are pen shapes,
@@ -248,7 +249,7 @@ def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> 
 
 def wrapped_frame(width, height):
     """The frame sizes GDI draws: it doubles them in 32 bits, where the largest wrap to small ones."""
-    return tuple(abs((2 * abs(size) + 2**31) % 2**32 - 2**31) // 2 for size in (width, height))
+    return tuple(abs(int32(2 * abs(size))) // 2 for size in (width, height))
 
 
 def frame_footprint(width, height, scale_x, scale_y):

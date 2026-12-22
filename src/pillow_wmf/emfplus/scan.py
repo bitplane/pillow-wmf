@@ -6,7 +6,9 @@ anti-aliased rasteriser starts from the same ``polygons``.
 
 from collections.abc import Iterable, Iterator
 
-from ..geometry import CurveRules, Point, Polygon, charge_geometry_points, coverage_spans, flatten_cubic
+from ..budget import charge_geometry_points
+from ..constants import ALTERNATE, WINDING
+from ..geometry import CurveRules, Point, Polygon, coverage_spans, flatten_cubic
 from .outline import BEZIER, KIND, Builder, Outline
 from .single import Matrix, f32, pixel_edge
 
@@ -15,7 +17,6 @@ type Span = tuple[int, int, int]  # Row, first pixel, end.
 
 # GDI+ flattens finer than GDI, and leaves a margin before it changes to 64-bit arithmetic.
 CURVES = CurveRules(initial_error=0x6000, small_span=0x4000 - 16)
-WINDING, ALTERNATE = 2, 1
 
 
 def fixed_points(outline: Outline, matrix: Matrix) -> list[Point]:

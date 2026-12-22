@@ -9,11 +9,11 @@ such as a bitmap outside the record, only makes that record fail.
 from collections.abc import Callable
 from struct import unpack_from
 
-from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC
+from ..constants import ETO_NO_RECT, ETO_PDY, MM_ANISOTROPIC, MM_ISOTROPIC
 from .constants import RecordType as R
 from .records import ENVELOPE_SIZE, Record, UnknownRecord, record_type
 
-ETO_PDY, ETO_NO_RECT, ETO_SMALL_CHARS = 0x2000, 0x0100, 0x0200
+ETO_SMALL_CHARS = 0x0200
 
 
 SCALING = {R.SCALEVIEWPORTEXTEX, R.SCALEWINDOWEXTEX}

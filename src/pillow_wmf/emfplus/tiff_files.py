@@ -55,7 +55,7 @@ from dataclasses import dataclass
 from PIL import Image
 
 from ..binary import ResourceLimitError
-from ..geometry import charge_bitmap_work
+from ..budget import charge_bitmap_work
 from ..limits import DEFAULT_LIMITS
 from . import fax_files
 from .decoding import inflated

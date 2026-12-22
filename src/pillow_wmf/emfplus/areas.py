@@ -12,9 +12,9 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import cached_property
 
-from ..geometry import charge_painting
+from ..budget import charge_painting
+from ..numeric import int32
 from .constants import CombineMode
-from .single import wrap_int
 
 type Box = tuple[int, int, int, int]  # Left, top, right, bottom in pixels, the last two exclusive.
 
@@ -91,14 +91,14 @@ class Area:
     @classmethod
     def rectangle(cls, left: int, top: int, right: int, bottom: int) -> "Area":
         """What GDI+ makes of a rectangle: one that is too wide or too high has no limits on any side."""
-        width, height = wrap_int(right - left), wrap_int(bottom - top)
+        width, height = int32(right - left), int32(bottom - top)
         if left < -REACH:
             if width < 2 * REACH:
-                width = wrap_int(right + REACH)
+                width = int32(right + REACH)
             left = -REACH
         if top < -REACH:
             if height < 2 * REACH:
-                height = wrap_int(bottom + REACH)
+                height = int32(bottom + REACH)
             top = -REACH
         if width <= 0 or height <= 0:
             return EMPTY

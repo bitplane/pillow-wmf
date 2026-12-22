@@ -11,7 +11,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from ..geometry import charge_bitmap_work
+from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from .decoding import decoded, dots_per_metre, grey_image, inflated, open_image, rgba
 from .pixels import REFERENCE_DPI, StoredPixels, UnreadableImage

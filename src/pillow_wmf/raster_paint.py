@@ -11,6 +11,7 @@ from PIL import Image, ImageChops, ImageMath
 
 from .bitmap import DIBLayout, RGBBitmap
 from .blit import BlitAxis, SampleReducer, clipped_samples
+from .budget import charge_painting
 from .constants import (
     ALTERNATE,
     BLACKONWHITE,
@@ -31,11 +32,11 @@ from .constants import (
     WINDING,
 )
 from .flood import flood_spans
-from .geometry import Box, DevicePath, Polygon, charge_painting, coverage_spans, sides
+from .geometry import Box, DevicePath, Polygon, coverage_spans, sides
 from .gradient import triangle_spans
 from .halftone_alpha import alpha_pixel
 from .limits import FILTERED_PAINT, MAX_GATHERED_SAMPLES, SOLID_RUN
-from .mapping import _int32
+from .numeric import int32
 from .paint import pattern_rop2, rop2, rop2_row, rop3, rop3_row
 from .raster_state import Brush, DrawingState
 from .smoothing import CLEARTYPE_LEVELS, GRAY_LEVELS, channel_tables, combined_cleartype, combined_gray, smoothed_pixel
@@ -419,7 +420,7 @@ class RasterPainter:
             return  # Native PatBlt rejects operations requiring a source.
         left, top = self.state.mapping.edge_point(x, y)
         # The far edges are 32-bit sums, which wrap.
-        right, bottom = self.state.mapping.edge_point(_int32(x + width), _int32(y + height))
+        right, bottom = self.state.mapping.edge_point(int32(x + width), int32(y + height))
         # PatBlt orders mapped rectangle edges (unlike mirrored source blits).
         left, right = sorted((left, right))
         top, bottom = sorted((top, bottom))

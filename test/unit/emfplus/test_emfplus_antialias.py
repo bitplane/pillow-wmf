@@ -9,6 +9,7 @@ import pytest
 from PIL import Image
 
 from pillow_wmf.binary import ResourceLimitError
+from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emfplus import Points, aliased, drawing, fixed
 from pillow_wmf.emfplus.antialias import EIGHT_BY_EIGHT, EIGHT_BY_FOUR, WHOLE_PIXELS, Grid, coverage, grid_of
 from pillow_wmf.emfplus.areas import Area
@@ -19,7 +20,7 @@ from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.pixel_outlines import pixel_outlines
 from pillow_wmf.emfplus.single import Matrix
-from pillow_wmf.geometry import GeometryBudget, coverage_spans
+from pillow_wmf.geometry import coverage_spans
 
 BLACK = SolidBrush(0xFF000000)
 PLACE = aliased.Stage(Matrix(), Area((0, 0, 64, 64)), grid=EIGHT_BY_FOUR)

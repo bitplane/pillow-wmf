@@ -5,6 +5,7 @@ from math import inf, nan
 import pytest
 
 from pillow_wmf.binary import ResourceLimitError
+from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emfplus import Graphics, Points, Writer, effects, play
 from pillow_wmf.emfplus import effect_tables as tables
 from pillow_wmf.emfplus.constants import PixelFormat, PixelOffsetMode, UnitType
@@ -20,7 +21,6 @@ from pillow_wmf.emfplus.red_eye import RED_EYE_MEMORY, TWO_THIRDS, Memory, RedEy
 from pillow_wmf.emfplus.single import f32
 from pillow_wmf.emfplus.system import SerializableObject
 from pillow_wmf.emfplus.waiting_effect import DEFAULTS, with_defaults
-from pillow_wmf.geometry import GeometryBudget
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.numeric import float32
 

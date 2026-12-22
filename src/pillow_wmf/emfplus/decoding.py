@@ -9,8 +9,8 @@ from io import BytesIO
 from PIL import Image
 
 from ..binary import ResourceLimitError
+from ..budget import charge_bitmap_work
 from ..gdi import UnsupportedOperation
-from ..geometry import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from . import color_profiles
 from .constants import PixelFormat

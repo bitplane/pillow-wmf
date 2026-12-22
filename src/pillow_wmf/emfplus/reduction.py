@@ -10,7 +10,7 @@ from fractions import Fraction
 from itertools import accumulate
 from math import floor
 
-from ..geometry import charge_bitmap_work
+from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from .pixels import ROW_CACHE, PixelSource, instance_cache
 from .single import double_below, f32, rounded

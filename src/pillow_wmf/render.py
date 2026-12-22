@@ -11,8 +11,7 @@ from .emfplus import Graphics, WindowGraphics, play_wmf
 from .emfplus import play as play_gdi_plus
 from .emfplus.validation import file_header
 from .gdi import UnsupportedOperation
-from .geometry import DEFAULT_MAX_GEOMETRY_POINTS
-from .limits import DEFAULT_MAX_PAINTED_PIXELS
+from .limits import DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
 from .playback import PlaybackMode
 from .raster import RasterContext
 from .system_fonts import SystemFontCollection

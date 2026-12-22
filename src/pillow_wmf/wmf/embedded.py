@@ -19,10 +19,10 @@ PlayMetaFile always plays the records and ignores the comments.
 
 import struct
 
+from ..constants import MFCOMMENT
 from .constants import RecordType
 from .file import Metafile
 
-MFCOMMENT = 0x000F
 IDENTIFIER = b"WMFC"
 ENHANCED_METAFILE = 1
 HEADER = struct.Struct("<4sIIHIIIII")

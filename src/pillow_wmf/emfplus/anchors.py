@@ -6,7 +6,7 @@ from it.
 
 from math import sqrt
 
-from ..geometry import charge_geometry_points
+from ..budget import charge_geometry_points
 from .linecaps import ANCHORS, CapShape, placed, reversed_outline
 from .outline import CLOSE, KIND, START, Outline
 from .penstyle import PenStyle

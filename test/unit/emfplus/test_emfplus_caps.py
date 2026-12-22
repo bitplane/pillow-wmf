@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 
 from pillow_wmf.binary import ResourceLimitError
+from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emfplus import Points, aliased, drawing, fixed
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import SolidBrush
@@ -14,7 +15,6 @@ from pillow_wmf.emfplus.outline import Outline
 from pillow_wmf.emfplus.paths import AdjustableArrowCap, CustomLineCap, Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.single import Matrix
-from pillow_wmf.geometry import GeometryBudget
 
 PLACE = aliased.Stage(Matrix(), Area((0, 0, 64, 64)))
 # Across the line, and along it towards its end.

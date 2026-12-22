@@ -14,15 +14,11 @@ from fractions import Fraction
 from math import floor, isqrt
 
 from .mapping import rounded
-from .numeric import efloat_sqrt, float32, signed_round
+from .numeric import efloat_sqrt, float32, int32, signed_round
 
 DPI = 96
 # The 16.16 share of y that a simulated italic shears x by.
 OBLIQUE = 0x5700
-
-
-def _wrapped(value):
-    return (value + 2**31) % 2**32 - 2**31
 
 
 def _saturated(value):
@@ -128,13 +124,13 @@ def _driver_matrix(matrix, units_per_em, *, oblique=False, embolden=False):
     upem = units_per_em
     if not xy and not yx:
         pixels = abs(fix_mul(yy, upem))
-        points = _wrapped(_divide(_wrapped(pixels << 16) * 72, DPI))
+        points = int32(_divide(int32(pixels << 16) * 72, DPI))
         if not pixels:
             return None
         one = 0x10000 if yy > 0 else -0x10000
-        rest = [one if xx == yy else fix_mul(xx, _wrapped(_divide(upem << 16, pixels))), 0, 0, one]
+        rest = [one if xx == yy else fix_mul(xx, int32(_divide(upem << 16, pixels))), 0, 0, one]
     else:
-        points = _wrapped(hypotenuse(*(_wrapped(_divide(value * upem * 72, DPI)) for value in (yx, yy))))
+        points = int32(hypotenuse(*(int32(_divide(value * upem * 72, DPI)) for value in (yx, yy))))
         if not points:
             return None
         whole = ((points >> 15) + 1) >> 1
@@ -146,11 +142,11 @@ def _driver_matrix(matrix, units_per_em, *, oblique=False, embolden=False):
             else:
                 # Too large to divide by exactly, the em rounds to whole points.
                 per_em = _divide((upem << 16) * 72, DPI * whole)
-            rest = [fix_mul(value, _wrapped(per_em)) for value in (xx, xy, yx, yy)]
+            rest = [fix_mul(value, int32(per_em)) for value in (xx, xy, yx, yy)]
     if oblique:
         rest[2] += fix_mul(rest[0], OBLIQUE)
         rest[3] += fix_mul(rest[1], OBLIQUE)
-    em = _wrapped(_divide(points * DPI, 72))
+    em = int32(_divide(points * DPI, 72))
     rest = [fix_mul(value, em) for value in rest]
     if embolden and em + 0x8000 >> 16 > 50:
         rest = [_reduced(value) for value in rest]

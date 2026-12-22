@@ -3,7 +3,7 @@
 import struct
 from functools import partial
 
-from ..geometry import charge_painting
+from ..budget import charge_painting
 from .areas import Box
 from .constants import InterpolationMode, PixelFormat, WrapMode
 from .image_drawing import draw_image

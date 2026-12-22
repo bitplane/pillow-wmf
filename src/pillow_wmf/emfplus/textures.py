@@ -10,7 +10,7 @@ rectangle on a bitmap of at most 1000 x 1000 pixels, and takes it as a texture.
 
 from dataclasses import replace
 
-from ..geometry import charge_bitmap_work
+from ..budget import charge_bitmap_work
 from .brushes import PathGradientBrush, TextureBrush
 from .compositing import premultiplied, unpremultiplied
 from .constants import WrapMode

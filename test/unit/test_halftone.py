@@ -6,6 +6,7 @@ import pytest
 from pillow_wmf import RasterContext
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.blit import StretchAxis
+from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.halftone import (
     ExpansionAxis,
     HalftoneExpansion,
@@ -363,7 +364,6 @@ def test_a_clipped_reduction_by_rows_draws_what_pixels_draw(monkeypatch, mirrore
 
 
 def test_a_reduction_by_rows_reads_each_source_pixel_about_once():
-    from pillow_wmf.geometry import GeometryBudget
 
     source = RGBBitmap(1600, 1000, random.Random(1).randbytes(3 * 1600 * 1000))
     view = HalftoneReduction(source, 0, 0, 1600, 1000, 900, 600)

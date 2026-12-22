@@ -3,7 +3,7 @@
 from collections.abc import Callable, Iterator
 from math import ceil, isfinite, sqrt
 
-from ..geometry import charge_geometry_points
+from ..budget import charge_geometry_points
 from ..numeric import float32
 from .constants import DashCap
 from .outline import DASH, LINE, Outline

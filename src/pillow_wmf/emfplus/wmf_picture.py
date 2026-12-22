@@ -13,14 +13,14 @@ import struct
 from dataclasses import replace
 
 from ..binary import FormatError, Limits
-from ..constants import MM_ANISOTROPIC
+from ..constants import MFCOMMENT, MM_ANISOTROPIC
 from ..emf import Metafile as EnhancedMetafile
 from ..emf import loader as emf_loader
 from ..mapping import REFERENCE_DEVICE
 from ..playback import Omission
 from ..wmf import Metafile, RecordType
 from ..wmf import loader as wmf_loader
-from ..wmf.embedded import ENHANCED_METAFILE, HEADER, IDENTIFIER, MFCOMMENT
+from ..wmf.embedded import ENHANCED_METAFILE, HEADER, IDENTIFIER
 from ..wmf.player import play as play_records
 from .display_recorder import DisplayRecorder
 from .graphics import Graphics

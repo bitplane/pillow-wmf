@@ -21,7 +21,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from math import frexp, ldexp, sqrt
 
-from .geometry import Box, Point, StrokeSegment, charge_geometry_points, flatten_cubic, sides
+from .budget import charge_geometry_points
+from .geometry import Box, Point, StrokeSegment, flatten_cubic, sides
 from .numeric import float32, round_away
 from .stroke import turns_left
 from .widen import (

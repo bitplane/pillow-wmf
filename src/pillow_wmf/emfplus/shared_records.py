@@ -5,8 +5,7 @@ import struct
 from contextlib import contextmanager, nullcontext
 from dataclasses import fields, replace
 
-from ..constants import COLORONCOLOR, HALFTONE
-from ..emf.player import SRCCOPY
+from ..constants import COLORONCOLOR, HALFTONE, SRCCOPY
 from ..numeric import float32 as single
 from ..objects import FontRequest
 from ..palette import DEFAULT_COLORS
@@ -16,9 +15,7 @@ from .areas import Box
 from .constants import InterpolationMode
 from .dib import Dib, table_size
 
-SYSTEM_FONT = 13
 PALETTEINDEX = 1  # The high byte of a COLORREF that names a palette entry.
-PS_GEOMETRIC = 0x10000
 # GDI stretches bitmaps that become larger.
 MAX_SCALED_PIXELS = 0x7FFFFF
 MARGIN = 8  # Pixels that GDI may take from beside the place that a bitmap has on paper.

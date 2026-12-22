@@ -3,6 +3,7 @@
 import heapq
 from dataclasses import replace
 
+from ..constants import MFCOMMENT
 from ..execution import CREATED_KINDS
 from ..gdi import Call, Handle, UnsupportedOperation
 from ..limits import DEFAULT_LIMITS
@@ -11,8 +12,6 @@ from .adapters import wire_arguments
 from .bindings import BINDINGS
 from .file import Metafile, PlaceableHeader
 from .records import Record
-
-MFCOMMENT = 15
 
 
 class Recorder(TraceContext):

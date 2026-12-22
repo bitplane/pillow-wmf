@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.geometry import GeometryBudget
+from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.uniscribe import (
     ALEF,
     BA,

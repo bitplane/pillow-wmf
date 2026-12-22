@@ -26,7 +26,7 @@ from .font_scaler import driver_matrix, fix
 from .font_weight import simulates_bold
 from .freetype_face import UnrealizedFont
 from .gdi import InvalidOperation
-from .mapping import _round_half_away, rounded
+from .mapping import round_half_away, rounded
 from .numeric import float32, round_away
 from .text import StockFont
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
@@ -483,10 +483,10 @@ class TextRuns(TextRealization):
         )
         side = baseline_vector((matrix[1], 0, matrix[3], 0), world_side)
         scale = baseline[2]
-        extra = _round_half_away(float32(self._character_extra(advances) * scale))
+        extra = round_half_away(float32(self._character_extra(advances) * scale))
         # Explicit advances take no break extra.
         break_count, break_total = (0, 0) if explicit_advances else text_state.justification
-        break_extra = int(_round_half_away(float32(break_total * scale)) / break_count) if break_count > 0 else 0
+        break_extra = int(round_half_away(float32(break_total * scale)) / break_count) if break_count > 0 else 0
         breaks = tuple(
             number for number, index in enumerate(indices) if index and index == face.cmap.get(face.break_character)
         )
@@ -494,7 +494,7 @@ class TextRuns(TextRealization):
         # Logical extents take the em width as realized in 28.4 device units
         # along the device baseline, converted back to logical units.
         extent_em = (
-            Fraction(_round_half_away(Fraction(device_em) * 16), 16) * Fraction(logical_length)
+            Fraction(round_half_away(Fraction(device_em) * 16), 16) * Fraction(logical_length)
             if device_em and determinant
             else abs(em_width)
         )
@@ -587,7 +587,7 @@ class TextRuns(TextRealization):
         size = None
         if length is not None:
             lengths = length / Fraction(glyph_scale), (frame.ascent + frame.descent) / upright
-            size = tuple(map(_round_half_away, lengths))
+            size = tuple(map(round_half_away, lengths))
         return TextLayout(
             glyphs,
             background,

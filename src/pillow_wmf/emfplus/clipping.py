@@ -11,7 +11,7 @@ outside which the pixels of a path do not matter. They are left out there.
 
 from dataclasses import dataclass, replace
 
-from ..geometry import charge_painting
+from ..budget import charge_painting
 from .areas import BAND_WORK, EMPTY, UNLIMITED, Area, Box
 from .constants import CombineMode, RegionNodeType
 from .outline import Outline, path_outline, rectangle

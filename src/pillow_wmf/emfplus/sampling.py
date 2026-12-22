@@ -15,12 +15,13 @@ from functools import lru_cache
 from math import sumprod
 from typing import Protocol
 
-from ..geometry import charge_bitmap_work
+from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
+from ..numeric import int32
 from .constants import WrapMode
 from .image_geometry import Extent
 from .pixels import ROW_CACHE, TRANSPARENT_PIXEL, PixelSource
-from .single import Matrix, add, divide, f32, floor_int, rounded, sub, wrap_int
+from .single import Matrix, add, divide, f32, floor_int, rounded, sub
 
 ONE = 0x10000  # Positions are 16.16 fixed point.
 HALF = 0x8000
@@ -118,7 +119,7 @@ class _FixedPointSampler(_SteppedSampler):
         for first, last in zip(start, stop, strict=True):
             at = rounded(f32(first * ONE)) + self.bias
             step = rounded(divide(f32(sub(last, first) * ONE), right - left))
-            axes.append([wrap_int(at + index * step) for index in range(begin - left, end - left)])
+            axes.append([int32(at + index * step) for index in range(begin - left, end - left)])
         return zip(*axes, strict=True)
 
 
@@ -348,7 +349,7 @@ class _Axis:
         With the ``size`` of an image, GDI+ evaluates the pixels before, in and
         after it as runs of their own, and their weights round differently.
         """
-        center = wrap_int(self.start - HALF + index * self.step)
+        center = int32(self.start - HALF + index * self.step)
         first, end = center - self.support + 0xFFFF >> 16, (center + self.support + 0xFFFF >> 16) + 1
         runs = [(first, end)]
         if size is not None:

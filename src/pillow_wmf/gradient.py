@@ -15,15 +15,10 @@ channel's top 8 bits.
 import math
 import struct
 
-from .numeric import trunc_div
+from .numeric import int32, trunc_div
 
 MASK = (1 << 64) - 1
 ONE = 1 << 48
-
-
-def _int32(value):
-    value &= 0xFFFFFFFF
-    return value - (1 << 32) if value >= 1 << 31 else value
 
 
 def _mdiv64(a, b, c):
@@ -47,8 +42,8 @@ def _gradient(p1, p2, p3):
     channels = []
     for i in range(2, 5):
         c1, c2, c3 = p1[i], p2[i], p3[i]
-        along_y = _int32((c3 - c1) * dx2 - (c2 - c1) * dx3)
-        along_x = _int32((c2 - c1) * dy3 - (c3 - c1) * dy2)
+        along_y = int32((c3 - c1) * dx2 - (c2 - c1) * dx3)
+        along_x = int32((c2 - c1) * dy3 - (c3 - c1) * dy2)
         if area < 0:
             along_x, along_y = -along_x, -along_y
         step_x = _mdiv64(along_x, remainder, size) + quotient * along_x

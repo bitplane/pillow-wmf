@@ -44,13 +44,15 @@ from ..constants import (
     MM_TEXT,
     PS_INSIDEFRAME,
     PS_NULL,
+    RGN_COPY,
+    STOCK_OBJECT,
 )
 from ..ellipse import advanced_arc, angle_arc_figure
 from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
 from ..gdi import Call, Handle, InvalidOperation
 from ..geometry import coverage_spans
 from ..limits import DEFAULT_LIMITS, MAX_CLIP_PATH_ROWS
-from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, _round_half_away
+from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import BitmapData, FontRequest, RegionGeometry
@@ -73,7 +75,6 @@ from .dib import (
 from .file import Metafile
 from .objects import FACE_NAME_BYTES, LogFont
 
-STOCK_OBJECT = 0x80000000
 _RADIAL_ARGUMENTS = ("left", "top", "right", "bottom", "start_x", "start_y", "end_x", "end_y")
 NULL_PEN = 8
 BLACK_PEN = 7
@@ -86,7 +87,6 @@ NULL_BRUSH = 5
 # Hatches from here on are GDI's internal solid ones.
 HS_API_MAX = 6
 PT_MOVETO = 6
-RGN_COPY = 5
 # The reference display's size at 96 DPI, which native recordings carry in
 # the header's micrometre extension rather than the rounded millimetres.
 REFERENCE_MICROMETRES = (270933, 203200)
@@ -484,7 +484,7 @@ class Recorder(TraceContext):
         if pen.square:
             extent = [value + (value >> 1) for value in extent]
         if pen.miter or (frame and not geometric):
-            extent = [_round_half_away(float32(float32(value) * float32(state.miter_limit))) for value in extent]
+            extent = [round_half_away(float32(float32(value) * float32(state.miter_limit))) for value in extent]
         return extent[0], extent[1]
 
     def _stroked(self, state: _State, box: Rect | None, *, frame: bool = False, fixed_points=()) -> Rect | None:

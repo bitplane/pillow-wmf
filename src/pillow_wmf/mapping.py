@@ -15,7 +15,7 @@ from .constants import (
     MM_TEXT,
     MM_TWIPS,
 )
-from .numeric import float32
+from .numeric import float32, int32
 
 # GDI converts single-precision results to integers only below this magnitude.
 CONVERSION_LIMIT = 2**32
@@ -51,13 +51,10 @@ def _exact(value: float) -> Fraction:
     return Fraction(value) if isfinite(value) else Fraction(0)
 
 
-def _round_half_away(value) -> int:
+def round_half_away(value) -> int:
+    """Round halves away from zero; as in ``rounded``, a result that is not finite leaves zero."""
     magnitude = rounded(abs(value))
     return magnitude if value >= 0 else -magnitude
-
-
-def _int32(value: int) -> int:
-    return (value + 2**31) % 2**32 - 2**31
 
 
 def _page_extent(viewport: int, window: int) -> int | Fraction:
@@ -65,7 +62,7 @@ def _page_extent(viewport: int, window: int) -> int | Fraction:
 
     Equal extents give a unit scale without this conversion.
     """
-    return viewport if viewport == window or abs(viewport) < 2**27 else Fraction(_int32(viewport * 16), 16)
+    return viewport if viewport == window or abs(viewport) < 2**27 else Fraction(int32(viewport * 16), 16)
 
 
 def scaled(value: int, numerator: int, denominator: int) -> int:
@@ -378,7 +375,7 @@ class Mapping:
         f = float32
 
         def vector(x, y):
-            return tuple(_round_half_away(16 * f(f(y * b) + f(x * a))) for a, b in ((m11, m21), (m12, m22)))
+            return tuple(round_half_away(16 * f(f(y * b) + f(x * a))) for a, b in ((m11, m21), (m12, m22)))
 
         first = tuple((value + 1) >> 1 for value in vector(-width, width))
         second = tuple((value + 1) >> 1 for value in vector(width, width))
@@ -447,18 +444,18 @@ class Mapping:
             if not determinant:
                 return 0, 0  # GDI cannot invert the transform.
             i11, i22 = f(m22 / determinant), f(m11 / determinant)
-            tx, ty = _round_half_away(-f(i11 * dx)), _round_half_away(-f(i22 * dy))
-            return _round_half_away(f(x16 * i11)) + tx, _round_half_away(f(y16 * i22)) + ty
+            tx, ty = round_half_away(-f(i11 * dx)), round_half_away(-f(i22 * dy))
+            return round_half_away(f(x16 * i11)) + tx, round_half_away(f(y16 * i22)) + ty
         determinant = f(f(m22 * m11) - f(m21 * m12))
         if not determinant:
             return 0, 0
         i11, i22 = f(m22 / determinant), f(m11 / determinant)
         i12, i21 = -f(m12 / determinant), -f(m21 / determinant)
-        tx = _round_half_away(-f(f(i21 * dy) + f(i11 * dx)))
-        ty = _round_half_away(-f(f(i22 * dy) + f(i12 * dx)))
+        tx = round_half_away(-f(f(i21 * dy) + f(i11 * dx)))
+        ty = round_half_away(-f(f(i22 * dy) + f(i12 * dx)))
         return (
-            _round_half_away(f(f(x16 * i11) + f(y16 * i21))) + tx,
-            _round_half_away(f(f(x16 * i12) + f(y16 * i22))) + ty,
+            round_half_away(f(f(x16 * i11) + f(y16 * i21))) + tx,
+            round_half_away(f(f(x16 * i12) + f(y16 * i22))) + ty,
         )
 
     @property
@@ -548,7 +545,7 @@ class Mapping:
         if self.mode not in (MM_ISOTROPIC, MM_ANISOTROPIC) or not xd or not yd:
             return
         old = self.window_extent if window else self.viewport_extent
-        x, y = _int32(old[0] * xn), _int32(old[1] * yn)
+        x, y = int32(old[0] * xn), int32(old[1] * yn)
         if (x == -(2**31) and xd == -1) or (y == -(2**31) and yd == -1):
             return
         x, y = scaled(x, 1, xd), scaled(y, 1, yd)
