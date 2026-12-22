@@ -152,6 +152,7 @@ text-symbols
 text-turned-gray-bold
 text-gray-bold-large
 text-large-curves
+text-smoothed-curves
 text-turned-smoothing
 text-gray-colors
 text-smooth-backgrounds

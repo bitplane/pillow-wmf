@@ -77,6 +77,7 @@ def cases():
     yield "text-gray-colors", gray_colors()
     yield "text-smooth-backgrounds", smooth_backgrounds()
     yield "text-large-curves", large_curves()
+    yield "text-smoothed-curves", smoothed_curves()
     yield "text-device-widths", device_widths()
     yield "text-aligned-extents", aligned_extent_fixtures.wmf()
 
@@ -231,18 +232,14 @@ def turned_smoothing(rows=((4, 300), (4, 900), (5, 300), (5, 900)), weight=400):
     faces = ((b"Test", b"AB", 0), (b"Digits Hinted", b"18", 0), (b"Composite", b"|b", 0), (b"Test", b"AB", 1))
     for row, (quality, turn) in enumerate(rows):
         for column, (face, run, italic) in enumerate(faces):
-            if (quality, turn, column) == (4, 300, 1):
-                continue  # Instructions move these bars at such an angle by a few hundredths of a pixel.
-            # At 30 degrees, points of the small bars would lie midway between two of the grid.
-            angle = 200 if (turn, column) == (300, 1) else turn
             font = Font(
                 height=-20 if quality == 4 else -16,
                 width=0,
                 weight=weight,
                 quality=quality,
                 italic=italic,
-                escapement=angle,
-                orientation=angle,
+                escapement=turn,
+                orientation=turn,
                 face_name=(b"Pillow WMF " + face).ljust(32, b"\0"),
             )
             recorder.select_object(recorder.create_font(font))
@@ -353,6 +350,32 @@ def large_curves():
     for quality, x in ((3, 0), (5, 84)):
         recorder.select_object(recorder.create_font(Font(-61, 0, weight=400, quality=quality, face_name=name)))
         recorder.text_out(x, 48, b"D")
+    return recorder
+
+
+def smoothed_curves():
+    """Curved glyphs at many sizes, upright and turned: gray, and one in ClearType, which its control points place."""
+    recorder = Recorder()
+    recorder.set_background_mode(1)
+    recorder.set_text_alignment(24)
+    name = b"Pillow WMF Curves".ljust(32, b"\0")
+    # (glyph, em, angle, quality, x and y)
+    cells = (
+        *((b"O", 57, 0, 4, -7, 32), (b"D", 57, 0, 4, 20, 36), (b"O", 53, 0, 4, 44, 29), (b"D", 53, 0, 4, 69, 34)),
+        *((b"D", 19, 0, 4, 96, 12), (b"O", 48, 0, 4, -6, 64), (b"D", 45, 0, 4, 17, 66), (b"O", 41, 0, 4, 36, 60)),
+        *((b"D", 37, 0, 4, 56, 61), (b"O", 33, 0, 4, 72, 55), (b"D", 33, 0, 4, 88, 58), (b"O", 29, 0, 4, -3, 83)),
+        *((b"D", 29, 0, 4, 12, 86), (b"O", 27, 0, 4, 25, 82), (b"D", 24, 0, 4, 39, 82), (b"O", 24, 0, 4, 49, 80)),
+        *(
+            (b"O", 19, 0, 4, 60, 78),
+            (b"D", 41, 900, 4, 97, 88),
+            (b"D", 33, 3150, 4, 97, 80),
+            (b"D", 53, 450, 4, 21, 127),
+        ),
+        *((b"D", 53, 1350, 5, 75, 104), (b"O", 24, 450, 4, 81, 106), (b"D", 33, 2250, 4, 96, 89)),
+    )
+    for glyph, em, angle, quality, x, y in cells:
+        recorder.select_object(recorder.create_font(Font(-em, 0, angle, angle, 400, quality=quality, face_name=name)))
+        recorder.text_out(x, y, glyph)
     return recorder
 
 
