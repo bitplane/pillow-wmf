@@ -9,8 +9,8 @@ from fractions import Fraction
 from functools import partial
 from itertools import accumulate, compress, groupby, pairwise
 
-from .arabic_text import ArabicRun, has_arabic
-from .bidi import Run, combining, mirrored, reorders, visual_runs, zero_width
+from .arabic_text import HANGUL, ArabicRun, has_arabic, itemize_letters
+from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .bitmap_font import (
     BitmapFontFace,
@@ -151,6 +151,20 @@ def _drawn_apart(face):
         return not latin
 
     return apart
+
+
+def _script_runs(face, characters):
+    """The runs of a script each that the language pack draws ``characters`` in, left to right, each in its own part."""
+    apart, runs = _drawn_apart(face), []
+    for _, clusters, control in level_runs(characters, False):
+        members = [index for cluster in clusters for index in cluster.indices]
+        for script, indices in [(None, members)] if control else itemize_letters(characters, members):
+            text = "".join(characters[index] for index in indices)
+            # Hangul and the complex scripts have shaping engines of their own, whatever tables the face has.
+            shaped = script == HANGUL or any(language_flags(character) == COMPLEX for character in text)
+            glyphs = shaped or not apart(text, False, control)
+            runs.append(Run(False, tuple(indices), len(runs), glyphs=glyphs, control=control))
+    return runs
 
 
 def _read_characters(characters, runs):
@@ -563,6 +577,27 @@ class TextPreparation:
                 position = tuple(map(math.floor, self.mapping.logical_from_fixed(*moved)))
                 return replace(layout, position=position, fixed_position=moved), rectangle
         elif not vector and self.general_text(request):
+            if analysed and runs is None:
+                # Left to right, the language pack draws each script's characters in a part of their own,
+                # and those of a single script in one call.
+                runs = _script_runs(face, characters)
+                if len(runs) > 1:
+                    layout = self._multi_part_text(
+                        request,
+                        face,
+                        characters,
+                        runs,
+                        blanks,
+                        logical_origin,
+                        alignment,
+                        advances,
+                        options,
+                        turns,
+                        True,
+                    )
+                    return layout, rectangle
+                if not advances and any(run.glyphs for run in runs):
+                    advances = tuple(self._transformed_widths(request, face, characters, runs, blanks, options))
             layout = self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
             )
@@ -1083,13 +1118,16 @@ class TextPreparation:
     def _transformed_widths(self, request, face, characters, runs, blanks, options):
         """Each character's logical advance, as ``_reading_widths`` gives it, in an outline font under a transform.
 
-        Such a font's glyphs advance by 28.4 fractions of a pixel. GDI
-        reports the extents of a run it measures from their sums; Uniscribe
-        caches each glyph's logical width truncated, and maps the running
-        totals of a run it places to whole pixels and back.
+        Such a font's glyphs advance by 28.4 fractions of a pixel, or by whole
+        ones where the transform only scales and mirrors. GDI reports the
+        extents of a run it measures from their sums; Uniscribe caches each
+        glyph's logical width truncated, and maps the running totals of a run
+        it places to whole pixels and back.
         """
         scale = abs(Fraction(self.mapping.linear_scale[0]))
         em = Fraction(self._logical_em(request, face)[1]) / face.units_per_em
+        _, m12, m21, _ = self._linear_transform()
+        steps = 16 if m12 or m21 or request.orientation % 3600 else 1
         widths = [0] * len(characters)
         for run in runs:
             indices = [index for index in run.indices if index not in blanks]
@@ -1099,7 +1137,7 @@ class TextPreparation:
                 total, ends = 0, []
                 for index in reversed(indices) if run.backward else indices:
                     units = face.design_advances.get(face.cmap.get(ord(characters[index]), 0), 0)
-                    total += math.trunc(Fraction(rounded(units * em * scale * 16), 16) / scale)
+                    total += math.trunc(Fraction(rounded(units * em * scale * steps), steps) / scale)
                     ends.append(_round_away(_round_away(total * scale) / scale))
                 if run.backward:
                     indices.reverse()
@@ -1471,7 +1509,7 @@ class TextPreparation:
                 and (self.plain_face is not None or self.mapping.world[:4] != IDENTITY_TRANSFORM[:4])
             )
         m11, m12, m21, m22 = self._linear_transform()
-        return bool(m12 or m21 or m11 < 0 or m22 < 0 or request.escapement % 3600)
+        return bool(m12 or m21 or m11 < 0 or m22 < 0 or request.escapement % 3600 or request.orientation % 3600)
 
     def _logical_em(self, request, face):
         """The height and width of an outline font's em in logical units, under a transform."""
@@ -1745,17 +1783,17 @@ class TextPreparation:
         def pixels(points):
             return tuple((Fraction(x, 16), Fraction(y, 16)) for x, y in points)
 
-        ansi_run = characters is not None and set(characters) <= single_byte_characters(
-            font_codepage(None, self.fonts.ansi_codepage)
+        protruding = characters is not None and (
+            set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage))
+            or self._language_pack(options, characters, face)[0]
         )
         glyphs = run.glyphs
-        if font.outlined:
-            # A glyph past the driver's em can leave the run's cell.
-            spacing = text_state.character_extra * len(indices)
-            cell = pixels(opaque_area(font, run, indices, explicit=True, drawn=True, spacing=spacing))
-            a, b, c, d = matrix
-            baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
-            glyphs = shown_within(glyphs, glyphs, cell, baseline_axis)
+        # The glyphs show only within the run's box.
+        spacing = text_state.character_extra * len(indices)
+        cell = pixels(opaque_area(font, run, indices, explicit=True, drawn=True, spacing=spacing))
+        a, b, c, d = matrix
+        baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
+        glyphs = shown_within(glyphs, glyphs, cell, baseline_axis)
         background = (
             pixels(
                 opaque_area(
@@ -1763,8 +1801,8 @@ class TextPreparation:
                     run,
                     indices,
                     # As upright, the cell widens over protruding ink with explicit advances, or for characters
-                    # that the ANSI code page holds.
-                    explicit=(bool(explicit_advances) or ansi_run) and not self.measuring,
+                    # that the ANSI code page holds or the language pack draws.
+                    explicit=(bool(explicit_advances) or protruding) and not self.measuring,
                     drawn=not self.measuring,
                     recorded_scale=scale if self.measuring and not explicit_advances and rotating else None,
                     spacing=text_state.character_extra * len(indices),
