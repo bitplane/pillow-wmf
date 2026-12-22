@@ -63,10 +63,10 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, RasterContext
+from pillow_wmf import FontCollection, FontRequest, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Recorder
-from pillow_wmf.objects import GlyphIndices, UnicodeText
+from pillow_wmf.objects import EncodedText, GlyphIndices, UnicodeText
 from pillow_wmf.render import render
 from pillow_wmf.vector_font import VectorFontFace
 from pillow_wmf.wmf.objects import Font
@@ -450,3 +450,21 @@ def test_reflected_strokes_negate_and_hold_within_the_reflected_cell(fonts):
         bottom = ((strike.font.ascent if signs[1] < 0 else strike.font.pixel_height - strike.font.ascent) - 1) * 16
         points = [point for stroke in strike.strokes(source) for point in stroke]
         assert points == [(min(x * signs[0], right), min(y * signs[1], bottom)) for x, y in plain]
+
+
+@pytest.mark.parametrize("signs", ((-1, 1), (-1, -1), (1, -1)))
+@pytest.mark.parametrize(("escapement", "orientation"), ((1800, 0), (0, 1800), (2100, 300)))
+def test_runs_against_their_glyphs_measure_alike_on_mirrored_pages(signs, escapement, orientation):
+    faces = BitmapFontFace.from_path(Path(__file__).resolve().parents[1] / "fonts/vector.fon")
+
+    def measured(sx, sy):
+        dc = RasterContext(64, 64, fonts=FontCollection(faces))
+        dc.set_map_mode(8)
+        dc.set_window_extent(64, 64)
+        dc.set_viewport_extent(64 * sx, 64 * sy)
+        font = FontRequest(height=20, escapement=escapement, orientation=orientation, face_name="Pillow WMF Several")
+        dc.select_object(dc.create_font(font))
+        return dc.measure_text({"x": 0, "y": 0, "text": EncodedText(b"AB")})[1]
+
+    assert len(measured(1, 1)) == 2
+    assert measured(*signs) == measured(1, 1)

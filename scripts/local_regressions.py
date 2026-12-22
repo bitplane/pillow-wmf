@@ -111,6 +111,7 @@ bidi-parts-glyphs-right
 bidi-double-byte-natural
 bidi-double-byte-dx
 bidi-vector-turned-natural
+vector-half-turned-mirrored
 bidi-vector-turned-dx
 reading-scaled-parts-dx
 reading-scaled-parts-natural
