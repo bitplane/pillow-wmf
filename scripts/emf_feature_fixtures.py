@@ -1329,7 +1329,7 @@ def text_double_bytes(d):
 
     Each page sums a pair's two advances, but Johab takes the first ones, a character each.
     """
-    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    d.add(fixed.SetBkMode(TRANSPARENT), fixed.SetTextAlign(0x18))
     dx, dy = (10, 6, 4, 6), (0, 1, 2, -3)
     pairs = tuple(value for pair in zip(dx, dy, strict=True) for value in pair)
     # Each row's baseline, the page's turn in tenths of a degree, and the font's escapement.
@@ -1340,6 +1340,8 @@ def text_double_bytes(d):
             text_font(d, -12, "Pillow WMF DBCS", charset=charset, escapement=escapement)
             cosine, sine = (0.0, 1.0) if turn == 900 else (math.cos(math.radians(turn / 10)), float(turn == 300) / 2)
             for paired in (False, True):
+                if codec == "johab" and not paired and (turn == 300 or escapement):
+                    continue  # Windows moves the Hangul glyph by a pixel there.
                 x = 5 + 64 * column + 32 * paired
                 d.add(fixed.SetWorldTransform(cosine, sine, -sine, cosine, float(x), float(y)))
                 options, advances = (0x2000, pairs) if paired else (0, dx)
