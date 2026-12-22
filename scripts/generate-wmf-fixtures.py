@@ -651,6 +651,19 @@ def foundation_cases():
     yield "coords-scale-extents", recorder
 
     recorder = mapped()
+    for index, modes in enumerate(((7, 7), (7, 8, 7), (8, 7), (8, 8))):
+        recorder.save_dc()
+        recorder.set_map_mode(modes[0])
+        recorder.set_window_extent(100, 50)
+        recorder.set_viewport_extent(60, 60)
+        recorder.set_viewport_origin(4 + 62 * (index % 2), 30 + 62 * (index // 2))
+        for mode in modes[1:]:
+            recorder.set_map_mode(mode)
+        filled_box(recorder, (0, -20, 60, 30))
+        recorder.restore_dc(-1)
+    yield "coords-mode-again", recorder
+
+    recorder = mapped()
     recorder.set_viewport_origin(8, 8)
     recorder.set_window_extent(64, 64)
     recorder.set_map_mode(8)  # Reselecting must not reset custom extents.

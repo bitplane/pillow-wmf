@@ -520,6 +520,9 @@ class Mapping:
         return tuple(result)
 
     def set_mode(self, mode: int) -> None:
+        """SetMapMode, which leaves the extents alone when the mode is the one already set."""
+        if mode == self.mode:
+            return
         self.mode = MM_ANISOTROPIC if self.rtl else mode
         if mode == MM_TEXT:
             self.window_extent = (1, 1)

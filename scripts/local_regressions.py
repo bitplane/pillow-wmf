@@ -175,6 +175,7 @@ coords-isotropic-order-viewport-first
 coords-isotropic-order-window-first
 coords-half-ties-translated
 coords-scale-extents
+coords-mode-again
 pen-table-rounding-boundaries
 pen-thin-size-limit-511-0
 pen-thin-size-limit-511-1

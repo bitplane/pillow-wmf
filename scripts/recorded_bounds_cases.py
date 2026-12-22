@@ -31,6 +31,8 @@ STEPS = {
     "scale-window": (("scale_window_extent", 1, 2, 2, 3),),
     "metric-mode": (("set_map_mode", 2),),
     "any-mode": (("set_map_mode", 8),),
+    "square-mode": (("set_map_mode", 7),),
+    "pixel-mode": (("set_map_mode", 1),),
     "turn": (("set_world_transform", 0.866, 0.5, -0.5, 0.866, 20.0, 0.0),),
     "shift": (("set_world_transform", 1.0, 0.0, 0.0, 1.0, -27.0, -33.0),),
     # Other calls.
@@ -107,6 +109,12 @@ POSITIONS = (
     # A path is measured without its pen.
     "advanced wide-pen begin arc-to line-to end fill-path",
     "advanced turn wide-pen begin arc-to line-to end fill-path",
+    # The map mode set again.
+    "compatible pixel-mode rectangle",
+    "compatible metric-mode metric-mode rectangle",
+    "compatible page any-mode rectangle",
+    "compatible isotropic square-mode rectangle",
+    "compatible isotropic any-mode square-mode rectangle",
     # Other bounds that these sequences brought up.
     "compatible metric-mode arc-to any-mode arc angle-arc",
     "advanced turn pixel",
