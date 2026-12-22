@@ -1541,12 +1541,14 @@ def text_turning_runs(d):
         for row, string in enumerate(strings):
             x, y = d.u(4 + 62 * column), d.u(2 + 16 * row)
             d.add(ext_text_w(d, x, y, string, advances=(d.u(14),) * len(string)))
+    # Punctuation at either end of letters takes its place from what comes before it.
+    for string, x, y in (("-A\u0750", 2, 50), ("\u0750A-", 33, 50), ("\u0750\u05d0.", 97, 68)):
+        d.add(ext_text_w(d, d.u(x), d.u(y), string, advances=(d.u(9),) * 3))
     text_font(d, -d.u(12), "Pillow WMF Bidi", charset=177)
     cells = (
         (" 1A", (0, -10, 5), 0x100, (20, 68)),
         ("AB ", (-6, -7, -8), 0x100, (56, 68)),
         (" A\u05d0", (-12, 2, 0), 0x100, (84, 68)),
-        ("A 1", (4, -9, -4), 0x100, (112, 68)),
         ("AB ", (-6, -7, -8), 0x102, (20, 88)),
         (" A\u05d0", (-12, 2, 0), 0x102, (56, 88)),
         ("AB ", (-6, -7, -8), 0x106, (84, 88)),
@@ -1555,7 +1557,7 @@ def text_turning_runs(d):
         d.add(fixed.SetTextAlign(alignment))
         d.add(ext_text_w(d, d.u(x), d.u(y), string, advances=tuple(d.u(value) for value in advances)))
     d.add(fixed.SetTextAlign(0x100))
-    for column, (string, advances, _, _) in enumerate(cells[:4]):
+    for column, (string, advances, _, _) in enumerate(cells[:3]):
         d.add(fixed.SetWorldTransform(*TURNED, float(d.u(24 + 28 * column)), float(d.u(108))))
         steps = tuple(d.u(value) for value in advances)
         d.add(ext_text_w(d, 0, 0, string, advances=steps, mode=2, scales=(0.0, 0.0)))

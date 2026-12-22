@@ -1,6 +1,7 @@
 """Compact controlled-font regressions for horizontal text layout."""
 
 import runpy
+from itertools import product
 from pathlib import Path
 
 from pillow_wmf import Recorder
@@ -69,6 +70,7 @@ def cases():
     yield "text-turned-smoothing", turned_smoothing()
     yield "text-turned-gray-bold", turned_gray_bold()
     yield "text-gray-bold-large", large_gray_bold()
+    yield "text-gray-colors", gray_colors()
     yield "text-large-curves", large_curves()
     yield "text-device-widths", device_widths()
     yield "text-aligned-extents", runpy.run_path(str(Path(__file__).with_name("aligned_extent_fixtures.py")))["wmf"]()
@@ -242,6 +244,30 @@ def turned_smoothing(rows=((4, 300), (4, 900), (5, 300), (5, 900)), weight=400):
             recorder.select_object(recorder.create_font(font))
             x, y = {0: (2, 24), 900: (18, 29), 1800: (28, 8)}.get(turn, (4, 29))
             recorder.text_out(x + 32 * column, y + 32 * row, run)
+    return recorder
+
+
+def gray_colors():
+    """Every level of gray ink in many colours on others: in runs that paint their background, then over paint.
+
+    Each channel blends on its own, so that a cell tests an ink on three papers.
+    """
+    inks, papers = (0, 51, 90, 128, 170, 210, 235, 255), (0, 40, 85, 128, 160, 192, 224, 255)
+    recorder = Recorder()
+    recorder.set_text_alignment(24)
+    face = b"Pillow WMF Curves".ljust(32, b"\0")
+    recorder.select_object(recorder.create_font(Font(height=-24, weight=400, quality=4, italic=1, face_name=face)))
+    for row, column in product(range(8), range(8)):
+        # The upper half paints the background with the text, the lower half before it.
+        opaque, paper = row < 4, [papers[(row % 4 + shift) % 8] for shift in (0, 4, 2)]
+        recorder.set_text_color(inks[column] * 0x010101)
+        recorder.set_background_color(int.from_bytes(paper, "little"))
+        left, top = 16 * column, 16 * row
+        cell = left, top, left + 16, top + 16
+        if not opaque:
+            recorder.ext_text_out(left, top, b"", options=2, rectangle=cell)
+        recorder.set_background_mode(2 if opaque else 1)
+        recorder.ext_text_out(left - 2, top + 15, b"O", options=4, rectangle=cell)
     return recorder
 
 
