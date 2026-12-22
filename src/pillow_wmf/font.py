@@ -68,6 +68,22 @@ def load_glyph(face, index, flags):
         face.load_glyph(index, flags | ft.FT_LOAD_NO_HINTING)
 
 
+@lru_cache(maxsize=32)
+def draws_stubs(data, index) -> bool:
+    """Whether dropout control fills the tips of a face's glyphs: unless the face's own programs, read here at 16
+    pixels per em, turn dropout control on without them (``SCANTYPE`` 1 and 5)."""
+    with _FREETYPE:
+        face = _Face.outlines(data, index)
+    face.set_char_size(16 * 64)
+    try:
+        face.load_glyph(0, ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
+    except ft.FT_Exception:
+        return True
+    # FreeType ignores dropouts where no program asks for them; Windows does not. CFF outlines fill reversed.
+    unasked = ft.FT_OUTLINE_IGNORE_DROPOUTS | ft.FT_OUTLINE_REVERSE_FILL
+    return bool(face.glyph.outline.flags & (unasked | ft.FT_OUTLINE_INCLUDE_STUBS))
+
+
 @lru_cache(maxsize=8)
 def _without_strikes(data, index):
     """A face without its bitmap strikes, whose outlines FreeType then scales.
@@ -109,7 +125,7 @@ class Strike:
             if slot.format != ft.FT_GLYPH_FORMAT_BITMAP or slot.bitmap.pixel_mode != ft.FT_PIXEL_MODE_MONO:
                 return None
             bitmap = slot.bitmap
-            pixels = _unpack_bitmap(bitmap, mono=True)
+            pixels = _unpack_bitmap(bitmap)
             drawn = Bitmap(bitmap.width, bitmap.rows, slot.bitmap_left, slot.bitmap_top, pixels)
         if self.scale != (1, 1):
             return scaled(drawn, *self.scale, bold=bold)
@@ -389,12 +405,8 @@ class RasterFont:
             # unhinted glyphs. Keep bitmap strikes outside this outline slice.
             target = {3: ft.FT_LOAD_TARGET_MONO, 4: ft.FT_LOAD_TARGET_NORMAL}.get(self.quality, ft.FT_LOAD_TARGET_LCD)
             flags = target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
-            if self.escapement % 900:
-                flags |= ft.FT_LOAD_NO_HINTING
             masks = self.scan_masks
-            if self.escapement % 900:
-                advance = self.design_advances[index] * Fraction(self.advance_scale)
-            elif self.hinted:
+            if self.hinted:
                 # Text keeps its width however it is smoothed. If instructions
                 # decide on that, they do so without smoothing. Only with
                 # CLEARTYPE_NATURAL_QUALITY they always decide, and by its own rules.
@@ -415,18 +427,17 @@ class RasterFont:
         if glyph is None:
             # Not cached, and not in a strike: drawn from the outline, with the flags, masks and advance above.
             sampled_end = None
-            if self.quality not in (3, 4) and not self.escapement % 3600 and not self.synthetic_bold:
+            if self.quality not in (3, 4) and not self.synthetic_bold:
                 # Instructions that turn themselves off leave the plain outline.
                 sampled_end = self._sampled_end(index, self.hinted and (masks is None or masks is not self.plain_masks))
             smear = None
             if (
-                self.quality not in (3, 4)
-                and not self.escapement
+                self.quality != 3
                 and not (self.synthetic_bold and self.synthetic_italic)
                 and self.pixels_per_em
                 and not self.hinted
             ):
-                # ClearType samples the driver's own 26.6 points, not FreeType's, which can lie a unit away; simulated
+                # Smoothing samples the driver's own 26.6 points, not FreeType's, which can lie a unit away; simulated
                 # italic is the driver's shear. Simulated bold smears the samples, not the outline (see
                 # ``smoothing``), and scales the outline as for any bold: above 50 pixels per em, a little smaller.
                 from .text_transform import _strength, sampled_bold, scaled_contours  # noqa: PLC0415 - as _scan_masks
@@ -445,12 +456,12 @@ class RasterFont:
                     if self.composites is not None:
                         offsets = self.composites.contour_offsets(
                             index,
-                            scaled_offsets(scale.scale, grids=offset_grids(scale.turn, cleartype=True)),
+                            scaled_offsets(scale.scale, grids=offset_grids(scale.turn, cleartype=self.quality != 4)),
                         )
                     smear = scaled_contours(self.font.glyph.outline, scale, offsets), bold
             load_glyph(self.font, index, flags)
             slot = self.font.glyph
-            self._place_components(index, hinted=not flags & ft.FT_LOAD_NO_HINTING)
+            self._place_components(index, hinted=True)
             # The pixels that the glyph touches before bold is simulated.
             slope = 0.34 * self.synthetic_italic
             xs = [x + slope * y for x, y in slot.outline.points] or [0]
@@ -458,6 +469,14 @@ class RasterFont:
             if self.synthetic_bold and self.quality not in (3, 4):
                 # With ClearType, those that its samples cover.
                 plain_end = cleartype_end(Fraction(max(xs)) / 64)
+            if self.synthetic_bold and self.quality == 4 and smear is None and not self.synthetic_italic:
+                # Instructions have fitted the outline whose samples simulated bold smears.
+                from .text_transform import _strength, device_contours, sampled_bold  # noqa: PLC0415 - as _scan_masks
+
+                smear = (
+                    device_contours(slot.outline),
+                    sampled_bold(_strength(self.pixels_per_em or self.font.size.y_ppem)),
+                )
             if self.synthetic_bold:
                 ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
                 advance += bool(advance)  # An advance that rounds to nothing stays so.
@@ -467,36 +486,19 @@ class RasterFont:
                 shear = ft.Matrix(65536, rounded(0.34 * 65536), 0, 65536)
                 ft.FT_Outline_Transform(byref(slot.outline._FT_Outline), byref(shear))
             ink_bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS)
-            if self.escapement:
-                sine, cosine = glyph_rotation(self.escapement)
-                matrix = ft.Matrix(
-                    rounded(cosine * 65536),
-                    rounded(-sine * 65536),
-                    rounded(sine * 65536),
-                    rounded(cosine * 65536),
-                )
-                ft.FT_Outline_Transform(byref(slot.outline._FT_Outline), byref(matrix))
             bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_PIXELS)
             padding = 0 if self.quality in (3, 4) else 2  # LCD filtering can extend the mask horizontally.
             if (max(1, bounds.xMax - bounds.xMin) + padding) * max(1, bounds.yMax - bounds.yMin) > max_pixels:
                 raise ResourceLimitError("Glyph pixel limit exceeded")
             channels = 1 if self.quality in (3, 4) else 3
             smoothing = None
-            if self.quality == 3 or self.escapement:
-                slot.render(
-                    {3: ft.FT_RENDER_MODE_MONO, 4: ft.FT_RENDER_MODE_NORMAL}.get(self.quality, ft.FT_RENDER_MODE_LCD)
-                )
+            if self.quality == 3:
+                slot.render(ft.FT_RENDER_MODE_MONO)
                 bitmap = slot.bitmap
-                expected_mode = {3: ft.FT_PIXEL_MODE_MONO, 4: ft.FT_PIXEL_MODE_GRAY}.get(
-                    self.quality, ft.FT_PIXEL_MODE_LCD
-                )
-                if bitmap.pixel_mode != expected_mode:
-                    # Outlines alone are loaded, and render in the mode asked for.
-                    raise RuntimeError(f"FreeType rendered pixel mode {bitmap.pixel_mode}, not {expected_mode}")
-                pixels = _unpack_bitmap(bitmap, mono=self.quality == 3)
-                size, bearing = (bitmap.width // channels, bitmap.rows), (slot.bitmap_left, -slot.bitmap_top)
+                pixels = _unpack_bitmap(bitmap)
+                size, bearing = (bitmap.width, bitmap.rows), (slot.bitmap_left, -slot.bitmap_top)
             else:
-                # Upright smoothed ink is sampled as GDI samples it.
+                # Smoothed ink is sampled as GDI samples it.
                 from .text_transform import device_contours, smoothed_mask  # noqa: PLC0415 - as _scan_masks
 
                 dropout = (self.pixels_per_em or self.font.size.y_ppem) <= 32
@@ -512,19 +514,13 @@ class RasterFont:
                     window=self.ink_window if channels == 3 else None,
                 )
             ink_span = rounded(Fraction(ink_bounds.xMin, 64)), rounded(Fraction(ink_bounds.xMax, 64))
-            # Unhinted oblique realization encloses ink in whole pixels;
-            # decoration placement retains its separate nearest-pixel span.
-            background_ink_span = (
-                (ink_bounds.xMin // 64, ceil(Fraction(ink_bounds.xMax, 64))) if self.escapement % 900 else ink_span
-            )
             if self.blank:
                 size, bearing, pixels = (0, 0), (0, 0), b""
             elif masks is not None and self.quality == 3:
                 styled = masks.glyph(index, max_pixels)
                 size, bearing, pixels = styled.size, styled.bearing, styled.pixels
-            if not self.escapement:
-                ppem = self.pixels_per_em or self.font.size.y_ppem
-                size, bearing, pixels = _within_cell(size, bearing, pixels, channels, self.ascent, self.descent, ppem)
+            ppem = self.pixels_per_em or self.font.size.y_ppem
+            size, bearing, pixels = _within_cell(size, bearing, pixels, channels, self.ascent, self.descent, ppem)
             window = self.ink_window if channels == 1 and pixels else None
             if window is not None:
                 size, bearing, pixels = _windowed(size, bearing, pixels, *window)
@@ -537,7 +533,7 @@ class RasterFont:
                 channels,
                 source=masks if self.quality == 3 else None,
                 ink_span=ink_span,
-                background_ink_span=background_ink_span,
+                background_ink_span=ink_span,
                 # GDI's monochrome bitmap starts at the first pixel centre
                 # that the ink strictly covers, FreeType's may start earlier.
                 # With ClearType it starts at the first pixel that samples of the plain ink cover.
@@ -719,11 +715,11 @@ def _within(span, start, end):
     return min(max(span[0], start), end), max(min(span[1], end), start)
 
 
-def _unpack_bitmap(bitmap, *, mono):
-    """Copy a rendered FreeType bitmap to one byte per sample, row-major.
+def _unpack_bitmap(bitmap):
+    """Copy FreeType's bitmap of one bit a pixel to 0 or 255 a byte, row-major.
 
-    Monochrome bits become 0 or 255. Read the raw buffer once rather than
-    through freetype-py's per-byte ``buffer`` list.
+    Read the raw buffer once rather than through freetype-py's per-byte
+    ``buffer`` list.
     """
     width, rows, pitch = bitmap.width, bitmap.rows, bitmap.pitch
     if not width or not rows:
@@ -732,11 +728,7 @@ def _unpack_bitmap(bitmap, *, mono):
         # FreeType renders outlines downwards.
         raise RuntimeError(f"FreeType rendered a bitmap with pitch {pitch}")
     data = string_at(bitmap._FT_Bitmap.buffer, rows * pitch)
-    if mono:
-        return Image.frombytes("1", (width, rows), data, "raw", "1", pitch).convert("L").tobytes()
-    if pitch == width:
-        return data
-    return b"".join(data[row : row + width] for row in range(0, rows * pitch, pitch))
+    return Image.frombytes("1", (width, rows), data, "raw", "1", pitch).convert("L").tobytes()
 
 
 def simulates_bold(weight, requested, *, outline=True) -> bool:
@@ -1247,8 +1239,9 @@ class FontFace:
     def _outlines(self, size, width, quality, escapement, bold, italic, blank, *, forced=False):
         """The font as filled outlines, at sizes where GDI makes no glyph bitmaps, or ``forced``; otherwise None.
 
-        Upright ClearType in simulated bold and italic comes from it too, as bitmaps: the driver slants the outline
-        through its matrix, as it turns one, and smears the samples as upright (see ``sampled_bold``)."""
+        Turned text comes from it too, as bitmaps, and so does upright smoothed text in simulated bold and italic: the
+        driver slants the outline through its matrix, as it turns one, and smears the samples as upright (see
+        ``sampled_bold``)."""
         from .text_transform import TransformedFont, device_box, fills_outlines  # noqa: PLC0415 - as _scan_masks
 
         sine, cosine = glyph_rotation(escapement)
@@ -1258,7 +1251,7 @@ class FontFace:
             sine, cosine = Fraction(sine), Fraction(cosine)
             matrix = (cosine * across, -sine * down, -sine * across, -cosine * down)
         outlined = forced or fills_outlines(device_box(self.bounds, matrix), quality)
-        if not outlined and not (bold and italic and quality not in (3, 4) and not escapement and not self.hinted):
+        if not outlined and not escapement and not (bold and italic and quality != 3 and not self.hinted):
             return None
         return TransformedFont(
             self.data,
@@ -1273,7 +1266,10 @@ class FontFace:
             oblique=italic,
             embolden=bold,
             blank=blank,
-            bounds=self.bounds,
+            # A quarter turn bounds its bitmaps by the Windows cell.
+            bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent)
+            if escapement % 1800 == 900
+            else self.bounds,
             outlined=outlined,
             composites=self.composites,
             cleartype_rows=self.cleartype_rows(

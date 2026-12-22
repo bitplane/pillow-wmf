@@ -66,6 +66,10 @@ def cases():
     yield "text-scaled-positions", scaled_positions()
     yield "text-gray-positions", gray_positions()
     yield "text-cleartype-alignment", cleartype_alignment()
+    yield "text-turned-smoothing", turned_smoothing()
+    yield "text-turned-gray-bold", turned_gray_bold()
+    yield "text-gray-bold-large", large_gray_bold()
+    yield "text-large-curves", large_curves()
     yield "text-device-widths", device_widths()
     yield "text-aligned-extents", runpy.run_path(str(Path(__file__).with_name("aligned_extent_fixtures.py")))["wmf"]()
 
@@ -209,6 +213,66 @@ def gray_positions():
         recorder.select_object(recorder.create_font(Font(height=em, width=0, weight=400, quality=4, face_name=face)))
         for run, x in runs:
             recorder.text_out(x, (14 + 20 * row) * height // 128, run)
+    return recorder
+
+
+def turned_smoothing(rows=((4, 300), (4, 900), (5, 300), (5, 900)), weight=400):
+    """Smoothed text at an angle: by row gray at 30 and 90 degrees, then ClearType; by column plain, with instructions,
+    composite and italic. ANTIALIASED_QUALITY smooths nothing as small as the ClearType rows."""
+    recorder = Recorder()
+    recorder.set_background_mode(1)
+    recorder.set_text_alignment(24)
+    faces = ((b"Test", b"AB", 0), (b"Digits Hinted", b"18", 0), (b"Composite", b"|b", 0), (b"Test", b"AB", 1))
+    for row, (quality, turn) in enumerate(rows):
+        for column, (face, run, italic) in enumerate(faces):
+            if (quality, turn, column) == (4, 300, 1):
+                continue  # Instructions move these bars at such an angle by a few hundredths of a pixel.
+            # At 30 degrees, points of the small bars would lie midway between two of the grid.
+            angle = 200 if (turn, column) == (300, 1) else turn
+            font = Font(
+                height=-20 if quality == 4 else -16,
+                width=0,
+                weight=weight,
+                quality=quality,
+                italic=italic,
+                escapement=angle,
+                orientation=angle,
+                face_name=(b"Pillow WMF " + face).ljust(32, b"\0"),
+            )
+            recorder.select_object(recorder.create_font(font))
+            x, y = {0: (2, 24), 900: (18, 29), 1800: (28, 8)}.get(turn, (4, 29))
+            recorder.text_out(x + 32 * column, y + 32 * row, run)
+    return recorder
+
+
+def turned_gray_bold():
+    """As ``turned_smoothing``, in simulated bold, gray, upright and at 30, 90 and 180 degrees."""
+    return turned_smoothing([(4, turn) for turn in (0, 300, 900, 1800)], weight=700)
+
+
+def large_gray_bold():
+    """Gray simulated bold at ems of 61 and 105 pixels, where it reaches two pixels across and one up, and three and
+    two: upright, on its side and upside down."""
+    recorder = Recorder()
+    recorder.set_background_mode(1)
+    recorder.set_text_alignment(24)
+    name = b"Pillow WMF Composite".ljust(32, b"\0")
+    for height, angle, x, y in ((61, 0, -28, 44), (61, 900, 124, 62), (105, 0, -51, 122), (61, 1800, 154, 76)):
+        font = Font(-height, 0, angle, angle, 700, quality=4, face_name=name)
+        recorder.select_object(recorder.create_font(font))
+        recorder.text_out(x, y, b"b")
+    return recorder
+
+
+def large_curves():
+    """A curved glyph at an em of 61 pixels, not smoothed and then in ClearType. Gray, or turned, a few shades differ."""
+    recorder = Recorder()
+    recorder.set_background_mode(1)
+    recorder.set_text_alignment(24)
+    name = b"Pillow WMF Curves".ljust(32, b"\0")
+    for quality, x in ((3, 0), (5, 84)):
+        recorder.select_object(recorder.create_font(Font(-61, 0, weight=400, quality=quality, face_name=name)))
+        recorder.text_out(x, 48, b"D")
     return recorder
 
 

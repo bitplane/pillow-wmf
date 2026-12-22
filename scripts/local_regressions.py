@@ -149,6 +149,10 @@ reading-raster-fifths-italic-natural-right
 reading-raster-scaled-items
 reading-raster-fifths-items-right
 text-symbols
+text-turned-gray-bold
+text-gray-bold-large
+text-large-curves
+text-turned-smoothing
 text-face-charsets
 text-raster-strike-limits
 text-symbol-gaps

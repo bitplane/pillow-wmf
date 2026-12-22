@@ -18,9 +18,9 @@ and each origin then rounds to a pixel, ``(p + 8) >> 4``.
 """
 
 from collections import defaultdict
-from ctypes import byref
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
+from functools import lru_cache
 from itertools import chain, repeat
 from math import floor, isfinite, lcm, sqrt
 from threading import Lock
@@ -28,16 +28,16 @@ from threading import Lock
 import freetype as ft
 
 from .binary import ResourceLimitError
-from .components import UNROUNDED, offset_grids, scaled_offsets, shift_outline
+from .components import UNROUNDED, offset_grids, scaled_offsets
 from .embolden import embolden
 from .font import (
     _FREETYPE,
     Glyph,
     UnrealizedFont,
     _Face,
-    _unpack_bitmap,
     cleartype_end,
     cleartype_start,
+    draws_stubs,
     driver_matrix,
     whole_em,
 )
@@ -247,7 +247,7 @@ class TransformedFont:
                 elif drawn is not None:
                     glyph = Glyph(*drawn, 0, index, 1)
                 else:
-                    glyph = self._outline(index) if self.outlined else self._render(index, max_pixels)
+                    glyph = self._draw(index, max_pixels)
                 self._glyphs[index] = glyph = replace(glyph, path_source=self)
         if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
@@ -294,50 +294,27 @@ class TransformedFont:
         cell = self.device_metrics.get(whole_em(abs(Fraction(d)) * self.units_per_em, self.units_per_em))
         return None if cell is None else (cell[0], -cell[1])
 
-    def _render(self, index, max_pixels):
-        if self.quality == 3:
-            return self._scan(index, max_pixels)
-        if self.quality != 4:
-            return self._sampled(index, max_pixels)
-        face = self._ft_face()
-        if not 0 <= index < face.num_glyphs:
-            index = 0
-        try:
-            face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-            slot = face.glyph
-            a, b, c, d = self._device_matrix()
-            if self.oblique:
-                b, d = b + OBLIQUE * a, d + OBLIQUE * c
-            # Notional units become 26.6 device units; FreeType's y is up.
-            matrix = ft.Matrix(*(_round_half_away(Fraction(value) * 64 * 65536) for value in (a, b, -c, -d)))
-            ft.FT_Outline_Transform(byref(slot.outline._FT_Outline), byref(matrix))
-            self._place_components(index, slot.outline)
-            if self.embolden:
-                ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
-            bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_PIXELS)
-            if max(1, bounds.xMax - bounds.xMin) * max(1, bounds.yMax - bounds.yMin) > max_pixels:
-                raise ResourceLimitError("Glyph pixel limit exceeded")
-            slot.render(ft.FT_RENDER_MODE_NORMAL)
-        except ft.FT_Exception as error:
-            raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
-        bitmap = slot.bitmap
-        origin = (slot.bitmap_left, -slot.bitmap_top)
-        return Glyph((bitmap.width, bitmap.rows), origin, _unpack_bitmap(bitmap, mono=False), 0, index)
+    def _draw(self, index, max_pixels):
+        if self.outlined:
+            return self._outline(index)
+        return self._scan(index, max_pixels) if self.quality == 3 else self._sampled(index, max_pixels)
 
     def _sampled(self, index, max_pixels):
-        """ClearType ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
+        """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
+        gray = self.quality == 4
+        samples, rows = (GRAY_SAMPLES, GRAY_SAMPLES) if gray else (CLEARTYPE_SAMPLES, self.cleartype_rows)
         index, contours, closed = self._device_contours(index)
+        empty = Glyph((0, 0), (0, 0), b"", 0, index, 1 if gray else 3, smoothing="gray" if gray else "cleartype")
         if not contours:
-            return Glyph((0, 0), (0, 0), b"", 0, index, 3, smoothing="cleartype")
+            return empty
         xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
         if ((max(xs) - min(xs)) // 64 + 3) * ((max(ys) - min(ys)) // 64 + 1) > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         scale = self._scaler()
         if scale.diagonal:
             # The scan moves the overscaled outline, so by a 64th of a sample.
-            shift = Fraction(1, CLEARTYPE_SAMPLES)
+            shift = Fraction(1, samples)
             contours = [[(x + shift, y) for x, y in contour] for contour in contours]
-        rows = self.cleartype_rows
         bold = (0, 0)
         if self._smeared():
             bold = sampled_bold(self._strength(), self.matrix)
@@ -346,11 +323,12 @@ class TransformedFont:
         if self.bounds is not None and (b or c):
             # The font-wide bitmap cuts the columns before they are filtered, as ``_cropped`` cuts pixels.
             across, down = self.bitmap_box()
-        (width, height), (left, top), pixels, smoothing = smoothed_mask(
+        (width, height), (left, top), pixels, _ = smoothed_mask(
             contours,
             self.quality,
             closed=closed,
             dropout=scale.pixels_per_em <= 32,
+            stubs=draws_stubs(self.data, self.index),
             rows=rows,
             bold=bold,
             window=across,
@@ -358,20 +336,21 @@ class TransformedFont:
         if down is not None and pixels:
             low, high, most = down
             if low - top > most or top + height - high > most:
-                return Glyph((0, 0), (0, 0), b"", 0, index, 3, smoothing=smoothing)
+                return empty
             first, last = max(low, top), min(high, top + height)
             if last <= first:
-                return Glyph((0, 0), (0, 0), b"", 0, index, 3, smoothing=smoothing)
-            pixels = pixels[(first - top) * 3 * width : (last - top) * 3 * width]
+                return empty
+            pitch = empty.channels * width
+            pixels = pixels[(first - top) * pitch : (last - top) * pitch]
             top, height = first, last - first
-        if (b or c) and (a or d):
-            # Off the axes GDI places the bitmap by its extent's corner over the samples a pixel, rounded.
+        if not gray and (b or c) and (a or d):
+            # Off the axes GDI places a ClearType bitmap by its extent's corner over the samples a pixel, rounded.
             first = min(x for contour in contours for x, _ in contour)
-            extent = floor((CLEARTYPE_SAMPLES * first + 31) / 64)
-            left += _rounded_over(extent, CLEARTYPE_SAMPLES) - extent // CLEARTYPE_SAMPLES
+            extent = floor((samples * first + 31) / 64)
+            left += _rounded_over(extent, samples) - extent // samples
             extent = floor((-rows * min(ys) + 32) / 64)
             top += -(-extent // rows) - _rounded_over(extent, rows)
-        return Glyph((width, height), (left, top), pixels, 0, index, 3, smoothing=smoothing)
+        return replace(empty, size=(width, height), bearing=(left, top), pixels=pixels)
 
     def _scan(self, index, max_pixels):
         """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""
@@ -388,7 +367,9 @@ class TransformedFont:
         scale = self._scaler()
         if scale.diagonal:
             contours = [[(x + 1, y) for x, y in contour] for contour in contours]
-        pixels = scan_outline(contours, closed=closed, dropout=scale.pixels_per_em <= 32)
+        pixels = scan_outline(
+            contours, closed=closed, dropout=scale.pixels_per_em <= 32, stubs=draws_stubs(self.data, self.index)
+        )
         if self._smeared():
             strength = self._strength()
             pixels = _spread(pixels, (_sign(wa), _sign(wc)), strength + 1)
@@ -498,14 +479,6 @@ class TransformedFont:
 
     def _scaler(self):
         return scaler(self.matrix, self.units_per_em, oblique=self.oblique, embolden=self.embolden)
-
-    def _place_components(self, index, outline) -> None:
-        """Move the components of a composite glyph that FreeType put on the device, y up, to where the scaler does."""
-        scale = self._scaler()
-        offsets = None if scale is None else self._component_offsets(index, scale)
-        if offsets is not None:
-            shifts = (scale.place(x - scale.across(ax), y - scale.up(ay)) for ax, ay, x, y in offsets)
-            shift_outline(outline, tuple((x, -y) for x, y in shifts))
 
     def _component_offsets(self, index, scale):
         """For each contour of a composite glyph, its component's offset in font units and as the scaler places it;
@@ -1431,7 +1404,8 @@ def _from_on_curve(raw, half):
 
 
 def _flatten(raw):
-    """A contour of (point, on-curve) pairs with quadratic arcs approximated by eight lines each."""
+    """A contour of 26.6 (point, on-curve) pairs with lines for its quadratic arcs: at least eight each, and as many as
+    keep within a unit of the arc, as the samples of a large smoothed glyph would show the difference."""
     expanded = _from_on_curve(raw, lambda value: Fraction(value, 2))
     if expanded is None:
         return None
@@ -1446,18 +1420,25 @@ def _flatten(raw):
             continue
         after = (i + 1) % len(expanded)
         (x0, y0), (x1, y1), (x2, y2) = whole[i - 1], whole[i], whole[after]
-        for first, middle, last in _ARC_WEIGHTS[1:]:
+        # Lines stray from the arc by a quarter of this over their number squared.
+        bend, count = max(abs(x0 - 2 * x1 + x2), abs(y0 - 2 * y1 + y2)), 8
+        while bend > 4 * count * count * common and count < 256:
+            count *= 2
+        whole_arc = count * count * common
+        for first, middle, last in _arc_weights(count):
             contour.append(
                 (
-                    Fraction(first * x0 + middle * x1 + last * x2, 64 * common),
-                    Fraction(first * y0 + middle * y1 + last * y2, 64 * common),
+                    Fraction(first * x0 + middle * x1 + last * x2, whole_arc),
+                    Fraction(first * y0 + middle * y1 + last * y2, whole_arc),
                 )
             )
     return contour
 
 
-# (1 - t)², 2 (1 - t) t and t² in 64ths, for t in eighths.
-_ARC_WEIGHTS = tuple(((8 - step) ** 2, 2 * (8 - step) * step, step * step) for step in range(8))
+@lru_cache(maxsize=8)
+def _arc_weights(count):
+    """(1 - t)², 2 (1 - t) t and t², times ``count`` squared, where each of ``count`` lines but the first starts."""
+    return tuple(((count - step) ** 2, 2 * (count - step) * step, step * step) for step in range(1, count))
 
 
 def _arc_commands(raw):
@@ -1591,7 +1572,23 @@ def _spans(crossings):
     return out
 
 
-def scan_outline(contours, *, closed, dropout=True, scale=(1, 1)):
+def _tips_by_line(contours, axis, unit):
+    """The pairs of crossings of the centre lines of ``axis`` that a contour joins without crossing another line, by
+    the line's pixel index: past the line there, the glyph ends."""
+    found = defaultdict(set)
+    for contour in contours:
+        crossed = []
+        for segment in zip(contour, contour[1:] + contour[:1], strict=True):
+            lines = _crossings_by_line((segment,), axis, unit)
+            falling = segment[1][axis] < segment[0][axis]
+            crossed += ((line, lines[line][0][0]) for line in sorted(lines, reverse=falling))
+        for (line, start), (following, end) in zip(crossed, crossed[1:] + crossed[:1], strict=True):
+            if line == following:
+                found[line].add((min(start, end), max(start, end)))
+    return found
+
+
+def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
     """Pixels a TrueType outline of 26.6 device points covers, y down.
 
     A pixel is covered when its centre lies inside the outline by the nonzero
@@ -1603,8 +1600,9 @@ def scan_outline(contours, *, closed, dropout=True, scale=(1, 1)):
     the left or below, or the other neighbour when that one lies outside the
     glyph bitmap. A stretch beside a pixel
     already covered is left alone; rows go first, then each column from the
-    top. ``dropout`` false skips that step. ``scale`` multiplies the points
-    across and down first.
+    top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
+    stretches at a tip of the glyph (see ``draws_stubs``). ``scale`` multiplies
+    the points across and down first.
     """
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
@@ -1654,28 +1652,41 @@ def scan_outline(contours, *, closed, dropout=True, scale=(1, 1)):
         )
         for axis in (0, 1)
     }
+    tips = {}
+
+    def skipped(axis, line, start, end):
+        if stubs:
+            return False
+        if axis not in tips:
+            tips[axis] = _tips_by_line(contours, axis, unit)
+        return start == end or (start, end) in tips[axis][line]
+
     for row in rows:
         for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
             first = -((half - start) // whole)  # the first pixel whose centre is at or after the start
-            if first * whole + half > end and not covered & {(first - 1, row), (first, row)}:
+            if first * whole + half <= end or skipped(1, row, start, end):
+                continue
+            if not covered & {(first - 1, row), (first, row)}:
                 covered.add((first - 1 if first - 1 >= left else first, row))  # the pixel to the left
     for column in columns:
         for start, end in sorted(_dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed)):
             first = -((half - start) // whole)
-            if first * whole + half > end and not covered & {(column, first - 1), (column, first)}:
+            if first * whole + half <= end or skipped(0, column, start, end):
+                continue
+            if not covered & {(column, first - 1), (column, first)}:
                 covered.add((column, first if first <= bottom else first - 1))  # the pixel below
     return covered
 
 
-def smoothed_mask(contours, quality, *, closed, dropout, rows=1, bold=(0, 0), window=None):
+def smoothed_mask(contours, quality, *, closed, dropout, stubs=True, rows=1, bold=(0, 0), window=None):
     """An upright glyph's ClearType or grayscale mask, from its contours of 26.6 device points, y down: its size,
     the offset of its first pixel, its levels and their kind. GDI scans the outline more finely than the pixels
-    (see ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down, smeared ``bold``
-    pixels across and up by simulated bold, and cut to a ``window`` of columns (see ``cleartype_levels``)."""
+    (see ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down. Simulated bold smears it by
+    ``bold`` (see ``sampled_bold``), and ClearType is cut to a ``window`` of columns (see ``cleartype_levels``)."""
     across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if quality == 4 else (CLEARTYPE_SAMPLES, rows)
-    runs = covered_runs(contours, closed=closed, dropout=dropout, scale=(across, down))
+    runs = covered_runs(contours, closed=closed, dropout=dropout, stubs=stubs, scale=(across, down))
     if quality == 4:
-        return (*gray_levels(runs), "gray")
+        return (*gray_levels(runs, bold), "gray")
     return (*cleartype_levels(runs, rows, bold, window), "cleartype")
 
 
@@ -1692,7 +1703,7 @@ def _rounded_over(extent, samples):
     return ((quotient >> 15) + 1) >> 1
 
 
-def covered_runs(contours, *, closed, dropout, scale=(1, 1)):
+def covered_runs(contours, *, closed, dropout, stubs=True, scale=(1, 1)):
     """``scan_outline``'s pixels as runs along each row: (row, first column, column after the last).
 
     Without dropout control a closed outline's runs come straight from its
@@ -1701,7 +1712,8 @@ def covered_runs(contours, *, closed, dropout, scale=(1, 1)):
     """
     if dropout or not closed:
         covered = sorted(
-            scan_outline(contours, closed=closed, dropout=dropout, scale=scale), key=lambda pixel: pixel[::-1]
+            scan_outline(contours, closed=closed, dropout=dropout, stubs=stubs, scale=scale),
+            key=lambda pixel: pixel[::-1],
         )
         runs = []
         for column, row in covered:
@@ -1745,7 +1757,7 @@ def covered_runs(contours, *, closed, dropout, scale=(1, 1)):
 
 
 def sampled_bold(strength, matrix=(1, 0, 0, -1)):
-    """How far simulated bold smears a ClearType glyph through a ``matrix`` (as ``TransformedFont`` has it) along the
+    """How far simulated bold smears a smoothed glyph through a ``matrix`` (as ``TransformedFont`` has it) along the
     device axes, as (pixels right, rows of samples down) for ``smoothed_mask``. ``strength`` is the bold's whole
     pixels, from the em. See ``smoothing``.
 
