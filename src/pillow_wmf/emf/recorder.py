@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 from math import floor
 
 from ..binary import ResourceLimitError
-from ..bitmap import encode_dib24, read_dib
+from ..bitmap import read_dib
 from ..bitmap16 import read_bitmap16
 from ..constants import (
     BS_HATCHED,
@@ -60,6 +60,16 @@ from ..trace import TraceContext
 from ..world import in_range as in_world_range
 from ..world import modified as modified_world
 from . import bitmaps, fixed, text, variable
+from .dib import (
+    BRUSH_MARKER,
+    device_bitmap,
+    device_pattern,
+    mask_bitmap,
+    packed_bitmap,
+    pattern_layout,
+    pattern_marker,
+    split_dib,
+)
 from .file import Metafile
 from .objects import FACE_NAME_BYTES, LogFont
 
@@ -67,41 +77,6 @@ STOCK_OBJECT = 0x80000000
 _RADIAL_ARGUMENTS = ("left", "top", "right", "bottom", "start_x", "start_y", "end_x", "end_y")
 NULL_PEN = 8
 BLACK_PEN = 7
-# Native recording marks bitmap brushes with this DWORD before their
-# BitmapInfo; a DIB pattern pen carries it in place of the header size.
-BRUSH_MARKER = struct.pack("<I", 0x20000000)
-CORE_HEADER = struct.pack("<I", 12)
-
-
-def _monochrome_pattern(bitmap, color_usage: int) -> bool:
-    """Whether GDI keeps a DIB pattern as a monochrome bitmap: 1bpp, with RGB colours.
-
-    Whatever its header, its BITMAPINFOHEADER is written afresh, declaring
-    no colours used, with both table entries.
-    """
-    data = bitmap.data
-    if color_usage != 0 or len(data) < 16:
-        return False
-    size = struct.unpack_from("<I", data)[0]
-    if size != 12 and not 40 <= size <= 248:
-        return False
-    depth_offset = 10 if size == 12 else 14
-    return data[depth_offset : depth_offset + 2] == b"\x01\x00"
-
-
-def _pattern_marker(bitmap, color_usage: int) -> bytes:
-    """What precedes a DIB pattern's BITMAPINFO.
-
-    A monochrome pattern whose colours are each black or white, in any
-    order or both the same, has no marker; any other colours, like every
-    other pattern, have one.
-    """
-    if _monochrome_pattern(bitmap, color_usage):
-        colours = read_dib(bitmap).colors[:2]
-        colours = (*colours, *((0, 0, 0),) * (2 - len(colours)))
-        if set(colours) <= {(0, 0, 0), (255, 255, 255)}:
-            return bytes(4)
-    return BRUSH_MARKER
 
 
 # Native recording writes LOGFONTEXDV: empty full name, style and script,
@@ -135,73 +110,6 @@ def region_data(rectangles) -> bytes:
     return header + b"".join(struct.pack("<4i", *rectangle) for rectangle in rectangles)
 
 
-def _dib_header(width, height, depth, compression, image_size) -> bytes:
-    return struct.pack("<IiiHHIIiiII", 40, width, height, 1, depth, compression, image_size, 0, 0, 0, 0)
-
-
-def _rows(layout) -> list[bytes]:
-    """Uncompressed DIB rows top-down, each trimmed to its samples and
-    re-padded to a DWORD with zeros."""
-    used = (layout.width * layout.depth + 7) // 8
-    stride = ((layout.width * layout.depth + 31) // 32) * 4
-    rows = []
-    for row in range(layout.height):
-        start = layout.offset + row * layout.stride
-        data = bytearray(layout.data[start : start + used].ljust(stride, b"\0"))
-        if layout.depth < 8 and layout.width * layout.depth % 8:
-            data[used - 1] &= 0xFF << (8 - layout.width * layout.depth % 8) & 0xFF
-        rows.append(bytes(data))
-    return rows if layout.top_down else rows[::-1]
-
-
-def _remap_indices(row: bytes, depth: int, width: int, remap) -> bytes:
-    data = bytearray(row)
-    per_byte, mask = 8 // depth, (1 << depth) - 1
-    for x in range(width):
-        shift = 8 - depth * (x % per_byte + 1)
-        index = data[x // per_byte] >> shift & mask
-        data[x // per_byte] = data[x // per_byte] & ~(mask << shift) & 0xFF | remap[index] << shift
-    return bytes(data)
-
-
-def device_bitmap(bitmap) -> tuple[bytes, bytes]:
-    """The (BitmapInfo, bits) a recording DC writes for a source DC's bitmap.
-
-    GetDIBits re-encodes it bottom-up with zero padding and its image size.
-    Indexed bitmaps carry a full 2^depth colour table, padded with zeros,
-    and declare none used; 16- and 32-bit samples are written as
-    BI_BITFIELDS with their masks (5-5-5 and 8-8-8 by default).
-    """
-    layout = read_dib(bitmap)
-    if layout.compression not in (0, 3) or not layout.complete or layout.depth not in (1, 4, 8, 16, 24, 32):
-        # The source DC holds the decoded bitmap: unwritten pixels are black.
-        return device_bitmap(encode_dib24(layout.decode(gap_color=(0, 0, 0))))
-    rows = _rows(layout)
-    if layout.depth <= 8:
-        count = 1 << layout.depth
-        colours = list(layout.colors[:count])
-        padded = colours + [(0, 0, 0)] * (count - len(colours))
-        if layout.depth == 4:
-            # 4-bpp sources are re-matched by colour: indices past a short
-            # table read as black, and each colour takes the first nearest
-            # entry of the zero-padded table. 1- and 8-bpp indices are kept.
-            def nearest(colour):
-                return min(
-                    range(count), key=lambda i: sum((a - b) ** 2 for a, b in zip(padded[i], colour, strict=True))
-                )
-
-            remap = [nearest(padded[i] if i < len(colours) else (0, 0, 0)) for i in range(count)]
-            rows = [_remap_indices(row, layout.depth, layout.width, remap) for row in rows]
-        bits = b"".join(reversed(rows))
-        table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in padded)
-        return _dib_header(layout.width, layout.height, layout.depth, 0, len(bits)) + table, bits
-    bits = b"".join(reversed(rows))
-    if layout.depth == 24:
-        return _dib_header(layout.width, layout.height, 24, 0, len(bits)), bits
-    header = _dib_header(layout.width, layout.height, layout.depth, 3, len(bits))
-    return header + struct.pack("<3I", *layout.masks), bits
-
-
 def _source_background(bitmap, state) -> int:
     """The background a transfer records: for an indexed source, the colour
     of its table entry nearest the DC's background colour (the first of any
@@ -217,51 +125,12 @@ def _source_background(bitmap, state) -> int:
     return red | green << 8 | blue << 16
 
 
-def mask_bitmap(bitmap) -> tuple[bytes, bytes]:
-    """A 1-bpp mask as written: no colour table, bottom-up, DIB_PAL_INDICES."""
-    layout = read_dib(bitmap, color_usage=2)
-    if layout.depth != 1 or layout.compression != 0 or not layout.complete:
-        return False
-    bits = b"".join(reversed(_rows(layout)))
-    return _dib_header(layout.width, layout.height, 1, 0, len(bits)), bits
-
-
-def _pattern_layout(bitmap, color_usage: int):
-    """A DIB pattern's layout; DIB_PAL_INDICES ones have no colour table, whatever their header."""
-    return read_dib(bitmap, color_usage=color_usage if bitmap.data[:4] == CORE_HEADER or color_usage == 2 else 0)
-
-
-def packed_bitmap(bitmap, color_usage: int = 0) -> tuple[bytes, bytes]:
-    """A packed DIB re-encoded as CreateDIBPatternBrushPt records it.
-
-    A core header becomes a BITMAPINFOHEADER, and its RGBTRIPLE colours
-    RGBQUADs; so does a monochrome one's, declaring no colours used.
-    """
-    layout = _pattern_layout(bitmap, color_usage)
-    if not layout.complete:
-        # Missing samples are recorded as zeros.
-        bitmap = replace(bitmap, data=bitmap.data.ljust(layout.offset + layout.stride * abs(layout.height), b"\0"))
-        layout = read_dib(bitmap, color_usage=layout.color_usage)
-    bits = b"".join(reversed(_rows(layout)))
-    if layout.header_size == 12 or _monochrome_pattern(bitmap, color_usage):
-        if layout.color_usage == 0:
-            missing = (1 << layout.depth) - len(layout.colors) if layout.depth <= 8 else 0
-            colours = (*layout.colors, *((0, 0, 0),) * missing)
-            table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colours)
-        else:
-            table = b"".join(struct.pack("<H", index) for index in layout.colors)
-        return _dib_header(layout.width, layout.height, layout.depth, 0, len(bits)) + table, bits
-    info = bytearray(bitmap.data[: layout.offset])
-    struct.pack_into("<i", info, 8, abs(layout.height))
-    struct.pack_into("<I", info, 20, len(bits))
-    return bytes(info), bits
-
-
 def _offset_record(cls, values: dict, *blocks, lead: bytes = b""):
-    """Place (info, bits) blocks after the fixed fields, as native records do.
+    """Place (info, bits) blocks after the fixed fields, as native records do. Fields without a value are zero.
 
     ``lead`` is written between the fixed fields and the first block.
     """
+    values = dict.fromkeys(cls.fields, 0) | values
     offset = 8 + struct.calcsize("<" + cls.wire_layout) + len(lead)
     names = (("bitmap_offset", "bitmap_size", "bits_offset", "bits_size"),)
     names += (("mask_offset", "mask_size", "mask_bits_offset", "mask_bits_size"),)
@@ -766,12 +635,12 @@ class Recorder(TraceContext):
         padding = b"" if entries else bytes(4)
         info = bits = b""
         if a["bitmap"] is not None:
-            if _pattern_layout(a["bitmap"], color).compression in (1, 2):
+            if pattern_layout(a["bitmap"], color).compression in (1, 2):
                 # As for DIB pattern brushes, creation from an RLE DIB fails.
                 self._created(state, _Object("pen", null=True))
                 return
             info, bits = packed_bitmap(a["bitmap"], color)
-            info = _pattern_marker(a["bitmap"], color) + info[4:]  # The marker takes the header size's place.
+            info = pattern_marker(a["bitmap"], color) + info[4:]  # The marker takes the header size's place.
 
         def create(slot):
             return bitmaps.ExtCreatePen(
@@ -830,50 +699,28 @@ class Recorder(TraceContext):
         layout = read_bitmap16(a["bitmap"])
         if layout.device is not None:
             layout = layout.device_bitmap()
-        if layout.device == 32:
-            # A 32-bit device bitmap is recorded as a bit-field DIB pattern.
-            stride = layout.width * 4
-            rows = [layout.data[layout.offset + y * layout.stride :][:stride] for y in range(layout.height)]
-            bits = b"".join(reversed(rows))
-            info = _dib_header(layout.width, layout.height, 32, 3, len(bits))
-            colour_block = (info + struct.pack("<3I", 0xFF0000, 0x00FF00, 0x0000FF), bits)
-
-            def create_colour(slot):
-                values = {"object_index": slot, "usage": 0}
-                return _offset_record(bitmaps.CreateDIBPatternBrushPt, values, colour_block, lead=BRUSH_MARKER)
-
-            self._created(state, _Object("brush", create_colour))
-            return
-        if layout.device != 1:
+        if layout.device not in (1, 32):
             # Native CreateBitmap only makes 1-bpp and display-depth bitmaps:
             # creation fails.
             self._created(state, _Object("brush", null=True))
             return
-        used = (layout.width + 7) // 8
-        stride = ((layout.width + 31) // 32) * 4
-        rows = [
-            layout.data[layout.offset + y * layout.stride : layout.offset + y * layout.stride + used].ljust(
-                stride, b"\0"
-            )
-            for y in range(layout.height)
-        ]
-        bits = b"".join(reversed(rows))
-        block = (_dib_header(layout.width, layout.height, 1, 0, len(bits)), bits)
+        # A 32-bit device bitmap is recorded as a bit-field DIB pattern.
+        cls, usage = (bitmaps.CreateMonoBrush, 2) if layout.device == 1 else (bitmaps.CreateDIBPatternBrushPt, 0)
+        block = device_pattern(layout)
 
         def create(slot):
-            values = {"object_index": slot, "usage": 2}
-            return _offset_record(bitmaps.CreateMonoBrush, values, block, lead=BRUSH_MARKER)
+            return _offset_record(cls, {"object_index": slot, "usage": usage}, block, lead=BRUSH_MARKER)
 
         self._created(state, _Object("brush", create))
 
     def _record_create_dib_pattern_brush(self, a, state, records):
-        if _pattern_layout(a["bitmap"], a["color_usage"]).compression in (1, 2):
+        if pattern_layout(a["bitmap"], a["color_usage"]).compression in (1, 2):
             # Native creation from an RLE DIB fails, leaving nothing to record.
             self._created(state, _Object("brush", null=True))
             return
         usage = a["color_usage"]
         block = packed_bitmap(a["bitmap"], usage)
-        marker = _pattern_marker(a["bitmap"], usage)
+        marker = pattern_marker(a["bitmap"], usage)
 
         def create(slot):
             values = {"object_index": slot, "usage": usage}
@@ -1646,21 +1493,23 @@ class Recorder(TraceContext):
     def _transfer_bounds(self, state, x, y, width, height) -> Rect:
         return self._device_rect(state, x, y, x + width, y + height)
 
+    def _transfer(self, cls, bounds, values, state, records, *blocks):
+        """Record a transfer into the device ``bounds``, as far as the clipping lets it draw."""
+        bounds = self._clipped(state, bounds)
+        values |= zip(bitmaps.BOUNDS, bounds or (0, 0, -1, -1), strict=True)
+        records.append(_offset_record(cls, values, *blocks))
+        self._draw(state, bounds)
+
     def _blit(self, cls, a, state, records, *, source=True, extra=None, mask=None):
-        bounds = self._clipped(state, self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"]))
-        values = dict.fromkeys(cls.fields, 0)
-        values |= dict(
-            zip(("bounds_left", "bounds_top", "bounds_right", "bounds_bottom"), bounds or (0, 0, -1, -1), strict=True)
-        )
-        values |= {key: a[key] for key in ("x", "y", "width", "height")}
+        values = {key: a[key] for key in ("x", "y", "width", "height")}
         values |= {"src_m11": 1.0, "src_m22": 1.0}
         values |= extra or {}
         blocks = ()
         if source and a.get("source") is not None:
             values |= {"src_x": a["src_x"], "src_y": a["src_y"], "background": _source_background(a["source"], state)}
             blocks = (device_bitmap(a["source"]), mask)
-        records.append(_offset_record(cls, values, *blocks))
-        self._draw(state, bounds)
+        bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"])
+        self._transfer(cls, bounds, values, state, records, *blocks)
 
     def _record_pat_blt(self, a, state, records):
         self._blit(bitmaps.BitBlt, a, state, records, source=False, extra={"rop": a["rop"]})
@@ -1713,8 +1562,8 @@ class Recorder(TraceContext):
     def _record_mask_blt(self, a, state, records):
         if a["source"] is None:
             return  # Native recording writes nothing for a source-less MaskBlt.
-        mask = mask_bitmap(a["mask"]) if a["mask"] is not None else None
-        if mask is False:
+        mask = None if a["mask"] is None else mask_bitmap(a["mask"])
+        if mask is None and a["mask"] is not None:
             return  # GDI fails a MaskBlt whose mask is not a 1-bpp bitmap.
         extra = {"rop": a["rop"], "mask_x": a["mask_x"], "mask_y": a["mask_y"], "mask_usage": 2}
         if a.get("src_size") is not None:
@@ -1726,35 +1575,30 @@ class Recorder(TraceContext):
         (x0, y0), (x1, y1), (x2, y2) = a["points"]
         corners = ((x0, y0), (x1, y1), (x2, y2), (x1 + x2 - x0, y1 + y2 - y0))
         box = self._device_box(state, corners)
-        bounds = self._clipped(state, (box[0], box[1], box[2] - 1, box[3] - 1))
-        values = dict.fromkeys(bitmaps.PlgBlt.fields, 0)
-        values |= dict(
-            zip(("bounds_left", "bounds_top", "bounds_right", "bounds_bottom"), bounds or (0, 0, -1, -1), strict=True)
-        )
-        values |= {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
+        values = {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
         values |= {key: a[key] for key in ("src_x", "src_y", "src_width", "src_height", "mask_x", "mask_y")}
         values |= {"src_m11": 1.0, "src_m22": 1.0, "mask_usage": 2}
         values["background"] = _source_background(a["source"], state)
-        mask = mask_bitmap(a["mask"]) if a["mask"] is not None else None
-        if mask is False:
+        mask = None if a["mask"] is None else mask_bitmap(a["mask"])
+        if mask is None and a["mask"] is not None:
             return  # GDI fails a PlgBlt whose mask is not a 1-bpp bitmap.
-        records.append(_offset_record(bitmaps.PlgBlt, values, device_bitmap(a["source"]), mask))
-        self._draw(state, bounds)
+        bounds = (box[0], box[1], box[2] - 1, box[3] - 1)
+        self._transfer(bitmaps.PlgBlt, bounds, values, state, records, device_bitmap(a["source"]), mask)
 
     def _record_set_dib_to_device(self, a, state, records):
-        # A packed DIB is recorded as given.
-        layout = read_dib(a["source"], color_usage=a["color_usage"])
-        info, bits = a["source"].data[: layout.offset], a["source"].data[layout.offset :]
-        bounds = self._clipped(state, self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"]))
-        values = dict.fromkeys(bitmaps.SetDIBitsToDevice.fields, 0)
-        values |= dict(
-            zip(("bounds_left", "bounds_top", "bounds_right", "bounds_bottom"), bounds or (0, 0, -1, -1), strict=True)
-        )
-        values |= {"x": a["x"], "y": a["y"], "src_x": a["src_x"], "src_y": a["src_y"]}
-        values |= {"src_width": a["width"], "src_height": a["height"], "usage": a["color_usage"]}
-        values |= {"start_scan": a["start_scan"], "scan_count": a["scan_count"]}
-        records.append(_offset_record(bitmaps.SetDIBitsToDevice, values, (info, bits)))
-        self._draw(state, bounds)
+        values = {key: a[key] for key in ("x", "y", "src_x", "src_y", "start_scan", "scan_count")}
+        values |= {"src_width": a["width"], "src_height": a["height"]}
+        self._packed_transfer(bitmaps.SetDIBitsToDevice, a, values, state, records)
+
+    def _record_stretch_dib(self, a, state, records):
+        keys = ("x", "y", "width", "height", "src_x", "src_y", "src_width", "src_height", "rop")
+        self._packed_transfer(bitmaps.StretchDIBits, a, {key: a[key] for key in keys}, state, records)
+
+    def _packed_transfer(self, cls, a, values, state, records):
+        """Record a transfer of a packed DIB, which is written as given."""
+        usage = a["color_usage"]
+        bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"])
+        self._transfer(cls, bounds, values | {"usage": usage}, state, records, split_dib(a["source"], usage))
 
     def _record_gradient_fill(self, a, state, records):
         vertices = tuple(tuple(vertex) for vertex in a["vertices"])
@@ -1762,35 +1606,6 @@ class Recorder(TraceContext):
         bounds = self._clipped(state, (box[0], box[1], box[2] - 1, box[3] - 1) if box else None)
         meshes = tuple(tuple(mesh) for mesh in a["meshes"])
         records.append(variable.GradientFill(bounds or (0, 0, -1, -1), a["mode"], vertices, meshes))
-        self._draw(state, bounds)
-
-    def _record_stretch_dib(self, a, state, records):
-        data = a["source"].data
-        layout = read_dib(a["source"], color_usage=a["color_usage"])
-        info, bits = data[: layout.offset], data[layout.offset :]
-        bounds = self._clipped(state, self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"]))
-        cls = bitmaps.StretchDIBits
-        offset = 8 + struct.calcsize("<" + cls.wire_layout)
-        records.append(
-            cls(
-                *(bounds or (0, 0, -1, -1)),
-                a["x"],
-                a["y"],
-                a["src_x"],
-                a["src_y"],
-                a["src_width"],
-                a["src_height"],
-                offset,
-                len(info),
-                offset + len(info),
-                len(bits),
-                a["color_usage"],
-                a["rop"],
-                a["width"],
-                a["height"],
-                info + bits,
-            )
-        )
         self._draw(state, bounds)
 
     # Output ------------------------------------------------------------------

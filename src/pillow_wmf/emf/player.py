@@ -14,8 +14,6 @@ import struct
 from collections.abc import Callable
 
 from ..binary import FormatError, Limits, ResourceLimitError
-from ..bitmap import read_dib
-from ..bitmap16 import encode_bitmap16
 from ..clip import region_outlines
 from ..constants import (
     ALTERNATE,
@@ -28,7 +26,6 @@ from ..constants import (
     OPAQUE,
     R2_COPYPEN,
 )
-from ..dib_rle import truncate_rle
 from ..gdi import GDI, Handle, UnsupportedOperation
 from ..geometry import coverage_spans
 from ..limits import CLIP_MARGIN
@@ -45,11 +42,25 @@ from ..objects import (
     RegionGeometry,
     UnicodeText,
 )
-from ..palette import DEFAULT_COLORS
 from ..playback import DrawingError, Omissions, PlaybackError, PlaybackLimitError, Player, SaveLevels
 from ..playback import Omission as Omission
 from . import bitmaps, fixed, system, text, variable
 from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, RecordType
+from .dib import (
+    DIB_PAL_INDICES,
+    Fails,
+    complete_dib,
+    compression_of,
+    dib_header,
+    dib_height,
+    info_header,
+    mask_dib,
+    mono_pattern,
+    pen_dib,
+    record_dib,
+    scan_band,
+    source_dib,
+)
 from .file import Metafile
 from .objects import region_rectangles
 from .records import UnknownRecord, interpret_record, record_type
@@ -59,9 +70,6 @@ from .validation import accepted
 STOCK_OBJECT = 0x80000000
 BS_NULL = 1
 BS_DIBPATTERN = 5
-DIB_RGB_COLORS = 0
-DIB_PAL_COLORS = 1
-DIB_PAL_INDICES = 2
 SRCCOPY = 0x00CC0020
 ETO_NO_RECT = text.ETO_NO_RECT
 ETO_PDY = text.ETO_PDY
@@ -127,22 +135,6 @@ def _font(record):
     }
 
 
-def _dib(record, info: bytes | None = None) -> BitmapData:
-    """The record's BitmapInfo and bits as one packed DIB.
-
-    The bits sit where the header puts them for the record's colour usage
-    (a DIB_PAL_COLORS table holds 16-bit entries), as native playback reads
-    them from their own offset whatever the BitmapInfo block's size.
-    """
-    info, bits = record.bitmap_info if info is None else info, record.bits
-    usage = record.usage
-    try:
-        offset = read_dib(BitmapData("dib", info + bits), color_usage=usage if usage in (0, 1, 2) else 0).offset
-    except (FormatError, UnsupportedOperation, ResourceLimitError):
-        return BitmapData("dib", info + bits)
-    return BitmapData("dib", info[:offset].ljust(offset, b"\0") + bits)
-
-
 def _source_blit(record):
     if not record.bitmap_size:
         # A recorded PatBlt is a BitBlt without a source bitmap.
@@ -167,7 +159,7 @@ def _source_blit(record):
         "src_x": source[0],
         "src_y": source[1],
         "rop": record.rop,
-        "source": _source_dib(record),
+        "source": source_dib(record),
     }
     if stretch or source[2:] != (record.width, record.height):
         return "dib_stretch_blt", arguments | {"src_width": source[2], "src_height": source[3]}
@@ -198,70 +190,6 @@ def _source_edge(scale, value, offset):
     return math.floor(product + offset + 0.5)
 
 
-def _info_header(info: bytes, usage: int = DIB_RGB_COLORS) -> bytes:
-    """A core header widened to a BITMAPINFOHEADER, as EMF playback converts it.
-
-    StretchDIBits, the source blits and DIB pattern brushes and pens convert a core
-    header, expanding an RGB table's triples to quads; SetDIBitsToDevice and
-    WMF playback reject it. A table shorter than the depth needs is left for
-    the reader to reject.
-    """
-    if len(info) < 12 or struct.unpack_from("<I", info)[0] != 12:
-        return info
-    width, height, planes, depth = struct.unpack_from("<HHHH", info, 4)
-    table = info[12:]
-    if depth <= 8:
-        count = 1 << depth
-        entry = 3 if usage == DIB_RGB_COLORS else 2
-        if len(table) < count * entry:
-            return info
-        table = table[: count * entry]
-        if usage == DIB_RGB_COLORS:
-            table = b"".join(table[i : i + 3] + b"\0" for i in range(0, len(table), 3))
-    else:
-        table = b""
-    return struct.pack("<IiiHHIIiiII", 40, width, height, planes, depth, 0, 0, 0, 0, 0, 0) + table
-
-
-def _compression(info: bytes) -> int:
-    if len(info) < 20 or struct.unpack_from("<I", info)[0] < 40:
-        return 0
-    return struct.unpack_from("<I", info, 16)[0]
-
-
-def _source_dib(record) -> BitmapData:
-    """The record's DIB with any palette-index colour table resolved.
-
-    Playback realizes DIB_PAL_COLORS sources in a memory DC holding the
-    default palette, whatever palette the metafile selected; indexes wrap.
-    A compressed source cannot be selected into that DC.
-    """
-    if _compression(record.bitmap_info) in (1, 2):
-        raise Fails
-    if record.usage == DIB_RGB_COLORS:
-        return _dib(record, _info_header(record.bitmap_info))
-    if record.usage != DIB_PAL_COLORS:
-        raise Fails  # Other colour usages cannot realize a source bitmap.
-    info = record.bitmap_info
-    header_size = struct.unpack_from("<I", info)[0] if len(info) >= 4 else 0
-    core = header_size == 12
-    if len(info) < header_size or not core and (header_size < 40 or len(info) < 36):
-        raise Fails
-    depth = struct.unpack_from("<H", info, 10 if core else 14)[0]
-    used = 0 if core else struct.unpack_from("<I", info, 32)[0]
-    if depth > 8:
-        return _dib(record)
-    count = min(used or 1 << depth, 1 << depth)
-    table = info[header_size : header_size + 2 * count]
-    if len(table) < 2 * count:
-        raise Fails
-    entry = (lambda c: bytes(reversed(c))) if core else (lambda c: bytes((*reversed(c), 0)))
-    colors = b"".join(
-        entry(DEFAULT_COLORS[index % len(DEFAULT_COLORS)]) for index in struct.unpack(f"<{count}H", table)
-    )
-    return BitmapData("dib", info[:header_size] + colors + record.bits)
-
-
 def _transparent_blt(record):
     source = _source_rectangle(record, record.src_x, record.src_y, record.src_width, record.src_height)
     if source is None:
@@ -273,7 +201,7 @@ def _transparent_blt(record):
         "height": record.height,
         **dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)),
         "transparent": record.transparent,
-        "source": _source_dib(record),
+        "source": source_dib(record),
     }
 
 
@@ -285,18 +213,18 @@ def _alpha_blend(record):
     source = _source_rectangle(record, record.src_x, record.src_y, record.src_width, record.src_height)
     if source is None:
         return None, None
-    bitmap = _source_dib(record)
-    height = _dib_height(record.bitmap_info)
+    bitmap = source_dib(record)
+    height = dib_height(record.bitmap_info)
     if not (source[2] and source[3]) and record.src_width and record.src_height and height is not None:
         # The stretch of a source the transform leaves no pixels of paints
         # nothing into the buffer it blends from, which stays black.
         constant, alpha = record.blend >> 16 & 255, record.blend >> 24
-        (width,) = struct.unpack_from("<i", _info_header(record.bitmap_info), 4)
+        (width,) = struct.unpack_from("<i", info_header(record.bitmap_info), 4)
         inside = 0 <= source[0] <= width and 0 <= source[1] <= abs(height)
         if record.blend & 0x100 or not inside or (constant == 255 and not alpha):
             return None, None
         source = 0, 0, 1, 1
-        bitmap = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 32, 0, 0, 0, 0, 0, 0) + bytes(4))
+        bitmap = BitmapData("dib", dib_header(1, 1, 32) + bytes(4))
     return "alpha_blend", {
         "x": record.x,
         "y": record.y,
@@ -308,15 +236,6 @@ def _alpha_blend(record):
     }
 
 
-def _transfer_mask(record) -> BitmapData | None:
-    """The mask of a MaskBlt or PlgBlt. Neither draws anything with one that starts with its top row."""
-    if not record.mask_size:
-        return None
-    if len(record.mask_info) >= 12 and struct.unpack_from("<i", record.mask_info, 8)[0] < 0:
-        raise Fails
-    return BitmapData("dib", record.mask_info + record.mask_bits)
-
-
 def _mask_blt(record):
     source = (record.src_x, record.src_y, record.width, record.height)
     if record.bitmap_size:
@@ -325,7 +244,6 @@ def _mask_blt(record):
             return None, None
     # The mask covers the mapped source rectangle and stretches with it.
     sized = {} if source[2:] == (record.width, record.height) else {"src_size": source[2:]}
-    mask = _transfer_mask(record)
     return "mask_blt", {
         "x": record.x,
         "y": record.y,
@@ -334,8 +252,8 @@ def _mask_blt(record):
         "src_x": source[0],
         "src_y": source[1],
         "rop": record.rop,
-        "source": _source_dib(record) if record.bitmap_size else None,
-        "mask": mask,
+        "source": source_dib(record) if record.bitmap_size else None,
+        "mask": mask_dib(record),
         "mask_x": record.mask_x,
         "mask_y": record.mask_y,
         "mask_usage": record.mask_usage,
@@ -368,12 +286,11 @@ def _plg_blt(record):
     source = _source_rectangle(record, *rectangle)
     if source is None:
         return None, None
-    mask = _transfer_mask(record)
     return "plg_blt", {
         "points": ((record.x0, record.y0), (record.x1, record.y1), (record.x2, record.y2)),
         **dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)),
-        "source": _source_dib(record),
-        "mask": mask,
+        "source": source_dib(record),
+        "mask": mask_dib(record),
         "mask_x": record.mask_x,
         "mask_y": record.mask_y,
         "mask_usage": record.mask_usage,
@@ -394,166 +311,52 @@ def _stretch_dib(record):
         "src_height": record.src_height,
         "rop": record.rop,
         "color_usage": record.usage,
-        "source": _complete_dib(_dib(record, _info_header(record.bitmap_info, record.usage)), record.usage),
+        "source": complete_dib(record_dib(record, info_header(record.bitmap_info, record.usage)), record.usage),
     }
-
-
-def _complete_dib(bitmap: BitmapData, usage: int) -> BitmapData:
-    """StretchDIBits playback copies short bits into a zero-filled buffer of the full size.
-
-    That size counts every plane, so a plane count above one also draws; a
-    size past 32 bits fails. Only the zeros that decoding can read are added:
-    the first plane's scan lines, or an end of line for every row of a
-    compressed stream, whose last command they may also complete.
-    """
-    try:
-        layout = read_dib(bitmap, color_usage=usage if usage in (0, 1, 2) else 0)
-    except (FormatError, UnsupportedOperation, ResourceLimitError):
-        return bitmap
-    if layout.complete:
-        return bitmap
-    if layout.bits_size >= 2**32 - 1:
-        raise Fails  # The largest 32-bit value is the size function's error.
-    data, stored = bytearray(bitmap.data), len(bitmap.data) - layout.offset
-    if layout.compression in (1, 2):
-        size = min(layout.bits_size, stored + 2 * layout.height + 256)
-        struct.pack_into("<I", data, 20, size)
-    else:
-        size = layout.stride * layout.height
-        struct.pack_into("<H", data, 8 if layout.header_size == 12 else 12, 1)
-    return BitmapData("dib", bytes(data.ljust(layout.offset + size, b"\0")))
-
-
-def _dib_height(info: bytes) -> int | None:
-    """The DIB height from a BITMAPCOREHEADER or BITMAPINFOHEADER, if present."""
-    if len(info) >= 12 and struct.unpack_from("<I", info)[0] == 12:
-        return struct.unpack_from("<h", info, 6)[0]
-    return struct.unpack_from("<i", info, 8)[0] if len(info) >= 12 else None
 
 
 def _set_dib_to_device(record):
     """Native playback scales the transfer with the playback transform.
 
     A record carrying every scan line plays exactly as a SRCCOPY stretch of
-    the whole source rectangle. A partial band carries only its own scan
-    lines; see ``_scan_band``.
+    the whole source rectangle. So does a partial band, as a bitmap of its
+    own; rows of the rectangle outside the band draw nothing.
     """
     if not record.bitmap_size:
         raise Fails
-    height = _dib_height(record.bitmap_info)
+    height, src_y = dib_height(record.bitmap_info), record.src_y
     if record.start_scan == 0 and height is not None and record.scan_count >= abs(height):
         info = record.bitmap_info
-        if _compression(info) in (1, 2):
+        if compression_of(info) in (1, 2):
             if height < 0:
                 raise Fails  # GDI cannot realize a top-down compressed DIB.
             if not struct.unpack_from("<I", info, 20)[0]:
                 # An unsized stream is sized by the record's bits.
                 info = info[:20] + struct.pack("<I", len(record.bits)) + info[24:]
-        return "stretch_dib", {
-            "x": record.x,
-            "y": record.y,
-            "width": record.src_width,
-            "height": record.src_height,
-            "src_x": record.src_x,
-            "src_y": record.src_y,
-            "src_width": record.src_width,
-            "src_height": record.src_height,
-            "rop": SRCCOPY,
-            "color_usage": record.usage,
-            "source": _dib(record, info),
-        }
-    return _scan_band(record)
-
-
-def _scan_band(record):
-    """A partial scan band as a stretch of the whole source rectangle.
-
-    The band's lines form a bitmap of their own whose top row is a bottom-up
-    band's last line or a top-down band's first. The source rectangle's top
-    is row ``start + count - src_y - src_height`` of that bitmap, with a
-    bottom-up count limited to the lines the DIB has. The
-    rectangle stretches as a whole; its rows outside the band draw nothing.
-    """
-    info = record.bitmap_info
-    if len(info) < 40 or struct.unpack_from("<I", info)[0] < 40:
-        raise Fails
-    width, height, _, depth, compression = struct.unpack_from("<iiHHI", info, 4)
-    rle = compression in (1, 2)
-    if not (compression in (0, 3) or (rle and height > 0)) or width <= 0 or height == 0:
-        raise Fails  # GDI cannot realize a top-down compressed or empty DIB.
-    top_down, lines = height < 0, abs(height)
-    if record.start_scan >= lines or not record.scan_count:
-        return None, None
-    count = record.scan_count if top_down else min(record.scan_count, lines - record.start_scan)
-    rows = min(count, lines)
-    bits = record.bits
-    if rle:
-        # A compressed band is the stream from its start, decoded into the
-        # band's own lines.
-        band = truncate_rle(bits, depth, rows)
+        source = record_dib(record, info)
     else:
-        stride = (width * depth + 31) // 32 * 4
-        if len(bits) < stride * rows:
-            raise Fails
-        scans = [bits[row * stride : (row + 1) * stride] for row in range(rows)]
-        # Stored bottom-up, where StretchDIBits measures rows from the last line.
-        band = b"".join(reversed(scans) if top_down else scans)
-    offset = record.start_scan + count - record.src_y - record.src_height
-    if not (-record.src_height < offset < rows):
-        return None, None
-    # A compressed band keeps its stream's size; an uncompressed one is sized by its lines.
-    size = len(band) if rle else 0
-    header = info[:4] + struct.pack("<ii", width, rows) + info[12:20] + struct.pack("<I", size) + info[24:]
-    # Rows of the rectangle beyond the band have no source scan and are skipped.
+        band = scan_band(record)
+        if band is None:
+            return None, None
+        source, rows, end = band
+        # The band's row that the bottom of the source rectangle lies on.
+        offset = end - record.src_y - record.src_height
+        if not (-record.src_height < offset < rows):
+            return None, None
+        src_y = rows - offset - record.src_height
     return "stretch_dib", {
         "x": record.x,
         "y": record.y,
         "width": record.src_width,
         "height": record.src_height,
         "src_x": record.src_x,
-        "src_y": rows - offset - record.src_height,
+        "src_y": src_y,
         "src_width": record.src_width,
         "src_height": record.src_height,
         "rop": SRCCOPY,
         "color_usage": record.usage,
-        "source": BitmapData("dib", header + band),
+        "source": source,
     }
-
-
-def _mono_brush(record):
-    """CreateMonoBrush is CreatePatternBrush on a monochrome bitmap.
-
-    Its colours come from the text and background colours when drawn, so the
-    DIB's own colour table is ignored. The samples become the same native
-    pattern storage a WMF pattern brush uses.
-    """
-    info = record.bitmap_info
-    if len(info) < 16 or struct.unpack_from("<I", info)[0] < 40:
-        raise Fails
-    width, height, _, depth = struct.unpack_from("<iiHH", info, 4)
-    if depth != 1 or width <= 0 or height == 0:
-        raise Fails
-    stride = (width + 31) // 32 * 4
-    bits = record.bits
-    rows = abs(height)
-    if len(bits) < stride * rows:
-        raise Fails
-    order = range(rows) if height < 0 else range(rows - 1, -1, -1)
-    samples = [bits[y * stride + x // 8] >> (7 - x % 8) & 1 for y in order for x in range(width)]
-    return "create_pattern_brush", {"bitmap": encode_bitmap16(width, rows, samples, pattern=True, native_pattern=True)}
-
-
-# Native recording writes this DWORD in place of a DIB pattern pen's
-# BitmapInfo size; the header is otherwise an ordinary BITMAPINFOHEADER.
-PEN_DIB_MARKER = 0x20000000
-
-
-def _pen_dib(record) -> BitmapData:
-    """The pen's packed DIB; like a DIB pattern brush, it converts a core header. The colour usage is the LOGBRUSH colour."""
-    info = record.bitmap_info
-    if len(info) >= 4 and struct.unpack_from("<I", info)[0] == PEN_DIB_MARKER:
-        info = struct.pack("<I", 40) + info[4:]
-    return BitmapData("dib", _info_header(info, record.color) + record.bits)
 
 
 def _ext_create_pen(record):
@@ -571,16 +374,12 @@ def _ext_create_pen(record):
         "brush_style": record.brush_style,
         "hatch": record.hatch,
         "entries": tuple(record.style_entries),
-        "bitmap": _pen_dib(record) if pattern and record.bitmap_size else None,
+        "bitmap": pen_dib(record) if pattern and record.bitmap_size else None,
     }
 
 
 # Text records carrying a graphics mode and font transform scales.
 TEXT_RECORDS = (text.ExtTextOutA, text.ExtTextOutW, text.PolyTextOutA, text.PolyTextOutW, text.SmallTextOut)
-
-
-class Fails(Exception):
-    """Native playback fails the record without drawing; an object it creates is not made."""
 
 
 def _text_arguments(x, y, value, options, rectangle, advances):
@@ -741,14 +540,15 @@ TRANSLATIONS: dict[type, Callable] = {
     fixed.SetColorAdjustment: _color_adjustment,
     bitmaps.AlphaBlend: _alpha_blend,
     variable.GradientFill: _gradient_fill,
-    bitmaps.CreateMonoBrush: _mono_brush,
+    # CreateMonoBrush is CreatePatternBrush on a monochrome bitmap.
+    bitmaps.CreateMonoBrush: lambda r: ("create_pattern_brush", {"bitmap": mono_pattern(r)}),
     bitmaps.CreateDIBPatternBrushPt: lambda r: (
         "create_dib_pattern_brush",
         # The brush reads one packed DIB from the BitmapInfo block onwards.
         {
             "style": BS_DIBPATTERN,
             "color_usage": r.usage,
-            "bitmap": BitmapData("dib", _info_header(r.bitmap_info, r.usage) + r.bits),
+            "bitmap": BitmapData("dib", info_header(r.bitmap_info, r.usage) + r.bits),
         },
     ),
     bitmaps.ExtCreatePen: _ext_create_pen,
