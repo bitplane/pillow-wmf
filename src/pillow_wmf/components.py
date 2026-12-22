@@ -188,16 +188,27 @@ def _point_offsets(segments, point) -> Offset | None:
     return None
 
 
-def to_grid(value: int) -> int:
-    """A 26.6 value rounded to whole pixels, halves upwards."""
-    return (value + 32) & ~63
+# The steps that a 26.6 offset may be rounded to. ClearType has sixteenths of a pixel across the em.
+WHOLE, SIXTEENTHS, UNROUNDED = 64, 4, 1
 
 
-def sized_offsets(x_scale: int, y_scale: int, *, hinted: bool, across: bool = True) -> Callable[[Component], Offset]:
+def offset_grids(*, cleartype: bool, slanted: bool = False) -> tuple[int, int]:
+    """What the grid rounds an offset to, across the em and down it, for a glyph that may be ``slanted`` or turned."""
+    return (SIXTEENTHS if cleartype else WHOLE, SIXTEENTHS if cleartype and slanted else WHOLE)
+
+
+def to_grid(value: int, step: int = WHOLE) -> int:
+    """A 26.6 value rounded to a multiple of ``step``, halves upwards."""
+    return (value + step // 2) & -step
+
+
+def sized_offsets(
+    x_scale: int, y_scale: int, *, hinted: bool, grids: tuple[int, int] = (WHOLE, WHOLE)
+) -> Callable[[Component], Offset]:
     """Where FreeType and GDI put a component, in 26.6, for a glyph that FreeType loads at a size of 16.16 scales.
 
     Hinted, FreeType rounds the offset down the em to whole pixels, not
-    across it. Without ``across`` GDI does not either: so with ClearType.
+    across it. ``grids`` are GDI's steps, as for ``scaled_offsets``.
     """
 
     def offset(component: Component) -> Offset:
@@ -205,22 +216,22 @@ def sized_offsets(x_scale: int, y_scale: int, *, hinted: bool, across: bool = Tr
         x, y = _fix_mul(x, x_scale), _fix_mul(y, y_scale)
         if not component.flags & ROUND_XY:
             return x, y, x, y
-        return x, to_grid(y) if hinted else y, to_grid(x) if across else x, to_grid(y)
+        return x, to_grid(y) if hinted else y, to_grid(x, grids[0]), to_grid(y, grids[1])
 
     return offset
 
 
 def scaled_offsets(
-    scale: Callable[[int, int], tuple[int, int]], *, rounds: tuple[bool, bool] = (True, True)
+    scale: Callable[[int, int], tuple[int, int]], *, grids: tuple[int, int] = (WHOLE, WHOLE)
 ) -> Callable[[Component], Offset]:
     """Where FreeType puts a component, in font units, and GDI, in 26.6, for a glyph that FreeType loads in font units
-    and that ``scale`` scales to the grid. ``rounds`` says along which axes the grid rounds offsets."""
+    and that ``scale`` scales to the grid. ``grids`` are the steps it rounds offsets to along each axis."""
 
     def offset(component: Component) -> Offset:
         x, y = component.offset()
         placed = scale(x, y)
         if component.flags & ROUND_XY:
-            placed = tuple(to_grid(value) if grid else value for value, grid in zip(placed, rounds, strict=True))
+            placed = tuple(to_grid(value, step) for value, step in zip(placed, grids, strict=True))
         return x, y, *placed
 
     return offset

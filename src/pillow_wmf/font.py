@@ -16,7 +16,7 @@ from fontTools.ttLib import TTFont, TTLibError
 from PIL import Image
 
 from .binary import FormatError, ResourceLimitError
-from .components import shift_outline, sized_offsets
+from .components import offset_grids, scaled_offsets, shift_outline, sized_offsets
 from .font_queries import answering
 from .font_scaler import bold_reach, fix, hypotenuse, scaler, strike_em
 from .font_tables import Extents, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header
@@ -420,7 +420,7 @@ class RasterFont:
                 sampled_end = self._sampled_end(index, self.hinted and (masks is None or masks is not self.plain_masks))
             smear = None
             if (
-                self.quality in (5, 6)
+                self.quality not in (3, 4)
                 and not self.escapement
                 and not (self.synthetic_bold and self.synthetic_italic)
                 and self.pixels_per_em
@@ -441,7 +441,13 @@ class RasterFont:
                 if scale is not None:
                     load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
                     bold = sampled_bold(_strength(self.pixels_per_em)) if self.synthetic_bold else (0, 0)
-                    smear = scaled_contours(self.font.glyph.outline, scale), bold
+                    offsets = None
+                    if self.composites is not None:
+                        offsets = self.composites.contour_offsets(
+                            index,
+                            scaled_offsets(scale.scale, grids=offset_grids(cleartype=True, slanted=scale.slanted)),
+                        )
+                    smear = scaled_contours(self.font.glyph.outline, scale, offsets), bold
             load_glyph(self.font, index, flags)
             slot = self.font.glyph
             self._place_components(index, hinted=not flags & ft.FT_LOAD_NO_HINTING)
@@ -616,8 +622,8 @@ class RasterFont:
         if self.composites is None:
             return
         size = self.font.size
-        # ClearType keeps the offset's fraction across the em, as it keeps the outline's there.
-        offsets = sized_offsets(size.x_scale, size.y_scale, hinted=hinted, across=self.quality in (3, 4))
+        grids = offset_grids(cleartype=self.quality not in (3, 4), slanted=bool(self.synthetic_italic))
+        offsets = sized_offsets(size.x_scale, size.y_scale, hinted=hinted, grids=grids)
         shifts = self.composites.contour_shifts(index, offsets)
         if shifts is not None:
             shift_outline(self.font.glyph.outline, shifts)
@@ -1265,7 +1271,7 @@ class FontFace:
             sine, cosine = Fraction(sine), Fraction(cosine)
             matrix = (cosine * across, -sine * down, -sine * across, -cosine * down)
         outlined = forced or fills_outlines(device_box(self.bounds, matrix), quality)
-        if not outlined and not (bold and italic and quality in (5, 6) and not escapement and not self.hinted):
+        if not outlined and not (bold and italic and quality not in (3, 4) and not escapement and not self.hinted):
             return None
         return TransformedFont(
             self.data,

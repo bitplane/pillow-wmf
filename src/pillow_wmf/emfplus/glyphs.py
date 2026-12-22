@@ -15,7 +15,7 @@ import freetype as ft
 from PIL import Image
 
 from ..binary import ResourceLimitError
-from ..components import shift_outline, sized_offsets
+from ..components import offset_grids, shift_outline, sized_offsets
 from ..font import FontFace, Glyph, GlyphCache, UnrealizedFont, _unpack_bitmap, load_glyph
 from ..font_scaler import OBLIQUE as SHEAR
 from ..font_scaler import _fix_div, _fix_mul, em_scaler, fix, hypotenuse
@@ -167,8 +167,8 @@ class GlyphSource(TransformedFont):
     def _smeared(self) -> bool:
         return self.embolden and 0 < self.pixels <= 50
 
-    def _rounds_across(self) -> bool:
-        return self.smoothing is not Smoothing.CLEAR_TYPE
+    def _cleartype(self) -> bool:
+        return self.smoothing is Smoothing.CLEAR_TYPE
 
     def _strength(self) -> int:
         if self._smeared():
@@ -263,7 +263,8 @@ class GlyphSource(TransformedFont):
             load_glyph(face, index, self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
             if self.composites is not None:
                 size = face.size
-                offsets = sized_offsets(size.x_scale, size.y_scale, hinted=True, across=self._rounds_across())
+                grids = offset_grids(cleartype=self._cleartype(), slanted=scale.slanted)
+                offsets = sized_offsets(size.x_scale, size.y_scale, hinted=True, grids=grids)
                 shifts = self.composites.contour_shifts(index, offsets)
                 if shifts is not None:
                     shift_outline(face.glyph.outline, shifts)

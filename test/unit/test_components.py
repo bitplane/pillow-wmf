@@ -5,7 +5,16 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontFace
-from pillow_wmf.components import Component, _components, scaled_offsets, sized_offsets, to_grid
+from pillow_wmf.components import (
+    UNROUNDED,
+    WHOLE,
+    Component,
+    _components,
+    offset_grids,
+    scaled_offsets,
+    sized_offsets,
+    to_grid,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 # 16.16 pixels per unit at 20 pixels to an em of 1000.
@@ -37,9 +46,13 @@ def test_offsets_round_to_whole_pixels_only_where_the_component_asks(face):
     assert shifts(face, "P") == ((32, 32),) * 3
     # Hinted, FreeType has already rounded down the em.
     assert shifts(face, "F", hinted=True) == ((32, 0),) * 3
-    # ClearType keeps the fraction across.
-    offsets = sized_offsets(SCALE, SCALE, hinted=True, across=False)
+    # ClearType rounds to sixteenths across: 10.5 pixels are some, and 10.1 (646 sixty-fourths) are not.
+    offsets = sized_offsets(SCALE, SCALE, hinted=True, grids=offset_grids(cleartype=True))
     assert face.composites.contour_shifts(face.cmap[ord("F")], offsets) is None
+    assert face.composites.contour_shifts(face.cmap[ord("B")], offsets) == ((2, 0),) * 3
+    # Slanted, it does so down the em as well. FreeType rounded 0.5 pixels to one.
+    offsets = sized_offsets(SCALE, SCALE, hinted=True, grids=offset_grids(cleartype=True, slanted=True))
+    assert face.composites.contour_shifts(face.cmap[ord("F")], offsets) == ((0, -32),) * 3
 
 
 def test_each_level_of_a_composite_of_composites_rounds_its_own_offset(face):
@@ -72,7 +85,7 @@ def test_glyphs_drawn_by_the_scan_rules_take_rounded_offsets(face):
 
 def test_scaled_offsets_are_scaled_by_themselves(face):
     """Outlines in font units keep FreeType's offset there, and are placed by the offset scaled and rounded."""
-    offsets = scaled_offsets(lambda x, y: (x * 2, y * 3), rounds=(True, False))
+    offsets = scaled_offsets(lambda x, y: (x * 2, y * 3), grids=(WHOLE, UNROUNDED))
     assert face.composites.contour_offsets(face.cmap[ord("f")], offsets) == ((525, 25, 1050, 75),) * 3
     assert face.composites.contour_offsets(face.cmap[ord("F")], offsets) == ((525, 25, 1024, 75),) * 3
     assert face.composites.contour_offsets(face.cmap[ord("|")], offsets) is None

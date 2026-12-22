@@ -28,7 +28,7 @@ from threading import Lock
 import freetype as ft
 
 from .binary import ResourceLimitError
-from .components import scaled_offsets, shift_outline
+from .components import UNROUNDED, offset_grids, scaled_offsets, shift_outline
 from .embolden import embolden
 from .font import (
     _FREETYPE,
@@ -490,12 +490,7 @@ class TransformedFont:
         if scale is None or not outline.n_contours:
             return index, [], True
         raw = _raw_contours(outline, 64 if arcs else 8)
-        # The points of a component are scaled without its offset, which is scaled by itself and may be rounded.
-        offsets = chain(self._component_offsets(index, scale) or (), repeat((0, 0, 0, 0)))
-        stage = [
-            [(scale.across(u - ax) + x, scale.up(v - ay) + y, on) for (u, v), on in contour]
-            for contour, (ax, ay, x, y) in zip(raw, offsets, strict=False)
-        ]
+        stage = _offset_contours(raw, scale, self._component_offsets(index, scale))
         if self.embolden:
             # The points are emboldened between the two steps of their scaling.
             # The strength is 20 per mille of the em on both axes: the
@@ -532,12 +527,14 @@ class TransformedFont:
         None for a simple glyph."""
         if self.composites is None:
             return None
-        # Outlines in font units have no grid, and ClearType keeps fractions across the em.
-        rounds = (scale.fitted and self._rounds_across(), scale.fitted)
-        return self.composites.contour_offsets(index, scaled_offsets(scale.scale, rounds=rounds))
+        # Outlines in font units have no grid.
+        grids = (UNROUNDED, UNROUNDED)
+        if scale.fitted:
+            grids = offset_grids(cleartype=self._cleartype(), slanted=scale.slanted)
+        return self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
 
-    def _rounds_across(self) -> bool:
-        return self.quality in (3, 4)
+    def _cleartype(self) -> bool:
+        return self.quality not in (3, 4)
 
     def _cropped(self, pixels):
         """The pixels within the font-wide bitmap, which leaves no room for simulated bold.
@@ -1786,10 +1783,23 @@ def sampled_bold(strength, matrix=(1, 0, 0, -1)):
     return across, down
 
 
-def scaled_contours(outline, scale):
+def _offset_contours(contours, scale, offsets):
+    """Contours in font units after the first step of ``scale``, as (x, y, on-curve) points.
+
+    The points of a component are scaled without its offset, which is scaled
+    by itself and may be rounded: see ``TransformedFont._component_offsets``.
+    """
+    return [
+        [(scale.across(u - ax) + x, scale.up(v - ay) + y, on) for (u, v), on in contour]
+        for contour, (ax, ay, x, y) in zip(contours, chain(offsets or (), repeat((0, 0, 0, 0))), strict=False)
+    ]
+
+
+def scaled_contours(outline, scale, offsets=None):
     """A FreeType outline in font units, y up, through the driver's ``scale`` as flattened 26.6 contours, y down:
-    see ``_flatten``."""
-    raw = ([(scale(u, v), on) for (u, v), on in contour] for contour in _raw_contours(outline))
+    see ``_offset_contours`` and ``_flatten``."""
+    stage = _offset_contours(_raw_contours(outline), scale, offsets)
+    raw = ([(scale.place(x, y), on) for x, y, on in contour] for contour in stage)
     flat = (_flatten(contour, half=lambda value: Fraction(value, 2)) for contour in raw)
     return [contour for contour in flat if contour is not None]
 

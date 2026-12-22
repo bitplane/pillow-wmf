@@ -14,7 +14,8 @@ composites and a composite with its comb's metrics. ``turned`` and
 ``wide`` stretches them with a requested width in both graphics modes.
 ``gray`` and ``cleartype`` draw posts that reach past their advance in the
 colour of their opaque cells, which then show where the ink ends.
-``styles`` draws simulated bold and italic in the qualities that mean ClearType.
+``styles`` draws simulated bold and italic in the qualities that mean ClearType,
+``slanted`` italic in the others, and ClearType in other directions.
 ``emfplus-composite`` draws the letters with ``DrawDriverString`` and
 ``DrawString``, grid-fitted and not.
 """
@@ -135,17 +136,10 @@ def wide():
 
 
 def reaches(quality):
-    """A row for each tenth, a column for each kind of post: one in each cell, opaque in the colour of its ink.
-
-    ClearType leaves out the longest rounded post 10.9 pixels across, whose
-    ink Windows ends a pixel further than a fraction or a whole pixel of its
-    offset would.
-    """
+    """A row for each tenth, a column for each kind of post: one in each cell, opaque in the colour of its ink."""
     records = [fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(TA_BASELINE), *font(1, 20, quality=quality)]
     for row in range(10):
         for column in range(5):
-            if quality == CLEARTYPE and (row, column) == (9, 2):
-                continue
             color = COLORS[(row + column) % 3]
             records += fixed.SetTextColor(color), fixed.SetBkColor(color)
             records.append(text(2 + 24 * column, 11 + 12 * row, chr(0xC0 + 5 * row + column)))
@@ -162,6 +156,25 @@ def styles():
             for line, run in enumerate(("BM", "d1")):
                 records.append(text(1 + 42 * column, 14 + 32 * row + 15 * line, run))
     return ink(*records)
+
+
+def slanted():
+    """Italic, bilevel then gray, and ClearType upside down; going up, plain and italic; and a diagonal."""
+    letters = "BMd1"
+    return ink(
+        *font(1, 20, italic=1),
+        text(2, 14, letters),
+        *font(2, 20, quality=ANTIALIASED, italic=1),
+        text(2, 30, letters),
+        *font(3, 20, quality=CLEARTYPE, escapement=1800),
+        text(126, 36, letters),
+        *font(4, 20, quality=CLEARTYPE, escapement=900),
+        text(14, 124, letters),
+        *font(5, 20, quality=CLEARTYPE, escapement=900, italic=1),
+        text(34, 124, letters),
+        *font(6, 20, quality=CLEARTYPE, escapement=450),
+        text(56, 124, letters),
+    )
 
 
 def emfplus():
@@ -191,7 +204,14 @@ def emfplus():
 
 def cases():
     sheets = {f"offsets-{em}": offsets(em) for em in (16, 20, 26)}
-    sheets |= {"kinds": kinds(), "turned": turned(), "oblique": oblique(), "wide": wide(), "styles": styles()}
+    sheets |= {
+        "kinds": kinds(),
+        "turned": turned(),
+        "oblique": oblique(),
+        "wide": wide(),
+        "styles": styles(),
+        "slanted": slanted(),
+    }
     sheets |= {"gray": reaches(ANTIALIASED), "cleartype": reaches(CLEARTYPE)}
     for name, records in sheets.items():
         yield f"emf-composite-{name}", Metafile.build(records, frame=(0, 0, 3200, 3200), device=SQUARE)
