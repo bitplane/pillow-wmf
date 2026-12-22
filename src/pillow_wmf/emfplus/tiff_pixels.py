@@ -29,9 +29,7 @@ INVERTED = bytes(range(255, -1, -1))
 
 
 def load_tiff(data: bytes, limit: int) -> StoredPixels:
-    found = tiff_files.directory(data)
-    if found is None:
-        raise UnreadableImage("Windows does not open a TIFF image whose directory goes beyond the file")
+    found = _directory(data)
     if not (found.value(data, tiff_files.WIDTH, 0) and found.value(data, tiff_files.HEIGHT, 0)):
         raise UnreadableImage("A TIFF image without pixels")
     if not found.values(data, tiff_files.BITS, [1]):  # Without values that can be read, there is one bit.
@@ -62,12 +60,13 @@ def load_tiff(data: bytes, limit: int) -> StoredPixels:
         raise UnreadableImage("Windows does not open a TIFF image whose predictor is for floating point numbers")
     if predictor == 2 and bits[0] not in (8, 16):
         raise UnreadableImage(f"Windows does not open a TIFF image of {bits[0]}-bit samples with the predictor")
-    normal = tiff_files.normalised(data, found)
-    if normal is data:
-        tiff_files.check_decoded(data, found, limit)
-        normal = tiff_files.decoded(data, found)
-    if normal is not None and normal is not data:
-        return load_tiff(normal, limit)
+    if found.value(data, tiff_files.SAMPLES, 1) == 0:
+        raise UnreadableImage("A TIFF image without samples")
+    # Pillow reads files, so each step gives a file, with its directory, that Pillow reads as Windows does.
+    data, found = _changed(data, found, tiff_files.normalised(data, found))
+    tiff_files.check_decoded(data, found, limit)
+    data, found = _changed(data, found, tiff_files.decoded(data, found))
+    data, found = _changed(data, found, _first_plane(data, found))
     try:
         return _tiff_pixels(data, found, limit)
     except DamagedImage:
@@ -75,10 +74,50 @@ def load_tiff(data: bytes, limit: int) -> StoredPixels:
             # Pillow fails where the decoder refuses the header of a strip, and Windows draws nothing.
             raise UnreadableImage("Windows does not draw a TIFF image in JPEG whose decoder fails") from None
         # Windows draws what the decoder wrote before it stopped, and zeros after it.
-        normal = tiff_files.decoded(data, found, damaged=True)
-        if normal is None:
+        zeroed = tiff_files.decoded(data, found, damaged=True)
+        if zeroed is None:
             raise
-        return load_tiff(normal, limit)
+        return _tiff_pixels(*_changed(data, found, zeroed), limit)
+
+
+def _directory(data: bytes) -> tiff_files.Directory:
+    found = tiff_files.directory(data)
+    if found is None:
+        raise UnreadableImage("Windows does not open a TIFF image whose directory goes beyond the file")
+    return found
+
+
+def _changed(data: bytes, found: tiff_files.Directory, result: bytes | None) -> tuple[bytes, tiff_files.Directory]:
+    """The file that a step gave with its directory, or the one before if it had nothing to change."""
+    if result is None or result is data:
+        return data, found
+    return result, _directory(result)
+
+
+def _first_plane(data: bytes, found: tiff_files.Directory) -> bytes | None:
+    """The file with only its first plane, if Windows ignores the others; or None.
+
+    Those are further samples beside indexes, and one of no meaning beside grey
+    where zero is white. Grey where zero is black reads its samples as greys.
+    """
+    samples, photometric = found.value(data, tiff_files.SAMPLES, 1), found.value(data, tiff_files.PHOTOMETRIC)
+    if samples == 1 or found.value(data, tiff_files.PLANAR, 1) != 2:
+        return None
+    if photometric != tiff_files.PALETTE:
+        unspecified = found.values(data, tiff_files.EXTRA_SAMPLES, [])[:1] == [UNSPECIFIED]
+        if samples != 2 or not unspecified or photometric not in (tiff_files.WHITE_IS_ZERO, None):
+            return None
+    pieces = tiff_files.layout(data, found)
+    first = len(pieces.offsets) // samples
+    alone = {
+        tiff_files.SAMPLES: [1],
+        tiff_files.BITS: found.values(data, tiff_files.BITS, [1])[:1],
+        tiff_files.EXTRA_SAMPLES: None,
+        tiff_files.PLANAR: None,
+        pieces.places: pieces.offsets[:first],
+        pieces.sizes_tag: pieces.counts[:first],
+    }
+    return tiff_files.rewritten(data, found, alone)
 
 
 def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> StoredPixels:
@@ -92,20 +131,6 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
     if photometric is None and samples == 3:
         changes[tiff_files.PHOTOMETRIC] = [tiff_files.RGB]
         photometric = tiff_files.RGB
-    ignored = extra[:1] == [UNSPECIFIED] and photometric in (tiff_files.WHITE_IS_ZERO, None)
-    if samples > 1 and planar and (photometric == tiff_files.PALETTE or ignored and samples == 2):
-        # Further samples beside indexes, and one of no meaning beside grey where zero is white, are ignored: the
-        # first plane alone. Grey where zero is black reads its samples as greys.
-        pieces = tiff_files.layout(data, found)
-        first = len(pieces.offsets) // samples
-        alone = {
-            tiff_files.SAMPLES: [1],
-            tiff_files.BITS: bits[:1],
-            tiff_files.EXTRA_SAMPLES: None,
-            tiff_files.PLANAR: None,
-        }
-        alone |= {pieces.places: pieces.offsets[:first], pieces.sizes_tag: pieces.counts[:first]}
-        return load_tiff(tiff_files.rewritten(data, found, alone), limit)
     sample_format = found.value(data, tiff_files.SAMPLE_FORMAT, 1)
     if sample_format == tiff_files.SIGNED and bits[0] == 16:
         changes[tiff_files.SAMPLE_FORMAT] = None  # Read as unsigned.
@@ -117,6 +142,8 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
         changes[tiff_files.SAMPLE_FORMAT] = [tiff_files.FLOAT]  # Windows reads integers as such numbers too.
     if photometric == tiff_files.RGB and samples == 4 and not extra:
         extra = [UNSPECIFIED]  # The fourth sample is alpha all the same.
+    if photometric == tiff_files.RGB and samples < 3:
+        raise UnreadableImage(f"A TIFF image in RGB of {samples} samples")
     if photometric == tiff_files.SEPARATED and samples > 4:
         raise UnreadableImage("Windows does not open TIFF images in CMYK with extra samples")
     if photometric in TIFF_PROFILED and samples < len(TIFF_PROFILED[photometric]):
@@ -241,18 +268,11 @@ def _tiff_samples(
         image = open_image(tiff_files.rewritten(data, found, grey), "TIFF", limit)
         values = _tiff_values(image, bits, predictor and samples)
         return image, [values[channel::samples] for channel in range(samples)]
-    places, sizes = (
-        (tiff_files.TILE_OFFSETS, tiff_files.TILE_COUNTS)
-        if tile_width
-        else (tiff_files.STRIP_OFFSETS, tiff_files.STRIP_COUNTS)
-    )
-    offsets, counts = found.values(data, places), found.values(data, sizes)
-    if not offsets or not counts or len(counts) != len(offsets) or len(offsets) % samples:
-        raise ValueError("TIFF images whose planes have different numbers of strips or tiles, which layout refuses")
-    each, planes, first = len(offsets) // samples, [], None
+    pieces = tiff_files.layout(data, found)
+    each, planes, first = len(pieces.offsets) // samples, [], None
     for channel in range(samples):
         part = slice(channel * each, (channel + 1) * each)
-        plane = grey | {places: offsets[part], sizes: counts[part]}
+        plane = grey | {pieces.places: pieces.offsets[part], pieces.sizes_tag: pieces.counts[part]}
         image = open_image(tiff_files.rewritten(data, found, plane), "TIFF", limit)
         first = first or image
         planes.append(_tiff_values(image, bits, predictor and 1))
