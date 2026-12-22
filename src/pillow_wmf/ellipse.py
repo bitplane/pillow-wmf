@@ -15,7 +15,7 @@ from .gdi_math import (
     float32,
     sincos_degrees,
 )
-from .geometry import DevicePath, Point, Polygon, flatten_cubic
+from .geometry import DevicePath, Point
 
 _SCALE = 16
 
@@ -294,15 +294,6 @@ def corner_round_rect_figure(corners, ellipse_width, ellipse_height, width, heig
         command for i, curve in enumerate(curves) for command in (curve, (curve[-1], curves[(i + 1) % 4][0]))
     )
     return DevicePath(commands, closed=True)
-
-
-def ellipse_path(left: int, top: int, right: int, bottom: int) -> Polygon:
-    """Flatten the four GDI-style cubic arcs of an exclusive-bound ellipse."""
-    arcs = ellipse_cubics(left, top, right, bottom)
-    vertices = [arcs[0][0]]
-    for arc in arcs:
-        vertices.extend(flatten_cubic(arc))
-    return vertices[:-1]
 
 
 def arc_cubics(

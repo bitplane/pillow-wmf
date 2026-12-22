@@ -7,7 +7,7 @@ import pytest
 
 from pillow_wmf import Font, FontCollection, FontFace, SystemFontCollection
 from pillow_wmf.dbcs import collapse_advances
-from pillow_wmf.text import decode_codepage
+from pillow_wmf.text_encoding import decode_codepage
 
 
 @pytest.mark.parametrize(

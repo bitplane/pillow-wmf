@@ -6,6 +6,7 @@ from .bitmap import DIBLayout, RGBBitmap
 from .clip import ClipRegion
 from .color_adjustment import NEUTRAL, ColorAdjustment
 from .constants import ALTERNATE, BLACKONWHITE, BS_SOLID, OPAQUE, PS_SOLID, R2_COPYPEN
+from .geometry import DevicePath
 from .mapping import Mapping
 from .objects import FontRequest
 from .palette import LogicalPalette, PaletteIndex
@@ -96,9 +97,15 @@ class DrawingState:
     palette: LogicalPalette = field(default_factory=LogicalPalette.default)
     text_state: TextState = field(default_factory=TextState)
 
+    def path_figures(self, *, close):
+        """The recorded figures as device paths, explicitly closed when ``close``."""
+        result = []
+        for commands, closed in self.path or ():
+            start, end = commands[0][0], commands[-1][-1]
+            if (close or closed) and start != end:
+                commands = (*commands, (end, start))
+            result.append(DevicePath(commands, closed=close or closed))
+        return tuple(result)
+
     def snapshot(self):
         return replace(self, mapping=replace(self.mapping))
-
-
-# Retain the previous raster module's import name.
-SavedDC = DrawingState

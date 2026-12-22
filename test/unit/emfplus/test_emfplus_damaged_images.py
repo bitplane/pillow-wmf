@@ -8,6 +8,7 @@ import runpy
 from pathlib import Path
 
 import pytest
+from image_rows import rows
 
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emfplus import gif_files, tiff_files
@@ -24,11 +25,6 @@ PACKBITS = 32773
 @pytest.fixture(scope="module")
 def damaged():
     return runpy.run_path(str(ROOT / "scripts/emfplus_damaged_image_fixtures.py"))
-
-
-def rows(data):
-    image = load_image(Bitmap.from_file(data))
-    return [image.row(y) for y in range(image.height)]
 
 
 def test_files_of_unknown_formats_are_not_drawn(damaged):

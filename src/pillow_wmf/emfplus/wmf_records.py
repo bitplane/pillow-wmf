@@ -8,28 +8,23 @@ things about them. A WMF without placeable bounds becomes an EMF first; see
 
 import heapq
 import struct
-from dataclasses import fields, replace
+from dataclasses import replace
 
 from ..constants import BS_HATCHED, BS_NULL, BS_SOLID, MM_ANISOTROPIC, PS_DASHDOTDOT, PS_INSIDEFRAME, PS_NULL, PS_SOLID
-from ..gdi import Call, InvalidOperation, UnsupportedOperation
 from ..numeric import float32 as single
-from ..objects import FontRequest
-from ..palette import DEFAULT_COLORS
-from ..text import OUT_TT_ONLY_PRECIS, STOCK_FONTS
 from ..wmf import RecordType, UnknownRecord, bitmaps, fixed, variable
 from ..wmf.player import Playback
-from .constants import InterpolationMode
-from .gdi_records import (
+from .dib import read_wmf_dib
+from .placement import Rect
+from .shared_records import (
     PS_GEOMETRIC,
     SYSTEM_FONT,
-    Dib,
-    GdiRecords,
-    _round,
+    GdiPlusRecords,
     no_operation,
-    read_header,
+    rounded,
+    true_type_stock_font,
     uses_source,
 )
-from .placement import Rect
 
 BS_DIBPATTERN = 5
 PATTERN_BITMAP_DEPTH = 9  # The offset of the depth in a CreatePatternBrush bitmap.
@@ -37,28 +32,6 @@ MONOCHROME_TABLE = bytes(4) + bytes((255, 255, 255, 0))
 # GDI+ knows records by their exact function word. These it drops, and palette
 # selection it only notes.
 DROPPED = (RecordType.REALIZEPALETTE, RecordType.SETRELABS)
-
-
-def packed_dib(data: bytes, usage: int) -> tuple[Dib | None, bool]:
-    """The bitmap in a record, and whether GDI gets the record instead.
-
-    GDI+ refuses a bitmap whose table and bits the record does not hold, and
-    leaves one that it does not know to GDI. It takes every bitmap of 16 or 32
-    bits to have three masks, even if its header says that it has none.
-    """
-    found = read_header(data, 0)
-    if found is None or not found[3]:
-        return None, True
-    header, compression, count, size = found
-    depth = struct.unpack_from("<H", header, 14)[0]
-    if depth in (16, 32):
-        count = 3 if len(header) <= 40 else 0
-    entry = 2 if usage == 1 and depth <= 8 and compression not in (3, 10) else 4
-    start = len(header)
-    if start + entry * count + size > len(data):
-        return None, False
-    bits = start + (entry * count + 3 & ~3)
-    return Dib(header, data[start : start + entry * count], data[bits : bits + size], usage), False
 
 
 def infer_axis(target: tuple[int, int], source: tuple[int, int]) -> tuple[float, float] | None:
@@ -75,7 +48,11 @@ def _int16(value: int) -> int:
     return (value + 0x8000 & 0xFFFF) - 0x8000
 
 
-class WmfRecords(Playback):
+def _has_header(data: bytes) -> bool:
+    return len(data) >= 40 and 40 <= struct.unpack_from("<I", data)[0] <= len(data)
+
+
+class WmfRecords(GdiPlusRecords, Playback):
     """Plays the records of a WMF whose ``bounds`` (left, top, width, height) fill ``rect``.
 
     ``extended`` is whether its pens become ExtCreatePen pens.
@@ -86,12 +63,10 @@ class WmfRecords(Playback):
         *args,
         rect: Rect,
         bounds: tuple[int, int, int, int],
-        interpolation: int = InterpolationMode.BILINEAR,
         extended: bool = False,
         **options,
     ):
         super().__init__(*args, **options)
-        self.interpolation = interpolation
         self.extended = extended
         self.bounds = bounds
         left, top, right, bottom = rect
@@ -102,35 +77,6 @@ class WmfRecords(Playback):
         self.viewport_extent: tuple[int, int] | None = None
         self.axes = ((1.0, 0.0), (1.0, 0.0))
         self.window_origin_set = False
-        self.palettes: dict[int, list] = {}
-        self.palette = list(DEFAULT_COLORS)
-        self.saved = 0
-        self.background, self.foreground = 0xFFFFFF, 0
-
-    # What GDI+ changes alike about the records of both formats.
-    color = GdiRecords.color
-    recolored = GdiRecords.recolored
-    text_color = GdiRecords.text_color
-    background_color = GdiRecords.background_color
-    restore_dc = GdiRecords.restore_dc
-    save_dc = GdiRecords.save_dc
-    create_font = GdiRecords.create_font
-    resolve_palette = GdiRecords.resolve_palette
-    _draw_dib = GdiRecords._draw_dib
-    _scale_dib = GdiRecords._scale_dib
-    _shown = GdiRecords._shown
-    _device_extent = GdiRecords._device_extent
-    _stretch_dib = GdiRecords._stretch_dib
-
-    def invoke(self, index, kind, name, arguments):
-        """Whether a call beside the file's own took effect, and its result."""
-        try:
-            return True, self.backend.invoke(Call.make(name, **arguments))
-        except InvalidOperation:
-            return False, None
-        except UnsupportedOperation as error:
-            self.omissions.omit(index, kind, str(error))
-            return False, None
 
     def begin(self) -> None:
         """Map the bounds to the target, and select the TrueType font that stands in for the DC's own."""
@@ -144,9 +90,7 @@ class WmfRecords(Playback):
             ("set_viewport_extent", {"x": across, "y": down}),
         ):
             self.invoke(-1, 0, name, arguments)
-        values = {item.name: getattr(STOCK_FONTS[SYSTEM_FONT], item.name) for item in fields(FontRequest)}
-        font = FontRequest(**values | {"out_precision": OUT_TT_ONLY_PRECIS})
-        ok, handle = self.invoke(-1, 0, "create_font", {"font": font})
+        ok, handle = self.invoke(-1, 0, "create_font", {"font": true_type_stock_font(SYSTEM_FONT)})
         if ok:
             self.invoke(-1, 0, "select_object", {"handle": handle})
 
@@ -198,7 +142,7 @@ class WmfRecords(Playback):
             self._map_viewport()
             return None
         x, y = (
-            _round(single(single(scale * value) + offset))
+            rounded(single(single(scale * value) + offset))
             for value, (scale, offset) in zip((record.x, record.y), self.axes, strict=True)
         )
         self.target[:2] = x, y
@@ -211,7 +155,7 @@ class WmfRecords(Playback):
             self._map_viewport()
             return None
         x, y = (
-            _int16(_round(single(scale * value)))
+            _int16(rounded(single(scale * value)))
             for value, (scale, _) in zip((record.x, record.y), self.axes, strict=True)
         )
         return replace(record, x=x, y=y)
@@ -225,11 +169,6 @@ class WmfRecords(Playback):
 
     def select_palette(self, index, record):
         self.palette = self.palettes.get(record.palette, self.palette)
-
-    def delete_object(self, index, record):
-        if entries := self.palettes.pop(record.object_index, None):
-            entries.clear()
-        return record
 
     def create_pen(self, index, record):
         """Pens of unknown styles keep their colour as it is.
@@ -245,7 +184,7 @@ class WmfRecords(Playback):
             return record
         style, width = (record.style, 1) if self._thin(record.width) else (PS_GEOMETRIC | PS_SOLID, record.width)
         arguments = {"style": style, "width": width, "color": record.color, "brush_style": BS_SOLID, "hatch": 0}
-        self._create(index, record.kind, "ext_create_pen", arguments | {"entries": (), "bitmap": None})
+        self._create(index, record, "ext_create_pen", arguments | {"entries": (), "bitmap": None})
         return None
 
     def _thin(self, width: int) -> bool:
@@ -255,13 +194,13 @@ class WmfRecords(Playback):
         ends = mapping.device_logical_point(128, 0), mapping.device_logical_point(0, 128)
         return all(2 * width * 128 < 3 * abs(end[axis] - near[axis]) for axis, end in enumerate(ends))
 
-    def _create(self, index, kind, name, arguments) -> None:
+    def _create(self, index, record, name, arguments) -> None:
         """Fill the next slot with an object that another call than the record's makes."""
         if not self.free:
             return
         slot = heapq.heappop(self.free)
         self.free_slots.remove(slot)
-        ok, handle = self.invoke(index, kind, name, arguments)
+        ok, handle = self.invoke(index, record.kind, name, arguments)
         self.slots[slot] = handle if ok else self.UNAVAILABLE
 
     def create_brush(self, index, record):
@@ -284,7 +223,7 @@ class WmfRecords(Playback):
             return None
         if record.style == 3:
             return record
-        dib, native = packed_dib(data, record.color_usage)
+        dib, native = read_wmf_dib(data, record.color_usage)
         if dib is None:
             return record if native else None
         resolved = self.resolve_palette(dib)
@@ -306,13 +245,15 @@ class WmfRecords(Playback):
             self.invoke(index, record.kind, "pat_blt", {name: getattr(record, name) for name in names})
             return None
         data = record.source.data if record.source is not None else b""
-        if len(data) < 40 or not 40 <= struct.unpack_from("<I", data)[0] <= len(data):
+        if not _has_header(data):
             return False
-        dib, native = packed_dib(data, 0)
+        dib, native = read_wmf_dib(data, 0)
         if dib is None:
             return record if native else None
         if dib.depth == 1 and dib.table[:8] == MONOCHROME_TABLE:
-            return self._play_with_recorded_colors(index, record)
+            # A black and white bitmap goes to GDI, with the colours of the records so far.
+            with self.recorded_colors(index, record.kind):
+                return super().play_record(index, record)
         stretch = isinstance(record, bitmaps.DibStretchBlt)
         width, height = (record.src_width, record.src_height) if stretch else (record.width, record.height)
         # Rows count from the top here, and from the last row of the bitmap in StretchDIBits.
@@ -322,9 +263,9 @@ class WmfRecords(Playback):
         if no_operation(record.rop):
             return None
         data = record.source.data
-        if not uses_source(record.rop) or len(data) < 40 or not 40 <= struct.unpack_from("<I", data)[0] <= len(data):
+        if not uses_source(record.rop) or not _has_header(data):
             return record
-        dib, native = packed_dib(data, record.color_usage)
+        dib, native = read_wmf_dib(data, record.color_usage)
         if dib is None:
             return record if native else None
         return self._transfer(index, record, dib, (record.src_x, record.src_y, record.src_width, record.src_height))
@@ -333,15 +274,6 @@ class WmfRecords(Playback):
         declared = struct.unpack_from("<I", dib.header, 20)[0]
         if dib.usage <= 1 and not 0 < declared < len(dib.bits):
             self._draw_dib(index, record, dib, source)
-
-    def _play_with_recorded_colors(self, index, record) -> bool:
-        """A black and white bitmap goes to GDI, with the colours of the records so far."""
-        self.invoke(index, record.kind, "save_dc", {})
-        self.invoke(index, record.kind, "set_background_color", {"color": self.background})
-        self.invoke(index, record.kind, "set_text_color", {"color": self.foreground})
-        more = super().play_record(index, record)
-        self.invoke(index, record.kind, "restore_dc", {"saved_dc": -1})
-        return more
 
     def _device_points(self, *points) -> list[tuple[int, int]]:
         return [self.backend.mapping.point(*point) for point in points]

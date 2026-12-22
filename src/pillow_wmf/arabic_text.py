@@ -59,7 +59,7 @@ from .bidi_classes import KINDS, LATIN, Shape, Trait, kind_of
 from .constants import ETO_OPAQUE, GM_ADVANCED, OPAQUE, TA_RTLREADING, TA_UPDATECP
 from .joining import joining_type
 from .mapping import rounded
-from .numeric import float32
+from .numeric import float32, mul_div
 from .objects import GlyphIndices, UnicodeText
 from .opentype import MARK
 from .shaping import attaches, clusters
@@ -213,15 +213,6 @@ def _joined(before, after):
     return before if after in weak else None
 
 
-def _mul_div(number, numerator, denominator):
-    """Windows MulDiv: the product over the denominator, rounded half away from zero; -1 over zero."""
-    if not denominator:
-        return -1
-    value = abs(number * numerator)
-    quotient = (value + abs(denominator) // 2) // abs(denominator)
-    return quotient if number * numerator * denominator >= 0 else -quotient
-
-
 class _Strike:
     """A face realized for the run: cached glyph widths and whole-pixel metrics."""
 
@@ -307,13 +298,13 @@ class _Strike:
             units = self.face.ascent + self.face.descent
             size = -request.height if request.height < 0 else Fraction(request.height * self.face.units_per_em, units)
             height, leading = rounded(size), 0
-        vertical = abs(_mul_div(viewport[1], height - leading, window[1]))
+        vertical = abs(mul_div(viewport[1], height - leading, window[1]))
         if not request.width:
             return vertical, vertical
         natural = self.context.fonts.layout_font(replace(request, width=0), self.face, (sy, sy), characters="").primary
         average = self.face.average_width
         wide, plain = (rounded(average * strike.advance_fixed / sy) for strike in (font, natural))
-        return abs(_mul_div(wide, vertical, plain)) if plain else vertical, vertical
+        return abs(mul_div(wide, vertical, plain)) if plain else vertical, vertical
 
     def positioned(self, shaped, widths):
         """The logical advances and offsets the face's GPOS table gives shaped glyphs of cached ``widths``."""
@@ -324,7 +315,7 @@ class _Strike:
         window, viewport = self.context.mapping.window_extent, self.context.mapping.viewport_extent
         scaled = [
             tuple(
-                value if abs(size) == abs(scale) else _mul_div(abs(size), value, abs(scale))
+                value if abs(size) == abs(scale) else mul_div(abs(size), value, abs(scale))
                 for value, size, scale in zip(offset, window, viewport, strict=True)
             )
             for offset in offsets
@@ -339,7 +330,7 @@ class _Strike:
         result, total, placed = [], 0, 0
         for width in widths:
             total += width
-            end = _mul_div(numerator, total, denominator)
+            end = mul_div(numerator, total, denominator)
             result.append(end - placed)
             placed = end
         return result
@@ -686,16 +677,16 @@ class ArabicRun:
         for item in items:
             x, y = start
             if self.total:
-                x += _mul_div(offset, end[0], self.total)
-                y += _mul_div(offset, end[1], self.total)
+                x += mul_div(offset, end[0], self.total)
+                y += mul_div(offset, end[1], self.total)
                 drop = base - item.strike.cell()[0]
                 drop -= (drop > 0) - (drop < 0)
                 if drop and self.total > 0:
                     # A fallback item shifts by what its ascent still lacks, less a unit.
                     if (context.mapping.window_extent[1] < 0) != (context.mapping.viewport_extent[1] < 0):
                         drop = -drop
-                    y += _mul_div(drop, -end[0] if mirrored else end[0], self.total)
-                    x += _mul_div(drop, -end[1], self.total)
+                    y += mul_div(drop, -end[0] if mirrored else end[0], self.total)
+                    x += mul_div(drop, -end[1], self.total)
             layouts.append(self._draw(over, item, (x, y), alignment))
             offset += sum(item.drawn)
         fixed = None if position is None else context.mapping.fixed_point(*position)

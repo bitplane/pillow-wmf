@@ -10,7 +10,7 @@ from pillow_wmf import Font, FontCollection, FontFace, RasterContext, SystemFont
 from pillow_wmf.bitmap_font import font_codepage
 from pillow_wmf.environment_codepages import MAC_CODECS, OEM_CODECS
 from pillow_wmf.mac_dbcs import CODECS as MAC_DBCS_CODECS
-from pillow_wmf.text import CODEPAGE_BITS, decode_codepage
+from pillow_wmf.text_encoding import CODEPAGE_BITS, decode_codepage
 
 FONT = Path(__file__).parents[1] / "fonts/environment.ttf"
 

@@ -49,7 +49,7 @@ def text_arguments(options=0):
 )
 def test_native_rtl_current_position(face, alignment, options, angle, extent, position):
     dc = rtl_context(face, alignment=alignment, angle=angle, extent=extent)
-    layout, _ = dc._prepare_text(text_arguments(options))
+    layout, _ = dc.prepare_text(text_arguments(options))
     # GetCurrentPositionEx exposes integer logical coordinates. The renderer
     # retains the fractional inverse mapping for subsequent device placement.
     if alignment == 31:
@@ -70,7 +70,7 @@ def test_rtl_drawing_commits_prepared_position(face, alignment, expected):
 @pytest.mark.parametrize("width,last_glyph_x", [(128, 23), (192, 87)])
 def test_fractional_right_alignment_rounds_after_subtracting_run_width(face, width, last_glyph_x):
     dc = rtl_context(face, width=width, extent=(192, 160))
-    layout, _ = dc._prepare_text(text_arguments())
+    layout, _ = dc.prepare_text(text_arguments())
     # The 88.5-pixel run is aligned at different fractional reference points.
     # These ink origins are measured in the native PNGs at both canvas widths.
     assert layout.glyphs[-1][:2] == (last_glyph_x, 63)

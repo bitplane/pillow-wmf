@@ -1,4 +1,4 @@
-"""GDI text placement, spacing, background cells and decorations."""
+"""Laid out text: glyphs with their places, background cells and decorations."""
 
 from dataclasses import dataclass, replace
 from fractions import Fraction

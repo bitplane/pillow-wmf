@@ -217,7 +217,7 @@ def test_advances_that_instructions_may_change(face):
     """Then the glyph itself is measured, unless the font has tables that make it needless."""
 
     def advances(**fields):
-        face._scaled_widths = replace(ScaledWidths(False, True, {}, {}), **fields)
+        face.scaled_widths = replace(ScaledWidths(False, True, {}, {}), **fields)
         advance = compatible_advances(face, 10.0, (1.0, 0.0, 0.0, 1.0), embolden=False)
         return [advance(index) for index in (A, B, SPACE)]
 
@@ -233,7 +233,7 @@ def test_fonts_that_ask_for_whole_pixels(face, fonts):
     wide = {"matrix": (1.5, 0, 0, 1, 0, 0)}
     fitted = text(fonts, "A", (4, 30), 20.6, **wide)
     assert plain[0] != plain[1]
-    face._scaled_widths = replace(face.scaled_widths, whole_pixels=True)
+    face.scaled_widths = replace(face.scaled_widths, whole_pixels=True)
     fonts = FontCollection([face])
     assert text(fonts, "A", (4, 30), 20.6, hint=UNFITTED) == plain[1]
     # 30.9 pixels across and 20.6 down.
@@ -481,7 +481,7 @@ def test_fitted_gray_text_follows_the_font(face, fonts):
     hint = TextRenderingHint.ANTIALIAS_GRID_FIT
     assert len(text(fonts, "A", (9.3, 47), 17.4, hint=hint).getcolors()) == 2
     assert len(text(fonts, "A", (9.3, 47), 17.6, hint=hint).getcolors()) > 2
-    face._grayscale_ranges = {8: 2, 20: 1, 0xFFFF: 3}
+    face._gasp = {8: 2, 20: 1, 0xFFFF: 3}, 1
     assert [grayscale(face, size, bold=False) for size in (8, 9, 20, 21)] == [True, False, False, True]
 
 

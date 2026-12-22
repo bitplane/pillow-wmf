@@ -60,5 +60,5 @@ def test_fallback_fonts_are_enlarged_by_a_tenth_at_most():
     assert _fallback_factor(link, base) == 1.0
     small = FontFace.from_path(FONTS / "fallback-link.ttf")
     small.design_metrics  # noqa: B018 - read before it changes
-    small._design_metrics = type(small.design_metrics)(500, 100, 0, (0, 0), (0, 0), False)
+    small.design_metrics = type(small.design_metrics)(500, 100, 0, (0, 0), (0, 0), False)
     assert _fallback_factor(base, small) == float32(1.1)

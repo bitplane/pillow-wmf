@@ -7,7 +7,7 @@ from ..constants import ETO_PDY
 from ..execution import REFERENCES
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
 from ..playback import Omission as Omission
-from ..playback import Omissions, PlaybackError, PlaybackLimitError, SaveLevels
+from ..playback import Omissions, PlaybackError, PlaybackLimitError, Player, SaveLevels
 from .binary import Limits
 from .bindings import BY_KIND
 from .constants import RecordType
@@ -15,7 +15,7 @@ from .file import CREATION_TYPES, Metafile
 from .records import UnknownRecord
 
 
-class Playback:
+class Playback(Player):
     """One WMF playing into a DC, with the state that lasts between its records.
 
     ``run`` plays it as PlayMetaFile does. A player that takes the records
@@ -23,8 +23,6 @@ class Playback:
     """
 
     EMPTY = object()
-    # Distinguishes an object the backend could not create from an empty slot.
-    UNAVAILABLE = object()
 
     def __init__(self, metafile: Metafile, backend: GDI, *, strict: bool = False, limits: Limits | None = None):
         self.limits = limits if limits is not None else Limits()
@@ -129,9 +127,7 @@ class Playback:
         if missing:
             self.omissions.omit(index, record.function(), "Object creation was unsupported")
             # A deletion still releases the file slot of an unsupported object.
-            if record.kind == RecordType.DELETEOBJECT:
-                self.slots[record.object_index] = self.EMPTY
-                self.release(record.object_index)
+            self.release_deleted(record)
             return True
         if name == "delete_object" and arguments["handle"] is None:
             return True  # An empty slot has no backend resource to delete.
@@ -142,9 +138,7 @@ class Playback:
                 raise PlaybackError(f"Record {index}: {error}") from error
             self.omissions.omit(index, record.function(), str(error))
             # File-slot lifetime is independent of backend resource cleanup.
-            if record.kind == RecordType.DELETEOBJECT:
-                self.slots[record.object_index] = self.EMPTY
-                self.release(record.object_index)
+            self.release_deleted(record)
             return True
         if slot is not None:
             if not isinstance(result, Handle):
@@ -157,10 +151,14 @@ class Playback:
                 raise PlaybackError(f"Record {index}: save did not return a valid saved DC identifier")
         elif name == "restore_dc":
             self.levels.restored(native_saved)
+        self.release_deleted(record)
+        return True
+
+    def release_deleted(self, record):
+        """Empty the file slot that a DeleteObject record names, whatever became of the object."""
         if record.kind == RecordType.DELETEOBJECT:
             self.slots[record.object_index] = self.EMPTY
             self.release(record.object_index)
-        return True
 
     def run(self) -> tuple[Omission, ...]:
         """Play every record; return diagnostics for unsupported work."""

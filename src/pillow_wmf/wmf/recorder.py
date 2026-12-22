@@ -3,9 +3,10 @@
 import heapq
 from dataclasses import replace
 
+from ..execution import CREATED_KINDS
 from ..gdi import Call, Handle, UnsupportedOperation
 from ..limits import DEFAULT_LIMITS
-from ..trace import CREATED_KINDS, TraceContext
+from ..trace import TraceContext
 from .adapters import wire_arguments
 from .bindings import BINDINGS
 from .file import Metafile, PlaceableHeader

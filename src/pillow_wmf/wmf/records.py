@@ -4,7 +4,7 @@ Records without native effect stay opaque. Others retain their original function
 word and any uninterpreted trailing bytes independently of their decoded fields.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, make_dataclass
 from typing import ClassVar
 
 from .._values import freeze_fields
@@ -75,6 +75,20 @@ class FixedRecord(Record):
     def read(cls, reader: Reader, function: int, limits: Limits):
         values = reader.unpack(cls.wire_layout)
         return cls(**dict(zip(cls.fields, values, strict=True)), wire_function=function, trailing=reader.rest())
+
+
+def define(module: str, name: str, kind: RecordType, layout: str, names: tuple[str, ...]):
+    """Declare and register a record class of integers from a struct layout and field names."""
+    return register(
+        make_dataclass(
+            name,
+            [(field, int) for field in names],
+            bases=(FixedRecord,),
+            frozen=True,
+            namespace={"kind": kind, "wire_layout": layout, "fields": names},
+            module=module,
+        )
+    )
 
 
 @dataclass(frozen=True)

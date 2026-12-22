@@ -315,29 +315,14 @@ class TransformedFont:
             if self.embolden:
                 ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
             bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_PIXELS)
-            padding = 0 if self.quality in (3, 4) else 2
-            if (max(1, bounds.xMax - bounds.xMin) + padding) * max(1, bounds.yMax - bounds.yMin) > max_pixels:
+            if max(1, bounds.xMax - bounds.xMin) * max(1, bounds.yMax - bounds.yMin) > max_pixels:
                 raise ResourceLimitError("Glyph pixel limit exceeded")
-            slot.render(
-                {3: ft.FT_RENDER_MODE_MONO, 4: ft.FT_RENDER_MODE_NORMAL}.get(self.quality, ft.FT_RENDER_MODE_LCD)
-            )
+            slot.render(ft.FT_RENDER_MODE_NORMAL)
         except ft.FT_Exception as error:
             raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
         bitmap = slot.bitmap
-        channels = 1 if self.quality in (3, 4) else 3
-        pixels = _unpack_bitmap(bitmap, mono=self.quality == 3)
-        (width, height), (left, top) = (bitmap.width // channels, bitmap.rows), (slot.bitmap_left, -slot.bitmap_top)
-        if self.turned_samples() and not self.matrix[0] and height:
-            # No sample covers ink along the run before the glyph's sampled start or past its end.
-            pitch = len(pixels) // height
-            start, end = cleartype_start(self._span(index)[0]), self._sampled_end(index)
-            if self.matrix[2] < 0:
-                start, end = -end, -start
-            first = max(top, start)
-            last = max(first, min(top + height, end))
-            pixels = pixels[(first - top) * pitch : (last - top) * pitch]
-            top, height = first, last - first
-        return Glyph((width, height), (left, top), pixels, 0, index, channels)
+        origin = (slot.bitmap_left, -slot.bitmap_top)
+        return Glyph((bitmap.width, bitmap.rows), origin, _unpack_bitmap(bitmap, mono=False), 0, index)
 
     def _sampled(self, index, max_pixels):
         """ClearType ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
@@ -508,7 +493,7 @@ class TransformedFont:
         closed = a * d - b * c < 0
         if arcs:
             return index, mapped, closed
-        flat = (_flatten(contour, half=lambda value: Fraction(value, 2)) for contour in mapped)
+        flat = map(_flatten, mapped)
         return index, [contour for contour in flat if contour is not None], closed
 
     def _scaler(self):
@@ -1445,30 +1430,21 @@ def _from_on_curve(raw, half):
     return None if first is None else expanded[first:] + expanded[:first]
 
 
-def _flatten(raw, half=lambda value: value / 2):
+def _flatten(raw):
     """A contour of (point, on-curve) pairs with quadratic arcs approximated by eight lines each."""
-    expanded = _from_on_curve(raw, half)
+    expanded = _from_on_curve(raw, lambda value: Fraction(value, 2))
     if expanded is None:
         return None
     coordinates = [value for point, _ in expanded for value in point]
-    if all(type(value) is int or type(value) is Fraction for value in coordinates):
-        # Whole numbers over one denominator, so that each point on an arc is one fraction of their sum.
-        common = lcm(*(value.denominator for value in coordinates if type(value) is Fraction))
-        whole = [(_times(x, common, common), _times(y, common, common)) for (x, y), _ in expanded]
-    else:
-        whole = None
+    # Whole numbers over one denominator, so that each point on an arc is one fraction of their sum.
+    common = lcm(*(value.denominator for value in coordinates if type(value) is Fraction))
+    whole = [(_times(x, common, common), _times(y, common, common)) for (x, y), _ in expanded]
     contour = []
     for i, (point, on) in enumerate(expanded):
         if on:
             contour.append(point)
             continue
         after = (i + 1) % len(expanded)
-        if whole is None:
-            p0, p2 = expanded[i - 1][0], expanded[after][0]
-            for step in range(1, 8):
-                t = Fraction(step, 8)
-                contour.append(tuple((1 - t) ** 2 * p0[k] + 2 * (1 - t) * t * point[k] + t * t * p2[k] for k in (0, 1)))
-            continue
         (x0, y0), (x1, y1), (x2, y2) = whole[i - 1], whole[i], whole[after]
         for first, middle, last in _ARC_WEIGHTS[1:]:
             contour.append(
@@ -1800,14 +1776,14 @@ def scaled_contours(outline, scale, offsets=None):
     see ``_offset_contours`` and ``_flatten``."""
     stage = _offset_contours(_raw_contours(outline), scale, offsets)
     raw = ([(scale.place(x, y), on) for x, y, on in contour] for contour in stage)
-    flat = (_flatten(contour, half=lambda value: Fraction(value, 2)) for contour in raw)
+    flat = map(_flatten, raw)
     return [contour for contour in flat if contour is not None]
 
 
 def device_contours(outline):
     """A FreeType outline of 26.6 points, y up, as flattened contours, y down: see ``_flatten``."""
     raw = ([((x, -y), on) for (x, y), on in contour] for contour in _raw_contours(outline))
-    flat = (_flatten(contour, half=lambda value: Fraction(value, 2)) for contour in raw)
+    flat = map(_flatten, raw)
     return [contour for contour in flat if contour is not None]
 
 

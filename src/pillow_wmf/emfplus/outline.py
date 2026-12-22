@@ -23,7 +23,7 @@ from .single import (
     divide,
     f32,
     root,
-    rounded,
+    sixteenth,
     sub,
     truncate_int,
 )
@@ -300,7 +300,7 @@ def upright_rectangle(points: tuple[PointF, ...], matrix: Matrix) -> bool:
     """Whether four points, or five with the first one repeated, are an upright rectangle on the device."""
     if len(points) not in (4, 5):
         return False
-    a, b, c, d, *rest = ((rounded(f32(x * 16)), rounded(f32(y * 16))) for x, y in matrix.transform(points))
+    a, b, c, d, *rest = ((sixteenth(x), sixteenth(y)) for x, y in matrix.transform(points))
     if rest and rest != [a]:
         return False
     if a[1] == b[1]:

@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from math import frexp, ldexp, sqrt
 
 from .geometry import Box, Point, StrokeSegment, charge_geometry_points, flatten_cubic, sides
-from .numeric import float32
+from .numeric import float32, round_away
 from .stroke import turns_left
 from .widen import (
     CAP_FLAT,
@@ -33,7 +33,6 @@ from .widen import (
     PenShape,
     _miter_in_limit,
     _pen_record,
-    _round_half_away,
     _world_vector,
 )
 from .widen import square_vector as _square_vector
@@ -512,7 +511,7 @@ def _intersect(a: Point, first: Point, b: Point, second: Point) -> Point | None:
         return None
     numerator = f(f(f(b[1] - a[1]) * f(second[0])) + f(f(b[0] - a[0]) * f(-second[1])))
     t = f(numerator / denominator)
-    x, y = (_round_half_away(f(t * f(component))) for component in first)
+    x, y = (round_away(f(t * f(component))) for component in first)
     limit = 0x3FFFFFFF
     if not (-limit <= x < limit and -limit <= y < limit):
         return None
@@ -583,7 +582,7 @@ def _fraction(line: StrokeSegment, chord: Point, length: float, distance: float)
         return line.start
     f = float32
     inverse = f(1.0 / length)
-    return tuple(line.start[axis] + _round_half_away(f(f(inverse * f(chord[axis])) * f(distance))) for axis in (0, 1))
+    return tuple(line.start[axis] + round_away(f(f(inverse * f(chord[axis])) * f(distance))) for axis in (0, 1))
 
 
 def _exact_periods(distance, left, period) -> int:

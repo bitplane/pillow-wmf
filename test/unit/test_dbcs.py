@@ -15,15 +15,15 @@ from pillow_wmf import (
     RasterContext,
     SystemFontCollection,
 )
-from pillow_wmf.dbcs import collapse_advances, decode_cp932, decode_dbcs
+from pillow_wmf.dbcs import collapse_advances, decode_dbcs
 from pillow_wmf.objects import EncodedText, UnicodeText
-from pillow_wmf.text import decode_codepage
+from pillow_wmf.text_encoding import decode_codepage
 
 FONT = Path(__file__).parents[1] / "fonts/cp932.ttf"
 
 
 def test_mixed_single_and_double_byte_text_retains_source_spans():
-    decoded = decode_cp932(b"A\x83\xa1B\x82\xa0\xb1\x88\xea")
+    decoded = decode_dbcs(b"A\x83\xa1B\x82\xa0\xb1\x88\xea", 932)
     assert decoded.text == "A\u0393B\u3042\uff71\u4e00"
     assert decoded.byte_lengths == (1, 2, 1, 2, 1, 2)
 
@@ -40,7 +40,7 @@ def test_mixed_single_and_double_byte_text_retains_source_spans():
     ),
 )
 def test_native_malformed_and_vendor_mappings(source, text, lengths):
-    decoded = decode_cp932(source)
+    decoded = decode_dbcs(source, 932)
     assert (decoded.text, decoded.byte_lengths) == (text, lengths)
 
 
@@ -51,7 +51,7 @@ def test_complete_native_nls_conversion_fingerprint():
     samples += [bytes([a, b]) for a in (*range(0x81, 0xA0), *range(0xE0, 0xFD)) for b in range(256)]
     digest = hashlib.sha256()
     for sample in samples:
-        decoded = decode_cp932(sample)
+        decoded = decode_dbcs(sample, 932)
         assert sum(decoded.byte_lengths) == len(sample)
         assert len(decoded.byte_lengths) == len(decoded.text)
         digest.update(bytes([len(sample)]) + sample + bytes([len(decoded.text)]) + decoded.text.encode("utf-32le"))
@@ -59,7 +59,7 @@ def test_complete_native_nls_conversion_fingerprint():
 
 
 def test_ansi_advances_sum_by_character_for_both_axes():
-    spans = decode_cp932(b"A\x83\xa1B").byte_lengths
+    spans = decode_dbcs(b"A\x83\xa1B", 932).byte_lengths
     assert collapse_advances((9, 5, 7, 13), spans) == (9, 12, 13)
     assert collapse_advances((9, 12, 0, 13), spans) == (9, 12, 13)
     assert collapse_advances((1, -3, 8, -6), spans) == (1, 5, -6)
@@ -195,7 +195,7 @@ def test_johab_uses_character_indexed_advances_without_losing_byte_spans():
 
 @pytest.mark.parametrize("codepage", [932, 936, 949, 950, 1361])
 def test_empty_dbcs_runs_and_single_byte_api_rejection(codepage):
-    from pillow_wmf.text import decode_single_byte
+    from pillow_wmf.text_encoding import decode_single_byte
 
     decoded = decode_dbcs(b"", codepage)
     assert decoded.text == ""
@@ -217,7 +217,7 @@ def test_hangul_run_end_justification_preserves_logical_advance(first, second, l
     advances = (9, first, 0, second, 0, 7)
     if pdy:
         advances = tuple(v for dx in advances for v in (dx, 0))
-    layout, _ = dc._prepare_text(
+    layout, _ = dc.prepare_text(
         dict(x=0, y=0, text=EncodedText("A가가B".encode("cp949")), advances=advances, options=0x2000 if pdy else 0)
     )
     origins = tuple(x - glyph.bearing[0] for x, _, glyph in layout.glyphs)

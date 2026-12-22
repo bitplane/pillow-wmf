@@ -9,12 +9,11 @@ from PIL import Image, ImageFile, WmfImagePlugin
 
 from .emf import loader as emf_loader
 from .gdi import UnsupportedOperation
-from .playback import PlaybackMode
+from .playback import PlaybackError, PlaybackMode
 from .render import draw
 from .system_fonts import SystemFontCollection
 from .wmf import FormatError, Limits
 from .wmf import loader as wmf_loader
-from .wmf.player import PlaybackError
 
 # Each loader identifies its format from a prefix, reads the declared
 # placement from the headers, and plays the whole file into a context.

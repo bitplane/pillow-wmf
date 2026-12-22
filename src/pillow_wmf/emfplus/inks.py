@@ -34,7 +34,7 @@ from .path_gradients import (
     scaled_brush,
 )
 from .pixels import REFERENCE_DPI, PixelSource, UnreadableImage
-from .single import EPSILON, IDENTITY, Matrix, RectF, add, divide, f32, floor_int
+from .single import EPSILON, IDENTITY, Matrix, RectF, add, divide, f32, pixels_around
 from .textures import repeated_path_gradient, texture
 
 type Run = tuple[int, bytes]
@@ -194,9 +194,7 @@ def _within(box: RectF, matrix: Matrix, bounds: RectF) -> bool:
     inverse = matrix.inverse()
     if inverse is None:
         return False
-    x, y, width, height = box
-    left, top = floor_int(x), floor_int(y)
-    right, bottom = 1 - floor_int(-add(x, width)), 1 - floor_int(-add(y, height))
+    left, top, right, bottom = pixels_around(box)
     x, y, width, height = transformed_box(f32(left), f32(top), f32(right), f32(bottom), inverse)
     left, top, across, down = bounds
     return left <= x and add(x, width) <= add(left, across) and top <= y and add(y, height) <= add(top, down)

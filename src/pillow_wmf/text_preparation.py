@@ -42,8 +42,8 @@ from .dbcs import DecodedText, collapse_advances
 from .font import default_em_height, driver_matrix, simulates_bold
 from .font_scaler import fix
 from .gdi import InvalidOperation, UnsupportedOperation
-from .mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, _round_half_away, rounded
-from .numeric import float32
+from .mapping import CONVERSION_LIMIT, _round_half_away, rounded
+from .numeric import float32, mul_div, round_away
 from .objects import EncodedText, GlyphIndices, UnicodeText
 from .raster_state import DrawingState
 from .text import DEFAULT_FONT, FontCollection, StockFont
@@ -67,12 +67,7 @@ from .text_transform import (
     realizes_bitmap,
     run_length,
 )
-from .vector_font import _round_away, similarity
-
-
-def _mul_div(number, numerator, denominator):
-    """Windows MulDiv: the product over the denominator, rounded half away from zero."""
-    return _round_away(Fraction(number * numerator, denominator))
+from .vector_font import similarity
 
 
 def _spaceless(face):
@@ -383,10 +378,7 @@ class TextPreparation:
         data = text.data if isinstance(text, EncodedText) else bytes(len(unicode or ""))
         advances = args.get("advances", ())
         vertical_advances = ()
-        if options & ETO_PDY and not advances:
-            # Paired displacement output requires explicit advances.
-            return TextLayout(), None
-        if options & ETO_PDY and advances:
+        if options & ETO_PDY:
             vertical_advances = advances[1::2]
             advances = advances[::2]
         if unicode is not None:
@@ -825,14 +817,14 @@ class TextPreparation:
         # GetTextExtentExPoint, and so a metafile, reports each glyph's pen
         # along the escapement in logical units.
         inverse = float32(1 / float32(unit * float(scale)))
-        extents = tuple(_round_away(float32(pen * inverse)) for pen in pens)
+        extents = tuple(round_away(float32(pen * inverse)) for pen in pens)
         box = strike.oriented_box(widths, centres, (fixed_origin[0] + dx, fixed_origin[1] + dy))
         # GetTextExtentExPoint reports the cells' spans in logical units:
         # over a logical unit's device length along the glyph baseline and
         # along its vertical, whatever transform or stretch maps the run.
         low, high, top, bottom = strike.oriented_cells(widths, centres, bold=False)
         size = tuple(
-            _round_away(float32(float32(span) * float32(1 / (16 * float(scale) * float(unit)))))
+            round_away(float32(float32(span) * float32(1 / (16 * float(scale) * float(unit)))))
             for span, unit in zip((high - low, top - bottom), strike.oriented_units(), strict=True)
         )
         background = box if opaque else None
@@ -1034,7 +1026,7 @@ class TextPreparation:
                     text, steps = " " + text, [lead, *steps]
             x, y = first_x, first_y
             if total:
-                x, y = x + _mul_div(offset, end_x, total), y + _mul_div(offset, end_y, total)
+                x, y = x + mul_div(offset, end_x, total), y + mul_div(offset, end_y, total)
             part = draw(transparent, text, x, y, vertical, steps)
             glyphs += part.glyphs
             decorations += part.decorations
@@ -1134,7 +1126,7 @@ class TextPreparation:
                     units = face.design_advances.get(face.cmap.get(ord(characters[index]), 0), 0)
                     pixels = Fraction(rounded(units * pixel * steps), steps) + (bold if units else 0)
                     total += math.trunc(pixels / scale)
-                    ends.append(_round_away(_round_away(total * scale) / scale))
+                    ends.append(round_away(round_away(total * scale) / scale))
                 if run.backward:
                     indices.reverse()
                 width += ends[-1]
@@ -1217,7 +1209,7 @@ class TextPreparation:
         def logical(device):
             value = float32(float(device) * inverse)
             # A width too large to convert, under a vanishing scale, converts to nothing.
-            return _round_away(value) if math.isfinite(value) else 0
+            return round_away(value) if math.isfinite(value) else 0
 
         advances = [
             0 if index in blanks else glyph.advance
@@ -1237,7 +1229,7 @@ class TextPreparation:
             for index in reversed(run.indices) if run.backward else run.indices:
                 if run.glyphs:
                     total += cached[index]
-                    end = _round_away(_round_away(total * scale) / scale)
+                    end = round_away(round_away(total * scale) / scale)
                 else:
                     total += advances[index]
                     end = logical(total)
@@ -1503,10 +1495,7 @@ class TextPreparation:
         run the language pack has laid out.
         """
         if self.mapping.graphics_mode != GM_ADVANCED:
-            return bool(
-                request.escapement % 3600
-                and (self.plain_face is not None or self.mapping.world[:4] != IDENTITY_TRANSFORM[:4])
-            )
+            return bool(request.escapement % 3600 and (self.plain_face is not None or not self._world_identity()))
         m11, m12, m21, m22 = self._linear_transform()
         return bool(m12 or m21 or m11 < 0 or m22 < 0 or request.escapement % 3600 or request.orientation % 3600)
 
@@ -1534,10 +1523,10 @@ class TextPreparation:
         width and ``notional_matrix(angle, rotation=glyph_rotation, em_width=...)``, notional units to device pixels
         with the em turned by an angle.
         """
-        compatible = self.font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED
+        compatible = self._compatible_text()
         upem = face.units_per_em
         m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
-        if self.mapping.graphics_mode != GM_ADVANCED and self.mapping.world[:4] == IDENTITY_TRANSFORM[:4]:
+        if self.mapping.graphics_mode != GM_ADVANCED and self._world_identity():
             # A reflected page or a mirrored DC turns a GM_COMPATIBLE run the
             # other way, which its escapement already allows for.
             m11, m22 = abs(m11), abs(m22)
@@ -1592,7 +1581,7 @@ class TextPreparation:
         same font with no requested width) the driver would refuse by its
         bitmap; such text draws nothing either.
         """
-        compatible = self.font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED
+        compatible = self._compatible_text()
         request, (m11, _, _, m22), em_width, notional_matrix = self._glyph_frame(request, face)
         angle = request.escapement if compatible else request.orientation
         oblique = bool(request.italic) and not face.italic
@@ -1606,7 +1595,7 @@ class TextPreparation:
         if not realizes(face.bounds, matrix) or not realizes_bitmap(face, matrix, oblique=oblique):
             return False
         if request.width and not self._ignores_width(request, face):
-            if self.mapping.graphics_mode != GM_ADVANCED and self.mapping.world[:4] == IDENTITY_TRANSFORM[:4]:
+            if self.mapping.graphics_mode != GM_ADVANCED and self._world_identity():
                 # A compatible-mode font without a width is as wide as it is
                 # tall on the device, whatever the page's aspect.
                 plain_width, _ = self._logical_em(request, face)
@@ -1627,7 +1616,7 @@ class TextPreparation:
         """
         text_state = self.state.text_state
         explicit_advances = bool(advances)
-        compatible = self.font_xform is not None or self.mapping.graphics_mode != GM_ADVANCED
+        compatible = self._compatible_text()
         upem = face.units_per_em
         if not self._glyphs_realize(request, face):
             raise UnrealizedFont("The driver cannot realize the turned font")

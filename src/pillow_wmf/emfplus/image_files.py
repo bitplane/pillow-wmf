@@ -14,7 +14,6 @@ import struct
 import warnings
 from fractions import Fraction
 from io import BytesIO
-from math import inf, nextafter
 
 from PIL import Image
 
@@ -47,15 +46,15 @@ from .pixels import (
     indexed_rows,
     premultiply,
 )
+from .single import double_below
 
 METRES_PER_INCH = 0.0254
 GREY_WORK, RUN_BYTE_WORK = 40, 20  # Of a 16-bit grey, and of a byte of run-length encoding.
-TIFF_BITS, TIFF_PHOTOMETRIC, TIFF_ORIENTATION, TIFF_EXTRA_SAMPLES = 258, 262, 274, 338
 TIFF_ACROSS, TIFF_DOWN = 282, 283
 TIFF_MOST_SAMPLES = 10  # Windows opens fewer.
 PHOTOMETRIC_RGB, PHOTOMETRIC_YCBCR = 2, 6
 UNSPECIFIED, PREMULTIPLIED, STRAIGHT = 0, 1, 2
-LOSSLESS_TIFF = {"raw", "packbits", "tiff_lzw", "tiff_adobe_deflate", "tiff_deflate", "tiff_ccitt", "group3", "group4"}
+LOSSLESS_TIFF = {"raw", "packbits", "tiff_lzw", "tiff_adobe_deflate", "tiff_deflate"}
 PROFILED_NAMES = {"CMYK": "CMYK", "LAB": "CIELab"}
 TIFF_PROFILED = {5: "CMYK", 8: "LAB"}  # Photometric interpretations.
 BMP_RUNS, BMP_MASKS = {1: 8, 2: 4}, 3  # Bits per index by compression.
@@ -189,9 +188,7 @@ def _dots_per_inch(across: int, down: int) -> tuple[float, float]:
 
 
 def _inches(per_metre: int) -> float:
-    exact = Fraction(METRES_PER_INCH) * per_metre
-    nearest = float(exact)
-    return nextafter(nearest, -inf) if Fraction(nearest) > exact else nearest
+    return double_below(Fraction(METRES_PER_INCH) * per_metre)
 
 
 def _load_png(data: bytes, limit: int) -> StoredPixels:
@@ -602,11 +599,11 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
         raise UnreadableImage("Windows does not open a TIFF image whose directory goes beyond the file")
     if not (found.value(data, tiff_files.WIDTH, 0) and found.value(data, tiff_files.HEIGHT, 0)):
         raise UnreadableImage("A TIFF image without pixels")
-    if not found.values(data, TIFF_BITS, [1]):  # Without values that can be read, there is one bit.
+    if not found.values(data, tiff_files.BITS, [1]):  # Without values that can be read, there is one bit.
         raise UnreadableImage("Windows does not open a TIFF image whose bits per sample have no value")
     if found.value(data, tiff_files.SAMPLES, 1) >= TIFF_MOST_SAMPLES:
         raise UnreadableImage(f"Windows does not open a TIFF image of {TIFF_MOST_SAMPLES} samples or more")
-    photometric = found.value(data, TIFF_PHOTOMETRIC)
+    photometric = found.value(data, tiff_files.PHOTOMETRIC)
     if photometric == tiff_files.PALETTE and not found.values(data, tiff_files.COLORMAP):
         raise UnreadableImage("Windows does not open a TIFF image of indexes without colours for them")
     size = tiff_files.unknown_compression(data, found)
@@ -620,7 +617,7 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
         if rebuilt:
             picture.approximation = tiff_files.REBUILT_JPEG
         return picture
-    bits = found.values(data, TIFF_BITS, [1])
+    bits = found.values(data, tiff_files.BITS, [1])
     predictor = tiff_files.predictor(data, found)
     sample_format = found.value(data, tiff_files.SAMPLE_FORMAT, 1)
     # Only LZW and deflate have a predictor; Windows refuses one that it does not know or cannot undo.
@@ -651,14 +648,14 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
 
 def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> StoredPixels:
     """The pixels of a file whose tags and strips are as Windows reads them."""
-    samples, bits = found.value(data, tiff_files.SAMPLES, 1), found.values(data, TIFF_BITS, [1])
+    samples, bits = found.value(data, tiff_files.SAMPLES, 1), found.values(data, tiff_files.BITS, [1])
     compression = found.value(data, tiff_files.COMPRESSION, tiff_files.RAW)
-    photometric, extra = found.value(data, TIFF_PHOTOMETRIC), found.values(data, TIFF_EXTRA_SAMPLES, [])
+    photometric, extra = found.value(data, tiff_files.PHOTOMETRIC), found.values(data, tiff_files.EXTRA_SAMPLES, [])
     planar = found.value(data, tiff_files.PLANAR, 1) == 2
     width = found.value(data, tiff_files.WIDTH, 0)
-    changes: dict = {TIFF_ORIENTATION: None}  # GDI+ does not turn the image.
+    changes: dict = {tiff_files.ORIENTATION: None}  # GDI+ does not turn the image.
     if photometric is None and samples == 3:
-        changes[TIFF_PHOTOMETRIC] = [PHOTOMETRIC_RGB]
+        changes[tiff_files.PHOTOMETRIC] = [PHOTOMETRIC_RGB]
         photometric = PHOTOMETRIC_RGB
     ignored = extra[:1] == [UNSPECIFIED] and photometric in (tiff_files.WHITE_IS_ZERO, None)
     if samples > 1 and planar and (photometric == tiff_files.PALETTE or ignored and samples == 2):
@@ -666,7 +663,12 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
         # first plane alone. Grey where zero is black reads its samples as greys.
         pieces = tiff_files.layout(data, found)
         first = len(pieces.offsets) // samples
-        alone = {tiff_files.SAMPLES: [1], TIFF_BITS: bits[:1], TIFF_EXTRA_SAMPLES: None, tiff_files.PLANAR: None}
+        alone = {
+            tiff_files.SAMPLES: [1],
+            tiff_files.BITS: bits[:1],
+            tiff_files.EXTRA_SAMPLES: None,
+            tiff_files.PLANAR: None,
+        }
         alone |= {pieces.places: pieces.offsets[:first], pieces.sizes_tag: pieces.counts[:first]}
         return _load_tiff(tiff_files.rewritten(data, found, alone), limit)
     sample_format = found.value(data, tiff_files.SAMPLE_FORMAT, 1)
@@ -706,7 +708,7 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
     if extra and (not wide and samples == 4 or samples == 2 and photometric in (tiff_files.GREY, tiff_files.PALETTE)):
         # The fourth sample of RGB is alpha, whatever it is declared as, and premultiplied colours stay as they
         # are; so is a second one of grey that is declared alpha. Beside indexes it is ignored.
-        changes[TIFF_EXTRA_SAMPLES] = [STRAIGHT]
+        changes[tiff_files.EXTRA_SAMPLES] = [STRAIGHT]
     pixel_format = PixelFormat.PARGB_32BPP if extra[:1] == [PREMULTIPLIED] else PixelFormat.ARGB_32BPP
     if wide and bits[0] not in (4, 8, 16) and not (bits[0] == 1 and samples == 3):
         raise UnreadableImage(f"Windows does not open TIFF images of several samples of {bits[0]} bits")
@@ -733,7 +735,7 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
         raise UnreadableImage("Windows does not open TIFF images with YCbCr colours unless they are in JPEG")
     if image.mode in ("CMYK", "LAB"):
         _convertible(image.mode, "TIFF")
-        if max(tags.get(TIFF_BITS, (1,))) > 8:
+        if max(tags.get(tiff_files.BITS, (1,))) > 8:
             # Bits per sample are those of the first sample, and 16 bits without JPEG are read as greys before.
             raise ValueError(f"TIFF images in {PROFILED_NAMES[image.mode]} of more than 8 bits with {compression}")
         return _profiled(image, _tiff_dpi(image, tags))
@@ -748,7 +750,7 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
         return _rgba(_grey(image, None), _tiff_dpi(image, tags))
     # Pillow leaves out extra samples of no meaning in planes, as Windows ignores them beside grey.
     modes = ("RGBA", "LA") if extra and image.mode not in ("RGB", "L") else ("1", "L", "P", "RGB")
-    if image.mode not in modes or max(tags.get(TIFF_BITS, (1,))) > 8:
+    if image.mode not in modes or max(tags.get(tiff_files.BITS, (1,))) > 8:
         raise ValueError(f"TIFF images in mode {image.mode}, which no sample layout that reaches here gives")
     if not lossless and compression != "jpeg":
         raise ValueError(f"TIFF images with compression {compression}, which Windows does not know")
@@ -757,7 +759,7 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
 
 def _tiff_zeros(data: bytes, found: tiff_files.Directory, size: tuple[int, int], limit: int) -> StoredPixels:
     """The picture of samples of zero, which Windows draws for a compression that it does not know."""
-    photometric = found.value(data, TIFF_PHOTOMETRIC, PHOTOMETRIC_RGB)
+    photometric = found.value(data, tiff_files.PHOTOMETRIC, PHOTOMETRIC_RGB)
     check_size(*size, limit)
     charge_bitmap_work(size[0] * size[1])
     if photometric == PHOTOMETRIC_YCBCR:
@@ -790,9 +792,9 @@ def _tiff_samples(
     predictor = found.value(data, tiff_files.PREDICTOR, 1) == 2
     grey = changes | {
         tiff_files.SAMPLES: [1],
-        TIFF_BITS: [bits],
-        TIFF_PHOTOMETRIC: [tiff_files.GREY],
-        TIFF_EXTRA_SAMPLES: None,
+        tiff_files.BITS: [bits],
+        tiff_files.PHOTOMETRIC: [tiff_files.GREY],
+        tiff_files.EXTRA_SAMPLES: None,
         tiff_files.PLANAR: None,
         tiff_files.PREDICTOR: None,
     }

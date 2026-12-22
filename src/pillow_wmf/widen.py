@@ -13,7 +13,7 @@ from fractions import Fraction
 from math import atan2, floor, pi
 
 from .geometry import Point, Polygon, StrokeSegment
-from .numeric import float32
+from .numeric import float32, round_away
 from .stroke import PenGeometry, _body, _cap, _support_index
 
 CAP_ROUND, CAP_SQUARE, CAP_FLAT = 0, 1, 2
@@ -197,7 +197,7 @@ def _world_vector(shape: PenShape, vector: Point) -> tuple[int, int]:
     if not determinant or not math.isfinite(determinant):
         return (0, 0)  # GDI cannot invert the transform.
     components = ((vx * m22 - vy * m21) / determinant, (vy * m11 - vx * m12) / determinant)
-    return tuple(_round_half_away(value) if abs(value) < 2**31 else 0 for value in components)
+    return tuple(round_away(value) if abs(value) < 2**31 else 0 for value in components)
 
 
 def square_vector(shape: PenShape, direction: Point) -> Point:
@@ -213,8 +213,8 @@ def square_vector(shape: PenShape, direction: Point) -> Point:
     length = float32(math.sqrt(float32(float32(float32(wy) * float32(wy)) + float32(float32(wx) * float32(wx)))))
     ratio = float32(float32(shape.width * 0.5) / length)
     return (
-        _round_half_away(float32(float32(direction[0]) * ratio)),
-        _round_half_away(float32(float32(direction[1]) * ratio)),
+        round_away(float32(float32(direction[0]) * ratio)),
+        round_away(float32(float32(direction[1]) * ratio)),
     )
 
 
@@ -266,10 +266,6 @@ def _miter(first: Point, first_direction, second: Point, second_direction) -> Po
         return None
     t = Fraction(_cross((second[0] - first[0], second[1] - first[1]), second_direction), denominator)
     return tuple(floor(first[axis] + first_direction[axis] * t + Fraction(1, 2)) for axis in (0, 1))
-
-
-def _round_half_away(value: float) -> int:
-    return int(floor(abs(value) + 0.5)) * (1 if value >= 0 else -1)
 
 
 def _miter_in_limit(shape: PenShape, vertex: Point, tip: Point) -> bool:

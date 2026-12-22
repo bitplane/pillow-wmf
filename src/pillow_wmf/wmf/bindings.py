@@ -1,7 +1,8 @@
-"""Explicit WMF/GDI bindings. File handle indexes never cross into a backend."""
+"""The WMF record of each GDI call. File handle indexes never cross into a backend."""
 
 from dataclasses import dataclass
 
+from ..execution import PARAMETERS, REFERENCES
 from . import bitmaps, fixed, variable
 from .records import Record
 
@@ -10,448 +11,96 @@ from .records import Record
 class Binding:
     record: type[Record]
     parameters: tuple[str, ...]
+    # Handle parameters, with the record field that holds each one's file index.
     references: tuple[tuple[str, str], ...] = ()
+    # Parameters that are signed, in fields the record reads as unsigned.
     signed_words: tuple[str, ...] = ()
 
 
+RECORDS = {
+    "save_dc": fixed.SaveDC,
+    "realize_palette": fixed.RealizePalette,
+    "set_background_mode": fixed.SetBkMode,
+    "set_map_mode": fixed.SetMapMode,
+    "set_rop2": fixed.SetROP2,
+    "set_polygon_fill_mode": fixed.SetPolyFillMode,
+    "set_stretch_mode": fixed.SetStretchBltMode,
+    "set_text_character_extra": fixed.SetTextCharExtra,
+    "restore_dc": fixed.RestoreDC,
+    "resize_palette": fixed.ResizePalette,
+    "delete_object": fixed.DeleteObject,
+    "select_object": fixed.SelectObject,
+    "select_palette": fixed.SelectPalette,
+    "select_clip_region": fixed.SelectClipRegion,
+    "paint_region": fixed.PaintRegion,
+    "invert_region": fixed.InvertRegion,
+    "set_text_alignment": fixed.SetTextAlign,
+    "set_background_color": fixed.SetBkColor,
+    "set_text_color": fixed.SetTextColor,
+    "set_mapper_flags": fixed.SetMapperFlags,
+    "line_to": fixed.LineTo,
+    "move_to": fixed.MoveTo,
+    "set_window_origin": fixed.SetWindowOrg,
+    "set_window_extent": fixed.SetWindowExt,
+    "set_viewport_origin": fixed.SetViewportOrg,
+    "set_viewport_extent": fixed.SetViewportExt,
+    "offset_window_origin": fixed.OffsetWindowOrg,
+    "offset_viewport_origin": fixed.OffsetViewportOrg,
+    "offset_clip_region": fixed.OffsetClipRgn,
+    "scale_window_extent": fixed.ScaleWindowExt,
+    "scale_viewport_extent": fixed.ScaleViewportExt,
+    "exclude_clip_rect": fixed.ExcludeClipRect,
+    "intersect_clip_rect": fixed.IntersectClipRect,
+    "rectangle": fixed.Rectangle,
+    "ellipse": fixed.Ellipse,
+    "arc": fixed.Arc,
+    "chord": fixed.Chord,
+    "pie": fixed.Pie,
+    "round_rect": fixed.RoundRect,
+    "set_pixel": fixed.SetPixel,
+    "flood_fill": fixed.FloodFill,
+    "ext_flood_fill": fixed.ExtFloodFill,
+    "pat_blt": fixed.PatBlt,
+    "fill_region": fixed.FillRegion,
+    "frame_region": fixed.FrameRegion,
+    "set_text_justification": fixed.SetTextJustification,
+    "set_layout": fixed.SetLayout,
+    "create_pen": fixed.CreatePenIndirect,
+    "create_brush": fixed.CreateBrushIndirect,
+    "polyline": variable.Polyline,
+    "polygon": variable.Polygon,
+    "poly_polygon": variable.PolyPolygon,
+    "text_out": variable.TextOut,
+    "ext_text_out": variable.ExtTextOut,
+    "create_font": variable.CreateFontIndirect,
+    "create_palette": variable.CreatePalette,
+    "animate_palette": variable.AnimatePalette,
+    "set_palette_entries": variable.SetPalEntries,
+    "create_region": variable.CreateRegion,
+    "create_pattern_brush": variable.CreatePatternBrush,
+    "create_dib_pattern_brush": variable.DibCreatePatternBrush,
+    "escape": variable.Escape,
+    "bit_blt": bitmaps.BitBlt,
+    "dib_bit_blt": bitmaps.DibBitBlt,
+    "stretch_blt": bitmaps.StretchBlt,
+    "dib_stretch_blt": bitmaps.DibStretchBlt,
+    "set_dib_to_device": bitmaps.SetDibToDev,
+    "stretch_dib": bitmaps.StretchDib,
+}
+# Record fields named other than the handle parameter they hold.
+REFERENCE_FIELDS = {"delete_object": "object_index", "select_object": "object_index", "select_palette": "palette"}
+SIGNED_WORDS = {
+    "set_text_character_extra": ("extra",),
+    "set_text_justification": ("break_extra",),
+    "set_dib_to_device": ("x", "y", "width", "height", "src_x", "src_y"),
+}
 BINDINGS = {
-    "save_dc": Binding(fixed.SaveDC, (), ()),
-    "realize_palette": Binding(fixed.RealizePalette, (), ()),
-    "set_background_mode": Binding(fixed.SetBkMode, ("mode",), ()),
-    "set_map_mode": Binding(fixed.SetMapMode, ("mode",), ()),
-    "set_rop2": Binding(fixed.SetROP2, ("mode",), ()),
-    "set_polygon_fill_mode": Binding(fixed.SetPolyFillMode, ("mode",), ()),
-    "set_stretch_mode": Binding(fixed.SetStretchBltMode, ("mode",), ()),
-    "set_text_character_extra": Binding(fixed.SetTextCharExtra, ("extra",), signed_words=("extra",)),
-    "restore_dc": Binding(fixed.RestoreDC, ("saved_dc",), ()),
-    "resize_palette": Binding(fixed.ResizePalette, ("count",), ()),
-    "delete_object": Binding(fixed.DeleteObject, ("handle",), (("handle", "object_index"),)),
-    "select_object": Binding(fixed.SelectObject, ("handle",), (("handle", "object_index"),)),
-    "select_palette": Binding(fixed.SelectPalette, ("handle",), (("handle", "palette"),)),
-    "select_clip_region": Binding(fixed.SelectClipRegion, ("region",), (("region", "region"),)),
-    "paint_region": Binding(fixed.PaintRegion, ("region",), (("region", "region"),)),
-    "invert_region": Binding(fixed.InvertRegion, ("region",), (("region", "region"),)),
-    "set_text_alignment": Binding(fixed.SetTextAlign, ("alignment",), ()),
-    "set_background_color": Binding(fixed.SetBkColor, ("color",), ()),
-    "set_text_color": Binding(fixed.SetTextColor, ("color",), ()),
-    "set_mapper_flags": Binding(fixed.SetMapperFlags, ("flags",), ()),
-    "line_to": Binding(
-        fixed.LineTo,
-        (
-            "x",
-            "y",
-        ),
-        (),
-    ),
-    "move_to": Binding(
-        fixed.MoveTo,
-        (
-            "x",
-            "y",
-        ),
-        (),
-    ),
-    "set_window_origin": Binding(
-        fixed.SetWindowOrg,
-        (
-            "x",
-            "y",
-        ),
-        (),
-    ),
-    "set_window_extent": Binding(
-        fixed.SetWindowExt,
-        (
-            "x",
-            "y",
-        ),
-        (),
-    ),
-    "set_viewport_origin": Binding(
-        fixed.SetViewportOrg,
-        (
-            "x",
-            "y",
-        ),
-        (),
-    ),
-    "set_viewport_extent": Binding(
-        fixed.SetViewportExt,
-        (
-            "x",
-            "y",
-        ),
-        (),
-    ),
-    "offset_window_origin": Binding(
-        fixed.OffsetWindowOrg,
-        (
-            "x",
-            "y",
-        ),
-        (),
-    ),
-    "offset_viewport_origin": Binding(
-        fixed.OffsetViewportOrg,
-        (
-            "x",
-            "y",
-        ),
-        (),
-    ),
-    "offset_clip_region": Binding(
-        fixed.OffsetClipRgn,
-        (
-            "x",
-            "y",
-        ),
-        (),
-    ),
-    "scale_window_extent": Binding(
-        fixed.ScaleWindowExt,
-        (
-            "y_denominator",
-            "y_numerator",
-            "x_denominator",
-            "x_numerator",
-        ),
-        (),
-    ),
-    "scale_viewport_extent": Binding(
-        fixed.ScaleViewportExt,
-        (
-            "y_denominator",
-            "y_numerator",
-            "x_denominator",
-            "x_numerator",
-        ),
-        (),
-    ),
-    "exclude_clip_rect": Binding(
-        fixed.ExcludeClipRect,
-        (
-            "left",
-            "top",
-            "right",
-            "bottom",
-        ),
-        (),
-    ),
-    "intersect_clip_rect": Binding(
-        fixed.IntersectClipRect,
-        (
-            "left",
-            "top",
-            "right",
-            "bottom",
-        ),
-        (),
-    ),
-    "rectangle": Binding(
-        fixed.Rectangle,
-        (
-            "left",
-            "top",
-            "right",
-            "bottom",
-        ),
-        (),
-    ),
-    "ellipse": Binding(
-        fixed.Ellipse,
-        (
-            "left",
-            "top",
-            "right",
-            "bottom",
-        ),
-        (),
-    ),
-    "arc": Binding(
-        fixed.Arc,
-        (
-            "left",
-            "top",
-            "right",
-            "bottom",
-            "end_y",
-            "end_x",
-            "start_y",
-            "start_x",
-        ),
-        (),
-    ),
-    "chord": Binding(
-        fixed.Chord,
-        (
-            "left",
-            "top",
-            "right",
-            "bottom",
-            "end_y",
-            "end_x",
-            "start_y",
-            "start_x",
-        ),
-        (),
-    ),
-    "pie": Binding(
-        fixed.Pie,
-        (
-            "left",
-            "top",
-            "right",
-            "bottom",
-            "end_y",
-            "end_x",
-            "start_y",
-            "start_x",
-        ),
-        (),
-    ),
-    "round_rect": Binding(
-        fixed.RoundRect,
-        (
-            "left",
-            "top",
-            "right",
-            "bottom",
-            "ellipse_height",
-            "ellipse_width",
-        ),
-        (),
-    ),
-    "set_pixel": Binding(
-        fixed.SetPixel,
-        (
-            "x",
-            "y",
-            "color",
-        ),
-        (),
-    ),
-    "flood_fill": Binding(
-        fixed.FloodFill,
-        (
-            "x",
-            "y",
-            "color",
-        ),
-        (),
-    ),
-    "ext_flood_fill": Binding(
-        fixed.ExtFloodFill,
-        (
-            "x",
-            "y",
-            "mode",
-            "color",
-        ),
-        (),
-    ),
-    "pat_blt": Binding(
-        fixed.PatBlt,
-        (
-            "x",
-            "y",
-            "rop",
-            "height",
-            "width",
-        ),
-        (),
-    ),
-    "fill_region": Binding(
-        fixed.FillRegion,
-        (
-            "region",
-            "brush",
-        ),
-        (
-            ("region", "region"),
-            ("brush", "brush"),
-        ),
-    ),
-    "frame_region": Binding(
-        fixed.FrameRegion,
-        (
-            "region",
-            "brush",
-            "height",
-            "width",
-        ),
-        (
-            ("region", "region"),
-            ("brush", "brush"),
-        ),
-    ),
-    "set_text_justification": Binding(
-        fixed.SetTextJustification,
-        (
-            "break_count",
-            "break_extra",
-        ),
-        (),
-        signed_words=("break_extra",),
-    ),
-    "set_layout": Binding(fixed.SetLayout, ("layout",), ()),
-    "create_pen": Binding(
-        fixed.CreatePenIndirect,
-        (
-            "style",
-            "width",
-            "color",
-        ),
-        (),
-    ),
-    "create_brush": Binding(
-        fixed.CreateBrushIndirect,
-        (
-            "style",
-            "color",
-            "hatch",
-        ),
-        (),
-    ),
-    "polyline": Binding(variable.Polyline, ("points",), ()),
-    "polygon": Binding(variable.Polygon, ("points",), ()),
-    "poly_polygon": Binding(variable.PolyPolygon, ("polygons",), ()),
-    "text_out": Binding(
-        variable.TextOut,
-        (
-            "x",
-            "y",
-            "text",
-        ),
-        (),
-    ),
-    "ext_text_out": Binding(
-        variable.ExtTextOut,
-        (
-            "x",
-            "y",
-            "text",
-            "options",
-            "rectangle",
-            "advances",
-        ),
-        (),
-    ),
-    "create_font": Binding(variable.CreateFontIndirect, ("font",), ()),
-    "create_palette": Binding(variable.CreatePalette, ("palette",), ()),
-    "animate_palette": Binding(variable.AnimatePalette, ("palette",), ()),
-    "set_palette_entries": Binding(variable.SetPalEntries, ("palette",), ()),
-    "create_region": Binding(variable.CreateRegion, ("region",), ()),
-    "create_pattern_brush": Binding(variable.CreatePatternBrush, ("bitmap",), ()),
-    "create_dib_pattern_brush": Binding(
-        variable.DibCreatePatternBrush,
-        (
-            "style",
-            "color_usage",
-            "bitmap",
-        ),
-        (),
-    ),
-    "escape": Binding(
-        variable.Escape,
-        (
-            "escape_function",
-            "data",
-        ),
-        (),
-    ),
-    "bit_blt": Binding(
-        bitmaps.BitBlt,
-        (
-            "x",
-            "y",
-            "width",
-            "height",
-            "src_x",
-            "src_y",
-            "rop",
-            "source",
-        ),
-        (),
-    ),
-    "dib_bit_blt": Binding(
-        bitmaps.DibBitBlt,
-        (
-            "x",
-            "y",
-            "width",
-            "height",
-            "src_x",
-            "src_y",
-            "rop",
-            "source",
-        ),
-        (),
-    ),
-    "stretch_blt": Binding(
-        bitmaps.StretchBlt,
-        (
-            "x",
-            "y",
-            "width",
-            "height",
-            "src_x",
-            "src_y",
-            "src_width",
-            "src_height",
-            "rop",
-            "source",
-        ),
-        (),
-    ),
-    "dib_stretch_blt": Binding(
-        bitmaps.DibStretchBlt,
-        (
-            "x",
-            "y",
-            "width",
-            "height",
-            "src_x",
-            "src_y",
-            "src_width",
-            "src_height",
-            "rop",
-            "source",
-        ),
-        (),
-    ),
-    "set_dib_to_device": Binding(
-        bitmaps.SetDibToDev,
-        (
-            "x",
-            "y",
-            "width",
-            "height",
-            "src_x",
-            "src_y",
-            "start_scan",
-            "scan_count",
-            "color_usage",
-            "source",
-        ),
-        (),
-        signed_words=("x", "y", "width", "height", "src_x", "src_y"),
-    ),
-    "stretch_dib": Binding(
-        bitmaps.StretchDib,
-        (
-            "x",
-            "y",
-            "width",
-            "height",
-            "src_x",
-            "src_y",
-            "src_width",
-            "src_height",
-            "rop",
-            "color_usage",
-            "source",
-        ),
-        (),
-    ),
+    name: Binding(
+        record,
+        tuple(parameter for parameter, _ in PARAMETERS[name]),
+        tuple((parameter, REFERENCE_FIELDS.get(name, parameter)) for parameter in REFERENCES.get(name, ())),
+        SIGNED_WORDS.get(name, ()),
+    )
+    for name, record in RECORDS.items()
 }
 BY_KIND = {binding.record.kind: (name, binding) for name, binding in BINDINGS.items()}

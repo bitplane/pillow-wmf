@@ -3,7 +3,7 @@
 from ctypes import byref, string_at
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from importlib.resources import files
 from io import BytesIO
 from itertools import pairwise
@@ -22,7 +22,7 @@ from .font_scaler import bold_reach, fix, hypotenuse, scaler, strike_em
 from .font_tables import Extents, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header
 from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
-from .numeric import efloat_sqrt, float32
+from .numeric import efloat_sqrt, float32, signed_round
 from .opentype import script_tags
 from .smoothing import CLEARTYPE_ROWS, CLEARTYPE_SAMPLES
 from .strikes import Bitmap, emboldened, lent_sizes, scaled, strike_ems, strike_sizes, turned, within_cell
@@ -781,21 +781,15 @@ def driver_matrix(matrix, units_per_em) -> tuple[tuple, Fraction, bool]:
         return matrix, enlargement, True  # Nothing is left to enlarge.
     if (height + 0x8000) >> 16 < 2:
         if b or c:
-            enlargement = Fraction(_signed_round(Fraction(2 << 32, height)), 65536)
-            a, b, c, d = (_signed_round(value * enlargement) for value in (a, b, c, d))
+            enlargement = Fraction(signed_round(Fraction(2 << 32, height)), 65536)
+            a, b, c, d = (signed_round(value * enlargement) for value in (a, b, c, d))
         else:
             # A scale keeps the exact ratio of its axes.
-            vertical = _signed_round(Fraction(2 << 16, units_per_em))
+            vertical = signed_round(Fraction(2 << 16, units_per_em))
             enlargement = Fraction(vertical, abs(d))
-            a, d = _signed_round(a * enlargement), vertical if d > 0 else -vertical
+            a, d = signed_round(a * enlargement), vertical if d > 0 else -vertical
         matrix = tuple(Fraction(value, 65536) for value in (a, b, c, d))
     return matrix, enlargement, em(a, c) <= 0x8000
-
-
-def _signed_round(value: Fraction) -> int:
-    """To the nearest integer, halves away from zero."""
-    magnitude = floor(abs(value) + Fraction(1, 2))
-    return magnitude if value >= 0 else -magnitude
 
 
 def default_em_height(m21, m22) -> Fraction:
@@ -1038,37 +1032,36 @@ class FontFace:
         # Realized sizes hold FreeType handles; they are rebuilt on demand.
         return {key: value for key, value in vars(self).items() if key not in ("_sizes", "_lock")}
 
-    @property
+    @cached_property
     def arabic_shaper(self):
         """The face's OpenType Arabic shaping, read on first use; None without an ``arab`` GSUB script."""
-        if not hasattr(self, "_arabic_shaper"):
-            from .shaping import ArabicShaper
+        from .shaping import ArabicShaper
 
-            self._arabic_shaper = ArabicShaper.from_bytes(self.data, self.index)
-        return self._arabic_shaper
+        return ArabicShaper.from_bytes(self.data, self.index)
 
-    @property
+    def _tables(self):
+        return NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True)
+
+    @cached_property
     def layout_scripts(self):
         """The OpenType scripts the face's GSUB and GPOS tables cover, read on first use."""
-        if not hasattr(self, "_layout_scripts"):
-            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
-                self._layout_scripts = script_tags(font, "GSUB") | script_tags(font, "GPOS")
-        return self._layout_scripts
+        with self._tables() as font:
+            return script_tags(font, "GSUB") | script_tags(font, "GPOS")
+
+    @cached_property
+    def _gasp(self) -> tuple[dict[int, int], int | None]:
+        with self._tables() as font:
+            return (dict(font["gasp"].gaspRange), font["gasp"].version) if "gasp" in font else ({}, None)
 
     @property
     def grayscale_ranges(self) -> dict[int, int]:
         """The ``gasp`` flags up to each size in pixels per em, read on first use; empty without the table."""
-        if not hasattr(self, "_grayscale_ranges"):
-            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
-                self._grayscale_ranges = dict(font["gasp"].gaspRange) if "gasp" in font else {}
-                self._gasp_version = font["gasp"].version if "gasp" in font else None
-        return self._grayscale_ranges
+        return self._gasp[0]
 
     @property
     def gasp_version(self) -> int | None:
         """The ``gasp`` table's version, read with its flags; None without the table."""
-        self.grayscale_ranges  # noqa: B018 - reads both
-        return self._gasp_version
+        return self._gasp[1]
 
     @property
     def whole_advances(self) -> bool:
@@ -1110,13 +1103,11 @@ class FontFace:
         )
         return CLEARTYPE_ROWS if symmetric else 1
 
-    @property
+    @cached_property
     def scaled_widths(self) -> "ScaledWidths":
         """What the font says about its advances in whole pixels, read on first use."""
-        if not hasattr(self, "_scaled_widths"):
-            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
-                self._scaled_widths = ScaledWidths.read(font)
-        return self._scaled_widths
+        with self._tables() as font:
+            return ScaledWidths.read(font)
 
     def answered(self, *, stretched: bool) -> bytes | None:
         """The face with Windows' answers about the rasterizer, or None if it does not ask.
@@ -1133,21 +1124,17 @@ class FontFace:
             self._answered[stretched] = data
         return self._answered[stretched]
 
-    @property
+    @cached_property
     def design_metrics(self) -> "DesignMetrics":
         """DirectWrite's metrics, read on first use. ``ascent`` and ``descent`` are GDI's."""
-        if not hasattr(self, "_design_metrics"):
-            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
-                self._design_metrics = DesignMetrics.read(font)
-        return self._design_metrics
+        with self._tables() as font:
+            return DesignMetrics.read(font)
 
-    @property
+    @cached_property
     def upright_metrics(self) -> UprightMetrics:
         """DirectWrite's metrics for upright glyphs in vertical text, read on first use."""
-        if not hasattr(self, "_upright_metrics"):
-            with NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True) as font:
-                self._upright_metrics = UprightMetrics.read(font)
-        return self._upright_metrics
+        with self._tables() as font:
+            return UprightMetrics.read(font)
 
     def __setstate__(self, state):
         vars(self).update(state)

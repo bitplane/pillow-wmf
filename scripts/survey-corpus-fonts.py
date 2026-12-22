@@ -18,7 +18,8 @@ from reference_compare import comparison_status
 from pillow_wmf import Font, Metafile, SystemFontCollection, TraceContext, play, render
 from pillow_wmf.constants import ETO_GLYPH_INDEX
 from pillow_wmf.objects import EncodedFaceName, GlyphIndices
-from pillow_wmf.text import blank_control, decode_single_byte
+from pillow_wmf.text import blank_control
+from pillow_wmf.text_encoding import decode_single_byte
 from pillow_wmf.wmf.variable import ExtTextOut, TextOut
 
 

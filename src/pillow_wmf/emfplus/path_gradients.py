@@ -22,7 +22,7 @@ from .gradients import Blend, Color, between, brush_matrix, light, pixel
 from .outline import Outline, path_outline
 from .paths import Path
 from .scan import ceiling, flattened
-from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, divide, f32, root, rounded, sub
+from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, divide, f32, root, rounded, sixteenth, sub
 
 WHITE = 0xFFFFFFFF
 LONGEST = 2.0**31 - 128  # The length of a table is a 32-bit integer, and anything longer becomes 1.
@@ -335,7 +335,7 @@ def _distance(start: PointF, along: PointF) -> float:
 
 
 def sixteenths(point: PointF) -> PointF:
-    return tuple(f32(f32(rounded(f32(value * 16))) * 0.0625) for value in point)
+    return tuple(f32(f32(sixteenth(value)) * 0.0625) for value in point)
 
 
 class OneColorPathGradient:

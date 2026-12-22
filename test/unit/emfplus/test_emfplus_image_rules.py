@@ -12,6 +12,7 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
+from image_rows import rows, undrawn
 from PIL import Image, TiffImagePlugin, UnidentifiedImageError
 
 from pillow_wmf.binary import ResourceLimitError
@@ -27,17 +28,6 @@ BLACK = b"\0\0\0\xff"
 @pytest.fixture(scope="module")
 def rules():
     return runpy.run_path(str(ROOT / "scripts/emfplus_image_rule_fixtures.py"))
-
-
-def rows(data):
-    image = load_image(Bitmap.from_file(data))
-    return [image.row(y) for y in range(image.height)]
-
-
-def undrawn(data):
-    with pytest.raises(UnreadableImage):
-        load_image(Bitmap.from_file(data))
-    return True
 
 
 def test_samples_that_pillow_reads_otherwise(rules):

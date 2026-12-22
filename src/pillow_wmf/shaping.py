@@ -34,6 +34,7 @@ cluster's first glyph carries its character's justification class
 """
 
 import unicodedata
+from copy import copy
 from dataclasses import dataclass
 from io import BytesIO
 from itertools import groupby, takewhile
@@ -173,10 +174,6 @@ def ordered_text(text):
     return "".join(result)
 
 
-def _coverage(table):
-    return {} if table is None else {name: index for index, name in enumerate(table.glyphs)}
-
-
 def clusters(text, shaped):
     """The glyph each character's cluster starts at; a combining character joins the cluster before it."""
     starts = [0] * len(text)
@@ -238,11 +235,11 @@ class ArabicShaper(Substitutions):
 
         Without ``deleting`` a substitution by no glyphs leaves the glyph.
         """
-        self.keeping = not deleting
-        try:
-            return self._substituted(text, glyphs, forms)
-        finally:
-            self.keeping = False
+        lookups = self
+        if not deleting:  # A copy, as faces are shared between threads.
+            lookups = copy(self)
+            lookups.keeping = True
+        return lookups._substituted(text, glyphs, forms)
 
     def _substituted(self, text, glyphs, forms):
         buffer = []
