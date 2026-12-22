@@ -20,27 +20,49 @@ Without such a face the character keeps the font's own glyph 0.
 from ..font import FontFace
 from ..objects import FontRequest
 from .driver_strings import GENERIC_FAMILIES
+from .east_asia import BOPOMOFO, YI
+from .scripts import (
+    ARMENIAN,
+    BRAILLE,
+    CANADIAN,
+    CHEROKEE,
+    CONTROL,
+    DEVANAGARI,
+    ETHIOPIC,
+    GEORGIAN,
+    KHMER,
+    LAO,
+    MONGOLIAN,
+    MYANMAR,
+    OGHAM,
+    RUNIC,
+    SINHALA,
+    SYRIAC,
+    THAANA,
+    TIBETAN,
+)
 
 # The family that GDI+ names for a script, by its number for the script.
 SCRIPT_FAMILIES = {
-    5: "Segoe UI",
-    8: "Segoe UI Historic",
-    9: "Mv Boli",
-    **dict.fromkeys(range(10, 20), "Nirmala UI"),
-    21: "Leelawadee UI",
-    22: "Microsoft Himalaya",
-    23: "Myanmar Text",
-    24: "Segoe UI",
-    25: "Ebrima",
-    26: "Gadugi",
-    27: "Gadugi",
-    28: "Segoe UI Historic",
-    29: "Segoe UI Historic",
-    30: "Leelawadee UI",
-    31: "Mongolian Baiti",
-    32: "Segoe UI Symbol",
-    41: "Microsoft Yi Baiti",
-    44: "Arial",
+    ARMENIAN: "Segoe UI",
+    SYRIAC: "Segoe UI Historic",
+    THAANA: "Mv Boli",
+    **dict.fromkeys(range(DEVANAGARI, SINHALA + 1), "Nirmala UI"),
+    LAO: "Leelawadee UI",
+    TIBETAN: "Microsoft Himalaya",
+    MYANMAR: "Myanmar Text",
+    GEORGIAN: "Segoe UI",
+    ETHIOPIC: "Ebrima",
+    CHEROKEE: "Gadugi",
+    CANADIAN: "Gadugi",
+    OGHAM: "Segoe UI Historic",
+    RUNIC: "Segoe UI Historic",
+    KHMER: "Leelawadee UI",
+    MONGOLIAN: "Mongolian Baiti",
+    BRAILLE: "Segoe UI Symbol",
+    YI: "Microsoft Yi Baiti",
+    CONTROL: "Arial",
+    # Numbers that no character here has.
     **dict.fromkeys(range(47, 56), "Nirmala UI"),
     56: "Microsoft Himalaya",
     57: "Leelawadee UI",
@@ -50,7 +72,7 @@ SCRIPT_FAMILIES = {
     63: "Nirmala UI",
 }
 # Scripts of East Asia, which only font linking serves.
-LINKED_ONLY = range(33, 41)
+LINKED_ONLY = range(BOPOMOFO, YI)
 # The default family where nothing substitutes for "MS Shell Dlg", by ANSI code page.
 DEFAULT_FAMILIES = {932: "MS UI Gothic", 949: "Gulim", 950: "PMingLiu", 936: "Simsun"}
 # Characters of the private use area that only end-user defined characters can have.

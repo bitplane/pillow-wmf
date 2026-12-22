@@ -3,7 +3,8 @@
 import pytest
 
 from pillow_wmf.emfplus.directions import levels
-from pillow_wmf.emfplus.line_breaking import (
+from pillow_wmf.emfplus.line_breaking import Paragraphs, Tabs, line_class
+from pillow_wmf.emfplus.scripts import (
     ARABIC,
     BRACKETS,
     CONTROL,
@@ -13,10 +14,7 @@ from pillow_wmf.emfplus.line_breaking import (
     NUMBER,
     SIMPLE,
     SURROGATE,
-    Paragraphs,
-    Tabs,
     code_units,
-    line_class,
     runs,
 )
 

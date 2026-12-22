@@ -30,8 +30,9 @@ from pillow_wmf.emfplus.constants import (
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
-from pillow_wmf.emfplus.line_breaking import ARABIC, DEVANAGARI, LAO, SURROGATE, THAI, by_dictionary, code_units
+from pillow_wmf.emfplus.line_breaking import by_dictionary
 from pillow_wmf.emfplus.objects import Font, StringFormat
+from pillow_wmf.emfplus.scripts import ARABIC, DEVANAGARI, LAO, SURROGATE, THAI, code_units
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.strings import THAI_AND_LAO
 from pillow_wmf.emfplus.validation import NO_OBJECT

@@ -50,7 +50,12 @@ from .glyphs import (
     upright_cell,
 )
 from .inks import Ink
-from .line_breaking import (
+from .line_breaking import Line, Paragraphs, Tabs, by_dictionary
+from .objects import Font, StringFormat
+from .outline import polyline, transformed_box
+from .pens import Pen
+from .penstyle import PenStyle
+from .scripts import (
     ARABIC,
     CONTROL,
     DEVANAGARI,
@@ -62,17 +67,9 @@ from .line_breaking import (
     SPECIAL,
     SYRIAC,
     THAANA,
-    Line,
-    Paragraphs,
-    Tabs,
-    by_dictionary,
     code_units,
     runs,
 )
-from .objects import Font, StringFormat
-from .outline import polyline, transformed_box
-from .pens import Pen
-from .penstyle import PenStyle
 from .shaped_glyphs import ShapedRun, Shaping
 from .single import Matrix, PointF, add, divide, f32, floor_int, root, rounded, sub, truncate_int
 
