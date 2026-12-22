@@ -256,7 +256,7 @@ def gray_colors():
     inks, papers = (0, 51, 90, 128, 170, 210, 235, 255), (0, 40, 85, 128, 160, 192, 224, 255)
     recorder = Recorder()
     recorder.set_text_alignment(24)
-    face = b"Pillow WMF Curves".ljust(32, b"\0")
+    face = b"Pillow WMF Composite".ljust(32, b"\0")
     recorder.select_object(recorder.create_font(Font(height=-24, weight=400, quality=4, italic=1, face_name=face)))
     for row, column in product(range(8), range(8)):
         # The upper half paints the background with the text, the lower half before it.
@@ -268,52 +268,57 @@ def gray_colors():
         if not opaque:
             recorder.ext_text_out(left, top, b"", options=2, rectangle=cell)
         recorder.set_background_mode(2 if opaque else 1)
-        recorder.ext_text_out(left - 2, top + 15, b"O", options=4, rectangle=cell)
+        recorder.ext_text_out(left - 11, top + 13, b"A", options=4, rectangle=cell)
     return recorder
 
 
 def smooth_backgrounds():
     """Smoothed ink on each kind of background: the run's own, an opaque rectangle's, both, and ink that leaves them.
 
-    The rounds of the face reach further than their pixels, which shows in the run's own background.
+    Below, only the run's own background shows, for a round letter that reaches further than its pixels.
     """
-    opaque, clipped, mono, gray, cleartype = 2, 4, 3, 4, 5
+    opaque, clipped, mono, gray = 2, 4, 3, 4
     whole, part = (0, 0, 32, 32), (9, 6, 16, 26)
-    # The quality, background mode, options, rectangle, string, advances and more of the font.
-    cells = (
-        (gray, 2, 0, None, b"O", (), {}),
-        (gray, 1, opaque, whole, b"O", (), {}),
-        (gray, 2, opaque, whole, b"O", (), {}),
-        (gray, 1, opaque, part, b"O", (), {}),
-        (gray, 2, opaque, part, b"O", (), {}),
-        (gray, 2, 0, None, b"O", (7,), {}),
-        (gray, 2, 0, None, b"OO", (8, 15), {}),
-        (gray, 2, 0, None, b"O", (), {"escapement": 900, "orientation": 900}),
-        (gray, 2, 0, None, b"O", (), {"escapement": 300, "orientation": 300}),
-        (gray, 2, 0, None, b"O", (), {"italic": 1}),
-        (gray, 2, 0, None, b"O", (), {"weight": 700}),
-        (mono, 2, 0, None, b"O", (), {"italic": 1}),
-        (cleartype, 2, 0, None, b"O", (), {"italic": 1}),
-        (cleartype, 1, opaque, part, b"O", (), {}),
-        (cleartype, 2, 0, None, b"O", (7,), {}),
-        (gray, 2, clipped, part, b"O", (), {"italic": 1}),
+    # The quality, background mode, options, rectangle, advances and more of the font.
+    inks = (
+        (gray, 2, 0, None, (), {}),
+        (gray, 1, opaque, whole, (), {}),
+        (gray, 1, opaque, part, (), {}),
+        (gray, 2, opaque, part, (), {}),
+        (gray, 2, clipped, part, (), {}),
+        (gray, 2, 0, None, (), {"escapement": 300, "orientation": 300}),
     )
+    boxes = (
+        (mono, (), {"escapement": 300, "orientation": 300}),
+        (gray, (), {"escapement": 1800, "orientation": 1800}),
+        (gray, (7,), {}),
+        (mono, (7,), {}),
+        (gray, (), {"italic": 1}),
+        (mono, (), {"italic": 1}),
+        (gray, (), {"escapement": 900, "orientation": 900}),
+        (mono, (), {"escapement": 900, "orientation": 900}),
+        (gray, (), {"escapement": 2700, "orientation": 2700}),
+        (gray, (), {"escapement": 300, "orientation": 300}),
+    )
+    cells = [(b"Pillow WMF Composite", 0x203C78, b"A", *cell) for cell in inks]
+    cells += [(b"Pillow WMF Curves", 0xC0D8A0, b"O", quality, 2, 0, None, *cell) for quality, *cell in boxes]
     recorder = Recorder()
     recorder.set_text_alignment(24)
-    face = b"Pillow WMF Curves".ljust(32, b"\0")
-    for index, (quality, mode, options, rectangle, string, advances, font) in enumerate(cells):
+    for index, (face, color, string, quality, mode, options, rectangle, advances, font) in enumerate(cells):
         left, top = 32 * (index % 4), 32 * (index // 4)
         recorder.set_background_color(0x60B0E0)
         recorder.ext_text_out(left, top, b"", options=opaque, rectangle=(left, top, left + 32, top + 32))
         recorder.set_background_color(0xC0D8A0)
-        recorder.set_text_color(0x203C78)
+        recorder.set_text_color(color)
         recorder.set_background_mode(mode)
-        font = {"height": -24, "weight": 400, "quality": quality, "face_name": face} | font
+        font = {"height": -24, "weight": 400, "quality": quality, "face_name": face.ljust(32, b"\0")} | font
         recorder.select_object(recorder.create_font(Font(**font)))
         if rectangle is not None:
             rectangle = tuple(value + (left, top)[place % 2] for place, value in enumerate(rectangle))
-        x, y = left + (20 if font.get("escapement") else 5), top + 24
-        recorder.ext_text_out(x, y, string, options=options, rectangle=rectangle, advances=advances)
+        x, y = {0: (5, 24), 300: (12, 24), 900: (22, 24), 1800: (24, 8), 2700: (9, 8)}[font.get("escapement", 0)]
+        if face.endswith(b"Composite"):
+            x -= 3
+        recorder.ext_text_out(left + x, top + y, string, options=options, rectangle=rectangle, advances=advances)
     return recorder
 
 
