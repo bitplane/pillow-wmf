@@ -961,19 +961,25 @@ class Playback(Player):
         self.cull = None  # The culling box, once ``begin`` knows the clip.
 
     def lookup(self, index, kind, object_index):
-        """The backend object for a file reference; None when the lookup fails natively."""
+        """The backend object for a file reference, or None.
+
+        A reference to nothing fails natively. An object that the backend could
+        not create is reported as an omission; ``invoke`` does so for stock ones.
+        """
         if object_index & STOCK_OBJECT:
             # EMF has no record to change the DC brush or pen colour, so those
             # stock objects keep their default colours.
             if object_index not in self.stock:
                 ok, handle = self.invoke(index, kind, "get_stock_object", {"index": object_index & ~STOCK_OBJECT})
                 if not ok:
-                    return self.UNAVAILABLE
+                    return None
                 self.stock[object_index] = handle
             return self.stock[object_index]
-        if not 0 < object_index < len(self.slots) or self.slots[object_index] is None:
+        handle = self.slots[object_index] if 0 < object_index < len(self.slots) else None
+        if handle is self.UNAVAILABLE:
+            self.omissions.omit(index, kind, "Object creation was unsupported")
             return None
-        return self.slots[object_index]
+        return handle
 
     def set_transform(self, index, kind):
         matrix = self.transform.device
@@ -983,7 +989,7 @@ class Playback(Player):
     def edit_palette(self, index, kind, record):
         """EMF names the palette to edit; the shared calls edit the selected one."""
         target = self.lookup(index, kind, record.object_index)
-        if target is None or target is self.UNAVAILABLE or target.kind != "palette":
+        if target is None or target.kind != "palette":
             return  # Native palette functions fail on other objects.
         if isinstance(record, variable.SetPaletteEntries):
             name, arguments = "set_palette_entries", {"palette": PaletteUpdate(record.start, record.entries)}
@@ -1007,10 +1013,8 @@ class Playback(Player):
         arguments = {}
         if isinstance(record, (variable.FillRgn, variable.FrameRgn)):
             brush = self.lookup(index, kind, record.brush)
-            if brush is None or brush is self.UNAVAILABLE:
-                if brush is self.UNAVAILABLE:
-                    self.omissions.omit(index, kind, "Object creation was unsupported")
-                return  # A missing brush fails natively.
+            if brush is None:
+                return
             arguments["brush"] = brush
         if isinstance(record, variable.FrameRgn):
             arguments |= {"width": record.width, "height": record.height}
@@ -1082,7 +1086,7 @@ class Playback(Player):
         self.invoke(-1, RecordType.HEADER, "set_meta_region", {})
         for stock_index, name in ((0, "select_object"), (7, "select_object"), (15, "select_palette")):
             handle = self.lookup(-1, RecordType.HEADER, STOCK_OBJECT | stock_index)
-            if handle is not None and handle is not self.UNAVAILABLE:
+            if handle is not None:
                 self.invoke(-1, RecordType.HEADER, name, {"handle": handle})
         for name, arguments in RESET_ATTRIBUTES:
             self.invoke(-1, RecordType.HEADER, name, arguments)
@@ -1149,9 +1153,7 @@ class Playback(Player):
             return True
         if isinstance(record, (fixed.SelectObject, fixed.SelectPalette)):
             handle = self.lookup(index, kind, record.object_index)
-            if handle is None or handle is self.UNAVAILABLE:
-                if handle is self.UNAVAILABLE and not record.object_index & STOCK_OBJECT:
-                    self.omissions.omit(index, kind, "Object creation was unsupported")
+            if handle is None:
                 return True
             name = "select_palette" if isinstance(record, fixed.SelectPalette) else "select_object"
             ok, _ = self.invoke(index, kind, name, {"handle": handle})

@@ -37,56 +37,47 @@ def draw(loader, data: bytes, size, playback: PlaybackMode | None, *, placement=
     on a bitmap, unless something in it is missing and it has a GDI fallback.
     Other files play as GDI draws them.
     """
-    metafile = None
-    if playback is None:
-        metafile = emf_loader.read(data, limits) if loader is emf_loader else None
-        header = file_header(metafile) if metafile is not None else None
-        if header is None:
-            playback = PlaybackMode.GDI
-        else:
-            try:
-                return _drawn(loader, data, size, PlaybackMode.GDI_PLUS, metafile, placement, limits, fonts, options)
-            except UnsupportedOperation as error:
-                if not header.dual:
-                    raise
-                missing = str(error)
-            image = _drawn(loader, data, size, PlaybackMode.GDI, metafile, placement, limits, fonts, options)
-            image.info["wmf_fallback"] = missing
-            return image
-    return _drawn(loader, data, size, playback, metafile, placement, limits, fonts, options)
+    metafile = emf_loader.read(data, limits) if loader is emf_loader else None
+    header = file_header(metafile) if metafile is not None else None
 
+    def picture(playback: PlaybackMode) -> Image.Image:
+        # Only the substitutions of the picture that is shown count.
+        with substitutions_drawn() as substitutions:
+            if playback in GDI_PLUS_TARGETS:
+                target = GDI_PLUS_TARGETS[playback](*size, fonts=fonts, **options)
+                if metafile is not None:
+                    play_gdi_plus(metafile, target, strict=True, limits=limits)
+                else:
+                    play_wmf(data, target, strict=True, limits=limits)
+            else:
+                target = RasterContext(*size, fonts=fonts, trace_calls=False, **options)
+                if metafile is not None:
+                    emf_loader.fit(metafile, target, limits)
+                else:
+                    loader.play_into(target, data, placement, limits)
+        image = target.image
+        if playback in GDI_PLUS_TARGETS:
+            if target.alpha is not None:
+                image.info["wmf_alpha"] = target.alpha
+            if target.approximations:
+                image.info["wmf_approximations"] = list(target.approximations)
+        elif header is not None and header.dual and not _gdi_records(metafile):
+            image.info["wmf_warning"] = EMPTY_FALLBACK
+        image.info["wmf_playback"] = playback.value
+        image.info["wmf_font_substitutions"] = tuple(substitutions)
+        return image
 
-def _drawn(loader, data, size, playback, metafile, placement, limits, fonts, options) -> Image.Image:
-    # Only the substitutions of the picture that is shown count.
-    with substitutions_drawn() as substitutions:
-        image = _picture(loader, data, size, playback, metafile, placement, limits, fonts, options)
-    image.info["wmf_font_substitutions"] = tuple(substitutions)
+    if playback is not None or header is None:
+        return picture(playback or PlaybackMode.GDI)
+    try:
+        return picture(PlaybackMode.GDI_PLUS)
+    except UnsupportedOperation as error:
+        if not header.dual:
+            raise
+        missing = str(error)
+    image = picture(PlaybackMode.GDI)
+    image.info["wmf_fallback"] = missing
     return image
-
-
-def _picture(loader, data, size, playback, metafile, placement, limits, fonts, options) -> Image.Image:
-    if playback in GDI_PLUS_TARGETS:
-        target = GDI_PLUS_TARGETS[playback](*size, fonts=fonts, **options)
-        if loader is emf_loader:
-            metafile = metafile if metafile is not None else emf_loader.read(data, limits)
-            play_gdi_plus(metafile, target, strict=True, limits=limits)
-        else:
-            play_wmf(data, target, strict=True, limits=limits)
-        if target.alpha is not None:
-            target.image.info["wmf_alpha"] = target.alpha
-        if target.approximations:
-            target.image.info["wmf_approximations"] = list(target.approximations)
-    else:
-        target = RasterContext(*size, fonts=fonts, trace_calls=False, **options)
-        if loader is emf_loader:
-            metafile = metafile if metafile is not None else emf_loader.read(data, limits)
-            emf_loader.fit(metafile, target, limits)
-            if (header := file_header(metafile)) is not None and header.dual and not _gdi_records(metafile):
-                target.image.info["wmf_warning"] = EMPTY_FALLBACK
-        else:
-            loader.play_into(target, data, placement, limits)
-    target.image.info["wmf_playback"] = playback.value
-    return target.image
 
 
 def render(

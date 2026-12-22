@@ -258,6 +258,26 @@ def test_palette_edits_name_their_palette():
     assert omissions == ()
 
 
+def test_each_use_of_an_object_that_could_not_be_created_is_an_omission():
+    class Context(TraceContext):
+        def invoke(self, call):
+            if call.name in ("create_brush", "create_palette"):
+                raise UnsupportedOperation(call.name)
+            return super().invoke(call)
+
+    region = struct.pack("<4I8i", 32, 1, 1, 16, 0, 0, 4, 4, 0, 0, 4, 4)
+    records = [
+        fixed.CreateBrushIndirect(1, 0, 0, 0),
+        variable.CreatePalette(2, ((1, 2, 3, 0),)),
+        fixed.SelectObject(1),
+        variable.FillRgn(bounds=(0, 0, 4, 4), brush=1, region=region),
+        fixed.ResizePalette(2, 4),
+        fixed.SelectObject(3),  # Nothing was ever there: fails natively.
+    ]
+    omissions = play(Metafile.build(records, frame=UNIT_FRAME), Context(), rect=(0, 0, 128, 128), strict=False)
+    assert [omission.record_index for omission in omissions] == [0, 1, 2, 3, 4]
+
+
 def test_restore_dc_brings_back_the_palette_that_edits_name():
     calls, _ = run(
         [
