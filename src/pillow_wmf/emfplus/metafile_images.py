@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING
 
 from ..binary import Limits, ResourceLimitError
 from ..emf.file import Header
-from ..numeric import float32
 from ..objects import RegionGeometry
 from ..playback import Omission
 from ..raster import RasterContext
@@ -28,12 +27,12 @@ from .drawing import DrawImage, DrawImagePoints
 from .graphics import Graphics
 from .image_drawing import placement, reaches
 from .image_geometry import Rect as Extent
-from .image_geometry import bounding_box, onto, rounded
+from .image_geometry import bounding_box, rounded, without_last_pixel
 from .image_records import destination
 from .images import MetafileImage
 from .metafile_bitmap import MetafileBitmap, with_margin
 from .placement import Rect, source_axis
-from .single import SCALES, Matrix, add, divide, f32, root, sub
+from .single import SCALES, Matrix, add, divide, dots_per_inch, f32, sub
 from .validation import placeable_bounds
 
 if TYPE_CHECKING:
@@ -130,28 +129,9 @@ def _edge(value: float) -> int:
 def resolution(header: Header) -> tuple[float, float]:
     """Dots per inch of the reference device, which ``source_axis`` checks."""
     return tuple(
-        f32(divide(f32(pixels), f32(millimetres)) * float32(25.4))
+        dots_per_inch(pixels, millimetres)
         for pixels, millimetres in zip(header.device, header.millimetres, strict=True)
     )
-
-
-def without_last_pixel(source: Extent, matrix: Matrix) -> Matrix:
-    """A transform of ``source`` that leaves a pixel off its right and bottom, before and after.
-
-    These are the steps of ``placement.emf_plus_transform`` for a transform of any kind.
-    """
-    if source.width <= 1 or source.height <= 1:
-        return matrix
-    start, right, _, below = matrix.transform(source.corners)
-    ends = []
-    for corner in (right, below):
-        across, down = sub(corner[0], start[0]), sub(corner[1], start[1])
-        length = root(add(f32(across * across), f32(down * down)))
-        if not length > 1:
-            return matrix
-        part = divide(sub(length, 1), length)
-        ends.append((add(f32(part * across), start[0]), add(f32(part * down), start[1])))
-    return onto(source._replace(width=sub(source.width, 1), height=sub(source.height, 1)), (start, *ends))
 
 
 def place(

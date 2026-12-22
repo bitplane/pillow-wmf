@@ -6,6 +6,8 @@ GDI+ differs from the published values where a comment says so.
 from enum import IntEnum, IntFlag
 from uuid import UUID
 
+from ..numeric import float32
+
 VERSION_SIGNATURE = 0xDBC01000  # The upper 20 bits of every graphics version, 2.2.2.19
 VERSION_1 = VERSION_SIGNATURE | 1
 VERSION_1_1 = VERSION_SIGNATURE | 2
@@ -443,6 +445,9 @@ class UnitType(IntEnum):
     INCH = 4
     DOCUMENT = 5
     MILLIMETER = 6
+
+
+PER_INCH = {UnitType.POINT: 72.0, UnitType.INCH: 1.0, UnitType.DOCUMENT: 300.0, UnitType.MILLIMETER: float32(25.4)}
 
 
 class WrapMode(IntEnum):

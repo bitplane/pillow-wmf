@@ -3,7 +3,6 @@
 import struct
 import zlib
 from collections.abc import Iterator, Sequence
-from functools import lru_cache
 
 from .pixels import UnreadableImage
 
@@ -20,25 +19,7 @@ PNG_FILTERS = 5
 PNG_BAND = 256  # Of a damaged stream, Windows keeps whole bands of rows that take at least these many bytes.
 INFLATED_PIECE = 1 << 16
 
-# sRGB levels by linear light, and the other way around with the points between which light is interpolated.
-LIGHT_STEPS = 3354
 BLACK = b"\0\0\0\xff"
-
-
-def _light(level: float) -> float:
-    return level / 12.92 if level <= 0.04045 else ((level + 0.055) / 1.055) ** 2.4
-
-
-LIGHT = [_light(level / 255) for level in range(256)] + [1.0]
-
-
-@lru_cache(maxsize=1 << 16)
-def grey_level(value: int) -> int:
-    """The 8-bit level of a 16-bit grey, which Windows calculates through linear light."""
-    index, rest = divmod(value * 0xFF01 >> 8, 1 << 16)
-    light = LIGHT[index] + (LIGHT[index + 1] - LIGHT[index]) * rest / (1 << 16)
-    light = int(light * LIGHT_STEPS + 0.5) / LIGHT_STEPS
-    return int(255 * (12.92 * light if light <= 0.0031308 else 1.055 * light ** (1 / 2.4) - 0.055) + 0.5)
 
 
 def inflated(stream: bytes, size: int) -> tuple[bytes, bool, bool]:

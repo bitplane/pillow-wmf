@@ -437,7 +437,7 @@ class Shaping:
         if script == THAI and shaper is not None:
             return _thai(text, cmap, shaper, known, backward=backward)
         if script == HANGUL:
-            return _hangul(text, cmap, shaper, known, backward=backward, upright=upright)
+            return _hangul(text, cmap, shaper, known, backward=backward)
         if script in ENGINES and not upright and shaper is not None:
             return _clustered(text, ENGINES[script], cmap, shaper, known, backward=backward)
         return _generic(text, cmap, shaper, known, backward=backward)
@@ -472,7 +472,7 @@ def _attached(text: str, at: int) -> bool:
     return character == "\u200d" or unicodedata.category(character)[0] == "M"
 
 
-def _hangul(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool, upright: bool):
+def _hangul(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool):
     """Clusters and dotted circles of the engine for Hangul, which composes nothing. Its features for jamo apply
     only to the jamo that it gives them to."""
     shaped = hangul.clusters(text)

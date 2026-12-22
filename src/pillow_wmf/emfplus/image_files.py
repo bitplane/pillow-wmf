@@ -28,7 +28,6 @@ from .decoders import (
     PNG_RGB,
     bmp_run_pixels,
     complete_png,
-    grey_level,
     png_chunk,
     png_chunks,
     with_right_crcs,
@@ -36,6 +35,7 @@ from .decoders import (
     without_chunk,
 )
 from .images import Bitmap
+from .light import grey_level
 from .pixels import (
     REFERENCE_DPI,
     ROWS,

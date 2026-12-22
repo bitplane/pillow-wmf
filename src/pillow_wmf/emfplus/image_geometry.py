@@ -6,7 +6,7 @@ Everything is calculated as ``single`` describes, in GDI+'s order.
 from dataclasses import replace
 from typing import NamedTuple
 
-from .single import EPSILON, TOLERANCE, TRANSLATES, Matrix, PointF, add, divide, f32, floor_int, rounded, sub
+from .single import EPSILON, TOLERANCE, TRANSLATES, Matrix, PointF, add, divide, f32, floor_int, root, rounded, sub
 
 WHOLE = 2.0**-6  # How far a whole translation may be from an integer.
 
@@ -111,3 +111,19 @@ def bounding_box(matrix: Matrix, rect: Rect) -> Rect:
     left, top = min(xs), min(ys)
     sizes = sub(max(xs), left), sub(max(ys), top)
     return Rect(left, top, *(size if size > TOLERANCE else 0.0 for size in sizes))
+
+
+def without_last_pixel(source: Rect, matrix: Matrix) -> Matrix:
+    """A transform of ``source`` that leaves a pixel off its right and bottom, before and after."""
+    if source.width <= 1 or source.height <= 1:
+        return matrix
+    start, right, _, below = matrix.transform(source.corners)
+    ends = []
+    for corner in (right, below):
+        across, down = sub(corner[0], start[0]), sub(corner[1], start[1])
+        length = root(add(f32(across * across), f32(down * down)))
+        if not length > 1:
+            return matrix
+        part = divide(sub(length, 1), length)
+        ends.append((add(f32(part * across), start[0]), add(f32(part * down), start[1])))
+    return onto(source._replace(width=sub(source.width, 1), height=sub(source.height, 1)), (start, *ends))

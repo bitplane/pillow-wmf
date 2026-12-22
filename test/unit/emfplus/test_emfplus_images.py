@@ -21,11 +21,12 @@ from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.compositing import SOURCE_OVER, over, unpremultiplied
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
 from pillow_wmf.emfplus.constants import PixelFormat, UnitType, WrapMode
-from pillow_wmf.emfplus.decoders import bmp_run_pixels, complete_png, grey_level
+from pillow_wmf.emfplus.decoders import bmp_run_pixels, complete_png
 from pillow_wmf.emfplus.image_drawing import draw_image, placement
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.image_geometry import Rect
 from pillow_wmf.emfplus.images import Bitmap, Palette
+from pillow_wmf.emfplus.light import color_level, grey_level
 from pillow_wmf.emfplus.objects import ImageAttributes
 from pillow_wmf.emfplus.pixels import StoredPixels, UnreadableImage, indexed_rows, premultiplied
 from pillow_wmf.emfplus.reduction import ReducedRows
@@ -857,7 +858,7 @@ def test_tiff_samples(tiffs):
     sixteen = load(tiff([page(3, 16, rgb, order=">")], ">"))[1]
     assert sixteen == load(tiff([page(3, 16, rgb)]))[1]
     values = levels(3, 0, 3, 16)
-    assert sixteen[0][12:16] == bytes((*(tiff_files.linear_level(value) for value in values[::-1]), 255))
+    assert sixteen[0][12:16] == bytes((*(color_level(value) for value in values[::-1]), 255))
     assert pixel(tiff([page(3, 4, rgb)]), 1, 0)[2] == levels(1, 0, 3, 4)[0] * 17
 
 
