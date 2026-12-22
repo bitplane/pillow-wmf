@@ -103,7 +103,7 @@ def test_a_failed_poly_draw_keeps_its_valid_prefix_in_the_path(case):
     dc = RasterContext(64, 64)
     build_path(dc, INVALID_TYPES[name], tail)
     figures = []
-    for path in dc._path_figures(close=False):
+    for path in dc.state.path_figures(close=False):
         points = [point for command in path.commands for point in command]
         figure = [points[0]] + [p for i, p in enumerate(points[1:], 1) if p != points[i - 1]]
         figures.append([(x // 16, y // 16) for x, y in figure])

@@ -1839,6 +1839,41 @@ def state_scenarios():
 
     yield "saved-fill-mode", None, saved_fill_mode
 
+    def clip_path(*build):
+        def draw(dc):
+            intersect_clip(dc, 5, 5, 90, 90)
+            begin_path(dc)
+            for step in build:
+                step(dc)
+            end_path(dc)
+            result = select_clip_path(dc, 5)
+            rectangle(dc, 0, 0, 100, 100)
+            return result
+
+        return draw
+
+    def box(dc):
+        polygon(dc, *points((20, 20), (50, 20), (50, 50), (20, 50)))
+
+    # A figure that only a move begins, alone and after another.
+    yield "clip-path-move-only", None, clip_path(lambda dc: move_to(dc, 30, 30, None))
+    yield "clip-path-move-last", None, clip_path(box, lambda dc: move_to(dc, 70, 70, None))
+    # Boxes without a width.
+    yield "clip-path-empty-rectangle", None, clip_path(lambda dc: rectangle(dc, 20, 20, 20, 60))
+    yield "clip-path-empty-ellipse", None, clip_path(lambda dc: ellipse(dc, 20, 20, 20, 60))
+    yield "clip-path-empty-arc-to", None, clip_path(lambda dc: arc_to(dc, 20, 20, 20, 60, 20, 30, 20, 40))
+    # Lines from the current position, which the open polyline before them does not end at.
+    yield (
+        "clip-path-lines-elsewhere",
+        None,
+        clip_path(
+            lambda dc: move_to(dc, 60, 60, None),
+            lambda dc: polyline(dc, *points((10, 10), (40, 10))),
+            lambda dc: line_to(dc, 40, 40),
+            lambda dc: line_to(dc, 70, 20),
+        ),
+    )
+
     def saved_arc_direction(outside, inside, drawn):
         def draw(dc):
             set_arc_direction(dc, outside)

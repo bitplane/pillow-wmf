@@ -414,6 +414,18 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._default_palette: LogicalPalette | None = self._state.palette
         self._font_xform = None
 
+    @classmethod
+    def measuring(cls, state: DrawingState, *, fonts: FontCollection | None = None) -> RasterContext:
+        """A context without a picture for the DC state given, which its calls change: to build a path or lay out text."""
+        context = cls(1, 1, trace_calls=False, fonts=fonts)
+        context._state = state
+        return context
+
+    @property
+    def state(self) -> DrawingState:
+        """The live DC state."""
+        return self._state
+
     @property
     def geometry(self) -> GeometryBudget:
         """What drawing may still cost, for work that a caller does on behalf of this context."""
@@ -529,7 +541,7 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _prepare_text_out(self, a):
         try:
-            return self._prepare_text(a)
+            return self.prepare_text(a)
         except UnsupportedOperation as error:
             raise UnsupportedOperation(f"text_out: {error}") from error
 
@@ -557,7 +569,7 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _prepare_ext_text_out(self, a):
         try:
-            return self._prepare_text(a)
+            return self.prepare_text(a)
         except UnsupportedOperation as error:
             raise UnsupportedOperation(f"ext_text_out: {error}") from error
 
@@ -628,7 +640,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             inside_frame=width,
         )
 
-    def _stroke_from_position(self, path, end, *, cached=False):
+    def stroke_from_position(self, path, end, *, cached=False):
         """Stroke a line from the current position into ``path``; move to ``end``.
 
         The current position is the exact logical end point, floored, as
@@ -662,7 +674,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         box = (a["left"], a["top"], a["right"], a["bottom"])
         end = (a["end_x"], a["end_y"])
         if self.mapping.graphics_mode == GM_COMPATIBLE:
-            path = self._compatible_arc(a)
+            path = self.compatible_arc(a)
         else:
             path = self._advanced_arc(box, (a["start_x"], a["start_y"]), end, inside_frame=True)
         if path is None:
@@ -670,11 +682,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         # The current position is the arc's 28.4 end, floored to a logical point.
         # ArcTo starts from the DC's cached device position while it is
         # valid, even if a world transform has changed since it was cached.
-        self._stroke_from_position(
+        self.stroke_from_position(
             path, self.mapping.floor_logical(path.commands[-1][-1]), cached=self._state.fixed_position is None
         )
 
-    def _compatible_arc(self, a):
+    def compatible_arc(self, a):
         """The figure a GM_COMPATIBLE Arc of the same box and radials draws; None if it draws nothing."""
         state = self._state
         saved = state.recording_path, state.path
@@ -703,7 +715,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         path, (cosine, sine) = angle_arc_figure(
             mapping, box, a["start"], a["sweep"], null_pen=self._state.pen.style == PS_NULL
         )
-        self._stroke_from_position(path, (x + radius * cosine, y + radius * sine))
+        self.stroke_from_position(path, (x + radius * cosine, y + radius * sine))
 
     def _prepare_set_miter_limit(self, a):
         if not a["limit"] >= 1:
@@ -2170,7 +2182,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _text_preparation(self):
         return TextPreparation(self._state, self.fonts, self.max_bitmap_pixels, self._font_xform)
 
-    def _prepare_text(self, args):
+    def prepare_text(self, args):
         return self._text_preparation().prepare(args)
 
     def measure_text(self, args):
@@ -2254,16 +2266,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             return
         self._painter().paint_polygons(paths, miter=miter, reserve_outline=reserve_outline, brush=brush)
 
-    def _path_figures(self, *, close):
-        """The recorded figures as device paths, explicitly closed when ``close``."""
-        result = []
-        for commands, closed in self._state.path or ():
-            start, end = commands[0][0], commands[-1][-1]
-            if (close or closed) and start != end:
-                commands = (*commands, (end, start))
-            result.append(DevicePath(commands, closed=close or closed))
-        return tuple(result)
-
     def _apply_begin_path(self, call, prepared, result):
         self._state.path, self._state.recording_path = (), True
 
@@ -2288,7 +2290,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_fill_path(self, call, prepared, result):
         if not self._completed_path():
             return
-        figures = self._path_figures(close=True)
+        figures = self._state.path_figures(close=True)
         self._state.path = None
         unpenned = replace(self._state, pen=Pen((0, 0, 0), 0, PS_NULL))
         RasterPainter(self.surface, unpenned).paint_polygons(figures)
@@ -2296,7 +2298,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_stroke_path(self, call, prepared, result):
         if not self._completed_path():
             return
-        figures = self._path_figures(close=False)
+        figures = self._state.path_figures(close=False)
         self._state.path = None
         painter = self._painter()
         for figure in figures:
@@ -2305,7 +2307,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_stroke_and_fill_path(self, call, prepared, result):
         if not self._completed_path():
             return
-        figures = self._path_figures(close=True)
+        figures = self._state.path_figures(close=True)
         self._state.path = None
         self._painter().paint_polygons(figures)
 
@@ -2324,7 +2326,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if not self._completed_path() or self._state.pen.cosmetic:
             return
         # Each figure, flattened, becomes the closed outlines its pen strokes.
-        outlines = self._painter().widened_outlines(self._path_figures(close=False))
+        outlines = self._painter().widened_outlines(self._state.path_figures(close=False))
         charge_geometry_points(sum(map(len, outlines)))
         self._state.path = tuple(
             (DevicePath.polyline(outline, closed=True).commands, True) for outline in outlines if outline
@@ -2337,7 +2339,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_select_clip_path(self, call, prepared, result):
         if not self._completed_path():
             return
-        figures = self._path_figures(close=True)
+        figures = self._state.path_figures(close=True)
         self._state.path = None
         if not figures:
             return  # A path without figures makes no region; the clip is kept.

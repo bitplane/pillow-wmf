@@ -12,10 +12,10 @@ import struct
 from contextlib import nullcontext
 from dataclasses import dataclass, fields, replace
 
-from ..constants import COLORONCOLOR, GM_ADVANCED, HALFTONE, MM_TEXT, PS_ALTERNATE, PS_INSIDEFRAME, PS_NULL
+from ..constants import BS_NULL, COLORONCOLOR, GM_ADVANCED, HALFTONE, MM_TEXT, PS_ALTERNATE, PS_INSIDEFRAME, PS_NULL
 from ..emf import bitmaps, fixed, variable
 from ..emf.constants import RecordType
-from ..emf.player import BS_DIBPATTERN, BS_NULL, SRCCOPY, STOCK_OBJECT, Playback
+from ..emf.player import BS_DIBPATTERN, SRCCOPY, STOCK_OBJECT, Playback
 from ..emf.records import ENVELOPE_SIZE, UnknownRecord, interpret_record, record_type
 from ..mapping import Mapping, _int32
 from ..numeric import float32 as single

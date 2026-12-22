@@ -4,8 +4,6 @@ This does not emulate mapping, selected-object deletion quirks, clipping,
 palette realization or pixel effects.
 """
 
-from .execution import CREATED_KINDS as CREATED_KINDS
-from .execution import REFERENCES as REFERENCES
 from .execution import ExecutionContext
 from .limits import DEFAULT_LIMITS
 

@@ -217,7 +217,7 @@ def test_hangul_run_end_justification_preserves_logical_advance(first, second, l
     advances = (9, first, 0, second, 0, 7)
     if pdy:
         advances = tuple(v for dx in advances for v in (dx, 0))
-    layout, _ = dc._prepare_text(
+    layout, _ = dc.prepare_text(
         dict(x=0, y=0, text=EncodedText("A가가B".encode("cp949")), advances=advances, options=0x2000 if pdy else 0)
     )
     origins = tuple(x - glyph.bearing[0] for x, _, glyph in layout.glyphs)

@@ -49,7 +49,7 @@ from ..palette import DEFAULT_COLORS
 from ..playback import DrawingError, Omissions, PlaybackError, PlaybackLimitError, SaveLevels
 from ..playback import Omission as Omission
 from . import bitmaps, fixed, system, text, variable
-from .constants import CREATION_TYPES, CommentIdentifier, RecordType
+from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, RecordType
 from .file import Metafile
 from .objects import region_rectangles
 from .records import UnknownRecord, interpret_record, record_type
@@ -57,13 +57,11 @@ from .transform import PlaybackTransform, frame_pixels, natural_size
 from .validation import accepted
 
 STOCK_OBJECT = 0x80000000
-BS_NULL = 1
 BS_DIBPATTERN = 5
 DIB_RGB_COLORS = 0
 DIB_PAL_COLORS = 1
 DIB_PAL_INDICES = 2
 SRCCOPY = 0x00CC0020
-GM_COMPATIBLE = 1
 ETO_NO_RECT = text.ETO_NO_RECT
 ETO_PDY = text.ETO_PDY
 RGN_COPY = 5
@@ -78,6 +76,7 @@ NO_OP_RECORDS = (
     fixed.DeleteColorSpace,
     fixed.ColorCorrectPalette,
     fixed.ForceUFIMapping,
+    system.ColorMatchToTargetW,
     system.CreateColorSpace,
     system.CreateColorSpaceW,
     system.SetICMProfileA,
@@ -135,7 +134,7 @@ def _dib(record, info: bytes | None = None) -> BitmapData:
     them from their own offset whatever the BitmapInfo block's size.
     """
     info, bits = record.bitmap_info if info is None else info, record.bits
-    usage = getattr(record, "usage", DIB_RGB_COLORS)
+    usage = record.usage
     try:
         offset = read_dib(BitmapData("dib", info + bits), color_usage=usage if usage in (0, 1, 2) else 0).offset
     except (FormatError, UnsupportedOperation, ResourceLimitError):
@@ -888,7 +887,6 @@ def emf_plus_only(metafile) -> bool:
 
 
 GDICOMMENT_MULTIFORMATS = 0x40000004
-ENHMETA_SIGNATURE = 0x464D4520
 # Embedded metafiles can embed others; native recursion has no such cap.
 MAX_EMBEDDED_DEPTH = 8
 
@@ -907,7 +905,7 @@ def embedded_metafile(record: variable.Comment):
         return None
     for index in range(min(count, (len(data) - 28) // 16)):
         signature, _version, size, offset = struct.unpack_from("<4I", data, 28 + 16 * index)
-        if signature == ENHMETA_SIGNATURE and offset + size <= len(data):
+        if signature == SIGNATURE and offset + size <= len(data):
             return tuple(output), data[offset : offset + size]
     return None
 
@@ -1115,8 +1113,6 @@ class Playback:
                 return True
         if isinstance(record, NO_OP_RECORDS):
             return True
-        if isinstance(record, system.ColorMatchToTargetW):
-            return True  # Colour matching has no effect on a bitmap DC.
         if isinstance(record, variable.Comment):
             if self.comment is not None:
                 self.comment(index, record)
@@ -1141,12 +1137,11 @@ class Playback:
             if level >= 0:
                 return True  # Native playback ignores absolute levels.
             native_saved = self.levels.restore(level)
-            if native_saved is not SaveLevels.MISSING:
-                self.transform.restore(level)
-                palette = self.saved_palettes[level]
-                del self.saved_palettes[level:]
             if native_saved is SaveLevels.MISSING:
                 return True  # A failed native restore leaves the DC unchanged.
+            self.transform.restore(level)
+            palette = self.saved_palettes[level]
+            del self.saved_palettes[level:]
             if native_saved is None:
                 self.omissions.omit(index, kind, "Saved DC was unsupported")
                 return True

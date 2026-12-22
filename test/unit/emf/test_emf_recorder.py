@@ -1489,6 +1489,37 @@ def state_scenarios():
 
     yield "saved-fill-mode", None, saved_fill_mode
 
+    def clip_path(*build):
+        def draw(r):
+            r.intersect_clip_rect(5, 5, 90, 90)
+            r.begin_path()
+            for step in build:
+                step(r)
+            r.end_path()
+            r.select_clip_path(5)
+            r.rectangle(0, 0, 100, 100)
+
+        return draw
+
+    def box(r):
+        r.polygon(((20, 20), (50, 20), (50, 50), (20, 50)))
+
+    yield "clip-path-move-only", None, clip_path(lambda r: r.move_to(30, 30))
+    yield "clip-path-move-last", None, clip_path(box, lambda r: r.move_to(70, 70))
+    yield "clip-path-empty-rectangle", None, clip_path(lambda r: r.rectangle(20, 20, 20, 60))
+    yield "clip-path-empty-ellipse", None, clip_path(lambda r: r.ellipse(20, 20, 20, 60))
+    yield "clip-path-empty-arc-to", None, clip_path(lambda r: r.arc_to(20, 20, 20, 60, 20, 30, 20, 40))
+    yield (
+        "clip-path-lines-elsewhere",
+        None,
+        clip_path(
+            lambda r: r.move_to(60, 60),
+            lambda r: r.polyline(((10, 10), (40, 10))),
+            lambda r: r.line_to(40, 40),
+            lambda r: r.line_to(70, 20),
+        ),
+    )
+
     def saved_arc_direction(outside, inside, drawn):
         def draw(r):
             r.set_arc_direction(outside)
