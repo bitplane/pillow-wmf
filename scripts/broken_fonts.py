@@ -468,6 +468,18 @@ def damaged_sheet(d, family):
     d.add(fixed.Rectangle(4, 116, 60, 126))
 
 
+def turned_box_sheet(d):
+    """A face whose box has no height, then the intact one: AA at an em of 24 pixels turned 45 degrees and 90, in
+    GM_COMPATIBLE and then GM_ADVANCED. Windows draws nothing of the broken face at 45 degrees, so it isn't here."""
+    d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
+    for row, name in enumerate(("zero-box-height.ttf", "intact.ttf")):
+        for column, (mode, escapement) in enumerate(((1, 450), (1, 900), (2, 450), (2, 900))):
+            if row == 0 and escapement == 450:
+                continue
+            select(d, BROKEN[name][0], -24, escapement=escapement)
+            d.add(ext_text_w(d, 32 * column + (8 if escapement == 450 else 22), 56 + 64 * row, "AA", mode=mode))
+
+
 def bounds_sheet(d, family):
     """As ``sheet``, then two spaces, which have no outline, at an em of 24 pixels from 80 on the first baseline."""
     sheet(d, family)
@@ -679,6 +691,9 @@ def cases(drawing):
     d = drawing(128)
     advance_sheet(d)
     yield "emf-font-advance-ends", d.metafile()
+    d = drawing(128)
+    turned_box_sheet(d)
+    yield "emf-font-broken-turned-box", d.metafile()
     d = drawing(128)
     squeezed_sheet(d)
     yield "emf-font-broken-squeezed", d.metafile()

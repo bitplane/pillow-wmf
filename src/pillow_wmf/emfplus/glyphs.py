@@ -205,7 +205,7 @@ class GlyphSource(TransformedFont):
             charge_painting((right - left + 1) * (top - bottom + 1))
             slot.render(ft.FT_RENDER_MODE_MONO)
             bitmap, boxes = slot.bitmap, []
-            rows = _unpack_bitmap(bitmap, mono=True)
+            rows = _unpack_bitmap(bitmap)
             for number in range(bitmap.rows):
                 row, top = rows[number * bitmap.width : (number + 1) * bitmap.width], slot.bitmap_top - number
                 if (left := row.find(255)) >= 0:
@@ -247,6 +247,14 @@ class GlyphSource(TransformedFont):
             return self._loaded(index)
         except ft.FT_Exception:
             return None
+
+    def _place_components(self, index, outline) -> None:
+        """Move the components of a composite glyph that FreeType put on the device, y up, to where the scaler does."""
+        scale = self._scaler()
+        offsets = None if scale is None else self._component_offsets(index, scale)
+        if offsets is not None:
+            shifts = (scale.place(x - scale.across(ax), y - scale.up(ay)) for ax, ay, x, y in offsets)
+            shift_outline(outline, tuple((x, -y) for x, y in shifts))
 
     def _loaded(self, index: int):
         face = self._ft_face()
@@ -302,7 +310,7 @@ class GlyphSource(TransformedFont):
             return empty  # GDI+ leaves out a glyph whose outline it cannot read, and keeps its advance.
         bitmap = slot.bitmap
         size, left, top = (bitmap.width, bitmap.rows), slot.bitmap_left + across, down - slot.bitmap_top
-        pixels = _unpack_bitmap(bitmap, mono=True)
+        pixels = _unpack_bitmap(bitmap)
         if not pixels:
             return empty
         if smoothing is not Smoothing.NONE:

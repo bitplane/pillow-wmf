@@ -6,7 +6,7 @@ Samples come as runs along a row of samples: (row, first column, column after th
 import tracemalloc
 from fractions import Fraction
 from io import BytesIO
-from itertools import product
+from itertools import pairwise, product
 from pathlib import Path
 
 import pytest
@@ -23,7 +23,7 @@ from pillow_wmf.smoothing import (
     gray_pixel,
     smoothed_pixel,
 )
-from pillow_wmf.text_transform import TransformedFont, smoothed_mask
+from pillow_wmf.text_transform import TransformedFont, _flatten, scan_outline, smoothed_mask
 
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
 
@@ -173,3 +173,22 @@ def test_turned_cleartype_ink_is_sampled_along_the_device_axes(matrix, rows):
         3,
         "cleartype",
     )
+
+
+@pytest.mark.parametrize("size", [1, 4, 30, 1000])
+def test_arcs_are_cut_into_lines_within_a_unit_of_them(size):
+    unit = 64 * size
+    points = _flatten([((unit, 0), 1), ((unit, unit), 0), ((0, unit), 1), ((0, 0), 1)])
+    arc = points[: points.index((0, unit)) + 1]
+    assert len(arc) >= 9
+    for step, (start, end) in enumerate(pairwise(arc)):
+        t = Fraction(2 * step + 1, 2 * len(arc) - 2)
+        middle = unit * (1 - t * t), unit * (1 - (1 - t) ** 2)
+        assert all(abs((a + b) / 2 - value) <= 1 for a, b, value in zip(start, end, middle, strict=True))
+
+
+def test_dropout_control_can_leave_out_the_tips_of_a_glyph():
+    # A bar a third of a pixel wide that crosses the centres of four rows and of no column.
+    bar = [[(40, 20), (60, 20), (60, 236), (40, 236)]]
+    assert scan_outline(bar, closed=True) == {(1, row) for row in range(4)}
+    assert scan_outline(bar, closed=True, stubs=False) == {(1, 1), (1, 2)}

@@ -46,7 +46,8 @@ Grayscale (ANTIALIASED_QUALITY)
     destination and 15 takes the text colour; in between, each channel moves
     from the destination toward the text colour by GDI's 16.16 weight for the
     level, one table where it brightens and another where it darkens, and the
-    sum truncates. Where glyphs of a string overlap, their levels' bits are
+    sum truncates. Simulated bold along the device axes adds the counts, up to
+    16, of the pixels that it reaches from: across, then down. Where glyphs of a string overlap, their levels' bits are
     ORed before they blend.
 """
 
@@ -315,18 +316,39 @@ def _bolder(counts, width, across, down):
     }
 
 
-def gray_levels(runs) -> tuple[tuple[int, int], tuple[int, int], bytes]:
+def _added(lines, reach):
+    """Rows of counts, each added to those of as many rows after as ``reach`` (before if negative), up to a full pixel."""
+    blank = [0] * len(next(iter(lines.values())))
+    shifts = range(min(reach, 0), max(reach, 0) + 1)
+    return {
+        row: [
+            min(sum(counts), GRAY_SAMPLES**2)
+            for counts in zip(*(lines.get(row - n, blank) for n in shifts), strict=True)
+        ]
+        for row in range(min(lines) + shifts[0], max(lines) + shifts[-1] + 1)
+    }
+
+
+def gray_levels(runs, bold=(0, 0)) -> tuple[tuple[int, int], tuple[int, int], bytes]:
     """A grayscale glyph from the runs of samples an outline covers, as (row, start, stop) with four columns and
-    four rows a pixel: its size, the offset of its first pixel and its levels, a byte a pixel. See the module."""
+    four rows a pixel: its size, the offset of its first pixel and its levels, a byte a pixel. ``bold`` is how many
+    pixels simulated bold smears it right and down (left and up if negative). See the module."""
     runs = list(runs)
     if not runs:
         return (0, 0), (0, 0), b""
-    first = min(start for _, start, _ in runs) // GRAY_SAMPLES
-    width = (max(stop for _, _, stop in runs) - 1) // GRAY_SAMPLES + 1 - first
+    across, down = bold
+    first = min(start for _, start, _ in runs) // GRAY_SAMPLES + min(across, 0)
+    width = (max(stop for _, _, stop in runs) - 1) // GRAY_SAMPLES + 1 + max(across, 0) - first
     base = first * GRAY_SAMPLES
     counts = defaultdict(lambda: [0] * width)
     for row, start, stop in runs:
         _add_run(counts[row // GRAY_SAMPLES], start - base, stop - base, GRAY_SAMPLES)
+    if across:
+        columns = _added(dict(enumerate(zip(*counts.values(), strict=True))), across)
+        lines = zip(*(columns[column] for column in range(width)), strict=True)
+        counts = dict(zip(counts, lines, strict=True))
+    if down:
+        counts = _added(counts, down)
     # A pixel that one sample covers is in the glyph's bitmap, at level 0: hold each count until the box is cut.
     size, (left, top), held = _box(counts, width, 1)
     return size, (left + first, top), bytes(max(count - 1, 0) for count in held)

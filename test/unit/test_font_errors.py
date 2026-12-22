@@ -220,7 +220,8 @@ def test_faces_whose_box_has_no_width_draw_no_text(name, quality, escapement):
 def test_faces_draw_text_whatever_their_box_height_and_hhea_extents(name):
     broken, intact = FontFace.from_path(BROKEN / name), FontFace.from_path(BROKEN / "intact.ttf")
     assert broken.draws_text
-    for escapement in (0, 450, 900):
+    # At 45 degrees Windows draws nothing of a face whose box has no height, and this a strip of its background.
+    for escapement in (0, 900) if name == "zero-box-height.ttf" else (0, 450, 900):
         assert not ImageChops.difference(
             _text(broken, b"ABBA", escapement=escapement), _text(intact, b"ABBA", escapement=escapement)
         ).getbbox()
