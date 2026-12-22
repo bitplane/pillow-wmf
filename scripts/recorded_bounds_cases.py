@@ -54,6 +54,21 @@ STEPS = {
 }
 
 POSITIONS = (
+    # An arc, a change, and what draws next.
+    "advanced arc-to window-org line-to",
+    "advanced arc-to viewport-org line-to",
+    "advanced arc-to shift line-to",
+    "advanced arc-to turn line-to",
+    "advanced arc-to any-mode line-to",
+    "advanced arc-to metric-mode line-to",
+    "advanced arc-to offset-nothing line-to",
+    "advanced page arc-to viewport-ext line-to",
+    "advanced page arc-to scale-window line-to",
+    "advanced angle-arc shift line-to",
+    "compatible arc-to window-org line-to",
+    "compatible arc-to viewport-org line-to",
+    "advanced window-org text arc-to shift line-to",
+    "advanced window-org arc-to text shift line-to",
     # ArcTo after a change, with and without a call between that uses it.
     "advanced window-org arc-to",
     "advanced shift arc-to",
@@ -62,7 +77,9 @@ POSITIONS = (
     "advanced window-org wide-pen arc-to",
     "advanced shift rectangle arc-to",
     "advanced shift compatible arc-to",
+    "advanced begin far-arc window-org rectangle arc-to end clip-path wide-lines",
     "compatible metric-mode far-line arc-to",
+    "compatible metric-mode far-arc viewport-org rectangle advanced arc-to",
     # Between two changes, a shape drawn as a path maps the position again.
     "advanced far-line window-org rectangle viewport-org arc-to",
     "advanced far-line window-org wide-pen rectangle viewport-org arc-to",
@@ -85,6 +102,7 @@ POSITIONS = (
     # A page with free extents, on which shapes use up a change.
     "compatible far-arc page arc-to",
     "compatible isotropic far-arc viewport-org arc-to",
+    "compatible isotropic arc-to window-org rectangle viewport-ext line-to",
     "compatible page far-line window-org wide-pen rectangle line-to",
     # A path is measured without its pen.
     "advanced wide-pen begin arc-to line-to end fill-path",

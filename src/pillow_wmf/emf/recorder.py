@@ -331,6 +331,9 @@ class _State(DrawingState):
     # Whether a call changed the transform and none has used it since: until
     # then the positions stand as the old transform left them.
     transform_changed: bool = False
+    # The mapping GDI last inverted, by which an arc's end becomes a logical
+    # position when the transform changes. Few calls invert it.
+    inverted: Mapping | None = None
     # The pen that drawing last used. A new one uses the transform too.
     drawn_pen: _Object | None = None
 
@@ -635,24 +638,39 @@ class Recorder(TraceContext):
         """
         compatible = state.mapping.graphics_mode == GM_COMPATIBLE
         shape = compatible and name in _BOX_SHAPES
+        inverts = shape or name in _TEXT_CALLS
         pen = name in _PEN_CALLS and state.pen_object is not state.drawn_pen
         if pen:
             state.drawn_pen = state.pen_object
-        if not (shape or pen or name in _TRANSFORM_CALLS):
+        if not (inverts or pen or name in _TRANSFORM_CALLS):
             return
         if state.transform_changed and not (shape and state.mapping.mode in (MM_ISOTROPIC, MM_ANISOTROPIC)):
-            # Its device points are to be mapped anew at their next use.
-            state.device_position = state.fixed_position = None
-            state.path_position = (state.path_position[0], None, None)
+            current = state.position, state.device_position, state.fixed_position
+            state.position, state.device_position, state.fixed_position = self._moved(state, *current)
+            state.path_position = self._moved(state, *state.path_position)
         state.transform_changed = False
         if state.device_position is None and state.fixed_position is None and self._draws_path(state, name):
             state.device_position = self._device_point(state, *state.position)
+        if inverts:
+            state.inverted = replace(state.mapping)
 
     def _draws_path(self, state: _State, name: str) -> bool:
         """Whether GDI draws a shape as a path, which maps the current position to the device too."""
         if name in ("rectangle", "polyline", "poly_polyline"):
             return self._extent(state) != (0, 0) or (name == "rectangle" and state.mapping.rotated)
         return name in _PATH_SHAPES
+
+    def _moved(self, state: _State, position, device_position, fixed_position) -> tuple:
+        """A position under a changed transform: the logical point, to be mapped anew at its next use.
+
+        An arc leaves only the device point it ends at, in sixteenths of a
+        pixel. GDI maps those back as if they were whole pixels, and by the
+        transform it last inverted, at first none.
+        """
+        if fixed_position is not None:
+            inverted = state.inverted
+            position = fixed_position if inverted is None else inverted.device_logical_point(*fixed_position)
+        return position, None, None
 
     # Objects
 
@@ -1753,7 +1771,6 @@ _PEN_CALLS = _BOX_SHAPES | {
 }
 # Calls that use the transform before anything else; ArcTo does so later.
 _TRANSFORM_CALLS = (_PEN_CALLS - {"arc_to"}) | {
-    *_TEXT_CALLS,
     "set_pixel",
     "pat_blt",
     "bit_blt",
