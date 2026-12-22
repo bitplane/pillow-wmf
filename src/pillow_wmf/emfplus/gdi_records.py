@@ -8,32 +8,31 @@ device context is a memory DC.
 """
 
 import math
-import struct
-from contextlib import nullcontext
-from dataclasses import dataclass, fields, replace
+from dataclasses import replace
 
-from ..constants import COLORONCOLOR, GM_ADVANCED, HALFTONE, MM_TEXT, PS_ALTERNATE, PS_INSIDEFRAME, PS_NULL
+from ..constants import GM_ADVANCED, MM_TEXT, PS_ALTERNATE, PS_INSIDEFRAME, PS_NULL
 from ..emf import bitmaps, fixed, variable
 from ..emf.constants import RecordType
-from ..emf.player import BS_DIBPATTERN, BS_NULL, SRCCOPY, STOCK_OBJECT, Playback
+from ..emf.player import BS_DIBPATTERN, BS_NULL, STOCK_OBJECT, Playback
 from ..emf.records import ENVELOPE_SIZE, UnknownRecord, interpret_record, record_type
 from ..mapping import Mapping, _int32
 from ..numeric import float32 as single
-from ..objects import BitmapData, FontRequest
 from ..palette import DEFAULT_COLORS
-from ..text import OUT_TT_ONLY_PRECIS, STOCK_FONTS
+from ..text import STOCK_FONTS
 from . import dib_scaling
-from .areas import Box
-from .constants import InterpolationMode
+from .dib import header_compression, read_dib, read_packed_dib
+from .shared_records import (
+    PS_GEOMETRIC,
+    SYSTEM_FONT,
+    GdiPlusRecords,
+    no_operation,
+    rounded,
+    true_type_stock_font,
+    uses_source,
+)
 
 DEFAULT_PALETTE = STOCK_OBJECT | 15
-SYSTEM_FONT = 13
-PALETTEINDEX = 1  # The high byte of a COLORREF that names a palette entry.
-PS_GEOMETRIC = 0x10000
 PS_DASHDOTDOT = 4
-# GDI stretches bitmaps that become larger.
-MAX_SCALED_PIXELS = 0x7FFFFF
-MARGIN = 8  # Pixels that GDI may take from beside the place that a bitmap has on paper.
 
 # Records that GDI+ reads itself do nothing if they are shorter than this,
 # where the same record would end the playback if GDI checked it.
@@ -53,153 +52,17 @@ MINIMUM_SIZES = {
 }
 
 
-def uses_source(rop: int) -> bool:
-    """Whether a ternary raster operation reads the source bitmap."""
-    return bool((rop << 2 ^ rop) & 0xCCCC0000)
-
-
-def no_operation(rop: int) -> bool:
-    """Whether GDI+ drops a transfer because its raster operation keeps the destination."""
-    return rop & 0xFFFF0000 == 0x00AA0000
-
-
-def _round(value: float) -> int:
-    """The nearest integer, or what a conversion to a 32-bit one gives out of range."""
-    value = single(value + 0.5)
-    return math.floor(value) if -(2**31) <= value < 2**31 else -(2**31)
-
-
-def _clamp(position: int, extent: int, size: int) -> tuple[int, int]:
-    """One axis of a source rectangle within the bitmap. The destination stays as it is."""
-    position = min(max(position, 0), size)
-    if position + extent < 0:
-        extent = -position
-    if position + extent > size:
-        extent = size - position
-    return position, extent
-
-
-@dataclass(frozen=True)
-class Dib:
-    """A bitmap as GDI+ reads it: its header, its colour table or masks, and its bits."""
-
-    header: bytes
-    table: bytes
-    bits: bytes
-    usage: int
-
-    @property
-    def width(self) -> int:
-        return struct.unpack_from("<i", self.header, 4)[0]
-
-    @property
-    def height(self) -> int:
-        return struct.unpack_from("<i", self.header, 8)[0]
-
-    @property
-    def depth(self) -> int:
-        return struct.unpack_from("<H", self.header, 14)[0]
-
-    @property
-    def packed(self) -> BitmapData:
-        return BitmapData("dib", self.header + self.table + self.bits)
-
-
-def table_size(depth: int, compression: int, used: int, header_size: int) -> int | None:
-    """The colours or masks after a bitmap header; None if GDI+ refuses the format."""
-    if compression == 3:
-        if depth not in (16, 32):
-            return None
-        return 3 if header_size <= 40 else 0
-    if compression in (0, 10):
-        if depth in (1, 4, 8):
-            return min(used or 1 << depth, 256)
-        return 0 if depth in ((16, 24, 32) if compression == 0 else (32,)) else None
-    if compression in (4, 5):
-        return 0
-    runs = {1: (8, 256), 11: (8, 256), 2: (4, 16), 12: (4, 16)}.get(compression)
-    if runs is None or depth != runs[0]:
-        return None
-    return min(used, runs[1]) or runs[1]
-
-
-def read_header(data: bytes, start: int) -> tuple[bytes, int, int, int] | None:
-    """A bitmap header, its compression, and the sizes of its table and bits; None if GDI+ refuses it."""
-    if len(data) < start + 40:
-        return None
-    header_size, width, height, planes, depth, compression, image_size = struct.unpack_from("<IiiHHII", data, start)
-    used = struct.unpack_from("<I", data, start + 32)[0]
-    count = table_size(depth, compression, used, header_size)
-    if header_size < 40 or len(data) < start + header_size or width < 1 or planes != 1 or count is None:
-        return None
-    header = bytearray(data[start : start + header_size])
-    struct.pack_into("<I", header, 32, min(used, count))
-    size = (width * depth + 31) // 32 * 4 * abs(height) if compression in (0, 3, 10) else image_size
-    return bytes(header), compression, count, size
-
-
-def read_dib(record) -> Dib | None:
-    """The bitmap that a transfer addresses, or None where GDI+ refuses it and draws nothing."""
-    data = record.to_bytes()
-    start, bits = record.bitmap_offset, record.bits_offset
-    found = read_header(data, start) if start <= len(data) - 44 and bits <= len(data) else None
-    if found is None:
-        return None
-    header, _, count, size = found
-    table = start + len(header)
-    if table + 4 * count > len(data) or size > len(data) - bits:
-        return None
-    return Dib(header, data[table : table + 4 * count], data[bits : bits + size] if size else data[bits:], record.usage)
-
-
-def _compression(record) -> int | None:
-    """The compression in a record's bitmap header, if the header is there."""
-    data, start = record.to_bytes(), record.bitmap_offset
-    return struct.unpack_from("<I", data, start + 16)[0] if start >= 32 and start + 20 <= len(data) else None
-
-
-def read_packed_dib(record) -> Dib | None:
-    """The bitmap of a pattern brush, whose table and bits follow its header."""
-    data = record.to_bytes()
-    start = record.bitmap_offset
-    if min(start, record.bits_offset) < 32 or record.bitmap_size < 40 or start + record.bitmap_size > len(data):
-        return None
-    if record.bits_offset + record.bits_size > len(data):
-        return None
-    found = read_header(data, start)
-    if found is None or len(found[0]) > record.bitmap_size:
-        return None
-    header, compression, count, size = found
-    depth = struct.unpack_from("<H", header, 14)[0]
-    entry = 2 if record.usage == 1 and depth <= 8 and compression not in (3, 10) else 4
-    table = start + len(header)
-    if not size or table + entry * count + size > len(data):
-        return None
-    bits = table + (entry * count + 3 & ~3)
-    return Dib(header, data[table : table + entry * count], data[bits : bits + size], record.usage)
-
-
-class GdiRecords(Playback):
+class GdiRecords(GdiPlusRecords, Playback):
     """Plays the records that GDI+ leaves to GDI, fitting the frame onto ``rect`` under ``parent``.
 
     For a metafile drawn upright these are the frame itself and ``placement.frame_world``;
     for one turned or on a bitmap, GDI+'s rectangle less its last row and column.
-
-    ``interpolation`` is the mode of the target when playback starts. GDI+
-    scales bitmaps in it.
     """
 
-    def __init__(self, *args, interpolation: int = InterpolationMode.BILINEAR, **options):
+    def __init__(self, *args, **options):
         super().__init__(*args, **options)
-        self.interpolation = interpolation
         self.rect, self.parent = options["rect"], options.get("parent")
         self.true_type_stock: dict[int, object] = {}
-        # GDI+ looks colours up in the selected palette, but never selects it
-        # into the DC. Each slot's entries are shared, as palettes are.
-        self.palettes: dict[int, list] = {}
-        self.palette = list(DEFAULT_COLORS)
-        self.saved = 0
-        self.background, self.foreground = 0xFFFFFF, 0  # As recorded, whatever RestoreDC does.
 
     def begin(self) -> bool:
         m11, m12, m21, m22 = self.transform.fit[:4]
@@ -227,27 +90,7 @@ class GdiRecords(Playback):
                 return True
         return super().play_record(index, record)
 
-    # Colours
-
-    def color(self, value: int) -> int:
-        """A COLORREF as GDI+ passes it on: always RGB, palette entries looked up."""
-        high = value >> 24
-        if high != PALETTEINDEX:
-            return value & 0xFFFFFF
-        entry = value & 0xFF
-        red, green, blue = self.palette[entry][:3] if entry < len(self.palette) else (0, 0, 0)
-        return red | green << 8 | blue << 16
-
-    def recolored(self, index, record):
-        return replace(record, color=self.color(record.color))
-
-    def text_color(self, index, record):
-        self.foreground = record.color
-        return self.recolored(index, record)
-
-    def background_color(self, index, record):
-        self.background = record.color
-        return self.recolored(index, record)
+    # Palettes
 
     def create_palette(self, index, record):
         self.palettes[record.object_index] = [entry[:3] for entry in record.entries]
@@ -272,27 +115,10 @@ class GdiRecords(Playback):
         elif record.object_index in self.palettes and self.slots[record.object_index] is not None:
             self.palette = self.palettes[record.object_index]
 
-    def delete_object(self, index, record):
-        if entries := self.palettes.pop(record.object_index, None):
-            entries.clear()
-        return record
-
     def dropped(self, index, record):
         pass
 
-    # State and objects
-
-    def save_dc(self, index, record):
-        self.saved += 1
-        return record
-
-    def restore_dc(self, index, record):
-        """An absolute level restores the last one, and a level never saved the first."""
-        if not self.saved:
-            return None
-        level = -1 if record.saved_dc >= 0 else max(record.saved_dc, -self.saved)
-        self.saved += level
-        return replace(record, saved_dc=level)
+    # Objects
 
     def select_object(self, index, record):
         """Stock fonts give way to TrueType ones of the same description."""
@@ -304,17 +130,14 @@ class GdiRecords(Playback):
 
     def _stock_font(self, index, kind, stock):
         if stock not in self.true_type_stock:
-            values = {item.name: getattr(STOCK_FONTS[stock], item.name) for item in fields(FontRequest)}
-            font = FontRequest(**values | {"out_precision": OUT_TT_ONLY_PRECIS})
-            self.true_type_stock[stock] = self.invoke(index, kind, "create_font", {"font": font})[1]
+            self.true_type_stock[stock] = self.invoke(
+                index, kind, "create_font", {"font": true_type_stock_font(stock)}
+            )[1]
         return self.true_type_stock[stock]
 
     def _select(self, index, kind, handle):
         if handle is not None and handle is not self.UNAVAILABLE:
             self.invoke(index, kind, "select_object", {"handle": handle})
-
-    def create_font(self, index, record):
-        return replace(record, font=replace(record.font, out_precision=OUT_TT_ONLY_PRECIS))
 
     def _create(self, index, record, name, arguments):
         """Fill the record's slot with the result of another call than GDI would make for it."""
@@ -393,22 +216,6 @@ class GdiRecords(Playback):
         self._create(index, record, "create_dib_pattern_brush", arguments)
         return None
 
-    def resolve_palette(self, dib: Dib) -> Dib:
-        """A bitmap with palette-index colours as one with RGB colours, and any other as it is."""
-        if dib.usage != 1:
-            return dib
-        compression = struct.unpack_from("<I", dib.header, 16)[0]
-        if dib.depth > 8 or compression == 3:
-            return replace(dib, usage=0)
-        if compression in (10, 11, 12):
-            return dib
-        count = table_size(dib.depth, compression, struct.unpack_from("<I", dib.header, 32)[0], len(dib.header))
-        header = bytearray(dib.header)
-        struct.pack_into("<I", header, 32, count)
-        colors = (self.color(PALETTEINDEX << 24 | entry) for entry in struct.unpack_from(f"<{count}H", dib.table))
-        table = b"".join(color.to_bytes(3, "big") + b"\0" for color in colors)
-        return Dib(bytes(header), table, dib.bits, 0)
-
     # Drawing
 
     def rectangle(self, index, record):
@@ -432,7 +239,11 @@ class GdiRecords(Playback):
         if no_operation(record.rop):
             return None
         if not record.bits_size or not record.bitmap_size or not uses_source(record.rop):
-            if record.bitmap_size >= 20 and _compression(record) == dib_scaling.BI_RLE8 and uses_source(record.rop):
+            if (
+                record.bitmap_size >= 20
+                and header_compression(record) == dib_scaling.BI_RLE8
+                and uses_source(record.rop)
+            ):
                 return None  # Runs without any draw nothing.
             return record
         dib = read_dib(record)
@@ -450,7 +261,7 @@ class GdiRecords(Playback):
 
     def _bit_blt_source(self, record, dib):
         ((x, y),) = self._source_points(record, (record.src_x, record.src_y))
-        return _round(x), _round(y), record.width, record.height
+        return rounded(x), rounded(y), record.width, record.height
 
     def _stretch_blt_source(self, record, dib):
         """Rows count from the top here, unlike in BitBlt, and so are turned for a bottom-up bitmap."""
@@ -459,104 +270,10 @@ class GdiRecords(Playback):
         width, height = right - x, bottom - y
         if dib.height > 0 and height < dib.height:
             y = dib.height - height - y
-        return _round(x), _round(y), _round(width), _round(height)
+        return rounded(x), rounded(y), rounded(width), rounded(height)
 
     def _device_points(self, *points) -> list[tuple[int, int]]:
         return [self._mapping.device_point(*point) for point in points]
-
-    def _device_extent(self, record) -> tuple[int, int] | None:
-        """The lengths of a transfer's top and left edge, in whole pixels; None if GDI cannot map them."""
-        width, height = abs(record.width), abs(record.height)
-        corners = (record.x, record.y), (record.x + width, record.y), (record.x, record.y + height)
-        try:
-            origin, *ends = self._device_points(*corners)
-        except (ArithmeticError, ValueError):
-            return None
-        return tuple(_round(single(math.dist(origin, end))) for end in ends)
-
-    def _shown(self, record, size) -> Box | None:
-        """Which pixels of a bitmap in its final size can show, with a margin; None if that is not known.
-
-        The bitmap's own pixels are those of the destination but for GDI's rounding.
-        """
-        surface = getattr(self.backend, "surface", None)
-        x, y = record.x, record.y
-        corners = (x, y), (x + record.width, y), (x, y + record.height)
-        try:
-            (left, top), across, down = self._device_points(*corners)
-        except (ArithmeticError, ValueError):
-            return None
-        a, b, c, d = across[0] - left, across[1] - top, down[0] - left, down[1] - top
-        area = a * d - b * c
-        if not area or surface is None:
-            return None
-        edges = [
-            (x - left, y - top) for x in (-MARGIN, surface.width + MARGIN) for y in (-MARGIN, surface.height + MARGIN)
-        ]
-        columns = [(x * d - y * c) * size[0] // area for x, y in edges]
-        rows = [(y * a - x * b) * size[1] // area for x, y in edges]
-        return min(columns) - MARGIN, min(rows) - MARGIN, max(columns) + MARGIN, max(rows) + MARGIN
-
-    def _draw_dib(self, index, record, dib, source):
-        """Every transfer with a source is a StretchDIBits, after GDI+ has scaled the bitmap itself."""
-        kind, rop = record.kind, record.rop
-        x, y, width, height = source
-        resolved = self.resolve_palette(dib)
-        declared = struct.unpack_from("<I", dib.header, 20)[0]
-        if resolved is not dib and dib.depth <= 8 and 0 < declared < len(dib.bits):
-            return
-        if dib.depth == 1 and rop != SRCCOPY:
-            self.invoke(index, kind, "save_dc", {})
-            self.invoke(index, kind, "set_background_color", {"color": self.background})
-            self.invoke(index, kind, "set_text_color", {"color": self.foreground})
-            self._stretch_dib(index, record, resolved, source)
-            self.invoke(index, kind, "restore_dc", {"saved_dc": -1})
-            self.invoke(index, kind, "set_stretch_mode", {"mode": COLORONCOLOR})
-            return
-        rows = abs(dib.height)
-        size = abs(width), abs(height)
-        if 0 in size:
-            return
-        extent = self._device_extent(record)
-        if extent is not None:
-            x, width = _clamp(x, width, dib.width)
-            y, height = _clamp(y, height, rows)
-        if (
-            extent not in (None, size)
-            and min(size) > 1
-            and 0 < extent[0] * extent[1] <= MAX_SCALED_PIXELS
-            and self.interpolation != dib_scaling.LEFT_TO_GDI
-            and dib_scaling.readable(resolved.header, resolved.table, resolved.bits)
-        ):
-            flips = math.copysign(1, source[2]), math.copysign(1, source[3])
-            self._scale_dib(index, record, resolved, (x, rows - y - height, width, height), flips, extent)
-            return
-        self._stretch_dib(index, record, resolved, (x, y, width, height))
-
-    def _scale_dib(self, index, record, dib, source, flips, size):
-        """Draw the bitmap as an image of the size that it has on the device."""
-        # Recording backends have no allowance.
-        budget = getattr(self.backend, "geometry", None)
-        with budget.activate() if budget is not None else nullcontext():
-            image = dib_scaling.read(dib.header, dib.table, dib.bits)
-            shown = self._shown(record, size)
-            header, bits = dib_scaling.scaled(image, source, flips, size, self.interpolation, shown)
-        self._stretch_dib(index, record, Dib(header, b"", bits, 0), (0, 0, *size))
-
-    def _stretch_dib(self, index, record, dib, source):
-        mode = HALFTONE if record.rop == SRCCOPY else COLORONCOLOR
-        self.invoke(index, record.kind, "set_stretch_mode", {"mode": mode})
-        arguments = {
-            "x": record.x,
-            "y": record.y,
-            "width": record.width,
-            "height": record.height,
-            **dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)),
-            "rop": record.rop,
-            "color_usage": dib.usage,
-            "source": dib.packed,
-        }
-        self.invoke(index, record.kind, "stretch_dib", arguments)
 
 
 # What GDI+ does with a record before GDI sees it. A handler returns the record
