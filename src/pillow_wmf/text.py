@@ -21,10 +21,13 @@ from .bitmap_font import (
 )
 from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
-from .font import FontFace, Glyph, RasterFont, mapper_weight_cost, simulates_bold
+from .font import FontFace
+from .font_weight import mapper_weight_cost, simulates_bold
+from .glyph import Glyph
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
 from .objects import EncodedFaceName, FontRequest
+from .raster_font import RasterFont
 from .text_encoding import (
     BLANK_CONTROLS,
     C1_CONTROLS,

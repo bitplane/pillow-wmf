@@ -8,12 +8,13 @@ import pytest
 from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
-from pillow_wmf.font import ScaledWidths, cleartype_end, cleartype_start
+from pillow_wmf.face_metrics import ScaledWidths
 from pillow_wmf.font_queries import REPLACEMENT, _replaced, answering
+from pillow_wmf.glyph import cleartype_end, cleartype_start
 from pillow_wmf.objects import EncodedText
+from pillow_wmf.outline_scan import scan_outline
 from pillow_wmf.text import FontRun
 from pillow_wmf.text_placement import layout_text
-from pillow_wmf.text_transform import scan_outline
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]

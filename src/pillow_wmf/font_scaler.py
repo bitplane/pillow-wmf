@@ -11,7 +11,10 @@ from its exact place. An em of 32768 pixels or more wraps.
 from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
-from math import isqrt
+from math import floor, isqrt
+
+from .mapping import rounded
+from .numeric import efloat_sqrt, float32, signed_round
 
 DPI = 96
 # The 16.16 share of y that a simulated italic shears x by.
@@ -32,12 +35,12 @@ def _divide(dividend, divisor):
     return quotient if (dividend < 0) == (divisor < 0) else -quotient
 
 
-def _fix_mul(a, b):
+def fix_mul(a, b):
     product = a * b
     return _saturated((product + 0x8000 - (product < 0)) // 65536)
 
 
-def _fix_div(a, b):
+def fix_div(a, b):
     return _saturated(_divide(a << 16, b))
 
 
@@ -70,8 +73,8 @@ def _axis(scale, units_per_em):
     else:
         denominator >>= 6
     if numerator >= 0x8000:
-        factor = _fix_div(numerator, denominator)
-        return lambda value: _fix_mul(value, factor)
+        factor = fix_div(numerator, denominator)
+        return lambda value: fix_mul(value, factor)
     if not denominator & (denominator - 1):
         return lambda value: (value * numerator + (denominator >> 1)) // denominator
     return lambda value: _divide(value * numerator, denominator)
@@ -100,7 +103,7 @@ class Scaler:
     def place(self, x, y):
         """A scaled point through what is left of the matrix, y down."""
         xx, xy, yx, yy = self.turn
-        return _saturated(_fix_mul(xx, x) + _fix_mul(yx, y)), -_saturated(_fix_mul(xy, x) + _fix_mul(yy, y))
+        return _saturated(fix_mul(xx, x) + fix_mul(yx, y)), -_saturated(fix_mul(xy, x) + fix_mul(yy, y))
 
     def __call__(self, u, v):
         return self.place(self.across(u), self.up(v))
@@ -124,12 +127,12 @@ def _driver_matrix(matrix, units_per_em, *, oblique=False, embolden=False):
     xx, xy, yx, yy = fix(a), -fix(c), fix(b), -fix(d)
     upem = units_per_em
     if not xy and not yx:
-        pixels = abs(_fix_mul(yy, upem))
+        pixels = abs(fix_mul(yy, upem))
         points = _wrapped(_divide(_wrapped(pixels << 16) * 72, DPI))
         if not pixels:
             return None
         one = 0x10000 if yy > 0 else -0x10000
-        rest = [one if xx == yy else _fix_mul(xx, _wrapped(_divide(upem << 16, pixels))), 0, 0, one]
+        rest = [one if xx == yy else fix_mul(xx, _wrapped(_divide(upem << 16, pixels))), 0, 0, one]
     else:
         points = _wrapped(hypotenuse(*(_wrapped(_divide(value * upem * 72, DPI)) for value in (yx, yy))))
         if not points:
@@ -143,12 +146,12 @@ def _driver_matrix(matrix, units_per_em, *, oblique=False, embolden=False):
             else:
                 # Too large to divide by exactly, the em rounds to whole points.
                 per_em = _divide((upem << 16) * 72, DPI * whole)
-            rest = [_fix_mul(value, _wrapped(per_em)) for value in (xx, xy, yx, yy)]
+            rest = [fix_mul(value, _wrapped(per_em)) for value in (xx, xy, yx, yy)]
     if oblique:
-        rest[2] += _fix_mul(rest[0], OBLIQUE)
-        rest[3] += _fix_mul(rest[1], OBLIQUE)
+        rest[2] += fix_mul(rest[0], OBLIQUE)
+        rest[3] += fix_mul(rest[1], OBLIQUE)
     em = _wrapped(_divide(points * DPI, 72))
-    rest = [_fix_mul(value, em) for value in rest]
+    rest = [fix_mul(value, em) for value in rest]
     if embolden and em + 0x8000 >> 16 > 50:
         rest = [_reduced(value) for value in rest]
     return rest, em
@@ -193,7 +196,7 @@ def scaler(matrix, units_per_em, *, oblique=False, embolden=False) -> Scaler | N
     return Scaler(
         _axis(scale_x, upem),
         _axis(scale_y, upem),
-        (*(_fix_div(value, scale_x) for value in rest[:2]), *(_fix_div(value, scale_y) for value in rest[2:])),
+        (*(fix_div(value, scale_x) for value in rest[:2]), *(fix_div(value, scale_y) for value in rest[2:])),
         scale_y + 0x8000 >> 16,
         _diagonal(*rest),
     )
@@ -209,15 +212,15 @@ def em_scaler(em, units_per_em, *, oblique=False, fitted=True, whole=False) -> S
     """
     xx, xy, yx, yy = em
     if oblique:
-        yx, yy = yx + _fix_mul(xx, OBLIQUE), yy + _fix_mul(xy, OBLIQUE)
+        yx, yy = yx + fix_mul(xx, OBLIQUE), yy + fix_mul(xy, OBLIQUE)
     scale_x, scale_y = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
     if not scale_x or not scale_y:
         return None
     pixels, diagonal = scale_y + 0x8000 >> 16, _diagonal(xx, xy, yx, yy)
     if not fitted:
-        turn = tuple(_fix_div(value, units_per_em << 16) for value in (xx, xy, yx, yy))
+        turn = tuple(fix_div(value, units_per_em << 16) for value in (xx, xy, yx, yy))
         return Scaler(_notional, _notional, turn, pixels, diagonal, fitted=False)
-    turn = *(_fix_div(value, scale_x) for value in (xx, xy)), *(_fix_div(value, scale_y) for value in (yx, yy))
+    turn = *(fix_div(value, scale_x) for value in (xx, xy)), *(fix_div(value, scale_y) for value in (yx, yy))
     if whole:
         scale_x, scale_y = (value + 0x8000 & ~0xFFFF for value in (scale_x, scale_y))
         if not scale_x or not scale_y:
@@ -228,3 +231,53 @@ def em_scaler(em, units_per_em, *, oblique=False, fitted=True, whole=False) -> S
 def _notional(value):
     """A coordinate in font units as 26.6. A flattened cubic curve has fractions of a unit."""
     return (value * 128 + 1) // 2
+
+
+def whole_em(size, units_per_em) -> int:
+    """The scaler's whole-pixel em: the pixels per notional unit held in
+    16.16, times the em square, rounded."""
+    per_unit = Fraction(floor(Fraction(size) * 65536 / units_per_em + Fraction(1, 2)), 65536)
+    return floor(per_unit * units_per_em + Fraction(1, 2))
+
+
+def driver_matrix(matrix, units_per_em) -> tuple[tuple, Fraction, bool]:
+    """The notional-to-device matrix GDI's font driver realizes for a requested one.
+
+    Returns the matrix, how far it is enlarged and whether the font's glyphs
+    are blank. The driver realizes no em shorter than 2 pixels: where the
+    vertical scale rounds below that, it enlarges the whole matrix to it, so
+    that text squashed flat grows wider in proportion. Glyphs whose em is
+    then at most half a pixel wide are blank.
+    """
+    a, b, c, d = (fix(value) for value in matrix)
+
+    def em(x, y):
+        """The 16.16 pixels per em along a matrix column."""
+        return hypotenuse(x, y) * units_per_em
+
+    height, enlargement = em(b, d), Fraction(1)
+    if not height:
+        return matrix, enlargement, True  # Nothing is left to enlarge.
+    if (height + 0x8000) >> 16 < 2:
+        if b or c:
+            enlargement = Fraction(signed_round(Fraction(2 << 32, height)), 65536)
+            a, b, c, d = (signed_round(value * enlargement) for value in (a, b, c, d))
+        else:
+            # A scale keeps the exact ratio of its axes.
+            vertical = signed_round(Fraction(2 << 16, units_per_em))
+            enlargement = Fraction(vertical, abs(d))
+            a, d = signed_round(a * enlargement), vertical if d > 0 else -vertical
+        matrix = tuple(Fraction(value, 65536) for value in (a, b, c, d))
+    return matrix, enlargement, em(a, c) <= 0x8000
+
+
+def default_em_height(m21, m22) -> Fraction:
+    """The logical em of a zero font height: the device's 16 pixel default
+    through the world y axis (whose device image is (m21, m22)), rounded to
+    whole logical units with GDI's single-precision arithmetic."""
+    a, b = float32(16 * m21), float32(16 * m22)
+    length = efloat_sqrt(float32(float32(a * a) + float32(b * b)))
+    if not length:
+        return Fraction(24)
+    value = float32(float32(1 / length) * 256)
+    return Fraction(rounded(abs(value)) or 24)

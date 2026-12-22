@@ -6,7 +6,8 @@ from pathlib import Path
 import freetype as ft
 import pytest
 
-from pillow_wmf.font import Glyph, GlyphCache, _unpack_bitmap
+from pillow_wmf.freetype_face import unpack_bitmap
+from pillow_wmf.glyph import Glyph, GlyphCache
 from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
@@ -32,7 +33,7 @@ def test_unpacked_masks_match_per_sample_reference(name):
             face.glyph.render(ft.FT_RENDER_MODE_MONO)
             bitmap = face.glyph.bitmap
             padded += bitmap.rows > 0 and bitmap.pitch != (bitmap.width + 7) // 8
-            assert _unpack_bitmap(bitmap) == _per_sample(bitmap)
+            assert unpack_bitmap(bitmap) == _per_sample(bitmap)
     assert padded  # Rows wider than their samples must be among them.
 
 

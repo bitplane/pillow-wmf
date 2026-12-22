@@ -350,14 +350,15 @@ from .bitmap_font import (
     DEFAULT_HEIGHT,
     BitmapFontFace,
     CodedGlyphs,
-    UnrealizedFont,
     font_break_character,
     font_characters,
     font_codepage,
     pitch_family_cost,
 )
-from .font import Glyph, GlyphCache, StrokedPath, simulates_bold
+from .font_weight import simulates_bold
+from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
+from .glyph import Glyph, GlyphCache, StrokedPath
 from .mapping import rounded
 from .numeric import efloat_sqrt, float32, round_away
 from .stroke import cosmetic_line

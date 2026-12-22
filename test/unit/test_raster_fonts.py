@@ -29,7 +29,7 @@ from PIL import ImageChops
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, RasterContext, UnsupportedOperation, render
 from pillow_wmf.binary import FormatError
 from pillow_wmf.bitmap_font import BitmapFontFace, font_codepage
-from pillow_wmf.font import Glyph
+from pillow_wmf.glyph import Glyph
 from pillow_wmf.text import default_face
 from pillow_wmf.text_encoding import UNMAPPED, glyph_code_character
 from pillow_wmf.winfnt import fon_resources

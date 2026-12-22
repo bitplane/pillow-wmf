@@ -49,6 +49,12 @@ def signed_round(value: Fraction) -> int:
     return magnitude if value >= 0 else -magnitude
 
 
+def half_away(value) -> int:
+    """To the nearest integer, halves away from zero: exactly for a Fraction, and in double precision for a float."""
+    magnitude = int(abs(value) + Fraction(1, 2)) if isinstance(value, Fraction) else int(abs(value) + 0.5)
+    return magnitude if value >= 0 else -magnitude
+
+
 def trunc_div(value: int, divisor: int) -> int:
     """C's integer division, towards zero."""
     quotient = abs(value) // abs(divisor)

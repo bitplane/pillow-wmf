@@ -26,7 +26,8 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import BitmapFontFace, FontCollection, Recorder, SystemFontCollection, render
-from pillow_wmf.font import FontFace, simulates_bold
+from pillow_wmf.font import FontFace
+from pillow_wmf.font_weight import simulates_bold
 from pillow_wmf.text import (
     DEFAULT_FACES,
     DEFAULT_FONT,

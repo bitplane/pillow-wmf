@@ -295,7 +295,7 @@ def test_freetype_error_retains_cause(face, monkeypatch):
     def refuse(*_):
         raise ft.FT_Exception(0x17)
 
-    monkeypatch.setattr("pillow_wmf.font._Face.set_char_size", refuse)
+    monkeypatch.setattr("pillow_wmf.freetype_face.Face.set_char_size", refuse)
     with pytest.raises(UnsupportedOperation, match="Cannot realize font") as caught:
         face.at_size(40)
     assert isinstance(caught.value.__cause__, ft.FT_Exception)

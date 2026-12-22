@@ -36,7 +36,7 @@ from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.emfplus.system import SetTSGraphics
 from pillow_wmf.emfplus.validation import NO_OBJECT
-from pillow_wmf.font import ScaledWidths
+from pillow_wmf.face_metrics import ScaledWidths
 from pillow_wmf.mapping import ReferenceDevice
 
 FAMILY = "Pillow WMF Test"

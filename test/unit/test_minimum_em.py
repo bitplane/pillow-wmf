@@ -7,8 +7,9 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontCollection, FontFace, Recorder, render
-from pillow_wmf.font import driver_matrix
-from pillow_wmf.text_transform import TransformedFont, scan_outline
+from pillow_wmf.font_scaler import driver_matrix
+from pillow_wmf.outline_scan import scan_outline
+from pillow_wmf.transformed_font import TransformedFont
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]

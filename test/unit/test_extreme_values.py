@@ -37,16 +37,16 @@ from pillow_wmf.playback import DrawingError
 from pillow_wmf.raster_paint import RasterPainter
 from pillow_wmf.stroke import realize_transformed_pen, wrapped_frame
 from pillow_wmf.text_math import glyph_rotation
-from pillow_wmf.text_transform import (
+from pillow_wmf.text_transform import escapement_unit
+from pillow_wmf.transformed_font import (
     TransformedFont,
-    _column,
-    _unit,
     device_box,
-    escapement_unit,
     fills_outlines,
     font_transform,
+    matrix_column,
     realizes,
     realizes_bitmap,
+    unit_vector,
 )
 
 NAN, INF = float("nan"), float("inf")
@@ -258,7 +258,7 @@ def test_a_record_turns_by_the_signs_of_its_font_scales(fonts):
 
 
 def test_glyphs_past_the_pixel_limit_are_not_scanned(monkeypatch):
-    monkeypatch.setattr("pillow_wmf.text_transform.scan_outline", lambda *a, **k: pytest.fail("scanned"))
+    monkeypatch.setattr("pillow_wmf.transformed_font.scan_outline", lambda *a, **k: pytest.fail("scanned"))
     face = FontFace.from_path(LAYOUT)
     font = TransformedFont(face.data, 0, (20, 1, 1, -20), 1000, 800, 200, face.design_advances)
     with pytest.raises(ResourceLimitError):
@@ -1091,12 +1091,12 @@ def test_the_font_driver_takes_its_unit_vectors_from_gdis_single_precision_matri
     m11, m12, m21, m22 = (f(value * 16) for value in SHEET_SINGULAR[:4])
     assert matrix == tuple(f(f(m * s) / 16) for m, s in ((m11, scale), (m21, -scale), (m12, scale), (m22, -scale)))
     font = TransformedFont(b"", 0, matrix, 1000, 800, 200, {}, unit_matrix=matrix)
-    (bx, by), (sx, sy) = _unit(*_column(font, 0))[1], font.frame().side
+    (bx, by), (sx, sy) = unit_vector(*matrix_column(font, 0))[1], font.frame().side
     assert f(f(sx * by) - f(bx * sy)) == 0
     # Rounded once from the exact product, the entries leave a cross product.
     m11, m12, m21, m22 = (Fraction(12, 1000) * Fraction(value) for value in SHEET_SINGULAR[:4])
     exact = TransformedFont(b"", 0, (m11, -m21, m12, -m22), 1000, 800, 200, {})
-    (bx, by), (sx, sy) = _unit(*_column(exact, 0))[1], exact.frame().side
+    (bx, by), (sx, sy) = unit_vector(*matrix_column(exact, 0))[1], exact.frame().side
     assert f(f(sx * by) - f(bx * sy)) != 0
 
 

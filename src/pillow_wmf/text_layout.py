@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 from math import ceil, floor
 
-from .font import Glyph
+from .glyph import Glyph
 
 
 @dataclass(frozen=True)

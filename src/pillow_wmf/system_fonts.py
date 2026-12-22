@@ -15,8 +15,9 @@ from fontTools.ttLib import TTCollection
 
 from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
-from .font import FontFace, weight_cost
+from .font import FontFace
 from .font_tables import FONT_ERRORS, NumberedFont, character_ranges, has_symbol_map, post_header
+from .font_weight import weight_cost
 from .gdi import UnsupportedOperation
 from .objects import FontRequest
 from .text import (

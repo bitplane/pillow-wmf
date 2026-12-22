@@ -24,7 +24,8 @@ from PIL import ImageChops
 from pillow_wmf import BitmapFontFace, FontCollection, render
 from pillow_wmf.emfplus.driver_strings import resolve
 from pillow_wmf.emfplus.objects import Font as PlusFont
-from pillow_wmf.font import FontFace, simulates_bold
+from pillow_wmf.font import FontFace
+from pillow_wmf.font_weight import simulates_bold
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]
