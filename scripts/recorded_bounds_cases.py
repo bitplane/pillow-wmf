@@ -1,0 +1,139 @@
+"""Call sequences whose recorded bounds depend on the DC's state, for the recorder's tests and the EMF recording probe.
+
+Each is written as its own name: the words of a POSITIONS case are the STEPS
+it takes, and a CLIP_PATHS case gives the fill mode, the combine mode and the
+path's figures in sixteenths of a pixel.
+"""
+
+RADIAL = (20, 20, 40, 34, 40, 27, 20, 20)
+STEPS = {
+    "advanced": (("set_graphics_mode", 2),),
+    "compatible": (("set_graphics_mode", 1),),
+    "page": (("set_map_mode", 8), ("set_window_extent", 100, 100), ("set_viewport_extent", 150, 125)),
+    "isotropic": (("set_map_mode", 7), ("set_window_extent", 100, 100), ("set_viewport_extent", 150, 125)),
+    # Draw from the current position.
+    "line-to": (("line_to", 40, 30),),
+    "arc-to": (("arc_to", *RADIAL),),
+    "angle-arc": (("angle_arc", 30, 30, 8, 30.0, 120.0),),
+    # Move far off, the bounds clipped away.
+    "far-line": (("intersect_clip_rect", 2, 2, 5, 5), ("line_to", 700, 450), ("select_clip_region", None)),
+    "far-arc": (
+        ("intersect_clip_rect", 2, 2, 5, 5),
+        ("arc_to", 700, 450, 720, 464, 720, 457, 700, 450),
+        ("select_clip_region", None),
+    ),
+    "far-move": (("move_to", 700, 450),),
+    # Changes to the transform, and calls that leave it as it was.
+    "window-org": (("set_window_origin", 30, 50),),
+    "viewport-org": (("set_viewport_origin", -45, -25),),
+    "offset-nothing": (("offset_window_origin", 0, 0),),
+    "viewport-ext": (("set_viewport_extent", 90, 210),),
+    "scale-window": (("scale_window_extent", 1, 2, 2, 3),),
+    "metric-mode": (("set_map_mode", 2),),
+    "any-mode": (("set_map_mode", 8),),
+    "square-mode": (("set_map_mode", 7),),
+    "pixel-mode": (("set_map_mode", 1),),
+    "turn": (("set_world_transform", 0.866, 0.5, -0.5, 0.866, 20.0, 0.0),),
+    "shift": (("set_world_transform", 1.0, 0.0, 0.0, 1.0, -27.0, -33.0),),
+    # Other calls.
+    "rectangle": (("rectangle", 30, 30, 40, 40),),
+    "ellipse": (("ellipse", 30, 30, 40, 40),),
+    "arc": (("arc", *RADIAL),),
+    "polyline": (("polyline", ((30, 30), (35, 35))),),
+    "poly-polyline": (("poly_polyline", (((30, 30), (35, 35)), ((30, 40), (35, 45)))),),
+    "poly-polygon": (("poly_polygon", (((30, 30), (35, 35), (30, 40)), ((40, 30), (45, 35), (40, 40)))),),
+    "pixel": (("set_pixel", 33, 30, 0),),
+    "text": (("text", 30, 30),),
+    "wide-pen": (("pen", 10),),
+    "wide-lines": (("polyline", ((-5000, -5000), (5000, 5000))),),
+    "exclude-clip": (("exclude_clip_rect", 90, 90, 95, 95),),
+    "empty-clip": (("intersect_clip_rect", 2, 2, 5, 5), ("intersect_clip_rect", 7, 7, 9, 9)),
+    "begin": (("begin_path",),),
+    "end": (("end_path",),),
+    "fill-path": (("fill_path",),),
+    "clip-path": (("select_clip_path", 5),),
+    "add-path": (("select_clip_path", 2),),
+}
+
+POSITIONS = (
+    # An arc, a change, and what draws next.
+    "advanced arc-to window-org line-to",
+    "advanced arc-to viewport-org line-to",
+    "advanced arc-to shift line-to",
+    "advanced arc-to turn line-to",
+    "advanced arc-to any-mode line-to",
+    "advanced arc-to metric-mode line-to",
+    "advanced arc-to offset-nothing line-to",
+    "advanced page arc-to viewport-ext line-to",
+    "advanced page arc-to scale-window line-to",
+    "advanced angle-arc shift line-to",
+    "compatible arc-to window-org line-to",
+    "compatible arc-to viewport-org line-to",
+    "advanced window-org text arc-to shift line-to",
+    "advanced window-org arc-to text shift line-to",
+    # ArcTo after a change, with and without a call between that uses it.
+    "advanced window-org arc-to",
+    "advanced shift arc-to",
+    "compatible window-org arc-to",
+    "compatible viewport-org arc-to",
+    "advanced window-org wide-pen arc-to",
+    "advanced shift rectangle arc-to",
+    "advanced shift compatible arc-to",
+    "advanced begin far-arc window-org rectangle arc-to end clip-path wide-lines",
+    "compatible metric-mode far-line arc-to",
+    "compatible metric-mode far-arc viewport-org rectangle advanced arc-to",
+    # Between two changes, a shape drawn as a path maps the position again.
+    "advanced far-line window-org rectangle viewport-org arc-to",
+    "advanced far-line window-org wide-pen rectangle viewport-org arc-to",
+    "advanced far-line turn rectangle viewport-org arc-to",
+    "advanced far-line window-org ellipse viewport-org arc-to",
+    "advanced far-line window-org arc viewport-org arc-to",
+    "advanced far-line window-org wide-pen arc viewport-org arc-to",
+    "advanced far-line window-org polyline viewport-org arc-to",
+    "advanced far-line turn polyline viewport-org arc-to",
+    "advanced far-line window-org wide-pen polyline viewport-org arc-to",
+    "advanced far-line window-org polyline wide-pen rectangle viewport-org arc-to",
+    "advanced far-line window-org poly-polyline viewport-org arc-to",
+    "advanced far-line window-org wide-pen poly-polyline viewport-org arc-to",
+    "advanced far-line window-org poly-polygon viewport-org arc-to",
+    "advanced far-move window-org rectangle viewport-org arc-to",
+    "advanced far-move window-org wide-pen rectangle viewport-org arc-to",
+    "compatible page far-line window-org poly-polygon viewport-org arc-to",
+    "compatible page far-line window-org wide-pen polyline viewport-org arc-to",
+    "compatible page far-line window-org polyline viewport-org arc-to",
+    # A page with free extents, on which shapes use up a change.
+    "compatible far-arc page arc-to",
+    "compatible isotropic far-arc viewport-org arc-to",
+    "compatible isotropic arc-to window-org rectangle viewport-ext line-to",
+    "compatible page far-line window-org wide-pen rectangle line-to",
+    # A path is measured without its pen.
+    "advanced wide-pen begin arc-to line-to end fill-path",
+    "advanced turn wide-pen begin arc-to line-to end fill-path",
+    # The map mode set again.
+    "compatible pixel-mode rectangle",
+    "compatible metric-mode metric-mode rectangle",
+    "compatible page any-mode rectangle",
+    "compatible isotropic square-mode rectangle",
+    "compatible isotropic any-mode square-mode rectangle",
+    # Other bounds that these sequences brought up.
+    "compatible metric-mode arc-to any-mode arc angle-arc",
+    "advanced turn pixel",
+    "advanced exclude-clip wide-lines",
+    "advanced empty-clip begin rectangle end add-path wide-lines",
+)
+
+MAIN = "320,640 800,640 800,960 320,960"
+ABOVE = "400,160 640,160 640,400 400,400"
+BELOW = "400,1200 640,1200 640,1360 400,1360"
+CLIP_PATHS = (
+    f"1 5 {MAIN} / {ABOVE} / {ABOVE}",
+    f"1 5 {MAIN} / {BELOW} / {BELOW}",
+    f"1 5 {MAIN} / {ABOVE} / {ABOVE} / {BELOW} / {BELOW}",
+    f"2 5 {MAIN} / {ABOVE} / {ABOVE} / {BELOW} / {BELOW}",
+    f"1 5 {ABOVE} / {ABOVE}",
+    f"1 2 {ABOVE} / {ABOVE}",
+    f"1 3 {ABOVE} / {ABOVE}",
+    f"1 5 {MAIN} / 400,163 647,250 512,415 / 400,163 512,415 647,250",
+    # One figure, whose thin tip passes the centres of rows it does not cover.
+    "2 5 808,960 908,160 708,160",
+)

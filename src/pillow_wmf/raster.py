@@ -309,10 +309,6 @@ def _overflows(paths) -> bool:
     return max(xs) - min(xs) > 0x7FFFFFFF or max(ys) - min(ys) > 0x7FFFFFFF
 
 
-# Device space as a mapping, for figures built after the page transform.
-DEVICE_MAPPING = Mapping()
-
-
 # Drawing calls that invalidate the DC's cached device position (see
 # DrawingState.device_position).
 POSITION_INVALIDATING_CALLS = frozenset(
@@ -671,13 +667,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             return
         a = call.kwargs
         x, y, radius = a["x"], a["y"], a["radius"]
-        mapping, box = self.mapping, (x - radius, y - radius, x + radius, y + radius)
-        if mapping.graphics_mode == GM_COMPATIBLE:
-            # GM_COMPATIBLE maps the circle's box to whole device pixels and
-            # builds the arc in device space, about that box's centre.
-            mapping, box = DEVICE_MAPPING, (*mapping.point(*box[:2]), *mapping.point(*box[2:]))
+        box = (x - radius, y - radius, x + radius, y + radius)
         path, (cosine, sine) = angle_arc_figure(
-            mapping, box, a["start"], a["sweep"], null_pen=self._state.pen.style == PS_NULL
+            self.mapping, box, a["start"], a["sweep"], null_pen=self._state.pen.style == PS_NULL
         )
         self.stroke_from_position(path, (x + radius * cosine, y + radius * sine))
 

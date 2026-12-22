@@ -1977,6 +1977,18 @@ def scale_extents(d):
         d.add(scale, fixed.Rectangle(*d.rect(*box)), fixed.Ellipse(*d.rect(*box)), fixed.RestoreDC(-1))
 
 
+def map_mode_again(d):
+    """SetMapMode to the mode already set, after the extents were, and by way of another mode."""
+    d.brush(BS_SOLID, 0x00A000)
+    cases = ((7, 7), (7, 8), (7, 8, 7), (8, 8), (8, 7), (2, 2), (7, 2, 7), (8, 1, 8))
+    for index, (mode, *again) in enumerate(cases):
+        d.add(fixed.SaveDC(), fixed.SetMapMode(mode))
+        d.add(fixed.SetWindowExtEx(d.u(200), d.u(100)), fixed.SetViewportExtEx(d.u(100), d.u(120)))
+        d.add(fixed.SetViewportOrgEx(d.u(4 + 31 * (index % 4)), d.u(30 + 62 * (index // 4))))
+        d.add(*map(fixed.SetMapMode, again))
+        d.add(fixed.Rectangle(*d.rect(0, 0, 24, 18)), fixed.Rectangle(*d.rect(0, -20, 16, -4)), fixed.RestoreDC(-1))
+
+
 def text_justification(d):
     """SetTextJustification spreading extra space over break characters, before and with explicit advances."""
     text_font(d, -d.u(12))
@@ -2308,6 +2320,7 @@ FEATURES = (
     ("text-turning-runs", text_turning_runs, (128,)),
     ("text-backward-boxes", text_backward_boxes, (128,)),
     ("scale-extents", scale_extents, (128, 51)),
+    ("map-mode-again", map_mode_again, (128, 51)),
     ("dib-variants", dib_variants, (128,)),
     ("dib-usages", dib_usages, (128,)),
     ("text-justification", text_justification, (128, 51)),

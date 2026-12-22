@@ -5,6 +5,7 @@ scenario through CreateEnhMetaFile on the reference DC.
 """
 
 import json
+import runpy
 import struct
 from pathlib import Path
 
@@ -1737,6 +1738,53 @@ def state_scenarios():
         )
 
 
+BOUNDS_CASES = runpy.run_path(str(Path(__file__).resolve().parents[3] / "scripts/recorded_bounds_cases.py"))
+
+
+def recorded_bounds_scenarios():
+    """The current position across transform changes, and the clip box of paths whose figures cancel out."""
+
+    def text(r, x, y):
+        text_font(r)
+        r.ext_text_out(x, y, "AB")
+
+    calls = {
+        "pen": lambda r, width: r.select_object(r.create_pen(0, width, 0xFF)),
+        "text": text,
+    }
+
+    def position(words):
+        def draw(r):
+            for word in words.split():
+                for name, *arguments in BOUNDS_CASES["STEPS"][word]:
+                    (calls.get(name) or getattr(Recorder, name))(r, *arguments)
+
+        return draw
+
+    def clip_path(case):
+        fill, combine, figures = case.split(maxsplit=2)
+
+        def draw(r):
+            r.set_graphics_mode(2)
+            r.set_polygon_fill_mode(int(fill))
+            r.intersect_clip_rect(2, 2, 120, 120)
+            r.set_world_transform(1 / 16, 0, 0, 1 / 16, 0, 0)
+            r.begin_path()
+            for figure in figures.split(" / "):
+                r.polygon([tuple(map(int, point.split(","))) for point in figure.split()])
+            r.end_path()
+            r.select_clip_path(int(combine))
+            r.set_world_transform(1, 0, 0, 1, 0, 0)
+            r.rectangle(0, 0, 125, 125)
+
+        return draw
+
+    for words in BOUNDS_CASES["POSITIONS"]:
+        yield words, None, position(words)
+    for case in BOUNDS_CASES["CLIP_PATHS"]:
+        yield f"clip path {case}", None, clip_path(case)
+
+
 SCENARIOS = [
     *scenarios(),
     *more_scenarios(),
@@ -1751,6 +1799,7 @@ SCENARIOS = [
     *recorder_gap_scenarios(),
     *inferred_recorder_scenarios(),
     *state_scenarios(),
+    *recorded_bounds_scenarios(),
 ]
 
 
