@@ -6,7 +6,15 @@ from itertools import pairwise
 from math import floor
 from typing import Literal
 
-from .gdi_math import SHORT_ANGLE, arc_control_normals, atan2_degrees, circle_control, float32, sincos_degrees
+from .gdi_math import (
+    SHORT_ANGLE,
+    angle_arc,
+    arc_control_normals,
+    atan2_degrees,
+    circle_control,
+    float32,
+    sincos_degrees,
+)
 from .geometry import DevicePath, Point, Polygon, flatten_cubic
 
 _SCALE = 16
@@ -520,3 +528,20 @@ def advanced_arc(
         corners=corners,
         sweep=sweep,
     )
+
+
+def angle_arc_figure(mapping, box, start, sweep, *, null_pen=False) -> tuple[DevicePath, tuple[float, float]]:
+    """What AngleArc draws of the circle in a logical box, and the direction of its end from the centre.
+
+    It sweeps counterclockwise for positive angles, whatever the arc
+    direction; a negative sweep is the mirror image of its opposite.
+    """
+    mirror = -1 if sweep < 0 else 1
+    arcs = angle_arc(mirror * start, mirror * sweep)
+    commands = ()
+    for arc in arcs:
+        commands += advanced_arc(
+            mapping, box, None, None, direction=2 if mirror < 0 else 1, null_pen=null_pen, sweep=arc
+        ).commands
+    cosine, sine = arcs[0][1].normal
+    return DevicePath(commands), (cosine, -mirror * sine)

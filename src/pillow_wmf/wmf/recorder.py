@@ -3,7 +3,7 @@
 import heapq
 from dataclasses import replace
 
-from ..gdi import Call, Handle
+from ..gdi import Call, Handle, UnsupportedOperation
 from ..limits import DEFAULT_LIMITS
 from ..trace import CREATED_KINDS, TraceContext
 from .adapters import wire_arguments
@@ -40,7 +40,9 @@ class Recorder(TraceContext):
             call = Call.make("escape", escape_function=MFCOMMENT, data=call.kwargs["data"])
         token = super().prepare(call)
         call = token.call
-        binding = BINDINGS[call.name]
+        binding = BINDINGS.get(call.name)
+        if binding is None:
+            raise UnsupportedOperation(f"A WMF has no record for {call.name}")
         arguments = wire_arguments(call.name, call.kwargs)
         for parameter in binding.signed_words:
             value = arguments[parameter]

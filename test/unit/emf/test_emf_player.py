@@ -258,6 +258,31 @@ def test_palette_edits_name_their_palette():
     assert omissions == ()
 
 
+def test_restore_dc_brings_back_the_palette_that_edits_name():
+    calls, _ = run(
+        [
+            variable.CreatePalette(1, ((1, 2, 3, 0),)),
+            variable.CreatePalette(2, ((4, 5, 6, 0),)),
+            fixed.SelectPalette(1),
+            fixed.SaveDC(),
+            fixed.SaveDC(),
+            fixed.SelectPalette(2),
+            fixed.RestoreDC(-2),
+            fixed.ResizePalette(1, 4),
+            fixed.ResizePalette(2, 5),
+        ],
+        strict=True,
+    )
+    first, second = Handle(4, "palette", None), Handle(5, "palette", None)
+    names = [call.name for call in calls]
+    assert [(call.name, call.kwargs) for call in calls[names.index("restore_dc") + 1 :]] == [
+        ("resize_palette", {"count": 4}),
+        ("select_palette", {"handle": second}),
+        ("resize_palette", {"count": 5}),
+        ("select_palette", {"handle": first}),
+    ]
+
+
 def test_creations_that_fail_natively_leave_their_slot_empty():
     calls, omissions = run(
         [
@@ -592,20 +617,33 @@ def test_clip_regions_are_combined_from_device_rectangles():
     assert omissions == ()
 
 
-def emf_plus(flags: int) -> variable.Comment:
-    header = struct.pack("<HHII", 0x4001, flags, 28, 16) + bytes(16)
+def emf_plus(flags: int, dpi: int = 96) -> variable.Comment:
+    header = struct.pack("<HHII4I", 0x4001, flags, 28, 16, 0xDBC01002, 0, dpi, dpi)
     return variable.Comment(b"EMF+" + header)
 
 
 def test_comments_reach_the_hook_and_never_draw():
     seen = []
-    records = [variable.Comment(b"GDIC" + bytes(4)), emf_plus(1), emf_plus(0), variable.Comment(b"")]
+    records = [emf_plus(1), variable.Comment(b"GDIC" + bytes(4)), variable.Comment(b"")]
     calls, omissions = run(records, comment=lambda index, record: seen.append(index))
     assert calls == []
-    assert seen == [0, 1, 2, 3]
+    assert seen == [0, 1, 2]
+    assert omissions == ()
+
+
+def test_emf_plus_without_a_fallback_is_reported():
+    _, omissions = run([emf_plus(0), RECTANGLE])
     assert [(o.record_index, o.reason) for o in omissions] == [
-        (2, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
+        (0, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
     ]
+
+
+@pytest.mark.parametrize("records", [(emf_plus(0, dpi=0),), (variable.Comment(b""), emf_plus(0))])
+def test_a_header_gdi_plus_does_not_accept_leaves_a_plain_emf(records):
+    # GDI+ plays such a file as GDI does, so nothing of it is missing.
+    calls, omissions = run([*records, RECTANGLE])
+    assert [call.name for call in calls] == ["rectangle"]
+    assert omissions == ()
 
 
 RECTANGLE = fixed.Rectangle(0, 0, 1, 1)
@@ -769,6 +807,18 @@ def test_embedded_metafiles_play_into_their_output_rectangle():
     nested = [call for call in trace.calls if call.name == "set_world_transform"][1].kwargs
     # A 20 mm frame fitted to 100 logical units, under the 1:1 parent.
     assert nested["m11"] == pytest.approx(100 / (2000 / 100 * 1024 / 271), rel=1e-3)
+
+
+def test_an_embedded_metafile_plays_up_to_an_invalid_record_size():
+    inner = Metafile.build([fixed.Rectangle(0, 0, 9, 9), fixed.Ellipse(0, 0, 9, 9)], frame=UNIT_FRAME)
+    data = bytearray(inner.to_bytes())
+    at = data.index(inner.records[1].to_bytes())
+    data[at + 4 : at + 8] = struct.pack("<I", 3)
+    trace = TraceContext()
+    omissions = play(Metafile.build([multiformats(bytes(data))], frame=UNIT_FRAME), trace, rect=(0, 0, 128, 128))
+    names = [call.name for call in trace.calls]
+    assert "rectangle" in names and "ellipse" not in names
+    assert ["Invalid record size" in omission.reason for omission in omissions] == [True]
 
 
 def test_comments_without_an_enhanced_metafile_format_do_not_play():

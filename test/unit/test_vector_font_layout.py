@@ -468,3 +468,45 @@ def test_runs_against_their_glyphs_measure_alike_on_mirrored_pages(signs, escape
 
     assert len(measured(1, 1)) == 2
     assert measured(*signs) == measured(1, 1)
+
+
+def _runs(fonts, *steps):
+    """Each run drawn on its own surface, all with the same faces."""
+    return [draw(fonts, {"face": "Pillow WMF Vector Padded", "font": font, "setup": setup}) for font, setup in steps]
+
+
+def _forget(fonts):
+    for face in fonts._faces.values():
+        face._sizes.clear()
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (({"height": 12}, []), ({"height": 9}, [("zoom", (4, 3))])),
+        (
+            ({"height": -33, "escapement": 900, "orientation": 900}, [("advanced", 0), ("centre", 0)]),
+            ({"height": -33}, [("world", (0, -1, 1, 0))]),
+        ),
+    ],
+)
+def test_a_run_does_not_depend_on_the_one_drawn_before_it(fonts, first, second):
+    alone = []
+    for step in (first, second):
+        _forget(fonts)
+        alone += _runs(fonts, step)
+    for order in ((0, 1), (1, 0)):
+        _forget(fonts)
+        for index, image in zip(order, _runs(fonts, *((first, second)[index] for index in order)), strict=True):
+            assert image.tobytes() == alone[index].tobytes()
+
+
+def test_a_glyph_kept_as_strokes_is_cut_like_one_kept_as_pixels(fonts, monkeypatch):
+    step = {"height": 40, "escapement": 0, "orientation": 900}, [("centre", 0)]
+    _forget(fonts)
+    (pixels,) = _runs(fonts, step)
+    monkeypatch.setattr("pillow_wmf.vector_font.MAX_STROKE_PIXELS", 0)
+    _forget(fonts)
+    (strokes,) = _runs(fonts, step)
+    _forget(fonts)
+    assert strokes.tobytes() == pixels.tobytes()

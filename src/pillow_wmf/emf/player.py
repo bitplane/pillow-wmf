@@ -66,8 +66,6 @@ SRCCOPY = 0x00CC0020
 GM_COMPATIBLE = 1
 ETO_NO_RECT = text.ETO_NO_RECT
 ETO_PDY = text.ETO_PDY
-EMFPLUS_HEADER = 0x4001
-EMFPLUS_DUAL = 0x0001
 RGN_COPY = 5
 CS_ENABLE = 1
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
@@ -881,13 +879,12 @@ def record_name(kind: int) -> str:
         return f"Record type 0x{kind:X}"
 
 
-def emf_plus_dual(record: variable.Comment) -> bool | None:
-    """The dual flag of an EMF+ header comment, or None for other comments."""
-    data = record.data
-    if not record.emf_plus or len(data) < 8:
-        return None
-    kind, flags = struct.unpack_from("<HH", data, 4)
-    return bool(flags & EMFPLUS_DUAL) if kind == EMFPLUS_HEADER else None
+def emf_plus_only(metafile) -> bool:
+    """Whether the file draws with EMF+ and gives GDI no fallback for it."""
+    from ..emfplus.validation import file_header
+
+    header = file_header(metafile)
+    return header is not None and not header.dual
 
 
 GDICOMMENT_MULTIFORMATS = 0x40000004
@@ -955,6 +952,7 @@ class Playback:
             metafile.header, rect if rect is not None else (0, 0, *natural_size(metafile.header)), parent=parent
         )
         self.selected_palette = None  # None is the stock default palette the DC starts with.
+        self.saved_palettes = []  # The palette selected at each save level.
         self.cull = None  # The culling box, once ``begin`` knows the clip.
 
     def invoke(self, index, kind, name, arguments):
@@ -1052,7 +1050,7 @@ class Playback:
             self.omissions.omit(index, kind, "Embedded metafiles nest too deeply")
             return
         try:
-            nested = Metafile.from_bytes(data, limits=self.limits)
+            nested = Metafile.from_bytes(data, limits=self.limits, stop_at_invalid_size=True)
         except ResourceLimitError:
             raise
         except (FormatError, PlaybackError) as error:
@@ -1122,7 +1120,7 @@ class Playback:
         if isinstance(record, variable.Comment):
             if self.comment is not None:
                 self.comment(index, record)
-            if emf_plus_dual(record) is False:
+            if index == 0 and emf_plus_only(self.metafile):
                 self.omissions.omit(index, kind, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
             embedded = embedded_metafile(record)
             if embedded is not None:
@@ -1133,6 +1131,7 @@ class Playback:
                 raise PlaybackLimitError(f"Record {index}: saved-state limit exceeded")
             self.levels.save()
             self.transform.save()
+            self.saved_palettes.append(self.selected_palette)
             ok, result = self.invoke(index, kind, "save_dc", {})
             if ok and not self.levels.saved(result):
                 raise PlaybackError(f"Record {index}: save did not return a valid saved DC identifier")
@@ -1144,6 +1143,8 @@ class Playback:
             native_saved = self.levels.restore(level)
             if native_saved is not SaveLevels.MISSING:
                 self.transform.restore(level)
+                palette = self.saved_palettes[level]
+                del self.saved_palettes[level:]
             if native_saved is SaveLevels.MISSING:
                 return True  # A failed native restore leaves the DC unchanged.
             if native_saved is None:
@@ -1152,6 +1153,7 @@ class Playback:
             ok, _ = self.invoke(index, kind, "restore_dc", {"saved_dc": self.levels.backend_level(native_saved, level)})
             if ok:
                 self.levels.restored(native_saved)
+                self.selected_palette = palette
             return True
         if isinstance(record, (fixed.SelectObject, fixed.SelectPalette)):
             handle = self.lookup(index, kind, record.object_index)

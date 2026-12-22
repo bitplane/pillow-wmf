@@ -195,24 +195,6 @@ def _without(blanks, characters, runs):
     return "".join(characters[index] for index in kept), [run for run in runs if run.indices]
 
 
-def _clipped(x, y, glyph, clip):
-    """A glyph placed at (x, y), its mask cropped to the pixel rectangle ``clip`` if any."""
-    if clip is None or not glyph.pixels:
-        return x, y, glyph
-    width, height = glyph.size
-    left, top = max(clip[0] - x, 0), max(clip[1] - y, 0)
-    right, bottom = min(clip[2] - x, width), min(clip[3] - y, height)
-    if (left, top, right, bottom) == (0, 0, width, height):
-        return x, y, glyph
-    if right <= left or bottom <= top:
-        return x, y, replace(glyph, size=(0, 0), pixels=b"")
-    channels = glyph.channels
-    rows = (
-        glyph.pixels[(row * width + left) * channels : (row * width + right) * channels] for row in range(top, bottom)
-    )
-    return x + left, y + top, replace(glyph, size=(right - left, bottom - top), pixels=b"".join(rows))
-
-
 class TurnedRectangle(tuple):
     """A text rectangle's exclusive device box, with the 28.4 parallelogram a rotating transform makes of it.
 
@@ -857,11 +839,14 @@ class TextPreparation:
         # Glyphs turned by right angles draw only within the run's whole-pixel box.
         clip = box[0] + box[2] if all(isinstance(value, int) for corner in box for value in corner) else None
         x, y = fixed_origin
-        placed, decorations = [], []
+        placed, decorations, clipped = [], [], {}
         rules = strike.oriented_rules(widths) if strike.rules else ()
         for index, (glyph, (dx, dy)) in enumerate(zip(glyphs, origins, strict=True)):
             left, top = (x + dx + 8) >> 4, (y + dy + 8) >> 4
-            placed.append(_clipped(left + glyph.bearing[0], top + glyph.bearing[1], glyph, clip))
+            if clip is not None:
+                # The copies of one glyph stay one object, which is drawn once in a place.
+                glyph = clipped.setdefault(id(glyph), replace(glyph, clip=clip))
+            placed.append((left + glyph.bearing[0], top + glyph.bearing[1], glyph))
             # Each glyph carries its own rules from its pixel origin.
             for (rx, ry), (ax, ay), (tx, ty) in rules[index] if rules else ():
                 px, py = left * 16 + rx, top * 16 + ry

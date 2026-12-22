@@ -55,7 +55,12 @@ def font_paths():
         roots = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".fonts"]
         roots.append(Path(os.environ.get("XDG_DATA_HOME", home / ".local/share")) / "fonts")
     return sorted(
-        {p for root in roots for p in root.rglob("*") if p.suffix.lower() in {".ttf", ".ttc", ".otf", *RASTER_SUFFIXES}}
+        {
+            p
+            for root in roots
+            for p in root.rglob("*")
+            if p.suffix.lower() in {".ttf", ".ttc", ".otf", ".otc", *RASTER_SUFFIXES}
+        }
     )
 
 
@@ -188,7 +193,7 @@ def catalogue(paths):
             continue
         try:
             count = 1
-            if path.suffix.lower() == ".ttc":
+            if path.suffix.lower() in {".ttc", ".otc"}:
                 with TTCollection(path, lazy=True) as collection:
                     count = len(collection.fonts)
             for index in range(count):

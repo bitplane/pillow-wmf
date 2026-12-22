@@ -87,7 +87,10 @@ def test_unsupported_drawing_in_a_selected_emf_raises_without_fallback(load_scri
     module = load_script("embedded_emf_cases.py")
     picture = EnhancedMetafile.from_bytes(module["emf"]())
     broken = EnhancedMetafile.build(
-        (variable.Comment(b"EMF+" + struct.pack("<HHII", 0x4001, 0, 28, 16) + bytes(16)), *picture.records[:-1]),
+        (
+            variable.Comment(b"EMF+" + struct.pack("<HHII4I", 0x4001, 0, 28, 16, 0xDBC01002, 0, 96, 96)),
+            *picture.records[:-1],
+        ),
         frame=picture.header.frame,
         bounds=picture.header.bounds,
     ).to_bytes()

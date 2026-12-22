@@ -1817,6 +1817,213 @@ def inferred_recorder_scenarios():
     yield "text-path-empty-fill", None, text_path_empty(1, "fill")
 
 
+def state_scenarios():
+    """What SaveDC keeps, transforms that cannot be inverted, sweeps past a turn, and DIBs of palette indices."""
+
+    def pens(dc):
+        select(dc, create_pen(0, 10, 0))
+
+    def saved_fill_mode(dc):
+        set_poly_fill_mode(dc, 1)
+        save_dc(dc)
+        set_poly_fill_mode(dc, 2)
+        restore_dc(dc, -1)
+        begin_path(dc)
+        polygon(dc, *points((20, 20), (50, 20), (50, 50), (20, 50)))
+        for _ in range(2):  # Alternate fill leaves nothing of a figure drawn twice.
+            polygon(dc, *points((5, 25), (15, 25), (15, 45), (5, 45)))
+        end_path(dc)
+        result = select_clip_path(dc, 5)
+        rectangle(dc, 0, 0, 100, 100)
+        return result
+
+    yield "saved-fill-mode", None, saved_fill_mode
+
+    def saved_arc_direction(outside, inside, drawn):
+        def draw(dc):
+            set_arc_direction(dc, outside)
+            if drawn:
+                arc(dc, 10, 10, 50, 40, 50, 25, 10, 25)
+            save_dc(dc)
+            set_arc_direction(dc, inside)
+            arc(dc, 20, 20, 60, 50, 60, 35, 20, 35)
+            restore_dc(dc, -1)
+            arc(dc, 30, 30, 70, 60, 70, 45, 30, 45)
+
+        return draw
+
+    yield "saved-arc-direction-drawn", None, saved_arc_direction(2, 1, True)
+    yield "saved-arc-direction-inside", None, saved_arc_direction(1, 2, False)
+    yield "saved-arc-direction-before", None, saved_arc_direction(2, 2, False)
+
+    def singular_transform(*matrix):
+        def draw(dc):
+            set_graphics_mode(dc, 2)
+            result = set_world_transform(dc, ctypes.byref(XForm(*matrix)))
+            pens(dc)
+            return (
+                result,
+                arc_to(dc, 10, 10, 50, 40, 50, 25, 10, 25),
+                line_to(dc, 60, 70),
+                rectangle(dc, 5, 5, 20, 20),
+            )
+
+        return draw
+
+    yield "singular-zero", None, singular_transform(0, 0, 0, 0, 0, 0)
+    yield "singular-line", None, singular_transform(1, 2, 2, 4, 3, 5)
+
+    def angle_arcs(mode, *sweeps):
+        def draw(dc):
+            set_graphics_mode(dc, mode)
+            pens(dc)
+            move_to(dc, 60, 60, None)
+            results = []
+            for start, sweep in sweeps:
+                results += [angle_arc(dc, 60, 60, 41, start, sweep), line_to(dc, 60, 60)]
+            return tuple(results)
+
+        return draw
+
+    yield "angle-arc-past-turns", None, angle_arcs(1, (10, 400), (30, -400), (10, 720), (200, 1000), (4000, 50))
+    yield (
+        "angle-arc-past-turns-advanced",
+        None,
+        angle_arcs(2, (10, 400), (30, -400), (10, 720), (200, 1000), (4000, 50)),
+    )
+
+    def angle_arc_radius(dc):
+        pens(dc)
+        return angle_arc(dc, 60, 60, 0xFFFFFFFF, 10, 100), line_to(dc, 20, 20)
+
+    yield "angle-arc-negative-radius", None, angle_arc_radius
+
+    def palette_dib(dc):
+        entries = b"".join(bytes((40 * index, 255 - 40 * index, 128, 0)) for index in range(4))
+        palette = create_palette(ctypes.create_string_buffer(struct.pack("<HH", 0x300, 4) + entries))
+        select_palette(dc, palette, False)
+        info = dib_info(8, 8, 8) + struct.pack("<256H", *(index % 4 for index in range(256)))
+        bits = bytes((x + y) % 4 for y in range(8) for x in range(8))
+        return (
+            stretch_dib(dc, 10, 10, 16, 16, 0, 0, 8, 8, bits, info, 1, 0xCC0020),
+            set_dib_to_device(dc, 40, 10, 8, 8, 0, 0, 0, 8, bits, info, 1),
+        )
+
+    yield "palette-index-dib", None, palette_dib
+
+    def clipped_dib(dc):
+        intersect_clip(dc, 15, 15, 30, 30)
+        info, bits = dib_info(4, 3, 32), bytes(range(48))
+        return (
+            stretch_dib(dc, 10, 10, 12, 9, 0, 0, 4, 3, bits, info, 0, 0xCC0020),
+            stretch_dib(dc, 50, 50, 12, 9, 0, 0, 4, 3, bits, info, 0, 0xCC0020),
+        )
+
+    yield "clipped-dib", None, clipped_dib
+
+    def turned_arc(mode, mirrored, shape):
+        def draw(dc):
+            set_graphics_mode(dc, mode)
+            if mirrored:
+                set_map_mode(dc, 8)
+                set_window_ext(dc, 100, 100, None)
+                set_viewport_ext(dc, 100, -100, None)
+                set_viewport_org(dc, 0, 100, None)
+            set_arc_direction(dc, 2)
+            shape(dc, 10, 20, 70, 60, 68, 22, 60, 58)
+
+        return draw
+
+    for name, mode in (("compatible", 1), ("advanced", 2)):
+        for page, mirrored in (("plain", False), ("mirrored", True)):
+            yield f"clockwise-arc-{name}-{page}", None, turned_arc(mode, mirrored, arc)
+            yield f"clockwise-pie-{name}-{page}", None, turned_arc(mode, mirrored, pie)
+
+    def mirrored_shapes(viewport, direction):
+        def draw(dc):
+            set_map_mode(dc, 8)
+            set_window_ext(dc, 200, 100, None)
+            set_viewport_ext(dc, *viewport, None)
+            set_viewport_org(dc, 128 if viewport[0] < 0 else 0, 128 if viewport[1] < 0 else 0, None)
+            set_arc_direction(dc, direction)
+            for box in ((10, 20, 71, 61), (71, 61, 10, 20), (10, 61, 71, 20)):
+                rectangle(dc, *box)
+                ellipse(dc, *box)
+                round_rect(dc, *box, 11, 7)
+                move_to(dc, 5, 7, None)
+                for shape in (arc, chord, pie, arc_to):
+                    shape(dc, *box, 68, 22, 60, 58)
+                angle_arc(dc, 40, 40, 21, 20, 70)
+
+        return draw
+
+    for name, viewport in (("down", (200, -100)), ("across", (-200, 100)), ("both", (-300, -50))):
+        for direction in (1, 2):
+            yield f"mirrored-shapes-{name}-{direction}", None, mirrored_shapes(viewport, direction)
+
+    for direction in (1, 2):
+        for name, shape in (("arc", arc), ("pie", pie), ("arc-to", arc_to)):
+
+            def one_shape(dc, shape=shape, direction=direction):
+                set_map_mode(dc, 2)
+                set_window_org(dc, 0, 300, None)
+                set_arc_direction(dc, direction)
+                move_to(dc, 10, 290, None)
+                shape(dc, 30, 250, 230, 90, 220, 240, 180, 100)
+
+            yield f"lometric-{name}-{direction}", None, one_shape
+
+    def wide_lines(*world, mode=2):
+        def draw(dc):
+            set_graphics_mode(dc, mode)
+            if mode == 2:
+                set_world_transform(dc, ctypes.byref(XForm(*world)))
+            else:
+                set_map_mode(dc, 8)
+                set_window_ext(dc, 4, 7, None)
+                set_viewport_ext(dc, 5, 9, None)
+            select(dc, create_pen(0, 7, 0))
+            move_to(dc, 11, 13, None)
+            line_to(dc, 35, 22)
+            polyline(dc, *points((13, 17), (41, 39)))
+            polygon(dc, *points((13, 17), (41, 39), (21, 47)))
+            both, _ = points((13, 17), (41, 39), (21, 47), (3, 5), (7, 9), (15, 3))
+            poly_polygon(dc, both, (integer * 2)(3, 3), 2)
+            poly_bezier(dc, *points((13, 17), (41, 39), (21, 47), (33, 27)))
+            polyline_to(dc, *points((23, 37), (11, 9)))
+            poly_bezier_to(dc, *points((13, 17), (41, 39), (21, 47)))
+
+        return draw
+
+    yield "wide-lines-scaled", None, wide_lines(1.3, 0, 0, 0.7, 0.4, 0.3)
+    yield "wide-lines-turned", None, wide_lines(0.8, 0.6, -0.5, 0.9, 40, 0.3)
+    yield "wide-lines-compatible", None, wide_lines(mode=1)
+
+    def turned_page(width, *steps):
+        def draw(dc):
+            set_map_mode(dc, 8)
+            set_window_ext(dc, 100, 100, None)
+            set_viewport_ext(dc, 200, 50, None)
+            set_graphics_mode(dc, 2)
+            set_world_transform(dc, ctypes.byref(XForm(0.75, 0.5, -0.5, 0.75, 10, 5)))
+            select(dc, create_pen(0, width, 0))
+            move_to(dc, 20, 30, None)
+            for step in steps:
+                step(dc)
+
+        return draw
+
+    def turned_line(dc):
+        polyline(dc, *points((20, 30), (60, 70)))
+
+    def turned_arc_to(dc):
+        arc_to(dc, 10, 10, 50, 40, 50, 25, 10, 25)
+
+    for width in (1, 10):
+        yield f"turned-page-line-{width}", None, turned_page(width, turned_line)
+        yield f"turned-page-arc-{width}", None, turned_page(width, turned_arc_to)
+
+
 get_text_face = api("GetTextFaceW", integer, ptr, integer, ctypes.c_wchar_p)
 get_path = api("GetPath", integer, ptr, ctypes.POINTER(wintypes.POINT), ctypes.POINTER(ctypes.c_ubyte), integer)
 CURVE_FACE = "Pillow WMF Curves"
@@ -2066,6 +2273,7 @@ def main():
         *null_object_scenarios(),
         *recorder_gap_scenarios(),
         *inferred_recorder_scenarios(),
+        *state_scenarios(),
         *drawing_path_scenarios(),
         *drawing_followup_scenarios(),
     ):

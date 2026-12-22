@@ -1468,6 +1468,201 @@ def inferred_recorder_scenarios():
     yield "text-path-empty-fill", None, text_path_empty(1, "fill")
 
 
+def state_scenarios():
+    """What SaveDC keeps, transforms that cannot be inverted, sweeps past a turn, and DIBs of palette indices."""
+
+    def wide_pen(r):
+        r.select_object(r.create_pen(0, 10, 0))
+
+    def saved_fill_mode(r):
+        r.set_polygon_fill_mode(1)
+        r.save_dc()
+        r.set_polygon_fill_mode(2)
+        r.restore_dc(-1)
+        r.begin_path()
+        r.polygon(((20, 20), (50, 20), (50, 50), (20, 50)))
+        for _ in range(2):  # Alternate fill leaves nothing of a figure drawn twice.
+            r.polygon(((5, 25), (15, 25), (15, 45), (5, 45)))
+        r.end_path()
+        r.select_clip_path(5)
+        r.rectangle(0, 0, 100, 100)
+
+    yield "saved-fill-mode", None, saved_fill_mode
+
+    def saved_arc_direction(outside, inside, drawn):
+        def draw(r):
+            r.set_arc_direction(outside)
+            if drawn:
+                r.arc(10, 10, 50, 40, 50, 25, 10, 25)
+            r.save_dc()
+            r.set_arc_direction(inside)
+            r.arc(20, 20, 60, 50, 60, 35, 20, 35)
+            r.restore_dc(-1)
+            r.arc(30, 30, 70, 60, 70, 45, 30, 45)
+
+        return draw
+
+    yield "saved-arc-direction-drawn", None, saved_arc_direction(2, 1, True)
+    yield "saved-arc-direction-inside", None, saved_arc_direction(1, 2, False)
+    yield "saved-arc-direction-before", None, saved_arc_direction(2, 2, False)
+
+    def singular_transform(*matrix):
+        def draw(r):
+            r.set_graphics_mode(2)
+            r.set_world_transform(*matrix)
+            wide_pen(r)
+            r.arc_to(10, 10, 50, 40, 50, 25, 10, 25)
+            r.line_to(60, 70)
+            r.rectangle(5, 5, 20, 20)
+
+        return draw
+
+    yield "singular-zero", None, singular_transform(0, 0, 0, 0, 0, 0)
+    yield "singular-line", None, singular_transform(1, 2, 2, 4, 3, 5)
+
+    def angle_arcs(mode, *sweeps):
+        def draw(r):
+            r.set_graphics_mode(mode)
+            wide_pen(r)
+            r.move_to(60, 60)
+            for start, sweep in sweeps:
+                r.angle_arc(60, 60, 41, start, sweep)
+                r.line_to(60, 60)
+
+        return draw
+
+    yield "angle-arc-past-turns", None, angle_arcs(1, (10, 400), (30, -400), (10, 720), (200, 1000), (4000, 50))
+    yield (
+        "angle-arc-past-turns-advanced",
+        None,
+        angle_arcs(2, (10, 400), (30, -400), (10, 720), (200, 1000), (4000, 50)),
+    )
+
+    def angle_arc_radius(r):
+        wide_pen(r)
+        r.angle_arc(60, 60, -1, 10, 100)
+        r.line_to(20, 20)
+
+    yield "angle-arc-negative-radius", None, angle_arc_radius
+
+    def palette_dib(r):
+        entries = tuple((40 * index, 255 - 40 * index, 128, 0) for index in range(4))
+        r.select_palette(r.create_palette(PaletteEntries(entries)))
+        header = struct.pack("<IiiHHIIiiII", 40, 8, 8, 1, 8, 0, 0, 0, 0, 0, 0)
+        table = struct.pack("<256H", *(index % 4 for index in range(256)))
+        source = BitmapData("dib", header + table + bytes((x + y) % 4 for y in range(8) for x in range(8)))
+        r.stretch_dib(10, 10, 16, 16, 0, 0, 8, 8, 0xCC0020, 1, source)
+        r.set_dib_to_device(40, 10, 8, 8, 0, 0, 0, 8, 1, source)
+
+    yield "palette-index-dib", None, palette_dib
+
+    def clipped_dib(r):
+        r.intersect_clip_rect(15, 15, 30, 30)
+        source = dib(4, 3, 32, bytes(range(48)))
+        r.stretch_dib(10, 10, 12, 9, 0, 0, 4, 3, 0xCC0020, 0, source)
+        r.stretch_dib(50, 50, 12, 9, 0, 0, 4, 3, 0xCC0020, 0, source)
+
+    yield "clipped-dib", None, clipped_dib
+
+    def turned_arc(mode, mirrored, shape):
+        def draw(r):
+            r.set_graphics_mode(mode)
+            if mirrored:
+                r.set_map_mode(8)
+                r.set_window_extent(100, 100)
+                r.set_viewport_extent(100, -100)
+                r.set_viewport_origin(0, 100)
+            r.set_arc_direction(2)
+            getattr(r, shape)(10, 20, 70, 60, 68, 22, 60, 58)
+
+        return draw
+
+    for name, mode in (("compatible", 1), ("advanced", 2)):
+        for page, mirrored in (("plain", False), ("mirrored", True)):
+            yield f"clockwise-arc-{name}-{page}", None, turned_arc(mode, mirrored, "arc")
+            yield f"clockwise-pie-{name}-{page}", None, turned_arc(mode, mirrored, "pie")
+
+    def mirrored_shapes(viewport, direction):
+        def draw(r):
+            r.set_map_mode(8)
+            r.set_window_extent(200, 100)
+            r.set_viewport_extent(*viewport)
+            r.set_viewport_origin(128 if viewport[0] < 0 else 0, 128 if viewport[1] < 0 else 0)
+            r.set_arc_direction(direction)
+            for box in ((10, 20, 71, 61), (71, 61, 10, 20), (10, 61, 71, 20)):
+                r.rectangle(*box)
+                r.ellipse(*box)
+                r.round_rect(*box, 11, 7)
+                r.move_to(5, 7)
+                for shape in ("arc", "chord", "pie", "arc_to"):
+                    getattr(r, shape)(*box, 68, 22, 60, 58)
+                r.angle_arc(40, 40, 21, 20, 70)
+
+        return draw
+
+    for name, viewport in (("down", (200, -100)), ("across", (-200, 100)), ("both", (-300, -50))):
+        for direction in (1, 2):
+            yield f"mirrored-shapes-{name}-{direction}", None, mirrored_shapes(viewport, direction)
+
+    for direction in (1, 2):
+        for name in ("arc", "pie", "arc-to"):
+
+            def one_shape(r, name=name, direction=direction):
+                r.set_map_mode(2)
+                r.set_window_origin(0, 300)
+                r.set_arc_direction(direction)
+                r.move_to(10, 290)
+                getattr(r, name.replace("-", "_"))(30, 250, 230, 90, 220, 240, 180, 100)
+
+            yield f"lometric-{name}-{direction}", None, one_shape
+
+    def wide_lines(*world, mode=2):
+        def draw(r):
+            r.set_graphics_mode(mode)
+            if mode == 2:
+                r.set_world_transform(*world)
+            else:
+                r.set_map_mode(8)
+                r.set_window_extent(4, 7)
+                r.set_viewport_extent(5, 9)
+            r.select_object(r.create_pen(0, 7, 0))
+            r.move_to(11, 13)
+            r.line_to(35, 22)
+            r.polyline(((13, 17), (41, 39)))
+            r.polygon(((13, 17), (41, 39), (21, 47)))
+            r.poly_polygon((((13, 17), (41, 39), (21, 47)), ((3, 5), (7, 9), (15, 3))))
+            r.poly_bezier(((13, 17), (41, 39), (21, 47), (33, 27)))
+            r.polyline_to(((23, 37), (11, 9)))
+            r.poly_bezier_to(((13, 17), (41, 39), (21, 47)))
+
+        return draw
+
+    yield "wide-lines-scaled", None, wide_lines(1.3, 0, 0, 0.7, 0.4, 0.3)
+    yield "wide-lines-turned", None, wide_lines(0.8, 0.6, -0.5, 0.9, 40, 0.3)
+    yield "wide-lines-compatible", None, wide_lines(mode=1)
+
+    def turned_page(width, step):
+        def draw(r):
+            r.set_map_mode(8)
+            r.set_window_extent(100, 100)
+            r.set_viewport_extent(200, 50)
+            r.set_graphics_mode(2)
+            r.set_world_transform(0.75, 0.5, -0.5, 0.75, 10, 5)
+            r.select_object(r.create_pen(0, width, 0))
+            r.move_to(20, 30)
+            step(r)
+
+        return draw
+
+    for width in (1, 10):
+        yield f"turned-page-line-{width}", None, turned_page(width, lambda r: r.polyline(((20, 30), (60, 70))))
+        yield (
+            f"turned-page-arc-{width}",
+            None,
+            turned_page(width, lambda r: r.arc_to(10, 10, 50, 40, 50, 25, 10, 25)),
+        )
+
+
 SCENARIOS = [
     *scenarios(),
     *more_scenarios(),
@@ -1481,6 +1676,7 @@ SCENARIOS = [
     *null_object_scenarios(),
     *recorder_gap_scenarios(),
     *inferred_recorder_scenarios(),
+    *state_scenarios(),
 ]
 
 
@@ -1515,6 +1711,18 @@ def defined_bytes(data: bytes) -> bytes:
 
 def test_every_native_recording_has_a_scenario():
     assert {name for name, _, _ in SCENARIOS} == set(NATIVE)
+
+
+def test_restore_dc_brings_back_the_palette_to_edit():
+    recorder = Recorder()
+    first, second = (recorder.create_palette(PaletteEntries(((level, 0, 0, 0),))) for level in (1, 2))
+    recorder.select_palette(first)
+    recorder.save_dc()
+    recorder.select_palette(second)
+    recorder.restore_dc(-1)
+    recorder.set_palette_entries(PaletteUpdate(0, ((3, 0, 0, 0),)))
+    created, *_, edited = recorder.records
+    assert edited.object_index == created.object_index
 
 
 def test_recordings_play_back():
