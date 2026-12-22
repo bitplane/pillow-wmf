@@ -30,8 +30,9 @@ from pillow_wmf.emfplus.constants import (
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
-from pillow_wmf.emfplus.line_breaking import ARABIC, DEVANAGARI, LAO, SURROGATE, THAI, by_dictionary, code_units
+from pillow_wmf.emfplus.line_breaking import by_dictionary
 from pillow_wmf.emfplus.objects import Font, StringFormat
+from pillow_wmf.emfplus.scripts import ARABIC, DEVANAGARI, LAO, SURROGATE, THAI, code_units
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.strings import THAI_AND_LAO
 from pillow_wmf.emfplus.validation import NO_OBJECT
@@ -417,6 +418,17 @@ def test_characters_that_the_font_lacks_come_from_its_links(linked):
     # The ideograph is a bar 0.94 em wide, the kana 0.34 em at a size 1/0.94 larger than the font's.
     columns = spans(image)
     assert columns[1][1] - columns[1][0] == round(0.34 * 20 / 0.94) and columns[2][1] - columns[2][0] in (18, 19)
+
+
+@pytest.mark.parametrize("backward", [0, Flag.DIRECTION_RIGHT_TO_LEFT])
+def test_characters_from_links_turn_in_vertical_text(linked, backward):
+    """The digit of the link lies where that font by itself puts it."""
+    options = {**PLAIN, "em": 24.0, "flags": Flag.DIRECTION_VERTICAL | backward}
+    own, link = (
+        ink(drawn(linked, "1", (4, 4, 60, 60), family=f"Pillow WMF {family}", **options))
+        for family in ("Upright", "Fallback")
+    )
+    assert own == link and own is not None
 
 
 def test_end_user_characters_keep_glyph_0(linked):

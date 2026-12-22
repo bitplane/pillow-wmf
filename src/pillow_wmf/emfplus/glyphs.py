@@ -195,7 +195,7 @@ class GlyphSource(TransformedFont):
         slot = self._load(index)
         if slot is None or not slot.outline.n_contours:
             return []
-        smeared = self.embolden and xx > 0 and yy > 0 and not xy and not yx and 0 < self.pixels <= 50
+        smeared = self._smeared() and xx > 0 and yy > 0 and not xy and not yx
         outline = slot.outline._FT_Outline
         if self.embolden and not smeared:
             self._embolden(outline)
@@ -466,11 +466,16 @@ def _scaled_width(face: FontFace, index: int, pixels: int, em: int) -> int | Non
     return em // face.units_per_em * face.design_advances.get(index, 0) + 0x8000 >> 16
 
 
+def bold_width(face: FontFace) -> int:
+    """How much wider and higher simulated bold makes a glyph in font units: a fiftieth of the em."""
+    return (face.units_per_em + 25) // 50
+
+
 def design_advance(face: FontFace, index: int, *, embolden: bool) -> int:
     """The advance in font units. Simulated bold adds a fiftieth of the em to a glyph with an outline."""
     width = face.design_advances.get(index, 0)
     if embolden and width and index in face.ink_spans:
-        width += (face.units_per_em + 25) // 50
+        width += bold_width(face)
     return width
 
 
@@ -483,7 +488,7 @@ def upright_cell(face: FontFace, index: int, *, embolden: bool = False) -> tuple
     else:
         height, top = metrics.ascent + metrics.descent, metrics.ascent
     if embolden and height and index in face.ink_spans:
-        wider = (face.units_per_em + 25) // 50
+        wider = bold_width(face)
         height, top = height + wider, top + wider
     return height, top
 

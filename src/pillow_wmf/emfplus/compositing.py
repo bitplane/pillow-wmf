@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from .constants import CompositingMode, CompositingQuality
+from .light import linear_light
 
 OPAQUE = 0xFF
 # Gamma correction blends linear light, with 1.0 at this number.
@@ -53,15 +54,9 @@ def over(pixel: bytes, under: bytes) -> bytes:
 # Gamma correction
 
 
-def _light(level: float) -> float:
-    """The linear light of an sRGB level from 0 to 255."""
-    value = level / 255
-    return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
-
-
-LINEAR = tuple(round(LINEAR_ONE * _light(level)) for level in range(256))
+LINEAR = tuple(round(LINEAR_ONE * linear_light(level / 255)) for level in range(256))
 # Up to which linear value each level is the nearest. The last level has no limit.
-LIMITS = tuple(int(LINEAR_ONE * _light(level + 0.5)) for level in range(255))
+LIMITS = tuple(int(LINEAR_ONE * linear_light((level + 0.5) / 255)) for level in range(255))
 
 
 def _linear(pixel: bytes) -> tuple[int, ...]:

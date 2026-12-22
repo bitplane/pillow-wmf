@@ -211,7 +211,7 @@ def test_syriac_forms():
 
 
 def test_scripts_of_syriac_and_nko():
-    from pillow_wmf.emfplus.line_breaking import LATIN, RIGHT_TO_LEFT, SYRIAC, script
+    from pillow_wmf.emfplus.scripts import LATIN, RIGHT_TO_LEFT, SYRIAC, script
 
     assert [script(character)[0] for character in "ܐ܏ܰߊ"] == [SYRIAC, SYRIAC, SYRIAC, LATIN]
     assert RIGHT_TO_LEFT.match("ܐ") and not RIGHT_TO_LEFT.match("ߊ")

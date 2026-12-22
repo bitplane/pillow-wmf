@@ -8,19 +8,16 @@ ones, and draws the bitmap as an image, with the modes in force.
 from dataclasses import dataclass
 from fractions import Fraction
 from math import sqrt
-from typing import TYPE_CHECKING
 
 from ..raster import RasterContext
 from .constants import InterpolationMode, UnitType
 from .graphics import Graphics
 from .image_drawing import draw_image
-from .image_geometry import Rect, rounded
+from .image_geometry import Extent, rounded
 from .image_records import Target
 from .pixels import REFERENCE_DPI
 from .single import Matrix, PointF, add, divide, f32, next_below, sub
-
-if TYPE_CHECKING:
-    from .player import State
+from .state import State
 
 LARGEST_SIDE, LARGEST_OTHER_SIDE = 1024, 512
 
@@ -44,10 +41,10 @@ def world_pixel(matrix: Matrix) -> tuple[float, float]:
     return abs(add(inverse.m21, inverse.m11)), abs(add(inverse.m22, inverse.m12))
 
 
-def with_margin(area: Rect, matrix: Matrix) -> Rect:
+def with_margin(area: Extent, matrix: Matrix) -> Extent:
     """A rectangle with a pixel more on each side."""
     across, down = world_pixel(matrix)
-    return Rect(
+    return Extent(
         sub(area.x, across),
         sub(area.y, down),
         add(f32(across * 2), area.width),
@@ -72,11 +69,11 @@ class MetafileBitmap:
     """Its size in pixels, the rectangle it fills, and the transform from there to the target."""
 
     size: tuple[int, int]
-    area: Rect
+    area: Extent
     matrix: Matrix
 
     @classmethod
-    def of(cls, area: Rect, matrix: Matrix) -> "MetafileBitmap | None":
+    def of(cls, area: Extent, matrix: Matrix) -> "MetafileBitmap | None":
         """None if the bitmap would be empty. One with a side over 1024 pixels becomes smaller."""
         start, right, _, below = matrix.transform(area.corners)
         size = rounded(_length(start, right)), rounded(_length(start, below))
@@ -93,7 +90,7 @@ class MetafileBitmap:
     def context(self, graphics: Graphics) -> RasterContext:
         return graphics.gdi_context(self.size)
 
-    def draw(self, graphics: Graphics, context: RasterContext, state: "State") -> None:
+    def draw(self, graphics: Graphics, context: RasterContext, state: State) -> None:
         """Draw what the context holds, and clear it. The transform is that of the metafile's beginning."""
         width, height = self.size
         pixels = _Pixels(width, height, graphics.taken(context))

@@ -24,9 +24,10 @@ from ..wmf.embedded import ENHANCED_METAFILE, HEADER, IDENTIFIER, MFCOMMENT
 from ..wmf.player import play as play_records
 from .display_recorder import DisplayRecorder
 from .graphics import Graphics
-from .metafile_images import Placement
+from .nesting import Placement
 from .placement import Rect
-from .player import State, play
+from .player import play
+from .state import State
 from .validation import placeable_bounds
 from .wmf_records import WmfRecords
 

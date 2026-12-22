@@ -9,14 +9,12 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from math import cos, isfinite, sin
 
-from ..numeric import float32
-from .constants import PixelOffsetMode, UnitType
+from .constants import PER_INCH, PixelOffsetMode, UnitType
 from .outline import DEGREE
 from .single import IDENTITY, Matrix, PointF, RectF, add, divide, f32, sub
 from .system import Header
 
 SHIFTED = (PixelOffsetMode.HIGH_QUALITY, PixelOffsetMode.HALF)
-PER_INCH = {UnitType.POINT: 72.0, UnitType.DOCUMENT: 300.0, UnitType.MILLIMETER: float32(25.4)}
 
 
 @dataclass(frozen=True)
@@ -42,8 +40,6 @@ class Device:
         if unit == UnitType.DISPLAY and self.display:
             return 1.0, 1.0
         across, down = f32(scale * self.dpi_x), f32(scale * self.dpi_y)
-        if unit == UnitType.INCH:
-            return across, down
         per_inch = PER_INCH.get(unit, 100.0)
         return divide(across, per_inch), divide(down, per_inch)
 

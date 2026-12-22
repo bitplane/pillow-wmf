@@ -9,6 +9,7 @@ from PIL import Image
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, SystemFontCollection
 from pillow_wmf.emfplus import Graphics, Points, Writer, aliased, fixed, play
+from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, TextureBrush
 from pillow_wmf.emfplus.compositing import Compositing
 from pillow_wmf.emfplus.constants import (
@@ -20,7 +21,7 @@ from pillow_wmf.emfplus.constants import (
     UnitType,
 )
 from pillow_wmf.emfplus.drawing import DrawDriverString, DrawString, FillRects
-from pillow_wmf.emfplus.driver_strings import TextEngine, TextMode, contrast_alpha, font_scale, resolve
+from pillow_wmf.emfplus.driver_strings import _glyphs, driver_string_layers
 from pillow_wmf.emfplus.glyphs import (
     CompatibleMeasures,
     GlyphSource,
@@ -35,6 +36,8 @@ from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.emfplus.system import SetTSGraphics
+from pillow_wmf.emfplus.text_engine import TextEngine, TextMode, font_scale, resolve
+from pillow_wmf.emfplus.text_layers import contrast_alpha
 from pillow_wmf.emfplus.validation import NO_OBJECT
 from pillow_wmf.face_metrics import ScaledWidths
 from pillow_wmf.mapping import ReferenceDevice
@@ -405,7 +408,7 @@ def test_symbol_faces_take_both_kinds_of_codes():
     engine = TextEngine(fonts)
     request, _ = resolve(fonts, Font(20.0, 0, 0, face.family))
     codes = string((0x61, 0xF061), (0, 0), 0)
-    assert len(set(engine._glyphs(codes, request, face))) == 1
+    assert len(set(_glyphs(engine, codes, request, face))) == 1
 
 
 # Smoothing
@@ -614,10 +617,10 @@ def test_clear_type_is_not_copied(fonts):
         at = composited(fonts, COPIES, hint=hint, color=0xFF0000FF)
         assert at(STROKE) == at(NOTCH) == 0xFFFFFFFF
     # That does not even need a font.
-    stage = aliased.Stage(Matrix(), (0, 0, 32, 32))
+    stage = aliased.Stage(Matrix(), Area((0, 0, 32, 32)))
     missing = Font(20.0, 0, 0, "No such font")
     engine = TextEngine(FontCollection([]))
-    assert engine.layers(string("A", (0, 0), 0), missing, 0xFF000000, stage, TextMode(), copy=True) == []
+    assert driver_string_layers(engine, string("A", (0, 0), 0), missing, 0xFF000000, stage, TextMode(), copy=True) == []
 
 
 def test_clear_type_makes_pixels_opaque(fonts):

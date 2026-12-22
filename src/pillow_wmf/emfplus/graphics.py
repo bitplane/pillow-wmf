@@ -1,7 +1,7 @@
 """What GDI+ draws a metafile on, a bitmap or a window, and the device context it lends to GDI."""
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from functools import partial
 
 from PIL import Image, ImageChops
@@ -17,10 +17,11 @@ from .antialias import WHOLE_PIXELS, Grid
 from .areas import Box
 from .blending import SAMPLES, blend_run, covered, mixed_channel, paint, paint_channels, premultiplied
 from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing, divide_255, over, unpremultiplied
-from .driver_strings import ClearTypeRun, Layer, TextEngine
 from .inks import Ink
 from .inks import paint as paint_ink
 from .red_eye import Memory
+from .text_engine import TextEngine
+from .text_layers import ClearTypeRun, Layer
 
 logger = logging.getLogger("pillow_wmf")
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that
@@ -257,27 +258,32 @@ class Graphics:
         if self.alpha is None and not compositing.copy and not any(alphas):
             return
         if alphas.count(OPAQUE) != count:
-            with self.geometry.activate():
-                charge_bitmap_work(count * MIXED_PIXEL_WORK)
-            under = self.image.crop(box).convert("RGBA")
-            if self.alpha is not None:
-                under.putalpha(self.alpha.crop(box))
-            under = under.tobytes("raw", "BGRA")
-            combined = compositing.combined
-            pixels = b"".join(
-                [
-                    pixels[index : index + 4]
-                    if pixels[index + 3] == OPAQUE
-                    else combined(pixels[index : index + 4], under[index : index + 4])
-                    for index in range(0, len(pixels), 4)
-                ]
-            )
+            pixels = self._combined(box, pixels, compositing.combined)
             alphas = pixels[3::4]
         self.image.paste(Image.frombytes("RGB", (count, 1), pixels, "raw", "BGRX"), box)
         if self.alpha is None and alphas.count(OPAQUE) != count:
             self.alpha = Image.new("L", self.image.size, OPAQUE)
         if self.alpha is not None:
             self.alpha.paste(Image.frombytes("L", (count, 1), alphas), box)
+
+    def _combined(
+        self, box: tuple[int, int, int, int], pixels: bytes, combined: Callable[[bytes, bytes], bytes]
+    ) -> bytes:
+        """A run of pixels with what is under them in the box; opaque ones replace it."""
+        with self.geometry.activate():
+            charge_bitmap_work(len(pixels) // 4 * MIXED_PIXEL_WORK)
+        under = self.image.crop(box).convert("RGBA")
+        if self.alpha is not None:
+            under.putalpha(self.alpha.crop(box))
+        under = under.tobytes("raw", "BGRA")
+        return b"".join(
+            [
+                pixels[index : index + 4]
+                if pixels[index + 3] == OPAQUE
+                else combined(pixels[index : index + 4], under[index : index + 4])
+                for index in range(0, len(pixels), 4)
+            ]
+        )
 
     def paint_text(self, layers: Iterable[Layer], compositing: Compositing = SOURCE_OVER) -> None:
         """Draw the layers of a text over the picture in turn."""
@@ -388,10 +394,5 @@ class WindowGraphics(Graphics):
         if not compositing.copy:
             if blend_run(self.image, x, y, pixels, compositing):
                 return
-            with self.geometry.activate():
-                charge_bitmap_work(count * MIXED_PIXEL_WORK)
-            under = self.image.crop(box).convert("RGBA").tobytes("raw", "BGRA")
-            pixels = b"".join(
-                over(pixels[index : index + 4], under[index : index + 4]) for index in range(0, len(pixels), 4)
-            )
+            pixels = self._combined(box, pixels, over)
         self.image.paste(Image.frombytes("RGB", (count, 1), pixels, "raw", "BGRX"), box)

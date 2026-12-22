@@ -21,8 +21,22 @@ from .encodings import Points
 from .gradients import Blend, Color, between, brush_matrix, light, pixel
 from .outline import Outline, path_outline
 from .paths import Path
-from .scan import ceiling, flattened
-from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, divide, f32, root, rounded, sixteenth, sub
+from .scan import flattened
+from .single import (
+    EPSILON,
+    IDENTITY,
+    Matrix,
+    PointF,
+    RectF,
+    add,
+    divide,
+    f32,
+    pixel_edge,
+    root,
+    rounded,
+    sixteenth,
+    sub,
+)
 
 WHITE = 0xFFFFFFFF
 LONGEST = 2.0**31 - 128  # The length of a table is a 32-bit integer, and anything longer becomes 1.
@@ -436,7 +450,7 @@ class Triangle:
     """The triangle of a side and the centre, with a colour in each corner."""
 
     def __init__(self, corners: tuple[PointF, PointF, PointF], colors: tuple[Color, Color, Color], ramp: Blend, gamma):
-        center, start, end = ((ceiling(f32(x * 16)), ceiling(f32(y * 16))) for x, y in corners)
+        center, start, end = ((pixel_edge(f32(x * 16)), pixel_edge(f32(y * 16))) for x, y in corners)
         edges = (_Edge(0, center, start), _Edge(1, start, end), _Edge(2, end, center))
         self.edges = [edge for edge in edges if edge.first < edge.end]
         self.first = min((edge.first for edge in self.edges), default=0)

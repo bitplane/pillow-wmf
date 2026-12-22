@@ -1,7 +1,10 @@
 """What OpenType substitution and positioning share: a script's features, lookups and contextual rules."""
 
+from __future__ import annotations
+
 import unicodedata
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 
 BASE, LIGATURE, MARK = 1, 2, 3
 
@@ -23,6 +26,10 @@ class Entry:
     features: frozenset
     mark_class: int
     members: tuple
+
+    def renumbered(self, place: Callable[[int], int]) -> Entry:
+        """The same with other numbers for its characters."""
+        return replace(self, cluster=place(self.cluster), members=tuple(map(place, self.members)))
 
 
 def script_tags(font, tag):

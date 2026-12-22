@@ -1,13 +1,20 @@
-"""What Windows' image decoders do where Pillow does something else."""
+"""PNG files as Windows decodes them, where Pillow does something else.
+
+Windows does not read a PNG file past its pixel data, so chunks after it do
+not matter, damaged or not.
+"""
 
 import struct
 import zlib
-from collections.abc import Iterator, Sequence
-from functools import lru_cache
+from collections.abc import Iterator
+from io import BytesIO
 
-from .pixels import UnreadableImage
+from PIL import Image
 
-Color = tuple[int, int, int, int]  # Red, green, blue and alpha.
+from ..geometry import charge_bitmap_work
+from ..limits import FILTERED_PIXEL_WORK
+from .decoding import decoded, dots_per_metre, grey_image, inflated, open_image, rgba
+from .pixels import REFERENCE_DPI, StoredPixels, UnreadableImage
 
 PNG = b"\x89PNG\r\n\x1a\n"
 # Seven passes of left, top, and steps across and down.
@@ -18,53 +25,62 @@ PNG_RGB_KEY = 6  # The size of a transparent colour.
 PNG_PIECE = 0xFE00  # Longer rows are inflated in pieces of this size.
 PNG_FILTERS = 5
 PNG_BAND = 256  # Of a damaged stream, Windows keeps whole bands of rows that take at least these many bytes.
-INFLATED_PIECE = 1 << 16
-
-# sRGB levels by linear light, and the other way around with the points between which light is interpolated.
-LIGHT_STEPS = 3354
-BLACK = b"\0\0\0\xff"
+PNG_END = b"\0\0\0\0IEND\xae\x42\x60\x82"
 
 
-def _light(level: float) -> float:
-    return level / 12.92 if level <= 0.04045 else ((level + 0.055) / 1.055) ** 2.4
+def load_png(data: bytes, limit: int) -> StoredPixels:
+    data = with_right_crcs(_without_chunks_after_pixels(data))
+    header = png_chunk(data, b"IHDR")
+    resolution, transparent = png_chunk(data, b"pHYs"), png_chunk(data, b"tRNS")
+    colors_16 = header is not None and header[8:10] == bytes((16, PNG_RGB))
+    if header is not None and header[8:9] == b"\x10" and transparent is not None:
+        # Its 16-bit colour is compared here, with all its bits; with alpha, or of another size, it is ignored.
+        data = without_chunk(data, b"tRNS")
+    elif header is not None and len(header) >= 13 and transparent is not None:
+        data = with_windows_transparency(data, header[8], header[9])
+    image = open_image(data, "PNG", limit)
+    if header is None or len(header) < 13:
+        raise UnreadableImage("PNG image without a header")
+    charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK)  # To see whether all rows are there.
+    complete = complete_png(data, header)
+    if complete is not data:
+        image = open_image(complete, "PNG", limit)
+    dpi = REFERENCE_DPI
+    if resolution is not None and len(resolution) >= 9 and resolution[8] == 1:
+        dpi = dots_per_metre(*struct.unpack_from(">II", resolution))
+    if header[8] > 8:
+        if image.mode == "I;16":
+            return rgba(grey_image(image, transparent), dpi, stored_premultiplied=True)
+        if colors_16:
+            # Windows ignores a transparent colour of another size than three 16-bit samples.
+            keyed = _keyed(image, complete, transparent) if transparent and len(transparent) == 6 else image
+            return rgba(keyed, dpi, stored_premultiplied=True)
+    # GDI+ keeps the pixels premultiplied, which effects take apart again.
+    return rgba(image, dpi, stored_premultiplied=True)
 
 
-LIGHT = [_light(level / 255) for level in range(256)] + [1.0]
+def _without_chunks_after_pixels(data: bytes) -> bytes:
+    """The file ended after its pixel data: Windows does not read on, so damage there does not matter."""
+    pixels = False
+    for at, name, _ in png_chunks(data):
+        if name == b"IDAT":
+            pixels = True
+        elif pixels:
+            return data[:at] + PNG_END
+    return data
 
 
-@lru_cache(maxsize=1 << 16)
-def grey_level(value: int) -> int:
-    """The 8-bit level of a 16-bit grey, which Windows calculates through linear light."""
-    index, rest = divmod(value * 0xFF01 >> 8, 1 << 16)
-    light = LIGHT[index] + (LIGHT[index + 1] - LIGHT[index]) * rest / (1 << 16)
-    light = int(light * LIGHT_STEPS + 0.5) / LIGHT_STEPS
-    return int(255 * (12.92 * light if light <= 0.0031308 else 1.055 * light ** (1 / 2.4) - 0.055) + 0.5)
-
-
-def inflated(stream: bytes, size: int) -> tuple[bytes, bool, bool]:
-    """Up to ``size`` bytes of a zlib stream; whether it ends properly, and whether it is damaged.
-
-    Of a damaged stream, the bytes before the damage count.
-    """
-    inflater, out = zlib.decompressobj(), bytearray()
-    for at in range(0, len(stream), INFLATED_PIECE):
-        piece = stream[at : at + INFLATED_PIECE]
-        before = inflater.copy()
-        try:
-            # One more byte than wanted, so that the checksum after the last of them is read too.
-            out += inflater.decompress(piece, size + 1 - len(out))
-        except zlib.error:
-            inflater = before
-            for byte in range(len(piece)):
-                try:
-                    out += inflater.decompress(piece[byte : byte + 1], size + 1 - len(out))
-                except zlib.error:
-                    return bytes(out[:size]), False, True
-                if len(out) > size or inflater.eof:
-                    break
-        if len(out) > size or inflater.eof:
-            break
-    return bytes(out[:size]), inflater.eof, False
+def _keyed(image: Image.Image, data: bytes, key: bytes) -> Image.Image:
+    """16-bit colours by their higher bytes, transparent where all bits are those of ``key``."""
+    low = Image.open(BytesIO(data), formats=["PNG"])
+    # Read as little-endian samples, the lower bytes become the higher ones that Pillow keeps.
+    low.tile = [tile._replace(args="RGB;16L") for tile in low.tile]
+    high, low = decoded(image).tobytes(), decoded(low).tobytes()
+    wanted = (bytes(key[0::2]), bytes(key[1::2]))
+    alpha = bytes(0 if (high[at : at + 3], low[at : at + 3]) == wanted else 255 for at in range(0, len(high), 3))
+    result = image.convert("RGBA")
+    result.putalpha(Image.frombytes("L", image.size, alpha))
+    return result
 
 
 def png_chunks(data: bytes) -> Iterator[tuple[int, bytes, int]]:
@@ -221,54 +237,4 @@ def complete_png(data: bytes, header: bytes) -> bytes:
     for row in unknown:
         rows[row] = 0
     body = b"IDAT" + zlib.compress(bytes(rows), 1)
-    end = b"\0\0\0\0IEND\xae\x42\x60\x82"
-    return data[:start] + struct.pack(">I", len(body) - 4) + body + struct.pack(">I", zlib.crc32(body)) + end
-
-
-def bmp_run_pixels(data: bytes, at: int, width: int, height: int, bits: int, palette: Sequence[int]) -> bytes:
-    """Rows of 32-bit pixels from run-length encoded indexes of 4 or 8 bits.
-
-    What the runs leave out is black, and what reaches beyond a row is cut off.
-    Literal pixels beyond a row are skipped by their bytes, as many as they take.
-    Literal pixels that the file cuts short are left out, and a step without its
-    offsets ends the pixels as well.
-    """
-    colors = [(color | 0xFF000000).to_bytes(4, "little") for color in palette[: 1 << bits]]
-    colors += [BLACK] * ((1 << bits) - len(colors))
-    pixels = bytearray(BLACK * (width * height))
-    x = y = 0
-    if at > len(data):
-        raise UnreadableImage("Windows does not open a run-length encoded BMP image whose pixels lie beyond it")
-    while y < height and at + 1 < len(data):
-        count, value = data[at : at + 2]
-        at += 2
-        visible = min(count or value, max(width - x, 0))
-        place = 4 * (y * width + x)
-        if count:
-            pair = colors[value] if bits == 8 else colors[value >> 4] + colors[value & 15]
-            pixels[place : place + 4 * visible] = (pair * visible)[: 4 * visible]
-            x += count
-        elif value == 0:
-            x, y = 0, y + 1
-        elif value == 1:
-            break
-        elif value == 2:
-            if at + 1 >= len(data):
-                break  # A step without its offsets ends the pixels.
-            x, y = x + data[at], y + data[at + 1]
-            at += 2
-        else:
-            size = (value * bits + 7) // 8
-            if visible:
-                indexes = data[at : at + size]
-                if len(indexes) < size:
-                    break  # Windows leaves out literal pixels that the file cuts short, and stops.
-                if bits == 4:
-                    indexes = [index for byte in indexes for index in (byte >> 4, byte & 15)]
-                pixels[place : place + 4 * visible] = b"".join(colors[index] for index in indexes[:visible])
-                at += size
-            else:
-                at += size
-            x += value
-            at += size % 2
-    return bytes(pixels)
+    return data[:start] + struct.pack(">I", len(body) - 4) + body + struct.pack(">I", zlib.crc32(body)) + PNG_END

@@ -8,14 +8,9 @@ from .areas import Box
 from .constants import InterpolationMode, PixelFormat, WrapMode
 from .image_drawing import draw_image
 from .objects import ImageAttributes
-from .pixels import ROWS, StoredPixels, indexed_rows
+from .pixels import MASKED_FORMATS, ROWS, StoredPixels, indexed_rows, turned_over
 
 BI_RGB, BI_RLE8, BI_BITFIELDS = 0, 1, 3
-MASKED_FORMATS = {
-    (16, (0x7C00, 0x03E0, 0x001F)): PixelFormat.RGB555_16BPP,
-    (16, (0xF800, 0x07E0, 0x001F)): PixelFormat.RGB565_16BPP,
-    (32, (0xFF0000, 0xFF00, 0xFF)): PixelFormat.RGB_32BPP,
-}
 PLAIN_FORMATS = {16: PixelFormat.RGB555_16BPP, 24: PixelFormat.RGB_24BPP, 32: PixelFormat.RGB_32BPP}
 CENSUS_SIZE, CENSUS_STEP, CENSUS_COLORS = 128 * 128, 6, 20  # Of ``halftone.classify_content``.
 COARSE = bytes(value & 252 for value in range(256))
@@ -58,7 +53,7 @@ def read(header: bytes, table: bytes, bits: bytes) -> StoredPixels:
     if compression == BI_RLE8:
         bits = _unpacked_runs(bits, width, height)
     if height > 0:
-        bits = b"".join(bits[at : at + stride] for at in range(stride * (rows - 1), -1, -stride))
+        bits = turned_over(bits, stride, rows)
     return StoredPixels(width, rows, stride, bits, _converter(header, table))
 
 

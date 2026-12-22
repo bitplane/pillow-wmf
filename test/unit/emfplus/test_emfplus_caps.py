@@ -6,6 +6,7 @@ import pytest
 
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emfplus import Points, aliased, drawing, fixed
+from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import LineCap, LineJoin, LineStyle, UnitType
 from pillow_wmf.emfplus.linecaps import CapShape, reversed_outline
@@ -15,7 +16,7 @@ from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.geometry import GeometryBudget
 
-PLACE = aliased.Stage(Matrix(), (0, 0, 64, 64))
+PLACE = aliased.Stage(Matrix(), Area((0, 0, 64, 64)))
 # Across the line, and along it towards its end.
 BOX = [(-2, 0), (-2, -3), (2, -3), (2, 0)]
 ACROSS = [(0, 20), (40, 20)]
@@ -180,7 +181,7 @@ def test_the_estimated_reach_decides_whether_a_line_shows():
     for x, cap, shown in (9, left, True), (51, right, False), (40, right, True):
         line = [(x, 40), (x, 20)]
         assert lines(line, pen(2.0, cap)) & block(*clip)
-        assert bool(lines(line, pen(2.0, cap), replace(PLACE, clip=clip))) is shown
+        assert bool(lines(line, pen(2.0, cap), replace(PLACE, area=Area(clip)))) is shown
 
 
 def test_the_reach_of_a_miter_depends_on_the_sharpest_angle():

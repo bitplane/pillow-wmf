@@ -38,32 +38,31 @@ def batches(outline: Outline, matrix: Matrix, clip: Clip) -> Iterator[tuple[Poly
 def lines(
     outline: Outline,
     matrix: Matrix,
-    clip: Clip,
-    region: Area | None = None,
+    area: Area,
     *,
     cut: bool = True,
     joined: bool = True,
 ) -> Iterator[Span]:
     """The walked pixels of every line. A path that is not ``joined``, as for dashes, omits the last one.
 
-    ``clip`` is the box of the ``region``, or all there is to clip with.
-    Without ``cut`` the whole outline is known to lie within them. That
-    matters, because only a cut line stops at the row of its last point.
+    Without ``cut`` the whole outline is known to lie within the clip,
+    ``area``. That matters, because only a cut line stops at the row of its
+    last point.
     """
-    runs = list(batches(outline, matrix, clip))
+    runs = list(batches(outline, matrix, area.box))
     if not cut:
         # The bounds of a path leave out coordinates that are not numbers, and those end up far away.
-        left, top, right, bottom = (16 * edge for edge in clip)
+        left, top, right, bottom = (16 * edge for edge in area.box)
         cut = not all(left <= x <= right and top <= y <= bottom for vertices, _ in runs for x, y in vertices)
     return (
         span
         for vertices, end in runs
         for start, stop in pairwise(vertices)
-        for span in _line(start, stop, clip, region, cut=cut, last=joined or end == CLOSED)
+        for span in _line(start, stop, area, cut=cut, last=joined or end == CLOSED)
     )
 
 
-def _line(start: Point, stop: Point, clip: Clip, region: Area | None, *, cut: bool, last: bool) -> Iterator[Span]:
+def _line(start: Point, stop: Point, area: Area, *, cut: bool, last: bool) -> Iterator[Span]:
     if start == stop:
         return
     run, rise = stop[0] - start[0], stop[1] - start[1]
@@ -88,15 +87,16 @@ def _line(start: Point, stop: Point, clip: Clip, region: Area | None, *, cut: bo
         omit_last=not last,
         slope=f32(f32(step * f32(float(abs(rise)))) / f32(float(abs(run)))),
     )
+    clip = area.box
     low, high = (clip[major_axis], clip[major_axis + 2]), (clip[1 - major_axis], clip[3 - major_axis])
     if not cut:
         if line.set_up():
             yield from line.run()
     elif line.clip(*low, *high) and line.set_up():
-        if region is None:
+        if area.bands is None:
             yield from line.pixels(low[0], low[1] - 1, high[0], high[1] - 1)
         else:
-            yield from _through(line, region)
+            yield from _through(line, area)
 
 
 class _Walk:

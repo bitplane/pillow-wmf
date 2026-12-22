@@ -11,16 +11,16 @@ import pytest
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emfplus import Points, aliased, drawing, fixed
 from pillow_wmf.emfplus.antialias import WHOLE_PIXELS
+from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import DashCap, LineCap, LineJoin, LineStyle, PenAlignment, UnitType
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
-from pillow_wmf.emfplus.scan import ceiling
-from pillow_wmf.emfplus.single import Matrix, add, divide, f32, root, sub
+from pillow_wmf.emfplus.single import Matrix, add, divide, f32, pixel_edge, root, sub
 from pillow_wmf.numeric import float32
 
 BLACK = SolidBrush(0xFF000000)
-PLACE = aliased.Stage(Matrix(), (0, 0, 64, 64))
+PLACE = aliased.Stage(Matrix(), Area((0, 0, 64, 64)))
 
 
 def pixels(spans, *, once=True):
@@ -56,7 +56,7 @@ def rectangle(*rect, stage=PLACE):
 
 
 def test_coordinates_round_to_a_sixteenth_and_then_up():
-    assert [ceiling(5 + part / 64) for part in (-63, -32, 0, 1, 2, 63)] == [4, 5, 5, 5, 6, 6]
+    assert [pixel_edge(5 + part / 64) for part in (-63, -32, 0, 1, 2, 63)] == [4, 5, 5, 5, 6, 6]
 
 
 def test_upright_rectangles_round_coarser_than_other_outlines():
@@ -70,13 +70,13 @@ def test_upright_rectangles_round_coarser_than_other_outlines():
 
 
 def test_rectangles_turned_by_the_transform_are_outlines():
-    quarter = aliased.Stage(Matrix(0.0, 1.0, -1.0, 0.0, 40.0, 0.0), PLACE.clip)
+    quarter = aliased.Stage(Matrix(0.0, 1.0, -1.0, 0.0, 40.0, 0.0), PLACE.area)
     assert rectangle(10, 20 - 1 / 64, 8, 4, stage=quarter) == block(17, 10, 21, 18)
 
 
 def test_rectangles_with_negative_sizes_draw_nothing():
     assert rectangle(10, 10, -4, 4) == rectangle(10, 10, 0, 4) == set()
-    mirrored = aliased.Stage(Matrix(-1.0, 0.0, 0.0, 1.0, 40.0, 0.0), PLACE.clip)
+    mirrored = aliased.Stage(Matrix(-1.0, 0.0, 0.0, 1.0, 40.0, 0.0), PLACE.area)
     assert rectangle(10, 10, 4, 4, stage=mirrored) == block(26, 10, 30, 14)
 
 
@@ -95,7 +95,7 @@ def test_fill_modes():
 
 
 def test_clear_covers_the_clip():
-    assert pixels(aliased.clear(aliased.Stage(Matrix(9.0), (3, 4, 6, 8)))) == block(3, 4, 6, 8)
+    assert pixels(aliased.clear(aliased.Stage(Matrix(9.0), Area((3, 4, 6, 8))))) == block(3, 4, 6, 8)
 
 
 # One-pixel strokes
@@ -113,7 +113,7 @@ def test_thin_lines_include_both_ends_in_either_direction():
 
 
 def test_the_transform_counts_for_a_thin_line_but_the_pens_own_does_not():
-    double = aliased.Stage(Matrix(2.0, 0.0, 0.0, 2.0), PLACE.clip)
+    double = aliased.Stage(Matrix(2.0, 0.0, 0.0, 2.0), PLACE.area)
     assert lines([(5, 5), (10, 5)], stage=double) == block(10, 9, 20, 11)
     assert lines([(10, 10), (20, 10)], wide(1.0, transform=(9.0, 0, 0, 9.0, 0, 0))) == block(10, 10, 21, 11)
 
@@ -131,7 +131,7 @@ def test_thin_rectangles_are_a_pixel_larger_than_their_size():
 
 def test_a_clip_cuts_thin_lines_without_moving_them():
     points = [(-30.3, 5.1), (90.6, 47.8), (3.4, -20.2)]
-    whole = lines(points, stage=aliased.Stage(Matrix(), (-100, -100, 200, 200)))
+    whole = lines(points, stage=aliased.Stage(Matrix(), Area((-100, -100, 200, 200))))
     inside = {(x, y) for x, y in whole if 0 <= x < 64 and 0 <= y < 64}
     # The position at the edge is rounded again, so that a step may come one pixel earlier or later.
     assert all(any((x, y + step) in inside for step in (-1, 0, 1)) for x, y in lines(points))
@@ -232,7 +232,7 @@ def test_pen_transform_and_units():
     pen = wide(2.0, transform=(1.0, 0, 0, 3.0, 50.0, 50.0))
     assert lines([(10, 20), (30, 20)], pen) == block(10, 17, 30, 23)
     assert lines([(20, 10), (20, 30)], pen) == block(19, 10, 21, 30)
-    double = aliased.Stage(Matrix(2.0, 0.0, 0.0, 2.0), PLACE.clip)
+    double = aliased.Stage(Matrix(2.0, 0.0, 0.0, 2.0), PLACE.area)
     assert lines([(5, 10), (15, 10)], wide(2.0, unit=UnitType.PIXEL), stage=double) == block(10, 19, 30, 21)
 
 
@@ -377,11 +377,11 @@ def test_only_a_cut_line_stops_at_its_last_row():
     # The walk is one row further down than the last point at its last column.
     points = [(48.78125, 13.364583), (52.364583, 15.78125)]
     assert max(lines(points)) == (52, 16)
-    beside = aliased.Stage(Matrix(), (0, 0, 53, 64))
+    beside = aliased.Stage(Matrix(), Area((0, 0, 53, 64)))
     assert max(lines(points, stage=beside)) == (51, 15)
     # The line with its pen of at least 1.42 pixels on each side, and a pixel more.
     for clip, last in ((47, 11, 55, 19), (52, 16)), ((47, 11, 55, 18), (51, 15)):
-        assert max(lines(points, stage=aliased.Stage(Matrix(), clip))) == last
+        assert max(lines(points, stage=aliased.Stage(Matrix(), Area(clip)))) == last
 
 
 def test_lines_make_a_winding_path():
@@ -422,7 +422,7 @@ def test_inset_strokes_of_one_path_can_cancel_out():
 
 def test_round_joins_whose_halves_lie_on_different_sides():
     # The directions there and back are not quite opposite, after rounding. The stroke is visible at its near end.
-    stage = replace(PLACE, matrix=Matrix(-1.0, 0.0, 0.0, 1.0, 90.0, 0.0), clip=(0, 0, 64, 160))
+    stage = replace(PLACE, matrix=Matrix(-1.0, 0.0, 0.0, 1.0, 90.0, 0.0), area=Area((0, 0, 64, 160)))
     points = Points.floats([(-134941952.0, 71.83720397949219), (43.605979919433594, 102.26929473876953)])
     pen = wide(float32(1.4), join=LineJoin.ROUND, end_cap=LineCap.ARROW_ANCHOR, alignment=PenAlignment.INSET)
     record = drawing.DrawLines(points, pen=0, closed=True)

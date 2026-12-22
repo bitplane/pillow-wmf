@@ -277,7 +277,7 @@ EFFECT_RANGES: dict[type[Effect], tuple[tuple[float, float] | None, ...]] = {
 
 
 def effect_accepted(effect: Effect | None) -> bool:
-    """Whether GDI+ takes all of an effect's parameters. ``image_effects`` has what it applies if not."""
+    """Whether GDI+ takes all of an effect's parameters. ``waiting_effect`` has what it applies if not."""
     if effect is None:
         return False
     if isinstance(effect, RedEyeCorrection):

@@ -78,3 +78,10 @@ def test_a_single_strip_without_compression_is_read_whole_whatever_its_size(shee
     assert rows(files[7]) == plain
     # Of several strips, one whose size falls short is zeros.
     assert rows(files[8])[:3] == [b"\0\0\0\xff" * 11] * 3 and rows(files[8])[3:] == plain[3:]
+
+
+@pytest.mark.parametrize("bits", [8, 16])
+@pytest.mark.parametrize("samples", [0, 1, 2])
+def test_colours_of_fewer_samples_than_three_draw_nothing(sheets, samples, bits):
+    short = {sheets["SAMPLES"]: (sheets["SHORT"], [samples]), sheets["BITS"]: (sheets["SHORT"], [bits] * 3)}
+    assert undrawn(sheets["tiff"]([sheets["page"](3, 16, sheets["RGB"], entries=short)]))

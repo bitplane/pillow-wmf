@@ -9,11 +9,11 @@ from pillow_wmf import PlaceableHeader, Recorder, emf, wmf
 from pillow_wmf.binary import Limits, ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf import variable
-from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, metafile_images, play, play_wmf
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, nesting, play, play_wmf
 from pillow_wmf.emfplus.brushes import TextureBrush
 from pillow_wmf.emfplus.constants import MetafileType, PixelOffsetMode, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillEllipse, FillRects
-from pillow_wmf.emfplus.image_geometry import Rect
+from pillow_wmf.emfplus.image_geometry import Extent
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.metafile_bitmap import MetafileBitmap, world_pixel
 from pillow_wmf.emfplus.single import Matrix
@@ -324,7 +324,7 @@ def test_the_size_of_the_bitmap():
     identity = Matrix()
 
     def size(width, height, matrix=identity):
-        bitmap = MetafileBitmap.of(Rect(3.0, 5.0, width, height), matrix)
+        bitmap = MetafileBitmap.of(Extent(3.0, 5.0, width, height), matrix)
         return None if bitmap is None else bitmap.size
 
     assert size(40.4, 7.5) == (40, 8) and size(0.4, 9.0) is None
@@ -384,7 +384,7 @@ def nested(levels):
 
 
 def test_nesting_is_limited():
-    most = metafile_images.MAX_NESTED_METAFILES
+    most = nesting.MAX_NESTED_METAFILES
     image, omissions = drawn(nested(most))
     assert not omissions and box(image, BLUE) == (0, 0, 32, 32)
     with pytest.raises(ResourceLimitError, match="within each other"):

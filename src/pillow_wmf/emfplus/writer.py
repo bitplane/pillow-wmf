@@ -1,5 +1,7 @@
 """Writes EMF files with EMF+ records, grouped into comments as GDI+ records them."""
 
+from ..emf import Metafile
+from ..emf.variable import Comment
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
 from .constants import RecordType
 from .fixed import EndOfFile, GetDC
@@ -34,9 +36,6 @@ class Writer:
         self._size = 0
 
     def _encode(self, *records):
-        # The EMF package may import this one to play it.
-        from ..emf.variable import Comment
-
         return Comment(Payload(records).to_bytes())
 
     def _flush(self):
@@ -87,8 +86,6 @@ class Writer:
         description: str | None = None,
     ):
         """The file so far, completed. Its parameters are those of ``emf.Metafile.build``."""
-        from ..emf import Metafile
-
         self._flush()
         records = (*self._records, self._encode(EndOfFile()))
         return Metafile.build(records, bounds=bounds, frame=frame, device=device, description=description)

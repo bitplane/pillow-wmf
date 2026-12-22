@@ -58,7 +58,8 @@ from ..binary import ResourceLimitError
 from ..geometry import charge_bitmap_work
 from ..limits import DEFAULT_LIMITS
 from . import fax_files
-from .decoders import LIGHT, LIGHT_STEPS, inflated
+from .decoding import inflated
+from .light import GREY_STEPS, color_level, light_level
 from .pixels import UnreadableImage, check_size
 
 SHORT, LONG = 3, 4
@@ -98,7 +99,6 @@ KNOWN = {1, 2, 3, 4, 5, 6, 7, 8, 32773, 32946}
 CCITT = (2, 3, 4)
 MODIFIED_HUFFMAN = 2
 DEFAULT_SAMPLES = {RGB: 3, SEPARATED: 4}
-LINEAR_STEPS = 8192
 # Of a stored byte of LZW or PackBits, and of a byte and a row of fax codes.
 CODE_WORK, FAX_CODE_WORK, FAX_ROW_WORK = 30, 100, 200
 
@@ -649,14 +649,6 @@ def _lzw(data: bytes, size: int) -> bytes:
     return bytes(out[:size])
 
 
-def linear_level(value: int) -> int:
-    """The 8-bit level of a 16-bit sample of RGB, which Windows calculates through linear light."""
-    index, rest = divmod(value * 0xFF01 >> 8, 1 << 16)
-    light = LIGHT[index] + (LIGHT[index + 1] - LIGHT[index]) * rest / (1 << 16)
-    light = int(light * LINEAR_STEPS + 0.5) / LINEAR_STEPS
-    return int(255 * (12.92 * light if light <= 0.0031308 else 1.055 * light ** (1 / 2.4) - 0.055) + 0.5)
-
-
 LINEAR_LEVELS: list[int] = []
 
 
@@ -673,10 +665,7 @@ def float_levels(image: Image.Image, white_is_zero: bool = False) -> bytes:
         elif value >= 1:
             levels.append(255)
         else:
-            light = int(value * LIGHT_STEPS + 0.5) / LIGHT_STEPS
-            levels.append(
-                int(255 * (12.92 * light if light <= 0.0031308 else 1.055 * light ** (1 / 2.4) - 0.055) + 0.5)
-            )
+            levels.append(light_level(value, GREY_STEPS))
     return bytes(levels)
 
 
@@ -721,7 +710,7 @@ def levels(values: bytearray | array, bits: int, *, linear: bool = True) -> byte
     if not linear:
         return bytes(value >> 8 for value in values)
     if not LINEAR_LEVELS:
-        LINEAR_LEVELS.extend(map(linear_level, range(1 << 16)))
+        LINEAR_LEVELS.extend(map(color_level, range(1 << 16)))
     return bytes(LINEAR_LEVELS[value] for value in values)
 
 

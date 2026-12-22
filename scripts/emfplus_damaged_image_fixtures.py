@@ -38,9 +38,9 @@ from emfplus_refused_tiff_fixtures import (
 )
 
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
-from pillow_wmf.emfplus.decoders import PNG_PASSES
 from pillow_wmf.emfplus.drawing import FillRects
 from pillow_wmf.emfplus.images import Bitmap
+from pillow_wmf.emfplus.png_files import PNG_PASSES
 
 BLACK = 0xFF000000
 JPEG_SIZE = 24, 20

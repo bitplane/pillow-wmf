@@ -23,7 +23,7 @@ from bisect import bisect_right
 from enum import IntEnum
 
 from ..bidi_mirrors import MIRRORS as _MIRRORS
-from .line_breaking import HIDDEN
+from .scripts import HIDDEN
 
 # The pairs of characters whose glyphs change places in text from right to left. Those of Uniscribe
 # are exact mirror images; DirectWrite, which shapes for GDI+, also takes what Unicode calls the best fit.
