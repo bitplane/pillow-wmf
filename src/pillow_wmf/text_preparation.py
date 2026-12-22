@@ -48,8 +48,9 @@ from .objects import EncodedText, GlyphIndices, UnicodeText
 from .raster_state import DrawingState
 from .text import DEFAULT_FONT, FontCollection, StockFont
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
-from .text_layout import TextLayout, layout_text, shown_within
+from .text_layout import TextLayout, shown_within
 from .text_math import glyph_rotation, text_rotation
+from .text_placement import layout_text
 from .text_transform import (
     TransformedFont,
     baseline_vector,

@@ -29,9 +29,9 @@ from .text_encoding import UNDEFINED_BYTE_MAPPINGS as UNDEFINED_BYTE_MAPPINGS
 from .text_encoding import decode_codepage as decode_codepage
 from .text_encoding import decode_single_byte as decode_single_byte
 from .text_layout import TextLayout as TextLayout
-from .text_layout import layout_text as layout_text
-from .text_layout import paired_background as paired_background
 from .text_math import text_rotation as text_rotation
+from .text_placement import layout_text as layout_text
+from .text_placement import paired_background as paired_background
 from .wingdings import decode_wingdings
 
 logger = logging.getLogger("pillow_wmf")
