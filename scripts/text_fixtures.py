@@ -78,6 +78,7 @@ def cases():
     yield "text-smooth-backgrounds", smooth_backgrounds()
     yield "text-large-curves", large_curves()
     yield "text-smoothed-curves", smoothed_curves()
+    yield "text-turned-whole-em", turned_whole_em()
     yield "text-device-widths", device_widths()
     yield "text-aligned-extents", aligned_extent_fixtures.wmf()
 
@@ -376,6 +377,37 @@ def smoothed_curves():
     for glyph, em, angle, quality, x, y in cells:
         recorder.select_object(recorder.create_font(Font(-em, 0, angle, angle, 400, quality=quality, face_name=name)))
         recorder.text_out(x, y, glyph)
+    return recorder
+
+
+def turned_whole_em():
+    """Quarter turns of fonts that ask for whole pixels per em, at ems with a fraction of a pixel: a row to each turn
+    and quality, a column to each em, and last a font that does not ask."""
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_window_extent(1280, 1280)
+    recorder.set_viewport_extent(128, 128)
+    recorder.set_background_mode(1)
+    recorder.set_text_alignment(24)
+    places = {900: (15, 13), 1800: (14, 1), 2700: (1, 2)}
+    # In tenths of a pixel.
+    ems = {
+        3: (95, 104, 125, 137, 146, 176, 206, 137),
+        4: (176, 185, 194, 206, 215, 218, 224, 185),
+        5: (95, 107, 125, 137, 146, 176, 215, 137),
+    }
+    rounded, digits, plain = b"Test Rounded", b"Digits Hinted", b"Test Instructed"
+    rows = (
+        *((900, 3, rounded), (2700, 3, rounded), (900, 4, rounded), (2700, 4, rounded)),
+        *((900, 5, rounded), (2700, 5, rounded), (900, 5, digits), (1800, 3, rounded)),
+    )
+    for row, (turn, quality, family) in enumerate(rows):
+        for column, em in enumerate(ems[quality]):
+            face = b"Pillow WMF " + (family if column < 7 else plain)
+            font = Font(-em, 0, turn, turn, 400, quality=quality, face_name=face.ljust(32, b"\0"))
+            recorder.select_object(recorder.create_font(font))
+            x, y = places[turn]
+            recorder.text_out(10 * (x + 16 * column), 10 * (y + 16 * row), b"8" if face.endswith(digits) else b"A")
     return recorder
 
 
