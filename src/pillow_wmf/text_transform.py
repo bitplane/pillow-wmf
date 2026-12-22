@@ -1296,6 +1296,8 @@ def _reach(font, run, indices, *, explicit, drawn, recorded_scale, spacing):
     else:
         # The cell also reaches as far past the run's end as the ink does past its advances.
         left, right = min(left, position) if explicit else 0, length + max(0, right - position)
+        if drawn and all(frame.base):
+            left &= ~15  # Along neither axis, protruding ink starts at a whole pixel.
     return left, right
 
 

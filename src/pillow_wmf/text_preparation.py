@@ -1780,8 +1780,9 @@ class TextPreparation:
         def pixels(points):
             return tuple((Fraction(x, 16), Fraction(y, 16)) for x, y in points)
 
-        ansi_run = characters is not None and set(characters) <= single_byte_characters(
-            font_codepage(None, self.fonts.ansi_codepage)
+        protruding = characters is not None and (
+            set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage))
+            or self._language_pack(options, characters, face)[0]
         )
         glyphs = run.glyphs
         # The glyphs show only within the run's box.
@@ -1797,8 +1798,8 @@ class TextPreparation:
                     run,
                     indices,
                     # As upright, the cell widens over protruding ink with explicit advances, or for characters
-                    # that the ANSI code page holds.
-                    explicit=(bool(explicit_advances) or ansi_run) and not self.measuring,
+                    # that the ANSI code page holds or the language pack draws.
+                    explicit=(bool(explicit_advances) or protruding) and not self.measuring,
                     drawn=not self.measuring,
                     recorded_scale=scale if self.measuring and not explicit_advances and rotating else None,
                     spacing=text_state.character_extra * len(indices),
