@@ -132,7 +132,7 @@ def test_single_byte_explicit_advances_remain_byte_indexed(face):
     fonts = FontCollection([face])
     data = b"\xe9\x80\xc6"
     characters = fonts.decode(REQUEST, face, data)
-    raster = face.realize(REQUEST, (1, 1))
+    raster = FontRun(face.realize(REQUEST, (1, 1)))
     layout = layout_text(raster, data, 12, 40, 25, (21, 22, 23), opaque=False, max_pixels=10000, characters=characters)
     assert layout.position == (78, 40)
     assert tuple(x - glyph.bearing[0] for x, _, glyph in layout.glyphs) == (12, 33, 55)

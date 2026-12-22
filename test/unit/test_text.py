@@ -49,6 +49,10 @@ def test_windows_metrics_are_not_freetype_line_metrics(face):
 
 
 class MetricFont:
+    """An outline font of made-up metrics, with what a ``FontRun`` tells of one."""
+
+    primary = alignment_cell = background_overhang = opaque_cell = placement = transform = None
+    fractional_advances = bold_overflow = False
     break_character = 32
     decorations = ()
 

@@ -175,7 +175,7 @@ def test_punctuation_read_left_to_right_is_shaped_reversed(text, glyphs, advance
     dc = RasterContext(1, 1, fonts=FONTS)
     request = FontRequest(height=-20, charset=1, quality=3, face_name=CASES["FACE"])
     face = FONTS.resolve(request)
-    run = ArabicRun(dc, request, face, "ب", False, (0, 0), 24, 0, ())
+    run = ArabicRun(dc._text_preparation(), request, face, "ب", False, (0, 0), 24, 0, ())
     item = run._shape_arabic(run.strike, text, list(range(len(text))), False)
     assert item.glyphs == [face.cmap[ord(character)] for character in glyphs]
     assert tuple(item.advances) == advances
@@ -196,7 +196,7 @@ def test_an_item_gdi_measures_takes_the_whole_extent(world, height, escapement, 
     dc.set_graphics_mode(2)
     dc.set_world_transform(*world)
     request = FontRequest(height=height, escapement=escapement, charset=1, quality=3, face_name=CASES["MARKS_FACE"])
-    run = ArabicRun(dc, request, FONTS.resolve(request), "A ب", False, (0, 0), 24, 0, ())
+    run = ArabicRun(dc._text_preparation(), request, FONTS.resolve(request), "A ب", False, (0, 0), 24, 0, ())
     assert (run.items[0].advances, run.items[0].width) == (advances, width)
 
 
@@ -217,7 +217,7 @@ def arabic_run(text, *, face=CASES["MARKS_FACE"], advances=(), world=None, readi
         dc.set_graphics_mode(2)
         dc.set_world_transform(*world)
     request = FontRequest(height=-20, charset=178, quality=3, face_name=face)
-    return ArabicRun(dc, request, FONTS.resolve(request), text, reading, (0, 0), 24, 0, advances)
+    return ArabicRun(dc._text_preparation(), request, FONTS.resolve(request), text, reading, (0, 0), 24, 0, advances)
 
 
 @pytest.mark.parametrize(

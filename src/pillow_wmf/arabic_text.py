@@ -56,7 +56,7 @@ from functools import cached_property
 
 from .bidi import combining, level_runs, mirrored, zero_width
 from .bidi_classes import KINDS, LATIN, Shape, Trait, kind_of
-from .constants import ETO_OPAQUE, GM_ADVANCED, OPAQUE, TA_RTLREADING, TA_UPDATECP, TRANSPARENT
+from .constants import ETO_OPAQUE, GM_ADVANCED, OPAQUE, TA_RTLREADING, TA_UPDATECP
 from .joining import joining_type
 from .mapping import rounded
 from .numeric import float32
@@ -216,7 +216,7 @@ class _Strike:
     @cached_property
     def _vector(self):
         """The transform GM_ADVANCED lays a vector face out through, if any, and whether it keeps the font's aspect."""
-        return self.context._vector_transform() if getattr(self.face, "vector", False) else (None, False)
+        return self.context.vector_transform() if getattr(self.face, "vector", False) else (None, False)
 
     @cached_property
     def scale(self):
@@ -236,7 +236,7 @@ class _Strike:
             (1, 1) if isinstance(self.request, StockFont) else (abs(sx), abs(sy)),
             characters="",
             advanced=transform or (self.context.mapping.graphics_mode == GM_ADVANCED and not vector),
-            aspect=self.context._font_aspect(),
+            aspect=self.context.font_aspect(),
             compatible=compatible,
         )
 
@@ -252,8 +252,8 @@ class _Strike:
     def width(self, glyph):
         """A glyph's cached logical width."""
         if glyph not in self._widths:
-            if self.context._general_text(self.request):
-                layout = self.context._plain_text((0, 0), GlyphIndices((glyph,)), self, 24)
+            if self.context.general_text(self.request):
+                layout = self.context.plain_text((0, 0), GlyphIndices((glyph,)), self, 24)
                 self._widths[glyph] = math.trunc(float32((layout.widths or layout.extents)[0]))
             else:
                 # The ABC widths convert from 28.4 pixels one by one.
@@ -285,7 +285,7 @@ class _Strike:
         pixels = font.ascent + font.descent
         height, leading = (rounded(value / sy) for value in (pixels, pixels - font.pixels_per_em))
         window, viewport = context.mapping.window_extent, context.mapping.viewport_extent
-        if context._general_text(request) and request.height:
+        if context.general_text(request) and request.height:
             # A turned or sheared cell's leading leaves the em as requested.
             units = self.face.ascent + self.face.descent
             size = -request.height if request.height < 0 else Fraction(request.height * self.face.units_per_em, units)
@@ -337,8 +337,8 @@ class _Strike:
     def cell(self):
         """The logical ascent and descent TEXTMETRIC reports, the descent as what its height leaves."""
         spans = None
-        if self.request.escapement % 3600 or self.context._general_text(self.request):
-            spans = self.context._plain_text((0, 0), GlyphIndices((self.blank,)), self, 24).cell
+        if self.request.escapement % 3600 or self.context.general_text(self.request):
+            spans = self.context.plain_text((0, 0), GlyphIndices((self.blank,)), self, 24).cell
         if spans is None:
             inverse = float32(1 / float32(16 * float(abs(self.scale[1]))))
             spans = tuple(16 * value * inverse for value in (self.font.ascent, self.font.descent))
@@ -347,7 +347,7 @@ class _Strike:
 
 
 class ArabicRun:
-    """One ExtTextOut call whose characters hold Arabic; ``context`` is the raster context drawing it."""
+    """One ExtTextOut call whose characters hold Arabic; ``context`` is the ``TextPreparation`` laying it out."""
 
     def __init__(self, context, request, face, characters, reversed_reading, origin, alignment, options, advances):
         self.context = context
@@ -542,7 +542,7 @@ class ArabicRun:
 
     def _shape_raw(self, strike, text, indices):
         """An item read left to right, which GDI measures and draws as characters."""
-        layout = self.context._plain_text((0, 0), UnicodeText(text), strike, 24)
+        layout = self.context.plain_text((0, 0), UnicodeText(text), strike, 24)
         extents = layout.extents
         widths = [after - before for before, after in zip((0, *extents), extents, strict=False)]
         count = len(text)
@@ -597,11 +597,11 @@ class ArabicRun:
             return 1024
         return max(ratio, 768)
 
-    def _draw(self, item, point, alignment):
-        """Lay out one item at a logical point."""
+    def _draw(self, context, item, point, alignment):
+        """Lay out one item at a logical point, as ``context`` draws it."""
         strike = item.strike
         if item.text is not None:
-            return self.context._plain_text(point, UnicodeText(item.text), strike, alignment, item.drawn)
+            return context.plain_text(point, UnicodeText(item.text), strike, alignment, item.drawn)
         glyphs, widths, advances = item.glyphs, item.advances, item.drawn
         offsets = item.offsets or [(0, 0)] * len(glyphs)
         backward = item.trailing
@@ -610,22 +610,21 @@ class ArabicRun:
             glyphs, advances, offsets = insert_kashidas(item, strike.blank)
             widths, backward = advances, False
         glyphs, steps, rises = glyph_output(glyphs, widths, advances, offsets, backward, strike.blank)
-        return self._glyphs(point, glyphs, steps, rises, strike, alignment)
+        return self._glyphs(context, point, glyphs, steps, rises, strike, alignment)
 
-    def _glyphs(self, point, glyphs, steps, rises, strike, alignment):
+    def _glyphs(self, context, point, glyphs, steps, rises, strike, alignment):
         request, layouts = strike.request, []
-        context = self.context
         if (request.underline or request.strikeout) and request.escapement == request.orientation:
             # A space as wide as the glyphs carries the rules and the background.
-            layouts.append(context._plain_text(point, UnicodeText(" "), strike, alignment, (sum(steps),)))
+            layouts.append(context.plain_text(point, UnicodeText(" "), strike, alignment, (sum(steps),)))
             plain = replace(request, underline=False, strikeout=False)
             strike = _Strike(context, plain, strike.face)
-        layouts.append(context._plain_text(point, GlyphIndices(tuple(glyphs)), strike, alignment, steps, rises))
+        layouts.append(context.plain_text(point, GlyphIndices(tuple(glyphs)), strike, alignment, steps, rises))
         return _merged(layouts)
 
     def _end(self):
         """The run's end vector in whole logical units: where a space of its width leaves the current position."""
-        layout = self.context._plain_text(
+        layout = self.context.plain_text(
             (0, 0), UnicodeText(" "), self.strike, self.alignment & ~6 | TA_UPDATECP, (self.total,)
         )
         end = self.context.mapping.device_logical_point(*(value >> 4 for value in layout.fixed_position))
@@ -638,15 +637,15 @@ class ArabicRun:
         update = bool(self.alignment & TA_UPDATECP)
         if len(items) == 1 and items[0].strike.cell()[0] == base:
             alignment = self.alignment
-            layout = self._draw(items[0], self.origin, alignment)
+            layout = self._draw(context, items[0], self.origin, alignment)
             return layout if update else replace(layout, position=None, fixed_position=None)
         layouts = []
         request = self.strike.request
         fallen = any(item.strike is not self.strike for item in items)
-        transparent = context._state.background_mode != OPAQUE and not self.opaque
+        transparent = context.state.background_mode != OPAQUE and not self.opaque
         if not transparent or (fallen and (request.underline or request.strikeout)):
             x, width = self._span()
-            space = context._plain_text(
+            space = context.plain_text(
                 (x, self.origin[1]), UnicodeText(" "), self.strike, self.alignment & ~TA_UPDATECP, (width,)
             )
             layouts.append(space)
@@ -666,26 +665,22 @@ class ArabicRun:
             # On a mirrored DC each item is right aligned from the run's end.
             start, end = (start[0] + end[0], start[1] + end[1]), (-end[0], -end[1])
             alignment |= 2
-        offset, mode = 0, context._state.background_mode
-        context._state.background_mode = TRANSPARENT
-        try:
-            for item in items:
-                x, y = start
-                if self.total:
-                    x += _mul_div(offset, end[0], self.total)
-                    y += _mul_div(offset, end[1], self.total)
-                    drop = base - item.strike.cell()[0]
-                    drop -= (drop > 0) - (drop < 0)
-                    if drop and self.total > 0:
-                        # A fallback item shifts by what its ascent still lacks, less a unit.
-                        if (context.mapping.window_extent[1] < 0) != (context.mapping.viewport_extent[1] < 0):
-                            drop = -drop
-                        y += _mul_div(drop, -end[0] if mirrored else end[0], self.total)
-                        x += _mul_div(drop, -end[1], self.total)
-                layouts.append(self._draw(item, (x, y), alignment))
-                offset += sum(item.drawn)
-        finally:
-            context._state.background_mode = mode
+        offset, over = 0, context.transparent()
+        for item in items:
+            x, y = start
+            if self.total:
+                x += _mul_div(offset, end[0], self.total)
+                y += _mul_div(offset, end[1], self.total)
+                drop = base - item.strike.cell()[0]
+                drop -= (drop > 0) - (drop < 0)
+                if drop and self.total > 0:
+                    # A fallback item shifts by what its ascent still lacks, less a unit.
+                    if (context.mapping.window_extent[1] < 0) != (context.mapping.viewport_extent[1] < 0):
+                        drop = -drop
+                    y += _mul_div(drop, -end[0] if mirrored else end[0], self.total)
+                    x += _mul_div(drop, -end[1], self.total)
+            layouts.append(self._draw(over, item, (x, y), alignment))
+            offset += sum(item.drawn)
         fixed = None if position is None else context.mapping.fixed_point(*position)
         return replace(_merged(layouts), position=position, fixed_position=fixed)
 
@@ -709,7 +704,7 @@ class ArabicRun:
         Such a DC draws only the font's blank glyph, the run's width its
         advance, under the run's own alignment.
         """
-        layout = self.context._plain_text(
+        layout = self.context.plain_text(
             self.origin, GlyphIndices((self.strike.blank,)), self.strike, self.alignment, (self.total,)
         )
         extents, total = [], 0

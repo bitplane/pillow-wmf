@@ -11,6 +11,7 @@ from pillow_wmf.arabic_text import FALLBACK_FACE
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
+from pillow_wmf.text_preparation import TextPreparation
 
 ROOT = Path(__file__).resolve().parents[1]
 FONTS = FontCollection(FontFace.from_path(path) for path in sorted((ROOT / "fonts").glob("*.ttf")))
@@ -70,9 +71,9 @@ def test_unspaced_fallbacks_without_their_face_take_a_bundled_one():
 
 def refusing(monkeypatch, family):
     """GDI realizes no font in ``family``, and every other font it would."""
-    realizes = RasterContext._font_realizes
+    realizes = TextPreparation._font_realizes
     monkeypatch.setattr(
-        RasterContext,
+        TextPreparation,
         "_font_realizes",
         lambda self, request, face: getattr(face, "family", None) != family and realizes(self, request, face),
     )

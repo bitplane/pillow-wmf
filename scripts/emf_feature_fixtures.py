@@ -1324,6 +1324,30 @@ def text_modes(d):
     d.add(fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1))
 
 
+def text_double_bytes(d):
+    """Double-byte ExtTextOutA text upright and turned, whose advances, single and paired, count bytes.
+
+    Each page sums a pair's two advances, but Johab takes the first ones, a character each.
+    """
+    d.add(fixed.SetBkMode(TRANSPARENT), fixed.SetTextAlign(0x18))
+    dx, dy = (10, 6, 4, 6), (0, 1, 2, -3)
+    pairs = tuple(value for pair in zip(dx, dy, strict=True) for value in pair)
+    # Each row's baseline, the page's turn in tenths of a degree, and the font's escapement.
+    rows = ((14, 0, 0), (34, 300, 0), (66, 900, 0), (122, 0, 300))
+    for column, (charset, codec) in enumerate(((129, "cp949"), (130, "johab"))):
+        text_bytes = "A\uac00B".encode(codec)
+        for y, turn, escapement in rows:
+            text_font(d, -12, "Pillow WMF DBCS", charset=charset, escapement=escapement)
+            cosine, sine = (0.0, 1.0) if turn == 900 else (math.cos(math.radians(turn / 10)), float(turn == 300) / 2)
+            for paired in (False, True):
+                if codec == "johab" and not paired and (turn == 300 or escapement):
+                    continue  # Windows moves the Hangul glyph by a pixel there.
+                x = 5 + 64 * column + 32 * paired
+                d.add(fixed.SetWorldTransform(cosine, sine, -sine, cosine, float(x), float(y)))
+                options, advances = (0x2000, pairs) if paired else (0, dx)
+                d.add(ext_text_a(d, 0, 0, text_bytes, options=options, advances=advances, mode=2, scales=(0.0, 0.0)))
+
+
 def ext_text_w(d, x, y, string, *, options=0, rectangle=None, advances=(), mode=1, scales=TEXT_SCALES):
     """An EMR_EXTTEXTOUTW record with its fixed rectangle field."""
     rectangle = rectangle if rectangle is not None else (0, 0, -1, -1)
@@ -1906,6 +1930,7 @@ FEATURES = (
     ("widened-curves", widened_curves, (128, 51)),
     ("dashed-curves", dashed_curves, (128, 51)),
     ("text-modes", text_modes, (128, 51)),
+    ("text-double-bytes", text_double_bytes, (128,)),
     ("text-transforms", text_transforms, (128, 51)),
     ("text-records", text_records, (128, 51)),
     ("text-transform-styles", text_transform_styles, (128, 51)),

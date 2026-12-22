@@ -566,7 +566,7 @@ class TransformedFont:
         A scale-only transform scales the design width by its 16.16 pixels
         per unit and rounds to whole pixels; others round it to whole pixels
         at the transformed x axis's pixels per em and lay it along that axis.
-        Runs place glyphs by logical extents instead; see ``RasterContext``.
+        Runs place glyphs by logical extents instead; see ``TextPreparation``.
         """
         return self._advance(index, self._device_matrix() if self.advance_matrix is None else self.advance_matrix)
 

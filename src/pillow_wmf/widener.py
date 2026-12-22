@@ -33,6 +33,7 @@ from .widen import (
     PenShape,
     _miter_in_limit,
     _pen_record,
+    _round_half_away,
     _world_vector,
 )
 from .widen import square_vector as _square_vector
@@ -518,11 +519,6 @@ def _intersect(a: Point, first: Point, b: Point, second: Point) -> Point | None:
     if not (-limit <= a[0] + x < limit and -limit <= a[1] + y < limit):
         return None
     return (a[0] + x, a[1] + y)
-
-
-def _round_half_away(value: float) -> int:
-    magnitude = int(abs(value) + 0.5)
-    return magnitude if value >= 0 else -magnitude
 
 
 def segments(path) -> tuple[StrokeSegment, ...]:

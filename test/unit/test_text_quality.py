@@ -11,7 +11,8 @@ from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.font import ScaledWidths, cleartype_end, cleartype_start
 from pillow_wmf.font_queries import REPLACEMENT, _replaced, answering
 from pillow_wmf.objects import EncodedText
-from pillow_wmf.text_layout import layout_text
+from pillow_wmf.text import FontRun
+from pillow_wmf.text_placement import layout_text
 from pillow_wmf.text_transform import scan_outline
 from pillow_wmf.wmf.objects import Font
 
@@ -151,7 +152,7 @@ def test_fonts_with_a_vdmx_table_make_nearly_equal_scales_equal():
 )
 def test_text_under_unequal_scales_ends_on_a_logical_unit(scale, position, cell):
     font = FontFace.from_path(ROOT / "test/fonts/state.ttf").at_size(11.25, width=22.5)
-    layout = layout_text(font, b"A", 21, 0, 1, (), opaque=True, max_pixels=1000, scale=scale, device_run=True)
+    layout = layout_text(FontRun(font), b"A", 21, 0, 1, (), opaque=True, max_pixels=1000, scale=scale, device_run=True)
     assert font.glyph("A", 1000).advance == 7 and layout.position[0] == position
     xs = [x for x, _ in layout.background]
     assert (min(xs), max(xs)) == (21, 21 + cell)
