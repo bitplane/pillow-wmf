@@ -219,7 +219,7 @@ class RasterFont:
         if self.composites is not None:
             grids = offset_grids(scale.turn, cleartype=self.quality != 4)
             offsets = self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
-        contours = scaled_contours(self.font.glyph.outline, scale, offsets)
+        contours = scaled_contours(self.font.glyph.outline, scale, offsets, cleartype=self.quality != 4)
         return contours, sampled_bold(bold_strength(self.pixels_per_em)) if self.synthetic_bold else (0, 0)
 
     def _hinted_glyph(self, index, advance, masks, max_pixels):
@@ -247,7 +247,10 @@ class RasterFont:
             plain_end = cleartype_end(Fraction(max(xs)) / 64)
         if bold and self.quality == 4 and samples is None:
             # Instructions have fitted the outline whose samples simulated bold smears.
-            samples = device_contours(slot.outline, OBLIQUE * italic), sampled_bold(bold_strength(ppem))
+            samples = (
+                device_contours(slot.outline, OBLIQUE * italic, cleartype=False),
+                sampled_bold(bold_strength(ppem)),
+            )
         if bold:
             ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
             advance += bool(advance)  # An advance that rounds to nothing stays so.
@@ -312,11 +315,11 @@ class RasterFont:
             styled = masks.glyph(index, max_pixels)
             return styled.size, styled.bearing, styled.pixels, None
         if self.quality == 3:
-            contours = device_contours(slot.outline)
+            contours = device_contours(slot.outline, cleartype=False)
             mask = pixel_mask(scan_outline(contours, closed=True, dropout=ppem <= 32), index, max_pixels)
             return mask.size, mask.bearing, mask.pixels, None
         # Smoothed ink is sampled as GDI samples it.
-        contours, bold = samples or (device_contours(slot.outline), (0, 0))
+        contours, bold = samples or (device_contours(slot.outline, cleartype=self.quality != 4), (0, 0))
         return smoothed_mask(
             contours,
             self.quality,

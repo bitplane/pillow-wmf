@@ -286,7 +286,7 @@ class TransformedFont(OutlineFont):
         if scale.diagonal:
             # The scan moves the overscaled outline, so by a 64th of a sample.
             shift = Fraction(1, samples)
-            contours = [[(x + shift, y) for x, y in contour] for contour in contours]
+            contours = [[(x + shift, *rest) for x, *rest in contour] for contour in contours]
         bold = (0, 0)
         if self._smeared():
             bold = sampled_bold(self._strength(), self.matrix)
@@ -317,7 +317,7 @@ class TransformedFont(OutlineFont):
             top, height = first, last - first
         if not gray and (b or c) and (a or d):
             # Off the axes GDI places a ClearType bitmap by its extent's corner over the samples a pixel, rounded.
-            first = min(x for contour in contours for x, _ in contour)
+            first = min(point[0] for contour in contours for point in contour)
             extent = floor((samples * first + 31) / 64)
             left += rounded_over(extent, samples) - extent // samples
             extent = floor((-rows * min(ys) + 32) / 64)

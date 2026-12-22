@@ -12,9 +12,9 @@ from .embolden import embolden
 from .freetype_face import FREETYPE, Face, UnrealizedFont, draws_stubs
 from .glyph import Glyph, pixel_mask
 from .outline_scan import (
-    flatten,
     offset_contours,
     raw_contours,
+    scan_contours,
     scan_outline,
     sign,
     spread,
@@ -79,8 +79,8 @@ class OutlineFont:
     def _device_contours(self, index, *, arcs=False):
         """The glyph drawn, its contours in 26.6 device units, and whether they keep the font's orientation.
 
-        Arcs become eight lines each. With ``arcs`` they stay, in contours
-        of (point, on-curve) pairs.
+        The contours are for ``scan_outline``, or with ``arcs`` of (point,
+        on-curve) pairs.
         """
         face = self._ft_face()
         if not 0 <= index < face.num_glyphs:
@@ -112,8 +112,7 @@ class OutlineFont:
         closed = a * d - b * c < 0
         if arcs:
             return index, mapped, closed
-        flat = map(flatten, mapped)
-        return index, [contour for contour in flat if contour is not None], closed
+        return index, scan_contours(mapped, cleartype=self._cleartype()), closed
 
     def _component_offsets(self, index, scale):
         """For each contour of a composite glyph, its component's offset in font units and as the scaler places it;
@@ -140,7 +139,7 @@ class OutlineFont:
         wa, wb, wc, wd = self.matrix
         scale = self._scaler()
         if scale.diagonal:
-            contours = [[(x + 1, y) for x, y in contour] for contour in contours]
+            contours = [[(x + 1, *rest) for x, *rest in contour] for contour in contours]
         pixels = scan_outline(
             contours, closed=closed, dropout=scale.pixels_per_em <= 32, stubs=draws_stubs(self.data, self.index)
         )
