@@ -121,3 +121,17 @@ def test_a_vertical_mode_left_of_a0_is_a_run_of_their_distance():
     codes = "00110110101" + "10000010111"
     strip = int(codes.ljust(24, "0"), 2).to_bytes(3, "big")
     assert fax_files.decoded([strip], [2], 8, fax_files.GROUP_4) == bytes((0b00001000, 0b00001100))
+
+
+def test_a_row_without_runs_leaves_those_of_two_rows_before(sheets):
+    first, *_ = sheets["fax_pass_files"]()
+    lines = rows_of(windows(first))
+    assert lines[0] == lines[3] == b"\x0f\0\0\0"  # Four white, four black.
+    assert lines[1] == b"\0\x3f\0\0"
+    assert lines[2] == b"\xff" * ROW
+
+
+def test_a_reference_of_no_runs_is_damage_at_once():
+    # A pass alone in the first row: the next refers to zeros, of which a row this wide would hold millions.
+    width = 1 << 24
+    assert fax_files.decoded([b"\x1f"], [2], width, fax_files.GROUP_4) == b"\xff" * (2 * width // 8)
