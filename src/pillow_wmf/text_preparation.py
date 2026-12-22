@@ -597,7 +597,7 @@ class TextPreparation:
                     )
                     return layout, rectangle
                 if not advances and any(run.glyphs for run in runs):
-                    advances = tuple(self._transformed_widths(request, face, characters, runs, blanks, options))
+                    advances = tuple(self._transformed_widths(request, face, characters, runs, blanks, options)[0])
             layout = self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
             )
@@ -1067,11 +1067,13 @@ class TextPreparation:
         raster one by quarter turns; others lie along the page.
         """
         if general:
-            widths = self._transformed_widths(request, face, characters, runs, blanks, options)
+            widths, total = self._transformed_widths(request, face, characters, runs, blanks, options)
         else:
             widths = self._reading_widths(request, face, characters, runs, blanks)
+            total = sum(widths)
         cells = advances or tuple(widths)
-        total = sum(cells)
+        if advances:
+            total = sum(advances)
         # A mirrored DC holds the alignment's edges swapped; the language pack works in its own.
         swap = 2 if self.mapping.rtl else 0
 
@@ -1116,19 +1118,22 @@ class TextPreparation:
         return TextLayout(glyphs, space.background, position, space.decorations + decorations, fixed)
 
     def _transformed_widths(self, request, face, characters, runs, blanks, options):
-        """Each character's logical advance, as ``_reading_widths`` gives it, in an outline font under a transform.
+        """Each character's logical advance, as ``_reading_widths`` gives it, in an outline font under a transform,
+        and the run's width.
 
         Such a font's glyphs advance by 28.4 fractions of a pixel, or by whole
         ones where the transform only scales and mirrors. GDI reports the
         extents of a run it measures from their sums; Uniscribe caches each
         glyph's logical width truncated, and maps the running totals of a run
-        it places to whole pixels and back.
+        it places to whole pixels and back. The width sums what each run
+        measures alone: along an escapement apart from the orientation, GDI
+        gives its glyphs' ink rather than their advances.
         """
         scale = abs(Fraction(self.mapping.linear_scale[0]))
         em = Fraction(self._logical_em(request, face)[1]) / face.units_per_em
         _, m12, m21, _ = self._linear_transform()
         steps = 16 if m12 or m21 or request.orientation % 3600 else 1
-        widths = [0] * len(characters)
+        widths, width = [0] * len(characters), 0
         for run in runs:
             indices = [index for index in run.indices if index not in blanks]
             if not indices:
@@ -1141,13 +1146,16 @@ class TextPreparation:
                     ends.append(_round_away(_round_away(total * scale) / scale))
                 if run.backward:
                     indices.reverse()
+                width += ends[-1]
             else:
                 text = "".join(characters[index] for index in indices)
                 origin = self.mapping.fixed_point(0, 0)
-                ends = self._transformed_text(request, face, text, None, origin, 24, (), options, ()).extents
+                measured = self._transformed_text(request, face, text, None, origin, 24, (), options, ())
+                ends = measured.extents
+                width += measured.size[0] if measured.size is not None else ends[-1]
             for index, (before, after) in zip(indices, pairwise((0, *ends)), strict=True):
                 widths[index] = after - before
-        return widths
+        return widths, width
 
     def _analysed(self, face):
         """Whether Uniscribe analyses a face's text: symbol, OEM and double-byte raster faces read left to right."""
