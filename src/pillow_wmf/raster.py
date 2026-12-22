@@ -65,7 +65,7 @@ from .geometry import (
     coverage_spans,
 )
 from .gradient import mesh_triangles
-from .halftone_alpha import HalftoneBlend, alpha_blend, constant_blend, unpremultiplied
+from .halftone_alpha import HalftoneBlend, alpha_blend, alpha_pixel, constant_blend, unpremultiplied
 from .limits import BITMAP_WORK_FACTOR, CLIP_MARGIN, DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
 from .mapping import IDENTITY_TRANSFORM, Mapping, _int32, _round_half_away
 from .numeric import float32
@@ -152,39 +152,6 @@ def _too_tall(contours) -> bool:
     return rows * (24 if len(contours) == 1 else 32) >= 2**31 - 32
 
 
-def div255(value: int) -> int:
-    """GDI's rounded division by 255."""
-    return (value + 128 + ((value + 128) >> 8)) >> 8
-
-
-def alpha_pixel(source, destination, source_alpha, constant):
-    """AlphaBlend's source-over of one RGB pixel onto a 32-bit destination.
-
-    This is the arithmetic of GDI's blend loops. A constant alone mixes
-    each channel with one rounding. With per-pixel alpha a transparent
-    sample leaves the destination, and an opaque one is copied or, under a
-    partial constant, mixed with one rounding. Other samples are scaled by
-    the constant, the destination by the remaining alpha, and the two are
-    summed as packed BGR words, so a channel past 255 carries into the next.
-    """
-    if source_alpha is None:
-        return tuple(div255(s * constant + d * (255 - constant)) for s, d in zip(source, destination, strict=True))
-    if not source_alpha:
-        return destination
-    if source_alpha == 255:
-        if constant == 255:
-            return source
-        return tuple(div255(s * constant + d * (255 - constant)) for s, d in zip(source, destination, strict=True))
-    if constant != 255:
-        source = tuple(div255(s * constant) for s in source)
-        source_alpha = div255(source_alpha * constant)
-    remaining = 255 - source_alpha
-    total = sum(
-        (s + div255(d * remaining)) << shift for s, d, shift in zip(source, destination, (16, 8, 0), strict=True)
-    )
-    return total >> 16 & 255, total >> 8 & 255, total & 255
-
-
 @dataclass(frozen=True)
 class ShapeBox:
     """The device box that a rectangle, an ellipse or an arc is drawn in, its pixel edges exclusive at the far side."""
@@ -206,6 +173,10 @@ class ShapeBox:
     @property
     def pixels(self) -> tuple[int, int, int, int]:
         return self.left, self.top, self.right, self.bottom
+
+    @property
+    def empty(self) -> bool:
+        return self.right <= self.left or self.bottom <= self.top
 
 
 @dataclass(frozen=True)
@@ -356,7 +327,6 @@ def _overflows(paths) -> bool:
 
 # Device space as a mapping, for figures built after the page transform.
 DEVICE_MAPPING = Mapping()
-ARC_FIELDS = ("left", "top", "right", "bottom", "start_x", "start_y", "end_x", "end_y")
 
 
 # Drawing calls that invalidate the DC's cached device position (see
@@ -701,15 +671,13 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def compatible_arc(self, a):
         """The figure a GM_COMPATIBLE Arc of the same box and radials draws; None if it draws nothing."""
-        state = self._state
-        saved = state.recording_path, state.path
-        state.recording_path, state.path = True, ()
-        try:
-            self._apply_rectangle(Call.make("arc", **{key: a[key] for key in ARC_FIELDS}), None, None)
-            figures = state.path
-        finally:
-            state.recording_path, state.path = saved
-        return DevicePath(figures[0][0]) if figures else None
+        shift = int(self.mapping.rtl)
+        box = self._compatible_box("arc", a, shift)
+        if box.empty:
+            return None
+        bounds, covered = self._pen_bounds(a, box, self._painter().realized_pen)
+        path = None if covered else self._arc_path("arc", a, box, bounds, shift)
+        return path if path and path.commands else None
 
     def _prepare_angle_arc(self, a):
         if a["radius"] < 0:
@@ -1831,46 +1799,34 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         painter = self._painter()
         region = self._objects[a["region"]]
-        if region is not None and self.mapping.rotated:
+        if region is None:
+            return
+        if self.mapping.rotated:
             # The region's outline is transformed and filled as a polygon.
             loops = region_outlines(region.rectangles())
             contours = tuple([self.mapping.fixed_point(*point) for point in loop] for loop in loops)
             if _too_tall(contours):
                 return
-            mask = self._polygon_mask(contours)
+            region = self._polygon_mask(contours)
             if name == "frame_region":
-                mask = self._rotated_frame(contours, mask, abs(a["width"]), abs(a["height"]))
-            brush = self._region_brush(a["brush"]) if "brush" in a else self._state.brush
-            for left, top, right, bottom in mask.rectangles():
-                if name == "invert_region":
-                    for y in range(max(0, top), min(self.surface.height, bottom)):
-                        painter.span(y, left, right, (0, 0, 0), operation=R2_NOT)
-                else:
-                    painter.fill_box(left, top, right, bottom, brush)
-            return
-        if region is not None:
+                region = self._rotated_frame(contours, region, abs(a["width"]), abs(a["height"]))
+        else:
             edges = (region.bands[0][0], region.bands[-1][1]) if region.bands else ()
             unmapped = self.mapping.linear_scale == (1, 1) and self.mapping.fixed_point(0, 0) == (0, 0)
             if not unmapped and _too_tall(([self.mapping.fixed_point(0, y) for y in edges],)):
                 return  # An unmapped region is drawn as it is, without a path.
             if name == "frame_region":
-                region = region.frame(
-                    *frame_footprint(
-                        a["width"],
-                        a["height"],
-                        *self.mapping.linear_scale,
-                    ),
-                    point=self._region_point,
-                )
+                footprint = frame_footprint(a["width"], a["height"], *self.mapping.linear_scale)
+                region = region.frame(*footprint, point=self._region_point)
             else:
                 region = region.transformed(self._region_point)
-            brush = self._region_brush(a["brush"]) if "brush" in a else self._state.brush
-            for left, top, right, bottom in region.rectangles():
-                if name == "invert_region":
-                    for y in range(max(0, top), min(self.surface.height, bottom)):
-                        painter.span(y, left, right, (0, 0, 0), operation=R2_NOT)
-                else:
-                    painter.fill_box(left, top, right, bottom, brush)
+        brush = self._region_brush(a["brush"]) if "brush" in a else self._state.brush
+        for left, top, right, bottom in region.rectangles():
+            if name == "invert_region":
+                for y in range(max(0, top), min(self.surface.height, bottom)):
+                    painter.span(y, left, right, (0, 0, 0), operation=R2_NOT)
+            else:
+                painter.fill_box(left, top, right, bottom, brush)
 
     def _rotated_frame(self, contours, mask, width, height) -> RegionMask:
         """FrameRgn as native GDI draws it: the region's widened outline within the region.
@@ -1917,21 +1873,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         far = self._state.pen.geometric or (name == "ellipse" and self._state.pen.cosmetic)
         if advanced or (far and name in ("rectangle", "ellipse") and not self._state.recording_path):
             box = replace(box, right=box.right + 1, bottom=box.bottom + 1)
-        if box.right <= box.left or box.bottom <= box.top:
+        if box.empty:
             return
-        bounds, covered = box.advanced, False
-        if self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic:
-            covered, inset = inside_frame_bounds(
-                (a["left"], a["top"], a["right"], a["bottom"]),
-                box.pixels,
-                self._state.pen.width,
-                self.mapping.linear_scale,
-            )
-            if box.advanced is None:
-                # GM_ADVANCED boxes were inset at their transformed corners.
-                bounds = inset
-            if covered and name in {"arc", "chord", "pie"}:
-                return
+        bounds, covered = self._pen_bounds(a, box, pen)
+        if covered and name in {"arc", "chord", "pie"}:
+            return
         plain = name == "rectangle"
         if plain and not box.corners and not self._state.recording_path and self._draw_wrapped(painter, box):
             return
@@ -1965,6 +1911,22 @@ class RasterContext(ExecutionContext[DrawingState]):
             # CreatePen frames are mitred; geometric pens keep their own joins.
             miter = plain and not self._state.pen.geometric
             painter.paint_polygons((path,), miter=miter, reserve_outline=plain, brush=brush)
+
+    def _pen_bounds(self, a, box, pen):
+        """The 28.4 bounds of a figure in ``box`` where they are not its pixels, and whether its pen covers it all.
+
+        An inside-frame pen draws within the box.
+        """
+        if self._state.pen.style != PS_INSIDEFRAME or pen.cosmetic:
+            return box.advanced, False
+        covered, inset = inside_frame_bounds(
+            (a["left"], a["top"], a["right"], a["bottom"]),
+            box.pixels,
+            self._state.pen.width,
+            self.mapping.linear_scale,
+        )
+        # GM_ADVANCED boxes were inset at their transformed corners.
+        return inset if box.advanced is None else box.advanced, covered
 
     def _advanced_box(self, name, a, pen) -> ShapeBox:
         """The box of a GM_ADVANCED call.
