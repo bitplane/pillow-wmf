@@ -12,25 +12,18 @@ from threading import Lock
 import freetype as ft
 
 from .binary import ResourceLimitError
-from .components import UNROUNDED, offset_grids, scaled_offsets
-from .embolden import embolden
 from .font_scaler import OBLIQUE, driver_matrix, fix, fix_mul, scaler, whole_em
-from .freetype_face import FREETYPE, Face, UnrealizedFont, draws_stubs
+from .freetype_face import draws_stubs
 from .glyph import Glyph, cleartype_end, cleartype_start
 from .numeric import efloat_sqrt, float32, half_away
+from .outline_font import OutlineFont
 from .outline_scan import (
     arc_commands,
     arc_polygon,
     bold_strength,
-    flatten,
-    offset_contours,
-    raw_contours,
     rounded_over,
     sampled_bold,
-    scan_outline,
-    sign,
     smoothed_mask,
-    spread,
 )
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
 from .text_math import glyph_rotation
@@ -130,17 +123,9 @@ def realizes_bitmap(face, matrix, *, oblique=False) -> bool:
 
 
 @dataclass
-class TransformedFont:
-    """A face realized through a notional-to-device matrix.
+class TransformedFont(OutlineFont):
+    """A face realized through a notional-to-device matrix, as GDI draws and measures it."""
 
-    ``matrix`` is (a, b, c, d): a notional point (u, v), y up, lands at
-    device (a u + b v, c u + d v), y down, in pixels.
-    """
-
-    data: bytes
-    index: int
-    matrix: tuple
-    units_per_em: int
     ascent: int
     descent: int
     design_advances: dict
@@ -158,10 +143,6 @@ class TransformedFont:
     unit_matrix: tuple | None = None
     # Whether the escapement runs opposite the glyph orientation.
     reversed_escapement: bool = False
-    # Simulated styles: italic shears the notional outline; bold widens the
-    # ink by a pixel along the baseline and adds a pixel to each advance.
-    oblique: bool = False
-    embolden: bool = False
     # Too narrow a font has glyphs without ink.
     blank: bool = False
     # The notional (left, bottom, right, top) that bounds the font's bitmaps
@@ -173,8 +154,6 @@ class TransformedFont:
     # and its average character width; None for a face without.
     device_metrics: dict | None = None
     average_width: int = 0
-    # Where the components of composite glyphs go, for a TrueType face that has any.
-    composites: object = None
     # The face's strike, whose bitmaps stand in for the outlines it has; see ``strikes``.
     strike: object = None
     # Rows of samples a pixel of ClearType ink; see ``FontFace.cleartype_rows``.
@@ -183,14 +162,6 @@ class TransformedFont:
     _glyphs: dict = field(default_factory=dict, repr=False)
     _reflections: dict = field(default_factory=dict, repr=False)
     _plain: "TransformedFont | None" = field(default=None, repr=False, compare=False)
-    _lock: Lock = field(default_factory=Lock, repr=False, compare=False)
-    _face: object = field(default=None, repr=False)
-
-    def _ft_face(self):
-        if self._face is None:
-            with FREETYPE:
-                self._face = Face.outlines(self.data, index=self.index)
-        return self._face
 
     def reflected(self, across: bool, down: bool) -> "TransformedFont":
         """The font with its glyphs reflected in the device about their origins."""
@@ -351,44 +322,16 @@ class TransformedFont:
             top += -(-extent // rows) - rounded_over(extent, rows)
         return replace(empty, size=(width, height), bearing=(left, top), pixels=pixels)
 
-    def _scan(self, index, max_pixels):
-        """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""
-        index, contours, closed = self._device_contours(index)
-        if not contours:
-            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
-        xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
-        if (max(xs) - min(xs)) * (max(ys) - min(ys)) > max_pixels << 12:
-            # The scan holds every pixel the glyph covers.
-            raise ResourceLimitError("Glyph pixel limit exceeded")
-        # The rasterizer's default scan control keeps dropout control to 32
-        # pixels per em and below.
-        wa, wb, wc, wd = self.matrix
-        scale = self._scaler()
-        if scale.diagonal:
-            contours = [[(x + 1, y) for x, y in contour] for contour in contours]
-        pixels = scan_outline(
-            contours, closed=closed, dropout=scale.pixels_per_em <= 32, stubs=draws_stubs(self.data, self.index)
-        )
-        if self._smeared():
-            strength = self._strength()
-            pixels = spread(pixels, (sign(wa), sign(wc)), strength + 1)
-            pixels = spread(pixels, (sign(wb), sign(wd)), strength)
-        if self.bounds is not None and (wb or wc):
-            pixels = self._cropped(pixels)
-        return self._mask(pixels, index, max_pixels)
-
     def _smeared(self) -> bool:
-        """Whether the scaler emboldens the finished bitmap instead of the outline: along the device axes."""
+        """The scaler emboldens the finished bitmap along the device axes."""
         a, b, c, d = self.matrix
         return self.embolden and (not (b or c) or not (a or d))
 
     def _strength(self) -> int:
-        """The whole pixels simulated bold adds vertically; it adds one more horizontally."""
         _, b, _, d = self.matrix
         return bold_strength(pixels_per_em(b, d, self.units_per_em))
 
     def _grid_fitted(self) -> bool:
-        """Whether simulated bold puts the odd pixel of its strength on the right and top."""
         return True
 
     def _outline(self, index):
@@ -437,58 +380,8 @@ class TransformedFont:
             return 0
         return max(left, first)
 
-    def _device_contours(self, index, *, arcs=False):
-        """The glyph drawn, its contours in 26.6 device units, and whether they keep the font's orientation.
-
-        Arcs become eight lines each. With ``arcs`` they stay, in contours
-        of (point, on-curve) pairs.
-        """
-        face = self._ft_face()
-        if not 0 <= index < face.num_glyphs:
-            index = 0
-        try:
-            face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-        except ft.FT_Exception as error:
-            raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
-        outline = face.glyph.outline
-        scale = self._scaler()
-        if scale is None or not outline.n_contours:
-            return index, [], True
-        raw = raw_contours(outline, 64 if arcs else 8)
-        stage = offset_contours(raw, scale, self._component_offsets(index, scale))
-        if self.embolden:
-            # The points are emboldened between the two steps of their scaling.
-            # The strength is 20 per mille of the em on both axes: the
-            # horizontal one keeps a minimum pixel, the vertical one does not.
-            strength = self._strength()
-            if arcs and outline.flags & ft.FT_OUTLINE_REVERSE_FILL:
-                # PostScript outlines run the other way round, and would thin.
-                stage = [contour[::-1] for contour in stage]
-            # A glyph filled as an outline has no bitmap to embolden.
-            if arcs or not self._smeared():
-                stage = embolden(stage, strength + 1, max(0, strength), grid_fitted=self._grid_fitted())
-        mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
-        # A mirroring transform reverses the outline's orientation.
-        a, b, c, d = (Fraction(value) for value in self.matrix)
-        closed = a * d - b * c < 0
-        if arcs:
-            return index, mapped, closed
-        flat = map(flatten, mapped)
-        return index, [contour for contour in flat if contour is not None], closed
-
     def _scaler(self):
         return scaler(self.matrix, self.units_per_em, oblique=self.oblique, embolden=self.embolden)
-
-    def _component_offsets(self, index, scale):
-        """For each contour of a composite glyph, its component's offset in font units and as the scaler places it;
-        None for a simple glyph."""
-        if self.composites is None:
-            return None
-        # Outlines in font units have no grid.
-        grids = (UNROUNDED, UNROUNDED)
-        if scale.fitted:
-            grids = offset_grids(scale.turn, cleartype=self._cleartype())
-        return self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
 
     def _cleartype(self) -> bool:
         return self.quality not in (3, 4)
@@ -500,7 +393,7 @@ class TransformedFont:
         1/64 em up and down, through the matrix. A glyph that reaches far
         beyond it is dropped.
         """
-        if not pixels:
+        if not pixels or self.bounds is None or not (self.matrix[1] or self.matrix[2]):
             return pixels
         limits = []
         for axis, (low, high, most) in enumerate(self.bitmap_box()):
@@ -521,18 +414,6 @@ class TransformedFont:
             size = high - low + (max(0, 2 * em - 1) // 100 + 1 if self.embolden else 0)
             box.append((low, high, max(10, em if axis else ((size + 7) & ~7) >> 2)))
         return box
-
-    def _mask(self, pixels, index, max_pixels):
-        if not pixels:
-            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
-        xs, ys = [x for x, _ in pixels], [y for _, y in pixels]
-        left, top, width, height = min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
-        if width * height > max_pixels:
-            raise ResourceLimitError("Glyph pixel limit exceeded")
-        mask = bytearray(width * height)
-        for x, y in pixels:
-            mask[(y - top) * width + x - left] = 255
-        return Glyph((width, height), (left, top), bytes(mask), 0, index, 1)
 
     def advance(self, index: int) -> tuple[int, int]:
         """The glyph's device advance vector in 28.4 units scaled by 2^32.

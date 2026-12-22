@@ -44,7 +44,7 @@ REFUSALS = {
         "TextRuns._transformed_text",
         "The driver cannot realize the turned font",
     ): UNREALIZED,
-    ("transformed_font.py", "TransformedFont._device_contours", "Glyph {} has no outline: {}"): UNREALIZED,
+    ("outline_font.py", "OutlineFont._device_contours", "Glyph {} has no outline: {}"): UNREALIZED,
     ("text_transform.py", "_escapement_split", "The glyphs' base and side are parallel"): UNREALIZED,
     ("bitmap_font.py", "CodedGlyphs.glyph", "Missing glyph for U+{}"): MISSING_GLYPH,
     (

@@ -235,7 +235,7 @@ class LanguagePackText(TextRuns):
         advances are the differences. The positions in ``blanks`` draw without
         an advance.
         """
-        if getattr(face, "vector", False):
+        if face.vector:
             return self._vector_character_widths(request, face, characters, blanks)
         sx, sy = self.mapping.linear_scale
         font = self.fonts.layout_font(

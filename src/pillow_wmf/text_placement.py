@@ -761,7 +761,7 @@ class _SlantedRun(_Run):
         placed = None
         if self.advances:
             # GDI places explicit advances by their logical sums.
-            unit = float32(float32(strike._driver_frame(self.escapement)[7] * 16) * float(self.least_scale * device))
+            unit = float32(float32(strike.driver_frame(self.escapement).unit * 16) * float(self.least_scale * device))
             placed = [advance + self.extra for advance in self.advances], unit
         return strike.slanted_layout(
             self.widths, self.escapement, self.alignment, device, spacing=spacing, steps=steps, placed=placed

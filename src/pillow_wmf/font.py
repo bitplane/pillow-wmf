@@ -60,6 +60,9 @@ class FontFace:
     one draws.
     """
 
+    # Neither raster nor vector, as a face of a ``.fon`` module is.
+    vector = False
+
     def __init__(self, data: bytes, *, index=0):
         self.data = bytes(data)
         self.index = index
