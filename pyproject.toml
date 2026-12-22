@@ -38,6 +38,7 @@ dev = [
     "pytest",
     "coverage",
     "pytest-cov",
+    "pyyaml",
     "build",
     "twine",
     "ruff==0.16.7",

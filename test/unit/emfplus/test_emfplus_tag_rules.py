@@ -8,11 +8,11 @@ import runpy
 from pathlib import Path
 
 import pytest
+from image_rows import rows, undrawn
 
 from pillow_wmf.emfplus import tiff_files
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
-from pillow_wmf.emfplus.pixels import UnreadableImage
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -20,17 +20,6 @@ ROOT = Path(__file__).resolve().parents[3]
 @pytest.fixture(scope="module")
 def sheets():
     return runpy.run_path(str(ROOT / "scripts/emfplus_damaged_image_fixtures.py"))
-
-
-def rows(data):
-    image = load_image(Bitmap.from_file(data))
-    return [image.row(y) for y in range(image.height)]
-
-
-def undrawn(data):
-    with pytest.raises(UnreadableImage):
-        load_image(Bitmap.from_file(data))
-    return True
 
 
 def without(sheets, tag, **options):

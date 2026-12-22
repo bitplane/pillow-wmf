@@ -15,6 +15,8 @@ channel's top 8 bits.
 import math
 import struct
 
+from .numeric import trunc_div
+
 MASK = (1 << 64) - 1
 ONE = 1 << 48
 
@@ -22,11 +24,6 @@ ONE = 1 << 48
 def _int32(value):
     value &= 0xFFFFFFFF
     return value - (1 << 32) if value >= 1 << 31 else value
-
-
-def _trunc_div(a, b):
-    quotient = abs(a) // abs(b)
-    return quotient if (a < 0) == (b < 0) else -quotient
 
 
 def _mdiv64(a, b, c):
@@ -56,7 +53,7 @@ def _gradient(p1, p2, p3):
             along_x, along_y = -along_x, -along_y
         step_x = _mdiv64(along_x, remainder, size) + quotient * along_x
         step_y = _mdiv64(along_y, remainder, size) + quotient * along_y
-        origin = (c1 << 48) + quotient * half + bias + _trunc_div(remainder * half - bias - 1, size)
+        origin = (c1 << 48) + quotient * half + bias + trunc_div(remainder * half - bias - 1, size)
         channels.append((step_x, step_y, origin))
     return channels
 

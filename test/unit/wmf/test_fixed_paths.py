@@ -3,7 +3,7 @@
 import pytest
 
 from pillow_wmf.geometry import DevicePath, StrokeSegment
-from pillow_wmf.stroke import cosmetic_line, line_outline, realize_pen, widen_segment
+from pillow_wmf.stroke import cosmetic_line, realize_pen, widen_segment
 
 
 def test_subdivided_cubic_retains_endpoint_tangents() -> None:
@@ -110,7 +110,8 @@ def test_cap_origin_quantization_matches_native_matrix(fx, fy) -> None:
     ],
 )
 def test_widened_line_matches_windows_fixed_path(start, end, width, scale, expected) -> None:
-    assert line_outline(start, end, width, *scale) == expected
+    segment = StrokeSegment.line(*(tuple(16 * value for value in point) for point in (start, end)))
+    assert widen_segment(segment, realize_pen(width, *scale)) == expected
 
 
 @pytest.mark.parametrize(

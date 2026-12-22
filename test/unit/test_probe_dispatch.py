@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/update-goldens.yml"
@@ -285,7 +286,6 @@ def test_every_probe_keeps_its_command_and_artifact(dispatcher):
 
 
 def test_workflow_choices_dispatch_through_one_step(dispatcher):
-    yaml = pytest.importorskip("yaml")
     workflow = yaml.safe_load(WORKFLOW.read_text())
     triggers = workflow[True]  # YAML 1.1 reads the ``on`` key as True.
     choices = triggers["workflow_dispatch"]["inputs"]["probe"]["options"]

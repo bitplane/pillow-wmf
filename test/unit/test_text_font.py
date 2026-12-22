@@ -161,6 +161,11 @@ def test_committed_curve_font_is_reproducible(load_script):
         assert not glyphs["O"].program.getBytecode()
 
 
+def test_committed_postscript_font_is_reproducible(load_script):
+    factory = load_script("cff_font.py")
+    assert factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
+
+
 def test_font_metrics_distinguish_layout_from_ink_bounds(load_script):
     factory = load_script("test_font.py")
     with TTFont(BytesIO(factory["font_bytes"]())) as font:

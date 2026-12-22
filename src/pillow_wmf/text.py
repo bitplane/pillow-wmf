@@ -9,29 +9,31 @@ from fractions import Fraction
 from itertools import groupby
 from threading import Lock
 
-from .bitmap_font import BLANK, DEFAULT_HEIGHT, CodedGlyphs, character_height, device_pixels, font_codepage, is_control
-from .bitmap_font import BitmapFontFace as BitmapFontFace
+from .bitmap_font import (
+    BLANK,
+    DEFAULT_HEIGHT,
+    BitmapFontFace,
+    CodedGlyphs,
+    character_height,
+    device_pixels,
+    font_codepage,
+    is_control,
+)
 from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
-from .font import FontFace as FontFace
-from .font import Glyph as Glyph
-from .font import RasterFont as RasterFont
-from .font import mapper_weight_cost, simulates_bold
+from .font import FontFace, Glyph, RasterFont, mapper_weight_cost, simulates_bold
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
 from .objects import EncodedFaceName, FontRequest
-from .text_encoding import BLANK_CONTROLS, SYMBOL_CODEPAGE, UTF8_CODEPAGE
-from .text_encoding import C1_CONTROLS as C1_CONTROLS
-from .text_encoding import CODEPAGE_BITS as CODEPAGE_BITS
-from .text_encoding import SINGLE_BYTE_CHARSETS as SINGLE_BYTE_CHARSETS
-from .text_encoding import TEXT_CHARSETS as TEXT_CHARSETS
-from .text_encoding import UNDEFINED_BYTE_MAPPINGS as UNDEFINED_BYTE_MAPPINGS
-from .text_encoding import decode_codepage as decode_codepage
-from .text_encoding import decode_single_byte as decode_single_byte
-from .text_layout import TextLayout as TextLayout
-from .text_math import text_rotation as text_rotation
-from .text_placement import layout_text as layout_text
-from .text_placement import paired_background as paired_background
+from .text_encoding import (
+    BLANK_CONTROLS,
+    C1_CONTROLS,
+    CODEPAGE_BITS,
+    SYMBOL_CODEPAGE,
+    TEXT_CHARSETS,
+    UTF8_CODEPAGE,
+    decode_codepage,
+)
 from .wingdings import decode_wingdings
 
 logger = logging.getLogger("pillow_wmf")

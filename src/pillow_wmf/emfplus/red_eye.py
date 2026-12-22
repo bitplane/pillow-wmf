@@ -238,7 +238,7 @@ class RedEyes:
         if not distance < radius:
             return None
         if pale:
-            factor = self._darkening(x, y, box, self.glint)
+            factor = self._darkening(x, y, box)
             blue, green, red = (f32(value * factor) for value in (blue, green, red))
         if not (green < red and blue < red):
             return None
@@ -273,7 +273,7 @@ class RedEyes:
             )
         return result
 
-    def _darkening(self, x: int, y: int, box: Box, glint: float) -> float:
+    def _darkening(self, x: int, y: int, box: Box) -> float:
         """The factor for an overexposed pupil, whose reflection and edge stay light."""
         left, top, right, bottom = box
         radius = self.radius
@@ -281,7 +281,7 @@ class RedEyes:
         if size < 1:
             size = 2.0
         outside = _length(sub(x, (left + right) * 0.5), sub(y, (top + bottom) * 0.5))
-        reflection = outside if divide(radius, 3) <= glint else _length(sub(x, self.glint_x), sub(y, self.glint_y))
+        reflection = outside if divide(radius, 3) <= self.glint else _length(sub(x, self.glint_x), sub(y, self.glint_y))
         factor = max(sub(1, divide(divide(f32(reflection * reflection), size), size)), 0.0)
         edge = sub(outside, radius)
         return max(factor, sub(1, divide(divide(f32(add(edge, edge) * edge), radius), radius)))

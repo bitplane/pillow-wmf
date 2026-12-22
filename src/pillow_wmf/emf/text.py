@@ -5,11 +5,11 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from ..binary import FormatError, Limits, Reader, ResourceLimitError, pack
+from ..constants import ETO_PDY
 from .constants import RecordType
 from .records import ENVELOPE_SIZE, OffsetRecord, Record, register
 
 ETO_NO_RECT = 0x0100
-ETO_PDY = 0x2000
 
 
 @dataclass(frozen=True)

@@ -110,18 +110,7 @@ class Substitutions(OpenTypeLayout):
             glyph = buffer[position].glyph
             if glyph not in coverage:
                 continue
-            current, fits = position, True
-            for covered in back:
-                current = self._step(buffer, current, lookup, -1)
-                if current is None or buffer[current].glyph not in covered:
-                    fits = False
-                    break
-            current = position
-            for covered in ahead if fits else ():
-                current = self._step(buffer, current, lookup, 1)
-                if current is None or buffer[current].glyph not in covered:
-                    fits = False
-                    break
-            if fits:
+            before, after = ([covered.__contains__ for covered in side] for side in (back, ahead))
+            if self._beside(buffer, position, lookup, -1, before) and self._beside(buffer, position, lookup, 1, after):
                 self._set(buffer, position, substitutes[coverage[glyph]])
                 return

@@ -50,11 +50,6 @@ def collapse_advances(advances, byte_lengths, *, byte_indexed=True):
     return tuple(result)
 
 
-def decode_cp932(data):
-    """Decode Windows Japanese text with source-byte spans."""
-    return decode_dbcs(data, 932)
-
-
 def decode_dbcs(data, codepage):
     """Decode Windows DBCS text, preserving NLS replacement boundaries.
 

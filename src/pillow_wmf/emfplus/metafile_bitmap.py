@@ -11,7 +11,6 @@ from math import sqrt
 from typing import TYPE_CHECKING
 
 from ..raster import RasterContext
-from .compositing import Compositing
 from .constants import InterpolationMode, UnitType
 from .graphics import Graphics
 from .image_drawing import draw_image
@@ -101,7 +100,7 @@ class MetafileBitmap:
         mode = state.interpolation
         with graphics.geometry.activate():
             draw_image(
-                Target(graphics, Compositing.of(state.compositing, state.quality)),
+                Target(graphics, state.blend),
                 pixels,
                 # A margin of nothing around the bitmap, so that its edges are smooth.
                 (-1.0, -1.0, width + 2.0, height + 2.0),

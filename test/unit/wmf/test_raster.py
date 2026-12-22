@@ -1,7 +1,8 @@
 import pytest
 
 from pillow_wmf import Metafile, RasterContext, Recorder, RegionGeometry, play
-from pillow_wmf.ellipse import ellipse_path
+from pillow_wmf.ellipse import ellipse_cubics
+from pillow_wmf.geometry import DevicePath
 from pillow_wmf.stroke import cosmetic_line, dash_is_foreground
 
 
@@ -74,7 +75,7 @@ def test_diamond_touches_are_resolved_by_segment_coverage() -> None:
         ((12, 12, 40, 43), 2, 1),  # Crossing: one step.
         ((8, 8, 57, 43), 3, 1),  # Ordinary shared vertex: one step.
     ):
-        path = ellipse_path(*bounds)
+        path = DevicePath(ellipse_cubics(*bounds)).vertices
         pixel = tuple((coordinate + 8) // 16 for coordinate in path[index])
         first = set(cosmetic_line(path[index - 1], path[index], 128, 128))
         second = set(cosmetic_line(path[index], path[index + 1], 128, 128))

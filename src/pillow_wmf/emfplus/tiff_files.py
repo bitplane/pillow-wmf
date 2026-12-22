@@ -91,7 +91,6 @@ JPEG_RESTART, JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES, SUBSAMPLING = 515, 
 # Windows draws something unexplained for these, the same each time; this is the picture the tables describe.
 REBUILT_JPEG = "JPEG of the old kind in TIFF rebuilt from the tables in its tags, where Windows draws something else"
 WHITE_IS_ZERO, GREY, RGB, PALETTE, SEPARATED, YCBCR, CIELAB, COLORMAP = 0, 1, 2, 3, 5, 6, 8, 320
-PREMULTIPLIED, STRAIGHT = 1, 2
 RAW, LZW, DEFLATE, OLD_DEFLATE, PACKBITS, OLD_JPEG, JPEG = 1, 5, 8, 32946, 32773, 6, 7
 LZW_CLEAR, LZW_END, LZW_FIRST, LZW_LONGEST = 256, 257, 258, 12
 # The compressions of Windows' decoder: none, CCITT, LZW, JPEG, deflate and PackBits.
@@ -635,7 +634,7 @@ def _lzw(data: bytes, size: int) -> bytes:
             break
         if not table:
             break  # The first code is no clear code.
-        if code < len(table) and code != LZW_CLEAR and code != LZW_END:
+        if code < len(table):
             string = table[code]
         elif code == len(table) and previous is not None:
             string = previous + previous[:1]

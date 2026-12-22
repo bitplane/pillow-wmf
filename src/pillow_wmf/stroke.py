@@ -391,14 +391,6 @@ def join_outline(first: StrokeSegment, second: StrokeSegment, pen: PenGeometry, 
     return outline
 
 
-def line_outline(start: Point, end: Point, width: int, scale_x, scale_y) -> Polygon:
-    """Device-integer convenience entry point for diagnostic path probes."""
-    return widen_segment(
-        StrokeSegment.line((start[0] * 16, start[1] * 16), (end[0] * 16, end[1] * 16)),
-        realize_pen(width, scale_x, scale_y),
-    )
-
-
 def _inside_diamond(x: int, y: int, dx: int, dy: int, radius: int = 8) -> bool:
     """Legacy GIQ membership, with offsets and diamond radius in the same units."""
     distance = abs(x) + abs(y)

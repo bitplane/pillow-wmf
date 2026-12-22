@@ -48,7 +48,9 @@ from .widen import outline as widen_outline
 from .widener import dashes, widen, widen_dashes
 from .widener import segments as widener_segments
 
-BULK_GLYPH_PIXELS = 64  # From this many pixels, a glyph bitmap is painted with whole-image operations.
+# From this many pixels, a glyph bitmap is painted with whole-image operations. They take longer for smaller ones,
+# up to five times for gray text.
+BULK_GLYPH_PIXELS = 64
 
 
 def _covered(coverage: Image.Image, under: Image.Image, foreground: int) -> Image.Image:
@@ -943,16 +945,6 @@ class RasterPainter:
                 phase -= length
             return False
         return pen.style in (0, 6) or dash_is_foreground(pen.style, phase)
-
-    def stroke_fragments(self, paths: tuple[DevicePath, ...], *, miter=False):
-        if self.state.pen.style == PS_NULL:
-            return set(), set()
-        if not self.realized_pen.cosmetic:
-            return self._stroke_pixels(paths, miter=miter), set()
-        foreground, gaps = set(), set()
-        for pixel, mark in self._cosmetic_fragments(paths):
-            (foreground if mark else gaps).add(pixel)
-        return foreground, gaps - foreground
 
     def _stroke_pixels(self, paths: tuple[DevicePath, ...], *, miter=False) -> set[tuple[int, int]]:
         if self.state.pen.style == PS_NULL:
