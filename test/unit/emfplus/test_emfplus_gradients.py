@@ -21,8 +21,8 @@ from pillow_wmf.emfplus.path_gradients import (
     scaled_brush,
 )
 from pillow_wmf.emfplus.paths import Path
-from pillow_wmf.emfplus.scan import ceiling, fill
-from pillow_wmf.emfplus.single import IDENTITY, Matrix, add, divide, f32, sub
+from pillow_wmf.emfplus.scan import fill
+from pillow_wmf.emfplus.single import IDENTITY, Matrix, add, divide, f32, pixel_edge, sub
 
 RED, GREEN, BLUE, WHITE, BLACK = 0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0xFFFFFFFF, 0xFF000000
 GRAY = partial(LinearGradientBrush.create, start=BLACK, end=WHITE)
@@ -209,7 +209,7 @@ def test_triangles_cover_what_the_rasteriser_does():
     for _ in range(300):
         corners = [(f32(chance.uniform(-5, 40)), f32(chance.uniform(-5, 40))) for _ in range(3)]
         triangle = Triangle(corners, ((0.0,) * 4,) * 3, Blend(), False)
-        vertices = [(ceiling(f32(x * 16)), ceiling(f32(y * 16))) for x, y in corners]
+        vertices = [(pixel_edge(f32(x * 16)), pixel_edge(f32(y * 16))) for x, y in corners]
         spans = {y: (start, end) for y, start, end in fill([vertices], False, (-50, -50, 90, 90))}
         for y in range(-10, 50):
             found = triangle.extent(y)

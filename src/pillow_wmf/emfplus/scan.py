@@ -4,12 +4,11 @@ Every fill and every stroke but the opaque one-pixel lines ends here. The
 anti-aliased rasteriser starts from the same ``polygons``.
 """
 
-from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator
 
 from ..geometry import CurveRules, Point, Polygon, charge_geometry_points, coverage_spans, flatten_cubic
 from .outline import BEZIER, KIND, Builder, Outline
-from .single import Matrix, f32, sixteenth
+from .single import Matrix, f32, pixel_edge
 
 type Clip = tuple[int, int, int, int]  # Left, top, right, bottom in pixels, the last two exclusive.
 type Span = tuple[int, int, int]  # Row, first pixel, end.
@@ -19,15 +18,10 @@ CURVES = CurveRules(initial_error=0x6000, small_span=0x4000 - 16)
 WINDING, ALTERNATE = 2, 1
 
 
-def ceiling(value: float) -> int:
-    """GDI+'s rounding: to the nearest sixteenth first, then up."""
-    return sixteenth(value) + 15 >> 4
-
-
 def fixed_points(outline: Outline, matrix: Matrix) -> list[Point]:
-    """Points in sixteenths of a pixel, rounded as ``ceiling`` does."""
+    """Points in sixteenths of a pixel, rounded as ``pixel_edge`` does."""
     mapped = matrix.times(16).mapper()
-    return [(ceiling(x), ceiling(y)) for x, y in (mapped(*point) for point in outline.points)]
+    return [(pixel_edge(x), pixel_edge(y)) for x, y in (mapped(*point) for point in outline.points)]
 
 
 def _visible(control: list[Point], clip: Clip) -> bool:
@@ -83,20 +77,3 @@ def flattened(outline: Outline, matrix: Matrix, clip: Clip | None = None) -> Out
 def fill(figures: Iterable[Polygon], winding: bool, clip: Clip) -> Iterator[Span]:
     """Spans of the pixels whose top left corner, or centre under a half-pixel offset, is inside."""
     return coverage_spans(tuple(figures), *clip, fill_mode=WINDING if winding else ALTERNATE)
-
-
-class Rows:
-    """Spans that were ordered and without overlaps, to look up by row."""
-
-    def __init__(self, spans: Iterable[Span]):
-        self.rows: dict[int, tuple[list[int], list[int]]] = {}
-        for y, start, end in spans:
-            starts, ends = self.rows.setdefault(y, ([], []))
-            starts.append(start)
-            ends.append(end)
-
-    def intersection(self, spans: Iterable[Span]) -> Iterator[Span]:
-        for y, start, end in spans:
-            starts, ends = self.rows.get(y, ((), ()))
-            for index in range(bisect_right(ends, start), bisect_left(starts, end)):
-                yield y, max(start, starts[index]), min(end, ends[index])

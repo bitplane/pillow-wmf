@@ -32,11 +32,11 @@ from .driver_strings import driver_string_layers
 from .encodings import ClipRects
 from .gdi_records import GdiRecords
 from .graphics import Graphics
-from .image_effects import WaitingEffect
 from .image_records import IMAGES, ImagePainter
 from .images import Image, MetafileImage
 from .inks import Ink
-from .metafile_images import Nesting, Placement, play_metafile_image
+from .metafile_images import play_metafile_image
+from .nesting import Nesting, Placement
 from .objects import Font, ImageAttributes, StringFormat
 from .paths import Path
 from .pens import Pen
@@ -51,6 +51,7 @@ from .strings import string_layers
 from .table import ObjectTable
 from .text_engine import TextMode
 from .validation import accepted, file_header
+from .waiting_effect import WaitingEffect
 from .writer import DRAWING
 
 VERSION_1_1_REVISION = 0xDBC01002  # Older files store whether to anti-alias, not the mode.

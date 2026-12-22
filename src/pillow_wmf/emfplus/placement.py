@@ -10,8 +10,7 @@ millimetre to the destination through that transform.
 
 from ..emf.file import Header
 from ..playback import PlaybackError
-from .image_geometry import Rect as Extent
-from .image_geometry import without_last_pixel
+from .image_geometry import Extent, without_last_pixel
 from .single import Matrix, add, divide, dots_per_inch, f32, sub
 
 Rect = tuple[int, int, int, int]

@@ -45,9 +45,22 @@ from .penstyle import PenStyle
 from .pixel_outlines import pixel_outlines
 from .records import Record
 from .regions import Region
-from .scan import Clip, Rows, Span, ceiling, flattened, polygons
+from .scan import Clip, Span, flattened, polygons
 from .scan import fill as whole_pixels
-from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, device_length, f32, floor_int, pixels_around, sub
+from .single import (
+    EPSILON,
+    IDENTITY,
+    Matrix,
+    PointF,
+    RectF,
+    add,
+    device_length,
+    f32,
+    floor_int,
+    pixel_edge,
+    pixels_around,
+    sub,
+)
 from .widening import widen
 
 DISPLAY_DPI = 96.0  # Of the reference. Files for a much finer device get smaller anchors.
@@ -192,9 +205,9 @@ def _pixels(corners: tuple[PointF, PointF], stage: Stage) -> Iterator[Span]:
     """The pixels of an upright rectangle. GDI+ rounds its edges coarser than those of an outline."""
     (x1, y1), (x2, y2) = stage.matrix.transform(corners)
     left, top, right, bottom = stage.clip
-    start, end = max(ceiling(min(x1, x2)), left), min(ceiling(max(x1, x2)), right)
+    start, end = max(pixel_edge(min(x1, x2)), left), min(pixel_edge(max(x1, x2)), right)
     if start < end:
-        for y in range(max(ceiling(min(y1, y2)), top), min(ceiling(max(y1, y2)), bottom)):
+        for y in range(max(pixel_edge(min(y1, y2)), top), min(pixel_edge(max(y1, y2)), bottom)):
             yield y, start, end
 
 
@@ -311,8 +324,8 @@ def _inner_pixels(figures: Outline, area: Outline, stage: Stage) -> list[Polygon
     box = min(xs) >> 4, min(ys) >> 4, (max(xs) >> 4) + 1, (max(ys) >> 4) + 1
     visible = max(min(box[3], clip[3]) - max(box[1], clip[1]), 0)
     charge_geometry_points(8 * (box[3] - box[1] - visible))  # About what a row takes.
-    rows = Rows(whole_pixels(inside, figures.winding, box))
-    outlines = pixel_outlines(rows.intersection(whole_pixels(stroked, area.winding, box)))
+    rows = Area.rows(whole_pixels(inside, figures.winding, box))
+    outlines = pixel_outlines(rows.clip(whole_pixels(stroked, area.winding, box)))
     return [[(16 * x, 16 * y) for x, y in outline] for outline in outlines]
 
 
