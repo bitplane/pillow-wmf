@@ -19,43 +19,22 @@ from functools import cached_property
 from itertools import accumulate
 from math import ceil, floor
 
-from .dbcs import collapse_advances
 from .gdi import InvalidOperation
 from .mapping import fixed, rounded
 from .numeric import float32
-from .text_encoding import decode_single_byte
 from .text_layout import TextLayout
 from .text_math import text_rotation
 from .vector_font import VectorStrike
 
 
-def layout_text(
-    font,
-    text,
-    x,
-    y,
-    alignment,
-    advances,
-    *,
-    characters=None,
-    glyph_indices=None,
-    vertical_advances=(),
-    byte_lengths=(),
-    byte_indexed_advances=True,
-    **settings,
-):
-    """Place independently realized glyphs; explicit advances replace metrics. ``settings`` are those of ``_Run``."""
-    if characters is None and glyph_indices is None:
-        characters = decode_single_byte(text, 1252)
-    if glyph_indices is None:
-        byte_lengths = byte_lengths or (1,) * len(characters)
-        if len(byte_lengths) != len(characters) or sum(byte_lengths) != len(text):
-            raise InvalidOperation("Decoded character spans must cover the text bytes")
-        advances = collapse_advances(advances, byte_lengths, byte_indexed=byte_indexed_advances)
-        vertical_advances = collapse_advances(vertical_advances, byte_lengths, byte_indexed=byte_indexed_advances)
+def layout_text(font, characters, x, y, alignment, advances, *, glyph_indices=None, vertical_advances=(), **settings):
+    """Place independently realized glyphs, of characters or else of glyph indices; explicit advances replace metrics.
+
+    ``settings`` are those of ``_Run``.
+    """
     count = len(characters) if glyph_indices is None else len(glyph_indices)
     if advances and len(advances) != count:
-        raise InvalidOperation("Text advance count must match the byte count")
+        raise InvalidOperation("Text advance count must match the character count")
     if vertical_advances and len(vertical_advances) != count:
         raise InvalidOperation("Vertical advance count must match the glyph count")
     kind = _kind(font, settings.get("escapement", 0), advances, vertical_advances)

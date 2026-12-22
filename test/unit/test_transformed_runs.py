@@ -12,10 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace, RasterContext
+from pillow_wmf import BitmapFontFace, FontCollection, FontFace, RasterContext
 from pillow_wmf.font_scaler import scaler
 from pillow_wmf.glyph import Glyph
 from pillow_wmf.objects import FontRequest, UnicodeText
+from pillow_wmf.text_layout import TextLayout
+from pillow_wmf.turned_runs import _box, reflected_run, transformed_run
 
 ROOT = Path(__file__).parents[1]
 RUNS = json.loads((Path(__file__).with_name("transformed_runs.json")).read_text())
@@ -95,9 +97,6 @@ def test_an_outline_at_45_degrees_moves_off_the_pixel_centres():
 def test_a_reflected_run_reflects_its_origins_and_box_about_the_reference_point():
     # GDI's general box takes the reference pixel and one past the run's end:
     # along x it reflects about that pixel's centre, across y about the point.
-    from pillow_wmf.bitmap_font import _box, reflected_run
-    from pillow_wmf.text_layout import TextLayout
-
     # Each glyph's strokes are already reflected about its pen, one pixel
     # left and two up from its mask: only the pens move.
     glyph = Glyph((2, 3), (1, -2), b"\xff" * 6, 4)
@@ -105,6 +104,32 @@ def test_a_reflected_run_reflects_its_origins_and_box_about_the_reference_point(
     reflected = reflected_run(layout, (-1, -1), 10, 8)
     assert [(left, top) for left, top, _ in reflected.glyphs] == [(11, 6), (7, 6)]
     assert reflected.background == _box(2, 6, 11, 16)
+
+
+def test_a_turned_run_keeps_every_sample_of_a_smoothed_glyph():
+    """A character that a raster face lacks comes from an outline face, as a ClearType mask of three samples a pixel."""
+    # Two pixels across and one down.
+    glyph = Glyph((2, 1), (0, 0), b"\1\2\3\4\5\6", 2, channels=3)
+    layout = TextLayout(((10, 20, glyph),))
+    turned = [transformed_run(layout, False, turns, 10, 20).glyphs[0] for turns in range(4)]
+    assert [(left, top, *g.size) for left, top, g in turned] == [
+        (10, 20, 2, 1),
+        (10, 18, 1, 2),
+        (8, 19, 2, 1),
+        (9, 20, 1, 2),
+    ]
+    assert [g.pixels for _, _, g in turned] == [b"\1\2\3\4\5\6", b"\4\5\6\1\2\3", b"\6\5\4\3\2\1", b"\1\2\3\4\5\6"]
+
+
+@pytest.mark.parametrize("world", ((-1, 0, 0, -1), (0, 1, -1, 0), (0, -1, 1, 0)))
+def test_a_turned_raster_run_draws_the_characters_its_face_lacks(world):
+    (raster,) = BitmapFontFace.from_path(ROOT / "fonts/bidi-raster.fon")
+    dc = RasterContext(96, 96, fonts=FontCollection([raster]), trace_calls=False)
+    dc.set_graphics_mode(2)
+    dc.set_world_transform(*world, 48, 48)
+    dc.select_object(dc.create_font(FontRequest(height=16, charset=177, face_name=raster.family)))
+    dc.ext_text_out(0, 0, "\u0e01")
+    assert dc.image.convert("L").getextrema()[0] < 255
 
 
 @pytest.mark.parametrize(("escapement", "orientation"), ((300, 0), (0, 900), (200, 1100), (0, 450)))
