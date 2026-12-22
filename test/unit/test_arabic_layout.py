@@ -16,7 +16,17 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontCollection, FontFace, SystemFontCollection
-from pillow_wmf.arabic_text import ARABIC, COMMON, CONTROL, NEUTRAL, NUMBER, WESTERN, ArabicRun, itemize
+from pillow_wmf.arabic_text import (
+    ARABIC,
+    COMMON,
+    CONTROL,
+    NEUTRAL,
+    NUMBER,
+    WESTERN,
+    ArabicRun,
+    itemize,
+    itemize_letters,
+)
 from pillow_wmf.bidi import level_runs
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import FontRequest, UnicodeText
@@ -159,6 +169,21 @@ def test_items_divide_by_script(text, items):
             found += itemize(text, clusters)
     found.sort(key=lambda item: item[1])
     assert [(script, "".join(text[index] for index in members)) for script, members in found] == items
+
+
+@pytest.mark.parametrize(
+    ("text", "items"),
+    [
+        ("A\uac00B", ["A", "\uac00", "B"]),
+        ("A\u4e00\u3042B", ["A", "\u4e00", "\u3042", "B"]),
+        ("\uac00 BA", ["\uac00 ", "BA"]),
+        ("\uac00\uac00.", ["\uac00\uac00."]),
+        ("A\u0301\uac00", ["A\u0301", "\uac00"]),
+    ],
+)
+def test_letters_read_left_to_right_divide_by_script(text, items):
+    found = [members for _, members in itemize_letters(text, range(len(text)))]
+    assert ["".join(text[index] for index in members) for members in found] == items
 
 
 @pytest.mark.parametrize(

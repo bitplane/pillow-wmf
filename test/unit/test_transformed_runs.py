@@ -126,3 +126,22 @@ def test_the_box_of_a_run_apart_from_its_glyphs_holds_their_ink(escapement, orie
     # White text leaves only the box to see.
     ink, box = bounds(1, 0), bounds(2, 0xFFFFFF)
     assert box[0] <= ink[0] and box[1] <= ink[1] and ink[2] <= box[2] and ink[3] <= box[3]
+
+
+def test_an_orientation_alone_turns_the_glyphs():
+    def ink(escapement, orientation):
+        dc = RasterContext(96, 96, fonts=FONTS, trace_calls=False)
+        dc.set_graphics_mode(2)
+        dc.set_background_mode(1)
+        dc.set_text_alignment(24)
+        font = FontRequest(
+            height=-20, escapement=escapement, orientation=orientation, weight=400, quality=3, face_name=FACE
+        )
+        dc.select_object(dc.create_font(font))
+        dc.ext_text_out(48, 48, "A")
+        image = dc.image.convert("L").point(lambda value: 255 - value)
+        return image.crop(image.getbbox())
+
+    turned = ink(0, 900)
+    assert turned.size == ink(900, 900).size != ink(0, 0).size
+    assert turned.tobytes() == ink(900, 900).tobytes()
