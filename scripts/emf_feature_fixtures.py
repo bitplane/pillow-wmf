@@ -1378,6 +1378,39 @@ def text_script_parts(advances):
     return draw
 
 
+def text_script_parts_apart(d):
+    """Runs of several scripts with natural advances, their glyphs turned apart from the escapement.
+
+    The first column goes on from the current position that each run leaves.
+    """
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE))
+    strings = ("A\uac00B", "A\u4e00\u3042B", "\uac00 BA", "A\uac00\uac00\u0393", "\u0393A\u4e00")
+    # Escapements, orientations, alignments, weights and where each run starts.
+    columns = (
+        (300, 0, 0x19, 400, (4, 22)),
+        (0, 300, 0x18, 400, (42, 16)),
+        (300, 0, 0x1A, 700, (92, 10)),
+        (200, 1100, 0x18, 400, (99, 20)),
+    )
+    for escapement, orientation, alignment, weight, (left, top) in columns:
+        text_font(
+            d,
+            -d.u(9),
+            "Pillow WMF DBCS",
+            charset=129,
+            escapement=escapement,
+            orientation=orientation,
+            weight=weight,
+        )
+        d.add(fixed.SetTextAlign(alignment))
+        for row, string in enumerate(strings):
+            d.add(fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, float(d.u(left)), float(d.u(top + 24 * row))))
+            d.add(fixed.MoveToEx(0, 0))
+            d.add(ext_text_w(d, 0, 0, string, mode=2, scales=(0.0, 0.0)))
+            if alignment & 1:
+                d.add(ext_text_w(d, 0, 0, "B", mode=2, scales=(0.0, 0.0)))
+
+
 def text_lone_scripts(d):
     """Runs of a single script under transforms, which the language pack draws in one call, and Thai among letters."""
     d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
@@ -1394,6 +1427,29 @@ def text_lone_scripts(d):
             text_font(d, -d.u(11), family, charset=charset)
             x, y = d.u((6, 122)[column]), d.u((9, 14)[column] + 24 * row)
             d.add(fixed.SetWorldTransform(*world, float(x), float(y)))
+            steps = tuple(d.u(value) for value in advances)
+            d.add(ext_text_w(d, 0, 0, string, advances=steps, mode=2, scales=(0.0, 0.0)))
+
+
+def text_script_parts_bold(d):
+    """Simulated bold in the scripts Uniscribe places glyph by glyph, alone and among letters, under transforms."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    wide, thai = ("Pillow WMF DBCS", 129), ("Pillow WMF Thai", 222)
+    hebrew = ("Pillow WMF Bidi", 177)
+    rows = (
+        (wide, "A\uac00B", ()),
+        (wide, "\uac00\uac00\uac00", ()),
+        (thai, "A\u0e01\u0e1b", ()),
+        (hebrew, "A\u05d0\u05d1", ()),
+        (hebrew, "A\u05d0\u05d1", (9, 6, 8)),
+    )
+    columns = ((TURNED, 0, (5, 8)), ((-1.0, 0.0, 0.0, 1.0), 0, (76, 13)), ((1.0, 0.0, 0.0, 1.0), 300, (88, 20)))
+    for world, escapement, (left, top) in columns:
+        for row, ((family, charset), string, advances) in enumerate(rows):
+            if world[0] < 0 and charset == 177:
+                continue  # Windows paints only the background of these.
+            text_font(d, -d.u(10), family, charset=charset, weight=700, escapement=escapement, orientation=escapement)
+            d.add(fixed.SetWorldTransform(*world, float(d.u(left)), float(d.u(top + 24 * row))))
             steps = tuple(d.u(value) for value in advances)
             d.add(ext_text_w(d, 0, 0, string, advances=steps, mode=2, scales=(0.0, 0.0)))
 
@@ -2034,6 +2090,8 @@ FEATURES = (
     ("text-double-bytes", text_double_bytes, (128,)),
     ("text-script-parts", text_script_parts(False), (128, 51)),
     ("text-script-parts-dx", text_script_parts(True), (128, 51)),
+    ("text-script-parts-apart", text_script_parts_apart, (128, 51)),
+    ("text-script-parts-bold", text_script_parts_bold, (128, 51)),
     ("text-lone-scripts", text_lone_scripts, (128, 51)),
     ("text-apart-boxes", text_apart_boxes, (128, 51)),
     ("text-apart-ink", text_apart_ink, (128,)),

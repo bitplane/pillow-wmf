@@ -597,7 +597,7 @@ class TextPreparation:
                     )
                     return layout, rectangle
                 if not advances and any(run.glyphs for run in runs):
-                    advances = tuple(self._transformed_widths(request, face, characters, runs, blanks, options))
+                    advances = tuple(self._transformed_widths(request, face, characters, runs, blanks, options)[0])
             layout = self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
             )
@@ -1067,11 +1067,13 @@ class TextPreparation:
         raster one by quarter turns; others lie along the page.
         """
         if general:
-            widths = self._transformed_widths(request, face, characters, runs, blanks, options)
+            widths, total = self._transformed_widths(request, face, characters, runs, blanks, options)
         else:
             widths = self._reading_widths(request, face, characters, runs, blanks)
+            total = sum(widths)
         cells = advances or tuple(widths)
-        total = sum(cells)
+        if advances:
+            total = sum(advances)
         # A mirrored DC holds the alignment's edges swapped; the language pack works in its own.
         swap = 2 if self.mapping.rtl else 0
 
@@ -1116,19 +1118,27 @@ class TextPreparation:
         return TextLayout(glyphs, space.background, position, space.decorations + decorations, fixed)
 
     def _transformed_widths(self, request, face, characters, runs, blanks, options):
-        """Each character's logical advance, as ``_reading_widths`` gives it, in an outline font under a transform.
+        """Each character's logical advance, as ``_reading_widths`` gives it, in an outline font under a transform,
+        and the run's width.
 
         Such a font's glyphs advance by 28.4 fractions of a pixel, or by whole
-        ones where the transform only scales and mirrors. GDI reports the
-        extents of a run it measures from their sums; Uniscribe caches each
-        glyph's logical width truncated, and maps the running totals of a run
-        it places to whole pixels and back.
+        ones where the transform only scales and mirrors, and by one more in
+        simulated bold. GDI reports the extents of a run it measures from
+        their sums; Uniscribe caches each glyph's logical width truncated,
+        and maps the running totals of a run it places to whole pixels and
+        back. The width sums what each run measures alone: along an
+        escapement apart from the orientation, GDI gives its glyphs' ink
+        rather than their advances.
         """
         scale = abs(Fraction(self.mapping.linear_scale[0]))
         em = Fraction(self._logical_em(request, face)[1]) / face.units_per_em
         _, m12, m21, _ = self._linear_transform()
         steps = 16 if m12 or m21 or request.orientation % 3600 else 1
-        widths = [0] * len(characters)
+        pixel = em * scale
+        if steps == 1:
+            pixel = Fraction(rounded(pixel * 65536), 65536)  # The driver's 16.16 scale, as it advances glyphs.
+        bold = simulates_bold(face.weight, request.weight)
+        widths, width = [0] * len(characters), 0
         for run in runs:
             indices = [index for index in run.indices if index not in blanks]
             if not indices:
@@ -1137,17 +1147,21 @@ class TextPreparation:
                 total, ends = 0, []
                 for index in reversed(indices) if run.backward else indices:
                     units = face.design_advances.get(face.cmap.get(ord(characters[index]), 0), 0)
-                    total += math.trunc(Fraction(rounded(units * em * scale * steps), steps) / scale)
+                    pixels = Fraction(rounded(units * pixel * steps), steps) + (bold if units else 0)
+                    total += math.trunc(pixels / scale)
                     ends.append(_round_away(_round_away(total * scale) / scale))
                 if run.backward:
                     indices.reverse()
+                width += ends[-1]
             else:
                 text = "".join(characters[index] for index in indices)
                 origin = self.mapping.fixed_point(0, 0)
-                ends = self._transformed_text(request, face, text, None, origin, 24, (), options, ()).extents
+                measured = self._transformed_text(request, face, text, None, origin, 24, (), options, ())
+                ends = measured.extents
+                width += measured.size[0] if measured.size is not None else ends[-1]
             for index, (before, after) in zip(indices, pairwise((0, *ends)), strict=True):
                 widths[index] = after - before
-        return widths
+        return widths, width
 
     def _analysed(self, face):
         """Whether Uniscribe analyses a face's text: symbol, OEM and double-byte raster faces read left to right."""
@@ -1837,15 +1851,18 @@ class TextPreparation:
             total += units
             # A rotating run adds simulated bold's pixel itself.
             device += font.glyph_advance(index, bold=not rotating)[0]
-            if font.embolden and units and (rotating or not compatible):
-                # Simulated bold widens each glyph by a device pixel, which a whole-pixel advance holds already.
+            if font.embolden and units and reaches is None and (rotating or not compatible):
+                # Simulated bold widens each glyph by a device pixel, which a whole-pixel advance holds already,
+                # as does each glyph's reach.
                 bold += 16 / Fraction(scale)
             if reaches is not None:
                 extent = Fraction(reaches[place]) / Fraction(scale)
             elif rotating or compatible:
                 extent = Fraction(device) / Fraction(scale)
             else:
-                extent = Fraction(total) * extent_em / upem
+                # A pixel's 16.16 fraction for each unit of the em, which takes an exact half pixel down or up.
+                pixels = Fraction(_round_half_away(Fraction(extent_em) * Fraction(scale) / 16 / upem * 65536), 65536)
+                extent = total * pixels * 16 / Fraction(scale)
             if reaches is None:
                 spaced += spacings[place]
                 extent += Fraction(spaced) / Fraction(scale)
