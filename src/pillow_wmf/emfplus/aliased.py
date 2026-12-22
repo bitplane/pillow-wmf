@@ -47,7 +47,7 @@ from .records import Record
 from .regions import Region
 from .scan import Clip, Rows, Span, ceiling, flattened, polygons
 from .scan import fill as whole_pixels
-from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, device_length, f32, floor_int, sub
+from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, device_length, f32, floor_int, pixels_around, sub
 from .widening import widen
 
 DISPLAY_DPI = 96.0  # Of the reference. Files for a much finer device get smaller anchors.
@@ -162,9 +162,7 @@ def _visible(box: RectF, stage: Stage) -> bool:
 
 def _enclosed(box: RectF, stage: Stage) -> bool:
     """Whether nothing with these bounds needs clipping. GDI+ adds a pixel on the right and below."""
-    x, y, width, height = box
-    left, top = floor_int(x), floor_int(y)
-    right, bottom = 1 - floor_int(-add(x, width)), 1 - floor_int(-add(y, height))
+    left, top, right, bottom = pixels_around(box)
     if stage.region is not None:
         return stage.region.encloses((left, top, right, bottom))
     clip = stage.clip

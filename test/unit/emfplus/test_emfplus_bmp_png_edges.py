@@ -4,9 +4,8 @@ import runpy
 from pathlib import Path
 
 import pytest
+from image_rows import rows
 
-from pillow_wmf.emfplus.image_files import load_image
-from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.pixels import UnreadableImage
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -15,11 +14,6 @@ ROOT = Path(__file__).resolve().parents[3]
 @pytest.fixture(scope="module")
 def edges():
     return runpy.run_path(str(ROOT / "scripts/emfplus_bmp_png_edge_fixtures.py"))
-
-
-def rows(data):
-    picture = load_image(Bitmap.from_file(data))
-    return [picture.row(y) for y in range(picture.height)]
 
 
 def test_bit_fields_with_an_empty_colour_are_not_drawn(edges):

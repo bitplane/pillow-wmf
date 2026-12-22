@@ -359,20 +359,6 @@ def _either(first: bytes, second: bytes) -> bytes:
     return (int.from_bytes(first, "little") | int.from_bytes(second, "little")).to_bytes(len(first), "little")
 
 
-def field_color(value, mask, *, replicate=True):
-    shift = (mask & -mask).bit_length() - 1
-    field = (value & mask) >> shift
-    bits = (mask >> shift).bit_length()
-    if bits >= 8:
-        return field >> (bits - 8)
-    result = field << (8 - bits)
-    if replicate:
-        # GDI copies the field once into the low bits. It does not keep
-        # repeating very narrow fields until the entire byte is filled.
-        result |= result >> bits
-    return result
-
-
 def _mask_field(mask):
     """GDI's shift and width for a channel mask, from its lowest run of set bits."""
     low = (mask & -mask).bit_length() - 1
@@ -386,9 +372,10 @@ def bitfield_color(value, masks, *, replicate=True):
 
     Each channel keeps every bit its mask selects, shifted by the mask's
     lowest run of set bits. A field narrower than 8 bits is widened by
-    copying it once into its low bits. The channels are combined without
+    copying it into its low bits. The channels are combined without
     clamping, so a mask whose bits extend past that run carries into the
-    following channel; contiguous masks convert as ``field_color`` does.
+    following channel. GDI copies a narrow field only once, so a very narrow
+    one leaves the rest of the byte empty.
     """
     combined = 0
     for position, mask in enumerate(masks):

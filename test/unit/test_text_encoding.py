@@ -13,8 +13,9 @@ from pillow_wmf import (
     UnsupportedOperation,
 )
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.text import FontRun, decode_single_byte, layout_text
-from pillow_wmf.text_encoding import language_flags
+from pillow_wmf.text import FontRun
+from pillow_wmf.text_encoding import decode_single_byte, language_flags
+from pillow_wmf.text_placement import layout_text
 from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"

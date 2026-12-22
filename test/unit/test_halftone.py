@@ -13,11 +13,11 @@ from pillow_wmf.halftone import (
     HalftoneReduction,
     RunExpansionAxis,
     cell_weights,
+    classify_content,
     halftone_bitmap,
     replication_candidate,
-    replication_content,
+    tent_power,
 )
-from pillow_wmf.halftone_power import tent_power
 from pillow_wmf.halftone_scan import ExpansionWindow, ReductionScanReader
 
 
@@ -219,7 +219,7 @@ def test_large_constant_image_is_classified_for_replication():
 @pytest.mark.parametrize("colours,replicate", ((19, True), (20, False), (21, False)))
 def test_sampled_classifier_has_a_strict_twenty_colour_boundary(colours, replicate):
     bitmap = RGBBitmap(129, 129, bytes(c for y in range(129) for x in range(129) for c in (x % colours, 71, 113)))
-    assert replication_content(bitmap, 0, 0, 129, 129) == replicate
+    assert classify_content(bitmap, 0, 0, 129, 129).replicate == replicate
 
 
 def test_replication_ties_and_reflection_are_output_addressed():

@@ -8,20 +8,14 @@ averages the image first, down to about the size it is drawn at.
 from collections.abc import Iterator
 from fractions import Fraction
 from itertools import accumulate
-from math import floor, inf, nextafter
+from math import floor
 
 from ..geometry import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from .pixels import ROW_CACHE, PixelSource, instance_cache
-from .single import f32, rounded
+from .single import double_below, f32, rounded
 
 ONE = 0x10000
-
-
-def _down(value: Fraction) -> float:
-    """An exact number as a double. Those are rounded towards minus infinity too."""
-    nearest = float(value)
-    return nextafter(nearest, -inf) if Fraction(nearest) > value else nearest
 
 
 class _Axis:
@@ -69,7 +63,7 @@ class ReducedRows:
     def __init__(self, source: PixelSource, width: int, height: int, top: int, bottom: int):
         self.width, self.height, self.dpi = width, bottom - top, source.dpi
         self._source, self._columns = source, _Axis(source.width, width)
-        start = _down(Fraction(_down(Fraction(source.height, height))) * top)
+        start = double_below(Fraction(double_below(Fraction(source.height, height))) * top)
         self._top = floor(f32(start))
         fraction = f32(start - self._top)
         self._lines = _Axis(source.height, height, rounded(f32(fraction * ONE)) if fraction > 0 else 0)

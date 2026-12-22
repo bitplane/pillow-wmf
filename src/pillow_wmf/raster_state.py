@@ -98,7 +98,3 @@ class DrawingState:
 
     def snapshot(self):
         return replace(self, mapping=replace(self.mapping))
-
-
-# Retain the previous raster module's import name.
-SavedDC = DrawingState

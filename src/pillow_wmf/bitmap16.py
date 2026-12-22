@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from struct import pack, unpack_from
 
 from .binary import ResourceLimitError
-from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, RGBBitmap, field_color, validate_masks
+from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, RGBBitmap, bitfield_color, validate_masks
 from .objects import BitmapData
 
 
@@ -101,7 +101,7 @@ class Bitmap16Layout:
                 else:
                     size = self.depth // 8
                     value = int.from_bytes(self.data[start + x * size : start + (x + 1) * size], "little")
-                    pixels.extend(field_color(value, mask, replicate=replicate_channels) for mask in masks)
+                    pixels.extend(bitfield_color(value, masks, replicate=replicate_channels))
         return RGBBitmap(self.width, self.height, bytes(pixels))
 
     def device_bitmap(self):

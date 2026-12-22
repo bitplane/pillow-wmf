@@ -3,7 +3,7 @@ from struct import pack, pack_into
 import pytest
 
 from pillow_wmf import FormatError, RasterContext
-from pillow_wmf.bitmap import RejectedBitmap, RGBBitmap, bitfield_color, decode_dib, encode_dib, field_color, read_dib
+from pillow_wmf.bitmap import RejectedBitmap, RGBBitmap, bitfield_color, decode_dib, encode_dib, read_dib
 from pillow_wmf.dib_rle import decode_rle
 from pillow_wmf.halftone import HalftoneContent, classify_content
 from pillow_wmf.halftone_fixup import fixup_bitmap
@@ -64,13 +64,13 @@ def test_bitfields_duplicate_source_bits_once_not_linear_scale(bits):
     mask = (1 << bits) - 1
     for value in range(1 << bits):
         repeated = (format(value, f"0{bits}b") * 2)[:8].ljust(8, "0")
-        assert field_color(value << 3, mask << 3) == int(repeated, 2)
-        assert field_color(value << 3, mask << 3, replicate=False) == (value << 8) >> bits
+        assert bitfield_color(value << 3, (mask << 3,))[0] == int(repeated, 2)
+        assert bitfield_color(value << 3, (mask << 3,), replicate=False)[0] == (value << 8) >> bits
 
 
 @pytest.mark.parametrize("mask,expected", ((1, 192), (3, 240), (7, 252), (15, 255), (31, 255), (63, 255)))
 def test_bitfield_maximum_matches_native_channel_ramps(mask, expected):
-    assert field_color(mask, mask) == expected
+    assert bitfield_color(mask, (mask,))[0] == expected
 
 
 def test_empty_bitfield_mask_is_rejected():

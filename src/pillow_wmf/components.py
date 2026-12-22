@@ -16,6 +16,7 @@ contour of a glyph that FreeType assembled.
 import struct
 from collections.abc import Callable
 from dataclasses import dataclass
+from math import isqrt
 
 from .font_scaler import _fix_mul
 
@@ -49,8 +50,6 @@ class Component:
 
 
 def _hypotenuse(a, b) -> int:
-    from math import isqrt  # noqa: PLC0415 - only scaled offsets need it
-
     return isqrt(a * a + b * b)
 
 

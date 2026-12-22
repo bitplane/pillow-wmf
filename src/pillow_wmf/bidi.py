@@ -52,7 +52,7 @@ _EMBEDDING_END = kind_of(0x202C)
 DIGITS = kind_of(ord("0"))
 JOINERS = frozenset("\u200c\u200d")
 # Zero-width characters a text run may hold besides the control characters.
-_ZERO_WIDTH = JOINERS | frozenset("\u034f\u061c\u180b\u180c\u180d\u180e\u200b\u200e\u200f\ufeff")
+ZERO_WIDTH = JOINERS | frozenset("\u034f\u061c\u180b\u180c\u180d\u180e\u200b\u200e\u200f\ufeff")
 # A script's mark joins the placeholders that stand in for its letter.
 _PLACEHOLDERS = frozenset((0xD7, *range(0x2012, 0x2016), 0x2022, *range(0x25FB, 0x25FF), 0x25CC))
 
@@ -691,7 +691,7 @@ def zero_width(character):
 
     The word joiner belongs to the text beside it and draws its own glyph.
     """
-    if character in _ZERO_WIDTH:
+    if character in ZERO_WIDTH:
         return True
     return character >= "\xa0" and character != "\u2060" and bool(KINDS[kind_of(ord(character))].traits & Trait.CONTROL)
 

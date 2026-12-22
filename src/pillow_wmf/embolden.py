@@ -15,14 +15,16 @@ three points stay as they are, and consecutive coincident points move
 together. All arithmetic is the rasterizer's integer arithmetic.
 """
 
+from .numeric import trunc_div
+
 
 def _div(divisor: int, value: int) -> int:
     """``value / divisor`` rounded half away from zero (the rasterizer's CompDiv)."""
-    half = _trunc_div(divisor, 2) if divisor else 0
+    half = trunc_div(divisor, 2) if divisor else 0
     value += half if (divisor < 0) == (value < 0) else -half
     if not divisor:
         return 0x7FFFFFFF + (value < 0)
-    return _trunc_div(value, divisor)
+    return trunc_div(value, divisor)
 
 
 def _mul26_6(a: int, b: int) -> int:
@@ -58,11 +60,6 @@ def _frac_sqrt(value: int) -> int:
     return root + (root < last)
 
 
-def _trunc_div(value: int, divisor: int) -> int:
-    quotient = abs(value) // abs(divisor)
-    return quotient if (value < 0) == (divisor < 0) else -quotient
-
-
 def _normalize(x: int, y: int) -> tuple[int, int]:
     """A unit vector in 2.14 (the interpreter's itrp_Normalize)."""
     if not x and not y:
@@ -86,7 +83,7 @@ def _normalize(x: int, y: int) -> tuple[int, int]:
 
     def component(value):
         rounded = value * 0x40000000 + (half if value >= 0 else -half)
-        return (_trunc_div(rounded, root) + 0x8000) >> 16
+        return (trunc_div(rounded, root) + 0x8000) >> 16
 
     return component(x), component(y)
 

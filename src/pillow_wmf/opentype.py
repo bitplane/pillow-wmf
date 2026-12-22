@@ -211,6 +211,14 @@ class OpenTypeLayout:
             position += direction
         return None
 
+    def _beside(self, buffer, position, lookup, step, tests):
+        """Whether the glyphs before (``step`` -1) or after a position pass the tests, from the nearest one on."""
+        for test in tests:
+            position = self._step(buffer, position, lookup, step)
+            if position is None or not test(buffer[position].glyph):
+                return False
+        return True
+
     def _apply_context(self, buffer, position, lookup, features, table):
         kind, coverage, definitions, rule_sets = table
         glyph = buffer[position].glyph
@@ -228,21 +236,11 @@ class OpenTypeLayout:
             matched = self._match(buffer, position, lookup, features, [tests[1](value) for value in inputs])
             if matched is None:
                 continue
-            current, fits = position, True
-            for value in back:
-                current = self._step(buffer, current, lookup, -1)
-                if current is None or not tests[0](value)(buffer[current].glyph):
-                    fits = False
-                    break
-            current = matched[-1] if matched else position
-            for value in ahead if fits else ():
-                current = self._step(buffer, current, lookup, 1)
-                if current is None or not tests[2](value)(buffer[current].glyph):
-                    fits = False
-                    break
-            if not fits:
-                continue
             positions = [position, *matched]
+            if not self._beside(buffer, position, lookup, -1, map(tests[0], back)):
+                continue
+            if not self._beside(buffer, positions[-1], lookup, 1, map(tests[2], ahead)):
+                continue
             end = positions[-1] + 1
             for sequence, nested in records:
                 if sequence >= len(positions):

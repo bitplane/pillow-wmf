@@ -14,11 +14,11 @@ from dataclasses import dataclass, replace
 from ..geometry import charge_painting
 from .areas import BAND_WORK, EMPTY, UNLIMITED, Area, Box
 from .constants import CombineMode, RegionNodeType
-from .outline import Outline, path_outline, polyline
+from .outline import Outline, path_outline, rectangle
 from .paths import Path
 from .regions import Region, RegionNode
 from .scan import ceiling, fill, flattened, polygons
-from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, f32, rounded, sub
+from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, f32, sixteenth, sub
 
 NEAREST, LARGEST = -4194304.0, 8388608.0  # Rectangles of GDI+'s regions begin at and extend to this at most.
 MOVE_WORK = 8  # What transforming or moving a point counts as, in painted pixels.
@@ -80,12 +80,6 @@ def mapped_rectangle(rect: RectF, matrix: Matrix) -> RectF:
     return left, top, sub(right, left), sub(bottom, top)
 
 
-def quadrangle(rect: RectF) -> Outline:
-    x, y, width, height = rect
-    right, bottom = add(x, width), add(y, height)
-    return polyline(((x, y), (right, y), (right, bottom), (x, bottom)))
-
-
 def limited(rect: RectF) -> RectF | RegionNodeType:
     """A rectangle as GDI+ puts it into a region: upright, and within limits."""
     x, y, width, height = rect
@@ -117,10 +111,6 @@ def rectangle_area(rect: RectF) -> Area:
     return Area.rectangle(ceiling(x), ceiling(y), ceiling(add(x, width)), ceiling(add(y, height)))
 
 
-def _sixteenth(value: float) -> int:
-    return rounded(f32(value * 16))
-
-
 def figures_area(outline: Outline, matrix: Matrix, window: Box) -> Area:
     """The pixels of a path."""
     if len(outline.points) < 2:
@@ -128,7 +118,7 @@ def figures_area(outline: Outline, matrix: Matrix, window: Box) -> Area:
     if outline.curved:
         figures = [vertices for vertices, _ in polygons(outline, matrix)]
     else:
-        points = [(_sixteenth(x), _sixteenth(y)) for x, y in flattened(outline, matrix).points]
+        points = [(sixteenth(x), sixteenth(y)) for x, y in flattened(outline, matrix).points]
         figures = [points[part.first : part.last + 1] for part in outline.figures() if part.first != part.last]
     if len(figures) == 1 and (corners := _upright(figures[0])) is not None:
         return Area.rectangle(*(value + 15 >> 4 for value in corners))
@@ -164,7 +154,7 @@ def _node_area(node: RegionNode, matrix: Matrix, window: Box, moves: tuple[Point
             if moves is None and not _has_size(rect):
                 return EMPTY
             if not matrix.simple:
-                return shape_area(Figures(quadrangle(rect), matrix, moves or ()), window)
+                return shape_area(Figures(rectangle(rect), matrix, moves or ()), window)
             rect = mapped_rectangle(rect, matrix)
             for move in moves or ():
                 rect = moved_rectangle(rect, move)
@@ -301,7 +291,7 @@ class Clipping:
         if isinstance(whole := limited(rect), RegionNodeType):
             return self._combine(whole, mode)
         if not matrix.simple:
-            return self._combine(Figures(quadrangle(rect), matrix), mode)
+            return self._combine(Figures(rectangle(rect), matrix), mode)
         rect = mapped_rectangle(rect, matrix)
         clipping = self._combine(limited(rect), mode)
         if mode == CombineMode.REPLACE:

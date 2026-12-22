@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from io import BytesIO
 from itertools import chain, pairwise
 
+from ..bidi import ZERO_WIDTH
 from ..font import FontFace
 from ..font_tables import NumberedFont
 from ..opentype import MARK, Entry
@@ -129,7 +130,7 @@ SARA_AM = {"\u0e33": ("\u0e4d", "\u0e32")}
 ABOVE = frozenset("\u0e31\u0e34\u0e35\u0e36\u0e37\u0e47\u0e48\u0e49\u0e4a\u0e4b\u0e4c\u0e4d\u0e4e")
 FORMATTING = "\u200c\u200d\u200e\u200f"
 # What has no width in any engine but that of Hebrew.
-NARROW = frozenset(FORMATTING + "\u200b\ufeff\u061c\u180b\u180c\u180d\u180e\u034f")
+NARROW = ZERO_WIDTH
 # What the engines of Arabic and Syriac draw without a width, whatever the font says: the Syriac abbreviation mark.
 UNADVANCED = frozenset("\u070f")
 

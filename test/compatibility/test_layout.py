@@ -4,10 +4,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 from reference_cases import comparisons, discover_pairs, playback_of
-from reference_compare import compare_reference
 
-from pillow_wmf import FontCollection, FontFace, Metafile, TraceContext, play
-from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf import FontCollection, Metafile, TraceContext, play
 
 ROOT = Path(__file__).resolve().parents[2]
 WMF_ROOT = Path(__file__).parent / "wmf"
@@ -20,14 +18,8 @@ IDS = [
 
 
 @pytest.fixture(scope="module")
-def fonts():
-    faces = [
-        FontFace.from_path(path)
-        for suffix in ("ttf", "otf")
-        for path in sorted((ROOT / "test/fonts").glob(f"*.{suffix}"))
-    ]
-    modules = [BitmapFontFace.from_path(path) for path in sorted((ROOT / "test/fonts").glob("*.fon"))]
-    return FontCollection([*faces, *(face for module in modules for face in module)])
+def fonts(controlled_faces):
+    return FontCollection(controlled_faces)
 
 
 def test_wmf_suite_is_present() -> None:
@@ -64,12 +56,5 @@ def test_committed_references_are_valid() -> None:
 
 
 @pytest.mark.parametrize("source_path,png_path,playback", COMPARISONS, ids=IDS)
-def test_windows_pixels(source_path: Path, png_path: Path, playback: str, fonts) -> None:
-    assert png_path.is_file(), f"Missing Windows reference: {png_path.name}"
-    result = compare_reference(source_path, png_path, fonts=fonts, playback=playback)
-    # Text in a face standing in for one Windows drew with is never exact evidence.
-    assert not result.substitutions, f"{source_path.name}: {result.substitutions}"
-    assert result.differing_pixels == 0, (
-        f"{source_path.name}: {result.differing_pixels} pixels differ from Windows; "
-        f"first (x, y, actual, Windows): {result.first}"
-    )
+def test_windows_pixels(source_path, png_path, playback, fonts, assert_windows_pixels) -> None:
+    assert_windows_pixels(source_path, png_path, playback, fonts)

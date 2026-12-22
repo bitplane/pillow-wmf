@@ -76,7 +76,6 @@ from .raster_paint import RasterPainter
 from .raster_state import Brush as Brush
 from .raster_state import DrawingState
 from .raster_state import Pen as Pen
-from .raster_state import SavedDC as SavedDC
 from .raster_state import TextState as TextState
 from .stroke import frame_footprint, wrapped_frame
 from .surface import Surface
@@ -1197,7 +1196,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         points, types = a["points"], a["types"]
         if len(types) != len(points):
             raise InvalidOperation("PolyDraw needs one type per point")
-        figures, figure, closed = [], [], []
+        figures, figure = [], []
         position = self._state.position
         start = position
         index = 0
@@ -1234,7 +1233,6 @@ class RasterContext(ExecutionContext[DrawingState]):
                 figure, position = [], start
         if figure:
             figures.append((tuple(figure), False))
-        del closed
         return tuple(figures), position, False
 
     def _apply_poly_draw(self, call, prepared, result):
@@ -2216,9 +2214,6 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _pixel(self, x, y, color, *, operation=None):
         self._painter().pixel(x, y, color, operation=operation)
 
-    def _line(self, start: tuple[int, int], end: tuple[int, int]) -> None:
-        self._stroke_path(DevicePath.polyline([(start[0] * 16, start[1] * 16), (end[0] * 16, end[1] * 16)]))
-
     def _stroke_path(self, path, *, miter=False, extend=False):
         """Stroke, or while recording a path add ``path`` as a figure.
 
@@ -2241,9 +2236,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         else:
             figures.append((path.commands, path.closed))
         self._state.path = tuple(figures)
-
-    def _stroke_fragments(self, paths, *, miter=False):
-        return self._painter().stroke_fragments(paths, miter=miter)
 
     def _paint_polygons(self, paths, *, miter=False, reserve_outline=False, brush=None):
         if self._state.recording_path:

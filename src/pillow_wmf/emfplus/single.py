@@ -12,8 +12,9 @@ functions below, which correct for what the double has already lost.
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from fractions import Fraction
 from functools import cached_property
-from math import copysign, inf, isfinite, nan, sqrt
+from math import copysign, inf, isfinite, nan, nextafter, sqrt
 from struct import Struct
 
 from ..numeric import float32
@@ -36,6 +37,12 @@ def next_below(value: float) -> float:
     if not bits & 0x7FFFFFFF:
         return -(2.0**-149)
     return _unpack(_BITS.pack(bits - 1 if bits > 0 else bits + 1))[0]
+
+
+def double_below(value: Fraction) -> float:
+    """The largest double that is not above an exact number: those are rounded towards minus infinity too."""
+    nearest = float(value)
+    return nextafter(nearest, -inf) if Fraction(nearest) > value else nearest
 
 
 def f32(value: float) -> float:
@@ -246,3 +253,14 @@ class Matrix:
 
 
 IDENTITY = Matrix()
+
+
+def sixteenth(value: float) -> int:
+    """The nearest sixteenth of a pixel."""
+    return rounded(f32(value * 16))
+
+
+def pixels_around(box: RectF) -> tuple[int, int, int, int]:
+    """The pixels that bounds reach. GDI+ adds one on the right and below."""
+    x, y, width, height = box
+    return floor_int(x), floor_int(y), 1 - floor_int(-add(x, width)), 1 - floor_int(-add(y, height))

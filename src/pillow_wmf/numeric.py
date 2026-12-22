@@ -1,6 +1,7 @@
 """Storage precision shared by GDI arithmetic, not a universal rounding rule."""
 
-from math import copysign, inf
+from fractions import Fraction
+from math import copysign, floor, inf
 from struct import Struct
 from struct import error as StructError
 
@@ -35,3 +36,29 @@ def efloat_sqrt(value: float) -> float:
             root |= 1
             remainder -= trial
     return _BINARY32.unpack(_WORD.pack(exponent << 23 | root & 0x7FFFFF))[0]
+
+
+def round_away(value: float) -> int:
+    """To the nearest integer, halves away from zero, adding the half in double precision."""
+    return int(floor(abs(value) + 0.5)) * (1 if value >= 0 else -1)
+
+
+def signed_round(value: Fraction) -> int:
+    """To the nearest integer, halves away from zero, exactly."""
+    magnitude = floor(abs(value) + Fraction(1, 2))
+    return magnitude if value >= 0 else -magnitude
+
+
+def trunc_div(value: int, divisor: int) -> int:
+    """C's integer division, towards zero."""
+    quotient = abs(value) // abs(divisor)
+    return quotient if (value < 0) == (divisor < 0) else -quotient
+
+
+def mul_div(number: int, numerator: int, denominator: int) -> int:
+    """Windows MulDiv: the product over the denominator, rounded half away from zero; -1 over zero."""
+    if not denominator:
+        return -1
+    product = number * numerator
+    quotient = (abs(product) + abs(denominator) // 2) // abs(denominator)
+    return quotient if product * denominator >= 0 else -quotient

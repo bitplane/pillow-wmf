@@ -11,8 +11,9 @@ from itertools import pairwise, repeat
 from operator import mul
 
 from .bitmap import RGBBitmap
+from .color_engine import ONE, antilog, div, log10
+from .color_engine import mul as fixed_mul
 from .geometry import charge_bitmap_work
-from .halftone_power import FD6, round_ratio, tent_power
 from .halftone_rows import reduced_rows
 from .halftone_scan import ExpansionSamples, ExpansionWindow, ReductionScanReader, has_source
 from .limits import FILTERED_PIXEL_WORK, MAX_HALFTONE_CACHE, SAMPLED_PIXEL_WORK
@@ -122,10 +123,6 @@ def _rgb_row_reader(bitmap, x, width):
     return lambda y: pixels[y * stride + 3 * x : y * stride + 3 * (x + width)]
 
 
-def replication_content(bitmap, x, y, width, height):
-    return classify_content(bitmap, x, y, width, height).replicate
-
-
 def halftone_bitmap(bitmap, x, y, sw, sh, width, height, *, content=None):
     """Return a filtered view, no-op, or explicit request for scan replication.
 
@@ -147,6 +144,14 @@ def halftone_bitmap(bitmap, x, y, sw, sh, width, height, *, content=None):
     return HalftoneExpansion(reduced, width, height)
 
 
+def tent_power(value):
+    """GDI's asymmetric power curve of an FD6 tent weight; the exact half bypasses it."""
+    if value in (0, ONE // 2):
+        return value
+    logarithm = log10(value)
+    return antilog(div(logarithm, 1414214) if value > ONE // 2 else fixed_mul(logarithm, 1414214))
+
+
 class ExpansionAxis:
     """Integrate a power-adjusted discrete tent over source pixel cells."""
 
@@ -155,8 +160,7 @@ class ExpansionAxis:
         # The filter widens with the expansion ratio, up to the engine's tap limit.
         self.radius = min((destination + source - 1) // source - 1, (MAX_FILTER_TAPS - 1) // 2)
         self.kernel = tuple(
-            tent_power(round_ratio((destination - abs(k) * source) * FD6, destination))
-            for k in range(-self.radius, self.radius + 1)
+            tent_power(div(destination - abs(k) * source, destination)) for k in range(-self.radius, self.radius + 1)
         )
         self.prefix = [0]
         for value in self.kernel:

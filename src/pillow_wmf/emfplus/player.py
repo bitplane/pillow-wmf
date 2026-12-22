@@ -77,6 +77,10 @@ class State:
     text: TextMode = TextMode()
     origin: tuple[int, int] = (0, 0)  # Of hatches, in pixels of the target.
 
+    @property
+    def blend(self) -> Compositing:
+        return Compositing.of(self.compositing, self.quality)
+
 
 class Player:
     """One metafile playing on a ``Graphics``."""
@@ -269,14 +273,14 @@ class Player:
         if strokes and (pen := self.objects.get(record.pen, Pen)) is not None:
             is_opaque = isinstance(pen.brush, SolidBrush) and opaque(pen.brush.color)
             work.append((partial(aliased.stroke, record, pen, opaque=is_opaque, path=path), pen.brush))
-        compositing = Compositing.of(self.state.compositing, self.state.quality)
+        compositing = self.state.blend
         return self.paint(self.stage(), work, compositing)
 
     def draw_text(self, record: drawing.DrawDriverString | drawing.DrawString) -> str | None:
         brush, font = self.brush(record), self.objects.get(record.font, Font)
         if brush is None or font is None:
             return None
-        compositing = Compositing.of(self.state.compositing, self.state.quality)
+        compositing = self.state.blend
         mode = self.state.text
         coordinates = self.state.coordinates
         page, _ = coordinates.device.page(coordinates.unit, coordinates.scale)
@@ -323,7 +327,7 @@ class Player:
             world_to_device=self.state.coordinates.matrix,
             interpolation=self.state.interpolation,
             pixel_offset=self.state.coordinates.pixel_offset,
-            compositing=Compositing.of(self.state.compositing, self.state.quality),
+            compositing=self.state.blend,
             clip=clip,
             effect=effect,
         )
