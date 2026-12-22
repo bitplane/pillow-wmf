@@ -76,7 +76,9 @@ PROBES = {
     ),
     **_family("probe-windows-text-decorations.py", "text-decorations", {"text-decorations": ()}),
     **_family(
-        "probe-windows-raster-fonts.py", "raster-fonts", {"raster-fonts": (), "raster-default": ("--default-only",)}
+        "probe-windows-raster-fonts.py",
+        "raster-fonts",
+        {"raster-fonts": (), "raster-default": ("--default-only",), "raster-recorded": ("--recorded",)},
     ),
     **_family("probe-windows-default-fallback.py", "default-fallback", {"default-fallback": ()}),
     **_family("probe-windows-vector-fonts.py", "vector-fonts", {"vector-fonts": ()}),

@@ -18,79 +18,6 @@ from pillow_wmf.emfplus.validation import file_header
 
 ROOT = Path(__file__).resolve().parents[2]
 LAYOUT = ROOT / "test/fonts/layout.ttf"
-STRINGS = [
-    ROOT / "test/fonts" / f"{name}.ttf"
-    for name in (
-        "kerning",
-        "bidi",
-        "hebrew",
-        "arabic",
-        "arabic-marks",
-        "arabic-numbers",
-        "legacy-arabic",
-        "marks",
-        "plain-marks",
-        "upright",
-        "upright-positions",
-        "upright-anchors",
-        "upright-joins",
-        "upright-vert",
-        "upright-vert-gsub",
-        "upright-vert-gdef",
-        "upright-vert-gpos",
-        "upright-vert-kern",
-        "upright-vrt2-gsub",
-        "upright-vrt2",
-        "upright-vert-vrt2",
-        "upright-vert-vrt2-gpos",
-        "upright-vert-kana",
-        "upright-vert-dflt",
-        "upright-vert-first",
-        "upright-vrt2-first",
-        "upright-vert-ccmp-first",
-        "upright-vert-ccmp-last",
-        "upright-vert-unused",
-        "upright-vert-mark-class",
-        "upright-vert-split",
-        "upright-mark-heights",
-        "upright-widths",
-        "upright-mark-shapes",
-        "dbcs",
-        "fallback",
-        "state",
-        "symbols",
-        "controls",
-        "turned-arabic",
-        "turned-deletion",
-        "turned-alternate",
-        "specials",
-        "gaps",
-        "hangul",
-        "syriac",
-        "nko",
-        "universal",
-        "khmer-myanmar",
-        "syllabics",
-        "thaana",
-        "plain-thaana",
-        "astral",
-        "thai",
-        "plain-thai",
-        "devanagari",
-        "indic",
-        "indic-more",
-        "plain-scripts",
-        "old-devanagari",
-        "hyphens",
-        "hyphens-large",
-        "hyphens-dash",
-        "hyphens-notdef",
-        "returns",
-        "indic-positions",
-        "indic-alternates",
-        "hangul-more",
-    )
-] + [ROOT / "test/fonts/upright-cff.otf"]
 FAMILY = "Pillow WMF Test"
 
 
@@ -201,7 +128,9 @@ def fixture_cases():
 
 
 def test_pictures_play_with_the_fonts_installed_for_them():
-    fonts = FontCollection([FontFace.from_path(path) for path in (LAYOUT, *STRINGS)] + [FontFace.bundled_sans()])
+    fonts = FontCollection(
+        [FontFace.from_path(path) for path in (LAYOUT, *emfplus_fonts.STRING_FONTS)] + [FontFace.bundled_sans()]
+    )
     fixtures = [(name, metafile.to_bytes()) for name, metafile in fixture_cases()]
     cases = fixtures + list(emfplus_text_probe_cases.cases())
     assert len(dict(cases)) == len(cases)
@@ -259,6 +188,6 @@ def test_probe_draws_every_picture(load_script, monkeypatch, tmp_path, capsys):
     assert len(list(tmp_path.iterdir())) == 2 * count
     assert {family for _, _, *families in drawn for family in families} == {
         FAMILY,
-        *(emfplus_fonts.font_family(path) for path in STRINGS),
+        *(emfplus_fonts.font_family(path) for path in emfplus_fonts.STRING_FONTS),
         "Liberation Sans",
     }

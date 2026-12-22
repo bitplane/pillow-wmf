@@ -15,9 +15,9 @@ ones.
 """
 
 import json
-import sys
 from pathlib import Path
 
+import missing_style_cases
 import pytest
 from PIL import ImageChops
 
@@ -35,13 +35,7 @@ FAMILIES = ("Arial", "Times New Roman", "Courier New", "Microsoft Sans Serif")
 
 @pytest.fixture(scope="module")
 def cases():
-    sys.path.insert(0, str(ROOT / "scripts"))
-    try:
-        import missing_style_cases  # noqa: PLC0415 - needs the scripts directory
-
-        yield missing_style_cases
-    finally:
-        sys.path.remove(str(ROOT / "scripts"))
+    return missing_style_cases
 
 
 @pytest.fixture(scope="module")

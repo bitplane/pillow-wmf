@@ -39,6 +39,7 @@ on:
           - text-decorations
           - raster-fonts
           - raster-default
+          - raster-recorded
           - default-fallback
           - vector-fonts
           - text-quality

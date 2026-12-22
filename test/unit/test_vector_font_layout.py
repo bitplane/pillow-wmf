@@ -55,13 +55,12 @@ the image entry of what PlayEnhMetaFile draws of it onto the whole surface.
 
 import hashlib
 import json
-import runpy
 import struct
-import sys
 from fractions import Fraction
 from pathlib import Path
 
 import pytest
+import vector_font
 
 from pillow_wmf import FontCollection, FontRequest, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
@@ -87,18 +86,26 @@ def undrawn(case):
 
 @pytest.fixture(scope="module")
 def fonts():
-    scripts = str(ROOT / "scripts")
-    sys.path.insert(0, scripts)
-    try:
-        modules = runpy.run_path(str(ROOT / "scripts/vector_font.py"))["vector_modules"]()
-    finally:
-        sys.path.remove(scripts)
+    modules = vector_font.vector_modules()
     faces = ()
     for name, digest in NATIVE["modules_sha256"].items():
         assert hashlib.sha256(modules[name]).hexdigest() == digest
         faces += BitmapFontFace.from_bytes(modules[name])
     assert all(isinstance(face, VectorFontFace) for face in faces)
     return FontCollection(faces)
+
+
+@pytest.mark.parametrize("part", ["cases", "recordings"])
+def test_the_probe_has_the_recorded_cases(load_script, part):
+    """What GDI drew can be asked for again: the probe has each case under the same name, with the same setup."""
+
+    def comparable(fields, setup):
+        fields = {name: value for name, value in fields.items() if name != "face"}
+        return json.loads(json.dumps((fields, setup), default=lambda text: text.decode("latin-1")))
+
+    cases = load_script("probe-windows-vector-fonts.py")["cases"]()
+    for name, case in NATIVE[part].items():
+        assert comparable(*cases[name.removeprefix("fixed/")]) == comparable(case["font"], case["setup"]), name
 
 
 def draw(fonts, case):
@@ -288,34 +295,26 @@ def test_playback_matches_native(fonts, name):
     assert not differences
 
 
-@pytest.fixture(scope="module")
-def script():
-    scripts = str(ROOT / "scripts")
-    sys.path.insert(0, scripts)
-    try:
-        return runpy.run_path(str(ROOT / "scripts/vector_font.py"))
-    finally:
-        sys.path.remove(scripts)
-
-
-def test_vector_fonts_of_one_face_go_by_pitch_family_and_order(script):
+def test_vector_fonts_of_one_face_go_by_pitch_family_and_order():
     fonts = [
-        script["vector_fnt_bytes"](),
-        script["vector_fnt_bytes"](fixed=True),
-        script["vector_fnt_bytes"](wide=False),
+        vector_font.vector_fnt_bytes(),
+        vector_font.vector_fnt_bytes(fixed=True),
+        vector_font.vector_fnt_bytes(wide=False),
     ]
-    (face,) = BitmapFontFace.from_bytes(script["fon_bytes"](fonts))
+    (face,) = BitmapFontFace.from_bytes(vector_font.fon_bytes(fonts))
     proportional, fixed, _ = face.strikes
     assert face.font_for() is face.font_for(0x20) is face.font_for(2) is proportional
     assert face.font_for(0x31) is face.font_for(0x30) is fixed
-    (reversed_face,) = BitmapFontFace.from_bytes(script["fon_bytes"](fonts[::-1]))
+    (reversed_face,) = BitmapFontFace.from_bytes(vector_font.fon_bytes(fonts[::-1]))
     assert reversed_face.font_for() is reversed_face.strikes[0]
-    (face, italic) = BitmapFontFace.from_bytes(script["fon_bytes"]([fonts[0], script["vector_fnt_bytes"](italic=True)]))
+    (face, italic) = BitmapFontFace.from_bytes(
+        vector_font.fon_bytes([fonts[0], vector_font.vector_fnt_bytes(italic=True)])
+    )
     assert isinstance(face, VectorFontFace) and isinstance(italic, VectorFontFace) and italic.italic
 
 
-def test_a_width_over_a_zero_average_width_draws_nothing(script):
-    (face,) = BitmapFontFace.from_bytes(script["vector_fnt_bytes"](average=0))
+def test_a_width_over_a_zero_average_width_draws_nothing():
+    (face,) = BitmapFontFace.from_bytes(vector_font.vector_fnt_bytes(average=0))
     for width, drawn in ((0, True), (9, False)):
         dc = RasterContext(120, 60, fonts=FontCollection([face]))
         dc.select_object(dc.create_font(Font(height=40, width=width, face_name=face.family.encode())))

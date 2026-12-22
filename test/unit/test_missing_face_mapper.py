@@ -18,11 +18,11 @@ same strikes for Windows' raster ones.
 """
 
 import json
-import sys
 from dataclasses import replace
 from functools import cache
 from pathlib import Path
 
+import missing_style_cases as cases
 import pytest
 
 from pillow_wmf import BitmapFontFace, FontCollection, Recorder, SystemFontCollection, render
@@ -41,11 +41,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FONTS = ROOT / "test/fonts"
 MAPPER = json.loads(Path(__file__).with_name("missing_face_mapper.json").read_text())
 SCALE = 1, 1
-sys.path.insert(0, str(ROOT / "scripts"))
-try:
-    import missing_style_cases as cases
-finally:
-    sys.path.remove(str(ROOT / "scripts"))
+
 OUT_TT_ONLY_PRECIS, OUT_PS_ONLY_PRECIS = 7, 10
 SETTINGS = [settings for settings in cases.MAPPER_SETTINGS if settings[0] != OUT_PS_ONLY_PRECIS]
 # Heights about every strike, at which each setting is checked; the first is checked at every height.
