@@ -1378,6 +1378,24 @@ def text_script_parts(advances):
     return draw
 
 
+def text_thai_parts(d):
+    """Thai consonants among western letters under transforms, each script in a part of its own."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    rows = (
+        ("Pillow WMF Plain Thai", "A\u0e01A"),
+        ("Pillow WMF Plain Thai", "\u0e01\u0e1bA"),
+        ("Pillow WMF Plain Thai", "A\u0e01\u0e0dA\u0e1b"),
+        ("Pillow WMF Thai", "A\u0e01\u0e1bA"),
+        ("Pillow WMF Thai", "\u0e1b\u0e01\u0e0d"),
+    )
+    for column, world in enumerate((TURNED, (-1.0, 0.0, 0.0, 1.0))):
+        for row, (family, string) in enumerate(rows):
+            text_font(d, -d.u(11), family, charset=222)
+            x, y = d.u((6, 122)[column]), d.u((9, 14)[column] + 24 * row)
+            d.add(fixed.SetWorldTransform(*world, float(x), float(y)))
+            d.add(ext_text_w(d, 0, 0, string, mode=2, scales=(0.0, 0.0)))
+
+
 def text_apart_boxes(d):
     """Opaque runs placed glyph by glyph: turned apart from their glyphs, or by paired advances under a transform."""
     d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
@@ -2014,6 +2032,7 @@ FEATURES = (
     ("text-double-bytes", text_double_bytes, (128,)),
     ("text-script-parts", text_script_parts(False), (128, 51)),
     ("text-script-parts-dx", text_script_parts(True), (128, 51)),
+    ("text-thai-parts", text_thai_parts, (128, 51)),
     ("text-apart-boxes", text_apart_boxes, (128, 51)),
     ("text-apart-ink", text_apart_ink, (128,)),
     ("text-transforms", text_transforms, (128, 51)),

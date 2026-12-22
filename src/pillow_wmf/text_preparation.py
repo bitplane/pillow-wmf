@@ -1100,13 +1100,16 @@ class TextPreparation:
     def _transformed_widths(self, request, face, characters, runs, blanks, options):
         """Each character's logical advance, as ``_reading_widths`` gives it, in an outline font under a transform.
 
-        Such a font's glyphs advance by 28.4 fractions of a pixel. GDI
-        reports the extents of a run it measures from their sums; Uniscribe
-        caches each glyph's logical width truncated, and maps the running
-        totals of a run it places to whole pixels and back.
+        Such a font's glyphs advance by 28.4 fractions of a pixel, or by whole
+        ones where the transform only scales and mirrors. GDI reports the
+        extents of a run it measures from their sums; Uniscribe caches each
+        glyph's logical width truncated, and maps the running totals of a run
+        it places to whole pixels and back.
         """
         scale = abs(Fraction(self.mapping.linear_scale[0]))
         em = Fraction(self._logical_em(request, face)[1]) / face.units_per_em
+        _, m12, m21, _ = self._linear_transform()
+        steps = 16 if m12 or m21 or request.orientation % 3600 else 1
         widths = [0] * len(characters)
         for run in runs:
             indices = [index for index in run.indices if index not in blanks]
@@ -1116,7 +1119,7 @@ class TextPreparation:
                 total, ends = 0, []
                 for index in reversed(indices) if run.backward else indices:
                     units = face.design_advances.get(face.cmap.get(ord(characters[index]), 0), 0)
-                    total += math.trunc(Fraction(rounded(units * em * scale * 16), 16) / scale)
+                    total += math.trunc(Fraction(rounded(units * em * scale * steps), steps) / scale)
                     ends.append(_round_away(_round_away(total * scale) / scale))
                 if run.backward:
                     indices.reverse()

@@ -217,25 +217,21 @@ class TransformedFont:
                 )
             return self._reflections[key]
 
-    def _unsmoothed(self) -> "TransformedFont":
-        """The font as drawn without ClearType and, turned by a quarter, without simulated styles."""
-        a, _, _, d = self._device_matrix()
-        styled = bool(a or d)
-        if self.quality in (3, 4) and (styled or not self.oblique and not self.embolden):
+    def _unstyled(self) -> "TransformedFont":
+        """The font without simulated styles."""
+        if not self.oblique and not self.embolden:
             return self
         with self._lock:
             if self._plain is None:
                 self._plain = replace(
                     self,
-                    quality=3 if self.quality not in (3, 4) else self.quality,
-                    oblique=self.oblique and styled,
-                    embolden=self.embolden and styled,
+                    oblique=False,
+                    embolden=False,
                     strike=None,
                     _frame=None,
                     _glyphs={},
                     _lock=Lock(),
                     _reflections={},
-                    _plain=None,
                 )
             return self._plain
 
@@ -658,18 +654,23 @@ class TransformedFont:
     def ink_extent(self, index: int) -> tuple[int, int]:
         """The glyph's 28.4 ink top and bottom along the ascender, in whole pixels.
 
-        A scale-only realization takes them from the glyph's bitmap; others
-        round the notional black box out along the side vector. An empty glyph
-        reports a top of 0 and a bottom of one pixel, as the driver does.
+        A scale-only realization takes them from the glyph's bitmap, and
+        without ClearType so does a quarter turn; others round the notional
+        black box out along the side vector. An empty glyph reports a top of
+        0 and a bottom of one pixel, as the driver does.
         """
         span = self.ink_heights.get(index)
         if span is None:
             return 0, 16
-        _, b, c, d = self._device_matrix()
+        a, b, c, d = self._device_matrix()
         if not b and not c:
             glyph = self.glyph(index, 1 << 30)
             top = -glyph.bearing[1] if d < 0 else glyph.bearing[1] + glyph.size[1]
             return top * 16, (top - glyph.size[1]) * 16
+        if not a and not d and self.quality in (3, 4):
+            glyph = self._unstyled().glyph(index, 1 << 30)
+            top = -glyph.bearing[0] if b < 0 else glyph.bearing[0] + glyph.size[0]
+            return top * 16, (top - glyph.size[0]) * 16
         length = float32(sqrt(float(b) ** 2 + float(d) ** 2) * 16)
         low, high = span
         return (_round_half_away(float32(high * length)) + 15) & ~15, _round_half_away(float32(low * length)) & ~15
@@ -677,28 +678,35 @@ class TransformedFont:
     def ink_reach(self, index: int) -> tuple[int, int]:
         """The glyph's 28.4 ink start and end along its baseline, in whole pixels.
 
-        The outline's box, sheared for italic, is rounded out, and simulated
-        bold widens it by a pixel. An upright glyph's are its bitmap's
-        without ClearType's padding, and so are those of one turned by a
-        quarter, which leaves the simulated styles out too. An empty glyph's
-        ink is one pixel, as the driver has it.
+        Along the device's axes they are the bitmap's, as it is before any
+        reflection, or the pixels that ClearType samples of the outline's
+        box. At other angles the box is rounded out. Simulated italic shears
+        it and bold widens it by a pixel, except turned by a quarter. An
+        empty glyph's ink is one pixel, as the driver has it.
         """
         span = self.ink_spans.get(index)
         if span is None:
             return 0, 16
         a, b, c, d = self._device_matrix()
-        if not b and not c and a > 0 > d:
-            glyph = self._unsmoothed().glyph(index, 1 << 30)
-            return glyph.bearing[0] * 16, (glyph.bearing[0] + glyph.size[0]) * 16
-        if not a and not d:
-            glyph = self._unsmoothed().glyph(index, 1 << 30)
-            ends = glyph.bearing[1] * 16, (glyph.bearing[1] + glyph.size[1]) * 16
-            return ends if c > 0 else (-ends[1], -ends[0])
-        if self.oblique:
+        quarter = not a and not d
+        along_axis = quarter or not b and not c
+        if self.quality in (3, 4) and along_axis:
+            if quarter:
+                glyph = self._unstyled().glyph(index, 1 << 30)
+                start, size = glyph.bearing[1], glyph.size[1]
+                backward = c < 0
+            else:
+                glyph = (self.reflected(True, False) if a < 0 else self).glyph(index, 1 << 30)
+                start, size, backward = glyph.bearing[0], glyph.size[0], False
+            return (-(start + size) * 16, -start * 16) if backward else (start * 16, (start + size) * 16)
+        if self.oblique and not quarter:
             span = tuple(float(x + OBLIQUE * y) for x, y in zip(span, self.ink_heights[index], strict=True))
         length, _ = _unit(*_column(self, 0))
         low, high = (_round_half_away(float32(edge * length)) for edge in span)
-        return low & ~15, (high + (16 if self.embolden else 0) + 15) & ~15
+        bold = 16 if self.embolden and not quarter else 0
+        if along_axis:
+            return 16 * cleartype_start(Fraction(low, 16)), 16 * cleartype_end(Fraction(high, 16)) + bold
+        return low & ~15, (high + bold + 15) & ~15
 
     def frame(self) -> "Frame":
         """The realized font's unit vectors, cell extents and alignment vectors."""
@@ -1323,7 +1331,7 @@ def opaque_area(
         start = left >> 4
         if left < 0 and run.bounds is None and (by or bx < 0):
             # Protruding ink starts at the first pixel centre that it covers.
-            start = (left + 8) >> 4
+            start = -((8 - left) >> 4)
         if not by:
             x0, x1 = (cx + start, cx + ((right + 15) >> 4)) if bx >= 0 else (cx - ((right + 15) >> 4), cx - start)
             y0, y1 = (
