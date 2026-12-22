@@ -1,9 +1,10 @@
 """Prepare source transfers without changing pixels or drawing state."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 
-from .bitmap import RGBBitmap, read_dib, valid_masks
+from .bitmap import read_dib, valid_masks
 from .bitmap16 import read_bitmap16
 from .blit import BlitAxis, StretchAxis
 from .clip import ClipRegion, RegionMask
@@ -13,7 +14,6 @@ from .constants import HALFTONE
 from .halftone import (
     HalftoneExpansion,
     HalftoneMode,
-    HalftoneReduction,
     classify_content,
     fixup_candidate,
     halftone_bitmap,
@@ -22,6 +22,7 @@ from .halftone_fixup import fixup_bitmap
 from .mapping import Mapping
 from .paint import pattern_rop2
 from .palette import LogicalPalette, PaletteIndex
+from .sources import Source
 from .surface import Surface
 
 
@@ -32,15 +33,53 @@ class TransferAction(Enum):
 
 @dataclass(frozen=True)
 class SourceTransfer:
-    bitmap: RGBBitmap | HalftoneReduction | HalftoneExpansion
+    """A source bound for the device pixels of two axes, by a ROP3."""
+
+    bitmap: Source
     horizontal: BlitAxis | StretchAxis
     vertical: BlitAxis | StretchAxis
     operation: int
+    # A rectangle to draw in where it is outside the source too, as if that were black there.
     pad_bounds: tuple[int, int, int, int] | None = None
+    # A test of source positions, and the ROP3 where it fails.
+    mask: tuple[Callable[[int, int], bool], int] | None = None
+    # The colour of source pixels to leave out.
+    transparent: tuple[int, int, int] | None = None
+    # A stretch mode, if not the DC's.
+    mode: int | None = None
+    # ``blend(source, destination, x, y)`` gives each pixel that a copy writes.
+    blend: Callable | None = None
 
     @property
     def stretched(self) -> bool:
         return isinstance(self.horizontal, StretchAxis) or isinstance(self.vertical, StretchAxis)
+
+
+@dataclass(frozen=True)
+class AlphaTransfer:
+    """A source to mix with the destination. ``alpha`` is a byte per pixel, or None for ``constant`` only."""
+
+    bitmap: Source
+    alpha: bytes | None
+    horizontal: BlitAxis | StretchAxis
+    vertical: BlitAxis | StretchAxis
+    constant: int
+
+
+@dataclass(frozen=True)
+class ParallelogramTransfer:
+    """A source rectangle bound for a 28.4 parallelogram, with an optional test of source positions."""
+
+    source: Source | None
+    corners: tuple
+    rectangle: tuple[int, int, int, int]
+    sample: Callable[[int, int], bool] | None = None
+    # Set for transfers made under a rotating transform, rather than PlgBlt.
+    rop: int | None = None
+    background_rop: int | None = None
+    # ``blend(sample, destination, x, y)`` replaces the ROP for AlphaBlend and
+    # TransparentBlt; ``x, y`` locate the sample and None leaves the pixel.
+    blend: Callable | None = None
 
 
 def accepts_dib(layout):

@@ -18,6 +18,7 @@ from .halftone_rows import reduced_rows
 from .halftone_scan import ExpansionSamples, ExpansionWindow, ReductionScanReader, has_source
 from .limits import FILTERED_PIXEL_WORK, MAX_HALFTONE_CACHE, SAMPLED_PIXEL_WORK
 from .limits import MAX_FILTER_TAPS as MAX_FILTER_TAPS
+from .sources import Source
 
 SCALE = 8192
 CACHED_ROWS = 5
@@ -226,7 +227,7 @@ class RunExpansionAxis:
         )
 
 
-class HalftoneExpansion:
+class HalftoneExpansion(Source):
     """Source Laplacian, then horizontal and vertical fixed-point expansion."""
 
     def __init__(self, bitmap, width, height):
@@ -241,7 +242,7 @@ class HalftoneExpansion:
         axis = RunExpansionAxis if self.fast else ExpansionAxis
         self.x_axis = axis(bitmap.width, width) if width > bitmap.width else None
         self.y_axis = axis(bitmap.height, height) if height > bitmap.height else None
-        self.valid = getattr(bitmap, "valid", True) and (
+        self.valid = bitmap.valid and (
             self.fast or not (self.x_axis and self.source_left > 1 or self.y_axis and self.source_top > 1)
         )
         # The general builder can prime one virtual starting sample, but
@@ -419,7 +420,7 @@ def weighted(samples):
     return red, green, blue
 
 
-class HalftoneReduction:
+class HalftoneReduction(Source):
     """Lazy bitmap view; destination clipping does not change filtering phase.
 
     Bounded per-transfer caches avoid allocating the destination or a potentially
@@ -460,7 +461,6 @@ class HalftoneReduction:
         return cell_weights(self.source_height, self.height, y, -self.y, self.bitmap.height - self.y)
 
     def reduced_rows(self, columns: range, rows: range):
-        """A function from one of ``rows`` to the RGB bytes of ``columns``, or None where ``pixel`` is to be used."""
         return reduced_rows(self, columns, rows)
 
     def _horizontal(self, x, y):
@@ -508,9 +508,13 @@ class HalftoneReduction:
         return value
 
     @property
+    def filled(self):
+        return self.left, self.top, self.right, self.bottom
+
+    @property
     def virtual_rows(self):
         """Whether an unreduced view passes rows outside the source through to it."""
-        return not (self.shrink_x or self.shrink_y) and getattr(self.bitmap, "virtual_rows", False)
+        return not (self.shrink_x or self.shrink_y) and self.bitmap.virtual_rows
 
     def scan(self, x, y):
         """An unreduced source sample, including the source's virtual rows."""

@@ -10,6 +10,7 @@ from .binary import FormatError, ResourceLimitError
 from .geometry import charge_bitmap_work
 from .limits import DEFAULT_MAX_BITMAP_PIXELS as DEFAULT_MAX_BITMAP_PIXELS
 from .objects import BitmapData
+from .sources import Source
 
 
 class RejectedBitmap(FormatError):
@@ -17,7 +18,7 @@ class RejectedBitmap(FormatError):
 
 
 @dataclass(frozen=True)
-class RGBBitmap:
+class RGBBitmap(Source):
     """Immutable, top-down RGB pixels; storage orientation is a codec concern."""
 
     width: int

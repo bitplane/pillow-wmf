@@ -1,6 +1,6 @@
 """Integer source-transfer geometry and scan selection."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import reduce
 
 from .geometry import charge_bitmap_work
@@ -15,6 +15,9 @@ class BlitAxis:
 
     def samples(self, coordinate, mode):
         return (self.source + (coordinate - self.destination) * self.step,)
+
+    def unlimited(self) -> "BlitAxis":
+        return self
 
     def visible(self, source_limit: int, destination_limit: int) -> tuple[int, int]:
         """Destination interval with in-bounds single samples, for a unit step in either direction."""
@@ -114,6 +117,10 @@ class StretchAxis:
             (extent < 0) != (source_extent < 0),
             limit,
         )
+
+    def unlimited(self) -> "StretchAxis":
+        """The axis for a mask, which is read past the edges of the source too."""
+        return replace(self, limit=1 << 30)
 
     def samples(self, coordinate, mode):
         """Centre-phase DDA; reduction modes accumulate through each chosen scan."""

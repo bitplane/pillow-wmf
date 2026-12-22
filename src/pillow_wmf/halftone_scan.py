@@ -31,10 +31,7 @@ class ExpansionWindow:
 class ExpansionSamples:
     def __init__(self, bitmap, fast):
         self.bitmap, self.fast = bitmap, fast
-        self.left = getattr(bitmap, "left", 0)
-        self.top = getattr(bitmap, "top", 0)
-        self.right = getattr(bitmap, "right", bitmap.width)
-        self.bottom = getattr(bitmap, "bottom", bitmap.height)
+        self.left, self.top, self.right, self.bottom = bitmap.filled
 
     def stencil(self, x, y, horizontal, vertical):
         if x is None or y is None or x < 0 or (y < 0 and not self.fast):
@@ -45,7 +42,7 @@ class ExpansionSamples:
         # Sources read through the colour engine re-read edge rows instead,
         # each with its own dither.
         # The general builder re-reads only the scan below the last one.
-        virtual = getattr(self.bitmap, "virtual_rows", False)
+        virtual = self.bitmap.virtual_rows
 
         def sample(column, row):
             if virtual and (self.fast or row >= self.bottom):
