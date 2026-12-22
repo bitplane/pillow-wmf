@@ -9,7 +9,7 @@ from fractions import Fraction
 from functools import partial
 from itertools import accumulate, compress, groupby, pairwise
 
-from .arabic_text import ArabicRun, has_arabic, itemize_letters
+from .arabic_text import HANGUL, ArabicRun, has_arabic, itemize_letters
 from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .bitmap_font import (
@@ -158,9 +158,11 @@ def _script_runs(face, characters):
     apart, runs = _drawn_apart(face), []
     for _, clusters, control in level_runs(characters, False):
         members = [index for cluster in clusters for index in cluster.indices]
-        for indices in [members] if control else [item for _, item in itemize_letters(characters, members)]:
+        for script, indices in [(None, members)] if control else itemize_letters(characters, members):
             text = "".join(characters[index] for index in indices)
-            runs.append(Run(False, tuple(indices), len(runs), glyphs=not apart(text, False, control), control=control))
+            # Hangul has a shaping engine of its own, whatever tables the face has.
+            glyphs = script == HANGUL or not apart(text, False, control)
+            runs.append(Run(False, tuple(indices), len(runs), glyphs=glyphs, control=control))
     return runs
 
 
@@ -1486,7 +1488,7 @@ class TextPreparation:
                 and (self.plain_face is not None or self.mapping.world[:4] != IDENTITY_TRANSFORM[:4])
             )
         m11, m12, m21, m22 = self._linear_transform()
-        return bool(m12 or m21 or m11 < 0 or m22 < 0 or request.escapement % 3600)
+        return bool(m12 or m21 or m11 < 0 or m22 < 0 or request.escapement % 3600 or request.orientation % 3600)
 
     def _logical_em(self, request, face):
         """The height and width of an outline font's em in logical units, under a transform."""

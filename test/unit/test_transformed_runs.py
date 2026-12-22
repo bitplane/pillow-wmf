@@ -105,3 +105,24 @@ def test_a_reflected_run_reflects_its_origins_and_box_about_the_reference_point(
     reflected = reflected_run(layout, (-1, -1), 10, 8)
     assert [(left, top) for left, top, _ in reflected.glyphs] == [(11, 6), (7, 6)]
     assert reflected.background == _box(2, 6, 11, 16)
+
+
+@pytest.mark.parametrize(("escapement", "orientation"), ((300, 0), (0, 900), (200, 1100), (0, 450)))
+def test_the_box_of_a_run_apart_from_its_glyphs_holds_their_ink(escapement, orientation):
+    def bounds(background, text_color):
+        dc = RasterContext(96, 96, fonts=FONTS, trace_calls=False)
+        dc.set_graphics_mode(2)
+        dc.set_background_mode(background)
+        dc.set_background_color(0)
+        dc.set_text_color(text_color)
+        dc.set_text_alignment(24)
+        font = FontRequest(
+            height=-20, escapement=escapement, orientation=orientation, weight=400, quality=3, face_name=FACE
+        )
+        dc.select_object(dc.create_font(font))
+        dc.ext_text_out(48, 48, "AB")
+        return dc.image.convert("L").point(lambda value: 255 - value).getbbox()
+
+    # White text leaves only the box to see.
+    ink, box = bounds(1, 0), bounds(2, 0xFFFFFF)
+    assert box[0] <= ink[0] and box[1] <= ink[1] and ink[2] <= box[2] and ink[3] <= box[3]

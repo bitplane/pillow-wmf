@@ -71,6 +71,7 @@ FALLBACK_FACE = LANGUAGE_PACK_FACE
 ARABIC_CHARSET = 178
 # The scripts items are told apart by; others go by their Unicode names.
 ARABIC, NUMBER, NEUTRAL, COMMON, CONTROL, WESTERN = "ARABIC", "number", "neutral", "common", "control", "LATIN"
+HANGUL = "HANGUL"
 _DIGITS = {
     name: "".join(map(chr, range(zero, zero + 10))) for name, zero in (("arabic-indic", 0x660), ("extended", 0x6F0))
 }

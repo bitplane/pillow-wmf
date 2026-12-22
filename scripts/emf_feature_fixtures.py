@@ -1353,14 +1353,17 @@ def text_script_parts(advances):
     """Runs of several scripts under transforms, which the language pack draws in parts over one background.
 
     The last column goes on from the current position that each run leaves.
+    Only explicit advances are drawn along an escapement of their own.
     """
-    strings = ("A\uac00B", "A\u4e00\u3042B", "\uac00 B1", "A\uac00\uac00\u0393", "\u0393A\u4e00")
+    strings = ("A\uac00B", "A\u4e00\u3042B", "\uac00 BA", "A\uac00\uac00\u0393", "\u0393A\u4e00")
 
     def draw(d):
         d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE))
         for column, (world, escapement) in enumerate(
             ((TURNED, 0), ((1.0, 0.0, 0.0, 1.0), 300), ((-1.0, 0.0, 0.0, 1.0), 0))
         ):
+            if escapement and not advances:
+                continue
             text_font(d, -d.u(9), "Pillow WMF DBCS", charset=129, escapement=escapement)
             d.add(fixed.SetTextAlign(0x19 if column == 2 else 0x18))
             for row, string in enumerate(strings):
@@ -1402,6 +1405,28 @@ def text_apart_boxes(d):
             steps = tuple(d.u(value) if value > 0 else -d.u(-value) for value in advances)
             options = 0x2000 if len(steps) == 4 else 0
             d.add(ext_text_a(d, 0, 0, b"AB", options=options, advances=steps, mode=2, scales=(0.0, 0.0)))
+
+
+def text_apart_ink(d):
+    """Opaque runs along another escapement, whose boxes hold their glyphs' ink, at several sizes and turns."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    rows = (
+        ("Pillow WMF Test", 3),
+        ("Pillow WMF Test", 4),
+        ("Pillow WMF Test", 5),
+        ("Pillow WMF Test Hinted", 3),
+        ("Pillow WMF Test Hinted", 5),
+    )
+    # Heights, the glyphs' orientations, whether the page is mirrored, and where each run starts.
+    columns = ((11, 0, False, (3, 20)), (13, 0, False, (3, 20)), (11, 900, False, (9, 14)), (13, 900, False, (9, 14)))
+    columns += ((13, 0, True, (24, 20)),)
+    for column, (height, orientation, mirrored, (left, top)) in enumerate(columns):
+        for row, (family, quality) in enumerate(rows):
+            escapement = 0 if orientation else 300
+            text_font(d, -d.u(height), family, escapement=escapement, orientation=orientation, quality=quality)
+            x, y = float(d.u(left + 25 * column)), float(d.u(top + 25 * row))
+            d.add(fixed.SetWorldTransform(-1.0 if mirrored else 1.0, 0.0, 0.0, 1.0, x, y))
+            d.add(ext_text_a(d, 0, 0, b"AB", mode=2, scales=(0.0, 0.0)))
 
 
 def ext_text_w(d, x, y, string, *, options=0, rectangle=None, advances=(), mode=1, scales=TEXT_SCALES):
@@ -1990,6 +2015,7 @@ FEATURES = (
     ("text-script-parts", text_script_parts(False), (128, 51)),
     ("text-script-parts-dx", text_script_parts(True), (128, 51)),
     ("text-apart-boxes", text_apart_boxes, (128, 51)),
+    ("text-apart-ink", text_apart_ink, (128,)),
     ("text-transforms", text_transforms, (128, 51)),
     ("text-records", text_records, (128, 51)),
     ("text-transform-styles", text_transform_styles, (128, 51)),
