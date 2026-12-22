@@ -35,6 +35,7 @@ from struct import iter_unpack
 from .bitmap import RGBBitmap
 from .geometry import charge_bitmap_work
 from .limits import SAMPLED_PIXEL_WORK
+from .sources import Source
 
 ONE = 1_000_000
 
@@ -364,7 +365,7 @@ def _dither_row(phase: int) -> bytes:
     return DITHER[phase * DITHER_WIDTH : (phase + 1) * DITHER_WIDTH]
 
 
-class MappedBitmap:
+class MappedBitmap(Source):
     """A source bitmap seen through the engine, dithered as native scans are read.
 
     Source pixel (x, y) takes dither column ``x + column`` and row
@@ -400,7 +401,7 @@ class MappedBitmap:
         return RGBBitmap(self.width, self.height, pixels, self.bitmap.coverage)
 
 
-class MappedView:
+class MappedView(Source):
     """A filtered destination view mapped through the engine at destination positions.
 
     View pixel (x, y) lands on destination column ``column + x_step * x`` and
@@ -420,7 +421,7 @@ class MappedView:
         return tuple(self.lookup(_colour_index(self.view.pixel(x, y), d)))
 
     def reduced_rows(self, columns: range, rows: range):
-        read = getattr(self.view, "reduced_rows", lambda *_: None)(columns, rows)
+        read = self.view.reduced_rows(columns, rows)
         if read is None:
             return None
         places = [(self.column + self.x_step * x + self.phase_x) % DITHER_WIDTH for x in columns]

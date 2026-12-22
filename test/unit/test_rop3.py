@@ -7,6 +7,7 @@ from pillow_wmf import RasterContext
 from pillow_wmf.bitmap import RGBBitmap
 from pillow_wmf.blit import StretchAxis
 from pillow_wmf.paint import pattern_rop2, rop2, rop2_row, rop3, rop3_row
+from pillow_wmf.transfer import SourceTransfer
 
 
 @pytest.mark.parametrize("table", range(256))
@@ -84,8 +85,9 @@ def transferred(width, height, axis, size, stretch, clipped):
         painter = context._painter()
         across = StretchAxis.create(2, axis * size[0], -1, width + 2, width)
         down = StretchAxis.create(1, size[1], 0, height, height)
-        painter.source_blt(kind(width, height, pixels), across, down, 0x8800C6, pad_bounds=(0, 0, 23, 19))
-        painter.source_blt(kind(width, height, pixels), across, down, 0xB8074A)
+        source = kind(width, height, pixels)
+        painter.source_blt(SourceTransfer(source, across, down, 0x8800C6, pad_bounds=(0, 0, 23, 19)))
+        painter.source_blt(SourceTransfer(source, across, down, 0xB8074A))
         results.append(context.image.tobytes())
     return results
 

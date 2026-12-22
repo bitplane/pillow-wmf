@@ -33,6 +33,7 @@ from .constants import (
 from .flood import flood_spans
 from .geometry import Box, DevicePath, Polygon, charge_painting, coverage_spans, sides
 from .gradient import triangle_spans
+from .halftone_alpha import alpha_pixel
 from .limits import FILTERED_PAINT, MAX_GATHERED_SAMPLES, SOLID_RUN
 from .mapping import _int32
 from .paint import pattern_rop2, rop2, rop2_row, rop3, rop3_row
@@ -46,6 +47,7 @@ from .stroke import (
     realize_transformed_pen,
 )
 from .surface import Surface
+from .transfer import AlphaTransfer, ParallelogramTransfer, SourceTransfer
 from .widen import CAP_FLAT, CAP_ROUND, JOIN_MITER, JOIN_ROUND, PenShape
 from .widener import dashes, widen, widen_dashes
 from .widener import segments as widener_segments
@@ -159,26 +161,12 @@ class RasterPainter:
         self._pixels = self.surface.pixels()
         self._width, self._height = self.surface.width, self.surface.height
 
-    def source_blt(
-        self,
-        bitmap,
-        horizontal,
-        vertical,
-        operation,
-        *,
-        pad_bounds=None,
-        transparent=None,
-        mask=None,
-        mode=None,
-        blend=None,
-    ):
-        """Apply a realized source. ``transparent`` skips source pixels of that colour.
-
-        ``mask`` is ``(sample, background)``: where ``sample(sx, sy)`` is false
-        the ``background`` ROP3 applies instead of ``operation``. A copy's
-        ``blend(source, destination, x, y)`` gives each pixel written.
-        """
-        coverage = getattr(bitmap, "coverage", None)
+    def source_blt(self, transfer: SourceTransfer):
+        """Apply a realized source."""
+        bitmap, horizontal, vertical = transfer.bitmap, transfer.horizontal, transfer.vertical
+        operation, mode, pad_bounds = transfer.operation, transfer.mode, transfer.pad_bounds
+        transparent, mask, blend = transfer.transparent, transfer.mask, transfer.blend
+        coverage = bitmap.coverage
         table = (operation >> 16) & 255
         if (
             table == 0xCC
@@ -215,8 +203,7 @@ class RasterPainter:
         columns = range(max(0, left), min(self._width, right))
         # Mask positions extrapolate past the source bitmap; sources are padded.
         if mask is not None:
-            mask_horizontal = replace(horizontal, limit=1 << 30) if hasattr(horizontal, "limit") else horizontal
-            mask_vertical = replace(vertical, limit=1 << 30) if hasattr(vertical, "limit") else vertical
+            mask_horizontal, mask_vertical = horizontal.unlimited(), vertical.unlimited()
             raw_columns = [mask_horizontal.samples(x, mode) for x in columns]
         column_samples = [clipped_samples(horizontal.samples(x, mode), width) for x in columns]
         cost = len(columns) * (1 if type(bitmap) is RGBBitmap else FILTERED_PAINT)
@@ -355,12 +342,10 @@ class RasterPainter:
             (min(r[i] for r in visible) for i in (0, 1)),
             (max(r[i] for r in visible) for i in (2, 3)),
         )
-        read = bitmap.pixel
-        read_row = getattr(bitmap, "row_pixels", None)
         columns, rows = (
             axis.source_range(start, stop) for axis, start, stop in ((horizontal, left, right), (vertical, top, bottom))
         )
-        reduced = getattr(bitmap, "reduced_rows", lambda *_: None)(columns, rows)
+        reduced = bitmap.reduced_rows(columns, rows)
         cost = max(0, right - left) * (1 if type(bitmap) is RGBBitmap else FILTERED_PAINT)
         for y in range(top, bottom):
             charge_painting(cost)
@@ -383,21 +368,14 @@ class RasterPainter:
                     at = 3 * (sy * bitmap.width + sx)
                     self.surface.put_row(y, start, bitmap.pixels[at : at + 3 * (end - start)])
                     continue
-                if read_row is not None:
-                    columns = range(sx, sx + (end - start) * horizontal.step, horizontal.step)
-                    for x, color in zip(range(start, end), read_row(columns, sy), strict=True):
-                        self._pixels[x, y] = color if blend is None else blend(color, self._pixels[x, y], x, y)
-                    continue
-                for x in range(start, end):
-                    r, g, b = read(sx, sy) if blend is None else blend(read(sx, sy), self._pixels[x, y], x, y)
-                    self._pixels[x, y] = r & 255, g & 255, b & 255
-                    sx += horizontal.step
+                columns = range(sx, sx + (end - start) * horizontal.step, horizontal.step)
+                for x, color in zip(range(start, end), bitmap.row_pixels(columns, sy), strict=True):
+                    self._pixels[x, y] = color if blend is None else blend(color, self._pixels[x, y], x, y)
 
-    def alpha_blt(self, bitmap, alpha, horizontal, vertical, constant, blend):
-        """Composite a stretched source; ``alpha`` is per-pixel or None for ``constant`` only.
-
-        ``blend(source, destination, source_alpha, constant)`` combines one pixel.
-        """
+    def alpha_blt(self, transfer: AlphaTransfer):
+        """Composite a stretched source."""
+        bitmap, alpha, constant = transfer.bitmap, transfer.alpha, transfer.constant
+        horizontal, vertical = transfer.horizontal, transfer.vertical
         width, height = bitmap.width, bitmap.height
         pixels, clip = self._pixels, self.state.clip
         left, right = horizontal.destination, horizontal.destination + horizontal.length
@@ -417,7 +395,7 @@ class RasterPainter:
                 source = bitmap.pixel(sx, sy)
                 source_alpha = alpha[sy * width + sx] if alpha is not None else None
                 destination = pixels[x, y]
-                pixels[x, y] = blend(source, destination, source_alpha, constant)
+                pixels[x, y] = alpha_pixel(source, destination, source_alpha, constant)
 
     def pat_blt(self, x, y, width, height, rop):
         operation = pattern_rop2(rop)
@@ -719,22 +697,22 @@ class RasterPainter:
         for x, y in self._stroke_pixels((path,), miter=miter):
             self.pen_pixel(x, y)
 
-    def plg_blt(self, source, corners, rectangle, sample=None) -> None:
+    def plg_blt(self, transfer: ParallelogramTransfer) -> None:
         """Copy a source rectangle onto a 28.4 parallelogram.
 
         ``corners`` are the destination of the source's upper-left,
         upper-right and lower-left corners. Each pixel inverts the mapping
         at its integer point nudged right along device x, so a source
         column or row on an exact boundary is the one just to the right of
-        the point. ``sample`` decides per source pixel whether a mask lets
-        it through.
+        the point.
         """
-        (x0, y0), (x1, y1), (x2, y2) = corners
+        source, sample = transfer.source, transfer.sample
+        (x0, y0), (x1, y1), (x2, y2) = transfer.corners
         ax, ay, bx, by = x1 - x0, y1 - y0, x2 - x0, y2 - y0
         det = ax * by - ay * bx
         if not det:
             return
-        left, top, width, height = rectangle
+        left, top, width, height = transfer.rectangle
         xs, ys = (x0, x1, x2, x1 + x2 - x0), (y0, y1, y2, y1 + y2 - y0)
         columns = range(max(0, min(xs) // 16), min(self._width, max(xs) // 16 + 1))
         for y in range(max(0, min(ys) // 16), min(self._height, max(ys) // 16 + 1)):
@@ -754,21 +732,21 @@ class RasterPainter:
         polygon = ((x0, y0), (x1, y1), (x1 + x2 - x0, y1 + y2 - y0), (x2, y2))
         return self.contour_spans((polygon,))
 
-    def transform_blt(self, source, corners, rectangle, rop, *, mask=None, background_rop=None, blend=None) -> None:
+    def transform_blt(self, transfer: ParallelogramTransfer) -> None:
         """A transfer under a rotating or shearing transform.
 
         It covers the polygon fill of its 28.4 destination parallelogram,
         and each pixel takes the source sample at the floor of its inverted
         integer point, nudged right along device x to break ties; samples
-        clamp into the source rectangle. ``mask`` chooses ``rop`` or ``background_rop`` per
-        source pixel, as MaskBlt does.
+        clamp into the source rectangle.
         """
-        (x0, y0), (x1, y1), (x2, y2) = corners
+        source, blend = transfer.source, transfer.blend
+        (x0, y0), (x1, y1), (x2, y2) = corners = transfer.corners
         ax, ay, bx, by = x1 - x0, y1 - y0, x2 - x0, y2 - y0
         det = ax * by - ay * bx
         if not det:
             return
-        left, top, width, height = rectangle
+        left, top, width, height = transfer.rectangle
         brush = self.state.brush
 
         for y, start, end in self._parallelogram_spans(corners):
@@ -786,7 +764,8 @@ class RasterPainter:
                     if paint is not None:
                         self._pixels[x, y] = paint
                     continue
-                operation = rop if mask is None or mask(left + u, top + v) else background_rop
+                selected = transfer.sample is None or transfer.sample(left + u, top + v)
+                operation = transfer.rop if selected else transfer.background_rop
                 if (operation >> 16) & 255 == 0xCC:
                     self._pixels[x, y] = sample
                     continue

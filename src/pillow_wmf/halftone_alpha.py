@@ -5,8 +5,6 @@ A premultiplied source is divided by its alpha first, and its alpha channel is
 never filtered: enlargements replicate it and reductions average it.
 """
 
-from dataclasses import dataclass
-
 from .bitmap import RGBBitmap
 from .blit import StretchAxis
 from .halftone import ExpansionAxis, HalftoneExpansion
@@ -194,16 +192,9 @@ class HalftoneAlpha:
             yield row
 
 
-@dataclass(frozen=True)
-class HalftoneBlend:
-    """A HALFTONE copy and the function mixing each of its samples with the destination."""
-
-    transfer: object
-    blend: object
-
-
 def alpha_blend(transfer, alpha, stride, source, destination, clip, surface):
-    """Combine a stretched, unpremultiplied ``transfer`` with its replicated or averaged alpha.
+    """A function that mixes samples of a stretched, unpremultiplied ``transfer`` by its replicated or averaged alpha,
+    or None if nothing of it shows.
 
     ``source`` and ``destination`` are (x, y, width, height) with the source
     rectangle inside the bitmap.
@@ -232,4 +223,4 @@ def alpha_blend(transfer, alpha, stride, source, destination, clip, surface):
     def blend(sample, under, px, py):
         return alpha_mix(sample, under, rows[py - top][px - left])
 
-    return HalftoneBlend(transfer, blend)
+    return blend

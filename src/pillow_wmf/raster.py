@@ -65,7 +65,7 @@ from .geometry import (
     coverage_spans,
 )
 from .gradient import mesh_triangles
-from .halftone_alpha import HalftoneBlend, alpha_blend, alpha_pixel, constant_blend, unpremultiplied
+from .halftone_alpha import alpha_blend, alpha_pixel, constant_blend, unpremultiplied
 from .limits import BITMAP_WORK_FACTOR, CLIP_MARGIN, DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
 from .mapping import IDENTITY_TRANSFORM, Mapping, _int32, _round_half_away
 from .numeric import float32
@@ -77,13 +77,14 @@ from .raster_state import Brush as Brush
 from .raster_state import DrawingState
 from .raster_state import Pen as Pen
 from .raster_state import TextState as TextState
+from .sources import Source
 from .stroke import frame_footprint, wrapped_frame
 from .surface import Surface
 from .text import STOCK_FONTS, FontCollection
 from .text_preparation import TextPreparation, TurnedRectangle
+from .transfer import AlphaTransfer, ParallelogramTransfer, TransferPreparation, accepts_dib
 from .transfer import SourceTransfer as SourceTransfer
 from .transfer import TransferAction as TransferAction
-from .transfer import TransferPreparation, accepts_dib
 from .world import in_range as in_world_range
 from .world import modified as modified_world
 
@@ -118,22 +119,6 @@ def logical_color(colorref):
 
 
 SRCCOPY = 0x00CC0020
-
-
-@dataclass(frozen=True)
-class ParallelogramTransfer:
-    """A source rectangle bound for a 28.4 parallelogram, with an optional mask test."""
-
-    source: object
-    corners: tuple
-    rectangle: tuple[int, int, int, int]
-    sample: object = None
-    # Set for transfers made under a rotating transform, rather than PlgBlt.
-    rop: int | None = None
-    background_rop: int | None = None
-    # ``blend(sample, destination, x, y)`` replaces the ROP for AlphaBlend and
-    # TransparentBlt; ``x, y`` locate the sample and None leaves the pixel.
-    blend: object = None
 
 
 # A preparation for a call that fails natively without effect.
@@ -195,14 +180,15 @@ class TransferMask:
 
 @dataclass(frozen=True)
 class MaskedPattern:
-    """A source-less MaskBlt's arguments, mask and background ROP."""
+    """A MaskBlt without a source: its arguments, mask, and the ROP where that is 1 and elsewhere."""
 
     arguments: dict
     mask: TransferMask
+    foreground: int
     background: int
 
 
-class _PaddedSource:
+class _PaddedSource(Source):
     """Source samples that are black outside the bitmap, as a clipped read leaves them."""
 
     def __init__(self, source):
@@ -498,10 +484,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         call = token.call
         handler, prepared = token.payload
         result = self._result(call)
-        failed = prepared is NATIVE_FAILURE or (isinstance(prepared, tuple) and prepared[:1] == (NATIVE_FAILURE,))
         # Input rejection belongs in prepare; execution failures are fatal.
         with self._geometry_budget.activate():
-            if not failed:
+            if prepared is not NATIVE_FAILURE:
                 handler(call, prepared, result)
                 if call.name in POSITION_INVALIDATING_CALLS:
                     # Drawing leaves the cached device position to be
@@ -1314,24 +1299,32 @@ class RasterContext(ExecutionContext[DrawingState]):
                 return NATIVE_FAILURE
             key = self._state.palette.colorref(logical_color(a["transparent"]))
             blend = lambda sample, destination, x, y: None if sample == key else sample  # noqa: E731
-            return replace(transfer, blend=blend), key
+            return replace(transfer, blend=blend)
         preparation = replace(self._transfer_preparation(), stretch_mode=COLORONCOLOR)
         transfer = preparation.prepare_dib("dib_stretch_blt", {**a, "rop": SRCCOPY})
-        return transfer, self._state.palette.colorref(logical_color(a["transparent"]))
+        if not isinstance(transfer, SourceTransfer):
+            return transfer
+        key = self._state.palette.colorref(logical_color(a["transparent"]))
+        return replace(transfer, pad_bounds=None, transparent=key, mode=COLORONCOLOR)
 
-    def _apply_transparent_blt(self, call, prepared, result):
-        transfer, transparent = prepared
-        if isinstance(transfer, ParallelogramTransfer):
-            self._apply_plg_blt(call, transfer, result)
-        elif isinstance(transfer, SourceTransfer):
-            self._painter().source_blt(
-                transfer.bitmap,
-                transfer.horizontal,
-                transfer.vertical,
-                SRCCOPY,
-                transparent=transparent,
-                mode=COLORONCOLOR,
-            )
+    def _draw_transfer(self, call, prepared, result):
+        """Draw whichever transfer a call was found to be."""
+        painter = self._painter()
+        if isinstance(prepared, SourceTransfer):
+            painter.source_blt(prepared)
+        elif isinstance(prepared, AlphaTransfer):
+            painter.alpha_blt(prepared)
+        elif isinstance(prepared, ParallelogramTransfer):
+            if prepared.source is None:
+                painter.transform_pat_blt(prepared.corners, prepared.rop)
+            elif prepared.rop is None:
+                painter.plg_blt(prepared)
+            else:
+                painter.transform_blt(prepared)
+
+    _apply_transparent_blt = _draw_transfer
+    _apply_alpha_blend = _draw_transfer
+    _apply_plg_blt = _draw_transfer
 
     def _prepare_alpha_blend(self, a):
         operation, flags, constant, alpha_format = (a["blend"] >> shift & 255 for shift in (0, 8, 16, 24))
@@ -1364,7 +1357,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                     opacity = alpha[y * width + x] if 0 <= x < width and 0 <= y < height else 0
                 return alpha_pixel(sample, destination, opacity, constant)
 
-            return replace(transfer, blend=blend), None, None
+            return replace(transfer, blend=blend)
         preparation = replace(self._transfer_preparation(), stretch_mode=COLORONCOLOR)
         transfer = preparation.prepare_dib("dib_stretch_blt", {**a, "rop": SRCCOPY})
         # BlendFlags bit 0 sends a stretched source through the HALFTONE
@@ -1381,7 +1374,9 @@ class RasterContext(ExecutionContext[DrawingState]):
                 transfer = replace(transfer, horizontal=horizontal, vertical=vertical)
             elif flags & 1:
                 return self._prepare_halftone_blend(a, transfer, layout, alpha, constant)
-        return transfer, alpha, constant
+        if not isinstance(transfer, SourceTransfer):
+            return transfer
+        return AlphaTransfer(transfer.bitmap, alpha, transfer.horizontal, transfer.vertical, constant)
 
     def _prepare_halftone_blend(self, a, nearest, layout, alpha, constant):
         """Stretch a blend's colours as a HALFTONE copy with a neutral colour adjustment.
@@ -1409,32 +1404,12 @@ class RasterContext(ExecutionContext[DrawingState]):
             | {"source": bitmap, "rop": SRCCOPY},
         )
         if not isinstance(transfer, SourceTransfer):
-            return transfer, None, None
+            return transfer
+        transfer = replace(transfer, mode=HALFTONE)
         if not per_pixel:
-            return HalftoneBlend(transfer, constant_blend(constant))
+            return replace(transfer, blend=constant_blend(constant))
         blend = alpha_blend(transfer, alpha, layout.width, source, destination, self._state.clip, self.surface)
-        return blend or (TransferAction.NOOP, None, None)
-
-    def _apply_alpha_blend(self, call, prepared, result):
-        if isinstance(prepared, HalftoneBlend):
-            transfer = prepared.transfer
-            self._painter().source_blt(
-                transfer.bitmap,
-                transfer.horizontal,
-                transfer.vertical,
-                SRCCOPY,
-                pad_bounds=transfer.pad_bounds,
-                mode=HALFTONE,
-                blend=prepared.blend,
-            )
-            return
-        transfer, alpha, constant = prepared
-        if isinstance(transfer, ParallelogramTransfer):
-            self._apply_plg_blt(call, transfer, result)
-        elif isinstance(transfer, SourceTransfer):
-            self._painter().alpha_blt(
-                transfer.bitmap, alpha, transfer.horizontal, transfer.vertical, constant, alpha_pixel
-            )
+        return replace(transfer, blend=blend) if blend is not None else TransferAction.NOOP
 
     def _prepare_gradient_fill(self, a):
         size = {0: 2, 1: 2, 2: 3}.get(a["mode"])
@@ -1519,8 +1494,11 @@ class RasterContext(ExecutionContext[DrawingState]):
             arguments |= {"src_width": sw, "src_height": sh}
         device = Mapping(mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), surface_width=self.surface.width)
         transfer = replace(self._transfer_preparation(), mapping=device).prepare_dib(name, arguments)
-        if not isinstance(transfer, SourceTransfer) or a["mask"] is None:
-            return transfer, None
+        if not isinstance(transfer, SourceTransfer):
+            return transfer
+        transfer = replace(transfer, pad_bounds=None)
+        if a["mask"] is None:
+            return transfer
         mask = self._transfer_mask(a)
         flip_x, flip_y = width < 0, height < 0
 
@@ -1532,7 +1510,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                 v = sh - 1 - v
             return mask.selects(u, v)
 
-        return transfer, (sample, 0x00AA0029)
+        return replace(transfer, mask=(sample, 0x00AA0029))
 
     def _parallelogram_source(self, bitmap, color_usage=0):
         """The source's samples; palette indices resolve through the DC palette and
@@ -1562,28 +1540,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         corners, rectangle = normalized
         return ParallelogramTransfer(_PaddedSource(source), corners, rectangle, rop=a["rop"])
 
-    def _apply_plg_blt(self, call, prepared, result):
-        if isinstance(prepared, tuple):
-            transfer, mask = prepared
-            if isinstance(transfer, SourceTransfer):
-                self._painter().source_blt(transfer.bitmap, transfer.horizontal, transfer.vertical, SRCCOPY, mask=mask)
-            return
-        if prepared.source is None:
-            self._painter().transform_pat_blt(prepared.corners, prepared.rop)
-            return
-        if prepared.rop is not None:
-            self._painter().transform_blt(
-                prepared.source,
-                prepared.corners,
-                prepared.rectangle,
-                prepared.rop,
-                mask=prepared.sample,
-                background_rop=prepared.background_rop,
-                blend=prepared.blend,
-            )
-            return
-        self._painter().plg_blt(prepared.source, prepared.corners, prepared.rectangle, prepared.sample)
-
     def _prepare_mask_blt(self, a):
         """MAKEROP4 packs the background ROP3's table in the high byte."""
         foreground = a["rop"] & 0x00FFFFFF
@@ -1596,18 +1552,18 @@ class RasterContext(ExecutionContext[DrawingState]):
             arguments |= {"src_width": source_width, "src_height": source_height}
         if a["source"] is None:
             if pattern_rop2(foreground) is None or (a["mask"] is not None and pattern_rop2(background) is None):
-                return NATIVE_FAILURE, foreground, None  # A ROP that reads the missing source fails.
+                return NATIVE_FAILURE  # A ROP that reads the missing source fails.
             if a["mask"] is None:
-                return TransferAction.PATTERN, foreground, None
-            return MaskedPattern(a, self._transfer_mask(a), background), foreground, None
+                return TransferAction.PATTERN
+            return MaskedPattern(a, self._transfer_mask(a), foreground, background)
         if self.mapping.rotated:
-            return self._prepare_rotated_mask_blt(a, arguments, foreground, background), foreground, None
+            return self._prepare_rotated_mask_blt(a, arguments, foreground, background)
         if a["mask"] is None:
-            return self._prepare_transfer(name, {**arguments, "rop": foreground}), foreground, None
+            return self._prepare_transfer(name, {**arguments, "rop": foreground})
         # Realize the source as for a copy; each pixel's ROP3 is chosen later.
         transfer = self._prepare_transfer(name, {**arguments, "rop": SRCCOPY})
         if not isinstance(transfer, SourceTransfer):
-            return transfer, foreground, None
+            return transfer
         scaled = any(isinstance(axis, StretchAxis) for axis in (transfer.horizontal, transfer.vertical))
         if scaled and (foreground >> 16) & 255 != 0xCC:
             # As for other stretches, a foreground other than SRCCOPY pads
@@ -1621,7 +1577,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         def sample(x, y):
             return mask.selects(x - a["src_x"], y - a["src_y"])
 
-        return transfer, foreground, (sample, background)
+        return replace(transfer, operation=foreground, mask=(sample, background))
 
     def _prepare_rotated_mask_blt(self, a, arguments, foreground, background):
         transfer = self._prepare_rotated_transfer("dib_bit_blt", {**arguments, "rop": foreground})
@@ -1636,28 +1592,17 @@ class RasterContext(ExecutionContext[DrawingState]):
         return replace(transfer, sample=sample, background_rop=background)
 
     def _apply_mask_blt(self, call, prepared, result):
-        transfer, foreground, mask = prepared
         a = call.kwargs
-        if isinstance(transfer, ParallelogramTransfer):
-            self._apply_plg_blt(call, transfer, result)
-        elif isinstance(transfer, SourceTransfer):
-            self._painter().source_blt(
-                transfer.bitmap,
-                transfer.horizontal,
-                transfer.vertical,
-                foreground,
-                mask=mask,
-                pad_bounds=transfer.pad_bounds,
-            )
-        elif isinstance(transfer, MaskedPattern):
-            self._masked_pattern(transfer, foreground)
-        elif transfer is TransferAction.PATTERN:
-            if self.mapping.rotated:
-                self._painter().transform_pat_blt(self._prepare_pat_blt(a), foreground)
-                return
-            self._pat_blt(a["x"], a["y"], a["width"], a["height"], foreground)
+        if isinstance(prepared, MaskedPattern):
+            self._masked_pattern(prepared)
+        elif prepared is not TransferAction.PATTERN:
+            self._draw_transfer(call, prepared, result)
+        elif self.mapping.rotated:
+            self._painter().transform_pat_blt(self._prepare_pat_blt(a), a["rop"] & 0x00FFFFFF)
+        else:
+            self._pat_blt(a["x"], a["y"], a["width"], a["height"], a["rop"] & 0x00FFFFFF)
 
-    def _masked_pattern(self, transfer, foreground):
+    def _masked_pattern(self, transfer):
         """A source-less MaskBlt: each mask bit picks the foreground or background pattern ROP."""
         a, mask = transfer.arguments, transfer.mask
         painter = self._painter()
@@ -1669,7 +1614,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         for y in range(max(0, y0), min(self.surface.height, y1)):
             charge_painting(len(columns))
             for x in columns:
-                operation = pattern_rop2(foreground if mask.selects(x - x0, y - y0) else transfer.background)
+                operation = pattern_rop2(transfer.foreground if mask.selects(x - x0, y - y0) else transfer.background)
                 if operation is None or not self._state.clip.contains(x, y):
                     continue
                 color = painter.brush_color_at(x, y, brush, opaque=True) or (0, 0, 0)
@@ -1679,18 +1624,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         if isinstance(prepared, tuple):  # A rotated pattern parallelogram.
             self._painter().transform_pat_blt(prepared, a["rop"])
-        elif isinstance(prepared, ParallelogramTransfer):
-            self._apply_plg_blt(call, prepared, result)
-        elif isinstance(prepared, SourceTransfer):
-            self._source_blt(
-                prepared.bitmap,
-                prepared.horizontal,
-                prepared.vertical,
-                prepared.operation,
-                pad_bounds=prepared.pad_bounds,
-            )
         elif prepared is TransferAction.PATTERN:
             self._pat_blt(a["x"], a["y"], a["width"], a["height"], a["rop"])
+        else:
+            self._draw_transfer(call, prepared, result)
 
     _apply_stretch_blt = _apply_bit_blt
     _apply_dib_bit_blt = _apply_bit_blt
@@ -2122,9 +2059,6 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _painter(self):
         return RasterPainter(self.surface, self._state)
-
-    def _source_blt(self, bitmap, horizontal, vertical, operation, *, pad_bounds=None):
-        self._painter().source_blt(bitmap, horizontal, vertical, operation, pad_bounds=pad_bounds)
 
     def _pat_blt(self, x, y, width, height, rop):
         self._painter().pat_blt(x, y, width, height, rop)

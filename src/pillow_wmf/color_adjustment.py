@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from .color_engine import ONE, antilog, colour_map, div, log10, mul, uses_engine
+from .sources import Source
 
 CA_NEGATIVE, CA_LOG_FILTER = 1, 2
 LOG8 = log10(8 * ONE)
@@ -112,21 +113,18 @@ class ColorAdjustment:
 NEUTRAL = ColorAdjustment()
 
 
-class AdjustedBitmap:
+class AdjustedBitmap(Source):
     """A view of a halftone result with each pixel colour-adjusted."""
 
     def __init__(self, bitmap, adjustment: ColorAdjustment):
         self.bitmap, self.adjustment = bitmap, adjustment
-        self.width, self.height = bitmap.width, bitmap.height
-
-    def __getattr__(self, name):
-        return getattr(self.bitmap, name)
+        self.width, self.height, self.coverage = bitmap.width, bitmap.height, bitmap.coverage
 
     def pixel(self, x, y):
         return self.adjustment.apply(self.bitmap.pixel(x, y))
 
     def reduced_rows(self, columns: range, rows: range):
-        read = getattr(self.bitmap, "reduced_rows", lambda *_: None)(columns, rows)
+        read = self.bitmap.reduced_rows(columns, rows)
         if read is None:
             return None
         tables = tuple(map(bytes, self.adjustment.tables))
@@ -140,6 +138,4 @@ class AdjustedBitmap:
         return row
 
     def row_pixels(self, columns: range, y: int):
-        row = getattr(self.bitmap, "row_pixels", None)
-        colors = row(columns, y) if row is not None else (self.bitmap.pixel(x, y) for x in columns)
-        return map(self.adjustment.apply, colors)
+        return map(self.adjustment.apply, self.bitmap.row_pixels(columns, y))
