@@ -24,7 +24,7 @@ from .mapping import rounded
 from .numeric import float32, mul_div, round_away
 from .text import StockFont
 from .text_encoding import COMPLEX, language_flags
-from .text_layout import TextLayout
+from .text_layout import TextLayout, carried_space
 from .text_runs import TextRuns
 
 
@@ -482,7 +482,8 @@ class LanguagePackText(TextRuns):
         glyphs, decorations, start = self._parts(
             draw, characters, runs, cells, widths, total, end, origin, held, True, bool(swap)
         )
-        space = draw(self, " ", *origin, held & ~TA_UPDATECP, (total,))
+        x, cell = carried_space(origin[0], total, widths, cells)
+        space = draw(self, " ", x, origin[1], held & ~TA_UPDATECP, (cell,))
         position = fixed = None
         if alignment & TA_UPDATECP:
             if held & 6 == 0:
@@ -506,10 +507,8 @@ class LanguagePackText(TextRuns):
         parts before it, in logical units. ``explicit`` says whether the
         advances were given to the call rather than measured.
 
-        Where W is zero every part starts at the run's start. Where it is
-        negative the space instead covers the glyph cells: from the pen
-        before the last glyph, if that lies behind the start, to the
-        furthest cell end.
+        Where W is zero every part starts at the run's start; for a negative
+        one see ``carried_space``.
         """
         vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
         total, widths = self._language_pack_width(request, face, characters, runs, advances, explicit, vertical, blanks)
@@ -527,12 +526,10 @@ class LanguagePackText(TextRuns):
         # The space under the run carries its background and its rules.
         cell, space_origin = total, fixed_origin
         if total < 0:
-            pens = list(accumulate(advances, initial=0))[:-1]
-            behind = min(0, pens[-1])
             # Native boxes reach one unit past the glyphs' character widths.
-            cell = max(pen + width for pen, width in zip(pens, font_widths, strict=True)) - behind + 1
+            x, cell = carried_space(origin[0], total, font_widths, advances, margin=1)
             if not alignment & TA_UPDATECP:
-                space_origin = self.mapping.fixed_point(origin[0] + behind, origin[1])
+                space_origin = self.mapping.fixed_point(x, origin[1])
         space = self._oriented_vector_text(request, face, " ", None, space_origin, alignment, (cell,))
         glyphs, decorations, _ = self._parts(
             draw, characters, runs, widths, font_widths, total, end, origin, alignment, explicit

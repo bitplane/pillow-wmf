@@ -5,6 +5,7 @@ from fractions import Fraction
 from itertools import pairwise
 from math import ceil, floor
 
+from .binary import ResourceLimitError
 from .smoothing import CLEARTYPE_SAMPLES
 
 
@@ -23,6 +24,9 @@ class Glyph:
     # Where a ClearType glyph's ink ends from its origin, without the column
     # that the filter adds.
     last_column: int = 0
+    # Where the driver's bitmap ends, past the last pixel column its outline's points reach, without ClearType; 0 where
+    # that is no further than the ink.
+    reach: int = 0
     # How far an opaque run's background must reach past this glyph's
     # advance; None measures the mask.
     overflow: int | None = None
@@ -144,3 +148,17 @@ class GlyphCache(dict):
         self.size += glyph.cost
         while self.size > self.limit and len(self) > 1:
             self.size -= super().pop(next(iter(self))).cost
+
+
+def pixel_mask(pixels, index, max_pixels) -> Glyph:
+    """The unsmoothed glyph that covers a set of pixels, (x, y) from its origin, without an advance."""
+    if not pixels:
+        return Glyph((0, 0), (0, 0), b"", 0, index, 1)
+    xs, ys = [x for x, _ in pixels], [y for _, y in pixels]
+    left, top, width, height = min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+    if width * height > max_pixels:
+        raise ResourceLimitError("Glyph pixel limit exceeded")
+    mask = bytearray(width * height)
+    for x, y in pixels:
+        mask[(y - top) * width + x - left] = 255
+    return Glyph((width, height), (left, top), bytes(mask), 0, index, 1)

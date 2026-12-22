@@ -20,7 +20,7 @@ from ..font import FontFace
 from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
 from ..freetype_face import UnrealizedFont, load_glyph, unpack_bitmap
 from ..geometry import charge_bitmap_work, charge_painting
-from ..glyph import Glyph, GlyphCache
+from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
 from ..outline_scan import bold_strength, from_on_curve, spread
@@ -328,7 +328,7 @@ class GlyphSource(OutlineFont):
         covered = {(left + at % width, top + at // width) for at, value in enumerate(pixels) if value}
         xx, xy, _, _ = self.em
         step = (xx > 0) - (xx < 0), (xy < 0) - (xy > 0)
-        return self._mask(spread(covered, step, 1), index, max_pixels)
+        return pixel_mask(spread(covered, step, 1), index, max_pixels)
 
     def figures(self, index: int) -> list[tuple[list[tuple[float, float]], bool]]:
         """The outline in pixels, y down: runs of points, and whether a run is a curve from the last point."""

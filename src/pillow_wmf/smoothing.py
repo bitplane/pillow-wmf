@@ -46,7 +46,8 @@ Grayscale (ANTIALIASED_QUALITY)
     destination and 15 takes the text colour; in between, each channel moves
     from the destination toward the text colour by GDI's 16.16 weight for the
     level, one table where it brightens and another where it darkens, and the
-    sum truncates. Simulated bold along the device axes adds the counts, up to
+    sum truncates. In a run that paints its own background the channels blend
+    in a gamma instead (see ``opaque_gray_channel``). Simulated bold along the device axes adds the counts, up to
     16, of the pixels that it reaches from: across, then down. Where glyphs of a string overlap, their levels' bits are
     ORed before they blend.
 """
@@ -63,6 +64,7 @@ GRAY_SAMPLES = 4
 CLEARTYPE_LEVELS = 6
 GRAY_LEVELS = 15
 CLEARTYPE_GAMMA = 1.2
+OPAQUE_GRAY_GAMMA = 2.3534
 
 # 16.16 weights of the text colour at each gray level: where it is the brighter, and where it is the darker.
 _BRIGHTENING = (
@@ -387,24 +389,50 @@ def gray_channel(foreground: int, background: int, level: int) -> int:
     return ((background << 16) + (foreground - background) * weights[level]) >> 16
 
 
-def gray_pixel(foreground, background, level):
+@lru_cache(maxsize=1)
+def _opaque_gray_tables() -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """The curve of ``opaque_gray_channel`` and its inverse.
+
+    Where black or white meet the other, the inverse has what the weights of
+    text over a destination give.
+    """
+    curve = tuple(round(255 * (value / 255) ** OPAQUE_GRAY_GAMMA) for value in range(256))
+    inverse = [round(255 * (value / 255) ** (1 / OPAQUE_GRAY_GAMMA)) for value in range(256)]
+    for level in range(1, GRAY_LEVELS):
+        inverse[255 * (level + 1) >> 4] = gray_channel(255, 0, level)
+    return curve, tuple(inverse)
+
+
+def opaque_gray_channel(foreground: int, background: int, level: int) -> int:
+    """One channel of a grayscale pixel in a run that paints its own background: a mix by samples of 16, in a gamma."""
+    if level in (0, GRAY_LEVELS):
+        return foreground if level else background
+    curve, inverse = _opaque_gray_tables()
+    samples = level + 1
+    return inverse[curve[background] * (16 - samples) + curve[foreground] * samples >> 4]
+
+
+def gray_pixel(foreground, background, level, channel=gray_channel):
     """A grayscale pixel: (r, g, b) text colour over the destination's, by the pixel's level."""
     if not level:
         return tuple(background)
     if level == GRAY_LEVELS:
         return tuple(foreground)
-    return tuple(gray_channel(f, b, level) for f, b in zip(foreground, background, strict=True))
+    return tuple(channel(f, b, level) for f, b in zip(foreground, background, strict=True))
+
+
+_CHANNELS = {"cleartype": cleartype_channel, "gray": gray_channel, "opaque gray": opaque_gray_channel}
 
 
 def smoothed_pixel(foreground, background, levels, smoothing: str):
-    """A pixel of ``smoothing`` ink, "cleartype" or "gray", with its levels (three or one)."""
+    """A pixel of ``smoothing`` ink, "cleartype", "gray" or "opaque gray", with its levels (three or one)."""
     if smoothing == "cleartype":
         return cleartype_pixel(foreground, background, levels)
-    return gray_pixel(foreground, background, levels[0])
+    return gray_pixel(foreground, background, levels[0], _CHANNELS[smoothing])
 
 
 @lru_cache(maxsize=64)
 def channel_tables(foreground: int, smoothing: str) -> tuple[tuple[int, ...], ...]:
     """For each level, one channel's blend over each destination value, with text of value ``foreground``."""
-    blend, top = (cleartype_channel, CLEARTYPE_LEVELS) if smoothing == "cleartype" else (gray_channel, GRAY_LEVELS)
+    blend, top = _CHANNELS[smoothing], CLEARTYPE_LEVELS if smoothing == "cleartype" else GRAY_LEVELS
     return tuple(tuple(blend(foreground, value, level) for value in range(256)) for level in range(top + 1))

@@ -6,6 +6,7 @@ from functools import lru_cache
 from itertools import chain, repeat
 from math import lcm
 
+from .font_scaler import fix_mul
 from .geometry import charge_painting, flatten_cubic
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES, cleartype_levels, gray_levels
 
@@ -484,9 +485,12 @@ def scaled_contours(outline, scale, offsets=None):
     return [contour for contour in flat if contour is not None]
 
 
-def device_contours(outline):
-    """A FreeType outline of 26.6 points, y up, as flattened contours, y down: see ``flatten``."""
-    raw = ([((x, -y), on) for (x, y), on in contour] for contour in raw_contours(outline))
+def device_contours(outline, slant=0):
+    """A FreeType outline of 26.6 points, y up, as flattened contours, y down: see ``flatten``.
+
+    ``slant`` is the 16.16 slope of simulated italic, where the outline is still upright.
+    """
+    raw = ([((x + fix_mul(y, slant), -y), on) for (x, y), on in contour] for contour in raw_contours(outline))
     flat = map(flatten, raw)
     return [contour for contour in flat if contour is not None]
 

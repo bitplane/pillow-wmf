@@ -5,6 +5,7 @@ whose output depends on the playback transform are also recorded at a
 non-integer frame scale.
 """
 
+import itertools
 import math
 import runpy
 import struct
@@ -1533,6 +1534,67 @@ def text_script_parts_bold(d):
             d.add(ext_text_w(d, 0, 0, string, advances=steps, mode=2, scales=(0.0, 0.0)))
 
 
+def text_slants(d):
+    """Simulated italic and bold italic, unsmoothed and smoothed, in a face with instructions."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE))
+    cells = (
+        ("A", 29, {}, (4, 2)),
+        ("A", 37, {"weight": 700}, (30, 2)),
+        ("AB", 29, {"quality": 4}, (62, 2)),
+        ("A", 33, {"quality": 4, "weight": 700}, (100, 2)),
+        ("AB", 29, {"quality": 5}, (4, 46)),
+        ("A", 33, {"quality": 5, "weight": 700}, (46, 46)),
+    )
+    for string, height, style, (x, y) in cells:
+        text_font(d, -d.u(height), "Pillow WMF Test Rounded", italic=1, **style)
+        d.add(ext_text_w(d, d.u(x), d.u(y), string))
+
+
+def text_turning_runs(d):
+    """Runs of Arabic, Hebrew and Latin whose readings change, and runs in parts with a negative width."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE))
+    text_font(d, -d.u(12), "Pillow WMF Controls")
+    rightward = ("\u05d0A\u0750", "\u05d0A\u05d1\u0750", "\u05d1B\u05d0\u0750")
+    leftward = ("B\u05d0\u0750", "\u0750A\u05d0", "A\u05d0B\u0750", "A\u05d0 \u0750")
+    for column, (reading, strings) in enumerate(((0, rightward), (0x100, leftward))):
+        d.add(fixed.SetTextAlign(reading))
+        for row, string in enumerate(strings):
+            x, y = d.u(4 + 62 * column), d.u(2 + 16 * row)
+            d.add(ext_text_w(d, x, y, string, advances=(d.u(14),) * len(string)))
+    # Punctuation at either end of letters takes its place from what comes before it.
+    for string, x, y in (("-A\u0750", 2, 50), ("\u0750A-", 33, 50), ("\u0750\u05d0.", 97, 68)):
+        d.add(ext_text_w(d, d.u(x), d.u(y), string, advances=(d.u(9),) * 3))
+    text_font(d, -d.u(12), "Pillow WMF Bidi", charset=177)
+    cells = (
+        (" 1A", (0, -10, 5), 0x100, (20, 68)),
+        ("AB ", (-6, -7, -8), 0x100, (56, 68)),
+        (" A\u05d0", (-12, 2, 0), 0x100, (84, 68)),
+        ("AB ", (-6, -7, -8), 0x102, (20, 88)),
+        (" A\u05d0", (-12, 2, 0), 0x102, (56, 88)),
+        ("AB ", (-6, -7, -8), 0x106, (84, 88)),
+    )
+    for string, advances, alignment, (x, y) in cells:
+        d.add(fixed.SetTextAlign(alignment))
+        d.add(ext_text_w(d, d.u(x), d.u(y), string, advances=tuple(d.u(value) for value in advances)))
+    d.add(fixed.SetTextAlign(0x100))
+    for column, (string, advances, _, _) in enumerate(cells[:3]):
+        d.add(fixed.SetWorldTransform(*TURNED, float(d.u(24 + 28 * column)), float(d.u(108))))
+        steps = tuple(d.u(value) for value in advances)
+        d.add(ext_text_w(d, 0, 0, string, advances=steps, mode=2, scales=(0.0, 0.0)))
+
+
+def text_backward_boxes(d):
+    """Opaque runs whose letters step back behind their start, upright, mirrored and turned, in each smoothing."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    worlds = ((1.0, 0.0, 0.0, 1.0), (-1.0, 0.0, 0.0, 1.0), (0.0, 1.0, -1.0, 0.0), TURNED)
+    runs = (("AB", (-9, 14)), ("AB", (6, -13)), ("A B", (4, -9, -4)))
+    for column, world in enumerate(worlds):
+        for row, (quality, (string, advances)) in enumerate(itertools.product((3, 5), runs)):
+            text_font(d, -12, "Pillow WMF Controls", quality=quality)
+            d.add(fixed.SetWorldTransform(*world, 14.0 + 32 * column, 14.0 + 21 * row))
+            d.add(ext_text_w(d, 0, 0, string, advances=advances, mode=2, scales=(0.0, 0.0)))
+
+
 def text_apart_boxes(d):
     """Opaque runs placed glyph by glyph: turned apart from their glyphs, or by paired advances under a transform."""
     d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
@@ -2185,6 +2247,9 @@ FEATURES = (
     ("arabic-transform-styles", arabic_transform_styles, (128, 51)),
     ("arabic-numbers", arabic_numbers, (128, 51)),
     ("text-minimum-em", text_minimum_em, (128,)),
+    ("text-slants", text_slants, (128,)),
+    ("text-turning-runs", text_turning_runs, (128,)),
+    ("text-backward-boxes", text_backward_boxes, (128,)),
     ("scale-extents", scale_extents, (128, 51)),
     ("dib-variants", dib_variants, (128,)),
     ("dib-usages", dib_usages, (128,)),

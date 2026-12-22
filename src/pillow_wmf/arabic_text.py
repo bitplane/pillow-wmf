@@ -64,7 +64,7 @@ from .objects import GlyphIndices, UnicodeText
 from .opentype import MARK
 from .shaping import attaches, clusters
 from .text import LANGUAGE_PACK_FACE, StockFont, blank_control
-from .text_layout import TextLayout
+from .text_layout import TextLayout, carried_space
 from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kashidas, space_item
 
 FALLBACK_FACE = LANGUAGE_PACK_FACE
@@ -376,18 +376,18 @@ class ArabicRun:
         self._join_generic()
 
     def _join_generic(self):
-        """Give each item of a group drawn in one call the reading of the group's first item.
+        """Let digits, spaces and punctuation lie in their cells as the first of those side by side does.
 
-        Uniscribe draws neighbouring items in one call where neither is
-        Arabic, falls back or is drawn as characters; whether glyphs lie at
-        the far ends of their cells then follows from the first in logical
-        order.
+        Whether glyphs lie at the far ends of their cells follows from an
+        item's reading, but items without letters take it from the first in
+        logical order, where none falls back or is drawn as characters.
         """
         order = sorted(range(len(self.items)), key=lambda place: self.items[place].characters[0])
         before = None
         for place in order:
             item = self.items[place]
-            if item.arabic or item.alone or item.text is not None or item.strike is not self.strike:
+            letters = any(unicodedata.bidirectional(self.characters[index]) in ("L", "R") for index in item.characters)
+            if item.arabic or item.alone or item.text is not None or item.strike is not self.strike or letters:
                 before = None
                 continue
             if before is not None and abs(before - place) == 1:
@@ -652,7 +652,9 @@ class ArabicRun:
         fallen = any(item.strike is not self.strike for item in items)
         transparent = context.state.background_mode != OPAQUE and not self.opaque
         if not transparent or (fallen and (request.underline or request.strikeout)):
-            x, width = self._span()
+            widths = [width for item in self.items for width in item.advances]
+            steps = [step for item in self.items for step in item.drawn]
+            x, width = carried_space(self.origin[0], self.total, widths, steps)
             space = context.plain_text(
                 (x, self.origin[1]), UnicodeText(" "), self.strike, self.alignment & ~TA_UPDATECP, (width,)
             )
@@ -691,20 +693,6 @@ class ArabicRun:
             offset += sum(item.drawn)
         fixed = None if position is None else context.mapping.fixed_point(*position)
         return replace(_merged(layouts), position=position, fixed_position=fixed)
-
-    def _span(self):
-        """Where the space under the run starts and its advance; a run of negative width covers its furthest reach."""
-        x, total = self.origin[0], self.total
-        if total >= 0 or not self.explicit:
-            return x, total
-        widths = [width for item in self.items for width in item.advances]
-        steps = [step for item in self.items for step in item.drawn]
-        pen, reach = steps[0], widths[0]
-        for width, step in zip(widths[1:-1], steps[1:-1], strict=True):
-            reach = max(reach, pen + width)
-            pen += step
-        left = min(x, x + pen)
-        return left, max(reach, pen + widths[-1]) - left + x
 
     def measure(self):
         """What a recording DC derives: the run's partial extents, its bounds and the current position.

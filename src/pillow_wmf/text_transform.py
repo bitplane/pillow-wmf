@@ -333,6 +333,10 @@ def _reach(font, run, indices, *, explicit, drawn, recorded_scale, spacing):
         )
         return half_away(float32(length * 16))
 
+    def ahead(vector):
+        """The length from the run's start to a glyph, negative where the glyph lies behind it."""
+        return along(vector) if vector[0] * frame.base[0] + vector[1] * frame.base[1] >= 0 else -along(vector)
+
     # Explicit advances reach a length along the baseline, which GDI keeps.
     length = along(run.advance) if run.length is None else run.length
     if recorded_scale:
@@ -356,11 +360,16 @@ def _reach(font, run, indices, *, explicit, drawn, recorded_scale, spacing):
             ox = run.origin[0]
             offsets = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets]
         if sampled:
-            ends = [16 * font.sampled_end(i) for i in indices]
-            left = min(0, *(along(o) + 16 * font.sampled_start(i) for o, i in zip(offsets, indices, strict=True)))
+            ends = [16 * max(1, font.sampled_end(i)) for i in indices]
+            left = min(0, *(ahead(o) + 16 * font.sampled_start(i) for o, i in zip(offsets, indices, strict=True)))
         else:
-            ends = [(font.ink(i)[1] + 15) & ~15 for i in indices]
-        length = max(length, *(along(o) + end for o, end in zip(offsets, ends, strict=True)))
+            ends = [max(16, (font.ink(i)[1] + 15) & ~15) for i in indices]
+            # Letters that step back behind the start widen the cell there.
+            for index, reach in ((i, ahead(o)) for i, o in zip(indices, offsets, strict=True)):
+                if reach < 0:
+                    ink = font.ink(index)[0] if font.quality in (3, 4) else 16 * font.sampled_start(index)
+                    left = min(left, reach + ink)
+        length = max(length, *(ahead(o) + end for o, end in zip(offsets, ends, strict=True)))
     if sampled:
         # The cell covers the pixels of the glyphs' ClearType samples, which hold all their ink.
         right = length
@@ -382,7 +391,8 @@ def opaque_area(
     past its advance; across it, the cell ascent and descent. A recorded
     run without explicit advances passes ``recorded_scale``. A ``drawn``
     cell also reaches each glyph's ink end rounded up to a whole pixel, as
-    the glyph bitmaps cover; a metafile's recorded bounds do not.
+    the glyph bitmaps cover, a blank one's too; a metafile's recorded bounds
+    do not.
     """
     frame = font.frame()
     if run.bounds is not None:

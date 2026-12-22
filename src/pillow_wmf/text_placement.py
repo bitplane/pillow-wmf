@@ -440,9 +440,10 @@ class _Run:
         return self._past_far_edge(self.box)
 
     def _past_far_edge(self, box):
-        """The box of a vector run turned or reflected by right angles, which also covers its far edge along the run:
-        its bottom, or its right edge reading leftward."""
-        axis = None if self.font.opaque_cell is None else _vector_run_axis(self.escapement, self.placement)
+        """The box of an outline run turned by right angles, or a vector run reflected too, which also covers its far
+        edge along the run: its bottom, or its right edge reading leftward."""
+        upright = self.raster or self.placement is not None
+        axis = None if self.font.opaque_cell is None and upright else _vector_run_axis(self.escapement, self.placement)
         if axis is None:
             return box
         xs, ys = zip(*box, strict=True)
@@ -455,7 +456,13 @@ class _Run:
         left, top, right, bottom = self.cell
         corners = (left, top), (right, top), (right, bottom), (left, bottom)
         if self.font.opaque_cell is None or not (self.escapement % 900 or self.placement is not None):
-            return tuple(self._project(px, py) for px, py in corners)
+            if self.raster or self.placement is not None or not self.escapement % 900:
+                return tuple(self._project(px, py) for px, py in corners)
+            # A turned outline run's keeps them to a sixteenth of a pixel.
+            return tuple(
+                tuple(Fraction(rounded(value * 16), 16) for value in self._project(px, py, snap=False))
+                for px, py in corners
+            )
         # A turned or transformed vector run's opaque box keeps 28.4 corners.
         x, y, escapement = self.x, self.y, self.escapement
         if escapement % 900:
@@ -470,7 +477,9 @@ class _Run:
         """The run's opaque cell in layout units: left, top, right and bottom."""
         font, baseline = self.font, self.baseline
         start, offsets, rises = self.rounded_pens
-        above, below = font.opaque_cell or (font.ascent, font.descent)
+        above, below = font.opaque_cell or (
+            font.background_cell if self.escapement % 900 else (font.ascent, font.descent)
+        )
         left, top, right, bottom = self._cell_left(), baseline - above, self._cell_right(), baseline + below
         if self.filtered and not self.escapement % 1800:
             left, right = left - 1, right + 1
@@ -533,11 +542,14 @@ class _Run:
             if self.raster:
                 ink = (glyph.background_ink_span or (0, 0))[1]
                 reaches.append(ceil(start + pen + max(glyph.advance, ink)) + self.font.background_overhang[0])
+            elif not glyph.size[0]:
+                # A blank glyph's bitmap is a pixel wide.
+                reaches.append(ceil(start + pen) + 1)
             elif self.filtered:
                 # ClearType ink counts from the glyph's logical offset in 28.4.
                 reaches.append(ceil(start + Fraction(rounded(pen * 16), 16) + glyph.last_column))
             else:
-                reaches.append(ceil(start + pen + glyph.bearing[0] + glyph.size[0]))
+                reaches.append(ceil(start + pen + max(glyph.bearing[0] + glyph.size[0], glyph.reach)))
         right = max(reaches) + (self.font.background_overhang[1] if self.raster else 0)
         if not self.font.bold_overflow:
             return right
