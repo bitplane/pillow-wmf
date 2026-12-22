@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
-from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, read_dib
+from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
 from .bitmap16 import read_bitmap16
 from .blit import EdgeStretchAxis, StretchAxis
 from .clip import RegionMask, region_outlines
@@ -986,17 +986,11 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_create_pattern_brush = _store_object
 
     def _prepare_create_dib_pattern_brush(self, a):
-        layout = read_dib(
+        layout = read_pattern_dib(
             a["bitmap"],
             color_usage=0 if a["style"] == 3 else a["color_usage"],
             max_pixels=self.max_bitmap_pixels,
         )
-        if layout.color_usage == 1 and layout.complete:
-            # Packed brush storage DWORD-aligns the WORD palette table.
-            # The allocation's tail is zero-filled, unlike the separate
-            # header/bits pointers used by transfer records.
-            padding = -layout.offset % 4
-            layout = replace(layout, offset=layout.offset + padding, data=layout.data + bytes(padding))
         pattern = (
             None
             if not accepts_dib(layout)
