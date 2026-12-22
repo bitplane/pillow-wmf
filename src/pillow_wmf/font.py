@@ -207,6 +207,12 @@ class FontFace:
             return script_tags(font, "GSUB") | script_tags(font, "GPOS")
 
     @cached_property
+    def substituted_scripts(self):
+        """The OpenType scripts the face's GSUB table covers, read on first use."""
+        with self._tables() as font:
+            return script_tags(font, "GSUB")
+
+    @cached_property
     def _gasp(self) -> tuple[dict[int, int], int | None]:
         with self._tables() as font:
             return (dict(font["gasp"].gaspRange), font["gasp"].version) if "gasp" in font else ({}, None)

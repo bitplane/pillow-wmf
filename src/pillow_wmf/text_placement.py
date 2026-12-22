@@ -21,7 +21,7 @@ from math import ceil, floor
 
 from .gdi import InvalidOperation
 from .mapping import fixed, rounded
-from .numeric import float32
+from .numeric import float32, unscaled
 from .text_layout import TextLayout
 from .text_math import text_rotation
 from .vector_font import VectorStrike
@@ -526,7 +526,7 @@ class _Run:
             # The cell takes the rounded logical extent, in 28.4: under a
             # non-uniform GM_ADVANCED scale, or for a run of characters that the
             # ANSI code page holds.
-            return ceil(Fraction(rounded(rounded(Fraction(total, 65536) / scale) * scale * 16), 16))
+            return ceil(Fraction(rounded(rounded(unscaled(Fraction(total, 65536), scale)) * scale * 16), 16))
         # Other runs floor it.
         return ceil((Fraction(total, 65536) // scale) * scale)
 

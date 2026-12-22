@@ -131,8 +131,17 @@ def test_one_call_draws_runs_that_follow_the_first_rightward():
     assert read("AB")[1]
     assert read("||")[1]
     assert not read("A|")[1]
-    assert read("A\u05d0", False, apart=lambda text, backward, control: False)[1]
-    assert not read("A\u05d0", False)[1]
+    assert not read("A\u05d0\u05d1", False)[1]
+    assert read("A\u05d0\u05d1", False, apart=lambda text, backward, control: False)[1]
+
+
+def test_text_whose_level_changes_after_every_character_is_drawn_in_parts():
+    def whole(text):
+        return read(text, False, apart=lambda text, backward, control: False)[1]
+
+    assert [whole(text) for text in ("A\u05d0", "A\u05d0B\u05d1")] == [False, False]
+    # A character that shares its neighbour's level, or the paragraph's at the end.
+    assert all(whole(text) for text in ("A\u05d0B", "A\u05d0\u05d1", "AB\u05d0", "A \u05d0", "A\u05d0 "))
 
 
 def test_surrogate_pairs_stay_in_order_right_to_left():

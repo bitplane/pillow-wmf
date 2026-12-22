@@ -26,6 +26,8 @@ class TextLayout:
     widths: tuple[Fraction, ...] = ()
     # The exact logical ascent and descent of the font's cell there.
     cell: tuple[Fraction, Fraction] | None = None
+    # How many glyphs each call draws, where they are drawn by calls of their own over the background.
+    parts: tuple[int, ...] = ()
 
 
 def carried_space(x, total, widths, advances, margin=0):

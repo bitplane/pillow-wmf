@@ -21,7 +21,7 @@ from .constants import (
 )
 from .font_weight import simulates_bold
 from .mapping import rounded
-from .numeric import float32, mul_div, round_away
+from .numeric import mul_div, round_away, unscaled
 from .text import StockFont
 from .text_encoding import COMPLEX, language_flags
 from .text_layout import TextLayout, carried_space
@@ -54,8 +54,8 @@ def _drawn_apart(face):
 
     It does Thaana, which has an engine of its own, control characters the
     face lacks, which take a fallback face, and western text read left to
-    right in a face without an OpenType Latin script, which it passes to GDI
-    as characters rather than glyphs. Runs holding Arabic are laid out by
+    right in a face whose GSUB table has no Latin script, which it passes to
+    GDI as characters rather than glyphs. Runs holding Arabic are laid out by
     :mod:`pillow_wmf.arabic_text`.
     """
     latin = None
@@ -70,7 +70,7 @@ def _drawn_apart(face):
         if backward or "AN" in kinds:
             return False
         if latin is None:
-            latin = not isinstance(face, BitmapFontFace) and "latn" in face.layout_scripts
+            latin = not isinstance(face, BitmapFontFace) and "latn" in face.substituted_scripts
         return not latin
 
     return apart
@@ -247,12 +247,9 @@ class LanguagePackText(TextRuns):
             aspect=self.font_aspect(),
         )
         scale = abs(Fraction(sx))
-        inverse = float32(1 / float32(float(scale)))
 
         def logical(device):
-            value = float32(float(device) * inverse)
-            # A width too large to convert, under a vanishing scale, converts to nothing.
-            return round_away(value) if math.isfinite(value) else 0
+            return round_away(unscaled(device, scale))
 
         advances = [
             0 if index in blanks else glyph.advance
@@ -265,7 +262,7 @@ class LanguagePackText(TextRuns):
                 for index, advance in enumerate(advances)
             ]
         else:
-            cached = [math.trunc(float32(float(advance) * inverse)) for advance in advances]
+            cached = [math.trunc(unscaled(advance, scale)) for advance in advances]
         widths = [0] * len(characters)
         for run in runs:
             total = placed = 0
@@ -479,7 +476,7 @@ class LanguagePackText(TextRuns):
         if not any(end):
             # GDI takes a vanishing end for a run along the x axis.
             end = total, 0
-        glyphs, decorations, start = self._parts(
+        glyphs, parts, decorations, start = self._parts(
             draw, characters, runs, cells, widths, total, end, origin, held, True, bool(swap)
         )
         x, cell = carried_space(origin[0], total, widths, cells)
@@ -491,7 +488,7 @@ class LanguagePackText(TextRuns):
             else:
                 position = start if held & 6 == 2 else origin
             fixed = self.mapping.fixed_point(*position)
-        return TextLayout(glyphs, space.background, position, space.decorations + decorations, fixed)
+        return TextLayout(glyphs, space.background, position, space.decorations + decorations, fixed, parts=parts)
 
     def _multi_part_vector_text(
         self, request, face, characters, runs, blanks, origin, fixed_origin, alignment, advances, explicit
@@ -531,18 +528,19 @@ class LanguagePackText(TextRuns):
             if not alignment & TA_UPDATECP:
                 space_origin = self.mapping.fixed_point(x, origin[1])
         space = self._oriented_vector_text(request, face, " ", None, space_origin, alignment, (cell,))
-        glyphs, decorations, _ = self._parts(
+        glyphs, parts, decorations, _ = self._parts(
             draw, characters, runs, widths, font_widths, total, end, origin, alignment, explicit
         )
         position = None
         if alignment & TA_UPDATECP:
             position = self._language_pack_position(request, face, origin, alignment, total)
-        return TextLayout(glyphs, space.background, position=position, decorations=space.decorations + decorations)
+        return TextLayout(glyphs, space.background, position, space.decorations + decorations, parts=parts)
 
     def _parts(
         self, draw, characters, runs, widths, font_widths, total, end, origin, alignment, explicit=True, mirrored=False
     ):
-        """The glyphs and rules of a run's parts, drawn transparently by ``draw``, and the logical start of the run.
+        """The glyphs of a run's parts, drawn transparently by ``draw``, how many each has, their rules, and the
+        logical start of the run.
 
         A run without a width draws every part at its start. ``mirrored``
         right aligns each part from the run's end, as on a mirrored DC.
@@ -555,7 +553,7 @@ class LanguagePackText(TextRuns):
         elif alignment & 6 == 6:
             start_x, start_y = start_x - int(end_x / 2), start_y - int(end_y / 2)
         transparent = self.transparent()
-        glyphs, decorations, offset = (), (), 0
+        glyphs, parts, decorations, offset = (), (), (), 0
         first_x, first_y = start_x, start_y
         if mirrored:
             first_x, first_y, end_x, end_y = start_x + end_x, start_y + end_y, -end_x, -end_y
@@ -576,6 +574,7 @@ class LanguagePackText(TextRuns):
                 x, y = x + mul_div(offset, end_x, total), y + mul_div(offset, end_y, total)
             part = draw(transparent, text, x, y, vertical, steps)
             glyphs += part.glyphs
+            parts += (len(part.glyphs),)
             decorations += part.decorations
             offset += across
-        return glyphs, decorations, (start_x, start_y)
+        return glyphs, parts, decorations, (start_x, start_y)
