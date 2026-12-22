@@ -154,6 +154,7 @@ text-gray-bold-large
 text-large-curves
 text-turned-smoothing
 text-gray-colors
+text-smooth-backgrounds
 text-face-charsets
 text-raster-strike-limits
 text-symbol-gaps
