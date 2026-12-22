@@ -57,6 +57,7 @@ from .transform import PlaybackTransform, frame_pixels, natural_size
 from .validation import accepted
 
 STOCK_OBJECT = 0x80000000
+BS_NULL = 1
 BS_DIBPATTERN = 5
 DIB_RGB_COLORS = 0
 DIB_PAL_COLORS = 1
