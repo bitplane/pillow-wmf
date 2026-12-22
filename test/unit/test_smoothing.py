@@ -3,6 +3,7 @@
 Samples come as runs along a row of samples: (row, first column, column after the last).
 """
 
+import tracemalloc
 from fractions import Fraction
 from io import BytesIO
 from itertools import product
@@ -11,7 +12,9 @@ from pathlib import Path
 import pytest
 from fontTools.ttLib import TTFont
 
+from pillow_wmf import FontCollection, FontRequest, RasterContext
 from pillow_wmf.font import FontFace, _within_cell
+from pillow_wmf.objects import EncodedText
 from pillow_wmf.smoothing import (
     cleartype_levels,
     cleartype_pixel,
@@ -107,6 +110,26 @@ def _with_gasp_flags(flags):
     data = BytesIO()
     font.save(data)
     return FontFace(data.getvalue())
+
+
+def test_glyphs_off_the_picture_take_no_memory_from_a_cleartype_string():
+    """However far apart they lie, those that miss the surface leave the others as they are."""
+    face = FontFace.from_path(FONTS / "layout.ttf")
+
+    def drawn(text, advances):
+        dc = RasterContext(40, 20, fonts=FontCollection([face]))
+        dc.select_object(dc.create_font(FontRequest(height=-12, quality=5, face_name=face.family)))
+        dc.ext_text_out(2, 2, EncodedText(text), advances=advances)
+        return dc.image.tobytes()
+
+    near = drawn(b"AB", (6, 6))
+    tracemalloc.start()
+    try:
+        assert drawn(b"ABA", (6, 1 << 20, 6)) == near
+        assert tracemalloc.get_traced_memory()[1] < 1 << 23
+    finally:
+        tracemalloc.stop()
+    assert drawn(b"AA", (1 << 20, 6)) == drawn(b"A", (6,))
 
 
 def test_a_gasp_table_of_version_0_counts_as_none():
