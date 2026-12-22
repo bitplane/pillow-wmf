@@ -1669,6 +1669,15 @@ def arabic_separators(d):
                 )
 
 
+def text_part_widths(d):
+    """The widths of Latin parts beside a control character, whose letters' fractions of a pixel add up, mirrored."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    strings = ("\x01BBBB", "\x01AAAA", "\x01ABAB", "BBBB\x01", "A\x1fBBB", "\u05d0BBBB", "BBBB", "AAAA")
+    for size, scale, x in ((8, -1.0, 30), (12, -1.0, 68), (12, -1.25, 124)):
+        for row, string in enumerate(strings):
+            _placed_text(d, "Pillow WMF Controls", size, string, (scale, 0.0, 0.0, 1.0), x, 13 + 15 * row)
+
+
 def text_mirrored_edges(d):
     """Strokes thinner than a pixel with an edge on a line of pixel centres, mirrored each way."""
     d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
@@ -2450,6 +2459,7 @@ FEATURES = (
     ("text-separators", text_separators, (128,)),
     ("text-mirrored-edges", text_mirrored_edges, (128,)),
     ("arabic-separators", arabic_separators, (128,)),
+    ("text-part-widths", text_part_widths, (128,)),
     ("text-control-advances", text_control_advances, (128,)),
     ("text-lone-scripts", text_lone_scripts, (128, 51)),
     ("text-apart-boxes", text_apart_boxes, (128, 51)),
