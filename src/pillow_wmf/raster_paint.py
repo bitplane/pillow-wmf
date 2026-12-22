@@ -37,14 +37,11 @@ from .stroke import (
     cosmetic_line,
     cosmetic_span,
     dash_is_foreground,
-    join_outline,
     realize_pen,
     realize_transformed_pen,
-    widen_segment,
 )
 from .surface import Surface
-from .widen import CAP_FLAT, CAP_ROUND, JOIN_MITER, JOIN_ROUND, PenShape, perpendicular
-from .widen import outline as widen_outline
+from .widen import CAP_FLAT, CAP_ROUND, JOIN_MITER, JOIN_ROUND, PenShape
 from .widener import dashes, widen, widen_dashes
 from .widener import segments as widener_segments
 
@@ -877,26 +874,6 @@ class RasterPainter:
         # Geometric pens are widened even below the cosmetic hairline width.
         return replace(pen, cosmetic=False) if self.state.pen.geometric else pen
 
-    @cached_property
-    def pen_shape(self) -> PenShape | None:
-        """Outline construction for geometric caps and joins other than round."""
-        pen = self.state.pen
-        if not pen.geometric or (pen.cap == CAP_ROUND and pen.join == JOIN_ROUND):
-            return None
-        sx, sy = self.state.mapping.linear_scale
-        return PenShape(
-            self.realized_pen,
-            (8 * pen.width * sx, 8 * pen.width * sy),
-            (float(sx), float(sy)),
-            pen.cap,
-            pen.join,
-            self.state.miter_limit,
-            tuple(float(value) for value in self.state.mapping.device_world[:4])
-            if self.state.mapping.rotated
-            else None,
-            pen.width,
-        )
-
     @property
     def _opaque_gaps(self) -> bool:
         """Whether the gaps of a style get the background colour. Those of an ExtCreatePen pen never do."""
@@ -949,14 +926,12 @@ class RasterPainter:
     def _stroke_pixels(self, paths: tuple[DevicePath, ...], *, miter=False) -> set[tuple[int, int]]:
         if self.state.pen.style == PS_NULL:
             return set()
-        pixels: set[tuple[int, int]] = set()
-        if not self.realized_pen.cosmetic and not miter:
-            # Wide pens fill the widened outlines by winding.
-            contours, counts = self._visible_outlines(paths)
-            return set(self.contour_pixels(contours, fill_mode=WINDING, counts=counts))
-        for path in paths:
-            pixels.update(self._figure_pixels(path.segments, path.closed, miter=miter))
-        return pixels
+        if self.realized_pen.cosmetic:
+            lines = ((line.start, line.end) for path in paths for line in path.segments)
+            return {pixel for line in lines for pixel in cosmetic_line(*line, self._width, self._height)}
+        # Wide pens fill the widened outlines by winding.
+        contours, counts = self._visible_outlines(paths, miter=miter)
+        return set(self.contour_pixels(contours, fill_mode=WINDING, counts=counts))
 
     @cached_property
     def _dash_reach(self):
@@ -1020,20 +995,15 @@ class RasterPainter:
     @cached_property
     def widen_shape(self) -> PenShape:
         """The pen as the native widener sees it: round caps and joins unless extended."""
-        if self.pen_shape is not None:
-            return self.pen_shape
-        sx, sy = self.state.mapping.linear_scale
+        pen, mapping = self.state.pen, self.state.mapping
         return PenShape(
             self.realized_pen,
-            (8 * self.state.pen.width * sx, 8 * self.state.pen.width * sy),
-            (float(sx), float(sy)),
-            CAP_ROUND,
-            JOIN_ROUND,
+            tuple(map(float, mapping.linear_scale)),
+            pen.cap if pen.geometric else CAP_ROUND,
+            pen.join if pen.geometric else JOIN_ROUND,
             self.state.miter_limit,
-            tuple(float(value) for value in self.state.mapping.device_world[:4])
-            if self.state.mapping.rotated
-            else None,
-            self.state.pen.width,
+            tuple(map(float, mapping.device_world[:4])) if mapping.rotated else None,
+            pen.width,
         )
 
     def widened_outlines(self, paths: tuple[DevicePath, ...]) -> list[Polygon]:
@@ -1043,10 +1013,13 @@ class RasterPainter:
             return [points for points, _, _ in widen_dashes(self.widen_shape, dashes)]
         return [points for points, _ in widen(self.widen_shape, paths)]
 
-    def _visible_outlines(self, paths: tuple[DevicePath, ...]) -> tuple[tuple[Polygon, ...], tuple[int, ...]]:
+    def _visible_outlines(
+        self, paths: tuple[DevicePath, ...], *, miter=False
+    ) -> tuple[tuple[Polygon, ...], tuple[int, ...]]:
         """Outlines that wind as WidenPath's do on the surface, and how many times each one counts.
 
-        Dashes that lie off the surface are left out.
+        Dashes that lie off the surface are left out. CreatePen's frames of
+        rectangles are ``miter``, whatever the pen's joins.
         """
         box, picture = self._dash_box, self._picture_box
         if self.state.pen.geometric and self.state.pen.pattern:
@@ -1054,68 +1027,14 @@ class RasterPainter:
             dashes = [dash for dash in dashes if dash[0] and self._reaches_surface(dash[0])]
             figures = widen_dashes(self.widen_shape, dashes, box, picture)
             return tuple(points for points, _, _ in figures), tuple(count for _, _, count in figures)
-        figures = widen(self.widen_shape, paths, self._surface_box(), picture)
+        shape = replace(self.widen_shape, join=JOIN_MITER) if miter else self.widen_shape
+        figures = widen(shape, paths, self._surface_box(miter), picture)
         return tuple(points for points, _ in figures), (1,) * len(figures)
 
     @cached_property
     def _picture_box(self) -> Box:
         """The box of the surface's pixel samples."""
         return 0, 0, 16 * (self._width - 1), 16 * (self._height - 1)
-
-    def _figure_pixels(self, segments, closed, *, miter=False):
-        # A wholly collapsed figure still has a pen footprint. There is
-        # no nonzero tangent with which to form a closed-path join.
-        collapsed = len(segments) == 1 and segments[0].start == segments[0].end
-        widened = self.state.mapping.rotated or self.realized_pen.expanded and not collapsed
-        if miter and widened and not self.realized_pen.cosmetic:
-            # Mitred CreatePen frames of an elliptical pen, or under rotation,
-            # place their bodies on the pen perpendicular, as geometric pens
-            # with non-round joins do.
-            scale = tuple(float(value) for value in self.state.mapping.rotated_pen_scale(self.state.pen.width))
-            width = self.state.pen.width
-            shape = PenShape(
-                self.realized_pen,
-                (8 * width * scale[0], 8 * width * scale[1]),
-                scale,
-                CAP_ROUND,
-                JOIN_MITER,
-                self.state.miter_limit,
-                tuple(float(value) for value in self.state.mapping.device_world[:4]),
-                width,
-            )
-            perps = None
-            if closed and len(segments) == 4:
-                # A box frame takes one perpendicular per box axis, from the
-                # left-top corner, for both of its parallel edges.
-                top, left, bottom, right = segments
-                # The two edges leaving that corner give the vectors.
-                horizontal = perpendicular(shape.pen, top.direction)
-                vertical = perpendicular(shape.pen, left.direction)
-                perps = [horizontal, vertical, (-horizontal[0], -horizontal[1]), (-vertical[0], -vertical[1])]
-            outline = widen_outline(shape, segments, closed, perps=perps)
-            return set(self.contour_pixels(tuple(outline), fill_mode=WINDING))
-        pen = self.realized_pen
-        pixels: set[tuple[int, int]] = set()
-        for index, segment in enumerate(segments):
-            start, end = segment.start, segment.end
-            if pen.cosmetic:
-                pixels.update(cosmetic_line(start, end, self._width, self._height))
-            else:
-                outline = widen_segment(
-                    segment,
-                    pen,
-                    cap_start=collapsed or not closed and index == 0,
-                    cap_end=collapsed or not closed and index == len(segments) - 1,
-                    miter=miter and not collapsed,
-                )
-                pixels.update(self.contour_pixels((outline,)))
-        if not pen.cosmetic:
-            pairs = zip(segments, segments[1:] + (segments[:1] if closed else ()), strict=False)
-            for first, second in pairs:
-                join = join_outline(first, second, pen, miter=miter)
-                if join:
-                    pixels.update(self.contour_pixels((join,)))
-        return pixels
 
     def contour_spans(self, contours: tuple[Polygon, ...], *, fill_mode=ALTERNATE, counts=None):
         """Yield ``(y, start, end)`` covered runs, clipped to the image; ``counts`` as for ``coverage_spans``."""

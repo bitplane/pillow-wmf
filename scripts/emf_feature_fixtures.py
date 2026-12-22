@@ -436,6 +436,25 @@ def source_fields(cls, blocks):
     return fields, data
 
 
+def flat_frames(d):
+    """CreatePen frames without a width, a height or both: upright, scaled unevenly, turned, and both."""
+    d.brush(BS_NULL, 0)
+    cos, sin = 0.866, 0.5
+    worlds = (
+        (1.0, 0.0, 0.0, 1.0),
+        (1.5, 0.0, 0.0, 0.75),
+        (cos, sin, -sin, cos),
+        (1.5 * cos, 1.5 * sin, -0.75 * sin, 0.75 * cos),
+    )
+    cells = [(world, corner) for world in worlds for corner in ((0, 11), (11, 0), (0, 0))]
+    for row, width in enumerate((4, 7)):
+        d.pen(PS_SOLID, width, 0xC00000)
+        for index, (world, corner) in enumerate(cells):
+            x, y = 9 + 20 * (index % 6), 9 + 32 * (2 * row + index // 6)
+            d.add(fixed.SetWorldTransform(*world, x, y), fixed.Rectangle(0, 0, *corner))
+    d.add(fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+
+
 def mask_blt(masked):
     def draw(d):
         transfer_background(d)
@@ -2044,6 +2063,7 @@ FEATURES = (
     ("brushes", brushes, (128, 51)),
     ("clip-regions", clip_regions, (128, 51)),
     ("regions", regions, (128, 51)),
+    ("flat-frames", flat_frames, (128,)),
     ("maskblt", mask_blt(True), (128, 51)),
     ("maskblt-unmasked", mask_blt(False), (128,)),
     ("plgblt", plg_blt(False), (128, 51)),

@@ -9,8 +9,10 @@ from windows_wmf_render import bind, check, reference_surface
 from pillow_wmf import RasterContext
 from pillow_wmf.ellipse import arc_cubics
 from pillow_wmf.gdi_math import sincos_degrees
-from pillow_wmf.geometry import DevicePath, StrokeSegment
-from pillow_wmf.stroke import realize_pen, widen_segment
+from pillow_wmf.geometry import DevicePath
+from pillow_wmf.stroke import realize_pen
+from pillow_wmf.widen import PenShape
+from pillow_wmf.widener import widen
 
 
 def fixed_path(gdi, dc):
@@ -197,7 +199,7 @@ def main():
                             width,
                             delta,
                             "local",
-                            widen_segment(StrokeSegment.line(start, end), realize_pen(width)),
+                            widen(PenShape(realize_pen(width), (1.0, 1.0)), (DevicePath.polyline((start, end)),)),
                         )
                         check(gdi.AbortPath(dc), "AbortPath")
                         check(gdi.SetWindowExtEx(dc, 2048, 2048, None), "SetWindowExtEx")

@@ -11,7 +11,7 @@ from fractions import Fraction
 from math import floor, hypot
 
 from .gdi_math import circle_control
-from .geometry import Point, Polygon, StrokeSegment, charge_geometry_points, flatten_cubic
+from .geometry import Point, charge_geometry_points, flatten_cubic
 from .mapping import CONVERSION_LIMIT, fixed
 from .numeric import float32
 
@@ -283,112 +283,10 @@ def frame_footprint(width, height, scale_x, scale_y):
     return tuple(supports)
 
 
-def _support_index(pen: PenGeometry, dx: int, dy: int) -> int:
-    if dx == dy == 0:
-        dx = 1
-    vertices = pen.vertices
-    half = len(vertices) // 2
-
-    # Native support selection bisects edge cross-product signs on a stored
-    # semicircle, bracketed by reflected seam neighbours. A global maximum
-    # is not equivalent when fixed-point flattening produces collinear edges.
-    terminal = int(vertices[half - 1] == vertices[half])
-    count = half - terminal
-
-    def point(index):
-        return vertices[half + count - 1] if index == 0 else vertices[index - 1]
-
-    def negative_edge(index):
-        a, b = point(index), point(index + 1)
-        return dx * (b[1] - a[1]) - dy * (b[0] - a[0]) < 0
-
-    negative = negative_edge(0)
-    low, high = 0, count
-    while high - low > 1:
-        middle = (low + high) // 2
-        if negative_edge(middle) == negative:
-            low = middle
-        else:
-            high = middle
-    return high - 1 + (0 if negative else half)
-
-
 def _body(value, *, miter=False):
     # Direct GDI mitered frames own horizontal half-step ties inward;
     # other support coordinates own them outward on the half-pixel grid.
     return (1 if value >= 0 else -1) * ((abs(value) + (3 if miter else 4)) // 8) * 8
-
-
-def _cap(value, origin: Point):
-    # Native cap contours inset by one fixed unit only at integer centers.
-    # All 255 fractional phases retain the realized pen vertices unchanged.
-    inset = origin[0] % 16 == origin[1] % 16 == 0
-    return value - (1 if value > 0 else -1 if value < 0 else 0) * inset
-
-
-def widen_segment(segment: StrokeSegment, pen: PenGeometry, *, cap_start=True, cap_end=True, miter=False) -> Polygon:
-    """Construct a stroke body and requested endpoint caps in 28.4 units."""
-    vertices = pen.vertices
-    half = len(vertices) // 2
-    index = _support_index(pen, *segment.direction)
-
-    outline = []
-    for origin, cap in ((segment.start, cap_start), (segment.end, cap_end)):
-        for offset in range(half + 1) if cap else (0, half):
-            position = (index + offset) % len(vertices)
-            # Forward cap enumeration excludes each half's terminal sentinel.
-            if offset not in (0, half) and vertices[position] == vertices[(position + 1) % len(vertices)]:
-                continue
-            x, y = vertices[position]
-            x, y = (_body(x, miter=miter), _body(y)) if offset in (0, half) else (_cap(x, origin), _cap(y, origin))
-            if pen.expanded and offset not in (0, half):
-                charge_geometry_points()
-            outline.append((origin[0] + x, origin[1] + y))
-        index = (index + half) % len(vertices)
-    return outline
-
-
-def join_outline(first: StrokeSegment, second: StrokeSegment, pen: PenGeometry, *, miter=False) -> Polygon:
-    """Cover the exterior turn between two incident stroke bodies."""
-    vertex = first.end
-    dx1, dy1 = first.direction
-    dx2, dy2 = second.direction
-    turn = dx1 * dy2 - dy1 * dx2
-    # Zero cross product can mean straight ahead or a 180-degree reversal.
-    # A round reversal walks half the pen contour, just like any other turn.
-    if not turn and (dx1 * dx2 + dy1 * dy2 >= 0 or miter):
-        return []
-    # Compare the signed products before their magnitudes. In particular,
-    # a zero product retains the signs of its factors: axial reversals can
-    # turn either way despite having the same zero determinant. Choosing
-    # that direction also chooses ownership of the half-contour seams.
-    negative_first = (dx1 < 0) != (dy2 < 0)
-    negative_second = (dy1 < 0) != (dx2 < 0)
-    clockwise = negative_first if negative_first != negative_second else turn < 0
-    vertices = pen.vertices
-    count = len(vertices)
-    i = (_support_index(pen, dx1, dy1) + (count // 2 if clockwise else 0)) % count
-    j = (_support_index(pen, dx2, dy2) + (count // 2 if clockwise else 0)) % count
-    start = tuple(vertex[axis] + _body(vertices[i][axis], miter=miter and axis == 0) for axis in (0, 1))
-    end = tuple(vertex[axis] + _body(vertices[j][axis], miter=miter and axis == 0) for axis in (0, 1))
-    outline = [vertex, start]
-    if miter:
-        t = Fraction((end[0] - start[0]) * dy2 - (end[1] - start[1]) * dx2, turn)
-        outline.append((start[0] + dx1 * t, start[1] + dy1 * t))
-    else:
-        step = 1 if clockwise else -1
-        while i != j:
-            i = (i + step) % count
-            if i != j:
-                # The reverse walker visits terminal sentinels; the forward
-                # walker starts the next half at its head instead.
-                if step > 0 and vertices[i] == vertices[(i + 1) % count]:
-                    continue
-                if pen.expanded:
-                    charge_geometry_points()
-                outline.append((vertex[0] + _cap(vertices[i][0], vertex), vertex[1] + _cap(vertices[i][1], vertex)))
-    outline.append(end)
-    return outline
 
 
 def _inside_diamond(x: int, y: int, dx: int, dy: int, radius: int = 8) -> bool:
