@@ -1,0 +1,380 @@
+"""The device-independent bitmaps in EMF records: as playback reads them, and as a recording DC writes them."""
+
+import struct
+from dataclasses import replace
+
+from ..binary import FormatError, ResourceLimitError
+from ..bitmap import encode_dib24, read_dib
+from ..bitmap16 import encode_bitmap16
+from ..dib_rle import truncate_rle
+from ..gdi import UnsupportedOperation
+from ..objects import BitmapData
+from ..palette import DEFAULT_COLORS
+
+DIB_RGB_COLORS = 0
+DIB_PAL_COLORS = 1
+DIB_PAL_INDICES = 2
+CORE_HEADER = struct.pack("<I", 12)
+# Native recording marks bitmap brushes with this DWORD before their
+# BitmapInfo; a DIB pattern pen carries it in place of the header size.
+BRUSH_MARKER = struct.pack("<I", 0x20000000)
+
+
+class Fails(Exception):
+    """Native playback fails the record without drawing; an object it creates is not made."""
+
+
+def dib_header(width, height, depth, compression=0, image_size=0) -> bytes:
+    """A BITMAPINFOHEADER that declares no colours used."""
+    return struct.pack("<IiiHHIIiiII", 40, width, height, 1, depth, compression, image_size, 0, 0, 0, 0)
+
+
+# Playback
+
+
+def _layout(bitmap: BitmapData, usage: int):
+    """The bitmap's layout, or None where it cannot be read."""
+    try:
+        return read_dib(bitmap, color_usage=usage if usage in (0, 1, 2) else 0)
+    except (FormatError, UnsupportedOperation, ResourceLimitError):
+        return None
+
+
+def info_header(info: bytes, usage: int = DIB_RGB_COLORS) -> bytes:
+    """A core header widened to a BITMAPINFOHEADER, as EMF playback converts it.
+
+    StretchDIBits, the source blits and DIB pattern brushes and pens convert a core
+    header, expanding an RGB table's triples to quads; SetDIBitsToDevice and
+    WMF playback reject it. A table shorter than the depth needs is left for
+    the reader to reject.
+    """
+    if len(info) < 12 or struct.unpack_from("<I", info)[0] != 12:
+        return info
+    width, height, planes, depth = struct.unpack_from("<HHHH", info, 4)
+    table = info[12:]
+    if depth <= 8:
+        count = 1 << depth
+        entry = 3 if usage == DIB_RGB_COLORS else 2
+        if len(table) < count * entry:
+            return info
+        table = table[: count * entry]
+        if usage == DIB_RGB_COLORS:
+            table = b"".join(table[i : i + 3] + b"\0" for i in range(0, len(table), 3))
+    else:
+        table = b""
+    return struct.pack("<IiiHHIIiiII", 40, width, height, planes, depth, 0, 0, 0, 0, 0, 0) + table
+
+
+def compression_of(info: bytes) -> int:
+    """The compression that a BITMAPINFOHEADER names; 0 for any other header."""
+    if len(info) < 20 or struct.unpack_from("<I", info)[0] < 40:
+        return 0
+    return struct.unpack_from("<I", info, 16)[0]
+
+
+def dib_height(info: bytes) -> int | None:
+    """The DIB height from a BITMAPCOREHEADER or BITMAPINFOHEADER, if present."""
+    if len(info) >= 12 and struct.unpack_from("<I", info)[0] == 12:
+        return struct.unpack_from("<h", info, 6)[0]
+    return struct.unpack_from("<i", info, 8)[0] if len(info) >= 12 else None
+
+
+def record_dib(record, info: bytes | None = None) -> BitmapData:
+    """The record's BitmapInfo and bits as one packed DIB.
+
+    The bits sit where the header puts them for the record's colour usage
+    (a DIB_PAL_COLORS table holds 16-bit entries), as native playback reads
+    them from their own offset whatever the BitmapInfo block's size.
+    """
+    info, bits = record.bitmap_info if info is None else info, record.bits
+    layout = _layout(BitmapData("dib", info + bits), record.usage)
+    if layout is None:
+        return BitmapData("dib", info + bits)
+    return BitmapData("dib", info[: layout.offset].ljust(layout.offset, b"\0") + bits)
+
+
+def source_dib(record) -> BitmapData:
+    """The record's DIB with any palette-index colour table resolved.
+
+    Playback realizes DIB_PAL_COLORS sources in a memory DC holding the
+    default palette, whatever palette the metafile selected; indexes wrap.
+    A compressed source cannot be selected into that DC.
+    """
+    if compression_of(record.bitmap_info) in (1, 2):
+        raise Fails
+    if record.usage == DIB_RGB_COLORS:
+        return record_dib(record, info_header(record.bitmap_info))
+    if record.usage != DIB_PAL_COLORS:
+        raise Fails  # Other colour usages cannot realize a source bitmap.
+    info = record.bitmap_info
+    header_size = struct.unpack_from("<I", info)[0] if len(info) >= 4 else 0
+    core = header_size == 12
+    if len(info) < header_size or not core and (header_size < 40 or len(info) < 36):
+        raise Fails
+    depth = struct.unpack_from("<H", info, 10 if core else 14)[0]
+    used = 0 if core else struct.unpack_from("<I", info, 32)[0]
+    if depth > 8:
+        return record_dib(record)
+    count = min(used or 1 << depth, 1 << depth)
+    table = info[header_size : header_size + 2 * count]
+    if len(table) < 2 * count:
+        raise Fails
+    entry = (lambda c: bytes(reversed(c))) if core else (lambda c: bytes((*reversed(c), 0)))
+    colors = b"".join(
+        entry(DEFAULT_COLORS[index % len(DEFAULT_COLORS)]) for index in struct.unpack(f"<{count}H", table)
+    )
+    return BitmapData("dib", info[:header_size] + colors + record.bits)
+
+
+def mask_dib(record) -> BitmapData | None:
+    """The mask of a MaskBlt or PlgBlt. Neither draws anything with one that starts with its top row."""
+    if not record.mask_size:
+        return None
+    if len(record.mask_info) >= 12 and struct.unpack_from("<i", record.mask_info, 8)[0] < 0:
+        raise Fails
+    return BitmapData("dib", record.mask_info + record.mask_bits)
+
+
+def complete_dib(bitmap: BitmapData, usage: int) -> BitmapData:
+    """StretchDIBits playback copies short bits into a zero-filled buffer of the full size.
+
+    That size counts every plane, so a plane count above one also draws; a
+    size past 32 bits fails. Only the zeros that decoding can read are added:
+    the first plane's scan lines, or an end of line for every row of a
+    compressed stream, whose last command they may also complete.
+    """
+    layout = _layout(bitmap, usage)
+    if layout is None or layout.complete:
+        return bitmap
+    if layout.bits_size >= 2**32 - 1:
+        raise Fails  # The largest 32-bit value is the size function's error.
+    data, stored = bytearray(bitmap.data), len(bitmap.data) - layout.offset
+    if layout.compression in (1, 2):
+        size = min(layout.bits_size, stored + 2 * layout.height + 256)
+        struct.pack_into("<I", data, 20, size)
+    else:
+        size = layout.stride * layout.height
+        struct.pack_into("<H", data, 8 if layout.header_size == 12 else 12, 1)
+    return BitmapData("dib", bytes(data.ljust(layout.offset + size, b"\0")))
+
+
+def scan_band(record) -> tuple[BitmapData, int, int] | None:
+    """The lines of a partial SetDIBitsToDevice band as a bitmap of their own, how many there are, and the DIB's line,
+    counted from its start, that they end before. None if the band holds no line.
+
+    The bitmap's top row is a bottom-up band's last line or a top-down band's
+    first. A bottom-up count is limited to the lines the DIB has.
+    """
+    info = record.bitmap_info
+    if len(info) < 40 or struct.unpack_from("<I", info)[0] < 40:
+        raise Fails
+    width, height, _, depth, compression = struct.unpack_from("<iiHHI", info, 4)
+    rle = compression in (1, 2)
+    if not (compression in (0, 3) or (rle and height > 0)) or width <= 0 or height == 0:
+        raise Fails  # GDI cannot realize a top-down compressed or empty DIB.
+    top_down, lines = height < 0, abs(height)
+    if record.start_scan >= lines or not record.scan_count:
+        return None
+    count = record.scan_count if top_down else min(record.scan_count, lines - record.start_scan)
+    rows = min(count, lines)
+    bits = record.bits
+    if rle:
+        # A compressed band is the stream from its start, decoded into the
+        # band's own lines.
+        band = truncate_rle(bits, depth, rows)
+    else:
+        stride = (width * depth + 31) // 32 * 4
+        if len(bits) < stride * rows:
+            raise Fails
+        scans = [bits[row * stride : (row + 1) * stride] for row in range(rows)]
+        # Stored bottom-up, where StretchDIBits measures rows from the last line.
+        band = b"".join(reversed(scans) if top_down else scans)
+    # A compressed band keeps its stream's size; an uncompressed one is sized by its lines.
+    size = len(band) if rle else 0
+    header = info[:4] + struct.pack("<ii", width, rows) + info[12:20] + struct.pack("<I", size) + info[24:]
+    return BitmapData("dib", header + band), rows, record.start_scan + count
+
+
+def mono_pattern(record) -> BitmapData:
+    """The monochrome bitmap of a CreateMonoBrush, in the native pattern storage that a WMF pattern brush uses.
+
+    Its colours come from the text and background colours when drawn, so the
+    DIB's own colour table is ignored.
+    """
+    info = record.bitmap_info
+    if len(info) < 16 or struct.unpack_from("<I", info)[0] < 40:
+        raise Fails
+    width, height, _, depth = struct.unpack_from("<iiHH", info, 4)
+    if depth != 1 or width <= 0 or height == 0:
+        raise Fails
+    stride = (width + 31) // 32 * 4
+    bits = record.bits
+    rows = abs(height)
+    if len(bits) < stride * rows:
+        raise Fails
+    order = range(rows) if height < 0 else range(rows - 1, -1, -1)
+    samples = [bits[y * stride + x // 8] >> (7 - x % 8) & 1 for y in order for x in range(width)]
+    return encode_bitmap16(width, rows, samples, pattern=True, native_pattern=True)
+
+
+def pen_dib(record) -> BitmapData:
+    """The pen's packed DIB; like a DIB pattern brush, it converts a core header. The colour usage is the LOGBRUSH colour."""
+    info = record.bitmap_info
+    if info[:4] == BRUSH_MARKER:
+        info = struct.pack("<I", 40) + info[4:]
+    return BitmapData("dib", info_header(info, record.color) + record.bits)
+
+
+# Recording
+
+
+def split_dib(bitmap: BitmapData, color_usage: int) -> tuple[bytes, bytes]:
+    """The (BitmapInfo, bits) of a packed DIB that is recorded as given."""
+    offset = read_dib(bitmap, color_usage=color_usage).offset
+    return bitmap.data[:offset], bitmap.data[offset:]
+
+
+def _rows(layout) -> list[bytes]:
+    """Uncompressed DIB rows top-down, each trimmed to its samples and
+    re-padded to a DWORD with zeros."""
+    used = (layout.width * layout.depth + 7) // 8
+    stride = ((layout.width * layout.depth + 31) // 32) * 4
+    rows = []
+    for row in range(layout.height):
+        start = layout.offset + row * layout.stride
+        data = bytearray(layout.data[start : start + used].ljust(stride, b"\0"))
+        if layout.depth < 8 and layout.width * layout.depth % 8:
+            data[used - 1] &= 0xFF << (8 - layout.width * layout.depth % 8) & 0xFF
+        rows.append(bytes(data))
+    return rows if layout.top_down else rows[::-1]
+
+
+def _remap_indices(row: bytes, depth: int, width: int, remap) -> bytes:
+    data = bytearray(row)
+    per_byte, mask = 8 // depth, (1 << depth) - 1
+    for x in range(width):
+        shift = 8 - depth * (x % per_byte + 1)
+        index = data[x // per_byte] >> shift & mask
+        data[x // per_byte] = data[x // per_byte] & ~(mask << shift) & 0xFF | remap[index] << shift
+    return bytes(data)
+
+
+def device_bitmap(bitmap) -> tuple[bytes, bytes]:
+    """The (BitmapInfo, bits) a recording DC writes for a source DC's bitmap.
+
+    GetDIBits re-encodes it bottom-up with zero padding and its image size.
+    Indexed bitmaps carry a full 2^depth colour table, padded with zeros,
+    and declare none used; 16- and 32-bit samples are written as
+    BI_BITFIELDS with their masks (5-5-5 and 8-8-8 by default).
+    """
+    layout = read_dib(bitmap)
+    if layout.compression not in (0, 3) or not layout.complete or layout.depth not in (1, 4, 8, 16, 24, 32):
+        # The source DC holds the decoded bitmap: unwritten pixels are black.
+        return device_bitmap(encode_dib24(layout.decode(gap_color=(0, 0, 0))))
+    rows = _rows(layout)
+    if layout.depth <= 8:
+        count = 1 << layout.depth
+        colours = list(layout.colors[:count])
+        padded = colours + [(0, 0, 0)] * (count - len(colours))
+        if layout.depth == 4:
+            # 4-bpp sources are re-matched by colour: indices past a short
+            # table read as black, and each colour takes the first nearest
+            # entry of the zero-padded table. 1- and 8-bpp indices are kept.
+            def nearest(colour):
+                return min(
+                    range(count), key=lambda i: sum((a - b) ** 2 for a, b in zip(padded[i], colour, strict=True))
+                )
+
+            remap = [nearest(padded[i] if i < len(colours) else (0, 0, 0)) for i in range(count)]
+            rows = [_remap_indices(row, layout.depth, layout.width, remap) for row in rows]
+        bits = b"".join(reversed(rows))
+        table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in padded)
+        return dib_header(layout.width, layout.height, layout.depth, 0, len(bits)) + table, bits
+    bits = b"".join(reversed(rows))
+    if layout.depth == 24:
+        return dib_header(layout.width, layout.height, 24, 0, len(bits)), bits
+    header = dib_header(layout.width, layout.height, layout.depth, 3, len(bits))
+    return header + struct.pack("<3I", *layout.masks), bits
+
+
+def mask_bitmap(bitmap) -> tuple[bytes, bytes] | None:
+    """A 1-bpp mask as written: no colour table, bottom-up, DIB_PAL_INDICES. None if it is not a 1-bpp bitmap."""
+    layout = read_dib(bitmap, color_usage=2)
+    if layout.depth != 1 or layout.compression != 0 or not layout.complete:
+        return None
+    bits = b"".join(reversed(_rows(layout)))
+    return dib_header(layout.width, layout.height, 1, 0, len(bits)), bits
+
+
+def device_pattern(layout) -> tuple[bytes, bytes]:
+    """The (BitmapInfo, bits) of a pattern brush made from a monochrome or 32-bit device bitmap, given its layout."""
+    depth = layout.device
+    used, stride = (layout.width * depth + 7) // 8, (layout.width * depth + 31) // 32 * 4
+    starts = (layout.offset + row * layout.stride for row in reversed(range(layout.height)))
+    bits = b"".join(layout.data[start : start + used].ljust(stride, b"\0") for start in starts)
+    if depth == 32:
+        masks = struct.pack("<3I", 0xFF0000, 0x00FF00, 0x0000FF)
+        return dib_header(layout.width, layout.height, 32, 3, len(bits)) + masks, bits
+    return dib_header(layout.width, layout.height, depth, 0, len(bits)), bits
+
+
+def _monochrome_pattern(bitmap, color_usage: int) -> bool:
+    """Whether GDI keeps a DIB pattern as a monochrome bitmap: 1bpp, with RGB colours.
+
+    Whatever its header, its BITMAPINFOHEADER is written afresh, declaring
+    no colours used, with both table entries.
+    """
+    data = bitmap.data
+    if color_usage != 0 or len(data) < 16:
+        return False
+    size = struct.unpack_from("<I", data)[0]
+    if size != 12 and not 40 <= size <= 248:
+        return False
+    depth_offset = 10 if size == 12 else 14
+    return data[depth_offset : depth_offset + 2] == b"\x01\x00"
+
+
+def pattern_marker(bitmap, color_usage: int) -> bytes:
+    """What precedes a DIB pattern's BITMAPINFO.
+
+    A monochrome pattern whose colours are each black or white, in any
+    order or both the same, has no marker; any other colours, like every
+    other pattern, have one.
+    """
+    if _monochrome_pattern(bitmap, color_usage):
+        colours = read_dib(bitmap).colors[:2]
+        colours = (*colours, *((0, 0, 0),) * (2 - len(colours)))
+        if set(colours) <= {(0, 0, 0), (255, 255, 255)}:
+            return bytes(4)
+    return BRUSH_MARKER
+
+
+def pattern_layout(bitmap, color_usage: int):
+    """A DIB pattern's layout; DIB_PAL_INDICES ones have no colour table, whatever their header."""
+    return read_dib(bitmap, color_usage=color_usage if bitmap.data[:4] == CORE_HEADER or color_usage == 2 else 0)
+
+
+def packed_bitmap(bitmap, color_usage: int = 0) -> tuple[bytes, bytes]:
+    """A packed DIB re-encoded as CreateDIBPatternBrushPt records it.
+
+    A core header becomes a BITMAPINFOHEADER, and its RGBTRIPLE colours
+    RGBQUADs; so does a monochrome one's, declaring no colours used.
+    """
+    layout = pattern_layout(bitmap, color_usage)
+    if not layout.complete:
+        # Missing samples are recorded as zeros.
+        bitmap = replace(bitmap, data=bitmap.data.ljust(layout.offset + layout.stride * abs(layout.height), b"\0"))
+        layout = read_dib(bitmap, color_usage=layout.color_usage)
+    bits = b"".join(reversed(_rows(layout)))
+    if layout.header_size == 12 or _monochrome_pattern(bitmap, color_usage):
+        if layout.color_usage == 0:
+            missing = (1 << layout.depth) - len(layout.colors) if layout.depth <= 8 else 0
+            colours = (*layout.colors, *((0, 0, 0),) * missing)
+            table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colours)
+        else:
+            table = b"".join(struct.pack("<H", index) for index in layout.colors)
+        return dib_header(layout.width, layout.height, layout.depth, 0, len(bits)) + table, bits
+    info = bytearray(bitmap.data[: layout.offset])
+    struct.pack_into("<i", info, 8, abs(layout.height))
+    struct.pack_into("<I", info, 20, len(bits))
+    return bytes(info), bits

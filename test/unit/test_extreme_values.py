@@ -20,7 +20,7 @@ from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
 from pillow_wmf.clip import region_outlines
 from pillow_wmf.emf import Header, Metafile, UnknownRecord, fixed
-from pillow_wmf.emf.player import Fails, _complete_dib
+from pillow_wmf.emf.dib import Fails, complete_dib
 from pillow_wmf.emf.recorder import Recorder as EMFRecorder
 from pillow_wmf.emf.transform import PlaybackTransform
 from pillow_wmf.font_scaler import scaler
@@ -916,7 +916,7 @@ def test_short_bits_are_completed_without_allocating_the_declared_size(planes, c
     source = dib(
         64, height, depth, bits, compression=compression, size=size, colors=(1, 2) if compression else (), planes=planes
     )
-    complete = _complete_dib(source, 0)
+    complete = complete_dib(source, 0)
     assert len(complete.data) < 20_000
     layout = read_dib(complete)
     assert layout.complete
@@ -929,7 +929,7 @@ def test_short_bits_are_completed_without_allocating_the_declared_size(planes, c
 def test_the_size_that_reads_as_an_error_fails():
     stream = dib(4, 4, 8, bytes((4, 1, 0, 0)), compression=1, size=2**32 - 1, colors=(1, 2))
     with pytest.raises(Fails):
-        _complete_dib(stream, 0)
+        complete_dib(stream, 0)
 
 
 def test_source_bitmaps_have_a_cumulative_allowance():
