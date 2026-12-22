@@ -13,4 +13,4 @@ def refusing(monkeypatch):
     def refuse(*_):
         raise UnsupportedOperation("images whose pixels are not known")
 
-    monkeypatch.setattr(image_files, "_load_bmp", refuse)
+    monkeypatch.setattr(image_files, "load_bmp", refuse)

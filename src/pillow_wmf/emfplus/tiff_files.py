@@ -58,7 +58,7 @@ from ..binary import ResourceLimitError
 from ..geometry import charge_bitmap_work
 from ..limits import DEFAULT_LIMITS
 from . import fax_files
-from .decoders import inflated
+from .decoding import inflated
 from .light import GREY_STEPS, color_level, light_level
 from .pixels import UnreadableImage, check_size
 

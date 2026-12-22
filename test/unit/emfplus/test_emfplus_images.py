@@ -18,10 +18,10 @@ from pillow_wmf.binary import FormatError, ResourceLimitError
 from pillow_wmf.emf import Metafile
 from pillow_wmf.emfplus import Graphics, dib_scaling, image_drawing, play, sampling, tiff_files
 from pillow_wmf.emfplus.areas import Area
+from pillow_wmf.emfplus.bmp_files import bmp_run_pixels
 from pillow_wmf.emfplus.compositing import SOURCE_OVER, over, unpremultiplied
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
 from pillow_wmf.emfplus.constants import PixelFormat, UnitType, WrapMode
-from pillow_wmf.emfplus.decoders import bmp_run_pixels, complete_png
 from pillow_wmf.emfplus.image_drawing import draw_image, placement
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.image_geometry import Rect
@@ -29,6 +29,7 @@ from pillow_wmf.emfplus.images import Bitmap, Palette
 from pillow_wmf.emfplus.light import color_level, grey_level
 from pillow_wmf.emfplus.objects import ImageAttributes
 from pillow_wmf.emfplus.pixels import StoredPixels, UnreadableImage, indexed_rows, premultiplied
+from pillow_wmf.emfplus.png_files import complete_png
 from pillow_wmf.emfplus.reduction import ReducedRows
 from pillow_wmf.emfplus.sampling import SHARP_CUBIC, TENT, Tiles, wrapped
 from pillow_wmf.emfplus.single import Matrix

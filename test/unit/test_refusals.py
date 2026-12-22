@@ -48,8 +48,8 @@ REFUSALS = {
     ("text_transform.py", "_escapement_split", "The glyphs' base and side are parallel"): UNREALIZED,
     ("bitmap_font.py", "CodedGlyphs.glyph", "Missing glyph for U+{}"): MISSING_GLYPH,
     (
-        "emfplus/image_files.py",
-        "_convertible",
+        "emfplus/decoding.py",
+        "check_convertible",
         "{} images in {} without Pillow's ImageCms to convert them",
     ): "caller choice: Pillow without ImageCms cannot convert CMYK or CIELab colours",
     # The refusal an image's first decoding gave, kept with the image and raised again.

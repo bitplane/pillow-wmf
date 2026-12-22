@@ -16,7 +16,7 @@ from image_rows import rows, undrawn
 from PIL import Image, TiffImagePlugin, UnidentifiedImageError
 
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.emfplus import decoders, tiff_files
+from pillow_wmf.emfplus import png_files, tiff_files
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.pixels import UnreadableImage
@@ -223,7 +223,7 @@ def test_interlaced_png_with_passes_of_no_columns(rules):
     """A file narrower than the first passes, whose data ends early, has rows of those passes of no bytes."""
     header = struct.pack(">IIBBBBB", 2, 8, 8, 2, 0, 0, 1)
     data = b"\x89PNG\r\n\x1a\n" + rules["chunk"](b"IHDR", header) + rules["chunk"](b"IDAT", rules["stored"](b"\0" * 7))
-    assert decoders.complete_png(data + rules["chunk"](b"IEND", b""), header).startswith(data[:33])
+    assert png_files.complete_png(data + rules["chunk"](b"IEND", b""), header).startswith(data[:33])
 
 
 def test_lzw_of_the_old_kind_and_floating_point_predictions(rules):

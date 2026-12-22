@@ -11,8 +11,8 @@ from emfplus_image_fixtures import COLORS, HEIGHT, WIDTH, Sheet, chunk, png_row,
 from emfplus_image_fixtures import png as plain_png
 
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
-from pillow_wmf.emfplus.decoders import PNG_PASSES
 from pillow_wmf.emfplus.images import Bitmap
+from pillow_wmf.emfplus.png_files import PNG_PASSES
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
