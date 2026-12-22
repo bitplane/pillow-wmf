@@ -1655,6 +1655,21 @@ def text_control_advances(d):
             _placed_text(d, family, 10, string, world, x, 10 + 12 * row, advances=advances)
 
 
+def text_mirrored_edges(d):
+    """Strokes thinner than a pixel with an edge on a line of pixel centres, mirrored each way."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    worlds = (
+        ((-1.0, 0.0, 0.0, 1.0), 30, 8),
+        ((1.0, 0.0, 0.0, -1.0), 34, 0),
+        ((0.0, 1.0, 1.0, 0.0), 68, 0),
+        ((0.0, -1.0, -1.0, 0.0), 108, 14),
+    )
+    for world, x, down in worlds:
+        for row, character in enumerate("\x01\x0b\x0c\x7f"):
+            for size, below in ((9, 0), (5, 64)):
+                _placed_text(d, "Pillow WMF Controls", size, character + "AB", world, x, 2 + 16 * row + down + below)
+
+
 def text_slants(d):
     """Simulated italic and bold italic, unsmoothed and smoothed, in a face with instructions."""
     d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE))
@@ -2419,6 +2434,7 @@ FEATURES = (
     ("text-mixed-parts", text_mixed_parts, (128,)),
     ("text-control-characters", text_control_characters, (128,)),
     ("text-separators", text_separators, (128,)),
+    ("text-mirrored-edges", text_mirrored_edges, (128,)),
     ("text-control-advances", text_control_advances, (128,)),
     ("text-lone-scripts", text_lone_scripts, (128, 51)),
     ("text-apart-boxes", text_apart_boxes, (128, 51)),
