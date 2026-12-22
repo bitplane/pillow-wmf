@@ -218,13 +218,13 @@ class _Strike:
 
     def __init__(self, context, request, face):
         self.context, self.request, self.face = context, request, face
-        self.shaper = getattr(face, "arabic_shaper", None)
+        self.shaper = face.arabic_shaper
         self._widths = {}
 
     @cached_property
     def _vector(self):
         """The transform GM_ADVANCED lays a vector face out through, if any, and whether it keeps the font's aspect."""
-        return self.context.vector_transform() if getattr(self.face, "vector", False) else (None, False)
+        return self.context.vector_transform() if self.face.vector else (None, False)
 
     @cached_property
     def scale(self):
@@ -237,7 +237,7 @@ class _Strike:
     def font(self):
         sx, sy = self.scale
         transform, compatible = self._vector
-        vector = getattr(self.face, "vector", False)
+        vector = self.face.vector
         return self.context.fonts.layout_font(
             self.request,
             self.face,
@@ -439,7 +439,7 @@ class ArabicRun:
             alone = not all(strike.cmap.get(ord(character)) for character in text)
             if backward or not alone or all(map(zero_width, text)):
                 return self._shape_plain(strike, text, indices, backward, control=True, alone=alone)
-        elif backward or script in (COMMON, *_DIGITS) or "latn" in getattr(strike.face, "layout_scripts", ()):
+        elif backward or script in (COMMON, *_DIGITS) or "latn" in strike.face.layout_scripts:
             return self._shape_plain(strike, text, indices, backward)
         return self._shape_raw(strike, text, indices)
 

@@ -128,7 +128,7 @@ class TextRuns(TextRealization):
         transform, which keeps their signs and is then mapped through the
         world-to-device transform, page reflection included.
         """
-        if not getattr(face, "vector", False) or self.font_xform is None or not all(self.font_xform):
+        if not face.vector or self.font_xform is None or not all(self.font_xform):
             return None
         if request.escapement % 3600 or request.orientation % 3600 or self.mapping.rotated:
             return None
@@ -161,7 +161,7 @@ class TextRuns(TextRealization):
         sx, sy = self.mapping.linear_scale
         # A GM_ADVANCED vector run is laid out in logical units and placed
         # through the world-to-device transform.
-        transform, compatible = self.vector_transform() if getattr(face, "vector", False) else (None, False)
+        transform, compatible = self.vector_transform() if face.vector else (None, False)
         reference = None
         if transform is not None:
             sx = sy = 1
@@ -173,10 +173,7 @@ class TextRuns(TextRealization):
             (1, 1) if isinstance(request, StockFont) else (abs(sx), abs(sy)),
             characters=characters,
             advanced=transform
-            or (
-                self.mapping.graphics_mode == GM_ADVANCED
-                and not (getattr(face, "vector", False) and self._compatible_text())
-            ),
+            or (self.mapping.graphics_mode == GM_ADVANCED and not (face.vector and self._compatible_text())),
             aspect=self.font_aspect(),
             compatible=compatible,
             reflect=reflection,
@@ -215,7 +212,7 @@ class TextRuns(TextRealization):
                 and abs(sx) != abs(sy)
             ),
             measured=self.measuring,
-            whole_advances=getattr(face, "whole_advances", False),
+            whole_advances=face.whole_advances,
             # GDI rounds the logical extent of a run whose characters the
             # ANSI code page holds, and floors any other's.
             ansi_run=characters is not None

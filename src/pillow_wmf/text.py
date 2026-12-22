@@ -378,7 +378,7 @@ class FontCollection:
             if fallback is None:
                 # As where the registry links a font that is not installed.
                 self._report(request, face, "linked font unavailable", requested=family)
-            elif getattr(fallback, "vector", True):
+            elif fallback.vector or not isinstance(fallback, BitmapFontFace):
                 faces.append(fallback)
         return faces
 

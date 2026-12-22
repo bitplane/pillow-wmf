@@ -297,6 +297,10 @@ class BitmapFontFace:
     """The strikes of one raster face; a ``FontCollection`` face like ``FontFace``."""
 
     vector = False
+    # As ``FontFace`` has them, for a face without OpenType tables.
+    whole_advances = False
+    arabic_shaper = None
+    layout_scripts = frozenset()
 
     def __init__(self, fonts):
         fonts = tuple(fonts)

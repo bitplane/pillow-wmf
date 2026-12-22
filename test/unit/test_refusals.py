@@ -44,7 +44,7 @@ REFUSALS = {
         "TextRuns._transformed_text",
         "The driver cannot realize the turned font",
     ): UNREALIZED,
-    ("transformed_font.py", "TransformedFont._device_contours", "Glyph {} has no outline: {}"): UNREALIZED,
+    ("outline_font.py", "OutlineFont._device_contours", "Glyph {} has no outline: {}"): UNREALIZED,
     ("text_transform.py", "_escapement_split", "The glyphs' base and side are parallel"): UNREALIZED,
     ("bitmap_font.py", "CodedGlyphs.glyph", "Missing glyph for U+{}"): MISSING_GLYPH,
     (
@@ -56,7 +56,7 @@ REFUSALS = {
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
     ("emfplus/inks.py", "Ink._image", "Texture brushes with {}"): WRAPPED,
     ("execution.py", "ExecutionContext._prepare", "{}"): UNKNOWN_CALL,
-    ("font.py", "FontFace.at_size", "Cannot realize font {} at {} pixels: {}"): "#285",
+    ("font.py", "FontFace._realized", "Cannot realize font {} at {} pixels: {}"): "#285",
     ("gdi.py", "GDI.apply", "Staged execution"): ABSTRACT,
     ("gdi.py", "GDI.get_clip_box", "get_clip_box"): ABSTRACT,
     ("gdi.py", "GDI.invoke", "{}"): ABSTRACT,

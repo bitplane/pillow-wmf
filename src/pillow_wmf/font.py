@@ -1,6 +1,6 @@
 """Font faces: their bytes, what GDI reads from their tables, and their realization at a size."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cached_property
 from importlib.resources import files
@@ -38,6 +38,44 @@ GASP_SYMMETRIC_SMOOTHING = 8
 WHOLE_ADVANCE_CHARACTERS = (0x22, 0x4D, 0x64, 0x72)
 
 
+@dataclass(frozen=True)
+class _Size:
+    """The em that a face is realized at, and how its glyphs are turned and styled there."""
+
+    units_per_em: int
+    # The em in pixels.
+    height: Fraction
+    width: Fraction
+    quality: int
+    escapement: int
+    bold: bool
+    italic: bool
+    # Too narrow a font has glyphs without ink.
+    blank: bool
+
+    @cached_property
+    def whole(self) -> int:
+        """The scaler's whole pixels per em."""
+        return whole_em(self.height, self.units_per_em)
+
+    @cached_property
+    def matrix(self) -> tuple:
+        """Notional units to device pixels, at the exact em."""
+        across, down = Fraction(self.width) / self.units_per_em, Fraction(self.height) / self.units_per_em
+        if not self.escapement:
+            return across, 0, 0, -down
+        sine, cosine = (Fraction(value) for value in glyph_rotation(self.escapement))
+        return cosine * across, -sine * down, -sine * across, -cosine * down
+
+    @cached_property
+    def fitted_matrix(self) -> tuple:
+        """The matrix of a scale at the whole-pixel em: across too, where the em is square."""
+        if self.escapement:
+            return self.matrix
+        width = self.whole if self.width == self.height else Fraction(self.width)
+        return Fraction(width) / self.units_per_em, 0, 0, -Fraction(self.whole) / self.units_per_em
+
+
 class FontFace:
     """A pinned font face with its Windows metrics, not Pillow's metrics.
 
@@ -59,6 +97,9 @@ class FontFace:
     more points or contours than maxp allows draws nothing; text without
     one draws.
     """
+
+    # Neither raster nor vector, as a face of a ``.fon`` module is.
+    vector = False
 
     def __init__(self, data: bytes, *, index=0):
         self.data = bytes(data)
@@ -334,98 +375,47 @@ class FontFace:
         natural = rounded(Fraction(height) * abs(Fraction(sy)) * self.average_width / units)
         return natural < 1 or natural <= rounded(abs(Fraction(sx) * request.width)) // 256
 
-    def _scan_masks(self, size, width, quality, escapement, bold, italic, *, stretched=False):
-        if escapement or (not stretched and (quality != 3 or self.hinted)):
-            return None
-
+    def _transformed(self, size, matrix, **options):
+        """The face through a notional-to-device matrix, in the styles of ``size``."""
         return TransformedFont(
             self.data,
             self.index,
-            # An isotropic scale realizes both axes at the whole-pixel em.
-            (
-                Fraction(width)
-                * (whole_em(size, self.units_per_em) / Fraction(size) if width == size else 1)
-                / self.units_per_em,
-                0,
-                0,
-                -Fraction(whole_em(size, self.units_per_em)) / self.units_per_em,
-            ),
+            matrix,
             self.units_per_em,
             self.ascent,
             self.descent,
             self.design_advances,
-            quality=3,
-            oblique=italic,
-            embolden=bold,
+            oblique=size.italic,
+            embolden=size.bold,
+            blank=size.blank,
             composites=self.composites,
+            **options,
         )
 
-    def _outlines(self, size, width, quality, escapement, bold, italic, blank, *, forced=False):
+    def _outlines(self, size, *, forced=False):
         """The font as filled outlines, at sizes where GDI makes no glyph bitmaps, or ``forced``; otherwise None.
 
         Turned text comes from it too, as bitmaps, and so does upright smoothed text in simulated bold and italic: the
         driver slants the outline through its matrix, as it turns one, and smears the samples as upright (see
-        ``sampled_bold``)."""
-
-        sine, cosine = glyph_rotation(escapement)
-        across, down = Fraction(width) / self.units_per_em, Fraction(size) / self.units_per_em
-        matrix = (across, 0, 0, -down)
-        if escapement:
-            sine, cosine = Fraction(sine), Fraction(cosine)
-            matrix = (cosine * across, -sine * down, -sine * across, -cosine * down)
+        ``sampled_bold``).
+        """
+        matrix, quality = size.matrix, size.quality
         outlined = forced or fills_outlines(device_box(self.bounds, matrix), quality)
-        if not outlined and not escapement and not (bold and italic and quality != 3 and not self.hinted):
+        styled = size.bold and size.italic and quality != 3 and not self.hinted
+        if not (outlined or size.escapement or styled):
             return None
-        return TransformedFont(
-            self.data,
-            self.index,
+        quarter = size.escapement % 1800 == 900
+        return self._transformed(
+            size,
             matrix,
-            self.units_per_em,
-            self.ascent,
-            self.descent,
-            self.design_advances,
             quality=quality,
             ink_spans=self.ink_spans,
-            oblique=italic,
-            embolden=bold,
-            blank=blank,
             # A quarter turn bounds its bitmaps by the Windows cell.
-            bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent)
-            if escapement % 1800 == 900
-            else self.bounds,
+            bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent) if quarter else self.bounds,
             outlined=outlined,
-            composites=self.composites,
             cleartype_rows=self.cleartype_rows(
-                whole_em(size, self.units_per_em),
-                square=whole_em(width, self.units_per_em) == whole_em(size, self.units_per_em),
+                size.whole, square=whole_em(size.width, self.units_per_em) == size.whole
             ),
-        )
-
-    def _path_outlines(self, size, width, escapement, bold, italic, blank, outlines):
-        """The font whose outlines text adds to a path: the same scaler as its glyphs'."""
-        if outlines is not None:
-            return outlines
-
-        whole = whole_em(size, self.units_per_em)
-        across = Fraction(width) * (whole / Fraction(size) if width == size else 1) / self.units_per_em
-        down = Fraction(whole or size) / self.units_per_em
-        matrix = (across, 0, 0, -down)
-        if escapement:
-            sine, cosine = (Fraction(value) for value in glyph_rotation(escapement))
-            across, down = Fraction(width) / self.units_per_em, Fraction(size) / self.units_per_em
-            matrix = (cosine * across, -sine * down, -sine * across, -cosine * down)
-        return TransformedFont(
-            self.data,
-            self.index,
-            matrix,
-            self.units_per_em,
-            self.ascent,
-            self.descent,
-            self.design_advances,
-            oblique=italic,
-            embolden=bold,
-            blank=blank,
-            composites=self.composites,
         )
 
     def strike(self, matrix, *, quality, italic, bold=False) -> Strike | None:
@@ -529,174 +519,152 @@ class FontFace:
             raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
         if size <= 0:
             raise ValueError("Font pixel size must be positive")
-        across = size if width is None else width
+        units = self.units_per_em
+        width = size if width is None else width
         (across, _, _, down), enlargement, blank = driver_matrix(
-            (Fraction(across) / self.units_per_em, 0, 0, -Fraction(size) / self.units_per_em), self.units_per_em
+            (Fraction(width) / units, 0, 0, -Fraction(size) / units), units
         )
         if enlargement != 1:
-            size, width = -down * self.units_per_em, None if width is None else across * self.units_per_em
-        if quality == 4 and not self.smoothed_in_gray(whole_em(size, self.units_per_em)):
+            size, width = -down * units, across * units
+        if quality == 4 and not self.smoothed_in_gray(whole_em(size, units)):
             quality = 3
-        across, down = self._scales(size, width)
-        stretched = across != down
-        mask_width = across * self.units_per_em if stretched else whole_em(size, self.units_per_em)
-        width = size if width is None else width
-        escapement %= 3600
-        key = (
-            size,
-            width,
-            mask_width,
-            quality,
-            missing_glyph,
-            escapement,
-            synthetic_bold,
-            synthetic_italic,
-            underline,
-            strikeout,
-        )
+        size = _Size(units, size, width, quality, escapement % 3600, synthetic_bold, synthetic_italic, blank)
+        key = size, missing_glyph, underline, strikeout
         with self._lock:
-            if key in self._sizes:
-                # Least recently used: a hit moves the size to the end of eviction.
-                self._sizes[key] = self._sizes.pop(key)
-            else:
+            font = self._sizes.pop(key, None)
+            if font is None:
                 # Bound the cache independently of the number of WMF font objects.
                 if len(self._sizes) >= 32:
                     self._sizes.pop(next(iter(self._sizes)))
-                outlines = self._outlines(size, width, quality, escapement, synthetic_bold, synthetic_italic, blank)
-                if outlines is None and max(mask_width, whole_em(size, self.units_per_em)) > MOST_PIXELS_PER_EM:
-                    # Bitmaps at an em FreeType holds no size for: Windows drew a face whose box has no height
-                    # there as it drew one whose box holds its glyphs, which fills their outlines.
-                    outlines = self._outlines(
-                        size, width, quality, escapement, synthetic_bold, synthetic_italic, blank, forced=True
-                    )
-                try:
-                    answered = self.answered(stretched=stretched)
-                    with FREETYPE:
-                        font = (
-                            Face.outlines(self.data, index=self.index) if answered is None else Face.outlines(answered)
-                        )
-                    # Glyph IDs come from the selected cmap; FreeType only rasterizes.
-                    if outlines is None:
-                        font.set_char_size(
-                            max(1, int(mask_width * 64)), max(1, whole_em(size, self.units_per_em) * 64), 72, 72
-                        )
-                except ft.FT_Exception as error:
-                    raise UnsupportedOperation(
-                        f"Cannot realize font {self.family!r} at {size} pixels: {error}"
-                    ) from error
+                font = self._realized(size, missing_glyph, underline, strikeout)
+            # Least recently used: a hit moves the size to the end of eviction.
+            self._sizes[key] = font
+            return font
 
-                # The scaler holds the vertical pixels per design unit in 16.16.
-                vertical = Fraction(round(Fraction(size) * 65536 / self.units_per_em), 65536)
+    def _realized(self, size, missing_glyph, underline, strikeout):
+        units, whole = self.units_per_em, size.whole
+        across, down = self._scales(size.height, size.width)
+        stretched = across != down
+        mask_width = across * units if stretched else whole
+        outlines = self._outlines(size)
+        if outlines is None and max(mask_width, whole) > MOST_PIXELS_PER_EM:
+            # Bitmaps at an em FreeType holds no size for: Windows drew a face whose box has no height
+            # there as it drew one whose box holds its glyphs, which fills their outlines.
+            outlines = self._outlines(size, forced=True)
+        try:
+            answered = self.answered(stretched=stretched)
+            with FREETYPE:
+                font = Face.outlines(self.data, index=self.index) if answered is None else Face.outlines(answered)
+            # Glyph IDs come from the selected cmap; FreeType only rasterizes.
+            if outlines is None:
+                font.set_char_size(max(1, int(mask_width * 64)), max(1, whole * 64), 72, 72)
+        except ft.FT_Exception as error:
+            raise UnsupportedOperation(
+                f"Cannot realize font {self.family!r} at {size.height} pixels: {error}"
+            ) from error
+        ascent, descent = self._cell(size)
+        scan_masks = plain_masks = strike = None
+        if not size.escapement:
+            if size.quality == 3 and not self.hinted:
+                scan_masks = self._transformed(size, size.fitted_matrix)
+            if stretched and answered is not None:
+                plain_masks = self._transformed(size, size.fitted_matrix)
+            if outlines is None:
+                strike = self.strike(size.matrix, quality=size.quality, italic=size.italic, bold=size.bold)
+        plain_width = font.size.x_ppem if stretched and self.scaled_widths.whole_pixels else mask_width
+        return RasterFont(
+            font,
+            ascent,
+            descent,
+            self.hinted,
+            self.design_advances,
+            float32(size.width / units),
+            size.quality,
+            self.break_character,
+            self.cmap,
+            self.symbol,
+            missing_glyph,
+            em_width=size.width,
+            advance_fixed=across,
+            scaled_widths=self.scaled_widths if self.hinted and self.truetype else None,
+            square_em=0 if stretched else whole,
+            pixels_per_em=whole,
+            # A font scaled a little unequally, as a metafile's text may be, has the strike's em too.
+            cleartype_rows=self.cleartype_rows(whole, square=whole_em(mask_width, units) == whole),
+            escapement=size.escapement,
+            background_cell=self._background_cell(size, (ascent, descent)),
+            alignment_cell=self._alignment_cell(size),
+            synthetic_bold=size.bold,
+            synthetic_italic=size.italic,
+            scan_masks=scan_masks,
+            plain_masks=plain_masks,
+            plain_scale=tuple(64 * float(pixels) / units for pixels in (plain_width, whole)),
+            blank=size.blank,
+            composites=self.composites,
+            strike=strike,
+            outlines=outlines,
+            ink_window=self._ink_window(size, mask_width),
+            overflowing=self.overflowing,
+            # The same scaler as the glyphs'.
+            path_outlines=outlines or self._transformed(size, size.fitted_matrix),
+            decorations=self._rules(size, underline, strikeout),
+        )
 
-                def metric(units):
-                    return rounded(units * vertical)
+    def _cell(self, size):
+        """The font's ascent and descent in pixels."""
+        vertical = self._per_unit(size.height)
+        cell = rounded(self.ascent * vertical), -rounded(self.descent * vertical)
+        ascent, bottom = self.device_metrics.get(size.whole, cell)
+        return ascent, -bottom
 
-                ascent, bottom = self.device_metrics.get(
-                    whole_em(size, self.units_per_em), (metric(self.ascent), -metric(self.descent))
-                )
-                background_cell = ascent, -bottom
-                if escapement % 1800:
-                    # General transforms bound the font's ink with an em/64
-                    # safety margin. Quarter turns retain the Windows cell;
-                    # oblique transforms use the font-wide outline bounding box.
-                    cell = self.outline_cell if escapement % 900 else (self.ascent, self.descent)
-                    margin = self.units_per_em // 64
-                    background_cell = tuple(
-                        ceil(Fraction(fixed(float32((units + margin) * float32(size / self.units_per_em))), 16))
-                        for units in cell
-                    )
-                alignment_cell = None
-                if escapement % 1800 == 900:
-                    # A quarter turn is a general transform to the driver: it
-                    # widens the cell by 1/64 em each way, rounded out to pixels.
-                    scale = float32(float32(float(size) / self.units_per_em) * 16)
-                    alignment_cell = tuple(
-                        (int(float32(float32(units + (self.units_per_em >> 6)) * scale) + 0.5) + 15) >> 4
-                        for units in (self.ascent, self.descent)
-                    )
-                ink_window = None
-                if not escapement and not synthetic_italic and self.truetype:
-                    # The driver sizes the bitmap from head's box in 28.4 pixels, with two columns more on the left
-                    # and one on the right; a glyph reaching more than a quarter of it, or 10 pixels, past is lost.
-                    left, right = (
-                        rounded(Fraction(units * mask_width * 16, self.units_per_em)) for units in self.bounds[::2]
-                    )
-                    start, end = (left >> 4) - 2, ((right + 15) >> 4) + 1
-                    span = (
-                        end
-                        - start
-                        + ((max(0, 2 * whole_em(size, self.units_per_em) - 1) // 100 + 1) if synthetic_bold else 0)
-                    )
-                    ink_window = start, end, max(10, ((span + 7) & ~7) >> 2)
-                self._sizes[key] = RasterFont(
-                    font,
-                    ascent,
-                    -bottom,
-                    self.hinted,
-                    self.design_advances,
-                    float32(width / self.units_per_em),
-                    quality,
-                    self.break_character,
-                    self.cmap,
-                    self.symbol,
-                    missing_glyph,
-                    em_width=width,
-                    advance_fixed=across,
-                    scaled_widths=self.scaled_widths if self.hinted and self.outline_table == "glyf" else None,
-                    square_em=0 if stretched else whole_em(size, self.units_per_em),
-                    pixels_per_em=whole_em(size, self.units_per_em),
-                    # A font scaled a little unequally, as a metafile's text may be, has the strike's em too.
-                    cleartype_rows=self.cleartype_rows(
-                        whole_em(size, self.units_per_em),
-                        square=whole_em(mask_width, self.units_per_em) == whole_em(size, self.units_per_em),
-                    ),
-                    escapement=escapement,
-                    background_cell=background_cell,
-                    alignment_cell=alignment_cell,
-                    synthetic_bold=synthetic_bold,
-                    synthetic_italic=synthetic_italic,
-                    scan_masks=self._scan_masks(size, width, quality, escapement, synthetic_bold, synthetic_italic),
-                    plain_masks=self._scan_masks(
-                        size, width, quality, escapement, synthetic_bold, synthetic_italic, stretched=True
-                    )
-                    if stretched and answered is not None
-                    else None,
-                    plain_scale=tuple(
-                        64 * float(pixels) / self.units_per_em
-                        for pixels in (
-                            font.size.x_ppem if stretched and self.scaled_widths.whole_pixels else mask_width,
-                            whole_em(size, self.units_per_em),
-                        )
-                    ),
-                    blank=blank,
-                    composites=self.composites,
-                    strike=None
-                    if escapement or outlines is not None
-                    else self.strike(
-                        (Fraction(width) / self.units_per_em, 0, 0, -Fraction(size) / self.units_per_em),
-                        quality=quality,
-                        italic=synthetic_italic,
-                        bold=synthetic_bold,
-                    ),
-                    outlines=outlines,
-                    ink_window=ink_window,
-                    overflowing=self.overflowing,
-                    path_outlines=self._path_outlines(
-                        size, width, escapement, synthetic_bold, synthetic_italic, blank, outlines
-                    ),
-                    decorations=tuple(
-                        (
-                            rounded(position * size / self.units_per_em),
-                            # Axis-aligned rules have a one-pixel minimum. An
-                            # oblique rule is a filled contour: a thickness that
-                            # realizes to zero remains degenerate and paints nothing.
-                            max(int(escapement % 900 == 0), rounded(thickness * size / self.units_per_em)),
-                        )
-                        for enabled, (position, thickness) in (
-                            (underline, self.underline_metrics),
-                            (strikeout, self.strikeout_metrics),
-                        )
-                        if enabled
-                    ),
-                )
-            return self._sizes[key]
+    def _background_cell(self, size, cell):
+        """The reach of an opaque run above and below its baseline."""
+        if not size.escapement % 1800:
+            return cell
+        # General transforms bound the font's ink with an em/64
+        # safety margin. Quarter turns retain the Windows cell;
+        # oblique transforms use the font-wide outline bounding box.
+        cell = self.outline_cell if size.escapement % 900 else (self.ascent, self.descent)
+        margin, scale = self.units_per_em // 64, float32(size.height / self.units_per_em)
+        return tuple(ceil(Fraction(fixed(float32((units + margin) * scale)), 16)) for units in cell)
+
+    def _alignment_cell(self, size):
+        """The ascent and descent that align a run turned by a quarter; None for others, which take the cell's.
+
+        A quarter turn is a general transform to the driver: it widens the
+        cell by 1/64 em each way, rounded out to pixels.
+        """
+        if size.escapement % 1800 != 900:
+            return None
+        scale, margin = float32(float32(float(size.height) / self.units_per_em) * 16), self.units_per_em >> 6
+        return tuple(
+            (int(float32(float32(units + margin) * scale) + 0.5) + 15) >> 4 for units in (self.ascent, self.descent)
+        )
+
+    def _ink_window(self, size, width):
+        """The columns that upright glyphs keep at an em of ``width`` pixels, and how far beyond them one may reach.
+
+        The driver sizes the bitmap from head's box in 28.4 pixels, with two
+        columns more on the left and one on the right; a glyph reaching more
+        than a quarter of it, or 10 pixels, past is lost.
+        """
+        if size.escapement or size.italic or not self.truetype:
+            return None
+        left, right = (rounded(Fraction(units * width * 16, self.units_per_em)) for units in self.bounds[::2])
+        start, end = (left >> 4) - 2, ((right + 15) >> 4) + 1
+        bold = max(0, 2 * size.whole - 1) // 100 + 1 if size.bold else 0
+        return start, end, max(10, ((end - start + bold + 7) & ~7) >> 2)
+
+    def _rules(self, size, underline, strikeout):
+        """The position and thickness, in pixels, of each rule text is drawn with."""
+        # Axis-aligned rules have a one-pixel minimum. An oblique rule is a filled contour:
+        # a thickness that realizes to zero remains degenerate and paints nothing.
+        least = int(size.escapement % 900 == 0)
+        rules = [self.underline_metrics] * bool(underline) + [self.strikeout_metrics] * bool(strikeout)
+        return tuple(
+            (
+                rounded(position * size.height / self.units_per_em),
+                max(least, rounded(thickness * size.height / self.units_per_em)),
+            )
+            for position, thickness in rules
+        )

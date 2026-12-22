@@ -118,7 +118,7 @@ class TextPreparation(LanguagePackText):
             return TextLayout()
         options = args.get("options", 0)
         request, face, turns = self._selected()
-        vector = getattr(face, "vector", False)
+        vector = face.vector
         oriented = vector and (request.escapement - request.orientation) % 3600
         logical_origin, origin, fixed_origin = self._reference_point(args)
         alignment = self.state.text_state.alignment
@@ -335,7 +335,7 @@ class TextPreparation(LanguagePackText):
             xs = [x for x, _ in layout.background]
             ys = [y for _, y in layout.background]
             request = self._current_font()
-            vector = getattr(self._resolve_font(request), "vector", False)
+            vector = self._resolve_font(request).vector
             # A vector run under a turning or shearing transform counts as
             # a parallelogram even where its box lies square on the device.
             square = len(set(xs)) <= 2 and len(set(ys)) <= 2

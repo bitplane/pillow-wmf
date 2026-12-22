@@ -123,7 +123,7 @@ class TextRealization:
             # run. Realizing any font takes the device-to-world matrix unless
             # world-to-device is the identity.
             raise UnrealizedFont("GDI cannot realize the font")
-        if getattr(face, "vector", False):
+        if face.vector:
             request, turns = self._reflected_request(request)
             return request, face, turns
         turns = None

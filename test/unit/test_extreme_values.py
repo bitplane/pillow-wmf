@@ -258,7 +258,7 @@ def test_a_record_turns_by_the_signs_of_its_font_scales(fonts):
 
 
 def test_glyphs_past_the_pixel_limit_are_not_scanned(monkeypatch):
-    monkeypatch.setattr("pillow_wmf.transformed_font.scan_outline", lambda *a, **k: pytest.fail("scanned"))
+    monkeypatch.setattr("pillow_wmf.outline_font.scan_outline", lambda *a, **k: pytest.fail("scanned"))
     face = FontFace.from_path(LAYOUT)
     font = TransformedFont(face.data, 0, (20, 1, 1, -20), 1000, 800, 200, face.design_advances)
     with pytest.raises(ResourceLimitError):

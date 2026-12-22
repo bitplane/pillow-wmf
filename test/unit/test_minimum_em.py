@@ -154,3 +154,9 @@ def test_narrow_text_is_blank(fonts, style):
 @pytest.mark.parametrize("weight", [400, 700])
 def test_text_too_flat_to_enlarge_draws_nothing(fonts, weight):
     assert ink(fonts, (128, 32767), -1, weight=weight) is None
+
+
+def test_narrow_glyphs_are_blank_in_a_mirror_too():
+    face = FontFace((ROOT / "test/fonts/arabic-marks.ttf").read_bytes())
+    glyph = face.at_size(12, width=Fraction(1, 4)).glyph("%", 1000)
+    assert glyph.size == glyph.reflected(True, False).size == (0, 0)

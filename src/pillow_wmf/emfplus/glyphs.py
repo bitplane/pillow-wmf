@@ -22,8 +22,9 @@ from ..freetype_face import UnrealizedFont, load_glyph, unpack_bitmap
 from ..geometry import charge_bitmap_work, charge_painting
 from ..glyph import Glyph, GlyphCache
 from ..numeric import float32
-from ..outline_scan import from_on_curve, spread
-from ..transformed_font import SLANT, TransformedFont
+from ..outline_font import OutlineFont
+from ..outline_scan import bold_strength, from_on_curve, spread
+from ..transformed_font import SLANT
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
 
@@ -121,9 +122,10 @@ def _reduced(samples: Image.Image, left: int, top: int, smoothing: Smoothing, in
 
 
 @dataclass
-class GlyphSource(TransformedFont):
+class GlyphSource(OutlineFont):
     """Glyphs of a face for one em."""
 
+    design_advances: dict = field(default_factory=dict)
     em: Em = (0, 0, 0, 0)
     # Whole pixels per em if both axes have the same, else 0.
     pixels: int = 0
@@ -141,13 +143,12 @@ class GlyphSource(TransformedFont):
     def create(cls, face: FontFace, em: Em, pixels: int = 0, **options) -> "GlyphSource":
         units = face.units_per_em
         xx, xy, yx, yy = (value / 65536 / units for value in em)
-        metrics = face.ascent, face.descent, face.design_advances
         return cls(
             face.data,
             face.index,
             (xx, yx, -xy, -yy),
             units,
-            *metrics,
+            face.design_advances,
             em=em,
             pixels=pixels,
             hinted=options.pop("hinted", face.hinted),
@@ -156,7 +157,7 @@ class GlyphSource(TransformedFont):
             **options,
         )
 
-    # The differences from GDI's transformed text
+    # The differences from GDI's text
 
     def _scaler(self):
         em, oblique = self.em, self.oblique
@@ -175,7 +176,7 @@ class GlyphSource(TransformedFont):
     def _strength(self) -> int:
         if self._smeared():
             return 0
-        return (20 * (self._pixels_down() if self.fitted else self.units_per_em) - 10) // 1000
+        return bold_strength(self._pixels_down() if self.fitted else self.units_per_em)
 
     def _grid_fitted(self) -> bool:
         return self.fitted
@@ -216,7 +217,7 @@ class GlyphSource(TransformedFont):
         return [(left, max(right, left + 1) + SIXTHS * smeared, bottom, max(top, bottom + 1))]
 
     def _embolden(self, outline) -> None:
-        strength = max(0, (20 * self._pixels_down() - 10) // 1000) * 64
+        strength = max(0, bold_strength(self._pixels_down())) * 64
         ft.FT_Outline_EmboldenXY(byref(outline), strength + 64, strength)
 
     def mask(self, index: int, across: int, down: int, max_pixels: int) -> Glyph:
