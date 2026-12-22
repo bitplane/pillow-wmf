@@ -1329,7 +1329,7 @@ def text_double_bytes(d):
 
     Each page sums a pair's two advances, but Johab takes the first ones, a character each.
     """
-    d.add(fixed.SetBkMode(TRANSPARENT), fixed.SetTextAlign(0x18))
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
     dx, dy = (10, 6, 4, 6), (0, 1, 2, -3)
     pairs = tuple(value for pair in zip(dx, dy, strict=True) for value in pair)
     # Each row's baseline, the page's turn in tenths of a degree, and the font's escapement.
@@ -1340,12 +1340,68 @@ def text_double_bytes(d):
             text_font(d, -12, "Pillow WMF DBCS", charset=charset, escapement=escapement)
             cosine, sine = (0.0, 1.0) if turn == 900 else (math.cos(math.radians(turn / 10)), float(turn == 300) / 2)
             for paired in (False, True):
-                if codec == "johab" and not paired and (turn == 300 or escapement):
-                    continue  # Windows moves the Hangul glyph by a pixel there.
                 x = 5 + 64 * column + 32 * paired
                 d.add(fixed.SetWorldTransform(cosine, sine, -sine, cosine, float(x), float(y)))
                 options, advances = (0x2000, pairs) if paired else (0, dx)
                 d.add(ext_text_a(d, 0, 0, text_bytes, options=options, advances=advances, mode=2, scales=(0.0, 0.0)))
+
+
+TURNED = (math.cos(math.radians(30)), 0.5, -0.5, math.cos(math.radians(30)))
+
+
+def text_script_parts(advances):
+    """Runs of several scripts under transforms, which the language pack draws in parts over one background.
+
+    The last column goes on from the current position that each run leaves.
+    """
+    strings = ("A\uac00B", "A\u4e00\u3042B", "\uac00 B1", "A\uac00\uac00\u0393", "\u0393A\u4e00")
+
+    def draw(d):
+        d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE))
+        for column, (world, escapement) in enumerate(
+            ((TURNED, 0), ((1.0, 0.0, 0.0, 1.0), 300), ((-1.0, 0.0, 0.0, 1.0), 0))
+        ):
+            text_font(d, -d.u(9), "Pillow WMF DBCS", charset=129, escapement=escapement)
+            d.add(fixed.SetTextAlign(0x19 if column == 2 else 0x18))
+            for row, string in enumerate(strings):
+                x, y = d.u((6, 48, 126)[column]), d.u((9, 23, 14)[column] + 24 * row)
+                d.add(fixed.SetWorldTransform(*world, float(x), float(y)))
+                steps = tuple(d.u(value) for value in (9, 6, 8, 5)[: len(string)]) if advances else ()
+                d.add(fixed.MoveToEx(0, 0))
+                d.add(ext_text_w(d, 0, 0, string, advances=steps, mode=2, scales=(0.0, 0.0)))
+                if column == 2:
+                    d.add(ext_text_w(d, 0, 0, "B", mode=2, scales=(0.0, 0.0)))
+
+    return draw
+
+
+def text_apart_boxes(d):
+    """Opaque runs placed glyph by glyph: turned apart from their glyphs, or by paired advances under a transform."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    upright = (1.0, 0.0, 0.0, 1.0)
+    columns = (
+        (upright, 300, 0, (4, 20)),
+        (upright, 0, 900, (12, 16)),
+        (upright, 200, 1100, (12, 20)),
+        (TURNED, 0, 0, (6, 9)),
+        ((-1.0, 0.0, 0.0, 1.0), 0, 0, (22, 16)),
+    )
+    rows = (
+        ({}, ()),
+        ({"weight": 700}, (9, 7)),
+        ({"italic": 1}, (9, 2, 6, -3)),
+        ({"quality": 4}, (8, 1, 7, 2)),
+        ({"quality": 5}, (8, -1, 7, 3)),
+    )
+    for column, (world, escapement, orientation, (left, top)) in enumerate(columns):
+        for row, (fields, advances) in enumerate(rows):
+            if len(advances) != 4 and column > 2:
+                advances = (7, 1, 8, -2)
+            text_font(d, -d.u(10), escapement=escapement, orientation=orientation, **fields)
+            d.add(fixed.SetWorldTransform(*world, float(d.u(left + 25 * column)), float(d.u(top + 25 * row))))
+            steps = tuple(d.u(value) if value > 0 else -d.u(-value) for value in advances)
+            options = 0x2000 if len(steps) == 4 else 0
+            d.add(ext_text_a(d, 0, 0, b"AB", options=options, advances=steps, mode=2, scales=(0.0, 0.0)))
 
 
 def ext_text_w(d, x, y, string, *, options=0, rectangle=None, advances=(), mode=1, scales=TEXT_SCALES):
@@ -1931,6 +1987,9 @@ FEATURES = (
     ("dashed-curves", dashed_curves, (128, 51)),
     ("text-modes", text_modes, (128, 51)),
     ("text-double-bytes", text_double_bytes, (128,)),
+    ("text-script-parts", text_script_parts(False), (128, 51)),
+    ("text-script-parts-dx", text_script_parts(True), (128, 51)),
+    ("text-apart-boxes", text_apart_boxes, (128, 51)),
     ("text-transforms", text_transforms, (128, 51)),
     ("text-records", text_records, (128, 51)),
     ("text-transform-styles", text_transform_styles, (128, 51)),

@@ -147,13 +147,29 @@ def itemize(characters, clusters):
     script. Between two scripts they divide after the last space, if
     anything follows it.
     """
-    tokens = []
-    for cluster in (part for whole in clusters for part in _split_forms(characters, whole)):
-        script = _cluster_script(characters, cluster)
-        if tokens and tokens[-1][0] == script:
-            tokens[-1][1].extend(cluster.indices)
+    parts = (part for whole in clusters for part in _split_forms(characters, whole))
+    return _join_items(characters, ((_cluster_script(characters, part), part.indices) for part in parts))
+
+
+def itemize_letters(characters, indices):
+    """The items of a left-to-right level, as ``itemize``'s, which tells its letters' scripts apart too."""
+    letters = []
+    for index in indices:
+        if letters and unicodedata.combining(characters[index]):
+            letters[-1][1].append(index)
         else:
-            tokens.append((script, list(cluster.indices)))
+            letters.append((_script(characters[index]), [index]))
+    return _join_items(characters, letters)
+
+
+def _join_items(characters, scripts):
+    """Items out of pieces of text, each its script and its characters' indices; see ``itemize``."""
+    tokens = []
+    for script, indices in scripts:
+        if tokens and tokens[-1][0] == script:
+            tokens[-1][1].extend(indices)
+        else:
+            tokens.append((script, list(indices)))
     items = []
     for position, (script, members) in enumerate(tokens):
         after = tokens[position + 1][0] if position + 1 < len(tokens) else None

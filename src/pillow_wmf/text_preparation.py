@@ -9,8 +9,8 @@ from fractions import Fraction
 from functools import partial
 from itertools import accumulate, compress, groupby, pairwise
 
-from .arabic_text import ArabicRun, has_arabic
-from .bidi import Run, combining, mirrored, reorders, visual_runs, zero_width
+from .arabic_text import ArabicRun, has_arabic, itemize_letters
+from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .bitmap_font import (
     BitmapFontFace,
@@ -151,6 +151,17 @@ def _drawn_apart(face):
         return not latin
 
     return apart
+
+
+def _script_runs(face, characters):
+    """The runs of a script each that the language pack draws ``characters`` in, left to right, each in its own part."""
+    apart, runs = _drawn_apart(face), []
+    for _, clusters, control in level_runs(characters, False):
+        members = [index for cluster in clusters for index in cluster.indices]
+        for indices in [members] if control else [item for _, item in itemize_letters(characters, members)]:
+            text = "".join(characters[index] for index in indices)
+            runs.append(Run(False, tuple(indices), len(runs), glyphs=not apart(text, False, control), control=control))
+    return runs
 
 
 def _read_characters(characters, runs):
@@ -560,6 +571,13 @@ class TextPreparation:
                 position = tuple(map(math.floor, self.mapping.logical_from_fixed(*moved)))
                 return replace(layout, position=position, fixed_position=moved), rectangle
         elif not vector and self.general_text(request):
+            if analysed and runs is None:
+                # Left to right, the language pack draws each script's characters in a part of their own.
+                runs = _script_runs(face, characters)
+                layout = self._multi_part_text(
+                    request, face, characters, runs, blanks, logical_origin, alignment, advances, options, turns, True
+                )
+                return layout, rectangle
             layout = self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
             )

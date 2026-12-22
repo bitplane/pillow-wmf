@@ -645,6 +645,24 @@ class TransformedFont:
         low, high = span
         return (_round_half_away(float32(high * length)) + 15) & ~15, _round_half_away(float32(low * length)) & ~15
 
+    def ink_reach(self, index: int) -> tuple[int, int]:
+        """The glyph's 28.4 ink start and end along its baseline, in whole pixels.
+
+        They are found as ``ink_extent``'s, and simulated bold widens them by
+        a pixel. An empty glyph's ink is one pixel, as the driver has it.
+        """
+        span = self.ink_spans.get(index)
+        if span is None:
+            return 0, 16
+        a, b, c, _ = self._device_matrix()
+        if not b and not c:
+            glyph = self.glyph(index, 1 << 30)
+            left = glyph.bearing[0] if a > 0 else -glyph.bearing[0] - glyph.size[0]
+            return left * 16, (left + glyph.size[0]) * 16
+        length, _ = _unit(*_column(self, 0))
+        low, high = (_round_half_away(float32(edge * length)) for edge in span)
+        return low & ~15, (high + (16 if self.embolden else 0) + 15) & ~15
+
     def frame(self) -> "Frame":
         """The realized font's unit vectors, cell extents and alignment vectors."""
         if self._frame is None:
@@ -916,13 +934,16 @@ class Frame:
 class TransformedRun:
     """Glyph pixel origins, the 28.4 total advance and aligned origin, and
     the glyphs' 28.4 baseline offsets. ``length`` is the 28.4 total along the
-    baseline that explicit advances reach, before it is split across x and y."""
+    baseline that explicit advances reach, before it is split across x and y.
+    ``bounds`` is the 28.4 cell, along the glyphs' own baseline and across it, of
+    a run placed by its glyphs' centres: left, right, top and bottom."""
 
     glyphs: tuple
     advance: tuple[int, int]
     origin: tuple[int, int] = (0, 0)
     offsets: tuple = ()
     length: int | None = None
+    bounds: tuple[int, int, int, int] | None = None
 
 
 def place_run(
@@ -957,11 +978,11 @@ def place_run(
         down = frame.descent_vector
         origin_x, origin_y = origin_x - down[0], origin_y - down[1]
     positions = [(0, 0)]
-    length = None
+    length = bounds = None
     if font.advance_matrix is not None or vertical_advances:
         # Paired advances, too, place each glyph by its centre.
         rises = (vertical_advances, side) if vertical_advances else None
-        positions = _escapement_positions(font, indices, advances, baseline, extra, break_extra, breaks, rises)
+        positions, bounds = _escapement_positions(font, indices, advances, baseline, extra, break_extra, breaks, rises)
     elif advances:
         ux, uy, scale = baseline
         total = 0
@@ -997,7 +1018,9 @@ def place_run(
         x = (origin_x + px - shift[0] + 8) >> 4
         y = (origin_y + py - shift[1] + 8) >> 4
         glyphs.append((x + glyph.bearing[0], y + glyph.bearing[1], glyph))
-    return TransformedRun(tuple(glyphs), total, (origin_x - shift[0], origin_y - shift[1]), tuple(positions), length)
+    return TransformedRun(
+        tuple(glyphs), total, (origin_x - shift[0], origin_y - shift[1]), tuple(positions), length, bounds
+    )
 
 
 def _gen_widths(alpha, beta, width, top, bottom, height):
@@ -1054,18 +1077,23 @@ def _escapement_split(font, ux, uy):
 
 
 def _escapement_positions(font, indices, advances, baseline, extra, break_extra, breaks, rises=None):
-    """28.4 glyph origins along an escapement that differs from the glyph orientation.
+    """28.4 glyph origins along an escapement that differs from the glyph orientation, and the cell they fill.
 
     Each glyph's centre (origin plus half its device advance) lies on the
     escapement at the running sum of extents from ``_gen_widths``, or, with
     explicit advances, at the scaled logical sum plus its back extent.
     Paired advances add ``rises``, the logical vertical ones and the vector
     across the baseline, as the sum before the glyph.
+
+    The cell spans, along the glyphs' own baseline, each one's ink from its
+    centre less half its advance, and a quarter pixel more at either end; and
+    across it the font's cell about each centre.
     """
     ux, uy, scale = baseline
     frame = font.frame()
     alpha, beta = _escapement_split(font, ux, uy) if font.advance_matrix is not None else (1.0, 0.0)
-    positions, carry, logical, risen, lift = [], 0, 0, 0, (0, 0)
+    positions, carry, logical, risen, up, lift = [], 0, 0, 0, 0, (0, 0)
+    lefts, rights, heights = [], [], []
     for number, index in enumerate(indices):
         width, (dx, dy) = font.glyph_advance(index)
         top, bottom = font.ink_extent(index)
@@ -1083,6 +1111,11 @@ def _escapement_positions(font, indices, advances, baseline, extra, break_extra,
                 _round_half_away(float32(float32(centre) * uy)) - int(dy / 2) + lift[1],
             )
         )
+        start = _round_half_away(float32(float32(centre) * alpha)) - int(width / 2)
+        left, right = font.ink_reach(index)
+        lefts.append(start + left - 4)
+        rights.append(start + right + 4)
+        heights.append(_round_half_away(float32(float32(centre) * beta)) + up)
         if rises is not None:
             steps, (vx, vy, side_scale) = rises
             risen += steps[number]
@@ -1097,7 +1130,9 @@ def _escapement_positions(font, indices, advances, baseline, extra, break_extra,
         carry = _round_half_away(float32(float32(_round_half_away(float32(carry / scale))) * float32(scale)))
     end = (_round_half_away(float32(carry * ux)), _round_half_away(float32(carry * uy)))
     positions.append((end[0] + lift[0], end[1] + lift[1]))
-    return positions
+    if not heights:
+        return positions, None
+    return positions, (min(lefts), max(rights), max(heights) + frame.ascent, min(heights) - frame.descent)
 
 
 def run_length(font, indices, spacing):
@@ -1158,18 +1193,8 @@ def _round_product(value, factor) -> int:
     return _round_half_away(float32(float32(value) * factor))
 
 
-def opaque_area(
-    font: TransformedFont, run: TransformedRun, indices, *, explicit=False, drawn=False, recorded_scale=None, spacing=0
-):
-    """The 28.4 corners of the cell parallelogram an opaque run fills.
-
-    Along the baseline the cell spans from the origin (or, with explicit
-    advances, the earliest ink) to the run's length plus any ink protruding
-    past its advance; across it, the cell ascent and descent. A recorded
-    run without explicit advances passes ``recorded_scale``. A ``drawn``
-    cell also reaches each glyph's ink end rounded up to a whole pixel, as
-    the glyph bitmaps cover; a metafile's recorded bounds do not.
-    """
+def _reach(font, run, indices, *, explicit, drawn, recorded_scale, spacing):
+    """Where along its baseline the cell of a run that keeps to it starts and ends, in 28.4; see ``opaque_area``."""
     frame = font.frame()
     position = left = right = 0
     for index in indices:
@@ -1231,8 +1256,31 @@ def opaque_area(
     else:
         # The cell also reaches as far past the run's end as the ink does past its advances.
         left, right = min(left, position) if explicit else 0, length + max(0, right - position)
-    top, bottom = frame.ascent, -frame.descent
-    bx, by = frame.base
+    return left, right
+
+
+def opaque_area(
+    font: TransformedFont, run: TransformedRun, indices, *, explicit=False, drawn=False, recorded_scale=None, spacing=0
+):
+    """The 28.4 corners of the cell parallelogram an opaque run fills.
+
+    Along the baseline the cell spans from the origin (or, with explicit
+    advances, the earliest ink) to the run's length plus any ink protruding
+    past its advance; across it, the cell ascent and descent. A recorded
+    run without explicit advances passes ``recorded_scale``. A ``drawn``
+    cell also reaches each glyph's ink end rounded up to a whole pixel, as
+    the glyph bitmaps cover; a metafile's recorded bounds do not.
+    """
+    frame = font.frame()
+    if run.bounds is not None:
+        left, right, top, bottom = run.bounds
+        _, (bx, by) = _unit(*_column(font, 0))
+    else:
+        left, right = _reach(
+            font, run, indices, explicit=explicit, drawn=drawn, recorded_scale=recorded_scale, spacing=spacing
+        )
+        top, bottom = frame.ascent, -frame.descent
+        bx, by = frame.base
     sx, sy = frame.side
     ox, oy = run.origin
     if not by and not sx or not bx and not sy:
