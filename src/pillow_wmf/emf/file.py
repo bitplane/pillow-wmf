@@ -17,8 +17,10 @@ VERSION = 0x00010000
 
 
 def accepts(prefix: bytes) -> bool:
-    """Whether bytes start with an EMR_HEADER record carrying the EMF signature."""
-    return len(prefix) >= 44 and prefix[:4] == b"\x01\0\0\0" and struct.unpack_from("<I", prefix, 40)[0] == SIGNATURE
+    """Whether bytes start with an EMR_HEADER record, with the EMF signature once the prefix reaches it."""
+    if prefix[:4] != b"\x01\0\0\0":
+        return False
+    return len(prefix) < 44 or struct.unpack_from("<I", prefix, 40)[0] == SIGNATURE
 
 
 @dataclass(frozen=True)
@@ -139,21 +141,28 @@ class Header:
         return envelope(RecordType.HEADER, fields + self.extra)
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits) -> "Header":
-        kind, size = reader.unpack("II")
-        if kind != RecordType.HEADER or size < HEADER_SIZE or size % 4 or size - 8 > reader.remaining:
+    def base(cls, data: bytes) -> tuple["Header", int]:
+        """The fields that every header has, from its first 88 bytes, and the size of its record."""
+        if len(data) < HEADER_SIZE:
+            raise FormatError("Truncated EMF header record")
+        kind, size, *values = struct.unpack_from("<II" + HEADER_LAYOUT, data)
+        if kind != RecordType.HEADER or size < HEADER_SIZE or size % 4:
             raise FormatError("Invalid EMF header record")
-        values = reader.unpack(HEADER_LAYOUT)
         header = cls(
-            values[0:4],
-            values[4:8],
+            tuple(values[0:4]),
+            tuple(values[4:8]),
             *values[8:17],
-            device=values[17:19],
-            millimetres=values[19:21],
-            extra=reader.take(size - HEADER_SIZE),
+            device=tuple(values[17:19]),
+            millimetres=tuple(values[19:21]),
         )
         if header.signature != SIGNATURE:
             raise FormatError("Invalid EMF signature")
+        return header, size
+
+    @classmethod
+    def read(cls, reader: Reader, limits: Limits) -> "Header":
+        header, size = cls.base(reader.take(HEADER_SIZE))
+        header = replace(header, extra=reader.take(size - HEADER_SIZE))
         if header.handle_count > limits.max_objects:
             raise ResourceLimitError("Object capacity limit exceeded")
         return header

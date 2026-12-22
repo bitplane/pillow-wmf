@@ -162,7 +162,7 @@ def test_build_writes_both_header_extensions():
 
 def test_accepts():
     assert accepts(MINIMAL_MOVE[:44])
-    assert not accepts(MINIMAL_MOVE[:43])
+    assert accepts(MINIMAL_MOVE[:43])  # The signature is not there yet.
     assert not accepts(MINIMAL_MOVE[:40] + b"WMF ")
 
 
