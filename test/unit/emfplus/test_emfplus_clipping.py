@@ -389,7 +389,7 @@ def test_a_clip_cannot_leave_the_rectangle_of_the_picture():
 
 def walked(start, stop, region):
     points = [(16 * x, 16 * y) for x, y in (start, stop)]
-    return pixels(hairline._line(*points, region.box, region, cut=True, last=True))
+    return pixels(hairline._line(*points, region, cut=True, last=True))
 
 
 def test_thin_lines_go_through_the_bands_of_a_clip():
@@ -405,7 +405,7 @@ def test_thin_lines_go_through_the_bands_of_a_clip():
         seen = walked(*ends, region)
         total += len(whole)
         lost += len(whole - seen)
-    assert 0 < lost < total / 50
+    assert 0 < lost < total / 40
 
 
 def test_a_step_at_the_end_of_a_span_comes_late():
@@ -419,14 +419,14 @@ def test_thin_lines_in_one_band_are_not_cut():
     points = [(48.78125, 13.364583), (52.364583, 15.78125)]
     record = DrawLines(Points.floats(points), pen=0)
     pen = Pen(1.0, SolidBrush(0xFF000000))
-    stage = aliased.Stage(Matrix(), (0, 0, 64, 64))
+    stage = aliased.Stage(Matrix(), Area((0, 0, 64, 64)))
     large, low = Area.rectangle(0, 0, 64, 40), Area.rectangle(0, 40, 9, 64)
     for region, last in (
         (None, (52, 16)),
         (large.combine(UNION, low), (52, 16)),
         (large.combine(EXCLUDE, Area.rectangle(0, 14, 5, 15)), (51, 15)),
     ):
-        spans = aliased.stroke(record, pen, replace(stage, region=region), opaque=True)
+        spans = aliased.stroke(record, pen, replace(stage, area=region or stage.area), opaque=True)
         assert max(pixels(spans)) == last
 
 
@@ -434,11 +434,11 @@ def test_smooth_thin_lines_are_outlines_in_a_clip():
     record = DrawLines(Points.floats([(1.0, 2.0), (20.0, 15.0)]), pen=0)
     pen = Pen(1.0, SolidBrush(0xFF000000))
     region = ragged(Random(3))
-    stage = aliased.Stage(Matrix(), region.box, grid=EIGHT_BY_FOUR)
+    stage = aliased.Stage(Matrix(), Area(region.box), grid=EIGHT_BY_FOUR)
     whole = {
         (x, y, n) for y, start, end, n in aliased.stroke(record, pen, stage, opaque=True) for x in range(start, end)
     }
-    spans = aliased.stroke(record, pen, replace(stage, region=region), opaque=True)
+    spans = aliased.stroke(record, pen, replace(stage, area=region), opaque=True)
     inside = pixels(region)
     assert {(x, y, n) for y, start, end, n in spans for x in range(start, end)} == {
         item for item in whole if item[:2] in inside

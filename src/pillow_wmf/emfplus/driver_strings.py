@@ -537,7 +537,7 @@ class TextEngine:
         self, text: Text, realization: Realization, color: int, contrast: int, *, copy: bool, ink: Ink | None
     ) -> list[Layer]:
         source, smoothing = realization.source, realization.smoothing
-        area = text.stage.region or Area(text.stage.clip)
+        area = text.stage.area
         hidden = False  # Whether any glyph with pixels is wholly outside the clip.
         left, top, right, bottom = text.stage.clip
         limit = 4 * (right - left) * (bottom - top) + (1 << 22)

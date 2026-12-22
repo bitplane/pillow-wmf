@@ -63,10 +63,9 @@ class Stage:
     """Where a record draws.
 
     ``matrix`` takes the record's coordinates to pixels. Under the half-pixel
-    offset modes it includes the translation by -0.5. ``clip`` is the box of
-    the clip within the target, and ``region`` the clip itself if it is not all
-    of that box. ``dpi`` is the horizontal resolution, which pens in physical
-    units use on both axes. Only the bounds of drawn rectangles also depend on
+    offset modes it includes the translation by -0.5. ``area`` is the clip
+    within the target, and ``clip`` its box. ``dpi`` is the horizontal
+    resolution, which pens in physical units use on both axes. Only the bounds of drawn rectangles also depend on
     the vertical one, ``dpi_y``.
 
     ``grid`` turns anti-aliasing on; see ``antialias.grid_of``.
@@ -76,16 +75,19 @@ class Stage:
     """
 
     matrix: Matrix
-    clip: Clip
+    area: Area
     dpi: float = 96.0
-    region: Area | None = None
     grid: Grid | None = None
     dpi_y: float = 0.0
     ink: Ink | None = None
 
+    @property
+    def clip(self) -> Clip:
+        return self.area.box
+
     def visible(self, spans: Iterator[Drawn]) -> Iterator[Drawn]:
-        """The parts of spans within the box that are also in the region."""
-        return spans if self.region is None else self.region.clip(spans)
+        """The parts that are in the clip of spans within its box."""
+        return spans if self.area.bands is None else self.area.clip(spans)
 
 
 FILLS = (
@@ -162,11 +164,7 @@ def _visible(box: RectF, stage: Stage) -> bool:
 
 def _enclosed(box: RectF, stage: Stage) -> bool:
     """Whether nothing with these bounds needs clipping. GDI+ adds a pixel on the right and below."""
-    left, top, right, bottom = pixels_around(box)
-    if stage.region is not None:
-        return stage.region.encloses((left, top, right, bottom))
-    clip = stage.clip
-    return clip[0] <= left and clip[1] <= top and right <= clip[2] and bottom <= clip[3]
+    return stage.area.encloses(pixels_around(box))
 
 
 def _fill_figures(figures: list[Polygon], winding: bool, stage: Stage) -> Iterator[Drawn]:
@@ -362,9 +360,9 @@ def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF, *, opaque
         if dashes is None:
             return ()
         cut = not _enclosed(bounds(figures.points, matrix), stage)
-        return hairline.lines(dashes, matrix, clip, stage.region, cut=cut, joined=False)
+        return hairline.lines(dashes, matrix, stage.area, cut=cut, joined=False)
     if walked and not figures.curved:
-        return hairline.lines(figures, matrix, clip, stage.region, cut=not _enclosed(box, stage))
+        return hairline.lines(figures, matrix, stage.area, cut=not _enclosed(box, stage))
     if stage.ink is not None:
         stage.ink.begin(box)
     return _fill_figures(hairline.outlines(figures, matrix, clip), True, stage)
@@ -408,7 +406,7 @@ def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage, *, op
 def fill_region(region: Region, stage: Stage) -> Iterator[Drawn]:
     """The pixels of a region, whole ones even with anti-aliasing."""
     root = region.nodes[0]
-    if not root.leaf and root.type not in KEEPS and not any((stage.region or Area(stage.clip)).runs(0, 0, 1)):
+    if not root.leaf and root.type not in KEEPS and not any(stage.area.runs(0, 0, 1)):
         # GDI+ measures a tree with such a root as if it were empty, and draws nothing if that box is
         # clipped. The box reaches a pixel further than it should, which is the first one of the target.
         return iter(())
@@ -462,4 +460,4 @@ def stroke(record: Record, pen: Pen, stage: Stage, *, opaque: bool, path: Path |
 
 def clear(stage: Stage) -> Iterator[Span]:
     """Every pixel of the clip. ``Clear`` replaces them, alpha included, and ignores the transform."""
-    return iter(stage.region or Area(stage.clip))
+    return iter(stage.area)

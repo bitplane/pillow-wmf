@@ -356,14 +356,12 @@ class Player:
 
     def stage(self) -> aliased.Stage:
         """Where and how shapes draw in the current state."""
-        area = self.state.clip.area
         coordinates = self.state.coordinates
         device = coordinates.device
         return aliased.Stage(
             coordinates.matrix,
-            area.box,
+            self.state.clip.area,
             device.dpi_x,
-            region=None if area.bands is None else area,
             grid=grid_of(self.state.smoothing),
             dpi_y=device.dpi_y,
         )
@@ -371,8 +369,7 @@ class Player:
     def stage_within(self, rect: RectF) -> aliased.Stage:
         """The same with a clip that is also limited to a rectangle in the record's coordinates."""
         clip = self.state.clip.set_rectangle(rect, CombineMode.INTERSECT, self.state.coordinates.matrix)
-        area = clip.area
-        return replace(self.stage(), clip=area.box, region=None if area.bands is None else area)
+        return replace(self.stage(), area=clip.area)
 
     def paint(self, stage: aliased.Stage, work, compositing: Compositing) -> str | None:
         """Paint (pixels of a stage, brush) pairs, all or none of them."""
