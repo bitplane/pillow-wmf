@@ -1532,10 +1532,12 @@ def text_script_parts_bold(d):
             d.add(ext_text_w(d, 0, 0, string, advances=steps, mode=2, scales=(0.0, 0.0)))
 
 
-def _placed_text(d, family, size, string, world, x, y, *, options=0, rectangle=None, **style):
+def _placed_text(d, family, size, string, world, x, y, *, options=0, rectangle=None, advances=(), **style):
     text_font(d, -size, family, **style)
     d.add(fixed.SetWorldTransform(*world, float(x), float(y)))
-    d.add(ext_text_w(d, 0, 0, string, options=options, rectangle=rectangle, mode=2, scales=(0.0, 0.0)))
+    d.add(
+        ext_text_w(d, 0, 0, string, advances=advances, options=options, rectangle=rectangle, mode=2, scales=(0.0, 0.0))
+    )
 
 
 def text_mirrored_bold(d):
@@ -1587,6 +1589,33 @@ def text_mixed_parts(d):
     )
     for family, string, world, x, y, style in cells:
         _placed_text(d, family, style.pop("size", 18), string, world, x, y, quality=4, **style)
+
+
+def text_control_characters(d):
+    """Control characters that the face draws, beside Hebrew and Latin letters, under world transforms."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    bidi, controls, returns, alef = "Pillow WMF Bidi", "Pillow WMF Controls", "Pillow WMF Returns", "\u05d0"
+    strings = (
+        (bidi, "A\x1f" + alef, ()),
+        (bidi, alef + "\x1f" + alef, ()),
+        (bidi, "A\x1f" + alef, (8, 6, 7)),
+        (controls, "A\x1f" + alef, ()),
+        (controls, "A\x0b" + alef, ()),
+        (controls, "A\x01" + alef, ()),
+        (controls, "A\x7f" + alef, ()),
+        (controls, "A\x85" + alef, ()),
+        (controls, "A\x1fB", ()),
+        (returns, "A\r" + alef, ()),
+    )
+    worlds = (
+        ((1.0, 0.0, 0.0, 1.0), 2, 0),
+        ((1.0, 0.0, 0.0, 1.25), 34, 0),
+        ((-1.0, 0.0, 0.0, 1.0), 92, 0),
+        (TURNED, 98, -4),
+    )
+    for world, x, up in worlds:
+        for row, (family, string, advances) in enumerate(strings):
+            _placed_text(d, family, 9, string, world, x, 12 + 12 * row + up, advances=advances)
 
 
 def text_slants(d):
@@ -2351,6 +2380,7 @@ FEATURES = (
     ("text-script-parts-bold", text_script_parts_bold, (128, 51)),
     ("text-mirrored-bold", text_mirrored_bold, (128,)),
     ("text-mixed-parts", text_mixed_parts, (128,)),
+    ("text-control-characters", text_control_characters, (128,)),
     ("text-lone-scripts", text_lone_scripts, (128, 51)),
     ("text-apart-boxes", text_apart_boxes, (128, 51)),
     ("text-apart-ink", text_apart_ink, (128,)),
