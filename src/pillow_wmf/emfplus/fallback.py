@@ -19,7 +19,6 @@ Without such a face the character keeps the font's own glyph 0.
 
 from ..font import FontFace
 from ..objects import FontRequest
-from .driver_strings import GENERIC_FAMILIES
 from .east_asia import BOPOMOFO, YI
 from .scripts import (
     ARMENIAN,
@@ -41,6 +40,7 @@ from .scripts import (
     THAANA,
     TIBETAN,
 )
+from .text_engine import GENERIC_FAMILIES
 
 # The family that GDI+ names for a script, by its number for the script.
 SCRIPT_FAMILIES = {

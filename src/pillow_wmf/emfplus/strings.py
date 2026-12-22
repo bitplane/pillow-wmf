@@ -34,7 +34,6 @@ from .constants import DigitSubstitution, FontStyle, HotkeyPrefix, StringAlignme
 from .constants import StringFormatFlag as Flag
 from .directions import MIRRORS, levels
 from .drawing import DrawString
-from .driver_strings import Layer, Text, TextEngine, TextMode, font_scale, resolve
 from .east_asia import UPRIGHT
 from .fallback import Fallback
 from .glyphs import (
@@ -72,6 +71,8 @@ from .scripts import (
 )
 from .shaped_glyphs import ShapedRun, Shaping
 from .single import Matrix, PointF, add, divide, f32, floor_int, root, rounded, sub, truncate_int
+from .text_engine import Text, TextEngine, TextMode, font_scale, resolve
+from .text_layers import Layer
 
 PLAIN = StringFormat()
 IDEAL = 2048.0  # Units of a block to an em.
@@ -2085,7 +2086,7 @@ def string_layers(
 ) -> list[Layer]:
     """What a record paints, or ``UnsupportedOperation`` for text that cannot be drawn.
 
-    The arguments are those of ``TextEngine.layers``. ``clipped`` gives the
+    The arguments are those of ``driver_string_layers``. ``clipped`` gives the
     stage with the clip reduced to a rectangle in world units.
     """
     if copy and mode.smoothing is Smoothing.CLEAR_TYPE:

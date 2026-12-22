@@ -28,7 +28,7 @@ from .brushes import Brush, SolidBrush
 from .compositing import SOURCE_COPY, Compositing
 from .constants import CombineMode, RecordType, SmoothingMode
 from .coordinates import SHIFTED, Coordinates, Device
-from .driver_strings import TextMode
+from .driver_strings import driver_string_layers
 from .encodings import ClipRects
 from .gdi_records import GdiRecords
 from .graphics import Graphics
@@ -49,6 +49,7 @@ from .state import State
 from .stream import IDENTIFIER, Payload
 from .strings import string_layers
 from .table import ObjectTable
+from .text_engine import TextMode
 from .validation import accepted, file_header
 from .writer import DRAWING
 
@@ -275,7 +276,7 @@ class Player:
                     how["clipped"] = self.stage_within
                     layers = string_layers(engine, record, format, font, color, stage, mode, **how)
                 else:
-                    layers = engine.layers(record, font, color, stage, mode, **how)
+                    layers = driver_string_layers(engine, record, font, color, stage, mode, **how)
             except UnsupportedOperation as error:
                 return str(error)
             self.graphics.paint_text(layers, compositing)

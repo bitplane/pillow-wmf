@@ -1,0 +1,408 @@
+"""The text of ``DrawDriverString`` and of ``DrawString`` alike: its face, its glyphs in their places, and their pixels."""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from functools import cached_property, lru_cache
+from math import cos, floor, isfinite, pi, sin, sqrt
+
+from ..font import FontFace, Glyph
+from ..font_scaler import OBLIQUE, fix
+from ..geometry import charge_bitmap_work, charge_painting
+from ..numeric import float32
+from ..objects import FontRequest
+from ..text import OUT_TT_ONLY_PRECIS, FontCollection
+from . import aliased
+from .antialias import EIGHT_BY_FOUR
+from .constants import PER_INCH, FontStyle, TextRenderingHint
+from .glyphs import (
+    CompatibleMeasures,
+    GlyphSource,
+    Linear,
+    Realization,
+    Smoothing,
+    design_advance,
+    design_outline,
+    raster_em,
+    realize,
+    sideways,
+    upright_cell,
+)
+from .inks import Ink
+from .objects import Font
+from .outline import Outline
+from .shaped_glyphs import Shaping
+from .single import Matrix, PointF, add, divide, f32, sub
+from .text_layers import (
+    DEFAULT_CONTRAST,
+    HIGHEST_CONTRAST,
+    Layer,
+    glyph_box,
+    inked_layer,
+    limited_contrast,
+    mask_layers,
+    merged_glyphs,
+    misread,
+)
+
+NO_GLYPH = 0xFFFF
+# What GDI+ takes for a family that is not installed, in this order.
+GENERIC_FAMILIES = ("Microsoft Sans Serif", "Arial", "Tahoma")
+REACH = 2**30  # Pixels from the origin within which anything is drawn.
+SOURCES = 16  # Realized sizes that stay in memory.
+GLYPH_WORK = 1000  # Of a glyph in its place.
+
+
+@dataclass(frozen=True)
+class TextMode:
+    """The state of a ``Graphics`` that is for text alone."""
+
+    hint: int = TextRenderingHint.SYSTEM_DEFAULT
+    contrast: int = DEFAULT_CONTRAST
+
+    @property
+    def smoothing(self) -> Smoothing:
+        match self.hint:
+            case TextRenderingHint.SYSTEM_DEFAULT | TextRenderingHint.CLEAR_TYPE_GRID_FIT:
+                return Smoothing.CLEAR_TYPE  # Windows comes with ClearType turned on.
+            case TextRenderingHint.ANTIALIAS_GRID_FIT | TextRenderingHint.ANTIALIAS:
+                return Smoothing.GRAY
+        return Smoothing.NONE
+
+    def with_contrast(self, contrast: int) -> "TextMode":
+        """``SetTextContrast`` refuses a contrast above 12, and keeps the one before."""
+        return replace(self, contrast=contrast) if contrast <= HIGHEST_CONTRAST else self
+
+    @property
+    def smooth(self) -> bool:
+        return self.smoothing is not Smoothing.NONE
+
+    @property
+    def fitted(self) -> bool:
+        """Whether advances are whole pixels."""
+        return self.hint not in (TextRenderingHint.SINGLE_BIT_PER_PIXEL, TextRenderingHint.ANTIALIAS)
+
+
+def font_scale(unit: int, dpi: float, page: float = 1.0) -> float:
+    """World units to one unit of a font. ``page`` is the pixels to a page unit, across."""
+    per_inch = PER_INCH.get(unit)
+    if per_inch is None:
+        return 1.0
+    return divide(dpi if per_inch == 1 else divide(dpi, per_inch), page)
+
+
+def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
+    """The face for a font object. A family that is missing gives way to the generic one, whatever it is.
+
+    Where the collection has none of these, a bundled face stands in, and the substitution is reported.
+    """
+    request = FontRequest(
+        weight=700 if font.style & FontStyle.BOLD else 400,
+        italic=bool(font.style & FontStyle.ITALIC),
+        charset=1,
+        out_precision=OUT_TT_ONLY_PRECIS,
+        # GDI+ cuts a name off here.
+        face_name=font.family.split("\0", 1)[0][:31],
+    )
+    for family in (request.face_name, *GENERIC_FAMILIES):
+        face = fonts.supplied_face(replace(request, face_name=family))
+        if isinstance(face, FontFace):
+            return request, face
+    return request, fonts.resolve(request)
+
+
+class Text:
+    """Glyphs to draw, whose places subclasses know."""
+
+    # Whether the glyphs are turned by a quarter, as in vertical text.
+    vertical = False
+    # Whether the glyphs of vertical text are not turned, as those of East Asia.
+    upright = False
+    # A transform of the glyphs themselves, without a translation.
+    shape: Matrix | None = None
+
+    def __init__(self, font: Font, face: FontFace, glyphs: Sequence[int], stage: aliased.Stage, scale: float):
+        self.face, self.glyphs, self.stage, self.font, self.scale = face, glyphs, stage, font, scale
+        self.size = f32(scale * font.em_size) if scale != 1 else font.em_size
+        self.bold = bool(font.style & FontStyle.BOLD) and face.weight <= 500
+        self.italic = bool(font.style & FontStyle.ITALIC) and not face.italic
+        self.unit = divide(self.size, float(face.units_per_em)) if self.size > 0 else 0.0
+
+    def origins(self, realization: Realization) -> Sequence[PointF]:
+        """Where each glyph begins, in pixels."""
+        raise NotImplementedError
+
+    def world_origins(self, realization: Realization) -> Sequence[PointF]:
+        """The same in world units, for glyphs that are filled as a path."""
+        raise NotImplementedError
+
+    @cached_property
+    def baseline(self) -> Matrix:
+        """Font units to pixels for horizontal text, without a translation."""
+        matrix = self.stage.matrix
+        values = matrix.m11, matrix.m12, matrix.m21, matrix.m22
+        matrix = Matrix(*(f32(self.unit * value) for value in values))
+        return (self.shape @ matrix).linear() if self.shape is not None else matrix
+
+    @cached_property
+    def turned(self) -> Matrix:
+        """The same for the glyphs, which vertical text turns clockwise."""
+        return _quarter_turn(self.baseline) if self.vertical and not self.upright else self.baseline
+
+    def em_linear(self, matrix: Matrix) -> Linear:
+        """A matrix for font units as one for the em, in DirectWrite's order."""
+        per_unit = divide(float(self.face.units_per_em), self.size)
+        return tuple(f32(per_unit * value) for value in (matrix.m11, matrix.m12, matrix.m21, matrix.m22))
+
+    def cells(self, *, compatible: bool, natural: bool = False) -> Callable[[int], tuple[int, int, int]]:
+        """The function from an upright glyph to its width, and the height and top of its cell, in font units."""
+        face, bold, found = self.face, self.bold, None
+        # Glyphs of PostScript outlines keep the cells of their design.
+        if compatible and face.truetype:
+            linear = sideways(self.em_linear(self.baseline))
+            found = CompatibleMeasures.create(face, self.size, linear, embolden=bold, natural=natural)
+        if found is None:
+            measure = lambda index: (  # noqa: E731
+                design_advance(face, index, embolden=bold),
+                *upright_cell(face, index, embolden=bold),
+            )
+        else:
+            measure = lambda index: tuple(  # noqa: E731
+                face.units_per_em * value + 0x8000 >> 16 for value in (found.advance(index), *found.cell(index))
+            )
+        return lru_cache(None)(measure)
+
+    def hung(
+        self, index: int, cell: tuple[float, int, int], matrix: Matrix | None = None, *, from_ink: bool = False
+    ) -> PointF:
+        """How far the origin of an upright glyph is from its place on the baseline, through a matrix for font units.
+
+        Without a matrix it is that of the realized font. ``from_ink`` slants the glyph about the left of its ink, as
+        PostScript outlines fitted to the grid are.
+        """
+        (width, _, top), metrics = cell, self.face.design_metrics
+        x = sub(f32((metrics.ascent - width + metrics.descent) * 0.5), float(metrics.descent))
+        if self.italic:
+            # A simulated italic slants the glyph down the column, about the middle of its own advance in the design,
+            # without simulated bold, or else about the left of its ink.
+            if from_ink:
+                pivot = self.face.ink_spans.get(index, (0, 0))[0]
+            else:
+                pivot = self.face.design_advances.get(index, 0) / 2
+            top -= OBLIQUE / 0x10000 * pivot
+        across, down = vector(self.baseline if matrix is None else matrix, x, float(top))
+        if from_ink and self.bold:
+            # In simulated bold as well, the glyph stands a 64th of a pixel further back across the column.
+            m11, m12 = self.baseline.m11, self.baseline.m12
+            length = 64 * sqrt(m11 * m11 + m12 * m12)
+            across, down = sub(across, m11 / length), sub(down, m12 / length)
+        return across, down
+
+    def alone(self, index: int, width: float, realization: Realization) -> float:
+        """The width in font units by which an upright glyph that stands alone in its cell is centred across the
+        column, for one whose cell is ``width`` wide.
+
+        In a simulated italic of TrueType outlines fitted to the grid, that is the glyph's advance at the em's whole
+        pixels before it is rounded to a pixel, with the pixel of simulated bold.
+        """
+        if not (self.italic and realization.compatible and self.face.truetype):
+            return width
+        _, pixels = raster_em(self.size, sideways(self.em_linear(self.baseline)), whole=True)
+        if not pixels:
+            return width
+        units = self.face.units_per_em
+        scaled = self.face.design_advances.get(index, 0) * pixels / units
+        return width + (scaled - floor(scaled + 0.5)) * units / pixels
+
+    def slants_from_ink(self, realization: Realization) -> bool:
+        """Whether upright glyphs slant about the left of their ink: in a simulated italic of PostScript outlines
+        fitted to the grid, which are drawn without their hints."""
+        source = realization.source
+        return self.italic and not self.face.truetype and source is not None and source.fitted
+
+    def drawn(self) -> bool:
+        """Whether GDI+ draws text of this size through these transforms at all."""
+        matrix = self.baseline
+        if not self.size > 0 or self.stage.matrix.inverse() is None or not isfinite(self.size):
+            return False
+        x, y = (add(matrix.m21, matrix.m11), add(matrix.m22, matrix.m12)) if matrix.kind else (1.0, 1.0)
+        units = self.face.units_per_em
+        return f32(add(f32(y * y), f32(x * x)) * units * units) >= 0.01
+
+    def visible(self, index: int, matrix: Matrix, origin: PointF) -> bool:
+        """Whether the ink of a glyph can reach the clip. One without ink cannot."""
+        span, height = self.face.ink_spans.get(index), self.face.ink_heights.get(index)
+        if span is None or height is None:
+            return False
+        (left, right), (bottom, top) = span, height
+        lean = 0.34 * max(abs(top), abs(bottom)) if self.italic else 0
+        thick = self.face.units_per_em / 40 if self.bold else 0
+        corners = [(x, y) for x in (left - lean - thick, right + lean + thick) for y in (-top - thick, thick - bottom)]
+        clip = self.stage.clip
+        for axis, (across, down) in enumerate(((matrix.m11, matrix.m21), (matrix.m12, matrix.m22))):
+            edges = [origin[axis] + x * across + y * down for x, y in corners]
+            if not (min(edges) - 3 < clip[axis + 2] and max(edges) + 3 > clip[axis]):
+                return False
+        return True
+
+
+def vector(matrix: Matrix, x: float, y: float) -> PointF:
+    """Where a transform takes a vector, which its translation does not move."""
+    if not matrix.kind:
+        return x, y
+    return add(f32(y * matrix.m21), f32(x * matrix.m11)), add(f32(y * matrix.m22), f32(x * matrix.m12))
+
+
+def _quarter_turn(matrix: Matrix) -> Matrix:
+    """A clockwise quarter turn before a transform. Its cosine is not quite zero."""
+    angle = float32(pi / 2)
+    return matrix.rotated(float32(cos(angle)), float32(sin(angle)), append=False)
+
+
+class TextEngine:
+    """Draws the text of one picture. Keeps the font sizes it used last.
+
+    ``approximate`` is told of text that is drawn other than as GDI+ draws it.
+    """
+
+    def __init__(self, fonts: FontCollection, approximate: Callable[[str], None] = lambda approximation: None):
+        self.fonts = fonts
+        self._sources: dict[tuple, GlyphSource] = {}
+        self._designs: dict[tuple, GlyphSource] = {}
+        self.shaping = Shaping()
+        self.approximate = approximate
+
+    def realize(self, text: Text, mode: TextMode) -> Realization | None:
+        """How the glyphs of a text are drawn, or None if not at all."""
+        realization = realize(
+            text.face,
+            text.size,
+            text.turned,
+            mode.smoothing,
+            mode.fitted,
+            bold=text.bold,
+            italic=text.italic,
+            upright=text.upright,
+        )
+        return realization and self._shared(realization)
+
+    def draw(
+        self, text: Text, realization: Realization, color: int, contrast: int, *, copy: bool, ink: Ink | None = None
+    ) -> list[Layer]:
+        if realization.source is None:
+            return self._paths(text, realization, color, ink)
+        return self._bitmaps(text, realization, color, contrast, copy=copy, ink=ink)
+
+    def character_glyphs(self, face: FontFace, characters: str) -> tuple[int, ...]:
+        if self.fonts.symbolic(face):
+            characters = self.fonts.symbol_text(face, characters)
+        # Windows takes no glyph for U+FFFF from a font, whose character map ends with it.
+        return tuple(0 if code == 0xFFFF else face.cmap.get(code, 0) for code in map(ord, characters))
+
+    def _shared(self, realization: Realization) -> Realization:
+        """With the source that was used before for the same glyphs, as it has their masks."""
+        new = realization.source
+        if new is None:
+            return realization
+        key = (
+            id(new.data),
+            new.index,
+            new.em,
+            new.pixels,
+            new.fitted,
+            new.smoothing,
+            new.oblique,
+            new.embolden,
+            new.upright,
+        )
+        source = self._sources.pop(key, new)
+        self._sources[key] = source
+        while len(self._sources) > SOURCES:
+            self._sources.pop(next(iter(self._sources)))
+        return replace(realization, source=source)
+
+    # Bitmaps
+
+    def _bitmaps(
+        self, text: Text, realization: Realization, color: int, contrast: int, *, copy: bool, ink: Ink | None
+    ) -> list[Layer]:
+        source, smoothing = realization.source, realization.smoothing
+        area = text.stage.area
+        hidden = False  # Whether any glyph with pixels is wholly outside the clip.
+        left, top, right, bottom = text.stage.clip
+        limit = 4 * (right - left) * (bottom - top) + (1 << 22)
+        placed: list[tuple[int, int, Glyph]] = []
+        for index, origin in zip(text.glyphs, text.origins(realization), strict=True):
+            if index == NO_GLYPH or not all(abs(value) < REACH for value in origin):
+                continue
+            if not text.visible(index, text.turned, origin):
+                hidden |= index in text.face.ink_spans
+                continue
+            x, y = floor(origin[0] * smoothing.across + 0.5), floor(origin[1] * smoothing.down + 0.5)
+            (x, across), (y, down) = divmod(x, smoothing.across), divmod(y, smoothing.down)
+            charge_bitmap_work(GLYPH_WORK)
+            mask = source.mask(index, across, down, limit)
+            if copy and ink is None and smoothing is Smoothing.NONE:
+                mask = misread(mask)
+            if mask.pixels:
+                placed.append((x + mask.bearing[0], y + mask.bearing[1], mask))
+        layers = []
+        batches = [[glyph] for glyph in placed] if realization.separate else [placed]
+        if ink is not None:
+            contrast = limited_contrast(contrast, smoothing)
+            return [
+                inked_layer(
+                    [glyph for glyph in batch if area.overlaps(glyph_box([glyph]))], area, smoothing, contrast, ink
+                )
+                for batch in batches
+            ]
+        for batch in batches:
+            groups, boxed = [[glyph for glyph in batch if area.overlaps(glyph_box([glyph]))]], not copy
+            if copy and smoothing is not Smoothing.NONE:
+                # One glyph after the other replaces what is there: with its whole box if GDI+
+                # needs no clipping for the text, and else only where it covers a pixel.
+                groups = [[glyph] for glyph in groups[0]]
+                boxed = bool(batch) and area.encloses(glyph_box(batch)) and not (hidden and not realization.separate)
+            for group in groups:
+                if (merged := merged_glyphs(group, text.stage.clip, smoothing)) is not None:
+                    layers += mask_layers(merged, smoothing, color, contrast, boxed=boxed)
+        return [replace(layer, runs=text.stage.visible(iter(layer.runs))) for layer in layers]
+
+    # Paths
+
+    def _paths(self, text: Text, realization: Realization, color: int, ink: Ink | None) -> list[Layer]:
+        """Glyphs as one path in world units, anti-aliased if the hint smooths other than by ClearType."""
+        design = self._design(text)
+        origins = text.world_origins(realization)
+        matrix = Matrix()
+        if text.vertical and not text.upright:
+            matrix = _quarter_turn(matrix)
+        unit = text.unit
+        values = matrix.m11, matrix.m12, matrix.m21, matrix.m22
+        matrix = Matrix(*(f32(value * unit) for value in values))
+        if text.shape is not None:
+            matrix = (matrix @ text.shape).linear()
+        mapped, to_pixels = matrix.mapper(), text.stage.matrix.mapper()
+        points, types = [], bytearray()
+        figures: dict[int, Outline] = {}
+        for index, (x, y) in zip(text.glyphs, origins, strict=True):
+            if index == NO_GLYPH or not isfinite(x + y) or not text.visible(index, text.turned, to_pixels(x, y)):
+                continue
+            if index not in figures:
+                figures[index] = design_outline(design, index, mapped)
+            outline = figures[index]
+            charge_painting(len(outline.points))
+            points += [(add(x, u), add(y, v)) for u, v in outline.points]
+            types += outline.types
+        grid = EIGHT_BY_FOUR if realization.smoothing is Smoothing.GRAY else None
+        stage = replace(text.stage, grid=grid, ink=ink)
+        return [Layer(aliased.fill_shape(Outline(tuple(points), bytes(types), True), stage), color, grid, ink=ink)]
+
+    def _design(self, text: Text) -> GlyphSource:
+        """The face's outlines at one pixel per font unit."""
+        face = text.face
+        key = id(face.data), face.index, text.bold, text.italic
+        if key not in self._designs:
+            whole = fix(face.units_per_em)
+            options = {"fitted": False, "oblique": text.italic, "embolden": text.bold}
+            self._designs[key] = GlyphSource.create(face, (whole, 0, 0, whole), **options)
+        return self._designs[key]

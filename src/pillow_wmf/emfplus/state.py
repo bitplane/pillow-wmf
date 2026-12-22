@@ -7,7 +7,7 @@ from .clipping import Clipping
 from .compositing import Compositing
 from .constants import CompositingMode, CompositingQuality, InterpolationMode, SmoothingMode
 from .coordinates import Coordinates
-from .driver_strings import TextMode
+from .text_engine import TextMode
 
 
 @dataclass(frozen=True)

@@ -17,10 +17,11 @@ from .antialias import WHOLE_PIXELS, Grid
 from .areas import Box
 from .blending import SAMPLES, blend_run, covered, mixed_channel, paint, paint_channels, premultiplied
 from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing, divide_255, over, unpremultiplied
-from .driver_strings import ClearTypeRun, Layer, TextEngine
 from .inks import Ink
 from .inks import paint as paint_ink
 from .red_eye import Memory
+from .text_engine import TextEngine
+from .text_layers import ClearTypeRun, Layer
 
 logger = logging.getLogger("pillow_wmf")
 # What GDI+ fills the bitmap of its device context with. It takes a pixel that

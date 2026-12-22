@@ -179,6 +179,7 @@ class _UprightSubstitutions(Substitutions):
 
 class _UprightPositions(Positions):
     FEATURES = frozenset(("vert", "mark", "mkmk", "dist", "vkrn", "vpal"))
+    UPRIGHT = True
 
 
 class _HangulSubstitutions(Substitutions):
@@ -191,6 +192,7 @@ class _UprightHangulSubstitutions(_UprightSubstitutions):
 
 class _UprightHangulPositions(Positions):
     FEATURES, LANGUAGE = frozenset(("vert", "vkrn", "vpal")), "KOR "
+    UPRIGHT = True
 
 
 class _UniversalSubstitutions(Substitutions):
@@ -340,7 +342,7 @@ class ShapedRun:
         for at in narrow:
             advances[at] = 0
         if self.backward:
-            if self.shaper is not None and self.shaper.upright:
+            if self.shaper is not None and self.shaper.positions.UPRIGHT:
                 # Upright glyphs are each drawn the height of their own cells before the ends of their places, marks
                 # too, which the offsets keep.
                 for at in narrow:
@@ -356,23 +358,21 @@ class ScriptShaper:
 
     substitutions: _Substitutions | ArabicShaper | None
     positions: _Positions | ArabicPositioner | None
-    upright: bool = False  # Whether the positions are those of upright glyphs in vertical text.
     _covered: dict[tuple[str, int], frozenset[int]] = field(default_factory=dict, repr=False)
 
     @classmethod
     def create(cls, face: FontFace, script: int, *, upright: bool = False) -> "ScriptShaper | None":
         """None for a face without any features for the script."""
         script = LAYOUTS.get(script, OTHERS)
-        upright = upright and script.upright is not None
         if face.layout_scripts.isdisjoint(script.tags):
             return None
         with NumberedFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
             found = [
                 layout(font, script.tags) if layout and layout.supports(font, script.tags) else None
-                for layout in (script.upright if upright else script.layouts)
+                for layout in (upright and script.upright or script.layouts)
             ]
         substitutions, positions = (layout if layout and layout.enabled() else None for layout in found)
-        return cls(substitutions, positions, upright) if substitutions or positions else None
+        return cls(substitutions, positions) if substitutions or positions else None
 
     def touches(self, glyphs: set[int]) -> bool:
         """Whether positioning can begin with any of some glyphs."""
