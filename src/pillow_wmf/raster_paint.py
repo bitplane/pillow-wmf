@@ -1,5 +1,6 @@
 """Pixel painting against a surface and explicitly supplied drawing state."""
 
+from bisect import bisect_left
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache, reduce
 from itertools import pairwise
@@ -22,7 +23,11 @@ from .constants import (
     OPAQUE,
     PS_NULL,
     PS_USERSTYLE,
+    R2_BLACK,
     R2_COPYPEN,
+    R2_NOP,
+    R2_NOT,
+    R2_WHITE,
     WINDING,
 )
 from .flood import flood_spans
@@ -424,22 +429,18 @@ class RasterPainter:
         # PatBlt orders mapped rectangle edges (unlike mirrored source blits).
         left, right = sorted((left, right))
         top, bottom = sorted((top, bottom))
-        # Pattern-independent functions do not need a brush, including a null
-        # brush or transparent hatch gaps. A solid brush is one colour.
-        constant = (0, 0, 0) if operation in (1, 6, 11, 16) else self._solid_color(self.state.brush)
+        left, right = max(0, left), min(self._width, right)
         rows = range(max(0, top), min(self._height, bottom))
-        if constant is not None:
-            for py in rows:
-                self.span(py, left, right, constant, operation=operation)
-            return
-        sample = self._brush_sampler(self.state.brush, opaque=True)
-        columns = range(max(0, left), min(self._width, right))
-        for py in rows:
-            charge_painting(len(columns))
-            for px in columns:
-                paint = sample(px, py)
-                if paint is not None:
-                    self.pixel(px, py, paint, operation=operation)
+        self._pattern_runs(((y, left, right) for y in rows), operation)
+
+    def _pattern_runs(self, runs, operation) -> None:
+        """Paint row runs with a ROP2 of the brush, which counts as opaque in its gaps.
+
+        Functions that do not depend on the pattern do not need a brush: they
+        also paint with a null one, and between the marks of a hatched one.
+        """
+        brush = Brush((0, 0, 0)) if operation in (R2_BLACK, R2_NOT, R2_NOP, R2_WHITE) else self.state.brush
+        self.brush_spans(runs, brush, operation=operation, opaque=True)
 
     def flood_fill(self, seed, color, mode):
         if self.state.brush.style == BS_NULL:
@@ -452,16 +453,9 @@ class RasterPainter:
         # Finish discovery before applying the brush/ROP: neither transparent
         # gaps nor a result equal to the source may affect connectivity.
         spans = flood_spans(self._width, self._height, seed, eligible)
-        solid = self._solid_color(self.state.brush)
-        for y, left, right in spans:
-            charge_painting(3 * (right - left))  # Discovery looked at each pixel and its neighbours.
-            if solid:
-                self.span(y, left, right, solid)
-                continue
-            for x in range(left, right):
-                paint = self.brush_color_at(x, y, self.state.brush)
-                if paint is not None:
-                    self.pixel(x, y, paint)
+        # Discovery looked at each pixel and its neighbours.
+        charge_painting(3 * sum(right - left for _, left, right in spans))
+        self.brush_spans(spans, self.state.brush)
 
     def text_contour(self, contour, color, rectangle, options):
         self.text_contours(([(int(x * 16), int(y * 16)) for x, y in contour],), color, rectangle, options)
@@ -700,14 +694,8 @@ class RasterPainter:
 
     def fill_box(self, left: int, top: int, right: int, bottom: int, brush: Brush | None) -> None:
         """Brush a half-open device rectangle with the current ROP2."""
-        solid = self._solid_color(brush)
-        for y in range(max(0, top), min(self._height, bottom)):
-            if solid:
-                self.span(y, left, right, solid)
-                continue
-            charge_painting(max(0, min(self._width, right) - max(0, left)))
-            period = brush.pattern.width if brush is not None and brush.pattern is not None else 8
-            self._brush_row(y, left, right, lambda x, y: self.brush_color_at(x, y, brush), period)
+        rows = range(max(0, top), min(self._height, bottom))
+        self.brush_spans(((y, left, right) for y in rows), brush)
 
     def stroke_path(self, path: DevicePath, *, miter=False) -> None:
         path = self._near_surface(path, miter=miter)
@@ -810,13 +798,7 @@ class RasterPainter:
         operation = pattern_rop2(rop)
         if operation is None:
             return
-        constant = (0, 0, 0) if operation in (1, 6, 11, 16) else None
-        for y, start, end in self._parallelogram_spans(corners):
-            charge_painting(end - start)
-            for x in range(start, end):
-                paint = constant or self.brush_color_at(x, y, self.state.brush, opaque=True)
-                if paint is not None:
-                    self.pixel(x, y, paint, operation=operation)
+        self._pattern_runs(self._parallelogram_spans(corners), operation)
 
     def gradient_rectangle(self, corners, *, vertical: bool) -> None:
         """Shade a device rectangle between two corner colours along one axis.
@@ -1080,18 +1062,7 @@ class RasterPainter:
             # Cosmetic paths fill first, then emit the outline (including
             # repeated pixels). Wide combined paths exclude stroke coverage.
             stroke_pixels = set()
-        solid = self._solid_color(brush)
-        if fill_spans and solid is None:
-            sample = self._brush_sampler(brush)
-            period = brush.pattern.width if brush.pattern is not None else 8
-            reserved: dict[int, list[int]] = {}
-            for x, y in stroke_pixels:
-                reserved.setdefault(y, []).append(x)
-        if solid and fill_spans:
-            self.spans(self._unreserved(fill_spans, stroke_pixels), solid)
-        for y, start, end in fill_spans if not solid else ():
-            charge_painting(end - start)
-            self._brush_row(y, start, end, sample, period, reserved.get(y, ()))
+        self.brush_spans(self._unreserved(fill_spans, stroke_pixels), brush)
         if pen.cosmetic:
             for path in paths:
                 self.stroke_path(path)
@@ -1102,25 +1073,50 @@ class RasterPainter:
     @staticmethod
     def _unreserved(fill_spans, stroke_pixels):
         """The runs of ``fill_spans`` between reserved stroke pixels."""
+        reserved: dict[int, list[int]] = {}
+        for x, y in sorted(stroke_pixels) if fill_spans else ():
+            reserved.setdefault(y, []).append(x)
         for y, start, end in fill_spans:
-            run = start
-            for x in range(start, end) if stroke_pixels else ():
-                if (x, y) in stroke_pixels:
-                    yield y, run, x
-                    run = x + 1
-            yield y, run, end
+            row = reserved.get(y, ())
+            for x in row[bisect_left(row, start) : bisect_left(row, end)]:
+                yield y, start, x
+                start = x + 1
+            yield y, start, end
 
-    def _brush_row(self, y: int, start: int, end: int, sample, period: int, reserved=()) -> None:
-        """Paint ``[start, end)`` of a row with a brush that is not solid, as ``pixel`` would each pixel.
+    def brush_spans(self, runs, brush: Brush | None, *, operation: int | None = None, opaque: bool = False) -> None:
+        """Paint row runs that do not overlap with a brush, as ``pixel`` would each pixel.
+
+        ``operation`` replaces the current ROP2, and ``opaque`` the background
+        mode that decides about the gaps of a hatch.
+        """
+        if brush is None or brush.style == BS_NULL:
+            return
+        solid = self._solid_color(brush)
+        if solid and operation is None:
+            self.spans(runs, solid)
+        elif solid:
+            for y, start, end in runs:
+                self.span(y, start, end, solid, operation=operation)
+        else:
+            sample = self._brush_sampler(brush, opaque=opaque)
+            period = brush.pattern.width if brush.pattern is not None else 8
+            operation = self.state.rop2 if operation is None else operation
+            for y, start, end in runs:
+                start, end = max(0, start), min(self._width, end)
+                charge_painting(max(0, end - start))
+                self._brush_row(y, start, end, sample, period, operation)
+
+    def _brush_row(self, y: int, start: int, end: int, sample, period: int, operation: int) -> None:
+        """Paint ``[start, end)`` of a row with a brush that is not solid.
 
         ``sample`` gives the colour at a pixel, or None where the brush leaves it, and repeats
-        every ``period`` pixels across. The pixels in ``reserved`` stay as they are.
+        every ``period`` pixels across.
         """
         if not 0 <= y < self._height:
             return
-        colorref, operation = self.state.palette.colorref, self.state.rop2
+        colorref = self.state.palette.colorref
         image = self.surface.image
-        for left, right in self.state.clip.spans(y, max(0, start), min(self._width, end)):
+        for left, right in self.state.clip.spans(y, start, end):
             count = right - left
             colors = [sample(x, y) for x in range(left, left + min(period, count))]
             tile = b"".join(
@@ -1129,17 +1125,14 @@ class RasterPainter:
             )
             shown = bytes(0 if color is None else 255 for color in colors)
             data = (tile * (count // len(colors) + 1))[: 3 * count]
-            mask = bytearray((shown * (count // len(colors) + 1))[:count])
-            for x in reserved:
-                if left <= x < right:
-                    mask[x - left] = 0
+            mask = (shown * (count // len(colors) + 1))[:count]
             if operation != R2_COPYPEN:
                 data = rop2_row(operation, data, self.surface.row(y, left, right))
             whole = mask.count(255) == count
             image.paste(
                 Image.frombytes("RGB", (count, 1), data),
                 (left, y),
-                None if whole else Image.frombytes("L", (count, 1), bytes(mask)),
+                None if whole else Image.frombytes("L", (count, 1), mask),
             )
 
     def _solid_color(self, brush: Brush | None) -> tuple[int, int, int] | None:

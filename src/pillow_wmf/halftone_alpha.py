@@ -30,6 +30,39 @@ def unpremultiplied(bitmap: RGBBitmap, alpha: bytes) -> RGBBitmap:
     return RGBBitmap(bitmap.width, bitmap.height, bytes(pixels))
 
 
+def div255(value: int) -> int:
+    """GDI's rounded division by 255."""
+    return (value + 128 + ((value + 128) >> 8)) >> 8
+
+
+def alpha_pixel(source, destination, source_alpha, constant):
+    """AlphaBlend's source-over of one RGB pixel onto a 32-bit destination.
+
+    This is the arithmetic of GDI's blend loops. A constant alone mixes
+    each channel with one rounding. With per-pixel alpha a transparent
+    sample leaves the destination, and an opaque one is copied or, under a
+    partial constant, mixed with one rounding. Other samples are scaled by
+    the constant, the destination by the remaining alpha, and the two are
+    summed as packed BGR words, so a channel past 255 carries into the next.
+    """
+    if source_alpha is None:
+        return tuple(div255(s * constant + d * (255 - constant)) for s, d in zip(source, destination, strict=True))
+    if not source_alpha:
+        return destination
+    if source_alpha == 255:
+        if constant == 255:
+            return source
+        return tuple(div255(s * constant + d * (255 - constant)) for s, d in zip(source, destination, strict=True))
+    if constant != 255:
+        source = tuple(div255(s * constant) for s in source)
+        source_alpha = div255(source_alpha * constant)
+    remaining = 255 - source_alpha
+    total = sum(
+        (s + div255(d * remaining)) << shift for s, d, shift in zip(source, destination, (16, 8, 0), strict=True)
+    )
+    return total >> 16 & 255, total >> 8 & 255, total & 255
+
+
 def constant_blend(constant: int):
     """Mix by a constant alpha: two tables of truncated 8.8 products, summed and truncated."""
     share = (WHOLE * constant + 127) // 255
