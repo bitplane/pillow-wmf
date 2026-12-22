@@ -9,13 +9,13 @@ from pillow_wmf import (
     InvalidOperation,
     Metafile,
     RasterContext,
-    Recorder,
     RecordingContext,
     RegionGeometry,
     TraceContext,
     play,
 )
 from pillow_wmf.emf import Recorder as EmfRecorder
+from pillow_wmf.wmf import Recorder
 
 
 @pytest.mark.parametrize("factory", [TraceContext, Recorder, lambda: RasterContext(16, 16)])

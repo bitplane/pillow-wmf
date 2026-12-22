@@ -1,6 +1,7 @@
 """WMF and EMF codecs, GDI recording and Pillow loading with an RGB raster backend."""
 
 from .binary import ResourceLimitError
+from .formats import Metafile, Recorder, play
 from .gdi import GDI, Call, Handle, InvalidOperation, PreparedCall, UnsupportedOperation
 from .objects import (
     EncodedFaceName,
@@ -20,10 +21,8 @@ from .render import render
 from .system_fonts import SystemFontCollection
 from .text import BitmapFontFace, FontCollection, FontFace, FontSubstitution
 from .trace import TraceContext
-from .wmf import FormatError, Limits, Metafile, PlaceableHeader
+from .wmf import FormatError, Limits, PlaceableHeader
 from .wmf.objects import Font
-from .wmf.player import play
-from .wmf.recorder import Recorder
 
 _register()
 
