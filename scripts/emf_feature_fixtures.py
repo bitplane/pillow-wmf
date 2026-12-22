@@ -448,6 +448,66 @@ def mask_blt(masked):
     return draw
 
 
+def top_down(dib):
+    """The same bytes, whose first row is now the top one."""
+    info, bits = dib
+    height = struct.unpack_from("<i", info, 8)[0]
+    return info[:8] + struct.pack("<i", -height) + info[12:], bits
+
+
+def partial_mask_blts(d):
+    """Some rows of a source and of a mask, each with its bottom or its top row first."""
+    transfer_background(d)
+    d.brush(BS_SOLID, 0x4040FF)
+    mask = mono_dib(16, 12, lambda x, y: (3 * x + 5 * y) % 7 < 3, ((0, 0, 0), (255, 255, 255)))
+    cells = [
+        (source, own, *rows)
+        for source in (SOURCE, top_down(SOURCE))
+        for own in (mask, top_down(mask))
+        for rows in ((0, 0), (3, 0), (0, 4), (3, 4), (6, 1))
+    ]
+    cells += [(None, own, 0, row) for own in (mask, top_down(mask)) for row in (0, 4)]
+    for index, (source, own, src_y, mask_y) in enumerate(cells):
+        fields, data = source_fields(bitmaps.MaskBlt, (*(source or (b"", b"")), *own))
+        if source is None:
+            fields |= {"bitmap_offset": 0, "bits_offset": 0}
+        # The source, or the brush, where the mask is 1. Elsewhere the destination, or its inverse.
+        fields |= {"rop": 0xAACC0020 if source else 0x55F00021}
+        fields |= {"x": d.u(4 + 24 * (index % 5)), "y": d.u(4 + 24 * (index // 5)), "width": 13, "height": 6}
+        d.add(bitmaps.MaskBlt(**fields | {"src_x": 1, "src_y": src_y, "mask_x": 2, "mask_y": mask_y}, data=data))
+
+
+def turned_partial_masks(d):
+    """Rows of partial masks under a rotation, then PlgBlts onto a rectangle and onto a sheared one."""
+    transfer_background(d)
+    mask = mono_dib(16, 12, lambda x, y: (3 * x + 5 * y) % 7 < 3, ((0, 0, 0), (255, 255, 255)))
+    rows = ((0, 0), (3, 4))
+    cells = [
+        (source, own, *row) for source in (SOURCE, top_down(SOURCE)) for own in (mask, top_down(mask)) for row in rows
+    ]
+    cos, sin = 0.96, 0.28
+    for index, (source, own, src_y, mask_y) in enumerate(cells):
+        fields, data = source_fields(bitmaps.MaskBlt, (*source, *own))
+        d.add(fixed.SetWorldTransform(cos, sin, -sin, cos, d.u(8 + 30 * (index % 4)), d.u(4 + 28 * (index // 4))))
+        fields |= {"rop": 0xAACC0020, "width": 13, "height": 6, "src_x": 1, "src_y": src_y, "mask_x": 2}
+        d.add(bitmaps.MaskBlt(**fields | {"mask_y": mask_y}, data=data))
+    d.add(fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+    for index, (source, own, src_y, mask_y) in enumerate(cells):
+        x, y = 4 + 30 * (index % 4), 64 + 32 * (index // 4)
+        fields, data = source_fields(bitmaps.PlgBlt, (*source, *own))
+        fields |= {"src_x": 1, "src_y": src_y, "src_width": 13, "src_height": 6, "mask_x": 2, "mask_y": mask_y}
+        for top, shear in ((y, 0), (y + 12, 5)):
+            corners = {
+                "x0": d.u(x),
+                "y0": d.u(top),
+                "x1": d.u(x + 13),
+                "y1": d.u(top + shear),
+                "x2": d.u(x),
+                "y2": d.u(top + 6),
+            }
+            d.add(bitmaps.PlgBlt(**fields | corners, data=data))
+
+
 def plg_blt(masked):
     def draw(d):
         transfer_background(d)
@@ -2046,6 +2106,8 @@ FEATURES = (
     ("regions", regions, (128, 51)),
     ("maskblt", mask_blt(True), (128, 51)),
     ("maskblt-unmasked", mask_blt(False), (128,)),
+    ("maskblt-partial", partial_mask_blts, (128,)),
+    ("masks-turned", turned_partial_masks, (128,)),
     ("plgblt", plg_blt(False), (128, 51)),
     ("plgblt-masked", plg_blt(True), (128,)),
     ("alphablend", alpha_blend(True), (128, 51)),

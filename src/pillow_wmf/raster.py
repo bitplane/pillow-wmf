@@ -209,11 +209,25 @@ class ShapeBox:
 
 
 @dataclass(frozen=True)
+class TransferMask:
+    """The 1-bpp mask of a MaskBlt or PlgBlt, whose rows count from its top one whichever way up the source is."""
+
+    bitmap: object
+    left: int
+    top: int
+
+    def selects(self, x, y) -> bool:
+        """Whether the mask is 1 for a pixel this far into the transfer; it is 0 all around."""
+        x, y = x + self.left, y + self.top
+        return 0 <= x < self.bitmap.width and 0 <= y < self.bitmap.height and self.bitmap.index(x, y) == 1
+
+
+@dataclass(frozen=True)
 class MaskedPattern:
     """A source-less MaskBlt's arguments, mask and background ROP."""
 
     arguments: dict
-    mask: object
+    mask: TransferMask
     background: int
 
 
@@ -1502,12 +1516,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         rectangle = (a["src_x"], a["src_y"], a["src_width"], a["src_height"])
         sample = None
         if a["mask"] is not None:
-            mask = self._plg_mask(a)
+            mask = self._transfer_mask(a)
 
             def sample(u, v):
                 # A sheared or rotated parallelogram reads the mask at the source pixel.
-                mx, my = u - a["src_x"] + a["mask_x"], v - a["src_y"] + a["mask_y"]
-                return 0 <= mx < mask.width and 0 <= my < mask.height and mask.index(mx, my) == 1
+                return mask.selects(u - a["src_x"], v - a["src_y"])
 
         normalized = _oriented(corners, rectangle)
         if normalized is None:
@@ -1515,11 +1528,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         corners, rectangle = normalized
         return ParallelogramTransfer(_PaddedSource(source), corners, rectangle, sample)
 
-    def _plg_mask(self, a):
+    def _transfer_mask(self, a) -> TransferMask:
         mask = read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.max_bitmap_pixels)
         if mask.depth != 1 or not mask.complete:
             raise InvalidOperation("Masks are complete 1-bpp DIBs")  # GDI fails the transfer.
-        return mask
+        return TransferMask(mask, a["mask_x"], a["mask_y"])
 
     def _prepare_rectangular_plg_blt(self, a, x, y, width, height):
         """A parallelogram that is a whole-pixel device rectangle is a stretch.
@@ -1540,7 +1553,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         transfer = replace(self._transfer_preparation(), mapping=device).prepare_dib(name, arguments)
         if not isinstance(transfer, SourceTransfer) or a["mask"] is None:
             return transfer, None
-        mask = self._plg_mask(a)
+        mask = self._transfer_mask(a)
         flip_x, flip_y = width < 0, height < 0
 
         def sample(u, v):
@@ -1549,8 +1562,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                 u = sw - 1 - u
             if flip_y:
                 v = sh - 1 - v
-            mx, my = u + a["mask_x"], v + a["mask_y"]
-            return 0 <= mx < mask.width and 0 <= my < mask.height and mask.index(mx, my) == 1
+            return mask.selects(u, v)
 
         return transfer, (sample, 0x00AA0029)
 
@@ -1619,10 +1631,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                 return NATIVE_FAILURE, foreground, None  # A ROP that reads the missing source fails.
             if a["mask"] is None:
                 return TransferAction.PATTERN, foreground, None
-            mask = read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.max_bitmap_pixels)
-            if mask.depth != 1 or not mask.complete:
-                return NATIVE_FAILURE, foreground, None
-            return (MaskedPattern(a, mask, background), foreground, None)
+            return MaskedPattern(a, self._transfer_mask(a), background), foreground, None
         if self.mapping.rotated:
             return self._prepare_rotated_mask_blt(a, arguments, foreground, background), foreground, None
         if a["mask"] is None:
@@ -1639,17 +1648,10 @@ class RasterContext(ExecutionContext[DrawingState]):
             bounds = (horizontal.destination, vertical.destination)
             bounds += (bounds[0] + horizontal.length, bounds[1] + vertical.length)
             transfer = replace(transfer, pad_bounds=bounds)
-        mask = read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.max_bitmap_pixels)
-        source = read_dib(a["source"], max_pixels=self.max_bitmap_pixels)
-        if mask.depth != 1 or not mask.complete:
-            return NATIVE_FAILURE, foreground, None
-        # Source samples are top-down; place the mask's rectangle over the source's.
-        source_top = a["src_y"] if source.top_down else source.height - a["src_y"] - source_height
-        mask_top = a["mask_y"] if mask.top_down else mask.height - a["mask_y"] - source_height
+        mask = self._transfer_mask(a)
 
         def sample(x, y):
-            mx, my = x - a["src_x"] + a["mask_x"], y - source_top + mask_top
-            return 0 <= mx < mask.width and 0 <= my < mask.height and mask.index(mx, my) == 1
+            return mask.selects(x - a["src_x"], y - a["src_y"])
 
         return transfer, foreground, (sample, background)
 
@@ -1657,17 +1659,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         transfer = self._prepare_rotated_transfer("dib_bit_blt", {**arguments, "rop": foreground})
         if a["mask"] is None or transfer is NATIVE_FAILURE:
             return transfer
-        mask = read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.max_bitmap_pixels)
-        if mask.depth != 1 or not mask.complete:
-            raise InvalidOperation("Masks are complete 1-bpp DIBs")  # GDI fails the transfer.
-        mask_top = (
-            a["mask_y"] if mask.top_down else mask.height - a["mask_y"] - arguments.get("src_height", a["height"])
-        )
+        mask = self._transfer_mask(a)
         left, top = transfer.rectangle[:2]
 
         def sample(x, y):
-            mx, my = x - left + a["mask_x"], y - top + mask_top
-            return 0 <= mx < mask.width and 0 <= my < mask.height and mask.index(mx, my) == 1
+            return mask.selects(x - left, y - top)
 
         return replace(transfer, sample=sample, background_rop=background)
 
@@ -1701,14 +1697,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         (x0, y0), (x1, y1) = self._point(a["x"], a["y"]), self._point(a["x"] + a["width"], a["y"] + a["height"])
         x0, x1 = sorted((x0, x1))
         y0, y1 = sorted((y0, y1))
-        mask_top = a["mask_y"] if mask.top_down else mask.height - a["mask_y"] - (y1 - y0)
         columns = range(max(0, x0), min(self.surface.width, x1))
         for y in range(max(0, y0), min(self.surface.height, y1)):
             charge_painting(len(columns))
             for x in columns:
-                mx, my = x - x0 + a["mask_x"], y - y0 + mask_top
-                chosen = 0 <= mx < mask.width and 0 <= my < mask.height and mask.index(mx, my) == 1
-                operation = pattern_rop2(foreground if chosen else transfer.background)
+                operation = pattern_rop2(foreground if mask.selects(x - x0, y - y0) else transfer.background)
                 if operation is None or not self._state.clip.contains(x, y):
                     continue
                 color = painter.brush_color_at(x, y, brush, opaque=True) or (0, 0, 0)

@@ -308,6 +308,15 @@ def _alpha_blend(record):
     }
 
 
+def _transfer_mask(record) -> BitmapData | None:
+    """The mask of a MaskBlt or PlgBlt. Neither draws anything with one that starts with its top row."""
+    if not record.mask_size:
+        return None
+    if len(record.mask_info) >= 12 and struct.unpack_from("<i", record.mask_info, 8)[0] < 0:
+        raise Fails
+    return BitmapData("dib", record.mask_info + record.mask_bits)
+
+
 def _mask_blt(record):
     source = (record.src_x, record.src_y, record.width, record.height)
     if record.bitmap_size:
@@ -316,7 +325,7 @@ def _mask_blt(record):
             return None, None
     # The mask covers the mapped source rectangle and stretches with it.
     sized = {} if source[2:] == (record.width, record.height) else {"src_size": source[2:]}
-    mask = BitmapData("dib", record.mask_info + record.mask_bits) if record.mask_size else None
+    mask = _transfer_mask(record)
     return "mask_blt", {
         "x": record.x,
         "y": record.y,
@@ -359,7 +368,7 @@ def _plg_blt(record):
     source = _source_rectangle(record, *rectangle)
     if source is None:
         return None, None
-    mask = BitmapData("dib", record.mask_info + record.mask_bits) if record.mask_size else None
+    mask = _transfer_mask(record)
     return "plg_blt", {
         "points": ((record.x0, record.y0), (record.x1, record.y1), (record.x2, record.y2)),
         **dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)),

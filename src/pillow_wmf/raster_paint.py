@@ -32,7 +32,7 @@ from .limits import FILTERED_PAINT, MAX_GATHERED_SAMPLES, SOLID_RUN
 from .mapping import _int32
 from .paint import pattern_rop2, rop2, rop2_row, rop3, rop3_row
 from .raster_state import Brush, DrawingState
-from .smoothing import CLEARTYPE_LEVELS, GRAY_LEVELS, channel_tables, combined_cleartype, smoothed_pixel
+from .smoothing import CLEARTYPE_LEVELS, GRAY_LEVELS, channel_tables, combined_cleartype, combined_gray, smoothed_pixel
 from .stroke import (
     cosmetic_line,
     cosmetic_span,
@@ -100,17 +100,17 @@ def _smoothed(levels: Image.Image, under: Image.Image, foreground, smoothing: st
     return result
 
 
-def _string_cleartype(glyphs, width, height):
-    """The glyphs, with those of ClearType ink combined into one, as GDI combines a string's before it blends.
+def _string_ink(glyphs, width, height):
+    """The glyphs, with those of smoothed ink combined into one, as GDI combines a string's before it blends.
 
     Those that miss the surface of ``width`` by ``height`` pixels are left out, however far apart they lie.
     """
     chosen = [
         index
         for index, (_, _, glyph) in enumerate(glyphs)
-        if glyph.smoothing == "cleartype" and glyph.outline is None and glyph.pixels
+        if glyph.smoothing is not None and glyph.outline is None and glyph.pixels
     ]
-    if len(chosen) < 2 or len({glyphs[index][2].clip for index in chosen}) > 1:
+    if len(chosen) < 2 or len({(glyphs[index][2].clip, glyphs[index][2].smoothing) for index in chosen}) > 1:
         return glyphs
     rest = set(range(len(glyphs))) - set(chosen)
     chosen = [
@@ -121,7 +121,8 @@ def _string_cleartype(glyphs, width, height):
     ]
     if len(chosen) < 2:
         return [glyphs[index] for index in (*chosen, *sorted(rest))]
-    left, top, size, pixels = combined_cleartype(
+    combine = combined_gray if glyphs[chosen[0]][2].smoothing == "gray" else combined_cleartype
+    left, top, size, pixels = combine(
         (glyphs[index][0], glyphs[index][1], glyphs[index][2].size, glyphs[index][2].pixels) for index in chosen
     )
     combined = replace(glyphs[chosen[0]][2], size=size, bearing=(0, 0), pixels=pixels)
@@ -502,7 +503,7 @@ class RasterPainter:
         surface = (0, 0, self._width, self._height)
         given = rectangle if options & ETO_CLIPPED else surface
         drawn = set()
-        for left, top, glyph in _string_cleartype(layout.glyphs, self._width, self._height):
+        for left, top, glyph in _string_ink(layout.glyphs, self._width, self._height):
             if glyph.clip is not None:
                 near, far = zip(*((box[:2], box[2:]) for box in (surface, given, glyph.clip)), strict=True)
                 rectangle = (*map(max, *near), *map(min, *far))
