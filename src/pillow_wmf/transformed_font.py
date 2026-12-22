@@ -158,6 +158,8 @@ class TransformedFont(OutlineFont):
     strike: object = None
     # Rows of samples a pixel of ClearType ink; see ``FontFace.cleartype_rows``.
     cleartype_rows: int = 1
+    # Whether the face asks for whole pixels per em; see ``ScaledWidths``.
+    whole_pixels: bool = False
     _frame: object = field(default=None, repr=False)
     _glyphs: dict = field(default_factory=dict, repr=False)
     _reflections: dict = field(default_factory=dict, repr=False)
@@ -381,7 +383,9 @@ class TransformedFont(OutlineFont):
         return max(left, first)
 
     def _scaler(self):
-        return scaler(self.matrix, self.units_per_em, oblique=self.oblique, embolden=self.embolden)
+        return scaler(
+            self.matrix, self.units_per_em, oblique=self.oblique, embolden=self.embolden, whole=self.whole_pixels
+        )
 
     def _cleartype(self) -> bool:
         return self.quality not in (3, 4)

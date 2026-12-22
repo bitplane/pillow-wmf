@@ -174,28 +174,34 @@ def bold_reach(matrix, units_per_em) -> tuple[int, int]:
     return down + 1, down
 
 
-def scaler(matrix, units_per_em, *, oblique=False, embolden=False) -> Scaler | None:
+def scaler(matrix, units_per_em, *, oblique=False, embolden=False, whole=False) -> Scaler | None:
     """How the driver scales through a notional-to-device matrix; None where it cannot.
 
     ``matrix`` is as for ``text_transform.TransformedFont``. ``oblique``
     shears for a simulated italic, and ``embolden`` makes room for simulated
-    bold above 50 pixels per em.
+    bold above 50 pixels per em. ``whole`` is as for ``em_scaler``.
     """
     driver = _driver_matrix(matrix, units_per_em, oblique=oblique, embolden=embolden)
     if driver is None:
         return None
-    rest = driver[0]
-    upem = units_per_em
+    return _fitted_scaler(driver[0], units_per_em, whole)
+
+
+def _fitted_scaler(rest, units_per_em, whole):
+    """The scaler of (xx, xy, yx, yy) in 16.16 pixels per em; None where nothing is left along an axis.
+
+    What a ``whole`` em gains or loses by rounding, the outline does too: the turn is that of the unrounded one.
+    """
     scale_x, scale_y = max(map(abs, rest[:2])), max(map(abs, rest[2:]))
     if not scale_x or not scale_y:
         return None
-    return Scaler(
-        _axis(scale_x, upem),
-        _axis(scale_y, upem),
-        (*(fix_div(value, scale_x) for value in rest[:2]), *(fix_div(value, scale_y) for value in rest[2:])),
-        scale_y + 0x8000 >> 16,
-        _diagonal(*rest),
-    )
+    pixels = scale_y + 0x8000 >> 16
+    turn = *(fix_div(value, scale_x) for value in rest[:2]), *(fix_div(value, scale_y) for value in rest[2:])
+    if whole:
+        scale_x, scale_y = (value + 0x8000 & ~0xFFFF for value in (scale_x, scale_y))
+        if not scale_x or not scale_y:
+            return None
+    return Scaler(_axis(scale_x, units_per_em), _axis(scale_y, units_per_em), turn, pixels, _diagonal(*rest))
 
 
 def em_scaler(em, units_per_em, *, oblique=False, fitted=True, whole=False) -> Scaler | None:
@@ -209,19 +215,13 @@ def em_scaler(em, units_per_em, *, oblique=False, fitted=True, whole=False) -> S
     xx, xy, yx, yy = em
     if oblique:
         yx, yy = yx + fix_mul(xx, OBLIQUE), yy + fix_mul(xy, OBLIQUE)
-    scale_x, scale_y = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
-    if not scale_x or not scale_y:
+    if fitted:
+        return _fitted_scaler((xx, xy, yx, yy), units_per_em, whole)
+    if not (xx or xy) or not (yx or yy):
         return None
-    pixels, diagonal = scale_y + 0x8000 >> 16, _diagonal(xx, xy, yx, yy)
-    if not fitted:
-        turn = tuple(fix_div(value, units_per_em << 16) for value in (xx, xy, yx, yy))
-        return Scaler(_notional, _notional, turn, pixels, diagonal, fitted=False)
-    turn = *(fix_div(value, scale_x) for value in (xx, xy)), *(fix_div(value, scale_y) for value in (yx, yy))
-    if whole:
-        scale_x, scale_y = (value + 0x8000 & ~0xFFFF for value in (scale_x, scale_y))
-        if not scale_x or not scale_y:
-            return None
-    return Scaler(_axis(scale_x, units_per_em), _axis(scale_y, units_per_em), turn, pixels, diagonal)
+    turn = tuple(fix_div(value, units_per_em << 16) for value in (xx, xy, yx, yy))
+    pixels = max(abs(yx), abs(yy)) + 0x8000 >> 16
+    return Scaler(_notional, _notional, turn, pixels, _diagonal(xx, xy, yx, yy), fitted=False)
 
 
 def _notional(value):
