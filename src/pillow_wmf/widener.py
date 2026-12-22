@@ -31,11 +31,11 @@ from .widen import (
     JOIN_BEVEL,
     JOIN_ROUND,
     PenShape,
-    _miter_in_limit,
-    _pen_record,
-    _world_vector,
+    miter_in_limit,
+    pen_record,
+    square_vector,
+    world_vector,
 )
-from .widen import square_vector as _square_vector
 
 # Joints, caps and dashed figures count as generated geometry only past these sizes,
 # which a large pen or a style that never advances soon reaches.
@@ -70,7 +70,7 @@ class _Widener:
     def __init__(self, shape: PenShape, visible: Box | None = None, picture: Box | None = None):
         self.shape = shape
         self.visible = visible
-        self.record = _pen_record(shape.pen)
+        self.record = pen_record(shape.pen)
         # Only the walks of a large pen are worth culling.
         self.picture = picture if len(self.record) > ORDINARY_JOINT_POINTS else None
         self._ranges: dict[tuple[int, bool], list[list[int]]] = {}
@@ -152,7 +152,7 @@ class _Widener:
 
     def square(self, line: _Line) -> Point:
         if line._square is None:
-            line._square = _square_vector(self.shape, line.tangent)
+            line._square = square_vector(self.shape, line.tangent)
         return line._square
 
     # Output
@@ -355,7 +355,7 @@ class _Widener:
             self.add_right(b)
             return
         tip = _intersect(a, incoming.chord, b, outgoing.chord)
-        if tip is not None and _miter_in_limit(self.shape, (0, 0), tip):
+        if tip is not None and miter_in_limit(self.shape, (0, 0), tip):
             if left:
                 self.add_left(tip)
             else:
@@ -569,7 +569,7 @@ def widen(
 
 def _world_length(shape: PenShape, chord: Point) -> float:
     """A line's length in world units: its vector in whole world units, in single precision."""
-    wx, wy = _world_vector(shape, chord)
+    wx, wy = world_vector(shape, chord)
     if not wx and not wy:
         return 0.0
     f = float32

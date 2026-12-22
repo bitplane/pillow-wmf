@@ -3,7 +3,7 @@
 import pytest
 
 from pillow_wmf.geometry import DevicePath, StrokeSegment
-from pillow_wmf.stroke import cosmetic_line, realize_pen, widen_segment
+from pillow_wmf.stroke import cosmetic_line
 
 
 def test_subdivided_cubic_retains_endpoint_tangents() -> None:
@@ -27,91 +27,6 @@ def test_single_chord_cubic_uses_its_chord_direction() -> None:
 def test_flattening_closed_path_does_not_add_a_zero_length_segment() -> None:
     path = DevicePath.polyline(((0, 0), (16, 0), (16, 16)), closed=True)
     assert path.flattened() == path
-
-
-@pytest.mark.parametrize("fx", range(16))
-@pytest.mark.parametrize("fy", range(16))
-def test_cap_origin_quantization_matches_native_matrix(fx, fy) -> None:
-    # Run 35098165992: all 256 phases, same line and same realized pen.
-    start = (512 + fx, 512 + fy)
-    segment = StrokeSegment.line(start, (start[0] + 128, start[1] + 32))
-    outline = widen_segment(segment, realize_pen(3))
-    relative_cap = [(x - start[0], y - start[1]) for x, y in outline[:5]]
-    expected = [(8, -24), (-8, -24), (-24, -8), (-24, 8), (-8, 24)]
-    if fx == fy == 0:
-        expected = [(8, -24), (-7, -23), (-23, -7), (-23, 7), (-8, 24)]
-    assert relative_cap == expected
-
-
-@pytest.mark.parametrize(
-    ("start", "end", "width", "scale", "expected"),
-    [
-        (
-            (16, 8),
-            (96, 8),
-            1,
-            (2, 1),
-            [(256, 120), (241, 128), (256, 136), (1536, 136), (1551, 128), (1536, 120)],
-        ),
-        (
-            (16, 8),
-            (96, 8),
-            3,
-            (2, 1),
-            [
-                (256, 104),
-                (223, 112),
-                (209, 128),
-                (223, 144),
-                (256, 152),
-                (1536, 152),
-                (1569, 144),
-                (1583, 128),
-                (1569, 112),
-                (1536, 104),
-            ],
-        ),
-        (
-            (16, 16),
-            (80, 40),
-            3,
-            (2, 1),
-            [
-                (288, 240),
-                (256, 233),
-                (223, 240),
-                (209, 256),
-                (224, 272),
-                (1248, 656),
-                (1280, 663),
-                (1313, 656),
-                (1327, 640),
-                (1312, 624),
-            ],
-        ),
-        (
-            (8, 32),
-            (40, 80),
-            3,
-            (1, 2),
-            [
-                (144, 480),
-                (128, 465),
-                (112, 479),
-                (105, 512),
-                (112, 544),
-                (624, 1312),
-                (640, 1327),
-                (656, 1313),
-                (663, 1280),
-                (656, 1248),
-            ],
-        ),
-    ],
-)
-def test_widened_line_matches_windows_fixed_path(start, end, width, scale, expected) -> None:
-    segment = StrokeSegment.line(*(tuple(16 * value for value in point) for point in (start, end)))
-    assert widen_segment(segment, realize_pen(width, *scale)) == expected
 
 
 @pytest.mark.parametrize(

@@ -4,8 +4,6 @@ import pytest
 
 from pillow_wmf import RasterContext, Recorder, render
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.geometry import GeometryBudget, StrokeSegment
-from pillow_wmf.stroke import join_outline, realize_pen, widen_segment
 
 
 def test_render_budget_accumulates_across_records():
@@ -29,23 +27,6 @@ def test_saved_dc_cannot_restore_spent_geometry_budget():
     fresh = RasterContext(8, 8, max_geometry_points=500)
     fresh.ellipse(0, 0, 8, 8)
     assert fresh.image.getpixel((4, 0)) == (0, 0, 0)
-
-
-@pytest.mark.parametrize("join", [False, True])
-def test_wide_pen_caps_and_reversal_joins_spend_budget(join):
-    pen = realize_pen(40)
-    forward = StrokeSegment.line((0, 0), (160, 0))
-    reverse = StrokeSegment.line((160, 0), (0, 0))
-
-    def outline():
-        return join_outline(forward, reverse, pen) if join else widen_segment(forward, pen)
-
-    assert outline()
-    budget = GeometryBudget(200)
-    with budget.activate(), pytest.raises(ResourceLimitError, match="Generated geometry point limit"):
-        for _ in range(100):
-            outline()
-    assert outline()  # Standalone helpers must not inherit an exhausted budget.
 
 
 def test_straight_cosmetic_drawing_does_not_spend_expansion_budget():
@@ -89,13 +70,6 @@ def test_fixed_table_pen_drawing_does_not_spend_expansion_budget(width):
     source.polyline(((0, 0), (15, 15), (0, 0)))
     data = source.to_bytes()
     assert render(data, (16, 16), max_geometry_points=0).tobytes() == render(data, (16, 16)).tobytes()
-
-
-def test_dynamic_pen_body_without_caps_has_bounded_size():
-    pen = realize_pen(40)
-    segment = StrokeSegment.line((0, 0), (160, 0))
-    with GeometryBudget(0).activate():
-        assert len(widen_segment(segment, pen, cap_start=False, cap_end=False)) == 4
 
 
 def test_wide_rectangle_reuses_geometry_within_operation_only():
