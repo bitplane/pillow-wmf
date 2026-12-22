@@ -300,7 +300,7 @@ class BitmapFontFace:
     # As ``FontFace`` has them, for a face without OpenType tables.
     whole_advances = False
     arabic_shaper = None
-    layout_scripts = frozenset()
+    substituted_scripts = frozenset()
 
     def __init__(self, fonts):
         fonts = tuple(fonts)

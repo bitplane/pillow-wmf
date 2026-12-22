@@ -1526,12 +1526,67 @@ def text_script_parts_bold(d):
     columns = ((TURNED, 0, (5, 8)), ((-1.0, 0.0, 0.0, 1.0), 0, (76, 13)), ((1.0, 0.0, 0.0, 1.0), 300, (88, 20)))
     for world, escapement, (left, top) in columns:
         for row, ((family, charset), string, advances) in enumerate(rows):
-            if world[0] < 0 and charset == 177:
-                continue  # Windows paints only the background of these.
             text_font(d, -d.u(10), family, charset=charset, weight=700, escapement=escapement, orientation=escapement)
             d.add(fixed.SetWorldTransform(*world, float(d.u(left)), float(d.u(top + 24 * row))))
             steps = tuple(d.u(value) for value in advances)
             d.add(ext_text_w(d, 0, 0, string, advances=steps, mode=2, scales=(0.0, 0.0)))
+
+
+def _placed_text(d, family, size, string, world, x, y, *, options=0, rectangle=None, **style):
+    text_font(d, -size, family, **style)
+    d.add(fixed.SetWorldTransform(*world, float(x), float(y)))
+    d.add(ext_text_w(d, 0, 0, string, options=options, rectangle=rectangle, mode=2, scales=(0.0, 0.0)))
+
+
+def text_mirrored_bold(d):
+    """Letters thinner than a pixel and thicker ones, plain over simulated bold, on a page mirrored across."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    bidi, controls, mirror = "Pillow WMF Bidi", "Pillow WMF Controls", (-1.0, 0.0, 0.0, 1.0)
+    cells = (
+        (bidi, 10, "AB", mirror, 14, {}),
+        (bidi, 14, "AB", mirror, 36, {}),
+        (bidi, 25, "A", mirror, 58, {}),
+        (bidi, 10, "\u05d1\u05d0", mirror, 74, {"quality": 4}),
+        (bidi, 10, "AB", mirror, 91, {"quality": 5}),
+        (bidi, 10, "AB", (-1.0, 0.0, 0.0, -1.0), 108, {}),
+        (bidi, 10, "AB", (1.0, 0.0, 0.0, -1.0), 112, {}),
+        (controls, 14, "AB", mirror, 20, {}),
+        (controls, 14, "\u05d0\u05d1", mirror, 42, {}),
+        (controls, 18, "AB", mirror, 69, {"quality": 4}),
+        (controls, 14, "AB", mirror, 91, {"quality": 5}),
+        (controls, 16, "AB", (-0.4, 0.0, 0.0, 1.0), 104, {}),
+        (controls, 16, "AB", (0.4, 0.0, 0.0, 1.0), 110, {}),
+    )
+    for index, (family, size, string, world, x, style) in enumerate(cells):
+        for row in range(2):
+            y = 20 + 62 * (index > 6) + 31 * row - (8 if world[3] < 0 else 0)
+            _placed_text(d, family, size, string, world, x, y, weight=400 + 300 * row, **style)
+
+
+def text_mixed_parts(d):
+    """Mixed runs drawn in one call or in parts, which cover other pixels before a thin letter and blend otherwise."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    upright, mirror, alef, bet = (1.0, 0.0, 0.0, 1.0), (-1.0, 0.0, 0.0, 1.0), "\u05d0", "\u05d1"
+    strings = (
+        ("A" + alef, "A" + alef + "B", "A" + alef + "B" + bet, "A1" + alef, "(" + alef),
+        ("AB" + alef, "A" + alef + bet, "A " + alef, "A" + alef + "\u0300", "A" + alef + "."),
+    )
+    for row, line in enumerate(strings):
+        for column, string in enumerate(line):
+            _placed_text(d, "Pillow WMF Bidi", 10, string, mirror, 23 + 25 * column, 10 + 15 * row)
+    # Smoothed ink blends otherwise in parts, each part's glyphs combined first.
+    cells = (
+        ("Pillow WMF Controls", "A" + alef, upright, 4, 50, {}),
+        ("Pillow WMF Controls", "AB" + alef, mirror, 70, 50, {}),
+        ("Pillow WMF Controls", "A" + alef + bet, upright, 80, 50, {}),
+        ("Pillow WMF Controls", "A" + alef + bet, upright, 4, 80, {"options": 2, "rectangle": (-2, -18, 40, 6)}),
+        ("Pillow WMF Controls", "A\u0750" + alef, upright, 48, 80, {}),
+        ("Pillow WMF Controls", "AB" + alef, TURNED, 88, 68, {}),
+        ("Pillow WMF Bidi", "A" + alef, upright, 4, 114, {"size": 30}),
+        ("Pillow WMF Bidi", "A" + alef + bet, upright, 48, 114, {"size": 30}),
+    )
+    for family, string, world, x, y, style in cells:
+        _placed_text(d, family, style.pop("size", 18), string, world, x, y, quality=4, **style)
 
 
 def text_slants(d):
@@ -2282,6 +2337,8 @@ FEATURES = (
     ("text-script-parts-dx", text_script_parts(True), (128, 51)),
     ("text-script-parts-apart", text_script_parts_apart, (128, 51)),
     ("text-script-parts-bold", text_script_parts_bold, (128, 51)),
+    ("text-mirrored-bold", text_mirrored_bold, (128,)),
+    ("text-mixed-parts", text_mixed_parts, (128,)),
     ("text-lone-scripts", text_lone_scripts, (128, 51)),
     ("text-apart-boxes", text_apart_boxes, (128, 51)),
     ("text-apart-ink", text_apart_ink, (128,)),

@@ -272,6 +272,15 @@ class TransformedFont(OutlineFont):
             return self._outline(index)
         return self._scan(index, max_pixels) if self.quality == 3 else self._sampled(index, max_pixels)
 
+    def _scan(self, index, max_pixels):
+        glyph = super()._scan(index, max_pixels)
+        if self.matrix[0] < 0 and self._smeared():
+            first, last = self._columns(index)
+            if first == last:
+                # Simulated bold loses ink that spans no pixel centre when it smears to the left.
+                return replace(glyph, pixels=bytes(len(glyph.pixels)))
+        return glyph
+
     def _sampled(self, index, max_pixels):
         """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
         gray = self.quality == 4
@@ -549,6 +558,29 @@ class TransformedFont(OutlineFont):
         if along_axis:
             return 16 * cleartype_start(Fraction(low, 16)), 16 * cleartype_end(Fraction(high, 16)) + bold
         return low & ~15, (high + bold + 15) & ~15
+
+    def _columns(self, index: int) -> tuple[int, int]:
+        """The columns of pixels whose centres an outline spans, before simulated bold: the first, and past the last."""
+        _, contours, _ = self._device_contours(index)
+        xs = [x for contour in scan_contours(contours, cleartype=False) for x, *_ in contour] or [0]
+        return (min(xs) + 31) // 64, (max(xs) + 32) // 64
+
+    def mirrored_reach(self, index: int) -> tuple[int, int]:
+        """``ink_reach`` on a page mirrored across, where the bitmap is that of the reflected outline.
+
+        Unsmoothed, the bitmap has a column even for an outline that spans no
+        pixel centre, and simulated bold widens it to the left.
+        """
+        if self.quality not in (3, 4) or index not in self.ink_spans:
+            return self.ink_reach(index)
+        if self.quality == 4:
+            glyph = self.glyph(index, 1 << 30)
+            first, last = glyph.bearing[0], glyph.bearing[0] + glyph.size[0]
+        else:
+            first, last = self._columns(index)
+            last = max(last, first + 1)
+            first -= 1 + self._strength() if self._smeared() else 0
+        return -last * 16, -first * 16
 
     def frame(self) -> "Frame":
         """The realized font's unit vectors, cell extents and alignment vectors."""
