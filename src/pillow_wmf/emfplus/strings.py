@@ -29,7 +29,6 @@ from ..geometry import charge_bitmap_work, charge_painting
 from ..numeric import float32
 from . import aliased
 from .antialias import EIGHT_BY_FOUR
-from .areas import Area
 from .brushes import SolidBrush
 from .constants import DigitSubstitution, FontStyle, HotkeyPrefix, StringAlignment, StringTrimming, UnitType
 from .constants import StringFormatFlag as Flag
@@ -2169,7 +2168,7 @@ def _reaches(rect: tuple[float, float, float, float], stage: aliased.Stage) -> b
     if not (-REACH <= x <= REACH and -REACH <= y <= REACH and width <= REACH and height <= REACH):
         return False
     box = floor_int(x), floor_int(y), 1 - floor_int(-add(width, x)), 1 - floor_int(-add(height, y))
-    return (stage.region or Area(stage.clip)).overlaps(box)
+    return stage.area.overlaps(box)
 
 
 def _substitutes_digits(format: StringFormat | None, characters: str) -> bool:

@@ -9,6 +9,7 @@ from PIL import Image
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, SystemFontCollection
 from pillow_wmf.emfplus import Graphics, Points, Writer, aliased, fixed, play
+from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, TextureBrush
 from pillow_wmf.emfplus.compositing import Compositing
 from pillow_wmf.emfplus.constants import (
@@ -614,7 +615,7 @@ def test_clear_type_is_not_copied(fonts):
         at = composited(fonts, COPIES, hint=hint, color=0xFF0000FF)
         assert at(STROKE) == at(NOTCH) == 0xFFFFFFFF
     # That does not even need a font.
-    stage = aliased.Stage(Matrix(), (0, 0, 32, 32))
+    stage = aliased.Stage(Matrix(), Area((0, 0, 32, 32)))
     missing = Font(20.0, 0, 0, "No such font")
     engine = TextEngine(FontCollection([]))
     assert engine.layers(string("A", (0, 0), 0), missing, 0xFF000000, stage, TextMode(), copy=True) == []

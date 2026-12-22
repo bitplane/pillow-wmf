@@ -12,7 +12,6 @@ play in one of three ways:
 """
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
 
 from ..binary import Limits, ResourceLimitError
 from ..emf.file import Header
@@ -33,10 +32,8 @@ from .images import MetafileImage
 from .metafile_bitmap import MetafileBitmap, with_margin
 from .placement import Rect, source_axis
 from .single import SCALES, Matrix, add, divide, dots_per_inch, f32, sub
+from .state import State
 from .validation import placeable_bounds
-
-if TYPE_CHECKING:
-    from .player import State
 
 MAX_NESTED_METAFILES = 8
 CLIP_WORK = 2500  # Of a rectangle of a clip that GDI gets.
@@ -182,7 +179,7 @@ def place(
     return Placement(rect, clip, inner, world, bitmap)
 
 
-def extends_pens(state: "State", nesting: Nesting) -> bool:
+def extends_pens(state: State, nesting: Nesting) -> bool:
     """Whether GDI+ gives an upright WMF's pens to GDI as ExtCreatePen pens.
 
     It does in a file whose frame it scales to the destination, and in any
@@ -198,7 +195,7 @@ def play_metafile_image(
     *,
     limits: Limits,
     nesting: Nesting,
-    state: "State",
+    state: State,
 ) -> tuple[Omission, ...]:
     """Play the metafile of an image record in the state of the file that has it. Returns what is missing."""
     # These play the files that have such records.

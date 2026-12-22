@@ -3,6 +3,7 @@
 from dataclasses import KW_ONLY, dataclass
 from typing import ClassVar
 
+from .. import emf, wmf
 from .._values import freeze_fields
 from ..binary import Limits, Reader, pack
 from .constants import BitmapType, ImageType, MetafileType, ObjectType, PixelFormat
@@ -136,9 +137,6 @@ class MetafileImage(Image):
         Only this level is decoded. A caller that follows the images of
         embedded metafiles must bound their nesting.
         """
-        # The EMF package may import this one to play it.
-        from .. import emf, wmf
-
         if self.metafile_type == MetafileType.WMF_PLACEABLE:
             return wmf.Metafile.from_bytes(self.placeable[:PLACEABLE_HEADER_SIZE] + self.data, limits=limits)
         return emf.Metafile.from_bytes(self.data, limits=limits)

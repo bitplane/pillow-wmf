@@ -9,11 +9,12 @@ cannot be drawn exactly is an omission, as in ``emf.player``.
 """
 
 from collections.abc import Callable
-from dataclasses import astuple, dataclass, replace
+from dataclasses import astuple, replace
 from functools import partial
 
 from ..binary import FormatError, Limits, ResourceLimitError
 from ..emf import RecordType as EmfRecordType
+from ..emf import loader as emf_loader
 from ..emf.file import Metafile
 from ..emf.records import ENVELOPE_SIZE
 from ..emf.records import record_type as emf_record_type
@@ -22,11 +23,10 @@ from ..playback import Omission, PlaybackError, PlaybackLimitError
 from ..wmf.file import Metafile as WmfMetafile
 from . import aliased, drawing, fixed, system
 from .antialias import grid_of
-from .areas import EMPTY, Area
+from .areas import Area
 from .brushes import Brush, SolidBrush
-from .clipping import Clipping
 from .compositing import SOURCE_COPY, Compositing
-from .constants import CombineMode, CompositingMode, CompositingQuality, InterpolationMode, RecordType, SmoothingMode
+from .constants import CombineMode, RecordType, SmoothingMode
 from .coordinates import SHIFTED, Coordinates, Device
 from .driver_strings import TextMode
 from .encodings import ClipRects
@@ -45,6 +45,7 @@ from .records import Record, UnknownRecord, interpret_record, record_type
 from .regions import Region
 from .saves import SavedStates
 from .single import IDENTITY, Matrix, RectF
+from .state import State
 from .stream import IDENTIFIER, Payload
 from .strings import string_layers
 from .table import ObjectTable
@@ -57,29 +58,6 @@ NOTHING = system.SetTSClip(ClipRects.integers(()))  # What GDI+ makes of one wit
 
 def opaque(argb: int) -> bool:
     return argb >> 24 == 255
-
-
-@dataclass(frozen=True)
-class State:
-    """What EMF+ records save and restore.
-
-    A container begins with everything at its default but the clip and the
-    rendering origin. Images and text are clipped by ``clip.area`` as well: its
-    ``box`` and ``runs`` are all that a source of pixels needs.
-    """
-
-    coordinates: Coordinates = Coordinates()
-    smoothing: int = SmoothingMode.DEFAULT
-    interpolation: int = InterpolationMode.BILINEAR
-    compositing: int = CompositingMode.SOURCE_OVER
-    quality: int = CompositingQuality.DEFAULT
-    clip: Clipping = Clipping.within(EMPTY)
-    text: TextMode = TextMode()
-    origin: tuple[int, int] = (0, 0)  # Of hatches, in pixels of the target.
-
-    @property
-    def blend(self) -> Compositing:
-        return Compositing.of(self.compositing, self.quality)
 
 
 class Player:
@@ -356,14 +334,12 @@ class Player:
 
     def stage(self) -> aliased.Stage:
         """Where and how shapes draw in the current state."""
-        area = self.state.clip.area
         coordinates = self.state.coordinates
         device = coordinates.device
         return aliased.Stage(
             coordinates.matrix,
-            area.box,
+            self.state.clip.area,
             device.dpi_x,
-            region=None if area.bands is None else area,
             grid=grid_of(self.state.smoothing),
             dpi_y=device.dpi_y,
         )
@@ -371,8 +347,7 @@ class Player:
     def stage_within(self, rect: RectF) -> aliased.Stage:
         """The same with a clip that is also limited to a rectangle in the record's coordinates."""
         clip = self.state.clip.set_rectangle(rect, CombineMode.INTERSECT, self.state.coordinates.matrix)
-        area = clip.area
-        return replace(self.stage(), clip=area.box, region=None if area.bands is None else area)
+        return replace(self.stage(), area=clip.area)
 
     def paint(self, stage: aliased.Stage, work, compositing: Compositing) -> str | None:
         """Paint (pixels of a stage, brush) pairs, all or none of them."""
@@ -502,8 +477,7 @@ def play(
     it. An omission names the EMF record; that of an EMF+ record is the comment
     that holds it.
     """
-    from ..emf import loader as emf_loader
-    from .wmf_picture import play_wmf
+    from .wmf_picture import play_wmf  # That module plays with this one.
 
     if isinstance(metafile, bytes) and emf_loader.accepts(metafile[: emf_loader.HEADER_BYTES]):
         metafile = emf_loader.read(metafile, limits)

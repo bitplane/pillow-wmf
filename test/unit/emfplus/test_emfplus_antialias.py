@@ -11,6 +11,7 @@ from PIL import Image
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emfplus import Points, aliased, drawing, fixed
 from pillow_wmf.emfplus.antialias import EIGHT_BY_EIGHT, EIGHT_BY_FOUR, WHOLE_PIXELS, Grid, coverage, grid_of
+from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.blending import LONG_RUN, covered, paint, premultiplied
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import LineStyle, PenAlignment
@@ -21,7 +22,7 @@ from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.geometry import GeometryBudget, coverage_spans
 
 BLACK = SolidBrush(0xFF000000)
-PLACE = aliased.Stage(Matrix(), (0, 0, 64, 64), grid=EIGHT_BY_FOUR)
+PLACE = aliased.Stage(Matrix(), Area((0, 0, 64, 64)), grid=EIGHT_BY_FOUR)
 GRIDS = EIGHT_BY_FOUR, EIGHT_BY_EIGHT
 
 
