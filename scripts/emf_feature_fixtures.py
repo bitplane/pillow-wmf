@@ -5,6 +5,7 @@ whose output depends on the playback transform are also recorded at a
 non-integer frame scale.
 """
 
+import itertools
 import math
 import runpy
 import struct
@@ -1563,6 +1564,18 @@ def text_turning_runs(d):
         d.add(ext_text_w(d, 0, 0, string, advances=steps, mode=2, scales=(0.0, 0.0)))
 
 
+def text_backward_boxes(d):
+    """Opaque runs whose letters step back behind their start, upright, mirrored and turned, in each smoothing."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    worlds = ((1.0, 0.0, 0.0, 1.0), (-1.0, 0.0, 0.0, 1.0), (0.0, 1.0, -1.0, 0.0), TURNED)
+    runs = (("AB", (-9, 14)), ("AB", (6, -13)), ("A B", (4, -9, -4)))
+    for column, world in enumerate(worlds):
+        for row, (quality, (string, advances)) in enumerate(itertools.product((3, 5), runs)):
+            text_font(d, -12, "Pillow WMF Controls", quality=quality)
+            d.add(fixed.SetWorldTransform(*world, 14.0 + 32 * column, 14.0 + 21 * row))
+            d.add(ext_text_w(d, 0, 0, string, advances=advances, mode=2, scales=(0.0, 0.0)))
+
+
 def text_apart_boxes(d):
     """Opaque runs placed glyph by glyph: turned apart from their glyphs, or by paired advances under a transform."""
     d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
@@ -2216,6 +2229,7 @@ FEATURES = (
     ("text-minimum-em", text_minimum_em, (128,)),
     ("text-slants", text_slants, (128,)),
     ("text-turning-runs", text_turning_runs, (128,)),
+    ("text-backward-boxes", text_backward_boxes, (128,)),
     ("scale-extents", scale_extents, (128, 51)),
     ("dib-variants", dib_variants, (128,)),
     ("dib-usages", dib_usages, (128,)),
