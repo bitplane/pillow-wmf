@@ -25,9 +25,11 @@ MISSING_GLYPH = 'caller choice: missing_glyph="error"'
 ABSTRACT = "structural: a backend that does not override it cannot answer"
 UNKNOWN_CALL = "structural: a call name that no backend handles"
 WRAPPED = "structural: wraps a refusal raised beneath it"
+NO_RECORD = "structural: the format has no such record, and only a caller that records can ask for one"
 UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Windows draws no text there"
 
 REFUSALS = {
+    ("wmf/recorder.py", "Recorder.prepare", "A WMF has no record for {}"): NO_RECORD,
     ("text_preparation.py", "TextPreparation._prepare_realized", "GDI cannot realize the font"): UNREALIZED,
     (
         "text_preparation.py",

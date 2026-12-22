@@ -398,3 +398,11 @@ def test_deleted_file_slot_uses_lowest_available_index():
     recorder.select_object(second)
     assert [record.object_index for record in recorder.records[-2:]] == [0, 2]
     assert recorder.metafile().header.object_count == 3
+
+
+def test_a_call_that_wmf_has_no_record_for_is_unsupported():
+    recorder = Recorder()
+    recorder.set_pixel(1, 1, 0)
+    with pytest.raises(UnsupportedOperation, match="begin_path"):
+        recorder.begin_path()
+    assert len(recorder.records) == 1  # Nothing of it was recorded.
