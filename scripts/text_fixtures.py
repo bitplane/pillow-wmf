@@ -277,7 +277,7 @@ def smooth_backgrounds():
 
     Below, only the run's own background shows, for a round letter that reaches further than its pixels.
     """
-    opaque, clipped, mono, gray = 2, 4, 3, 4
+    opaque, clipped, mono, gray, clear_type = 2, 4, 3, 4, 5
     whole, part = (0, 0, 32, 32), (9, 6, 16, 26)
     # The quality, background mode, options, rectangle, advances and more of the font.
     inks = (
@@ -292,13 +292,13 @@ def smooth_backgrounds():
         (mono, (), {"escapement": 300, "orientation": 300}),
         (gray, (), {"escapement": 1800, "orientation": 1800}),
         (gray, (7,), {}),
-        (mono, (7,), {}),
+        (clear_type, (), {"escapement": 1800, "orientation": 1800}),
         (gray, (), {"italic": 1}),
-        (mono, (), {"italic": 1}),
+        (clear_type, (), {"escapement": 2700, "orientation": 2700}),
         (gray, (), {"escapement": 900, "orientation": 900}),
-        (mono, (), {"escapement": 900, "orientation": 900}),
+        (clear_type, (), {"escapement": 900, "orientation": 900}),
         (gray, (), {"escapement": 2700, "orientation": 2700}),
-        (gray, (), {"escapement": 300, "orientation": 300}),
+        (clear_type, (), {"escapement": 300, "orientation": 300}),
     )
     cells = [(b"Pillow WMF Composite", 0x203C78, b"A", *cell) for cell in inks]
     cells += [(b"Pillow WMF Curves", 0xC0D8A0, b"O", quality, 2, 0, None, *cell) for quality, *cell in boxes]
