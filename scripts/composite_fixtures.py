@@ -14,6 +14,7 @@ composites and a composite with its comb's metrics. ``turned`` and
 ``wide`` stretches them with a requested width in both graphics modes.
 ``gray`` and ``cleartype`` draw posts that reach past their advance in the
 colour of their opaque cells, which then show where the ink ends.
+``styles`` draws simulated bold and italic in the qualities that mean ClearType.
 ``emfplus-composite`` draws the letters with ``DrawDriverString`` and
 ``DrawString``, grid-fitted and not.
 """
@@ -45,14 +46,15 @@ EQUAL = (25.0, 25.0)
 SETS = ("ABCDEFGHIJ", "abcdefghij", "KLMNOPQRST", "klmnopqrst")
 
 
-def font(slot, height, *, width=0, escapement=0, quality=NONANTIALIASED):
+def font(slot, height, *, width=0, escapement=0, quality=NONANTIALIASED, weight=400, italic=0):
     face = FAMILY.encode("utf-16-le").ljust(64, b"\0")
     logfont = LogFont(
         height=-height,
         width=width,
         escapement=escapement,
         orientation=escapement,
-        weight=400,
+        weight=weight,
+        italic=italic,
         quality=quality,
         face_name=face,
     )
@@ -150,6 +152,18 @@ def reaches(quality):
     return records
 
 
+def styles():
+    """A row for each of plain, italic, bold and bold italic in default, proof and ClearType quality."""
+    records, slot = [], 0
+    for row, (weight, italic) in enumerate(((400, 0), (400, 1), (700, 0), (700, 1))):
+        for column, quality in enumerate((0, 2, CLEARTYPE)):
+            slot += 1
+            records += font(slot, 20, quality=quality, weight=weight, italic=italic)
+            for line, run in enumerate(("BM", "d1")):
+                records.append(text(1 + 42 * column, 14 + 32 * row + 15 * line, run))
+    return ink(*records)
+
+
 def emfplus():
     """Rows by hint: the rounded and unrounded sets with DrawDriverString, then CDEc with DrawString, unclipped."""
     from emfplus_fixtures import picture
@@ -177,7 +191,7 @@ def emfplus():
 
 def cases():
     sheets = {f"offsets-{em}": offsets(em) for em in (16, 20, 26)}
-    sheets |= {"kinds": kinds(), "turned": turned(), "oblique": oblique(), "wide": wide()}
+    sheets |= {"kinds": kinds(), "turned": turned(), "oblique": oblique(), "wide": wide(), "styles": styles()}
     sheets |= {"gray": reaches(ANTIALIASED), "cleartype": reaches(CLEARTYPE)}
     for name, records in sheets.items():
         yield f"emf-composite-{name}", Metafile.build(records, frame=(0, 0, 3200, 3200), device=SQUARE)

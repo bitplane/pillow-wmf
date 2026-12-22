@@ -448,6 +448,35 @@ def mask_blt(masked):
     return draw
 
 
+def top_down(dib):
+    """The same bytes, whose first row is now the top one."""
+    info, bits = dib
+    height = struct.unpack_from("<i", info, 8)[0]
+    return info[:8] + struct.pack("<i", -height) + info[12:], bits
+
+
+def partial_mask_blts(d):
+    """Some rows of a source and of a mask, each with its bottom or its top row first."""
+    transfer_background(d)
+    d.brush(BS_SOLID, 0x4040FF)
+    mask = mono_dib(16, 12, lambda x, y: (3 * x + 5 * y) % 7 < 3, ((0, 0, 0), (255, 255, 255)))
+    cells = [
+        (source, own, *rows)
+        for source in (SOURCE, top_down(SOURCE))
+        for own in (mask, top_down(mask))
+        for rows in ((0, 0), (3, 0), (0, 4), (3, 4), (6, 1))
+    ]
+    cells += [(None, own, 0, row) for own in (mask, top_down(mask)) for row in (0, 4)]
+    for index, (source, own, src_y, mask_y) in enumerate(cells):
+        fields, data = source_fields(bitmaps.MaskBlt, (*(source or (b"", b"")), *own))
+        if source is None:
+            fields |= {"bitmap_offset": 0, "bits_offset": 0}
+        # The source, or the brush, where the mask is 1. Elsewhere the destination, or its inverse.
+        fields |= {"rop": 0xAACC0020 if source else 0x55F00021}
+        fields |= {"x": d.u(4 + 24 * (index % 5)), "y": d.u(4 + 24 * (index // 5)), "width": 13, "height": 6}
+        d.add(bitmaps.MaskBlt(**fields | {"src_x": 1, "src_y": src_y, "mask_x": 2, "mask_y": mask_y}, data=data))
+
+
 def plg_blt(masked):
     def draw(d):
         transfer_background(d)
@@ -2046,6 +2075,7 @@ FEATURES = (
     ("regions", regions, (128, 51)),
     ("maskblt", mask_blt(True), (128, 51)),
     ("maskblt-unmasked", mask_blt(False), (128,)),
+    ("maskblt-partial", partial_mask_blts, (128,)),
     ("plgblt", plg_blt(False), (128, 51)),
     ("plgblt-masked", plg_blt(True), (128,)),
     ("alphablend", alpha_blend(True), (128, 51)),
