@@ -450,6 +450,17 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
     }
     tips = {}
 
+    def after(start, end):
+        """The pixel after a stretch that holds no pixel centre; None if it holds one.
+
+        On the edge of a mirrored outline a centre is not covered, so a stretch does not hold one at its ends.
+        """
+        if start < end and not closed:
+            pixel = (start - half) // whole + 1
+            return None if pixel * whole + half < end else pixel
+        pixel = -((half - start) // whole)
+        return None if pixel * whole + half <= end else pixel
+
     def skipped(axis, line, start, end):
         if stubs:
             return False
@@ -459,15 +470,15 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
 
     for row in rows:
         for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
-            first = -((half - start) // whole)  # the first pixel whose centre is at or after the start
-            if first * whole + half <= end or skipped(1, row, start, end):
+            first = after(start, end)
+            if first is None or skipped(1, row, start, end):
                 continue
             if not covered & {(first - 1, row), (first, row)}:
                 covered.add((first - 1 if first - 1 >= left else first, row))  # the pixel to the left
     for column in columns:
         for start, end in sorted(_dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed)):
-            first = -((half - start) // whole)
-            if first * whole + half <= end or skipped(0, column, start, end):
+            first = after(start, end)
+            if first is None or skipped(0, column, start, end):
                 continue
             if not covered & {(column, first - 1), (column, first)}:
                 covered.add((column, first if first <= bottom else first - 1))  # the pixel below

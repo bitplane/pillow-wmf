@@ -68,8 +68,17 @@ UTF8_CODEPAGE = 65001
 SYMBOL_CODEPAGE = 42
 # Stands for a code that selects no glyph: a noncharacter, which no face maps.
 UNMAPPED = "\uffff"
-# The control characters the language pack draws as nothing.
-BLANK_CONTROLS = frozenset("\t\n\r\x1c\x1d\x1e\x1f")
+# The language pack draws these as nothing, whatever glyphs a face has for them,
+SEPARATORS = frozenset("\x1c\x1d\x1e\x1f")
+# and these too where the face has none.
+BLANK_CONTROLS = SEPARATORS | frozenset("\t\n\r")
+
+
+def blank_control(character, cmap):
+    """Whether the language pack draws a character as nothing in a face with this ``cmap``."""
+    if character in SEPARATORS or "\x80" <= character <= "\x9f":
+        return True
+    return character in BLANK_CONTROLS and not cmap.get(ord(character))
 
 
 def decode_utf8(data):

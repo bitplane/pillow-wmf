@@ -1655,6 +1655,20 @@ def text_control_advances(d):
             _placed_text(d, family, 10, string, world, x, 10 + 12 * row, advances=advances)
 
 
+def arabic_separators(d):
+    """Separators and other control characters among Arabic letters, in a face that has glyphs for them."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    first, second, upright = "\u0750", "\u0751", (1.0, 0.0, 0.0, 1.0)
+    columns = ((upright, 2, ()), (upright, 36, (9, 7, 10)), ((-1.0, 0.0, 0.0, 1.0), 122, (9, 7, 10)))
+    for world, x, advances in columns:
+        for row, character in enumerate("\x1f\x85\x01\x0b"):
+            for pair, (left, right) in enumerate(((first, second), ("A", first))):
+                string = left + character + right
+                _placed_text(
+                    d, "Pillow WMF Controls", 10, string, world, x, 12 + 15 * row + 60 * pair, advances=advances
+                )
+
+
 def text_mirrored_edges(d):
     """Strokes thinner than a pixel with an edge on a line of pixel centres, mirrored each way."""
     d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
@@ -2435,6 +2449,7 @@ FEATURES = (
     ("text-control-characters", text_control_characters, (128,)),
     ("text-separators", text_separators, (128,)),
     ("text-mirrored-edges", text_mirrored_edges, (128,)),
+    ("arabic-separators", arabic_separators, (128,)),
     ("text-control-advances", text_control_advances, (128,)),
     ("text-lone-scripts", text_lone_scripts, (128, 51)),
     ("text-apart-boxes", text_apart_boxes, (128, 51)),

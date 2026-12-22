@@ -23,7 +23,7 @@ from .font_weight import simulates_bold
 from .mapping import rounded
 from .numeric import mul_div, round_away, unscaled
 from .text import StockFont
-from .text_encoding import COMPLEX, language_flags
+from .text_encoding import COMPLEX, SEPARATORS, blank_control, language_flags
 from .text_layout import TextLayout, carried_space
 from .text_runs import TextRuns
 
@@ -52,8 +52,8 @@ _UNANALYSED_CHARSETS = frozenset((2, 128, 129, 130, 134, 136, 255))
 def _drawn_apart(face):
     """Whether the language pack draws a run of ``face`` alone, whatever lies beside it.
 
-    It does Thaana, which has an engine of its own, control characters the
-    face lacks, which take a fallback face, and western text read left to
+    It does Thaana, which has an engine of its own, separators and control
+    characters the face lacks, which take a fallback face, and western text read left to
     right in a face whose GSUB table has no Latin script, which it passes to
     GDI as characters rather than glyphs. Runs holding Arabic are laid out by
     :mod:`pillow_wmf.arabic_text`.
@@ -63,7 +63,9 @@ def _drawn_apart(face):
     def apart(text, backward, control):
         nonlocal latin
         if control:
-            return isinstance(face, BitmapFontFace) or not all(face.cmap.get(ord(character)) for character in text)
+            return isinstance(face, BitmapFontFace) or any(
+                character in SEPARATORS or not face.cmap.get(ord(character)) for character in text
+            )
         kinds = {unicodedata.bidirectional(character) for character in text}
         if "AL" in kinds:
             return True
@@ -74,6 +76,20 @@ def _drawn_apart(face):
         return not latin
 
     return apart
+
+
+def blank_positions(face, characters):
+    """The positions of the characters that draw a face's blank glyph, without an advance of their own."""
+    controls = {} if isinstance(face, BitmapFontFace) else face.cmap
+    return frozenset(
+        index
+        for index, character in enumerate(characters)
+        if zero_width(character) or controls and blank_control(character, controls)
+    )
+
+
+def with_blanks(characters, blanks):
+    return "".join(" " if index in blanks else character for index, character in enumerate(characters))
 
 
 def script_runs(face, characters):
@@ -146,11 +162,10 @@ class LanguagePackText(TextRuns):
             for run in found:
                 runs.append(replace(run, indices=tuple(range(position, position + len(run.indices)))))
                 position += len(run.indices)
-            # Formatting characters draw the font's blank glyph without its
-            # advance; explicit advances still space them.
-            blanks = frozenset(index for index, character in enumerate(characters) if zero_width(character))
-            characters = "".join(" " if index in blanks else character for index, character in enumerate(characters))
-            return characters, advances, runs, blanks, not whole
+            # Formatting characters and separators draw the font's blank glyph
+            # without its advance; explicit advances still space them.
+            blanks = blank_positions(face, characters)
+            return with_blanks(characters, blanks), advances, runs, blanks, not whole
         if any(zero_width(character) or combining(character) for character in characters):
             # Left to right, formatting characters keep only an explicit advance.
             if advances and fitted:

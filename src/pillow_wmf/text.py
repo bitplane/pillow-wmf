@@ -35,6 +35,7 @@ from .text_encoding import (
     SYMBOL_CODEPAGE,
     TEXT_CHARSETS,
     UTF8_CODEPAGE,
+    blank_control,
     decode_codepage,
 )
 from .wingdings import decode_wingdings
@@ -942,7 +943,8 @@ class FontRun:
             if kind == "text":
                 glyphs.extend(self._linked_glyph(c, max_pixels) for c in run)
                 continue
-            missing = [c for c in run if not blank_control(c) and not self.primary.cmap.get(ord(c))]
+            cmap = self.primary.cmap
+            missing = [c for c in run if not blank_control(c, cmap) and not cmap.get(ord(c))]
             fallback = self
             if missing and self.fallbacks:
                 fallback = self.control_fallback or FontRun(self.fallbacks[0], self.fallbacks[1:])
@@ -960,7 +962,7 @@ class FontRun:
                 )
             else:
                 glyphs.extend(
-                    Glyph((0, 0), (0, 0), b"", 0) if blank_control(c) else fallback.primary.glyph(c, max_pixels)
+                    Glyph((0, 0), (0, 0), b"", 0) if blank_control(c, cmap) else fallback.primary.glyph(c, max_pixels)
                     for c in run
                 )
         return tuple(glyphs)
@@ -981,7 +983,7 @@ class FontRun:
                 glyphs += self.primary.shape(character, max_pixels, raw=raw)
             elif raw or not is_control(character):
                 glyphs.append(self._linked_glyph(character, max_pixels))
-            elif blank_control(character):
+            elif blank_control(character, {}):
                 glyphs.append(BLANK)
             else:
                 glyphs.append((self.control_fallback or self).primary.glyph(character, max_pixels))
@@ -1042,7 +1044,3 @@ def _text_run_kind(character):
     if (codepoint < 32 and character != "\f") or 0x7F <= codepoint <= 0x9F:
         return "control"
     return "text"
-
-
-def blank_control(character):
-    return character in BLANK_CONTROLS or 0x80 <= ord(character) <= 0x9F
