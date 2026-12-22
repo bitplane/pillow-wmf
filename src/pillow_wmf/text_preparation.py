@@ -98,7 +98,7 @@ def _opened_by_space(layout, lay, font, characters, advances, scale):
     )
     if total <= 0:
         return layout
-    space = lay(text=b" ", advances=(total,), characters=" ", byte_lengths=(1,))
+    space = lay(characters=" ", advances=(total,))
     glyphs = space.glyphs if space.background is not None or space.decorations else ()
     return replace(layout, glyphs=glyphs + layout.glyphs, background=space.background, decorations=space.decorations)
 
@@ -208,6 +208,27 @@ class TurnedRectangle(tuple):
         return rectangle
 
 
+def _moved(fixed_origin, pixels, position):
+    """A 28.4 reference point moved as far as a run's position lies from the pixel it was laid out at."""
+    return tuple(
+        start + math.floor((end - pixel) * 16) for start, end, pixel in zip(fixed_origin, position, pixels, strict=True)
+    )
+
+
+# The options that GDI uses or ignores. Reading order and numeral substitution
+# do not alter left-to-right code pages.
+_TEXT_OPTIONS = (
+    ETO_OPAQUE
+    | ETO_CLIPPED
+    | ETO_RTLREADING
+    | ETO_NUMERICSLOCAL
+    | ETO_NUMERICSLATIN
+    | ETO_GLYPH_INDEX
+    | ETO_IGNORELANGUAGE
+    | ETO_PDY
+)
+
+
 @dataclass(frozen=True)
 class TextPreparation:
     """Inputs from the current DC, valid during one text call.
@@ -235,10 +256,31 @@ class TextPreparation:
         return replace(self, state=replace(self.state, background_mode=TRANSPARENT))
 
     def prepare(self, args):
+        """A text call's layout, and the device box of its rectangle or None."""
+        options, rectangle = args.get("options", 0), args.get("rectangle")
+        if options & ~_TEXT_OPTIONS:
+            return TextLayout(), None  # GDI fails text output with options it neither uses nor ignores.
+        if options & (ETO_OPAQUE | ETO_CLIPPED) and rectangle is None:
+            raise InvalidOperation("Text output options require a rectangle")
+        if rectangle is not None:
+            rectangle = self._device_rectangle(rectangle)
+        if options & ETO_PDY and args["text"] and not args.get("advances"):
+            return TextLayout(), None  # GDI fails paired output without its advances.
         try:
-            return self._prepare_realized(args)
+            return self._layout(args), rectangle
         except UnrealizedFont:
             return TextLayout(), None  # GDI fails text output in a font it cannot realize.
+
+    def _device_rectangle(self, rectangle):
+        """The exclusive device box of a text rectangle."""
+        if self.mapping.rotated:
+            return self._turned_rectangle(rectangle)
+        left, top, right, bottom = (
+            *self.mapping.device_point(*rectangle[:2]),
+            *self.mapping.device_point(*rectangle[2:]),
+        )
+        shift = 1 if self.mapping.rtl else 0
+        return min(left, right) + shift, min(top, bottom), max(left, right) + shift, max(top, bottom)
 
     def _turned_rectangle(self, rectangle):
         """A text rectangle under a rotating or shearing transform: the parallelogram of its corners.
@@ -256,281 +298,71 @@ class TextPreparation:
         box = (min(xs) // 16 + shift, min(ys) // 16, -(-max(xs) // 16) + shift, -(-max(ys) // 16))
         return TurnedRectangle(box, corners)
 
-    def _prepare_realized(self, args):
-        options = args.get("options", 0)
-        # Reading order and numeral substitution do not alter our supported
-        # left-to-right code pages. Arabic/Hebrew remain explicit boundaries.
-        if options & ~(
-            ETO_OPAQUE
-            | ETO_CLIPPED
-            | ETO_RTLREADING
-            | ETO_NUMERICSLOCAL
-            | ETO_NUMERICSLATIN
-            | ETO_GLYPH_INDEX
-            | ETO_IGNORELANGUAGE
-            | ETO_PDY
-        ):
-            # GDI fails text output with options it neither uses nor ignores.
-            return TextLayout(), None
-        rectangle = args.get("rectangle")
-        if options & (ETO_OPAQUE | ETO_CLIPPED) and rectangle is None:
-            raise InvalidOperation("Text output options require a rectangle")
-        sx, sy = self.mapping.linear_scale
-        if rectangle is not None and self.mapping.rotated:
-            rectangle = self._turned_rectangle(rectangle)
-        elif rectangle is not None:
-            rectangle = (*self.mapping.device_point(*rectangle[:2]), *self.mapping.device_point(*rectangle[2:]))
-            left, top, right, bottom = rectangle
-            rectangle = min(left, right), min(top, bottom), max(left, right), max(top, bottom)
-            if self.mapping.rtl:
-                rectangle = rectangle[0] + 1, rectangle[1], rectangle[2] + 1, rectangle[3]
+    def _layout(self, args):
+        """Lay out a call's run; ``UnrealizedFont`` where GDI cannot realize its font."""
         if not args["text"]:
-            return TextLayout(), rectangle
-        if options & ETO_PDY and not args.get("advances"):
-            return TextLayout(), None  # GDI fails paired output without its advances.
-        request = self._current_font()
-        face = self.plain_face or self.fonts.resolve(request, scale=(abs(sx), abs(sy)))
-        if self._ignores_width(request, face):
-            request = replace(request, width=0)
-        if not (self.mapping.identity or self.mapping.inverts) or not self._font_realizes(request, face):
-            # Not even the opaque rectangle is drawn, nor any other part of the
-            # run. Realizing any font takes the device-to-world matrix unless
-            # world-to-device is the identity.
-            raise UnrealizedFont("GDI cannot realize the font")
-        # Quarter turns of a raster run, zero for a reflected compatible page;
-        # None draws it as mapped.
-        turns = None
+            return TextLayout()
+        options = args.get("options", 0)
+        request, face, turns = self._selected()
         vector = getattr(face, "vector", False)
         oriented = vector and (request.escapement - request.orientation) % 3600
-        if vector and self.vector_transform() == (None, False):
-            if oriented and sx < 0:
-                # The glyphs stay upright on the device, but the run advances
-                # along the escapement as the page maps it: reflected across,
-                # or turned half round where both axes reflect.
-                escapement, orientation = request.escapement, request.orientation
-                if sy < 0:
-                    request = replace(request, escapement=(1800 + escapement) % 3600)
-                else:
-                    request = replace(request, escapement=(1800 - escapement) % 3600, orientation=-orientation % 3600)
-                if oriented == 1800:
-                    # Against its glyphs a run stays, however the page maps them.
-                    request = replace(request, escapement=(request.orientation + 1800) % 3600)
-            elif sx * sy < 0:
-                # A reflected page draws the run unreflected, turned the other way.
-                request = replace(request, escapement=-request.escapement, orientation=-request.orientation)
-            if (sx < 0 or sy < 0) and not request.escapement % 3600:
-                turns = 0
-        raster = isinstance(face, BitmapFontFace) and not face.vector
-        if raster:
-            if self.mapping.graphics_mode == GM_ADVANCED:
-                turns = quarter_turns(*self._linear_transform())
-                if turns is None:
-                    # GDI realizes an outline face where a raster one cannot follow.
-                    face = self.fonts.resolve(request, outline=True)
-                elif not turns:
-                    turns = None
-            elif sx < 0 or sy < 0:
-                turns = 0
-        if isinstance(face, BitmapFontFace) and not face.vector:
-            scale = abs(sx), abs(sy)
-            if turns:
-                m11, m12, m21, m22 = self._linear_transform()
-                scale = abs(m11 or m12), abs(m21 or m22)
-            if isinstance(request, StockFont):
-                scale = 1, 1
-            square = bool(self.state.text_state.mapper_flags & ASPECT_FILTERING)
-            face = self.fonts.nearest_strikes(request, face, scale, square=square)
-            if self.font_xform is not None and request.orientation % 900 and not self._world_identity():
-                # A metafile record's font transform keeps the orientation where the world scales.
-                face = None
-            if face is None:
-                # Nor does GDI's mapper keep a face with no strike near the request.
-                face = self.fonts.resolve(request, outline=True)
-                turns = None
-        if isinstance(face, BitmapFontFace) and not face.vector:
-            # Raster text is never rotated by escapement or orientation.
-            request = replace(request, escapement=0, orientation=0)
-        elif raster and not self._font_realizes(request, face):
-            raise UnrealizedFont("GDI cannot realize the outline face standing in for a raster one")
-        if sx * sy < 0 and not vector:
-            request = replace(request, escapement=-request.escapement)
-        # Mapper flags constrain physical-font selection, not drawing with an
-        # already explicitly supplied TrueType face. Retain them in DC state.
-        update = self.state.text_state.alignment & TA_UPDATECP
-        origin = self.state.position if update else (args["x"], args["y"])
-        logical_origin = origin
-        continued = self.state.text_position
-        if update and continued is not None and continued[0] == self.state.position:
-            fixed_origin = continued[1]
-            origin = tuple((value + 8) >> 4 for value in fixed_origin)
-        else:
-            fixed_origin = self.mapping.fixed_point(*origin)
-            origin = self.mapping.device_point(*origin)
-        precise_origin = tuple(Fraction(value, 16) for value in fixed_origin)
+        logical_origin, origin, fixed_origin = self._reference_point(args)
         alignment = self.state.text_state.alignment
         # RTL layout swaps reference edges, not glyph masks or byte order.
         if self.mapping.rtl and alignment & 6 != 6:
             alignment ^= 2
-        text = args["text"]
-        glyph_indices = text.indices if isinstance(text, GlyphIndices) else None
-        unicode = text.text if isinstance(text, UnicodeText) else None
-        if unicode is not None and self.fonts.symbolic(face):
-            unicode = self.fonts.symbol_text(face, unicode)
-        # Unicode text has one advance per code unit; stand-in bytes keep the
-        # layout's one-byte-per-character spans.
-        data = text.data if isinstance(text, EncodedText) else bytes(len(unicode or ""))
-        advances = args.get("advances", ())
-        vertical_advances = ()
-        if options & ETO_PDY:
-            vertical_advances = advances[1::2]
-            advances = advances[::2]
-        if unicode is not None:
-            decoded = DecodedText.single_byte(unicode)
-        else:
-            decoded = self.fonts.decode_run(request, face, data) if glyph_indices is None else None
-        characters = decoded.text if decoded is not None else None
-        if decoded is not None:
-            # GDI turns bytes and their advances into characters before it lays anything out.
-            advances, vertical_advances = (
-                collapse_advances(values, decoded.byte_lengths, byte_indexed=decoded.byte_indexed_advances)
-                for values in (advances, vertical_advances)
-            )
-            decoded, data = DecodedText.single_byte(characters), bytes(len(characters))
+        characters, glyph_indices, advances, vertical_advances = self._text(args, request, face)
+        explicit = bool(advances)
         language_pack, reversed_reading = self._language_pack(options, characters, face)
-        if language_pack and has_arabic(characters) and self._analysed(face):
-            # The run takes the DC's own font and alignment; its parts map them.
-            run = ArabicRun(
-                self,
-                self._current_font(),
-                face,
-                characters,
-                reversed_reading,
-                tuple(map(math.floor, logical_origin)),
-                self.state.text_state.alignment,
-                options,
-                advances,
+        analysed = language_pack and self._analysed(face)
+        if analysed and has_arabic(characters):
+            return self._arabic_text(args, face, characters, reversed_reading, logical_origin, advances)
+        if oriented and language_pack and self.measuring:
+            return self._recorded_language_pack_text(
+                request, face, characters, reversed_reading, logical_origin, fixed_origin, alignment, advances
             )
-            if not self.measuring:
-                return run.layout(), rectangle
-            layout = run.measure()
-            if not advances and options & (ETO_RTLREADING | ETO_NUMERICSLOCAL | ETO_NUMERICSLATIN):
-                # The recorded advances are GetTextExtentExPoint's, which knows no options.
-                plain, _ = self.prepare({**args, "options": 0, "rectangle": None})
-                layout = replace(layout, extents=plain.extents)
-            return layout, rectangle
-        if oriented:
-            explicit = bool(advances)
-            if language_pack and self.measuring:
-                layout = self._recorded_language_pack_text(
-                    request,
-                    face,
-                    characters,
-                    reversed_reading,
-                    logical_origin,
-                    fixed_origin,
-                    alignment,
-                    advances,
-                )
-                return layout, rectangle
-            if language_pack and not advances:
-                # The language pack measures the run as GetTextExtentExPoint
-                # does (break extra included) and draws it with the
-                # differences of those extents as explicit advances.
-                shown = [not self._analysed(face) or not zero_width(character) for character in characters]
-                extents = ()
-                if any(shown):
-                    text = "".join(compress(characters, shown))
-                    extents = self._oriented_vector_text(request, face, text, None, fixed_origin, alignment, ()).extents
-                steps = (b - a for a, b in pairwise((0, *extents)))
-                advances = tuple(next(steps) if drawn else 0 for drawn in shown)
-        # Runs the language pack reorders, left to right: whether each reads
-        # right to left, its characters' positions, and the part it is drawn in.
-        runs, parted, blanks = None, False, frozenset()
+        if oriented and language_pack and not advances:
+            advances = self._measured_advances(request, face, characters, fixed_origin, alignment)
         # A recording DC records the run in its logical order.
-        analysed = language_pack and not self.measuring and self._analysed(face)
-        if analysed and reorders(characters, reversed_reading):
-            found, whole = visual_runs(characters, reversed_reading, apart=_drawn_apart(face))
-            advances = self._fitted_advances(request, face, characters, found, advances)
-            parted = not whole
-            order = [index for run in found for index in run.indices]
-            advances = tuple(advances[index] for index in order) if advances else advances
-            swapped = _read_characters(characters, found)
-            characters = "".join(swapped[index] for index in order)
-            runs, position = [], 0
-            for run in found:
-                runs.append(replace(run, indices=tuple(range(position, position + len(run.indices)))))
-                position += len(run.indices)
-            # Formatting characters draw the font's blank glyph without its
-            # advance; explicit advances still space them.
-            blanks = frozenset(index for index, character in enumerate(characters) if zero_width(character))
-            characters = "".join(" " if index in blanks else character for index, character in enumerate(characters))
-            decoded = DecodedText.single_byte(characters)
-            data = bytes(len(characters))
-        elif analysed and any(zero_width(c) or combining(c) for c in characters):
-            # Left to right, formatting characters keep only an explicit advance.
-            if advances:
-                if not oriented or explicit:
-                    found, _ = visual_runs(characters, False)
-                    advances = self._fitted_advances(request, face, characters, found, advances)
-                characters = "".join(" " if zero_width(character) else character for character in characters)
-                decoded, data = DecodedText.single_byte(characters), bytes(len(characters))
-            else:
-                shown = [not zero_width(character) for character in characters]
-                characters = "".join(compress(characters, shown))
-                if not characters:
-                    return TextLayout(), rectangle
-                decoded, data = DecodedText.single_byte(characters), bytes(len(characters))
-        if oriented and parted:
-            layout = self._multi_part_vector_text(
+        analysed = analysed and not self.measuring
+        runs, blanks, parted = None, frozenset(), False
+        if analysed:
+            characters, advances, runs, blanks, parted = self._read(
+                request, face, characters, reversed_reading, advances, fitted=explicit or not oriented
+            )
+            if not characters:
+                return TextLayout()
+        if parted and oriented:
+            return self._multi_part_vector_text(
                 request, face, characters, runs, blanks, logical_origin, fixed_origin, alignment, advances, explicit
             )
-            return layout, rectangle
-        backward = runs is not None and any(run.backward for run in runs)
-        transformed = bool(turns) or self.mapping.rotated or (not vector and self.general_text(request))
         if parted:
-            general = transformed and not turns and not vector
-            layout = self._multi_part_text(
+            general = not turns and not vector and (self.mapping.rotated or self.general_text(request))
+            return self._multi_part_text(
                 request, face, characters, runs, blanks, logical_origin, alignment, advances, options, turns, general
             )
-            return layout, rectangle
-        glyph_runs = runs is not None and any(run.glyphs for run in runs)
-        if (glyph_runs or blanks) and not vector and not advances:
+        if not vector and not advances and (blanks or any(run.glyphs for run in runs or ())):
             # Uniscribe places the runs it passes as glyphs by its own advances.
             advances = tuple(self._reading_widths(request, face, characters, runs, blanks))
         if blanks and vector and not oriented and not advances:
             # Placed by its glyphs' own advances, the run goes without its blanks.
             characters, runs = _without(blanks, characters, runs)
-            decoded, data, blanks = DecodedText.single_byte(characters), bytes(len(characters)), frozenset()
-        if backward and (advances and not oriented or oriented and language_pack):
-            # Glyphs read right to left in a lone part, drawn in one call
-            # under the run's own alignment, or in a vector run whose parts
-            # line up along its baseline.
-            font_widths = self._reading_widths(request, face, characters, runs, blanks)
-            if oriented and not explicit:
-                advances = tuple(font_widths)
-            leftward = [False] * len(characters)
-            for run in runs:
-                for index in run.indices:
-                    leftward[index] = run.far
-            lead, steps = _reading_steps(advances, font_widths, leftward)
-            advances = tuple(steps)
-            if lead:
-                characters = " " + characters
-                decoded, data = DecodedText.single_byte(characters), bytes(len(characters))
-                advances = (lead, *advances)
+            blanks = frozenset()
+        if (advances or oriented) and any(run.backward for run in runs or ()):
+            characters, advances = self._read_leftward(
+                request, face, characters, runs, blanks, advances if explicit or not oriented else None
+            )
         if oriented:
-            layout = self._oriented_vector_text(
+            return self._oriented_vector_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, vertical_advances
             )
-            return layout, rectangle
         # An outline face shapes its control characters with character extra too.
         shaped_run = language_pack or not isinstance(face, BitmapFontFace)
         if turns:
             layout = self._turned_raster_text(
                 request,
                 face,
-                data,
-                decoded,
+                characters,
                 glyph_indices,
                 origin,
                 fixed_origin,
@@ -540,26 +372,20 @@ class TextPreparation:
                 vertical_advances,
                 shaped_run,
             )
-            if layout.position is not None:
-                # The current position is the turned run's end on the page.
-                moved = tuple(
-                    start + math.floor((end - pixel) * 16)
-                    for start, end, pixel in zip(
-                        fixed_origin,
-                        layout.position,
-                        [Fraction(value, 16) for value in fixed_origin] if vertical_advances else origin,
-                        strict=True,
-                    )
-                )
-                position = tuple(map(math.floor, self.mapping.logical_from_fixed(*moved)))
-                return replace(layout, position=position, fixed_position=moved), rectangle
-        elif not vector and self.general_text(request):
+            if layout.position is None:
+                return layout
+            # The current position is the turned run's end on the page.
+            pixels = [Fraction(value, 16) for value in fixed_origin] if vertical_advances else origin
+            moved = _moved(fixed_origin, pixels, layout.position)
+            position = tuple(map(math.floor, self.mapping.logical_from_fixed(*moved)))
+            return replace(layout, position=position, fixed_position=moved)
+        if not vector and self.general_text(request):
             if analysed and runs is None:
                 # Left to right, the language pack draws each script's characters in a part of their own,
                 # and those of a single script in one call.
                 runs = _script_runs(face, characters)
                 if len(runs) > 1:
-                    layout = self._multi_part_text(
+                    return self._multi_part_text(
                         request,
                         face,
                         characters,
@@ -572,46 +398,228 @@ class TextPreparation:
                         turns,
                         True,
                     )
-                    return layout, rectangle
                 if not advances and any(run.glyphs for run in runs):
                     advances = tuple(self._transformed_widths(request, face, characters, runs, blanks, options)[0])
-            layout = self._transformed_text(
+            return self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
             )
-            return layout, rectangle
+        layout = self._upright_text(
+            request,
+            face,
+            characters,
+            glyph_indices,
+            origin,
+            alignment,
+            advances,
+            vertical_advances,
+            turns,
+            tuple(Fraction(value, 16) for value in fixed_origin),
+            self.plain_face is not None,
+            shaped_run,
+        )
+        if layout.position is None:
+            return layout
+        moved = _moved(fixed_origin, origin, layout.position)
+        if vector and request.escapement % 900:
+            # A slanted vector run's logical current position is the device
+            # pixel its 28.4 position lies in.
+            position = self.mapping.logical_from_fixed(*(value >> 4 << 4 for value in moved))
         else:
-            layout = self._upright_text(
-                request,
-                face,
-                data,
-                decoded,
-                glyph_indices,
-                origin,
-                alignment,
-                advances,
-                vertical_advances,
-                turns,
-                precise_origin,
-                self.plain_face is not None,
-                shaped_run,
-            )
-        if layout.position is not None:
-            layout = replace(
-                layout,
-                position=self.mapping.advance_logical_position(self.state.position, origin, layout.position),
-                fixed_position=tuple(
-                    start + math.floor((end - pixel) * 16)
-                    for start, end, pixel in zip(fixed_origin, layout.position, origin, strict=True)
-                ),
-            )
-            if vector and request.escapement % 900:
-                # A slanted vector run's logical current position is the device
-                # pixel its 28.4 position lies in.
-                layout = replace(
-                    layout,
-                    position=self.mapping.logical_from_fixed(*(value >> 4 << 4 for value in layout.fixed_position)),
-                )
-        return layout, rectangle
+            position = self.mapping.advance_logical_position(self.state.position, origin, layout.position)
+        return replace(layout, position=position, fixed_position=moved)
+
+    def _reference_point(self, args):
+        """Where the run starts: the logical point, its pixel, and its 28.4 device position."""
+        text_state = self.state.text_state
+        logical = self.state.position if text_state.alignment & TA_UPDATECP else (args["x"], args["y"])
+        continued = self.state.text_position
+        if text_state.alignment & TA_UPDATECP and continued is not None and continued[0] == self.state.position:
+            exact = continued[1]
+            return logical, tuple((value + 8) >> 4 for value in exact), exact
+        return logical, self.mapping.device_point(*logical), self.mapping.fixed_point(*logical)
+
+    def _text(self, args, request, face):
+        """The run's characters or glyph indices, the other of them None, with an advance and a rise for each."""
+        text, advances, rises = args["text"], args.get("advances", ()), ()
+        if args.get("options", 0) & ETO_PDY:
+            advances, rises = advances[::2], advances[1::2]
+        if isinstance(text, GlyphIndices):
+            return None, text.indices, advances, rises
+        if isinstance(text, UnicodeText):
+            # Unicode text has one advance per code unit.
+            characters = self.fonts.symbol_text(face, text.text) if self.fonts.symbolic(face) else text.text
+            decoded = DecodedText.single_byte(characters)
+        else:
+            decoded = self.fonts.decode_run(request, face, text.data)
+        # GDI turns bytes and their advances into characters before it lays anything out.
+        advances, rises = (
+            collapse_advances(values, decoded.byte_lengths, byte_indexed=decoded.byte_indexed_advances)
+            for values in (advances, rises)
+        )
+        return decoded.text, None, advances, rises
+
+    def _arabic_text(self, args, face, characters, reversed_reading, origin, advances):
+        """Lay out a run that holds Arabic. It takes the DC's own font and alignment; its parts map them."""
+        options = args.get("options", 0)
+        run = ArabicRun(
+            self,
+            self._current_font(),
+            face,
+            characters,
+            reversed_reading,
+            tuple(map(math.floor, origin)),
+            self.state.text_state.alignment,
+            options,
+            advances,
+        )
+        if not self.measuring:
+            return run.layout()
+        layout = run.measure()
+        if not advances and options & (ETO_RTLREADING | ETO_NUMERICSLOCAL | ETO_NUMERICSLATIN):
+            # The recorded advances are GetTextExtentExPoint's, which knows no options.
+            layout = replace(layout, extents=self._layout({**args, "options": 0}).extents)
+        return layout
+
+    def _selected(self):
+        """The font request as the run is laid out in it, the face that draws it, and the quarter turns of a raster
+        run: 0 for one that a reflected page draws upright, None for a run drawn as mapped."""
+        sx, sy = self.mapping.linear_scale
+        request = self._current_font()
+        face = self.plain_face or self.fonts.resolve(request, scale=(abs(sx), abs(sy)))
+        if self._ignores_width(request, face):
+            request = replace(request, width=0)
+        if not (self.mapping.identity or self.mapping.inverts) or not self._font_realizes(request, face):
+            # Not even the opaque rectangle is drawn, nor any other part of the
+            # run. Realizing any font takes the device-to-world matrix unless
+            # world-to-device is the identity.
+            raise UnrealizedFont("GDI cannot realize the font")
+        if getattr(face, "vector", False):
+            request, turns = self._reflected_request(request)
+            return request, face, turns
+        turns = None
+        if isinstance(face, BitmapFontFace):
+            face, turns = self._raster_face(request, face)
+            if isinstance(face, BitmapFontFace) and not face.vector:
+                # Raster text is never rotated by escapement or orientation.
+                request = replace(request, escapement=0, orientation=0)
+            elif not self._font_realizes(request, face):
+                raise UnrealizedFont("GDI cannot realize the outline face standing in for a raster one")
+        if sx * sy < 0:
+            request = replace(request, escapement=-request.escapement)
+        return request, face, turns
+
+    def _reflected_request(self, request):
+        """A vector font's request as a page that reflects its text turns it, and 0 for a run that then lies level."""
+        sx, sy = self.mapping.linear_scale
+        if self.vector_transform() != (None, False):
+            return request, None
+        escapement, orientation = request.escapement, request.orientation
+        oriented = (escapement - orientation) % 3600
+        if oriented and sx < 0:
+            # The glyphs stay upright on the device, but the run advances
+            # along the escapement as the page maps it: reflected across,
+            # or turned half round where both axes reflect.
+            if sy < 0:
+                request = replace(request, escapement=(1800 + escapement) % 3600)
+            else:
+                request = replace(request, escapement=(1800 - escapement) % 3600, orientation=-orientation % 3600)
+            if oriented == 1800:
+                # Against its glyphs a run stays, however the page maps them.
+                request = replace(request, escapement=(request.orientation + 1800) % 3600)
+        elif sx * sy < 0:
+            # A reflected page draws the run unreflected, turned the other way.
+            request = replace(request, escapement=-escapement, orientation=-orientation)
+        return request, 0 if (sx < 0 or sy < 0) and not request.escapement % 3600 else None
+
+    def _raster_face(self, request, face):
+        """The raster face that GDI draws a request for one with, or an outline face where none can follow, and the
+        quarter turns of the run; see ``_selected``."""
+        scale, turns = tuple(map(abs, self.mapping.linear_scale)), None
+        if self.mapping.graphics_mode == GM_ADVANCED:
+            turns = quarter_turns(*self._linear_transform())
+            if turns is None:
+                # GDI realizes an outline face where a raster one cannot follow.
+                face = self.fonts.resolve(request, outline=True)
+                if not isinstance(face, BitmapFontFace) or face.vector:
+                    return face, None
+            elif turns:
+                m11, m12, m21, m22 = self._linear_transform()
+                scale = abs(m11 or m12), abs(m21 or m22)
+            turns = turns or None
+        elif min(self.mapping.linear_scale) < 0:
+            turns = 0
+        if isinstance(request, StockFont):
+            scale = 1, 1
+        square = bool(self.state.text_state.mapper_flags & ASPECT_FILTERING)
+        strikes = self.fonts.nearest_strikes(request, face, scale, square=square)
+        # A metafile record's font transform keeps the orientation where the world scales.
+        turned = self.font_xform is not None and request.orientation % 900 and not self._world_identity()
+        if strikes is None or turned:
+            # Nor does GDI's mapper keep a face with no strike near the request.
+            return self.fonts.resolve(request, outline=True), None
+        return strikes, turns
+
+    def _measured_advances(self, request, face, characters, fixed_origin, alignment):
+        """The advances the language pack draws a turned run with where the call gives none.
+
+        It measures the run as GetTextExtentExPoint does (break extra
+        included) and takes the differences of those extents.
+        """
+        shown = [not self._analysed(face) or not zero_width(character) for character in characters]
+        extents = ()
+        if any(shown):
+            text = "".join(compress(characters, shown))
+            extents = self._oriented_vector_text(request, face, text, None, fixed_origin, alignment, ()).extents
+        steps = (b - a for a, b in pairwise((0, *extents)))
+        return tuple(next(steps) if drawn else 0 for drawn in shown)
+
+    def _read(self, request, face, characters, reversed_reading, advances, fitted):
+        """A run as the language pack reorders it. ``fitted`` is false for advances that it measured itself.
+
+        Returns the characters from left to right with their advances; the
+        runs that hold them, or None where they keep their order; the
+        positions of formatting characters, which draw the font's blank
+        glyph; and whether the runs are drawn in more than one part.
+        """
+        if reorders(characters, reversed_reading):
+            found, whole = visual_runs(characters, reversed_reading, apart=_drawn_apart(face))
+            advances = self._fitted_advances(request, face, characters, found, advances)
+            order = [index for run in found for index in run.indices]
+            advances = tuple(advances[index] for index in order) if advances else advances
+            swapped = _read_characters(characters, found)
+            characters = "".join(swapped[index] for index in order)
+            runs, position = [], 0
+            for run in found:
+                runs.append(replace(run, indices=tuple(range(position, position + len(run.indices)))))
+                position += len(run.indices)
+            # Formatting characters draw the font's blank glyph without its
+            # advance; explicit advances still space them.
+            blanks = frozenset(index for index, character in enumerate(characters) if zero_width(character))
+            characters = "".join(" " if index in blanks else character for index, character in enumerate(characters))
+            return characters, advances, runs, blanks, not whole
+        if any(zero_width(character) or combining(character) for character in characters):
+            # Left to right, formatting characters keep only an explicit advance.
+            if advances and fitted:
+                found, _ = visual_runs(characters, False)
+                advances = self._fitted_advances(request, face, characters, found, advances)
+            blank = " " if advances else ""
+            characters = "".join(blank if zero_width(character) else character for character in characters)
+        return characters, advances, None, frozenset(), False
+
+    def _read_leftward(self, request, face, characters, runs, blanks, advances):
+        """The characters and advances of a run that holds glyphs read right to left but is drawn in one call.
+
+        That is a lone part, under the run's own alignment, or a vector run
+        whose parts line up along its baseline. Without ``advances`` the
+        glyphs advance by their own widths.
+        """
+        font_widths = self._reading_widths(request, face, characters, runs, blanks)
+        leftward = [False] * len(characters)
+        for run in runs:
+            for index in run.indices:
+                leftward[index] = run.far
+        lead, steps = _reading_steps(font_widths if advances is None else advances, font_widths, leftward)
+        return (" " + characters, (lead, *steps)) if lead else (characters, tuple(steps))
 
     def plain_text(self, point, text, strike, alignment, advances=(), rises=None):
         """Lay out characters or glyph indices as they stand at a logical point, in a given face.
@@ -628,14 +636,13 @@ class TextPreparation:
         state = replace(self.state, text_state=text_state, position=point, text_position=None)
         x, y = point
         args = {"x": x, "y": y, "text": text, "options": options, "advances": advances}
-        return replace(self, state=state, plain_face=strike.face)._prepare_realized(args)[0]
+        return replace(self, state=state, plain_face=strike.face)._layout(args)
 
     def _upright_text(
         self,
         request,
         face,
-        data,
-        decoded,
+        characters,
         glyph_indices,
         origin,
         alignment,
@@ -652,7 +659,6 @@ class TextPreparation:
         open with a space as it does a whole one.
         """
         sx, sy = self.mapping.linear_scale
-        characters = decoded.text if decoded is not None else None
         # A GM_ADVANCED vector run is laid out in logical units and placed
         # through the world-to-device transform.
         transform, compatible = self.vector_transform() if getattr(face, "vector", False) else (None, False)
@@ -716,9 +722,8 @@ class TextPreparation:
             and set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage)),
         )
         layout = lay(
-            text=data,
-            advances=advances,
             characters=characters,
+            advances=advances,
             glyph_indices=glyph_indices,
         )
         if language_pack and not parts and glyph_indices is None:
@@ -1064,7 +1069,7 @@ class TextPreparation:
                 return preparation._transformed_text(
                     request, face, text, None, fixed_origin, aligned, steps, options, ()
                 )
-            run = request, face, bytes(len(text)), DecodedText.single_byte(text), None, start
+            run = request, face, text, None, start
             if turns:
                 return preparation._turned_raster_text(*run, fixed_origin, turns, aligned, steps, (), True)
             precise_origin = tuple(Fraction(value, 16) for value in fixed_origin)
@@ -1262,8 +1267,7 @@ class TextPreparation:
         self,
         request,
         face,
-        data,
-        decoded,
+        characters,
         glyph_indices,
         origin,
         fixed_origin,
@@ -1276,7 +1280,6 @@ class TextPreparation:
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""
         m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
         scale = (abs(m11 or m12), abs(m21 or m22))
-        characters = decoded.text if decoded is not None else None
         font = self.fonts.layout_font(
             request,
             face,
@@ -1323,9 +1326,8 @@ class TextPreparation:
             extra_pixel_after=turns == 3,
         )
         layout = lay(
-            text=data,
-            advances=advances,
             characters=characters,
+            advances=advances,
             glyph_indices=glyph_indices,
         )
         if language_pack and glyph_indices is None:

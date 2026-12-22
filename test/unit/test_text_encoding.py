@@ -134,7 +134,7 @@ def test_single_byte_explicit_advances_remain_byte_indexed(face):
     data = b"\xe9\x80\xc6"
     characters = fonts.decode(REQUEST, face, data)
     raster = FontRun(face.realize(REQUEST, (1, 1)))
-    layout = layout_text(raster, data, 12, 40, 25, (21, 22, 23), opaque=False, max_pixels=10000, characters=characters)
+    layout = layout_text(raster, characters, 12, 40, 25, (21, 22, 23), opaque=False, max_pixels=10000)
     assert layout.position == (78, 40)
     assert tuple(x - glyph.bearing[0] for x, _, glyph in layout.glyphs) == (12, 33, 55)
 
@@ -272,12 +272,12 @@ def test_a_missing_linked_face_is_left_out_of_the_links(face):
     assert fonts.substitutions == [FontSubstitution("Unavailable", face.family, "linked font unavailable")]
 
 
-@pytest.mark.parametrize("control", [b"\t", b"\n", b"\r"])
+@pytest.mark.parametrize("control", ["\t", "\n", "\r"])
 @pytest.mark.parametrize("advances,expected", [((), (37, 40)), ((21, 22, 23), (78, 40))])
 def test_line_controls_are_blank_without_discarding_explicit_byte_advances(face, control, advances, expected):
     fonts = FontCollection([face])
     run = fonts.realize(REQUEST, face, (1, 1))
-    result = layout_text(run, b"A" + control + b"B", 12, 40, 25, advances, opaque=False, max_pixels=10000)
+    result = layout_text(run, "A" + control + "B", 12, 40, 25, advances, opaque=False, max_pixels=10000)
     assert result.glyphs[1][2].pixels == b""
     assert result.position == expected
 
@@ -341,7 +341,7 @@ def test_raw_control_fallback_does_not_implicitly_enable_notdef(control_fonts):
 
 def test_explicit_spacing_keeps_one_advance_per_control_byte(control_fonts):
     result = layout_text(
-        control_fonts, b"A\x81\0\x81B", 12, 40, 25, (21, 22, 23, 24, 25), opaque=False, max_pixels=10000
+        control_fonts, "A\x81\0\x81B", 12, 40, 25, (21, 22, 23, 24, 25), opaque=False, max_pixels=10000
     )
     assert result.position == (127, 40)
     assert tuple(x - glyph.bearing[0] for x, _, glyph in result.glyphs) == (12, 33, 55, 78, 102)
@@ -389,7 +389,7 @@ def test_paired_advances_do_not_blank_control_glyphs(control_fonts):
     assert raw == tuple(control_fonts._linked_glyph(c, 10000) for c in characters)
     assert any(g.size != (0, 0) for g in raw)
     layout = layout_text(
-        control_fonts, b"\x81\x8d", 0, 30, 24, (9, 11), vertical_advances=(2, 3), opaque=False, max_pixels=10000
+        control_fonts, characters, 0, 30, 24, (9, 11), vertical_advances=(2, 3), opaque=False, max_pixels=10000
     )
     assert tuple(glyph for _, _, glyph in layout.glyphs) == raw
 

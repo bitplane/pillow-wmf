@@ -30,10 +30,10 @@ UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Window
 
 REFUSALS = {
     ("wmf/recorder.py", "Recorder.prepare", "A WMF has no record for {}"): NO_RECORD,
-    ("text_preparation.py", "TextPreparation._prepare_realized", "GDI cannot realize the font"): UNREALIZED,
+    ("text_preparation.py", "TextPreparation._selected", "GDI cannot realize the font"): UNREALIZED,
     (
         "text_preparation.py",
-        "TextPreparation._prepare_realized",
+        "TextPreparation._selected",
         "GDI cannot realize the outline face standing in for a raster one",
     ): UNREALIZED,
     ("font.py", "FontFace.check_outline", "Glyph {} has more points or contours than maxp allows"): UNREALIZED,

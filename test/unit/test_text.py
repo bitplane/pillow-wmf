@@ -74,7 +74,7 @@ def test_opaque_cell_covers_ink_left_of_the_origin():
     """
 
     def left(advances, **options):
-        result = layout_text(MetricFont(), b"A B", 30, 30, 0, advances, opaque=True, max_pixels=10, **options)
+        result = layout_text(MetricFont(), "A B", 30, 30, 0, advances, opaque=True, max_pixels=10, **options)
         return result.background[0][0]
 
     assert left((9, 3, 7)) == left((), ansi_run=True) == left((9, 3, 7), measured=True) == 29
@@ -84,7 +84,7 @@ def test_opaque_cell_covers_ink_left_of_the_origin():
 @pytest.mark.parametrize("horizontal,origin_x", [(0, 30), (2, 11), (6, 20)])
 @pytest.mark.parametrize("vertical,baseline", [(0, 39), (8, 27), (24, 30)])
 def test_alignment_and_explicit_advances_use_metrics_and_protruding_ink(horizontal, origin_x, vertical, baseline):
-    result = layout_text(MetricFont(), b"A B", 30, 30, horizontal | vertical, (9, 3, 7), opaque=True, max_pixels=10)
+    result = layout_text(MetricFont(), "A B", 30, 30, horizontal | vertical, (9, 3, 7), opaque=True, max_pixels=10)
     assert [(x, y) for x, y, _ in result.glyphs] == [(origin_x + n - 1, baseline - 7) for n in (0, 9, 12)]
     # The cell spans the advances and widens over ink protruding past them.
     assert result.background == (
@@ -177,14 +177,14 @@ def test_realization_matches_native_metrics_and_device_advances(face, height, wi
 
 @pytest.mark.parametrize("alignment,position", [(25, (70, 30)), (27, (50, 30)), (31, None)])
 def test_current_position_alignment_uses_run_width(alignment, position):
-    result = layout_text(MetricFont(), b"AB", 60, 30, alignment, (), opaque=False, max_pixels=100)
+    result = layout_text(MetricFont(), "AB", 60, 30, alignment, (), opaque=False, max_pixels=100)
     assert result.position == position
 
 
 def test_explicit_signed_advances_override_justification_but_keep_character_extra():
     result = layout_text(
         MetricFont(),
-        b"A B",
+        "A B",
         20,
         30,
         25,
@@ -200,7 +200,7 @@ def test_explicit_signed_advances_override_justification_but_keep_character_extr
 
 
 @pytest.mark.parametrize(
-    "text,scale,justification,last_x", [(b"A B", 1, (2, 9), 13), (b"AB B", 1, (2, 9), 19), (b"AB", 2, (0, 0), 5)]
+    "text,scale,justification,last_x", [("A B", 1, (2, 9), 13), ("AB B", 1, (2, 9), 19), ("AB", 2, (0, 0), 5)]
 )
 def test_device_advance_ties_round_even_before_logical_conversion(text, scale, justification, last_x):
     result = layout_text(
