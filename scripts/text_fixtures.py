@@ -1,5 +1,7 @@
 """Compact controlled-font regressions for horizontal text layout."""
 
+from math import cos, radians, sin
+
 import aligned_extent_fixtures
 import arabic_cases
 import bidi_cases
@@ -79,6 +81,7 @@ def cases():
     yield "text-large-curves", large_curves()
     yield "text-smoothed-curves", smoothed_curves()
     yield "text-turned-whole-em", turned_whole_em()
+    yield "text-turned-curves", turned_curves()
     yield "text-device-widths", device_widths()
     yield "text-aligned-extents", aligned_extent_fixtures.wmf()
 
@@ -377,6 +380,34 @@ def smoothed_curves():
     for glyph, em, angle, quality, x, y in cells:
         recorder.select_object(recorder.create_font(Font(-em, 0, angle, angle, 400, quality=quality, face_name=name)))
         recorder.text_out(x, y, glyph)
+    return recorder
+
+
+def turned_curves():
+    """ClearType curves at many angles, each about the middle of its cell; their control points place them."""
+    recorder = Recorder()
+    recorder.set_background_mode(1)
+    recorder.set_text_alignment(24)
+    name = b"Pillow WMF Curves".ljust(32, b"\0")
+    # Glyphs and ems whose curves pass no sample closely, and their angles in degrees.
+    cells = (
+        *((b"D", 19, 5), (b"D", 17, 10), (b"D", 18, 20), (b"O", 15, 25), (b"D", 14, 25), (b"D", 25, 35)),
+        *((b"O", 25, 55), (b"D", 18, 60), (b"D", 15, 65), (b"O", 18, 80), (b"D", 14, 85), (b"D", 15, 95)),
+        *((b"D", 14, 100), (b"D", 16, 110), (b"D", 19, 115), (b"D", 16, 120), (b"D", 22, 140), (b"D", 20, 160)),
+        *((b"D", 19, 185), (b"D", 21, 195), (b"O", 15, 205), (b"O", 17, 210), (b"D", 22, 230), (b"O", 25, 235)),
+        *((b"D", 15, 245), (b"D", 14, 265), (b"O", 19, 335), (b"O", 17, 355)),
+    )
+    for index, (glyph, em, angle) in enumerate(cells):
+        row, column = divmod(index, 6)
+        recorder.select_object(
+            recorder.create_font(Font(-em, 0, 10 * angle, 10 * angle, 400, quality=5, face_name=name))
+        )
+        across, up, turn = em * (320 if glyph == b"O" else 288) / 1024, em * 320 / 1024, radians(angle)
+        recorder.text_out(
+            round(21 * column + 11 - across * cos(turn) + up * sin(turn)),
+            round(21 * row + 11 + across * sin(turn) + up * cos(turn)),
+            glyph,
+        )
     return recorder
 
 

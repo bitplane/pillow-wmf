@@ -100,7 +100,7 @@ def from_on_curve(raw, half):
 def scan_contours(raw, *, cleartype):
     """Contours of 26.6 (point, on-curve) pairs as ``scan_outline`` takes them, without the empty ones.
 
-    ClearType has lines for its arcs. The arcs themselves come closer to Windows in most of its large glyphs, but
+    ClearType has lines for its arcs. The arcs themselves come closer to Windows in most of its glyphs, but
     not in all that lines get right.
     """
     contours = map(flatten if cleartype else turning_arcs, raw)

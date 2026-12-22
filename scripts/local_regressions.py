@@ -154,6 +154,7 @@ text-gray-bold-large
 text-large-curves
 text-smoothed-curves
 text-turned-whole-em
+text-turned-curves
 text-turned-smoothing
 text-gray-colors
 text-smooth-backgrounds
