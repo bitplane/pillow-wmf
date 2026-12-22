@@ -536,26 +536,28 @@ class Mapping:
             self.viewport_extent = (x, y)
         self._fix_isotropic()
 
-    def scale_extent(self, *, window: bool, xn: int, xd: int, yn: int, yd: int) -> None:
+    def scale_extent(self, *, window: bool, xn: int, xd: int, yn: int, yd: int) -> bool:
         """ScaleWindowExtEx and ScaleViewportExtEx, in GDI's 32-bit integers.
 
         Each product wraps to 32 bits and divides truncating toward zero; a
         zero divisor, a zero result or the one overflowing quotient fails.
+        Returns whether it succeeded.
         """
         if self.mode not in (MM_ISOTROPIC, MM_ANISOTROPIC) or not xd or not yd:
-            return
+            return False
         old = self.window_extent if window else self.viewport_extent
         x, y = int32(old[0] * xn), int32(old[1] * yn)
         if (x == -(2**31) and xd == -1) or (y == -(2**31) and yd == -1):
-            return
+            return False
         x, y = scaled(x, 1, xd), scaled(y, 1, yd)
         if not x or not y:
-            return
+            return False
         if window:
             self.window_extent = (x, y)
         else:
             self.viewport_extent = (x, y)
         self._fix_isotropic()
+        return True
 
     def isotropic_viewport(self) -> tuple[int, int]:
         """The viewport extent with the window's physical aspect ratio.

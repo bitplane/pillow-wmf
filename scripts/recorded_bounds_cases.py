@@ -54,6 +54,41 @@ STEPS = {
 }
 
 POSITIONS = (
+    # ArcTo after a change, with and without a call between that uses it.
+    "advanced window-org arc-to",
+    "advanced shift arc-to",
+    "compatible window-org arc-to",
+    "compatible viewport-org arc-to",
+    "advanced window-org wide-pen arc-to",
+    "advanced shift rectangle arc-to",
+    "advanced shift compatible arc-to",
+    "compatible metric-mode far-line arc-to",
+    # Between two changes, a shape drawn as a path maps the position again.
+    "advanced far-line window-org rectangle viewport-org arc-to",
+    "advanced far-line window-org wide-pen rectangle viewport-org arc-to",
+    "advanced far-line turn rectangle viewport-org arc-to",
+    "advanced far-line window-org ellipse viewport-org arc-to",
+    "advanced far-line window-org arc viewport-org arc-to",
+    "advanced far-line window-org wide-pen arc viewport-org arc-to",
+    "advanced far-line window-org polyline viewport-org arc-to",
+    "advanced far-line turn polyline viewport-org arc-to",
+    "advanced far-line window-org wide-pen polyline viewport-org arc-to",
+    "advanced far-line window-org polyline wide-pen rectangle viewport-org arc-to",
+    "advanced far-line window-org poly-polyline viewport-org arc-to",
+    "advanced far-line window-org wide-pen poly-polyline viewport-org arc-to",
+    "advanced far-line window-org poly-polygon viewport-org arc-to",
+    "advanced far-move window-org rectangle viewport-org arc-to",
+    "advanced far-move window-org wide-pen rectangle viewport-org arc-to",
+    "compatible page far-line window-org poly-polygon viewport-org arc-to",
+    "compatible page far-line window-org wide-pen polyline viewport-org arc-to",
+    "compatible page far-line window-org polyline viewport-org arc-to",
+    # A page with free extents, on which shapes use up a change.
+    "compatible far-arc page arc-to",
+    "compatible isotropic far-arc viewport-org arc-to",
+    "compatible page far-line window-org wide-pen rectangle line-to",
+    # A path is measured without its pen.
+    "advanced wide-pen begin arc-to line-to end fill-path",
+    "advanced turn wide-pen begin arc-to line-to end fill-path",
     # Other bounds that these sequences brought up.
     "compatible metric-mode arc-to any-mode arc angle-arc",
     "advanced turn pixel",
