@@ -442,7 +442,7 @@ class _Run:
     def _past_far_edge(self, box):
         """The box of an outline run turned by right angles, or a vector run reflected too, which also covers its far
         edge along the run: its bottom, or its right edge reading leftward."""
-        upright = self.raster or self.placement is not None or self.filtered
+        upright = self.raster or self.placement is not None
         axis = None if self.font.opaque_cell is None and upright else _vector_run_axis(self.escapement, self.placement)
         if axis is None:
             return box
