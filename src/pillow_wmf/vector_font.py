@@ -558,6 +558,8 @@ class VectorFontFace(BitmapFontFace):
             codepage,
             missing_glyph,
             reflect,
+            stroke_scale,
+            advanced and tuple(advanced),
         )
         realized = self._sizes.get(key)
         if realized is None:

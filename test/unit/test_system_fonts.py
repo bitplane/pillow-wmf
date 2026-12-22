@@ -129,7 +129,15 @@ def test_directory_discovery_without_fontconfig(monkeypatch, platform, expected)
     def scan(root, pattern):
         assert pattern == "*"
         visited.append(str(root))
-        return iter([Path("/fonts/a.TTF"), Path("/fonts/b.ttc"), Path("/fonts/c.otf"), Path("/fonts/license.txt")])
+        return iter(
+            [
+                Path("/fonts/a.TTF"),
+                Path("/fonts/b.ttc"),
+                Path("/fonts/c.otf"),
+                Path("/fonts/d.otc"),
+                Path("/fonts/license.txt"),
+            ]
+        )
 
     monkeypatch.setattr(system_fonts.subprocess, "run", absent)
     monkeypatch.setattr(system_fonts.sys, "platform", platform)
@@ -138,7 +146,7 @@ def test_directory_discovery_without_fontconfig(monkeypatch, platform, expected)
     monkeypatch.setenv("WINDIR", "/windows")
     monkeypatch.setenv("LOCALAPPDATA", "/local")
     monkeypatch.setenv("XDG_DATA_HOME", "/xdg")
-    assert font_paths() == [Path("/fonts/a.TTF"), Path("/fonts/b.ttc"), Path("/fonts/c.otf")]
+    assert font_paths() == [Path("/fonts/a.TTF"), Path("/fonts/b.ttc"), Path("/fonts/c.otf"), Path("/fonts/d.otc")]
     assert visited == expected
 
 
@@ -398,11 +406,12 @@ def test_bad_font_inventory_entry_is_ignored(installed, tmp_path):
     assert fonts.resolve(request()).family == "Arial"
 
 
-def test_collection_face_indices_are_preserved(installed, tmp_path):
+@pytest.mark.parametrize("suffix", [".ttc", ".otc"])
+def test_collection_face_indices_are_preserved(installed, tmp_path, suffix):
     paths = [installed("First"), installed("Second")]
     collection = TTCollection()
     collection.fonts = [TTFont(path) for path in paths]
-    path = tmp_path / "faces.ttc"
+    path = tmp_path / f"faces{suffix}"
     try:
         collection.save(path)
     finally:
