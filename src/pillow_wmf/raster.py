@@ -44,6 +44,7 @@ from .constants import (
 from .ellipse import (
     advanced_arc,
     advanced_ellipse_cubics,
+    angle_arc_figure,
     arc_figure,
     box_corners,
     corner_ellipse_cubics,
@@ -54,7 +55,6 @@ from .ellipse import (
 )
 from .execution import CREATED_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
-from .gdi_math import angle_arc
 from .geometry import (
     DEFAULT_MAX_GEOMETRY_POINTS,
     DevicePath,
@@ -671,7 +671,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         # ArcTo starts from the DC's cached device position while it is
         # valid, even if a world transform has changed since it was cached.
         self._stroke_from_position(
-            path, self._floor_logical(path.commands[-1][-1]), cached=self._state.fixed_position is None
+            path, self.mapping.floor_logical(path.commands[-1][-1]), cached=self._state.fixed_position is None
         )
 
     def _compatible_arc(self, a):
@@ -685,22 +685,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         finally:
             state.recording_path, state.path = saved
         return DevicePath(figures[0][0]) if figures else None
-
-    def _floor_logical(self, point):
-        """The logical point at or below a 28.4 device point, as GetCurrentPositionEx reports it."""
-        if self.mapping.rotated:
-            m11, m12, m21, m22, dx, dy = self.mapping.device_world
-            x, y = point[0] / 16 - dx, point[1] / 16 - dy
-            det = m11 * m22 - m12 * m21
-            if not det or not all(map(math.isfinite, (x, y, det))):
-                return 0, 0  # GDI cannot invert the transform.
-            return math.floor((x * m22 - y * m21) / det), math.floor((y * m11 - x * m12) / det)
-        return tuple(
-            math.floor((Fraction(value, 16) - Fraction(origin)) / Fraction(scale))
-            if scale and math.isfinite(scale) and math.isfinite(origin)
-            else 0
-            for value, (scale, origin) in zip(point, self.mapping._transform(), strict=True)
-        )
 
     def _prepare_angle_arc(self, a):
         if a["radius"] < 0:
@@ -716,24 +700,10 @@ class RasterContext(ExecutionContext[DrawingState]):
             # GM_COMPATIBLE maps the circle's box to whole device pixels and
             # builds the arc in device space, about that box's centre.
             mapping, box = DEVICE_MAPPING, (*mapping.point(*box[:2]), *mapping.point(*box[2:]))
-        # AngleArc sweeps counterclockwise for positive angles, whatever the
-        # arc direction; a negative sweep is the mirror image of its opposite.
-        mirror = -1 if a["sweep"] < 0 else 1
-        arcs = angle_arc(mirror * a["start"], mirror * a["sweep"])
-        commands = ()
-        for sweep in arcs:
-            commands += advanced_arc(
-                mapping,
-                box,
-                None,
-                None,
-                direction=2 if mirror < 0 else 1,
-                null_pen=self._state.pen.style == PS_NULL,
-                sweep=sweep,
-            ).commands
-        cosine, sine = arcs[0][1].normal
-        end = x + radius * cosine, y - mirror * radius * sine
-        self._stroke_from_position(DevicePath(commands), end)
+        path, (cosine, sine) = angle_arc_figure(
+            mapping, box, a["start"], a["sweep"], null_pen=self._state.pen.style == PS_NULL
+        )
+        self._stroke_from_position(path, (x + radius * cosine, y + radius * sine))
 
     def _prepare_set_miter_limit(self, a):
         if not a["limit"] >= 1:

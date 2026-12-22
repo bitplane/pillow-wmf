@@ -403,22 +403,43 @@ class Mapping:
             for value, (scale, origin) in zip((x, y), self._transform(), strict=True)
         )
 
+    def floor_logical(self, point) -> tuple[int, int]:
+        """The logical point at or below a 28.4 device point, as GetCurrentPositionEx reports it."""
+        if self.rotated:
+            m11, m12, m21, m22, dx, dy = self.device_world
+            x, y = point[0] / 16 - dx, point[1] / 16 - dy
+            det = m11 * m22 - m12 * m21
+            if not det or not all(map(isfinite, (x, y, det))):
+                return 0, 0  # GDI cannot invert the transform.
+            return floor((x * m22 - y * m21) / det), floor((y * m11 - x * m12) / det)
+        return tuple(
+            floor((Fraction(value, 16) - Fraction(origin)) / Fraction(scale))
+            if scale and isfinite(scale) and isfinite(origin)
+            else 0
+            for value, (scale, origin) in zip(point, self._transform(), strict=True)
+        )
+
     def device_logical_point(self, x: int, y: int) -> tuple[int, int]:
-        """GDI's device-to-logical mapping of a whole pixel.
+        """GDI's device-to-logical mapping of a whole pixel; see ``fixed_logical_point``."""
+        return self.fixed_logical_point(x * 16, y * 16)
+
+    def fixed_logical_point(self, x16: int, y16: int) -> tuple[int, int]:
+        """GDI's device-to-logical mapping of a 28.4 point.
 
         DPtoLP, GetClipBox and GetCurrentPositionEx use it. GDI inverts the
         world-to-device matrix in float32, in 28.4 units: for a scale alone
         each axis takes the other's scale over their product, m22 / (m11 m22),
         which is not always the nearest float32 to 1 / m11. That is why
         halves round up on a page scaled by four sevenths but down at two
-        thirds and four fifths. The pixel's 28.4 value times the inverse is
+        thirds and four fifths. The 28.4 value times the inverse is
         rounded half away from zero, and so is the inverted translation
         added to it. A unit scale shifts by the 28.4 translation's whole
         pixels instead.
         """
         f = float32
         m11, m12, m21, m22, dx, dy = (f(value * 16) for value in self.device_world)
-        x16, y16 = f(x * 16), f(y * 16)
+        x, y = x16 >> 4, y16 >> 4
+        x16, y16 = f(x16), f(y16)
         if not (m12 or m21):
             if m11 == m22 == 16:
                 return x - (fixed(dx / 16) >> 4), y - (fixed(dy / 16) >> 4)

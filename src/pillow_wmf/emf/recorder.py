@@ -25,8 +25,7 @@ import heapq
 import struct
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from fractions import Fraction
-from math import cos, floor, radians, sin
+from math import floor
 
 from ..binary import ResourceLimitError
 from ..bitmap import encode_dib24, read_dib
@@ -41,7 +40,7 @@ from ..constants import (
     PS_INSIDEFRAME,
     PS_NULL,
 )
-from ..ellipse import advanced_arc, arc_figure
+from ..ellipse import advanced_arc, angle_arc_figure
 from ..gdi import Call, Handle, InvalidOperation
 from ..geometry import DevicePath, coverage_spans
 from ..limits import DEFAULT_LIMITS, MAX_CLIP_PATH_ROWS
@@ -52,6 +51,7 @@ from ..objects import BitmapData, EncodedText, FontRequest, RegionGeometry
 from ..raster import POSITION_INVALIDATING_CALLS, brush_created, ext_pen_created, text_path_figures
 from ..stroke import realize_pen
 from ..trace import CREATED_KINDS, TraceContext
+from ..world import in_range as in_world_range
 from ..world import modified as modified_world
 from . import bitmaps, fixed, text, variable
 from .file import Metafile
@@ -547,17 +547,27 @@ class Recorder(TraceContext):
             x1, y1 = x1 - 1, y1 - 1
         return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
 
-    def _inclusive(self, state: _State, right: int, bottom: int) -> tuple[int, int]:
-        """GM_COMPATIBLE box edges moved in by one device pixel's logical size.
-
-        The logical size of a device pixel is the window extent over the
-        viewport extent; the result rounds half to even.
-        """
-        if state.graphics_mode != GM_COMPATIBLE:
-            return right, bottom
+    @staticmethod
+    def _mirrored(state: _State) -> tuple[bool, bool]:
+        """Whether the page runs leftward, and whether it runs upward, on the device."""
         mapping = state.mapping
-        steps = (Fraction(w, v) for w, v in zip(mapping.window_extent, mapping.viewport_extent, strict=True))
-        return tuple(round(edge - step) for edge, step in zip((right, bottom), steps, strict=True))
+        return tuple((w < 0) != (v < 0) for w, v in zip(mapping.window_extent, mapping.viewport_extent, strict=True))
+
+    def _shape_box(self, state: _State, a) -> tuple[Rect, Rect]:
+        """A shape's logical box, and the box its record holds.
+
+        In GM_COMPATIBLE both have their edges in device order, and the
+        record's far ones are moved in by a pixel: mapped to 28.4 device
+        units, less 16, and back.
+        """
+        left, top, right, bottom = (a[key] for key in ("left", "top", "right", "bottom"))
+        if state.graphics_mode != GM_COMPATIBLE:
+            return (left, top, right, bottom), (left, top, right, bottom)
+        across, down = self._mirrored(state)
+        left, right = sorted((left, right), reverse=across)
+        top, bottom = sorted((top, bottom), reverse=down)
+        x, y = state.mapping.fixed_point(right, bottom)
+        return (left, top, right, bottom), (left, top, *state.mapping.fixed_logical_point(x - 16, y - 16))
 
     def _extent(self, state: _State, *, frame: bool = False) -> tuple[int, int]:
         """How far a wide stroke reaches past its figure, per axis in 28.4.
@@ -577,7 +587,7 @@ class Recorder(TraceContext):
             return (0, 0)
         mapping, width = state.mapping, pen.width
         if mapping.rotated:
-            m11, m12, m21, m22 = mapping.world[:4]
+            m11, m12, m21, m22 = mapping.device_world[:4]
         else:
             (m11, _), (m22, _) = mapping._transform()
             m12 = m21 = 0.0
@@ -630,6 +640,22 @@ class Recorder(TraceContext):
             # Under rotation or shear only the exact point counts.
             return ((), (), (pixel,)) if state.mapping.rotated else ((state.position,), (), (pixel,))
         return (state.position,), (), ()
+
+    def _line_box(self, state: _State, points, start=((), (), ())) -> Rect | None:
+        """The stroked device box of lines or curves through logical points.
+
+        ``start`` is what ``_start`` gives of the current position. In
+        GM_ADVANCED a wide stroke reaches out from the exact 28.4 points.
+        """
+        logical, exact, pixels = start
+        points = (*logical, *points)
+        wide = not state.recording_path and self._extent(state) != (0, 0)
+        if wide and state.graphics_mode == GM_ADVANCED:
+            return self._stroked(state, _box(pixels), fixed_points=(*exact, *state.mapping.fixed_points(points)))
+        box = self._device_box(state, points)
+        if pixels:
+            box = _union(box, _box(pixels))
+        return self._stroked(state, box, fixed_points=exact)
 
     def _clipped(self, state: _State, box: Rect | None) -> Rect | None:
         """Record bounds are clipped like the header's, outside path brackets."""
@@ -1090,10 +1116,21 @@ class Recorder(TraceContext):
         # Recorded lazily, before the next arc that depends on it.
         state.arc_direction = a["direction"]
 
+    def _world_direction(self, state) -> int:
+        """The arc direction in world space, where playback takes it.
+
+        GM_COMPATIBLE has it in device space, so a page mirrored along one
+        axis reverses it.
+        """
+        across, down = self._mirrored(state)
+        reversed_ = state.graphics_mode == GM_COMPATIBLE and across != down
+        return 3 - state.arc_direction if reversed_ else state.arc_direction
+
     def _arc_direction(self, state, records):
-        if state.arc_direction != state.recorded_arc_direction:
-            records.append(fixed.SetArcDirection(state.arc_direction))
-            state.recorded_arc_direction = state.arc_direction
+        direction = self._world_direction(state)
+        if direction != state.recorded_arc_direction:
+            records.append(fixed.SetArcDirection(direction))
+            state.recorded_arc_direction = direction
 
     def _record_set_miter_limit(self, a, state, records):
         # Native recording truncates the float limit to the record's integer.
@@ -1108,9 +1145,10 @@ class Recorder(TraceContext):
         # matrix, even in GM_COMPATIBLE, where the call itself then fails.
         records.append(fixed.SetWorldTransform(*values))
         records.append(fixed.ModifyWorldTransform(*values, 4))
-        if state.graphics_mode == GM_ADVANCED:
-            state.mapping.world = values
-            state.world_transformed |= tuple(map(float, values)) != IDENTITY_TRANSFORM
+        world = tuple(map(float32, values))
+        if state.graphics_mode == GM_ADVANCED and in_world_range(world):
+            state.mapping.world = world
+            state.world_transformed |= world != IDENTITY_TRANSFORM
 
     def _record_modify_world_transform(self, a, state, records):
         values = tuple(a[key] for key in ("m11", "m12", "m21", "m22", "dx", "dy"))
@@ -1123,14 +1161,26 @@ class Recorder(TraceContext):
 
     # Drawing
 
-    def _turned_over(self, state, a, right, bottom) -> bool:
+    def _turned_over(self, state, box) -> bool:
         """Whether GM_COMPATIBLE's inclusive edges turn a curved shape's box over.
 
         The recording DC then records nothing, and nothing is drawn.
         """
-        return state.graphics_mode == GM_COMPATIBLE and (
-            right < a["left"] <= a["right"] or bottom < a["top"] <= a["bottom"]
-        )
+        if state.graphics_mode != GM_COMPATIBLE:
+            return False
+        left, top, right, bottom = box
+        across, down = self._mirrored(state)
+        return (right > left if across else right < left) or (bottom > top if down else bottom < top)
+
+    @staticmethod
+    def _shape_shadow(state: _State):
+        """A raster DC with the recording DC's transform and arc direction, to build shapes as they are drawn."""
+        from ..raster import RasterContext
+
+        shadow = RasterContext(1, 1, trace_calls=False)
+        shadow.mapping = deepcopy(state.mapping)
+        shadow._state.arc_direction = state.arc_direction
+        return shadow
 
     def _figure_box(self, state, call) -> Rect:
         """The device box a rotated curved shape's figure spans, control points included.
@@ -1139,11 +1189,7 @@ class Recorder(TraceContext):
         DC's transform; the box floors its least and ceils its greatest 28.4
         coordinates.
         """
-        from ..raster import RasterContext
-
-        shadow = RasterContext(1, 1, trace_calls=False)
-        shadow.mapping = deepcopy(state.mapping)
-        shadow._state.arc_direction = state.arc_direction
+        shadow = self._shape_shadow(state)
         shadow.begin_path()
         shadow.invoke(call)
         shadow.end_path()
@@ -1152,21 +1198,21 @@ class Recorder(TraceContext):
         return min(xs) >> 4, min(ys) >> 4, (max(xs) + 15) >> 4, (max(ys) + 15) >> 4
 
     def _record_box(self, a, state, records, record_type, *extra):
-        left, top = a["left"], a["top"]
-        right, bottom = self._inclusive(state, a["right"], a["bottom"])
-        if record_type is not fixed.Rectangle and self._turned_over(state, a, right, bottom):
+        outer, inner = self._shape_box(state, a)
+        if record_type is not fixed.Rectangle and self._turned_over(state, inner):
             return
         if record_type is fixed.Rectangle and state.recording_path and state.pen.style != PS_INSIDEFRAME:
             # Inside-frame pens inset the box; the shadow DC follows that.
-            box = self._device_rect(state, left, top, a["right"], a["bottom"])
+            box = self._device_rect(state, *outer)
             corners = ((box[2], box[1]), (box[0], box[1]), (box[0], box[3]), (box[2], box[3]))
             if state.figures is not None:
                 state.figures.append(([(x * 16, y * 16) for x, y in corners], True))
         else:
             self._untraced(state)
-        records.append(record_type(left, top, right, bottom, *extra))
+        self._arc_direction(state, records)  # Drawn the same either way, but recorded.
+        records.append(record_type(*inner, *extra))
         rectangle = record_type is fixed.Rectangle
-        box = self._device_rect(state, left, top, a["right"], a["bottom"], closed=rectangle, curved=not rectangle)
+        box = self._device_rect(state, *outer, closed=rectangle, curved=not rectangle)
         if state.mapping.rotated and not rectangle and state.pen.style not in (PS_NULL, PS_INSIDEFRAME):
             name = "ellipse" if record_type is fixed.Ellipse else "round_rect"
             arguments = {k: a[k] for k in ("left", "top", "right", "bottom")}
@@ -1194,77 +1240,48 @@ class Recorder(TraceContext):
     def _record_round_rect(self, a, state, records):
         self._record_box(a, state, records, fixed.RoundRect, a["ellipse_width"], a["ellipse_height"])
 
-    def _radial(self, a, state, records, record_type):
+    def _radial(self, a, state, records, record_type, name):
         """Arcs, chords and pies count only the drawn sweep, and a pie its centre."""
-        left, top = a["left"], a["top"]
-        right, bottom = self._inclusive(state, a["right"], a["bottom"])
-        if self._turned_over(state, a, right, bottom):
+        _, inner = self._shape_box(state, a)
+        if self._turned_over(state, inner):
             return
         self._untraced(state)
-        start, end = (a["start_x"], a["start_y"]), (a["end_x"], a["end_y"])
         self._arc_direction(state, records)
-        records.append(record_type(left, top, right, bottom, *start, *end))
-        x0, y0, x1, y1 = self._device_rect(state, left, top, a["right"], a["bottom"], curved=True)
-        closure = {fixed.Arc: "open", fixed.ArcTo: "open", fixed.Chord: "chord", fixed.Pie: "pie"}[record_type]
-        # A logical box without width or height sweeps its whole ellipse.
-        degenerate = a["left"] == a["right"] or a["top"] == a["bottom"]
-        figure = arc_figure(
-            x0,
-            y0,
-            x1 + 1,
-            y1 + 1,
-            self._device(state, *start),
-            self._device(state, *end),
-            closure=closure,
-            radial_bounds=(x0, y0, x0 if degenerate else x1 + 1, y1 + 1),
-        )
-        points = [point for command in figure.commands for point in command]
-        xs, ys = [x for x, _ in points], [y for _, y in points]
-        box = (min(xs) >> 4, min(ys) >> 4, (max(xs) + 15) >> 4, (max(ys) + 15) >> 4)
-        if state.mapping.rotated and state.pen.style not in (PS_NULL, PS_INSIDEFRAME):
-            name = {fixed.Arc: "arc", fixed.ArcTo: "arc", fixed.Chord: "chord", fixed.Pie: "pie"}[record_type]
-            box = self._figure_box(state, Call.make(name, **{k: a[k] for k in _RADIAL_ARGUMENTS}))
-        if record_type is fixed.ArcTo:
-            box = _union(box, self._device_box(state, (state.position,)))
+        records.append(record_type(*inner, a["start_x"], a["start_y"], a["end_x"], a["end_y"]))
+        box = self._figure_box(state, Call.make(name, **{k: a[k] for k in _RADIAL_ARGUMENTS}))
         self._draw(state, self._stroked(state, box))
 
     def _record_arc(self, a, state, records):
-        self._radial(a, state, records, fixed.Arc)
+        self._radial(a, state, records, fixed.Arc, "arc")
 
     def _record_chord(self, a, state, records):
-        self._radial(a, state, records, fixed.Chord)
+        self._radial(a, state, records, fixed.Chord, "chord")
 
     def _record_pie(self, a, state, records):
-        self._radial(a, state, records, fixed.Pie)
+        self._radial(a, state, records, fixed.Pie, "pie")
 
-    def _arc_path(self, state, box, start, end, *, direction, radial_box=None, inside_frame=False):
-        """The GM_ADVANCED arc a metafile DC strokes for ArcTo and AngleArc.
+    def _arc_to_path(self, state, a):
+        """The arc a metafile DC strokes for ArcTo: in GM_COMPATIBLE, the one Arc draws.
 
-        ``radial_box`` normalizes the radials when it differs from the drawn box.
-        With ``inside_frame``, a wide inside-frame pen insets the radial box at
-        its corners, and a box narrower than the pen gives None.
+        A wide inside-frame pen insets the call's box at its corners, as in
+        GM_ADVANCED whatever the mode; one wider than the box gives None.
         """
+        box, inner = self._shape_box(state, a)
         width, pen = 0, state.pen
-        if inside_frame and pen.style == PS_INSIDEFRAME:
+        if pen.style == PS_INSIDEFRAME:
             geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
             if not realize_pen(pen.width, *state.mapping.linear_scale, geometric=geometric).cosmetic:
-                width, box = pen.width, radial_box or box
+                width, inner = pen.width, box
+        if state.graphics_mode == GM_COMPATIBLE and not width:
+            return self._shape_shadow(state)._compatible_arc(a)
         return advanced_arc(
-            state.mapping, box, start, end, direction=direction, inside_frame=width, radial_box=radial_box
-        )
-
-    @staticmethod
-    def _floor_logical(state, point):
-        """The logical point at or below a 28.4 device point, as GetCurrentPositionEx reports it."""
-        mapping = state.mapping
-        if mapping.rotated:
-            m11, m12, m21, m22, dx, dy = mapping.world
-            x, y = point[0] / 16 - dx, point[1] / 16 - dy
-            det = m11 * m22 - m12 * m21
-            return floor((x * m22 - y * m21) / det), floor((y * m11 - x * m12) / det)
-        return tuple(
-            floor((Fraction(value, 16) - Fraction(origin)) / Fraction(scale))
-            for value, (scale, origin) in zip(point, mapping._transform(), strict=True)
+            state.mapping,
+            inner,
+            (a["start_x"], a["start_y"]),
+            (a["end_x"], a["end_y"]),
+            direction=self._world_direction(state),
+            inside_frame=width,
+            radial_box=box,
         )
 
     def _stroke_from_position(self, state, path, end, *, cached=False):
@@ -1301,30 +1318,20 @@ class Recorder(TraceContext):
         state.fixed_position = path.commands[-1][-1]
 
     def _record_arc_to(self, a, state, records):
-        left, top = a["left"], a["top"]
-        right, bottom = self._inclusive(state, a["right"], a["bottom"])
-        if self._turned_over(state, a, right, bottom):
+        outer, inner = self._shape_box(state, a)
+        if self._turned_over(state, inner):
             return
         self._untraced(state)
         start, end = (a["start_x"], a["start_y"]), (a["end_x"], a["end_y"])
         self._arc_direction(state, records)
-        records.append(fixed.ArcTo(left, top, right, bottom, *start, *end))
-        # The ellipse fills the inclusive box; the radials keep the given box.
-        path = self._arc_path(
-            state,
-            (left, top, right, bottom),
-            start,
-            end,
-            direction=state.arc_direction,
-            radial_box=(left, top, a["right"], a["bottom"]),
-            inside_frame=True,
-        )
+        records.append(fixed.ArcTo(*inner, *start, *end))
+        path = self._arc_to_path(state, a)
         if path is None:
             return  # A box narrower than an inside-frame pen: the call does nothing.
         # The current position is the arc's 28.4 end, floored to a logical point.
         # A DC whose position was never set starts ArcTo from the device origin.
         self._stroke_from_position(
-            state, path, self._floor_logical(state, path.commands[-1][-1]), cached=state.fixed_position is None
+            state, path, state.mapping.floor_logical(path.commands[-1][-1]), cached=state.fixed_position is None
         )
 
     def _record_move_to(self, a, state, records):
@@ -1336,11 +1343,7 @@ class Recorder(TraceContext):
     def _record_line_to(self, a, state, records):
         records.append(fixed.LineTo(a["x"], a["y"]))
         self._trace(state, (state.position, (a["x"], a["y"])), extend=True)
-        logical, exact, pixels = self._start(state)
-        box = self._device_box(state, (*logical, (a["x"], a["y"])))
-        if pixels:
-            box = _union(box, _box(pixels))
-        self._draw(state, self._stroked(state, box, fixed_points=exact))
+        self._draw(state, self._line_box(state, ((a["x"], a["y"]),), self._start(state)))
         state.position, state.fixed_position = (a["x"], a["y"]), None
         state.device_position = state.mapping.fixed_point(a["x"], a["y"])
 
@@ -1356,11 +1359,8 @@ class Recorder(TraceContext):
         # The *To forms start from the current position, unless PolyDraw
         # opens with a move.
         moves = "types" in a and a["types"][:1] == bytes((PT_MOVETO,))
-        logical, exact, pixels = self._start(state) if to and not moves else ((), (), ())
-        box = self._device_box(state, (*logical, *points))
-        if pixels:
-            box = _union(box, _box(pixels))
-        bounds = self._clipped(state, self._stroked(state, box, fixed_points=exact))
+        start = self._start(state) if to and not moves else ((), (), ())
+        bounds = self._clipped(state, self._line_box(state, points, start))
         record_type = narrow if _fits16(points) else wide
         extra = (a["types"],) if "types" in a else ()
         # Inside a path bracket the record's own bounds are empty.
@@ -1395,7 +1395,7 @@ class Recorder(TraceContext):
         for figure in figures:
             self._trace(state, figure, closed=wide is variable.PolyPolygon)
         flat = tuple(point for figure in figures for point in figure)
-        bounds = self._clipped(state, self._stroked(state, self._device_box(state, flat)))
+        bounds = self._clipped(state, self._line_box(state, flat))
         record_type = narrow if _fits16(flat) else wide
         written = None if state.recording_path else bounds
         records.append(record_type(written or (0, 0, -1, -1), figures))
@@ -1411,18 +1411,12 @@ class Recorder(TraceContext):
         self._untraced(state)
         x, y, radius = a["x"], a["y"], a["radius"]
         self._arc_direction(state, records)
-        records.append(fixed.AngleArc(x, y, radius, a["start"], a["sweep"]))
-        # Angles reduce to one turn first, as native trigonometry does.
-        first, last = radians(a["start"] % 360), radians((a["start"] + a["sweep"]) % 360)
-        start = (x + radius * cos(first), y - radius * sin(first))
-        end = (x + radius * cos(last), y - radius * sin(last))
-        # AngleArc sweeps counterclockwise for positive angles, whatever the arc
-        # direction; a sweep of a turn or more covers the whole circle.
+        records.append(fixed.AngleArc(x, y, radius & 0xFFFFFFFF, a["start"], a["sweep"]))
+        if radius < 0:
+            return  # A radius past 2^31 fails natively.
         box = (x - radius, y - radius, x + radius, y + radius)
-        path = self._arc_path(
-            state, box, start, start if abs(a["sweep"]) >= 360 else end, direction=2 if a["sweep"] < 0 else 1
-        )
-        self._stroke_from_position(state, path, end)
+        path, (cosine, sine) = angle_arc_figure(state.mapping, box, a["start"], a["sweep"])
+        self._stroke_from_position(state, path, (x + radius * cosine, y + radius * sine))
 
     def _record_set_pixel(self, a, state, records):
         records.append(fixed.SetPixelV(a["x"], a["y"], a["color"]))
@@ -1513,17 +1507,7 @@ class Recorder(TraceContext):
             return
         if call.name == "arc_to" and graphics_mode != GM_ADVANCED:
             # The figure the recording DC builds: see _record_arc_to.
-            a = call.kwargs
-            right, bottom = self._inclusive(state, a["right"], a["bottom"])
-            path = self._arc_path(
-                state,
-                (a["left"], a["top"], right, bottom),
-                (a["start_x"], a["start_y"]),
-                (a["end_x"], a["end_y"]),
-                direction=state.arc_direction,
-                radial_box=(a["left"], a["top"], a["right"], a["bottom"]),
-                inside_frame=True,
-            )
+            path = self._arc_to_path(state, call.kwargs)
             if path is None:
                 return
             try:
@@ -1534,7 +1518,7 @@ class Recorder(TraceContext):
                 shadow.mapping = deepcopy(state.mapping)
                 shadow._stroke_from_position(
                     path,
-                    self._floor_logical(state, path.commands[-1][-1]),
+                    state.mapping.floor_logical(path.commands[-1][-1]),
                     cached=state.fixed_position is None,
                 )
             except InvalidOperation:
@@ -1903,14 +1887,14 @@ class Recorder(TraceContext):
 
     def _record_stretch_dib(self, a, state, records):
         data = a["source"].data
-        layout = read_dib(a["source"])
+        layout = read_dib(a["source"], color_usage=a["color_usage"])
         info, bits = data[: layout.offset], data[layout.offset :]
-        bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"])
+        bounds = self._clipped(state, self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"]))
         cls = bitmaps.StretchDIBits
         offset = 8 + struct.calcsize("<" + cls.wire_layout)
         records.append(
             cls(
-                *bounds,
+                *(bounds or (0, 0, -1, -1)),
                 a["x"],
                 a["y"],
                 a["src_x"],
@@ -2033,8 +2017,10 @@ _SAVED = (
     "fixed_position",
     "device_position",
     "clip",
+    "fill_mode",
     "miter_limit",
     "brush_null",
+    "palette",
     "background",
     "arc_direction",
     "font",
