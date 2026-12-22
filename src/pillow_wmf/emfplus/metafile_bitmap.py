@@ -8,7 +8,6 @@ ones, and draws the bitmap as an image, with the modes in force.
 from dataclasses import dataclass
 from fractions import Fraction
 from math import sqrt
-from typing import TYPE_CHECKING
 
 from ..raster import RasterContext
 from .constants import InterpolationMode, UnitType
@@ -18,9 +17,7 @@ from .image_geometry import Rect, rounded
 from .image_records import Target
 from .pixels import REFERENCE_DPI
 from .single import Matrix, PointF, add, divide, f32, next_below, sub
-
-if TYPE_CHECKING:
-    from .player import State
+from .state import State
 
 LARGEST_SIDE, LARGEST_OTHER_SIDE = 1024, 512
 
@@ -93,7 +90,7 @@ class MetafileBitmap:
     def context(self, graphics: Graphics) -> RasterContext:
         return graphics.gdi_context(self.size)
 
-    def draw(self, graphics: Graphics, context: RasterContext, state: "State") -> None:
+    def draw(self, graphics: Graphics, context: RasterContext, state: State) -> None:
         """Draw what the context holds, and clear it. The transform is that of the metafile's beginning."""
         width, height = self.size
         pixels = _Pixels(width, height, graphics.taken(context))
