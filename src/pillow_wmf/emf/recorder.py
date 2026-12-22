@@ -984,6 +984,8 @@ class Recorder(TraceContext):
     # Mapping
 
     def _record_set_map_mode(self, a, state, records):
+        if a["mode"] == state.mapping.mode != MM_ISOTROPIC:
+            return  # Nothing changes, and only MM_ISOTROPIC is written again.
         state.transform_changed |= a["mode"] not in (state.mapping.mode, MM_ANISOTROPIC)
         state.mapping.set_mode(a["mode"])
         records.append(fixed.SetMapMode(a["mode"]))
