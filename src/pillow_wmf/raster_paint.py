@@ -129,6 +129,22 @@ def _string_ink(glyphs, width, height):
     return [(left, top, combined), *(glyphs[index] for index in sorted(rest))]
 
 
+def _bounds(contour):
+    xs, ys = zip(*contour, strict=True)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _upright(contour):
+    """Whether a run's cell lies along the device axes."""
+    left, top, right, bottom = _bounds(contour)
+    return set(contour) <= {(left, top), (right, top), (right, bottom), (left, bottom)}
+
+
+def _within(glyph, left, top, box):
+    """Whether a glyph's bitmap at ``left`` and ``top`` lies in a box."""
+    return box[0] <= left and box[1] <= top and left + glyph.size[0] <= box[2] and top + glyph.size[1] <= box[3]
+
+
 BATCHED_PIXELS = 1 << 22  # The most pixels of one band that ``spans`` changes at once.
 
 
@@ -503,7 +519,12 @@ class RasterPainter:
         surface = (0, 0, self._width, self._height)
         given = rectangle if options & ETO_CLIPPED else surface
         drawn = set()
+        backgrounds = [rectangle] * bool(options & ETO_OPAQUE)
+        if layout.background is not None and _upright(layout.background):
+            backgrounds.append(_bounds(layout.background))
         for left, top, glyph in _string_ink(layout.glyphs, self._width, self._height):
+            if glyph.smoothing == "gray" and any(_within(glyph, left, top, box) for box in backgrounds):
+                glyph = replace(glyph, smoothing="opaque gray")
             if glyph.clip is not None:
                 near, far = zip(*((box[:2], box[2:]) for box in (surface, given, glyph.clip)), strict=True)
                 rectangle = (*map(max, *near), *map(min, *far))

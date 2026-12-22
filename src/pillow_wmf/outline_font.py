@@ -10,7 +10,7 @@ from .binary import ResourceLimitError
 from .components import UNROUNDED, offset_grids, scaled_offsets
 from .embolden import embolden
 from .freetype_face import FREETYPE, Face, UnrealizedFont, draws_stubs
-from .glyph import Glyph
+from .glyph import Glyph, pixel_mask
 from .outline_scan import (
     flatten,
     offset_contours,
@@ -148,16 +148,4 @@ class OutlineFont:
             strength = self._strength()
             pixels = spread(pixels, (sign(wa), sign(wc)), strength + 1)
             pixels = spread(pixels, (sign(wb), sign(wd)), strength)
-        return self._mask(self._cropped(pixels), index, max_pixels)
-
-    def _mask(self, pixels, index, max_pixels):
-        if not pixels:
-            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
-        xs, ys = [x for x, _ in pixels], [y for _, y in pixels]
-        left, top, width, height = min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
-        if width * height > max_pixels:
-            raise ResourceLimitError("Glyph pixel limit exceeded")
-        mask = bytearray(width * height)
-        for x, y in pixels:
-            mask[(y - top) * width + x - left] = 255
-        return Glyph((width, height), (left, top), bytes(mask), 0, index, 1)
+        return pixel_mask(self._cropped(pixels), index, max_pixels)

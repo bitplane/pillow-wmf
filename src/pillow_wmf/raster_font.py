@@ -11,12 +11,13 @@ import freetype as ft
 from .binary import ResourceLimitError
 from .components import offset_grids, scaled_offsets, shift_outline, sized_offsets
 from .face_metrics import ScaledWidths, character_glyph
-from .font_scaler import scaler
+from .font_scaler import OBLIQUE, scaler
 from .freetype_face import FREETYPE, Face, UnrealizedFont, load_glyph, unpack_bitmap
-from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start
+from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start, pixel_mask
 from .mapping import rounded
-from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, smoothed_mask
+from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
+from .transformed_font import SLANT
 
 
 class Strike:
@@ -238,22 +239,22 @@ class RasterFont:
         slot = self.font.glyph
         self._place_components(index, hinted=True)
         # The pixels that the glyph touches before bold is simulated.
-        slope = 0.34 * italic
+        slope = float(SLANT) * italic
         xs = [x + slope * y for x, y in slot.outline.points] or [0]
         plain_start, plain_end = floor(min(xs) / 64), ceil(max(xs) / 64)
         if bold and cleartype:
             # With ClearType, those that its samples cover.
             plain_end = cleartype_end(Fraction(max(xs)) / 64)
-        if bold and self.quality == 4 and samples is None and not italic:
+        if bold and self.quality == 4 and samples is None:
             # Instructions have fitted the outline whose samples simulated bold smears.
-            samples = device_contours(slot.outline), sampled_bold(bold_strength(ppem))
+            samples = device_contours(slot.outline, OBLIQUE * italic), sampled_bold(bold_strength(ppem))
         if bold:
             ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
             advance += bool(advance)  # An advance that rounds to nothing stays so.
         if italic:
             # Measured native outline shear, distinct from FreeType's
             # default oblique angle. Real-font masks remain approximate.
-            shear = ft.Matrix(65536, rounded(0.34 * 65536), 0, 65536)
+            shear = ft.Matrix(65536, OBLIQUE, 0, 65536)
             ft.FT_Outline_Transform(byref(slot.outline._FT_Outline), byref(shear))
         ink_bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS)
         bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_PIXELS)
@@ -279,6 +280,7 @@ class RasterFont:
             last_column = max(plain_start, 0) + plain_end - plain_start + 1
         else:
             last_column = bearing[0] + size[0] - 1 if sampled_end is None else sampled_end
+        reach = 0 if cleartype or bold else rounded(Fraction(max(xs)) / 64)
         if window is not None:
             # What the bitmap leaves out is no ink to the background either.
             start, end, _ = window
@@ -296,6 +298,7 @@ class RasterFont:
             background_ink_span=ink_span,
             first_column=first_column,
             last_column=last_column,
+            reach=reach if window is None else min(reach, window[1]),
             path_source=self.path_outlines,
             smoothing=smoothing,
         )
@@ -309,9 +312,9 @@ class RasterFont:
             styled = masks.glyph(index, max_pixels)
             return styled.size, styled.bearing, styled.pixels, None
         if self.quality == 3:
-            slot.render(ft.FT_RENDER_MODE_MONO)
-            bitmap = slot.bitmap
-            return (bitmap.width, bitmap.rows), (slot.bitmap_left, -slot.bitmap_top), unpack_bitmap(bitmap), None
+            contours = device_contours(slot.outline)
+            mask = pixel_mask(scan_outline(contours, closed=True, dropout=ppem <= 32), index, max_pixels)
+            return mask.size, mask.bearing, mask.pixels, None
         # Smoothed ink is sampled as GDI samples it.
         contours, bold = samples or (device_contours(slot.outline), (0, 0))
         return smoothed_mask(
@@ -364,7 +367,7 @@ class RasterFont:
         if not outline.points:
             return 0
         if self.synthetic_italic:
-            shear = ft.Matrix(65536, rounded(0.34 * 65536), 0, 65536)
+            shear = ft.Matrix(65536, OBLIQUE, 0, 65536)
             ft.FT_Outline_Transform(byref(outline._FT_Outline), byref(shear))
         return cleartype_end(Fraction(self.font.glyph.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS).xMax, 64))
 

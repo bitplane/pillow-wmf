@@ -93,6 +93,21 @@ def test_gray_blends_by_gdis_weights(level, value):
     assert smoothed_pixel((0, 0, 0), (255, 255, 255), (level,), "gray")[0] == value
 
 
+@pytest.mark.parametrize(
+    ("foreground", "background", "level", "value"),
+    [
+        (0, 224, 6, 175),
+        (90, 192, 2, 178),
+        (128, 85, 8, 111),
+        (235, 160, 14, 231),
+        (235, 192, 3, 204),
+    ],
+)
+def test_gray_over_its_own_background_blends_in_a_gamma(foreground, background, level, value):
+    """Windows' shades, which differ from those of the same ink over what was there before."""
+    assert smoothed_pixel((foreground,) * 3, (background,) * 3, (level,), "opaque gray") == (value,) * 3
+
+
 def test_a_strings_glyphs_add_their_levels_where_both_have_ink():
     first = (0, 0, (2, 1), bytes((1, 2, 3, 4, 5, 6)))
     second = (1, 0, (2, 1), bytes((2, 2, 4, 0, 0, 0)))

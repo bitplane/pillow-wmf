@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from itertools import accumulate
 from math import ceil, floor
 
 from .glyph import Glyph
@@ -25,6 +26,21 @@ class TextLayout:
     widths: tuple[Fraction, ...] = ()
     # The exact logical ascent and descent of the font's cell there.
     cell: tuple[Fraction, Fraction] | None = None
+
+
+def carried_space(x, total, widths, advances, margin=0):
+    """Where the space that carries a run's background and rules starts, and its advance: from ``x``, the run's ``total``.
+
+    ``widths`` are the glyphs' own, ``advances`` those they were given. Where
+    the total is negative the space instead covers the glyph cells: from the pen
+    before the last glyph, if that lies behind the start, to ``margin`` past
+    the furthest cell end.
+    """
+    if total >= 0:
+        return x, total
+    pens = list(accumulate(advances, initial=0))[:-1]
+    behind = min(0, pens[-1])
+    return x + behind, max(pen + width for pen, width in zip(pens, widths, strict=True)) - behind + margin
 
 
 def shown_within(glyphs, covered, cell, baseline):
