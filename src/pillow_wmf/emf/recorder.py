@@ -25,6 +25,7 @@ import contextlib
 import heapq
 import struct
 from dataclasses import dataclass, field, replace
+from itertools import batched
 from math import floor
 
 from ..binary import ResourceLimitError
@@ -66,7 +67,6 @@ from .dib import (
     device_pattern,
     mask_bitmap,
     packed_bitmap,
-    pattern_layout,
     pattern_marker,
     split_dib,
 )
@@ -126,7 +126,8 @@ def _source_background(bitmap, state) -> int:
 
 
 def _offset_record(cls, values: dict, *blocks, lead: bytes = b""):
-    """Place (info, bits) blocks after the fixed fields, as native records do. Fields without a value are zero.
+    """Place (info, bits) blocks after the fixed fields, as native records do. Each half of one starts
+    at a DWORD, and fields without a value are zero.
 
     ``lead`` is written between the fixed fields and the first block.
     """
@@ -138,11 +139,9 @@ def _offset_record(cls, values: dict, *blocks, lead: bytes = b""):
     for group, block in zip(names, blocks, strict=False):
         if block is None:
             continue  # Absent blocks keep zero offsets and sizes.
-        info, bits = block
-        values |= dict(
-            zip(group, (offset + len(data), len(info), offset + len(data) + len(info), len(bits)), strict=True)
-        )
-        data += info + bits
+        for (start, size), part in zip(batched(group, 2, strict=True), block, strict=True):
+            values |= {start: offset + len(data), size: len(part)}
+            data += part + bytes(-len(part) % 4)
     return cls(**values, data=lead + data)
 
 
@@ -635,7 +634,7 @@ class Recorder(TraceContext):
         padding = b"" if entries else bytes(4)
         info = bits = b""
         if a["bitmap"] is not None:
-            if pattern_layout(a["bitmap"], color).compression in (1, 2):
+            if read_dib(a["bitmap"], color_usage=color).compression in (1, 2):
                 # As for DIB pattern brushes, creation from an RLE DIB fails.
                 self._created(state, _Object("pen", null=True))
                 return
@@ -714,7 +713,7 @@ class Recorder(TraceContext):
         self._created(state, _Object("brush", create))
 
     def _record_create_dib_pattern_brush(self, a, state, records):
-        if pattern_layout(a["bitmap"], a["color_usage"]).compression in (1, 2):
+        if read_dib(a["bitmap"], color_usage=a["color_usage"]).compression in (1, 2):
             # Native creation from an RLE DIB fails, leaving nothing to record.
             self._created(state, _Object("brush", null=True))
             return

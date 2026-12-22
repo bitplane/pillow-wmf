@@ -429,6 +429,19 @@ def validate_masks(masks, depth):
         used |= mask
 
 
+def read_pattern_dib(
+    bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFAULT_MAX_BITMAP_PIXELS
+) -> DIBLayout:
+    """The layout of a DIB pattern, whose bits follow a table of palette indices at the next DWORD.
+
+    The allocation's tail is zero-filled, unlike the separate header and bits
+    pointers used by transfer records.
+    """
+    layout = read_dib(bitmap, color_usage=color_usage, max_pixels=max_pixels)
+    padding = -layout.offset % 4 if color_usage == 1 and layout.complete else 0
+    return replace(layout, offset=layout.offset + padding, data=layout.data + bytes(padding)) if padding else layout
+
+
 def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFAULT_MAX_BITMAP_PIXELS) -> DIBLayout:
     """Validate the supported packed DIB layout without allocating pixels.
 

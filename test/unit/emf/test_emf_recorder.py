@@ -1595,6 +1595,49 @@ def state_scenarios():
 
     yield "clipped-dib", None, clipped_dib
 
+    def unaligned_dib(source, usage):
+        def draw(r):
+            r.stretch_dib(10, 10, 8, 8, 0, 0, 2, 2, 0xCC0020, usage, source)
+            r.set_dib_to_device(40, 10, 2, 2, 0, 0, 0, 2, usage, source)
+
+        return draw
+
+    core = struct.pack("<IHHHH", 12, 2, 2, 1, 1) + bytes((0, 0, 255, 255, 0, 0)) + b"\x40\0\0\0\x80\0\0\0"
+    indices = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 8, 0, 0, 0, 0, 3, 0) + struct.pack("<3H", 1, 2, 3)
+    indices = BitmapData("dib", indices + b"\0\1\0\0\2\1\0\0")
+    compressed = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 8, 1, 10, 0, 0, 3, 0) + bytes(range(12))
+    compressed += b"\2\1\0\0\2\2\0\0\0\1"
+    # Windows does not clear the bytes that fill up a DWORD. In these recordings they happen to be zero.
+    yield "unaligned-dib-core", None, unaligned_dib(BitmapData("dib", core), 0)
+    yield "unaligned-dib-indices", None, unaligned_dib(indices, 1)
+    yield "unaligned-dib-compressed", None, unaligned_dib(BitmapData("dib", compressed), 0)
+
+    def unaligned_patterns(r):
+        r.select_object(r.create_dib_pattern_brush(5, 1, indices))
+        r.rectangle(10, 10, 30, 30)
+        r.select_object(r.ext_create_pen(0x00010000, 4, 1, 6, 0, (), indices))
+        r.line_to(60, 60)
+
+    yield "unaligned-dib-patterns", None, unaligned_patterns
+
+    def short_tables(usage, pen):
+        def draw(r):
+            for depth, used in ((8, 3), (4, 3), (1, 1)):
+                header = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, depth, 0, 0, 0, 0, used, 0)
+                table = struct.pack("<4H", 1, 2, 3, 0)[: 2 * used] if usage else bytes(range(16, 16 + 4 * used))
+                source = BitmapData("dib", header + table + b"\x10\0\0\0\x01\0\0\0")
+                if pen:
+                    r.select_object(r.ext_create_pen(0x00010000, 4, usage, 6, 0, (), source))
+                else:
+                    r.select_object(r.create_dib_pattern_brush(5, usage, source))
+                r.rectangle(10, 10, 30, 30)
+
+        return draw
+
+    for usage in range(2):
+        yield f"short-table-brushes-{usage}", None, short_tables(usage, False)
+        yield f"short-table-pens-{usage}", None, short_tables(usage, True)
+
     def turned_arc(mode, mirrored, shape):
         def draw(r):
             r.set_graphics_mode(mode)

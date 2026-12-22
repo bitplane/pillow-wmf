@@ -1956,6 +1956,70 @@ def state_scenarios():
 
     yield "clipped-dib", None, clipped_dib
 
+    # Bitmaps whose colour table or bits do not end on a DWORD: two RGBTRIPLEs, three palette indices, and an RLE8
+    # stream of ten bytes.
+    unaligned = (
+        ("core", struct.pack("<IHHHH", 12, 2, 2, 1, 1) + bytes((0, 0, 255, 255, 0, 0)), b"\x40\0\0\0\x80\0\0\0", 0),
+        (
+            "indices",
+            struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 8, 0, 0, 0, 0, 3, 0) + struct.pack("<3H", 1, 2, 3),
+            b"\0\1\0\0\2\1\0\0",
+            1,
+        ),
+        (
+            "compressed",
+            struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 8, 1, 10, 0, 0, 3, 0) + bytes(range(12)),
+            b"\2\1\0\0\2\2\0\0\0\1",
+            0,
+        ),
+    )
+
+    def unaligned_dib(info, bits, usage):
+        return lambda dc: (
+            stretch_dib(dc, 10, 10, 8, 8, 0, 0, 2, 2, bits, info, usage, 0xCC0020),
+            set_dib_to_device(dc, 40, 10, 2, 2, 0, 0, 0, 2, bits, info, usage),
+        )
+
+    for name, info, bits, usage in unaligned:
+        yield f"unaligned-dib-{name}", None, unaligned_dib(info, bits, usage)
+
+    def unaligned_patterns(dc):
+        packed = ctypes.create_string_buffer(unaligned[1][1] + unaligned[1][2])
+        brush = dib_pattern_brush(packed, 1)
+        select(dc, brush)
+        rectangle(dc, 10, 10, 30, 30)
+        pen = ext_create_pen(0x00010000, 4, ctypes.byref(LogBrush(6, 1, ctypes.cast(packed, ptr).value)), 0, None)
+        select(dc, pen)
+        line_to(dc, 60, 60)
+        return bool(brush), bool(pen)
+
+    yield "unaligned-dib-patterns", None, unaligned_patterns
+
+    def short_tables(usage, pen):
+        """Patterns of 8 and 4 bits with three colours, and of 1 bit with one."""
+
+        def draw(dc):
+            result = []
+            for depth, used in ((8, 3), (4, 3), (1, 1)):
+                header = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, depth, 0, 0, 0, 0, used, 0)
+                table = struct.pack("<4H", 1, 2, 3, 0)[: 2 * used] if usage else bytes(range(16, 16 + 4 * used))
+                packed = ctypes.create_string_buffer(header + table + b"\x10\0\0\0\x01\0\0\0" + bytes(1024))
+                if pen:
+                    logbrush = LogBrush(6, usage, ctypes.cast(packed, ptr).value)
+                    pattern = ext_create_pen(0x00010000, 4, ctypes.byref(logbrush), 0, None)
+                else:
+                    pattern = dib_pattern_brush(packed, usage)
+                result.append(bool(pattern))
+                select(dc, pattern)
+                rectangle(dc, 10, 10, 30, 30)
+            return tuple(result)
+
+        return draw
+
+    for usage in range(2):
+        yield f"short-table-brushes-{usage}", None, short_tables(usage, False)
+        yield f"short-table-pens-{usage}", None, short_tables(usage, True)
+
     def turned_arc(mode, mirrored, shape):
         def draw(dc):
             set_graphics_mode(dc, mode)

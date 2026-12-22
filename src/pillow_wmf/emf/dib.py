@@ -4,7 +4,7 @@ import struct
 from dataclasses import replace
 
 from ..binary import FormatError, ResourceLimitError
-from ..bitmap import encode_dib24, read_dib
+from ..bitmap import encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import encode_bitmap16
 from ..dib_rle import truncate_rle
 from ..gdi import UnsupportedOperation
@@ -14,7 +14,6 @@ from ..palette import DEFAULT_COLORS
 DIB_RGB_COLORS = 0
 DIB_PAL_COLORS = 1
 DIB_PAL_INDICES = 2
-CORE_HEADER = struct.pack("<I", 12)
 # Native recording marks bitmap brushes with this DWORD before their
 # BitmapInfo; a DIB pattern pen carries it in place of the header size.
 BRUSH_MARKER = struct.pack("<I", 0x20000000)
@@ -229,9 +228,9 @@ def pen_dib(record) -> BitmapData:
 
 
 def split_dib(bitmap: BitmapData, color_usage: int) -> tuple[bytes, bytes]:
-    """The (BitmapInfo, bits) of a packed DIB that is recorded as given."""
+    """The (BitmapInfo, bits) of a packed DIB that is recorded as given, but for a core header, which is widened."""
     offset = read_dib(bitmap, color_usage=color_usage).offset
-    return bitmap.data[:offset], bitmap.data[offset:]
+    return info_header(bitmap.data[:offset], color_usage), bitmap.data[offset:]
 
 
 def _rows(layout) -> list[bytes]:
@@ -349,31 +348,25 @@ def pattern_marker(bitmap, color_usage: int) -> bytes:
     return BRUSH_MARKER
 
 
-def pattern_layout(bitmap, color_usage: int):
-    """A DIB pattern's layout; DIB_PAL_INDICES ones have no colour table, whatever their header."""
-    return read_dib(bitmap, color_usage=color_usage if bitmap.data[:4] == CORE_HEADER or color_usage == 2 else 0)
-
-
 def packed_bitmap(bitmap, color_usage: int = 0) -> tuple[bytes, bytes]:
     """A packed DIB re-encoded as CreateDIBPatternBrushPt records it.
 
-    A core header becomes a BITMAPINFOHEADER, and its RGBTRIPLE colours
-    RGBQUADs; so does a monochrome one's, declaring no colours used.
+    One with a colour table or a core header gets a new BITMAPINFOHEADER that
+    declares no colours used, and a table of full length, padded with zeros.
     """
-    layout = pattern_layout(bitmap, color_usage)
+    layout = read_pattern_dib(bitmap, color_usage=color_usage)
     if not layout.complete:
         # Missing samples are recorded as zeros.
         bitmap = replace(bitmap, data=bitmap.data.ljust(layout.offset + layout.stride * abs(layout.height), b"\0"))
-        layout = read_dib(bitmap, color_usage=layout.color_usage)
+        layout = read_pattern_dib(bitmap, color_usage=color_usage)
     bits = b"".join(reversed(_rows(layout)))
-    if layout.header_size == 12 or _monochrome_pattern(bitmap, color_usage):
-        if layout.color_usage == 0:
-            missing = (1 << layout.depth) - len(layout.colors) if layout.depth <= 8 else 0
-            colours = (*layout.colors, *((0, 0, 0),) * missing)
-            table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colours)
+    if layout.colors or layout.header_size == 12:
+        if color_usage == 0:
+            table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in layout.colors)
         else:
-            table = b"".join(struct.pack("<H", index) for index in layout.colors)
-        return dib_header(layout.width, layout.height, layout.depth, 0, len(bits)) + table, bits
+            table = struct.pack(f"<{len(layout.colors)}H", *layout.colors)
+        size = (4 if color_usage == 0 else 2) << layout.depth if layout.colors else 0
+        return dib_header(layout.width, layout.height, layout.depth, 0, len(bits)) + table.ljust(size, b"\0"), bits
     info = bytearray(bitmap.data[: layout.offset])
     struct.pack_into("<i", info, 8, abs(layout.height))
     struct.pack_into("<I", info, 20, len(bits))
