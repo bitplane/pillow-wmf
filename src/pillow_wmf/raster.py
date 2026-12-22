@@ -9,11 +9,14 @@ from fractions import Fraction
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
 from .bitmap16 import read_bitmap16
 from .blit import EdgeStretchAxis, StretchAxis
+from .budget import GeometryBudget, charge_geometry_points, charge_painting
 from .clip import RegionMask, region_outlines
 from .color_adjustment import ColorAdjustment
 from .constants import (
     ALTERNATE,
     BLACKONWHITE,
+    BS_DIBPATTERN,
+    BS_DIBPATTERNPT,
     BS_HATCHED,
     BS_NULL,
     BS_PATTERN,
@@ -38,6 +41,7 @@ from .constants import (
     R2_NOP,
     R2_NOT,
     R2_WHITE,
+    SRCCOPY,
     WHITEONBLACK,
     WINDING,
 )
@@ -55,20 +59,18 @@ from .ellipse import (
 )
 from .execution import CREATED_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
-from .geometry import (
-    DEFAULT_MAX_GEOMETRY_POINTS,
-    DevicePath,
-    GeometryBudget,
-    Polygon,
-    charge_geometry_points,
-    charge_painting,
-    coverage_spans,
-)
+from .geometry import DevicePath, Polygon, coverage_spans
 from .gradient import mesh_triangles
 from .halftone_alpha import alpha_blend, alpha_pixel, constant_blend, unpremultiplied
-from .limits import BITMAP_WORK_FACTOR, CLIP_MARGIN, DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
-from .mapping import IDENTITY_TRANSFORM, Mapping, _int32, _round_half_away
-from .numeric import float32
+from .limits import (
+    BITMAP_WORK_FACTOR,
+    CLIP_MARGIN,
+    DEFAULT_LIMITS,
+    DEFAULT_MAX_GEOMETRY_POINTS,
+    DEFAULT_MAX_PAINTED_PIXELS,
+)
+from .mapping import IDENTITY_TRANSFORM, Mapping, round_half_away
+from .numeric import float32, int32
 from .objects import FontRequest
 from .paint import pattern_rop2
 from .palette import DEFAULT_COLORS, LogicalPalette, PaletteIndex
@@ -95,7 +97,6 @@ def rgb(colorref: int) -> tuple[int, int, int]:
 
 # Geometric predefined styles, in multiples of the pen width.
 GEOMETRIC_DASHES = {1: (3, 1), 2: (1, 1), 3: (3, 1, 1, 1), 4: (3, 1, 1, 1, 1, 1)}
-BS_DIBPATTERN, BS_DIBPATTERNPT = 5, 6
 
 
 DIBINDEX = 0x10FF0000
@@ -116,9 +117,6 @@ def logical_color(colorref):
 
 # Escapes, printer operations and embedded metadata alike, have no effect on
 # the native RGB memory device: GDI fails the ones it does not support.
-
-
-SRCCOPY = 0x00CC0020
 
 
 # A preparation for a call that fails natively without effect.
@@ -236,7 +234,7 @@ def ext_pen_created(a) -> bool:
     if entries:
         # Cosmetic entries are 1 to 0x3fff and sum below 0x4000; geometric
         # ones may be zero, but not all of them.
-        least, total = (0 if kind else 1), _int32(sum(entries))
+        least, total = (0 if kind else 1), int32(sum(entries))
         if min(entries) < least or total <= 0 or not kind and total >= 0x4000:
             return False
     brush_style = a["brush_style"]
@@ -436,9 +434,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         The 28.4 values are 32-bit and wrap.
         """
         if self.mapping.graphics_mode == GM_ADVANCED:
-            return tuple(_int32(value) for value in self.mapping.fixed_point(x, y))
+            return tuple(int32(value) for value in self.mapping.fixed_point(x, y))
         x, y = self._point(x, y)
-        return _int32(x * 16), _int32(y * 16)
+        return int32(x * 16), int32(y * 16)
 
     def _mapped_path(self, points, *, polyline=False) -> Polygon:
         mapped = self.mapping.fixed_points
@@ -453,7 +451,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         points = mapped(points)
         if self.mapping.graphics_mode != GM_ADVANCED:
             points = [(x + 8 & ~15, y + 8 & ~15) for x, y in points]
-        return [(_int32(x), _int32(y)) for x, y in points]
+        return [(int32(x), int32(y)) for x, y in points]
 
     def _prepare_effect(self, call):
         """Preparation lives beside its handler; simple state calls need none."""
@@ -1115,7 +1113,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         bounds = (max(min(xs), 0), max(min(ys), 0), min(right, self.surface.width), min(bottom, self.surface.height))
         painter = RasterPainter(self.surface, replace(self._state, clip=self._state.clip.intersect(bounds)))
         for line in lines:
-            points = [(_int32(x * 16), _int32(y * 16)) for x, y in line]
+            points = [(int32(x * 16), int32(y * 16)) for x, y in line]
             run = points[:1]
             for start, end in zip(points, points[1:], strict=False):
                 if abs(end[0] - start[0]) > 0x7FFFFFFF or abs(end[1] - start[1]) > 0x7FFFFFFF:
@@ -1715,7 +1713,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if self.mapping.rotated:
             # The logical offset is mapped by the transform's linear part and rounded.
             m11, m12, m21, m22 = self.mapping.device_world[:4]
-            dx, dy = (_round_half_away(value) for value in (a["x"] * m11 + a["y"] * m21, a["x"] * m12 + a["y"] * m22))
+            dx, dy = (round_half_away(value) for value in (a["x"] * m11 + a["y"] * m21, a["x"] * m12 + a["y"] * m22))
         self._state.clip = self._state.clip.offset(dx, dy)
 
     def _region_brush(self, handle):
@@ -1892,8 +1890,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         if name != "rectangle":
             # Curves are built from the 28.4 box, inclusive at the far
             # edges, whose 32-bit values wrap.
-            left, top = (_int32(value * 16) >> 4 for value in (left, top))
-            right, bottom = ((_int32((value - 1) * 16) >> 4) + 1 for value in (right, bottom))
+            left, top = (int32(value * 16) >> 4 for value in (left, top))
+            right, bottom = ((int32((value - 1) * 16) >> 4) + 1 for value in (right, bottom))
             # A box the wrap reverses builds its curve reversed.
             backward = right < left
         left, right = sorted((left, right))
@@ -1911,7 +1909,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         """
         left, top, right, bottom = box.pixels
         exact = box.advanced or tuple(value * 16 for value in (left, top, right - 1, bottom - 1))
-        edges = tuple(_int32(value) for value in exact)
+        edges = tuple(int32(value) for value in exact)
         overflows = edges[2] - edges[0] > 0x7FFFFFFF or edges[3] - edges[1] > 0x7FFFFFFF
         turned = overflows or edges[0] > edges[2] or edges[1] > edges[3]
         if not turned and exact == edges:

@@ -22,10 +22,10 @@ from functools import cached_property, lru_cache, reduce
 from itertools import accumulate, pairwise
 from math import floor, isfinite
 
+from ..budget import charge_bitmap_work, charge_painting
 from ..font import FontFace
 from ..font_scaler import OBLIQUE
 from ..gdi import UnsupportedOperation
-from ..geometry import charge_bitmap_work, charge_painting
 from ..numeric import float32
 from . import aliased
 from .antialias import EIGHT_BY_FOUR

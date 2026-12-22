@@ -9,10 +9,11 @@ from collections.abc import Iterable, Iterator
 from itertools import pairwise
 
 from ..geometry import Point, Polygon
+from ..numeric import int32
 from .areas import Area
 from .outline import Outline
 from .scan import Clip, Span, polygons
-from .single import Matrix, add, divide, f32, floor_int, sub, wrap_int
+from .single import Matrix, add, divide, f32, floor_int, sub
 
 BATCH = 32
 CONTINUES, OPEN, CLOSED = range(3)
@@ -206,7 +207,7 @@ class _Walk:
         advance = f32(f32(float(final - self.major_end)) * self.slope)
         minor_end = floor_int(add(add(advance, f32(float(self.minor_end))), self.fraction_end))
         offset = (((minor + 7) & ~15) - minor) * self.step + 8
-        self.error = wrap_int(self.error - offset * self.length * 2) >> 4
+        self.error = int32(self.error - offset * self.length * 2) >> 4
         self.major, self.major_end = first >> 4, final >> 4
         self.minor, self.minor_end = (minor + 7) >> 4, (minor_end + 7) >> 4
         return True

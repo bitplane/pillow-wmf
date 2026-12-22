@@ -101,10 +101,6 @@ def truncate_int(value: float) -> int:
     return int(value) if MIN_INT <= value < 2**31 else MIN_INT
 
 
-def wrap_int(value: int) -> int:
-    return (value + 2**31) % 2**32 - 2**31
-
-
 def device_length(length: float, unit: int, dpi: float) -> float:
     """A length in page units as pixels. World, display and pixel units keep it."""
     per_inch = PER_INCH.get(unit)

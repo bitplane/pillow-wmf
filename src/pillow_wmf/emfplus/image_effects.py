@@ -9,7 +9,7 @@ alpha.
 from collections.abc import Callable
 from functools import lru_cache
 
-from ..geometry import charge_bitmap_work
+from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK, SAMPLED_PIXEL_WORK
 from ..numeric import float32
 from . import effect_tables as tables

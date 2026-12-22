@@ -21,7 +21,7 @@ its natural widths, though the run still advances by the explicit total.
 
 from dataclasses import dataclass
 
-from .geometry import charge_geometry_points
+from .budget import charge_geometry_points
 from .limits import KASHIDA_WORK
 
 BLANK, CHARACTER = 1, 2

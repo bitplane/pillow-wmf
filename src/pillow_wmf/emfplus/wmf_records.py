@@ -10,23 +10,26 @@ import heapq
 import struct
 from dataclasses import replace
 
-from ..constants import BS_HATCHED, BS_NULL, BS_SOLID, MM_ANISOTROPIC, PS_DASHDOTDOT, PS_INSIDEFRAME, PS_NULL, PS_SOLID
+from ..constants import (
+    BS_DIBPATTERN,
+    BS_HATCHED,
+    BS_NULL,
+    BS_SOLID,
+    MM_ANISOTROPIC,
+    PS_DASHDOTDOT,
+    PS_GEOMETRIC,
+    PS_INSIDEFRAME,
+    PS_NULL,
+    PS_SOLID,
+    SYSTEM_FONT,
+)
 from ..numeric import float32 as single
 from ..wmf import RecordType, UnknownRecord, bitmaps, fixed, variable
 from ..wmf.player import Playback
 from .dib import read_wmf_dib
 from .placement import Rect
-from .shared_records import (
-    PS_GEOMETRIC,
-    SYSTEM_FONT,
-    GdiPlusRecords,
-    no_operation,
-    rounded,
-    true_type_stock_font,
-    uses_source,
-)
+from .shared_records import GdiPlusRecords, no_operation, rounded, true_type_stock_font, uses_source
 
-BS_DIBPATTERN = 5
 PATTERN_BITMAP_DEPTH = 9  # The offset of the depth in a CreatePatternBrush bitmap.
 MONOCHROME_TABLE = bytes(4) + bytes((255, 255, 255, 0))
 # GDI+ knows records by their exact function word. These it drops, and palette

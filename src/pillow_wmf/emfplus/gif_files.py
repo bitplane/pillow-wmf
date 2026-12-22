@@ -41,7 +41,7 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageFile
 
-from ..geometry import charge_bitmap_work
+from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from .decoding import DAMAGED, DamagedImage, open_image, rgba
 from .pixels import StoredPixels, UnreadableImage, check_size

@@ -11,11 +11,11 @@ import pytest
 from image_rows import rows
 
 from pillow_wmf.binary import ResourceLimitError
+from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emfplus import gif_files, tiff_files
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.pixels import UnreadableImage
-from pillow_wmf.geometry import GeometryBudget
 
 ROOT = Path(__file__).resolve().parents[3]
 BLACK, CLEAR = b"\0\0\0\xff", bytes(4)

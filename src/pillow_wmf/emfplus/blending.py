@@ -11,7 +11,7 @@ from functools import cached_property, lru_cache, partial
 
 from PIL import Image, ImageChops
 
-from ..geometry import charge_bitmap_work, charge_painting
+from ..budget import charge_bitmap_work, charge_painting
 from .antialias import Coverage, Grid
 from .compositing import OPAQUE, SOURCE_OVER, Compositing, divide_255
 

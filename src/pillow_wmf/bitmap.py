@@ -7,7 +7,7 @@ from struct import pack, pack_into, unpack_from
 from PIL import Image
 
 from .binary import FormatError, ResourceLimitError
-from .geometry import charge_bitmap_work
+from .budget import charge_bitmap_work
 from .limits import DEFAULT_MAX_BITMAP_PIXELS as DEFAULT_MAX_BITMAP_PIXELS
 from .objects import BitmapData
 from .sources import Source

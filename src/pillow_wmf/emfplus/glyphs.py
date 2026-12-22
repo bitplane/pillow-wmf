@@ -15,11 +15,11 @@ import freetype as ft
 from PIL import Image
 
 from ..binary import ResourceLimitError
+from ..budget import charge_bitmap_work, charge_painting
 from ..components import offset_grids, shift_outline, sized_offsets
 from ..font import FontFace
 from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
 from ..freetype_face import UnrealizedFont, load_glyph, unpack_bitmap
-from ..geometry import charge_bitmap_work, charge_painting
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont

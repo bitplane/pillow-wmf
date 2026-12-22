@@ -10,7 +10,8 @@ from collections.abc import Iterable, Iterator
 from itertools import groupby, pairwise
 
 from ..binary import ResourceLimitError
-from ..geometry import Point, Polygon, charge_painting
+from ..budget import charge_painting
+from ..geometry import Point, Polygon
 from ..limits import DEFAULT_MAX_GEOMETRY_POINTS
 from .scan import Span
 

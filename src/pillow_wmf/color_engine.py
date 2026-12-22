@@ -33,7 +33,7 @@ from functools import cache, lru_cache
 from struct import iter_unpack
 
 from .bitmap import RGBBitmap
-from .geometry import charge_bitmap_work
+from .budget import charge_bitmap_work
 from .limits import SAMPLED_PIXEL_WORK
 from .sources import Source
 

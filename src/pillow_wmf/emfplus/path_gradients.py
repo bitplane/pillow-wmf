@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, fields, replace
 from math import copysign, frexp, hypot, inf, isfinite, ldexp, nan
 
-from ..geometry import charge_bitmap_work, charge_geometry_points
+from ..budget import charge_bitmap_work, charge_geometry_points
 from .brushes import PathGradientBrush
 from .constants import WrapMode
 from .encodings import Points

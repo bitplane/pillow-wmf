@@ -5,7 +5,8 @@ from fractions import Fraction
 import pytest
 
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.geometry import GeometryBudget, StrokeSegment
+from pillow_wmf.budget import GeometryBudget
+from pillow_wmf.geometry import StrokeSegment
 from pillow_wmf.stroke import realize_pen
 from pillow_wmf.widen import (
     CAP_FLAT,

@@ -12,7 +12,8 @@ them into pixels.
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
-from ..geometry import Polygon, charge_bitmap_work
+from ..budget import charge_bitmap_work
+from ..geometry import Polygon
 from .constants import SmoothingMode
 from .scan import Clip, fill
 

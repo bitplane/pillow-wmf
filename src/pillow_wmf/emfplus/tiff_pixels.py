@@ -2,7 +2,7 @@
 
 from PIL import Image
 
-from ..geometry import charge_bitmap_work
+from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from . import tiff_files
 from .constants import PixelFormat

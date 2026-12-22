@@ -11,9 +11,9 @@ from itertools import pairwise, repeat
 from operator import mul
 
 from .bitmap import RGBBitmap
+from .budget import charge_bitmap_work
 from .color_engine import ONE, antilog, div, log10
 from .color_engine import mul as fixed_mul
-from .geometry import charge_bitmap_work
 from .halftone_rows import reduced_rows
 from .halftone_scan import ExpansionSamples, ExpansionWindow, ReductionScanReader, has_source
 from .limits import FILTERED_PIXEL_WORK, MAX_HALFTONE_CACHE, SAMPLED_PIXEL_WORK

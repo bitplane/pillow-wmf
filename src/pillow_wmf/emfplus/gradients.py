@@ -16,7 +16,7 @@ from itertools import accumulate
 from math import inf, pow
 from struct import pack
 
-from ..geometry import charge_bitmap_work
+from ..budget import charge_bitmap_work
 from ..numeric import float32
 from .blending import premultiplied
 from .brushes import BlendColors, BlendFactors, LinearGradientBrush

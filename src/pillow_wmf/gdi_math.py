@@ -7,7 +7,7 @@ Angular arithmetic rounds each stage to binary32 before device-coordinate conver
 from dataclasses import dataclass
 from math import atan, floor, isfinite, pi, sin
 
-from .numeric import float32
+from .numeric import float32, int32
 
 
 def circle_control(radius: int, *, upward: bool) -> int:
@@ -148,7 +148,7 @@ def angle_arc(start: float, sweep: float) -> list[tuple[ArcEnd, ArcEnd, bool]]:
     start, sweep = float32(start), float32(sweep)
     count = float32(sweep * float32(1 / 90))
     quadrants = int(count) if count < 2**32 else 0
-    turns = min(8, (quadrants + 2**31) % 2**32 - 2**31 >> 2)
+    turns = min(8, int32(quadrants) >> 2)
     stop = float32(start + sweep)
     extent = float32(stop - start)
     accurate = not (float32(extent - SHORT_ANGLE) >= 0 or extent == 0)

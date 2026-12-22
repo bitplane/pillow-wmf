@@ -6,8 +6,9 @@ from functools import lru_cache
 from itertools import chain, repeat
 from math import lcm
 
+from .budget import charge_painting
 from .font_scaler import fix_mul
-from .geometry import charge_painting, flatten_cubic
+from .geometry import flatten_cubic
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES, cleartype_levels, gray_levels
 
 

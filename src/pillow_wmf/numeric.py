@@ -55,6 +55,11 @@ def half_away(value) -> int:
     return magnitude if value >= 0 else -magnitude
 
 
+def int32(value: int) -> int:
+    """The low 32 bits as a signed integer, as C's arithmetic wraps."""
+    return (value + 2**31) % 2**32 - 2**31
+
+
 def trunc_div(value: int, divisor: int) -> int:
     """C's integer division, towards zero."""
     quotient = abs(value) // abs(divisor)

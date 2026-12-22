@@ -3,7 +3,7 @@
 import struct
 from collections.abc import Sequence
 
-from ..geometry import charge_bitmap_work
+from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from .constants import PixelFormat
 from .decoding import RUN_BYTE_WORK, dots_per_metre

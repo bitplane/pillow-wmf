@@ -9,6 +9,7 @@ from random import Random
 import pytest
 
 from pillow_wmf.binary import ResourceLimitError
+from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, aliased, fixed, hairline, play
 from pillow_wmf.emfplus.antialias import EIGHT_BY_FOUR
 from pillow_wmf.emfplus.areas import EMPTY, REACH, UNLIMITED, Area
@@ -22,7 +23,7 @@ from pillow_wmf.emfplus.regions import Region, RegionNode
 from pillow_wmf.emfplus.single import IDENTITY, Matrix
 from pillow_wmf.emfplus.stream import ObjectAssembler
 from pillow_wmf.emfplus.system import Object
-from pillow_wmf.geometry import GeometryBudget, coverage_spans
+from pillow_wmf.geometry import coverage_spans
 from pillow_wmf.mapping import ReferenceDevice
 
 REPLACE, INTERSECT, UNION, XOR, EXCLUDE, COMPLEMENT = CombineMode

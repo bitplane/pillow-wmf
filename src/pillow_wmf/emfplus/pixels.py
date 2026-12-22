@@ -12,7 +12,7 @@ from functools import cached_property, lru_cache, partial
 from typing import Protocol
 
 from ..binary import FormatError, ResourceLimitError
-from ..geometry import charge_bitmap_work
+from ..budget import charge_bitmap_work
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS
 from . import compositing
 from .compositing import LIMITS, LINEAR_ONE, OPAQUE

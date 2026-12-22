@@ -12,7 +12,7 @@ columns of a band of source rows, then the rows of the result.
 import weakref
 from functools import lru_cache, partial
 
-from .geometry import charge_bitmap_work
+from .budget import charge_bitmap_work
 from .limits import FILTERED_PIXEL_WORK, SAMPLED_PIXEL_WORK
 
 LANE = 4  # Bytes of each number. The sums have at most 26 bits.

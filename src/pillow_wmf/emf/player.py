@@ -18,13 +18,19 @@ from ..clip import region_outlines
 from ..constants import (
     ALTERNATE,
     BLACKONWHITE,
+    BS_DIBPATTERN,
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
+    ETO_NO_RECT,
     ETO_OPAQUE,
+    ETO_PDY,
     GM_ADVANCED,
     MM_TEXT,
     OPAQUE,
     R2_COPYPEN,
+    RGN_COPY,
+    SRCCOPY,
+    STOCK_OBJECT,
 )
 from ..gdi import GDI, Handle, UnsupportedOperation
 from ..geometry import coverage_spans
@@ -67,13 +73,6 @@ from .records import UnknownRecord, interpret_record, record_type
 from .transform import PlaybackTransform, frame_pixels, natural_size
 from .validation import accepted
 
-STOCK_OBJECT = 0x80000000
-BS_NULL = 1
-BS_DIBPATTERN = 5
-SRCCOPY = 0x00CC0020
-ETO_NO_RECT = text.ETO_NO_RECT
-ETO_PDY = text.ETO_PDY
-RGN_COPY = 5
 CS_ENABLE = 1
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 

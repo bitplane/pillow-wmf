@@ -7,8 +7,14 @@ from functools import partial
 from PIL import Image, ImageChops
 
 from ..bitmap import DEFAULT_MAX_BITMAP_PIXELS
-from ..geometry import DEFAULT_MAX_GEOMETRY_POINTS, GeometryBudget, WorkClock, charge_bitmap_work, charge_painting
-from ..limits import BITMAP_WORK_FACTOR, CANVAS_WORK, DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
+from ..budget import GeometryBudget, WorkClock, charge_bitmap_work, charge_painting
+from ..limits import (
+    BITMAP_WORK_FACTOR,
+    CANVAS_WORK,
+    DEFAULT_LIMITS,
+    DEFAULT_MAX_GEOMETRY_POINTS,
+    DEFAULT_MAX_PAINTED_PIXELS,
+)
 from ..raster import RasterContext
 from ..surface import Surface
 from ..text import FontCollection

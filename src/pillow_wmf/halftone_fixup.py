@@ -7,7 +7,7 @@ order. Border lookahead reflects the adjacent row/pixel, not the edge itself.
 """
 
 from .bitmap import RGBBitmap
-from .geometry import charge_bitmap_work
+from .budget import charge_bitmap_work
 from .limits import SAMPLED_PIXEL_WORK
 
 

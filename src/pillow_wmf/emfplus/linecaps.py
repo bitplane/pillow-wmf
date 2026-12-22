@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from math import atan2, pi, sin, sqrt
 
-from ..geometry import charge_geometry_points
+from ..budget import charge_geometry_points
 from ..numeric import float32
 from .constants import LineCap, LineJoin
 from .outline import CLOSE, DASH, HALF, START, TURN, Outline, ellipse, path_outline, polyline
