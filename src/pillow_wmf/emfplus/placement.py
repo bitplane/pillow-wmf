@@ -9,11 +9,10 @@ millimetre to the destination through that transform.
 """
 
 from ..emf.file import Header
-from ..numeric import float32
 from ..playback import PlaybackError
 from .image_geometry import Rect as Extent
-from .image_geometry import onto
-from .single import Matrix, add, divide, f32, root, sub
+from .image_geometry import without_last_pixel
+from .single import Matrix, add, divide, dots_per_inch, f32, sub
 
 Rect = tuple[int, int, int, int]
 
@@ -35,7 +34,7 @@ def frame_scale(header: Header, axis: int, *, micrometres: bool = False) -> floa
         raise PlaybackError("EMF header has no reference device size")
     if micrometres and header.micrometres is not None and header.micrometres[axis] > 0:
         return divide(f32(pixels), divide(f32(header.micrometres[axis]), 10.0))
-    return divide(f32(divide(f32(pixels), f32(millimetres)) * float32(25.4)), 2540.0)
+    return divide(dots_per_inch(pixels, millimetres), 2540.0)
 
 
 def source_axis(header: Header, axis: int, *, micrometres: bool = False) -> tuple[float, float]:
@@ -75,14 +74,4 @@ def emf_plus_transform(header: Header, rect: Rect, *, micrometres: bool = False)
         scales.append(divide(sub(far, near), sub(end, origin)))
         offsets.append(sub(far, f32(scales[axis] * end)))
     whole = Matrix(scales[0], 0.0, 0.0, scales[1], *offsets)
-    corner, *others = whole.transform(((x, y), (add(x, width), y), (x, add(y, height))))
-    sides = [(sub(u, corner[0]), sub(v, corner[1])) for u, v in others]
-    lengths = [root(add(f32(u * u), f32(v * v))) for u, v in sides]
-    if not (width > 1 and height > 1 and min(lengths) > 1):
-        return whole
-    # Both sides become one device pixel shorter, for a source smaller by one pixel.
-    moved = [corner]
-    for (u, v), length in zip(sides, lengths, strict=True):
-        part = divide(sub(length, 1), length)
-        moved.append((add(f32(part * u), corner[0]), add(f32(part * v), corner[1])))
-    return onto(Extent(x, y, sub(width, 1), sub(height, 1)), tuple(moved))
+    return without_last_pixel(Extent(x, y, width, height), whole)

@@ -18,6 +18,7 @@ from math import copysign, inf, isfinite, nan, nextafter, sqrt
 from struct import Struct
 
 from ..numeric import float32
+from .constants import PER_INCH
 
 type PointF = tuple[float, float]
 type RectF = tuple[float, float, float, float]
@@ -106,10 +107,12 @@ def wrap_int(value: int) -> int:
 
 def device_length(length: float, unit: int, dpi: float) -> float:
     """A length in page units as pixels. World, display and pixel units keep it."""
-    if unit == 4:  # Inch
-        return f32(length * dpi)
-    per_inch = {3: 72.0, 5: 300.0, 6: float32(25.4)}.get(unit)  # Point, document, millimetre
+    per_inch = PER_INCH.get(unit)
     return length if per_inch is None else f32(divide(dpi, per_inch) * length)
+
+
+def dots_per_inch(pixels: int, millimetres: int) -> float:
+    return f32(divide(f32(pixels), f32(millimetres)) * float32(25.4))
 
 
 TRANSLATES, SCALES, GENERAL = 1, 2, 4
@@ -215,6 +218,11 @@ class Matrix:
             sub(f32(dx * cosine), f32(dy * sine)),
             add(f32(dx * sine), f32(dy * cosine)),
         )
+
+    @property
+    def x_scale(self) -> float:
+        """How long the transform makes a unit along the x axis."""
+        return root(add(f32(self.m12 * self.m12), f32(self.m11 * self.m11)))
 
     def linear(self) -> "Matrix":
         return Matrix(self.m11, self.m12, self.m21, self.m22)

@@ -16,7 +16,7 @@ from ..binary import ResourceLimitError
 from ..geometry import coverage_spans
 from ..numeric import float32
 from .areas import Area
-from .constants import InterpolationMode, PixelOffsetMode, UnitType, WrapMode
+from .constants import PER_INCH, InterpolationMode, PixelOffsetMode, UnitType, WrapMode
 from .effects import Effect
 from .image_effects import apply
 from .image_geometry import (
@@ -198,7 +198,7 @@ def _border(attributes: ImageAttributes | None) -> tuple[int, bytes]:
 
 
 def _units_to_pixels(unit: int, dpi: tuple[float, float]) -> tuple[float, float]:
-    per_inch = {UnitType.POINT: 72.0, UnitType.DOCUMENT: 300.0, UnitType.MILLIMETER: float32(25.4)}.get(unit, 1.0)
+    per_inch = PER_INCH.get(unit, 1.0)
     return divide(f32(dpi[0]), per_inch), divide(f32(dpi[1]), per_inch)
 
 

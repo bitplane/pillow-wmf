@@ -27,7 +27,7 @@ from . import aliased
 from .antialias import EIGHT_BY_FOUR, Grid
 from .areas import Area, Box
 from .blending import SAMPLES, divide_255
-from .constants import DriverStringOption, FontStyle, TextRenderingHint, UnitType
+from .constants import PER_INCH, DriverStringOption, FontStyle, TextRenderingHint
 from .drawing import DrawDriverString
 from .east_asia import UPRIGHT
 from .glyphs import (
@@ -48,13 +48,12 @@ from .inks import Ink
 from .objects import Font
 from .outline import Outline
 from .shaped_glyphs import Shaping
-from .single import Matrix, PointF, add, divide, f32, root, sub
+from .single import Matrix, PointF, add, divide, f32, sub
 
 DEFAULT_CONTRAST, HIGHEST_CONTRAST = 4, 12
 NO_GLYPH = 0xFFFF
 # What GDI+ takes for a family that is not installed, in this order.
 GENERIC_FAMILIES = ("Microsoft Sans Serif", "Arial", "Tahoma")
-PER_INCH = {UnitType.POINT: 72.0, UnitType.INCH: 1.0, UnitType.DOCUMENT: 300.0, UnitType.MILLIMETER: float32(25.4)}
 REACH = 2**30  # Pixels from the origin within which anything is drawn.
 SOURCES = 16  # Realized sizes that stay in memory.
 GLYPH_WORK, SCAN_WORK = 1000, 10  # Of a glyph in its place, and of a byte of the mask of a text.
@@ -356,16 +355,12 @@ class _DriverText(Text):
 
     def advances(self, realization: Realization) -> Iterator[float]:
         """The advances in pixels of all glyphs."""
-        turned = self.turned
-        linear = turned.m11, turned.m12, turned.m21, turned.m22
-        length = root(add(f32(turned.m12 * turned.m12), f32(turned.m11 * turned.m11)))
+        length = self.turned.x_scale
         if self.upright:
             cells = self.cells(compatible=realization.compatible)
             width = lambda index: cells(index)[1]  # noqa: E731
         elif realization.compatible:
-            per_unit = divide(float(self.face.units_per_em), self.size)
-            scaled = tuple(f32(per_unit * value) for value in linear)
-            width = compatible_advances(self.face, self.size, scaled, embolden=self.bold)
+            width = compatible_advances(self.face, self.size, self.em_linear(self.turned), embolden=self.bold)
         else:
             width = lambda index: design_advance(self.face, index, embolden=self.bold)  # noqa: E731
         widths: dict[int, float] = {NO_GLYPH: 0.0}
@@ -400,14 +395,7 @@ class _DriverText(Text):
 def _quarter_turn(matrix: Matrix) -> Matrix:
     """A clockwise quarter turn before a transform. Its cosine is not quite zero."""
     angle = float32(pi / 2)
-    cosine, sine = float32(cos(angle)), float32(sin(angle))
-    m11, m12, m21, m22 = matrix.m11, matrix.m12, matrix.m21, matrix.m22
-    return Matrix(
-        add(f32(m11 * cosine), f32(m21 * sine)),
-        add(f32(m22 * sine), f32(m12 * cosine)),
-        sub(f32(m21 * cosine), f32(m11 * sine)),
-        sub(f32(m22 * cosine), f32(m12 * sine)),
-    )
+    return matrix.rotated(float32(cos(angle)), float32(sin(angle)), append=False)
 
 
 def _vector(matrix: Matrix, x: float, y: float) -> PointF:
