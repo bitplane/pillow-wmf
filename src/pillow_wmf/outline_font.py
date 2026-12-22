@@ -77,10 +77,8 @@ class OutlineFont:
         return self._face
 
     def _device_contours(self, index, *, arcs=False):
-        """The glyph drawn, its contours in 26.6 device units, and whether they keep the font's orientation.
-
-        The contours are for ``scan_outline``, or with ``arcs`` of (point,
-        on-curve) pairs.
+        """The glyph drawn, its contours of (point, on-curve) pairs in 26.6 device units, and whether they keep
+        the font's orientation. With ``arcs`` they are to be filled as an outline, not scanned.
         """
         face = self._ft_face()
         if not 0 <= index < face.num_glyphs:
@@ -110,9 +108,7 @@ class OutlineFont:
         # A mirroring transform reverses the outline's orientation.
         a, b, c, d = (Fraction(value) for value in self.matrix)
         closed = a * d - b * c < 0
-        if arcs:
-            return index, mapped, closed
-        return index, scan_contours(mapped, cleartype=self._cleartype()), closed
+        return index, mapped, closed
 
     def _component_offsets(self, index, scale):
         """For each contour of a composite glyph, its component's offset in font units and as the scaler places it;
@@ -128,6 +124,7 @@ class OutlineFont:
     def _scan(self, index, max_pixels):
         """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""
         index, contours, closed = self._device_contours(index)
+        contours = scan_contours(contours, cleartype=False)
         if not contours:
             return Glyph((0, 0), (0, 0), b"", 0, index, 1)
         xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))

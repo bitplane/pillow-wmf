@@ -23,6 +23,7 @@ from .outline_scan import (
     bold_strength,
     rounded_over,
     sampled_bold,
+    scan_contours,
     smoothed_mask,
 )
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
@@ -275,7 +276,8 @@ class TransformedFont(OutlineFont):
         """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
         gray = self.quality == 4
         samples, rows = (GRAY_SAMPLES, GRAY_SAMPLES) if gray else (CLEARTYPE_SAMPLES, self.cleartype_rows)
-        index, contours, closed = self._device_contours(index)
+        index, placed, closed = self._device_contours(index)
+        contours = scan_contours(placed, cleartype=not gray)
         empty = Glyph((0, 0), (0, 0), b"", 0, index, 1 if gray else 3, smoothing="gray" if gray else "cleartype")
         if not contours:
             return empty
@@ -284,8 +286,8 @@ class TransformedFont(OutlineFont):
             raise ResourceLimitError("Glyph pixel limit exceeded")
         scale = self._scaler()
         if scale.diagonal:
-            # The scan moves the overscaled outline, so by a 64th of a sample.
-            shift = Fraction(1, samples)
+            # ClearType's scan moves the overscaled outline, so by a 64th of a sample; gray moves by a pixel's.
+            shift = 1 if gray else Fraction(1, samples)
             contours = [[(x + shift, *rest) for x, *rest in contour] for contour in contours]
         bold = (0, 0)
         if self._smeared():
@@ -316,11 +318,12 @@ class TransformedFont(OutlineFont):
             pixels = pixels[(first - top) * pitch : (last - top) * pitch]
             top, height = first, last - first
         if not gray and (b or c) and (a or d):
-            # Off the axes GDI places a ClearType bitmap by its extent's corner over the samples a pixel, rounded.
-            first = min(point[0] for contour in contours for point in contour)
+            # Off the axes GDI places a ClearType bitmap by its extent's corner over the samples a pixel, rounded. The
+            # extent is that of the outline's points, those off its curves too.
+            first, highest = (min(point[axis] for contour in placed for point, _ in contour) for axis in (0, 1))
             extent = floor((samples * first + 31) / 64)
             left += rounded_over(extent, samples) - extent // samples
-            extent = floor((-rows * min(ys) + 32) / 64)
+            extent = floor((-rows * highest + 32) / 64)
             top += -(-extent // rows) - rounded_over(extent, rows)
         return replace(empty, size=(width, height), bearing=(left, top), pixels=pixels)
 

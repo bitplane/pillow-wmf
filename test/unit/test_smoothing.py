@@ -15,7 +15,7 @@ from fontTools.ttLib import TTFont
 from pillow_wmf import FontCollection, FontRequest, RasterContext
 from pillow_wmf.font import FontFace
 from pillow_wmf.objects import EncodedText
-from pillow_wmf.outline_scan import flatten, scan_outline, smoothed_mask, turning_arcs
+from pillow_wmf.outline_scan import flatten, scan_contours, scan_outline, smoothed_mask, turning_arcs
 from pillow_wmf.raster_font import _within_cell
 from pillow_wmf.smoothing import (
     cleartype_levels,
@@ -182,6 +182,7 @@ def test_turned_cleartype_ink_is_sampled_along_the_device_axes(matrix, rows):
     font = TransformedFont(data, 0, notional, 1000, 700, 200, {}, quality=5, cleartype_rows=rows)
     glyph = font.glyph(2, 10000)
     _, contours, closed = font._device_contours(2)
+    contours = scan_contours(contours, cleartype=True)
     size, bearing, pixels, smoothing = smoothed_mask(contours, 5, closed=closed, dropout=True, rows=rows)
     assert (glyph.size, glyph.bearing, glyph.pixels, glyph.channels, glyph.smoothing) == (
         size,
