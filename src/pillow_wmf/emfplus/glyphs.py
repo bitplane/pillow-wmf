@@ -16,12 +16,14 @@ from PIL import Image
 
 from ..binary import ResourceLimitError
 from ..components import offset_grids, shift_outline, sized_offsets
-from ..font import FontFace, Glyph, GlyphCache, UnrealizedFont, _unpack_bitmap, load_glyph
-from ..font_scaler import OBLIQUE as SHEAR
-from ..font_scaler import _fix_div, _fix_mul, em_scaler, fix, hypotenuse
+from ..font import FontFace
+from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
+from ..freetype_face import UnrealizedFont, load_glyph, unpack_bitmap
 from ..geometry import charge_bitmap_work, charge_painting
+from ..glyph import Glyph, GlyphCache
 from ..numeric import float32
-from ..text_transform import OBLIQUE, TransformedFont, _from_on_curve, _spread
+from ..outline_scan import from_on_curve, spread
+from ..transformed_font import SLANT, TransformedFont
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
 
@@ -161,7 +163,7 @@ class GlyphSource(TransformedFont):
         if oblique and self.upright:
             # The em's x axis leans along the y axis, as that of the text turned sideways would lean along its x axis.
             xx, xy, yx, yy = em
-            em, oblique = (xx - _fix_mul(yx, SHEAR), xy - _fix_mul(yy, SHEAR), yx, yy), False
+            em, oblique = (xx - fix_mul(yx, OBLIQUE), xy - fix_mul(yy, OBLIQUE), yx, yy), False
         return em_scaler(em, self.units_per_em, oblique=oblique, fitted=self.fitted, whole=self.whole)
 
     def _smeared(self) -> bool:
@@ -205,7 +207,7 @@ class GlyphSource(TransformedFont):
             charge_painting((right - left + 1) * (top - bottom + 1))
             slot.render(ft.FT_RENDER_MODE_MONO)
             bitmap, boxes = slot.bitmap, []
-            rows = _unpack_bitmap(bitmap)
+            rows = unpack_bitmap(bitmap)
             for number in range(bitmap.rows):
                 row, top = rows[number * bitmap.width : (number + 1) * bitmap.width], slot.bitmap_top - number
                 if (left := row.find(255)) >= 0:
@@ -281,7 +283,7 @@ class GlyphSource(TransformedFont):
             face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
             a, b, c, d = self.matrix
             if self.oblique:
-                b, d = b + float(OBLIQUE) * a, d + float(OBLIQUE) * c
+                b, d = b + float(SLANT) * a, d + float(SLANT) * c
             xx, xy, yx, yy = (floor(value * 64 * 65536 + 0.5) for value in (a, -c, b, -d))
         ft.FT_Outline_Transform(byref(face.glyph.outline._FT_Outline), byref(ft.Matrix(xx, yx, xy, yy)))
         if not instructed:
@@ -310,7 +312,7 @@ class GlyphSource(TransformedFont):
             return empty  # GDI+ leaves out a glyph whose outline it cannot read, and keeps its advance.
         bitmap = slot.bitmap
         size, left, top = (bitmap.width, bitmap.rows), slot.bitmap_left + across, down - slot.bitmap_top
-        pixels = _unpack_bitmap(bitmap)
+        pixels = unpack_bitmap(bitmap)
         if not pixels:
             return empty
         if smoothing is not Smoothing.NONE:
@@ -325,14 +327,14 @@ class GlyphSource(TransformedFont):
         covered = {(left + at % width, top + at // width) for at, value in enumerate(pixels) if value}
         xx, xy, _, _ = self.em
         step = (xx > 0) - (xx < 0), (xy < 0) - (xy > 0)
-        return self._mask(_spread(covered, step, 1), index, max_pixels)
+        return self._mask(spread(covered, step, 1), index, max_pixels)
 
     def figures(self, index: int) -> list[tuple[list[tuple[float, float]], bool]]:
         """The outline in pixels, y down: runs of points, and whether a run is a curve from the last point."""
         _, contours, _ = self._device_contours(index, arcs=True)
         result = []
         for contour in contours:
-            points = _from_on_curve([((float(x), float(y)), on) for (x, y), on in contour], lambda value: value / 2)
+            points = from_on_curve([((float(x), float(y)), on) for (x, y), on in contour], lambda value: value / 2)
             if not points:
                 continue
             runs = [([points[0][0]], False)]
@@ -409,7 +411,7 @@ class CompatibleMeasures:
         width, em = source.design_advances.get(index, 0), abs(xx)
         if self.tabled and (pixels := _scaled_width(self.face, index, self.tabled, em)) is not None:
             pixels += bool(source.embolden and pixels)
-            return _fix_div(pixels << 16, em)
+            return fix_div(pixels << 16, em)
         if source.hinted and width and (slot := source._load(index)) is not None:
             pixels = slot.advance.x + 32 >> 6
         else:
@@ -525,7 +527,7 @@ def font_box(face: FontFace, linear: Linear, *, oblique: bool) -> tuple[int, int
     if below <= -above:
         return None
     if oblique:
-        left, right = left - float(OBLIQUE) * below, right + float(OBLIQUE) * above
+        left, right = left - float(SLANT) * below, right + float(SLANT) * above
     if right <= left:
         return None
     m11, m12, m21, m22 = linear

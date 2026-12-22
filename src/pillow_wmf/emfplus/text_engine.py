@@ -5,9 +5,10 @@ from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
 from math import cos, floor, isfinite, pi, sin, sqrt
 
-from ..font import FontFace, Glyph
+from ..font import FontFace
 from ..font_scaler import OBLIQUE, fix
 from ..geometry import charge_bitmap_work, charge_painting
+from ..glyph import Glyph
 from ..numeric import float32
 from ..objects import FontRequest
 from ..text import OUT_TT_ONLY_PRECIS, FontCollection

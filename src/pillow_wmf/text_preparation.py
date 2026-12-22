@@ -15,7 +15,6 @@ from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .bitmap_font import (
     BitmapFontFace,
     CodedGlyphs,
-    UnrealizedFont,
     font_codepage,
     paired_turn,
     quarter_turns,
@@ -39,9 +38,11 @@ from .constants import (
     TRANSPARENT,
 )
 from .dbcs import DecodedText, collapse_advances
-from .font import default_em_height, driver_matrix, simulates_bold
-from .font_scaler import fix
-from .gdi import InvalidOperation, UnsupportedOperation
+from .face_metrics import character_glyph
+from .font_scaler import default_em_height, driver_matrix, fix
+from .font_weight import simulates_bold
+from .freetype_face import UnrealizedFont
+from .gdi import InvalidOperation
 from .mapping import CONVERSION_LIMIT, _round_half_away, rounded
 from .numeric import float32, mul_div, round_away
 from .objects import EncodedText, GlyphIndices, UnicodeText
@@ -52,20 +53,22 @@ from .text_layout import TextLayout, shown_within
 from .text_math import glyph_rotation, text_rotation
 from .text_placement import layout_text
 from .text_transform import (
-    TransformedFont,
     baseline_vector,
     decoration_areas,
-    device_box,
     escapement_extents,
     escapement_unit,
+    opaque_area,
+    place_run,
+    run_length,
+)
+from .transformed_font import (
+    TransformedFont,
+    device_box,
     fills_outlines,
     font_transform,
-    opaque_area,
     pixels_per_em,
-    place_run,
     realizes,
     realizes_bitmap,
-    run_length,
 )
 from .vector_font import similarity
 
@@ -1676,15 +1679,7 @@ class TextPreparation:
             ),
         )
         if glyph_indices is None:
-            indices = []
-            for character in characters:
-                codepoint = ord(character)
-                index = face.cmap.get(codepoint, 0)
-                if not index and face.symbol and 0xF000 <= codepoint <= 0xF0FF:
-                    index = face.cmap.get(codepoint - 0xF000, 0)
-                if not index and self.fonts.missing_glyph == "error":
-                    raise UnsupportedOperation(f"Missing glyph for U+{codepoint:04X}")
-                indices.append(index)
+            indices = [character_glyph(face, character, self.fonts.missing_glyph) for character in characters]
         else:
             indices = list(glyph_indices)
         for index in indices:

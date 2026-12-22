@@ -14,6 +14,7 @@ import pytest
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.font_scaler import scaler
+from pillow_wmf.glyph import Glyph
 from pillow_wmf.objects import FontRequest, UnicodeText
 
 ROOT = Path(__file__).parents[1]
@@ -95,7 +96,6 @@ def test_a_reflected_run_reflects_its_origins_and_box_about_the_reference_point(
     # GDI's general box takes the reference pixel and one past the run's end:
     # along x it reflects about that pixel's centre, across y about the point.
     from pillow_wmf.bitmap_font import _box, reflected_run
-    from pillow_wmf.font import Glyph
     from pillow_wmf.text_layout import TextLayout
 
     # Each glyph's strokes are already reflected about its pen, one pixel

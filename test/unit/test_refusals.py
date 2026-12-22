@@ -37,14 +37,14 @@ REFUSALS = {
         "GDI cannot realize the outline face standing in for a raster one",
     ): UNREALIZED,
     ("font.py", "FontFace.check_outline", "Glyph {} has more points or contours than maxp allows"): UNREALIZED,
-    ("font.py", "RasterFont._glyph_index", "Glyph {} has more points or contours than maxp allows"): UNREALIZED,
-    ("font.py", "RasterFont.glyph_index", "Glyph {} has no outline: {}"): UNREALIZED,
+    ("raster_font.py", "RasterFont._glyph_index", "Glyph {} has more points or contours than maxp allows"): UNREALIZED,
+    ("raster_font.py", "RasterFont.glyph_index", "Glyph {} has no outline: {}"): UNREALIZED,
     (
         "text_preparation.py",
         "TextPreparation._transformed_text",
         "The driver cannot realize the turned font",
     ): UNREALIZED,
-    ("text_transform.py", "TransformedFont._device_contours", "Glyph {} has no outline: {}"): UNREALIZED,
+    ("transformed_font.py", "TransformedFont._device_contours", "Glyph {} has no outline: {}"): UNREALIZED,
     ("text_transform.py", "_escapement_split", "The glyphs' base and side are parallel"): UNREALIZED,
     ("bitmap_font.py", "CodedGlyphs.glyph", "Missing glyph for U+{}"): MISSING_GLYPH,
     (
@@ -57,7 +57,6 @@ REFUSALS = {
     ("emfplus/inks.py", "Ink._image", "Texture brushes with {}"): WRAPPED,
     ("execution.py", "ExecutionContext._prepare", "{}"): UNKNOWN_CALL,
     ("font.py", "FontFace.at_size", "Cannot realize font {} at {} pixels: {}"): "#285",
-    ("font.py", "RasterFont.glyph", "Missing glyph for U+{}"): MISSING_GLYPH,
     ("gdi.py", "GDI.apply", "Staged execution"): ABSTRACT,
     ("gdi.py", "GDI.get_clip_box", "get_clip_box"): ABSTRACT,
     ("gdi.py", "GDI.invoke", "{}"): ABSTRACT,
@@ -65,7 +64,7 @@ REFUSALS = {
     ("playback.py", "Omissions.omit", "Record {}: {}"): "caller choice: strict=True",
     ("raster.py", "RasterContext._prepare_ext_text_out", "ext_text_out: {}"): WRAPPED,
     ("raster.py", "RasterContext._prepare_text_out", "text_out: {}"): WRAPPED,
-    ("text_preparation.py", "TextPreparation._transformed_text", "Missing glyph for U+{}"): MISSING_GLYPH,
+    ("face_metrics.py", "character_glyph", "Missing glyph for U+{}"): MISSING_GLYPH,
     # Every call that execution.SIGNATURES admits has an _apply_ handler.
     ("raster.py", "RasterContext.prepare", "{}"): UNKNOWN_CALL,
     (

@@ -1,0 +1,864 @@
+"""A face realized through a matrix from its notional units to device pixels.
+
+The matrix is the logical em size, the glyph orientation and the
+world-to-device transform together.
+"""
+
+from dataclasses import dataclass, field, replace
+from fractions import Fraction
+from math import floor, isfinite, sqrt
+from threading import Lock
+
+import freetype as ft
+
+from .binary import ResourceLimitError
+from .components import UNROUNDED, offset_grids, scaled_offsets
+from .embolden import embolden
+from .font_scaler import OBLIQUE, driver_matrix, fix, fix_mul, scaler, whole_em
+from .freetype_face import FREETYPE, Face, UnrealizedFont, draws_stubs
+from .glyph import Glyph, cleartype_end, cleartype_start
+from .numeric import efloat_sqrt, float32, half_away
+from .outline_scan import (
+    arc_commands,
+    arc_polygon,
+    bold_strength,
+    flatten,
+    offset_contours,
+    raw_contours,
+    rounded_over,
+    sampled_bold,
+    scan_outline,
+    sign,
+    smoothed_mask,
+    spread,
+)
+from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
+from .text_math import glyph_rotation
+
+# The driver's simulated italic shears x by this much of y (0x5700 in 16.16).
+SLANT = Fraction(OBLIQUE, 0x10000)
+
+
+@dataclass(frozen=True)
+class Frame:
+    """Unit baseline and ascender vectors, the 28.4 baseline length of a
+    notional unit, the 28.4 cell ascent and descent, and the alignment
+    vectors from the baseline to the cell's top and bottom."""
+
+    base: tuple[float, float]
+    side: tuple[float, float]
+    base_length: float
+    ascent: int
+    descent: int
+    ascent_vector: tuple[int, int]
+    descent_vector: tuple[int, int]
+
+
+def device_box(bounds, matrix) -> tuple[float, float]:
+    """The device width and height of a font's notional bounding box (left, bottom, right, top) through a matrix."""
+    left, bottom, right, top = bounds
+    a, b, c, d = (abs(float(value)) for value in matrix)
+    width, height = right - left, top - bottom
+    return width * a + height * b, width * c + height * d
+
+
+def fills_outlines(box, quality) -> bool:
+    """Whether GDI fills a font's glyphs as outlines instead of caching bitmaps of them.
+
+    It does once the font-wide box is more than 800 pixels tall or 1600
+    wide, or half that where the glyphs would be smoothed. Outlines are
+    never smoothed.
+    """
+    limit = 800 if quality == 3 else 400
+    return box[1] > limit or box[0] > 2 * limit
+
+
+def realizes(bounds, matrix) -> bool:
+    """Whether the font driver realizes a notional-to-device matrix; text in a font it refuses draws nothing.
+
+    Device pixels per notional unit are 16.16: each must lie below 32768,
+    and they must not all round away along either axis. The bitmap of the
+    font-wide box must also stay below 4 GB at one bit per pixel.
+    """
+    if any(not isfinite(value) or abs(value) >= 32768 for value in matrix):
+        return False
+    a, b, c, d = (abs(value) >= 2**-16 for value in matrix)
+    if not ((a or b) and (c or d) and (a or c) and (b or d)):
+        return False
+    width, height = device_box(bounds, matrix)
+    return width * height < 2**35
+
+
+def bitmap_extent(bounds, matrix, units_per_em, *, oblique=False) -> list[tuple[int, int]]:
+    """The font-wide bitmap's first and past-last device pixels across and down.
+
+    It is the box of the font's bounds (sheared for italic), widened by 1/64
+    em up and down, through the matrix: its corners in 28.4, rounded half
+    away from zero, then out to whole pixels.
+    """
+    left, bottom, right, top = bounds
+    if oblique:
+        left, right = left + half_away(SLANT * bottom), right + half_away(SLANT * top)
+    margin = units_per_em >> 6
+    corners = [(u, v) for u in (left, right) for v in (bottom - margin, top + margin)]
+    extent = []
+    for p, q in (matrix[:2], matrix[2:]):
+        edges = [half_away((Fraction(p) * u + Fraction(q) * v) * 16) for u, v in corners]
+        extent.append((min(edges) >> 4, (max(edges) + 15) >> 4))
+    return extent
+
+
+def realizes_bitmap(face, matrix, *, oblique=False) -> bool:
+    """Whether the driver realizes a font whose glyphs it does not only scale, by its font-wide bitmap.
+
+    A matrix that turns the glyphs, or one whose base leaves them blank (see
+    ``driver_matrix``), sizes that bitmap first, and the driver refuses the
+    font where it rounds to no pixels along an axis. A turn is judged as the
+    driver realizes it, enlarged; a scale as asked for. A quarter turn
+    bounds the bitmap by the Windows cell. Entries that vanish in 16.16 are
+    taken to be gone already.
+    """
+    realized, _, blank = driver_matrix(matrix, face.units_per_em)
+    turned = bool(realized[1] or realized[2])
+    if not (turned or blank):
+        return True
+    bounds = face.bounds
+    if not (realized[0] or realized[3]):
+        bounds = (bounds[0], -face.descent, bounds[2], face.ascent)
+    extent = bitmap_extent(bounds, realized if turned else matrix, face.units_per_em, oblique=oblique)
+    return all(low < high for low, high in extent)
+
+
+@dataclass
+class TransformedFont:
+    """A face realized through a notional-to-device matrix.
+
+    ``matrix`` is (a, b, c, d): a notional point (u, v), y up, lands at
+    device (a u + b v, c u + d v), y down, in pixels.
+    """
+
+    data: bytes
+    index: int
+    matrix: tuple
+    units_per_em: int
+    ascent: int
+    descent: int
+    design_advances: dict
+    quality: int = 3
+    # Notional black-box start and end along the baseline, by glyph.
+    ink_spans: dict = field(default_factory=dict)
+    # Notional black-box bottom and top, by glyph.
+    ink_heights: dict = field(default_factory=dict)
+    # The matrix advances follow when the baseline (escapement) differs from
+    # the glyph orientation; None when they agree.
+    advance_matrix: tuple | None = None
+    # The float32 matrix GDI hands the font driver, from which the driver
+    # takes the glyphs' unit base and side vectors; None where it is the
+    # matrix rounded to float32.
+    unit_matrix: tuple | None = None
+    # Whether the escapement runs opposite the glyph orientation.
+    reversed_escapement: bool = False
+    # Simulated styles: italic shears the notional outline; bold widens the
+    # ink by a pixel along the baseline and adds a pixel to each advance.
+    oblique: bool = False
+    embolden: bool = False
+    # Too narrow a font has glyphs without ink.
+    blank: bool = False
+    # The notional (left, bottom, right, top) that bounds the font's bitmaps
+    # off a plain scale.
+    bounds: tuple | None = None
+    # Filled as outlines, at sizes GDI makes no glyph bitmaps for.
+    outlined: bool = False
+    # A face with device metrics (VDMX): its cells by whole pixels per em,
+    # and its average character width; None for a face without.
+    device_metrics: dict | None = None
+    average_width: int = 0
+    # Where the components of composite glyphs go, for a TrueType face that has any.
+    composites: object = None
+    # The face's strike, whose bitmaps stand in for the outlines it has; see ``strikes``.
+    strike: object = None
+    # Rows of samples a pixel of ClearType ink; see ``FontFace.cleartype_rows``.
+    cleartype_rows: int = 1
+    _frame: object = field(default=None, repr=False)
+    _glyphs: dict = field(default_factory=dict, repr=False)
+    _reflections: dict = field(default_factory=dict, repr=False)
+    _plain: "TransformedFont | None" = field(default=None, repr=False, compare=False)
+    _lock: Lock = field(default_factory=Lock, repr=False, compare=False)
+    _face: object = field(default=None, repr=False)
+
+    def _ft_face(self):
+        if self._face is None:
+            with FREETYPE:
+                self._face = Face.outlines(self.data, index=self.index)
+        return self._face
+
+    def reflected(self, across: bool, down: bool) -> "TransformedFont":
+        """The font with its glyphs reflected in the device about their origins."""
+        key = across, down
+        with self._lock:
+            if key not in self._reflections:
+
+                def reflect(matrix):
+                    a, b, c, d = matrix
+                    return (-a if across else a, -b if across else b, -c if down else c, -d if down else d)
+
+                unit = None if self.unit_matrix is None else reflect(self.unit_matrix)
+                self._reflections[key] = replace(
+                    self,
+                    matrix=reflect(self.matrix),
+                    unit_matrix=unit,
+                    strike=None,
+                    _frame=None,
+                    _glyphs={},
+                    _lock=Lock(),
+                    _reflections={},
+                    _plain=None,
+                )
+            return self._reflections[key]
+
+    def _unstyled(self) -> "TransformedFont":
+        """The font without simulated styles."""
+        if not self.oblique and not self.embolden:
+            return self
+        with self._lock:
+            if self._plain is None:
+                self._plain = replace(
+                    self,
+                    oblique=False,
+                    embolden=False,
+                    strike=None,
+                    _frame=None,
+                    _glyphs={},
+                    _lock=Lock(),
+                    _reflections={},
+                )
+            return self._plain
+
+    def glyph(self, index: int, max_pixels: int) -> Glyph:
+        with self._lock:
+            glyph = self._glyphs.get(index)
+            if glyph is None:
+                drawn = (
+                    None if self.blank or self.strike is None else self.strike.device_bitmap(index, bold=self.embolden)
+                )
+                if self.blank:
+                    glyph = Glyph((0, 0), (0, 0), b"", 0, index, 1)
+                elif drawn is not None:
+                    glyph = Glyph(*drawn, 0, index, 1)
+                else:
+                    glyph = self._draw(index, max_pixels)
+                self._glyphs[index] = glyph = replace(glyph, path_source=self)
+        if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
+            raise ResourceLimitError("Glyph pixel limit exceeded")
+        return glyph
+
+    def path_figures(self, index: int) -> tuple:
+        """The glyph's contours as path figures from its origin, in 28.4: (start, commands, closed) each."""
+        if self.blank:
+            return ()
+        _, contours, _ = self._device_contours(index, arcs=True)
+        return tuple((*figure, True) for figure in map(arc_commands, contours) if figure is not None)
+
+    def _device_matrix(self):
+        """The matrix glyph outlines are realized through.
+
+        A scale-only transform realizes the font at a whole pixel em height,
+        keeping its horizontal scale; others use the exact matrix. A face
+        with device metrics keeps the em's proportions instead, in 16.16,
+        unless its average character is as wide either way: then both axes
+        take the whole pixel em.
+        """
+        a, b, c, d = self.matrix
+        if b or c or not d:
+            return self.matrix
+        em = abs(Fraction(d)) * self.units_per_em
+        whole = whole_em(em, self.units_per_em)
+        if not whole:
+            return self.matrix
+        if self.device_metrics is None:
+            return (a, b, c, d * whole / em)
+        down, across = _fixed(abs(Fraction(d))), _fixed(abs(Fraction(a)))
+        vertical = _fixed(Fraction(whole, self.units_per_em))
+        if across == down or not half_away((across - vertical) * self.average_width):
+            across = vertical
+        else:
+            across = _fixed(across * vertical / down)
+        return (across if a >= 0 else -across, b, c, vertical if d > 0 else -vertical)
+
+    def _device_cell(self):
+        """The whole pixel ascent and descent that a face's device metrics give a scale-only realization, or None."""
+        a, b, c, d = self.matrix
+        if self.device_metrics is None or b or c or not d:
+            return None
+        cell = self.device_metrics.get(whole_em(abs(Fraction(d)) * self.units_per_em, self.units_per_em))
+        return None if cell is None else (cell[0], -cell[1])
+
+    def _draw(self, index, max_pixels):
+        if self.outlined:
+            return self._outline(index)
+        return self._scan(index, max_pixels) if self.quality == 3 else self._sampled(index, max_pixels)
+
+    def _sampled(self, index, max_pixels):
+        """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
+        gray = self.quality == 4
+        samples, rows = (GRAY_SAMPLES, GRAY_SAMPLES) if gray else (CLEARTYPE_SAMPLES, self.cleartype_rows)
+        index, contours, closed = self._device_contours(index)
+        empty = Glyph((0, 0), (0, 0), b"", 0, index, 1 if gray else 3, smoothing="gray" if gray else "cleartype")
+        if not contours:
+            return empty
+        xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
+        if ((max(xs) - min(xs)) // 64 + 3) * ((max(ys) - min(ys)) // 64 + 1) > max_pixels:
+            raise ResourceLimitError("Glyph pixel limit exceeded")
+        scale = self._scaler()
+        if scale.diagonal:
+            # The scan moves the overscaled outline, so by a 64th of a sample.
+            shift = Fraction(1, samples)
+            contours = [[(x + shift, y) for x, y in contour] for contour in contours]
+        bold = (0, 0)
+        if self._smeared():
+            bold = sampled_bold(self._strength(), self.matrix)
+        a, b, c, d = self.matrix
+        across = down = None
+        if self.bounds is not None and (b or c):
+            # The font-wide bitmap cuts the columns before they are filtered, as ``_cropped`` cuts pixels.
+            across, down = self.bitmap_box()
+        (width, height), (left, top), pixels, _ = smoothed_mask(
+            contours,
+            self.quality,
+            closed=closed,
+            dropout=scale.pixels_per_em <= 32,
+            stubs=draws_stubs(self.data, self.index),
+            rows=rows,
+            bold=bold,
+            window=across,
+        )
+        if down is not None and pixels:
+            low, high, most = down
+            if low - top > most or top + height - high > most:
+                return empty
+            first, last = max(low, top), min(high, top + height)
+            if last <= first:
+                return empty
+            pitch = empty.channels * width
+            pixels = pixels[(first - top) * pitch : (last - top) * pitch]
+            top, height = first, last - first
+        if not gray and (b or c) and (a or d):
+            # Off the axes GDI places a ClearType bitmap by its extent's corner over the samples a pixel, rounded.
+            first = min(x for contour in contours for x, _ in contour)
+            extent = floor((samples * first + 31) / 64)
+            left += rounded_over(extent, samples) - extent // samples
+            extent = floor((-rows * min(ys) + 32) / 64)
+            top += -(-extent // rows) - rounded_over(extent, rows)
+        return replace(empty, size=(width, height), bearing=(left, top), pixels=pixels)
+
+    def _scan(self, index, max_pixels):
+        """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""
+        index, contours, closed = self._device_contours(index)
+        if not contours:
+            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
+        xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
+        if (max(xs) - min(xs)) * (max(ys) - min(ys)) > max_pixels << 12:
+            # The scan holds every pixel the glyph covers.
+            raise ResourceLimitError("Glyph pixel limit exceeded")
+        # The rasterizer's default scan control keeps dropout control to 32
+        # pixels per em and below.
+        wa, wb, wc, wd = self.matrix
+        scale = self._scaler()
+        if scale.diagonal:
+            contours = [[(x + 1, y) for x, y in contour] for contour in contours]
+        pixels = scan_outline(
+            contours, closed=closed, dropout=scale.pixels_per_em <= 32, stubs=draws_stubs(self.data, self.index)
+        )
+        if self._smeared():
+            strength = self._strength()
+            pixels = spread(pixels, (sign(wa), sign(wc)), strength + 1)
+            pixels = spread(pixels, (sign(wb), sign(wd)), strength)
+        if self.bounds is not None and (wb or wc):
+            pixels = self._cropped(pixels)
+        return self._mask(pixels, index, max_pixels)
+
+    def _smeared(self) -> bool:
+        """Whether the scaler emboldens the finished bitmap instead of the outline: along the device axes."""
+        a, b, c, d = self.matrix
+        return self.embolden and (not (b or c) or not (a or d))
+
+    def _strength(self) -> int:
+        """The whole pixels simulated bold adds vertically; it adds one more horizontally."""
+        _, b, _, d = self.matrix
+        return bold_strength(pixels_per_em(b, d, self.units_per_em))
+
+    def _grid_fitted(self) -> bool:
+        """Whether simulated bold puts the odd pixel of its strength on the right and top."""
+        return True
+
+    def _outline(self, index):
+        """The glyph as 28.4 polygons, which only the pixels they show on cost anything to draw."""
+        index, contours, _ = self._device_contours(index, arcs=True)
+        polygons = tuple(polygon for polygon in map(arc_polygon, contours) if polygon)
+        points = [point for polygon in polygons for point in polygon]
+        if not points:
+            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
+        xs, ys = [x for x, _ in points], [y for _, y in points]
+        left, top = min(xs) >> 4, min(ys) >> 4
+        size = ((max(xs) + 15) >> 4) - left, ((max(ys) + 15) >> 4) - top
+        return Glyph(size, (left, top), b"", 0, index, 1, outline=polygons)
+
+    def black_box_left(self, index) -> int:
+        """Where the driver's black box of a glyph through a plain scale starts, in whole pixels from its origin.
+
+        The rasterizer bounds the outline's points from the first pixel
+        centre they reach to past the last, at least a pixel each way. The
+        driver cuts that to the font's box: the head box's span through the
+        scale, 2 pixels wider on the left and 1 on the right, from the
+        ascent to the descent. A glyph outside that box, or one it cuts by
+        more than the em above or below, or by more than a quarter of its
+        width rounded up to 8 (at least 10) across, starts at its origin.
+        Past 32767 pixels the em wraps and turns the outline (see
+        ``font_scaler``), but the font's box keeps the true scale.
+        """
+        _, contours, _ = self._device_contours(index, arcs=True)
+        points = [point for contour in contours for point, _ in contour]
+        if not points:
+            return 0
+        xs, ys = [x for x, _ in points], [-y for _, y in points]
+        left, right = (min(xs) + 31) >> 6, (max(xs) + 32) >> 6
+        bottom, top = (min(ys) + 31) >> 6, (max(ys) + 32) >> 6
+        right, top = right + (left == right), top + (bottom == top)
+        across, down = fix(self.matrix[0]), fix(-self.matrix[3])
+        start, _, end, _ = self.bounds
+        first, last = (fix_mul(start << 4, across) >> 4) - 2, ((fix_mul(end << 4, across) + 15) >> 4) + 1
+        high, low = fix_mul(down, -self.ascent), fix_mul(down, self.descent)
+        if left > last or right < first or -top > low or -bottom < high:
+            return 0
+        if max(high + top, -bottom - low) > max(10, abs(fix_mul(down, self.units_per_em))):
+            return 0
+        cuts = first - left, right - last
+        if max(cuts) > max(10, ((last - first + 7) & ~7) >> 2):
+            return 0
+        return max(left, first)
+
+    def _device_contours(self, index, *, arcs=False):
+        """The glyph drawn, its contours in 26.6 device units, and whether they keep the font's orientation.
+
+        Arcs become eight lines each. With ``arcs`` they stay, in contours
+        of (point, on-curve) pairs.
+        """
+        face = self._ft_face()
+        if not 0 <= index < face.num_glyphs:
+            index = 0
+        try:
+            face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+        except ft.FT_Exception as error:
+            raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
+        outline = face.glyph.outline
+        scale = self._scaler()
+        if scale is None or not outline.n_contours:
+            return index, [], True
+        raw = raw_contours(outline, 64 if arcs else 8)
+        stage = offset_contours(raw, scale, self._component_offsets(index, scale))
+        if self.embolden:
+            # The points are emboldened between the two steps of their scaling.
+            # The strength is 20 per mille of the em on both axes: the
+            # horizontal one keeps a minimum pixel, the vertical one does not.
+            strength = self._strength()
+            if arcs and outline.flags & ft.FT_OUTLINE_REVERSE_FILL:
+                # PostScript outlines run the other way round, and would thin.
+                stage = [contour[::-1] for contour in stage]
+            # A glyph filled as an outline has no bitmap to embolden.
+            if arcs or not self._smeared():
+                stage = embolden(stage, strength + 1, max(0, strength), grid_fitted=self._grid_fitted())
+        mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
+        # A mirroring transform reverses the outline's orientation.
+        a, b, c, d = (Fraction(value) for value in self.matrix)
+        closed = a * d - b * c < 0
+        if arcs:
+            return index, mapped, closed
+        flat = map(flatten, mapped)
+        return index, [contour for contour in flat if contour is not None], closed
+
+    def _scaler(self):
+        return scaler(self.matrix, self.units_per_em, oblique=self.oblique, embolden=self.embolden)
+
+    def _component_offsets(self, index, scale):
+        """For each contour of a composite glyph, its component's offset in font units and as the scaler places it;
+        None for a simple glyph."""
+        if self.composites is None:
+            return None
+        # Outlines in font units have no grid.
+        grids = (UNROUNDED, UNROUNDED)
+        if scale.fitted:
+            grids = offset_grids(scale.turn, cleartype=self._cleartype())
+        return self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
+
+    def _cleartype(self) -> bool:
+        return self.quality not in (3, 4)
+
+    def _cropped(self, pixels):
+        """The pixels within the font-wide bitmap, which leaves no room for simulated bold.
+
+        It is the box of the font's bounds (sheared for italic), widened by
+        1/64 em up and down, through the matrix. A glyph that reaches far
+        beyond it is dropped.
+        """
+        if not pixels:
+            return pixels
+        limits = []
+        for axis, (low, high, most) in enumerate(self.bitmap_box()):
+            values = [pixel[axis] for pixel in pixels]
+            if low - min(values) > most or max(values) + 1 - high > most:
+                return set()
+            limits.append((low, high))
+        (x0, x1), (y0, y1) = limits
+        return {(x, y) for x, y in pixels if x0 <= x < x1 and y0 <= y < y1}
+
+    def bitmap_box(self):
+        """The font-wide bitmap's first and past-last pixels across and down, and how far beyond them a glyph may
+        reach before it is dropped. See ``_cropped``."""
+        em = pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
+        box = []
+        extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em, oblique=self.oblique)
+        for axis, (low, high) in enumerate(extent):
+            size = high - low + (max(0, 2 * em - 1) // 100 + 1 if self.embolden else 0)
+            box.append((low, high, max(10, em if axis else ((size + 7) & ~7) >> 2)))
+        return box
+
+    def _mask(self, pixels, index, max_pixels):
+        if not pixels:
+            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
+        xs, ys = [x for x, _ in pixels], [y for _, y in pixels]
+        left, top, width, height = min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+        if width * height > max_pixels:
+            raise ResourceLimitError("Glyph pixel limit exceeded")
+        mask = bytearray(width * height)
+        for x, y in pixels:
+            mask[(y - top) * width + x - left] = 255
+        return Glyph((width, height), (left, top), bytes(mask), 0, index, 1)
+
+    def advance(self, index: int) -> tuple[int, int]:
+        """The glyph's device advance vector in 28.4 units scaled by 2^32.
+
+        A scale-only transform scales the design width by its 16.16 pixels
+        per unit and rounds to whole pixels; others round it to whole pixels
+        at the transformed x axis's pixels per em and lay it along that axis.
+        Runs place glyphs by logical extents instead; see ``TextPreparation``.
+        """
+        return self._advance(index, self._device_matrix() if self.advance_matrix is None else self.advance_matrix)
+
+    def glyph_advance(self, index: int, *, bold=True) -> tuple[int, tuple[int, int]]:
+        """The driver's 28.4 advance length (fxD) and vector (ptqD) along the glyph's own baseline.
+
+        A scale-only realization and a quarter turn round the advance to
+        whole pixels; others scale the notional width without rounding. Each
+        holds simulated bold's pixel unless ``bold`` is false.
+        """
+        matrix = self._device_matrix()
+        a, b, c, _ = matrix
+        if not b and not c:
+            vector = tuple(v >> 32 for v in self._advance(index, matrix, bold))
+            return 16 * self._advance_pixels(index, matrix, bold), vector
+        units = self.design_advances.get(index, 0)
+        length = float32(sqrt(float(a) ** 2 + float(c) ** 2) * 16)
+        width = half_away(float32(units * length))
+        pixel = 16 if bold and self.embolden and units else 0
+        if not a and not matrix[3]:
+            width = 16 * int(width / 16 + 0.5) + pixel  # A quarter turn keeps whole pixels.
+            return width, tuple(width if value > 0 else -width if value else 0 for value in (a, c))
+        unit = unit_vector(*matrix_column(self, 0))[1]
+        return width + pixel, tuple(
+            floor(float32(units * float32(16 * value))) + half_away(pixel * along)
+            for value, along in zip((a, c), unit, strict=True)
+        )
+
+    def _advance(self, index, matrix, bold=True):
+        a, b, c, _ = matrix
+        pixels = self._advance_pixels(index, matrix, bold)
+        if not b and not c:
+            return ((pixels if a >= 0 else -pixels) * 16 << 32, 0)
+        # Whole pixels laid along the transformed x axis.
+        length = sqrt(float(a) ** 2 + float(c) ** 2)
+        return tuple(half_away(Fraction(pixels * float(value) / length) * 16 * (1 << 32)) for value in (a, c))
+
+    def _advance_pixels(self, index, matrix, bold=True):
+        """The whole pixels a glyph advances, with simulated bold's unless ``bold`` is false."""
+        a, b, c, _ = matrix
+        units = self.design_advances.get(index, 0)
+        if not b and not c:
+            scale = Fraction(half_away(abs(Fraction(a)) * 65536), 65536)
+            pixels = half_away(units * scale)
+            return pixels + (1 if bold and self.embolden and pixels else 0)
+        bold = 1 if bold and self.embolden and units else 0
+        # Rounded half up at the transformed x axis's whole pixels per em.
+        em = int(sqrt(float(a) ** 2 + float(c) ** 2) * self.units_per_em + 0.5)
+        return int(Fraction(units * em, self.units_per_em) + Fraction(1, 2)) + bold
+
+    def vertical(self, units: int) -> tuple[int, int]:
+        """A notional vertical offset as a 28.4 device vector.
+
+        A scale-only transform takes whole pixels at its 16.16 vertical scale,
+        from the unrounded em as the horizontal path does.
+        """
+        a, b, c, d = self._device_matrix()
+        if not b and not c:
+            d = self.matrix[3]
+            scale = Fraction(half_away(abs(Fraction(d)) * 65536), 65536)
+            pixels = half_away(abs(units) * scale)
+            return (0, pixels * 16 if (d < 0) == (units < 0) else -pixels * 16)
+        return tuple(half_away(Fraction(value) * units * 16) for value in (b, d))
+
+    def ink_extent(self, index: int) -> tuple[int, int]:
+        """The glyph's 28.4 ink top and bottom along the ascender, in whole pixels.
+
+        A scale-only realization takes them from the glyph's bitmap, and
+        without ClearType so does a quarter turn; others round the notional
+        black box out along the side vector. An empty glyph reports a top of
+        0 and a bottom of one pixel, as the driver does.
+        """
+        span = self.ink_heights.get(index)
+        if span is None:
+            return 0, 16
+        a, b, c, d = self._device_matrix()
+        if not b and not c:
+            glyph = self.glyph(index, 1 << 30)
+            top = -glyph.bearing[1] if d < 0 else glyph.bearing[1] + glyph.size[1]
+            return top * 16, (top - glyph.size[1]) * 16
+        if not a and not d and self.quality in (3, 4):
+            glyph = self._unstyled().glyph(index, 1 << 30)
+            top = -glyph.bearing[0] if b < 0 else glyph.bearing[0] + glyph.size[0]
+            return top * 16, (top - glyph.size[0]) * 16
+        length = float32(sqrt(float(b) ** 2 + float(d) ** 2) * 16)
+        low, high = span
+        return (half_away(float32(high * length)) + 15) & ~15, half_away(float32(low * length)) & ~15
+
+    def ink_reach(self, index: int) -> tuple[int, int]:
+        """The glyph's 28.4 ink start and end along its baseline, in whole pixels.
+
+        Along the device's axes they are the bitmap's, as it is before any
+        reflection, or the pixels that ClearType samples of the outline's
+        box. At other angles the box is rounded out. Simulated italic shears
+        it and bold widens it by a pixel, except turned by a quarter. An
+        empty glyph's ink is one pixel, as the driver has it.
+        """
+        span = self.ink_spans.get(index)
+        if span is None:
+            return 0, 16
+        a, b, c, d = self._device_matrix()
+        quarter = not a and not d
+        along_axis = quarter or not b and not c
+        if self.quality in (3, 4) and along_axis:
+            if quarter:
+                glyph = self._unstyled().glyph(index, 1 << 30)
+                start, size = glyph.bearing[1], glyph.size[1]
+                backward = c < 0
+            else:
+                glyph = (self.reflected(True, False) if a < 0 else self).glyph(index, 1 << 30)
+                start, size, backward = glyph.bearing[0], glyph.size[0], False
+            return (-(start + size) * 16, -start * 16) if backward else (start * 16, (start + size) * 16)
+        if self.oblique and not quarter:
+            span = tuple(float(x + SLANT * y) for x, y in zip(span, self.ink_heights[index], strict=True))
+        length, _ = unit_vector(*matrix_column(self, 0))
+        low, high = (half_away(float32(edge * length)) for edge in span)
+        bold = 16 if self.embolden and not quarter else 0
+        if along_axis:
+            return 16 * cleartype_start(Fraction(low, 16)), 16 * cleartype_end(Fraction(high, 16)) + bold
+        return low & ~15, (high + bold + 15) & ~15
+
+    def frame(self) -> "Frame":
+        """The realized font's unit vectors, cell extents and alignment vectors."""
+        if self._frame is None:
+            self._frame = self._compute_frame()
+        return self._frame
+
+    def unit_matrix_entries(self):
+        """The float32 matrix the driver takes the glyphs' unit vectors from."""
+        if self.unit_matrix is not None:
+            return self.unit_matrix
+        return tuple(float32(value) for value in self._device_matrix())
+
+    def _compute_frame(self):
+        a, b, c, d = self.unit_matrix_entries()
+        if not b and not c:
+            up, down = self.vertical(self.ascent), self.vertical(-self.descent)
+            if (cell := self._device_cell()) is not None:
+                # The device metrics give the cell at the whole pixel em.
+                sign = 1 if self.matrix[3] > 0 else -1
+                up, down = (0, 16 * sign * cell[0]), (0, -16 * sign * cell[1])
+            side = (0.0, 1.0 if d > 0 else -1.0)
+            return Frame(
+                (1.0 if a >= 0 else -1.0, 0.0),
+                side,
+                float32(abs(a) * 16),
+                abs(up[1]),
+                abs(down[1]),
+                up,
+                down,
+            )
+        # The driver bounds the em box by the head table's yMax and yMin, each
+        # widened by 1/64 em, and rounds each extent out to whole pixels along
+        # the side vector.
+        if self.advance_matrix is not None:
+            a, c = float32(self.advance_matrix[0]), float32(self.advance_matrix[2])
+        base_length, base = unit_vector(a * 16, c * 16)
+        side_length, side = unit_vector(b * 16, d * 16)
+        margin = self.units_per_em >> 6
+        top = half_away(float32(float32(-(self.ascent + margin)) * side_length))
+        bottom = half_away(float32(float32(self.descent + margin) * side_length))
+        ascent, descent = ((15 - top) >> 4) * 16, ((bottom + 15) >> 4) * 16
+        return Frame(
+            base,
+            side,
+            base_length,
+            ascent,
+            descent,
+            tuple(half_away(float32(ascent * value)) for value in side),
+            tuple(half_away(float32(-descent * value)) for value in side),
+        )
+
+    def offset(self, units: int) -> tuple[int, int]:
+        """A notional vertical offset (y up) as whole device pixels, as the driver places decorations."""
+        _, b, c, d = (float32(value) for value in self._device_matrix())
+        if not b and not c:
+            return (0, -((_y_scale(d) * units >> 15) + 1 >> 1))
+        return tuple(((half_away(16 * float32(units * value)) >> 3) + 1) >> 1 for value in (b, d))
+
+    def thickness(self, units: int) -> tuple[int, int]:
+        """A decoration's thickness vector; an upright or quarter-turned cell keeps at least one pixel."""
+        a, b, c, d = (float32(value) for value in self._device_matrix())
+        if not b and not c:
+            scale = _y_scale(d)
+            pixels = (scale * units >> 15) + 1 >> 1
+            return (0, pixels or (1 if scale >= 1 else -1))
+        if not a and not d:
+            return (self.offset(-units)[0] or (1 if b < 0 else -1), 0)
+        return self.offset(-units)
+
+    def turned_samples(self) -> bool:
+        """Whether ClearType samples the glyphs along the run as it would upright.
+
+        So it does turned by a quarter or a half. GDI samples each glyph
+        CLEARTYPE_SAMPLES times a pixel along the run: see ``cleartype_end``.
+        """
+        a, b, c, d = self.matrix
+        return self.quality not in (3, 4) and (not a and not d or not b and not c and a < 0 < d)
+
+    def _span(self, index: int) -> tuple[Fraction, Fraction]:
+        """Where the glyph's ink starts and ends along the run, in pixels from its origin.
+
+        The ink is the outline's control box, sheared for italic. Turned by
+        a quarter, its ends are in 28.4, the driver's units; turned by a half,
+        they are exact. The caller holds the font's lock.
+        """
+        face = self._ft_face()
+        face.load_glyph(index if 0 <= index < face.num_glyphs else 0, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+        shear = SLANT if self.oblique else 0
+        xs = [x + shear * y for x, y in face.glyph.outline.points] or [0]
+        length = self.frame().base_length
+        if self.matrix[0]:
+            return min(xs) * Fraction(length) / 16, max(xs) * Fraction(length) / 16
+        return tuple(Fraction(half_away(float32(float(x) * length)), 16) for x in (min(xs), max(xs)))
+
+    def _sampled_end(self, index: int) -> int:
+        end = self._span(index)[1] + self.embolden
+        if self.bounds is not None and not self.matrix[0]:
+            # The font-wide bitmap leaves no room for simulated bold.
+            right = self.bounds[2] + (half_away(SLANT * self.bounds[3]) if self.oblique else 0)
+            end = min(end, Fraction(half_away(abs(Fraction(self.matrix[2])) * right * 16), 16))
+        return cleartype_end(end)
+
+    def sampled_end(self, index: int) -> int:
+        """The whole pixels along the run from the origin that ClearType's samples of the glyph's ink cover.
+
+        Simulated bold adds a pixel, within the font-wide bitmap.
+        """
+        with self._lock:
+            return self._sampled_end(index)
+
+    def sampled_start(self, index: int) -> int:
+        """The first whole pixel along the run from the origin that ClearType's samples of the glyph's ink cover."""
+        with self._lock:
+            return cleartype_start(self._span(index)[0])
+
+    def ink(self, index: int) -> tuple[int, int]:
+        """The glyph's black-box start and end along the baseline, 28.4."""
+        left, right = self.ink_spans.get(index, (0, 0))
+        length = self.frame().base_length
+        return half_away(float32(left * length)), half_away(float32(right * length))
+
+
+def _fixed(value) -> Fraction:
+    """A scale held in 16.16, rounded half away from zero."""
+    return Fraction(half_away(Fraction(value) * 65536), 65536)
+
+
+def pixels_per_em(b, d, units_per_em) -> int:
+    """The whole pixels per em along a matrix column (b, d), as the driver rounds them."""
+    return int(sqrt(float(b) ** 2 + float(d) ** 2) * units_per_em + 0.5)
+
+
+def _y_scale(d) -> int:
+    """The driver's 16.16 notional-to-device y scale, notional y pointing down."""
+    return half_away(-Fraction(d) * 65536)
+
+
+def unit_vector(x, y):
+    """A vector's single-precision length and unit vector, as the font driver takes them.
+
+    The length is GDI's square root, truncated to 24 bits.
+    """
+    x, y = float32(x), float32(y)
+    length = efloat_sqrt(float32(float32(y * y) + float32(x * x)))
+    return length, (float32(x / length), float32(y / length))
+
+
+def font_transform(height, width, orientation, units_per_em, cell, average_width, world_to_device):
+    """The float32 notional-to-device matrix (a, b, c, d) GDI hands the font driver in GM_ADVANCED.
+
+    GDI scales the em by the height over the em (or, for a positive height,
+    the cell) and the width over the average character width, each a
+    single-precision quotient; turns it by the orientation; then multiplies
+    it by the 28.4 world-to-device matrix in single precision and takes a
+    sixteenth. ``world_to_device`` is that matrix's linear part in pixels,
+    or None where it is the identity, which GDI then leaves out. None for a
+    default height, which these do not model.
+    """
+    f = float32
+    if height < 0:
+        down = f(f(-height) / f(units_per_em))
+    elif height > 0:
+        down = f(f(height) / f(cell))
+    else:
+        return None
+    across = f(f(abs(width)) / f(average_width)) if width and average_width > 0 else down
+    angle = orientation % 3600
+    if angle == 0:
+        left = (across, 0.0, 0.0, -down)
+    elif angle == 900:
+        left = (0.0, -across, -down, 0.0)
+    elif angle == 1800:
+        left = (-across, 0.0, 0.0, down)
+    elif angle == 2700:
+        left = (0.0, across, down, 0.0)
+    else:
+        sine, cosine = (f(value) for value in glyph_rotation(angle))
+        left = (f(cosine * across), -f(sine * across), -f(sine * down), -f(cosine * down))
+    if world_to_device is None:
+        l11, l12, l21, l22 = left
+    else:
+        r11, r12, r21, r22 = (f(value * 16) for value in world_to_device)
+        a11, a12, a21, a22 = left
+        if a12 or a21 or r12 or r21:
+            product = (
+                f(f(r21 * a12) + f(r11 * a11)),
+                f(f(r22 * a12) + f(r12 * a11)),
+                f(f(r21 * a22) + f(r11 * a21)),
+                f(f(r22 * a22) + f(r12 * a21)),
+            )
+        else:
+            product = (f(r11 * a11), 0.0, 0.0, f(r22 * a22))
+        l11, l12, l21, l22 = (f(value * 0.0625) for value in product)
+    # FD_XFORM rows (eXX, eXY), (eYX, eYY) as columns of (a, b, c, d).
+    return l11, l21, l12, l22
+
+
+def matrix_column(font, column):
+    a, b, c, d = font.unit_matrix_entries()
+    return (float32(a) * 16, float32(c) * 16) if column == 0 else (float32(b) * 16, float32(d) * 16)

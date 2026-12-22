@@ -124,9 +124,9 @@ from pathlib import Path
 
 from .binary import ResourceLimitError
 from .dbcs import LEAD_RANGES
-from .font import Glyph, GlyphCache, mapper_weight_cost, simulates_bold
-from .font import UnrealizedFont as UnrealizedFont
+from .font_weight import mapper_weight_cost, simulates_bold
 from .gdi import UnsupportedOperation
+from .glyph import Glyph, GlyphCache
 from .mapping import rounded
 from .numeric import float32
 from .text_encoding import (

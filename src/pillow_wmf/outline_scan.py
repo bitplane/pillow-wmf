@@ -1,0 +1,522 @@
+"""The font driver's scan converter: outlines as rows of whole or sampled pixels."""
+
+from collections import defaultdict
+from fractions import Fraction
+from functools import lru_cache
+from itertools import chain, repeat
+from math import lcm
+
+from .geometry import charge_painting, flatten_cubic
+from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES, cleartype_levels, gray_levels
+
+
+def bold_strength(em) -> int:
+    """The whole pixels an em emboldens by vertically; it does by one more horizontally."""
+    return (EMBOLDEN_PER_MILLE * em - 10) // 1000
+
+
+def sign(value) -> int:
+    return (value > 0) - (value < 0)
+
+
+def spread(pixels, direction, distance):
+    """Pixels together with their copies up to ``distance`` pixels along a direction."""
+    dx, dy = direction
+    reached = 0
+    while reached < distance:
+        step = min(reached + 1, distance - reached)
+        pixels = pixels | {(x + step * dx, y + step * dy) for x, y in pixels}
+        reached += step
+    return pixels
+
+
+# The horizontal emboldening strength, per mille of the em: a whole pixel
+# up to 50 pixels per em.
+EMBOLDEN_PER_MILLE = 20
+
+
+def raw_contours(outline, pieces=8):
+    """Contours of notional (point, on-curve) pairs as the font stores them.
+
+    CFF outlines' cubic arcs become ``pieces`` on-curve lines each, so that every
+    later stage sees TrueType's quadratic contours.
+    """
+    points, tags, ends = outline.points, outline.tags, outline.contours
+    start = 0
+    for end in ends:
+        raw = [(points[i], tags[i] & 3) for i in range(start, end + 1)]
+        start = end + 1
+        if any(tag == 2 for _, tag in raw):
+            raw = _cubic_lines(raw, pieces)
+        if raw:
+            yield [(point, tag & 1) for point, tag in raw]
+
+
+def _cubic_lines(raw, pieces=8):
+    """A contour of (point, tag) with each cubic arc (tag 2 controls) replaced by ``pieces`` lines."""
+    first = next((i for i, (_, tag) in enumerate(raw) if tag == 1), None)
+    if first is None:
+        return []
+    raw = raw[first:] + raw[:first]
+    contour = [raw[0]]
+    i = 1
+    while i <= len(raw):
+        point, tag = raw[i % len(raw)]
+        if tag == 2:
+            p0, p1, p2, p3 = contour[-1][0], point, raw[(i + 1) % len(raw)][0], raw[(i + 2) % len(raw)][0]
+            for step in range(1, pieces + 1):
+                t = Fraction(step, pieces)
+                s = 1 - t
+                contour.append(
+                    (
+                        tuple(
+                            s**3 * p0[k] + 3 * s * s * t * p1[k] + 3 * s * t * t * p2[k] + t**3 * p3[k] for k in (0, 1)
+                        ),
+                        1,
+                    )
+                )
+            i += 3
+        else:
+            contour.append((point, tag))
+            i += 1
+    contour.pop()  # the closing copy of the start point
+    return contour
+
+
+def from_on_curve(raw, half):
+    """A contour of (point, on-curve) pairs from an on-curve point, with the midpoints implied between offs."""
+    expanded = []
+    for i, (point, on) in enumerate(raw):
+        previous, previous_on = raw[i - 1]
+        if not on and not previous_on:
+            expanded.append(((half(point[0] + previous[0]), half(point[1] + previous[1])), 1))
+        expanded.append((point, on))
+    first = next((i for i, (_, on) in enumerate(expanded) if on), None)
+    return None if first is None else expanded[first:] + expanded[:first]
+
+
+def flatten(raw):
+    """A contour of 26.6 (point, on-curve) pairs with lines for its quadratic arcs: at least eight each, and as many as
+    keep within a unit of the arc, as the samples of a large smoothed glyph would show the difference."""
+    expanded = from_on_curve(raw, lambda value: Fraction(value, 2))
+    if expanded is None:
+        return None
+    coordinates = [value for point, _ in expanded for value in point]
+    # Whole numbers over one denominator, so that each point on an arc is one fraction of their sum.
+    common = lcm(*(value.denominator for value in coordinates if type(value) is Fraction))
+    whole = [(_times(x, common, common), _times(y, common, common)) for (x, y), _ in expanded]
+    contour = []
+    for i, (point, on) in enumerate(expanded):
+        if on:
+            contour.append(point)
+            continue
+        after = (i + 1) % len(expanded)
+        (x0, y0), (x1, y1), (x2, y2) = whole[i - 1], whole[i], whole[after]
+        # Lines stray from the arc by a quarter of this over their number squared.
+        bend, count = max(abs(x0 - 2 * x1 + x2), abs(y0 - 2 * y1 + y2)), 8
+        while bend > 4 * count * count * common and count < 256:
+            count *= 2
+        whole_arc = count * count * common
+        for first, middle, last in _arc_weights(count):
+            contour.append(
+                (
+                    Fraction(first * x0 + middle * x1 + last * x2, whole_arc),
+                    Fraction(first * y0 + middle * y1 + last * y2, whole_arc),
+                )
+            )
+    return contour
+
+
+@lru_cache(maxsize=8)
+def _arc_weights(count):
+    """(1 - t)², 2 (1 - t) t and t², times ``count`` squared, where each of ``count`` lines but the first starts."""
+    return tuple(((count - step) ** 2, 2 * (count - step) * step, step * step) for step in range(1, count))
+
+
+def arc_commands(raw):
+    """A 26.6 contour of (point, on-curve) pairs as a 28.4 path figure: its start, then lines and cubic curves.
+
+    The driver drops the two lowest bits of each coordinate, y pointing up,
+    and turns arcs into cubic curves in integers that truncate toward zero.
+    A contour of off-curve points only starts halfway between its last and
+    first points, taken before the bits are dropped. None for no points.
+    """
+    if raw and not any(on for _, on in raw):
+        (ax, ay), (bx, by) = raw[-1][0], raw[0][0]
+        raw = [((int((ax + bx) / 2), int((ay + by) / 2)), 1), *raw]
+    points = [((x >> 2, -(-y >> 2)), on) for (x, y), on in raw]
+    expanded = from_on_curve(points, lambda value: int((value + 1) / 2))
+    if not expanded:
+        return None
+    commands = []
+    for i, (point, on) in enumerate(expanded):
+        start, after_line = expanded[i - 1]
+        if on:
+            if i and after_line:
+                commands.append((start, point))  # Otherwise the curve before ends here.
+            continue
+        end = expanded[(i + 1) % len(expanded)][0]
+        controls = (tuple(int((2 * point[k] + side[k] + 2) / 3) for k in (0, 1)) for side in (start, end))
+        commands.append((start, *controls, end))
+    return expanded[0][0], tuple(commands)
+
+
+def arc_polygon(raw):
+    """A 26.6 contour of (point, on-curve) pairs as a 28.4 polygon, its arcs flattened as a path's curves are."""
+    figure = arc_commands(raw)
+    if figure is None:
+        return []
+    start, commands = figure
+    polygon = [start]
+    for command in commands:
+        polygon += flatten_cubic(command) if len(command) == 4 else [command[1]]
+    if len(polygon) > 1 and polygon[-1] == start:
+        polygon.pop()
+    return polygon
+
+
+def _integral(contours, scale=(1, 1)):
+    """Contours of whole and fractional points, multiplied by ``scale`` across and down, as whole numbers, and how
+    many of their units make one of the originals.
+
+    The unit is fine enough for ``_crossings_by_line`` to give each crossing as a whole number: twice the finest
+    unit at or below it, plus one if it lies strictly between two. Such numbers keep the crossings' order among
+    themselves, against every point and against every pixel centre, so the scan is as exact as with fractions.
+    """
+    common = 1
+    for contour in contours:
+        for point in contour:
+            for value in point:
+                if type(value) is not int:
+                    common = lcm(common, value.denominator)
+    across, down = scale[0] * common, scale[1] * common
+    whole = [[(_times(x, across, common), _times(y, down, common)) for x, y in contour] for contour in contours]
+    longest = 0
+    for contour in whole:
+        for (x, y), (next_x, next_y) in zip(contour, contour[1:] + contour[:1], strict=True):
+            longest = max(longest, abs(next_x - x), abs(next_y - y))
+    # Unequal crossings of segments no longer than ``longest`` lie at least 1 / longest**2 apart.
+    spread = 2 << 2 * longest.bit_length()
+    return [[(x * spread, y * spread) for x, y in contour] for contour in whole], spread * common
+
+
+def _times(value, factor, common):
+    """``value`` times ``factor``, a multiple of ``common``, which ``value``'s denominator divides."""
+    return value * factor if type(value) is int else value.numerator * (factor // value.denominator)
+
+
+def _crossings_by_line(segments, axis, unit, *, below=False):
+    """Where segments of ``_integral`` points cross the centre lines of ``axis``, with their winding directions:
+    lists of them by the line's pixel index. A segment has its lower end and not its upper one, or with ``below``
+    the other way round. ``unit`` is the points' to a pixel's 64."""
+    other = 1 - axis
+    half, whole = 32 * unit, 64 * unit
+    found = defaultdict(list)
+    for p, q in segments:
+        start, end = p[axis], q[axis]
+        if start == end:
+            continue
+        low, high = (start, end) if start < end else (end, start)
+        direction = 1 if end > start else -1
+        # Lines from the first centre at or past the lower end (past it with ``below``) to the upper end.
+        first = (low - half) // whole + 1 if below else -((half - low) // whole)
+        stop = (high - half) // whole + 1 if below else -((half - high) // whole)
+        position, slope = p[other], q[other] - p[other]
+        if not slope:
+            for line in range(first, stop):
+                found[line].append((position, direction))
+            continue
+        # The crossing is numerator / span; it is given as the even number at or below it, plus one if inexact.
+        span = end - start
+        numerator = position * span + (whole * first + half - start) * slope
+        step = whole * slope
+        if span < 0:
+            numerator, step, span = -numerator, -step, -span
+        span *= 2
+        for line in range(first, stop):
+            quotient, remainder = divmod(numerator, span)
+            found[line].append((2 * quotient + (remainder != 0), direction))
+            numerator += step
+    return found
+
+
+def _vertices_by_line(contours, axis, unit):
+    """Each contour's vertices on a centre line of ``axis``, as (contour, index), by the line's pixel index."""
+    half, whole = 32 * unit, 64 * unit
+    found = defaultdict(list)
+    for contour in contours:
+        for index, point in enumerate(contour):
+            line, remainder = divmod(point[axis] - half, whole)
+            if remainder == 0:
+                found[line].append((contour, index))
+    return found
+
+
+def _spans(crossings):
+    out, winding, start = [], 0, None
+    for position, direction in sorted(crossings):
+        before = winding
+        winding += direction
+        if not before and winding:
+            start = position
+        elif before and not winding:
+            out.append((start, position))
+    return out
+
+
+def _tips_by_line(contours, axis, unit):
+    """The pairs of crossings of the centre lines of ``axis`` that a contour joins without crossing another line, by
+    the line's pixel index: past the line there, the glyph ends."""
+    found = defaultdict(set)
+    for contour in contours:
+        crossed = []
+        for segment in zip(contour, contour[1:] + contour[:1], strict=True):
+            lines = _crossings_by_line((segment,), axis, unit)
+            falling = segment[1][axis] < segment[0][axis]
+            crossed += ((line, lines[line][0][0]) for line in sorted(lines, reverse=falling))
+        for (line, start), (following, end) in zip(crossed, crossed[1:] + crossed[:1], strict=True):
+            if line == following:
+                found[line].add((min(start, end), max(start, end)))
+    return found
+
+
+def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
+    """Pixels a TrueType outline of 26.6 device points covers, y down.
+
+    A pixel is covered when its centre lies inside the outline by the nonzero
+    rule. A centre exactly on the outline is covered when ``closed`` (the
+    font's own orientation) and not when the outline is mirrored. Dropout
+    control then fills, along every row and column centre line, each stretch
+    of interior that holds no pixel centre (including vertices that only touch
+    the line, and edges that do so unless the outline is mirrored): the pixel to
+    the left or below, or the other neighbour when that one lies outside the
+    glyph bitmap. A stretch beside a pixel
+    already covered is left alone; rows go first, then each column from the
+    top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
+    stretches at a tip of the glyph (see ``draws_stubs``). ``scale`` multiplies
+    the points across and down first.
+    """
+    contours, unit = _integral(contours, scale)
+    half, whole = 32 * unit, 64 * unit
+    segments = [(p, q) for contour in contours for p, q in zip(contour, contour[1:] + contour[:1], strict=True)]
+    if not segments:
+        return set()
+    xs = [p[0] for p, _ in segments]
+    ys = [p[1] for p, _ in segments]
+    columns = range(min(xs) // whole - 1, max(xs) // whole + 2)
+    rows = range(min(ys) // whole - 1, max(ys) // whole + 2)
+    charge_painting(len(rows) * len(segments) // 4)
+    covered = set()
+    # Exact edge centres are owned according to orientation, even on an edge
+    # inside another contour. Record them independently of the winding spans.
+    mark_edge = covered.add if closed else covered.discard
+    row_crossings = _crossings_by_line(segments, 1, unit)
+    for row in rows:
+        crossings = row_crossings.get(row, [])
+        for start, end in _spans(crossings):
+            first = (start - half) // whole + 1
+            stop = -((half - end) // whole)
+            covered.update((column, row) for column in range(first, stop))
+        for position, _ in crossings:
+            column, remainder = divmod(position - half, whole)
+            if remainder == 0:
+                mark_edge((column, row))
+
+    # Crossings use half-open edges and skip horizontals. Include every
+    # centre-aligned vertex and the full width of each horizontal edge.
+    for (x, y), (next_x, next_y) in segments:
+        row, remainder = divmod(y - half, whole)
+        if remainder == 0:
+            left, right = sorted((x, next_x)) if y == next_y else (x, x)
+            for column in range(-((half - left) // whole), (right - half) // whole + 1):
+                mark_edge((column, row))
+    if not dropout:
+        return covered
+    # Dropout pixels stay inside the glyph bitmap, whose pixels have centres
+    # within the outline's extent (rounded half up in the rasterizer's y-up
+    # frame): a choice outside it takes the other neighbour instead.
+    left, bottom = (min(xs) + 31 * unit) // whole, (max(ys) + half) // whole - 1
+    lines = {
+        axis: (
+            _crossings_by_line(segments, axis, unit),
+            _crossings_by_line(segments, axis, unit, below=True) if not closed else None,
+            _vertices_by_line(contours, axis, unit),
+        )
+        for axis in (0, 1)
+    }
+    tips = {}
+
+    def skipped(axis, line, start, end):
+        if stubs:
+            return False
+        if axis not in tips:
+            tips[axis] = _tips_by_line(contours, axis, unit)
+        return start == end or (start, end) in tips[axis][line]
+
+    for row in rows:
+        for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
+            first = -((half - start) // whole)  # the first pixel whose centre is at or after the start
+            if first * whole + half <= end or skipped(1, row, start, end):
+                continue
+            if not covered & {(first - 1, row), (first, row)}:
+                covered.add((first - 1 if first - 1 >= left else first, row))  # the pixel to the left
+    for column in columns:
+        for start, end in sorted(_dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed)):
+            first = -((half - start) // whole)
+            if first * whole + half <= end or skipped(0, column, start, end):
+                continue
+            if not covered & {(column, first - 1), (column, first)}:
+                covered.add((column, first if first <= bottom else first - 1))  # the pixel below
+    return covered
+
+
+def smoothed_mask(contours, quality, *, closed, dropout, stubs=True, rows=1, bold=(0, 0), window=None):
+    """An upright glyph's ClearType or grayscale mask, from its contours of 26.6 device points, y down: its size,
+    the offset of its first pixel, its levels and their kind. GDI scans the outline more finely than the pixels
+    (see ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down. Simulated bold smears it by
+    ``bold`` (see ``sampled_bold``), and ClearType is cut to a ``window`` of columns (see ``cleartype_levels``)."""
+    across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if quality == 4 else (CLEARTYPE_SAMPLES, rows)
+    runs = covered_runs(contours, closed=closed, dropout=dropout, stubs=stubs, scale=(across, down))
+    if quality == 4:
+        return (*gray_levels(runs, bold), "gray")
+    return (*cleartype_levels(runs, rows, bold, window), "cleartype")
+
+
+def rounded_over(extent, samples):
+    """A turned glyph's bitmap corner in whole pixels, as the driver gives it to GDI: the extent in finer samples
+    over ``samples`` in 16.16 (half added, truncated), then rounded half up.
+
+    The driver's ClearType bitmap starts at the pixel holding the extent's corner: across, its left edge rounded
+    down; down, the top edge of the outline's extent, rounded half up, y up, over the rows a pixel rounded up. For a
+    glyph turned off the axes GDI places it by this quotient instead, which can put it a pixel to the right or a row
+    lower."""
+    quotient = extent * 65536 + samples // 2
+    quotient = quotient // samples if quotient >= 0 else -(-quotient // samples)
+    return ((quotient >> 15) + 1) >> 1
+
+
+def covered_runs(contours, *, closed, dropout, stubs=True, scale=(1, 1)):
+    """``scan_outline``'s pixels as runs along each row: (row, first column, column after the last).
+
+    Without dropout control a closed outline's runs come straight from its
+    spans, its centres on edges and its centre-aligned horizontal edges, so
+    that a large glyph costs its rows and not its pixels.
+    """
+    if dropout or not closed:
+        covered = sorted(
+            scan_outline(contours, closed=closed, dropout=dropout, stubs=stubs, scale=scale),
+            key=lambda pixel: pixel[::-1],
+        )
+        runs = []
+        for column, row in covered:
+            if runs and runs[-1][0] == row and runs[-1][2] == column:
+                runs[-1][2] += 1
+            else:
+                runs.append([row, column, column + 1])
+        return [tuple(run) for run in runs]
+    contours, unit = _integral(contours, scale)
+    half, whole = 32 * unit, 64 * unit
+    segments = [(p, q) for contour in contours for p, q in zip(contour, contour[1:] + contour[:1], strict=True)]
+    if not segments:
+        return []
+    ys = [p[1] for p, _ in segments]
+    charge_painting((max(ys) - min(ys)) // whole * len(segments) // 4)
+    pieces = defaultdict(list)
+    for row, line in _crossings_by_line(segments, 1, unit).items():
+        for start, end in _spans(line):
+            pieces[row].append(((start - half) // whole + 1, -((half - end) // whole)))
+        for position, _ in line:
+            column, remainder = divmod(position - half, whole)
+            if remainder == 0:
+                pieces[row].append((column, column + 1))
+    for (x, y), (next_x, next_y) in segments:
+        row, remainder = divmod(y - half, whole)
+        if remainder == 0:
+            left, right = sorted((x, next_x)) if y == next_y else (x, x)
+            pieces[row].append((-((half - left) // whole), (right - half) // whole + 1))
+    runs = []
+    for row in sorted(pieces):
+        merged = []
+        for start, stop in sorted(pieces[row]):
+            if stop <= start:
+                continue
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], stop)
+            else:
+                merged.append([start, stop])
+        runs += [(row, start, stop) for start, stop in merged]
+    return runs
+
+
+def sampled_bold(strength, matrix=(1, 0, 0, -1)):
+    """How far simulated bold smears a smoothed glyph through a ``matrix`` (as ``TransformedFont`` has it) along the
+    device axes, as (pixels right, rows of samples down) for ``smoothed_mask``. ``strength`` is the bold's whole
+    pixels, from the em. See ``smoothing``.
+
+    The samples are smeared a pixel more than the strength along the glyph's x axis and the strength along its y
+    axis, whichever ways they lie on the device: the driver takes those of the nearest quarter turn, so a slant
+    such as a simulated italic's smears as upright. Rows of samples, not of pixels, count the reach down.
+    """
+    a, b, c, d = (0 if not value else 1 if value > 0 else -1 for value in matrix)
+    across = a * (strength + 1) if a else b * strength
+    down = c * (strength + 1) if c else d * strength
+    return across, down
+
+
+def offset_contours(contours, scale, offsets):
+    """Contours in font units after the first step of ``scale``, as (x, y, on-curve) points.
+
+    The points of a component are scaled without its offset, which is scaled
+    by itself and may be rounded: see ``TransformedFont._component_offsets``.
+    """
+    return [
+        [(scale.across(u - ax) + x, scale.up(v - ay) + y, on) for (u, v), on in contour]
+        for contour, (ax, ay, x, y) in zip(contours, chain(offsets or (), repeat((0, 0, 0, 0))), strict=False)
+    ]
+
+
+def scaled_contours(outline, scale, offsets=None):
+    """A FreeType outline in font units, y up, through the driver's ``scale`` as flattened 26.6 contours, y down:
+    see ``offset_contours`` and ``flatten``."""
+    stage = offset_contours(raw_contours(outline), scale, offsets)
+    raw = ([(scale.place(x, y), on) for x, y, on in contour] for contour in stage)
+    flat = map(flatten, raw)
+    return [contour for contour in flat if contour is not None]
+
+
+def device_contours(outline):
+    """A FreeType outline of 26.6 points, y up, as flattened contours, y down: see ``flatten``."""
+    raw = ([((x, -y), on) for (x, y), on in contour] for contour in raw_contours(outline))
+    flat = map(flatten, raw)
+    return [contour for contour in flat if contour is not None]
+
+
+def _dropout_spans(value, axis, crossings, crossings_below, vertices, line, *, closed):
+    """Interior stretches along the centre line ``value`` of ``axis``, pixel ``line``, with vertices and ``closed``
+    edges that only touch it, from the line's crossings (``_crossings_by_line``) and vertices (``_vertices_by_line``).
+
+    A vertex's stretch is empty.
+    """
+    found = _spans(crossings.get(line, []))
+    if not closed:
+        # What is on one side of the line only has an edge on it.
+        others = _spans(crossings_below.get(line, []))
+        if others != found:
+            found = [
+                (max(start, first), min(end, last))
+                for start, end in found
+                for first, last in others
+                if max(start, first) <= min(end, last)
+            ]
+    other = 1 - axis
+    for contour, index in vertices.get(line, ()):
+        point, following = contour[index], contour[(index + 1) % len(contour)]
+        before, after = contour[index - 1][axis], following[axis]
+        end = point
+        if after == value and len(contour) > 2:
+            if not closed:
+                continue
+            end, after = following, contour[(index + 2) % len(contour)][axis]
+        if (before - value) * (after - value) > 0:
+            found.append(tuple(sorted((point[other], end[other]))))
+    return found

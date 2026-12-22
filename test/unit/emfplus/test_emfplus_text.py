@@ -39,7 +39,7 @@ from pillow_wmf.emfplus.system import SetTSGraphics
 from pillow_wmf.emfplus.text_engine import TextEngine, TextMode, font_scale, resolve
 from pillow_wmf.emfplus.text_layers import contrast_alpha
 from pillow_wmf.emfplus.validation import NO_OBJECT
-from pillow_wmf.font import ScaledWidths
+from pillow_wmf.face_metrics import ScaledWidths
 from pillow_wmf.mapping import ReferenceDevice
 
 FAMILY = "Pillow WMF Test"

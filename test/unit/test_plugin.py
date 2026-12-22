@@ -194,7 +194,7 @@ def test_freetype_glyph_failures_draw_no_text(monkeypatch):
     def refuse(*_):
         raise freetype.FT_Exception(0x14)
 
-    monkeypatch.setattr("pillow_wmf.font._Face.load_glyph", refuse)
+    monkeypatch.setattr("pillow_wmf.freetype_face.Face.load_glyph", refuse)
     face = FontFace.from_path(Path(__file__).resolve().parents[1] / "fonts/layout.ttf")
     data = _text_wmf(Font(height=-16, face_name=b"Pillow WMF Test"))
     assert render(data, (16, 16), fonts=FontCollection([face])).getcolors() == [(256, (255, 255, 255))]

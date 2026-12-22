@@ -13,8 +13,10 @@ import pytest
 from fontTools.ttLib import TTFont
 
 from pillow_wmf import FontCollection, FontRequest, RasterContext
-from pillow_wmf.font import FontFace, _within_cell
+from pillow_wmf.font import FontFace
 from pillow_wmf.objects import EncodedText
+from pillow_wmf.outline_scan import flatten, scan_outline, smoothed_mask
+from pillow_wmf.raster_font import _within_cell
 from pillow_wmf.smoothing import (
     cleartype_levels,
     cleartype_pixel,
@@ -23,7 +25,7 @@ from pillow_wmf.smoothing import (
     gray_pixel,
     smoothed_pixel,
 )
-from pillow_wmf.text_transform import TransformedFont, _flatten, scan_outline, smoothed_mask
+from pillow_wmf.transformed_font import TransformedFont
 
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
 
@@ -178,7 +180,7 @@ def test_turned_cleartype_ink_is_sampled_along_the_device_axes(matrix, rows):
 @pytest.mark.parametrize("size", [1, 4, 30, 1000])
 def test_arcs_are_cut_into_lines_within_a_unit_of_them(size):
     unit = 64 * size
-    points = _flatten([((unit, 0), 1), ((unit, unit), 0), ((0, unit), 1), ((0, 0), 1)])
+    points = flatten([((unit, 0), 1), ((unit, unit), 0), ((0, unit), 1), ((0, 0), 1)])
     arc = points[: points.index((0, unit)) + 1]
     assert len(arc) >= 9
     for step, (start, end) in enumerate(pairwise(arc)):

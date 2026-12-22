@@ -9,7 +9,7 @@ from PIL import ImageFont
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, RasterContext, UnsupportedOperation
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.font import Glyph
+from pillow_wmf.glyph import Glyph
 from pillow_wmf.text_placement import layout_text
 from pillow_wmf.wmf.objects import Font
 

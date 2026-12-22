@@ -7,8 +7,8 @@ from math import floor
 
 from PIL import Image, ImageChops
 
-from ..font import Glyph
 from ..geometry import charge_bitmap_work, charge_painting
+from ..glyph import Glyph
 from .antialias import Grid
 from .areas import Area, Box
 from .blending import SAMPLES, divide_255

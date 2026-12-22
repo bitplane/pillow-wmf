@@ -1,0 +1,146 @@
+"""Glyph masks and strokes, and the cache of a realized font's."""
+
+from dataclasses import dataclass, field, replace
+from fractions import Fraction
+from itertools import pairwise
+from math import ceil, floor
+
+from .smoothing import CLEARTYPE_SAMPLES
+
+
+@dataclass(frozen=True)
+class Glyph:
+    size: tuple[int, int]
+    bearing: tuple[int, int]
+    pixels: bytes
+    advance: int | Fraction
+    index: int = 0
+    channels: int = 1
+    ink_span: tuple[int, int] = (0, 0)
+    background_ink_span: tuple[int, int] = (0, 0)
+    # The first column of GDI's bitmap for the glyph, from the origin.
+    first_column: int = 0
+    # Where a ClearType glyph's ink ends from its origin, without the column
+    # that the filter adds.
+    last_column: int = 0
+    # How far an opaque run's background must reach past this glyph's
+    # advance; None measures the mask.
+    overflow: int | None = None
+    # A glyph too large for a bitmap: 28.4 polygons from its origin, filled
+    # by winding where they show; ``pixels`` is then empty.
+    outline: tuple | None = None
+    # The outline holds open lines, drawn one pixel wide, instead of polygons.
+    stroked: bool = False
+    # The device box the glyph shows in, where it may leave it.
+    clip: tuple[int, int, int, int] | None = None
+    # The transformed font that drew the mask or outline, which can draw its reflection.
+    source: object = field(default=None, repr=False, compare=False)
+    # The transformed font whose outlines text adds to a path; None where it adds none.
+    path_source: object = field(default=None, repr=False, compare=False)
+    # Whether an opaque run's background widens over the glyph's ink.
+    covered: bool = True
+    # How ``pixels`` blend: None for coverage, 0 to 255 a channel; "cleartype" or "gray" for GDI's levels of that
+    # ink (see ``smoothing``).
+    smoothing: str | None = None
+
+    @property
+    def cost(self) -> int:
+        """Roughly the bytes held for drawing."""
+        return len(self.pixels) + 64 * sum(map(len, self.outline or ()))
+
+    def reflected(self, across, down):
+        """The glyph reflected about its origin along either axis.
+
+        The scan rules are not symmetric, so a glyph they drew is drawn anew.
+        """
+        path_source = self.path_source and self.path_source.reflected(across, down)
+        if self.source is not None:
+            drawn = self.source.reflected(across, down).glyph(self.index, 4 * self.size[0] * self.size[1] + 1024)
+            return replace(
+                self,
+                size=drawn.size,
+                bearing=drawn.bearing,
+                pixels=drawn.pixels,
+                outline=drawn.outline,
+                source=None,
+                path_source=path_source,
+            )
+        (width, height), (left, top) = self.size, self.bearing
+        pitch = max(1, width * self.channels)
+        rows = [self.pixels[start : start + pitch] for start in range(0, len(self.pixels), pitch)]
+        if across:
+            left, rows = -left - width, [row[::-1] for row in rows]
+        if down:
+            top, rows = -top - height, rows[::-1]
+        outline = self.outline and tuple(
+            [(-x if across else x, -y if down else y) for x, y in polygon] for polygon in self.outline
+        )
+        return replace(self, bearing=(left, top), pixels=b"".join(rows), outline=outline, path_source=path_source)
+
+
+@dataclass(frozen=True)
+class StrokedPath:
+    """A vector glyph's strokes, which text adds to a path as open figures; 28.4 from the glyph origin."""
+
+    strokes: tuple
+
+    def path_figures(self, index):
+        return tuple((stroke[0], tuple(pairwise(stroke)), False) for stroke in self.strokes if len(stroke) > 1)
+
+    def reflected(self, across, down):
+        return StrokedPath(
+            tuple(tuple((-x if across else x, -y if down else y) for x, y in stroke) for stroke in self.strokes)
+        )
+
+
+GLYPH_CACHE_BYTES = 4 << 20
+
+
+def cleartype_end(right) -> int:
+    """The pixel after the last that ClearType samples cover of ink ending ``right`` pixels from the origin.
+
+    GDI samples ClearType ink CLEARTYPE_SAMPLES times a pixel across, at the
+    samples' centres (see ``smoothing``), so ink that passes a pixel's edge by less than half a sample covers nothing there. The
+    ink ends at its outline's control box, curves' off-curve points included,
+    however its end is shaped.
+    """
+    # The last sample whose centre lies inside the ink.
+    last = ceil(right * CLEARTYPE_SAMPLES - Fraction(1, 2)) - 1
+    return last // CLEARTYPE_SAMPLES + 1
+
+
+def cleartype_start(left) -> int:
+    """The first pixel that ClearType samples cover of ink starting ``left`` pixels from the origin; see ``cleartype_end``."""
+    # The first sample whose centre lies inside the ink.
+    first = floor(left * CLEARTYPE_SAMPLES - Fraction(1, 2)) + 1
+    return first // CLEARTYPE_SAMPLES
+
+
+class GlyphCache(dict):
+    """Least-recently-used glyph masks for one realized font, bounded in bytes.
+
+    Evicted glyphs are re-rendered identically on demand. The most recent
+    glyph is always retained, even when it alone exceeds the budget.
+    """
+
+    def __init__(self, glyphs=(), *, limit=GLYPH_CACHE_BYTES):
+        super().__init__()
+        self.limit = limit
+        self.size = 0
+        for index, glyph in dict(glyphs).items():
+            self.store(index, glyph)
+
+    def lookup(self, index):
+        glyph = super().pop(index, None)
+        if glyph is not None:
+            super().__setitem__(index, glyph)
+        return glyph
+
+    def store(self, index, glyph):
+        previous = super().pop(index, None)
+        if previous is not None:
+            self.size -= previous.cost
+        super().__setitem__(index, glyph)
+        self.size += glyph.cost
+        while self.size > self.limit and len(self) > 1:
+            self.size -= super().pop(next(iter(self))).cost

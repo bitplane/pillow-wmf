@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from math import isqrt
 
-from .font_scaler import _fix_mul
+from .font_scaler import fix_mul
 
 ARGS_ARE_WORDS, ARGS_ARE_XY, ROUND_XY = 0x1, 0x2, 0x4
 SCALE, MORE, TWO_SCALES, MATRIX = 0x8, 0x20, 0x40, 0x80
@@ -45,7 +45,7 @@ class Component:
         x, y = self.arguments
         if self.transform is not None and self.flags & SCALED_OFFSET:
             xx, yx, xy, yy = self.transform
-            x, y = _fix_mul(x, _hypotenuse(xx, xy)), _fix_mul(y, _hypotenuse(yy, yx))
+            x, y = fix_mul(x, _hypotenuse(xx, xy)), fix_mul(y, _hypotenuse(yy, yx))
         return x, y
 
 
@@ -172,10 +172,10 @@ def _transformed(offsets: Offset, transform) -> Offset:
     xx, yx, xy, yy = transform
     ax, ay, x, y = offsets
     return (
-        _fix_mul(ax, xx) + _fix_mul(ay, xy),
-        _fix_mul(ax, yx) + _fix_mul(ay, yy),
-        _fix_mul(x, xx) + _fix_mul(y, xy),
-        _fix_mul(x, yx) + _fix_mul(y, yy),
+        fix_mul(ax, xx) + fix_mul(ay, xy),
+        fix_mul(ax, yx) + fix_mul(ay, yy),
+        fix_mul(x, xx) + fix_mul(y, xy),
+        fix_mul(x, yx) + fix_mul(y, yy),
     )
 
 
@@ -222,7 +222,7 @@ def sized_offsets(
 
     def offset(component: Component) -> Offset:
         x, y = component.offset()
-        x, y = _fix_mul(x, x_scale), _fix_mul(y, y_scale)
+        x, y = fix_mul(x, x_scale), fix_mul(y, y_scale)
         if not component.flags & ROUND_XY:
             return x, y, x, y
         return x, to_grid(y) if hinted else y, to_grid(x, grids[0]), to_grid(y, grids[1])
