@@ -1,7 +1,6 @@
 """Compact controlled-font regressions for horizontal text layout."""
 
 import runpy
-from itertools import product
 from pathlib import Path
 
 from pillow_wmf import Recorder
@@ -258,7 +257,7 @@ def gray_colors():
     recorder.set_text_alignment(24)
     face = b"Pillow WMF Composite".ljust(32, b"\0")
     recorder.select_object(recorder.create_font(Font(height=-24, weight=400, quality=4, italic=1, face_name=face)))
-    for row, column in product(range(8), range(8)):
+    for row, column in (divmod(index, 8) for index in range(64)):
         # The upper half paints the background with the text, the lower half before it.
         opaque, paper = row < 4, [papers[(row % 4 + shift) % 8] for shift in (0, 4, 2)]
         recorder.set_text_color(inks[column] * 0x010101)
