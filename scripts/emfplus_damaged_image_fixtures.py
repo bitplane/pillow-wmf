@@ -823,6 +823,31 @@ def tag_files():
     yield core[:10] + struct.pack("<I", len(core) + 100) + core[14:]
 
 
+# Rows of Group 4 in 32 pixels; ``THROUGH`` ends its row by a pass alone, after a row of three runs or fewer.
+VERTICAL, THROUGH = "1", "0001"
+FOUR_FOUR, TEN_SIX = "00110110111", "0010011100101"  # White and black runs, and white to the end.
+FIVE_SEVEN = "001110000011"  # Runs of 5 and 7, without an end.
+
+
+def fax_pass_files():
+    """Rows of Group 4 that end in a pass, and what the rows after them refer to."""
+    passes = THROUGH * 2  # Past the black run, and to the end.
+    for codes in (
+        (FOUR_FOUR, TEN_SIX, passes),
+        (THROUGH,),
+        (FOUR_FOUR, passes),
+        (FOUR_FOUR, TEN_SIX, passes, THROUGH * 30),
+        (FOUR_FOUR, TEN_SIX, passes, TEN_SIX),
+        (FOUR_FOUR, TEN_SIX, FIVE_SEVEN + THROUGH),
+        (TEN_SIX, FOUR_FOUR, FIVE_SEVEN + THROUGH),
+        (FOUR_FOUR, TEN_SIX, FIVE_SEVEN + THROUGH, FOUR_FOUR),
+        (FOUR_FOUR, TEN_SIX, FOUR_FOUR, passes, FOUR_FOUR, passes),
+    ):
+        bits = "".join(codes) + VERTICAL * 100
+        bits += "0" * (-len(bits) % 8)
+        yield ccitt_page(4, int(bits, 2).to_bytes(len(bits) // 8))
+
+
 def cases():
     yield "emfplus-images-unknown-formats", sheet_of(unknown_files())
     yield "emfplus-images-png-damaged", sheet_of(png_files())
@@ -846,3 +871,4 @@ def cases():
         )
     yield "emfplus-images-tiff-fax-kinds", sheet_of(fax_kind_files(), size=CCITT_SIZE, scale=1, columns=3)
     yield "emfplus-images-tiff-fax-others", sheet_of(fax_other_files(), size=CCITT_SIZE, scale=1, columns=3)
+    yield "emfplus-images-tiff-fax-passes", sheet_of(fax_pass_files(), size=CCITT_SIZE, scale=1, columns=3)

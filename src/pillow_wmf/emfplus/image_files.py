@@ -115,7 +115,7 @@ def load_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> Stored
 INVERTED = bytes(range(255, -1, -1))
 
 # What Pillow raises for damaged files.
-DAMAGED = (EOFError, IndexError, OSError, SyntaxError, TypeError, ValueError, struct.error)
+DAMAGED = (EOFError, IndexError, OSError, OverflowError, SyntaxError, TypeError, ValueError, struct.error)
 
 
 class DamagedImage(UnreadableImage):
@@ -632,6 +632,7 @@ def _load_tiff(data: bytes, limit: int) -> StoredPixels:
         raise UnreadableImage(f"Windows does not open a TIFF image of {bits[0]}-bit samples with the predictor")
     normal = tiff_files.normalised(data, found)
     if normal is data:
+        tiff_files.check_decoded(data, found, limit)
         normal = tiff_files.decoded(data, found)
     if normal is not None and normal is not data:
         return _load_tiff(normal, limit)

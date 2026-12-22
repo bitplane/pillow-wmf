@@ -9,13 +9,16 @@ from pathlib import Path
 
 import pytest
 
+from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emfplus import gif_files, tiff_files
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.pixels import UnreadableImage
+from pillow_wmf.geometry import GeometryBudget
 
 ROOT = Path(__file__).resolve().parents[3]
 BLACK, CLEAR = b"\0\0\0\xff", bytes(4)
+PACKBITS = 32773
 
 
 @pytest.fixture(scope="module")
@@ -251,3 +254,51 @@ def test_gif_codes_as_gdi_plus_reads_them(damaged):
     # Codes of 1 bit are read, but the frame is its transparent index.
     one = frame(whole, [index % 2 for index in range(88)], size=1, control=(0, 0, 7))
     assert gif_indexes(gif([one])) == [7] * 88
+
+
+def test_tiff_strips_and_tiles_beyond_the_limit_are_not_decoded(damaged, monkeypatch):
+    """A few bytes can declare any number of pixels, and tiles larger than their image."""
+    page, tiff = damaged["page"], damaged["tiff"]
+
+    def refuse(*_):
+        raise AssertionError("This would allocate the pixels before it refuses them")
+
+    def file(size, tile=None, compression=PACKBITS):
+        fields = {256: (4, [size]), 257: (4, [size]), 278: (4, [size])}
+        fields |= {322: (4, [tile]), 323: (4, [tile])} if tile else {}
+        bits = 1 if compression == 4 else 8
+        return Bitmap.from_file(tiff([page(1, bits, 1, compression=compression, strips=[b"\x81\0"], entries=fields)]))
+
+    assert load_image(file(1, tile=16), 1 << 10).width == 1
+    monkeypatch.setattr(tiff_files, "_packbits", refuse)
+    monkeypatch.setattr(tiff_files.fax_files, "decoded", refuse)
+    for image in (file(100), file(1, tile=100), file(100, compression=4), file(1, tile=100, compression=5)):
+        with pytest.raises(ResourceLimitError, match="100x100"):
+            load_image(image, 1 << 10)
+
+
+def test_overlapping_tiff_strips_are_charged(damaged):
+    """Each strip of one row may claim the whole file."""
+    count = 1000
+    fields = {256: (4, [1]), 257: (4, [count]), 278: (4, [1])}
+    file = damaged["tiff"]([damaged["page"](1, 8, 1, compression=PACKBITS, strips=[bytes(1000)], entries=fields)])
+    found = tiff_files.directory(file)
+    offset, size = found.value(file, 273), found.value(file, 279)
+    file = tiff_files.rewritten(file, found, {273: [offset] * count, 279: [size] * count})
+    with GeometryBudget(0, bitmap_work=count * size).activate(), pytest.raises(ResourceLimitError, match="Bitmap work"):
+        load_image(Bitmap.from_file(file))
+
+
+def test_damage_that_a_field_cannot_hold_leaves_only_the_image_out(damaged):
+    page, tiff, png = damaged["page"], damaged["tiff"], damaged["png"]
+    signed = bytearray(tiff([page(1, 8, 3, entries={320: (1, [200] * 768)})]))
+    entry = signed.index(b"\x40\x01\x01\0")
+    signed[entry + 2] = 6  # Colours of signed bytes, which are below zero.
+    rgb = png(2, 8, before=[(b"tRNS", bytes(6))])
+    for data in (
+        tiff([page(2, 8, 1, entries={258: (4, [0x10008])})]),  # More bits per sample than a SHORT holds.
+        bytes(signed),
+        rgb[: rgb.index(b"tRNS") + 6],
+    ):
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(data))

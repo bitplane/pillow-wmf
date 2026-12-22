@@ -120,7 +120,7 @@ def with_windows_transparency(data: bytes, depth: int, kind: int) -> bytes:
     at, size = found
     body = data[at + 8 : at + 8 + size]
     top = (1 << depth) - 1
-    if kind == PNG_GREY and body or kind == PNG_RGB and size == PNG_RGB_KEY:
+    if kind == PNG_GREY and body or kind == PNG_RGB and len(body) == PNG_RGB_KEY:
         key = body[:2].ljust(2, b"\0") if kind == PNG_GREY else body
         # Pillow compares samples of fewer bits as 8-bit levels.
         levels = [(value & top) * (255 // top) for (value,) in struct.iter_unpack(">H", key)]

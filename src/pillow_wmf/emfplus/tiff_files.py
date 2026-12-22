@@ -54,9 +54,12 @@ from dataclasses import dataclass
 
 from PIL import Image
 
+from ..binary import ResourceLimitError
+from ..geometry import charge_bitmap_work
+from ..limits import DEFAULT_LIMITS
 from . import fax_files
 from .decoders import LIGHT, LIGHT_STEPS, inflated
-from .pixels import UnreadableImage
+from .pixels import UnreadableImage, check_size
 
 SHORT, LONG = 3, 4
 FORMS = {1: "B", 2: "B", 3: "H", 4: "I", 6: "b", 8: "h", 9: "i"}
@@ -97,6 +100,8 @@ CCITT = (2, 3, 4)
 MODIFIED_HUFFMAN = 2
 DEFAULT_SAMPLES = {RGB: 3, SEPARATED: 4}
 LINEAR_STEPS = 8192
+# Of a stored byte of LZW or PackBits, and of a byte and a row of fax codes.
+CODE_WORK, FAX_CODE_WORK, FAX_ROW_WORK = 30, 100, 200
 
 
 @dataclass
@@ -144,29 +149,28 @@ def directory(data: bytes) -> Directory | None:
     return Directory(order, {tag: entry for tag, entry in entries.items() if tag not in ignored}, frozenset(ignored))
 
 
-def rewritten(data: bytes, found: Directory, changes: dict, strip: bytes | None = None) -> bytes:
+def rewritten(data: bytes, found: Directory, changes: dict) -> bytes:
     """The file with a first directory of other entries and only one page.
 
     ``changes`` maps tags to None, to leave them out, or to a list of values of
-    one number each; ``strip`` replaces the pixels with one strip of them.
+    one number each.
     """
     order = found.order
     out = bytearray(data)
     entries = dict(found.entries)
-    if strip is not None:
-        changes = {**changes, STRIP_OFFSETS: [len(out)], STRIP_COUNTS: [len(strip)], COMPRESSION: [RAW]}
-        changes[ROWS_PER_STRIP] = [found.value(data, HEIGHT, 1)]
-        out += strip + bytes(len(strip) % 2)
     later = bytearray()
     placed = {}  # Tags whose values follow the directory, at these places among them.
     for tag, values in changes.items():
         if values is None:
             entries.pop(tag, None)
             continue
+        if min(values, default=0) < 0:
+            raise UnreadableImage(f"A TIFF image whose tag {tag} is below zero")
         kind = (
             LONG
             if tag
             in (STRIP_OFFSETS, STRIP_COUNTS, TILE_OFFSETS, TILE_COUNTS, WIDTH, HEIGHT, ROWS_PER_STRIP, TILE_WIDTH)
+            or max(values, default=0) > 0xFFFF
             else SHORT
         )
         packed = struct.pack(f"{order}{len(values)}{FORMS[kind]}", *values)
@@ -252,7 +256,6 @@ def layout(data: bytes, found: Directory) -> Layout:
         places, sizes_tag = TILE_OFFSETS, TILE_COUNTS
         row = (tile_width * bits * chunky + 7) // 8
         each = -(-width // tile_width) * -(-height // tile_length)
-        sizes = [row * tile_length] * (each * planes)
     else:
         places, sizes_tag = STRIP_OFFSETS, STRIP_COUNTS
         rows = _rows_per_strip(data, found)
@@ -260,9 +263,7 @@ def layout(data: bytes, found: Directory) -> Layout:
             changes[ROWS_PER_STRIP] = [rows]  # One strip of all rows, for 0, more rows than the image or none read.
         row = (width * bits * chunky + 7) // 8
         each = -(-height // rows)
-        last = height - rows * (each - 1)
-        sizes = [row * (rows if strip < each - 1 else last) for strip in range(each)] * planes
-    needed = len(sizes)
+    needed = each * planes
     if any(tag in found.entries and found.entries[tag][0] not in (SHORT, LONG) for tag in (places, sizes_tag)):
         raise UnreadableImage("Windows does not open a TIFF image whose strips' places or sizes are not integers")
     offsets, counts = found.values(data, places) or [], found.values(data, sizes_tag)
@@ -270,6 +271,11 @@ def layout(data: bytes, found: Directory) -> Layout:
         raise UnreadableImage("Windows does not open a TIFF image with fewer strips or tiles than it needs")
     if counts is not None and len(counts) < needed:
         raise UnreadableImage("Windows does not open a TIFF image with fewer sizes of strips or tiles than it needs")
+    # Listed only now: a few bytes can declare billions of strips.
+    if places == TILE_OFFSETS:
+        sizes = [row * tile_length] * needed
+    else:
+        sizes = [row * min(rows, height - rows * strip) for strip in range(each)] * planes
     offsets = offsets[:needed]
     if counts is None or needed == 1 and counts[0] == 0:
         if found.value(data, COMPRESSION, RAW) == RAW:
@@ -285,6 +291,27 @@ def layout(data: bytes, found: Directory) -> Layout:
         changes |= {places: offsets, sizes_tag: counts}
     stride = samples if planes == 1 else 1
     return Layout(places, sizes_tag, offsets, counts, sizes, row, stride, changes)
+
+
+def check_decoded(data: bytes, found: Directory, limit: int) -> None:
+    """Refuse an image of more pixels than ``limit`` before its strips or tiles are decoded.
+
+    Tiles reach beyond the image, so all of them together may have twice as
+    many; a tile can be any size, also for an image of a single pixel.
+    """
+    width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
+    check_size(width, height, limit)
+    across, down = found.value(data, TILE_WIDTH), found.value(data, TILE_LENGTH)
+    if across and down:
+        check_size(-(-width // across) * across, -(-height // down) * down, 2 * limit)
+
+
+def _charge_strips(pieces: Layout, work: int) -> None:
+    """Charge reading the stored bytes at ``work`` each, and the bytes they decode to.
+
+    Strips may overlap, and then have more bytes than the file.
+    """
+    charge_bitmap_work(sum(pieces.counts) * work + sum(pieces.sizes))
 
 
 def _reversed(byte: int) -> int:
@@ -326,6 +353,7 @@ def normalised(data: bytes, found: Directory) -> bytes:
     if fill != 1 and not (fill == 2 and compression in CCITT):
         changes[FILL_ORDER] = None
         if fill == 2 and compression not in (OLD_JPEG, JPEG):
+            _charge_strips(found_layout, 1)
             turned = bytearray(data)
             for offset, count in zip(found_layout.offsets, found_layout.counts, strict=True):
                 turned[offset : offset + count] = data[offset : offset + count].translate(REVERSED)
@@ -384,9 +412,8 @@ def _old_lzw(data: bytes, size: int) -> bytes:
     table: list[bytes] = [bytes((value,)) for value in range(256)] + [b"", b""]
     previous: bytes | None = None
     width, at, bits = 9, 0, 8 * len(data)
-    number = int.from_bytes(data, "little")
     while at + width <= bits and len(out) < size:
-        code = number >> at & (1 << width) - 1
+        code = int.from_bytes(data[at // 8 : at // 8 + 3], "little") >> at % 8 & (1 << width) - 1
         at += width
         if code == LZW_END:
             break
@@ -445,11 +472,12 @@ def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | 
     if compression == RAW and undone == 1 and damaged:
         return None  # Pillow fails on samples that it does not read; decoding would change nothing.
     pieces = layout(data, found)
-    stored = [data[offset : offset + count] for offset, count in zip(pieces.offsets, pieces.counts, strict=True)]
     if compression == LZW and not damaged:
         return None
+    _charge_strips(pieces, CODE_WORK if compression in (LZW, PACKBITS) else 1)
     strips, whole = [], []
-    for part, size, offset in zip(stored, pieces.sizes, pieces.offsets, strict=True):
+    for offset, count, size in zip(pieces.offsets, pieces.counts, pieces.sizes, strict=True):
+        part = data[offset : offset + count]
         if compression == RAW:
             # A single strip of rows without compression is read whole from where it begins, whatever its size.
             if len(pieces.offsets) == 1:
@@ -510,15 +538,15 @@ def _fax_decoded(data: bytes, found: Directory) -> bytes:
         raise UnreadableImage("Windows does not draw fax codes with the option of codes that are not compressed")
     pieces = layout(data, found)
     width = found.value(data, TILE_WIDTH if pieces.places == TILE_OFFSETS else WIDTH, 0)
-    stored = [data[offset : offset + count] for offset, count in zip(pieces.offsets, pieces.counts, strict=True)]
-    if found.value(data, FILL_ORDER, 1) == 2:
-        stored = [strip.translate(REVERSED) for strip in stored]
+    turned = found.value(data, FILL_ORDER, 1) == 2
     rows = [size // pieces.row for size in pieces.sizes]
-    pixels = fax_files.decoded(stored, rows, width, compression, fax_options(data, found))
-    strips, at = [], 0
-    for size in pieces.sizes:
-        strips.append(pixels[at : at + size])
-        at += size
+    _charge_strips(pieces, FAX_CODE_WORK)
+    charge_bitmap_work(sum(rows) * FAX_ROW_WORK)
+    strips = []
+    for offset, count, height in zip(pieces.offsets, pieces.counts, rows, strict=True):
+        strip = data[offset : offset + count]
+        strip = strip.translate(REVERSED) if turned else strip
+        strips.append(fax_files.decoded([strip], [height], width, compression, fax_options(data, found)))
     return _with_strips(data, found, pieces, strips, {FILL_ORDER: None, T4_OPTIONS: None, T6_OPTIONS: None})
 
 
@@ -544,6 +572,8 @@ def old_jpeg(data: bytes, found: Directory) -> tuple[bytes, bool]:
     tags = (JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES)
     if any(len(found.values(data, tag) or []) < needed for tag in tags):
         raise UnreadableImage("Windows does not open a TIFF image in JPEG of the old kind without the tables it uses")
+    if sum(min(count, len(data)) for count in counts) > DEFAULT_LIMITS.max_bytes:
+        raise ResourceLimitError("A TIFF image whose strips overlap to more bytes than a file may have")
     entropy = b"".join(data[at : at + count] for at, count in zip(offsets, counts, strict=False))
     return _jpeg_of_tables(data, found, entropy, needed), True
 

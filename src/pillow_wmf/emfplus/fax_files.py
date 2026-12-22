@@ -19,6 +19,9 @@ ITU-T T.4 and T.6, with the long makeup codes in both colours.
   of zeros after the strip; a row that needs more is damaged. So is a Modified
   Huffman row whose end lies past the strip.
 - A row holds at most four runs for each pixel and one more, or it is damaged.
+- The runs of a row take the place of those of the row two before it, which
+  stay where a row has fewer: a row of modes that ends in a pass writes no run
+  for it, and the next row then refers to a run from two rows before.
 - The decoder writes fax white as 1 and leaves 0 after the runs; Windows reads
   the opposite, fax black as 1, in the colour space of the file.
 - The row where the decoder finds damage, and all rows after it in its strip
@@ -171,7 +174,7 @@ def _row_1d(bits: _Bits, width: int, capacity: int) -> list[int]:
 
 
 def _row_2d(bits: _Bits, reference: list[int], width: int, capacity: int) -> list[int]:
-    """The runs of a row of modes; ``reference`` gives those of the row before."""
+    """The runs of a row of modes; ``reference`` gives those of the row before, and what lies after them."""
 
     def above(index: int) -> int:
         if index >= capacity:
@@ -195,6 +198,8 @@ def _row_2d(bits: _Bits, reference: list[int], width: int, capacity: int) -> lis
             a0 = start + first + second
             continue
         while b <= a0:
+            if index >= len(reference):
+                raise _Damaged  # Only zeros follow, as far as a row holds runs.
             index += 1
             b += above(index)
         if mode == PASS:
@@ -267,7 +272,7 @@ def decoded(strips: list[bytes], rows: list[int], width: int, compression: int, 
     out = bytearray()
     for strip, count in zip(strips, rows, strict=True):
         bits = _Bits(strip)
-        reference = [width & 0xFFFF, 0]
+        reference, older = [width & 0xFFFF, 0], [0]
         end = len(out) + size * count
         try:
             for _ in range(count):
@@ -281,7 +286,7 @@ def decoded(strips: list[bytes], rows: list[int], width: int, compression: int, 
                             raise _Damaged
                         bits.at = -(-bits.at // 8) * 8
                 out += _row_bits(runs, width).translate(INVERTED)
-                reference = runs
+                reference, older = runs + older[len(runs) :], reference
         except _Damaged:
             out += b"\xff" * (end - len(out))
     return bytes(out)
