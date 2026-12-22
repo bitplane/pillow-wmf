@@ -26,7 +26,8 @@ right. It has Hebrew letters and a backslash for paths read from right to left.
 Three fonts have only its Arabic letters, with a dotted circle, kerning and
 placements: the second one's composition deletes noon, the third one's replaces it.
 
-Another has glyphs with boxes and advances for carriage returns and line feeds.
+Another has glyphs with boxes and advances for carriage returns and line feeds, and
+one more for every separator and a few of the controls above U+007F.
 
 Two fonts have its Hebrew letters with soft hyphens of other widths, one at an em of
 2048 units. Two copies of the first add a hyphen-minus, or have a narrower glyph 0.
@@ -83,6 +84,7 @@ TURNED_ARABIC = "Pillow WMF Turned Arabic"
 TURNED_DELETION, TURNED_ALTERNATE = "Pillow WMF Turned Deletion", "Pillow WMF Turned Alternate"
 GAPS = "Pillow WMF Gaps"
 RETURNS = "Pillow WMF Returns"
+SEPARATORS = "Pillow WMF Separators"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
@@ -1246,6 +1248,18 @@ def returns_font_bytes():
     return font_bytes(RETURNS, RETURNS_GLYPHS, "", unicode=0b1 | 1 << 11, pages=0b100001)
 
 
+# Control characters that GDI may draw as nothing, each with a box and an advance of its own.
+SEPARATORS_GLYPHS = {name: CONTROLS_GLYPHS[name] for name in (".notdef", "space", "A", "B", "alef", "bet", "gimel")} | {
+    f"control{code:02X}": (code, 440 + 20 * index, (40, 60 * index, 300 + 20 * index, 60 * index + 200))
+    for index, code in enumerate((0x09, 0x0A, 0x0D, 0x1C, 0x1D, 0x1E, 0x1F, 0x80, 0x90, 0x9F))
+}
+
+
+def separators_font_bytes():
+    # Basic Latin and Hebrew.
+    return font_bytes(SEPARATORS, SEPARATORS_GLYPHS, "", unicode=0b1 | 1 << 11, pages=0b100001)
+
+
 def hangul_font_bytes():
     return font_bytes(HANGUL, HANGUL_GLYPHS, HANGUL_FEATURES, unicode=0b1 | 1 << 24 | 1 << 28, pages=1 | 1 << 19)
 
@@ -1341,6 +1355,7 @@ FILES = {
     "specials.ttf": specials_font_bytes,
     "gaps.ttf": gaps_font_bytes,
     "returns.ttf": returns_font_bytes,
+    "separators.ttf": separators_font_bytes,
     "hangul.ttf": hangul_font_bytes,
     "hangul-more.ttf": hangul_more_font_bytes,
     "universal.ttf": universal_font_bytes,
