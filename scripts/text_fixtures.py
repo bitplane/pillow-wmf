@@ -1,5 +1,7 @@
 """Compact controlled-font regressions for horizontal text layout."""
 
+from math import cos, radians, sin
+
 import aligned_extent_fixtures
 import arabic_cases
 import bidi_cases
@@ -77,6 +79,9 @@ def cases():
     yield "text-gray-colors", gray_colors()
     yield "text-smooth-backgrounds", smooth_backgrounds()
     yield "text-large-curves", large_curves()
+    yield "text-smoothed-curves", smoothed_curves()
+    yield "text-turned-whole-em", turned_whole_em()
+    yield "text-turned-curves", turned_curves()
     yield "text-device-widths", device_widths()
     yield "text-aligned-extents", aligned_extent_fixtures.wmf()
 
@@ -231,18 +236,14 @@ def turned_smoothing(rows=((4, 300), (4, 900), (5, 300), (5, 900)), weight=400):
     faces = ((b"Test", b"AB", 0), (b"Digits Hinted", b"18", 0), (b"Composite", b"|b", 0), (b"Test", b"AB", 1))
     for row, (quality, turn) in enumerate(rows):
         for column, (face, run, italic) in enumerate(faces):
-            if (quality, turn, column) == (4, 300, 1):
-                continue  # Instructions move these bars at such an angle by a few hundredths of a pixel.
-            # At 30 degrees, points of the small bars would lie midway between two of the grid.
-            angle = 200 if (turn, column) == (300, 1) else turn
             font = Font(
                 height=-20 if quality == 4 else -16,
                 width=0,
                 weight=weight,
                 quality=quality,
                 italic=italic,
-                escapement=angle,
-                orientation=angle,
+                escapement=turn,
+                orientation=turn,
                 face_name=(b"Pillow WMF " + face).ljust(32, b"\0"),
             )
             recorder.select_object(recorder.create_font(font))
@@ -353,6 +354,91 @@ def large_curves():
     for quality, x in ((3, 0), (5, 84)):
         recorder.select_object(recorder.create_font(Font(-61, 0, weight=400, quality=quality, face_name=name)))
         recorder.text_out(x, 48, b"D")
+    return recorder
+
+
+def smoothed_curves():
+    """Curved glyphs at many sizes, upright and turned: gray, and one in ClearType, which its control points place."""
+    recorder = Recorder()
+    recorder.set_background_mode(1)
+    recorder.set_text_alignment(24)
+    name = b"Pillow WMF Curves".ljust(32, b"\0")
+    # (glyph, em, angle, quality, x and y)
+    cells = (
+        *((b"O", 57, 0, 4, -7, 32), (b"D", 57, 0, 4, 20, 36), (b"O", 53, 0, 4, 44, 29), (b"D", 53, 0, 4, 69, 34)),
+        *((b"D", 19, 0, 4, 96, 12), (b"O", 48, 0, 4, -6, 64), (b"D", 45, 0, 4, 17, 66), (b"O", 41, 0, 4, 36, 60)),
+        *((b"D", 37, 0, 4, 56, 61), (b"O", 33, 0, 4, 72, 55), (b"D", 33, 0, 4, 88, 58), (b"O", 29, 0, 4, -3, 83)),
+        *((b"D", 29, 0, 4, 12, 86), (b"O", 27, 0, 4, 25, 82), (b"D", 24, 0, 4, 39, 82), (b"O", 24, 0, 4, 49, 80)),
+        *(
+            (b"O", 19, 0, 4, 60, 78),
+            (b"D", 41, 900, 4, 97, 88),
+            (b"D", 33, 3150, 4, 97, 80),
+            (b"D", 53, 450, 4, 21, 127),
+        ),
+        *((b"D", 53, 1350, 5, 75, 104), (b"O", 24, 450, 4, 81, 106), (b"D", 33, 2250, 4, 96, 89)),
+    )
+    for glyph, em, angle, quality, x, y in cells:
+        recorder.select_object(recorder.create_font(Font(-em, 0, angle, angle, 400, quality=quality, face_name=name)))
+        recorder.text_out(x, y, glyph)
+    return recorder
+
+
+def turned_curves():
+    """ClearType curves at many angles, each about the middle of its cell; their control points place them."""
+    recorder = Recorder()
+    recorder.set_background_mode(1)
+    recorder.set_text_alignment(24)
+    name = b"Pillow WMF Curves".ljust(32, b"\0")
+    # Glyphs and ems whose curves pass no sample closely, and their angles in degrees.
+    cells = (
+        *((b"D", 19, 5), (b"D", 17, 10), (b"D", 18, 20), (b"O", 15, 25), (b"D", 14, 25), (b"D", 25, 35)),
+        *((b"O", 25, 55), (b"D", 18, 60), (b"D", 15, 65), (b"O", 18, 80), (b"D", 14, 85), (b"D", 15, 95)),
+        *((b"D", 14, 100), (b"D", 16, 110), (b"D", 19, 115), (b"D", 16, 120), (b"D", 22, 140), (b"D", 20, 160)),
+        *((b"D", 19, 185), (b"D", 21, 195), (b"O", 15, 205), (b"O", 17, 210), (b"D", 22, 230), (b"O", 25, 235)),
+        *((b"D", 15, 245), (b"D", 14, 265), (b"O", 19, 335), (b"O", 17, 355)),
+    )
+    for index, (glyph, em, angle) in enumerate(cells):
+        row, column = divmod(index, 6)
+        recorder.select_object(
+            recorder.create_font(Font(-em, 0, 10 * angle, 10 * angle, 400, quality=5, face_name=name))
+        )
+        across, up, turn = em * (320 if glyph == b"O" else 288) / 1024, em * 320 / 1024, radians(angle)
+        recorder.text_out(
+            round(21 * column + 11 - across * cos(turn) + up * sin(turn)),
+            round(21 * row + 11 + across * sin(turn) + up * cos(turn)),
+            glyph,
+        )
+    return recorder
+
+
+def turned_whole_em():
+    """Quarter turns of fonts that ask for whole pixels per em, at ems with a fraction of a pixel: a row to each turn
+    and quality, a column to each em, and last a font that does not ask."""
+    recorder = Recorder()
+    recorder.set_map_mode(8)
+    recorder.set_window_extent(1280, 1280)
+    recorder.set_viewport_extent(128, 128)
+    recorder.set_background_mode(1)
+    recorder.set_text_alignment(24)
+    places = {900: (15, 13), 1800: (14, 1), 2700: (1, 2)}
+    # In tenths of a pixel.
+    ems = {
+        3: (95, 104, 125, 137, 146, 176, 206, 137),
+        4: (176, 185, 194, 206, 215, 218, 224, 185),
+        5: (95, 107, 125, 137, 146, 176, 215, 137),
+    }
+    rounded, digits, plain = b"Test Rounded", b"Digits Hinted", b"Test Instructed"
+    rows = (
+        *((900, 3, rounded), (2700, 3, rounded), (900, 4, rounded), (2700, 4, rounded)),
+        *((900, 5, rounded), (2700, 5, rounded), (900, 5, digits), (1800, 3, rounded)),
+    )
+    for row, (turn, quality, family) in enumerate(rows):
+        for column, em in enumerate(ems[quality]):
+            face = b"Pillow WMF " + (family if column < 7 else plain)
+            font = Font(-em, 0, turn, turn, 400, quality=quality, face_name=face.ljust(32, b"\0"))
+            recorder.select_object(recorder.create_font(font))
+            x, y = places[turn]
+            recorder.text_out(10 * (x + 16 * column), 10 * (y + 16 * row), b"8" if face.endswith(digits) else b"A")
     return recorder
 
 

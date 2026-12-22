@@ -395,6 +395,7 @@ class FontFace:
             embolden=size.bold,
             blank=size.blank,
             composites=self.composites,
+            whole_pixels=self.scaled_widths.whole_pixels,
             **options,
         )
 

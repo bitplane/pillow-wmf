@@ -15,7 +15,7 @@ from fontTools.ttLib import TTFont
 from pillow_wmf import FontCollection, FontRequest, RasterContext
 from pillow_wmf.font import FontFace
 from pillow_wmf.objects import EncodedText
-from pillow_wmf.outline_scan import flatten, scan_outline, smoothed_mask
+from pillow_wmf.outline_scan import flatten, scan_contours, scan_outline, smoothed_mask, turning_arcs
 from pillow_wmf.raster_font import _within_cell
 from pillow_wmf.smoothing import (
     cleartype_levels,
@@ -182,6 +182,7 @@ def test_turned_cleartype_ink_is_sampled_along_the_device_axes(matrix, rows):
     font = TransformedFont(data, 0, notional, 1000, 700, 200, {}, quality=5, cleartype_rows=rows)
     glyph = font.glyph(2, 10000)
     _, contours, closed = font._device_contours(2)
+    contours = scan_contours(contours, cleartype=True)
     size, bearing, pixels, smoothing = smoothed_mask(contours, 5, closed=closed, dropout=True, rows=rows)
     assert (glyph.size, glyph.bearing, glyph.pixels, glyph.channels, glyph.smoothing) == (
         size,
@@ -202,6 +203,30 @@ def test_arcs_are_cut_into_lines_within_a_unit_of_them(size):
         t = Fraction(2 * step + 1, 2 * len(arc) - 2)
         middle = unit * (1 - t * t), unit * (1 - (1 - t) ** 2)
         assert all(abs((a + b) / 2 - value) <= 1 for a, b, value in zip(start, end, middle, strict=True))
+
+
+def test_arcs_are_cut_where_they_turn():
+    contour = turning_arcs([((0, 96), 1), ((96, -32), 0), ((192, 96), 1), ((192, 200), 0)])
+    assert contour[:5] == [(0, 96), (48, 32, 0), (96, 32), (144, 32, 0), (192, 96)]
+    # The second arc starts straight up, so it turns once.
+    assert contour[5:] == [(192, 148, 0), (144, 148), (96, 148, 0)]
+
+
+def test_a_centre_on_an_arc_is_on_its_hollow_side():
+    # The middle of the arc, (96, 32), is the centre of the pixel (1, 0).
+    bowl = turning_arcs([((0, 0), 1), ((128, 0), 0), ((128, 128), 1), ((0, 128), 1)])
+    notch = turning_arcs([((0, 0), 1), ((128, 0), 1), ((128, 128), 1), ((128, 0), 0)])
+    for closed in (False, True):
+        assert scan_outline([bowl], closed=closed, dropout=False) == {(0, 0), (0, 1), (1, 1)}
+        assert scan_outline([notch], closed=closed, dropout=False) == {(1, 0)}
+
+
+def test_a_centre_that_an_arc_touches_as_it_turns_is_on_the_edge():
+    # The arc turns at (96, 32), the centre of the pixel (1, 0).
+    hill = turning_arcs([((0, 100), 1), ((96, -36), 0), ((192, 100), 1)])
+    row = {(column, 1) for column in range(3)}
+    assert scan_outline([hill], closed=True, dropout=False) == row | {(1, 0)}
+    assert scan_outline([hill], closed=False, dropout=False) == row
 
 
 def test_dropout_control_can_leave_out_the_tips_of_a_glyph():

@@ -4,7 +4,7 @@ from collections import defaultdict
 from fractions import Fraction
 from functools import lru_cache
 from itertools import chain, repeat
-from math import lcm
+from math import lcm, sqrt
 
 from .budget import charge_painting
 from .font_scaler import fix_mul
@@ -97,6 +97,16 @@ def from_on_curve(raw, half):
     return None if first is None else expanded[first:] + expanded[:first]
 
 
+def scan_contours(raw, *, cleartype):
+    """Contours of 26.6 (point, on-curve) pairs as ``scan_outline`` takes them, without the empty ones.
+
+    ClearType has lines for its arcs. The arcs themselves come closer to Windows in most of its glyphs, but
+    not in all that lines get right.
+    """
+    contours = map(flatten if cleartype else turning_arcs, raw)
+    return [contour for contour in contours if contour is not None]
+
+
 def flatten(raw):
     """A contour of 26.6 (point, on-curve) pairs with lines for its quadratic arcs: at least eight each, and as many as
     keep within a unit of the arc, as the samples of a large smoothed glyph would show the difference."""
@@ -133,6 +143,52 @@ def flatten(raw):
 def _arc_weights(count):
     """(1 - t)², 2 (1 - t) t and t², times ``count`` squared, where each of ``count`` lines but the first starts."""
     return tuple(((count - step) ** 2, 2 * (count - step) * step, step * step) for step in range(1, count))
+
+
+def turning_arcs(raw):
+    """A contour of 26.6 (point, on-curve) pairs for ``scan_outline``: its corners as (x, y), and between two of them
+    the control point (x, y, 0) of an arc. Arcs are cut where they turn along an axis."""
+    expanded = from_on_curve(raw, lambda value: Fraction(value, 2))
+    if expanded is None:
+        return None
+    contour = []
+    for i, (point, on) in enumerate(expanded):
+        if on:
+            contour.append(point)
+            continue
+        arcs = [(expanded[i - 1][0], point, expanded[(i + 1) % len(expanded)][0])]
+        for axis in (0, 1):
+            arcs = [piece for arc in arcs for piece in _cut_at_turn(arc, axis)]
+        for j, (start, control, end) in enumerate(arcs):
+            if j:
+                contour.append(start)
+            if (control[0] - start[0]) * (end[1] - start[1]) != (end[0] - start[0]) * (control[1] - start[1]):
+                contour.append((*control, 0))
+    return contour
+
+
+def _cut_at_turn(arc, axis):
+    """A quadratic arc as one or two that do not turn along an axis, to 1024ths of a unit."""
+    start, control, end = arc
+    first, last = control[axis] - start[axis], end[axis] - control[axis]
+    if first * last >= 0:
+        return [arc]
+    other = 1 - axis
+    t = Fraction(first, first - last)
+    turn = _fine(start[axis] + first * t)
+    before = start[other] + (control[other] - start[other]) * t
+    after = control[other] + (end[other] - control[other]) * t
+    points = (
+        (turn, _fine(value)) if axis == 0 else (_fine(value), turn)
+        for value in (before, before + (after - before) * t, after)
+    )
+    before, corner, after = points
+    return [(start, before, corner), (corner, after, end)]
+
+
+def _fine(value):
+    """A coordinate rounded to a 1024th of a unit."""
+    return Fraction(round(value * 1024), 1024)
 
 
 def arc_commands(raw):
@@ -188,23 +244,62 @@ def _integral(contours, scale=(1, 1)):
     common = 1
     for contour in contours:
         for point in contour:
-            for value in point:
+            for value in point[:2]:
                 if type(value) is not int:
                     common = lcm(common, value.denominator)
     across, down = scale[0] * common, scale[1] * common
-    whole = [[(_times(x, across, common), _times(y, down, common)) for x, y in contour] for contour in contours]
+    whole = [
+        [(_times(x, across, common), _times(y, down, common), *arc) for x, y, *arc in contour] for contour in contours
+    ]
     longest = 0
     for contour in whole:
-        for (x, y), (next_x, next_y) in zip(contour, contour[1:] + contour[:1], strict=True):
+        for (x, y, *_), (next_x, next_y, *_) in zip(contour, contour[1:] + contour[:1], strict=True):
             longest = max(longest, abs(next_x - x), abs(next_y - y))
     # Unequal crossings of segments no longer than ``longest`` lie at least 1 / longest**2 apart.
     spread = 2 << 2 * longest.bit_length()
-    return [[(x * spread, y * spread) for x, y in contour] for contour in whole], spread * common
+    return [[(x * spread, y * spread, *arc) for x, y, *arc in contour] for contour in whole], spread * common
 
 
 def _times(value, factor, common):
     """``value`` times ``factor``, a multiple of ``common``, which ``value``'s denominator divides."""
     return value * factor if type(value) is int else value.numerator * (factor // value.denominator)
+
+
+def _segments(contours):
+    """The lines (start, end) and arcs (start, control, end) between the corners of contours; see ``turning_arcs``."""
+    segments = []
+    for contour in contours:
+        for i, (point, following) in enumerate(zip(contour, contour[1:] + contour[:1], strict=True)):
+            if len(point) == 3:
+                segments.append((contour[i - 1], point, following))
+            elif len(following) == 2:
+                segments.append((point, following))
+    return segments
+
+
+def _arc_crossings(arc, axis, unit, lines):
+    """Where an arc of ``_integral`` points crosses centre ``lines`` of ``axis``, as ``_crossings_by_line`` has them.
+
+    An arc's own end is where it is. In between, a crossing on a pixel centre goes just past it to the hollow side,
+    as on Windows: the centre is outside a bowl and inside a notch.
+    """
+    other = 1 - axis
+    start, control, end = arc
+    origin, position = start[axis], start[other]
+    first, along = control[axis] - origin, control[other] - position
+    bend, sweep = end[axis] - control[axis] - first, end[other] - control[other] - along
+    rises = end[axis] > origin
+    bulges = along * (end[axis] - origin) > (end[other] - position) * first
+    # Far more than the error of the square root, and far less than any sample shows.
+    aside = max(1, unit >> 20) * (-1 if bulges == rises else 1)
+    for line in lines:
+        centre = 64 * unit * line + 32 * unit
+        if centre in (origin, end[axis]):
+            yield position if centre == origin else end[other]
+            continue
+        root = sqrt(first * first + bend * (centre - origin))
+        t = (centre - origin) / (first + (root if rises else -root))
+        yield position + round(t * (2 * along + sweep * t)) + aside | 1
 
 
 def _crossings_by_line(segments, axis, unit, *, below=False):
@@ -214,7 +309,8 @@ def _crossings_by_line(segments, axis, unit, *, below=False):
     other = 1 - axis
     half, whole = 32 * unit, 64 * unit
     found = defaultdict(list)
-    for p, q in segments:
+    for segment in segments:
+        p, q = segment[0], segment[-1]
         start, end = p[axis], q[axis]
         if start == end:
             continue
@@ -223,6 +319,11 @@ def _crossings_by_line(segments, axis, unit, *, below=False):
         # Lines from the first centre at or past the lower end (past it with ``below``) to the upper end.
         first = (low - half) // whole + 1 if below else -((half - low) // whole)
         stop = (high - half) // whole + 1 if below else -((half - high) // whole)
+        if len(segment) == 3:
+            lines = range(first, stop)
+            for line, position in zip(lines, _arc_crossings(segment, axis, unit, lines), strict=True):
+                found[line].append((position, direction))
+            continue
         position, slope = p[other], q[other] - p[other]
         if not slope:
             for line in range(first, stop):
@@ -272,9 +373,9 @@ def _tips_by_line(contours, axis, unit):
     found = defaultdict(set)
     for contour in contours:
         crossed = []
-        for segment in zip(contour, contour[1:] + contour[:1], strict=True):
+        for segment in _segments((contour,)):
             lines = _crossings_by_line((segment,), axis, unit)
-            falling = segment[1][axis] < segment[0][axis]
+            falling = segment[-1][axis] < segment[0][axis]
             crossed += ((line, lines[line][0][0]) for line in sorted(lines, reverse=falling))
         for (line, start), (following, end) in zip(crossed, crossed[1:] + crossed[:1], strict=True):
             if line == following:
@@ -283,7 +384,7 @@ def _tips_by_line(contours, axis, unit):
 
 
 def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
-    """Pixels a TrueType outline of 26.6 device points covers, y down.
+    """Pixels a TrueType outline of 26.6 device points covers, y down; its contours are as in ``turning_arcs``.
 
     A pixel is covered when its centre lies inside the outline by the nonzero
     rule. A centre exactly on the outline is covered when ``closed`` (the
@@ -300,11 +401,11 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
     """
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
-    segments = [(p, q) for contour in contours for p, q in zip(contour, contour[1:] + contour[:1], strict=True)]
+    segments = _segments(contours)
     if not segments:
         return set()
-    xs = [p[0] for p, _ in segments]
-    ys = [p[1] for p, _ in segments]
+    xs = [p[0] for p, *_ in segments]
+    ys = [p[1] for p, *_ in segments]
     columns = range(min(xs) // whole - 1, max(xs) // whole + 2)
     rows = range(min(ys) // whole - 1, max(ys) // whole + 2)
     charge_painting(len(rows) * len(segments) // 4)
@@ -326,7 +427,7 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
 
     # Crossings use half-open edges and skip horizontals. Include every
     # centre-aligned vertex and the full width of each horizontal edge.
-    for (x, y), (next_x, next_y) in segments:
+    for (x, y, *_), *_, (next_x, next_y, *_) in segments:
         row, remainder = divmod(y - half, whole)
         if remainder == 0:
             left, right = sorted((x, next_x)) if y == next_y else (x, x)
@@ -338,11 +439,12 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
     # within the outline's extent (rounded half up in the rasterizer's y-up
     # frame): a choice outside it takes the other neighbour instead.
     left, bottom = (min(xs) + 31 * unit) // whole, (max(ys) + half) // whole - 1
+    corners = [[point for point in contour if len(point) == 2] for contour in contours]
     lines = {
         axis: (
             _crossings_by_line(segments, axis, unit),
             _crossings_by_line(segments, axis, unit, below=True) if not closed else None,
-            _vertices_by_line(contours, axis, unit),
+            _vertices_by_line(corners, axis, unit),
         )
         for axis in (0, 1)
     }
@@ -376,11 +478,11 @@ def smoothed_mask(contours, quality, *, closed, dropout, stubs=True, rows=1, bol
     """An upright glyph's ClearType or grayscale mask, from its contours of 26.6 device points, y down: its size,
     the offset of its first pixel, its levels and their kind. GDI scans the outline more finely than the pixels
     (see ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down. Simulated bold smears it by
-    ``bold`` (see ``sampled_bold``), and ClearType is cut to a ``window`` of columns (see ``cleartype_levels``)."""
+    ``bold`` (see ``sampled_bold``), and it is cut to a ``window`` of columns (see ``cleartype_levels``)."""
     across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if quality == 4 else (CLEARTYPE_SAMPLES, rows)
     runs = covered_runs(contours, closed=closed, dropout=dropout, stubs=stubs, scale=(across, down))
     if quality == 4:
-        return (*gray_levels(runs, bold), "gray")
+        return (*gray_levels(runs, bold, window), "gray")
     return (*cleartype_levels(runs, rows, bold, window), "cleartype")
 
 
@@ -418,10 +520,10 @@ def covered_runs(contours, *, closed, dropout, stubs=True, scale=(1, 1)):
         return [tuple(run) for run in runs]
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
-    segments = [(p, q) for contour in contours for p, q in zip(contour, contour[1:] + contour[:1], strict=True)]
+    segments = _segments(contours)
     if not segments:
         return []
-    ys = [p[1] for p, _ in segments]
+    ys = [p[1] for p, *_ in segments]
     charge_painting((max(ys) - min(ys)) // whole * len(segments) // 4)
     pieces = defaultdict(list)
     for row, line in _crossings_by_line(segments, 1, unit).items():
@@ -431,7 +533,7 @@ def covered_runs(contours, *, closed, dropout, stubs=True, scale=(1, 1)):
             column, remainder = divmod(position - half, whole)
             if remainder == 0:
                 pieces[row].append((column, column + 1))
-    for (x, y), (next_x, next_y) in segments:
+    for (x, y, *_), *_, (next_x, next_y, *_) in segments:
         row, remainder = divmod(y - half, whole)
         if remainder == 0:
             left, right = sorted((x, next_x)) if y == next_y else (x, x)
@@ -477,23 +579,21 @@ def offset_contours(contours, scale, offsets):
     ]
 
 
-def scaled_contours(outline, scale, offsets=None):
-    """A FreeType outline in font units, y up, through the driver's ``scale`` as flattened 26.6 contours, y down:
-    see ``offset_contours`` and ``flatten``."""
+def scaled_contours(outline, scale, offsets=None, *, cleartype):
+    """A FreeType outline in font units, y up, through the driver's ``scale`` as 26.6 contours, y down: see
+    ``offset_contours`` and ``scan_contours``."""
     stage = offset_contours(raw_contours(outline), scale, offsets)
     raw = ([(scale.place(x, y), on) for x, y, on in contour] for contour in stage)
-    flat = map(flatten, raw)
-    return [contour for contour in flat if contour is not None]
+    return scan_contours(raw, cleartype=cleartype)
 
 
-def device_contours(outline, slant=0):
-    """A FreeType outline of 26.6 points, y up, as flattened contours, y down: see ``flatten``.
+def device_contours(outline, slant=0, *, cleartype):
+    """A FreeType outline of 26.6 points, y up, as contours, y down: see ``scan_contours``.
 
     ``slant`` is the 16.16 slope of simulated italic, where the outline is still upright.
     """
     raw = ([((x + fix_mul(y, slant), -y), on) for (x, y), on in contour] for contour in raw_contours(outline))
-    flat = map(flatten, raw)
-    return [contour for contour in flat if contour is not None]
+    return scan_contours(raw, cleartype=cleartype)
 
 
 def _dropout_spans(value, axis, crossings, crossings_below, vertices, line, *, closed):

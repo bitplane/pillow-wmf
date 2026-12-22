@@ -209,7 +209,7 @@ def cleartype_levels(runs, rows=1, bold=(0, 0), window=None) -> tuple[tuple[int,
         _add_run(counts[row], start - base, stop - base, CLEARTYPE_SAMPLES // 3)
     if any(bold):
         counts = _bolder(counts, width, *bold)
-    if window is not None and not (counts := _windowed(counts, first, *window)):
+    if window is not None and not (counts := _windowed(counts, 3, first, *window)):
         return (0, 0), (0, 0), b""
     # Each subpixel's level is its samples and the subpixels' either side of it. A row is one number, a byte a
     # subpixel, so that the filter and the weighing of rows are sums of whole rows; no byte passes 216.
@@ -229,16 +229,16 @@ def cleartype_levels(runs, rows=1, bold=(0, 0), window=None) -> tuple[tuple[int,
     return size, (left + first, top), pixels
 
 
-def _windowed(counts, first, start, end, reach):
-    """Rows of subpixel counts from the column ``first`` with only those from ``start`` to before ``end``; none if
-    any lie more than ``reach`` columns beyond either."""
-    inked = [first + at // 3 for line in counts.values() for at, count in enumerate(line) if count]
+def _windowed(counts, parts, first, start, end, reach):
+    """Rows of counts, ``parts`` a column, from the column ``first`` with only those from ``start`` to before
+    ``end``; none if any lie more than ``reach`` columns beyond either."""
+    inked = [first + at // parts for line in counts.values() for at, count in enumerate(line) if count]
     if not inked:
         return counts
     if start - min(inked) > reach or max(inked) + 1 - end > reach:
         return {}
     size = len(next(iter(counts.values())))
-    low, high = (min(max(3 * (column - first), 0), size) for column in (start, end))
+    low, high = (min(max(parts * (column - first), 0), size) for column in (start, end))
     return {row: [0] * low + line[low:high] + [0] * (size - max(low, high)) for row, line in counts.items()}
 
 
@@ -331,10 +331,11 @@ def _added(lines, reach):
     }
 
 
-def gray_levels(runs, bold=(0, 0)) -> tuple[tuple[int, int], tuple[int, int], bytes]:
+def gray_levels(runs, bold=(0, 0), window=None) -> tuple[tuple[int, int], tuple[int, int], bytes]:
     """A grayscale glyph from the runs of samples an outline covers, as (row, start, stop) with four columns and
     four rows a pixel: its size, the offset of its first pixel and its levels, a byte a pixel. ``bold`` is how many
-    pixels simulated bold smears it right and down (left and up if negative). See the module."""
+    pixels simulated bold smears it right and down (left and up if negative). It is cut to a ``window`` of columns as
+    ``cleartype_levels`` cuts them. See the module."""
     runs = list(runs)
     if not runs:
         return (0, 0), (0, 0), b""
@@ -351,6 +352,8 @@ def gray_levels(runs, bold=(0, 0)) -> tuple[tuple[int, int], tuple[int, int], by
         counts = dict(zip(counts, lines, strict=True))
     if down:
         counts = _added(counts, down)
+    if window is not None and not (counts := _windowed(counts, 1, first, *window)):
+        return (0, 0), (0, 0), b""
     # A pixel that one sample covers is in the glyph's bitmap, at level 0: hold each count until the box is cut.
     size, (left, top), held = _box(counts, width, 1)
     return size, (left + first, top), bytes(max(count - 1, 0) for count in held)

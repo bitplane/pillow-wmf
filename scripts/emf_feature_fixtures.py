@@ -1605,6 +1605,52 @@ def text_slants(d):
         d.add(ext_text_w(d, d.u(x), d.u(y), string))
 
 
+def text_stretched_ems(d):
+    """Text that the world stretches and mirrors, or turns by a quarter, in a font that asks for whole pixels per em,
+    at ems with a fraction of a pixel across and down: a row to each transform and quality."""
+    ems = {
+        3: ((9.8, 13.0), (15.9, 12.5), (9.9, 13.4), (13.5, 13.2), (10.4, 14.3), (9.7, 12.5), (14.2, 15.3), (14.5, 9.6)),
+        4: (
+            (9.9, 21.2),
+            (19.9, 18.1),
+            (14.6, 18.6),
+            (16.5, 20.7),
+            (16.8, 19.4),
+            (12.4, 18.2),
+            (9.5, 17.9),
+            (14.5, 18.6),
+        ),
+        5: (
+            (15.1, 12.4),
+            (10.6, 9.8),
+            (15.8, 13.7),
+            (13.3, 11.4),
+            (9.4, 10.1),
+            (13.8, 13.7),
+            (9.8, 13.7),
+            (11.4, 11.3),
+        ),
+    }
+    rows = (
+        *(("flipped", 3), ("flipped", 4), ("flipped", 5), ("left", 3)),
+        *(("left", 4), ("left", 5), ("over", 5), ("right", 4)),
+    )
+    d.add(fixed.SetTextAlign(24), fixed.SetBkMode(1))
+    for row, (turn, quality) in enumerate(rows):
+        text_font(d, -20, "Pillow WMF Test Rounded", quality=quality)
+        for column, pixels in enumerate(ems[quality]):
+            x, y = (em / 20 for em in pixels)
+            (left, top), matrix = {
+                "left": ((15, 13), (0.0, -x, y, 0.0)),
+                "right": ((1, 2), (0.0, x, -y, 0.0)),
+                "over": ((13, 1), (-x, 0.0, 0.0, -y)),
+                "flipped": ((2, 1), (x, 0.0, 0.0, -y)),
+            }[turn]
+            d.add(fixed.SetWorldTransform(*matrix, float(d.u(left + 16 * column)), float(d.u(top + 16 * row))))
+            d.add(ext_text_w(d, 0, 0, "A", mode=2, scales=(0.0, 0.0)))
+    d.add(fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+
+
 def text_turning_runs(d):
     """Runs of Arabic, Hebrew and Latin whose readings change, and runs in parts with a negative width."""
     d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE))
@@ -2317,6 +2363,7 @@ FEATURES = (
     ("arabic-numbers", arabic_numbers, (128, 51)),
     ("text-minimum-em", text_minimum_em, (128,)),
     ("text-slants", text_slants, (128,)),
+    ("text-stretched-ems", text_stretched_ems, (128,)),
     ("text-turning-runs", text_turning_runs, (128,)),
     ("text-backward-boxes", text_backward_boxes, (128,)),
     ("scale-extents", scale_extents, (128, 51)),

@@ -650,4 +650,5 @@ class TextRuns(TextRealization):
             composites=face.composites,
             strike=face.strike(matrix, quality=quality, italic=oblique, bold=embolden),
             cleartype_rows=face.cleartype_rows(down, square=across == down),
+            whole_pixels=face.scaled_widths.whole_pixels,
         )
