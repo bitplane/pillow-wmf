@@ -2359,6 +2359,91 @@ def drawing_followup_scenarios():
     yield "dib-text-quarter-baseline", None, on_orange(quarter(24))
 
 
+RECORDED_BOUNDS = runpy.run_path(str(Path(__file__).with_name("recorded_bounds_cases.py")))
+
+
+def recorded_bounds_scenarios():
+    """The current position across transform changes, and the clip box of paths whose figures cancel out."""
+
+    def text(dc, x, y):
+        text_font(dc)
+        wide(dc, x, y, "AB")
+
+    def old(function):  # Its last argument returns the old value.
+        return lambda dc, *arguments: function(dc, *arguments, None)
+
+    def figures(function, count):
+        def call(dc, all_points):
+            sizes = (count * len(all_points))(*map(len, all_points))
+            function(dc, points(*(point for figure in all_points for point in figure))[0], sizes, len(sizes))
+
+        return call
+
+    calls = {
+        "set_graphics_mode": set_graphics_mode,
+        "set_map_mode": set_map_mode,
+        "set_window_extent": old(set_window_ext),
+        "set_viewport_extent": old(set_viewport_ext),
+        "scale_window_extent": old(scale_window_ext),
+        "set_window_origin": old(set_window_org),
+        "set_viewport_origin": old(set_viewport_org),
+        "offset_window_origin": old(offset_window_org),
+        "set_world_transform": lambda dc, *matrix: set_world_transform(dc, ctypes.byref(XForm(*matrix))),
+        "move_to": old(move_to),
+        "line_to": line_to,
+        "arc_to": arc_to,
+        "angle_arc": angle_arc,
+        "rectangle": rectangle,
+        "ellipse": ellipse,
+        "arc": arc,
+        "polyline": lambda dc, vertices: polyline(dc, *points(*vertices)),
+        "poly_polyline": figures(poly_polyline, dword),
+        "poly_polygon": figures(poly_polygon, integer),
+        "set_pixel": set_pixel,
+        "text": text,
+        "intersect_clip_rect": intersect_clip,
+        "exclude_clip_rect": exclude_clip,
+        "select_clip_region": lambda dc, clip: ext_select_clip_rgn(dc, clip, 5),
+        "pen": lambda dc, width: select(dc, create_pen(0, width, 0xFF)),
+        "begin_path": begin_path,
+        "end_path": end_path,
+        "fill_path": fill_path,
+        "select_clip_path": select_clip_path,
+    }
+
+    def position(words):
+        def draw(dc):
+            for word in words.split():
+                for name, *arguments in RECORDED_BOUNDS["STEPS"][word]:
+                    calls[name](dc, *arguments)
+
+        return draw
+
+    def clip_path(case):
+        fill, combine, figures = case.split(maxsplit=2)
+
+        def draw(dc):
+            set_graphics_mode(dc, 2)
+            set_poly_fill_mode(dc, int(fill))
+            intersect_clip(dc, 2, 2, 120, 120)
+            set_world_transform(dc, ctypes.byref(XForm(1 / 16, 0, 0, 1 / 16, 0, 0)))
+            begin_path(dc)
+            for figure in figures.split(" / "):
+                polygon(dc, *points(*(tuple(map(int, point.split(","))) for point in figure.split())))
+            end_path(dc)
+            result = select_clip_path(dc, int(combine))
+            set_world_transform(dc, ctypes.byref(XForm(1, 0, 0, 1, 0, 0)))
+            rectangle(dc, 0, 0, 125, 125)
+            return result
+
+        return draw
+
+    for words in RECORDED_BOUNDS["POSITIONS"]:
+        yield words, None, position(words)
+    for case in RECORDED_BOUNDS["CLIP_PATHS"]:
+        yield f"clip path {case}", None, clip_path(case)
+
+
 def main():
     print(f"Windows EMF recording probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
@@ -2375,6 +2460,7 @@ def main():
         *state_scenarios(),
         *drawing_path_scenarios(),
         *drawing_followup_scenarios(),
+        *recorded_bounds_scenarios(),
     ):
         with private_fonts(FONTS), reference_surface(128, 128) as (_, reference, _bits):
             rect = wintypes.RECT(*frame) if frame else None

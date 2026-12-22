@@ -92,6 +92,7 @@ PT_MOVETO = 6
 REFERENCE_MICROMETRES = (270933, 203200)
 
 Rect = tuple[int, int, int, int]
+EMPTY_BOX: Rect = (0, 0, -1, -1)
 
 
 def region_data(rectangles) -> bytes:
@@ -191,25 +192,31 @@ def _fill_box(contours, left, top, right, bottom, fill_mode) -> Rect:
 def _region_box(spans, contours) -> Rect:
     """The inclusive box GDI gives the region a path's fill coverage makes.
 
-    A figure without area (an open line closed onto itself) covers nothing,
-    yet each of its non-horizontal edges ends a scan band at the first pixel
-    row whose centre it does not reach, stretching the box: up to that row
-    above the coverage, or to the row before it below. With no coverage the
-    region is empty.
+    GDI scans the rows from the first edge to the end of the last. Rows whose
+    edges cancel out, as a figure drawn twice leaves with alternate fill,
+    cover nothing but still count, all but those at the top: the box starts
+    at the first row that is covered or that no edge reaches. A path of one
+    figure counts only what it covers. With no coverage the region is empty.
     """
     box = _box(point for y, start, end in spans for point in ((start, y), (end - 1, y)))
     if box is None:
-        return (0, 0, -1, -1)
-    left, top, right, bottom = box
-    for points in contours:
-        closed = list(zip(points, points[1:] + points[:1], strict=True))
-        if sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in closed):
-            continue  # A figure with area bounds the region by its coverage.
-        for (_, y0), (_, y1) in closed:
-            if y0 != y1:
-                end = -((8 - max(y0, y1)) // 16)  # ceil((max - 8) / 16) in 28.4
-                top, bottom = min(top, end), max(bottom, end - 1)
-    return left, top, right, bottom
+        return EMPTY_BOX
+    if len(contours) == 1:
+        return box
+    left, first, right, _ = box
+    # The rows whose centres each edge passes, its end exclusive.
+    edges = sorted(
+        tuple(sorted((-(-y0 // 16), -(-y1 // 16))))
+        for points in contours
+        for (_, y0), (_, y1) in zip(points, points[1:] + points[:1], strict=True)
+    )
+    edges = [(top, end) for top, end in edges if top < end]
+    reached = edges[0][0]
+    for top, end in edges:
+        if top > reached:
+            break
+        reached = max(reached, end)
+    return left, min(first, reached), right, max(end for _, end in edges) - 1
 
 
 def _poly_draw_valid(types, count) -> bool:
@@ -811,7 +818,7 @@ class Recorder(TraceContext):
         dx_offset = 0x4C + len(data)
         data += b"".join(struct.pack("<i", value) for value in advances)
         return text.ExtTextOutW(
-            bounds or (0, 0, -1, -1),
+            bounds or EMPTY_BOX,
             state.mapping.graphics_mode,
             *self._text_scales(state),
             x,
@@ -819,7 +826,7 @@ class Recorder(TraceContext):
             len(units),
             0x4C,
             options,
-            tuple(rectangle) if options & (ETO_OPAQUE | ETO_CLIPPED) else (0, 0, -1, -1),
+            tuple(rectangle) if options & (ETO_OPAQUE | ETO_CLIPPED) else EMPTY_BOX,
             dx_offset,
             data,
         )
@@ -1189,7 +1196,7 @@ class Recorder(TraceContext):
         extra = (a["types"],) if "types" in a else ()
         # Inside a path bracket the record's own bounds are empty.
         written = None if state.recording_path else bounds
-        records.append(record_type(written or (0, 0, -1, -1), points, *extra))
+        records.append(record_type(written or EMPTY_BOX, points, *extra))
         self._draw(state, bounds)
         if to and points and ("types" not in a or _poly_draw_valid(a["types"], len(points))):
             # A PolyDraw that fails validation is recorded but moves nothing.
@@ -1220,7 +1227,7 @@ class Recorder(TraceContext):
         bounds = self._clipped(state, self._line_box(state, flat))
         record_type = narrow if _fits16(flat) else wide
         written = None if state.recording_path else bounds
-        records.append(record_type(written or (0, 0, -1, -1), figures))
+        records.append(record_type(written or EMPTY_BOX, figures))
         self._draw(state, bounds)
 
     def _record_poly_polygon(self, a, state, records):
@@ -1359,7 +1366,7 @@ class Recorder(TraceContext):
         state.recording_path, state.path, state.path_box = False, None, None
 
     def _consume_path(self, state, records, record_type):
-        records.append(record_type(*(state.path_box or (0, 0, -1, -1))))
+        records.append(record_type(*(state.path_box or EMPTY_BOX)))
         self._draw(state, state.path_box)
         state.path_box = None
         if not state.recording_path:
@@ -1392,21 +1399,26 @@ class Recorder(TraceContext):
         box = _union(None, None)
         for left, top, right, bottom in geometry.rectangles:
             box = _union(box, (left, top, right - 1, bottom - 1))
-        return box or (0, 0, -1, -1)
+        return box or EMPTY_BOX
 
     def _clip_rect(self, state, a) -> Rect:
-        return self._device_rect(state, a["left"], a["top"], a["right"], a["bottom"])
+        """The inclusive box of a clip rectangle: its corners' pixels, the far edges left out."""
+        left, top, right, bottom = a["left"], a["top"], a["right"], a["bottom"]
+        corners = ((left, top), (right, top), (right, bottom), (left, bottom))
+        x0, y0, x1, y1 = _box(self._device(state, x, y) for x, y in corners)
+        return x0, y0, x1 - 1, y1 - 1
 
     def _record_intersect_clip_rect(self, a, state, records):
         records.append(fixed.IntersectClipRect(a["left"], a["top"], a["right"], a["bottom"]))
         rect = self._clip_rect(state, a)
-        state.clip_box = rect if state.clip_box is None else (_intersection(state.clip_box, rect) or (0, 0, -1, -1))
+        state.clip_box = rect if state.clip_box is None else (_intersection(state.clip_box, rect) or EMPTY_BOX)
 
     def _record_exclude_clip_rect(self, a, state, records):
         """The clip box becomes the bounding box of what the exclusion leaves."""
         records.append(fixed.ExcludeClipRect(a["left"], a["top"], a["right"], a["bottom"]))
-        width, height = self.device.pixels
-        box = state.clip_box or (0, 0, width - 1, height - 1)
+        if state.clip_box is None:
+            return  # What a hole leaves of an unclipped DC has no bounds.
+        box = state.clip_box
         hole = self._clip_rect(state, a)
         left, top, right, bottom = box
         pieces = (
@@ -1419,7 +1431,7 @@ class Recorder(TraceContext):
         for piece in pieces:
             piece = _intersection(piece, box) if piece[0] <= piece[2] and piece[1] <= piece[3] else None
             remaining = _union(remaining, piece)
-        state.clip_box = remaining or (0, 0, -1, -1)
+        state.clip_box = remaining or EMPTY_BOX
 
     def _record_offset_clip_region(self, a, state, records):
         records.append(fixed.OffsetClipRgn(a["x"], a["y"]))
@@ -1435,9 +1447,12 @@ class Recorder(TraceContext):
             if state.clip_box is None:
                 state.clip_box = box
             elif box is not None:
-                state.clip_box = _intersection(state.clip_box, box) or (0, 0, -1, -1)
+                state.clip_box = _intersection(state.clip_box, box) or EMPTY_BOX
         elif mode in (2, 3) and state.clip_box is not None:  # RGN_OR, RGN_XOR
-            state.clip_box = None if box is None else _union(state.clip_box, box)
+            if box is None or state.clip_box == EMPTY_BOX:
+                state.clip_box = box
+            elif box != EMPTY_BOX:
+                state.clip_box = _union(state.clip_box, box)
 
     def _record_select_clip_region(self, a, state, records):
         self._record_ext_select_clip_region({"region": a["region"], "mode": RGN_COPY}, state, records)
@@ -1451,7 +1466,7 @@ class Recorder(TraceContext):
         geometry = self._region(state, a["region"])
         records.append(variable.ExtSelectClipRgn(a["mode"], region_data(geometry.rectangles)))
         bounds = self._region_bounds(geometry)
-        self._combine_clip(state, bounds if bounds[0] <= bounds[2] else (0, 0, -1, -1), a["mode"])
+        self._combine_clip(state, bounds if bounds[0] <= bounds[2] else EMPTY_BOX, a["mode"])
 
     def _record_fill_region(self, a, state, records):
         geometry = self._region(state, a["region"])
@@ -1495,7 +1510,7 @@ class Recorder(TraceContext):
     def _transfer(self, cls, bounds, values, state, records, *blocks):
         """Record a transfer into the device ``bounds``, as far as the clipping lets it draw."""
         bounds = self._clipped(state, bounds)
-        values |= zip(bitmaps.BOUNDS, bounds or (0, 0, -1, -1), strict=True)
+        values |= zip(bitmaps.BOUNDS, bounds or EMPTY_BOX, strict=True)
         records.append(_offset_record(cls, values, *blocks))
         self._draw(state, bounds)
 
@@ -1604,7 +1619,7 @@ class Recorder(TraceContext):
         box = self._device_box(state, ((x, y) for x, y, *_ in vertices))
         bounds = self._clipped(state, (box[0], box[1], box[2] - 1, box[3] - 1) if box else None)
         meshes = tuple(tuple(mesh) for mesh in a["meshes"])
-        records.append(variable.GradientFill(bounds or (0, 0, -1, -1), a["mode"], vertices, meshes))
+        records.append(variable.GradientFill(bounds or EMPTY_BOX, a["mode"], vertices, meshes))
         self._draw(state, bounds)
 
     # Output ------------------------------------------------------------------
@@ -1612,7 +1627,7 @@ class Recorder(TraceContext):
     @property
     def bounds(self) -> Rect:
         """The inclusive device bounds of everything recorded, or (0, 0, -1, -1)."""
-        return self._state.file.bounds or (0, 0, -1, -1)
+        return self._state.file.bounds or EMPTY_BOX
 
     def frame(self) -> Rect:
         """The picture frame native recording derives from the bounds, in 0.01 mm."""
