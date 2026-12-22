@@ -6,9 +6,17 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import Font, FontCollection, FontFace, InvalidOperation, SystemFontCollection
+from pillow_wmf import (
+    Font,
+    FontCollection,
+    FontFace,
+    FontRequest,
+    InvalidOperation,
+    RasterContext,
+    SystemFontCollection,
+)
 from pillow_wmf.dbcs import collapse_advances, decode_cp932, decode_dbcs
-from pillow_wmf.objects import EncodedText
+from pillow_wmf.objects import EncodedText, UnicodeText
 from pillow_wmf.text import decode_codepage
 
 FONT = Path(__file__).parents[1] / "fonts/cp932.ttf"
@@ -216,3 +224,51 @@ def test_hangul_run_end_justification_preserves_logical_advance(first, second, l
     last = 9 + first + second if pdy else last_offset
     assert origins == (16, 25, 25 + first, 16 + last)
     assert layout.position == (16 + 9 + first + second + 7, 54)
+
+
+@pytest.mark.parametrize("paired", (False, True))
+@pytest.mark.parametrize(
+    ("charset", "codec", "steps", "rises"),
+    ((129, "cp949", (9, 12, 13), (1, 5, -6)), (130, "johab", (9, 5, 7), (1, 2, 3))),
+)
+@pytest.mark.parametrize(
+    ("world", "escapement", "orientation"),
+    (
+        ((1.0, 0.0, 0.0, 1.0), 0, 0),
+        ((0.75, 0.5, -0.5, 0.75), 0, 0),
+        ((0.0, 1.0, -1.0, 0.0), 0, 0),
+        ((-1.0, 0.0, 0.0, 1.0), 0, 0),
+        ((1.0, 0.0, 0.0, 1.0), 300, 300),
+        ((1.0, 0.0, 0.0, 1.0), 300, 0),
+    ),
+)
+def test_turned_bytes_draw_as_their_characters_do(world, escapement, orientation, charset, codec, steps, rises, paired):
+    """However a run is turned, bytes with their advances draw as its characters with theirs."""
+    face = FontFace.from_path(FONT.with_name("dbcs.ttf"))
+
+    def draw(text, dx, dy):
+        dc = RasterContext(120, 120, fonts=FontCollection([face]))
+        dc.set_graphics_mode(2)
+        dc.set_world_transform(*world, 60.0, 60.0)
+        dc.set_text_alignment(25)
+        dc.select_object(
+            dc.create_font(
+                FontRequest(
+                    height=-20,
+                    charset=charset,
+                    quality=3,
+                    escapement=escapement,
+                    orientation=orientation,
+                    face_name=face.family,
+                )
+            )
+        )
+        advances = tuple(value for pair in zip(dx, dy, strict=True) for value in pair) if paired else dx
+        measured = dc.measure_text({"x": 0, "y": 0, "text": text, "options": 0x2000 * paired, "advances": advances})
+        dc.ext_text_out(0, 0, text, options=0x2000 * paired, advances=advances)
+        return dc.image.tobytes(), measured
+
+    text = "A가B"
+    drawn = draw(EncodedText(text.encode(codec)), (9, 5, 7, 13), (1, 2, 3, -6))
+    assert len(set(drawn[0])) > 1
+    assert drawn == draw(UnicodeText(text), steps, rises)

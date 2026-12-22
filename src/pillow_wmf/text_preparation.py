@@ -395,9 +395,15 @@ class TextPreparation:
         else:
             decoded = self.fonts.decode_run(request, face, data) if glyph_indices is None else None
         characters = decoded.text if decoded is not None else None
+        if decoded is not None:
+            # GDI turns bytes and their advances into characters before it lays anything out.
+            advances, vertical_advances = (
+                collapse_advances(values, decoded.byte_lengths, byte_indexed=decoded.byte_indexed_advances)
+                for values in (advances, vertical_advances)
+            )
+            decoded, data = DecodedText.single_byte(characters), bytes(len(characters))
         language_pack, reversed_reading = self._language_pack(options, characters, face)
         if language_pack and has_arabic(characters) and self._analysed(face):
-            steps = collapse_advances(advances, decoded.byte_lengths, byte_indexed=decoded.byte_indexed_advances)
             # The run takes the DC's own font and alignment; its parts map them.
             run = ArabicRun(
                 self,
@@ -408,12 +414,12 @@ class TextPreparation:
                 tuple(map(math.floor, logical_origin)),
                 self.state.text_state.alignment,
                 options,
-                steps,
+                advances,
             )
             if not self.measuring:
                 return run.layout(), rectangle
             layout = run.measure()
-            if not steps and options & (ETO_RTLREADING | ETO_NUMERICSLOCAL | ETO_NUMERICSLATIN):
+            if not advances and options & (ETO_RTLREADING | ETO_NUMERICSLOCAL | ETO_NUMERICSLATIN):
                 # The recorded advances are GetTextExtentExPoint's, which knows no options.
                 plain, _ = self.prepare({**args, "options": 0, "rectangle": None})
                 layout = replace(layout, extents=plain.extents)
@@ -449,11 +455,6 @@ class TextPreparation:
         # A recording DC records the run in its logical order.
         analysed = language_pack and not self.measuring and self._analysed(face)
         if analysed and reorders(characters, reversed_reading):
-            if any(length != 1 for length in decoded.byte_lengths):
-                # The language pack works on characters, each with its bytes' advances.
-                advances = collapse_advances(advances, decoded.byte_lengths, byte_indexed=decoded.byte_indexed_advances)
-            if len(advances) not in (0, len(characters)):
-                raise InvalidOperation("Text advance count must match the byte count")
             found, whole = visual_runs(characters, reversed_reading, apart=_drawn_apart(face))
             advances = self._fitted_advances(request, face, characters, found, advances)
             parted = not whole
@@ -474,7 +475,6 @@ class TextPreparation:
         elif analysed and any(zero_width(c) or combining(c) for c in characters):
             # Left to right, formatting characters keep only an explicit advance.
             if advances:
-                advances = collapse_advances(advances, decoded.byte_lengths, byte_indexed=decoded.byte_indexed_advances)
                 if not oriented or explicit:
                     found, _ = visual_runs(characters, False)
                     advances = self._fitted_advances(request, face, characters, found, advances)
@@ -522,8 +522,7 @@ class TextPreparation:
             advances = tuple(steps)
             if lead:
                 characters = " " + characters
-                decoded = replace(decoded, text=characters, byte_lengths=(1, *decoded.byte_lengths))
-                data = b" " + data
+                decoded, data = DecodedText.single_byte(characters), bytes(len(characters))
                 advances = (lead, *advances)
         if oriented:
             layout = self._oriented_vector_text(
@@ -705,8 +704,6 @@ class TextPreparation:
             text=data,
             advances=advances,
             characters=characters,
-            byte_lengths=decoded.byte_lengths if decoded is not None else (),
-            byte_indexed_advances=decoded.byte_indexed_advances if decoded is not None else True,
             glyph_indices=glyph_indices,
         )
         if language_pack and not parts and glyph_indices is None:
@@ -1258,12 +1255,9 @@ class TextPreparation:
                 glyphs = font.shape(characters, self.max_bitmap_pixels, raw=True)
             else:
                 glyphs = [font.glyph_index(index, self.max_bitmap_pixels) for index in glyph_indices]
-            lengths = decoded.byte_lengths if decoded is not None else (1,) * len(glyphs)
-            indexed = decoded.byte_indexed_advances if decoded is not None else True
-            across, down = (
-                accumulate(collapse_advances(values, lengths, byte_indexed=indexed), initial=0)
-                for values in (advances, vertical_advances)
-            )
+            if not len(advances) == len(vertical_advances) == len(glyphs):
+                raise InvalidOperation("Text advance count must match the glyph count")
+            across, down = (accumulate(values, initial=0) for values in (advances, vertical_advances))
             pens = [
                 (rounded(u * scale[0] * 16), rounded(-v * scale[1] * 16)) for u, v in zip(across, down, strict=True)
             ]
@@ -1297,8 +1291,6 @@ class TextPreparation:
             text=data,
             advances=advances,
             characters=characters,
-            byte_lengths=decoded.byte_lengths if decoded is not None else (),
-            byte_indexed_advances=decoded.byte_indexed_advances if decoded is not None else True,
             glyph_indices=glyph_indices,
         )
         if language_pack and glyph_indices is None:
