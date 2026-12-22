@@ -160,8 +160,9 @@ def _script_runs(face, characters):
         members = [index for cluster in clusters for index in cluster.indices]
         for script, indices in [(None, members)] if control else itemize_letters(characters, members):
             text = "".join(characters[index] for index in indices)
-            # Hangul has a shaping engine of its own, whatever tables the face has.
-            glyphs = script == HANGUL or not apart(text, False, control)
+            # Hangul and the complex scripts have shaping engines of their own, whatever tables the face has.
+            shaped = script == HANGUL or any(language_flags(character) == COMPLEX for character in text)
+            glyphs = shaped or not apart(text, False, control)
             runs.append(Run(False, tuple(indices), len(runs), glyphs=glyphs, control=control))
     return runs
 
@@ -574,12 +575,26 @@ class TextPreparation:
                 return replace(layout, position=position, fixed_position=moved), rectangle
         elif not vector and self.general_text(request):
             if analysed and runs is None:
-                # Left to right, the language pack draws each script's characters in a part of their own.
+                # Left to right, the language pack draws each script's characters in a part of their own,
+                # and those of a single script in one call.
                 runs = _script_runs(face, characters)
-                layout = self._multi_part_text(
-                    request, face, characters, runs, blanks, logical_origin, alignment, advances, options, turns, True
-                )
-                return layout, rectangle
+                if len(runs) > 1:
+                    layout = self._multi_part_text(
+                        request,
+                        face,
+                        characters,
+                        runs,
+                        blanks,
+                        logical_origin,
+                        alignment,
+                        advances,
+                        options,
+                        turns,
+                        True,
+                    )
+                    return layout, rectangle
+                if not advances and any(run.glyphs for run in runs):
+                    advances = tuple(self._transformed_widths(request, face, characters, runs, blanks, options))
             layout = self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
             )
@@ -1769,13 +1784,12 @@ class TextPreparation:
             font_codepage(None, self.fonts.ansi_codepage)
         )
         glyphs = run.glyphs
-        if font.outlined:
-            # A glyph past the driver's em can leave the run's cell.
-            spacing = text_state.character_extra * len(indices)
-            cell = pixels(opaque_area(font, run, indices, explicit=True, drawn=True, spacing=spacing))
-            a, b, c, d = matrix
-            baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
-            glyphs = shown_within(glyphs, glyphs, cell, baseline_axis)
+        # The glyphs show only within the run's box.
+        spacing = text_state.character_extra * len(indices)
+        cell = pixels(opaque_area(font, run, indices, explicit=True, drawn=True, spacing=spacing))
+        a, b, c, d = matrix
+        baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
+        glyphs = shown_within(glyphs, glyphs, cell, baseline_axis)
         background = (
             pixels(
                 opaque_area(

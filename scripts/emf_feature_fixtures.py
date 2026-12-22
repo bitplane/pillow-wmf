@@ -1378,22 +1378,24 @@ def text_script_parts(advances):
     return draw
 
 
-def text_thai_parts(d):
-    """Thai consonants among western letters under transforms, each script in a part of its own."""
+def text_lone_scripts(d):
+    """Runs of a single script under transforms, which the language pack draws in one call, and Thai among letters."""
     d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    thai, wide = ("Pillow WMF Thai", 222), ("Pillow WMF DBCS", 129)
     rows = (
-        ("Pillow WMF Plain Thai", "A\u0e01A"),
-        ("Pillow WMF Plain Thai", "\u0e01\u0e1bA"),
-        ("Pillow WMF Plain Thai", "A\u0e01\u0e0dA\u0e1b"),
-        ("Pillow WMF Thai", "A\u0e01\u0e1bA"),
-        ("Pillow WMF Thai", "\u0e1b\u0e01\u0e0d"),
+        (thai, "A\u0e01\u0e1bA", ()),
+        (thai, "\u0e1b\u0e01\u0e0d", ()),
+        (wide, "\uac00\uac00\uac00", ()),
+        (wide, "\u4e00\u4e00\u4e00", ()),
+        (wide, "\uac00\uac00\uac00", (9, 6, 5)),
     )
     for column, world in enumerate((TURNED, (-1.0, 0.0, 0.0, 1.0))):
-        for row, (family, string) in enumerate(rows):
-            text_font(d, -d.u(11), family, charset=222)
+        for row, ((family, charset), string, advances) in enumerate(rows):
+            text_font(d, -d.u(11), family, charset=charset)
             x, y = d.u((6, 122)[column]), d.u((9, 14)[column] + 24 * row)
             d.add(fixed.SetWorldTransform(*world, float(x), float(y)))
-            d.add(ext_text_w(d, 0, 0, string, mode=2, scales=(0.0, 0.0)))
+            steps = tuple(d.u(value) for value in advances)
+            d.add(ext_text_w(d, 0, 0, string, advances=steps, mode=2, scales=(0.0, 0.0)))
 
 
 def text_apart_boxes(d):
@@ -2032,7 +2034,7 @@ FEATURES = (
     ("text-double-bytes", text_double_bytes, (128,)),
     ("text-script-parts", text_script_parts(False), (128, 51)),
     ("text-script-parts-dx", text_script_parts(True), (128, 51)),
-    ("text-thai-parts", text_thai_parts, (128, 51)),
+    ("text-lone-scripts", text_lone_scripts, (128, 51)),
     ("text-apart-boxes", text_apart_boxes, (128, 51)),
     ("text-apart-ink", text_apart_ink, (128,)),
     ("text-transforms", text_transforms, (128, 51)),

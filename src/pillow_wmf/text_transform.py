@@ -1279,13 +1279,11 @@ def _reach(font, run, indices, *, explicit, drawn, recorded_scale, spacing):
     if drawn and run.offsets:
         offsets = run.offsets
         bx, by = frame.base
-        if not by and font.quality in (3, 4):
-            # Along x, glyphs without ClearType lie at whole pixels: their
+        if not by and bx > 0 and font.quality in (3, 4):
+            # Rightward, glyphs without ClearType lie at whole pixels: their
             # ink ends from there, not from their exact origins.
             ox = run.origin[0]
             offsets = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets]
-            if bx < 0:
-                offsets = [(-x, y) for x, y in offsets]
         if sampled:
             ends = [16 * font.sampled_end(i) for i in indices]
             left = min(0, *(along(o) + 16 * font.sampled_start(i) for o, i in zip(offsets, indices, strict=True)))
