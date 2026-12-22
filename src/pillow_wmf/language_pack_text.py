@@ -52,11 +52,11 @@ _UNANALYSED_CHARSETS = frozenset((2, 128, 129, 130, 134, 136, 255))
 def _drawn_apart(face):
     """Whether the language pack draws a run of ``face`` alone, whatever lies beside it.
 
-    It does Thaana, which has an engine of its own, separators and control
-    characters the face lacks, which take a fallback face, and western text read left to
-    right in a face whose GSUB table has no Latin script, which it passes to
-    GDI as characters rather than glyphs. Runs holding Arabic are laid out by
-    :mod:`pillow_wmf.arabic_text`.
+    It does Thaana, which has an engine of its own, separators, control
+    characters the face lacks, which take a fallback face, and western text
+    read left to right in a face whose GSUB table has no Latin script, which
+    it passes to GDI as characters rather than glyphs. Runs holding Arabic
+    are laid out by :mod:`pillow_wmf.arabic_text`.
     """
     latin = None
 
@@ -89,6 +89,7 @@ def blank_positions(face, characters):
 
 
 def with_blanks(characters, blanks):
+    """The characters with a space, the font's blank glyph, at each position in ``blanks``."""
     return "".join(" " if index in blanks else character for index, character in enumerate(characters))
 
 
@@ -350,8 +351,14 @@ class LanguagePackText(TextRuns):
                 text = "".join(characters[index] for index in indices)
                 origin = self.mapping.fixed_point(0, 0)
                 measured = self._transformed_text(request, face, text, None, origin, 24, (), options, ())
-                ends = measured.extents
-                width += measured.size[0] if measured.size is not None else ends[-1]
+                if measured.size is not None:
+                    ends = measured.extents
+                    width += measured.size[0]
+                else:
+                    # Along the page, the whole pixels its glyphs advance by, as the run is drawn.
+                    pixels = accumulate(round(advance * scale) for advance in measured.widths)
+                    ends = [round_away(unscaled(end, scale)) for end in pixels]
+                    width += ends[-1]
             for index, (before, after) in zip(indices, pairwise((0, *ends)), strict=True):
                 widths[index] = after - before
         return widths, width
