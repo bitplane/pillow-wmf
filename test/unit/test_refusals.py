@@ -28,16 +28,20 @@ WRAPPED = "structural: wraps a refusal raised beneath it"
 UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Windows draws no text there"
 
 REFUSALS = {
-    ("raster.py", "RasterContext._prepare_realized_text", "GDI cannot realize the font"): UNREALIZED,
+    ("text_preparation.py", "TextPreparation._prepare_realized", "GDI cannot realize the font"): UNREALIZED,
     (
-        "raster.py",
-        "RasterContext._prepare_realized_text",
+        "text_preparation.py",
+        "TextPreparation._prepare_realized",
         "GDI cannot realize the outline face standing in for a raster one",
     ): UNREALIZED,
     ("font.py", "FontFace.check_outline", "Glyph {} has more points or contours than maxp allows"): UNREALIZED,
     ("font.py", "RasterFont._glyph_index", "Glyph {} has more points or contours than maxp allows"): UNREALIZED,
     ("font.py", "RasterFont.glyph_index", "Glyph {} has no outline: {}"): UNREALIZED,
-    ("raster.py", "RasterContext._transformed_text", "The driver cannot realize the turned font"): UNREALIZED,
+    (
+        "text_preparation.py",
+        "TextPreparation._transformed_text",
+        "The driver cannot realize the turned font",
+    ): UNREALIZED,
     ("text_transform.py", "TransformedFont._device_contours", "Glyph {} has no outline: {}"): UNREALIZED,
     ("text_transform.py", "TransformedFont._render", "Glyph {} has no outline: {}"): UNREALIZED,
     ("text_transform.py", "_escapement_split", "The glyphs' base and side are parallel"): UNREALIZED,
@@ -60,14 +64,14 @@ REFUSALS = {
     ("playback.py", "Omissions.omit", "Record {}: {}"): "caller choice: strict=True",
     ("raster.py", "RasterContext._prepare_ext_text_out", "ext_text_out: {}"): WRAPPED,
     ("raster.py", "RasterContext._prepare_text_out", "text_out: {}"): WRAPPED,
-    ("raster.py", "RasterContext._transformed_text", "Missing glyph for U+{}"): MISSING_GLYPH,
+    ("text_preparation.py", "TextPreparation._transformed_text", "Missing glyph for U+{}"): MISSING_GLYPH,
     # Every call that execution.SIGNATURES admits has an _apply_ handler.
     ("raster.py", "RasterContext.prepare", "{}"): UNKNOWN_CALL,
     (
         "vector_font.py",
         "VectorFontFace.realize",
         "A requested width over a vector font's zero average width",
-    ): "structural: UnrealizedFont, which RasterContext._prepare_text catches; GDI draws no text in the font",
+    ): "structural: UnrealizedFont, which TextPreparation.prepare catches; GDI draws no text in the font",
     (
         "winfnt.py",
         "FntFont.glyph",
