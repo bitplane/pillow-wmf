@@ -18,6 +18,7 @@ each loads and draws characters the font lacks, through GDI and a WMF.
 
 import argparse
 import ctypes
+import json
 from ctypes import wintypes
 from pathlib import Path
 
@@ -42,11 +43,13 @@ from raster_font import (
     WIDE_FAMILY,
     default_modules,
     fon_bytes,
+    ladder_bytes,
     metafile_cases,
     variant_modules,
 )
 from windows_wmf_render import bind, check, private_fonts, reference_surface, render_emf, render_wmf
 
+RECORDED = Path(__file__).resolve().parents[1] / "test/unit/raster_font_layout.json"
 SIZE = (640, 240)
 ORIGIN = (16, 24)
 CENTRE = (320, 120)
@@ -280,14 +283,55 @@ def capture(bits, width, height):
     return Image.frombuffer("RGBA", (width, height), pixels, "raw", "BGRA", 0, 1).convert("RGB")
 
 
+def recorded_cases():
+    """Name -> (LOGFONT fields, setup steps, the surface as runs) of each case that the unit tests compare.
+
+    Those that a system font drew have no surface, and are left out.
+    """
+    native = json.loads(RECORDED.read_text())
+    return {
+        name: (case["font"], case["setup"], native["images"][case["image"]])
+        for name, case in native["cases"].items()
+        if "font" in case and "image" in case
+    }
+
+
+def recorded_surface(runs):
+    image = Image.new("RGB", SIZE, (255, 255, 255))
+    if runs["cell"]:
+        image.paste((192, 192, 192), tuple(runs["cell"]))
+    for y, left, right in runs["ink"]:
+        image.paste((0, 0, 0), (left, y, right, y + 1))
+    return image
+
+
+def main_recorded(output):
+    """Draw the recorded cases again, and say which still come out as recorded."""
+    modules = {"ladder.fon": ladder_bytes(), **variant_modules()}
+    for name, data in modules.items():
+        (output / name).write_bytes(data)
+    cases, differing = recorded_cases(), []
+    with private_fonts([FONT_PATH]), optional_fonts([output / name for name in modules]):
+        for name, (fields, setup, runs) in cases.items():
+            with reference_surface(*SIZE) as (gdi, dc, bits):
+                measure(gdi, dc, bits, name, fields, setup, output)
+                if capture(bits, *SIZE).tobytes() != recorded_surface(runs).tobytes():
+                    differing.append(name)
+    print(f"{len(cases) - len(differing)} of {len(cases)} as recorded; different: {differing}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--default-only", action="store_true")
+    parser.add_argument("--recorded", action="store_true", help=main_recorded.__doc__)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.default_only:
         main_default(args.output)
+        return
+    if args.recorded:
+        main_recorded(args.output)
         return
     modules = []
     for name, data in variant_modules().items():
@@ -434,7 +478,9 @@ def measure(gdi, dc, bits, name, fields, setup, output):
             transform = XForm(m11, m12, m21, m22, x - (m11 * x + m21 * y), y - (m12 * x + m22 * y))
             check(world(dc, ctypes.byref(transform)), "SetWorldTransform")
             origin = CENTRE
-        elif kind == "flip":
+        elif kind in ("flip", "advanced-flip"):
+            if kind == "advanced-flip":
+                check(graphics_mode(dc, 2), "SetGraphicsMode")
             # A reflected compatible-mode page about the device centre.
             sx, sy = value
             check(set_window(dc, SIZE[0], SIZE[1], None), "SetWindowExtEx")

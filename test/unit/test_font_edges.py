@@ -14,9 +14,9 @@ GetTextExtentExPointW's extents and the surface.
 
 import hashlib
 import json
-import sys
 from pathlib import Path
 
+import font_edge_cases
 import pytest
 from PIL import Image, ImageChops
 
@@ -33,13 +33,7 @@ NATIVE = json.loads(Path(__file__).with_name("font_edges.json").read_text())
 
 @pytest.fixture(scope="module")
 def script():
-    sys.path.insert(0, str(ROOT / "scripts"))
-    try:
-        import font_edge_cases  # noqa: PLC0415 - needs the scripts directory
-
-        yield font_edge_cases
-    finally:
-        sys.path.remove(str(ROOT / "scripts"))
+    return font_edge_cases
 
 
 @pytest.fixture(scope="module")

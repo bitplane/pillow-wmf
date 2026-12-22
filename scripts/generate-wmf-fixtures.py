@@ -7,7 +7,30 @@ from itertools import product
 from pathlib import Path
 from struct import pack_into
 
+import bitmap16_fixtures
+import core_dib_pattern_cases
+import dib_boundary_cases
+import dib_format_fixtures
+import dib_malformed_cases
+import embedded_emf_cases
+import emfplus_wmf_fixtures
+import escape_cases
+import layout_fixtures
+import palette_fixtures
+import path_boundary_fixtures
+import pen_integration_fixtures
+import precision_fixtures
+import real_text_cases
+import state_review_fixtures
+import text_encoding_cases
+import text_fixtures
+import text_layout_cases
+import text_option_cases
+import unknown_function_cases
+import usage_feature_fixtures
+import vector_page_cases
 from emfplus_fixtures import with_windows
+from local_regressions import LOCAL_CASES
 
 from pillow_wmf import Call, Metafile, Recorder, TraceContext, play
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
@@ -15,7 +38,6 @@ from pillow_wmf.wmf.fixed import PatBlt
 from pillow_wmf.wmf.objects import BitmapData, Region, Scan
 
 FIXTURES = Path(__file__).resolve().parents[1] / "test" / "compatibility" / "wmf"
-LOCAL_CASES = runpy.run_path(str(Path(__file__).with_name("local_regressions.py")))["LOCAL_CASES"]
 
 
 def cases(*, corpus=False):
@@ -32,20 +54,18 @@ def cases(*, corpus=False):
 
 
 def all_cases():
-    yield from runpy.run_path(str(Path(__file__).with_name("vector_page_cases.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("pen_integration_fixtures.py")))["cases"]()
+    yield from vector_page_cases.cases()
+    yield from pen_integration_fixtures.cases()
     short = Recorder()
     short.select_object(short.create_pen(0, 3, 0))
     short.polygon(((30, 30),))
     short.set_pixel(120, 120, 255)
     yield "polygon-short-contour", short
-    yield "unknown-functions", runpy.run_path(str(Path(__file__).with_name("unknown_function_cases.py")))["drawing"]()
-    escape = runpy.run_path(str(Path(__file__).with_name("escape_cases.py")))
-    yield "escape-rgb-device", escape["drawing"]((code, data) for _, code, data in escape["escapes"]())
-    yield from runpy.run_path(str(Path(__file__).with_name("embedded_emf_cases.py")))["fixtures"]()
-    yield from with_windows(runpy.run_path(str(Path(__file__).with_name("emfplus_wmf_fixtures.py")))["cases"]())
-    placement = runpy.run_path(str(Path(__file__).with_name("text_option_cases.py")))["placement_cases"]
-    for name, recorder in placement():
+    yield "unknown-functions", unknown_function_cases.drawing()
+    yield "escape-rgb-device", escape_cases.drawing((code, data) for _, code, data in escape_cases.escapes())
+    yield from embedded_emf_cases.fixtures()
+    yield from with_windows(emfplus_wmf_fixtures.cases())
+    for name, recorder in text_option_cases.placement_cases():
         if name in {
             "glyph-explicit",
             "pdy-overlap",
@@ -55,25 +75,23 @@ def all_cases():
             "pdy-obtuse-background",
         }:
             yield f"text-{name}", recorder
-    rtl = runpy.run_path(str(Path(__file__).with_name("text_option_cases.py")))["rtl_cases"]
-    for name, recorder in rtl():
+    for name, recorder in text_option_cases.rtl_cases():
         if name in {"rtl-opaque", "rtl-pdy-center", "rtl-fractional"}:
             yield f"text-{name}", recorder
-    boundaries = runpy.run_path(str(Path(__file__).with_name("dib_boundary_cases.py")))["cases"]
-    for name, recorder in boundaries():
+    for name, recorder in dib_boundary_cases.cases():
         if name in {"png-stretch", "linked-brush"}:
             yield f"dib-extended-{name}", recorder
-    yield from runpy.run_path(str(Path(__file__).with_name("text_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("path_boundary_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("precision_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("state_review_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("layout_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("bitmap16_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("palette_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("dib_format_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("dib_malformed_cases.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("core_dib_pattern_cases.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("usage_feature_fixtures.py")))["cases"]()
+    yield from text_fixtures.cases()
+    yield from path_boundary_fixtures.cases()
+    yield from precision_fixtures.cases()
+    yield from state_review_fixtures.cases()
+    yield from layout_fixtures.cases()
+    yield from bitmap16_fixtures.cases()
+    yield from palette_fixtures.cases()
+    yield from dib_format_fixtures.cases()
+    yield from dib_malformed_cases.cases()
+    yield from core_dib_pattern_cases.cases()
+    yield from usage_feature_fixtures.cases()
     yield from halftone_cases()
     yield from dib_stretch_cases()
     yield from dib_transfer_cases()
@@ -2158,10 +2176,9 @@ def check_cases():
 
 def text_probe_cases():
     """Development-only text collections, independent of the local suite."""
-    for script in ("real_text_cases.py", "text_layout_cases.py", "text_encoding_cases.py"):
-        factory = runpy.run_path(str(Path(__file__).with_name(script)))
-        for case in factory["cases"]():
-            yield f"{script}/{case[0]}", case[-1]
+    for module in (real_text_cases, text_layout_cases, text_encoding_cases):
+        for case in module.cases():
+            yield f"{module.__name__}/{case[0]}", case[-1]
 
 
 def main():

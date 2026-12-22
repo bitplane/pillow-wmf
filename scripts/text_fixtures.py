@@ -1,35 +1,40 @@
 """Compact controlled-font regressions for horizontal text layout."""
 
-import runpy
-from pathlib import Path
+import aligned_extent_fixtures
+import arabic_cases
+import bidi_cases
+import charset_cases
+import dbcs_cases
+import environment_cases
+import raster_limit_cases
+import reading_cases
+import text_layout_cases
+import text_probe_cases
+import utf8_cases
 
 from pillow_wmf import Recorder
 from pillow_wmf.wmf.objects import Font
 
 
 def cases():
-    utf8 = runpy.run_path(str(Path(__file__).with_name("utf8_cases.py")))
-    for name, recorder in utf8["cases"]():
+    for name, recorder in utf8_cases.cases():
         if name in {"utf8-natural", "utf8-dx"}:
             yield name, recorder
-    yield from runpy.run_path(str(Path(__file__).with_name("reading_cases.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("arabic_cases.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["cases"]()
-    environment = runpy.run_path(str(Path(__file__).with_name("environment_cases.py")))
-    yield from environment["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("charset_cases.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("raster_limit_cases.py")))["cases"]()
-    dbcs = runpy.run_path(str(Path(__file__).with_name("dbcs_cases.py")))
-    yield from dbcs["extended_cases"]()
-    for name, recorder in dbcs["spacing_cases"]():
+    yield from reading_cases.cases()
+    yield from arabic_cases.cases()
+    yield from bidi_cases.cases()
+    yield from environment_cases.cases()
+    yield from charset_cases.cases()
+    yield from raster_limit_cases.cases()
+    yield from dbcs_cases.extended_cases()
+    for name, recorder in dbcs_cases.spacing_cases():
         if name == "dbcs-spacing-run-10-2":
             yield name, recorder
-    for name, recorder in dbcs["cases"]():
+    for name, recorder in dbcs_cases.cases():
         if name in {"cp932-natural", "cp932-split", "cp932-pdy"}:
             yield name, recorder
     # Keep the original native probe input unchanged when promoting it.
-    namespace = runpy.run_path(str(Path(__file__).with_name("text_probe_cases.py")))
-    yield "text-em-height", next(namespace["cases"]())[1]
+    yield "text-em-height", next(text_probe_cases.cases())[1]
 
     recorder = Recorder()
     recorder.select_object(
@@ -73,14 +78,13 @@ def cases():
     yield "text-smooth-backgrounds", smooth_backgrounds()
     yield "text-large-curves", large_curves()
     yield "text-device-widths", device_widths()
-    yield "text-aligned-extents", runpy.run_path(str(Path(__file__).with_name("aligned_extent_fixtures.py")))["wmf"]()
+    yield "text-aligned-extents", aligned_extent_fixtures.wmf()
 
-    namespace = runpy.run_path(str(Path(__file__).with_name("text_layout_cases.py")))
     promoted = {
         "layout-cell21-PillowWMFTest": "text-cell-height",
         "layout-scaled-spacing-PillowWMFTest": "text-scaled-spacing",
     }
-    for name, _, recorder in namespace["cases"]():
+    for name, _, recorder in text_layout_cases.cases():
         if name in promoted:
             yield promoted[name], recorder
 

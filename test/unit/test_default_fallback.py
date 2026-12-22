@@ -11,10 +11,11 @@ that is reported.
 """
 
 import json
-import sys
 from pathlib import Path
 
+import default_fallback_cases
 import pytest
+import raster_font
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace, is_control
@@ -32,16 +33,8 @@ UNCOVERED = {name for name in NATIVE if name.startswith(("fallback-oem-", "fallb
 
 @pytest.fixture(scope="module")
 def fonts():
-    sys.path.insert(0, str(ROOT / "scripts"))
-    try:
-        import default_fallback_cases  # noqa: PLC0415 - needs the scripts directory
-        import raster_font  # noqa: PLC0415
-
-        modules = default_fallback_cases.modules() | raster_font.default_modules()
-    finally:
-        sys.path.remove(str(ROOT / "scripts"))
-    faces = {name: BitmapFontFace.from_bytes(data)[0] for name, data in modules.items()}
-    return faces
+    modules = default_fallback_cases.modules() | raster_font.default_modules()
+    return {name: BitmapFontFace.from_bytes(data)[0] for name, data in modules.items()}
 
 
 def collection(faces, **options):

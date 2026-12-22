@@ -38,6 +38,7 @@ import json
 from pathlib import Path
 
 import pytest
+import raster_font
 
 from pillow_wmf import FontCollection, RasterContext, render
 from pillow_wmf.bitmap_font import BitmapFontFace
@@ -68,28 +69,14 @@ UNLOADED = {"v1.fon", "v1fixed.fon", "colour.fon"}
 
 
 @pytest.fixture(scope="module")
-def fonts(load_script_module):
-    script = load_script_module
-    ladder = script["ladder_bytes"]()
+def fonts():
+    ladder = raster_font.ladder_bytes()
     assert hashlib.sha256(ladder).hexdigest() == NATIVE["ladder_sha256"]
     faces = BitmapFontFace.from_path(ROOT / "test/fonts/raster.fon") + BitmapFontFace.from_bytes(ladder)
-    for name, data in script["variant_modules"]().items():
+    for name, data in raster_font.variant_modules().items():
         assert hashlib.sha256(data).hexdigest() == NATIVE["modules_sha256"][name]
         faces += BitmapFontFace.from_bytes(data)
     return FontCollection(faces)
-
-
-@pytest.fixture(scope="module")
-def load_script_module():
-    import runpy
-    import sys
-
-    scripts = str(ROOT / "scripts")
-    sys.path.insert(0, scripts)
-    try:
-        yield runpy.run_path(str(ROOT / "scripts/raster_font.py"))
-    finally:
-        sys.path.remove(scripts)
 
 
 def draw(fonts, fields, setup):
@@ -153,17 +140,17 @@ def draw(fonts, fields, setup):
     return dc.image.convert("RGB")
 
 
-def play(fonts, script, name):
-    kind, data = script["metafile_cases"]()[name]
+def play(fonts, name):
+    kind, data = raster_font.metafile_cases()[name]
     assert hashlib.sha256(data).hexdigest() == NATIVE["metafiles_sha256"][name]
     return render(data, SIZE, fonts=fonts).convert("RGB")
 
 
 @pytest.mark.parametrize("name", sorted(NATIVE["cases"]))
-def test_drawn_surface_matches_native(fonts, load_script_module, name):
+def test_drawn_surface_matches_native(fonts, name):
     case = NATIVE["cases"][name]
     if "metafile" in case:
-        image = play(fonts, load_script_module, case["metafile"])
+        image = play(fonts, case["metafile"])
     else:
         reason = SUBSTITUTED.get(name)
         if reason:
@@ -185,9 +172,20 @@ def test_drawn_surface_matches_native(fonts, load_script_module, name):
     assert not differences
 
 
-def test_modules_native_gdi_does_not_load_have_no_faces(load_script_module):
+def test_the_probe_can_draw_the_recorded_cases_again(load_script):
+    probe = load_script("probe-windows-raster-fonts.py")
+    cases = probe["recorded_cases"]()
+    left_out = {name for name, case in NATIVE["cases"].items() if "metafile" not in case} - set(cases)
+    assert left_out == set(SUBSTITUTED)
+    fields, setup, runs = cases["advances"]
+    assert (fields, setup) == (NATIVE["cases"]["advances"]["font"], NATIVE["cases"]["advances"]["setup"])
+    surface = probe["recorded_surface"](runs)
+    assert surface.size == SIZE and {colour for _, colour in surface.getcolors()} == {WHITE, GREY, BLACK}
+
+
+def test_modules_native_gdi_does_not_load_have_no_faces():
     """Text in their faces' names takes another face, as natively."""
-    modules = load_script_module["variant_modules"]()
+    modules = raster_font.variant_modules()
     for name in sorted(UNLOADED):
         assert not BitmapFontFace.from_bytes(modules[name])
         # Their fonts parse: version 1.0 raster fonts and version 3.0 colour fonts.

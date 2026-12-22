@@ -9,10 +9,57 @@ GDI+ draws, come from the emfplus_*_fixtures.py scripts.
 """
 
 import argparse
-import runpy
 import struct
 from pathlib import Path
 
+import aligned_extent_fixtures
+import alpha_bitfields_cases
+import alpha_flag_cases
+import broken_fonts
+import cleartype_reach_fixtures
+import composite_fixtures
+import core_dib_pattern_cases
+import dib_malformed_cases
+import emf_feature_fixtures
+import emfplus_antialias_fixtures
+import emfplus_bmp_png_edge_fixtures
+import emfplus_broken_font_fixtures
+import emfplus_brush_fixtures
+import emfplus_cap_fixtures
+import emfplus_clipping_fixtures
+import emfplus_compositing_fixtures
+import emfplus_coordinate_fixtures
+import emfplus_damaged_image_fixtures
+import emfplus_decoder_edge_fixtures
+import emfplus_degenerate_fixtures
+import emfplus_effect_fixtures
+import emfplus_fixtures
+import emfplus_gdi_fixtures
+import emfplus_get_dc_corpus_fixtures
+import emfplus_image_fixtures
+import emfplus_image_rule_fixtures
+import emfplus_record_fixtures
+import emfplus_refused_bmp_fixtures
+import emfplus_refused_icon_fixtures
+import emfplus_refused_image_fixtures
+import emfplus_refused_jpeg_fixtures
+import emfplus_refused_tiff_fixtures
+import emfplus_shape_fixtures
+import emfplus_string_fixtures
+import emfplus_text_fixtures
+import emfplus_turned_fixtures
+import escapement_fixtures
+import extreme_emf_cases
+import font_edge_fixtures
+import frame_micrometre_fixtures
+import half_pixel_fixtures
+import malformed_emf_cases
+import pal_indices_pattern_cases
+import scaled_em_fixtures
+import text_path_fixtures
+import text_width_fixtures
+import upright_cell_fixtures
+import usage_feature_fixtures
 from emfplus_fixtures import with_windows
 
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
@@ -348,54 +395,54 @@ def drawings():
             draw(drawing)
             yield f"emf-{content}-{scale}", drawing.metafile()
     yield from page_cases()
-    yield from runpy.run_path(str(Path(__file__).with_name("emf_feature_fixtures.py")))["cases"](Drawing)
-    yield from runpy.run_path(str(Path(__file__).with_name("dib_malformed_cases.py")))["emf_cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("core_dib_pattern_cases.py")))["emf_cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("usage_feature_fixtures.py")))["emf_cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("pal_indices_pattern_cases.py")))["emf_cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("alpha_flag_cases.py")))["emf_cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("alpha_bitfields_cases.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("malformed_emf_cases.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("font_edge_fixtures.py")))["cases"](Drawing)
-    yield from runpy.run_path(str(Path(__file__).with_name("broken_fonts.py")))["cases"](Drawing)
-    yield from runpy.run_path(str(Path(__file__).with_name("text_width_fixtures.py")))["cases"](Drawing)
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("extreme_emf_cases.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_gdi_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_get_dc_corpus_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_shape_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_antialias_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_coordinate_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_clipping_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_text_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_compositing_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_cap_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_record_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_image_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_refused_image_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_refused_bmp_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_refused_icon_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_decoder_edge_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_refused_jpeg_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_refused_tiff_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_damaged_image_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_bmp_png_edge_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_image_rule_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_effect_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_brush_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_string_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_broken_font_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_turned_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("emfplus_degenerate_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("half_pixel_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("frame_micrometre_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("escapement_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("scaled_em_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("upright_cell_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("cleartype_reach_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("aligned_extent_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("composite_fixtures.py")))["cases"]()
-    yield from runpy.run_path(str(Path(__file__).with_name("text_path_fixtures.py")))["cases"](Drawing)
+    yield from emf_feature_fixtures.cases(Drawing)
+    yield from dib_malformed_cases.emf_cases()
+    yield from core_dib_pattern_cases.emf_cases()
+    yield from usage_feature_fixtures.emf_cases()
+    yield from pal_indices_pattern_cases.emf_cases()
+    yield from alpha_flag_cases.emf_cases()
+    yield from alpha_bitfields_cases.cases()
+    yield from malformed_emf_cases.cases()
+    yield from font_edge_fixtures.cases(Drawing)
+    yield from broken_fonts.cases(Drawing)
+    yield from text_width_fixtures.cases(Drawing)
+    yield from emfplus_fixtures.cases()
+    yield from extreme_emf_cases.cases()
+    yield from emfplus_gdi_fixtures.cases()
+    yield from emfplus_get_dc_corpus_fixtures.cases()
+    yield from emfplus_shape_fixtures.cases()
+    yield from emfplus_antialias_fixtures.cases()
+    yield from emfplus_coordinate_fixtures.cases()
+    yield from emfplus_clipping_fixtures.cases()
+    yield from emfplus_text_fixtures.cases()
+    yield from emfplus_compositing_fixtures.cases()
+    yield from emfplus_cap_fixtures.cases()
+    yield from emfplus_record_fixtures.cases()
+    yield from emfplus_image_fixtures.cases()
+    yield from emfplus_refused_image_fixtures.cases()
+    yield from emfplus_refused_bmp_fixtures.cases()
+    yield from emfplus_refused_icon_fixtures.cases()
+    yield from emfplus_decoder_edge_fixtures.cases()
+    yield from emfplus_refused_jpeg_fixtures.cases()
+    yield from emfplus_refused_tiff_fixtures.cases()
+    yield from emfplus_damaged_image_fixtures.cases()
+    yield from emfplus_bmp_png_edge_fixtures.cases()
+    yield from emfplus_image_rule_fixtures.cases()
+    yield from emfplus_effect_fixtures.cases()
+    yield from emfplus_brush_fixtures.cases()
+    yield from emfplus_string_fixtures.cases()
+    yield from emfplus_broken_font_fixtures.cases()
+    yield from emfplus_turned_fixtures.cases()
+    yield from emfplus_degenerate_fixtures.cases()
+    yield from half_pixel_fixtures.cases()
+    yield from frame_micrometre_fixtures.cases()
+    yield from escapement_fixtures.cases()
+    yield from scaled_em_fixtures.cases()
+    yield from upright_cell_fixtures.cases()
+    yield from cleartype_reach_fixtures.cases()
+    yield from aligned_extent_fixtures.cases()
+    yield from composite_fixtures.cases()
+    yield from text_path_fixtures.cases(Drawing)
 
 
 def main(argv=None):
