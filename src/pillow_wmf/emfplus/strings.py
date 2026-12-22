@@ -135,6 +135,10 @@ class PlacedText(Text):
     # That of upright glyphs, if not that of the layout.
     realization: Realization | None = None
 
+    def __init__(self, *args, vertical: bool = False):
+        super().__init__(*args)
+        self.vertical = vertical
+
     def placed(self, glyphs: Sequence[int], points: Sequence[PointF]) -> "PlacedText":
         result = PlacedText.__new__(PlacedText)
         vars(result).update(vars(self), glyphs=glyphs, points=points)
@@ -143,7 +147,7 @@ class PlacedText(Text):
     def substitute(self, face: FontFace, original: FontFace) -> "PlacedText":
         """The font in a face that stands in for the original one, at a size that gives it a cell as high, or
         up to a tenth larger."""
-        result = PlacedText(self.font, face, (), self.stage, self.scale)
+        result = PlacedText(self.font, face, (), self.stage, self.scale, vertical=self.vertical)
         size = f32(self.size * _fallback_factor(original, face))
         result.size, result.unit = size, divide(size, float(face.units_per_em)) if size > 0 else 0.0
         return result
@@ -151,7 +155,6 @@ class PlacedText(Text):
     def standing(self) -> "PlacedText":
         """The font for glyphs that stay upright in vertical text."""
         result = self.placed((), ())
-        vars(result).pop("turned", None)
         result.upright = True
         return result
 
@@ -2102,7 +2105,8 @@ def string_layers(
     if clips and not (width > 0 and height > 0 and _reaches(record.layout, stage)):
         return []
     request, face = resolve(engine.fonts, font)
-    text = PlacedText(font, face, (), stage, font_scale(font.unit, stage.dpi, page))
+    vertical = bool(flags & Flag.DIRECTION_VERTICAL)
+    text = PlacedText(font, face, (), stage, font_scale(font.unit, stage.dpi, page), vertical=vertical)
     if not text.size > 0 or not isfinite(text.size) or stage.matrix.inverse() is None:
         return []
     cmap = lambda characters: list(engine.character_glyphs(face, characters))  # noqa: E731
@@ -2122,7 +2126,6 @@ def string_layers(
     if result is not None:
         drawn, clip = result
     else:
-        text.vertical = bool(flags & Flag.DIRECTION_VERTICAL)
         options = {
             "shaping": engine.shaping,
             "stand_ins": Fallback(engine.fonts, face, request),

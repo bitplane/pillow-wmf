@@ -143,10 +143,14 @@ class Text:
         matrix = Matrix(*(f32(self.unit * value) for value in values))
         return (self.shape @ matrix).linear() if self.shape is not None else matrix
 
-    @cached_property
+    @property
     def turned(self) -> Matrix:
         """The same for the glyphs, which vertical text turns clockwise."""
-        return _quarter_turn(self.baseline) if self.vertical and not self.upright else self.baseline
+        return self._down if self.vertical and not self.upright else self.baseline
+
+    @cached_property
+    def _down(self) -> Matrix:
+        return _quarter_turn(self.baseline)
 
     def em_linear(self, matrix: Matrix) -> Linear:
         """A matrix for font units as one for the em, in DirectWrite's order."""

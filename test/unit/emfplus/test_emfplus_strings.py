@@ -420,6 +420,17 @@ def test_characters_that_the_font_lacks_come_from_its_links(linked):
     assert columns[1][1] - columns[1][0] == round(0.34 * 20 / 0.94) and columns[2][1] - columns[2][0] in (18, 19)
 
 
+@pytest.mark.parametrize("backward", [0, Flag.DIRECTION_RIGHT_TO_LEFT])
+def test_characters_from_links_turn_in_vertical_text(linked, backward):
+    """The digit of the link lies where that font by itself puts it."""
+    options = {**PLAIN, "em": 24.0, "flags": Flag.DIRECTION_VERTICAL | backward}
+    own, link = (
+        ink(drawn(linked, "1", (4, 4, 60, 60), family=f"Pillow WMF {family}", **options))
+        for family in ("Upright", "Fallback")
+    )
+    assert own == link and own is not None
+
+
 def test_end_user_characters_keep_glyph_0(linked):
     """GDI+ asks only the font of end-user defined characters for them, which nothing links to."""
     options = {"family": "Pillow WMF Fallback", **PLAIN, "em": 20.0}
