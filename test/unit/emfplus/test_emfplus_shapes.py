@@ -16,8 +16,7 @@ from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import DashCap, LineCap, LineJoin, LineStyle, PenAlignment, UnitType
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
-from pillow_wmf.emfplus.scan import ceiling
-from pillow_wmf.emfplus.single import Matrix, add, divide, f32, root, sub
+from pillow_wmf.emfplus.single import Matrix, add, divide, f32, pixel_edge, root, sub
 from pillow_wmf.numeric import float32
 
 BLACK = SolidBrush(0xFF000000)
@@ -57,7 +56,7 @@ def rectangle(*rect, stage=PLACE):
 
 
 def test_coordinates_round_to_a_sixteenth_and_then_up():
-    assert [ceiling(5 + part / 64) for part in (-63, -32, 0, 1, 2, 63)] == [4, 5, 5, 5, 6, 6]
+    assert [pixel_edge(5 + part / 64) for part in (-63, -32, 0, 1, 2, 63)] == [4, 5, 5, 5, 6, 6]
 
 
 def test_upright_rectangles_round_coarser_than_other_outlines():

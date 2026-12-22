@@ -272,3 +272,8 @@ def pixels_around(box: RectF) -> tuple[int, int, int, int]:
     """The pixels that bounds reach. GDI+ adds one on the right and below."""
     x, y, width, height = box
     return floor_int(x), floor_int(y), 1 - floor_int(-add(x, width)), 1 - floor_int(-add(y, height))
+
+
+def pixel_edge(value: float) -> int:
+    """GDI+'s rounding of an edge: to the nearest sixteenth first, then up."""
+    return sixteenth(value) + 15 >> 4

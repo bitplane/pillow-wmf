@@ -18,7 +18,7 @@ from typing import Protocol
 from ..geometry import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from .constants import WrapMode
-from .image_geometry import Rect
+from .image_geometry import Extent
 from .pixels import ROW_CACHE, TRANSPARENT_PIXEL, PixelSource
 from .single import Matrix, add, divide, f32, floor_int, rounded, sub, wrap_int
 
@@ -408,7 +408,7 @@ class _BorderRows:
 class StretchSampler:
     """A prefiltered stretch of upright rectangles: rows first, then columns."""
 
-    def __init__(self, tiles: Tiles, source: Rect, destination: Rect, kernel: Kernel):
+    def __init__(self, tiles: Tiles, source: Extent, destination: Extent, kernel: Kernel):
         self._tiles = tiles
         self._clamped_alpha = kernel is SHARP_CUBIC
         x0, x1 = _device_edges(destination.x, destination.width, source.width)
@@ -437,7 +437,7 @@ class StretchSampler:
         self._border_rows = _BorderRows(size, self._down.step < 0) if bordered else None
 
     @staticmethod
-    def accepts(wrap: int, source: Rect, destination: Rect) -> bool:
+    def accepts(wrap: int, source: Extent, destination: Extent) -> bool:
         """Whether positions fit GDI+'s fixed point. Otherwise it samples as ``BilinearSampler`` does."""
         numbers = (*source, *destination)
         return 0 <= wrap <= WrapMode.CLAMP and all(-32768 <= number <= 32767 for number in numbers)

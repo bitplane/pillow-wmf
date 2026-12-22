@@ -22,9 +22,9 @@ from pillow_wmf.emfplus.bmp_files import bmp_run_pixels
 from pillow_wmf.emfplus.compositing import SOURCE_OVER, over, unpremultiplied
 from pillow_wmf.emfplus.constants import InterpolationMode as Mode
 from pillow_wmf.emfplus.constants import PixelFormat, UnitType, WrapMode
-from pillow_wmf.emfplus.image_drawing import draw_image, placement
+from pillow_wmf.emfplus.image_drawing import draw_image
 from pillow_wmf.emfplus.image_files import load_image
-from pillow_wmf.emfplus.image_geometry import Rect
+from pillow_wmf.emfplus.image_geometry import Extent, source_to_world
 from pillow_wmf.emfplus.images import Bitmap, Palette
 from pillow_wmf.emfplus.light import color_level, grey_level
 from pillow_wmf.emfplus.objects import ImageAttributes
@@ -650,14 +650,14 @@ def test_small_images_are_not_reduced(monkeypatch):
 
 
 def test_negative_sizes_mirror():
-    assert placement((3, 2, -3, -2), (10, 20, 6, 8)) == (Rect(0, 0, 3, 2), Matrix(-2, 0, 0, -4, 16, 28))
-    area, matrix = placement((0, 0, 72, 36), (0, 0, 10, 10), UnitType.POINT, (144.0, 72.0))
+    assert source_to_world((3, 2, -3, -2), (10, 20, 6, 8)) == (Extent(0, 0, 3, 2), Matrix(-2, 0, 0, -4, 16, 28))
+    area, matrix = source_to_world((0, 0, 72, 36), (0, 0, 10, 10), UnitType.POINT, (144.0, 72.0))
     assert area == (0, 0, 144, 36) and matrix.m11 == pytest.approx(10 / 144) and matrix.m22 == pytest.approx(10 / 36)
 
 
 @pytest.mark.parametrize("unit", (UnitType.WORLD, UnitType.DISPLAY, UnitType.PIXEL))
 def test_units_that_are_pixels(unit):
-    assert placement((1, 2, 3, 4), (1, 2, 3, 4), unit, (300.0, 300.0)) == (Rect(1, 2, 3, 4), Matrix())
+    assert source_to_world((1, 2, 3, 4), (1, 2, 3, 4), unit, (300.0, 300.0)) == (Extent(1, 2, 3, 4), Matrix())
 
 
 TURNED = {

@@ -15,7 +15,7 @@ from .brushes import PathGradientBrush, TextureBrush
 from .compositing import premultiplied, unpremultiplied
 from .constants import WrapMode
 from .gradients import InvisibleBrush, brush_matrix
-from .image_geometry import Rect, between, onto, translated_first, whole_translation
+from .image_geometry import Extent, between, onto, translated_first, whole_translation
 from .images import INDEXED
 from .path_gradients import brush_bounds, path_gradient
 from .pixels import REFERENCE_DPI, PixelSource
@@ -92,7 +92,7 @@ class _PaintedRows:
 
 
 def repeated_path_gradient(brush: PathGradientBrush, matrix: Matrix, *, centered: bool) -> Texture:
-    bounds = Rect(*brush_bounds(brush))
+    bounds = Extent(*brush_bounds(brush))
     first, second, _, third = bounds.corners
     corners = tuple(brush_matrix(brush.transform, IDENTITY).transform((first, second, third)))
     sizes = []
@@ -101,7 +101,7 @@ def repeated_path_gradient(brush: PathGradientBrush, matrix: Matrix, *, centered
         sizes.append(min(rounded(max(ends)) - rounded(min(ends)), MAX_REPEATED))
     if min(sizes) < 1 or not 0 <= brush.wrap_mode < WrapMode.CLAMP:
         raise InvisibleBrush
-    tile = Rect(0.0, 0.0, *map(float, sizes))
+    tile = Extent(0.0, 0.0, *map(float, sizes))
     inside = replace(brush, wrap_mode=WrapMode.CLAMP, transform=None)
     placed = onto(tile, corners)
     if placed.inverse() is None:

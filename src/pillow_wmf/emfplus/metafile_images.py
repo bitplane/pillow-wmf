@@ -1,4 +1,4 @@
-"""Metafiles as images of a file: where each kind goes, and what they may cost.
+"""Metafiles as images of a file: where each kind goes.
 
 GDI+ plays such a metafile on the picture itself, as ``Graphics::DrawImage``
 does with a whole file. The source rectangle selects a part of it, which the
@@ -11,116 +11,28 @@ play in one of three ways:
   destination is mirrored, and for a WMF that is not upright.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
-from ..binary import Limits, ResourceLimitError
+from ..binary import Limits
 from ..emf.file import Header
-from ..objects import RegionGeometry
 from ..playback import Omission
-from ..raster import RasterContext
-from .areas import Area
 from .clipping import Clipping
 from .constants import CombineMode, MetafileType, UnitType
 from .coordinates import Coordinates
 from .drawing import DrawImage, DrawImagePoints
 from .graphics import Graphics
-from .image_drawing import placement, reaches
-from .image_geometry import Rect as Extent
-from .image_geometry import bounding_box, rounded, without_last_pixel
+from .image_geometry import Extent, bounding_box, reaches, rounded, source_to_world, without_last_pixel
 from .image_records import destination
 from .images import MetafileImage
 from .metafile_bitmap import MetafileBitmap, with_margin
-from .placement import Rect, source_axis
-from .single import SCALES, Matrix, add, divide, dots_per_inch, f32, sub
+from .nesting import Nesting, Placement
+from .placement import source_axis
+from .single import SCALES, Matrix, add, divide, dots_per_inch, f32, pixel_edge, sub
 from .state import State
 from .validation import placeable_bounds
 
-MAX_NESTED_METAFILES = 8
-CLIP_WORK = 2500  # Of a rectangle of a clip that GDI gets.
-RGN_AND = 1
 PLACEABLE_INCH = slice(14, 16)
 DEFAULT_WMF_INCH = 1440
-
-
-@dataclass(frozen=True)
-class Placement:
-    """Where a metafile plays: the destination of its GDI records, and the clip and the coordinates it begins with.
-
-    The destination is in pixels of the target. It is in units of ``world``
-    if the device context has that transform, and in pixels of ``bitmap`` if
-    the records play on one. ``extended`` is whether a WMF's pens become
-    ExtCreatePen pens (see ``wmf_records``).
-    """
-
-    rect: Rect
-    clip: Clipping
-    coordinates: Coordinates = Coordinates()
-    world: Matrix | None = None
-    bitmap: MetafileBitmap | None = None
-    extended: bool = False
-
-    @classmethod
-    def whole(cls, graphics: Graphics, rect: Rect, coordinates: Coordinates | None = None) -> "Placement":
-        """A file of its own, which nothing but the rectangle and the edges of the bitmap clip."""
-        left, top, right, bottom = rect
-        target = Area.rectangle(max(left, 0), max(top, 0), min(right, graphics.width), min(bottom, graphics.height))
-        return cls(rect, Clipping.within(target), coordinates or Coordinates())
-
-    def context(self, graphics: Graphics) -> RasterContext:
-        """The device context for the GDI records. The clip limits it unless they play on a bitmap."""
-        if self.bitmap is not None:
-            return self.bitmap.context(graphics)
-        context = graphics.gdi_context()
-        if not self.clip.area.empty:
-            graphics.charge(CLIP_WORK * len(self.clip.area.boxes) if self.clip.area.bands is not None else 0)
-            confine(context, self.clip.area)
-        return context
-
-
-def confine(context: RasterContext, area: Area) -> None:
-    """Let GDI draw only in an area, which no clip of the records can reach beyond."""
-    if area.bands is None:
-        context.intersect_clip_rect(**dict(zip(("left", "top", "right", "bottom"), area.box, strict=True)))
-    else:
-        region = context.create_region(RegionGeometry(area.boxes))
-        context.ext_select_clip_region(region, RGN_AND)
-        context.delete_object(region)
-    context.set_meta_region()
-
-
-@dataclass
-class _Allowance:
-    bytes: int
-    records: int
-
-
-@dataclass(frozen=True)
-class Nesting:
-    """How deep a metafile lies in a file, and the allowance that the file shares with all metafiles in it."""
-
-    allowance: _Allowance
-    depth: int = 0
-
-    @classmethod
-    def of(cls, limits: Limits) -> "Nesting":
-        return cls(_Allowance(limits.max_bytes, limits.max_records))
-
-    def deeper(self) -> "Nesting":
-        if self.depth >= MAX_NESTED_METAFILES:
-            raise ResourceLimitError(f"More than {MAX_NESTED_METAFILES} metafiles within each other")
-        return Nesting(self.allowance, self.depth + 1)
-
-    def charge(self, *, size: int = 0, records: int = 0) -> None:
-        left = self.allowance
-        if size > left.bytes or records > left.records:
-            raise ResourceLimitError("The metafiles in a file exceed its limit of bytes or records")
-        left.bytes -= size
-        left.records -= records
-
-
-def _edge(value: float) -> int:
-    """Up to a whole pixel, from sixteenths of one."""
-    return rounded(f32(value * 16)) + 15 >> 4
 
 
 def resolution(header: Header) -> tuple[float, float]:
@@ -173,7 +85,7 @@ def place(
         rect = rounded(area.x), rounded(area.y), rounded(area.right), rounded(area.bottom)
     else:
         (left, top), (right, bottom) = whole.matrix.transform(((area.x, area.y), (area.right, area.bottom)))
-        rect = _edge(left), _edge(top), _edge(right), _edge(bottom)
+        rect = pixel_edge(left), pixel_edge(top), pixel_edge(right), pixel_edge(bottom)
     if rect[0] >= rect[2] or rect[1] >= rect[3]:
         return None
     return Placement(rect, clip, inner, world, bitmap)
@@ -214,7 +126,7 @@ def play_metafile_image(
     else:
         (x, width), (y, height) = (source_axis(metafile.header, axis) for axis in range(2))
         dpi, bounds = resolution(metafile.header), Extent(x, y, width, height)
-    area, matrix = placement(record.source, destination(record), record.unit, dpi)
+    area, matrix = source_to_world(record.source, destination(record), record.unit, dpi)
     with graphics.geometry.activate():
         where = place(area, matrix, bounds, state.coordinates, state.clip, by_record=window is not None)
     if where is None:

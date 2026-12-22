@@ -11,14 +11,15 @@ from pillow_wmf.emfplus.constants import PixelFormat, PixelOffsetMode, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
 from pillow_wmf.emfplus.effect_filters import TRANSPARENT, blur, sharpen
 from pillow_wmf.emfplus.fixed import SetPixelOffsetMode
-from pillow_wmf.emfplus.image_effects import DEFAULTS, _from_hsl, _to_hsl, apply, with_defaults
+from pillow_wmf.emfplus.image_effects import _from_hsl, _to_hsl, apply
 from pillow_wmf.emfplus.image_files import load_image
-from pillow_wmf.emfplus.image_geometry import Rect
+from pillow_wmf.emfplus.image_geometry import Extent
 from pillow_wmf.emfplus.images import Bitmap, Palette
 from pillow_wmf.emfplus.records import UnknownRecord
 from pillow_wmf.emfplus.red_eye import RED_EYE_MEMORY, TWO_THIRDS, Memory, RedEyes
 from pillow_wmf.emfplus.single import f32
 from pillow_wmf.emfplus.system import SerializableObject
+from pillow_wmf.emfplus.waiting_effect import DEFAULTS, with_defaults
 from pillow_wmf.geometry import GeometryBudget
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.numeric import float32
@@ -37,7 +38,7 @@ def changed(effect, pixels, width=None, *, area=None, pixel_format=PixelFormat.A
     """The premultiplied pixels after an effect, and their place."""
     width = width or len(pixels)
     image = load_image(bitmap(pixels, width, pixel_format))
-    result = apply(effect, image, Rect(*map(float, area or (0, 0, image.width, image.height))))
+    result = apply(effect, image, Extent(*map(float, area or (0, 0, image.width, image.height))))
     if result is None:
         return None
     source, left, top = result
@@ -141,7 +142,7 @@ def test_a_table_for_alpha_applies_to_files_that_windows_decodes_with_alpha():
 
     half = effects.ColorLookupTable(IDENTITY, IDENTITY, IDENTITY, bytes(value // 2 for value in range(256)))
     for data, alpha in ((png(2, 8), 127), (gif(), 127), (FILES["jpeg-444"], 255)):
-        source, _, _ = apply(half, load_image(Bitmap.from_file(data)), Rect(0.0, 0.0, 4.0, 2.0))
+        source, _, _ = apply(half, load_image(Bitmap.from_file(data)), Extent(0.0, 0.0, 4.0, 2.0))
         assert set(source.row(0)[3::4]) == {alpha}
 
 
@@ -151,7 +152,7 @@ def test_effects_work_on_straight_colors():
     rows, _ = changed(INVERT, [(100, 0, 50, 100)], pixel_format=PixelFormat.PARGB_32BPP)
     assert rows[0] == [(0, 100, 50, 100)]
     image = Bitmap.create(2, 1, PixelFormat.INDEXED_8BPP, b"\0\1\0\0", Palette((0x640000FF, 0xFF00FF00)))
-    source, _, _ = apply(INVERT, load_image(image), Rect(0.0, 0.0, 2.0, 1.0))
+    source, _, _ = apply(INVERT, load_image(image), Extent(0.0, 0.0, 2.0, 1.0))
     assert source.row(0) == bytes((0, 100, 100, 100, 255, 0, 255, 255))
 
 
@@ -434,7 +435,7 @@ def test_the_changed_part_goes_where_the_image_would(mode):
 
 def test_the_work_of_effects_is_limited():
     image = load_image(Bitmap.create(400, 400, PixelFormat.RGB_24BPP, bytes(1200 * 400)))
-    whole = Rect(0.0, 0.0, 400.0, 400.0)
+    whole = Extent(0.0, 0.0, 400.0, 400.0)
     eyes = effects.RedEyeCorrection(((0, 0, 400, 400),) * 1000)
     for effect in (effects.Blur(9.0, 1), effects.Sharpen(9.0, 9.0), eyes):
         with GeometryBudget(0, bitmap_work=1_000_000).activate(), pytest.raises(ResourceLimitError):

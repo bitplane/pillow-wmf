@@ -7,9 +7,7 @@ alpha.
 """
 
 from collections.abc import Callable
-from dataclasses import replace
 from functools import lru_cache
-from uuid import UUID
 
 from ..geometry import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK, SAMPLED_PIXEL_WORK
@@ -17,53 +15,11 @@ from ..numeric import float32
 from . import effect_tables as tables
 from . import effects
 from .areas import Box
-from .constants import RecordType
 from .effect_filters import REPEATED, TRANSPARENT, blur, sharpen
-from .image_geometry import Rect, ceiling
+from .image_geometry import Extent, ceiling
 from .pixels import REFERENCE_DPI, ROW_CACHE, PixelSource, StoredPixels, premultiply
-from .records import ENVELOPE_SIZE, Record, UnknownRecord, record_type
 from .red_eye import Memory, RedEyes
 from .single import add, divide, f32, floor_int, rounded
-from .validation import EFFECT_RANGES, effect_accepted
-
-# What a new effect does before it gets its parameters.
-DEFAULTS: dict[type[effects.Effect], effects.Effect] = {
-    type(effect): effect
-    for effect in (
-        effects.Blur(10.0, 0),
-        effects.Sharpen(10.0, 50.0),
-        effects.ColorMatrix(tuple(float(index % 6 == 0) for index in range(25))),
-        effects.ColorLookupTable(*(tables.IDENTITY,) * 4),
-        effects.BrightnessContrast(0, 0),
-        effects.HueSaturationLightness(0, 0, 0),
-        effects.Levels(100, 0, 0),
-        effects.Tint(0, 0),
-        effects.ColorBalance(0, 0, 0),
-        effects.ColorCurve(tables.CONTRAST, 0, 0),
-        effects.RedEyeCorrection(()),
-    )
-}
-# These refuse their parameters as a whole. The others keep those before the first bad one.
-WHOLE = effects.Blur, effects.Sharpen, effects.RedEyeCorrection
-
-
-def with_defaults(kind: type[effects.Effect], effect: effects.Effect | None) -> effects.Effect:
-    """What GDI+ applies for an effect, or for None with parameters of a wrong size."""
-    default = DEFAULTS[kind]
-    if effect is None:
-        return default
-    if effect_accepted(effect):
-        return effect
-    if isinstance(effect, WHOLE):
-        return default
-    fields = {}
-    for field, (low, high) in zip(effect.fields, EFFECT_RANGES[kind], strict=True):
-        value = getattr(effect, field.name)
-        if not low <= value <= high:
-            break
-        fields[field.name] = value
-    return replace(default, **fields)
-
 
 PERCENT = float32(2.55)
 # Every pixel of an area is measured three times, in exact single precision.
@@ -71,37 +27,6 @@ RED_EYE_WORK = 8 * SAMPLED_PIXEL_WORK
 # The work of looking up what an effect makes of a pixel, of calculating that, of
 # blurring a pixel in one direction, and of sharpening it.
 LOOKUP_WORK, CHANGE_WORK, BLUR_WORK, SHARPEN_WORK = 30, 500, 10, 25
-GUID_SIZE = 16
-POINTS_FROM = 28  # Bytes of a DrawImagePoints record before its points.
-
-
-class WaitingEffect:
-    """The effect for the next DrawImagePoints, which uses it up even if it draws nothing or asks for none."""
-
-    def __init__(self):
-        self._effect: effects.Effect | None = None
-
-    def set(self, guid: UUID, effect: effects.Effect | None) -> None:
-        """Take the place of the one before, also with no effect if GDI+ does not know the identifier.
-
-        ``effect`` is None if its parameters have a wrong size.
-        """
-        kind = effects.EFFECT_CLASSES.get(guid)
-        self._effect = None if kind is None else with_defaults(kind, effect)
-
-    def take(self, *, used: bool) -> effects.Effect | None:
-        effect, self._effect = self._effect, None
-        return effect if used else None
-
-    def refused(self, record: Record | UnknownRecord) -> None:
-        """What GDI+ does with a record of wrong contents before it gives up."""
-        kind, data = record_type(record), record.to_bytes()[ENVELOPE_SIZE:]
-        if kind == RecordType.SERIALIZABLEOBJECT and len(data) >= GUID_SIZE:
-            self.set(UUID(bytes_le=data[:GUID_SIZE]), None)
-        elif kind == RecordType.DRAWIMAGEPOINTS and len(data) > POINTS_FROM:
-            self._effect = None
-
-
 type PixelChange = Callable[[bytes], bytes]
 
 
@@ -347,7 +272,7 @@ def _without_red_eyes(
 
 
 def apply(
-    effect: effects.Effect, image: StoredPixels, area: Rect, red_eyes: Memory | None = None
+    effect: effects.Effect, image: StoredPixels, area: Extent, red_eyes: Memory | None = None
 ) -> tuple[PixelSource, int, int] | None:
     """The changed part of an image that shows ``area``, and where it begins; None if GDI+ draws nothing.
 
