@@ -17,7 +17,7 @@ and each origin then rounds to a pixel, ``(p + 8) >> 4``.
 
 from dataclasses import dataclass
 from fractions import Fraction
-from math import floor, sqrt
+from math import floor, hypot, sqrt
 
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
@@ -457,3 +457,63 @@ def baseline_vector(matrix, world_baseline):
     wx, wy = world_baseline
     scale = float32(float32(sqrt(float32(float32(wx * wx) + float32(wy * wy)))) * 16)
     return ux, uy, scale
+
+
+def turned_advances(font, indices, scale):
+    """The logical advances of a rotated or sheared run that is given none.
+
+    The 28.4 device advances accumulate, are converted to logical units and
+    rounded half up; simulated bold adds a pixel to each glyph.
+    """
+    logical, previous, bold, device = [], 0, 0, 0
+    for index in indices:
+        bold += 1 if font.embolden and font.design_advances.get(index, 0) else 0
+        device += font.glyph_advance(index, bold=False)[0]
+        position = half_away(Fraction(device + 16 * bold) / Fraction(scale))
+        logical.append(position - previous)
+        previous = position
+    return tuple(logical)
+
+
+def mirrored_advances(font, indices, unit):
+    """The logical advances of a run that a mirroring scale draws and that is given none.
+
+    They follow GDI's scale-only path: the whole-pixel device advances
+    accumulate and each origin rounds to a logical unit, ``unit`` pixels long.
+    """
+    logical, previous, device = [], 0, 0
+    for index in indices:
+        ax, ay = font.advance(index)
+        device += Fraction(round(hypot(ax, ay)) >> 32, 16)
+        position = half_away(device / Fraction(unit))
+        logical.append(position - previous)
+        previous = position
+    return tuple(logical)
+
+
+def logical_extents(font, indices, spacings, scale, *, em, rotating):
+    """The logical length of a run up to the end of each glyph, rounded half up.
+
+    It follows the 28.4 device advances with ``em`` None, and otherwise the
+    notional widths at an em of that many logical units. ``spacings`` are
+    the 28.4 lengths added after each glyph.
+    """
+    scale, half = Fraction(scale), Fraction(1, 2)
+    extents, units, device, spaced, bold = [], 0, 0, 0, Fraction(0)
+    for index, spacing in zip(indices, spacings, strict=True):
+        width = font.design_advances.get(index, 0)
+        units += width
+        # A rotating run adds simulated bold's pixel itself.
+        device += font.glyph_advance(index, bold=not rotating)[0]
+        spaced += spacing
+        if font.embolden and width and (rotating or em is not None):
+            # Simulated bold widens each glyph by a device pixel, which a whole-pixel advance holds already.
+            bold += 16 / scale
+        if em is None:
+            extent = Fraction(device) / scale
+        else:
+            # A pixel's 16.16 fraction for each unit of the em, which takes an exact half pixel down or up.
+            pixels = Fraction(half_away(Fraction(em) * scale / 16 / font.units_per_em * 65536), 65536)
+            extent = units * pixels * 16 / scale
+        extents.append(floor(extent + Fraction(spaced) / scale + bold + half))
+    return extents

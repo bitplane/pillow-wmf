@@ -1,0 +1,371 @@
+"""The font GDI realizes for a text call: the face, how the mapping turns and scales it, and whether it can."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+from fractions import Fraction
+
+from .bitmap_font import BitmapFontFace
+from .constants import (
+    ASPECT_FILTERING,
+    GM_ADVANCED,
+)
+from .font_scaler import default_em_height, fix
+from .freetype_face import UnrealizedFont
+from .mapping import CONVERSION_LIMIT
+from .raster_state import DrawingState
+from .text import DEFAULT_FONT, FontCollection, StockFont
+from .text_math import glyph_rotation
+from .transformed_font import (
+    font_transform,
+    realizes,
+    realizes_bitmap,
+)
+from .turned_runs import quarter_turns
+
+
+@dataclass(frozen=True)
+class TextRealization:
+    """The current DC's font and mapping, valid during one text call.
+
+    ``state`` is read, never changed: a part of the run laid out under other
+    settings has a call of its own, with those in its state.
+    """
+
+    state: DrawingState
+    fonts: FontCollection
+    max_bitmap_pixels: int
+    # A metafile text record's font transform.
+    font_xform: tuple[float, float] | None = None
+    # Whether a recording DC measures the text.
+    measuring: bool = False
+    # The face of a part of a run the language pack has laid out.
+    plain_face: object = None
+
+    @property
+    def mapping(self):
+        return self.state.mapping
+
+    def font_aspect(self):
+        """A metafile text record's font transform stretches the width by its y over x scale."""
+        if self.font_xform is None:
+            return 1
+        x_scale, y_scale = self.font_xform
+        if not x_scale or not y_scale:
+            return 1
+        return Fraction(abs(y_scale)) / Fraction(abs(x_scale))
+
+    def _font_signs(self):
+        """The signs of a metafile text record's font transform, which reflect its glyphs."""
+        if self.font_xform is None or not all(self.font_xform):
+            return 1, 1
+        return tuple(-1 if scale < 0 else 1 for scale in self.font_xform)
+
+    def _linear_transform(self):
+        """The world-to-device linear part (m11, m12, m21, m22), page scaling included."""
+        if self.mapping.rotated:
+            return self.mapping.device_world[:4]
+        (sx, _), (sy, _) = self.mapping._transform()
+        return (sx, 0.0, 0.0, sy)
+
+    def _world_identity(self):
+        return tuple(self.mapping.world[:4]) == (1, 0, 0, 1)
+
+    def _compatible_text(self):
+        """Whether text lays out as in GM_COMPATIBLE: in that mode, or from a compatible metafile record."""
+        return self.mapping.graphics_mode != GM_ADVANCED or self.font_xform is not None
+
+    def vector_transform(self):
+        """The transform a vector run is laid out through, if any, and whether it keeps GM_COMPATIBLE's aspect.
+
+        GM_ADVANCED lays the run out in logical units through the world
+        transform. GM_COMPATIBLE does too when the page turns or shears,
+        keeping the font's aspect; otherwise it lays out at the device scale.
+        """
+        if not self._compatible_text():
+            return self._linear_transform(), False
+        if self.mapping.rotated:
+            return self._linear_transform(), True
+        return None, False
+
+    def general_text(self, request):
+        """GM_ADVANCED text whose font transform is not a positive scale takes general placement.
+
+        So does escaped GM_COMPATIBLE text under a world transform left from
+        GM_ADVANCED, which the mode switch keeps, and every escaped part of a
+        run the language pack has laid out.
+        """
+        if self.mapping.graphics_mode != GM_ADVANCED:
+            return bool(request.escapement % 3600 and (self.plain_face is not None or not self._world_identity()))
+        m11, m12, m21, m22 = self._linear_transform()
+        return bool(m12 or m21 or m11 < 0 or m22 < 0 or request.escapement % 3600 or request.orientation % 3600)
+
+    def _current_font(self):
+        """The selected font; a collection's configured default, or System, stands in for none."""
+        return self.fonts.realized_request(self.state.text_state.font or self.fonts.default_font or DEFAULT_FONT)
+
+    def _resolve_font(self, request):
+        """The face drawing ``request`` at the current mapping's scale."""
+        sx, sy = self.mapping.linear_scale
+        return self.fonts.resolve(request, scale=(abs(sx), abs(sy)))
+
+    def _selected(self):
+        """The font request as the run is laid out in it, the face that draws it, and the quarter turns of a raster
+        run: 0 for one that a reflected page draws upright, None for a run drawn as mapped."""
+        sx, sy = self.mapping.linear_scale
+        request = self._current_font()
+        face = self.plain_face or self.fonts.resolve(request, scale=(abs(sx), abs(sy)))
+        if self._ignores_width(request, face):
+            request = replace(request, width=0)
+        if not (self.mapping.identity or self.mapping.inverts) or not self._font_realizes(request, face):
+            # Not even the opaque rectangle is drawn, nor any other part of the
+            # run. Realizing any font takes the device-to-world matrix unless
+            # world-to-device is the identity.
+            raise UnrealizedFont("GDI cannot realize the font")
+        if getattr(face, "vector", False):
+            request, turns = self._reflected_request(request)
+            return request, face, turns
+        turns = None
+        if isinstance(face, BitmapFontFace):
+            face, turns = self._raster_face(request, face)
+            if isinstance(face, BitmapFontFace) and not face.vector:
+                # Raster text is never rotated by escapement or orientation.
+                request = replace(request, escapement=0, orientation=0)
+            elif not self._font_realizes(request, face):
+                raise UnrealizedFont("GDI cannot realize the outline face standing in for a raster one")
+        if sx * sy < 0:
+            request = replace(request, escapement=-request.escapement)
+        return request, face, turns
+
+    def _reflected_request(self, request):
+        """A vector font's request as a page that reflects its text turns it, and 0 for a run that then lies level."""
+        sx, sy = self.mapping.linear_scale
+        if self.vector_transform() != (None, False):
+            return request, None
+        escapement, orientation = request.escapement, request.orientation
+        oriented = (escapement - orientation) % 3600
+        if oriented and sx < 0:
+            # The glyphs stay upright on the device, but the run advances
+            # along the escapement as the page maps it: reflected across,
+            # or turned half round where both axes reflect.
+            if sy < 0:
+                request = replace(request, escapement=(1800 + escapement) % 3600)
+            else:
+                request = replace(request, escapement=(1800 - escapement) % 3600, orientation=-orientation % 3600)
+            if oriented == 1800:
+                # Against its glyphs a run stays, however the page maps them.
+                request = replace(request, escapement=(request.orientation + 1800) % 3600)
+        elif sx * sy < 0:
+            # A reflected page draws the run unreflected, turned the other way.
+            request = replace(request, escapement=-escapement, orientation=-orientation)
+        return request, 0 if (sx < 0 or sy < 0) and not request.escapement % 3600 else None
+
+    def _raster_face(self, request, face):
+        """The raster face that GDI draws a request for one with, or an outline face where none can follow, and the
+        quarter turns of the run; see ``_selected``."""
+        scale, turns = tuple(map(abs, self.mapping.linear_scale)), None
+        if self.mapping.graphics_mode == GM_ADVANCED:
+            turns = quarter_turns(*self._linear_transform())
+            if turns is None:
+                # GDI realizes an outline face where a raster one cannot follow.
+                face = self.fonts.resolve(request, outline=True)
+                if not isinstance(face, BitmapFontFace) or face.vector:
+                    return face, None
+            elif turns:
+                m11, m12, m21, m22 = self._linear_transform()
+                scale = abs(m11 or m12), abs(m21 or m22)
+            turns = turns or None
+        elif min(self.mapping.linear_scale) < 0:
+            turns = 0
+        if isinstance(request, StockFont):
+            scale = 1, 1
+        square = bool(self.state.text_state.mapper_flags & ASPECT_FILTERING)
+        strikes = self.fonts.nearest_strikes(request, face, scale, square=square)
+        # A metafile record's font transform keeps the orientation where the world scales.
+        turned = self.font_xform is not None and request.orientation % 900 and not self._world_identity()
+        if strikes is None or turned:
+            # Nor does GDI's mapper keep a face with no strike near the request.
+            return self.fonts.resolve(request, outline=True), None
+        return strikes, turns
+
+    def _ignores_width(self, request, face) -> bool:
+        """Whether text in an outline font drops its requested width; see ``FontFace.ignores_width``."""
+        if not request.width or isinstance(face, BitmapFontFace):
+            return False
+        if face.average_width < 0:
+            return True  # In either graphics mode; see ``FontFace``.
+        if not self._compatible_text():
+            return False  # An average width of 0 then draws no text; see ``_font_realizes``.
+        scales = self.font_xform if self.font_xform and all(self.font_xform) else self.mapping.linear_scale
+        return all(map(math.isfinite, scales)) and face.ignores_width(request, scales)
+
+    def _font_realizes(self, request, face) -> bool:
+        """Whether GDI can realize the font, here and through the current transform; see ``realizes``.
+
+        A raster font only needs a transform that is finite, and a vector
+        font one that its design grid can scale by in 16.16.
+        """
+        scales = (*self._linear_transform(), *(self.font_xform or ()))
+        if not all(map(math.isfinite, scales)):
+            return False
+        if isinstance(request, StockFont):
+            return True
+        m11, m12, m21, m22 = scales[:4]
+        if isinstance(face, BitmapFontFace):
+            if not face.vector:
+                return True
+            font = face.font_for(request.pitch_and_family)
+            height = abs(request.height) / font.pixel_height
+            width = abs(request.width) / max(1, font.average_width) or height
+            return max(abs(m11) * width, abs(m12) * width, abs(m21) * height, abs(m22) * height) < 2**15
+        if not face.draws_text or request.width and not face.average_width:
+            return False  # See ``FontFace``.
+        if request.height > 0:
+            height = request.height / (face.ascent + face.descent)
+        elif request.height < 0:
+            height = -request.height / face.units_per_em
+        else:
+            height = float(default_em_height(m21, m22)) / face.units_per_em
+        if request.width and face.average_width > 0:
+            width = abs(request.width) / face.average_width
+        else:
+            aspect = self.font_aspect()
+            if not aspect:
+                return False
+            width = float(min(aspect, CONVERSION_LIMIT)) * height
+        matrix = (m11 * width, m21 * height, m12 * width, m22 * height)
+        if not realizes(face.bounds, matrix):
+            return False
+        # The rasterizer keeps the em in whole pixels as the size of a signed
+        # 16-bit number, and realizes none that wraps to 0 or -32768. The
+        # driver enlarges a shorter em than 2 pixels before it gets there.
+        em = math.floor(math.hypot(matrix[1], matrix[3]) * face.units_per_em + 0.5)
+        if em >= 32768 and not em % 32768:
+            return False
+        return self._glyphs_realize(request, face)
+
+    def _glyphs_realize(self, request, face) -> bool:
+        """Whether the TrueType driver realizes an outline font as turned by its orientation (escapement in
+        GM_COMPATIBLE).
+
+        The matrix is judged as ``realizes`` and ``realizes_bitmap`` do. GDI
+        refuses a stretched font, too, whose unstretched counterpart (the
+        same font with no requested width) the driver would refuse by its
+        bitmap; such text draws nothing either.
+        """
+        compatible = self._compatible_text()
+        request, (m11, _, _, m22), em_width, notional_matrix = self._glyph_frame(request, face)
+        angle = request.escapement if compatible else request.orientation
+        oblique = bool(request.italic) and not face.italic
+
+        def driven(em_width):
+            # An entry that vanishes in the font driver's 16.16 is none, so
+            # that a quarter turn not quite exact still lies along the axes.
+            return tuple(value if fix(value) else 0 for value in notional_matrix(angle, em_width=em_width))
+
+        matrix = driven(em_width)
+        if not realizes(face.bounds, matrix) or not realizes_bitmap(face, matrix, oblique=oblique):
+            return False
+        if request.width and not self._ignores_width(request, face):
+            if self.mapping.graphics_mode != GM_ADVANCED and self._world_identity():
+                # A compatible-mode font without a width is as wide as it is
+                # tall on the device, whatever the page's aspect.
+                plain_width, _ = self._logical_em(request, face)
+                plain_width *= abs(m22 / m11)
+            else:
+                _, plain_width = self._logical_em(replace(request, width=0), face)
+            plain = driven(plain_width * self._font_signs()[0])
+            if realizes(face.bounds, plain) and not realizes_bitmap(face, plain, oblique=oblique):
+                return False
+        return True
+
+    def _logical_em(self, request, face):
+        """The height and width of an outline font's em in logical units, under a transform."""
+        upem = face.units_per_em
+        _, _, m21, m22 = (Fraction(value) for value in self._linear_transform())
+        if request.height < 0:
+            em_height = Fraction(-request.height)
+        elif request.height > 0:
+            em_height = Fraction(request.height * upem, face.ascent + face.descent)
+            em_height = Fraction(int(em_height * 65536), 65536)
+        else:
+            # The default height is a 16 pixel em on the device's y axis,
+            # rounded to whole logical units.
+            em_height = default_em_height(m21, m22)
+        if request.width and not self._ignores_width(request, face):
+            em_width = Fraction(abs(request.width) * upem, face.average_width)
+        else:
+            em_width = em_height * self.font_aspect()
+        return em_height, em_width
+
+    def _glyph_frame(self, request, face):
+        """The request as an outline run lays it out, the linear transform it is laid out through, the em's logical
+        width and ``notional_matrix(angle, rotation=glyph_rotation, em_width=...)``, notional units to device pixels
+        with the em turned by an angle.
+        """
+        compatible = self._compatible_text()
+        upem = face.units_per_em
+        m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
+        if self.mapping.graphics_mode != GM_ADVANCED and self._world_identity():
+            # A reflected page or a mirrored DC turns a GM_COMPATIBLE run the
+            # other way, which its escapement already allows for.
+            m11, m22 = abs(m11), abs(m22)
+        em_height, em_width = self._logical_em(request, face)
+        signs = self._font_signs()
+        em_width, em_height = em_width * signs[0], em_height * signs[1]
+        if signs[0] != signs[1]:
+            # GDI takes a record's text as mirrored by its font transform, not
+            # by the world transform, and turns mirrored text the other way.
+            request = replace(request, escapement=-request.escapement)
+
+        def notional_matrix(angle, rotation=glyph_rotation, em_width=em_width):
+            if compatible:
+                # A compatible-mode font rotates by its escapement in device
+                # space, after the world transform scales it.
+                # The device angle is the requested one, mirrored or not.
+                mirrored = m11 * m22 - m12 * m21 < 0
+                sine, cosine = (Fraction(value) for value in rotation(-angle if mirrored else angle))
+                t11, t12 = m11 * em_width / upem, -m21 * em_height / upem
+                t21, t22 = m12 * em_width / upem, -m22 * em_height / upem
+                return (
+                    cosine * t11 + sine * t21,
+                    cosine * t12 + sine * t22,
+                    cosine * t21 - sine * t11,
+                    cosine * t22 - sine * t12,
+                )
+            # Notional (u, v), y up, to logical (x, y), y down, rotated by the angle.
+            sine, cosine = rotation(angle)
+            l11, l12 = em_width / upem * Fraction(cosine), -em_height / upem * Fraction(sine)
+            l21, l22 = -em_width / upem * Fraction(sine), -em_height / upem * Fraction(cosine)
+            return (
+                m11 * l11 + m21 * l21,
+                m11 * l12 + m21 * l22,
+                m12 * l11 + m22 * l21,
+                m12 * l12 + m22 * l22,
+            )
+
+        # GM_ADVANCED rotates glyphs by the orientation and lays the baseline
+        # along the escapement; compatible records use the escapement for both.
+        if not compatible and m11 * m22 - m12 * m21 < 0:
+            # The world transform mirrors GM_ADVANCED angles itself; undo the
+            # compatible-mode reflection of the escapement.
+            request = replace(request, escapement=-request.escapement)
+        return request, (m11, m12, m21, m22), em_width, notional_matrix
+
+    def _driver_transform(self, request, face, orientation):
+        """The float32 notional-to-device matrix GDI hands the font driver; see ``font_transform``.
+
+        GDI leaves the world-to-device matrix out where the world transform
+        and the page are both the identity.
+        """
+        world_to_device = None if self.mapping.identity else self._linear_transform()
+        return font_transform(
+            request.height,
+            request.width,
+            orientation,
+            face.units_per_em,
+            face.ascent + face.descent,
+            face.average_width,
+            world_to_device,
+        )
