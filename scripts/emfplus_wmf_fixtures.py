@@ -21,10 +21,10 @@ from emfplus_gdi_fixtures import (
 )
 from emfplus_gdi_fixtures import header as dib_header
 
-from pillow_wmf import PlaceableHeader, Recorder
+from pillow_wmf import PlaceableHeader
 from pillow_wmf.objects import PaletteEntries
 from pillow_wmf.text import STOCK_FONTS
-from pillow_wmf.wmf import UnknownRecord
+from pillow_wmf.wmf import Recorder, UnknownRecord
 from pillow_wmf.wmf.objects import BitmapData, Font, Region, Scan
 
 RED, BLUE = 0x0000FF, 0xFF0000

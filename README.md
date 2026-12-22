@@ -46,6 +46,20 @@ and CIELab images (which need Pillow's `ImageCms`) and lines that wrap inside
 Thai or Lao words by ICU's dictionaries, are listed in
 `image.info["wmf_approximations"]`.
 
+The records are there to read, play and write too, in either format:
+
+```python
+from pillow_wmf import Metafile, RasterContext, Recorder, play
+
+recorder = Recorder("emf")  # or "wmf"
+recorder.rectangle(0, 0, 90, 60)
+
+metafile = Metafile.from_bytes(recorder.to_bytes())
+canvas = RasterContext(100, 100)
+play(metafile, canvas)
+canvas.image.save("drawing.png")
+```
+
 What isn't supported yet is tracked in the
 [issues](https://github.com/bitplane/pillow-wmf/issues).
 

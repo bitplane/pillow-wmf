@@ -10,7 +10,7 @@ are controls: the same points under the exact polygon and polyline words.
 from itertools import chain
 from struct import pack
 
-from pillow_wmf import Recorder
+from pillow_wmf.wmf import Recorder
 from pillow_wmf.wmf.constants import RecordType
 from pillow_wmf.wmf.records import UnknownRecord
 
