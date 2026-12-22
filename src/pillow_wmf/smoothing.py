@@ -46,7 +46,8 @@ Grayscale (ANTIALIASED_QUALITY)
     destination and 15 takes the text colour; in between, each channel moves
     from the destination toward the text colour by GDI's 16.16 weight for the
     level, one table where it brightens and another where it darkens, and the
-    sum truncates.
+    sum truncates. Where glyphs of a string overlap, their levels' bits are
+    ORed before they blend.
 """
 
 from collections import defaultdict
@@ -99,13 +100,31 @@ _NEAREST = {
 }
 
 
-def combined_cleartype(glyphs):
-    """One ClearType glyph of the string from (left, top, (width, height), levels) of its glyphs; see the module."""
-    glyphs = [glyph for glyph in glyphs if glyph[2][0] and glyph[2][1]]
+def _joint_box(glyphs):
     left = min(glyph[0] for glyph in glyphs)
     top = min(glyph[1] for glyph in glyphs)
     width = max(glyph[0] + glyph[2][0] for glyph in glyphs) - left
     height = max(glyph[1] + glyph[2][1] for glyph in glyphs) - top
+    return left, top, width, height
+
+
+def combined_gray(glyphs):
+    """As ``combined_cleartype``, of grayscale glyphs."""
+    glyphs = [glyph for glyph in glyphs if glyph[2][0] and glyph[2][1]]
+    left, top, width, height = _joint_box(glyphs)
+    out = bytearray(width * height)
+    for x0, y0, (w, h), levels in glyphs:
+        for row in range(h):
+            at = (y0 - top + row) * width + x0 - left
+            both = int.from_bytes(out[at : at + w]) | int.from_bytes(levels[row * w : (row + 1) * w])
+            out[at : at + w] = both.to_bytes(w)
+    return left, top, (width, height), bytes(out)
+
+
+def combined_cleartype(glyphs):
+    """One ClearType glyph of the string from (left, top, (width, height), levels) of its glyphs; see the module."""
+    glyphs = [glyph for glyph in glyphs if glyph[2][0] and glyph[2][1]]
+    left, top, width, height = _joint_box(glyphs)
     out = bytearray(3 * width * height)
     for x0, y0, (w, h), levels in glyphs:
         for row in range(h):

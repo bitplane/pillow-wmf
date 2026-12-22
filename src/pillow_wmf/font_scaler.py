@@ -93,11 +93,6 @@ class Scaler:
     # Whether the first step scales to the grid that instructions see, rather than keeping font units.
     fitted: bool = True
 
-    @property
-    def slanted(self) -> bool:
-        """Whether more than a scale is left of the matrix, as where it turns or shears."""
-        return bool(self.turn[1] or self.turn[2])
-
     def scale(self, u, v):
         """A notional point, y up, along each axis by itself."""
         return self.across(u), self.up(v)

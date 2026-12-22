@@ -445,7 +445,7 @@ class RasterFont:
                     if self.composites is not None:
                         offsets = self.composites.contour_offsets(
                             index,
-                            scaled_offsets(scale.scale, grids=offset_grids(cleartype=True, slanted=scale.slanted)),
+                            scaled_offsets(scale.scale, grids=offset_grids(scale.turn, cleartype=True)),
                         )
                     smear = scaled_contours(self.font.glyph.outline, scale, offsets), bold
             load_glyph(self.font, index, flags)
@@ -622,7 +622,7 @@ class RasterFont:
         if self.composites is None:
             return
         size = self.font.size
-        grids = offset_grids(cleartype=self.quality not in (3, 4), slanted=bool(self.synthetic_italic))
+        grids = offset_grids((1, 0, int(self.synthetic_italic), 1), cleartype=self.quality not in (3, 4))
         offsets = sized_offsets(size.x_scale, size.y_scale, hinted=hinted, grids=grids)
         shifts = self.composites.contour_shifts(index, offsets)
         if shifts is not None:

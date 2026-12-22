@@ -6,6 +6,7 @@ import pytest
 
 from pillow_wmf import FontFace
 from pillow_wmf.components import (
+    SIXTEENTHS,
     UNROUNDED,
     WHOLE,
     Component,
@@ -51,8 +52,9 @@ def test_offsets_round_to_whole_pixels_only_where_the_component_asks(face):
     assert face.composites.contour_shifts(face.cmap[ord("F")], offsets) is None
     assert face.composites.contour_shifts(face.cmap[ord("B")], offsets) == ((2, 0),) * 3
     # Slanted, it does so down the em as well. FreeType rounded 0.5 pixels to one.
-    offsets = sized_offsets(SCALE, SCALE, hinted=True, grids=offset_grids(cleartype=True, slanted=True))
+    offsets = sized_offsets(SCALE, SCALE, hinted=True, grids=offset_grids((1, 0, 0.34, 1), cleartype=True))
     assert face.composites.contour_shifts(face.cmap[ord("F")], offsets) == ((0, -32),) * 3
+    assert offset_grids((0, 1, -1, 0), cleartype=True) == (WHOLE, SIXTEENTHS)
 
 
 def test_each_level_of_a_composite_of_composites_rounds_its_own_offset(face):

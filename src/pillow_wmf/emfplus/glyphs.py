@@ -263,7 +263,7 @@ class GlyphSource(TransformedFont):
             load_glyph(face, index, self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
             if self.composites is not None:
                 size = face.size
-                grids = offset_grids(cleartype=self._cleartype(), slanted=scale.slanted)
+                grids = offset_grids(scale.turn, cleartype=self._cleartype())
                 offsets = sized_offsets(size.x_scale, size.y_scale, hinted=True, grids=grids)
                 shifts = self.composites.contour_shifts(index, offsets)
                 if shifts is not None:

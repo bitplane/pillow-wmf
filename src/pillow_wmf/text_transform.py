@@ -530,7 +530,7 @@ class TransformedFont:
         # Outlines in font units have no grid.
         grids = (UNROUNDED, UNROUNDED)
         if scale.fitted:
-            grids = offset_grids(cleartype=self._cleartype(), slanted=scale.slanted)
+            grids = offset_grids(scale.turn, cleartype=self._cleartype())
         return self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
 
     def _cleartype(self) -> bool:

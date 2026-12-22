@@ -188,13 +188,23 @@ def _point_offsets(segments, point) -> Offset | None:
     return None
 
 
-# The steps that a 26.6 offset may be rounded to. ClearType has sixteenths of a pixel across the em.
+# The steps that a 26.6 offset may be rounded to.
 WHOLE, SIXTEENTHS, UNROUNDED = 64, 4, 1
 
 
-def offset_grids(*, cleartype: bool, slanted: bool = False) -> tuple[int, int]:
-    """What the grid rounds an offset to, across the em and down it, for a glyph that may be ``slanted`` or turned."""
-    return (SIXTEENTHS if cleartype else WHOLE, SIXTEENTHS if cleartype and slanted else WHOLE)
+def offset_grids(turn: tuple = (1, 0, 0, 1), *, cleartype: bool) -> tuple[int, int]:
+    """What the grid rounds an offset to, across the em and down it.
+
+    ClearType's sixteenths lie along the rows of the device: across an upright
+    em, down one that ``turn``, its matrix, lays on its side, and both ways in
+    any other.
+    """
+    if not cleartype:
+        return WHOLE, WHOLE
+    xx, xy, yx, yy = turn
+    if not (xy or yx):
+        return SIXTEENTHS, WHOLE
+    return (SIXTEENTHS if xx or yy else WHOLE), SIXTEENTHS
 
 
 def to_grid(value: int, step: int = WHOLE) -> int:
