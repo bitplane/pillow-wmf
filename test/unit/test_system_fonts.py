@@ -18,7 +18,7 @@ from pillow_wmf import (
     render,
 )
 from pillow_wmf.system_fonts import font_paths
-from pillow_wmf.text import STOCK_FONTS, keeps_family
+from pillow_wmf.text import STOCK_FONTS, _drawn_substitutions, keeps_family
 from pillow_wmf.wingdings import FALLBACK_FAMILY
 
 SOURCE = Path(__file__).parents[1] / "fonts/layout.ttf"
@@ -505,6 +505,28 @@ def test_rankings_are_reused_for_equivalent_requests(installed):
     italic = fonts._ranked(request(italic=1))
     assert italic is not plain and italic[0].italic and not plain[0].italic
     assert fonts._ranked(request("Other", weight=700))[0].family == "Other"
+
+
+def test_a_symbol_request_reads_no_character_map_of_another_family(installed):
+    fonts = SystemFontCollection(paths=[installed("Liberation Sans"), installed("Other")])
+    fonts.resolve(request("Symbol", charset=2))
+    assert not any("_read_coverage" in vars(entry) for entry in fonts.inventory)
+
+
+def test_equal_requests_choose_a_face_once_and_each_picture_hears_of_it(monkeypatch, installed):
+    fonts = SystemFontCollection(paths=[installed("Liberation Sans")])
+    face = fonts.resolve(request("Missing"))
+    monkeypatch.setattr(fonts, "_choose_installed", None)
+    token = _drawn_substitutions.set([])
+    try:
+        assert fonts.resolve(request("Missing", underline=1)) is face
+        assert (
+            _drawn_substitutions.get()
+            == fonts.substitutions
+            == [FontSubstitution("Missing", "Liberation Sans", "family")]
+        )
+    finally:
+        _drawn_substitutions.reset(token)
 
 
 @pytest.fixture

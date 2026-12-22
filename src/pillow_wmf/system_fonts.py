@@ -318,6 +318,7 @@ class SystemFontCollection(FontCollection):
         self._paths = None if paths is None else tuple(paths)
         self._loaded = {}
         self._rankings = {}
+        self._chosen = {}
 
     @property
     def default_font(self):
@@ -348,10 +349,6 @@ class SystemFontCollection(FontCollection):
             families.setdefault(entry.family.casefold(), []).append(entry)
         return {name: tuple(entries) for name, entries in families.items()}
 
-    @cached_property
-    def _usable_families(self):
-        return frozenset(name for name, entries in self._families.items() if any(entry.usable for entry in entries))
-
     @staticmethod
     def clear_cache():
         """Refresh discovery/catalogues for future jobs; live jobs stay unchanged.
@@ -367,11 +364,15 @@ class SystemFontCollection(FontCollection):
     def _name(self, request):
         return self.face_name(request)
 
-    def _ranked(self, request):
+    def _ranking_key(self, request):
+        """All that the order of the inventory for a request depends on."""
         family = self._name(request).casefold()
         category = hinted_category(request.pitch_and_family, self._charset(request))
+        return family, category, bool(request.italic), request.weight or 400
+
+    def _ranked(self, request):
         # The inventory is a fixed snapshot, so each ordering is reusable.
-        key = family, category, bool(request.italic), request.weight or 400
+        key = self._ranking_key(request)
         if key not in self._rankings:
             self._rankings[key] = self._rank(*key)
         return self._rankings[key]
@@ -443,7 +444,7 @@ class SystemFontCollection(FontCollection):
     def _installed_raster_default(self, request, scale):
         """The raster face Windows draws a missing family in, where the host has it; see ``raster_default``."""
         name = self._name(request).casefold()
-        if not name or name in self._usable_families:
+        if not name or any(entry.usable for entry in self._families.get(name, ())):
             return None
         found = self.raster_default(request, scale)
         return found[0] if found is not None and found[1] is not None else None
@@ -481,15 +482,19 @@ class SystemFontCollection(FontCollection):
             return replace(request, face_name=b"")
         return request
 
-    def _resolve(self, request, raster=True):
+    def _installed_choice(self, request, raster):
+        """The best ranked installed face that can stand for a request, or None; chosen once for equal requests."""
+        key = *self._ranking_key(request), self._charset(request), raster
+        if key not in self._chosen:
+            self._chosen[key] = self._choose_installed(request, raster)
+        return self._chosen[key]
+
+    def _choose_installed(self, request, raster):
         name = self._name(request).casefold()
         charset = self._charset(request)
         for entry in self._ranked(request):
-            # A raster face stands in for no other family, nor does an icon or
-            # single-script face that has no letters for ordinary text.
+            # A raster face stands in for no other family.
             if entry.raster and (not raster or entry.family.casefold() != name):
-                continue
-            if entry.family.casefold() != name and ord("A") not in entry.coverage:
                 continue
             # Symbol encodings have font-specific byte meanings, not ordinary
             # Unicode coverage. Only an exact family or a bundled fallback works.
@@ -504,12 +509,23 @@ class SystemFontCollection(FontCollection):
                 entry.family.casefold() != name
             ):
                 continue
+            # Nor does an icon or single-script face that has no letters for
+            # ordinary text. Asked last, as this reads the face's character map.
+            if entry.family.casefold() != name and ord("A") not in entry.coverage:
+                continue
             if face := self._load(entry):
-                if name and face.family.casefold() != name:
-                    self._report(request, face, "family")
-                elif (face.weight, face.italic) != (request.weight or 400, bool(request.italic)):
-                    self._report(request, face, "style")
                 return face
+        return None
+
+    def _resolve(self, request, raster=True):
+        name = self._name(request).casefold()
+        charset = self._charset(request)
+        if face := self._installed_choice(request, raster):
+            if name and face.family.casefold() != name:
+                self._report(request, face, "family")
+            elif (face.weight, face.italic) != (request.weight or 400, bool(request.italic)):
+                self._report(request, face, "style")
+            return face
         if name in {"wingdings", "symbol"}:
             # Bundled substitutes provide regular outlines. Selection must not
             # reject intermediate/heavy weights; realization still receives
