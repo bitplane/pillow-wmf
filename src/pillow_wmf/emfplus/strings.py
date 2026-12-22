@@ -34,7 +34,6 @@ from .constants import DigitSubstitution, FontStyle, HotkeyPrefix, StringAlignme
 from .constants import StringFormatFlag as Flag
 from .directions import MIRRORS, levels
 from .drawing import DrawString
-from .driver_strings import Layer, Text, TextEngine, TextMode, font_scale, resolve
 from .east_asia import UPRIGHT
 from .fallback import Fallback
 from .glyphs import (
@@ -50,7 +49,12 @@ from .glyphs import (
     upright_cell,
 )
 from .inks import Ink
-from .line_breaking import (
+from .line_breaking import Line, Paragraphs, Tabs, by_dictionary
+from .objects import Font, StringFormat
+from .outline import polyline, transformed_box
+from .pens import Pen
+from .penstyle import PenStyle
+from .scripts import (
     ARABIC,
     CONTROL,
     DEVANAGARI,
@@ -62,19 +66,13 @@ from .line_breaking import (
     SPECIAL,
     SYRIAC,
     THAANA,
-    Line,
-    Paragraphs,
-    Tabs,
-    by_dictionary,
     code_units,
     runs,
 )
-from .objects import Font, StringFormat
-from .outline import polyline, transformed_box
-from .pens import Pen
-from .penstyle import PenStyle
 from .shaped_glyphs import ShapedRun, Shaping
 from .single import Matrix, PointF, add, divide, f32, floor_int, root, rounded, sub, truncate_int
+from .text_engine import Text, TextEngine, TextMode, font_scale, resolve
+from .text_layers import Layer
 
 PLAIN = StringFormat()
 IDEAL = 2048.0  # Units of a block to an em.
@@ -137,6 +135,10 @@ class PlacedText(Text):
     # That of upright glyphs, if not that of the layout.
     realization: Realization | None = None
 
+    def __init__(self, *args, vertical: bool = False):
+        super().__init__(*args)
+        self.vertical = vertical
+
     def placed(self, glyphs: Sequence[int], points: Sequence[PointF]) -> "PlacedText":
         result = PlacedText.__new__(PlacedText)
         vars(result).update(vars(self), glyphs=glyphs, points=points)
@@ -145,7 +147,7 @@ class PlacedText(Text):
     def substitute(self, face: FontFace, original: FontFace) -> "PlacedText":
         """The font in a face that stands in for the original one, at a size that gives it a cell as high, or
         up to a tenth larger."""
-        result = PlacedText(self.font, face, (), self.stage, self.scale)
+        result = PlacedText(self.font, face, (), self.stage, self.scale, vertical=self.vertical)
         size = f32(self.size * _fallback_factor(original, face))
         result.size, result.unit = size, divide(size, float(face.units_per_em)) if size > 0 else 0.0
         return result
@@ -153,7 +155,6 @@ class PlacedText(Text):
     def standing(self) -> "PlacedText":
         """The font for glyphs that stay upright in vertical text."""
         result = self.placed((), ())
-        vars(result).pop("turned", None)
         result.upright = True
         return result
 
@@ -2088,7 +2089,7 @@ def string_layers(
 ) -> list[Layer]:
     """What a record paints, or ``UnsupportedOperation`` for text that cannot be drawn.
 
-    The arguments are those of ``TextEngine.layers``. ``clipped`` gives the
+    The arguments are those of ``driver_string_layers``. ``clipped`` gives the
     stage with the clip reduced to a rectangle in world units.
     """
     if copy and mode.smoothing is Smoothing.CLEAR_TYPE:
@@ -2104,7 +2105,8 @@ def string_layers(
     if clips and not (width > 0 and height > 0 and _reaches(record.layout, stage)):
         return []
     request, face = resolve(engine.fonts, font)
-    text = PlacedText(font, face, (), stage, font_scale(font.unit, stage.dpi, page))
+    vertical = bool(flags & Flag.DIRECTION_VERTICAL)
+    text = PlacedText(font, face, (), stage, font_scale(font.unit, stage.dpi, page), vertical=vertical)
     if not text.size > 0 or not isfinite(text.size) or stage.matrix.inverse() is None:
         return []
     cmap = lambda characters: list(engine.character_glyphs(face, characters))  # noqa: E731
@@ -2124,7 +2126,6 @@ def string_layers(
     if result is not None:
         drawn, clip = result
     else:
-        text.vertical = bool(flags & Flag.DIRECTION_VERTICAL)
         options = {
             "shaping": engine.shaping,
             "stand_ins": Fallback(engine.fonts, face, request),
