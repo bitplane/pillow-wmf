@@ -41,7 +41,10 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageFile
 
-from .pixels import UnreadableImage
+from ..geometry import charge_bitmap_work
+from ..limits import FILTERED_PIXEL_WORK
+from .decoding import DAMAGED, DamagedImage, open_image, rgba
+from .pixels import StoredPixels, UnreadableImage, check_size
 
 Color = tuple[int, int, int, int]  # Red, green, blue and alpha.
 BLACK, EMPTY = (0, 0, 0, 255), (0, 0, 0, 0)
@@ -151,7 +154,7 @@ def indexes(frame: Frame) -> Image.Image:
             + frame.blocks
             + b"\0\x3b"
         )
-        image, failed = _decoded(single)
+        image, failed = _parsed(single)
         if not failed and image is not None and image.size == size:
             return image if image.mode == "L" else Image.frombytes("L", size, image.tobytes())
     rows = _lines(frame.blocks, frame.code_size, *size)
@@ -167,7 +170,7 @@ def indexes(frame: Frame) -> Image.Image:
     return Image.frombytes("L", size, b"".join(rows))
 
 
-def _decoded(data: bytes) -> tuple[Image.Image | None, bool]:
+def _parsed(data: bytes) -> tuple[Image.Image | None, bool]:
     """The indexes of a file of one frame, as far as the decoder reads them, and whether it fails."""
     parser = ImageFile.Parser()
     parser.feed(data)
@@ -374,3 +377,49 @@ def all_frames(gif: GifFile) -> Image.Image:
         elif under is not None:
             result = under
     return result
+
+
+def load_gif(data: bytes, limit: int) -> StoredPixels:
+    image = open_image(data, "GIF", limit)
+    gif = parse(data)
+    if not all(gif.canvas):
+        raise UnreadableImage(f"Windows does not draw a GIF image of {gif.canvas[0]}x{gif.canvas[1]} pixels")
+    several = _several_frames(image, len(gif.frames))
+    # An animation shows its first frame. Without delay or loop, GDI+ draws all frames over each other.
+    animated = several and bool(image.info.get("duration") or "loop" in image.info)
+    canvas = gif.canvas  # One still frame is cut off at its edges.
+    if several:
+        canvas = covering(gif.frames[:1] if animated else gif.frames, canvas)
+    check_size(*canvas, limit)
+    charge_bitmap_work(canvas[0] * canvas[1] * FILTERED_PIXEL_WORK * (len(gif.frames) if several else 1))
+    try:
+        if several and not animated:
+            return rgba(all_frames(gif))
+        first = gif.frames[0]
+        whole = (0, 0, *gif.canvas)
+        plain = first.code_size >= 2 and not first.cut
+        if (
+            plain
+            and first.box == whole
+            and first.table
+            and image.size == gif.canvas
+            and image.tile
+            and image.tile[0][1] == whole
+        ):
+            try:
+                return rgba(image)
+            except DamagedImage:
+                pass  # Codes without their end, for instance.
+        return rgba(one_frame(gif, animated=animated))
+    except UnreadableImage:
+        raise
+    except DAMAGED as error:
+        raise ValueError(f"GIF decoding failed where no file is known to reach: {error}") from error
+
+
+def _several_frames(image: Image.Image, frames: int) -> bool:
+    """Whether Pillow finds a second frame; where it cannot read on, whether ``frames`` that GDI+ reads are several."""
+    try:
+        return getattr(image, "is_animated", False)
+    except DAMAGED:
+        return frames > 1

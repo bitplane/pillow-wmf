@@ -22,6 +22,12 @@ from .images import Bitmap
 TRANSPARENT_PIXEL = bytes(4)
 ROW_CACHE = 64
 REFERENCE_DPI = (96.0, 96.0)
+# By the bits of a pixel and the masks for red, green and blue.
+MASKED_FORMATS = {
+    (16, (0x7C00, 0x03E0, 0x001F)): PixelFormat.RGB555_16BPP,
+    (16, (0xF800, 0x07E0, 0x001F)): PixelFormat.RGB565_16BPP,
+    (32, (0xFF0000, 0xFF00, 0xFF)): PixelFormat.RGB_32BPP,
+}
 
 
 def instance_cache(instance, method: Callable, maxsize: int | None) -> Callable:
@@ -176,6 +182,11 @@ STRAIGHT_ROWS: dict[int, Callable[[bytes, int], bytes]] = {
     PixelFormat.ARGB_64BPP: _wide(4, _straight64),
     PixelFormat.PARGB_64BPP: _wide(4, _straight64_premultiplied),
 }
+
+
+def turned_over(rows: bytes, stride: int, height: int) -> bytes:
+    """The rows of a bitmap in the opposite order."""
+    return b"".join(rows[at : at + stride] for at in range(stride * (height - 1), -1, -stride))
 
 
 def indexed_rows(bits: int, palette: Sequence[int], convert=premultiplied) -> Callable[[bytes, int], bytes]:
