@@ -14,7 +14,7 @@ import pytest
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.font_scaler import scaler
-from pillow_wmf.objects import FontRequest
+from pillow_wmf.objects import FontRequest, UnicodeText
 
 ROOT = Path(__file__).parents[1]
 RUNS = json.loads((Path(__file__).with_name("transformed_runs.json")).read_text())
@@ -145,3 +145,18 @@ def test_an_orientation_alone_turns_the_glyphs():
     turned = ink(0, 900)
     assert turned.size == ink(900, 900).size != ink(0, 0).size
     assert turned.tobytes() == ink(900, 900).tobytes()
+
+
+@pytest.mark.parametrize("orientation", (0, 900, 1100))
+def test_simulated_bold_widens_a_glyph_apart_from_its_escapement_once(orientation):
+    def extents(weight):
+        dc = RasterContext(96, 96, fonts=FONTS, trace_calls=False)
+        dc.set_graphics_mode(2)
+        font = FontRequest(
+            height=-20, escapement=300, orientation=orientation, weight=weight, quality=3, face_name=FACE
+        )
+        dc.select_object(dc.create_font(font))
+        return dc.measure_text({"x": 0, "y": 0, "text": UnicodeText("AAAAAAAA")})[1]
+
+    # A pixel along the glyph's own baseline reaches no more than one along the escapement.
+    assert 0 < sum(extents(700)) - sum(extents(400)) <= 8

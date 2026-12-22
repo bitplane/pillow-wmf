@@ -1122,17 +1122,19 @@ class TextPreparation:
         and the run's width.
 
         Such a font's glyphs advance by 28.4 fractions of a pixel, or by whole
-        ones where the transform only scales and mirrors. GDI reports the
-        extents of a run it measures from their sums; Uniscribe caches each
-        glyph's logical width truncated, and maps the running totals of a run
-        it places to whole pixels and back. The width sums what each run
-        measures alone: along an escapement apart from the orientation, GDI
-        gives its glyphs' ink rather than their advances.
+        ones where the transform only scales and mirrors, and by one more in
+        simulated bold. GDI reports the extents of a run it measures from
+        their sums; Uniscribe caches each glyph's logical width truncated,
+        and maps the running totals of a run it places to whole pixels and
+        back. The width sums what each run measures alone: along an
+        escapement apart from the orientation, GDI gives its glyphs' ink
+        rather than their advances.
         """
         scale = abs(Fraction(self.mapping.linear_scale[0]))
         em = Fraction(self._logical_em(request, face)[1]) / face.units_per_em
         _, m12, m21, _ = self._linear_transform()
         steps = 16 if m12 or m21 or request.orientation % 3600 else 1
+        bold = simulates_bold(face.weight, request.weight)
         widths, width = [0] * len(characters), 0
         for run in runs:
             indices = [index for index in run.indices if index not in blanks]
@@ -1142,7 +1144,8 @@ class TextPreparation:
                 total, ends = 0, []
                 for index in reversed(indices) if run.backward else indices:
                     units = face.design_advances.get(face.cmap.get(ord(characters[index]), 0), 0)
-                    total += math.trunc(Fraction(rounded(units * em * scale * steps), steps) / scale)
+                    pixels = Fraction(rounded(units * em * scale * steps), steps) + (bold if units else 0)
+                    total += math.trunc(pixels / scale)
                     ends.append(_round_away(_round_away(total * scale) / scale))
                 if run.backward:
                     indices.reverse()
@@ -1845,8 +1848,9 @@ class TextPreparation:
             total += units
             # A rotating run adds simulated bold's pixel itself.
             device += font.glyph_advance(index, bold=not rotating)[0]
-            if font.embolden and units and (rotating or not compatible):
-                # Simulated bold widens each glyph by a device pixel, which a whole-pixel advance holds already.
+            if font.embolden and units and reaches is None and (rotating or not compatible):
+                # Simulated bold widens each glyph by a device pixel, which a whole-pixel advance holds already,
+                # as does each glyph's reach.
                 bold += 16 / Fraction(scale)
             if reaches is not None:
                 extent = Fraction(reaches[place]) / Fraction(scale)
