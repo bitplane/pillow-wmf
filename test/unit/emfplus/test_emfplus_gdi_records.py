@@ -6,7 +6,9 @@ import pytest
 
 from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, variable
 from pillow_wmf.emf.constants import RecordType
-from pillow_wmf.emfplus.gdi_records import GdiRecords, table_size, uses_source
+from pillow_wmf.emfplus.dib import table_size
+from pillow_wmf.emfplus.gdi_records import GdiRecords
+from pillow_wmf.emfplus.shared_records import uses_source
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.trace import TraceContext
 

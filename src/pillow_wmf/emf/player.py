@@ -29,7 +29,7 @@ from ..constants import (
     R2_COPYPEN,
 )
 from ..dib_rle import truncate_rle
-from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
+from ..gdi import GDI, Handle, UnsupportedOperation
 from ..geometry import coverage_spans
 from ..limits import CLIP_MARGIN
 from ..mapping import CONVERSION_LIMIT, Mapping
@@ -46,7 +46,7 @@ from ..objects import (
     UnicodeText,
 )
 from ..palette import DEFAULT_COLORS
-from ..playback import DrawingError, Omissions, PlaybackError, PlaybackLimitError, SaveLevels
+from ..playback import DrawingError, Omissions, PlaybackError, PlaybackLimitError, Player, SaveLevels
 from ..playback import Omission as Omission
 from . import bitmaps, fixed, system, text, variable
 from .constants import CREATION_TYPES, CommentIdentifier, RecordType
@@ -912,16 +912,13 @@ def embedded_metafile(record: variable.Comment):
     return None
 
 
-class Playback:
+class Playback(Player):
     """One enhanced metafile playing into a DC, with the state that lasts between its records.
 
     ``run`` plays it as PlayEnhMetaFile does. A player that takes the records
     itself, as EnumEnhMetaFile callers do, calls ``begin`` and then
     ``play_record`` for those it wants played.
     """
-
-    # Distinguishes an object the backend could not create from an empty slot.
-    UNAVAILABLE = object()
 
     def __init__(
         self,
@@ -954,16 +951,6 @@ class Playback:
         self.selected_palette = None  # None is the stock default palette the DC starts with.
         self.saved_palettes = []  # The palette selected at each save level.
         self.cull = None  # The culling box, once ``begin`` knows the clip.
-
-    def invoke(self, index, kind, name, arguments):
-        """Whether the call took effect, and its result or the slot value that replaces it."""
-        try:
-            return True, self.backend.invoke(Call.make(name, **arguments))
-        except InvalidOperation:
-            return False, None  # GDI fails the call, and playback continues.
-        except UnsupportedOperation as error:
-            self.omissions.omit(index, kind, str(error))
-            return False, self.UNAVAILABLE
 
     def lookup(self, index, kind, object_index):
         """The backend object for a file reference; None when the lookup fails natively."""

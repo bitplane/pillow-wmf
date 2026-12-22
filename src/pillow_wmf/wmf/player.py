@@ -7,7 +7,7 @@ from ..constants import ETO_PDY
 from ..execution import REFERENCES
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
 from ..playback import Omission as Omission
-from ..playback import Omissions, PlaybackError, PlaybackLimitError, SaveLevels
+from ..playback import Omissions, PlaybackError, PlaybackLimitError, Player, SaveLevels
 from .binary import Limits
 from .bindings import BY_KIND
 from .constants import RecordType
@@ -15,7 +15,7 @@ from .file import CREATION_TYPES, Metafile
 from .records import UnknownRecord
 
 
-class Playback:
+class Playback(Player):
     """One WMF playing into a DC, with the state that lasts between its records.
 
     ``run`` plays it as PlayMetaFile does. A player that takes the records
@@ -23,8 +23,6 @@ class Playback:
     """
 
     EMPTY = object()
-    # Distinguishes an object the backend could not create from an empty slot.
-    UNAVAILABLE = object()
 
     def __init__(self, metafile: Metafile, backend: GDI, *, strict: bool = False, limits: Limits | None = None):
         self.limits = limits if limits is not None else Limits()

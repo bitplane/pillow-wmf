@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from .binary import ResourceLimitError
-from .gdi import UnsupportedOperation
+from .gdi import Call, InvalidOperation, UnsupportedOperation
 
 
 class PlaybackMode(StrEnum):
@@ -108,3 +108,20 @@ class SaveLevels:
     def restored(self, identifier: int) -> None:
         """Drop the backend levels a successful restore released."""
         del self._backend[self._backend.index(identifier) :]
+
+
+class Player:
+    """What the players of both formats share: calls to the ``backend``, and the ``omissions`` they leave."""
+
+    # Distinguishes an object the backend could not create from an empty slot.
+    UNAVAILABLE = object()
+
+    def invoke(self, index, kind, name, arguments):
+        """Whether the call took effect, and its result or the slot value that replaces it."""
+        try:
+            return True, self.backend.invoke(Call.make(name, **arguments))
+        except InvalidOperation:
+            return False, None  # GDI fails the call, and playback continues.
+        except UnsupportedOperation as error:
+            self.omissions.omit(index, kind, str(error))
+            return False, self.UNAVAILABLE
