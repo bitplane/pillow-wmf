@@ -16,6 +16,7 @@ from .gdi_math import (
     sincos_degrees,
 )
 from .geometry import DevicePath, Point
+from .mapping import GM_COMPATIBLE, Mapping
 
 _SCALE = 16
 
@@ -525,8 +526,12 @@ def angle_arc_figure(mapping, box, start, sweep, *, null_pen=False) -> tuple[Dev
     """What AngleArc draws of the circle in a logical box, and the direction of its end from the centre.
 
     It sweeps counterclockwise for positive angles, whatever the arc
-    direction; a negative sweep is the mirror image of its opposite.
+    direction; a negative sweep is the mirror image of its opposite. In
+    GM_COMPATIBLE the box maps to whole pixels first, and the arc is built on
+    the device about that box's centre.
     """
+    if mapping.graphics_mode == GM_COMPATIBLE:
+        mapping, box = Mapping(), (*mapping.point(*box[:2]), *mapping.point(*box[2:]))
     mirror = -1 if sweep < 0 else 1
     arcs = angle_arc(mirror * start, mirror * sweep)
     commands = ()

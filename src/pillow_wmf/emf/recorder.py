@@ -26,7 +26,7 @@ import heapq
 import struct
 from dataclasses import dataclass, field, replace
 from itertools import batched
-from math import floor
+from math import copysign, floor
 
 from ..binary import ResourceLimitError
 from ..bitmap import read_dib
@@ -1102,10 +1102,12 @@ class Recorder(TraceContext):
         self._radial(a, state, records, fixed.Pie, "pie")
 
     def _arc_to_path(self, state, a):
-        """The arc a metafile DC strokes for ArcTo: in GM_COMPATIBLE, the one Arc draws.
+        """The arc a metafile DC strokes for ArcTo.
 
-        A wide inside-frame pen insets the call's box at its corners, as in
-        GM_ADVANCED whatever the mode; one wider than the box gives None.
+        In GM_COMPATIBLE that is the one Arc draws, until the DC has had a
+        world transform. A wide inside-frame pen insets the call's box at its
+        corners, as in GM_ADVANCED whatever the mode; one wider than the box
+        gives None.
         """
         box, inner = self._shape_box(state, a)
         width, pen = 0, state.pen_object
@@ -1114,7 +1116,9 @@ class Recorder(TraceContext):
             if not realize_pen(pen.width, *state.mapping.linear_scale, geometric=geometric).cosmetic:
                 width, inner = pen.width, box
         if state.mapping.graphics_mode == GM_COMPATIBLE and not width:
-            return self._shape_context(state).compatible_arc(a)
+            if not state.file.world_transformed:
+                return self._shape_context(state).compatible_arc(a)
+            inner = box
         return advanced_arc(
             state.mapping,
             inner,
@@ -1244,11 +1248,15 @@ class Recorder(TraceContext):
             return  # A radius past 2^31 fails natively.
         box = (x - radius, y - radius, x + radius, y + radius)
         path, (cosine, sine) = angle_arc_figure(state.mapping, box, a["start"], a["sweep"])
+        if state.mapping.graphics_mode == GM_COMPATIBLE and self._mirrored(state)[1]:
+            # On a page that runs upward the recording DC sweeps the other way.
+            path, _ = angle_arc_figure(state.mapping, box, -a["start"], -a["sweep"])
         self._stroke_from_position(state, path, (x + radius * cosine, y + radius * sine))
 
     def _record_set_pixel(self, a, state, records):
         records.append(fixed.SetPixelV(a["x"], a["y"], a["color"]))
-        self._draw(state, self._device_box(state, ((a["x"], a["y"]),)))
+        x, y = self._device(state, a["x"], a["y"])
+        self._draw(state, (x, y, x, y))
 
     def _record_flood_fill(self, a, state, records):
         self._record_ext_flood_fill(a | {"mode": FLOODFILLBORDER}, state, records)
@@ -1635,7 +1643,7 @@ class Recorder(TraceContext):
         left, top, right, bottom = self.bounds
         scale_x, scale_y = mm_x * 100 / width, mm_y * 100 / height
         return tuple(
-            floor(value * scale + 0.5)
+            int(value * scale + copysign(0.5, value))  # A half goes away from zero.
             for value, scale in zip((left, top, right, bottom), (scale_x, scale_y, scale_x, scale_y), strict=True)
         )
 

@@ -55,6 +55,8 @@ STEPS = {
 
 POSITIONS = (
     # Other bounds that these sequences brought up.
+    "compatible metric-mode arc-to any-mode arc angle-arc",
+    "advanced turn pixel",
     "advanced exclude-clip wide-lines",
     "advanced empty-clip begin rectangle end add-path wide-lines",
 )
