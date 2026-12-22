@@ -56,7 +56,7 @@ REFUSALS = {
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
     ("emfplus/inks.py", "Ink._image", "Texture brushes with {}"): WRAPPED,
     ("execution.py", "ExecutionContext._prepare", "{}"): UNKNOWN_CALL,
-    ("font.py", "FontFace.at_size", "Cannot realize font {} at {} pixels: {}"): "#285",
+    ("font.py", "FontFace._realized", "Cannot realize font {} at {} pixels: {}"): "#285",
     ("gdi.py", "GDI.apply", "Staged execution"): ABSTRACT,
     ("gdi.py", "GDI.get_clip_box", "get_clip_box"): ABSTRACT,
     ("gdi.py", "GDI.invoke", "{}"): ABSTRACT,
