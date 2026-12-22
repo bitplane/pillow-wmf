@@ -1134,6 +1134,9 @@ class TextPreparation:
         em = Fraction(self._logical_em(request, face)[1]) / face.units_per_em
         _, m12, m21, _ = self._linear_transform()
         steps = 16 if m12 or m21 or request.orientation % 3600 else 1
+        pixel = em * scale
+        if steps == 1:
+            pixel = Fraction(rounded(pixel * 65536), 65536)  # The driver's 16.16 scale, as it advances glyphs.
         bold = simulates_bold(face.weight, request.weight)
         widths, width = [0] * len(characters), 0
         for run in runs:
@@ -1144,7 +1147,7 @@ class TextPreparation:
                 total, ends = 0, []
                 for index in reversed(indices) if run.backward else indices:
                     units = face.design_advances.get(face.cmap.get(ord(characters[index]), 0), 0)
-                    pixels = Fraction(rounded(units * em * scale * steps), steps) + (bold if units else 0)
+                    pixels = Fraction(rounded(units * pixel * steps), steps) + (bold if units else 0)
                     total += math.trunc(pixels / scale)
                     ends.append(_round_away(_round_away(total * scale) / scale))
                 if run.backward:
@@ -1857,7 +1860,9 @@ class TextPreparation:
             elif rotating or compatible:
                 extent = Fraction(device) / Fraction(scale)
             else:
-                extent = Fraction(total) * extent_em / upem
+                # A pixel's 16.16 fraction for each unit of the em, which takes an exact half pixel down or up.
+                pixels = Fraction(_round_half_away(Fraction(extent_em) * Fraction(scale) / 16 / upem * 65536), 65536)
+                extent = total * pixels * 16 / Fraction(scale)
             if reaches is None:
                 spaced += spacings[place]
                 extent += Fraction(spaced) / Fraction(scale)

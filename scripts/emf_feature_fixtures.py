@@ -1446,6 +1446,8 @@ def text_script_parts_bold(d):
     columns = ((TURNED, 0, (5, 8)), ((-1.0, 0.0, 0.0, 1.0), 0, (76, 13)), ((1.0, 0.0, 0.0, 1.0), 300, (88, 20)))
     for world, escapement, (left, top) in columns:
         for row, ((family, charset), string, advances) in enumerate(rows):
+            if world[0] < 0 and charset == 177:
+                continue  # Windows paints only the background of these.
             text_font(d, -d.u(10), family, charset=charset, weight=700, escapement=escapement, orientation=escapement)
             d.add(fixed.SetWorldTransform(*world, float(d.u(left)), float(d.u(top + 24 * row))))
             steps = tuple(d.u(value) for value in advances)
