@@ -21,7 +21,7 @@ from math import floor, hypot, sqrt
 
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
-from .numeric import efloat_sqrt, float32, half_away
+from .numeric import efloat_sqrt, float32, half_away, unscaled
 from .transformed_font import TransformedFont, matrix_column, unit_vector
 
 
@@ -362,6 +362,11 @@ def _reach(font, run, indices, *, explicit, drawn, recorded_scale, spacing):
         if sampled:
             ends = [16 * max(1, font.sampled_end(i)) for i in indices]
             left = min(0, *(ahead(o) + 16 * font.sampled_start(i) for o, i in zip(offsets, indices, strict=True)))
+        elif not by and bx < 0:
+            # Leftward, the cell covers each glyph's bitmap where it lies.
+            reaches = [font.mirrored_reach(i) for i in indices]
+            ends = [end for _, end in reaches]
+            left = min(0, *(ahead(o) + start for o, (start, _) in zip(offsets, reaches, strict=True)))
         else:
             ends = [max(16, (font.ink(i)[1] + 15) & ~15) for i in indices]
             # Letters that step back behind the start widen the cell there.
@@ -495,7 +500,7 @@ def mirrored_advances(font, indices, unit):
     for index in indices:
         ax, ay = font.advance(index)
         device += Fraction(round(hypot(ax, ay)) >> 32, 16)
-        position = half_away(device / Fraction(unit))
+        position = half_away(unscaled(device, unit))
         logical.append(position - previous)
         previous = position
     return tuple(logical)

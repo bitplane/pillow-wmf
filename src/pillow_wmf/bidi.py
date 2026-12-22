@@ -36,6 +36,7 @@ them, else the embedding's.
 """
 
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import NamedTuple
 
 from .bidi_classes import COMMON, KINDS, LATIN, SELECTOR, SELF, TERMINATOR, Shape, Trait, kind_of
@@ -627,7 +628,8 @@ def visual_runs(
     the first one reads, are drawn in one part. ``apart`` tells from a run's
     characters, whether they read right to left and whether it is a control
     character whether the run is always drawn alone. One call draws every run
-    when they all lie rightward of the first in one part.
+    when they all lie rightward of the first in one part, unless the level
+    changes after every character, the last one too.
     """
     spans = _spans(characters, reversed_reading)
     order = _visual_order([span[2] for span in spans])
@@ -651,7 +653,11 @@ def visual_runs(
             indices = _reversed_units(characters, indices)
         far = spans[firsts[index]][2] % 2 == 1
         runs.append(Run(backward, tuple(indices), parts[index], far, backward or not alone[index], control))
-    return runs, len(spans) == 1 or not spans[0][3] and parts[-1] == 0 and not alone[0]
+    # The end of the text takes the paragraph's level, 0 where the first run reads rightward.
+    levels = [level for start, end, level, *_ in spans for _ in range(start, end)] + [0]
+    alternating = all(here != after for here, after in pairwise(levels))
+    whole = not spans[0][3] and parts[-1] == 0 and not alone[0] and not alternating
+    return runs, len(spans) == 1 or whole
 
 
 def _visual_order(levels):

@@ -3,7 +3,7 @@
 from bisect import bisect_left
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache, reduce
-from itertools import pairwise
+from itertools import chain, islice, pairwise
 from operator import and_, itemgetter, or_
 from struct import iter_unpack
 
@@ -492,7 +492,15 @@ class RasterPainter:
         backgrounds = [rectangle] * bool(options & ETO_OPAQUE)
         if layout.background is not None and _upright(layout.background):
             backgrounds.append(_bounds(layout.background))
-        for left, top, glyph in _string_ink(layout.glyphs, self._width, self._height):
+        if layout.parts:
+            # Calls of their own paint no background, so their ink blends as over anything else.
+            backgrounds, glyphs = [], iter(layout.glyphs)
+            strings = [tuple(islice(glyphs, count)) for count in layout.parts]
+        else:
+            strings = [layout.glyphs]
+        for left, top, glyph in chain.from_iterable(
+            _string_ink(string, self._width, self._height) for string in strings
+        ):
             if glyph.smoothing == "gray" and any(_within(glyph, left, top, box) for box in backgrounds):
                 glyph = replace(glyph, smoothing="opaque gray")
             if glyph.clip is not None:

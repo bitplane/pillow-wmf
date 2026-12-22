@@ -1,7 +1,7 @@
 """Storage precision shared by GDI arithmetic, not a universal rounding rule."""
 
 from fractions import Fraction
-from math import copysign, floor, inf
+from math import copysign, floor, inf, isfinite
 from struct import Struct
 from struct import error as StructError
 
@@ -15,6 +15,16 @@ def float32(value: float) -> float:
         return _BINARY32.unpack(_BINARY32.pack(value))[0]
     except (OverflowError, StructError):  # StructError: an integer past binary64.
         return copysign(inf, value) if isinstance(value, float) else inf if value > 0 else -inf
+
+
+def unscaled(value, scale) -> float:
+    """A device length in logical units, by the single-precision inverse of the ``scale``, as GDI takes it.
+
+    One too large to convert, under a vanishing scale, converts to nothing.
+    """
+    scale = float32(float(scale))
+    length = float32(float(value) * float32(1 / scale)) if scale else inf
+    return length if isfinite(length) else 0.0
 
 
 def efloat_sqrt(value: float) -> float:

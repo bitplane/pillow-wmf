@@ -439,7 +439,7 @@ class ArabicRun:
             alone = not all(strike.cmap.get(ord(character)) for character in text)
             if backward or not alone or all(map(zero_width, text)):
                 return self._shape_plain(strike, text, indices, backward, control=True, alone=alone)
-        elif backward or script in (COMMON, *_DIGITS) or "latn" in strike.face.layout_scripts:
+        elif backward or script in (COMMON, *_DIGITS) or "latn" in strike.face.substituted_scripts:
             return self._shape_plain(strike, text, indices, backward)
         return self._shape_raw(strike, text, indices)
 
@@ -746,4 +746,7 @@ def _merged(layouts):
         layouts[-1].position,
         tuple(rule for layout in layouts for rule in layout.decorations),
         layouts[-1].fixed_position,
+        parts=tuple(count for layout in layouts for count in layout.parts or (len(layout.glyphs),))
+        if len(layouts) > 1
+        else layouts[0].parts,
     )
