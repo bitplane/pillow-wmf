@@ -229,7 +229,8 @@ realizes a vector face as follows:
   along the escapement as the page maps it: reflected vertically, the
   escapement and orientation negate; reflected across, the escapement
   reflects across (1800 less it) and the orientation negates; reflected
-  both ways, the escapement turns half round. TA_UPDATECP moves the 28.4 current position by the
+  both ways, the escapement turns half round. A run half a turn from its
+  glyphs goes against them on every page instead. TA_UPDATECP moves the 28.4 current position by the
   run's end vector, and the next run starts there; the logical current
   position is the device pixel it lies in. TA_RIGHT moves it back to the
   run's start instead, and TA_CENTER leaves it. Under a GM_ADVANCED

@@ -318,6 +318,9 @@ class TextPreparation:
                     request = replace(request, escapement=(1800 + escapement) % 3600)
                 else:
                     request = replace(request, escapement=(1800 - escapement) % 3600, orientation=-orientation % 3600)
+                if oriented == 1800:
+                    # Against its glyphs a run stays, however the page maps them.
+                    request = replace(request, escapement=(request.orientation + 1800) % 3600)
             elif sx * sy < 0:
                 # A reflected page draws the run unreflected, turned the other way.
                 request = replace(request, escapement=-request.escapement, orientation=-request.orientation)
