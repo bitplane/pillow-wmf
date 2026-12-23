@@ -13,7 +13,8 @@ play in one of three ways:
 
 from dataclasses import replace
 
-from ..binary import Limits
+from .. import compressed
+from ..binary import FormatError, Limits
 from ..emf.file import Header
 from ..playback import Omission
 from .clipping import Clipping
@@ -116,13 +117,20 @@ def play_metafile_image(
     # These play the files that have such records.
     from . import player, wmf_picture
 
+    if compressed.accepts(image.data):
+        return ()  # Windows draws none, not even those it would draw if they were not compressed.
     nesting = nesting.deeper()
     window = None
     # A few records can play the same metafile over and over.
     graphics.charge(BYTE_WORK * len(image.data))
     metafile = image.metafile(limits)
     graphics.charge(RECORD_WORK * len(metafile.records))
+    if image.metafile_type != MetafileType.WMF_PLACEABLE and metafile.header.empty:
+        return ()
     if image.metafile_type == MetafileType.WMF_PLACEABLE:
+        if metafile.header.type == 0:
+            # It loads no such file, but plays one without a placeable header.
+            raise FormatError("GDI+ takes no placeable WMF of header type 0")
         window = placeable_bounds(image.placeable)  # Otherwise the object was not accepted.
         inch = int.from_bytes(image.placeable[PLACEABLE_INCH], "little", signed=True)
         dpi = (float(inch if inch > 0 else DEFAULT_WMF_INCH),) * 2

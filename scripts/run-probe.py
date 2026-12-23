@@ -80,6 +80,7 @@ PROBES = {
         "raster-fonts",
         {"raster-fonts": (), "raster-default": ("--default-only",), "raster-recorded": ("--recorded",)},
     ),
+    **_family("probe-windows-stock-fonts.py", "stock-fonts", {"stock-fonts": ()}),
     **_family("probe-windows-default-fallback.py", "default-fallback", {"default-fallback": ()}),
     **_family("probe-windows-vector-fonts.py", "vector-fonts", {"vector-fonts": ()}),
     **_family(
@@ -161,6 +162,7 @@ PROBES = {
     "corpus-boundaries": Probe("probe-windows-corpus-boundaries.py", output="corpus-boundaries"),
     "emfplus-reference": Probe("probe-windows-emfplus-reference.py", output="emfplus-reference"),
     "embedded-emf": Probe("probe-windows-embedded-emf.py", output="embedded-emf"),
+    "rare-forms": Probe("probe-windows-rare-forms.py", output="rare-forms"),
     "raster-reading": Probe("probe-windows-raster-reading.py", ("--output", "raster-reading"), "raster-reading"),
     **_family(
         "probe-windows-font-edges.py",

@@ -68,6 +68,9 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     def extend_limits(self, size: int) -> None:
         self.drawing.extend_limits(size)
 
+    def charge_work(self, units: int) -> None:
+        self.drawing.charge_work(units)
+
     def _check_usable(self):
         super()._check_usable()
         if any(backend._failed for backend in self._backends) or self._backend_revisions != tuple(

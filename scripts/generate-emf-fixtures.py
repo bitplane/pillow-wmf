@@ -18,6 +18,7 @@ import alpha_bitfields_cases
 import alpha_flag_cases
 import broken_fonts
 import cleartype_reach_fixtures
+import colour_space_fixtures
 import composite_fixtures
 import core_dib_pattern_cases
 import dib_malformed_cases
@@ -42,6 +43,7 @@ import emfplus_image_fixtures
 import emfplus_image_header_fixtures
 import emfplus_image_rule_fixtures
 import emfplus_jpeg_kind_fixtures
+import emfplus_other_format_fixtures
 import emfplus_record_fixtures
 import emfplus_refused_bmp_fixtures
 import emfplus_refused_icon_fixtures
@@ -64,6 +66,7 @@ import malformed_emf_cases
 import pal_indices_pattern_cases
 import saved_image_fixtures
 import scaled_em_fixtures
+import stock_font_cases
 import text_path_fixtures
 import text_width_fixtures
 import upright_cell_fixtures
@@ -416,6 +419,7 @@ def drawings():
     yield from font_edge_fixtures.cases(Drawing)
     yield from broken_fonts.cases(Drawing)
     yield from text_width_fixtures.cases(Drawing)
+    yield from colour_space_fixtures.cases(Drawing)
     yield from emfplus_fixtures.cases()
     yield from extreme_emf_cases.cases()
     yield from emfplus_gdi_fixtures.cases()
@@ -442,6 +446,7 @@ def drawings():
     yield from emfplus_tiff_layout_fixtures.cases()
     yield from emfplus_jpeg_kind_fixtures.cases()
     yield from emfplus_image_header_fixtures.cases()
+    yield from emfplus_other_format_fixtures.cases()
     yield from emfplus_effect_fixtures.cases()
     yield from emfplus_brush_fixtures.cases()
     yield from emfplus_string_fixtures.cases()
@@ -454,6 +459,7 @@ def drawings():
     yield from escapement_fixtures.cases()
     yield from scaled_em_fixtures.cases()
     yield from upright_cell_fixtures.cases()
+    yield from stock_font_cases.emf_cases()
     yield from cleartype_reach_fixtures.cases()
     yield from aligned_extent_fixtures.cases()
     yield from accent_fixtures.cases()

@@ -283,7 +283,7 @@ class TextPreparation(LanguagePackText):
         options = args.get("options", 0)
         run = ArabicRun(
             self,
-            self._current_font(),
+            self._logical_font(self._current_font(), face),
             face,
             characters,
             reversed_reading,
