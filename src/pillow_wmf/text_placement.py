@@ -137,6 +137,8 @@ class _Run:
     measured: bool = False
     # Whether the page or the transform reflects an axis.
     reflected: bool = False
+    # Whether the font's own transform turns its cell upside down, and with it the way to the baseline.
+    upended: bool = False
     # Whether the run is of glyph indices, or the ANSI code page holds all of its characters.
     ansi_run: bool = False
     # Whether the run is a part of one that holds Arabic, see ``TextPreparation.plain_text``.
@@ -423,7 +425,8 @@ class _Run:
     @cached_property
     def baseline(self):
         ascent, descent = self.font.alignment_cell or (self.font.ascent, self.font.descent)
-        baseline = self.y + (ascent if self.vertical == 0 else -descent if self.vertical == 8 else 0)
+        offset = ascent if self.vertical == 0 else -descent if self.vertical == 8 else 0
+        baseline = self.y + (-offset if self.upended else offset)
         if self.mirrored_layout and self.horizontal:
             # Mirroring the run's reference edge translates both components of
             # paired spacing, while glyph order and individual offsets stay LTR.

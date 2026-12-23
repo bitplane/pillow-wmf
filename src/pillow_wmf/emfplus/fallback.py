@@ -40,6 +40,7 @@ from ..scripts import (
     TIBETAN,
     YI,
 )
+from ..text_encoding import private_use
 from .scripts import CONTROL
 from .text_engine import GENERIC_FAMILIES
 
@@ -99,10 +100,9 @@ class Fallback:
         return self._known[key]
 
     def _find(self, codepoint: int, script: int) -> FontFace | None:
-        private = 0xE000 <= codepoint <= 0xF8FF or codepoint >= 0xF0000
         if script in LINKED_ONLY:
             found = self._linked(codepoint)
-        elif private:
+        elif private_use(codepoint):
             found = None if codepoint in END_USER else self._linked(codepoint)
         else:
             names = (SCRIPT_FAMILIES[script],) if script in SCRIPT_FAMILIES else GENERIC_FAMILIES

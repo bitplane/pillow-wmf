@@ -262,7 +262,7 @@ class LanguagePackText(TextRuns):
             (abs(sx), abs(sy)),
             characters=characters,
             advanced=self.mapping.graphics_mode == GM_ADVANCED,
-            aspect=self.font_aspect(),
+            aspect=self.font_aspect(request, face),
         )
         scale = abs(Fraction(sx))
         along, _ = self.baseline_scales(request)

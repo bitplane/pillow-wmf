@@ -252,6 +252,37 @@ def test_a_turned_glyph_shows_within_the_bounds_of_its_cell(fonts, em, corner, d
     assert bool(ink(dc)) == drawn
 
 
+def scaled_record(fonts, scales, alignment=24, characters="A"):
+    dc = draw_text(fonts, -12, characters="", size=64, transform=(1, 0, 0, 1, 0, 0))
+    dc.set_text_alignment(alignment)
+    dc.set_font_xform(*scales)
+    dc.ext_text_out(8, 32, UnicodeText(characters), 0, None)
+    return ink(dc)
+
+
+def test_text_records_stretch_by_scales_however_small(fonts):
+    """Charts store whole numbers there, whose bits are floats that only just differ from zero."""
+
+    def bits(value):
+        return struct.unpack("<f", struct.pack("<I", value))[0]
+
+    plain = scaled_record(fonts, (1.0, 1.0))
+    assert scaled_record(fonts, (bits(2540), bits(4572))) == scaled_record(fonts, (1.0, 1.8)) != plain
+    assert scaled_record(fonts, (bits(2540), bits(2540))) == plain
+    # The font's own scale times these leaves nothing of a float.
+    assert not scaled_record(fonts, (bits(10), bits(18)))
+    # Only zero leaves the page's scales in force.
+    for zero in (0.0, -0.0):
+        assert scaled_record(fonts, (zero, 5.0)) == scaled_record(fonts, (5.0, zero)) == plain
+
+
+@pytest.mark.parametrize("alignment", [0, 8, 24])
+def test_an_upended_record_has_its_baseline_across_the_reference_point(fonts, alignment):
+    upright, upended = (scaled_record(fonts, (1.0, scale), alignment) for scale in (1.0, -1.0))
+    # A stands on the baseline, or hangs from it, cut to the cells of its run.
+    assert min(y for _, y in upended) == 63 - max(y for _, y in upright)
+
+
 def test_a_record_turns_by_the_signs_of_its_font_scales(fonts):
     def ends(scales):
         dc = draw_text(fonts, -12, characters="", size=64, escapement=300, transform=(1, 0, 0, -1, 0, 64))
