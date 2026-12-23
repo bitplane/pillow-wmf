@@ -54,6 +54,7 @@ OPENED_BESIDE_NOTHING = OPENED | {
     GREY: (ALONE, (BYTES, APART | {32}), ({16}, APART - {8} | {32}), *OPENED[GREY][3:]),
     RGB: (NONE, NONE, NONE, *OPENED[RGB][3:]),
 }
+NOT_IN_COLOUR = {2, 4, 5, 6}  # The formats of more than 8 bits that it has no RGB of. Unknown ones are plain numbers.
 PACKED = {3, 5, 6, 7, 12}  # Those that are taken apart here, not by Pillow.
 TURNED = {3, 5, 7}  # Windows reads these from the lowest bit of each byte, but as numbers from their highest.
 FULL = 0xFFFF
@@ -77,11 +78,16 @@ class Samples:
         return COLOURS.get(self.space, 1) + (self.alpha is not None)
 
 
+def sample_format(data: bytes, found: tiff_files.Directory) -> int:
+    """That of the first sample, of which Windows has 16 bits whatever the type of the tag."""
+    return found.value(data, SAMPLE_FORMAT, 1) & 0xFFFF
+
+
 def described(data: bytes, found: tiff_files.Directory) -> Samples:
     """The samples that the tags describe, if Windows opens an image of them."""
     space, count = found.value(data, tiff_files.PHOTOMETRIC), tiff_files.sample_count(data, found)
     bits, extra = found.values(data, tiff_files.BITS, [1])[0], found.values(data, tiff_files.EXTRA_SAMPLES, [])
-    compression, sample_format = (found.value(data, tag, 1) for tag in (tiff_files.COMPRESSION, SAMPLE_FORMAT))
+    compression, numbers_as = found.value(data, tiff_files.COMPRESSION, 1), sample_format(data, found)
     planar = count > 1 and found.value(data, tiff_files.PLANAR) == 2
     in_jpeg = compression == tiff_files.JPEG
     if space in GREYS:
@@ -97,7 +103,7 @@ def described(data: bytes, found: tiff_files.Directory) -> Samples:
         bits not in table[GREY if grey else space][min(count, 5) - 1][planar]
         or count > (COLOURS.get(space, 1) + MOST_EXTRA if extra else MOST_UNDECLARED)
         or (planar or bits != 8 if in_jpeg else space == YCBCR)
-        or (space == RGB and bits > 8 and sample_format not in (1, FLOAT))
+        or (space == RGB and bits > 8 and numbers_as in NOT_IN_COLOUR)
     ):
         name = f"{NAMES.get(space, 'grey')} of {count} samples of {bits} bits"
         raise UnreadableImage(f"Windows does not open TIFF images in {name}")
@@ -111,7 +117,7 @@ def described(data: bytes, found: tiff_files.Directory) -> Samples:
     beside = count > 3 if space == RGB else grey and not alone
     if not beside or (alpha == STRAIGHT if bits > 8 else grey and bits < 5):
         alpha = None
-    halves = space == RGB and bits > 8 and sample_format == FLOAT
+    halves = space == RGB and bits > 8 and numbers_as == FLOAT
     return Samples(space, count, bits, planar, alone, halves, alpha)
 
 
