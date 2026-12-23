@@ -298,6 +298,13 @@ class TextRuns(TextRealization):
                     Fraction(value + sign * step, 16) for value, step in zip(fixed_origin, end, strict=True)
                 ),
             )
+        precise_origin = None
+        if advances:
+            # Each glyph's pixel rounds half up on the device: where the run
+            # goes back along its axis, that is half down along the run.
+            axis, back = turns % 2, turns in (1, 2)
+            beyond = fixed_origin[axis] - origin[axis] * 16
+            precise_origin = origin[0] + Fraction(-beyond - 1 if back else beyond, 16), origin[1]
         lay = partial(
             layout_text,
             font,
@@ -305,6 +312,8 @@ class TextRuns(TextRealization):
             y=origin[1],
             alignment=alignment,
             opaque=self.state.background_mode == OPAQUE,
+            precise_origin=precise_origin,
+            reflected=True,
             max_pixels=self.max_bitmap_pixels,
             scale=scale[0],
             extra=self._character_extra(face, advances),
@@ -417,7 +426,7 @@ class TextRuns(TextRealization):
         if not update:
             return TextLayout(tuple(placed), background, decorations=decorations, extents=extents, size=size)
         end = x + advance[0], y + advance[1]
-        position = self.mapping.logical_from_fixed(*(value >> 4 << 4 for value in end))
+        position = self.mapping.text_end(end)
         return TextLayout(
             tuple(placed),
             background,
@@ -565,7 +574,7 @@ class TextRuns(TextRealization):
             # The current position moves by the run's advance, back for TA_RIGHT.
             sign = -1 if alignment & 6 == 2 else 1
             fixed_position = tuple(start + sign * step for start, step in zip(fixed_origin, run.advance, strict=True))
-            position = self.mapping.logical_from_fixed(*fixed_position)
+            position = self.mapping.text_end(fixed_position)
         spacings = [extra + (break_extra if place in breaks else 0) for place in range(len(letters))]
         reaches = length = None
         if advance_matrix is not None:

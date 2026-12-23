@@ -8,7 +8,8 @@ each is a class here:
 - ``_ExplicitRun``: a vector run off the device axes with explicit advances,
   by their logical sums;
 - ``_SlantedRun``: a vector run with a slanted escapement on a page that at
-  most scales; ``_ScaledSlantedRun`` where a transform scales it.
+  most scales; ``_ScaledSlantedRun`` where a transform scales it;
+- ``_TurnedRun``: a vector run turned by right angles, with explicit advances.
 
 ``layout_text`` chooses among them.
 """
@@ -54,7 +55,9 @@ def _kind(font, escapement, advances, vertical_advances):
         return _Run
     placement, slanted = font.placement, bool(escapement % 900)
     if placement is None:
-        return _SlantedRun if slanted else _Run
+        if slanted:
+            return _SlantedRun
+        return _TurnedRun if advances and not vertical_advances and escapement % 3600 else _Run
     # The driver's sums need a baseline that lies off both axes.
     summed = not advances and not vertical_advances and placement[0] and placement[1]
     if slanted and _only_scales(font.transform):
@@ -399,10 +402,18 @@ class _Run:
         """The current position that TA_UPDATECP leaves; a centred run leaves it as it was."""
         if not self.alignment & 1 or self.horizontal == 6:
             return None
+        if (end := self.advance_vector) is not None:
+            sign = -1 if self.horizontal else 1
+            return tuple(x + sign * Fraction(step, 16) for x, step in zip(self.device_reference, end, strict=True))
         width, height = self.width, self.rises[-1]
         if self.horizontal:
             width, height = -width, -height if self.mirrored_layout else height
         return self._project(self.x + width, self.y + height, snap=False)
+
+    @property
+    def advance_vector(self):
+        """The run's advance on the device in 28.4, where GDI places the glyphs by such vectors; else None."""
+        return None
 
     @property
     def extents(self):
@@ -682,6 +693,10 @@ class _DriverRun(_Run):
     def total(self):
         return [floor(sum(step[axis] for step in self.steps) + 0.5) for axis in (0, 1)]
 
+    @property
+    def advance_vector(self):
+        return self.total
+
     @cached_property
     def start(self):
         start = [int(x * 16) - drop for x, drop in zip(self.device_reference, self._drop(), strict=True)]
@@ -737,11 +752,15 @@ class _ExplicitRun(_Run):
 
     @cached_property
     def placed(self):
-        """The glyphs' origins and the box's corners, in 28.4 from the reference point."""
+        """The glyphs' origins and the box's corners, in 28.4 from the reference point, and the run's advance."""
         dx, dy = self.strike.driver_drop(self.vertical)
         advances = [advance + self.extra for advance in self.advances]
         unit = self.strike.baseline_unit(self.transform)
         return self.strike.placed_layout(self.widths, (advances, unit), self.alignment, self.escapement, (-dx, -dy))
+
+    @property
+    def advance_vector(self):
+        return self.placed[2]
 
     @cached_property
     def origins(self):
@@ -773,7 +792,7 @@ class _SlantedRun(_Run):
 
     @cached_property
     def placed(self):
-        """The glyphs' origins and the box's corners, in 28.4 from the reference point."""
+        """The glyphs' origins and the box's corners, in 28.4 from the reference point, and the run's advance."""
         strike, device, (steps, spacing) = self.strike, self.device_scale, self.fixed_steps
         placed = None
         if self.advances:
@@ -812,13 +831,16 @@ class _SlantedRun(_Run):
         return [(floor(x + Fraction(dx + 8, 16)), floor(y + Fraction(dy + 8, 16))) for dx, dy in origins]
 
     @property
+    def advance_vector(self):
+        return None if self.vertical_advances else self.placed[2]
+
+    @property
     def position(self):
         position = super().position
         if position is None or not self.vertical_advances:
             return position
         # The current position moves by the run's end, or back to its start.
-        dx, dy = self.paired[1]
-        return self.x + Fraction(dx, 16), self.y + Fraction(dy, 16)
+        return tuple(x + Fraction(step, 16) for x, step in zip(self.device_reference, self.paired[1], strict=True))
 
     @property
     def extents(self):
@@ -862,10 +884,21 @@ class _SlantedRun(_Run):
 class _ScaledSlantedRun(_DriverRun, _SlantedRun):
     """A slanted run without explicit advances under a transform that scales it.
 
-    Its glyphs lie as in any slanted run, its box and rules as in a run the
-    driver's sums place.
+    The driver's sums place it, but it reports extents as any slanted run.
     """
 
+
+class _TurnedRun(_Run):
+    """A vector run turned by right angles, with explicit advances.
+
+    They can end between pixels, so its glyphs lie as in a slanted run. Its
+    box is any run's, in whole pixels.
+    """
+
+    placed = _SlantedRun.placed
+    least_scale = _SlantedRun.least_scale
+    reference_point = _SlantedRun.reference_point
+    advance_vector = _SlantedRun.advance_vector
     origins = _SlantedRun.origins
 
 

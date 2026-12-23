@@ -353,6 +353,9 @@ class _State(DrawingState):
     # The mapping GDI last inverted, by which an arc's end becomes a logical
     # position when the transform changes. Few calls invert it.
     inverted: Mapping | None = None
+    # The 28.4 point text last left the current position at, which a changed
+    # transform leaves alone, unlike an arc's.
+    text_end: tuple[int, int] | None = None
     # The pen that drawing last used. A new one uses the transform too.
     drawn_pen: _Object | None = None
 
@@ -676,6 +679,8 @@ class Recorder(TraceContext):
         transform it last inverted, at first none.
         """
         if fixed_position is not None:
+            if fixed_position == state.text_end:
+                return position, None, fixed_position
             inverted = state.inverted
             position = fixed_position if inverted is None else inverted.device_logical_point(*fixed_position)
         return position, None, None
@@ -948,8 +953,7 @@ class Recorder(TraceContext):
         if position is not None:
             state.position = position
             state.device_position = None
-            state.text_position = (position, fixed_position)
-            state.fixed_position = None
+            state.fixed_position = state.text_end = fixed_position
 
     def _record_select_palette(self, a, state, records):
         handle = a["handle"]
@@ -1247,6 +1251,7 @@ class Recorder(TraceContext):
         state.position = (floor(end[0]), floor(end[1]))
         state.device_position = None
         state.fixed_position = path.commands[-1][-1]
+        state.text_end = None
 
     def _record_arc_to(self, a, state, records):
         outer, inner = self._shape_box(state, a)

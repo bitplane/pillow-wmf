@@ -11,9 +11,14 @@ may refuse it, and ``cases`` what is drawn with them. A case is JSON data:
   and ``opaque`` (default true): ExtTextOut's options and advances and the
   DC's state; ``update`` draws each line twice from the current position.
 - ``zoom`` (viewport over window extent), ``world`` (a GM_ADVANCED transform
-  about the surface's centre, where the text then starts) and ``flip``.
+  about the surface's centre, where the text then starts) and ``page`` (the same
+  for a page's extents: a factor for each axis, negative to mirror it).
 - ``mapper_flags``: SetMapperFlags before the font is selected.
-- ``record``: also describe the records a metafile DC makes of the text.
+- ``arc``: ArcTo leaves the current position the first line starts from.
+- ``line_to``: last, a thin red LineTo from where the text left the current
+  position to a point given from the text's start.
+- ``record``: also describe the records a metafile DC makes of the text; with
+  ``line_to`` its current positions and bounds instead.
 
 ``metafiles`` are played instead of drawn.
 """
@@ -335,6 +340,73 @@ def _spacing_cases(add):
                     add(name, {**font, **turn}, [line], size=[200, 200], update=True, **position, **settings)
 
 
+def _position_cases(add):
+    """Two runs that move the current position and a LineTo from where they leave it, on turned, sheared,
+    mirrored and scaled pages in both graphics modes. The runs end between pixels where the page lets them."""
+    turns = {
+        "level": {},
+        "quarter": {"escapement": 900, "orientation": 900},
+        "slanted": {"escapement": 300, "orientation": 300},
+        "quarter-apart": {"escapement": 900},
+        "slanted-apart": {"escapement": 300},
+        "glyphs-apart": {"orientation": 900},
+    }
+    worlds = {
+        "scaled": [1.5, 0, 0, 1.5],
+        "stretched": [1.5, 0, 0, 1.25],
+        "90": [0, 1, -1, 0],
+        "180": [-1, 0, 0, -1],
+        "270": [0, -1.5, 1.5, 0],
+        "turned": [0.8, 0.6, -0.6, 0.8],
+        "sheared": [1, 0.25, 0.5, 1.25],
+        "mirrored-x": [-1.5, 0, 0, 1.5],
+        "mirrored-y": [1.5, 0, 0, -1.5],
+    }
+    places = {f"advanced-{name}": {"world": world} for name, world in worlds.items()}
+    pages = {"scaled": [1.5, 1.5], "mirrored-x": [-1.5, 1.5], "mirrored-y": [1.5, -1.5], "mirrored-xy": [-1.5, -1.5]}
+    places |= {f"compatible-{name}": {"page": page} for name, page in pages.items()}
+    advances, line = [13, 10], [-15, 40]
+    vector = {"face": "PWE Vector", "height": 24}
+    states = {
+        "advances": {"advances": advances},
+        "plain": {},
+        "advances-right": {"advances": advances, "align": 2},
+        "plain-right": {"align": 2},
+        "centred": {"align": 6},
+        "bottom": {"align": 8},
+        "baseline": {"advances": advances, "align": 24},
+    }
+    common = {"size": [300, 300], "opaque": False, "update": True, "line_to": line, "record": True}
+    for place, position in places.items():
+        for turn, font in turns.items():
+            for state in ("advances", "plain-right"):
+                add(
+                    f"position-vector-{place}-{turn}-{state}",
+                    {**vector, **font},
+                    ["AB"],
+                    **common,
+                    **position,
+                    **states[state],
+                )
+    for place in ("advanced-turned", "compatible-mirrored-x"):
+        for turn in ("level", "slanted", "slanted-apart"):
+            for state in ("plain", "advances-right", "centred", "bottom", "baseline"):
+                name = f"position-vector-{place}-{turn}-{state}"
+                add(name, {**vector, **turns[turn]}, ["AB"], **common, **places[place], **states[state])
+        for state in ("advances", "plain-right"):
+            add(f"position-arc-{place}-{state}", vector, ["AB"], arc=True, **common, **places[place], **states[state])
+    # The other kinds of font leave it by the same rule.
+    others = {
+        "raster": ({"face": FAMILY, "height": 14}, "AB"),
+        "outline": ({"face": OUTLINE_FACE[0], "height": 20, "quality": 3}, {"glyphs": [2, 3]}),
+    }
+    for face, (font, text) in others.items():
+        for place, position in places.items():
+            if face == "outline" or not place.endswith(("turned", "sheared")):
+                for state in ("advances", "advances-right"):
+                    add(f"position-{face}-{place}-{state}", font, [text], **common, **position, **states[state])
+
+
 def cases():
     result = {}
 
@@ -343,7 +415,15 @@ def cases():
             raise ValueError(f"Repeated case {name}")
         result[name] = {"font": font, "lines": lines, **state}
 
-    for section in (_strike_cases, _charset_cases, _control_cases, _vector_cases, _paired_cases, _spacing_cases):
+    for section in (
+        _strike_cases,
+        _charset_cases,
+        _control_cases,
+        _vector_cases,
+        _paired_cases,
+        _spacing_cases,
+        _position_cases,
+    ):
         section(add)
     return result
 

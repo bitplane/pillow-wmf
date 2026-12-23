@@ -449,6 +449,10 @@ class Mapping:
         """GDI's device-to-logical mapping of a whole pixel; see ``fixed_logical_point``."""
         return self.fixed_logical_point(x * 16, y * 16)
 
+    def text_end(self, point) -> tuple[int, int]:
+        """The logical current position of text that ends at a 28.4 point: that of the pixel it lies in."""
+        return self.device_logical_point(*(value >> 4 for value in point))
+
     def fixed_logical_point(self, x16: int, y16: int) -> tuple[int, int]:
         """GDI's device-to-logical mapping of a 28.4 point.
 
@@ -530,22 +534,6 @@ class Mapping:
             result.append(-magnitude if numerator * window < 0 else magnitude)
         if self.rtl:
             result[0] = -result[0]
-        return tuple(result)
-
-    def advance_logical_position(self, logical_origin, device_origin, device_position):
-        """Map a text-layout displacement back to the logical current position.
-
-        Retain the fractional logical start. Native current-position updates
-        floor the displaced device coordinate before inverse mapping.
-        """
-        result = []
-        for axis, scale in enumerate(self.linear_scale):
-            if not scale:
-                result.append(logical_origin[axis])
-                continue
-            coordinate = (logical_origin[axis] - self.window_origin[axis]) * scale + self.viewport_origin[axis]
-            delta = device_position[axis] - device_origin[axis]
-            result.append(((coordinate + delta) // 1 - self.viewport_origin[axis]) / scale + self.window_origin[axis])
         return tuple(result)
 
     def set_mode(self, mode: int) -> None:

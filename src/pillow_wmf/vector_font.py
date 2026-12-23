@@ -994,10 +994,11 @@ class VectorStrike(CodedGlyphs):
         return tuple(float(value) for value in self.slant) if self.slant is not None else (1.0, 1.0)
 
     def slanted_layout(self, widths, escapement, alignment, device=1, *, spacing=None, steps=None, placed=None):
-        """Glyph origins and the box of a GM_COMPATIBLE run turned off the axes.
+        """Glyph origins, the box and the end of a GM_COMPATIBLE run turned off the axes.
 
         Returns each glyph's cell origin and the box's four corners, as 28.4
-        offsets from the reference point under the SetTextAlign ``alignment``.
+        offsets from the reference point under the SetTextAlign ``alignment``,
+        and the run's advance vector.
         The baseline lies the turned ascent below the reference point for
         TA_TOP (the turned descent above it for TA_BOTTOM), through the
         escapement's single sine and cosine, each axis rounded half away from
@@ -1070,7 +1071,7 @@ class VectorStrike(CodedGlyphs):
             (top[0] + run[0] + height[0], top[1] + run[1] + height[1]),
             (top[0] + height[0], top[1] + height[1]),
         )
-        return origins, box
+        return origins, box, turn(pen)
 
     def baseline_unit(self, transform):
         """The 28.4 device length of a logical unit along the glyph baseline, under a linear ``transform``."""
@@ -1079,7 +1080,8 @@ class VectorStrike(CodedGlyphs):
         return float32(_layout_length(tuple(float(value) for value in transform), base) * 16)
 
     def placed_layout(self, widths, placed, alignment, escapement, lift):
-        """GDI's layout of a run placed by explicit advances: 28.4 origins and box corners from the reference point.
+        """GDI's layout of a run placed by explicit advances: 28.4 origins and box corners from the reference point,
+        and the run's end vector.
 
         ``placed`` holds the logical advances and ``unit``, the 28.4 device
         length of a logical unit along the glyph baseline; ``lift`` is the
@@ -1121,7 +1123,7 @@ class VectorStrike(CodedGlyphs):
         for height, distance in ((ascent, low), (ascent, high), (descent, high), (descent, low)):
             (hx, hy), (ax, ay) = _turned(height, side), _turned(distance, base)
             corners.append((start[0] + hx + ax, start[1] + hy + ay))
-        return tuple(origins), tuple(corners)
+        return tuple(origins), tuple(corners), end
 
     def driver_extents(self, widths, escapement, least=1, spacing=None, unit=None):
         """The logical extent of each prefix of a run turned with its glyphs, as GetTextExtentExPoint reports it.

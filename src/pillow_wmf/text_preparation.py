@@ -191,8 +191,7 @@ class TextPreparation(LanguagePackText):
             # The current position is the turned run's end on the page.
             pixels = [Fraction(value, 16) for value in fixed_origin] if vertical_advances else origin
             moved = _moved(fixed_origin, pixels, layout.position)
-            position = tuple(map(math.floor, self.mapping.logical_from_fixed(*moved)))
-            return replace(layout, position=position, fixed_position=moved)
+            return replace(layout, position=self.mapping.text_end(moved), fixed_position=moved)
         if not vector and self.general_text(request):
             if analysed and runs is None:
                 # Left to right, the language pack draws each script's characters in a part of their own,
@@ -235,22 +234,19 @@ class TextPreparation(LanguagePackText):
         )
         if layout.position is None:
             return layout
-        moved = _moved(fixed_origin, origin, layout.position)
-        if vector and request.escapement % 900:
-            # A slanted vector run's logical current position is the device
-            # pixel its 28.4 position lies in.
-            position = self.mapping.logical_from_fixed(*(value >> 4 << 4 for value in moved))
-        else:
-            position = self.mapping.advance_logical_position(self.state.position, origin, layout.position)
-        return replace(layout, position=position, fixed_position=moved)
+        # A vector run laid out through a transform starts from the exact 28.4 point.
+        exact = vector and self.vector_transform()[0] is not None
+        moved = _moved(
+            fixed_origin, [Fraction(value, 16) for value in fixed_origin] if exact else origin, layout.position
+        )
+        return replace(layout, position=self.mapping.text_end(moved), fixed_position=moved)
 
     def _reference_point(self, args):
         """Where the run starts: the logical point, its pixel, and its 28.4 device position."""
         text_state = self.state.text_state
         logical = self.state.position if text_state.alignment & TA_UPDATECP else (args["x"], args["y"])
-        continued = self.state.text_position
-        if text_state.alignment & TA_UPDATECP and continued is not None and continued[0] == self.state.position:
-            exact = continued[1]
+        exact = self.state.fixed_position
+        if text_state.alignment & TA_UPDATECP and exact is not None:
             return logical, tuple((value + 8) >> 4 for value in exact), exact
         return logical, self.mapping.device_point(*logical), self.mapping.fixed_point(*logical)
 
@@ -308,7 +304,7 @@ class TextPreparation(LanguagePackText):
             options |= ETO_PDY
             advances = tuple(value for pair in zip(advances, rises, strict=True) for value in pair)
         text_state = replace(self.state.text_state, alignment=alignment, font=strike.request)
-        state = replace(self.state, text_state=text_state, position=point, text_position=None)
+        state = replace(self.state, text_state=text_state, position=point, fixed_position=None)
         x, y = point
         args = {"x": x, "y": y, "text": text, "options": options, "advances": advances}
         return replace(self, state=state, plain_face=strike.face)._layout(args)

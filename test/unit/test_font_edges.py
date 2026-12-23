@@ -9,11 +9,15 @@ other cases in. ``fallback`` lists the cases it drew partly in a system
 fallback face and ``thai`` those its Thai shaper changed; neither has its
 pixels here. ``averageless`` holds the runs of ``averageless_face_cases``:
 the face and metrics realized, ExtTextOutW's results,
-GetTextExtentExPointW's extents and the surface.
+GetTextExtentExPointW's extents and the surface. ``positions`` holds, for
+the runs that move the current position, where each leaves it, on a drawing
+and a metafile DC alike, and where these agree the boxes of the text's
+pixels and of the LineTo's after it, and the metafile header's bounds.
 """
 
 import hashlib
 import json
+import struct
 from pathlib import Path
 
 import font_edge_cases
@@ -22,6 +26,7 @@ from PIL import Image, ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext, render
 from pillow_wmf.bitmap_font import BitmapFontFace, is_control
+from pillow_wmf.emf.recorder import Recorder
 from pillow_wmf.objects import GlyphIndices, UnicodeText
 from pillow_wmf.text import substitutions_drawn
 from pillow_wmf.text_encoding import BLANK_CONTROLS, language_flags
@@ -55,8 +60,14 @@ def fonts(script):
 
 def draw(fonts, case):
     """Draw a case as the probe does; the surface and the current position after each output."""
+    dc = RasterContext(*case.get("size", (640, 240)), fonts=fonts)
+    positions = play(dc, case)
+    return dc.image.convert("RGB"), positions
+
+
+def play(dc, case):
+    """Make a case's calls; the current position after each output, if they move it."""
     width, height = case.get("size", (640, 240))
-    dc = RasterContext(width, height, fonts=fonts)
     dc.set_map_mode(8)
     x, y = 24, 24
     if world := case.get("world"):
@@ -64,6 +75,12 @@ def draw(fonts, case):
         m11, m12, m21, m22 = world
         dc.set_graphics_mode(2)
         dc.set_world_transform(m11, m12, m21, m22, x - (m11 * x + m21 * y), y - (m12 * x + m22 * y))
+    elif page := case.get("page"):
+        x, y = width // 2, height // 2
+        dc.set_window_extent(width, height)
+        dc.set_viewport_extent(int(width * page[0]), int(height * page[1]))
+        dc.set_window_origin(x, y)
+        dc.set_viewport_origin(x, y)
     elif case.get("align", 0) & 6:
         x = width // 2
     if zoom := case.get("zoom"):
@@ -89,10 +106,15 @@ def draw(fonts, case):
             line = UnicodeText(line) if isinstance(line, str) else bytes(line)
         if update:
             dc.move_to(x, top)
+        if case.get("arc"):
+            dc.arc_to(x - 21, top - 14, x + 20, top + 15, x + 40, top, x + 40, top + 37)
         for _ in range(2 if update else 1):
             dc.ext_text_out(x, top, line, options=options, advances=tuple(case.get("advances", ())))
             positions.append(list(dc._state.position))
-    return dc.image.convert("RGB"), positions if update else []
+    if line := case.get("line_to"):
+        dc.select_object(dc.create_pen(0, 0, 0x0000FF))
+        dc.line_to(x + line[0], y + line[1])
+    return positions if update else []
 
 
 def native_image(key, size):
@@ -109,6 +131,57 @@ def test_drawn_surface_matches_native(fonts, cases, name):
     image, positions = draw(fonts, case)
     assert ImageChops.difference(image, native_image(native["image"], image.size)).getbbox() is None
     assert positions == native.get("positions", [])
+
+
+def colour_box(image, colour):
+    """The box of the pixels of one colour, given black, red and white ones."""
+    other = ImageChops.difference(image, Image.new("RGB", image.size, colour)).convert("L")
+    return list(other.point([255] + [0] * 255).getbbox())
+
+
+@pytest.mark.parametrize("name", sorted(NATIVE["positions"]))
+def test_text_leaves_the_current_position_where_native_does(fonts, cases, name):
+    """A second run and a line start there, and a recording DC has it in the same place."""
+    case, native = cases[name], NATIVE["positions"][name]
+    image, positions = draw(fonts, case)
+    assert positions == native["positions"]
+    for key, colour in (("text", "black"), ("line", "red")):
+        if key in native:
+            assert colour_box(image, colour) == native[key]
+    recorder = Recorder(fonts=fonts)
+    assert play(recorder, case) == native["positions"]
+    if "bounds" in native:
+        assert list(struct.unpack_from("<4i", recorder.to_bytes(), 8)) == native["bounds"]
+
+
+@pytest.mark.parametrize("context", (RasterContext, Recorder))
+def test_moving_to_where_text_ended_starts_from_the_whole_point(fonts, context):
+    """The text ends between pixels, and the next run goes on from there unless a MoveTo sets the position anew."""
+    dc = context(80, 40, fonts=fonts) if context is RasterContext else context(fonts=fonts)
+    dc.set_graphics_mode(2)
+    dc.set_world_transform(1.5, 0, 0, 1.5, 0, 0)
+    dc.select_object(dc.create_font(Font(face_name=b"PWE Vector", height=24, weight=400)))
+    dc.set_text_alignment(1)
+    dc.move_to(4, 4)
+    dc.ext_text_out(0, 0, UnicodeText("A"), advances=(13,))
+    assert dc._state.fixed_position == (6 * 16 + 13 * 24, 6 * 16)
+    dc.move_to(*dc._state.position)
+    assert dc._state.fixed_position is None
+
+
+def test_a_recorder_keeps_the_end_of_text_through_a_transform_change(fonts):
+    """As a drawing DC does: the next run goes on from the same device point."""
+    ends = []
+    for dc in (RasterContext(200, 100, fonts=fonts), Recorder(fonts=fonts)):
+        dc.set_graphics_mode(2)
+        dc.select_object(dc.create_font(Font(face_name=b"PWE Vector", height=24, weight=400)))
+        dc.set_text_alignment(1)
+        dc.move_to(20, 20)
+        for scale in (1.5, 1.25):
+            dc.set_world_transform(scale, 0, 0, scale, 0, 0)
+            dc.ext_text_out(0, 0, UnicodeText("A"), advances=(13,))
+        ends.append((dc._state.position, dc._state.fixed_position))
+    assert ends[0] == ends[1]
 
 
 @pytest.mark.parametrize(
