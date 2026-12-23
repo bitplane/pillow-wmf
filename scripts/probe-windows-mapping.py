@@ -2,6 +2,7 @@
 
 import ctypes
 import platform
+import random
 from ctypes import wintypes
 
 from windows_wmf_render import bind, check, reference_surface
@@ -90,6 +91,44 @@ def sequences():
     yield "layout", [("SetLayout", 1), ("SetMapMode", 1), ("SetLayout", 0), ("SetMapMode", 1)]
 
 
+def isotropic_sequences():
+    """MM_ISOTROPIC extents set in turn and read once, at the end; "use" is a call that uses the page between them."""
+    window, viewport = "SetWindowExtEx", "SetViewportExtEx"
+    yield (viewport, 60, 30), (window, 100, 40)
+    yield (window, 100, 40), (viewport, 60, 30)
+    yield (viewport, 60, 30), ("use",), (window, 100, 40)
+    yield (window, 1000, 1000), (viewport, 1000, 1000)
+    yield (window, 1000, 10), (viewport, 1020, 10)  # The height rounds to what it is, and the width stays.
+    yield (window, 10, 1000), (viewport, 10, 1020)
+    yield (window, 1000, 10), (viewport, 10, 1000)  # An axis collapses.
+    yield (window, 10, 1000), (viewport, -1000, 10)
+    yield (window, 60, 60), (viewport, 60, 30), ("ScaleViewportExtEx", 1, 1, 2, 1)
+    yield (window, 60, 60), (viewport, 60, 30), ("use",), ("ScaleViewportExtEx", 1, 1, 2, 1)
+    yield (window, 60, 60), (viewport, 60, 30), ("SetMapMode", 8)
+    yield (window, 60, 60), (viewport, 60, 30), ("use",), ("SetMapMode", 8)
+    yield (window, 60, 60), (viewport, 60, 30), ("SaveDC",), (window, 60, 30), ("RestoreDC", -1)
+    # Setting an extent to what it is changes nothing, even where squaring again would.
+    yield (window, 7, 3), (viewport, 100, 10), ("use",), (window, 7, 3)
+    yield (window, 7, 3), (viewport, 100, 10), ("use",), (window, 8, 3), (window, 7, 3)
+    yield (("SetMapMode", 7),)
+    rng = random.Random(406)
+
+    def extent():
+        reach = rng.choice((9, 60, 400, 3000, 30000))
+        return tuple(rng.choice((1, 1, 1, -1)) * rng.randint(1, reach) for _ in range(2))
+
+    for _ in range(300):
+        steps = []
+        for _ in range(rng.randint(2, 5)):
+            if rng.random() < 0.15:
+                steps.append((rng.choice(("ScaleWindowExtEx", "ScaleViewportExtEx")), *rng.choices(range(1, 6), k=4)))
+            else:
+                steps.append((rng.choice((window, viewport)), *extent()))
+            if rng.random() < 0.3:
+                steps.append(("use",))
+        yield tuple(steps)
+
+
 def bind_probe(gdi):
     ptr, integer, boolean = ctypes.c_void_p, ctypes.c_int, wintypes.BOOL
     for name in ("GetMapMode", "SaveDC"):
@@ -133,6 +172,24 @@ def snapshot(gdi, dc):
     print(f"  LPtoDP={[(point.x, point.y) for point in points]}")
 
 
+def isotropic_extents(calls):
+    """Where a sequence leaves the window and the viewport, as JSON."""
+    with reference_surface(128, 128) as (gdi, dc, _):
+        bind_probe(gdi)
+        gdi.SetMapMode(dc, 7)
+        point = wintypes.POINT()
+        for operation, *args in calls:
+            if operation == "use":
+                gdi.LPtoDP(dc, ctypes.byref(point), 1)
+            else:
+                getattr(gdi, operation)(dc, *args, *((None,) if operation.endswith("ExtEx") else ()))
+        window, viewport = wintypes.SIZE(), wintypes.SIZE()
+        gdi.LPtoDP(dc, ctypes.byref(point), 1)
+        gdi.GetWindowExtEx(dc, ctypes.byref(window))
+        gdi.GetViewportExtEx(dc, ctypes.byref(viewport))
+    return f"[{window.cx}, {window.cy}, {viewport.cx}, {viewport.cy}]"
+
+
 def main():
     print(f"Windows mapping probe: {platform.platform()}; surface=128x128 top-down BGRX")
     print(f"LPtoDP inputs={SAMPLES}")
@@ -152,6 +209,8 @@ def main():
                 result = getattr(gdi, operation)(dc, *args)
                 print(f"{operation}{tuple(args)} -> {result}")
                 snapshot(gdi, dc)
+    print("\nIsotropic extents, for isotropic_extents.json:")
+    print(f"[{', '.join(map(isotropic_extents, isotropic_sequences()))}]")
 
 
 if __name__ == "__main__":

@@ -99,12 +99,14 @@ class ReferenceDevice:
 
     Without a ``dpi``, physical window extents derive from the millimetre
     size instead, as native EMF playback does for the metafile's reference
-    device.
+    device. The size in micrometres, where a header has it, only enters the
+    shape of a pixel.
     """
 
     pixels: tuple[int, int] = (1024, 768)
     millimetres: tuple[int, int] = (271, 203)
     dpi: tuple[int, int] | None = (96, 96)
+    micrometres: tuple[int, int] | None = None
 
     def __post_init__(self):
         if any(value <= 0 for value in (*self.pixels, *self.millimetres, *(self.dpi or ()))):
@@ -118,6 +120,18 @@ class ReferenceDevice:
         else:
             window = tuple(rounded(pixels * units / dpi) for pixels, dpi in zip(self.pixels, self.dpi, strict=True))
         return window, (self.pixels[0], -self.pixels[1])
+
+    @property
+    def pixel_shape(self) -> float:
+        """A pixel's width over its height, as MM_ISOTROPIC takes it: from the resolution, or else the size."""
+        if self.dpi is not None:
+            return float32(self.dpi[1] / self.dpi[0])
+        width, height = self.pixels
+        if self.micrometres is not None and all(self.micrometres):
+            across, down = self.micrometres
+            return float32(round_half_away(Fraction(height * across, width)) / down)
+        across, down = self.millimetres
+        return float32(float32(float32(across * height) / width) / down)
 
 
 REFERENCE_DEVICE = ReferenceDevice()
@@ -137,6 +151,9 @@ class Mapping:
     # Float32 world transform applied before the page mapping; GM_ADVANCED
     # is required. A rotating or shearing transform needs an identity page.
     world: tuple[float, float, float, float, float, float] = IDENTITY_TRANSFORM
+    # Whether MM_ISOTROPIC extents were set since the page was last used,
+    # which is when GDI makes its units square.
+    unsquared: bool = False
 
     @property
     def rtl(self):
@@ -183,12 +200,18 @@ class Mapping:
         )
 
     @property
+    def extents(self) -> tuple[tuple[int, int], tuple[int, int]]:
+        """The window and viewport extents the page is drawn with: MM_ISOTROPIC units are made square by now."""
+        if self.unsquared:
+            self.unsquared = False
+            if self.mode == MM_ISOTROPIC:
+                self.viewport_extent = self.isotropic_viewport()
+        return self.window_extent, self.viewport_extent
+
+    @property
     def identity_page(self) -> bool:
-        return (
-            not self.rtl
-            and self.window_origin == self.viewport_origin == (0, 0)
-            and self.window_extent == self.viewport_extent
-        )
+        window, viewport = self.extents
+        return not self.rtl and self.window_origin == self.viewport_origin == (0, 0) and window == viewport
 
     @property
     def identity(self) -> bool:
@@ -210,7 +233,7 @@ class Mapping:
         if self.rotated:
             m11, m12, m21, m22 = (_exact(value) for value in self.device_world[:4])
             return tuple(_exact(hypot(a, b)) for a, b in ((m11, m12), (m21, m22)))
-        x, y = (Fraction(_page_extent(v, w), w) for v, w in zip(self.viewport_extent, self.window_extent, strict=True))
+        x, y = (Fraction(_page_extent(v, w), w) for w, v in zip(*self.extents, strict=True))
         x, y = x * _exact(self.world[0]), y * _exact(self.world[3])
         return (-x if self.rtl else x), y
 
@@ -225,14 +248,16 @@ class Mapping:
             self.mode = MM_ANISOTROPIC
 
     def _axes(self):
+        windows, viewports = self.extents
         for i in range(2):
-            viewport, window = self.viewport_extent[i], self.window_extent[i]
+            viewport, window = viewports[i], windows[i]
             window_origin, viewport_origin = self.window_origin[i], self.viewport_origin[i]
             if i == 0 and self.rtl:
                 # GDI's MirrorWindowOrg converts the last device pixel to a
                 # logical integer with signed truncation before mapping back.
                 # At 3/2 scale the reflection origin is 126, not 127.
-                last = scaled(self.surface_width - 1, window, viewport)
+                # A collapsed page has no such unit.
+                last = scaled(self.surface_width - 1, window, viewport) if viewport else 0
                 window_origin += last
                 viewport = -viewport
                 viewport_origin = -viewport_origin
@@ -263,13 +288,10 @@ class Mapping:
                 rounded(value * scale + origin)
                 for value, (scale, origin) in zip((x, y), self._transform(), strict=True)
             )
+        window, viewport = self.extents
         return (
-            rounded(
-                self.viewport_origin[0] + (x - self.window_origin[0]) * self.viewport_extent[0] / self.window_extent[0]
-            ),
-            rounded(
-                self.viewport_origin[1] + (y - self.window_origin[1]) * self.viewport_extent[1] / self.window_extent[1]
-            ),
+            rounded(self.viewport_origin[0] + (x - self.window_origin[0]) * viewport[0] / window[0]),
+            rounded(self.viewport_origin[1] + (y - self.window_origin[1]) * viewport[1] / window[1]),
         )
 
     def vector(self, x: int, y: int) -> tuple[int, int]:
@@ -502,7 +524,7 @@ class Mapping:
                 result.append(-magnitude if distance < 0 else magnitude)
             return tuple(result)
         result = []
-        for value, viewport, window in zip((x, y), self.viewport_extent, self.window_extent, strict=True):
+        for value, window, viewport in zip((x, y), *self.extents, strict=True):
             numerator = value * viewport
             magnitude = (2 * abs(numerator) + abs(window)) // (2 * abs(window))
             result.append(-magnitude if numerator * window < 0 else magnitude)
@@ -536,15 +558,18 @@ class Mapping:
             self.viewport_extent = (1, 1)
         elif mode in UNITS_PER_INCH:
             self.window_extent, self.viewport_extent = self.device.extents(mode)
+            self.unsquared = True
 
     def set_extent(self, *, window: bool, x: int, y: int) -> None:
         if self.mode not in (MM_ISOTROPIC, MM_ANISOTROPIC) or not x or not y:
+            return
+        if (x, y) == (self.window_extent if window else self.viewport_extent):
             return
         if window:
             self.window_extent = (x, y)
         else:
             self.viewport_extent = (x, y)
-        self._fix_isotropic()
+        self.unsquared = True
 
     def scale_extent(self, *, window: bool, xn: int, xd: int, yn: int, yd: int) -> bool:
         """ScaleWindowExtEx and ScaleViewportExtEx, in GDI's 32-bit integers.
@@ -566,28 +591,19 @@ class Mapping:
             self.window_extent = (x, y)
         else:
             self.viewport_extent = (x, y)
-        self._fix_isotropic()
+        self.unsquared = True
         return True
 
     def isotropic_viewport(self) -> tuple[int, int]:
-        """The viewport extent with the window's physical aspect ratio.
+        """The viewport extent reduced on one axis to give the window square units, in GDI's FLOAT arithmetic.
 
-        The shrunk axis can round to zero; callers decide how to treat that.
+        The height follows from the width unless it is too small for that.
+        The reduced axis can round to zero, and then maps everything to one place.
         """
-        wx, wy = self.window_extent
-        vx, vy = self.viewport_extent
-        (width_mm, height_mm), (width, height) = self.device.millimetres, self.device.pixels
-        xdim = abs(vx * width_mm / (width * wx))
-        ydim = abs(vy * height_mm / (height * wy))
-        if xdim > ydim:
-            return rounded(vx * ydim / xdim), vy
-        return vx, rounded(vy * xdim / ydim)
-
-    def _fix_isotropic(self) -> None:
-        if self.mode != MM_ISOTROPIC:
-            return
-        # GDI keeps a collapsed axis at one unit in its original direction.
-        self.viewport_extent = tuple(
-            value or (1 if original > 0 else -1)
-            for value, original in zip(self.isotropic_viewport(), self.viewport_extent, strict=True)
-        )
+        (wx, wy), (vx, vy) = self.window_extent, self.viewport_extent
+        f, shape = float32, self.device.pixel_shape
+        height = abs(round_half_away(f(f(f(f(vx) * f(wy)) / f(wx)) * shape)))
+        if abs(vy) >= height:
+            return vx, height if vy > 0 else -height
+        width = abs(round_half_away(f(f(f(f(vy) * f(wx)) / f(wy)) / shape)))
+        return width if vx > 0 else -width, vy

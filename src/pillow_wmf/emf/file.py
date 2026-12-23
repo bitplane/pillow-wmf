@@ -54,7 +54,7 @@ class Header:
         A description conventionally names the application and the picture,
         each terminated by NUL, with a final extra NUL.
         """
-        micrometres = tuple(1000 * value for value in device.millimetres)
+        micrometres = device.micrometres or tuple(1000 * value for value in device.millimetres)
         extra = pack("III2i", 0, 0, 0, *micrometres)
         length = offset = 0
         if description:

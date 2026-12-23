@@ -641,6 +641,32 @@ def foundation_cases():
         filled_box(recorder)
         yield f"coords-isotropic-order-{'viewport-first' if reverse else 'window-first'}", recorder
 
+    # MM_ISOTROPIC units are made square when the page is next drawn on, not as each extent is set.
+    recorder = mapped()
+    window, viewport = recorder.set_window_extent, recorder.set_viewport_extent
+    box, large = (0, 0, 90, 38), (965, 965, 995, 990)
+    cases = (
+        (box, (viewport, 30, 15), (window, 100, 40)),
+        (box, (window, 100, 40), (viewport, 30, 15)),
+        (box, (viewport, 30, 15), (recorder.rectangle, 0, 0, 99, 99), (window, 100, 40)),
+        (box, (window, 60, 60), (viewport, 20, 10), (recorder.scale_viewport_extent, 1, 1, 2, 1)),
+        (box, (window, 100, 60), (viewport, 30, 10), (recorder.set_map_mode, 8), (viewport, 30, 30)),
+        (box, (viewport, 30, 15), (recorder.save_dc,), (window, 9, 9), (recorder.restore_dc, -1), (window, 90, 60)),
+        # Far from the origin, so that the scale shows.
+        (large, (window, 1000, 1000), (viewport, 1000, 1000), (recorder.set_window_origin, 960, 960)),
+        ((965, 1, 990, 9), (window, 1000, 10), (viewport, 1020, 10), (recorder.set_window_origin, 960, 0)),
+        (large, (window, 3000, 3000), (viewport, -2990, 3000), (recorder.set_window_origin, 1000, 960)),
+    )
+    for index, (rectangle, *steps) in enumerate(cases):
+        recorder.save_dc()
+        recorder.set_map_mode(7)
+        recorder.set_viewport_origin(5 + 42 * (index % 3), 5 + 42 * (index // 3))
+        for step, *arguments in steps:
+            step(*arguments)
+        filled_box(recorder, rectangle)
+        recorder.restore_dc(-1)
+    yield "coords-isotropic-when-used", recorder
+
     recorder = mapped()
     recorder.set_viewport_origin(8, 8)
     recorder.set_window_extent(17, 19)

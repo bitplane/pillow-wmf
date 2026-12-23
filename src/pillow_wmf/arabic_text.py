@@ -280,11 +280,13 @@ class _Strike:
 
     def pixels(self, widths):
         """Cached widths as whole device pixels, rounded along the run."""
-        return self._along(widths, self.context.mapping.viewport_extent[0], self.context.mapping.window_extent[0])
+        window, viewport = self.context.mapping.extents
+        return self._along(widths, viewport[0], window[0])
 
     def units(self, pixels):
         """Device pixels back in logical units, rounded along the run."""
-        return self._along(pixels, self.context.mapping.window_extent[0], self.context.mapping.viewport_extent[0])
+        window, viewport = self.context.mapping.extents
+        return self._along(pixels, window[0], viewport[0])
 
     @cached_property
     def em(self):
@@ -293,7 +295,7 @@ class _Strike:
         sy = abs(Fraction(context.mapping.linear_scale[1]))
         pixels = font.ascent + font.descent
         height, leading = (rounded(value / sy) for value in (pixels, pixels - font.pixels_per_em))
-        window, viewport = context.mapping.window_extent, context.mapping.viewport_extent
+        window, viewport = context.mapping.extents
         if context.general_text(request) and request.height:
             # A turned or sheared cell's leading leaves the em as requested.
             units = self.face.ascent + self.face.descent
@@ -313,7 +315,7 @@ class _Strike:
         for index, glyph in enumerate(shaped):
             if not glyph.advances:
                 advances[index] = 0
-        window, viewport = self.context.mapping.window_extent, self.context.mapping.viewport_extent
+        window, viewport = self.context.mapping.extents
         scaled = [
             tuple(
                 value if abs(size) == abs(scale) else mul_div(abs(size), value, abs(scale))
@@ -686,7 +688,8 @@ class ArabicRun:
                 drop -= (drop > 0) - (drop < 0)
                 if drop and self.total > 0:
                     # A fallback item shifts by what its ascent still lacks, less a unit.
-                    if (context.mapping.window_extent[1] < 0) != (context.mapping.viewport_extent[1] < 0):
+                    window, viewport = context.mapping.extents
+                    if (window[1] < 0) != (viewport[1] < 0):
                         drop = -drop
                     y += mul_div(drop, -end[0] if mirrored else end[0], self.total)
                     x += mul_div(drop, -end[1], self.total)

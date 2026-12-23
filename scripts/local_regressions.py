@@ -176,6 +176,7 @@ coords-mode-twips
 coords-fixed-ignores-extents-6
 coords-isotropic-order-viewport-first
 coords-isotropic-order-window-first
+coords-isotropic-when-used
 coords-half-ties-translated
 coords-scale-extents
 coords-mode-again

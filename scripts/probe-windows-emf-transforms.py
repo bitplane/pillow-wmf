@@ -135,6 +135,22 @@ def sequence_cases(rng):
         frame += (frame[0] + rng.randint(1, 9000), frame[1] + rng.randint(1, 9000))
         records = [random_record(rng) for _ in range(rng.randint(2, 9))]
         yield f"sequence-{index}", *header(frame, (0, 0, 128, 128)), records
+    # MM_ISOTROPIC extents set in turn, some of them collapsing an axis that a later record brings back.
+    for index in range(200):
+        extent = lambda: rng.choice((1, 1, -1)) * rng.randint(1, rng.choice((9, 200, 30000)))  # noqa: E731
+        records = [fixed.SetMapMode(7)]
+        if index % 4 == 3:
+            records.insert(rng.randint(0, 1), fixed.SetLayout(1))
+        for _ in range(rng.randint(3, 7)):
+            kind = rng.randrange(10)
+            if kind < 8:
+                records.append((fixed.SetWindowExtEx, fixed.SetViewportExtEx)[kind % 2](extent(), extent()))
+            elif kind == 8:
+                records.append(fixed.SetWindowOrgEx(rng.randint(-20, 20), rng.randint(-20, 20)))
+            else:
+                records.append(fixed.ScaleViewportExtEx(*(rng.randint(1, 9) for _ in range(4))))
+        micrometres = (270933, 203200) if index % 2 else None
+        yield f"isotropic-{index}", *header((0, 0, 1000, 1000), (0, 0, 128, 128), micrometres=micrometres), records
 
 
 def bits(transform):
