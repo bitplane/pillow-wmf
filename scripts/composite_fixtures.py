@@ -17,7 +17,8 @@ colour of their opaque cells, which then show where the ink ends.
 ``styles`` draws simulated bold and italic in the qualities that mean ClearType,
 ``slanted`` italic in the others, and ClearType in other directions.
 ``emfplus-composite`` draws the letters with ``DrawDriverString`` and
-``DrawString``, grid-fitted and not.
+``DrawString``, grid-fitted and not, ``emfplus-composite-smoothed`` with
+``DrawDriverString`` in gray, grid-fitted and not, and in ClearType.
 """
 
 import struct
@@ -202,6 +203,24 @@ def emfplus():
     return picture(sheet)
 
 
+def emfplus_smoothed():
+    """The rounded and unrounded sets for each hint."""
+    from emfplus_fixtures import picture
+    from emfplus_text_fixtures import CLEAR, SMOOTH, Sheet
+
+    from pillow_wmf.emfplus.constants import TextRenderingHint
+
+    sheet = Sheet()
+    y = 11
+    for hint in (SMOOTH, TextRenderingHint.ANTIALIAS_GRID_FIT, CLEAR):
+        sheet.hint(hint)
+        for letters in SETS[:2]:
+            for at in (0, 5):
+                sheet.text(letters[at : at + 5], (2, y), 20.0, family=FAMILY)
+                y += 10
+    return picture(sheet)
+
+
 def cases():
     sheets = {f"offsets-{em}": offsets(em) for em in (16, 20, 26)}
     sheets |= {
@@ -216,3 +235,4 @@ def cases():
     for name, records in sheets.items():
         yield f"emf-composite-{name}", Metafile.build(records, frame=(0, 0, 3200, 3200), device=SQUARE)
     yield "emfplus-composite", emfplus()
+    yield "emfplus-composite-smoothed", emfplus_smoothed()

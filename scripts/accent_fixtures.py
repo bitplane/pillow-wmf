@@ -24,8 +24,10 @@ from pillow_wmf.emf.objects import LogFont
 from pillow_wmf.emfplus.constants import TextRenderingHint
 
 GRAY_FITTED = TextRenderingHint.ANTIALIAS_GRID_FIT
-FARS = [kind for kind in LETTERS if kind.startswith("far")]
-NEAR = [kind for kind in LETTERS if kind not in FARS]
+# Smoothed, letters are drawn whose instructions move the accent down the em, not across it.
+FARS, SMOOTH_FARS = ["far", "far-whole", "far-quarter"], ["far", "far-whole", "far-raised"]
+NEAR = [kind for kind in LETTERS if kind not in {*FARS, *SMOOTH_FARS, "raised"}]
+SMOOTH = ["none", "whole", "raised", "nested", "scaled", "metrics"]
 # Kinds for the size without instructions.
 OFFS = ["none", "whole", "quarter", "nested", "scaled", "metrics"]
 
@@ -39,7 +41,7 @@ def rows(em, kinds, *, top, width=None, left=1):
     width, pitch = width or em, (em * 3 + 9) // 10 + 1
     letters, per_row = run(kinds), int((127 - left) / (width * ADVANCE / 1000))
     # Letters whose ink is far to the right begin as far to the left.
-    x = left - round(width * FAR / 1000) if kinds == FARS else left
+    x = left - round(width * FAR / 1000) if kinds[0] == "far" else left
     for number, at in enumerate(range(0, len(letters), per_row)):
         yield x, top + pitch * (number + 1), letters[at : at + per_row]
 
@@ -74,10 +76,10 @@ def bilevel():
 def smoothed():
     plan = (
         (FAMILY, 18, 0, (OFFS,)),
-        (FAMILY, 20, 0, (OFFS,)),
-        (WHOLE_FAMILY, 20, 9, (FARS,)),
-        (WHOLE_FAMILY, 20, 8, (FARS,)),
-        (FAMILY, 20, 8, (FARS,)),
+        (FAMILY, 20, 0, (SMOOTH,)),
+        (WHOLE_FAMILY, 20, 9, (SMOOTH_FARS,)),
+        (WHOLE_FAMILY, 20, 8, (SMOOTH_FARS,)),
+        (FAMILY, 20, 8, (SMOOTH_FARS,)),
     )
     gray, y = gdi_text(ANTIALIASED, plan)
     return ink(*gray, *gdi_text(CLEARTYPE, plan, y + 4)[0])
@@ -109,8 +111,8 @@ def emfplus_smoothed():
     sheet, y = Sheet(GRAY_FITTED), 1
     plan = (
         (FAMILY, 18, (OFFS,)),
-        (FAMILY, 20, (OFFS, FARS)),
-        (WHOLE_FAMILY, 19.6, (FARS,)),
+        (FAMILY, 20, (SMOOTH, SMOOTH_FARS)),
+        (WHOLE_FAMILY, 19.6, (SMOOTH_FARS,)),
     )
     for hint in (GRAY_FITTED, CLEAR):
         sheet.hint(hint)

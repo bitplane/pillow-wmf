@@ -28,6 +28,8 @@ COMB = ((0, 70, 0, 140), (160, 230, 10, 130), (340, 410, 20, 150))
 # pixels to the em, across; 0.6, 0.7, 0.3 and 0.4 up.
 SPOTS = ((15, 130), (20, 135), (30, 115), (35, 120))
 FAR = 850
+# The size of a smaller comb, whose edges are not between two samples of smoothed text.
+SMALL = 0.81
 OFF = 18
 # A program that does nothing: a font program makes it one with instructions.
 FONT_PROGRAM = "PUSH[] 0 FDEF[] ENDF[]"
@@ -40,10 +42,10 @@ def aligned(point, contours, *, grid="RTG[]"):
     return f"{grid} " + " ".join(f"SVTCA[{axis}] PUSH[] {point} MDAP[1] {along}" for axis in (1, 0))
 
 
-def shifted(points, distance):
-    """Move points by a distance in 64ths of a pixel, across and up."""
+def shifted(points, distance, axes=(1, 0)):
+    """Move points by a distance in 64ths of a pixel, across and up, or along one of these axes."""
     numbers = f"PUSH[] {' '.join(map(str, points))} {distance} {len(points)} SLOOP[] SHPIX[]"
-    return " ".join(f"SVTCA[{axis}] {numbers}" for axis in (1, 0))
+    return " ".join(f"SVTCA[{axis}] {numbers}" for axis in axes)
 
 
 ACCENT = range(4, 16)
@@ -53,21 +55,21 @@ ALIGN, HALF, CORNER = (
     aligned(4, (1, 2, 3), grid="RTHG[]"),
     aligned(6, (1, 2, 3)),
 )
-QUARTER, BACK = shifted(ACCENT, 16), shifted(ACCENT, -24)
+QUARTER, BACK, RAISED = shifted(ACCENT, 16), shifted(ACCENT, -24), shifted(ACCENT, 16, (0,))
 # Only the bar moves, up and right.
 BAR_ONLY = shifted(range(4), 16)
 
 
-def _letter(program=None, *, base="bar", accent="comb", flags=ROUND, scale=None, metrics=0):
+def _letter(program=None, *, accent="comb", flags=ROUND, metrics=0):
     def components(spot, _):
-        return ((base, (0, 0), ROUND | metrics, None), (accent, spot, flags, scale)), program
+        return (("bar", (0, 0), ROUND | metrics, None), (accent, spot, flags, None)), program
 
     return components
 
 
 def _scaled(program=None):
-    """The comb three quarters as large, with what the font says of the offset's scale, then narrower than high."""
-    kinds = ((0, (0.75, 0.75)), (SCALED, (0.75, 0.75)), (UNSCALED, (0.75, 0.75)), (SCALED, (0.75, 1)))
+    """The comb smaller, with what the font says of the offset's scale, then narrower than high."""
+    kinds = ((0, (SMALL, SMALL)), (SCALED, (SMALL, SMALL)), (UNSCALED, (SMALL, SMALL)), (SCALED, (SMALL, 1)))
 
     def components(spot, number):
         says, scale = kinds[number]
@@ -106,13 +108,15 @@ KINDS = {
     "scaled": _scaled(),
     "scaled-whole": _scaled(ALIGN),
     "scaled-quarter": _scaled(QUARTER),
-    "metrics": _letter(base="indented", metrics=METRICS),
-    "metrics-whole": _letter(ALIGN, base="indented", metrics=METRICS),
-    "metrics-quarter": _letter(QUARTER, base="indented", metrics=METRICS),
+    "metrics": _letter(metrics=METRICS),
+    "metrics-whole": _letter(ALIGN, metrics=METRICS),
+    "metrics-quarter": _letter(QUARTER, metrics=METRICS),
     "matched": _matched,
     "far": _far(),
     "far-whole": _far(aligned(0, (0, 1, 2))),
     "far-quarter": _far(shifted(range(12), 16)),
+    "raised": _letter(RAISED),
+    "far-raised": _far(shifted(range(12), 16, (0,))),
 }
 FIRST = 0x21
 LETTERS = {kind: "".join(chr(FIRST + 4 * row + number) for number in range(4)) for row, kind in enumerate(KINDS)}
@@ -181,7 +185,6 @@ def font_bytes(whole=False):
         "bar": _simple(BAR),
         "comb": _simple(COMB),
         "moving": _simple(BAR, shifted(range(4), 16)),
-        "indented": _simple(BAR),
     }
     letters = {
         f"{kind}-{number}": components(spot, number)
@@ -194,10 +197,12 @@ def font_bytes(whole=False):
     characters = zip("".join(LETTERS.values()), letters, strict=True)
     builder.setupCharacterMap({32: "space"} | {ord(character): name for character, name in characters})
     builder.setupGlyf(simple | {name: _composite(*parts) for name, parts in (INNER | letters).items()})
-    # The left bearing is the ink's start, so that no phantom point moves a glyph; but for the bar that lends its
-    # metrics, which starts 0.3 pixels after its origin.
-    metrics = {name: (ADVANCE, getattr(builder.font["glyf"][name], "xMin", 0)) for name in names}
-    metrics["indented"] = ADVANCE, 15
+    # The left bearing is the ink's start, so that no phantom point moves a glyph. That of a letter with the metrics of
+    # its bar is another, by 0.3 pixels, which would move the letter if it did not take the bar's.
+    metrics = {
+        name: (ADVANCE, getattr(builder.font["glyf"][name], "xMin", 0) + 15 * name.startswith("metrics"))
+        for name in names
+    }
     builder.setupHorizontalMetrics(metrics)
     builder.setupHorizontalHeader(ascent=500, descent=-100, lineGap=0)
     family = WHOLE_FAMILY if whole else FAMILY
