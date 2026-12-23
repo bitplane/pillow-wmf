@@ -247,6 +247,12 @@ class _Run:
                 exact.append(self._logical(device[-1], down=self.quarters == 2) * scale)
         return _Pens(total, exact, None if self.raster or self.font.fractional_advances else device)
 
+    @property
+    def box_pens(self):
+        """Where the opaque cell takes each glyph to be: of characters, by logical units however they are drawn."""
+        indexed = self.glyph_indices is not None and self.pens.device is not None and not self.quarters
+        return self.pens.device if indexed else self.pens.exact
+
     def _logical(self, pen, *, down=False):
         """A device length in whole logical units, through the float32 inverse scale; a half rounds up, or ``down``."""
         length = float32(pen * float32(1 / float32(float(self.scale))))
@@ -333,10 +339,10 @@ class _Run:
         turned = self.quarters
         if not self.advances and not turned:
             # Without advances, each glyph rounds from the precise reference point: by
-            # its whole device advances in a face that GDI finds maps a few test
-            # characters (``FontFace.whole_advances``), otherwise by the logical units
-            # they round to.
-            if self.whole_advances and self.pens.device is not None:
+            # its whole device advances if it has a glyph index, or in a face that GDI finds
+            # maps a few test characters (``FontFace.whole_advances``), otherwise by the
+            # logical units they round to.
+            if (self.whole_advances or self.glyph_indices is not None) and self.pens.device is not None:
                 return self.aligned_x, self.pens.device, rises
             start = precise[0]
             return self.aligned_x, [rounded(start + offset) - rounded(start) for offset in exact], rises
@@ -663,7 +669,7 @@ class _Run:
         cell, by the font's fixed overhangs."""
         start, end = self.start_x, self.start_x + self.background_width
         reaches = [end]
-        for glyph, pen in zip(self.glyphs, self.pens.exact[:-1], strict=True):
+        for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True):
             if not glyph.covered:
                 continue
             if self.raster:
@@ -700,7 +706,7 @@ class _Run:
             return start
         inks = [
             start + rounded(pen) + (self._ink(glyph)[0] if self.quarters else glyph.first_column)
-            for glyph, pen in zip(self.glyphs, self.pens.exact[:-1], strict=True)
+            for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True)
             if glyph.size[0] and glyph.covered
         ]
         return min([start, *inks])
