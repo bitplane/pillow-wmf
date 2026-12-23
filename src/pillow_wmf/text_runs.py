@@ -28,7 +28,6 @@ from .freetype_face import UnrealizedFont
 from .gdi import InvalidOperation
 from .mapping import round_half_away, rounded
 from .numeric import float32, round_away
-from .text import StockFont
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
 from .text_layout import TextLayout, shown_within
 from .text_math import text_rotation
@@ -168,9 +167,7 @@ class TextRuns(TextRealization):
         along, across = (abs(sx), abs(sy)) if transform else self.baseline_scales(request)
         reflection = self._vector_reflection(request, face) if transform is None else None
         font_scale = abs(sx), abs(sy)
-        if isinstance(request, StockFont):
-            font_scale = 1, 1
-        elif face.vector:
+        if face.vector:
             # A vector font's strokes turn with the run, an outline font's turn before the page stretches them.
             font_scale = along, across
         font = self.fonts.layout_font(
@@ -219,10 +216,10 @@ class TextRuns(TextRealization):
             ),
             measured=self.measuring,
             whole_advances=face.whole_advances,
-            # GDI rounds the logical extent of a run whose characters the
-            # ANSI code page holds, and floors any other's.
-            ansi_run=characters is not None
-            and set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage)),
+            # GDI rounds the logical extent of a run of glyph indices, or of characters
+            # that the ANSI code page holds, and floors any other's.
+            ansi_run=characters is None
+            or set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage)),
         )
         layout = lay(
             characters=characters,
@@ -281,7 +278,7 @@ class TextRuns(TextRealization):
         font = self.fonts.layout_font(
             request,
             face,
-            (1, 1) if isinstance(request, StockFont) else scale,
+            scale,
             characters=characters,
             advanced=True,
             aspect=self.font_aspect(),
@@ -360,7 +357,7 @@ class TextRuns(TextRealization):
         font = self.fonts.layout_font(
             request,
             face,
-            (1, 1) if isinstance(request, StockFont) else (abs(sx), abs(sy)),
+            (abs(sx), abs(sy)),
             characters=characters,
             advanced=transform or False,
             aspect=self.font_aspect(),

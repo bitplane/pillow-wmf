@@ -63,7 +63,7 @@ from .numeric import float32, mul_div
 from .objects import GlyphIndices, UnicodeText
 from .opentype import MARK
 from .shaping import attaches, clusters
-from .text import LANGUAGE_PACK_FACE, StockFont
+from .text import LANGUAGE_PACK_FACE
 from .text_encoding import blank_control
 from .text_layout import TextLayout, carried_space
 from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kashidas, space_item
@@ -242,7 +242,7 @@ class _Strike:
         return self.context.fonts.layout_font(
             self.request,
             self.face,
-            (1, 1) if isinstance(self.request, StockFont) else (abs(sx), abs(sy)),
+            (abs(sx), abs(sy)),
             characters="",
             advanced=transform or (self.context.mapping.graphics_mode == GM_ADVANCED and not vector),
             aspect=self.context.font_aspect(),
@@ -585,9 +585,12 @@ class ArabicRun:
                 strike = _Strike(self.context, request, face)
                 ratio = self._fallback_ratio(strike)
                 if ratio != 1024:
-                    request = replace(
-                        request, height=int(request.height * ratio / 1024), width=int(request.width * ratio / 1024)
+                    # A stock font's logical size may be a fraction of a unit.
+                    height, width = (
+                        int(size * ratio / 1024) if size.denominator == 1 else size * ratio / 1024
+                        for size in (request.height, request.width)
                     )
+                    request = replace(request, height=height, width=width)
                     strike = _Strike(self.context, request, face)
                 self._fallback = strike
         return self._fallback or None

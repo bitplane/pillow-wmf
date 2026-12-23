@@ -117,8 +117,10 @@ class Player:
 
     def invoke(self, index, kind, name, arguments):
         """Whether the call took effect, and its result or the slot value that replaces it."""
+        # A call that cannot be made is a mistake of the player's, which must not pass for one that fails in GDI.
+        call = Call.make(name, **arguments)
         try:
-            return True, self.backend.invoke(Call.make(name, **arguments))
+            return True, self.backend.invoke(call)
         except InvalidOperation:
             return False, None  # GDI fails the call, and playback continues.
         except UnsupportedOperation as error:

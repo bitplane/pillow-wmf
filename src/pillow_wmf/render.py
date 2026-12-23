@@ -24,6 +24,7 @@ logger = logging.getLogger("pillow_wmf")
 
 GDI_PLUS_MODES = (PlaybackMode.GDI_PLUS, PlaybackMode.GDI_PLUS_WINDOW)
 EMPTY_FALLBACK = "The file says that it has a GDI fallback, but it has no GDI records, so GDI draws nothing"
+EMPTY_PICTURE = "The header says that nothing was drawn in the picture, so it is blank"
 NOT_GDI = frozenset({EmfRecordType.HEADER, EmfRecordType.COMMENT, EmfRecordType.EOF})
 
 
@@ -115,7 +116,9 @@ def draw(
             image.info["wmf_alpha"] = alpha
         if approximations:
             image.info["wmf_approximations"] = approximations
-        if playback not in GDI_PLUS_MODES and header is not None and header.dual and not _gdi_records(metafile):
+        if metafile is not None and metafile.header.empty:
+            image.info["wmf_warning"] = EMPTY_PICTURE
+        elif playback not in GDI_PLUS_MODES and header is not None and header.dual and not _gdi_records(metafile):
             image.info["wmf_warning"] = EMPTY_FALLBACK
         image.info["wmf_playback"] = playback.value
         image.info["wmf_font_substitutions"] = tuple(substitutions)
@@ -174,7 +177,9 @@ def render(
     and other files as "gdi". A file that also has a GDI fallback plays that
     instead if anything in it cannot be drawn as GDI+ does, and its
     ``info["wmf_fallback"]`` says what that was. If GDI draws such a file blank
-    because it has no GDI records at all, ``info["wmf_warning"]`` says so. Most files that have EMF+ leave text
+    because it has no GDI records at all, ``info["wmf_warning"]`` says so, as it
+    does of an EMF whose header says that nothing was drawn, which is always blank
+    and one pixel large in Pillow. Most files that have EMF+ leave text
     to GDI, which on a bitmap does not see the picture and gives smoothed letters
     dark edges. Both GDI+ modes also change plain files: for one, the placeable
     bounds of a WMF then fill the canvas. The image's ``info["wmf_playback"]``
