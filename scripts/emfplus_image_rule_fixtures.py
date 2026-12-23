@@ -334,8 +334,9 @@ def damaged_cases():
     yield from png_files()
 
 
-def old_jpeg(counts, *, jpeg=LOSSY_FILES["jpeg-444"], size=(24, 20)):
-    """JPEG of the old kind with its tables in tags, of ``counts`` quantisation, DC and AC tables."""
+def old_jpeg(counts, *, jpeg=LOSSY_FILES["jpeg-444"], size=(24, 20), changes=()):
+    """JPEG of the old kind with its tables in tags, of ``counts`` quantisation, DC and AC tables, and ``changes``
+    to its tags."""
     quantisation, dc, ac, components, entropy = jpeg_parts(jpeg)
     blob, places = b"", {}
     for kind, tables in (("q", quantisation), ("dc", dc), ("ac", ac)):
@@ -361,6 +362,7 @@ def old_jpeg(counts, *, jpeg=LOSSY_FILES["jpeg-444"], size=(24, 20)):
     channels = len(components)
     if channels == 3:
         entries[SUBSAMPLING] = (SHORT, [1, 1])
+    entries.update(changes)
     kind = YCBCR if channels == 3 else GREY
     return tiff([page(channels, 8, kind, compression=OLD_JPEG, strips=[blob, entropy], entries=entries)])
 

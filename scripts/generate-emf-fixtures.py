@@ -47,6 +47,7 @@ import emfplus_refused_tiff_fixtures
 import emfplus_shape_fixtures
 import emfplus_string_fixtures
 import emfplus_text_fixtures
+import emfplus_tiff_tag_fixtures
 import emfplus_turned_fixtures
 import emfplus_version2_fixtures
 import escapement_fixtures
@@ -431,6 +432,7 @@ def drawings():
     yield from emfplus_damaged_image_fixtures.cases()
     yield from emfplus_bmp_png_edge_fixtures.cases()
     yield from emfplus_image_rule_fixtures.cases()
+    yield from emfplus_tiff_tag_fixtures.cases()
     yield from emfplus_effect_fixtures.cases()
     yield from emfplus_brush_fixtures.cases()
     yield from emfplus_string_fixtures.cases()
