@@ -2,9 +2,9 @@
 
 import pytest
 
-from pillow_wmf import PlaceableHeader, Recorder, render
+from pillow_wmf import PlaceableHeader, Recorder, play, render
 from pillow_wmf.emf import fixed as gdi
-from pillow_wmf.emfplus import Graphics, WindowGraphics, Writer, fixed, play, play_wmf
+from pillow_wmf.emfplus import Graphics, WindowGraphics, Writer, fixed
 from pillow_wmf.emfplus.antialias import EIGHT_BY_FOUR
 from pillow_wmf.emfplus.compositing import SOURCE_COPY, SOURCE_OVER, Compositing
 from pillow_wmf.emfplus.constants import CompositingMode
@@ -76,7 +76,7 @@ def test_wmf_records_draw_on_the_picture():
     pictures = [target(64, 64) for target in TARGETS]
     for graphics in pictures:
         graphics.image.paste(RED, (0, 0, 64, 64))
-        assert not play_wmf(data, graphics)
+        assert not play(data, graphics)
     assert [graphics.image.getpixel((30, 30)) for graphics in pictures] == [
         tuple(255 - channel for channel in UNTOUCHED),
         CYAN,

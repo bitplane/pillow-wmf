@@ -4,7 +4,6 @@ from . import bitmaps, fixed, variable
 from .binary import FormatError, Limits
 from .constants import RecordType
 from .file import Header, Metafile, PlaceableHeader
-from .player import play
 from .recorder import Recorder
 from .records import RECORD_CLASSES, Record, UnknownRecord
 
@@ -21,6 +20,5 @@ __all__ = [
     "UnknownRecord",
     "bitmaps",
     "fixed",
-    "play",
     "variable",
 ]

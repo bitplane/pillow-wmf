@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from PIL import Image
 
-from pillow_wmf import TraceContext, emf, wmf
+from pillow_wmf import TraceContext, emf, play, wmf
 from pillow_wmf.saving import emf_bytes, wmf_bytes
 
 
@@ -21,7 +21,7 @@ def images():
 def saved_wmf(image):
     data = wmf_bytes(image)
     trace = TraceContext()
-    wmf.play(wmf.Metafile.from_bytes(data), trace)
+    play(wmf.Metafile.from_bytes(data), trace)
     return SimpleNamespace(calls=trace.calls, to_bytes=lambda: data)
 
 

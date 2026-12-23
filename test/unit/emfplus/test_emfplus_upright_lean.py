@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from PIL import ImageChops
 
-from pillow_wmf import FontCollection, FontFace
-from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, play
+from pillow_wmf import FontCollection, FontFace, play
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed
 from pillow_wmf.emfplus.constants import DriverStringOption, FontStyle, TextRenderingHint
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawDriverString, DrawString

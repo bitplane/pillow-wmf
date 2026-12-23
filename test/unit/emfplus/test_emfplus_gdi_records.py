@@ -4,6 +4,7 @@ import struct
 
 import pytest
 
+from pillow_wmf import Limits
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, variable
 from pillow_wmf.emf.constants import RecordType
@@ -26,7 +27,7 @@ def play(*records, strict=True, limit=None):
     metafile = Metafile.build(records, bounds=(0, 0, 100, 100), frame=(0, 0, 2500, 2500), device=DEVICE)
     context = TraceContext()
     if limit is not None:
-        context.max_bitmap_pixels = limit
+        context.limits = Limits(max_bitmap_pixels=limit)
     playback = GdiRecords(metafile, context, strict=strict, rect=(0, 0, 100, 100))
     assert playback.begin()
     start = len(context.calls)

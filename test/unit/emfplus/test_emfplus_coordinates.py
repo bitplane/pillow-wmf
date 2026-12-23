@@ -5,7 +5,8 @@ from math import inf, isfinite, nan
 
 import pytest
 
-from pillow_wmf.emfplus import Graphics, Points, Writer, aliased, fixed, play
+from pillow_wmf import play
+from pillow_wmf.emfplus import Graphics, Points, Writer, aliased, fixed
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import LineStyle, PixelOffsetMode, SmoothingMode, UnitType

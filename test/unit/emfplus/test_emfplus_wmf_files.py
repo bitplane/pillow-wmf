@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace
-from pillow_wmf.emfplus import Graphics, play_wmf
+from pillow_wmf import FontCollection, FontFace, play
+from pillow_wmf.emfplus import Graphics
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = sorted((ROOT / "compatibility/wmf").rglob("*.wmf"))
@@ -18,5 +18,5 @@ def fonts():
 
 @pytest.mark.parametrize("source", SOURCES, ids=[path.stem for path in SOURCES])
 def test_no_file_fails_in_an_unexpected_way(source, fonts):
-    omissions = play_wmf(source.read_bytes(), Graphics(64, 64, fonts=fonts))
+    omissions = play(source.read_bytes(), Graphics(64, 64, fonts=fonts))
     assert all(item.reason for item in omissions)

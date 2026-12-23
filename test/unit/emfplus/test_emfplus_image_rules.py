@@ -16,7 +16,7 @@ from image_rows import rows, undrawn
 from PIL import Image, TiffImagePlugin, UnidentifiedImageError
 
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.emfplus import png_files, tiff_files
+from pillow_wmf.emfplus import png_files, tiff_files, tiff_old_jpeg
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.pixels import UnreadableImage
@@ -147,13 +147,13 @@ def test_headers_that_windows_does_not_open(rules):
 
 
 def test_old_jpeg_with_two_tables_for_three_samples(rules):
-    """Windows' decoder gives the luma the first table and both chromas the second; it draws something else, and
-    not the same as from three tables of the same bytes, so the picture they describe is drawn and said to differ."""
+    """The luma has the first table and both chromas the second. These files begin with their tables, which Windows
+    draws as pixels, so the picture they describe is said to differ."""
     whole = rows(rules["LOSSY_FILES"]["jpeg-444"])
     for counts in ((2, 2, 2), (2, 3, 2), (3, 3, 3)):
         image = load_image(Bitmap.from_file(rules["old_jpeg"](counts)))
         assert [image.row(y) for y in range(image.height)] == whole
-        assert image.approximation == tiff_files.REBUILT_JPEG
+        assert image.approximation == tiff_old_jpeg.REBUILT_JPEG
 
 
 def test_pillow_reads_jpeg_only_as_grey_rgb_or_cmyk(rules):

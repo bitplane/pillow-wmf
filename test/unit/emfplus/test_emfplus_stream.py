@@ -5,7 +5,7 @@ from pathlib import Path as FilePath
 
 import pytest
 
-from pillow_wmf import TraceContext, emf
+from pillow_wmf import emf
 from pillow_wmf.emf.variable import Comment as EmfComment
 from pillow_wmf.emfplus import (
     FormatError,
@@ -231,7 +231,7 @@ def test_unknown_object_survives_a_split():
     assert whole.decode() == value
 
 
-def test_a_built_file_reaches_the_comment_hook_of_playback():
+def test_the_comments_of_a_built_file_have_its_records():
     brush = SolidBrush(0xFF00FF00)
     header = Payload((system.Header(),))
     drawing = Payload((*system.Object.create(0, brush).split(8), fixed.FillPath(0, path=0)))
@@ -241,10 +241,7 @@ def test_a_built_file_reaches_the_comment_hook_of_playback():
     assert metafile.to_bytes() == data
 
     assembler = ObjectAssembler()
-    played = []
-
-    def read(index, comment):
-        played.extend(filter(None, map(assembler.add, Payload.from_bytes(comment.data).records)))
-
-    emf.play(metafile, TraceContext(), comment=read)
-    assert played == [system.Header(), system.Object.create(0, brush), fixed.FillPath(0, path=0)]
+    found = []
+    for comment in metafile.records[:-1]:
+        found.extend(filter(None, map(assembler.add, Payload.from_bytes(comment.data).records)))
+    assert found == [system.Header(), system.Object.create(0, brush), fixed.FillPath(0, path=0)]

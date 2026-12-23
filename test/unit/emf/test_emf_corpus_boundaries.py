@@ -13,7 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf.emf import Metafile, bitmaps, loader, play
+from pillow_wmf import play
+from pillow_wmf.emf import Metafile, bitmaps, loader
 from pillow_wmf.raster import RasterContext
 
 CASES = json.loads(Path(__file__).with_name("corpus_boundaries.json").read_text())

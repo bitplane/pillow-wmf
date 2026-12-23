@@ -4,9 +4,7 @@ from abc import ABCMeta
 
 from . import emf, wmf
 from .emf.records import UnknownRecord as UnknownEmfRecord
-from .gdi import GDI
 from .limits import DEFAULT_LIMITS
-from .playback import Omission
 from .wrapped import unwrapped
 
 RECORDERS = {"wmf": wmf.Recorder, "emf": emf.Recorder}
@@ -75,24 +73,3 @@ class Recorder(_Either):
 
 for _recorder in RECORDERS.values():
     Recorder.register(_recorder)
-
-
-def play(
-    metafile: wmf.Metafile | emf.Metafile,
-    backend: GDI,
-    *,
-    strict: bool = False,
-    limits: wmf.Limits | None = None,
-    rect: tuple[int, int, int, int] | None = None,
-) -> tuple[Omission, ...]:
-    """Play into a supplied context as GDI does; return diagnostics for unsupported work.
-
-    The picture frame of an EMF is fitted to ``rect`` in the backend's device
-    pixels, by default its own size at the origin. A WMF has no frame and
-    plays by the mapping that the backend has.
-    """
-    if isinstance(metafile, emf.Metafile):
-        return emf.play(metafile, backend, strict=strict, limits=limits, rect=rect)
-    if rect is not None:
-        raise TypeError("Only an EMF has a frame to fit to a rectangle")
-    return wmf.play(metafile, backend, strict=strict, limits=limits)

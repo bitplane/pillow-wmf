@@ -6,7 +6,8 @@ from dataclasses import replace
 import pytest
 from PIL import Image, ImageChops
 
-from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, play
+from pillow_wmf import play
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed
 from pillow_wmf.emfplus.antialias import EIGHT_BY_FOUR, coverage
 from pillow_wmf.emfplus.blending import blend_run
 from pillow_wmf.emfplus.brushes import (

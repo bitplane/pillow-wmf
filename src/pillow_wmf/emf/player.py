@@ -39,7 +39,6 @@ from ..gdi import GDI, Handle, UnsupportedOperation
 from ..geometry import coverage_spans
 from ..limits import (
     CLIP_MARGIN,
-    DEFAULT_MAX_BITMAP_PIXELS,
     MAX_EMBEDDED_BYTES,
     METAFILE_BYTE_WORK,
     METAFILE_RECORD_WORK,
@@ -717,9 +716,9 @@ def record_name(kind: int) -> str:
 
 def emf_plus_only(metafile) -> bool:
     """Whether the file draws with EMF+ and gives GDI no fallback for it."""
-    from ..emfplus.validation import file_header
+    from .. import emfplus  # Never a module of it first: a thread that loads the whole then waits for this one.
 
-    header = file_header(metafile)
+    header = emfplus.validation.file_header(metafile)
     return header is not None and not header.dual
 
 
@@ -766,7 +765,6 @@ class Playback(Player):
         strict: bool = False,
         limits: Limits | None = None,
         rect: tuple[int, int, int, int] | None = None,
-        comment: Callable[[int, variable.Comment], None] | None = None,
         parent: tuple[float, float, float, float, float, float] | None = None,
     ):
         self.limits = limits if limits is not None else Limits()
@@ -774,7 +772,6 @@ class Playback(Player):
         self.plus_only = emf_plus_only(metafile)
         self.backend = backend
         self.strict = strict
-        self.comment = comment
         # Slot 0 refers to the metafile itself and is never an object.
         self.slots: list[object] = [None] * metafile.header.handle_count
         self.stock: dict[int, Handle] = {}
@@ -789,8 +786,7 @@ class Playback(Player):
         self.selected_palette = None  # None is the stock default palette the DC starts with.
         self.saved_palettes = []  # The palette selected at each save level.
         self.cull = None  # The culling box, once ``begin`` knows the clip.
-        # Recording backends have no limit of their own.
-        self.max_bitmap_pixels = getattr(backend, "max_bitmap_pixels", DEFAULT_MAX_BITMAP_PIXELS)
+        self.max_bitmap_pixels = backend.limits.max_bitmap_pixels
 
     def lookup(self, index, kind, object_index):
         """The backend object for a file reference, or None.
@@ -981,8 +977,6 @@ class Playback(Player):
         if isinstance(record, NO_OP_RECORDS):
             return True
         if isinstance(record, variable.Comment):
-            if self.comment is not None:
-                self.comment(index, record)
             if index == 0 and self.plus_only:
                 self.omissions.omit(index, kind, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
             embedded = embedded_metafile(record)
@@ -1173,7 +1167,6 @@ def play(
     strict: bool = False,
     limits: Limits | None = None,
     rect: tuple[int, int, int, int] | None = None,
-    comment: Callable[[int, variable.Comment], None] | None = None,
 ) -> tuple[Omission, ...]:
     """Play into a supplied context; return diagnostics for unsupported work.
 
@@ -1182,9 +1175,7 @@ def play(
     origin. Playback starts as natively: the clip becomes the meta region,
     stock objects and attributes are reset, and when the backend answers
     ``get_clip_box``, transfers and region painting whose record bounds miss
-    the widened clip box are skipped. ``comment``
-    receives every EMR_COMMENT record with its index, for a front-end that
-    interprets EMF+ or other comment payloads.
+    the widened clip box are skipped.
 
     A GDIC multi-format comment carrying an enhanced metafile plays it as
     PlayEnhMetaFile would: its frame is fitted to the comment's output
@@ -1195,11 +1186,4 @@ def play(
     if metafile.header.empty:
         return ()
     backend.extend_limits(metafile.byte_count)
-    return Playback(
-        metafile,
-        backend,
-        strict=strict,
-        limits=limits,
-        rect=rect,
-        comment=comment,
-    ).run()
+    return Playback(metafile, backend, strict=strict, limits=limits, rect=rect).run()

@@ -10,17 +10,19 @@ from PIL import Image
 from pillow_wmf import (
     FontCollection,
     FontFace,
+    Limits,
     Recorder,
     SystemFontCollection,
     UnsupportedOperation,
     emf,
+    play,
     render,
 )
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf.text import ExtTextOutW
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW
-from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, fixed, play
+from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, fixed
 from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush, TextureBrush
 from pillow_wmf.emfplus.constants import (
     ObjectType,
@@ -481,7 +483,7 @@ def test_generated_points_are_limited_over_the_whole_file():
     metafile = finish(writer)
     assert not play(metafile, Graphics(16, 16))
     with pytest.raises(ResourceLimitError):
-        play(metafile, Graphics(16, 16, max_geometry_points=60))
+        play(metafile, Graphics(16, 16, limits=Limits(max_geometry_points=60)))
 
 
 def test_a_wrong_record_size_ends_the_playback():
@@ -592,7 +594,7 @@ def test_a_fallback_lists_only_its_own_font_substitutions(monkeypatch):
         graphics.fonts.substitutions.append("a substitution in the picture that is not shown")
         raise UnsupportedOperation("Record 1: missing")
 
-    monkeypatch.setattr("pillow_wmf.emfplus.play", missing)
+    monkeypatch.setattr("pillow_wmf.emfplus.player.play", missing)
     writer = Writer(dual=True)
     writer.add(fill((0, 0, 4, 4)))
     writer.gdi(*square(6, 0))
@@ -606,7 +608,7 @@ def test_painting_the_picture_again_and_again_is_limited(smooth):
     mode = SmoothingMode.ANTI_ALIAS_8X8 if smooth else SmoothingMode.NONE
     writer.add(fixed.SetAntiAliasMode(anti_alias=smooth, mode=mode))
     writer.add(*[fill((-1, -1, 20, 20))] * 5)
-    graphics = Graphics(16, 16, max_painted_pixels=4 * 16 * 18)
+    graphics = Graphics(16, 16, limits=Limits(max_painted_pixels=4 * 16 * 18))
     with pytest.raises(ResourceLimitError, match="Painted pixel limit"):
         play(finish(writer), graphics)
 

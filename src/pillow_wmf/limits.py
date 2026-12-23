@@ -8,32 +8,58 @@ allowances for those, and they grow with the picture and with the file. A large
 file may use as much as the small ones that its bytes could be shared out over.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass
+
+DEFAULT_MAX_BITMAP_PIXELS = 16_777_216
+DEFAULT_MAX_GEOMETRY_POINTS = 1_000_000
+DEFAULT_MAX_PAINTED_PIXELS = 1 << 28
 
 
 @dataclass(frozen=True)
 class Limits:
-    """How large a file may be, in bytes, once it is unpacked if it is compressed.
+    """What a file may cost to read and to draw, so that a caller who takes files from anyone need not think of it.
 
-    Reading one takes up to about thirty times its size in memory. More than the
-    default is only refused so that a caller who takes files from anyone need
-    not think of it: give a larger number to read a larger file.
+    ``max_bytes`` is how large the file may be, once it is unpacked if it is
+    compressed. Reading one takes up to about thirty times its size in memory.
+    Give a larger number to read a larger file.
+
+    The others are what a small file may use on a small picture, and grow with
+    the sizes of both, that of a compressed file as it is stored.
+    ``max_bitmap_pixels`` is how large a bitmap in the file may be,
+    ``max_geometry_points`` how many points its curves and wide lines may take,
+    and ``max_painted_pixels`` how many pixels it may visit, those that it paints
+    twice counted twice.
+
+    A file that needs more raises ``ResourceLimitError``.
     """
 
     max_bytes: int = 64 * 1024 * 1024
-    # The size of a compressed file before it was unpacked, set by what unpacks it.
-    stored_bytes: int | None = field(default=None, kw_only=True, repr=False)
+    _: KW_ONLY
+    max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS
+    max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS
+    max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS
 
     def __post_init__(self):
-        if self.max_bytes < 0:
+        if min(vars(self).values()) < 0:
             raise ValueError("Limits must be nonnegative")
 
-    def stored(self, size: int) -> int:
-        """How many bytes of the file these are as it is stored, which is what drawing may cost goes by.
+    def compressed(self, stored: int) -> "Limits":
+        """The same limits for a file that is stored in this many bytes and larger once it is unpacked."""
+        return _CompressedLimits(**vars(self) | {"stored_bytes": stored})
 
-        A few kilobytes can unpack to enough to draw for hours.
-        """
-        return size if self.stored_bytes is None else min(size, self.stored_bytes)
+    def stored(self, size: int) -> int:
+        """How many bytes of the file these are as it is stored, which is what drawing may cost goes by."""
+        return size
+
+
+@dataclass(frozen=True)
+class _CompressedLimits(Limits):
+    """Those of a compressed file: a few kilobytes can unpack to enough to draw for hours."""
+
+    stored_bytes: int = 0
+
+    def stored(self, size: int) -> int:
+        return min(size, self.stored_bytes)
 
 
 def largest_bitmap(limit: int, size: int) -> int:
@@ -42,11 +68,9 @@ def largest_bitmap(limit: int, size: int) -> int:
 
 
 DEFAULT_LIMITS = Limits()
-DEFAULT_MAX_BITMAP_PIXELS = 16_777_216
 # The bytes of a bitmap that add this once more: by default a pixel for each bit,
 # so that only a compressed bitmap can be too large.
 BITMAP_SHARE = 1 << 21
-DEFAULT_MAX_GEOMETRY_POINTS = 1_000_000
 # The pixels of a picture that add its allowances for points and painted pixels
 # once more, so that covering a large one takes no greater part of them than
 # covering a small one.
@@ -74,9 +98,7 @@ FILTERED_PIXEL_WORK = 4
 PAINTED_PIXEL_WORK = 4
 POINT_WORK = 800
 SAMPLED_PIXEL_WORK = 64
-# Pixels one context may visit while painting, overlapping figures included.
-# Solid runs cost next to nothing; a filtered source pixel counts several times.
-DEFAULT_MAX_PAINTED_PIXELS = 1 << 28
+# What a painted pixel counts as: solid runs cost next to nothing, a filtered source pixel several times as much.
 SOLID_RUN = 64
 FILTERED_PAINT = 8
 # Geometry points that each kashida filling a justified Arabic run counts as.
