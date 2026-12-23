@@ -35,7 +35,7 @@ cluster's first glyph carries its character's justification class
 
 import unicodedata
 from dataclasses import dataclass
-from itertools import groupby, takewhile
+from itertools import chain, groupby, takewhile
 
 from .bidi import zero_width
 from .joining import joining_type
@@ -62,20 +62,10 @@ _SHADDA, _BELOW, _ABOVE = 33, 220, 230
 
 
 @dataclass(slots=True)
-class ShapedGlyph:
-    """A glyph of a shaped run: its index, the logical index of the first character it draws, and whether it advances.
+class ShapedGlyph(Entry):
+    """A glyph of a shaped run: also whether it advances, and its justification class."""
 
-    ``members`` are the characters it draws, none for the later glyphs of a
-    multiple substitution; ``mark_class`` is its GDEF class; ``kind`` its
-    justification class.
-    """
-
-    glyph: int
-    cluster: int
-    features: frozenset = frozenset()
     advances: bool = True
-    members: tuple = ()
-    mark_class: int = 0
     kind: int = 0
 
     @property
@@ -171,16 +161,29 @@ def ordered_text(text):
     return "".join(result)
 
 
-def clusters(text, shaped):
-    """The glyph each character's cluster starts at; a combining character joins the cluster before it."""
-    starts = [0] * len(text)
-    for index, glyph in enumerate(shaped):
-        for member in glyph.members:
-            starts[member] = index
+def marked_letters(text):
+    """The places of each letter of ``text`` with those of the marks after it."""
+    groups = []
     for index, character in enumerate(text):
-        if index and attaches(character):
-            starts[index] = starts[index - 1]
-    return starts
+        if groups and attaches(character):
+            groups[-1].append(index)
+        else:
+            groups.append([index])
+    return groups
+
+
+def clusters(shaped, attached):
+    """The glyph each character's cluster starts at. ``attached`` tells which characters belong to the one before."""
+    starts = {member: at for at, glyph in enumerate(shaped) for member in glyph.members}
+    result, base, last, mark = [], 0, 0, -1
+    for at, joined in enumerate(attached):
+        last = max(last, starts.get(at, last))
+        if joined:
+            mark = last
+        elif last != mark:
+            base = last
+        result.append(base)
+    return result
 
 
 class ArabicShaper(Substitutions):
@@ -190,6 +193,7 @@ class ArabicShaper(Substitutions):
     ``extenders`` are the kashida glyphs its JSTF table names for Arabic.
     """
 
+    FEATURES = frozenset(chain(*STAGES))
     positioner = None
     extenders = ()
 
@@ -218,10 +222,10 @@ class ArabicShaper(Substitutions):
                 entry.glyph,
                 entry.cluster,
                 entry.features,
-                entry.mark_class != MARK and not zero_width(text[entry.cluster]),
-                entry.members,
                 entry.mark_class,
-                self._kind(entry, text, forms),
+                entry.members,
+                advances=entry.mark_class != MARK and not zero_width(text[entry.cluster]),
+                kind=self._kind(entry, text, forms),
             )
             for entry in self.substituted(text, glyphs, forms)
         ]

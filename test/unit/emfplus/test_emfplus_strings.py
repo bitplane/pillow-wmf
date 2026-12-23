@@ -16,9 +16,9 @@ from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables import otTables
 from PIL import Image, ImageChops
 
-from pillow_wmf import FontCollection, FontFace, play, render, substitution
+from pillow_wmf import FontCollection, FontFace, indic, play, render, substitution
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, indic
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed
 from pillow_wmf.emfplus.brushes import HatchBrush, PathGradientBrush
 from pillow_wmf.emfplus.constants import (
     DigitSubstitution,
@@ -31,29 +31,29 @@ from pillow_wmf.emfplus.constants import (
 )
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
-from pillow_wmf.emfplus.east_asia import HANGUL
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
 from pillow_wmf.emfplus.line_breaking import by_dictionary
 from pillow_wmf.emfplus.objects import Font, StringFormat
-from pillow_wmf.emfplus.scripts import (
+from pillow_wmf.emfplus.scripts import SURROGATE, code_units
+from pillow_wmf.emfplus.strings import THAI_AND_LAO
+from pillow_wmf.emfplus.taken_glyphs import before_missing, taken
+from pillow_wmf.emfplus.validation import NO_OBJECT
+from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.opentype import Entry
+from pillow_wmf.scripts import (
     ARABIC,
     DEVANAGARI,
+    HANGUL,
     KHMER,
     LAO,
     LATIN,
     MYANMAR,
     SINHALA,
-    SURROGATE,
     THAANA,
     THAI,
     TIBETAN,
-    code_units,
 )
-from pillow_wmf.emfplus.shaped_glyphs import Shaping
-from pillow_wmf.emfplus.strings import THAI_AND_LAO
-from pillow_wmf.emfplus.validation import NO_OBJECT
-from pillow_wmf.mapping import ReferenceDevice
-from pillow_wmf.opentype import Entry
+from pillow_wmf.shaped_glyphs import Shaping
 
 FAMILY = "Pillow WMF Test"
 FONTS = Path(__file__).resolve().parents[2] / "fonts"
@@ -502,7 +502,7 @@ def test_the_rest_of_a_run_is_what_it_is_by_itself(name, text, script, backward)
     for at in whole.restarts:
         rest = shape(text[at:])
         assert seen(whole.head(len(text) - at, len(whole.glyphs), at)) == seen(rest)
-        assert seen(whole.before_missing(at)) == seen(rest.before_missing(0))
+        assert seen(before_missing(whole, at)) == seen(before_missing(rest, 0))
 
 
 def ruled(fonts, text, style, left, right, **options):
@@ -1022,6 +1022,10 @@ def test_arabic_from_left_to_right_after_marks_and_with_positions():
     assert [names[index] for index in run.glyphs] == ["beh.fina", "noon.medi", "beh.medi", "noon.init"]
     # The kerning between beh and noon goes to beh in the turned text.
     assert run.positioned(0, 4, [100] * 4, 1000)[0] == [100, 100, -50, 100]
+    # The letter of the last cluster comes after its mark, where GDI+ does not look for it.
+    run = Shaping().shape(face, "\u0750\u0751\u064e", ARABIC, characters_of(face))
+    assert [names[index] for index in run.glyphs] == ["beh.fina", "fatha", "noon.init"]
+    assert [names[index] for index in taken(run).glyphs] == ["beh.fina", "fatha"]
 
 
 def test_arabic_forms():

@@ -1,4 +1,4 @@
-"""The Indic engine of the shaping library that GDI+'s text goes through, for the scripts of India in fonts with
+"""The Indic engine of Windows' shaping library, for the scripts of India in fonts with
 their newer layouts, such as ``dev2``.
 
 Text falls into syllables, after vowel signs of two parts have come apart. In
@@ -16,8 +16,8 @@ a syllable are one cluster.
 import unicodedata
 from dataclasses import dataclass
 
-from ..opentype import Entry
 from .marks import CIRCLE
+from .opentype import Entry
 
 CONSONANT, RA, VIRAMA, NUKTA, PRE_MATRA, MATRA, SIGN, VOWEL, JOINER, NON_JOINER, OTHER = range(11)
 # The basic features, each for its own glyphs and one after the other, and those for all after.
