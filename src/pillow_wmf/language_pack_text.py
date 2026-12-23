@@ -249,7 +249,8 @@ class LanguagePackText(TextRuns):
         run, in reading order, it maps the running total of those widths to
         whole device pixels and back to logical units, each by MulDiv; the
         advances are the differences. The positions in ``blanks`` draw without
-        an advance.
+        an advance. GDI measures along the baseline, Uniscribe by the page's
+        horizontal scale even where the run is turned.
         """
         if face.vector:
             return self._vector_character_widths(request, face, characters, blanks)
@@ -263,9 +264,10 @@ class LanguagePackText(TextRuns):
             aspect=self.font_aspect(),
         )
         scale = abs(Fraction(sx))
+        along, _ = self.baseline_scales(request)
 
         def logical(device):
-            return round_away(unscaled(device, scale))
+            return round_away(unscaled(device, along))
 
         advances = [
             0 if index in blanks else glyph.advance
@@ -496,7 +498,7 @@ class LanguagePackText(TextRuns):
 
         held = alignment ^ (0 if alignment & 6 == 6 else swap)
         vertical = held & ~(6 | TA_UPDATECP | TA_RTLREADING)
-        if general or turns:
+        if general or turns or request.escapement % 3600:
             measured = draw(self, " ", 0, 0, vertical | TA_UPDATECP, (total,))
             # GetCurrentPositionEx maps back the whole pixel the space leaves it in.
             pixel = measured.position
