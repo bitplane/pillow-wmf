@@ -9,8 +9,10 @@ from fractions import Fraction
 from math import floor, isfinite, sqrt
 
 import freetype as ft
+from PIL import Image
 
 from .binary import ResourceLimitError
+from .embolden import postscript_repeats, repeated
 from .font_scaler import OBLIQUE, driver_matrix, fix, fix_mul, scaler, whole_em
 from .freetype_face import dropout_control
 from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start
@@ -24,6 +26,7 @@ from .outline_scan import (
     sampled_bold,
     scan_contours,
     smoothed_mask,
+    spread,
 )
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
 from .text_math import glyph_rotation
@@ -272,7 +275,7 @@ class TransformedFont(OutlineFont):
 
     def _scan(self, index, max_pixels):
         glyph = super()._scan(index, max_pixels)
-        if self.matrix[0] < 0 and self._smeared():
+        if self.matrix[0] < 0 and self._smeared() and not self.postscript:
             first, last = self._columns(index)
             if first == last:
                 # Simulated bold loses ink that spans no pixel centre when it smears to the left.
@@ -297,7 +300,7 @@ class TransformedFont(OutlineFont):
             shift = 1 if gray else Fraction(1, samples)
             contours = [[(x + shift, *rest) for x, *rest in contour] for contour in contours]
         bold = (0, 0)
-        if self._smeared():
+        if self._smeared() and not self.postscript:
             bold = sampled_bold(self._strength(), self.matrix)
         a, b, c, d = self.matrix
         across = down = None
@@ -331,12 +334,16 @@ class TransformedFont(OutlineFont):
             left += rounded_over(extent, samples) - extent // samples
             extent = floor((-rows * highest + 32) / 64)
             top += -(-extent // rows) - rounded_over(extent, rows)
+        if self._smeared() and self.postscript and pixels:
+            # Text in PostScript outlines is gray, never ClearType.
+            image = repeated(Image.frombytes("L", (width, height), pixels), self._repeats())
+            (width, height), pixels = image.size, image.tobytes()
         return replace(empty, size=(width, height), bearing=(left, top), pixels=pixels)
 
     def _smeared(self) -> bool:
-        """The scaler emboldens the finished bitmap along the device axes."""
+        """The scaler emboldens the finished bitmap along the device axes, and that of PostScript outlines always."""
         a, b, c, d = self.matrix
-        return self.embolden and (not (b or c) or not (a or d))
+        return self.embolden and (self.postscript or not (b or c) or not (a or d))
 
     def _strength(self) -> int:
         _, b, _, d = self.matrix
@@ -344,6 +351,22 @@ class TransformedFont(OutlineFont):
 
     def _grid_fitted(self) -> bool:
         return True
+
+    def _bolder(self, contours):
+        # PostScript outlines are bold as bitmaps only.
+        return contours if self.postscript else super()._bolder(contours)
+
+    def _finished(self, pixels):
+        if not self.postscript:
+            return self._cropped(super()._finished(pixels))
+        pixels = self._cropped(pixels)
+        return spread(pixels, (1, 0), self._repeats()) if self._smeared() else pixels
+
+    def _repeats(self) -> int:
+        """How many pixels to the right simulated bold repeats the bitmaps of PostScript outlines, whichever way the
+        text runs."""
+        _, b, _, d = self.matrix
+        return postscript_repeats(pixels_per_em(b, d, self.units_per_em))
 
     def _outline(self, index):
         """The glyph as 28.4 polygons, which only the pixels they show on cost anything to draw."""
@@ -393,7 +416,12 @@ class TransformedFont(OutlineFont):
 
     def _scaler(self):
         return scaler(
-            self.matrix, self.units_per_em, oblique=self.oblique, embolden=self.embolden, whole=self.whole_pixels
+            self.matrix,
+            self.units_per_em,
+            oblique=self.oblique,
+            # Only the bold of TrueType outlines has room made for it.
+            embolden=self.embolden and not self.postscript,
+            whole=self.whole_pixels,
         )
 
     def _cleartype(self) -> bool:
@@ -576,7 +604,8 @@ class TransformedFont(OutlineFont):
         else:
             first, last = self._columns(index)
             last = max(last, first + 1)
-            first -= 1 + self._strength() if self._smeared() else 0
+            if self._smeared():
+                first -= self._repeats() if self.postscript else 1 + self._strength()
         return -last * 16, -first * 16
 
     def frame(self) -> "Frame":

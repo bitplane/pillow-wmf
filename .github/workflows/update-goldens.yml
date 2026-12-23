@@ -113,6 +113,7 @@ on:
           - font-links
           - font-links-large
           - clip-box
+          - recorded-clips
           - arabic
           - arabic-layout
           - arabic-unrealized

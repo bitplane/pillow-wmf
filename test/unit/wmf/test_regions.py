@@ -4,10 +4,15 @@ import pytest
 
 from pillow_wmf import Metafile, RasterContext, Recorder, play
 from pillow_wmf.clip import ClipRegion, RegionMask
+from pillow_wmf.constants import RGN_AND, RGN_DIFF
 from pillow_wmf.wmf import fixed, variable
 from pillow_wmf.wmf.objects import Region, Scan
 
 SURFACE = (0, 0, 16, 16)
+
+
+def _combined(clip, mode, rectangle):
+    return clip.combine(RegionMask.from_rectangles((rectangle,)), mode, SURFACE)
 
 
 def test_band_union_and_half_open_edges():
@@ -23,7 +28,7 @@ def test_band_union_and_half_open_edges():
 
 def test_region_clip_preserves_off_surface_data_and_constraints():
     clip = ClipRegion(mask=RegionMask.from_rectangles(((-100, -100, -20, -20),)))
-    clip = clip.exclude((-90, -90, -80, -80), SURFACE).intersect((-95, -95, -40, -40), SURFACE)
+    clip = _combined(_combined(clip, RGN_DIFF, (-90, -90, -80, -80)), RGN_AND, (-95, -95, -40, -40))
     moved = clip.offset(100, 100, SURFACE)
     assert moved.contains(5, 5)
     assert not moved.contains(10, 10)
@@ -33,7 +38,7 @@ def test_region_clip_preserves_off_surface_data_and_constraints():
 
 def test_finite_clip_spans_match_membership_without_changing_application_clip():
     clip = ClipRegion(mask=RegionMask.from_rectangles(((-4, -3, 8, 7), (10, 1, 14, 9))))
-    clip = clip.intersect((-2, -1, 12, 8), SURFACE).exclude((3, 2, 5, 6), SURFACE)
+    clip = _combined(_combined(clip, RGN_AND, (-2, -1, 12, 8)), RGN_DIFF, (3, 2, 5, 6))
     bounded = clip.within((0, 0, 11, 8))
     for y in range(-5, 12):
         spans = tuple(bounded.spans(y))

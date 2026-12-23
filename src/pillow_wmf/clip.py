@@ -31,7 +31,23 @@ PART_WORK = 128
 # The memory of a region for what copying it takes, in bytes.
 WORK_BYTES = 44
 
+# A region's coordinates are 27-bit, and GDI stores one made from a path in
+# less than 2 GB: 24 bytes a row for a single convex outline, at least 32 for others.
+REGION_LIMIT = 1 << 27
+
 type Rectangle = tuple[int, int, int, int]
+
+
+def too_tall(contours) -> bool:
+    """Whether GDI fails to make a region of 28.4 ``contours``, each taken to be convex."""
+    ys = [y for contour in contours for _, y in contour]
+    rows = (max(ys) - min(ys) + 15) >> 4 if ys else 0
+    return rows * (24 if len(contours) == 1 else 32) >= 2**31 - 32
+
+
+def too_far(edges) -> bool:
+    """Whether GDI fails to make a region with these edges."""
+    return any(not -REGION_LIMIT <= edge < REGION_LIMIT for edge in edges)
 
 
 def _combined_row(first, second, keep) -> tuple[int, ...]:
@@ -114,10 +130,20 @@ class RegionMask:
 
     @cached_property
     def bounds(self) -> Rectangle:
-        """The smallest rectangle around a region that has any pixels."""
+        """The smallest rectangle around a region."""
         rows = [endpoints for _, _, endpoints in self.bands if endpoints]
+        if not rows:
+            return 0, 0, 0, 0
         tops = [(top, bottom) for top, bottom, endpoints in self.bands if endpoints]
         return min(row[0] for row in rows), tops[0][0], max(row[-1] for row in rows), tops[-1][1]
+
+    @property
+    def rectangle(self) -> Rectangle | None:
+        """The region if it is one rectangle."""
+        if len(self.bands) != 1 or len(self.bands[0][2]) != 2:
+            return None
+        ((top, bottom, (left, right)),) = self.bands
+        return left, top, right, bottom
 
     def contains(self, x, y):
         index = bisect_right(self.tops, y) - 1
@@ -335,6 +361,11 @@ class PolygonRegion:
         dx, dy = self.moved
         return min(xs) // 16 + dx, min(ys) // 16 + dy, max(xs) // 16 + 1 + dx, max(ys) // 16 + 1 + dy
 
+    @property
+    def work(self) -> int:
+        """What copying the polygons takes, in painted pixels."""
+        return sum(map(len, self.contours))
+
     def offset(self, dx, dy):
         return replace(self, moved=(self.moved[0] + dx, self.moved[1] + dy))
 
@@ -357,6 +388,8 @@ _COMBINED = {
     RGN_XOR: RegionMask.symmetric_difference,
     RGN_DIFF: RegionMask.difference,
 }
+# The same for a region that is one rectangle, with less work.
+_EDITED = {RGN_AND: RegionMask.clipped, RGN_DIFF: RegionMask.without_rectangle}
 
 
 def _overlap(first: Rectangle, second: Rectangle) -> Rectangle:
@@ -395,7 +428,7 @@ class ClipRegion:
         while history is not None and history is not other.history:
             charge_painting(VISIT_WORK)
             history, _, region = history
-            work += region.work if isinstance(region, RegionMask) else END_WORK
+            work += region.work
         return WORK_BYTES * work
 
     def contains(self, x: int, y: int) -> bool:
@@ -424,29 +457,24 @@ class ClipRegion:
                 return self.select(region)
             return ClipRegion(region.clipped(surface), self.meta, (None, RGN_COPY, region))
         mask = RegionMask.from_rectangles((surface,)) if self.mask is None else self.mask
+        if not self.history and mode in _EDITED and isinstance(region, RegionMask):
+            if region.rectangle:
+                return self.select(_EDITED[mode](mask, region.rectangle))
+            if mode == RGN_AND and mask.rectangle:
+                inside = _overlap(region.bounds, mask.rectangle) == region.bounds
+                return self.select(region if inside else region.clipped(mask.rectangle))
         history = None
         if self.history or isinstance(region, PolygonRegion):
             history = (self.history or (None, RGN_COPY, mask), mode, region)
             mask, region = mask.clipped(surface), region.clipped(surface)
         return ClipRegion(_COMBINED[mode](mask, region), self.meta, history)
 
-    def intersect(self, rectangle: Rectangle, surface: Rectangle) -> "ClipRegion":
-        """RGN_AND with one ordered half-open rectangle."""
-        return self._edited(RegionMask.clipped, rectangle, RGN_AND, surface)
-
-    def exclude(self, rectangle: Rectangle, surface: Rectangle) -> "ClipRegion":
-        """RGN_DIFF with one ordered half-open rectangle."""
-        return self._edited(RegionMask.without_rectangle, rectangle, RGN_DIFF, surface)
-
-    def _edited(self, edit, rectangle, mode, surface):
-        left, top, right, bottom = rectangle
-        if self.mask is None or self.history or left == right or top == bottom:
-            return self.combine(RegionMask.from_rectangles((rectangle,)), mode, surface)
-        return self.select(edit(self.mask, rectangle))
-
     def offset(self, dx: int, dy: int, surface: Rectangle) -> "ClipRegion":
-        """Move the clip, if there is one. The meta region stays where it is."""
+        """Move the clip, if there is one and GDI can. The meta region stays where it is."""
         if self.mask is None:
+            return self
+        left, top, right, bottom = self.mask.bounds
+        if too_far((left + dx, top + dy, right + dx, bottom + dy)):
             return self
         if self.history is None:
             return self.select(self.mask.offset(dx, dy))

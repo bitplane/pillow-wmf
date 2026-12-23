@@ -1,6 +1,8 @@
 """JPEG files as Windows decodes them: Pillow's pixels, but of files that Pillow does not read to their end too."""
 
-from collections.abc import Iterator
+import re
+from collections.abc import Iterable, Iterator
+from itertools import pairwise
 
 from PIL import Image
 
@@ -10,10 +12,14 @@ from .decoding import DamagedImage, check_convertible, open_image, per_centimetr
 from .pixels import REFERENCE_DPI, StoredPixels, UnreadableImage
 
 JPEG_END = b"\xff\xd9"
-JPEG_SCAN, JPEG_RESTART, JPEG_APP1, JPEG_WITHOUT_LENGTH = 0xDA, 0xD0, 0xE1, (0x01, 0xD8, 0xD9)
+JPEG_TABLES, JPEG_SCAN, JPEG_RESTART, JPEG_APP1, JPEG_WITHOUT_LENGTH = 0xC4, 0xDA, 0xD0, 0xE1, (0x01, 0xD8, 0xD9)
+JPEG_PROGRESSIVE = 0xC2
 JPEG_FRAMES = {*range(0xC0, 0xD0)} - {0xC4, 0xC8, 0xCC}
 # Markers of segments that may follow a scan: tables, restart intervals, comments and applications.
 JPEG_SEGMENTS_BETWEEN_SCANS = {0xC4, 0xCC, 0xDA, 0xDB, 0xDD, 0xFE, *range(0xE0, 0xF0)}
+MOST_IN_SCAN, MOST_LEVELS = 4, 64  # The components that are coded together, and the levels of a block.
+JPEG_MARKER = re.compile(rb"\xff[^\0\xd0-\xd7\xff]")  # One that ends the pixels of a scan.
+JPEG_RESTARTS = re.compile(rb"(\xff[\xd0-\xd7])")
 EXIF, EXIF_STARTS = b"Exif\0\0", (b"II*\0", b"MM\0*")
 EXIF_UNITS = {2: float, 3: per_centimetre}
 
@@ -104,6 +110,141 @@ def _after_headers(data: bytes) -> int:
 def frame_marker(data: bytes) -> int | None:
     """The marker of the frame, which says how it is coded."""
     return next((marker for marker, _, _ in _header_segments(data) if marker in JPEG_FRAMES), None)
+
+
+def _parts(data: bytes) -> list[tuple[int, int, int]]:
+    """Marker, start and end of each segment of the file, that of a scan with its pixels."""
+    starts, at = [], 2
+    while (found := JPEG_MARKER.search(data, at)) and found[0] != JPEG_END:
+        starts.append(found.start())
+        at = found.end() + int.from_bytes(data[found.end() : found.end() + 2])
+    end = found.start() if found else len(data)
+    return [(data[start + 1], start, stop) for start, stop in pairwise([*starts, end])]
+
+
+def _components(part: bytes) -> list[bytes]:
+    """What the header of a frame or of a scan has for each component, its name first."""
+    at, size = (10, 3) if part[1] in JPEG_FRAMES else (5, 2)
+    found = [part[place : place + size] for place in range(at, at + size * int.from_bytes(part[at - 1 : at]), size)]
+    if not found or len(found[-1]) < size:
+        raise DamagedImage("a JPEG image whose headers end early")
+    return found
+
+
+def _frame(data: bytes) -> list[bytes]:
+    """Name, sampling and table of each component."""
+    frame = next((data[start:end] for marker, start, end in _parts(data) if marker in JPEG_FRAMES), None)
+    if frame is None:
+        raise DamagedImage("a JPEG image without a frame")
+    return _components(frame)
+
+
+def with_component(files: Iterable[bytes], tables: bytes, index: int, count: int) -> list[bytes]:
+    """Each file with only this one of its ``count`` components, all of them sampled alike, as the last of four. The
+    first three mean nothing: they are there for those that are coded together with it, which are no more.
+
+    ``tables`` is a file of those that all have.
+    """
+    codes: dict[int, tuple[int, int]] = {}
+    for marker, start, end in _parts(tables):
+        if marker == JPEG_TABLES:
+            codes |= _first_codes(tables[start:end])
+    return [_with_component(data, index, count, codes) for data in files]
+
+
+def _with_component(data: bytes, index: int, count: int, codes: dict[int, tuple[int, int]]) -> bytes:
+    frame = _frame(data)
+    names = [name for name, _, _ in frame]
+    if len(set(names)) != count or len(frame) != count or any(sampling != 0x11 for _, sampling, _ in frame):
+        raise DamagedImage(f"a JPEG image of other than {count} components that are sampled alike")
+    progressive = frame_marker(data) == JPEG_PROGRESSIVE
+    out, begun = bytearray(data[:2]), False
+    for marker, start, end in _parts(data):
+        part = data[start:end]
+        if marker in JPEG_FRAMES:
+            components = b"".join(bytes([name]) + frame[index][1:] for name in range(MOST_IN_SCAN))
+            part = part[:2] + (8 + len(components)).to_bytes(2) + part[4:9] + bytes([MOST_IN_SCAN]) + components
+        elif marker == JPEG_TABLES:
+            codes |= _first_codes(part)
+        elif marker == JPEG_SCAN:
+            scan = [name for name, _ in _components(part)]
+            if len(scan) > MOST_IN_SCAN or len({*scan} & {*names}) < len(scan):
+                raise DamagedImage("a JPEG image with a scan of components that it does not have, or of too many")
+            if not begun:
+                # Without data it leaves the first three grey. After it the decoder expects further scans, which it
+                # does not after one of all four. Refining the mean levels takes no tables, which may not be there yet.
+                spectrum = b"\0\0\x10" if progressive else b"\0\x3f\0"
+                out += _scan_header([(name, part[6]) for name in range(MOST_IN_SCAN - 1)], spectrum)
+                begun = True
+            if names[index] not in scan:
+                continue
+            part = _with_last(part, scan.index(names[index]), progressive, codes)
+        out += part
+    if not begun:
+        raise DamagedImage("a JPEG image without scans")
+    return bytes(out + JPEG_END)
+
+
+def _scan_header(components: Iterable[tuple[int, int]], spectrum: bytes) -> bytes:
+    listed = b"".join(map(bytes, components))
+    return bytes([0xFF, JPEG_SCAN]) + (6 + len(listed)).to_bytes(2) + bytes([len(listed) // 2]) + listed + spectrum
+
+
+def _with_last(part: bytes, at: int, progressive: bool, codes: dict[int, tuple[int, int]]) -> bytes:
+    """The scan with its component at ``at`` as the last one of the frame."""
+    tables, last = [table for _, table in _components(part)], MOST_IN_SCAN - 1
+    header = 5 + 2 * len(tables)
+    spectrum, pixels = part[header : header + 3], part[header + 3 :]
+    if len(tables) < MOST_IN_SCAN:
+        names = [last if index == at else index for index in range(len(tables))]
+        return _scan_header(zip(names, tables, strict=True), spectrum) + pixels
+    # The decoder takes four only in the order of the frame. With other blocks before the first, those of this one
+    # get to the end of each four.
+    before = tables[at + 1 :]
+    if progressive and spectrum[2:] >= b"\x10":
+        bits = len(before)  # One bit refines a block.
+    else:
+        bits = sum(_bits_of_block(codes, table, progressive) for table in before)
+    return _scan_header(enumerate(before + tables[: at + 1]), spectrum) + _with_zero_bits(pixels, bits)
+
+
+def _first_codes(part: bytes) -> dict[int, tuple[int, int]]:
+    """The length of the first code of each Huffman table in a segment, all of whose bits are zero, and its symbol."""
+    found, at = {}, 4
+    while at + 17 < len(part):
+        counts = part[at + 1 : at + 17]
+        if any(counts):
+            found[part[at]] = next(length for length, number in enumerate(counts, 1) if number), part[at + 17]
+        at += 17 + sum(counts)
+    return found
+
+
+def _bits_of_block(codes: dict[int, tuple[int, int]], tables: int, progressive: bool) -> int:
+    """How many bits of zero make up a block, or its mean level alone in a progressive file."""
+    try:
+        length, size = codes[tables >> 4]
+        bits, at = length + size, MOST_LEVELS if progressive else 1
+        length, symbol = (0, 0) if progressive else codes[0x10 | tables & 15]
+    except KeyError:
+        raise DamagedImage("a JPEG image without the tables of a scan") from None
+    while at < MOST_LEVELS:
+        run, size = divmod(symbol, 16)
+        bits += length + size
+        # Without a size, the code is of 16 levels of zero or ends the block.
+        at += run + 1 if size or run == 15 else MOST_LEVELS
+    return bits
+
+
+def _with_zero_bits(pixels: bytes, bits: int) -> bytes:
+    """The data of a scan with so many more bits at the start and after each restart."""
+    out, spare = b"", -bits % 8
+    for piece in JPEG_RESTARTS.split(pixels):
+        if not JPEG_RESTARTS.fullmatch(piece):
+            piece = piece.replace(b"\xff\0", b"\xff")
+            number = (int.from_bytes(piece) + 1 << spare) - 1  # The last bits are ones.
+            piece = number.to_bytes(len(piece) + (bits + spare) // 8).replace(b"\xff", b"\xff\0")
+        out += piece
+    return out
 
 
 def _stray_marker(data: bytes) -> int | None:
