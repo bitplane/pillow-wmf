@@ -46,6 +46,7 @@ from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
 from kerning_font import (
     ASTRAL,
     CONTROLS,
+    DELETION,
     FALLBACK,
     GAPS,
     HANGUL_MORE,
@@ -1333,7 +1334,7 @@ def turned_deletion(sheet):
 
 def leftward_deletion(sheet):
     """Text from right to left with runs of Arabic whose every letter the font deletes, alone and beside others, then
-    with lines.
+    with lines. GDI+ keeps them.
     """
     texts = (
         ("\u0751", 0),
@@ -1351,6 +1352,19 @@ def leftward_deletion(sheet):
             sheet.hint(hint)
             rect = (2 + 64 * column, 2 + 15 * row, 60, 13)
             sheet.string(text, rect, 9.3, family=TURNED_DELETION, style=style, flags=flags)
+
+
+def deletion(sheet):
+    """Latin letters of which the font deletes B: alone, between and beside others, and where A and o would join without
+    it. Then with lines, and from right to left.
+    """
+    texts = (("B", 0), ("ABA", 0), ("BA", 0), ("AB", 0), ("ABo Ao", 0), ("B", UNDERLINE), ("ABA", STRIKEOUT), ("B", 0))
+    for row, (text, style) in enumerate(texts):
+        flags = Flag.NO_FONT_FALLBACK | (LEFTWARD if row == len(texts) - 1 else 0)
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + 64 * column, 2 + 15 * row, 60, 13)
+            sheet.string(text, rect, 9.3, family=DELETION, style=style, flags=flags)
 
 
 def turned_alternate(sheet):
@@ -2157,6 +2171,7 @@ SHEETS = {
     "turned-arabic": turned_arabic,
     "turned-deletion": turned_deletion,
     "leftward-deletion": leftward_deletion,
+    "deletion": deletion,
     "turned-alternate": turned_alternate,
     "backward-paths": backward_paths,
     "hangul": hangul,
