@@ -88,7 +88,9 @@ CS_ENABLE = 1
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 
 # Records with no effect on a bitmap DC's output, established against native
-# references: colour management, font linking, OpenGL and escapes.
+# references: colour management, font linking, OpenGL and escapes. Windows
+# records what a program draws with OpenGL but plays none of it, so nothing
+# counts as missing here. ``render`` gives a warning of it.
 NO_OP_RECORDS = (
     fixed.SetICMMode,
     fixed.SetColorSpace,
