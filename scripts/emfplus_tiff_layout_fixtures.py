@@ -580,6 +580,50 @@ def tile_files():
     yield half_steps()
 
 
+def tile_heights_sheet():
+    """Greys with alpha in tiles that are as wide as the picture. In columns, samples of 5, 6, 7, 8, 12 and 16 bits, then
+    JPEG files of tiles in several sizes, and in the last rows also samples of 2 and 3 bits first."""
+    sheet = Sheet()
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+
+    def show(data, left, top, width, height):
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, width, height), (left, top, width, height))
+
+    def tiles(bits, height, planes):
+        first = PREMULTIPLIED if bits > 8 else STRAIGHT
+        return beside(GREY, bits, 2, first, planes=planes, tiled=True, size=(TILE, height))
+
+    top = 1
+    for planes, height in ((False, 16), (False, 8), (False, 20), (True, 8), (True, 20)):
+        for column, bits in enumerate((5, 6, 7, 8, 12, 16)):
+            show(tiles(bits, height, planes), column * 16, top, TILE, height)
+        top += height + 1
+    top = 1
+    for width, height in ((16, 16), (16, 8), (16, 20), (32, 16), (11, 8)):
+        show(jpeg_tiles(width, height), 96, top, width, height)
+        top += height + 1
+    left = 0
+    for bits in (2, 3):
+        for width, height in ((16, 16), (16, 8), (16, 20), (11, 8)):
+            data = beside(GREY, bits, 2, STRAIGHT, planes=True, tiled=True, size=(width, height))
+            show(data, left, 82, width, height)
+            left += width + 1
+    show(tiff([page(1, 8, GREY)]), 0, 112, WIDTH, HEIGHT)  # A sign that the others were tried.
+    return sheet.finished()
+
+
+def jpeg_tiles(width, height):
+    """Greys with alpha, in a JPEG file for each tile."""
+    source = random.Random(f"{width} {height}")
+    count = -(-width // TILE) * -(-height // TILE)
+    size = {WIDTH_TAG: width, HEIGHT_TAG: height, TILE_WIDTH: TILE, TILE_LENGTH: TILE}
+    tiles = [
+        flat_jpeg([[source.randrange(30, 226) for _ in range(TILE // 8)] for _ in range(2)], (TILE, TILE))
+        for _ in range(count)
+    ]
+    return jpeg_page(GREY, 2, (STRAIGHT,), tiles, {tag: (SHORT, [value]) for tag, value in size.items()})
+
+
 # Where Windows' levels of light change between two of its 8192 steps, half a step that a sample can hold exactly.
 HALF_STEPS = (121, 127, 134, 219, 364, 376, 886)
 
@@ -611,3 +655,4 @@ def cases():
         further = jpeg_scan_cells() if files is jpeg_files else ()
         yield f"emfplus-images-tiff-{name}", sheet_of([*cells([tiff([page(1, 8, GREY)]), *files()]), *further])
     yield "emfplus-images-tiff-planes", planes_sheet()
+    yield "emfplus-images-tiff-tile-heights", tile_heights_sheet()
