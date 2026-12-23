@@ -30,6 +30,7 @@ from pillow_wmf.emfplus.light import color_level, grey_level
 from pillow_wmf.emfplus.objects import ImageAttributes
 from pillow_wmf.emfplus.pixels import (
     StoredPixels,
+    TurnedPixels,
     UnreadableImage,
     indexed_rows,
     premultiplied,
@@ -696,6 +697,33 @@ def test_exact_turns_turn_the_image(linear):
     assert (image.width, image.height) == ((2, 3) if turn[0] else (3, 2))
     assert tuple(value for y in range(image.height) for value in image.row(y)[::4]) == TURNED[linear]
     assert image_drawing._turn(Matrix(*linear[:3], linear[3] + 0.001)) is None
+
+
+@pytest.mark.parametrize("swap", (False, True))
+@pytest.mark.parametrize("flips", ((False, False), (True, False), (False, True), (True, True)))
+@pytest.mark.parametrize(("width", "height"), ((1, 1), (1, 5), (5, 1), (7, 4)))
+def test_turned_pixels_stay_whole(width, height, flips, swap):
+    colors = random.Random(2).sample(range(1 << 32), width * height)
+
+    class Calculated:
+        """A row that can only be sliced, as those of an image that is scaled first."""
+
+        def __init__(self, y):
+            self._row = bgra(*colors[width * y : width * (y + 1)])
+
+        def __getitem__(self, pixels):
+            assert pixels.step is None and 0 <= pixels.start < pixels.stop <= 4 * width
+            return self._row[pixels]
+
+    def color(x, y):
+        x, y = image.width - 1 - x if flips[0] else x, image.height - 1 - y if flips[1] else y
+        return colors[width * x + y] if swap else colors[width * y + x]
+
+    for row in (lambda y: Calculated(y)[0 : 4 * width]), Calculated:
+        source = SimpleNamespace(width=width, height=height, dpi=(96, 72), row=row)
+        image = TurnedPixels(source, swap=swap, flip_x=flips[0], flip_y=flips[1])
+        for y in range(image.height):
+            assert image.row(y) == bgra(*(color(x, y) for x in range(image.width)))
 
 
 def test_a_clip_splits_rows():

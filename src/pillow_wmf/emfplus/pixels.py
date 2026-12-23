@@ -6,6 +6,7 @@ drawing costs what it shows and not what the image holds.
 """
 
 import weakref
+from array import array
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from functools import cached_property, lru_cache, partial
@@ -310,16 +311,23 @@ class TurnedPixels:
             self.dpi = self.dpi[::-1]
         self.row = instance_cache(self, TurnedPixels._turned_row, ROW_CACHE)
 
+    def _source_row(self, y: int) -> array:
+        """Whole pixels, which only move, so the order of their bytes does not matter."""
+        # Some sources calculate what is sliced, and have no rows of bytes.
+        return array("I", self._source.row(y)[0 : 4 * self._source.width])
+
     @cached_property
-    def _columns(self) -> list[bytes]:
+    def _pixels(self) -> array:
         charge_bitmap_work(self.width * self.height)
-        rows = [self._source.row(y) for y in range(self._source.height)]
-        return [b"".join(row[at : at + 4] for row in rows) for at in range(0, 4 * self._source.width, 4)]
+        pixels = array("I")
+        for y in range(self._source.height):
+            pixels += self._source_row(y)
+        return pixels
 
     def _turned_row(self, y: int) -> bytes:
         if self._flip_y:
             y = self.height - 1 - y
-        row = self._columns[y] if self._swap else self._source.row(y)
+        row = self._pixels[y :: self._source.width] if self._swap else self._source_row(y)
         if self._flip_x:
-            row = b"".join(row[at : at + 4] for at in range(len(row) - 4, -1, -4))
-        return row
+            row.reverse()
+        return row.tobytes()
