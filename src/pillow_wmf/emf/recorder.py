@@ -1102,13 +1102,12 @@ class Recorder(TraceContext):
         box, inner = (
             (*state.mapping.shape_edges(left, right), top, bottom) for left, top, right, bottom in (box, inner)
         )
-        direction = self._world_direction(state)
         return advanced_arc(
             state.mapping,
             inner[0::2] + inner[1::2],
             (a["start_x"], a["start_y"]),
             (a["end_x"], a["end_y"]),
-            direction=3 - direction if state.mapping.rtl else direction,
+            direction=3 - state.arc_direction if state.mapping.rtl else state.arc_direction,
             inside_frame=width,
             radial_box=box[0::2] + box[1::2],
         )

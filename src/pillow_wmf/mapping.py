@@ -400,31 +400,59 @@ class Mapping:
             result.append((last[0] + fixed(dx), last[1] + fixed(dy)))
         return result
 
-    def inside_frame_corners(self, lt, rt, lb, width):
-        """Inset a box's 28.4 corners for an inside-frame pen, as native EBOX does.
-
-        The vectors (-width, width) and (width, width) are mapped through the
-        linear world-to-device transform to 28.4 and halved, rounding up; the
-        upper-right corner moves by the first, the upper-left by the second and
-        the lower-left back by the first.
-        """
+    def _linear(self):
+        """The linear part of the logical-to-device transform: m11, m12, m21, m22."""
         if self.rotated:
-            m11, m12, m21, m22 = self.device_world[:4]
-        else:
-            (m11, _), (m22, _) = self._transform()
-            m12 = m21 = 0.0
-        f = float32
+            return self.device_world[:4]
+        (m11, _), (m22, _) = self._transform()
+        return m11, 0.0, 0.0, m22
 
-        def vector(x, y):
-            return tuple(round_half_away(16 * f(f(y * b) + f(x * a))) for a, b in ((m11, m21), (m12, m22)))
+    def shape_box(self, left, top, right, bottom, *, clockwise=False):
+        """The edges of a shape's logical box, in the order that GDI builds its figure on them.
 
-        first = tuple((value + 1) >> 1 for value in vector(-width, width))
-        second = tuple((value + 1) >> 1 for value in vector(width, width))
-        return (
-            (lt[0] + second[0], lt[1] + second[1]),
-            (rt[0] + first[0], rt[1] + first[1]),
-            (lb[0] - first[0], lb[1] - first[1]),
-        )
+        GM_ADVANCED sorts them, so that a mirroring transform mirrors the
+        figure. GM_COMPATIBLE sorts them as a mirrored page has them in the
+        device, so that figures run the same way on every page; a world
+        transform it left behind still mirrors them. A clockwise figure is
+        built with its top and bottom exchanged.
+        """
+        left, right = sorted((left, right))
+        top, bottom = sorted((top, bottom))
+        if self.graphics_mode == GM_COMPATIBLE:
+            across, down = self.page_scale
+            if across < 0:
+                left, right = right, left
+            if down < 0:
+                top, bottom = bottom, top
+        return (left, bottom, right, top) if clockwise else (left, top, right, bottom)
+
+    def shape_corners(self, box, *, inside_frame=0):
+        """The 28.4 corners of a box from ``shape_box``: left-top, right-top, right-bottom and left-bottom.
+
+        GDI maps three of them, to whole pixels in GM_COMPATIBLE, and reflects
+        the right-bottom one through them. A wide pen of ``inside_frame`` width insets each by a vector of
+        its own, halved and rounded up, so opposite edges can end up a
+        sixteenth out of parallel.
+        """
+        left, top, right, bottom = box
+        # In this order: a coordinate that cannot be converted keeps the last one.
+        rt, lt, lb = self.fixed_points(((right, top), (left, top), (left, bottom)))
+        if self.graphics_mode == GM_COMPATIBLE:
+            rt, lt, lb = ((x + 8 & ~15, y + 8 & ~15) for x, y in (rt, lt, lb))
+        if inside_frame:
+            across = inside_frame if left <= right else -inside_frame
+            down = inside_frame if top <= bottom else -inside_frame
+            m11, m12, m21, m22 = self._linear()
+
+            def inset(x, y):
+                sums = (float32(float32(y * b) + float32(x * a)) for a, b in ((m11, m21), (m12, m22)))
+                return tuple(round_half_away(16 * value) + 1 >> 1 for value in sums)
+
+            (x0, y0), (x1, y1) = inset(-across, down), inset(across, down)
+            rt = rt[0] + x0, rt[1] + y0
+            lt = lt[0] + x1, lt[1] + y1
+            lb = lb[0] - x0, lb[1] - y0
+        return lt, rt, (rt[0] + lb[0] - lt[0], rt[1] + lb[1] - lt[1]), lb
 
     def logical_from_fixed(self, x: int, y: int) -> tuple[float, float]:
         """The exact logical point a 28.4 device point maps back to."""
