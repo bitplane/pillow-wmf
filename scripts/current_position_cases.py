@@ -1,0 +1,173 @@
+"""Calls that set, use and move the current position, for the current position probe and the tests of its results.
+
+Each case is written as in ``state_call_cases.py``. Its last call draws from the current position. ``advance`` stands for
+two spaces with the advances given, so that text moves the position and leaves nothing to see, and the first argument
+of ``poly_draw`` has the type of each point.
+"""
+
+import random
+
+ADVANCED = "set_graphics_mode 2"
+TURN = "set_world_transform 0.866 0.5 -0.5 0.866 20 0"
+PAGE = "set_map_mode 8; set_window_extent 100 100; set_viewport_extent 150 125"
+LEAVE = {
+    "nothing": "",
+    "move": "move_to 10 12",
+    "line": "line_to 15 13",
+    "arc": "arc_to 20 20 40 34 40 27 20 20",
+    "angle-arc": "angle_arc 30 30 8 30 120",
+    "lines": "polyline_to 12 30 25 8",
+    "curve": "poly_bezier_to 5 5 12 30 25 8",
+    "draw": "poly_draw 6223 12 9 12 30 25 8 9 9",
+    "text": "set_text_alignment 1; advance 0 0 9 6",
+}
+USE = {
+    "line": "line_to 40 30",
+    "arc": "arc_to 22 18 44 36 44 27 22 20",
+    "angle-arc": "angle_arc 34 28 7 200 90",
+    "lines": "polyline_to 40 30 30 44",
+    "curve": "poly_bezier_to 40 30 30 44 52 50",
+    "draw": "poly_draw 222 40 30 30 44 52 50",
+    "text": "set_text_alignment 1; advance 0 0 9 6; line_to 50 44",
+}
+OTHER = (
+    "rectangle 30 30 40 40",
+    "ellipse 30 30 40 40",
+    "arc 20 20 40 34 40 27 20 20",
+    "polyline 30 30 35 35",
+    "polygon 30 30 35 35 30 40",
+    "set_pixel 33 30 0",
+    "set_text_alignment 0; advance 30 30 5 5",
+    "pat_blt 30 30 5 5 15728673",
+    "fill_region 30 30 35 35",
+    "intersect_clip_rect 0 0 120 120",
+    "pen 3",
+    "pen 3; rectangle 30 30 40 40",
+    "offset_window_origin 0 0",
+    "save_dc; move_to 3 4; restore_dc -1",
+)
+CHANGES = {
+    "": ("set_window_origin 3 5", "set_viewport_origin 7 4", "set_layout 1"),
+    ADVANCED: (TURN, "set_world_transform 1 0 0 1 7 3", "set_world_transform 2 0 0 1.5 0 0", "set_window_origin 3 5"),
+}
+CHANGE = {mode: changes[0] for mode, changes in CHANGES.items()}
+LAST = tuple(use for name, use in USE.items() if name != "text")
+RANDOM = (
+    *(use for use in (*LEAVE.values(), *USE.values()) if use),
+    *OTHER,
+    *(change for changes in CHANGES.values() for change in changes),
+    *(
+        "set_viewport_extent 90 210",
+        "scale_window_extent 1 2 2 3",
+        "set_map_mode 2",
+        "set_map_mode 8",
+        "set_map_mode 1",
+    ),
+    *("save_dc", "restore_dc -1", "set_graphics_mode 1", ADVANCED, "pen 0", "begin_path", "end_path", "close_figure"),
+)
+
+
+def join(*calls):
+    return "; ".join(call for call in calls if call)
+
+
+def bracketed(calls):
+    """The calls with the last one in a path bracket, if they haven't left one open, and the bracket ended."""
+    *before, last = calls
+    saved, building = [], False
+    for name, _ in before:
+        if name == "save_dc":
+            saved.append(building)
+        elif name == "restore_dc":
+            building = saved.pop()
+        elif name in ("begin_path", "end_path"):
+            building = name == "begin_path"
+    return [*before, *([] if building else [("begin_path", [])]), last, ("end_path", [])]
+
+
+def shuffled(seed, length):
+    """A case of random calls, saving the DC first so that every restore finds one."""
+    choose = random.Random(seed)
+    calls = [choose.choice(RANDOM) for _ in range(length)]
+    return join(*["save_dc"] * calls.count("restore_dc -1"), choose.choice(("", ADVANCED, PAGE)), *calls)
+
+
+CASES = list(
+    dict.fromkeys(
+        [
+            # Each call that leaves a position, a change to the transform, and each that draws from it.
+            *(
+                join(mode, leave, change, use)
+                for mode, change in CHANGE.items()
+                for leave in LEAVE.values()
+                for use in USE.values()
+            ),
+            *(
+                join(mode, LEAVE[leave], change, USE[use])
+                for mode, changes in CHANGES.items()
+                for change in changes[1:]
+                for leave in ("line", "arc", "text")
+                for use in ("line", "arc")
+            ),
+            # Another call before the change, or after it.
+            *(
+                join(mode, LEAVE[leave], *calls, USE[use])
+                for mode, change in CHANGE.items()
+                for leave in ("move", "line", "arc", "text")
+                for other in OTHER
+                for calls in ((other, change), (change, other))
+                for use in ("line", "arc")
+            ),
+            # Changed twice, with a call that uses the transform between.
+            *(
+                join(mode, "set_viewport_origin 5 9", other, LEAVE[leave], CHANGE[mode], USE["line"])
+                for mode in CHANGE
+                for leave in ("arc", "text")
+                for other in ("", *OTHER[:8])
+            ),
+            # Pages.
+            *(
+                join(mode, page, before, LEAVE[leave], between, change, USE[use])
+                for mode in ("", ADVANCED)
+                for page, change in (
+                    (PAGE, "set_viewport_extent 90 210"),
+                    (PAGE.replace("mode 8", "mode 7"), "set_window_origin 3 5"),
+                    ("set_map_mode 2; set_viewport_origin 0 90", "set_map_mode 1"),
+                )
+                for leave in ("move", "line", "arc", "text")
+                for before, between in (("", ""), ("rectangle 30 30 40 40", ""), ("", "rectangle 30 30 40 40"))
+                for use in ("line", "arc")
+            ),
+            # Saved with the DC, and restored.
+            *(
+                join(mode, *calls, USE[use])
+                for mode, change in CHANGE.items()
+                for leave in ("line", "arc", "text")
+                for calls in (
+                    (LEAVE[leave], "save_dc", change, "line_to 50 9", "restore_dc -1"),
+                    (LEAVE[leave], "save_dc", change, "rectangle 30 30 40 40", "restore_dc -1"),
+                    ("save_dc", change, LEAVE[leave], "restore_dc -1"),
+                    (change, "save_dc", LEAVE[leave], "restore_dc -1", "set_viewport_origin 7 4"),
+                    (LEAVE[leave], change, "save_dc", "rectangle 30 30 40 40", "restore_dc -1"),
+                )
+                for use in ("line", "arc")
+            ),
+            # In a path, closed and open, and after it.
+            *(
+                join(mode, *calls, use)
+                for mode, change in CHANGE.items()
+                for leave in ("move", "line", "arc", "text")
+                for calls in (
+                    ("begin_path", LEAVE[leave], change, "line_to 50 9"),
+                    ("begin_path", LEAVE[leave], "line_to 50 9", "close_figure"),
+                    ("begin_path", LEAVE[leave], "line_to 50 9", "close_figure", change),
+                    ("begin_path", LEAVE[leave], change, "end_path"),
+                    (LEAVE[leave], "begin_path", change, "end_path", "stroke_path"),
+                    (LEAVE[leave], change, "begin_path", "rectangle 30 30 40 40"),
+                )
+                for use in (USE["line"], USE["arc"])
+            ),
+            *(join(shuffled(seed, 10), LAST[seed % len(LAST)]) for seed in range(300)),
+        ]
+    )
+)
