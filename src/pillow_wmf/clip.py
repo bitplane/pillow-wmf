@@ -145,6 +145,10 @@ class RegionMask:
         ((top, bottom, (left, right)),) = self.bands
         return left, top, right, bottom
 
+    def whole(self) -> "RegionMask":
+        """Itself, as other regions have to be scanned for theirs."""
+        return self
+
     def contains(self, x, y):
         index = bisect_right(self.tops, y) - 1
         if index < 0:
@@ -353,6 +357,8 @@ class PolygonRegion:
     contours: tuple[Polygon, ...]
     fill_mode: int = ALTERNATE
     moved: tuple[int, int] = (0, 0)
+    # Whether the box can hold more than the pixels, as that of a path's region does.
+    loose: bool = True
 
     @cached_property
     def bounds(self) -> Rectangle:
@@ -380,7 +386,7 @@ class PolygonRegion:
             return 0, 0, 0, 0
         left, right = min(start for _, start, _ in spans), max(end for _, _, end in spans)
         top, bottom = min(y for y, _, _ in spans), max(y for y, _, _ in spans) + 1
-        if len(self.contours) > 1:
+        if self.loose and len(self.contours) > 1:
             # The rows whose centres each edge passes, its end exclusive.
             edges = sorted(
                 tuple(sorted((-(-y0 // 16), -(-y1 // 16))))
@@ -397,12 +403,18 @@ class PolygonRegion:
         dx, dy = self.moved
         return left + dx, top + dy, right + dx, bottom + dy
 
+    def whole(self) -> RegionMask:
+        """All the pixels, for uses that need them at once."""
+        if self.bounds[3] - self.bounds[1] > MAX_CLIP_PATH_ROWS:
+            raise ResourceLimitError("Clip region row limit exceeded")
+        return self.clipped(self.bounds)
+
     @cached_property
     def rectangle(self) -> Rectangle | None:
         """The region if it is one rectangle, and none of the rows that GDI counts is empty."""
         if self.bounds[3] - self.bounds[1] > MAX_CLIP_PATH_ROWS:
             return None
-        rectangle = self.clipped(self.bounds).rectangle
+        rectangle = self.whole().rectangle
         return rectangle if rectangle == self.box else None
 
     def fits(self, rectangle: Rectangle) -> bool:
@@ -538,7 +550,7 @@ class ClipRegion:
     def _path_after(self, region: Region, mode: int):
         """What ``path`` is after a change."""
         # The box of a single figure holds only its pixels.
-        path = isinstance(region, PolygonRegion) and len(region.contours) > 1
+        path = isinstance(region, PolygonRegion) and region.loose and len(region.contours) > 1
         if mode == RGN_COPY or (mode == RGN_AND and self.mask is None):
             return (region, None) if path else None
         if mode == RGN_AND and self.path and (window := region.rectangle):

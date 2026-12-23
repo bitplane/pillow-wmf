@@ -1731,6 +1731,49 @@ def embedded_emf(records, **header):
     return variable.Comment(header + struct.pack("<4I", 0x464D4520, 0x00010000, len(data), 44) + data)
 
 
+def turned_regions_moved_in(d):
+    """Clip regions of files that play turned within this one, made far outside the picture and moved into the cell.
+
+    One transform a row, and one use of the region a column.
+    """
+    worlds = (
+        (0.8, 0.6, -0.6, 0.8),
+        (0.0, 1.0, -1.0, 0.0),
+        (1.0, 0.25, 0.5, 1.0),
+        (-0.6, 0.8, 0.8, 0.6),
+        (0.96, -0.28, 0.28, 0.96),
+        (0.5, -1.0, 1.0, 0.25),
+    )
+    ways = (0, 1), (1, 0), (-1, 1), (0, -1), (1, -1), (0, 0)
+    save, restore = fixed.SaveDC(), fixed.RestoreDC(-1)
+    for index in range(36):
+        row, column = divmod(index, 6)
+        far, down = (20_000 * way for way in ways[row])
+
+        def region(mode, x=far, y=down):
+            holes = (x - 8, y - 7, x + 5, y - 3), (x - 8, y - 4, x - 5, y + 4), (x + 1, y - 4, x + 5, y + 4)
+            others = (x - 8, y + 3, x + 5, y + 5), (x + 4, y + 4, x + 9, y + 9), (x - 6, y + 7, x - 1, y + 8)
+            return variable.ExtSelectClipRgn(mode, region_data([*holes, *others]))
+
+        rectangle = fixed.IntersectClipRect(far - 6, down - 8, far + 7, down + 6)
+        moved = fixed.OffsetClipRgn(-far, -down)
+        records = (
+            (region(RGN_COPY), moved),
+            (rectangle, region(RGN_AND), moved),
+            (rectangle, region(RGN_OR), moved),
+            (rectangle, region(RGN_XOR), moved),
+            (rectangle, region(RGN_DIFF), moved),
+            (region(RGN_COPY), save, region(RGN_DIFF, far + 4), moved, restore, moved, region(RGN_XOR, 3, 2)),
+        )[column]
+        x, y = 12 + 21 * column, 12 + 21 * row
+        brush = fixed.CreateBrushIndirect(1, BS_SOLID, (0x2060C0, 0xA06020)[(row + column) % 2], 0)
+        paint = fixed.SelectObject(STOCK | 8), brush, fixed.SelectObject(1), fixed.Rectangle(-60, -60, 60, 60)
+        # The outer clip, which becomes the meta region of the file within, is not turned with it.
+        d.add(fixed.SaveDC(), fixed.IntersectClipRect(x - 10, y - 10, x + 11, y + 11))
+        d.add(fixed.SetWorldTransform(*worlds[row], float(x), float(y)), embedded_emf([*records, *paint]))
+        d.add(fixed.RestoreDC(-1))
+
+
 def nested_state(d):
     """The outer file goes on in its own state, whatever the metafile within it leaves behind.
 
@@ -3488,6 +3531,7 @@ FEATURES = (
     ("brushes", brushes, (128, 51)),
     ("clip-regions", clip_regions, (128, 51)),
     ("clips-moved-in", clips_moved_in, (128, 51)),
+    ("clips-moved-in-turned", turned_regions_moved_in, (128,)),
     ("regions", regions, (128, 51)),
     ("flat-frames", flat_frames, (128,)),
     ("maskblt", mask_blt(True), (128, 51)),

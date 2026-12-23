@@ -1,6 +1,7 @@
 """A clip keeps what lies outside the picture, as a later OffsetClipRgn can bring that into view."""
 
 import random
+import struct
 
 import pytest
 
@@ -8,7 +9,10 @@ from pillow_wmf import Limits
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.clip import ClipRegion, PolygonRegion, RegionMask
 from pillow_wmf.constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR, WINDING
-from pillow_wmf.objects import RegionGeometry
+from pillow_wmf.emf import fixed, variable
+from pillow_wmf.emf.file import Metafile, ReferenceDevice
+from pillow_wmf.emf.player import play
+from pillow_wmf.objects import RegionGeometry, RegionOutline
 from pillow_wmf.raster import RasterContext
 
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
@@ -34,6 +38,12 @@ def _region(dc, x, y, mode):
     dc.ext_select_clip_region(dc.create_region(RegionGeometry(((x - 9, y - 20, x + 19, y + 6),))), mode)
 
 
+def _outline(dc, x, y, mode):
+    figures = ((-9, -20), (19, -8), (2, 9)), ((4, 5), (15, 12), (-7, 17))
+    contours = tuple([(16 * (x + dx), 16 * (y + dy)) for dx, dy in figure] for figure in figures)
+    dc.ext_select_clip_region(dc.create_region(RegionOutline(PolygonRegion(contours, loose=False))), mode)
+
+
 def _rectangle(dc, x, y, mode):
     call = {RGN_AND: dc.intersect_clip_rect, RGN_DIFF: dc.exclude_clip_rect}[mode]
     call(x - 16, y - 11, x + 5, y + 17)
@@ -41,6 +51,7 @@ def _rectangle(dc, x, y, mode):
 
 CLIPS = {f"path-{name}": (_path, mode) for name, mode in MODES.items()}
 CLIPS |= {f"region-{name}": (_region, mode) for name, mode in MODES.items()}
+CLIPS |= {f"outline-{name}": (_outline, mode) for name, mode in MODES.items()}
 CLIPS |= {f"rectangle-{name}": (_rectangle, MODES[name]) for name in ("and", "diff")}
 
 
@@ -58,7 +69,12 @@ def _shown(clip, mode, *, turned, far, corner):
 
 
 # Regions are in pixels, whatever the transform.
-CASES = [(name, turned) for name in CLIPS for turned in (False, True) if not (turned and name.startswith("region"))]
+CASES = [
+    (name, turned)
+    for name in CLIPS
+    for turned in (False, True)
+    if not (turned and name.startswith(("region", "outline")))
+]
 
 
 @pytest.mark.parametrize("corner", (0, SIZE))
@@ -69,6 +85,42 @@ def test_a_clip_moved_into_the_picture_is_whole(name, turned, far, corner):
     in_view = _shown(clip, mode, turned=turned, far=-SIZE // 2, corner=corner)
     assert len(set(in_view)) == 2
     assert _shown(clip, mode, turned=turned, far=far, corner=corner) == in_view
+
+
+def _embedded(world, *records):
+    """A picture of black where a file of these records lets a file draw that is within it, under this transform."""
+    size = {"frame": (0, 0, 1280, 1280), "device": ReferenceDevice((1000, 1000), (100, 100))}
+    fill = fixed.SelectObject(0x80000004), fixed.Rectangle(-500, -500, 500, 500)
+    embedded = Metafile.build([*records, *fill], **size).to_bytes()
+    comment = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 128, 128, 1)
+    comment += struct.pack("<4I", 0x464D4520, 0x00010000, len(embedded), 44) + embedded
+    dc = RasterContext(128, 128, trace_calls=False)
+    outer = Metafile.build([fixed.SetWorldTransform(*world), variable.Comment(comment)], **size)
+    assert play(outer, dc) == ()
+    return dc.image.tobytes()
+
+
+def _region_data(*rectangles):
+    header = struct.pack("<4I4i", 32, 1, len(rectangles), 16 * len(rectangles), 0, 0, 0, 0)
+    return header + b"".join(struct.pack("<4i", *rectangle) for rectangle in rectangles)
+
+
+@pytest.mark.parametrize("far", ((20_000, 0), (0, -20_000), (-1_000_000, 1_000_000)))
+@pytest.mark.parametrize("mode", MODES.values(), ids=MODES)
+@pytest.mark.parametrize("world", ((0.8, 0.6, -0.6, 0.8, 40.0, 0.0), (1.0, 0.0, 0.5, 1.0, 0.0, 0.0)))
+def test_a_region_of_a_file_that_is_played_turned_is_whole(world, mode, far):
+    def shown(x, y):
+        region = _region_data((x + 30, y + 20, x + 80, y + 44), (x + 40, y + 50, x + 60, y + 70))
+        return _embedded(
+            world,
+            fixed.IntersectClipRect(x + 10, y + 5, x + 64, y + 64),
+            variable.ExtSelectClipRgn(mode, region),
+            fixed.OffsetClipRgn(-x, -y),
+        )
+
+    in_view = shown(0, 0)
+    assert len(set(in_view)) == 2
+    assert shown(*far) == in_view
 
 
 @pytest.mark.parametrize("turned", (False, True), ids=("upright", "turned"))

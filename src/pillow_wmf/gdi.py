@@ -16,7 +16,15 @@ from .limits import DEFAULT_LIMITS, Limits
 from .objects import EncodedText, GlyphIndices, UnicodeText
 
 if TYPE_CHECKING:
-    from .objects import BitmapData, FontRequest, FormatFont, PaletteEntries, PaletteUpdate, RegionGeometry
+    from .objects import (
+        BitmapData,
+        FontRequest,
+        FormatFont,
+        PaletteEntries,
+        PaletteUpdate,
+        RegionGeometry,
+        RegionOutline,
+    )
 
 
 class UnsupportedOperation(NotImplementedError):
@@ -591,7 +599,7 @@ class GDI:
     def set_palette_entries(self, palette: PaletteUpdate) -> None:
         return self.invoke(Call.make("set_palette_entries", palette=palette))
 
-    def create_region(self, region: RegionGeometry | None) -> Handle:
+    def create_region(self, region: RegionGeometry | RegionOutline | None) -> Handle:
         return self.invoke(Call.make("create_region", region=region))
 
     def create_pattern_brush(self, bitmap: BitmapData) -> Handle:
