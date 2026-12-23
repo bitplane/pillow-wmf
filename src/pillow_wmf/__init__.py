@@ -4,6 +4,7 @@ from .binary import ResourceLimitError
 from .formats import Metafile, Recorder, play
 from .gdi import GDI, Call, Handle, InvalidOperation, PreparedCall, UnsupportedOperation
 from .objects import (
+    BitmapData,
     EncodedFaceName,
     EncodedText,
     FontRequest,
@@ -27,6 +28,7 @@ from .wmf.objects import Font
 _register()
 
 __all__ = [
+    "BitmapData",
     "GDI",
     "Call",
     "Font",

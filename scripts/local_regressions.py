@@ -385,6 +385,12 @@ usage-header-disk
 usage-header-version100-disk
 """
 
+# Images that the package saved as metafiles.
+SAVED = """
+saved-image-rgb
+saved-image-dithered
+"""
+
 LOCAL_CASES = frozenset(
-    (MAPPING + CURVES + STATE + LAYOUT_PALETTE + BITMAP16 + DIB + HALFTONE + FILL + GDIPLUS + USAGE).split()
+    (MAPPING + CURVES + STATE + LAYOUT_PALETTE + BITMAP16 + DIB + HALFTONE + FILL + GDIPLUS + USAGE + SAVED).split()
 )

@@ -50,6 +50,19 @@ and CIELab images (which need Pillow's `ImageCms`) and lines that wrap inside
 Thai or Lao words by ICU's dictionaries, are listed in
 `image.info["wmf_approximations"]`.
 
+Images in mode 1, L, P or RGB can be saved in either format, as one bitmap:
+
+```python
+with Image.open("photo.jpg") as image:
+    image.save("photo.emf", dpi=300)  # or "photo.wmf"
+```
+
+`dpi` is a number or a pair, 72 if not given. To write to a stream, say
+`format="WMF"` or `format="EMF"`. Transparency can't be kept, so an image that
+has any is refused. A WMF opens at 72 DPI: `load(dpi=300)` draws one saved at
+300 with its own pixels. Saving an opened metafile saves the picture as it was
+drawn, not its records.
+
 The records are there to read, play and write too, in either format:
 
 ```python

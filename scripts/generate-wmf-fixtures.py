@@ -21,6 +21,7 @@ import path_boundary_fixtures
 import pen_integration_fixtures
 import precision_fixtures
 import real_text_cases
+import saved_image_fixtures
 import state_review_fixtures
 import text_encoding_cases
 import text_fixtures
@@ -92,6 +93,7 @@ def all_cases():
     yield from dib_malformed_cases.cases()
     yield from core_dib_pattern_cases.cases()
     yield from usage_feature_fixtures.cases()
+    yield from saved_image_fixtures.wmf_cases()
     yield from halftone_cases()
     yield from dib_stretch_cases()
     yield from dib_transfer_cases()
