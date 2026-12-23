@@ -21,7 +21,8 @@ class Limits:
 
     ``max_bytes`` is how large the file may be, once it is unpacked if it is
     compressed. Reading one takes up to about thirty times its size in memory.
-    Give a larger number to read a larger file.
+    Give a larger number to read a larger file. Of a spool file it is how large
+    each page may be, and how much memory its fonts may take together.
 
     The others are what a small file may use on a small picture, and grow with
     the sizes of both, that of a compressed file as it is stored.

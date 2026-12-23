@@ -193,7 +193,7 @@ class StretchDib(Record):
     source: BitmapData
 
     def payload(self) -> bytes:
-        if self.source.format != "dib":
+        if self.source is None or self.source.format != "dib":
             raise ValueError("DIB data required")
         return (
             pack(

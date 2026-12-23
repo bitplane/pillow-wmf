@@ -7,6 +7,7 @@ from typing import BinaryIO
 from PIL import Image
 
 from .binary import ResourceLimitError
+from .embedded_fonts import NO_FONTS, CarriedFonts
 from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
 from .emf.records import record_type
@@ -50,6 +51,8 @@ def draw(
     map_mode=None,
     limits: Limits,
     fonts,
+    carried: CarriedFonts = NO_FONTS,
+    warning: str | None = None,
     background=None,
     transparent=False,
     gdiplus_version=1,
@@ -59,13 +62,15 @@ def draw(
     Without a ``playback`` mode, an EMF with an EMF+ header plays as GDI+ draws it
     on a bitmap, unless something in it is missing and it has a GDI fallback.
     Other files play as GDI draws them. Without a ``background`` the page is white.
-    A WMF starts in ``map_mode`` if the clipboard has given it one.
+    A WMF starts in ``map_mode`` if the clipboard has given it one. The fonts
+    that are ``carried`` in the file come before ``fonts``.
     """
     if transparent and background is not None:
         raise ValueError("Specify transparent or background, not both")
     checked_gdiplus_version(gdiplus_version)
     metafile = emf_loader.read(data, limits) if loader is emf_loader else None
     header = _file_header(metafile) if metafile is not None else None
+    fonts = carried.over(fonts)
 
     def drawn(playback: PlaybackMode, page, approximations: list):
         """The surface after drawing on a page of this colour, and its opacity where drawing has ended that of the page."""
@@ -109,6 +114,7 @@ def draw(
 
         # Only the substitutions of the picture that is shown count.
         with substitutions_drawn() as substitutions:
+            carried.report(fonts)
             if transparent:
                 image, alpha = see_through(shown, approximate), None
             else:
@@ -118,10 +124,13 @@ def draw(
             image.info["wmf_alpha"] = alpha
         if approximations:
             image.info["wmf_approximations"] = approximations
+        warnings = [warning] if warning else []
         if metafile is not None and metafile.header.empty:
-            image.info["wmf_warning"] = EMPTY_PICTURE
+            warnings.append(EMPTY_PICTURE)
         elif playback not in GDI_PLUS_MODES and header is not None and header.dual and not _gdi_records(metafile):
-            image.info["wmf_warning"] = EMPTY_FALLBACK
+            warnings.append(EMPTY_FALLBACK)
+        if warnings:
+            image.info["wmf_warning"] = "; ".join(warnings)
         image.info["wmf_playback"] = playback.value
         image.info["wmf_font_substitutions"] = tuple(substitutions)
         return image
@@ -143,6 +152,7 @@ def render(
     source: str | os.PathLike[str] | bytes | BinaryIO,
     size: tuple[int, int] | None = None,
     *,
+    page: int = 0,
     dpi: float | tuple[float, float] | None = None,
     playback: PlaybackMode | str | None = None,
     gdiplus_version: int = 1,
@@ -157,6 +167,12 @@ def render(
     or as its bytes. Either may be compressed, as .wmz and .emz files are, or have
     the header that the clipboard or OLE puts before it, or be in a clipboard file
     (.clp). A WMF starts in the mapping mode of such a header.
+
+    ``page`` is which one of a spool file (.spl), which has an EMF for each page
+    that was to be printed, counted from 0 as Pillow counts frames. Without such
+    a page, ``EOFError`` is raised, as ``seek`` does. If the file ends within a
+    page, that one is left out, and the ``info["wmf_warning"]`` of the one before
+    it says so.
 
     ``size`` is the output canvas in pixels, of which there may be no more than the
     ``max_painted_pixels`` of ``limits``. ``dpi``, one number or a pair, asks
@@ -176,7 +192,9 @@ def render(
     ``FontCollection`` draws with the supplied faces. Text in a missing font
     is drawn with a substitute, a bundled face where no other stands in,
     listed in the image's ``info["wmf_font_substitutions"]`` and logged as a
-    warning.
+    warning. The fonts that a spool file has for its pages come before all of
+    these; those that cannot be used are left out and listed with the
+    substitutions.
 
     ``playback`` "gdi" draws what GDI would, which ignores EMF+ records; "gdi+"
     draws what GDI+ would on a bitmap of its own, with them, and "gdi+window" what
@@ -229,7 +247,7 @@ def render(
     limits = limits if limits is not None else Limits()
     fonts = fonts if fonts is not None else SystemFontCollection()
     with opened(source) as stream:
-        data, limits, pict = read_file(stream, limits)
+        data, limits, pict, carried, warning = read_file(stream, limits, page)
     loader = emf_loader if emf_loader.accepts(data[: emf_loader.HEADER_BYTES]) else wmf_loader
     placement = loader.placement(data)
     natural = None
@@ -249,6 +267,8 @@ def render(
         map_mode=pict and pict.mode,
         limits=limits,
         fonts=fonts,
+        carried=carried,
+        warning=warning,
         background=background,
         transparent=transparent,
         gdiplus_version=gdiplus_version,

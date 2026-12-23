@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from copy import copy
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
+from io import BytesIO
 from itertools import takewhile
 from pathlib import Path
 
@@ -145,7 +146,7 @@ class InstalledFace:
     raster: bool = False
     # Whether the outlines are PostScript (CFF) ones.
     postscript: bool = False
-    # What a raster face maps, which its whole module has been read for.
+    # What a face maps that has been read already, as raster faces are with their whole module.
     characters: Coverage | None = field(default=None, repr=False, compare=False)
 
     @cached_property
@@ -193,9 +194,9 @@ def _raster_faces(path):
         )
 
 
-def _outline_face(path, index) -> InstalledFace | None:
+def _outline_face(path, index, data=None) -> InstalledFace | None:
     """The installed entry of an outline font, None without outlines or a family name."""
-    with reading_font(), NumberedFont(path, fontNumber=index, lazy=True) as font:
+    with reading_font(), NumberedFont(data or path, fontNumber=index, lazy=True) as font:
         if not any(tag in font for tag in ("glyf", "CFF ", "CFF2")):
             return None
         family = font["name"].getBestFamilyName()
@@ -384,6 +385,25 @@ class SystemFontCollection(FontCollection):
         _host_paths.cache_clear()
         _catalogue_snapshot.cache_clear()
         _parsed_face.cache_clear()
+
+    def carrying(self, faces: Iterable[FontFace]) -> "SystemFontCollection":
+        carrying = copy(self)
+        carrying._loaded, carrying._rankings, carrying._chosen = dict(self._loaded), {}, {}
+        entries = []
+        # Of two that are otherwise the same, the later one in the file counts.
+        for number, face in enumerate(reversed(tuple(faces))):
+            # No path, which sorts before those of the host's faces of the same style. Those have the missing glyphs.
+            entry = replace(
+                _outline_face(Path(), face.index, BytesIO(face.data)),
+                index=number,
+                family=face.family,
+                characters=Coverage(character for character, glyph in face.cmap.items() if glyph),
+            )
+            entries.append(entry)
+            carrying._loaded[entry] = copy(face)
+        carrying.inventory = (*entries, *self.inventory)
+        vars(carrying).pop("_families", None)
+        return carrying
 
     def _name(self, request):
         """The family to look for: the requested one, or for the name of vertical faces the one that has them."""

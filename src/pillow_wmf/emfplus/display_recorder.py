@@ -23,7 +23,7 @@ class DisplayRecorder(Recorder):
         if isinstance(source, BitmapData) and len(source.data) % 4:
             # A WMF aligns its data to words, an EMF to double words.
             padded = replace(source, data=source.data + bytes(-len(source.data) % 4))
-            call = Call.make(call.name, **call.kwargs | {"source": padded})
+            call = Call.unchecked(call.name, **call.kwargs | {"source": padded})
         return super().prepare(call)
 
     def _record(self, call: Call, state):

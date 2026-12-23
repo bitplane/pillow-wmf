@@ -1,4 +1,4 @@
-"""Metafiles that still have around them what the clipboard, a document or gzip puts there.
+"""Metafiles that still have around them what the clipboard, a document, a printer's queue or gzip puts there.
 
 ``Image.open``, ``render``, ``play`` and ``Metafile.from_bytes`` read files through
 this module, and get the metafile inside. Most of the wrappers have no signature,
@@ -14,11 +14,14 @@ import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO, UnsupportedOperation
+from typing import NamedTuple
 
 from . import compressed
 from .binary import FormatError, Limits
 from .constants import MM_ANISOTROPIC, MM_TEXT
+from .embedded_fonts import NO_FONTS, CarriedFonts
 from .emf import loader as emf_loader
+from .emf import spool
 from .wmf import loader as wmf_loader
 from .wmf.page import MetafilePict
 
@@ -84,7 +87,7 @@ def _may_be_text(length: int, start: bytes) -> bool:
 
 def accepts(prefix: bytes) -> bool:
     """Whether the first 16 bytes of a file may be those of a wrapper; only ``read`` finds out what is inside."""
-    if compressed.accepts(prefix) or prefix.startswith(wmf_loader.PLACEABLE_KEY):
+    if compressed.accepts(prefix) or prefix.startswith(wmf_loader.PLACEABLE_KEY) or spool.accepts(prefix):
         return True
     if len(prefix) < 16:
         return False
@@ -259,13 +262,39 @@ def read(stream, size: int) -> tuple[bytes, int | None, MetafilePict | None]:
     return stream.read(min(size, found.size)), None, found.pict
 
 
-def read_file(stream, limits: Limits) -> tuple[bytes, Limits, MetafilePict | None]:
-    """A metafile that a stream has, and the limits to read and draw it with.
+class File(NamedTuple):
+    """A metafile, the limits to read and draw it with, and what is around it that counts for drawing."""
 
-    If it is longer than they allow, that is a byte more, for reading to refuse.
+    data: bytes
+    limits: Limits
+    pict: MetafilePict | None = None
+    fonts: CarriedFonts = NO_FONTS
+    # What is to be said about it.
+    warning: str | None = None
+
+
+def read_file(stream, limits: Limits, page: int = 0) -> File:
+    """A metafile that a stream has, or one of the pages of a spool file, from 0.
+
+    If it is longer than the limits allow, that is a byte more, for reading to
+    refuse. Raises ``EOFError`` without such a page.
     """
+    if pages := spool.SpoolFile.opened(stream):
+        return read_page(pages, limits, page)
+    only_page(page)
     data, stored, pict = read(stream, limits.max_bytes + 1)
-    return data, limits if stored is None else limits.compressed(stored), pict
+    return File(data, limits if stored is None else limits.compressed(stored), pict)
+
+
+def read_page(pages: spool.SpoolFile, limits: Limits, page: int) -> File:
+    data = pages.read(page, limits.max_bytes + 1)
+    return File(data, limits, fonts=pages.fonts(page, limits), warning=pages.warning(page))
+
+
+def only_page(page: int) -> None:
+    """Refuse every page but the first, of what has no other."""
+    if page != 0:
+        raise EOFError("attempt to seek outside sequence")
 
 
 @contextmanager
@@ -287,9 +316,12 @@ def opened(file):
         raise TypeError(f"Expected the path of a file, an open file or its bytes, not {type(file).__name__}")
 
 
-def unwrapped(data: bytes, limits: Limits) -> tuple[bytes, Limits, MetafilePict | None]:
-    """The same for the bytes of a file."""
+def unwrapped(data: bytes, limits: Limits) -> tuple[bytes, Limits]:
+    """The metafile in the bytes of a file, of the first page if it has several, and the limits to read it with."""
     if not isinstance(data, bytes):
         # For the reader of the format to refuse.
-        return data, limits, None
-    return read_file(BytesIO(data), limits)
+        return data, limits
+    stream = BytesIO(data)
+    if pages := spool.SpoolFile.opened(stream):
+        return pages.read(0, limits.max_bytes + 1), limits
+    return read_file(stream, limits)[:2]
