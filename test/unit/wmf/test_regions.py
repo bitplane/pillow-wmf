@@ -1,3 +1,5 @@
+import random
+
 import pytest
 
 from pillow_wmf import Metafile, RasterContext, Recorder, play
@@ -116,3 +118,35 @@ def test_clip_offset_half_ties_are_symmetric(delta, expected):
     context = RasterContext(128, 128)
     context.set_viewport_extent(192, 64)
     assert context.mapping.clip_displacement(*delta) == expected
+
+
+# Regions meet only at these coordinates, so whole cells between them stand for all pixels.
+EDGES = (-(2**31), 1 - 2**31, -20, -1, 0, 1, 2, 30, 2**31 - 2, 2**31 - 1)
+
+
+def _cells(generator):
+    """A few rectangles of cells, which overlap, touch and lie within each other; perhaps none."""
+    cells = set()
+    for _ in range(generator.choice((0, 1, 1, 2, 3, 6))):
+        (left, right), (top, bottom) = (sorted(generator.sample(range(len(EDGES)), 2)) for _ in range(2))
+        cells |= {(x, y) for x in range(left, right) for y in range(top, bottom)}
+    return cells
+
+
+def _region(cells):
+    return RegionMask.from_rectangles((EDGES[x], EDGES[y], EDGES[x + 1], EDGES[y + 1]) for x, y in cells)
+
+
+def test_regions_combine_as_sets_of_pixels_in_one_form():
+    generator = random.Random(426)
+    for _ in range(1500):
+        first, second = _cells(generator), _cells(generator)
+        for name in ("union", "intersection", "difference", "symmetric_difference"):
+            combined = getattr(_region(first), name)(_region(second))
+            assert combined == _region(getattr(first, name)(second)), (name, first, second)
+
+
+def test_adding_to_a_region_keeps_the_rows_it_does_not_meet():
+    region = RegionMask.from_rectangles((x, y, x + 1, y + 1) for y in range(0, 40, 2) for x in range(0, 40, 2))
+    combined = region.union(RegionMask.from_rectangles(((5, 10, 9, 11),)))
+    assert [new[2] is old[2] for new, old in zip(combined.bands, region.bands, strict=True)].count(False) == 1
