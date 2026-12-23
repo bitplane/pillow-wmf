@@ -2287,7 +2287,7 @@ def arabic_separators(d):
 
 
 def arabic_deleted(d):
-    """Arabic runs whose only letter the font replaces by no glyph, alone and between others.
+    """Arabic runs whose only letter the font replaces by no glyph, which GDI leaves, alone and between others.
 
     On a background, with advances, underlined, turned, aligned, and with the letter after them where they leave the
     current position.
