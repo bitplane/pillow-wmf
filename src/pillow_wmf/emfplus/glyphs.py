@@ -19,11 +19,12 @@ from ..budget import charge_bitmap_work, charge_painting
 from ..components import offset_grids, shift_outline, sized_offsets
 from ..font import FontFace
 from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
-from ..freetype_face import UnrealizedFont, load_glyph, unpack_bitmap
+from ..freetype_face import RASTER_OVERFLOW, UnrealizedFont, draw_outline, load_glyph
+from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
-from ..outline_scan import bold_strength, from_on_curve, spread
+from ..outline_scan import bold_strength, device_contours, from_on_curve, scan_outline, spread
 from ..transformed_font import SLANT
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
@@ -100,6 +101,18 @@ def raster_em(size: float, linear: Linear, *, whole: bool) -> tuple[Em, int]:
     return tuple(floor(value * 65536 + 0.5) for value in (xx, -xy, -yx, yy)), pixels
 
 
+def _sampled(outline, index: int, max_pixels: int):
+    """What ``draw_outline`` gives, also for an outline that is too much for FreeType's rasterizer."""
+    try:
+        return draw_outline(outline)
+    except ft.FT_Exception as error:
+        if error.errcode != RASTER_OVERFLOW:
+            raise UnsupportedOperation(f"Glyph {index} cannot be drawn: {error}") from error
+    covered = scan_outline(device_contours(outline, cleartype=False), closed=True)
+    mask = pixel_mask(covered, index, max_pixels)
+    return (mask.bearing[0], -mask.bearing[1]), mask.size, mask.pixels
+
+
 def _reduced(samples: Image.Image, left: int, top: int, smoothing: Smoothing, index: int) -> Glyph:
     """How much of each pixel is covered, from 0 to 255, from samples that begin at ``left`` and ``top``.
 
@@ -159,13 +172,18 @@ class GlyphSource(OutlineFont):
 
     # The differences from GDI's text
 
+    def _leaned(self) -> Em:
+        """The em as the glyphs are drawn, with the lean of a simulated italic."""
+        xx, xy, yx, yy = self.em
+        if not self.oblique:
+            return self.em
+        if self.upright:
+            # The x axis leans along the y axis, as that of the text turned sideways would lean along its x axis.
+            return xx - fix_mul(yx, OBLIQUE), xy - fix_mul(yy, OBLIQUE), yx, yy
+        return xx, xy, yx + fix_mul(xx, OBLIQUE), yy + fix_mul(xy, OBLIQUE)
+
     def _scaler(self):
-        em, oblique = self.em, self.oblique
-        if oblique and self.upright:
-            # The em's x axis leans along the y axis, as that of the text turned sideways would lean along its x axis.
-            xx, xy, yx, yy = em
-            em, oblique = (xx - fix_mul(yx, OBLIQUE), xy - fix_mul(yy, OBLIQUE), yx, yy), False
-        return em_scaler(em, self.units_per_em, oblique=oblique, fitted=self.fitted, whole=self.whole)
+        return em_scaler(self._leaned(), self.units_per_em, fitted=self.fitted, whole=self.whole)
 
     def _smeared(self) -> bool:
         return self.embolden and 0 < self.pixels <= 50
@@ -205,14 +223,14 @@ class GlyphSource(OutlineFont):
             (min(values) + 31 >> 6, max(values) + 32 >> 6) for values in zip(*slot.outline.points, strict=True)
         )
         if (xx or yy) and (xy or yx):
-            charge_painting((right - left + 1) * (top - bottom + 1))
-            slot.render(ft.FT_RENDER_MODE_MONO)
-            bitmap, boxes = slot.bitmap, []
-            rows = unpack_bitmap(bitmap)
-            for number in range(bitmap.rows):
-                row, top = rows[number * bitmap.width : (number + 1) * bitmap.width], slot.bitmap_top - number
+            most = (right - left + 1) * (top - bottom + 1)
+            charge_painting(most)
+            (start, top), (width, height), samples = _sampled(slot.outline, index, most)
+            boxes = []
+            for number in range(height):
+                row = samples[number * width : (number + 1) * width]
                 if (left := row.find(255)) >= 0:
-                    boxes.append((slot.bitmap_left + left, slot.bitmap_left + row.rfind(255), top - 1, top))
+                    boxes.append((start + left, start + row.rfind(255), top - number - 1, top - number))
             return boxes
         return [(left, max(right, left + 1) + SIXTHS * smeared, bottom, max(top, bottom + 1))]
 
@@ -266,7 +284,7 @@ class GlyphSource(OutlineFont):
         if scale is None:
             return None
         if instructed:
-            xx, xy, yx, yy = self.em
+            xx, xy, yx, yy = self._leaned()
             width, height = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
             if self.whole:
                 width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
@@ -282,10 +300,7 @@ class GlyphSource(OutlineFont):
             xx, xy, yx, yy = scale.turn
         else:
             face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-            a, b, c, d = self.matrix
-            if self.oblique:
-                b, d = b + float(SLANT) * a, d + float(SLANT) * c
-            xx, xy, yx, yy = (floor(value * 64 * 65536 + 0.5) for value in (a, -c, b, -d))
+            xx, xy, yx, yy = (floor(value * 64 / self.units_per_em + 0.5) for value in self._leaned())
         ft.FT_Outline_Transform(byref(face.glyph.outline._FT_Outline), byref(ft.Matrix(xx, yx, xy, yy)))
         if not instructed:
             self._place_components(index, face.glyph.outline)
@@ -294,28 +309,23 @@ class GlyphSource(OutlineFont):
     def _render_outline(self, index: int, across: int, down: int, max_pixels: int) -> Glyph:
         empty = Glyph((0, 0), (0, 0), b"", 0, index, 1)
         smoothing = self.smoothing
-        try:
-            slot = self._load(index)
-            if slot is None or not slot.outline.n_contours:
-                return empty
-            outline = slot.outline._FT_Outline
-            smeared = smoothing is Smoothing.NONE and self._smeared()
-            if self.embolden and not smeared:
-                self._embolden(outline)
-            if smoothing is not Smoothing.NONE:
-                samples = ft.Matrix(smoothing.across << 16, 0, 0, smoothing.down << 16)
-                ft.FT_Outline_Transform(byref(outline), byref(samples))
-            bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_PIXELS)
-            if (bounds.xMax - bounds.xMin) * (bounds.yMax - bounds.yMin) > max_pixels:
-                raise ResourceLimitError("Glyph pixel limit exceeded")
-            slot.render(ft.FT_RENDER_MODE_MONO)
-        except ft.FT_Exception:
-            return empty  # GDI+ leaves out a glyph whose outline it cannot read, and keeps its advance.
-        bitmap = slot.bitmap
-        size, left, top = (bitmap.width, bitmap.rows), slot.bitmap_left + across, down - slot.bitmap_top
-        pixels = unpack_bitmap(bitmap)
+        slot = self._load(index)
+        if slot is None or not slot.outline.n_contours:
+            return empty
+        outline = slot.outline._FT_Outline
+        smeared = smoothing is Smoothing.NONE and self._smeared()
+        if self.embolden and not smeared:
+            self._embolden(outline)
+        if smoothing is not Smoothing.NONE:
+            samples = ft.Matrix(smoothing.across << 16, 0, 0, smoothing.down << 16)
+            ft.FT_Outline_Transform(byref(outline), byref(samples))
+        box = slot.outline.get_cbox()
+        if ((box.xMax + 63 >> 6) - (box.xMin >> 6)) * ((box.yMax + 63 >> 6) - (box.yMin >> 6)) > max_pixels:
+            raise ResourceLimitError("Glyph pixel limit exceeded")
+        (left, top), size, pixels = _sampled(slot.outline, index, max_pixels)
         if not pixels:
             return empty
+        left, top = left + across, down - top
         if smoothing is not Smoothing.NONE:
             return _reduced(Image.frombytes("L", size, pixels), left, top, smoothing, index)
         if smeared:

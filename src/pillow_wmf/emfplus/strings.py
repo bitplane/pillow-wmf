@@ -1796,7 +1796,7 @@ class _Block(_Layout):
             for place, hang in zip(places, hangs, strict=True):
                 # A mark hangs as the first glyph of its cluster.
                 _, height, top = cells(glyphs[at if place in marks else place])
-                across, down = text.hung(glyphs[place], (hang, height, top), matrix, from_ink=from_ink)
+                across, down = text.hung(glyphs[place], (hang, height, top), matrix, from_ink=from_ink, as_path=as_path)
                 x, y = points[place]
                 result.append((add(x, across), add(y, down)))
             at = end + 1

@@ -120,7 +120,7 @@ class _DriverText(Text):
             matrix = (matrix @ self.shape).linear()
         result = []
         for index, (x, y) in zip(self.glyphs, places, strict=True):
-            across, down = self.hung(index, cells(index), matrix) if index != NO_GLYPH else (0.0, 0.0)
+            across, down = self.hung(index, cells(index), matrix, as_path=True) if index != NO_GLYPH else (0.0, 0.0)
             result.append((add(x, across), add(y, down)))
         return result
 

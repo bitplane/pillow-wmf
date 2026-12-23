@@ -203,7 +203,7 @@ def _fitted_scaler(rest, units_per_em, whole):
     return Scaler(_axis(scale_x, units_per_em), _axis(scale_y, units_per_em), turn, pixels, _diagonal(*rest))
 
 
-def em_scaler(em, units_per_em, *, oblique=False, fitted=True, whole=False) -> Scaler | None:
+def em_scaler(em, units_per_em, *, fitted=True, whole=False) -> Scaler | None:
     """How DirectWrite scales through 16.16 pixels per em; None where nothing is left along an axis.
 
     ``em`` holds the images of the em's x and y axes, (xx, xy, yx, yy), y up. A
@@ -211,11 +211,9 @@ def em_scaler(em, units_per_em, *, oblique=False, fitted=True, whole=False) -> S
     move. Any other stays in notional units until the one step through the matrix.
     ``whole`` is for a font that asks for whole pixels per em, along each axis.
     """
-    xx, xy, yx, yy = em
-    if oblique:
-        yx, yy = yx + fix_mul(xx, OBLIQUE), yy + fix_mul(xy, OBLIQUE)
     if fitted:
-        return _fitted_scaler((xx, xy, yx, yy), units_per_em, whole)
+        return _fitted_scaler(em, units_per_em, whole)
+    xx, xy, yx, yy = em
     if not (xx or xy) or not (yx or yy):
         return None
     turn = tuple(fix_div(value, units_per_em << 16) for value in (xx, xy, yx, yy))
