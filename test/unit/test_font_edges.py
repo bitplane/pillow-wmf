@@ -55,8 +55,14 @@ def fonts(script):
 
 def draw(fonts, case):
     """Draw a case as the probe does; the surface and the current position after each output."""
+    dc = RasterContext(*case.get("size", (640, 240)), fonts=fonts)
+    positions = play(dc, case)
+    return dc.image.convert("RGB"), positions
+
+
+def play(dc, case):
+    """Make a case's calls; the current position after each output, if they move it."""
     width, height = case.get("size", (640, 240))
-    dc = RasterContext(width, height, fonts=fonts)
     dc.set_map_mode(8)
     x, y = 24, 24
     if world := case.get("world"):
@@ -64,6 +70,12 @@ def draw(fonts, case):
         m11, m12, m21, m22 = world
         dc.set_graphics_mode(2)
         dc.set_world_transform(m11, m12, m21, m22, x - (m11 * x + m21 * y), y - (m12 * x + m22 * y))
+    elif page := case.get("page"):
+        x, y = width // 2, height // 2
+        dc.set_window_extent(width, height)
+        dc.set_viewport_extent(int(width * page[0]), int(height * page[1]))
+        dc.set_window_origin(x, y)
+        dc.set_viewport_origin(x, y)
     elif case.get("align", 0) & 6:
         x = width // 2
     if zoom := case.get("zoom"):
@@ -89,10 +101,15 @@ def draw(fonts, case):
             line = UnicodeText(line) if isinstance(line, str) else bytes(line)
         if update:
             dc.move_to(x, top)
+        if case.get("arc"):
+            dc.arc_to(x - 21, top - 14, x + 20, top + 15, x + 40, top, x + 40, top + 37)
         for _ in range(2 if update else 1):
             dc.ext_text_out(x, top, line, options=options, advances=tuple(case.get("advances", ())))
             positions.append(list(dc._state.position))
-    return dc.image.convert("RGB"), positions if update else []
+    if line := case.get("line_to"):
+        dc.select_object(dc.create_pen(0, 0, 0x0000FF))
+        dc.line_to(x + line[0], y + line[1])
+    return positions if update else []
 
 
 def native_image(key, size):

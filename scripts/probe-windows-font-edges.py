@@ -118,6 +118,12 @@ class Gdi:
             "SetWorldTransform": (boolean, ptr, ctypes.POINTER(XForm)),
             "SetWindowExtEx": (boolean, ptr, integer, integer, ptr),
             "SetViewportExtEx": (boolean, ptr, integer, integer, ptr),
+            "SetMapMode": (integer, ptr, integer),
+            "SetViewportOrgEx": (boolean, ptr, integer, integer, ptr),
+            "SetWindowOrgEx": (boolean, ptr, integer, integer, ptr),
+            "CreatePen": (ptr, integer, integer, dword),
+            "LineTo": (boolean, ptr, integer, integer),
+            "ArcTo": (boolean, ptr, *(integer,) * 8),
             "MoveToEx": (boolean, ptr, integer, integer, ptr),
             "GetCurrentPositionEx": (boolean, ptr, point),
             "ExtTextOutW": (boolean, ptr, integer, integer, wintypes.UINT, ptr, ptr, wintypes.UINT, ptr),
@@ -147,6 +153,13 @@ def draw(api, dc, case, size):
         m11, m12, m21, m22 = world
         transform = XForm(m11, m12, m21, m22, x - (m11 * x + m21 * y), y - (m12 * x + m22 * y))
         check(api.SetWorldTransform(dc, ctypes.byref(transform)), "SetWorldTransform")
+    elif page := case.get("page"):
+        x, y = size[0] // 2, size[1] // 2
+        check(api.SetMapMode(dc, 8), "SetMapMode")
+        check(api.SetWindowExtEx(dc, *size, None), "SetWindowExtEx")
+        check(api.SetViewportExtEx(dc, int(size[0] * page[0]), int(size[1] * page[1]), None), "SetViewportExtEx")
+        check(api.SetWindowOrgEx(dc, x, y, None), "SetWindowOrgEx")
+        check(api.SetViewportOrgEx(dc, x, y, None), "SetViewportOrgEx")
     elif case.get("align", 0) & 6:
         x = size[0] // 2
     if zoom := case.get("zoom"):
@@ -193,6 +206,9 @@ def draw(api, dc, case, size):
             top = y + index * case.get("step", 36)
             if update:
                 check(api.MoveToEx(dc, x, top, None), "MoveToEx")
+            if case.get("arc"):
+                box = x - 21, top - 14, x + 20, top + 15
+                check(api.ArcTo(dc, *box, x + 40, top, x + 40, top + 37), "ArcTo")
             output = api.ExtTextOutW if wide else api.ExtTextOutA
             for _ in range(2 if update else 1):
                 returned.append(output(dc, x, top, options, None, buffer, len(buffer), advances))
@@ -200,6 +216,12 @@ def draw(api, dc, case, size):
                     point = wintypes.POINT()
                     check(api.GetCurrentPositionEx(dc, ctypes.byref(point)), "GetCurrentPositionEx")
                     positions.append([point.x, point.y])
+        if line := case.get("line_to"):
+            pen = check(api.CreatePen(0, 0, 0x0000FF), "CreatePen")
+            held = check(api.SelectObject(dc, pen), "SelectObject")
+            check(api.LineTo(dc, x + line[0], y + line[1]), "LineTo")
+            api.SelectObject(dc, held)
+            api.DeleteObject(pen)
         result |= {"returned": returned}
         if positions:
             result["positions"] = positions
@@ -214,13 +236,15 @@ def draw(api, dc, case, size):
 def recorded(api, reference, case, size):
     dc = check(api.CreateEnhMetaFileW(reference, None, None, None), "CreateEnhMetaFileW")
     try:
-        draw(api, dc, case, size)
+        drawn = draw(api, dc, case, size)
     finally:
         metafile = check(api.CloseEnhMetaFile(dc), "CloseEnhMetaFile")
     try:
         length = api.GetEnhMetaFileBits(metafile, 0, None)
         buffer = ctypes.create_string_buffer(length)
         api.GetEnhMetaFileBits(metafile, length, buffer)
+        if "line_to" in case:
+            return [drawn["positions"], list(struct.unpack_from("<4i", buffer.raw, 8))]
         return records(buffer.raw)
     finally:
         api.DeleteEnhMetaFile(metafile)
@@ -251,7 +275,7 @@ def run(results, name, case):
         result["image"] = results.image(name, raster_probe.capture(bits, *size))
     if case.get("record"):
         with reference_surface(*size) as (gdi, dc, _):
-            result["records"] = recorded(Gdi(gdi), dc, case, size)
+            result["recording" if "line_to" in case else "records"] = recorded(Gdi(gdi), dc, case, size)
     results.data["cases"][name] = result
     print(f"{name}: " + json.dumps({key: value for key, value in result.items() if key != "image"}), flush=True)
 
