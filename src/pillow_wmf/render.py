@@ -160,12 +160,13 @@ def render(
     ``max_painted_pixels`` of ``limits``. ``dpi``, one number or a pair, asks
     instead for the size of the picture at that resolution, which the file must
     say how large it really is for. Without either it is the size at which
-    ``Image.open`` opens the file. WMF playback uses the file's mapping
-    calls; neither placeable bounds nor drawing bounds implicitly fit the
-    image. EMF playback fits the picture frame to the whole canvas, as
-    PlayEnhMetaFile does with that rectangle. A WMF that carries an intact
-    embedded EMF, as GetWinMetaFileBits writes it, renders that EMF instead
-    of its records, as SetWinMetaFileBits would return it.
+    ``Image.open`` opens the file, and the picture is the same as from there. The
+    bounds of a placeable WMF fill the canvas until its records set a window of
+    their own; ``play`` it into a new ``RasterContext`` to have a unit for each
+    pixel instead, as PlayMetaFile does. EMF playback fits the picture frame to
+    the whole canvas, as PlayEnhMetaFile does with that rectangle. A WMF that
+    carries an intact embedded EMF, as GetWinMetaFileBits writes it, renders that
+    EMF instead of its records, as SetWinMetaFileBits would return it.
 
     ``fonts`` defaults to the host's, a new ``SystemFontCollection``. A
     ``FontCollection`` draws with the supplied faces. Text in a missing font
@@ -226,9 +227,9 @@ def render(
     with opened(source) as stream:
         data, limits, pict = read_file(stream, limits)
     loader = emf_loader if emf_loader.accepts(data[: emf_loader.HEADER_BYTES]) else wmf_loader
+    placement = loader.placement(data)
 
     def natural() -> NaturalSize:
-        placement = loader.placement(data)
         return NaturalSize.placed(placement) if placement else NaturalSize.paged(data[: wmf_loader.PAGE_BYTES], pict)
 
     width, height = size = chosen_size(size, dpi, natural)
@@ -241,6 +242,7 @@ def render(
         data,
         size,
         None if playback is None else PlaybackMode(playback),
+        placement=placement,
         map_mode=pict and pict.mode,
         limits=limits,
         fonts=fonts,

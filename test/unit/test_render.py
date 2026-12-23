@@ -15,8 +15,10 @@ from pillow_wmf import (
     FormatError,
     Limits,
     PlaceableHeader,
+    RasterContext,
     Recorder,
     UnsupportedOperation,
+    play,
     render,
 )
 from pillow_wmf.binary import ResourceLimitError
@@ -43,8 +45,16 @@ def sized(kind="wmf", mode=MM_ANISOTROPIC, **options):
     return recorder.to_bytes(**options)
 
 
+def unmapped():
+    """A placeable WMF that leaves it to the reader to make a window of its bounds."""
+    recorder = Recorder()
+    recorder.rectangle(1010, 1010, 1050, 1030)
+    return recorder.to_bytes(placeable=PlaceableHeader(1000, 1000, 1060, 1040, 72))
+
+
 SIZED = {
     "placeable WMF": sized(placeable=PlaceableHeader(0, 0, 60, 40, 72)),
+    "placeable WMF without a window": unmapped(),
     "WMF with a window": sized(),
     "WMF in millimetres": sized(mode=MM_LOMETRIC),
     "WMF of the clipboard": struct.pack("<3hH", MM_ANISOTROPIC, 2540, 1270, 0) + sized(),
@@ -75,6 +85,16 @@ def test_the_size_is_chosen_as_load_does(data):
     for call in (loaded, lambda **options: render(data, **options)):
         with pytest.raises(ValueError, match="Specify size or dpi, not both"):
             call(size=(8, 8), dpi=72)
+
+
+def test_the_bounds_of_a_placeable_file_are_its_window_unless_it_is_played():
+    data = unmapped()
+    black = (0, 0, 0)
+    assert render(data).getpixel((10, 10)) == black
+    assert render(data, (120, 80)).getpixel((20, 20)) == black
+    canvas = RasterContext(60, 40)
+    assert play(data, canvas) == ()
+    assert len(canvas.image.getcolors()) == 1  # PlayMetaFile has a unit for each pixel, and this lies outside.
 
 
 def test_render_and_load_take_the_same_options():
