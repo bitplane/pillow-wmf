@@ -20,6 +20,7 @@ from ..components import offset_grids, shift_outline, sized_offsets
 from ..font import FontFace
 from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
 from ..freetype_face import RASTER_OVERFLOW, UnrealizedFont, draw_outline, load_glyph
+from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
@@ -106,7 +107,7 @@ def _sampled(outline, index: int, max_pixels: int):
         return draw_outline(outline)
     except ft.FT_Exception as error:
         if error.errcode != RASTER_OVERFLOW:
-            raise
+            raise UnsupportedOperation(f"Glyph {index} cannot be drawn: {error}") from error
     covered = scan_outline(device_contours(outline, cleartype=False), closed=True)
     mask = pixel_mask(covered, index, max_pixels)
     return (mask.bearing[0], -mask.bearing[1]), mask.size, mask.pixels

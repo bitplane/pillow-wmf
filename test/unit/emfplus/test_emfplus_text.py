@@ -45,6 +45,7 @@ from pillow_wmf.emfplus.text_engine import TextEngine, TextMode, font_scale, res
 from pillow_wmf.emfplus.text_layers import contrast_alpha
 from pillow_wmf.emfplus.validation import NO_OBJECT
 from pillow_wmf.face_metrics import ScaledWidths
+from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
 
 FAMILY = "Pillow WMF Test"
@@ -722,7 +723,7 @@ def test_a_failure_to_draw_is_not_an_empty_glyph(face, monkeypatch):
     """Only a glyph that cannot be read is left out."""
     source = GlyphSource.create(face, (20 << 16, 0, 0, 20 << 16), 20, smoothing=Smoothing.GRAY)
     monkeypatch.setattr(ft, "FT_Outline_Get_Bitmap", lambda *_: 0x40)
-    with pytest.raises(ft.FT_Exception, match="out of memory"):
+    with pytest.raises(UnsupportedOperation, match="cannot be drawn: .*out of memory"):
         source.mask(A, 0, 0, 1 << 20)
 
 
