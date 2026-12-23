@@ -384,7 +384,7 @@ def test_mapping_records_become_world_transforms():
             fixed.SetViewportOrgEx(3, 4),
             fixed.SetViewportExtEx(128, 128),
             fixed.SetWindowOrgEx(-2, 2),
-            fixed.SetWindowOrgEx(-2, 2),  # The same matrix is not set again.
+            fixed.SetWindowOrgEx(-2, 2),  # The same matrix is set again, which restarts dashes.
         ],
         strict=True,
     )
@@ -393,6 +393,7 @@ def test_mapping_records_become_world_transforms():
         transform(m11=1 / 256, m22=1 / 64),
         transform(m11=1 / 256, m22=1 / 64, dx=3.0, dy=4.0),
         transform(m11=0.5, m22=2.0, dx=3.0, dy=4.0),
+        transform(m11=0.5, m22=2.0, dx=4.0, dy=0.0),
         transform(m11=0.5, m22=2.0, dx=4.0, dy=0.0),
     ]
 
@@ -434,6 +435,7 @@ def test_frame_fit_and_saved_transforms():
         "save_dc",
         "set_world_transform",
         "restore_dc",
+        "set_world_transform",
     ]
     assert trace.calls[1] == transform(**fit)
     assert after_reset(trace.calls[2:])[1] == transform(
