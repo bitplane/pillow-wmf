@@ -1,5 +1,6 @@
 """Glyph masks are unpacked exactly and cached within a byte budget."""
 
+from ctypes import byref
 from dataclasses import replace
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import freetype as ft
 import pytest
 
 from pillow_wmf.font import FontFace
-from pillow_wmf.freetype_face import unpack_bitmap
+from pillow_wmf.freetype_face import draw_outline, unpack_bitmap
 from pillow_wmf.glyph import GLYPH_CACHE_BYTES, Glyph, GlyphCache
 from pillow_wmf.wmf.objects import Font
 
@@ -21,6 +22,35 @@ def _per_sample(bitmap):
         for y in range(bitmap.rows)
         for x in range(bitmap.width)
     )
+
+
+@pytest.mark.parametrize("name", ("curves.ttf", "symbols.ttf", "arabic-marks.ttf"))
+def test_outlines_are_drawn_as_in_a_glyph_slot(name):
+    """Also those between pixel centres, whose bitmap FreeType puts on the side that has more of them."""
+    face = ft.Face(str(FONTS / name))
+    face.set_char_size(3000 * 64)  # FreeType 2.14 refuses more than ten times this in the slot.
+    thin = 0
+    for across, down in ((900, 900), (9000, -700), (40, 3000), (3000, 40)):
+        for index in range(1, min(40, face.num_glyphs)):
+            drawn = []
+            for draw in (_in_slot, draw_outline):
+                face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+                outline = face.glyph.outline
+                if not outline.n_contours:
+                    break
+                matrix = ft.Matrix(across * 65536 // 1000, 9000, 0, down * 65536 // 1000)
+                ft.FT_Outline_Transform(byref(outline._FT_Outline), byref(matrix))
+                drawn.append(draw(face.glyph if draw is _in_slot else outline))
+            if drawn:
+                assert drawn[0] == drawn[1]
+                thin += 1 in drawn[0][1]
+    assert thin
+
+
+def _in_slot(slot):
+    slot.render(ft.FT_RENDER_MODE_MONO)
+    bitmap = slot.bitmap
+    return (slot.bitmap_left, slot.bitmap_top), (bitmap.width, bitmap.rows), unpack_bitmap(bitmap)
 
 
 @pytest.mark.parametrize("name", ("layout.ttf", "symbols.ttf", "encoding.ttf"))
