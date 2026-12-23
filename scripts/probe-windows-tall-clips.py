@@ -21,7 +21,7 @@ from ctypes import wintypes
 from windows_wmf_render import bind, check, reference_surface
 
 MILLION = 1_000_000
-HEIGHTS = tuple(MILLION * rows for rows in (132, 100, 66, 33, 5))
+HEIGHTS = tuple(MILLION * rows for rows in (132, 100, 66, 33, 5, 1))
 LEAN = 16
 RGN_AND, RGN_COPY = 1, 5
 HUGE = 2**27 - 1
@@ -64,6 +64,12 @@ def zigzag(half, count):
     return ((0, -half), *((LEAN - 8 * (step % 2), y) for step, y in enumerate(ys)), (0, half))
 
 
+def crown(half, count):
+    """An outline of ``count`` points, an even number, with ``count - 4`` sides in the rows of its upper half."""
+    points = [(4 * step, 0 if step % 2 else -half) for step in range(count - 3)]
+    return (*points, (points[-1][0] + 4, -half), (points[-1][0] + 4, half), (-4, half))
+
+
 # What makes the outlines of a path from half its height.
 PATHS = {
     "path-one": lambda half: (slanted(0, -half, half),),
@@ -75,6 +81,11 @@ PATHS = {
     ),
     "path-one-curved": lambda half: (curved(half),),
     **{f"path-zigzag-{count}": lambda half, count=count: (zigzag(half, count),) for count in (4, 5, 8, 16, 40)},
+    "path-two-triangles": lambda half: tuple(((x, -half), (x + 9, -half), (x + 9, half)) for x in (0, 40)),
+    "path-three-triangles": lambda half: tuple(((x, -half), (x + 9, -half), (x + 9, half)) for x in (0, 20, 40)),
+    "path-four": lambda half: tuple(slanted(40 * index, -half, half) for index in range(4)),
+    "path-triangle-and-curved": lambda half: (((80, -half), (90, -half), (90, half)), curved(half)),
+    **{f"path-crown-{count}": lambda half, count=count: (crown(half, count),) for count in (6, 12, 40)},
 }
 # The rectangles of a region from half its height.
 REGIONS = {
@@ -86,6 +97,8 @@ KINDS = (
     *("path-one", "path-two", "region-one", "region-two", "rectangle", "path-one-hollow"),
     *("path-two-stacked", "region-two-stacked", "path-triangle", "path-one-curved"),
     *(f"path-zigzag-{count}" for count in (4, 5, 8, 16, 40)),
+    *("path-two-triangles", "path-three-triangles", "path-four", "path-triangle-and-curved"),
+    *(f"path-crown-{count}" for count in (6, 12, 40)),
 )
 
 
