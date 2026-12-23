@@ -25,3 +25,6 @@ jobs:
         run: git diff --exit-code -- src/pillow_wmf/fonts
       - name: Compare with Windows reference images
         run: make compatibility
+      # Here because this job runs once, on one Python, and is shorter than the unit tests.
+      - name: Build the distribution and try the installed wheel
+        run: make check-dist

@@ -1,6 +1,6 @@
 # the things that don't have output files or run every time
 .PHONY: help all install test test-all compatibility dev coverage clean \
-		pre-commit update-pre-commit docs dist release update-template font
+		pre-commit update-pre-commit docs dist check-dist release update-template font
 
 
 PROJECT_NAME := pillow_wmf
@@ -41,6 +41,9 @@ update-template: scripts/update-template.sh  ## pull Makefile, scripts and workf
 
 dist: scripts/dist.sh .venv/.installed-dev font ## build the distributable files
 	scripts/dist.sh $(PROJECT_NAME)
+
+check-dist: dist scripts/check-dist.sh ## build the distributable files and try the installed wheel
+	scripts/check-dist.sh
 
 font: $(FONT) ## rebuild the packaged Wingdings subset when its inputs change
 
