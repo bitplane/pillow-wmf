@@ -790,10 +790,13 @@ class RasterPainter:
                 if sample is None or sample(u, v):
                     self.pixel(x, y, source.pixel(u, v), operation=R2_COPYPEN)
 
-    def _parallelogram_spans(self, corners):
+    @staticmethod
+    def parallelogram(corners):
         (x0, y0), (x1, y1), (x2, y2) = corners
-        polygon = ((x0, y0), (x1, y1), (x1 + x2 - x0, y1 + y2 - y0), (x2, y2))
-        return self.contour_spans((polygon,))
+        return ((x0, y0), (x1, y1), (x1 + x2 - x0, y1 + y2 - y0), (x2, y2))
+
+    def _parallelogram_spans(self, corners):
+        return self.contour_spans((self.parallelogram(corners),))
 
     def transform_blt(self, transfer: ParallelogramTransfer) -> None:
         """A transfer under a rotating or shearing transform.
@@ -812,7 +815,16 @@ class RasterPainter:
         left, top, width, height = transfer.rectangle
         brush = self.state.brush
 
-        for y, start, end in self._parallelogram_spans(corners):
+        spans = self._parallelogram_spans(corners)
+        bits = None
+        if transfer.turned_mask is not None:
+            spans = [(y, start, end) for y, start, end in spans if start < end]
+            if not spans:
+                return
+            first, first_row = min(start for _, start, _ in spans), min(y for y, _, _ in spans)
+            window = (first, first_row, max(end for *_, end in spans), max(y for y, _, _ in spans) + 1)
+            bits = transfer.turned_mask.rows(window)
+        for y, start, end in spans:
             charge_painting(end - start)
             for x in range(start, end):
                 if not self.state.clip.contains(x, y):
@@ -827,7 +839,10 @@ class RasterPainter:
                     if paint is not None:
                         self._pixels[x, y] = paint
                     continue
-                selected = transfer.sample is None or transfer.sample(left + u, top + v)
+                if bits is not None:
+                    selected = bits[y - first_row][x - first]
+                else:
+                    selected = transfer.sample is None or transfer.sample(left + u, top + v)
                 operation = transfer.rop if selected else transfer.background_rop
                 if (operation >> 16) & 255 == 0xCC:
                     self._pixels[x, y] = sample

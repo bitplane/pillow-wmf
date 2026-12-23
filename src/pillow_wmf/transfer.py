@@ -24,6 +24,7 @@ from .paint import pattern_rop2
 from .palette import LogicalPalette, PaletteIndex
 from .sources import Source
 from .surface import Surface
+from .turned_mask import TurnedMask
 
 
 class TransferAction(Enum):
@@ -77,6 +78,8 @@ class ParallelogramTransfer:
     # Set for transfers made under a rotating transform, rather than PlgBlt.
     rop: int | None = None
     background_rop: int | None = None
+    # A mask that is turned by itself, in place of ``sample``.
+    turned_mask: TurnedMask | None = None
     # ``blend(sample, destination, x, y)`` replaces the ROP for AlphaBlend and
     # TransparentBlt; ``x, y`` locate the sample and None leaves the pixel.
     blend: Callable | None = None

@@ -87,6 +87,7 @@ from .text_preparation import TextPreparation, TurnedRectangle
 from .transfer import AlphaTransfer, ParallelogramTransfer, TransferPreparation, accepts_dib
 from .transfer import SourceTransfer as SourceTransfer
 from .transfer import TransferAction as TransferAction
+from .turned_mask import TurnedMask
 from .world import in_range as in_world_range
 from .world import modified as modified_world
 
@@ -189,12 +190,6 @@ class MaskedPattern:
     mask: TransferMask
     foreground: int
     background: int
-
-    def operation(self, x, y) -> int:
-        """The ROP for the pixel this far into the box on the surface, over which the mask repeats unscaled."""
-        bitmap = self.mask.bitmap
-        chosen = bitmap.index((x + self.mask.left) % bitmap.width, (y + self.mask.top) % bitmap.height)
-        return self.foreground if chosen else self.background
 
 
 class _PaddedSource(Source):
@@ -1568,6 +1563,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             if a["mask"] is None:
                 return TransferAction.PATTERN
             mask = self._transfer_mask(a)
+            if foreground >> 16 & 255 == background >> 16 & 255:
+                return TransferAction.PATTERN
             if not mask.holds(a["width"], a["height"]):
                 return NATIVE_FAILURE
             return MaskedPattern(a, mask, foreground, background)
@@ -1599,6 +1596,14 @@ class RasterContext(ExecutionContext[DrawingState]):
         if a["mask"] is None or transfer is NATIVE_FAILURE:
             return transfer
         mask = self._transfer_mask(a)
+        tables = foreground >> 16 & 255, background >> 16 & 255
+        if tables[0] == tables[1]:
+            return transfer
+        if not mask.holds(a["width"], a["height"]):
+            return NATIVE_FAILURE
+        if tables != (0xCC, 0xAA):
+            # Only a masked copy reads the mask where it reads the source.
+            return replace(transfer, turned_mask=self._turned_mask(a, mask), background_rop=background)
         left, top = transfer.rectangle[:2]
 
         def sample(x, y):
@@ -1620,24 +1625,73 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _masked_pattern(self, transfer):
         """A source-less MaskBlt: each mask bit picks the foreground or background pattern ROP.
 
-        Turned pages get the upright box of two corners here, where Windows
-        covers the parallelogram and turns the mask with it.
+        A scaled or mirrored page leaves the mask as it is, and a turned one
+        turns it. Windows counts what a clip cuts off the left and the top
+        twice, so the mask moves that far, and it starts again where it runs
+        out. Turned, it must still be as large as the size asked for.
         """
-        a = transfer.arguments
+        a, mask = transfer.arguments, transfer.mask
+        x, y, width, height = (a[key] for key in ("x", "y", "width", "height"))
         painter = self._painter()
-        brush = self._state.brush
-        (x0, y0), (x1, y1) = self._point(a["x"], a["y"]), self._point(a["x"] + a["width"], a["y"] + a["height"])
-        x0, x1 = sorted((x0, x1))
-        y0, y1 = sorted((y0, y1))
-        columns = range(max(0, x0), min(self.surface.width, x1))
-        for y in range(max(0, y0), min(self.surface.height, y1)):
-            charge_painting(len(columns))
-            for x in columns:
-                operation = pattern_rop2(transfer.operation(x - x0, y - y0))
-                if operation is None or not self._state.clip.contains(x, y):
-                    continue
-                color = painter.brush_color_at(x, y, brush, opaque=True) or (0, 0, 0)
-                painter.pixel(x, y, color, operation=operation)
+        surface = (0, 0, self.surface.width, self.surface.height)
+        clip = self._state.clip.within(surface)
+        turned = None
+        if self.mapping.rotated:
+            turned = self._turned_mask(a, mask)
+            if turned is None:
+                return
+            box = turned.box
+            across, down = box[2] - box[0], box[3] - box[1]
+            # A mirrored size leaves the mask's own offset in place.
+            offset_x, offset_y = max(0, -width) and mask.left, max(0, -height) and mask.top
+            if across - offset_x < abs(width) or down - offset_y < abs(height):
+                return
+            area = self._polygon_mask((painter.parallelogram(turned.corners),))
+            clip = clip.intersection(area)
+        else:
+            (x0, y0), (x1, y1) = self._point(x, y), self._point(x + width, y + height)
+            box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+            across, down = mask.bitmap.width, mask.bitmap.height
+            offset_x, offset_y = mask.left + min(0, width), mask.top + min(0, height)
+        if not clip.bands:
+            return
+        bounds = clip.bounds
+        window = tuple(
+            pick(pair) for pick, pair in zip((max, max, min, min), zip(bounds, box, strict=True), strict=True)
+        )
+        left, top, right, bottom = window
+        if left >= right or top >= bottom:
+            return
+        offset_x, offset_y = offset_x + left - box[0], offset_y + top - box[1]
+        bits = turned.rows(window, (offset_x, offset_y)) if turned is not None else None
+        operations = pattern_rop2(transfer.background), pattern_rop2(transfer.foreground)
+        for y in range(top, bottom):
+            charge_painting(right - left)
+            for start, end in clip.spans(y):
+                for x in range(max(start, left), min(end, right)):
+                    if bits is not None:
+                        bit = bits[y - top][x - left]
+                    else:
+                        bit = mask.bitmap.index((x - box[0] + offset_x) % across, (y - box[1] + offset_y) % down)
+                    color = painter.brush_color_at(x, y, self._state.brush, opaque=True) or (0, 0, 0)
+                    painter.pixel(x, y, color, operation=operations[bit])
+
+    def _turned_mask(self, a, mask) -> TurnedMask | None:
+        x, y, width, height = (a[key] for key in ("x", "y", "width", "height"))
+        corners = tuple(self.mapping.fixed_points(((x, y), (x + width, y), (x, y + height))))
+        normalized = _oriented(corners, (mask.left, mask.top, width, height))
+        if normalized is None:
+            return None
+        corners, (left, top, width, height) = normalized
+        whole = (width, height) == (mask.bitmap.width, mask.bitmap.height)
+        return TurnedMask(
+            lambda u, v: mask.bitmap.index(left + u, top + v) == 1,
+            corners,
+            width,
+            height,
+            whole,
+            self._state.stretch_mode,
+        )
 
     def _apply_bit_blt(self, call, prepared, result):
         a = call.kwargs
