@@ -6,12 +6,13 @@ from io import BytesIO
 from threading import RLock
 
 import freetype as ft
-from fontTools.ttLib import TTFont, TTLibError
+from fontTools.ttLib import TTFont
 from PIL import Image
 
 from .components import UNROUNDED, WHOLE, shift_outline, sized_offsets
 from .font_queries import controls_scan
 from .font_scaler import fix_div, fix_mul
+from .font_tables import FONT_ERRORS
 from .gdi import UnsupportedOperation
 
 # freetype-py shares one FT_Library, whose face list is not thread-safe:
@@ -169,7 +170,7 @@ def _sized(data, index, across, down):
 def _controls_scan(data, index):
     try:
         return controls_scan(data, index)
-    except (TTLibError, KeyError, ValueError):
+    except FONT_ERRORS:
         return False
 
 

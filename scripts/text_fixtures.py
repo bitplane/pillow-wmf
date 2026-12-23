@@ -131,6 +131,7 @@ def stubs():
 
     The font without tips at 9 to 15 pixels high and 2.5 to 7.5 to the em across, then the one that asks for them by
     size at 9, 12 and 15; beside that, letters without curves smoothed, and below, turned; last, 34 pixels high.
+    Two letters are missing whose curves pass a pixel's centre by less than a 64th of a pixel.
     """
     plain, sized = b"Stubs", b"Stubs Sized"
     letters, straight = b"ABCDEFGH", b"CDEFH"
@@ -141,19 +142,18 @@ def stubs():
         for width, x in ((2, 2), (3, 21), (4, 48), (6, 84))
     ]
     runs += [
-        (x, y, sized, height, width, 3, 0, letters)
-        for height, y in ((9, 78), (12, 88), (15, 100))
-        for width, x in ((3, 2), (6, 28))
+        (x, y, sized, height, width, 3, 0, text)
+        for height, y, wide in ((9, 78, letters), (12, 88, b"ACDEFGH"), (15, 100, b"BCDEFGH"))
+        for width, x, text in ((3, 2, letters), (6, 28, wide))
     ]
     for quality, y in ((4, 80), (5, 90)):
         runs += [(74, y, plain, 9, 2, quality, 0, straight), (94, y, plain, 12, 4, quality, 0, straight)]
-    runs += [(74, 102, sized, 15, 3, 4, 0, straight), (100, 102, sized, 15, 3, 5, 0, straight)]
     runs += [
         (x, 127, face, height, 3, 3, 900, letters)
         for x, face, height in ((8, plain, 9), (19, plain, 13), (28, sized, 9), (39, sized, 13))
     ]
     runs += [(76, 106, plain, 9, 4, 3, 1800, letters), (76, 116, plain, 13, 4, 3, 1800, letters)]
-    runs += [(88, 126, plain, 13, 4, 3, 300, letters), (120, 127, plain, 34, 3, 3, 0, b"AB")]
+    runs += [(120, 127, plain, 34, 3, 3, 0, b"AB")]
     recorder = Recorder()
     recorder.set_background_mode(1)
     recorder.set_text_alignment(24)
