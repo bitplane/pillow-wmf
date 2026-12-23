@@ -1,6 +1,8 @@
 """Folded clip rectangles keep the conjunctive constraint semantics."""
 
 import random
+from dataclasses import replace
+from itertools import product
 
 import pytest
 
@@ -73,6 +75,23 @@ def test_folded_clip_matches_per_pixel_constraints(seed):
             assert folded.contains(x, y) == expected, (x, y)
             inside = bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3]
             assert bounded.contains(x, y) == (inside and expected), (x, y)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_spans_are_the_visible_pixels_and_never_empty(seed):
+    # Painting loops divide by a run's length, so an empty request, such as that
+    # before a stroke pixel that starts a row, must give no runs at all.
+    generator = random.Random(seed)
+    region = RegionMask.from_rectangles(_rectangle(generator) for _ in range(3))
+    clips = (ClipRegion(), ClipRegion(region), ClipRegion(excluded=region))
+    clips += tuple(replace(clip, meta=RegionMask.from_rectangles(((-6, -6, 15, 15),))) for clip in clips)
+    for clip, _ in product(clips, range(60)):
+        y, start, end = (generator.randint(-14, 26) for _ in range(3))
+        for stop in (start, end):
+            runs = list(clip.spans(y, start, stop))
+            assert all(left < right for left, right in runs), (clip, y, start, stop)
+            pixels = [x for left, right in runs for x in range(left, right)]
+            assert pixels == [x for x in range(start, stop) if clip.contains(x, y)], (clip, y, start, stop)
 
 
 def test_applied_rectangles_do_not_accumulate():
