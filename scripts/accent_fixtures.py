@@ -3,6 +3,7 @@
 GDI draws it without smoothing, in gray and in ClearType: at 20 pixels to the
 em, at 16, at 18, where the fonts turn their instructions off, and at uneven
 sizes. ``DrawDriverString`` draws it fitted to the grid, in the same three.
+``accent-native.ttf``, whose instructions work across in ClearType too, is in gray.
 """
 
 import struct
@@ -13,7 +14,7 @@ from pathlib import Path
 if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
-from accent_font import ADVANCE, AVERAGE, FAMILY, FAR, LETTERS, WHOLE_FAMILY
+from accent_font import ADVANCE, AVERAGE, FAMILY, FAR, LETTERS, NATIVE_FAMILY, WHOLE_FAMILY
 from composite_fixtures import ANTIALIASED, CLEARTYPE, EQUAL, NONANTIALIASED, SQUARE, ink
 from emf_feature_fixtures import ext_text_w
 from emfplus_fixtures import picture
@@ -26,10 +27,13 @@ from pillow_wmf.emfplus.constants import TextRenderingHint
 GRAY_FITTED = TextRenderingHint.ANTIALIAS_GRID_FIT
 # Smoothed, letters are drawn whose instructions move the accent down the em, not across it.
 FARS, SMOOTH_FARS = ["far", "far-whole", "far-quarter"], ["far", "far-whole", "far-raised"]
-NEAR = [kind for kind in LETTERS if kind not in {*FARS, *SMOOTH_FARS, "raised"}]
-SMOOTH = ["none", "whole", "raised", "nested", "scaled", "metrics"]
+# Windows rounds some edges of scaled components to the other side of a sample. They are left out where it shows.
+SCALED = [kind for kind in LETTERS if kind.startswith("scaled")]
+NEAR = [kind for kind in LETTERS if kind not in {*FARS, *SMOOTH_FARS, *SCALED, "raised"}]
+SMOOTH = ["none", "whole", "raised", "nested", "metrics"]
+NATIVE = ["none", "unrounded", "nested", "scaled", "metrics", "raised"]
 # Kinds for the size without instructions.
-OFFS = ["none", "whole", "quarter", "nested", "scaled", "metrics"]
+OFFS = ["none", "whole", "quarter", "nested", "metrics"]
 
 
 def run(kinds):
@@ -85,6 +89,15 @@ def smoothed():
     return ink(*gray, *gdi_text(CLEARTYPE, plan, y + 4)[0])
 
 
+def native():
+    plan = (
+        (NATIVE_FAMILY, 20, 0, (NATIVE, ["far", "far-raised"])),
+        (NATIVE_FAMILY, 16, 0, (NATIVE,)),
+        (NATIVE_FAMILY, 18, 0, ([*OFFS[:-1], "scaled", "metrics"],)),
+    )
+    return ink(*gdi_text(ANTIALIASED, plan)[0])
+
+
 def emfplus_text(sheet, plan, y=1):
     for family, em, sets in plan:
         for kinds in sets:
@@ -121,7 +134,7 @@ def emfplus_smoothed():
 
 
 def cases():
-    for name, records in (("bilevel", bilevel()), ("smoothed", smoothed())):
+    for name, records in (("bilevel", bilevel()), ("smoothed", smoothed()), ("native", native())):
         yield f"emf-accents-{name}", Metafile.build(records, frame=(0, 0, 3200, 3200), device=SQUARE)
     yield "emfplus-accents-bilevel", emfplus()
     yield "emfplus-accents-smoothed", emfplus_smoothed()
