@@ -50,7 +50,7 @@ def fonts(script):
         loaded = BitmapFontFace.from_bytes(data)
         assert sum(len(face.strikes) for face in loaded) == count
         faces += loaded
-    return FontCollection(faces)
+    return FontCollection([*faces, FontFace.from_path(ROOT / "test/fonts" / script.OUTLINE_FACE[1])])
 
 
 def draw(fonts, case):
@@ -77,6 +77,7 @@ def draw(fonts, case):
     dc.set_background_color(0xC0C0C0)
     dc.set_background_mode(2 if case.get("opaque", True) else 1)
     dc.set_text_character_extra(case.get("extra", 0))
+    dc.set_text_justification(*case.get("justify", (0, 0)))
     update = case.get("update", False)
     dc.set_text_alignment(case.get("align", 0) | update)
     positions = []
@@ -110,11 +111,39 @@ def test_drawn_surface_matches_native(fonts, cases, name):
     assert positions == native.get("positions", [])
 
 
+@pytest.mark.parametrize(
+    "face,placements",
+    (
+        ("raster", ("compatible", "advanced", "scaled", "quarter")),
+        ("vector", ("compatible", "advanced", "scaled", "quarter", "slanted", "escapement", "apart")),
+        ("outline", ("compatible", "advanced", "scaled", "quarter", "slanted", "escapement", "apart")),
+    ),
+)
+def test_justification_widens_the_break_among_glyph_indices(fonts, cases, face, placements):
+    """Native GDI widens each of these runs by as much as the same run of characters.
+
+    Positions are compared with one another here, since it may leave an outline run a pixel from where it ends
+    here, and turned glyph indices a pixel from the characters, justified or not.
+    """
+    for placement in placements:
+        name = f"spacing-{face}-{placement}-justified"
+        text, glyphs, plain = (
+            draw(fonts, cases[case])[1]
+            for case in (f"{name}-text", f"{name}-glyphs", f"spacing-{face}-{placement}-plain-glyphs")
+        )
+        assert text == glyphs != plain, name
+
+
 def falls_back(fonts, case):
     """Whether a case's run has a character the language pack looks for in another face."""
     request = Font(face_name=case["font"]["face"].encode(), height=case["font"]["height"])
     face = fonts._faces.get((case["font"]["face"].casefold(), 400, False))
-    if face is None or not face.scripted or case.get("options", 0) & 0x3000 or case.get("extra"):
+    if (
+        not isinstance(face, BitmapFontFace)
+        or not face.scripted
+        or case.get("options", 0) & 0x3000
+        or case.get("extra")
+    ):
         return False
     strike = face.realize(request, (1, 1), codepage=1252 if face.charset == 0 else None)
     for line in case["lines"]:

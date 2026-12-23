@@ -340,6 +340,8 @@ class _State(DrawingState):
     background: int = 0xFFFFFF
     # The clip region's inclusive device bounding box; None when unclipped.
     clip_box: Rect | None = None
+    # The meta region's, which clips as well and which nothing but RestoreDC widens.
+    meta_box: Rect | None = None
     # The DC layout (SetLayout); the recorder does not mirror its mapping.
     layout: int = 0
     # Where the last figure of the path ended (position, device_position and
@@ -597,19 +599,16 @@ class Recorder(TraceContext):
 
     def _clipped(self, state: _State, box: Rect | None) -> Rect | None:
         """Record bounds are clipped like the header's."""
-        if box is None or state.clip_box is None:
-            return box
-        return _intersection(box, state.clip_box)
+        for clip in (state.clip_box, state.meta_box):
+            if box is not None and clip is not None:
+                box = _intersection(box, clip)
+        return box
 
     def _draw(self, state: _State, box: Rect | None) -> None:
         """Account a drawn device box in the header bounds, which only count what the clip region lets through."""
-        if box is None:
-            return
-        if state.clip_box is not None:
-            box = _intersection(box, state.clip_box)
-            if box is None:
-                return
-        state.file = replace(state.file, bounds=_union(state.file.bounds, box))
+        box = self._clipped(state, box)
+        if box is not None:
+            state.file = replace(state.file, bounds=_union(state.file.bounds, box))
 
     # Translation -------------------------------------------------------------
 
@@ -1542,6 +1541,13 @@ class Recorder(TraceContext):
             left, top, right, bottom = state.clip_box
             state.clip_box = (left + dx, top + dy, right + dx, bottom + dy)
 
+    def _record_set_meta_region(self, a, state, records):
+        """The clip region narrows the meta region and is then as if never set."""
+        records.append(fixed.SetMetaRgn())
+        if state.clip_box is not None:
+            state.meta_box = self._clipped(state, state.clip_box) or EMPTY_BOX
+            state.clip_box = None
+
     def _combine_clip(self, state, box: Rect | None, mode: int) -> None:
         if mode == RGN_COPY:
             state.clip_box = box
@@ -1898,7 +1904,6 @@ _SIMPLE = {
     "set_stretch_mode": lambda a: fixed.SetStretchBltMode(a["mode"]),
     "set_text_color": lambda a: fixed.SetTextColor(a["color"]),
     "set_brush_origin": lambda a: fixed.SetBrushOrgEx(a["x"], a["y"]),
-    "set_meta_region": lambda a: fixed.SetMetaRgn(),
     "set_color_adjustment": lambda a: fixed.SetColorAdjustment(
         24,
         a["flags"],

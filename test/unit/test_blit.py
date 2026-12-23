@@ -253,6 +253,27 @@ def test_damaged_bitmap_fails_the_call_without_refusing_it(operation):
         assert painted is not damaged
 
 
+@pytest.mark.parametrize("world", ((1.0, 0.0, 0.0, 1.0, 0.0, 0.0), (0.96, 0.28, -0.28, 0.96, 6.0, 4.0)))
+@pytest.mark.parametrize(
+    "x,width,height,mask_x,mask_y,draws",
+    (
+        (0, 13, 9, 2, 1, True),
+        (0, 20, 16, 5, 3, False),
+        (0, 20, 16, -3, -2, False),
+        (13, -13, 9, 2, 1, False),
+    ),
+)
+def test_a_brush_drawn_through_a_mask_stays_within_it_or_draws_nothing(world, x, width, height, mask_x, mask_y, draws):
+    """Windows judges the logical size, and left each of these blank whichever way the page was turned."""
+    context = RasterContext(32, 32)
+    context.set_graphics_mode(2)
+    context.set_world_transform(*world)
+    context.select_object(context.create_brush(0, 0, 0))
+    mask = encode_dib(16, 12, (1,) * 192, depth=1, colors=((0, 0, 0), (255, 255, 255)))
+    context.mask_blt(x, 0, width, height, 0, 0, 0x55F00021, None, mask, mask_x, mask_y, 0)
+    assert (set(context.image.get_flattened_data()) != {(255, 255, 255)}) is draws
+
+
 @pytest.mark.parametrize(
     "create",
     (

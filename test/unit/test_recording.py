@@ -235,6 +235,63 @@ def test_live_image_matches_wmf_replay_exactly(face):
     assert context.image.tobytes() == replay.image.tobytes()
 
 
+def arc_from_the_start(context, move):
+    context.set_viewport_origin(20, 10)
+    if move:
+        context.move_to(0, 0)
+    context.arc_to(5, 5, 35, 35, 5, 20, 20, 5)
+
+
+def line_over_a_moved_page(context, style):
+    context.select_object(context.create_pen(style, 1, 0))
+    context.move_to(2, 5)
+    context.line_to(25, 5)
+    context.set_viewport_origin(0, 20)
+    context.line_to(60, 5)
+
+
+def extents_in_turn(context, mode):
+    context.set_map_mode(mode)
+    context.set_window_extent(64, 128)
+    context.set_viewport_extent(64, 64)
+    context.set_window_extent(100, 60)
+    context.rectangle(5, 5, 60, 50)
+
+
+def line_in_units(context, mode):
+    context.set_map_mode(mode)
+    down = 1 if mode == 1 else -1
+    context.move_to(20, 20 * down)
+    context.line_to(72, 150 * down)
+
+
+@pytest.mark.parametrize(
+    "draw,parted,alike",
+    (
+        # test_current_position.py has the live arc, and the sheet emf-lines-from-the-start the played one.
+        (arc_from_the_start, False, True),
+        # The sheets coords-dashes-carry-on and emf-dashes-start-again.
+        (line_over_a_moved_page, 1, 0),
+        # Both sides of test_isotropic_extents.py, MM_ISOTROPIC against MM_ANISOTROPIC.
+        (extents_in_turn, 7, 8),
+        # MM_LOMETRIC against MM_TEXT: the live extents are in test_isotropic_extents.py too, and the sheet
+        # emf-page-lometric has the played ones.
+        (line_in_units, 2, 1),
+    ),
+)
+def test_an_emf_replays_differently_only_where_windows_does(draw, parted, alike):
+    """Windows answered for the drawing and for the playback of each: neither side is to be bent to the other."""
+    for value in (parted, alike):
+        context = RecordingContext(RasterContext(64, 64), EmfRecorder())
+        context.set_graphics_mode(2)
+        draw(context, value)
+        replay = RasterContext(64, 64)
+        # The frame of 64 pixels, in hundredths of a millimetre, so that each is played onto itself.
+        recorded = Metafile.from_bytes(context.recorder.to_bytes(frame=(0, 0, 1694, 1691)))
+        assert play(recorded, replay, rect=(0, 0, 64, 64)) == ()
+        assert (context.image.tobytes() == replay.image.tobytes()) is (value == alike), value
+
+
 def test_recording_without_call_logs_preserves_nested_state_and_replay():
     drawing = RasterContext(8, 8, trace_calls=False)
     recorder = Recorder(trace_calls=False)
