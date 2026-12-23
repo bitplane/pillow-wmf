@@ -3096,6 +3096,85 @@ def thai(d):
     )
 
 
+def devanagari(d):
+    """Devanagari: the vowel sign i before its consonants, half forms, reph, ra below, conjuncts and marks.
+
+    With joiners, signs without a consonant, digits and Latin, in the font of indic_font.py for EMF+.
+    """
+    face = "Pillow WMF Devanagari"
+    ka, ga, ta, na, pa, ya, ra, ssa, a = "\u0915\u0917\u0924\u0928\u092a\u092f\u0930\u0937\u0905"
+    virama, nukta, anusvara, i, u, e, o = "\u094d\u093c\u0902\u093f\u0941\u0947\u094b"
+    zwnj, zwj = "\u200c\u200d"
+    signs = f"{ka}{i}{ka}{u}{ka}{e}{anusvara}{ka}{o}{a}{anusvara}"
+    reph = f"{ra}{virama}{ka}{i}{ra}{virama}{ka}{anusvara}{ra}{virama}{ra}"
+    half = f"{ka}{virama}{ta}{i}{ga}{virama}{na}{virama}{ya}{i}{ta}{virama}{ta}"
+    below = f"{ka}{virama}{ra}{pa}{virama}{ra}{i}{ka}{virama}{ssa}{e}"
+    joiners = f"{ka}{virama}{zwj}{ssa}{ka}{virama}{zwnj}{ssa}{ka}{virama}"
+    wrong = f"{virama}{ka} {i} {ka}{i}{i} {ka}{nukta}{i}"
+    mixed = f"A{ka}{i}3{ka}{u}{ra}{virama}{ka}A"
+    script_cells(
+        d,
+        (
+            ((face, signs), (face, signs, SPACED)),
+            ((face, reph), (face, reph, SPACED)),
+            ((face, half), (face, half, SPACED)),
+            ((face, below), (face, below, SPACED)),
+            ((face, joiners), (face, joiners, SPACED)),
+            ((face, wrong), (face, wrong, SPACED)),
+            ((face, mixed), (face, mixed, SPACED)),
+            ((face, f"{ka}{i} {ra}{virama}{ka} {ta}", SPREAD), (face, reph, ON_A_SLOPE)),
+            ((face, f"\u202e{ka}{i}{ra}{virama}{ka}A"), (face, mixed[:9], FROM_THE_RIGHT)),
+        ),
+    )
+
+
+def indic_scripts(d):
+    """The other scripts of India, a row for each: vowel signs before the consonant and of two parts, their rephs,
+    forms below, before and after the base, and conjuncts. The last row has several in one text."""
+    first, second = "Pillow WMF Indic", "Pillow WMF Indic More"
+    rows = (
+        (first, "\u0995\u09bf\u0995\u09cb\u09b0\u09cd\u0995\u0995\u09cd\u09af\u09bf\u0995\u09cd\u09b0\u09c7"),
+        (first, "\u0b95\u0bc6\u0b95\u0bca\u0b95\u0bcd\u0bb7\u0b95\u0bcd\u0b95 \u0bc6"),
+        (first, "\u0d15\u0d4a\u0d15\u0d4d\u0d30\u0d46\u0d28\u0d4d\u200d\u0d7b\u0d30\u0d4d\u0d15"),
+        (second, "\u0a15\u0a3f\u0a15\u0a4d\u0a30\u0a15\u0a4d\u0a2f\u0a3f\u0a15\u0a71\u0a15 \u0a3f"),
+        (second, "\u0ab0\u0acd\u0a95\u0abf\u0a95\u0acd\u0ab0\u0a95\u0acd\u0aa4\u0a95\u0acd\u0ab7"),
+        (second, "\u0b15\u0b48\u0b15\u0b4c\u0b30\u0b4d\u0b15\u0b15\u0b4d\u0b2f\u0b47 \u0b47"),
+        (second, "\u0c15\u0c48\u0c15\u0c4d\u0c15\u0c30\u0c4d\u0c15\u0c30\u0c4d\u200d\u0c15\u0c15\u0c4d\u0c37"),
+        (second, "\u0c95\u0cbf\u0c95\u0ccb\u0cb0\u0ccd\u0c95\u0c95\u0ccd\u0c95\u0c95\u0ccd\u0cb7"),
+    )
+    mixed = "\u0a95\u0abf\u0b15\u0b47A\u0cb0\u0ccd\u0c95\u0a15\u0a3f"
+    script_cells(d, [*(((*row,), (*row, SPACED)) for row in rows), ((second, mixed), (second, mixed, SPACED))])
+
+
+def indic_layouts(d):
+    """Indic scripts in fonts of the older layouts and of both, and Sinhala.
+
+    Forms below, before and after the base have another glyph for each order of the consonant and its virama.
+    """
+    one, more, both = (f"Pillow WMF {name}" for name in ("Old Indic", "Old Indic More", "Both Devanagari"))
+    sinhala = "\u0d9a\u0dd9\u0d9a\u0ddc\u0dbb\u0dca\u200d\u0d9a\u0d9a\u0dca\u200d\u0dba\u0dda"
+    vowels = "\u0d9a\u0dd9\u0d9a\u0ddc\u0d9a\u0dca\u0d9a\u0dcf A\u0dd9"
+    script_cells(
+        d,
+        (
+            ((one, "\u0915\u094d\u0930\u093f\u0930\u094d\u0915\u0915\u094d\u0924\u0915\u094d\u0937"),)
+            + ((one, "\u0915\u094d\u0930\u093f\u0930\u094d\u0915", SPACED),),
+            ((one, "\u0995\u09cd\u09af\u09cb\u09b0\u09cd\u0995\u0995\u09cd\u09b0"),)
+            + ((one, "\u0d15\u0d4d\u0d30\u0d46\u0b95\u0bca\u0b95\u0bcd\u0bb7"),),
+            ((more, "\u0a15\u0a4d\u0a30\u0a15\u0a4d\u0a2f\u0a3f\u0ab0\u0acd\u0a95\u0acd\u0ab0\u0abf"),)
+            + ((more, "\u0b15\u0b4d\u0b2f\u0b48\u0b30\u0b4d\u0b15 \u0b47"),),
+            ((more, "\u0c15\u0c4d\u0c15\u0c30\u0c4d\u200d\u0c15\u0c48"),)
+            + ((more, "\u0c95\u0ccd\u0c95\u0cb0\u0ccd\u0c95\u0ccb"),),
+            ((both, "\u0915\u094d\u0937\u0915\u094d\u0930\u093f"), (both, "\u0930\u094d\u0915\u094d\u0937", SPACED)),
+            ((more, "\u0a95\u0acd\u0a95\u0ab0\u0acd\u0a95\u0abf\u0a95\u0acd\u0ab7", SPACED),)
+            + ((more, "\u0a15\u0a4d\u0a30\u0a15\u0a4d\u0a2f\u0a3f", SPACED),),
+            (("Pillow WMF Universal", vowels), ("Pillow WMF Universal", vowels, SPACED)),
+            (("Pillow WMF Conjuncts", "\u0d9a\u0dca\u200d\u0dba\u0d9a\u0dca\u200d\u0dc2\u0d9a\u0dca\u0dbb"),)
+            + (("Pillow WMF Clusters", sinhala),),
+        ),
+    )
+
+
 def text_minimum_em(d):
     """Text a transform squashes below the font driver's 2 pixel em, and to glyphs too narrow to draw."""
     d.add(fixed.SetTextColor(0x802000), fixed.SetBkColor(0xC0E0F0))
@@ -3744,6 +3823,9 @@ FEATURES = (
     ("hebrew", hebrew, (128, 51)),
     ("thaana", thaana, (128,)),
     ("thai", thai, (128, 51)),
+    ("devanagari", devanagari, (128, 51)),
+    ("indic-scripts", indic_scripts, (128, 51)),
+    ("indic-layouts", indic_layouts, (128,)),
     ("text-minimum-em", text_minimum_em, (128,)),
     ("text-slants", text_slants, (128,)),
     ("text-stretched-ems", text_stretched_ems, (128,)),

@@ -147,10 +147,10 @@ def shaped(text: str, cmap, shaper, kind, script: Script = DEVANAGARI) -> tuple[
         first = len(buffer)
         entries = _syllable(text, start, end, name, cmap, kind, script, layout)
         for stage in BASIC:
-            _apply(layout, entries, stage)
+            apply(layout, entries, stage)
         _move_reph(entries)
         for stage in PRESENTATION:
-            _apply(layout, entries, stage)
+            apply(layout, entries, stage)
         buffer += entries
         clusters[start:end] = [first] * (end - start)
     blanks = [at for at, entry in enumerate(buffer) if entry.role == "joiner"]
@@ -160,27 +160,27 @@ def shaped(text: str, cmap, shaper, kind, script: Script = DEVANAGARI) -> tuple[
     return buffer, [clusters[first_parts[at]] for at in range(len(original))], blanks
 
 
-def _apply(layout, entries: list[Entry], stage: str) -> None:
+def apply(layout, entries: list[Entry], stage: str) -> None:
     for index in sorted(layout.features.get(stage, ())):
         if index in layout.lookups:
             layout.apply(entries, index, frozenset((stage,)))
 
 
-def _substitutes(layout, cmap, kind, feature: str, characters: str) -> bool:
+def substitutes(layout, cmap, kind, feature: str, characters: str) -> bool:
     """Whether a feature of the font changes the glyphs of some characters."""
     glyphs = cmap(characters)
     entries = [Entry(glyph, 0, frozenset((feature,)), kind(glyph), ()) for glyph in glyphs]
-    _apply(layout, entries, feature)
+    apply(layout, entries, feature)
     return [entry.glyph for entry in entries] != glyphs
 
 
-def _form(layout, cmap, kind, virama: str, consonant: str) -> str | None:
+def form_of(layout, cmap, kind, virama: str, consonant: str) -> str | None:
     """The feature of the font that has a form below, after or before the base for a consonant after a virama."""
     return next(
         (
             feature
             for feature in ("blwf", "pstf", "pref")
-            if _substitutes(layout, cmap, kind, feature, virama + consonant)
+            if substitutes(layout, cmap, kind, feature, virama + consonant)
         ),
         None,
     )
@@ -202,14 +202,14 @@ def _syllable(text, start, end, name, cmap, kind, script, layout) -> list[Entry]
             and kinds[1] == VIRAMA
             and kinds[2] not in (JOINER, NON_JOINER)
             # Only where the font has a reph for ra and virama.
-            and _substitutes(layout, cmap, kind, "rphf", characters[0] + characters[1])
+            and substitutes(layout, cmap, kind, "rphf", characters[0] + characters[1])
         )
         candidates = consonants[1:] if reph else consonants
         # The base is the last consonant that has no form below, after or before it after a virama.
         number = len(candidates) - 1
         while number > 0 and kinds[candidates[number] - 1] == VIRAMA:
             at = candidates[number]
-            if _form(layout, cmap, kind, characters[at - 1], characters[at]) is None:
+            if form_of(layout, cmap, kind, characters[at - 1], characters[at]) is None:
                 break
             number -= 1
         base = candidates[number]
@@ -225,7 +225,7 @@ def _syllable(text, start, end, name, cmap, kind, script, layout) -> list[Entry]
         # Forms after the base stay after a reph.
         for at in range(base + 2, len(characters)):
             after = kinds[at - 1] == VIRAMA and kinds[at] in (CONSONANT, RA)
-            if after and _form(layout, cmap, kind, characters[at - 1], characters[at]) == "pstf":
+            if after and form_of(layout, cmap, kind, characters[at - 1], characters[at]) == "pstf":
                 roles[at - 1] = roles[at] = "post"
         # A virama before a non-joiner keeps its consonant whole.
         for at, value in enumerate(kinds):

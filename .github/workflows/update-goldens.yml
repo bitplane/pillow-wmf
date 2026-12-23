@@ -121,6 +121,7 @@ on:
           - arabic-layout
           - arabic-unrealized
           - bidi
+          - indic
           - emfplus-recording
           - emfplus-text
           - emfplus-codecs

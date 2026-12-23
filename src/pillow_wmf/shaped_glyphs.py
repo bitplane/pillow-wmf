@@ -330,6 +330,9 @@ LAYOUTS |= {
 }
 LAYOUTS |= {script: _Script(tags, (_IndicSubstitutions, _IndicPositions), None) for script, tags in INDIC.items()}
 OTHERS = _Script(("DFLT", "latn"))  # Scripts without an entry.
+# For GDI, by the newest name of a script: its names, and the tables to read, where those are not as for most.
+_ITEMS = {tags[0]: (tags, LAYOUTS[script].layouts) for script, tags in INDIC.items()}
+_ITEMS["sinh"] = ("sinh",), LAYOUTS[SINHALA].layouts
 
 
 @dataclass
@@ -426,6 +429,18 @@ class ScriptShaper:
         """None for a face without any features for the script."""
         script = LAYOUTS.get(script, OTHERS)
         return cls.read(face, script.tags, upright and script.upright or script.layouts)
+
+    @classmethod
+    def for_item(cls, face: FontFace, tag: str) -> "ScriptShaper | None":
+        """As ``create``, for text of GDI in the script that fonts call ``tag``, or some also by an older name.
+
+        The engines for India and Sinhala shape nothing in a font without substitutions for the script.
+        """
+        tags, layouts = _ITEMS.get(tag, ((tag,), None))
+        if layouts is None:
+            return cls.read(face, tags)
+        shaper = cls.read(face, tags, layouts)
+        return shaper if shaper and shaper.substitutions else None
 
     @classmethod
     def read(cls, face: FontFace, tags: tuple[str, ...], layouts=(_Substitutions, _Positions)) -> "ScriptShaper | None":
@@ -641,7 +656,7 @@ def _from_shown(
     if engine is None:
         substituted = substitute(buffer)
     else:
-        buffer, shown, substituted = _in_clusters(buffer, shown, engine, substitute)
+        buffer, shown, substituted = in_clusters(buffer, shown, engine, substitute)
     if hidden is None:
         blanks = [at for at, entry in enumerate(buffer) if shown[entry.cluster].character in NARROW]
     else:
@@ -683,7 +698,7 @@ def _clustered(text: str, engine: _Engine) -> Iterator[Shown]:
                 yield Shown(part, at, circle or at > start, feature if part == text[at] else None)
 
 
-def _in_clusters(
+def in_clusters(
     buffer: list[Entry], shown: list[Shown], engine: _Engine, substitute: Callable[..., bool]
 ) -> tuple[list[Entry], list[Shown], bool]:
     """The glyphs and characters of a run after what an engine does in each cluster and over all of them, and whether
