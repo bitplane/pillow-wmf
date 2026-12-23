@@ -107,17 +107,16 @@ def _next(state, kind):
     return state + kind
 
 
-def _table(spec):
-    """The kind of each character of a script's block that has one."""
-    kinds = {0x4D: "H"}
+def kinds_of(spec):
+    """The kind of each character of a script's block that has one, by its place there."""
+    kinds = {}
     for part in spec.split():
         first, _, last = part[1:].partition("-")
         kinds.update(dict.fromkeys(range(int(first, 16), int(last or first, 16) + 1), part[0]))
-    kinds[0x30] = "R"
     return kinds
 
 
-_TABLES = {tag: _table(spec) for tag, spec in _KINDS.items()}
+_TABLES = {tag: {0x4D: "H", **kinds_of(spec), 0x30: "R"} for tag, spec in _KINDS.items()}
 # The newer name of each older one of a script.
 _NEWER = {older: newer for newer, older in INDIC.values()}
 # Gurmukhi's signs that have no circle.
@@ -173,8 +172,14 @@ def _joins(text, kind, script):
 
 def glyphs(strike, shaper, text):
     """The glyphs of an item, and the one that each character's cluster starts at, both in logical order."""
-    engine = sinhala if shaper.substitutions.script == "sinh" else indic
-    return engine(strike, shaper, text)
+    script = (shaper.substitutions or shaper.positions).script
+    if script == "sinh":
+        return sinhala(strike, shaper, text)
+    if script in ("khmr", "mym2", "mymr"):
+        from . import gdi_syllables
+
+        return (gdi_syllables.khmer if script == "khmr" else gdi_syllables.myanmar)(strike, shaper, text)
+    return indic(strike, shaper, text)
 
 
 def changes(face, shaper, text):
@@ -216,10 +221,10 @@ def indic(strike, shaper, text):
             for entry in _Syllable(items, cmap, script, layout, old).glyphs()
         ]
         shown += "".join(letter for letter, _ in items)
-    return _placed(glyphs, shown), heads
+    return placed_glyphs(glyphs, shown), heads
 
 
-def _placed(entries, shown, spaces=BLANK, hidden=()):
+def placed_glyphs(entries, shown, spaces=BLANK, hidden=()):
     """Glyphs as an item has them, numbered in the order that they have now, as a mark sits on what is before it.
 
     Explicit advances go to the ``spaces`` among them, or else to the last glyph.
@@ -494,15 +499,17 @@ def sinhala(strike, shaper, text):
         for part in _SINHALA_ENGINE.split.get(character, character):
             shown.append(Shown(part, at, joined or kind in _SINHALA_SIGNS or part != character))
     glyphs = [strike.cmap.get(ord(item.character), 0) for item in shown]
-    entries = [
-        Entry(glyph, at, EVERY, shaper.substitutions.glyph_class(glyph), (at,)) for at, glyph in enumerate(glyphs)
-    ]
-    entries, shown, _ = in_clusters(entries, shown, _SINHALA_ENGINE, shaper.substitute)
+    # A font may do no more than place the marks.
+    layout, substitute = shaper.positions, lambda *_: False
+    if shaper.substitutions:
+        layout, substitute = shaper.substitutions, shaper.substitute
+    entries = [Entry(glyph, at, EVERY, layout.glyph_class(glyph), (at,)) for at, glyph in enumerate(glyphs)]
+    entries, shown, _ = in_clusters(entries, shown, _SINHALA_ENGINE, substitute)
     starts = clusters(entries, [item.joined for item in shown])
     last = {item.source: at for at, item in enumerate(shown)}
     # Characters without a look are hidden by their glyphs, so if the font lacks one, all that it lacks are.
     hidden = {strike.cmap.get(ord(character), 0) for character in FORMATTING}
-    glyphs = _placed(entries, "".join(item.character for item in shown), spaces=0, hidden=hidden)
+    glyphs = placed_glyphs(entries, "".join(item.character for item in shown), spaces=0, hidden=hidden)
     for glyph in glyphs:
         if shown[glyph.cluster].character == "\u200b":
             glyph.glyph, glyph.advances = strike.cmap.get(32, 0), True

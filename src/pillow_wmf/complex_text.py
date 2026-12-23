@@ -30,9 +30,10 @@ ratio that brings either to the face's, the smaller one, at least three
 quarters, and only when it differs from one by more than about a fortieth.
 A face without OpenType Arabic layout, or without all ten digits of an
 Arabic script, cannot draw its items. One without layout for Syriac, Thaana,
-Thai, Sinhala or a script of India draws its own letters here, where Windows
-takes another of its fonts. It did so too for the digits of India in each font
-that it was asked about, which are drawn with the face's own without a report.
+Thai, Sinhala, Khmer, Myanmar or a script of India draws its own letters here,
+where Windows takes another of its fonts. It did so too for the digits of India
+and of Khmer in each font that it was asked about, which are drawn with the
+face's own without a report.
 
 Explicit advances fit each item to its characters' (``uniscribe``). A run of
 one item is drawn in one call under the run's own alignment. Otherwise the
@@ -79,7 +80,7 @@ ARABIC_CHARSET = 178
 # The scripts items are told apart by; others go by their Unicode names.
 ARABIC, SYRIAC, NUMBER, NEUTRAL, COMMON = "ARABIC", "SYRIAC", "number", "neutral", "common"
 CONTROL, WESTERN = "control", "LATIN"
-HANGUL, SINHALA = "HANGUL", "SINHALA"
+HANGUL, SINHALA, KHMER, MYANMAR = "HANGUL", "SINHALA", "KHMER", "MYANMAR"
 SARA_AM, ZERO_WIDTH_SPACE, JOINERS = "\u0e33\u0eb3", "\u200b", "\u200c\u200d"
 _DIGITS = {
     name: "".join(map(chr, range(zero, zero + 10))) for name, zero in (("arabic-indic", 0x660), ("extended", 0x6F0))
@@ -97,6 +98,12 @@ _INDIAN = {
     "MALAYALAM": "mlm2",
 }
 _OWN_DIGITS = " DIGITS"
+# The blocks of characters that are all of one script, but for the digits of Khmer and a sign that goes with them.
+_BLOCKS = {
+    KHMER: ((0x1780, 0x17DE), (0x17F0, 0x17FA), (0x19E0, 0x1A00)),
+    MYANMAR: ((0x1000, 0x10A0), (0xA9E0, 0xA9FF), (0xAA60, 0xAA80)),
+}
+_KHMER_DIGITS = "\u17d3\u17e0\u17e1\u17e2\u17e3\u17e4\u17e5\u17e6\u17e7\u17e8\u17e9"
 _DANDAS, _CARRIERS = "\u0964\u0965", " \u25cc"
 
 
@@ -105,7 +112,7 @@ def _presentation_form(character):
 
 
 def _script(character):
-    """The script Uniscribe itemizes a character by. The digits of India are apart from the letters."""
+    """The script Uniscribe itemizes a character by. The digits of India and of Khmer are apart from the letters."""
     code, category = ord(character), unicodedata.category(character)
     for name, digits in _DIGITS.items():
         if character in digits:
@@ -119,6 +126,11 @@ def _script(character):
     if _presentation_form(character):
         # Uniscribe draws these as they stand, like western letters.
         return WESTERN
+    if character in _KHMER_DIGITS:
+        return KHMER + _OWN_DIGITS
+    for name, blocks in _BLOCKS.items():
+        if any(start <= code < end for start, end in blocks):
+            return name
     if category == "Cc":
         return CONTROL
     if "0" <= character <= "9":
@@ -482,7 +494,7 @@ def _apart(name):
 
 
 def _syllable_glyphs(strike, shaper, text, backward):
-    """The glyphs of a script of India, or of Sinhala."""
+    """The glyphs of a script of India, Sinhala, Khmer or Myanmar."""
     from . import gdi_indic
 
     return gdi_indic.glyphs(strike, shaper, text)
@@ -535,7 +547,7 @@ ENGINES = {
     "LAO": _Engine("lao ", _apart("lao"), Without.ENGINE),
     **{
         script: _Engine(tag, _syllable_glyphs, Without.OWN, syllables=True)
-        for script, tag in (*_INDIAN.items(), (SINHALA, "sinh"))
+        for script, tag in (*_INDIAN.items(), (SINHALA, "sinh"), (KHMER, "khmr"), (MYANMAR, "mym2"))
     },
 }
 
@@ -670,8 +682,8 @@ class ComplexRun:
             # Letters that join are placed as if they read right to left whichever way they do.
             advances, offsets = strike.positioned(shaper.positioner, shaped, widths)
         elif shaper and not engine.joins and shaper.positions:
-            # Marks of Sinhala lie from their letters as if they were read left to right.
-            behind = backward and engine.tag != "sinh"
+            # Marks of Sinhala and Khmer lie from their letters as if they were read left to right.
+            behind = backward and engine.tag not in ("sinh", "khmr")
             advances, offsets = strike.positioned(shaper.positions, shaped, widths, backward=behind, wide_marks=True)
         else:
             advances = [width if glyph.advances else 0 for glyph, width in zip(shaped, widths, strict=True)]
