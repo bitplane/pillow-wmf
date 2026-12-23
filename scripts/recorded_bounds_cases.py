@@ -56,6 +56,7 @@ STEPS = {
     "fill-region": (("fill_region", 30, 30, 35, 35),),
     "regions": (("frame_region", 30, 30, 37, 38), ("paint_region", 40, 30, 47, 35), ("invert_region", 30, 40, 33, 46)),
     "wide-pen": (("pen", 10),),
+    "no-pen": (("no_pen",),),
     "clockwise": (("set_arc_direction", 2),),
     "save": (("save_dc",),),
     "restore": (("restore_dc", -1),),
@@ -69,6 +70,7 @@ STEPS = {
     "end": (("end_path",),),
     "fill-path": (("fill_path",),),
     "stroke-path": (("stroke_path",),),
+    "stroke-fill-path": (("stroke_and_fill_path",),),
     "clip-path": (("select_clip_path", 5),),
     "add-path": (("select_clip_path", 2),),
 }
@@ -138,6 +140,14 @@ POSITIONS = (
     "advanced turn pixel",
     "advanced exclude-clip wide-lines",
     "advanced empty-clip begin rectangle end add-path wide-lines",
+    # Drawing a path's outline reaches as far as the pen, filling it does not.
+    "advanced wide-pen begin ellipse arc end stroke-path",
+    "advanced wide-pen begin rectangle end stroke-fill-path",
+    "advanced turn wide-pen begin angle-arc-back arc-to end stroke-path",
+    "advanced turn small-clip begin angle-arc end fill-path",
+    "advanced no-pen begin rectangle end stroke-path",
+    "compatible begin rectangle end wide-pen stroke-path",
+    "compatible tiny-page wide-pen begin rectangle end stroke-fill-path",
     # Regions, text and transfers that scale, mirror and turn.
     "advanced page pat-blt",
     "advanced turn pat-blt",

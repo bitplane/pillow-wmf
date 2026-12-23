@@ -342,8 +342,6 @@ class _State(DrawingState):
     clip_box: Rect | None = None
     # The DC layout (SetLayout); the recorder does not mirror its mapping.
     layout: int = 0
-    # The device box of the open or finished path, as the records that draw it hold it.
-    path_box: Rect | None = None
     # Where the last figure of the path ended (position, device_position and
     # fixed_position), from which raster continues it across curves.
     path_position: tuple = ((0, 0), (0, 0), None)
@@ -546,12 +544,10 @@ class Recorder(TraceContext):
 
         A wide stroke reaches its 28.4 extent past the figure, here the device
         box with any exact 28.4 points; the low edges round down and the high
-        edges up.
+        edges up. A figure that only joins the open path has no box yet.
         """
-        if box is None and not fixed_points:
+        if (box is None and not fixed_points) or state.recording_path:
             return None
-        if state.recording_path:
-            return box  # Path figures are measured unstroked.
         ex, ey = self._extent(state, frame=frame)
         corners = [*(point for point in fixed_points)]
         if box is not None:
@@ -599,21 +595,14 @@ class Recorder(TraceContext):
         return self._stroked(state, box, fixed_points=exact)
 
     def _clipped(self, state: _State, box: Rect | None) -> Rect | None:
-        """Record bounds are clipped like the header's, outside path brackets."""
-        if box is None or state.clip_box is None or state.recording_path:
+        """Record bounds are clipped like the header's."""
+        if box is None or state.clip_box is None:
             return box
         return _intersection(box, state.clip_box)
 
     def _draw(self, state: _State, box: Rect | None) -> None:
-        """Account a drawn device box in the header bounds and any open path.
-
-        The header only counts what the clip region lets through.
-        """
+        """Account a drawn device box in the header bounds, which only count what the clip region lets through."""
         if box is None:
-            return
-        if state.recording_path:
-            # Drawing inside a path bracket only measures the path.
-            state.path_box = _union(state.path_box, box)
             return
         if state.clip_box is not None:
             box = _intersection(box, state.clip_box)
@@ -940,10 +929,7 @@ class Recorder(TraceContext):
                 records.append(
                     self._text_record(state, a["x"], a["y"], "", options | ETO_GLYPH_INDEX, rectangle, (), bounds)
                 )
-                # The rectangle is painted, even inside a path bracket.
-                recording, state.recording_path = state.recording_path, False
-                self._draw(state, bounds)
-                state.recording_path = recording
+                self._draw(state, bounds)  # The rectangle is painted, even inside a path bracket.
             return
         units, measured, box, position, fixed_position = self._text_context(state).measure_text(a)
         recorded = advances or measured
@@ -1247,12 +1233,10 @@ class Recorder(TraceContext):
         if wide and state.mapping.graphics_mode == GM_ADVANCED:
             logical, exact = (), (*exact, *state.mapping.fixed_points(logical))
         start = _union(self._path_box(state, logical), _box(pixels))
-        if wide:
-            box = self._stroked(state, start, fixed_points=(*exact, *points))
-        else:
+        if not wide:
             # A thin figure spans the pixels its 28.4 points lie across.
-            box = _union(_across(points), start)
-        self._draw(state, box)
+            start, exact, points = _union(_across(points), start), (), ()
+        self._draw(state, self._stroked(state, start, fixed_points=(*exact, *points)))
         state.position = (floor(end[0]), floor(end[1]))
         state.device_position = None
         state.fixed_position = path.commands[-1][-1]
@@ -1290,9 +1274,7 @@ class Recorder(TraceContext):
         bounds = self._clipped(state, self._line_box(state, points, start))
         record_type = narrow if _fits16(points) else wide
         extra = (a["types"],) if "types" in a else ()
-        # Inside a path bracket the record's own bounds are empty.
-        written = None if state.recording_path else bounds
-        records.append(record_type(written or EMPTY_BOX, points, *extra))
+        records.append(record_type(bounds or EMPTY_BOX, points, *extra))
         self._draw(state, bounds)
         if to and points and ("types" not in a or _poly_draw_valid(a["types"], len(points))):
             # A PolyDraw that fails validation is recorded but moves nothing.
@@ -1322,8 +1304,7 @@ class Recorder(TraceContext):
         flat = tuple(point for figure in figures for point in figure)
         bounds = self._clipped(state, self._line_box(state, flat))
         record_type = narrow if _fits16(flat) else wide
-        written = None if state.recording_path else bounds
-        records.append(record_type(written or EMPTY_BOX, figures))
+        records.append(record_type(bounds or EMPTY_BOX, figures))
         self._draw(state, bounds)
 
     def _record_poly_polygon(self, a, state, records):
@@ -1359,7 +1340,7 @@ class Recorder(TraceContext):
 
     def _record_begin_path(self, a, state, records):
         records.append(fixed.BeginPath())
-        state.recording_path, state.path, state.path_box = True, (), None
+        state.recording_path, state.path = True, ()
 
     def _path_context(self, state: _State) -> RasterContext:
         """A raster DC that holds the path of the recording DC, to add to it or widen it as raster does."""
@@ -1405,7 +1386,7 @@ class Recorder(TraceContext):
         self._take_path(state, context)
 
     def _follow_text(self, call: Call, state: _State) -> None:
-        """Add what text adds to a recording DC's path, and to the path's bounds.
+        """Add what text adds to a recording DC's path.
 
         A recording DC adds no glyph outlines: only the ETO_OPAQUE rectangle
         and, in OPAQUE background mode, the run's background. An empty string
@@ -1419,9 +1400,6 @@ class Recorder(TraceContext):
             return  # The call failed before changing the path, as natively.
         for figure in text_path_figures(layout, rectangle, call.kwargs.get("options", 0), outlines=False) or ():
             state.path = (*state.path, (figure.commands, figure.closed))
-            points = [point for command in figure.commands for point in command]
-            xs, ys = [x for x, _ in points], [y for _, y in points]
-            state.path_box = _union(state.path_box, (min(xs) >> 4, min(ys) >> 4, max(xs) >> 4, max(ys) >> 4))
 
     def _record_close_figure(self, a, state, records):
         records.append(fixed.CloseFigure())
@@ -1452,23 +1430,31 @@ class Recorder(TraceContext):
 
     def _record_abort_path(self, a, state, records):
         records.append(fixed.AbortPath())
-        state.recording_path, state.path, state.path_box = False, None, None
+        state.recording_path, state.path = False, None
 
-    def _consume_path(self, state, records, record_type):
-        records.append(record_type(*(state.path_box or EMPTY_BOX)))
-        self._draw(state, state.path_box)
-        state.path_box = None
+    def _consume_path(self, state, records, record_type, *, stroke):
+        """Draw the path and discard it. An open one cannot be drawn: the call fails and keeps it."""
+        bounds = None
         if not state.recording_path:
-            state.path = None  # Drawing a closed path discards it.
+            points = [
+                point for path in state.path_figures(close=False) for command in path.commands for point in command
+            ]
+            ex, ey = self._extent(state) if stroke else (0, 0)
+            bounds = self._clipped(
+                state, _across((x + dx, y + dy) for x, y in points for dx, dy in ((-ex, -ey), (ex, ey)))
+            )
+            state.path = None
+        records.append(record_type(*(bounds or EMPTY_BOX)))
+        self._draw(state, bounds)
 
     def _record_fill_path(self, a, state, records):
-        self._consume_path(state, records, fixed.FillPath)
+        self._consume_path(state, records, fixed.FillPath, stroke=False)
 
     def _record_stroke_path(self, a, state, records):
-        self._consume_path(state, records, fixed.StrokePath)
+        self._consume_path(state, records, fixed.StrokePath, stroke=True)
 
     def _record_stroke_and_fill_path(self, a, state, records):
-        self._consume_path(state, records, fixed.StrokeAndFillPath)
+        self._consume_path(state, records, fixed.StrokeAndFillPath, stroke=True)
 
     def _record_select_clip_path(self, a, state, records):
         records.append(fixed.SelectClipPath(a["mode"]))
@@ -1477,7 +1463,7 @@ class Recorder(TraceContext):
         box = self._clip_path_box(state) if state.path is not None else None
         if box is not None:
             self._combine_clip(state, box, a["mode"])
-        state.path = state.path_box = None
+        state.path = None
 
     # Regions and clipping
 
