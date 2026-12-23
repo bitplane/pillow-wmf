@@ -479,7 +479,8 @@ class Recorder(TraceContext):
             xs, ys = [x for x, _ in exact], [y for _, y in exact]
             inset = 0 if closed else 1
             return min(xs) >> 4, min(ys) >> 4, ((max(xs) + 15) >> 4) - inset, ((max(ys) + 15) >> 4) - inset
-        (x0, y0), (x1, y1) = self._device(state, left, top), self._device(state, right, bottom)
+        place = state.mapping.region_point if closed else state.mapping.device_point
+        (x0, y0), (x1, y1) = place(left, top), place(right, bottom)
         if state.mapping.graphics_mode == GM_COMPATIBLE and not (curved and state.file.world_transformed):
             x1, y1 = x1 - 1, y1 - 1
         return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
@@ -1127,12 +1128,11 @@ class Recorder(TraceContext):
         """A raster DC with the recording DC's transform and arc direction, to build shapes as they are drawn."""
         return RasterContext.measuring(DrawingState(replace(state.mapping), arc_direction=state.arc_direction))
 
-    def _figure_box(self, state, call) -> Rect:
-        """The device box a rotated curved shape's figure spans, control points included.
+    def _draw_figure(self, state, call) -> None:
+        """Account a curved shape by the points of its figure, control points included.
 
         The shape is built as it is drawn, on a raster DC with the recording
-        DC's transform; the box floors its least and ceils its greatest 28.4
-        coordinates.
+        DC's transform.
         """
         context = self._shape_context(state)
         context.begin_path()
@@ -1140,8 +1140,8 @@ class Recorder(TraceContext):
         points = [
             point for path in context.state.path_figures(close=False) for command in path.commands for point in command
         ]
-        xs, ys = [x for x, _ in points], [y for _, y in points]
-        return min(xs) >> 4, min(ys) >> 4, (max(xs) + 15) >> 4, (max(ys) + 15) >> 4
+        box, points = (None, points) if self._wide(state) else (_across(points), ())
+        self._draw(state, self._stroked(state, box, fixed_points=points))
 
     def _record_box(self, a, state, records, record_type, *extra):
         outer, inner = self._shape_box(state, a)
@@ -1150,13 +1150,15 @@ class Recorder(TraceContext):
             return
         records.append(record_type(*inner, *extra))
         rectangle = record_type is fixed.Rectangle
-        box = self._device_rect(state, *outer, closed=rectangle, curved=not rectangle)
-        if state.mapping.rotated and not rectangle and state.pen_object.style not in (PS_NULL, PS_INSIDEFRAME):
+        advanced = state.mapping.graphics_mode == GM_ADVANCED
+        if advanced and not rectangle and state.pen_object.style not in (PS_NULL, PS_INSIDEFRAME):
             name = "ellipse" if record_type is fixed.Ellipse else "round_rect"
             arguments = {k: a[k] for k in ("left", "top", "right", "bottom")}
             if extra:
                 arguments |= {"ellipse_width": extra[0], "ellipse_height": extra[1]}
-            box = self._figure_box(state, Call.make(name, **arguments))
+            self._draw_figure(state, Call.make(name, **arguments))
+            return
+        box = self._device_rect(state, *outer, closed=rectangle, curved=not rectangle)
         if state.pen_object.style == PS_NULL:
             if state.brush_null:
                 return  # Neither outline nor interior is drawn.
@@ -1167,7 +1169,14 @@ class Recorder(TraceContext):
             # A width too large to convert to 28.4 insets nothing.
             width = round(width) if width * 16 < CONVERSION_LIMIT else 0
             box = (box[0] + width // 2, box[1] + width // 2, box[2] - (width - 1) // 2, box[3] - (width - 1) // 2)
-        self._draw(state, self._stroked(state, box, frame=record_type is fixed.Rectangle))
+        elif rectangle and advanced and self._extent(state) != (0, 0):
+            # A wide pen reaches out from where the corners are exactly.
+            left, top, right, bottom = outer
+            corners = ((left, top), (right, top), (right, bottom), (left, bottom))
+            exact = tuple(state.mapping.fixed_point(x, y) for x, y in corners)
+            self._draw(state, self._stroked(state, None, frame=True, fixed_points=exact))
+            return
+        self._draw(state, self._stroked(state, box, frame=rectangle))
 
     def _record_rectangle(self, a, state, records):
         self._record_box(a, state, records, fixed.Rectangle)
@@ -1185,8 +1194,7 @@ class Recorder(TraceContext):
         if self._turned_over(state, inner):
             return
         records.append(record_type(*inner, a["start_x"], a["start_y"], a["end_x"], a["end_y"]))
-        box = self._figure_box(state, Call.make(name, **{k: a[k] for k in _RADIAL_ARGUMENTS}))
-        self._draw(state, self._stroked(state, box))
+        self._draw_figure(state, Call.make(name, **{k: a[k] for k in _RADIAL_ARGUMENTS}))
 
     def _record_arc(self, a, state, records):
         self._radial(a, state, records, fixed.Arc, "arc")

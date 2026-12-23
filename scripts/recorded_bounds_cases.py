@@ -148,6 +148,13 @@ POSITIONS = (
     "advanced no-pen begin rectangle end stroke-path",
     "compatible begin rectangle end wide-pen stroke-path",
     "compatible tiny-page wide-pen begin rectangle end stroke-fill-path",
+    # Rectangles whose corners fall between pixels.
+    "advanced page begin rectangle end stroke-fill-path",
+    "advanced page wide-pen rectangle",
+    "advanced page turn wide-pen rectangle",
+    "advanced upward turn wide-pen ellipse",
+    "advanced tiny-page ellipse",
+    "advanced metric-mode rectangle shift arc-to",
     # Regions, text and transfers that scale, mirror and turn.
     "advanced page pat-blt",
     "advanced turn pat-blt",
