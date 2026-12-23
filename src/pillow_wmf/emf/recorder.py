@@ -1049,6 +1049,10 @@ class Recorder(TraceContext):
         records.append(fixed.SetBkColor(a["color"]))
         state.background = a["color"]
 
+    def _record_restore_dc(self, a, state, records):
+        # A save named by its number is recorded counted back from the last one.
+        records.append(fixed.RestoreDC(self._saved_index(a["saved_dc"]) - len(self._saved)))
+
     def _record_set_arc_direction(self, a, state, records):
         # Recorded lazily, before the next arc that depends on it.
         state.arc_direction = a["direction"]
@@ -1717,8 +1721,13 @@ class Recorder(TraceContext):
         )
 
     def metafile(self, *, frame: Rect | None = None, description: str | None = None) -> Metafile:
+        saves = len(self._saved)
         result = Metafile.build(
-            (*self.records, variable.Eof(tuple(self._state.file.colours))),
+            (
+                *self.records,
+                *((fixed.RestoreDC(-saves),) if saves else ()),  # Closing the DC undoes the saves it still holds.
+                variable.Eof(tuple(self._state.file.colours)),
+            ),
             bounds=self.bounds,
             frame=self.frame() if frame is None else frame,
             device=self.device,
@@ -1843,7 +1852,6 @@ def _legacy_source(bitmap: BitmapData) -> BitmapData | None:
 
 _SIMPLE = {
     "save_dc": lambda a: fixed.SaveDC(),
-    "restore_dc": lambda a: fixed.RestoreDC(a["saved_dc"]),
     "realize_palette": lambda a: fixed.RealizePalette(),
     "set_rop2": lambda a: fixed.SetROP2(a["mode"]),
     "set_stretch_mode": lambda a: fixed.SetStretchBltMode(a["mode"]),

@@ -1742,15 +1742,33 @@ BOUNDS_CASES = runpy.run_path(str(Path(__file__).resolve().parents[3] / "scripts
 
 
 def recorded_bounds_scenarios():
-    """The current position across transform changes, and the clip box of paths whose figures cancel out."""
+    """What a call's bounds take from the DC's state, and the clip box of paths whose figures cancel out."""
 
     def text(r, x, y):
         text_font(r)
         r.ext_text_out(x, y, "AB")
 
+    def transfers(r):
+        for name, _, draw in (*scenarios(), *more_scenarios()):
+            if name in ("transfers", "transfers-all"):
+                draw(r)
+
+    def region(name, *arguments):
+        def call(r, *rectangle):
+            brush = () if name in ("paint_region", "invert_region") else (r.get_stock_object(4),)
+            getattr(r, name)(r.create_region(RegionGeometry((rectangle,))), *brush, *arguments)
+
+        return call
+
     calls = {
         "pen": lambda r, width: r.select_object(r.create_pen(0, width, 0xFF)),
+        "no_pen": lambda r: r.select_object(r.get_stock_object(8)),
         "text": text,
+        "transfers": transfers,
+        "fill_region": region("fill_region"),
+        "frame_region": region("frame_region", 2, 1),
+        "paint_region": region("paint_region"),
+        "invert_region": region("invert_region"),
     }
 
     def position(words):

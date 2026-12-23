@@ -45,12 +45,17 @@ STEPS = {
     "pixel": (("set_pixel", 33, 30, 0),),
     "text": (("text", 30, 30),),
     "wide-pen": (("pen", 10),),
+    "save": (("save_dc",),),
+    "restore": (("restore_dc", -1),),
+    "restore-first": (("restore_dc", 1),),
+    "restore-second": (("restore_dc", 2),),
     "wide-lines": (("polyline", ((-5000, -5000), (5000, 5000))),),
     "exclude-clip": (("exclude_clip_rect", 90, 90, 95, 95),),
     "empty-clip": (("intersect_clip_rect", 2, 2, 5, 5), ("intersect_clip_rect", 7, 7, 9, 9)),
     "begin": (("begin_path",),),
     "end": (("end_path",),),
     "fill-path": (("fill_path",),),
+    "stroke-path": (("stroke_path",),),
     "clip-path": (("select_clip_path", 5),),
     "add-path": (("select_clip_path", 2),),
 }
@@ -120,6 +125,13 @@ POSITIONS = (
     "advanced turn pixel",
     "advanced exclude-clip wide-lines",
     "advanced empty-clip begin rectangle end add-path wide-lines",
+    # The end restores what is still saved.
+    "advanced save",
+    "compatible save save restore",
+    "compatible save save restore-first",
+    "advanced save save save restore-second line-to",
+    "advanced save shift save turn restore-second line-to",
+    "advanced begin rectangle save end stroke-path",
 )
 
 MAIN = "320,640 800,640 800,960 320,960"
