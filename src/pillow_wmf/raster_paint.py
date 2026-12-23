@@ -822,7 +822,7 @@ class RasterPainter:
         picture = transfer.turned_source.rows(window, missing=2) if transfer.turned_source is not None else None
         smooth = None
         if transfer.halftone_depth is not None and blend is None and transfer.sample is None and bits is None:
-            smooth = self._smoothed(transfer)
+            smooth = self._smoothed(transfer, spans)
         for y, start, end in spans:
             charge_painting(end - start)
             for x in range(start, end):
@@ -858,21 +858,22 @@ class RasterPainter:
                 pattern = self.brush_color_at(x, y, brush, opaque=True) or (0, 0, 0)
                 self._pixels[x, y] = rop3(operation, pattern, sample, self._pixels[x, y])
 
-    def _smoothed(self, transfer: ParallelogramTransfer):
+    def _smoothed(self, transfer: ParallelogramTransfer, spans):
         """The turned picture with its edges smoothed as HALFTONE does without a stretch: a colour for a pixel, or None.
 
-        None stands for all pixels where it leaves the picture alone, and for a pixel beside the picture. Around
-        it the edges meet the source's first colour.
+        None stands for all pixels where it leaves the picture alone, and for a pixel beside the picture.
+        ``spans`` cover the parallelogram. Only what the clip shows of them is smoothed, and around the picture
+        the edges meet the source's first colour.
         """
+        visible = [(y, *part) for y, start, end in spans for part in self.state.clip.spans(y, start, end)]
+        if not visible:
+            return None
+        rows, starts, ends = zip(*visible, strict=True)
+        first, last, first_row, last_row = min(starts), max(ends), rows[0], rows[-1] + 1
         (x0, y0), (x1, y1), (x2, y2) = transfer.corners
         ax, ay, bx, by = x1 - x0, y1 - y0, x2 - x0, y2 - y0
         det = ax * by - ay * bx
         left, top, width, height = transfer.rectangle
-        xs, ys = zip(*parallelogram(transfer.corners), strict=True)
-        first, last = max(0, (min(xs) >> 4) - 1), min(self._width, (max(xs) + 15 >> 4) + 2)
-        first_row, last_row = max(0, (min(ys) >> 4) - 1), min(self._height, (max(ys) + 15 >> 4) + 2)
-        if first >= last or first_row >= last_row:
-            return None
         data, known = bytearray(), bytearray()
         for y in range(first_row, last_row):
             charge_painting(last - first)

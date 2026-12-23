@@ -661,7 +661,7 @@ def turned_masks_by_mode(d):
 
 
 def turned_halftone(d):
-    """DIBs of 1, 4, 8 and 24 bits a pixel, turned in HALFTONE: hard edges, a wide stretch, and a BitBlt and a MaskBlt."""
+    """DIBs of 1, 4, 8 and 24 bits a pixel, turned in HALFTONE. Below, a BitBlt, a MaskBlt, another ROP and a clip."""
     transfer_background(d)
     d.add(fixed.SetStretchBltMode(HALFTONE))
     bit = lambda x, y: (73 * x + 41 * y * y + 29 * x * y ^ x * x) % 7 < 3  # noqa: E731
@@ -679,12 +679,15 @@ def turned_halftone(d):
             d.add(fixed.SetWorldTransform(*world, 7.0 + 32 * column, 1.0 + 32 * row))
             placement = 0, 0, 0, 0, 16, 12, offset, len(info), offset + len(info), len(bits)
             d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *placement, 0, SRCCOPY, *size, info + bits))
-    for column in range(3):
+    for column in range(4):
         d.add(fixed.SetWorldTransform(1.2, 0.35, -0.35, 1.2, 7.0 + 32 * column, 97.0))
-        if column == 2:
+        if column == 3:
+            d.add(fixed.IntersectClipRect(4, 3, 13, 10))
+        if column >= 2:
             info, bits = pictures[0]
             placement = 0, 0, 0, 0, 16, 12, offset, len(info), offset + len(info), len(bits)
-            d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *placement, 0, SRCINVERT, 16, 12, info + bits))
+            rop = SRCCOPY if column == 3 else SRCINVERT
+            d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *placement, 0, rop, 16, 12, info + bits))
             continue
         cls = bitmaps.MaskBlt if column else bitmaps.BitBlt
         fields, data = source_fields(cls, (*pictures[3], *SCATTERED) if column else pictures[3])
