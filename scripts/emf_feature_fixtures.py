@@ -2605,6 +2605,38 @@ def text_records(d):
     d.add(poly_text(text.PolyTextOutW, ((d.u(4), d.u(88), w("AB"), 0, (0, 0, -1, -1), None),)))
 
 
+def text_small_glyphs(d):
+    """SmallTextOut of glyph indices, in 16 and in 8 bits, beside the same run as ExtTextOutW.
+
+    The last row of glyphs is one past the face's, which as characters are letters.
+    """
+    text_font(d, -d.u(14), "Pillow WMF Encoding")
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkColor(0xC0E0F0))
+    glyph_index, opaque, clipped, no_rectangle, eight_bits = 0x10, 0x02, 0x04, 0x100, 0x200
+    rows = (
+        ((2, 3, 1, 2), 0, 1),
+        ((3, 2, 3), opaque, 1),
+        ((2, 2, 3), clipped, 1),
+        ((3, 3, 2), 0, 2),
+        ((2, 3, 3), opaque | clipped, 2),
+        ((0x41, 3, 0x42), 0, 2),
+    )
+    for row, (glyphs, options, background) in enumerate(rows):
+        d.add(fixed.SetBkMode(background))
+        y = 3 + 21 * row
+        words = "".join(map(chr, glyphs))
+        options |= glyph_index
+        for column, small in enumerate((None, 0, eight_bits, no_rectangle, no_rectangle | eight_bits)):
+            x = 2 + 25 * column
+            rectangle = d.rect(x + 3, y + 2, x + 22, y + 10)
+            if small is None:
+                d.add(ext_text_w(d, d.u(x), d.u(y), words, options=options, rectangle=rectangle))
+                continue
+            data = bytes(glyphs) if small & eight_bits else words.encode("utf-16-le")
+            bounds = None if small & no_rectangle else rectangle
+            d.add(text.SmallTextOut(d.u(x), d.u(y), options | small, 1, *TEXT_SCALES, bounds, data))
+
+
 def text_transforms(d):
     """Controlled-font text under non-uniform, mirrored and rotating world transforms, in both record modes."""
     d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1))
@@ -3274,6 +3306,7 @@ FEATURES = (
     ("text-apart-ink", text_apart_ink, (128,)),
     ("text-transforms", text_transforms, (128, 51)),
     ("text-records", text_records, (128, 51)),
+    ("text-small-glyphs", text_small_glyphs, (128,)),
     ("text-transform-styles", text_transform_styles, (128, 51)),
     ("arabic-transforms", arabic_transforms, (128, 51)),
     ("arabic-record-transforms", arabic_record_transforms, (128, 51)),
