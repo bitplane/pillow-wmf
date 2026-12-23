@@ -135,7 +135,7 @@ def has_complex(characters, face):
 
 
 def unshaped_scripts(characters, face):
-    """The scripts of the face's letters that Windows takes from another face, since this one has no layout for them."""
+    """The scripts of an outline face's letters that Windows takes from another, as this one has no layout for them."""
     scripts = dict.fromkeys(_script(character) for character in characters if ord(character) in face.cmap)
     engines = ((script, ENGINES[script]) for script in scripts if script in ENGINES)
     return [script for script, engine in engines if engine.without == Without.OWN and engine.shaper(face) is None]

@@ -149,7 +149,7 @@ class TextPreparation(LanguagePackText):
         analysed = analysed and not self.measuring
         runs, blanks, parted = None, frozenset(), False
         if analysed:
-            for script in unshaped_scripts(characters, face):
+            for script in () if isinstance(face, BitmapFontFace) else unshaped_scripts(characters, face):
                 self.fonts.report_unshaped(request, face, script.title())
             characters, advances, runs, blanks, parted = self._read(
                 request, face, characters, reversed_reading, advances, fitted=explicit or not oriented

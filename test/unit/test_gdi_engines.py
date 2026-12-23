@@ -2,11 +2,13 @@
 
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from pillow_wmf import FontCollection, FontFace
+from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.complex_text import ComplexRun, has_complex
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
@@ -176,6 +178,15 @@ def test_letters_without_marks_are_reported_too_and_drawn_like_any_others(face, 
     dc.select_object(dc.create_font(request_of(face)))
     dc.ext_text_out(0, 0, UnicodeText(text))
     assert [one.reason.split()[1] for one in fonts.substitutions if "layout" in one.reason] == scripts
+
+
+@pytest.mark.parametrize(("name", "face"), [("bidi-raster.fon", "Bidi Raster"), ("bidi-vector.fon", "Bidi Vector")])
+def test_no_layout_is_missed_in_bitmap_and_vector_fonts(name, face):
+    fonts = FontCollection(BitmapFontFace.from_bytes((FONTS / name).read_bytes()))
+    dc = RasterContext(9, 9, fonts=fonts)
+    dc.select_object(dc.create_font(replace(request_of(face), height=-20)))
+    dc.ext_text_out(0, 0, UnicodeText("A" + KO + HAA))
+    assert not any("layout" in one.reason for one in fonts.substitutions)
 
 
 @pytest.mark.parametrize(
