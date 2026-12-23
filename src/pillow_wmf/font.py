@@ -513,8 +513,8 @@ class FontFace:
 
         It is the first em whose cell is as high, or else the last before a
         higher cell. Where the table skips the em between those two, and past
-        its ends, the em follows from the font's proportions. Turned text
-        never looks there.
+        its ends, the cells follow from the font's proportions, rounded.
+        Turned text never looks there.
         """
         previous = None
         for em, (ascent, bottom) in self.device_metrics.items():
@@ -525,7 +525,9 @@ class FontFace:
                     return previous, True
                 break
             previous = em
-        return whole_em(self.em_height(pixels), self.units_per_em), False
+        higher = Fraction((2 * pixels + 1) * self.units_per_em, 2 * (self.ascent + self.descent))
+        # The driver realizes no em shorter than 2 pixels.
+        return max(2, ceil(higher) - 1), False
 
     def at_size(
         self,

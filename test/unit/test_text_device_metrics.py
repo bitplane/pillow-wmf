@@ -2,6 +2,7 @@
 
 import runpy
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,13 @@ def test_device_cells_choose_outline_size_and_line_metrics(face, height, em, met
     raster = face.realize(Font(height=height, quality=3), (1, 1))
     assert raster.font.size.y_ppem == em
     assert (raster.ascent, raster.descent) == metrics
+
+
+@pytest.mark.parametrize("height,em", [(2, 2), (3, 2), (5, 4), (8, 7), (9, 7), (15, 12), (16, 13)])
+def test_below_the_table_the_em_is_the_last_whose_cell_rounds_to_no_more(face, height, em):
+    assert face.realize(Font(height=height, quality=3), (1, 1)).pixels_per_em == em
+    higher = Fraction((em + 1) * (face.ascent + face.descent), face.units_per_em)
+    assert higher >= height + Fraction(1, 2)
 
 
 def test_a_scaled_cell_is_looked_up_in_whole_pixels(face):
