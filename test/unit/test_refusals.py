@@ -72,11 +72,6 @@ REFUSALS = {
     ): "structural: what Windows does not open is refused before, and the rest is rewritten for Pillow",
     # Windows draws these, or it is not known whether it does.
     (
-        "emfplus/tiff_samples.py",
-        "_check_tiles_beside",
-        "TIFF images of {}x{} {}-bit greys with alpha in such tiles",
-    ): "#504",
-    (
         "emfplus/wmf_picture.py",
         "stated_window",
         "GDI+ version 2 with a damaged window record after the drawing starts",

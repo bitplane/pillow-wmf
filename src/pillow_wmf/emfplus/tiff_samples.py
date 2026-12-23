@@ -20,7 +20,6 @@ from itertools import cycle
 
 from PIL import Image
 
-from ..gdi import UnsupportedOperation
 from . import tiff_files
 from .light import color_level, grey_level, light_level, value_of_light
 from .pixels import UnreadableImage
@@ -81,21 +80,10 @@ def check_samples(data: bytes, found: tiff_files.Directory) -> None:
     if not opens:
         name = f"{COLOUR_SPACES[photometric]} of {samples} samples of {bits} bits"
         raise UnreadableImage(f"Windows does not open TIFF images in {name}")
-    if photometric in GREYS and found.value(data, tiff_files.TILE_WIDTH) and not lone_grey(data, found):
-        _check_tiles_beside(data, found, bits, planar, in_jpeg)
-
-
-def _check_tiles_beside(data: bytes, found: tiff_files.Directory, bits: int, planar: bool, in_jpeg: bool) -> None:
-    """Refuse greys with alpha, or a sample in its place, in tiles. Windows draws a picture that is one whole tile."""
-    width, height = found.value(data, tiff_files.WIDTH, 0), found.value(data, tiff_files.HEIGHT, 0)
-    tile = found.value(data, tiff_files.TILE_WIDTH), found.value(data, tiff_files.TILE_LENGTH)
-    if width != tile[0] and bits > 3 and not in_jpeg:
+    tile_width = found.value(data, tiff_files.TILE_WIDTH)
+    another_width = tile_width not in (None, 0, found.value(data, tiff_files.WIDTH, 0))
+    if another_width and photometric in GREYS and bits > 3 and not lone_grey(data, found):
         raise UnreadableImage("Windows does not draw TIFF images of greys with alpha in tiles of another width")
-    whole = planar and bits > 3 and (width, height) == tile
-    # What Windows does with the others is not known. Those of 2, 8 and 16 bits, and of 6 and 12 bits in one plane, are
-    # read as they are in strips.
-    if bits in PACKED and not whole and (planar or bits not in (6, 12)):
-        raise UnsupportedOperation(f"TIFF images of {width}x{height} {bits}-bit greys with alpha in such tiles")
 
 
 def _own_samples(space: int | None) -> int:

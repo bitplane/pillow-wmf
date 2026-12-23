@@ -186,7 +186,8 @@ def layout(
     if tiled:
         entries |= {TILE_WIDTH: (SHORT, [TILE]), TILE_LENGTH: (SHORT, [TILE])}
     if size != (WIDTH, HEIGHT):
-        entries |= {WIDTH_TAG: (SHORT, [width]), HEIGHT_TAG: (SHORT, [height]), ROWS_PER_STRIP: (SHORT, [height])}
+        sizes = {WIDTH_TAG: (SHORT, [width]), HEIGHT_TAG: (SHORT, [height]), ROWS_PER_STRIP: (SHORT, [height])}
+        entries = sizes | entries
     if kind == PALETTE:
         entries.setdefault(COLORMAP, (SHORT, color_table(colors or min(1 << bits, 256))))
     entries[BITS] = SHORT, [bits] * channels
@@ -612,7 +613,7 @@ def tile_heights_sheet():
     return sheet.finished()
 
 
-def jpeg_tiles(width, height):
+def jpeg_tiles(width, height, entries=()):
     """Greys with alpha, in a JPEG file for each tile."""
     source = random.Random(f"{width} {height}")
     count = -(-width // TILE) * -(-height // TILE)
@@ -621,7 +622,48 @@ def jpeg_tiles(width, height):
         flat_jpeg([[source.randrange(30, 226) for _ in range(TILE // 8)] for _ in range(2)], (TILE, TILE))
         for _ in range(count)
     ]
-    return jpeg_page(GREY, 2, (STRAIGHT,), tiles, {tag: (SHORT, [value]) for tag, value in size.items()})
+    entries = {tag: (SHORT, [value]) for tag, value in size.items()} | dict(entries)
+    return jpeg_page(GREY, 2, (STRAIGHT,), tiles, entries)
+
+
+def tile_rows_sheet():
+    """Tiles as wide as the picture, whose length Windows takes from the rows of a strip. Most tiled files have none, as
+    here: in rows of 32, 20 and 8 lines RGB, deflated RGB, greys, RGB in planes, palette, RGB with alpha, deflated
+    16-bit RGB, and greys with alpha in a JPEG file for each tile. Then RGB with 4, 16, 20 and 32 rows in a strip, and tiles half as wide."""
+    sheet = Sheet()
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+
+    def show(data, left, top, width, height):
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, width, height), (left, top, width, height))
+
+    def tiles(kind, bits, channels, size, in_strip=None, **options):
+        name = f"{kind} {bits} {channels} {options.get('planes')}"
+        entries = {ROWS_PER_STRIP: in_strip and (SHORT, [in_strip])}
+        return layout(kind, bits, channels, values=noise(name), tiled=True, size=size, entries=entries, **options)
+
+    deflated = {"compression": DEFLATE, "pack": stored}
+    kinds = [
+        (RGB, 8, 3, {}),
+        (RGB, 8, 3, deflated),
+        (GREY, 8, 1, {}),
+        (RGB, 8, 3, {"planes": True}),
+        (PALETTE, 8, 1, {}),
+        (RGB, 8, 4, {"extra": (STRAIGHT,)}),
+        (RGB, 16, 3, deflated),
+    ]
+    top = 1
+    for height in (32, 20, 8):
+        for column, (kind, bits, channels, options) in enumerate(kinds):
+            show(tiles(kind, bits, channels, (TILE, height), **options), column * 16, top, TILE, height)
+        show(jpeg_tiles(TILE, height, {ROWS_PER_STRIP: None}), 112, top, TILE, height)
+        top += height + 1
+    left = 0
+    for in_strip, height in ((4, 8), (4, 16), (16, 20), (16, 32), (20, 20), (32, 32)):
+        show(tiles(RGB, 8, 3, (TILE, height), in_strip), left, top, TILE, height)
+        left += TILE + 1
+    show(tiles(RGB, 8, 3, (2 * TILE - 6, 20)), left, top, 2 * TILE - 6, 20)
+    show(tiff([page(1, 8, GREY)]), 0, 112, WIDTH, HEIGHT)  # A sign that the others were tried.
+    return sheet.finished()
 
 
 # Where Windows' levels of light change between two of its 8192 steps, half a step that a sample can hold exactly.
@@ -656,3 +698,4 @@ def cases():
         yield f"emfplus-images-tiff-{name}", sheet_of([*cells([tiff([page(1, 8, GREY)]), *files()]), *further])
     yield "emfplus-images-tiff-planes", planes_sheet()
     yield "emfplus-images-tiff-tile-heights", tile_heights_sheet()
+    yield "emfplus-images-tiff-tile-rows", tile_rows_sheet()
