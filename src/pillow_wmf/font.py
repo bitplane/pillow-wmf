@@ -418,6 +418,7 @@ class FontFace:
             embolden=size.bold,
             blank=size.blank,
             composites=self.composites,
+            postscript=not self.truetype,
             whole_pixels=self.scaled_widths.whole_pixels,
             **options,
         )
@@ -605,6 +606,7 @@ class FontFace:
                 device_metrics=self.device_metrics if self.rounds_scales else None,
                 average_width=self.average_width,
                 composites=self.composites,
+                postscript=not self.truetype,
                 strike=self.strike(matrix, quality=quality, italic=synthetic_italic, bold=synthetic_bold),
                 cleartype_rows=self.cleartype_rows(down, square=across == down),
                 whole_pixels=self.scaled_widths.whole_pixels,

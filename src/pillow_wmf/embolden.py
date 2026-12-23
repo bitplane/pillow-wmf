@@ -15,7 +15,10 @@ three points stay as they are, and consecutive coincident points move
 together. All arithmetic is the rasterizer's integer arithmetic.
 """
 
+from PIL import Image, ImageChops
+
 from .numeric import trunc_div
+from .outline_scan import flatten
 
 
 def _div(divisor: int, value: int) -> int:
@@ -111,13 +114,106 @@ def _intersect(p0, p1, q0, q1) -> tuple[int, int]:
     return q0[0] + _div(denominator, qdx * numerator), q0[1] + _div(denominator, qdy * numerator)
 
 
-def embolden(contours, x_strength: int, y_strength: int = 0, *, grid_fitted: bool):
+def _area(contour) -> int:
+    """Twice the area within a contour, y up, negative where it runs clockwise."""
+    return sum(
+        x * after[1] - after[0] * y for (x, y, *_), after in zip(contour, contour[1:] + contour[:1], strict=True)
+    )
+
+
+def _bounds(contour):
+    xs, ys = [point[0] for point in contour] or [0], [point[1] for point in contour] or [0]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _within(contour, other) -> bool:
+    """Whether all points of a contour lie within another or, but for the rounding of a unit, on its edge."""
+    edges = list(zip(other, other[1:] + other[:1], strict=True))
+    for x, y, *_ in contour:
+        inside = False
+        for (ax, ay, *_), (bx, by, *_) in edges:
+            if ay > y + 1 < by or ay < y - 1 > by:
+                continue
+            side = (bx - ax) * (y - ay) - (x - ax) * (by - ay)
+            if min(ax, bx) - 1 <= x <= max(ax, bx) + 1 and abs(side) <= max(abs(bx - ax), abs(by - ay)):
+                inside = True
+                break
+            if (ay > y) != (by > y):
+                inside ^= side > 0 if by > ay else side < 0
+        if not inside:
+            return False
+    return True
+
+
+def turned_contours(contours) -> list[bool]:
+    """Which contours run the other way round: anticlockwise, y up, or clockwise where they are holes.
+
+    A hole is what lies within an odd number of larger ones, however they run. Curves count, not their control points:
+    those of a hole can stick out of a thin letter.
+    """
+    if len(contours) > 1:
+        lines = (flatten([((x, y), on) for x, y, on in contour]) or () for contour in contours)
+        contours = [[(float(x), float(y)) for x, y in line] for line in lines]
+    areas = [_area(contour) for contour in contours]
+    bounds = [_bounds(contour) for contour in contours]
+    turned = []
+    for contour, area, (left, bottom, right, top) in zip(contours, areas, bounds, strict=True):
+        around = sum(
+            abs(size) > abs(area)
+            and west <= left + 1
+            and south <= bottom + 1
+            and east >= right - 1
+            and north >= top - 1
+            and _within(contour, other)
+            for other, size, (west, south, east, north) in zip(contours, areas, bounds, strict=True)
+        )
+        turned.append((area > 0) == (around % 2 == 0))
+    return turned
+
+
+def postscript_turned(contours) -> list[bool]:
+    """``turned_contours`` as GDI+ takes them in PostScript outlines, whose contours are anticlockwise outside.
+
+    One answer holds for the whole glyph, and contours that disagree with it get thinner. How Windows comes to it is
+    a guess that fits the letters of ``test/fonts/direction.otf``: a glyph is clockwise if the contour furthest to the
+    left and most of its area are.
+    """
+    leftmost = min(contours, key=lambda contour: _bounds(contour)[0], default=())
+    clockwise = sum(map(_area, contours)) < 0 and _area(leftmost) < 0
+    return [not clockwise] * len(contours)
+
+
+def postscript_repeats(em: int) -> int:
+    """How many pixels wider GDI makes the bitmaps of PostScript outlines, by the whole pixels per em."""
+    return (em + 45) // 36
+
+
+def repeated(image: Image.Image, across: int, down: int = 0) -> Image.Image:
+    """A mask of 8 bits with its copies up to so many pixels right and down, or left and up if negative.
+
+    A pixel takes the most that any of them has. The result has room for all of them.
+    """
+    width, height = image.size
+    result = Image.new("L", (width + abs(across), height + abs(down)))
+    result.paste(image, (max(0, -across), max(0, -down)))
+    for steps, offset in ((across, (1, 0)), (down, (0, 1))):
+        reached, distance = 0, abs(steps)
+        while reached < distance:
+            step = min(reached + 1, distance - reached) * (1 if steps > 0 else -1)
+            result = ImageChops.lighter(result, ImageChops.offset(result, step * offset[0], step * offset[1]))
+            reached += abs(step)
+    return result
+
+
+def embolden(contours, x_strength: int, y_strength: int = 0, *, grid_fitted: bool, turned=None):
     """Embolden contours of (x, y, on) 26.6 points, y up, clockwise outside.
 
     ``x_strength`` and ``y_strength`` are whole pixels. A grid-fitted outline
     puts a strength's odd pixel on the right and top; otherwise each side
-    takes half.
+    takes half. ``turned`` tells which contours run the other way round, and
+    they keep doing so.
     """
+    turned = turned or [False] * len(contours)
     # ``top`` offsets edges facing up and ``bottom`` edges facing down, and the
     # outline then moves up by ``bottom``: the odd pixel goes to the lower half.
     if grid_fitted:
@@ -128,7 +224,7 @@ def embolden(contours, x_strength: int, y_strength: int = 0, *, grid_fitted: boo
         bottom = top = y_strength << 5
     simple = x_strength == 1
     result = []
-    for contour in contours:
+    for contour, against in zip(contours, turned, strict=True):
         count = len(contour)
         if count < 3:
             result.append(list(contour))
@@ -142,7 +238,7 @@ def embolden(contours, x_strength: int, y_strength: int = 0, *, grid_fitted: boo
                 last += 1
             previous = contour[index - 1][:2] if index else contour[-1][:2]
             following = contour[last + 1][:2] if last + 1 < count else contour[0][:2]
-            point = _embolden_point(previous, current, following, simple, left, right, bottom, top)
+            point = _embolden_point(previous, current, following, against, simple, left, right, bottom, top)
             for k in range(index, last + 1):
                 moved[k][0], moved[k][1] = point
             index = last + 1
@@ -150,10 +246,12 @@ def embolden(contours, x_strength: int, y_strength: int = 0, *, grid_fitted: boo
     return result
 
 
-def _embolden_point(previous, current, following, simple, left, right, bottom, top):
+def _embolden_point(previous, current, following, against, simple, left, right, bottom, top):
     # Each edge's left normal, (-dy, dx), faces outward on a clockwise outline.
     first = (previous[1] - current[1], current[0] - previous[0])
     second = (current[1] - following[1], following[0] - current[0])
+    if against:
+        first, second = (-first[0], -first[1]), (-second[0], -second[1])
     if simple:
         start, end = previous, following
         one = (current[0] + (right if first[0] > 0 else 0), current[1])

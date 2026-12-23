@@ -21,6 +21,7 @@ import cleartype_reach_fixtures
 import composite_fixtures
 import core_dib_pattern_cases
 import dib_malformed_cases
+import direction_fixtures
 import emf_feature_fixtures
 import emfplus_antialias_fixtures
 import emfplus_bmp_png_edge_fixtures
@@ -460,6 +461,7 @@ def drawings():
     yield from accent_fixtures.cases()
     yield from vertical_text_cases.emf_cases()
     yield from composite_fixtures.cases()
+    yield from direction_fixtures.cases()
     yield from text_path_fixtures.cases(Drawing)
 
 

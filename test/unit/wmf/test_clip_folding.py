@@ -8,8 +8,13 @@ import pytest
 
 from pillow_wmf import Recorder, render
 from pillow_wmf.clip import ClipRegion, RegionMask
+from pillow_wmf.constants import RGN_AND, RGN_DIFF
 
 SURFACE = (0, 0, 16, 12)
+
+
+def _combined(clip, mode, rectangle, surface=SURFACE):
+    return clip.combine(RegionMask.from_rectangles((rectangle,)), mode, surface)
 
 
 class ConstraintClip:
@@ -59,10 +64,10 @@ def test_folded_clip_matches_per_pixel_constraints(seed):
         choice = generator.random()
         if choice < 0.45:
             rectangle = _rectangle(generator)
-            folded, reference = folded.exclude(rectangle, SURFACE), reference.exclude(rectangle)
+            folded, reference = _combined(folded, RGN_DIFF, rectangle), reference.exclude(rectangle)
         elif choice < 0.8:
             rectangle = _rectangle(generator)
-            folded, reference = folded.intersect(rectangle, SURFACE), reference.intersect(rectangle)
+            folded, reference = _combined(folded, RGN_AND, rectangle), reference.intersect(rectangle)
         elif choice < 0.9:
             dx, dy = generator.randint(-8, 8), generator.randint(-8, 8)
             folded, reference = folded.offset(dx, dy, SURFACE), reference.offset(dx, dy)
@@ -101,10 +106,11 @@ def test_applied_rectangles_do_not_accumulate():
     # Pixel tests used to rescan every rectangle applied since selection.
     clip, surface = ClipRegion(), (0, 0, 4000, 4000)
     for index in range(2000):
-        clip = clip.exclude((1000 + index, 1000, 1001 + index, 1001), surface)
+        clip = _combined(clip, RGN_DIFF, (1000 + index, 1000, 1001 + index, 1001), surface)
     assert clip.mask.bands == ((0, 1000, (0, 4000)), (1000, 1001, (0, 1000, 3000, 4000)), (1001, 4000, (0, 4000)))
     for index in range(2000):
-        clip = clip.exclude((index, 0, index + 1, 1), surface).intersect((0, 0, 4000 - index, 4000), surface)
+        clip = _combined(clip, RGN_DIFF, (index, 0, index + 1, 1), surface)
+        clip = _combined(clip, RGN_AND, (0, 0, 4000 - index, 4000), surface)
     assert len(clip.mask.bands) == 4 and clip.history is None
 
 
