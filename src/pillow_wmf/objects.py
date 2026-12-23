@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from functools import cached_property
 
+from PIL import Image
+
 from ._values import freeze_fields
 from .binary import pack
 
@@ -167,7 +169,7 @@ class BitmapData:
             raise TypeError("Bitmap data must be immutable bytes")
 
     @classmethod
-    def from_image(cls, image) -> "BitmapData":
+    def from_image(cls, image: Image.Image) -> "BitmapData":
         """A packed DIB with exactly the pixels of a Pillow image, for calls such as ``stretch_dib``.
 
         Images in modes 1, L, P and RGB fit without a change. Others raise

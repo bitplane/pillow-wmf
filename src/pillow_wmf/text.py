@@ -1,13 +1,14 @@
 """Explicit font selection, encoding policy and linked glyph runs."""
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from fractions import Fraction
 from itertools import groupby
 from threading import Lock
+from typing import TYPE_CHECKING
 
 from .bitmap_font import (
     BLANK,
@@ -43,6 +44,9 @@ from .text_encoding import (
     decode_codepage,
 )
 from .wingdings import decode_wingdings
+
+if TYPE_CHECKING:
+    from .wmf.objects import Font
 
 logger = logging.getLogger("pillow_wmf")
 
@@ -286,18 +290,18 @@ class FontCollection:
 
     def __init__(
         self,
-        faces=(),
+        faces: Iterable[FontFace | BitmapFontFace] = (),
         *,
-        ansi_codepage=1252,
-        oem_codepage=437,
-        mac_codepage=None,
-        aliases=None,
-        fallbacks=None,
-        missing_glyph="notdef",
-        synthesize_styles=True,
-        wingdings_fallback=False,
-        symbol_fallback=False,
-        default_font: FontRequest | None = None,
+        ansi_codepage: int = 1252,
+        oem_codepage: int = 437,
+        mac_codepage: int | None = None,
+        aliases: Mapping[str, str] | None = None,
+        fallbacks: Mapping[str, Iterable[str]] | None = None,
+        missing_glyph: str = "notdef",
+        synthesize_styles: bool = True,
+        wingdings_fallback: bool = False,
+        symbol_fallback: bool = False,
+        default_font: "FontRequest | Font | None" = None,
     ):
         if ansi_codepage not in CODEPAGE_BITS:
             raise ValueError(f"Unsupported ANSI environment: {ansi_codepage}")

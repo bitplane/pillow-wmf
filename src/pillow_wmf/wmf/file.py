@@ -1,6 +1,7 @@
 """WMF file framing and preserving/canonical serialization."""
 
 import heapq
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from operator import xor
@@ -136,7 +137,13 @@ class Metafile:
     byte_count: int = field(default=0, compare=False, repr=False)
 
     @classmethod
-    def build(cls, records, *, placeable: PlaceableHeader | None = None, version: int = 0x0300):
+    def build(
+        cls,
+        records: Iterable[Record | UnknownRecord],
+        *,
+        placeable: PlaceableHeader | None = None,
+        version: int = 0x0300,
+    ) -> "Metafile":
         """Build a new stream, inserting EOF and calculating header accounting.
 
         Direct records may intentionally contain semantically invalid handle

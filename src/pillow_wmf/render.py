@@ -1,6 +1,8 @@
 """Draw a WMF or an EMF completely; ``play`` draws what can be drawn and says what cannot."""
 
 import logging
+import os
+from typing import BinaryIO
 
 from PIL import Image
 
@@ -138,14 +140,14 @@ def draw(
 
 
 def render(
-    source,
+    source: str | os.PathLike[str] | bytes | BinaryIO,
     size: tuple[int, int] | None = None,
     *,
     dpi: float | tuple[float, float] | None = None,
     playback: PlaybackMode | str | None = None,
     gdiplus_version: int = 1,
     fonts: FontCollection | None = None,
-    background=None,
+    background: str | tuple[int, ...] | None = None,
     transparent: bool = False,
     limits: Limits | None = None,
 ) -> Image.Image:

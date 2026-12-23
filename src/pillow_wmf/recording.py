@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 
+from PIL import Image
+
 from .execution import CREATED_KINDS, REFERENCES, STOCK_OBJECT_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, PreparedCall
 from .limits import Limits
@@ -72,7 +74,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
         self._handles = {}
 
     @property
-    def image(self):
+    def image(self) -> Image.Image:
         """The live image; mutating it directly bypasses recording."""
         self._check_usable()
         return self.drawing.image
