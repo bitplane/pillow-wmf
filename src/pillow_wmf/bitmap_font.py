@@ -144,6 +144,11 @@ def pitch_family_cost(font, requested):
     return cost
 
 
+def height_cost(size, height):
+    """What the mapper charges a strike of ``size`` pixels for a request of ``height``; HEIGHT_LIMIT rules it out."""
+    return (height - size if size <= height else size - height + TALLER_PIXELS) * HEIGHT_COST
+
+
 def _strike_cost(font, height, width, character, scaling):
     """GDI's mapper's cost of one strike and the factors it would scale by, or None to rule it out.
 
@@ -164,7 +169,7 @@ def _strike_cost(font, height, width, character, scaling):
             size *= vertical
             # As the mapper combines the two prices: bitwise.
             cost = (vertical - 1) * 5 | vertical * 20
-    cost += (height - size if size <= height else size - height + TALLER_PIXELS) * HEIGHT_COST
+    cost += height_cost(size, height)
     if cost >= HEIGHT_LIMIT:
         return None
     if width is not None:
