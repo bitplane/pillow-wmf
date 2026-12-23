@@ -7,8 +7,8 @@ from functools import cached_property
 from itertools import pairwise
 
 from .binary import ResourceLimitError
-from .budget import charge_geometry_points, charge_painting
-from .limits import MAX_CURVE_POINTS
+from .budget import charge_geometry_points, charge_painting, recall
+from .limits import EDGE_WORK, MAX_CURVE_POINTS
 
 type Point = tuple[int, int]
 type Polygon = list[Point]
@@ -308,8 +308,8 @@ def contains(polygons: tuple[Polygon, ...], x: int, y: int, *, fill_mode: int = 
 
 def coverage_spans(
     polygons: tuple[Polygon, ...], left: int, top: int, right: int, bottom: int, *, fill_mode: int = 1, counts=None
-):
-    """Yield ``(y, start, end)`` runs where ``contains`` holds within bounds.
+) -> list[tuple[int, int, int]]:
+    """The ``(y, start, end)`` runs where ``contains`` holds within bounds.
 
     This is exactly ``contains`` evaluated at every pixel, computed per row,
     each polygon repeated as many times as ``counts`` gives, by default once.
@@ -319,7 +319,18 @@ def coverage_spans(
     Runs are ordered by row, then column, and adjacent runs are merged.
     """
     if left >= right or top >= bottom:
-        return
+        return []
+    polygons = tuple(map(tuple, polygons))
+    points = sum(map(len, polygons))
+    charge_painting(points)
+    return recall(
+        (polygons, left, top, right, bottom, fill_mode, counts),
+        lambda: list(_scanned(polygons, left, top, right, bottom, fill_mode, counts)),
+        lambda runs: points + len(runs),
+    )
+
+
+def _scanned(polygons, left, top, right, bottom, fill_mode, counts):
     first_sample, last_sample = 16 * top, 16 * (bottom - 1)
     edges = []
     for polygon, count in zip(polygons, counts or (1,) * len(polygons), strict=True):
@@ -346,7 +357,7 @@ def coverage_spans(
             if pending == len(edges):
                 return
             continue
-        charge_painting(len(active))
+        charge_painting(EDGE_WORK * (len(active) + 2))
         cutoffs = sorted((-((-(base + py * run)) // scale), direction) for _, _, base, run, scale, direction in active)
         winding = sum(direction for _, direction in cutoffs)
         start = None

@@ -8,9 +8,9 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from functools import cached_property
-from itertools import pairwise
+from itertools import groupby, pairwise
 from math import ceil, floor
-from operator import and_, gt, or_, xor
+from operator import and_, gt, itemgetter, or_, xor
 
 from .binary import ResourceLimitError
 from .budget import charge_painting
@@ -125,6 +125,19 @@ class RegionMask:
                 if not active[interval]:
                     del active[interval]
             previous = y
+        return cls(tuple(bands))
+
+    @classmethod
+    def from_runs(cls, runs):
+        """The region of ``(y, start, end)`` runs that are in order and neither overlap nor touch in a row."""
+        bands = []
+        for y, row in groupby(runs, key=itemgetter(0)):
+            endpoints = tuple(x for run in row for x in run[1:])
+            charge_painting(BAND_WORK + len(endpoints))
+            if bands and bands[-1][1] == y and bands[-1][2] == endpoints:
+                bands[-1] = (bands[-1][0], y + 1, endpoints)
+            else:
+                bands.append((y, y + 1, endpoints))
         return cls(tuple(bands))
 
     @cached_property
@@ -445,7 +458,7 @@ class PolygonRegion:
         charge_painting(ROW_WORK * (bottom - top))
         window = left - dx, top - dy, right - dx, bottom - dy
         spans = coverage_spans(self.contours, *window, fill_mode=self.fill_mode)
-        return RegionMask.from_rectangles((start + dx, y + dy, end + dx, y + dy + 1) for y, start, end in spans)
+        return RegionMask.from_runs((y + dy, start + dx, end + dx) for y, start, end in spans)
 
 
 type Region = RegionMask | PolygonRegion
@@ -494,6 +507,15 @@ class ClipRegion:
             return RegionMask()
         region = RegionMask.from_rectangles((bounds,)) if self.mask is None else self.mask.clipped(bounds)
         return region if self.meta is None else region.intersection(self.meta)
+
+    def rectangle_within(self, bounds: Rectangle) -> Rectangle | None:
+        """What ``within`` gives if all the regions are single rectangles, or else None. An empty one ends before it starts."""
+        for region in (self.mask, self.meta):
+            if region is not None:
+                if region.rectangle is None:
+                    return None
+                bounds = _overlap(bounds, region.rectangle)
+        return bounds
 
     def _whole_path(self, surface: Rectangle):
         """The path that the effective clip on the surface is, and what its box must fit into, or None."""

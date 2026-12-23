@@ -1,6 +1,6 @@
 """Pixel painting against a surface and explicitly supplied drawing state."""
 
-from bisect import bisect_left
+from bisect import bisect_right
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache, reduce
 from itertools import chain, islice, pairwise
@@ -38,7 +38,7 @@ from .gradient import triangle_spans
 from .halftone import classify_content
 from .halftone_alpha import alpha_image
 from .halftone_fixup import fixup_bitmap
-from .limits import FILTERED_PAINT, MAX_GATHERED_SAMPLES, SOLID_RUN
+from .limits import FILTERED_PAINT, MAX_GATHERED_SAMPLES, MIXED_RUN, RUN_WORK, SOLID_RUN
 from .numeric import int32
 from .paint import pattern_rop2, rop2, rop2_row, rop3, rop3_row
 from .raster_state import Brush, DrawingState
@@ -185,6 +185,7 @@ def _within(glyph, left, top, box):
 
 
 BATCHED_PIXELS = 1 << 22  # The most pixels of one band that ``spans`` changes at once.
+MASKED_PIXELS = 128  # Copying a colour through a mask of up to this many pixels for each run is faster than run by run.
 
 
 @lru_cache(maxsize=64)
@@ -496,14 +497,11 @@ class RasterPainter:
         self.text_contours(([(int(x * 16), int(y * 16)) for x, y in contour],), color, rectangle, options)
 
     def text_contours(self, contours, color, rectangle, options, *, fill_mode=ALTERNATE):
-        for y, start, end in self.contour_spans(contours, fill_mode=fill_mode):
-            if options & ETO_CLIPPED:
-                if not rectangle[1] <= y < rectangle[3]:
-                    continue
-                start, end = max(start, rectangle[0]), min(end, rectangle[2])
-                if start >= end:
-                    continue
-            self.span(y, start, end, color, operation=R2_COPYPEN)
+        runs = self.contour_spans(contours, fill_mode=fill_mode)
+        if options & ETO_CLIPPED:
+            left, top, right, bottom = rectangle
+            runs = ((y, max(start, left), min(end, right)) for y, start, end in runs if top <= y < bottom)
+        self.spans(runs, color, operation=R2_COPYPEN)
 
     def text_strokes(self, strokes, rectangle, options):
         for stroke in strokes:
@@ -519,8 +517,8 @@ class RasterPainter:
         def fill(bounds):
             if bounds is not None:
                 left, top, right, bottom = bounds
-                for y in range(max(0, top), min(self._height, bottom)):
-                    self.span(y, left, right, self.state.background_color, operation=R2_COPYPEN)
+                rows = range(max(0, top), min(self._height, bottom))
+                self.spans(((y, left, right) for y in rows), self.state.background_color, operation=R2_COPYPEN)
 
         if options & ETO_OPAQUE:
             fill(rectangle)
@@ -654,55 +652,32 @@ class RasterPainter:
             destination = self._pixels[x, y]
             self._pixels[x, y] = rop2(operation, color, destination)
 
-    def span(self, y: int, start: int, end: int, color: tuple[int, int, int], *, operation: int | None = None) -> None:
-        """Paint the row run ``[start, end)`` in one colour, as ``pixel`` would each pixel."""
-        if not 0 <= y < self._height:
-            return
-        start, end = max(0, start), min(self._width, end)
+    def spans(self, runs, color: tuple[int, int, int], *, operation: int | None = None) -> None:
+        """Paint ``(y, start, end)`` runs in one colour, as ``pixel`` would each pixel. They must not overlap."""
         operation = self.state.rop2 if operation is None else operation
-        charge_painting(1 + max(0, end - start) // SOLID_RUN)
-        if operation != R2_COPYPEN:
-            charge_painting(max(0, end - start))
-            if start >= end:
-                return
-            color = bytes(channel & 255 for channel in self.state.palette.colorref(color))
-            for left, right in self.state.clip.spans(y, start, end):
-                under = self.surface.row(y, left, right)
-                self.surface.put_row(y, left, rop2_row(operation, color * (right - left), under))
-            return
-        color = self.state.palette.colorref(color)
-        for left, right in self.state.clip.spans(y, start, end):
-            self.surface.fill_span(y, left, right, color)
-
-    def spans(self, runs, color: tuple[int, int, int]) -> None:
-        """Paint row runs in one colour with the current ROP2, as ``span`` would each.
-
-        The runs must not overlap. A raster operation other than copying
-        changes each pixel through a table of what it does to each value of
-        a channel, which Pillow applies to the runs of many rows at once.
-        """
-        operation = self.state.rop2
-        if operation == R2_COPYPEN:
-            for y, start, end in runs:
-                self.span(y, start, end, color)
-            return
+        clip, height = self.state.clip, self._height
+        # Within a single rectangle no run needs a search.
+        shown = clip.rectangle_within((0, 0, self._width, height))
+        left, top, right, bottom = shown or (0, 0, self._width, height)
+        solid = SOLID_RUN if operation == R2_COPYPEN else MIXED_RUN
         pieces = []
         try:
             for y, start, end in runs:
-                if not 0 <= y < self._height:
+                if not top <= y < bottom:
                     continue
-                start, end = max(0, start), min(self._width, end)
-                charge_painting(1 + max(0, end - start) // SOLID_RUN)
-                charge_painting(max(0, end - start))
-                if start < end:
-                    pieces.extend((y, left, right) for left, right in self.state.clip.spans(y, start, end))
+                start, end = max(left, start), min(right, end)
+                charge_painting(RUN_WORK + max(0, end - start) // solid)
+                if shown is None:
+                    pieces += [(y, *part) for part in clip.spans(y, start, end)]
+                elif start < end:
+                    pieces.append((y, start, end))
         finally:
             # What was charged is painted, even if the limit stops the rest.
-            if pieces:
-                self._rop2_pieces(pieces, operation, self.state.palette.colorref(color))
+            self._paint_pieces(pieces, operation, self.state.palette.colorref(color))
 
-    def _rop2_pieces(self, pieces, operation, color) -> None:
-        table = _rop2_table(operation, tuple(channel & 255 for channel in color))
+    def _paint_pieces(self, pieces, operation, color) -> None:
+        """Paint visible runs. Starting to paint takes longer than most of them, so they share a mask if it is small."""
+        table = operation != R2_COPYPEN and _rop2_table(operation, tuple(channel & 255 for channel in color))
         rows = max(1, BATCHED_PIXELS // self._width)
         bands: dict[int, list[tuple[int, int, int]]] = {}
         for piece in pieces:
@@ -711,13 +686,17 @@ class RasterPainter:
             top, bottom = min(piece[0] for piece in band), max(piece[0] for piece in band) + 1
             left, right = min(piece[1] for piece in band), max(piece[2] for piece in band)
             width = right - left
+            if not table and width * (bottom - top) > MASKED_PIXELS * len(band):
+                for piece in band:
+                    self.surface.fill_span(*piece, color)
+                continue
             mask = bytearray(width * (bottom - top))
             for y, start, end in band:
                 at = (y - top) * width - left
                 mask[at + start : at + end] = b"\xff" * (end - start)
             box = (left, top, right, bottom)
             shown = Image.frombytes("L", (width, bottom - top), bytes(mask))
-            self.surface.paste(self.surface.crop(box).point(table), box, shown)
+            self.surface.paste(self.surface.crop(box).point(table) if table else color, box, shown)
 
     def hairline_rectangle(self, left, top, right, bottom):
         """Copy a solid one-pixel frame and optional fill inside half-open device bounds."""
@@ -758,6 +737,14 @@ class RasterPainter:
             # when the figure retraces itself. Keep multiplicity in each pass.
             passes = (False, True) if self.state.pen.styled and self._opaque_gaps else (True,)
             fragments = self._cosmetic_fragments(path, travelled if extend else 0)
+            shown = self.state.clip.rectangle_within((0, 0, self._width, self._height))
+            if shown and not self.state.pen.styled and self.state.rop2 == R2_COPYPEN:
+                left, top, right, bottom = shown
+                color, pixels = self.state.palette.colorref(self.state.pen.color), self._pixels
+                for (x, y), _ in fragments:
+                    if left <= x < right and top <= y < bottom:
+                        pixels[x, y] = color
+                return
             if len(passes) > 1:
                 fragments = list(fragments)
             for foreground in passes:
@@ -765,9 +752,8 @@ class RasterPainter:
                     if mark == foreground:
                         self.pixel(x, y, self.state.pen.color if foreground else self.state.background_color)
             return
-        # Geometric pens have no style gaps; their footprint is one set.
-        for x, y in self._stroke_pixels((path,), miter=miter):
-            self.pen_pixel(x, y)
+        # Geometric pens have no style gaps; their footprint is painted once.
+        self.pen_spans(self._stroke_spans((path,), miter=miter))
 
     def plg_blt(self, transfer: ParallelogramTransfer) -> None:
         """Copy a source rectangle onto a 28.4 parallelogram.
@@ -931,7 +917,7 @@ class RasterPainter:
             offset = position - start
             color = tuple((first[2 + c] << 40) + offset * steps[c] >> 48 & 255 for c in range(3))
             if vertical:
-                self.span(position, left, right, color, operation=R2_COPYPEN)
+                self.spans(((position, left, right),), color, operation=R2_COPYPEN)
             else:
                 charge_painting(len(rows))
                 for y in rows:
@@ -945,15 +931,13 @@ class RasterPainter:
             for x in columns:
                 self.pixel(x, y, colour(x), operation=R2_COPYPEN)
 
-    def pen_pixel(self, x: int, y: int) -> None:
-        """Paint one pixel of a geometric pen footprint, through its brush if any."""
-        brush = self.state.pen.brush
-        if brush is None:
-            self.pixel(x, y, self.state.pen.color)
-            return
-        color = self.brush_color_at(x, y, brush)
-        if color is not None:
-            self.pixel(x, y, color)
+    def pen_spans(self, runs) -> None:
+        """Paint row runs of a geometric pen's footprint, through its brush if any."""
+        pen = self.state.pen
+        if pen.brush is None:
+            self.spans(runs, pen.color)
+        else:
+            self.brush_spans(runs, pen.brush)
 
     @cached_property
     def realized_pen(self):
@@ -982,6 +966,7 @@ class RasterPainter:
         segments = zip(path.vertices, path.vertices[1:], strict=False)
         plain = not self.state.pen.styled
         width, height = 16 * self._width + 16, 16 * self._height + 16
+        charge_painting(4 * RUN_WORK * len(path.vertices))
         for start, end in segments:
             if plain and (
                 (start[0] < -16 and end[0] < -16)
@@ -994,7 +979,7 @@ class RasterPainter:
             major = 1 if abs(end[1] - start[1]) > abs(end[0] - start[0]) else 0
             if not span:
                 continue
-            charge_painting(min(len(span), self._width + self._height))
+            charge_painting(RUN_WORK * min(len(span), self._width + self._height))
             for pixel in cosmetic_line(start, end, self._width, self._height, span=span):
                 phase = position + span.step * (pixel[major] - span.start)
                 if self._cosmetic_mark(phase):
@@ -1026,15 +1011,17 @@ class RasterPainter:
         xs, ys = zip(*points, strict=True)
         return widened_box((min(xs), min(ys), max(xs), max(ys)), reach) is not None
 
-    def _stroke_pixels(self, paths: tuple[DevicePath, ...], *, miter=False) -> set[tuple[int, int]]:
+    def _stroke_spans(self, paths: tuple[DevicePath, ...], *, miter=False) -> list[tuple[int, int, int]]:
+        """The row runs that a stroke covers, in the order of their rows and columns."""
         if self.state.pen.style == PS_NULL:
-            return set()
+            return []
         if self.realized_pen.cosmetic:
             lines = ((line.start, line.end) for path in paths for line in path.segments)
-            return {pixel for line in lines for pixel in cosmetic_line(*line, self._width, self._height)}
+            pixels = {(y, x) for line in lines for x, y in cosmetic_line(*line, self._width, self._height)}
+            return [(y, x, x + 1) for y, x in sorted(pixels)]
         # Wide pens fill the widened outlines by winding.
         contours, counts = self._visible_outlines(paths, miter=miter)
-        return set(self.contour_pixels(contours, fill_mode=WINDING, counts=counts))
+        return list(self.contour_spans(contours, fill_mode=WINDING, counts=counts))
 
     @cached_property
     def _dash_reach(self):
@@ -1148,12 +1135,6 @@ class RasterPainter:
         bottom = min(self._height, max(p[1] for contour in contours for p in contour) // 16 + 1)
         yield from coverage_spans(contours, left, top, right, bottom, fill_mode=fill_mode, counts=counts)
 
-    def contour_pixels(self, contours: tuple[Polygon, ...], *, fill_mode=ALTERNATE, counts=None):
-        for y, start, end in self.contour_spans(contours, fill_mode=fill_mode, counts=counts):
-            charge_painting(end - start)
-            for x in range(start, end):
-                yield x, y
-
     def paint_polygons(self, paths: tuple[DevicePath, ...], *, miter=False, reserve_outline=False, brush=None) -> None:
         self.state.use_pen()
         if not self.strokes(paths, miter=miter):
@@ -1166,44 +1147,40 @@ class RasterPainter:
         # Other ROP2 modes and stroke-only paths retain cubic tangents.
         if brush.style != BS_NULL and self.state.rop2 == R2_COPYPEN:
             paths = tuple(path.flattened() for path in paths)
-        # Fill coverage stays as row runs; only stroke coverage is a pixel set.
-        fill_spans = (
+        fill = (
             ()
             if brush.style == BS_NULL
             else tuple(self.contour_spans(contours, fill_mode=self.state.polygon_fill_mode))
         )
-        pen = self.realized_pen
-        # Cosmetic strokes are emitted below with pixel multiplicity intact;
-        # their deduplicated coverage sets would not be used.
-        outline = set() if pen.cosmetic else self._stroke_pixels(paths, miter=miter)
-        # Only cosmetic styles need a separate solid outline for fill reservation.
-        stroke_pixels = (
-            self._stroke_pixels(paths, miter=miter) if fill_spans and reserve_outline and pen.cosmetic else outline
-        )
-        if pen.cosmetic and not reserve_outline:
+        if self.realized_pen.cosmetic:
             # Cosmetic paths fill first, then emit the outline (including
-            # repeated pixels). Wide combined paths exclude stroke coverage.
-            stroke_pixels = set()
-        self.brush_spans(self._unreserved(fill_spans, stroke_pixels), brush)
-        if pen.cosmetic:
+            # repeated pixels). Only their styles need a solid outline for
+            # the fill to leave out.
+            outline = self._stroke_spans(paths, miter=miter) if fill and reserve_outline else ()
+            self.brush_spans(self._unreserved(fill, outline), brush)
             for path in paths:
                 self.stroke_path(path)
             return
-        for x, y in outline:
-            self.pen_pixel(x, y)
+        # Wide combined paths exclude stroke coverage.
+        outline = self._stroke_spans(paths, miter=miter)
+        self.brush_spans(self._unreserved(fill, outline), brush)
+        self.pen_spans(outline)
 
     @staticmethod
-    def _unreserved(fill_spans, stroke_pixels):
-        """The runs of ``fill_spans`` between reserved stroke pixels."""
-        reserved: dict[int, list[int]] = {}
-        for x, y in sorted(stroke_pixels) if fill_spans else ():
-            reserved.setdefault(y, []).append(x)
-        for y, start, end in fill_spans:
+    def _unreserved(fill, outline):
+        """What the runs of an outline leave of those of a fill."""
+        reserved: dict[int, list[tuple[int, int]]] = {}
+        for y, start, end in outline if fill else ():
+            reserved.setdefault(y, []).append((start, end))
+        for y, start, end in fill:
             row = reserved.get(y, ())
-            for x in row[bisect_left(row, start) : bisect_left(row, end)]:
-                if start < x:
-                    yield y, start, x
-                start = x + 1
+            at = bisect_right(row, start, key=itemgetter(1))
+            while at < len(row) and row[at][0] < end:
+                left, right = row[at]
+                if start < left:
+                    yield y, start, left
+                start = right
+                at += 1
             if start < end:
                 yield y, start, end
 
@@ -1216,11 +1193,8 @@ class RasterPainter:
         if brush is None or brush.style == BS_NULL:
             return
         solid = self._solid_color(brush)
-        if solid and operation is None:
-            self.spans(runs, solid)
-        elif solid:
-            for y, start, end in runs:
-                self.span(y, start, end, solid, operation=operation)
+        if solid:
+            self.spans(runs, solid, operation=operation)
         else:
             sample = self._brush_sampler(brush, opaque=opaque)
             period = brush.pattern.width if brush.pattern is not None else 8
