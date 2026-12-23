@@ -47,6 +47,7 @@ from .mapping import rounded
 from .numeric import efloat_sqrt, float32, round_away
 from .stroke import cosmetic_line
 from .text_encoding import BLANK_CONTROLS
+from .text_math import glyph_spaces
 
 # The underline's top, in design units below the baseline.
 UNDERLINE_DEPTH = 2
@@ -546,9 +547,8 @@ class VectorStrike(CodedGlyphs):
 
         GDI measures a logical unit along the baseline in 28.4 through the
         inverse transform in single precision, rounds the character extra
-        half away from zero, and adds it after each glyph whose advance it
-        leaves positive; the break extra, rounded so, is divided among the
-        breaks toward zero. Each lies along the baseline's unit vector.
+        half away from zero, and so the break extra; see ``glyph_spaces``.
+        Each lies along the baseline's unit vector.
         """
         break_count, break_extra = justification
         if not extra and not (break_extra and break_count):
@@ -562,18 +562,10 @@ class VectorStrike(CodedGlyphs):
         length = float32(efloat_sqrt(float32(float32(lx * lx) + float32(ly * ly))) * 0.0625)
         scale = float32(1 / length)
         quad = tuple(int(axis * 2**32) / 2**32 for axis in unit)
-        each = round_away(float32(extra * scale)) if extra else 0
-        per_break = 0
-        if break_extra and break_count:
-            share = round_away(float32(break_extra * scale))
-            per_break = int(share / break_count)
-        spacing = []
-        for width, is_break in zip(widths, breaks, strict=True):
-            step = each if int(float32(width * base_norm)) + each > 0 else 0
-            if is_break:
-                step += per_break
-            spacing.append((step, (quad[0] * step, quad[1] * step)))
-        return spacing
+        advances = [int(float32(width * base_norm)) for width in widths]
+        each, shared = (round_away(float32(value * scale)) for value in (extra, break_extra))
+        steps = glyph_spaces(advances, breaks, each, break_count, shared)
+        return [(step, (quad[0] * step, quad[1] * step)) for step in steps]
 
     def driver_box(self, widths, total, spacing=None):
         """The opaque box's corners as 28.4 offsets from the run's start.
@@ -764,7 +756,7 @@ class VectorStrike(CodedGlyphs):
             return round_away(pen * table_cosine * kx), round_away(-pen * table_sine * ky)
 
         up, down = across(ascent), across(descent)
-        vertical = 24 if alignment & 24 == 24 else alignment & 8
+        vertical = alignment & 24
         lift = {0: up, 8: (-down[0], -down[1]), 24: (0, 0)}[vertical]
         if placed is not None:
             return self.placed_layout(widths, placed, alignment, escapement, lift)
@@ -777,7 +769,7 @@ class VectorStrike(CodedGlyphs):
             pen += steps[index] if steps is not None else width * scale
             if spacing is not None:
                 pen += spacing[index]
-        horizontal = 6 if alignment & 6 == 6 else alignment & 2
+        horizontal = alignment & 6
         end = along(round_away(hypot(*turn(pen))))
         back_x, back_y = {0: (0, 0), 2: (-end[0], -end[1]), 6: (-int(end[0] / 2), -int(end[1] / 2))}[horizontal]
         extent = round_away(hypot(*turn(max(pen, reach))))
@@ -829,7 +821,7 @@ class VectorStrike(CodedGlyphs):
             total += advance
             pens.append(round_away(float32(float32(total) * unit)))
         end = _turned(pens[-1], base)
-        horizontal = 6 if alignment & 6 == 6 else alignment & 2
+        horizontal = alignment & 6
         shift = {0: (0, 0), 2: end, 6: (int(end[0] / 2), int(end[1] / 2))}[horizontal]
         start = lift[0] - shift[0], lift[1] - shift[1]
         origins = []
@@ -1071,7 +1063,7 @@ class VectorStrike(CodedGlyphs):
         def project(length):
             return round_away(float32(length * escape[0])), round_away(float32(length * escape[1]))
 
-        vertical = 24 if alignment & 24 == 24 else alignment & 8
+        vertical = alignment & 24
         start = (0, 0)
         if vertical != 24:
             drop = ascent if vertical == 0 else descent
@@ -1099,7 +1091,7 @@ class VectorStrike(CodedGlyphs):
         end = project(pen)
         end = end[0] + lifted(rise)[0], end[1] + lifted(rise)[1]
         advance = end
-        horizontal = 6 if alignment & 6 == 6 else alignment & 2
+        horizontal = alignment & 6
         if horizontal:
             back = end if horizontal == 2 else (int(end[0] / 2), int(end[1] / 2))
             origins = [(x - back[0], y - back[1]) for x, y in origins]

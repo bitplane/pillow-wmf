@@ -62,12 +62,12 @@ REFUSALS = {
     ("emfplus/inks.py", "Ink._image", "Texture brushes with {}"): WRAPPED,
     (
         "emfplus/jpeg_files.py",
-        "load_jpeg",
+        "read_jpeg",
         "JPEG images that Pillow reads as {}",
     ): "structural: Pillow reads JPEG as grey, RGB or CMYK",
     (
         "emfplus/tiff_pixels.py",
-        "_opened",
+        "_by_pillow",
         "TIFF images that Pillow does not open: {}",
     ): "structural: what Windows does not open is refused before, and the rest is rewritten for Pillow",
     # Windows draws these, or it is not known whether it does.
@@ -77,6 +77,7 @@ REFUSALS = {
         "JPEG of the old kind in TIFF with more blocks in a unit than JPEG has, as in 4x4",
     ): "#554",
     ("emfplus/tiff_old_jpeg.py", "_described", "JPEG of the old kind in TIFF of more than {} columns or rows"): "#554",
+    ("emfplus/tiff_pixels.py", "read_tiff", "TIFF images whose sample format is below zero"): "#554",
     (
         "emfplus/wmf_picture.py",
         "stated_window",

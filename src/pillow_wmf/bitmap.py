@@ -225,12 +225,14 @@ class DIBLayout:
         palette=None,
         clip_spans=None,
         gap_color=None,
+        whole_bytes=False,
     ) -> RGBBitmap:
         """Decode rows from the beginning of the pixel buffer, not a row offset.
 
         For direct RLE scans, ``clip_spans`` provides top-down clip intervals.
         ``gap_color`` selects a realized background instead of palette index 0;
         ``preserve_gaps`` retains coverage so unwritten pixels can be skipped.
+        ``whole_bytes`` is that of ``decode_rle``.
         """
         if self.compression not in (0, 1, 2, 3):
             raise RejectedBitmap(f"DIB compression {self.compression} has no RGB decoder")
@@ -246,6 +248,7 @@ class DIBLayout:
                 preserve_gaps=preserve_gaps,
                 clip_spans=clip_spans,
                 gap_color=gap_color,
+                whole_bytes=whole_bytes,
             )
         if rows is None:
             if not self.complete:
@@ -265,6 +268,7 @@ class DIBLayout:
                 self.height,
                 self.depth,
                 clip_spans=None if clip_spans is None else lambda y: clip_spans(rows - 1 - y),
+                whole_bytes=whole_bytes,
             )
             samples = scan_lines(indexes, self.width, self.width, rows, flip=True)
             covered = scan_lines(coverage, self.width, self.width, rows, flip=True)

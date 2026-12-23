@@ -16,6 +16,7 @@ from .freetype_face import FREETYPE, Face, UnrealizedFont, dropout_control, load
 from .gdi import UnsupportedOperation
 from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start, pixel_mask
 from .mapping import rounded
+from .numeric import float32, half_away
 from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
 from .transformed_font import SLANT, most_pixels
@@ -423,17 +424,21 @@ class RasterFont:
 
     def _outline(self, index, max_pixels):
         glyph = self.outlines.glyph(index, max_pixels)
-        advance = self.design_advances[index] * (
-            Fraction(self.advance_scale) if self.escapement % 900 else self.advance_fixed
-        )
-        advance = advance if self.escapement % 900 else rounded(advance)
+        units = self.design_advances[index]
+        if self.escapement % 900:
+            advance = units * Fraction(self.advance_scale)
+        elif self.escapement % 1800:
+            # A quarter turn takes whole pixels of the advance in 28.4, as ``TransformedFont.glyph_advance`` does.
+            advance = (half_away(float32(units * float32(16 * self.advance_scale))) + 8) >> 4
+        else:
+            advance = rounded(units * self.advance_fixed)
         start, end = (Fraction(self.advance_scale) * value for value in self.outlines.ink_spans.get(index, (0, 0)))
         ink_span = rounded(start), rounded(end)
         return replace(
             glyph,
             advance=advance + bool(self.synthetic_bold and advance),
             ink_span=ink_span,
-            background_ink_span=(floor(start), ceil(end)) if self.escapement % 900 else ink_span,
+            background_ink_span=ink_span,
             # Through a plain scale, the column where the driver's black box starts.
             first_column=floor(start + Fraction(1, 2))
             if self.escapement or self.synthetic_bold or self.synthetic_italic

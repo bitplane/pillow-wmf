@@ -16,7 +16,7 @@ from .binary import ResourceLimitError
 from .budget import charge_painting
 from .constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR
 from .geometry import Polygon, coverage_spans
-from .limits import MAX_OUTLINE_CELLS
+from .limits import MAX_CLIP_PATH_ROWS, MAX_OUTLINE_CELLS
 
 # What making a band of a region, making an end of a span in one, moving one through a
 # mapping, painting up to one, only visiting a band, scanning a row of polygons and
@@ -361,6 +361,54 @@ class PolygonRegion:
         dx, dy = self.moved
         return min(xs) // 16 + dx, min(ys) // 16 + dy, max(xs) // 16 + 1 + dx, max(ys) // 16 + 1 + dy
 
+    @cached_property
+    def box(self) -> Rectangle:
+        """The box that GDI keeps for the region, which can hold more than its pixels.
+
+        GDI scans the rows from the first edge to the end of the last. Rows whose
+        edges cancel out, as a figure drawn twice leaves with alternate fill,
+        cover nothing but still count, all but those at the top: the box starts
+        at the first row that is covered or that no edge reaches. A path of one
+        figure counts only what it covers. With no coverage the region is empty.
+        """
+        left, top, right, bottom = replace(self, moved=(0, 0)).bounds
+        if bottom - top > MAX_CLIP_PATH_ROWS:
+            raise ResourceLimitError("Clip path row limit exceeded")
+        charge_painting(self.work + ROW_WORK * (bottom - top))
+        spans = list(coverage_spans(self.contours, left, top, right, bottom, fill_mode=self.fill_mode))
+        if not spans:
+            return 0, 0, 0, 0
+        left, right = min(start for _, start, _ in spans), max(end for _, _, end in spans)
+        top, bottom = min(y for y, _, _ in spans), max(y for y, _, _ in spans) + 1
+        if len(self.contours) > 1:
+            # The rows whose centres each edge passes, its end exclusive.
+            edges = sorted(
+                tuple(sorted((-(-y0 // 16), -(-y1 // 16))))
+                for points in self.contours
+                for (_, y0), (_, y1) in zip(points, points[1:] + points[:1], strict=True)
+            )
+            edges = [(first, end) for first, end in edges if first < end]
+            reached = edges[0][0]
+            for first, end in edges:
+                if first > reached:
+                    break
+                reached = max(reached, end)
+            top, bottom = min(top, reached), max(end for _, end in edges)
+        dx, dy = self.moved
+        return left + dx, top + dy, right + dx, bottom + dy
+
+    @cached_property
+    def rectangle(self) -> Rectangle | None:
+        """The region if it is one rectangle, and none of the rows that GDI counts is empty."""
+        if self.bounds[3] - self.bounds[1] > MAX_CLIP_PATH_ROWS:
+            return None
+        rectangle = self.clipped(self.bounds).rectangle
+        return rectangle if rectangle == self.box else None
+
+    def fits(self, rectangle: Rectangle) -> bool:
+        """Whether a rectangle holds the box. One that has too many rows to scan does not fit."""
+        return self.bounds[3] - self.bounds[1] <= MAX_CLIP_PATH_ROWS and _overlap(self.box, rectangle) == self.box
+
     @property
     def work(self) -> int:
         """What copying the polygons takes, in painted pixels."""
@@ -406,11 +454,18 @@ class ClipRegion:
     surface make the mask only what the surface shows of the clip. ``history``
     then has the regions it is made of, to make the mask again when the clip
     moves: the last one, after its mode, after the history before it.
+
+    A path's region keeps its ``box`` until a change makes a new region. An
+    intersection with one rectangle around that box makes none. ``path`` is
+    such a path and the rectangle its box must fit into, if there is one, and
+    ``meta_path`` the same for the meta region.
     """
 
     mask: RegionMask | None = None
     meta: RegionMask | None = None
     history: tuple | None = field(default=None, repr=False, compare=False)
+    path: "tuple[PolygonRegion, Rectangle | None] | None" = field(default=None, repr=False, compare=False)
+    meta_path: "tuple[PolygonRegion, Rectangle | None] | None" = field(default=None, repr=False, compare=False)
 
     def within(self, bounds: Rectangle) -> RegionMask:
         """Resolve the effective clip, meta region included, inside device bounds on the surface."""
@@ -419,6 +474,31 @@ class ClipRegion:
             return RegionMask()
         region = RegionMask.from_rectangles((bounds,)) if self.mask is None else self.mask.clipped(bounds)
         return region if self.meta is None else region.intersection(self.meta)
+
+    def _whole_path(self, surface: Rectangle):
+        """The path that the effective clip on the surface is, and what its box must fit into, or None."""
+        if self.path and (self.meta is None or self.meta.rectangle):
+            path, window = self.path
+            others = window, self.meta and self.meta.rectangle
+        elif self.meta_path and not self.history and (self.mask is None or self.mask.rectangle):
+            path, window = self.meta_path
+            others = window, self.mask and self.mask.rectangle
+        else:
+            return None
+        for other in others:
+            surface = _overlap(surface, other) if other else surface
+        return path, surface
+
+    def box(self, surface: Rectangle) -> Rectangle | None:
+        """The box that GDI has for the effective clip on the surface, or None if that is empty."""
+        region = self.within(surface)
+        if not region.bands:
+            return None
+        if whole := self._whole_path(surface):
+            path, window = whole
+            if path.fits(window):
+                return path.box
+        return region.bounds
 
     def beyond(self, other: "ClipRegion") -> int:
         """About how many bytes the regions take that are not those of another clip."""
@@ -429,6 +509,9 @@ class ClipRegion:
             charge_painting(VISIT_WORK)
             history, _, region = history
             work += region.work
+        for path, others in (self.path, other.path), (self.meta_path, other.meta_path):
+            if path and not (others and path[0] is others[0]):
+                work += path[0].work
         return WORK_BYTES * work
 
     def contains(self, x: int, y: int) -> bool:
@@ -442,7 +525,7 @@ class ClipRegion:
 
     def select(self, region: RegionMask | None) -> "ClipRegion":
         """Replace the clip, keeping the meta region; None selects no clip."""
-        return ClipRegion(region, self.meta)
+        return ClipRegion(region, self.meta, meta_path=self.meta_path)
 
     def combine(self, region: Region, mode: int, surface: Rectangle) -> "ClipRegion":
         """Change the clip in one of ExtSelectClipRgn's modes.
@@ -450,12 +533,37 @@ class ClipRegion:
         If there is none, RGN_AND selects the region, all of it, and the other
         modes change the region that is the surface.
         """
+        return replace(self._combined(region, mode, surface), path=self._path_after(region, mode))
+
+    def _path_after(self, region: Region, mode: int):
+        """What ``path`` is after a change."""
+        # The box of a single figure holds only its pixels.
+        path = isinstance(region, PolygonRegion) and len(region.contours) > 1
+        if mode == RGN_COPY or (mode == RGN_AND and self.mask is None):
+            return (region, None) if path else None
+        if mode == RGN_AND and self.path and (window := region.rectangle):
+            kept, other = self.path
+            return kept, _overlap(window, other) if other else window
+        if mode == RGN_AND and path and (window := self._rectangle()):
+            return region, window
+        return None
+
+    def _rectangle(self) -> Rectangle | None:
+        """The clip region, off the surface too, if it is one rectangle. None too for one that polygons were cut to."""
+        if self.path and (self.path[1] is None or self.path[0].fits(self.path[1])):
+            return self.path[0].rectangle
+        if self.history is None:
+            return self.mask.rectangle
+        before, _, region = self.history
+        return region.rectangle if before is None else None
+
+    def _combined(self, region: Region, mode: int, surface: Rectangle) -> "ClipRegion":
         if isinstance(region, PolygonRegion) and _overlap(region.bounds, surface) == region.bounds:
             region = region.clipped(surface)
         if mode == RGN_COPY or (mode == RGN_AND and self.mask is None):
             if isinstance(region, RegionMask):
                 return self.select(region)
-            return ClipRegion(region.clipped(surface), self.meta, (None, RGN_COPY, region))
+            return replace(self, mask=region.clipped(surface), history=(None, RGN_COPY, region))
         mask = RegionMask.from_rectangles((surface,)) if self.mask is None else self.mask
         if not self.history and mode in _EDITED and isinstance(region, RegionMask):
             if region.rectangle:
@@ -467,7 +575,7 @@ class ClipRegion:
         if self.history or isinstance(region, PolygonRegion):
             history = (self.history or (None, RGN_COPY, mask), mode, region)
             mask, region = mask.clipped(surface), region.clipped(surface)
-        return ClipRegion(_COMBINED[mode](mask, region), self.meta, history)
+        return replace(self, mask=_COMBINED[mode](mask, region), history=history)
 
     def offset(self, dx: int, dy: int, surface: Rectangle) -> "ClipRegion":
         """Move the clip, if there is one and GDI can. The meta region stays where it is."""
@@ -477,7 +585,12 @@ class ClipRegion:
         if too_far((left + dx, top + dy, right + dx, bottom + dy)):
             return self
         if self.history is None:
-            return self.select(self.mask.offset(dx, dy))
+            moved = self.select(self.mask.offset(dx, dy))
+            if self.path is None:
+                return moved
+            path, window = self.path
+            window = window and (window[0] + dx, window[1] + dy, window[2] + dx, window[3] + dy)
+            return replace(moved, path=(path.offset(dx, dy), window))
         parts, history = [], self.history
         while history is not None:
             charge_painting(PART_WORK)
@@ -490,7 +603,7 @@ class ClipRegion:
 
     def with_meta(self, surface: Rectangle) -> "ClipRegion":
         """SetMetaRgn: the effective clip becomes the meta region; the clip is reset."""
-        return ClipRegion(meta=self.within(surface))
+        return ClipRegion(meta=self.within(surface), meta_path=self._whole_path(surface))
 
 
 def region_outlines(rectangles) -> list[list[tuple[int, int]]]:

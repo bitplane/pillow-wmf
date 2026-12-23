@@ -10,6 +10,7 @@ from PIL import ImageFont
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, Limits, RasterContext, UnsupportedOperation
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.glyph import Glyph
+from pillow_wmf.text_math import glyph_spaces
 from pillow_wmf.text_placement import layout_text
 from pillow_wmf.wmf.objects import Font
 
@@ -200,13 +201,48 @@ def test_explicit_signed_advances_override_justification_but_keep_character_extr
 
 
 @pytest.mark.parametrize(
-    "text,scale,justification,last_x", [("A B", 1, (2, 9), 13), ("AB B", 1, (2, 9), 19), ("AB", 2, (0, 0), 5)]
+    "text,scale,justification,last_x", [("A B", 1, (2, 9), 14), ("AB B", 1, (2, 9), 19), ("AB", 2, (0, 0), 5)]
 )
-def test_device_advance_ties_round_even_before_logical_conversion(text, scale, justification, last_x):
+def test_device_advances_round_halves_up_before_logical_conversion(text, scale, justification, last_x):
     result = layout_text(
         MetricFont(), text, 0, 30, 24, (), opaque=False, max_pixels=100, scale=scale, justification=justification
     )
     assert result.glyphs[-1][0] == last_x
+
+
+@pytest.mark.parametrize(
+    "extra,count,justified,spaces",
+    [
+        (0, 2, 80, [0, 40, 40]),
+        (0, -2, 80, [0, -40, -40]),
+        (0, -2, -80, [0, 40, 40]),
+        (0, 3, -28, [0, -9, -9]),
+        # A break shrinks to nothing, and no further.
+        (0, 1, -144, [0, -64, -48]),
+        (-16, 1, -144, [-16, -64, -48]),
+        (0, 0, -144, [0, 0, 0]),
+        # Character extra that would leave nothing of a glyph isn't added, but counts in how far a break shrinks.
+        (-48, 0, 0, [-48, -48, 0]),
+        (-48, 1, -144, [-48, -64, 0]),
+    ],
+)
+def test_negative_extra_and_counts(extra, count, justified, spaces):
+    assert glyph_spaces([112, 64, 48], [False, True, True], extra, count, justified) == spaces
+
+
+def test_text_beyond_the_ansi_code_page_is_justified_item_by_item():
+    text = "\u0416 A \u0416"
+    left = [
+        [
+            x
+            for x, _, _ in layout_text(
+                MetricFont(), text, 0, 30, 24, (), opaque=False, max_pixels=100, **options
+            ).glyphs
+        ]
+        for options in ({"justification": (2, 5), "ansi_run": ansi} for ansi in (True, False))
+    ]
+    # Every space ends at a half: one pen rounds it up, and the next item starts below it.
+    assert left == [[-1, 4, 12, 17, 24], [-1, 4, 11, 16, 23]]
 
 
 def test_default_quality_is_rgb_coverage_with_independent_cache(face):

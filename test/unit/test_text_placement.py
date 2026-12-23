@@ -5,7 +5,7 @@ from struct import pack
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace, RasterContext
+from pillow_wmf import BitmapFontFace, FontCollection, FontFace, RasterContext
 from pillow_wmf.objects import EncodedText
 from pillow_wmf.wmf.objects import Font
 
@@ -81,17 +81,53 @@ def test_rotated_opaque_paired_output_bounds_positioned_cells():
     assert dc._state.position == (67, 21)
 
 
-@pytest.mark.parametrize(
-    "size,angle,cell",
-    [(24, 1800, (22, 7)), (24, 900, (22, 8)), (24, 300, (18, 6)), (31, -300, (23, 7)), (19, 1200, (14, 5))],
-)
+@pytest.mark.parametrize("size,angle,cell", [(24, 1800, (22, 7)), (24, 900, (22, 8))])
 def test_native_rotated_cell_metrics(size, angle, cell):
     face = FontFace.from_path(Path(__file__).parents[1] / "fonts/layout.ttf")
     assert face.at_size(size, escapement=angle).background_cell == cell
 
 
-def test_oblique_cell_uses_outline_bounds_not_normalized_windows_metrics():
+@pytest.mark.parametrize("size,angle,cell", [(24, 300, (18, 6)), (31, -300, (23, 7)), (19, 1200, (14, 5))])
+def test_oblique_cell_uses_outline_bounds_not_normalized_windows_metrics(size, angle, cell):
     face = FontFace.from_path(Path(__file__).parents[1] / "fonts/layout.ttf")
     # The outline box and Windows cell are independent font inputs.
     face.ascent, face.descent = 1100, 400
-    assert face.at_size(31, escapement=300).background_cell == (23, 7)
+    frame = face.through(face.at_size(size, escapement=angle).path_outlines.matrix).frame()
+    assert (frame.ascent, frame.descent) == (16 * cell[0], 16 * cell[1])
+
+
+def prepared(font, alignment, text=b"AB", *, angle=0, height=-12, charset=0, layout=0, options=0):
+    """How a run is laid out from (80, 40) under an alignment."""
+    fonts = Path(__file__).parents[1] / "fonts"
+    face = (BitmapFontFace.from_path(fonts / font)[0]) if font.endswith(".fon") else FontFace.from_path(fonts / font)
+    dc = RasterContext(160, 160, fonts=FontCollection([face]))
+    dc.set_layout(layout)
+    logical = Font(height=height, quality=3, escapement=angle, charset=charset, face_name=face.family.encode())
+    dc.select_object(dc.create_font(logical))
+    dc.set_background_mode(2)
+    dc.set_text_alignment(alignment)
+    dc.move_to(80, 40)
+    return dc.prepare_text(dict(x=80, y=40, text=EncodedText(text), options=options))[0]
+
+
+@pytest.mark.parametrize("angle", [0, 900, 300])
+@pytest.mark.parametrize("font", ["layout.ttf", "raster.fon", "vector.fon"])
+@pytest.mark.parametrize("update", [0, 1])
+def test_half_an_alignment_is_read_alike_whichever_way_text_runs(font, angle, update):
+    def layout(alignment, **page):
+        return prepared(font, alignment | update, angle=angle, **page)
+
+    assert layout(0x10) == layout(0x18) != layout(0)
+    assert layout(4) == layout(2) != layout(0)
+    assert layout(4, layout=1) == layout(6, layout=1) != layout(2, layout=1)
+
+
+@pytest.mark.parametrize("angle", [0, 900, 300])
+def test_parts_of_a_half_centered_run_start_where_left_aligned_ones_do(angle):
+    lone, left, right = (
+        prepared("bidi.ttf", alignment | 1, b"|A||B", angle=angle, charset=177, options=0x80) for alignment in (4, 0, 2)
+    )
+    assert left.parts  # Drawn apart from the background.
+    assert lone.glyphs == left.glyphs != right.glyphs
+    assert lone.background == right.background != left.background
+    assert lone.position == (left.position[0] - 80, left.position[1] - 40)

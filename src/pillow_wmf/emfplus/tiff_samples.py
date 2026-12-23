@@ -16,6 +16,7 @@ import struct
 import sys
 from array import array
 from collections.abc import Iterable
+from dataclasses import dataclass
 from itertools import cycle
 
 from PIL import Image
@@ -23,144 +24,122 @@ from PIL import Image
 from . import tiff_files
 from .light import color_level, grey_level, light_level, value_of_light
 from .pixels import UnreadableImage
-from .tiff_files import CIELAB, FLOAT, GREY, PALETTE, RGB, SEPARATED, WHITE_IS_ZERO, YCBCR
+from .tiff_files import CIELAB, FLOAT, GREY, PALETTE, RGB, SAMPLE_FORMAT, SEPARATED, WHITE_IS_ZERO, YCBCR
 
 UNSPECIFIED, PREMULTIPLIED, STRAIGHT = 0, 1, 2
 GREYS = (WHITE_IS_ZERO, GREY, None)  # Grey of no colour space is white where it is zero.
 PROFILED = {SEPARATED: "CMYK", CIELAB: "LAB"}
-COLOUR_SPACES = {
-    **dict.fromkeys(GREYS, "grey"),
-    RGB: "RGB",
-    PALETTE: "indexes",
-    SEPARATED: "CMYK",
-    YCBCR: "YCbCr",
-    CIELAB: "CIELab",
-}
-DEPTHS = {1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 32}  # The bits of a sample of which Windows opens some image.
-PACKED = {3, 5, 6, 7, 12}  # Those that are taken apart here, not by Pillow.
+NAMES = {RGB: "RGB", PALETTE: "indexes", SEPARATED: "CMYK", YCBCR: "YCbCr", CIELAB: "CIELab"}
+COLOURS = {RGB: 3, YCBCR: 3, CIELAB: 3, SEPARATED: 4}  # Samples without extra ones, where there are more than one.
 MOST_EXTRA, MOST_UNDECLARED = 5, 5  # The most extra samples, and the most of a pixel if they are not declared.
+# The bits of a sample of which Windows opens images: where samples are together, and where each is in a plane.
+EVERY = {1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 32}
+ALONE = EVERY, EVERY
+UP_TO_16 = EVERY - {32}
+INDEXES = EVERY - {12, 16, 32}
+BYTES = {8, 16}
+APART = UP_TO_16 - {1, 4}
+NONE: tuple[set, set] = set(), set()
+# By colour space, for one sample of a pixel, two, three, four, and five or more.
+OPENED = {
+    GREY: (ALONE, (APART - {2, 3}, APART), ({16}, APART - {8}), (BYTES, APART), (BYTES, APART)),
+    RGB: (NONE, NONE, (UP_TO_16, UP_TO_16), (UP_TO_16, UP_TO_16), (BYTES, UP_TO_16)),
+    PALETTE: ((INDEXES, INDEXES), *[({8}, APART & INDEXES)] * 4),
+    SEPARATED: (NONE, NONE, NONE, (BYTES, BYTES), NONE),
+    YCBCR: (NONE, NONE, ({8}, set()), NONE, NONE),  # In JPEG only.
+    CIELAB: (NONE, NONE, *[({8}, {8})] * 3),
+}
+# The same where the first extra sample is declared to mean nothing.
+OPENED_BESIDE_NOTHING = OPENED | {
+    GREY: (ALONE, (BYTES, APART | {32}), ({16}, APART - {8} | {32}), *OPENED[GREY][3:]),
+    RGB: (NONE, NONE, NONE, *OPENED[RGB][3:]),
+}
+PACKED = {3, 5, 6, 7, 12}  # Those that are taken apart here, not by Pillow.
 TURNED = {3, 5, 7}  # Windows reads these from the lowest bit of each byte, but as numbers from their highest.
 FULL = 0xFFFF
+NATIVE = "<" if sys.byteorder == "little" else ">"
 
 
-def colour_space(data: bytes, found: tiff_files.Directory) -> int | None:
-    """The photometric interpretation; three samples of 8 bits are RGB also where they are declared as greys or not at
-    all, if none is declared as an extra one."""
-    photometric = found.value(data, tiff_files.PHOTOMETRIC)
-    samples, bits = tiff_files.sample_count(data, found), found.values(data, tiff_files.BITS, [1])[0]
-    if photometric in GREYS and (samples, bits) == (3, 8) and not found.values(data, tiff_files.EXTRA_SAMPLES):
-        return RGB
-    return photometric
+@dataclass(frozen=True)
+class Samples:
+    """What the samples of an image are."""
+
+    space: int
+    count: int  # Of a pixel.
+    bits: int
+    planar: bool
+    alone: bool  # A grey, and nothing beside it that Windows takes as alpha.
+    halves: bool  # Floating point numbers of 16 bits, or their higher 12.
+    alpha: int | None  # Whether the sample after the colours is premultiplied or straight alpha, or is not drawn.
+
+    @property
+    def drawn(self) -> int:
+        return COLOURS.get(self.space, 1) + (self.alpha is not None)
 
 
-def check_samples(data: bytes, found: tiff_files.Directory) -> None:
-    """Refuse samples of which Windows opens no image."""
-    photometric = colour_space(data, found)
-    if photometric not in COLOUR_SPACES:
-        raise UnreadableImage(f"Windows does not open TIFF images in colour space {photometric}")
-    samples, bits = tiff_files.sample_count(data, found), found.values(data, tiff_files.BITS, [1])[0]
-    planar = samples > 1 and found.value(data, tiff_files.PLANAR, 1) == 2
-    in_jpeg = found.value(data, tiff_files.COMPRESSION, tiff_files.RAW) == tiff_files.JPEG
-    extra = found.values(data, tiff_files.EXTRA_SAMPLES, [])
+def described(data: bytes, found: tiff_files.Directory) -> Samples:
+    """The samples that the tags describe, if Windows opens an image of them."""
+    space, count = found.value(data, tiff_files.PHOTOMETRIC), tiff_files.sample_count(data, found)
+    bits, extra = found.values(data, tiff_files.BITS, [1])[0], found.values(data, tiff_files.EXTRA_SAMPLES, [])
+    compression, sample_format = (found.value(data, tag, 1) for tag in (tiff_files.COMPRESSION, SAMPLE_FORMAT))
+    planar = count > 1 and found.value(data, tiff_files.PLANAR) == 2
+    in_jpeg = compression == tiff_files.JPEG
+    if space in GREYS:
+        # Modified Huffman is read with zero as white, also where the file says zero is black.
+        white = space != GREY or compression == tiff_files.MODIFIED_HUFFMAN
+        space = RGB if (count, bits) == (3, 8) and not extra else WHITE_IS_ZERO if white else GREY
+    grey = space in GREYS
+    if not grey and space not in OPENED:
+        raise UnreadableImage(f"Windows does not open TIFF images in colour space {space}")
+    first = extra[0] if extra else STRAIGHT
+    table = OPENED_BESIDE_NOTHING if first == UNSPECIFIED else OPENED
     if (
-        bits not in DEPTHS
-        or samples > (_own_samples(photometric) + MOST_EXTRA if extra else MOST_UNDECLARED)
-        or in_jpeg
-        and (bits != 8 or planar)
+        bits not in table[GREY if grey else space][min(count, 5) - 1][planar]
+        or count > (COLOURS.get(space, 1) + MOST_EXTRA if extra else MOST_UNDECLARED)
+        or (planar or bits != 8 if in_jpeg else space == YCBCR)
+        or (space == RGB and bits > 8 and sample_format not in (1, FLOAT))
     ):
-        opens = False
-    elif photometric in (SEPARATED, CIELAB, YCBCR):
-        opens = _opens_profiled(photometric, samples, bits, in_jpeg)
-    elif photometric == PALETTE:
-        opens = in_jpeg or bits <= 8 and _opens_beside(samples, bits, planar)
-    elif photometric == RGB:
-        opens = _opens_rgb(samples, bits, planar, extra, found.value(data, tiff_files.SAMPLE_FORMAT, 1))
-    else:
-        opens = _opens_grey(samples, bits, planar, extra, in_jpeg)
-    if not opens:
-        name = f"{COLOUR_SPACES[photometric]} of {samples} samples of {bits} bits"
+        name = f"{NAMES.get(space, 'grey')} of {count} samples of {bits} bits"
         raise UnreadableImage(f"Windows does not open TIFF images in {name}")
+    # The second of many samples is alpha even where it is declared to mean nothing.
+    alone = grey and (count == 1 or count < 4 and first == UNSPECIFIED)
     tile_width = found.value(data, tiff_files.TILE_WIDTH)
     another_width = tile_width not in (None, 0, found.value(data, tiff_files.WIDTH, 0))
-    if another_width and photometric in GREYS and bits > 3 and not lone_grey(data, found):
+    if another_width and grey and bits > 3 and not alone:
         raise UnreadableImage("Windows does not draw TIFF images of greys with alpha in tiles of another width")
+    alpha = PREMULTIPLIED if first == PREMULTIPLIED else STRAIGHT
+    beside = count > 3 if space == RGB else grey and not alone
+    if not beside or (alpha == STRAIGHT if bits > 8 else grey and bits < 5):
+        alpha = None
+    halves = space == RGB and bits > 8 and sample_format == FLOAT
+    return Samples(space, count, bits, planar, alone, halves, alpha)
 
 
-def _own_samples(space: int | None) -> int:
-    return {RGB: 3, YCBCR: 3, CIELAB: 3, SEPARATED: 4}.get(space, 1)
-
-
-def _opens_beside(samples: int, bits: int, planar: bool) -> bool:
-    """Whether Windows opens numbers of so many bits with other samples beside those that it draws."""
-    return samples == 1 or bits in (8, 16) or planar and bits not in (1, 4, 32)
-
-
-def _opens_profiled(photometric: int, samples: int, bits: int, in_jpeg: bool) -> bool:
-    if photometric == CIELAB:
-        return samples >= 3 and bits == 8
-    if photometric == YCBCR:
-        return in_jpeg and samples == 3
-    return samples == 4 and bits in (8, 16)
-
-
-def _opens_rgb(samples: int, bits: int, planar: bool, extra: list, sample_format: int) -> bool:
-    if samples < 3 or bits == 32 or bits in (12, 16) and sample_format not in (1, FLOAT):
-        return False
-    if samples == 3 and extra[:1] == [UNSPECIFIED]:
-        return False
-    return samples <= 4 or planar or bits in (8, 16)
-
-
-def _opens_grey(samples: int, bits: int, planar: bool, extra: list, in_jpeg: bool) -> bool:
-    if samples == 3 and bits == 8:
-        return False  # With extra samples; without, they are RGB.
-    if samples == 2 and not planar and bits in (5, 6, 7, 12):
-        return extra[:1] != [UNSPECIFIED]
-    if bits == 32 and samples in (2, 3):
-        return planar and extra[:1] == [UNSPECIFIED]
-    return _opens_beside(samples, bits, planar)
-
-
-def lone_grey(data: bytes, found: tiff_files.Directory) -> bool:
-    """Whether Windows takes a grey as one alone: those beside it are declared to mean nothing, and are not many."""
-    samples = tiff_files.sample_count(data, found)
-    return samples == 1 or samples < 4 and found.values(data, tiff_files.EXTRA_SAMPLES, [])[:1] == [UNSPECIFIED]
-
-
-def alpha(data: bytes, found: tiff_files.Directory) -> int | None:
-    """What the sample is declared as that Windows takes as alpha, straight unless premultiplied; None without one."""
-    space, samples = colour_space(data, found), tiff_files.sample_count(data, found)
-    bits = found.values(data, tiff_files.BITS, [1])[0]
-    declared = [*found.values(data, tiff_files.EXTRA_SAMPLES, []), STRAIGHT][0]
-    if space == RGB:
-        counts = samples > 3 and (bits <= 8 or declared == PREMULTIPLIED)
-    elif space in GREYS and not lone_grey(data, found):
-        # The second of many samples is alpha even where it is declared to mean nothing.
-        declared = declared or STRAIGHT
-        counts = 5 <= bits <= 8 or bits in (12, 16) and declared == PREMULTIPLIED
-    else:
-        counts = False
-    return declared if counts else None
-
-
-def numbers(image: Image.Image, bits: int) -> bytes | array:
-    """The samples of 1, 2, 4, 8, 16 or 32 bits of a picture that Pillow read as greys."""
-    if bits == 32:
-        return array("f", image.tobytes("raw", "F"))
-    if bits == 16:
-        values = array("H", image.tobytes("raw", image.mode))
-        if (image.mode == "I;16B") != (sys.byteorder == "big"):
+def numbers(rows: bytes, row: int, across: int, each: int, kind: Samples, order: str) -> bytes | array:
+    """The samples in rows of ``across``, which are stored as pieces of ``each`` in ``row`` bytes. Those of 12 bits are
+    the higher ones of 16."""
+    bits, length = kind.bits, row * 8 // kind.bits
+    if bits in PACKED:
+        return _unpacked(rows, row, across, each, kind)
+    values: bytes | array = rows
+    if bits > 8:
+        values = array("f" if bits == 32 else "H", rows)
+        if order != NATIVE:
             values.byteswap()
+    elif bits < 8:
+        # Pillow spreads them over the levels.
+        modes = ("1", "1") if bits == 1 else ("L", f"L;{bits}")
+        spread = Image.frombytes(modes[0], (len(rows) * 8 // bits, 1), rows, "raw", modes[1]).convert("L")
+        values = spread.tobytes().translate(bytes(level >> 8 - bits for level in range(256)))
+    if length == each and across % each == 0:
         return values
-    # Pillow spreads samples of fewer bits over the levels.
-    return image.convert("L").tobytes().translate(bytes(level >> 8 - bits for level in range(256)))
+    counts = cycle([min(each, across - first) for first in range(0, across, each)])
+    parts = (values[at : at + count] for at, count in zip(range(0, len(values), length), counts, strict=False))
+    return array(values.typecode, b"".join(parts)) if isinstance(values, array) else b"".join(parts)
 
 
-def unpacked(
-    rows: bytes, row: int, across: int, each: int, bits: int, planes: int = 1, *, grey_alpha: bool = False
-) -> bytes | array:
-    """Samples of rows of ``across``, which are stored as pieces of ``each`` in ``row`` bytes, in one of ``planes``.
-    Those of 12 bits are the higher ones of 16. ``grey_alpha`` says that the planes are of a grey and its alpha."""
+def _unpacked(rows: bytes, row: int, across: int, each: int, kind: Samples) -> bytes | array:
+    bits, planes = kind.bits, kind.count if kind.planar else 1
     if bits in TURNED:
         rows = rows.translate(tiff_files.REVERSED)
     shift = 4 if bits == 12 else 0
@@ -171,7 +150,7 @@ def unpacked(
         digits = f"{int.from_bytes(rows[start : start + row]):0{8 * row}b}"
         out.extend([values[digits[at : at + bits]] for at in range(0, count * bits, bits)])
         rest = count % 4
-        if bits == 6 and each == across and not (grey_alpha and rest == 3):
+        if bits == 6 and each == across and not (kind.drawn == 2 and rest == 3):
             # Windows reads four at a time, and of the rest as many as if those of all planes were in the row. Rows of
             # tiles, whose widths are multiples of 16, have no rest.
             last = count * planes % 4

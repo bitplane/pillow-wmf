@@ -10,6 +10,7 @@ from pillow_wmf.bitmap import RGBBitmap
 from pillow_wmf.blit import BlitAxis, StretchAxis
 from pillow_wmf.clip import ClipRegion, RegionMask
 from pillow_wmf.constants import COLORONCOLOR, MM_ANISOTROPIC, RGN_DIFF
+from pillow_wmf.halftone import output_bounds
 from pillow_wmf.halftone_alpha import (
     HalftoneAlpha,
     alpha_image,
@@ -17,7 +18,6 @@ from pillow_wmf.halftone_alpha import (
     alpha_pixel,
     alpha_scans,
     constant_blend,
-    output_bounds,
     unpremultiplied,
 )
 from pillow_wmf.objects import BitmapData

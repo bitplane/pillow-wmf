@@ -1,7 +1,8 @@
 """Calls that change the DC's state, valid and not, for the EMF recording probe and the tests of its results.
 
 Each case is written as its calls, separated by semicolons, with their arguments. Both readers of this file have
-``pen``, ``geometric_pen``, ``no_pen``, ``brush``, ``words`` and ``clip_twice``, which stand for more than one call.
+``pen``, ``geometric_pen``, ``no_pen``, ``brush``, ``words``, ``breaks`` and ``clip_twice``, which stand for more than
+one call.
 """
 
 import itertools
@@ -60,6 +61,27 @@ ARGUMENTS = {
     "restore_dc": "-1,-1,1,-2,0,3",
 }
 
+# The extra space of justification, and how many breaks share it.
+BREAKS = (
+    *(f"{extra} 2" for extra in (-9, -8, -7, -6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5)),
+    *(f"{extra} 1" for extra in (-1, -3, -4, -5, -9)),
+    *(f"{extra} 3" for extra in (-1, -2, -4, -5, -8, -10, 1, 4)),
+    *(f"{extra} -1" for extra in (-5, -3, 3, 4, 5, 9)),
+    *(f"{extra} -2" for extra in (-5, -3, -1, 1, 3, 5, 7, 9)),
+    *(f"{extra} -3" for extra in (-4, 4, 5, 8)),
+)
+
+# What the calls that draw text at a position draw: the characters and the font.
+TEXTS = {
+    "words": ("A B", {}),
+    "breaks": ("A B A B A", {}),
+    "cyrillic": ("\u0416 A \u0416 A \u0416", {"face": "Pillow WMF Encoding"}),
+    "raster": ("A B A B A", {"face": "Pillow WMF Raster", "height": 14}),
+    "vector": ("A B A B A", {"face": "Pillow WMF Several", "height": -20}),
+    "turned": ("A B A B A", {"escapement": 900, "orientation": 900}),
+    "slanted": ("A B A B A", {"escapement": 300, "orientation": 300}),
+}
+CELL = "set_background_color 12640496; "
 
 # Those that decide where the page is, and which way round.
 PAGE_CALLS = (*itertools.takewhile(lambda name: name != "set_rop2", ARGUMENTS), "set_arc_direction", "restore_dc")
@@ -258,5 +280,56 @@ CASES = [
         f"{calls}; pen 1; rectangle 5 5 40 25; arc 5 30 45 60 45 45 5 45; pen 4; polygon 50 5 80 20 55 40"
         for seed in range(1, 31)
         for calls in (sequence(seed, 24), sequence(-seed, 16, PAGE_CALLS))
+    ),
+    # Justification that takes space away, or that says it is for fewer breaks than none.
+    *_each("", "set_text_justification", BREAKS, "; breaks 20 20"),
+    *(
+        f"set_text_character_extra {extra}; set_text_justification {value}; breaks 20 20"
+        for extra in (3, -2, -3, -5)
+        for value in ("-5 2", "-3 1", "5 -1", "5 -2")
+    ),
+    *(
+        f"set_text_alignment {alignment}; set_text_justification {value}; breaks 90 20"
+        for alignment in (2, 6)
+        for value in ("-5 2", "3 -2", "5 -1")
+    ),
+    *(
+        f"{before}set_text_justification {value}; breaks 10 20"
+        for before in (PAGE, "set_graphics_mode 2; set_world_transform 1.5 0 0 1.25 3 2; ")
+        for value in ("-5 2", "-3 2", "5 -2", "-9 1", "5 -1")
+    ),
+    # What it and character extra do in other fonts, and to characters outside the ANSI code page.
+    *(
+        f"{CELL}{extra}set_text_justification {value}; {text}"
+        for text in ("raster 10 20", "vector 10 20", "cyrillic 10 20")
+        for extra, value in (
+            *(("", value) for value in ("-5 2", "-60 2", "5 -2", "7 3", "5 2")),
+            *(("set_text_character_extra -3; ", value) for value in ("0 0", "-5 2")),
+            *(("set_text_character_extra -20; ", value) for value in ("0 0", "5 1")),
+        )
+    ),
+    *_each(CELL, "set_text_justification", ("9 2", "3 2", "-9 2", "1 4", "3 4"), "; cyrillic 10 20"),
+    *(
+        f"{CELL}set_text_justification {value}; {text}"
+        for text in ("turned 20 110", "slanted 20 100")
+        for value in ("-5 2", "-60 2", "5 -2")
+    ),
+    *_each(CELL, "set_text_character_extra", (-4, -5, -20), "; breaks 10 20"),
+    f"{CELL}set_text_character_extra -5; set_text_justification 1 100; breaks 10 20",
+    # How wide the cell of text is whose length ends within a pixel.
+    *(
+        f"{CELL}{extra}set_text_justification {value}; words 20 20"
+        for extra in ("", "set_text_character_extra 2; ")
+        for value in ("1 2", "7 8", "1 8", "-1 8", "-5 4")
+    ),
+    *(
+        f"{CELL}set_map_mode 8; set_window_extent {window}; set_viewport_extent {viewport}; {extra}breaks 10 20"
+        for window, viewport in (("2 2", "3 3"), ("3 3", "2 2"))
+        for extra in (
+            *(f"set_text_justification {value}; " for value in ("7 3", "2 1", "-2 1")),
+            *(f"set_text_character_extra {value}; " for value in (1, 2, -1)),
+            "set_text_character_extra 2; set_text_justification 7 3; ",
+            "set_text_character_extra 1; set_text_justification 2 1; ",
+        )
     ),
 ]
