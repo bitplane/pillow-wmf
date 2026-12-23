@@ -36,7 +36,6 @@ from ..bitmap16 import monochrome_layout, read_bitmap16
 from ..budget import GeometryBudget
 from ..clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines
 from ..constants import (
-    ALTERNATE,
     BS_HATCHED,
     BS_NULL,
     BS_PATTERN,
@@ -60,12 +59,10 @@ from ..constants import (
 from ..ellipse import advanced_arc, angle_arc_figure
 from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
 from ..gdi import Call, Handle, InvalidOperation
-from ..geometry import coverage_spans
 from ..limits import (
     DEFAULT_MAX_BITMAP_PIXELS,
     DEFAULT_MAX_GEOMETRY_POINTS,
     DEFAULT_MAX_PAINTED_PIXELS,
-    MAX_CLIP_PATH_ROWS,
 )
 from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
 from ..mapping import fixed as to_fixed
@@ -201,26 +198,18 @@ def _log_font(request: FontRequest) -> LogFont:
     return LogFont(**values, face_name=encoded.ljust(FACE_NAME_BYTES, b"\0"))
 
 
-def _fill_box(contours, fill_mode) -> Rect:
-    """``_region_box`` of the fill of closed 28.4 contours, scanned row by row."""
-    left, top, right, bottom = _box(point for points in contours for point in points)
-    left, top, right, bottom = left // 16 - 1, top // 16 - 1, right // 16 + 2, bottom // 16 + 2
-    if bottom - top > MAX_CLIP_PATH_ROWS:
-        raise ResourceLimitError("Clip path row limit exceeded")
-    return _region_box(coverage_spans(contours, left, top, right, bottom, fill_mode=fill_mode), contours)
-
-
 def _turned_box(contours) -> Rect | None:
     """The box of the pixels that filling a rotated region's 28.4 contours covers."""
     try:
-        box = _fill_box(contours, ALTERNATE) if contours else EMPTY_BOX
+        box = _kept_box(PolygonRegion(tuple(contours))) if contours else EMPTY_BOX
     except ResourceLimitError:  # Too tall to scan: a pixel more is far out of sight.
         return _spanned(point for points in contours for point in points)
     return box if box != EMPTY_BOX else None
 
 
-def _mask_box(mask: RegionMask) -> Rect:
-    left, top, right, bottom = mask.bounds
+def _kept_box(region: Region) -> Rect:
+    """The inclusive box that GDI has for a region."""
+    left, top, right, bottom = region.box if isinstance(region, PolygonRegion) else region.bounds
     return left, top, right - 1, bottom - 1
 
 
@@ -234,40 +223,7 @@ def _pixels(region: Region, box: Rect) -> RegionMask:
 
 def _outlives(region: Region, box: Rect, other: Region, other_box: Rect) -> bool:
     """Whether a path's region stays as it is, box and all, in the RGN_AND with one rectangle around it."""
-    if not isinstance(region, PolygonRegion) or _intersection(box, other_box) != box:
-        return False
-    mask = _pixels(other, other_box)
-    return mask.rectangle is not None and _mask_box(mask) == other_box
-
-
-def _region_box(spans, contours) -> Rect:
-    """The inclusive box GDI gives the region a path's fill coverage makes.
-
-    GDI scans the rows from the first edge to the end of the last. Rows whose
-    edges cancel out, as a figure drawn twice leaves with alternate fill,
-    cover nothing but still count, all but those at the top: the box starts
-    at the first row that is covered or that no edge reaches. A path of one
-    figure counts only what it covers. With no coverage the region is empty.
-    """
-    box = _box(point for y, start, end in spans for point in ((start, y), (end - 1, y)))
-    if box is None:
-        return EMPTY_BOX
-    if len(contours) == 1:
-        return box
-    left, first, right, _ = box
-    # The rows whose centres each edge passes, its end exclusive.
-    edges = sorted(
-        tuple(sorted((-(-y0 // 16), -(-y1 // 16))))
-        for points in contours
-        for (_, y0), (_, y1) in zip(points, points[1:] + points[:1], strict=True)
-    )
-    edges = [(top, end) for top, end in edges if top < end]
-    reached = edges[0][0]
-    for top, end in edges:
-        if top > reached:
-            break
-        reached = max(reached, end)
-    return left, min(first, reached), right, max(end for _, end in edges) - 1
+    return isinstance(region, PolygonRegion) and _intersection(box, other_box) == box and other.rectangle is not None
 
 
 def _poly_draw_valid(types, count) -> bool:
@@ -1337,8 +1293,7 @@ class Recorder(TraceContext):
         if state.path is not None:
             contours = tuple(list(path.flattened().vertices) for path in state.path_figures(close=True))
             if contours:  # A path without figures makes no region and keeps the clip.
-                fill_mode = state.polygon_fill_mode
-                self._combine_clip(state, PolygonRegion(contours, fill_mode), _fill_box(contours, fill_mode), a["mode"])
+                self._combine_clip(state, PolygonRegion(contours, state.polygon_fill_mode), a["mode"])
         state.path = None
 
     # Regions and clipping
@@ -1359,18 +1314,19 @@ class Recorder(TraceContext):
                 box = _union(box, (x0, y0, x1 - 1, y1 - 1))
         return box
 
-    def _combine_clip(self, state, region: Region, box: Rect, mode: int) -> None:
-        """Change the clip region in one of ExtSelectClipRgn's modes, by a region with this box.
+    def _combine_clip(self, state, region: Region, mode: int) -> None:
+        """Change the clip region in one of ExtSelectClipRgn's modes.
 
-        The box of a path's region can hold more than its pixels (``_region_box``). It stays with
+        The box of a path's region can hold more than its pixels (``PolygonRegion.box``). It stays with
         the region until a change makes a new one, and so does the outline the region is made of.
         """
         if mode not in range(1, 6):
             return
+        box = _kept_box(region)
         clip, clip_box = state.clip.mask, state.clip_box
         if clip is None and mode not in (RGN_AND, RGN_COPY):  # The surface is what changes.
             clip = RegionMask.from_rectangles(((0, 0, *self.device.pixels),))
-            clip_box = _mask_box(clip)
+            clip_box = _kept_box(clip)
         with self._budget.activate():
             if mode == RGN_COPY or clip is None or (mode == RGN_AND and _outlives(region, box, clip, clip_box)):
                 state.clip, state.clip_box = state.clip.select(region), box
@@ -1379,7 +1335,7 @@ class Recorder(TraceContext):
                 clip = state.clip.select(_pixels(clip, shared if mode == RGN_AND else clip_box))
                 region = _pixels(region, shared if mode in (RGN_AND, RGN_DIFF) else box)
                 state.clip = clip.combine(region, mode, clip_box)
-                state.clip_box = _mask_box(state.clip.mask)
+                state.clip_box = _kept_box(state.clip.mask)
 
     def _record_intersect_clip_rect(self, a, state, records):
         records.append(fixed.IntersectClipRect(**a))
@@ -1391,15 +1347,15 @@ class Recorder(TraceContext):
 
     def _combine_clip_rect(self, state, name, a, mode):
         if state.clip.mask is None:
-            state.clip, state.clip_box = state.clip.select(UNCLIPPED), _mask_box(UNCLIPPED)
+            state.clip, state.clip_box = state.clip.select(UNCLIPPED), _kept_box(UNCLIPPED)
         shape = state.clip_shape(name, **a)
         if isinstance(shape, PolygonRegion):  # A turned rectangle, of which only what the clip reaches counts.
             with self._budget.activate():
                 shape = self._turned_pixels(shape, state.clip_box)
                 state.clip = state.clip.select(_pixels(state.clip.mask, state.clip_box))
-            state.clip_box = _mask_box(state.clip.mask)
+            state.clip_box = _kept_box(state.clip.mask)
         if shape is not None:  # Or the call fails.
-            self._combine_clip(state, shape, _mask_box(shape), mode)
+            self._combine_clip(state, shape, mode)
 
     def _record_offset_clip_region(self, a, state, records):
         records.append(fixed.OffsetClipRgn(a["x"], a["y"]))
@@ -1432,7 +1388,7 @@ class Recorder(TraceContext):
         if entry.mask is None:
             with self._budget.activate():
                 entry.mask = RegionMask.from_rectangles(entry.region.rectangles)
-        self._combine_clip(state, entry.mask, _mask_box(entry.mask), a["mode"])
+        self._combine_clip(state, entry.mask, a["mode"])
 
     def _record_fill_region(self, a, state, records):
         geometry = self._region(state, a["region"])

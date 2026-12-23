@@ -735,13 +735,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         them, but otherwise the box keeps its corners' order, so a
         reflecting transform reports left beyond right.
         """
-        region = self._state.clip.within(self._bounds)
-        if not region.bands:
+        box = self._state.clip.box(self._bounds)
+        if box is None:
             return None
         self._state.invert_transform()
-        left = min(endpoints[0] for _, _, endpoints in region.bands)
-        right = max(endpoints[-1] for _, _, endpoints in region.bands)
-        top, bottom = region.bands[0][0], region.bands[-1][1]
+        left, top, right, bottom = box
         point = self.mapping.device_logical_point
         if self.mapping.rotated:
             corners = [point(x, y) for x in (left, right) for y in (top, bottom)]
