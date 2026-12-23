@@ -773,7 +773,7 @@ class ComplexRun:
                 (x, self.origin[1]), UnicodeText(" "), self.strike, self.alignment & ~TA_UPDATECP, (width,)
             )
             layouts.append(space)
-        horizontal, mirrored = self.alignment & 6, context.mapping.rtl
+        horizontal, mirrored = 0 if context.half_centered else self.alignment & 6, context.mapping.rtl
         end = self._end() if self.total else (0, 0)
         start = self.origin
         if horizontal == 2:
@@ -783,7 +783,10 @@ class ComplexRun:
         position = None
         if update and horizontal != 6:
             # Drawing leaves the current position in logical units.
-            position = start if horizontal == 2 else (start[0] + end[0], start[1] + end[1])
+            if context.half_centered:
+                position = end
+            else:
+                position = start if horizontal == 2 else (start[0] + end[0], start[1] + end[1])
         alignment = self.alignment & ~(6 | TA_UPDATECP)
         if mirrored:
             # On a mirrored DC each item is right aligned from the run's end.

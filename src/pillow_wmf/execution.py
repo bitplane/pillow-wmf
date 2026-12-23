@@ -50,13 +50,19 @@ class ExecutionContext[SavedState](GDI):
     """Own one typed save stack; diagnostic call retention is optional."""
 
     def __init__(self, *, trace_calls: bool = False):
-        self.calls: list[Call] = []
-        self._trace_calls = trace_calls
+        self._calls: list[Call] | None = [] if trace_calls else None
         self._live: dict[int, Handle] = {}
         self._next_handle = 1
         self._saved: list[SavedState] = []
         self._revision = 0
         self._failed = False
+
+    @property
+    def calls(self) -> list[Call]:
+        """The calls made, which a context keeps only if it was made with ``trace_calls=True``."""
+        if self._calls is None:
+            raise AttributeError(f"This {type(self).__name__} keeps no calls: make it with trace_calls=True")
+        return self._calls
 
     @property
     def _save_depth(self):
@@ -136,8 +142,8 @@ class ExecutionContext[SavedState](GDI):
             index = self._saved_index(call.kwargs["saved_dc"])
             self._restore_saved_state(self._saved[index])
             del self._saved[index:]
-        if self._trace_calls:
-            self.calls.append(call)
+        if self._calls is not None:
+            self._calls.append(call)
         return result
 
     def invoke(self, call: Call) -> Handle | int | None:

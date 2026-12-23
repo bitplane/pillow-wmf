@@ -1,6 +1,7 @@
 """WMF file framing and preserving/canonical serialization."""
 
 import heapq
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from operator import xor
@@ -101,7 +102,7 @@ class PlaceableHeader:
             raise FormatError("Invalid placeable header")
         header = cls(left, top, right, bottom, inch, handle, reserved, checksum)
         if validate_checksum and not header.checksum_valid:
-            raise FormatError("Invalid placeable checksum (validate_checksum=False accepts it)")
+            raise FormatError("Invalid placeable checksum")
         return header
 
 
@@ -136,7 +137,13 @@ class Metafile:
     byte_count: int = field(default=0, compare=False, repr=False)
 
     @classmethod
-    def build(cls, records, *, placeable: PlaceableHeader | None = None, version: int = 0x0300):
+    def build(
+        cls,
+        records: Iterable[Record | UnknownRecord],
+        *,
+        placeable: PlaceableHeader | None = None,
+        version: int = 0x0300,
+    ) -> "Metafile":
         """Build a new stream, inserting EOF and calculating header accounting.
 
         Direct records may intentionally contain semantically invalid handle
@@ -180,7 +187,7 @@ class Metafile:
         return prefix + header.to_bytes() + b"".join(encoded) + self.trailing
 
     @classmethod
-    def from_bytes(cls, data: bytes, *, limits: Limits | None = None, validate_checksum: bool = True):
+    def from_bytes(cls, data: bytes, *, limits: Limits | None = None, validate_checksum: bool = False) -> "Metafile":
         limits = limits if limits is not None else Limits()
         if not isinstance(data, bytes):
             raise TypeError("Input must be immutable bytes")

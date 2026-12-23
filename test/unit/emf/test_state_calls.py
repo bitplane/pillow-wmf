@@ -12,22 +12,31 @@ from dataclasses import fields, replace
 from pathlib import Path
 
 import pytest
-from test_emf_recorder import FONTS, defined_bytes, text_font
+from test_emf_recorder import defined_bytes, text_font
 
+from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.constants import GM_COMPATIBLE, MM_ANISOTROPIC, MM_TEXT, PS_GEOMETRIC, R2_WHITE, WHITEONBLACK
 from pillow_wmf.emf import Recorder
+from pillow_wmf.font import FontFace
 from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.mapping import Mapping
 from pillow_wmf.objects import RegionGeometry
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.raster_state import STATE_CALLS, DrawingState
+from pillow_wmf.text import FontCollection
 
 SCRIPT = runpy.run_path(str(Path(__file__).parents[3] / "scripts/state_call_cases.py"))
-CASES, parse, sequence = SCRIPT["CASES"], SCRIPT["parse"], SCRIPT["sequence"]
+CASES, TEXTS, parse, sequence = (SCRIPT[name] for name in ("CASES", "TEXTS", "parse", "sequence"))
+FILES = Path(__file__).parents[2] / "fonts"
+FONTS = FontCollection(
+    [
+        *(FontFace.from_path(FILES / f"{name}.ttf") for name in ("layout", "encoding")),
+        *(face for name in ("raster", "vector") for face in BitmapFontFace.from_path(FILES / f"{name}.fon")),
+    ]
+)
 NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("state_calls.json.gz").read_bytes()))
 
 # What differs from Windows for reasons other than the state, by the number of the case.
-JUSTIFIED = {186, 187}  # Breaks of a negative count or width.
 DRAWN = {419}  # One row of a rectangle whose page keeps a shear from GM_ADVANCED.
 
 
@@ -38,9 +47,12 @@ def pairs(values):
 def perform(dc, case):
     """Make the calls of a case, and yield after each."""
 
-    def words(x, y):
-        text_font(dc)
-        dc.ext_text_out(x, y, "A B")
+    def text(characters, font):
+        def call(x, y):
+            text_font(dc, **font)
+            dc.ext_text_out(x, y, characters)
+
+        return call
 
     def clip_twice(left, top, right, bottom):
         dc.begin_path()
@@ -56,7 +68,7 @@ def perform(dc, case):
         ),
         "no_pen": lambda: dc.select_object(dc.get_stock_object(8)),
         "brush": lambda color: dc.select_object(dc.create_brush(0, color, 0)),
-        "words": words,
+        **{name: text(*drawn) for name, drawn in TEXTS.items()},
         "clip_twice": clip_twice,
         "fill_region": lambda *box: dc.fill_region(dc.create_region(RegionGeometry((box,))), dc.get_stock_object(4)),
         "polygon": lambda *points: dc.polygon(pairs(points)),
@@ -170,12 +182,12 @@ def test_records_are_those_windows_writes():
     for number, case in enumerate(CASES):
         if case in NATIVE and recorded(case) != defined_bytes(bytes.fromhex(NATIVE[case]["records"])):
             different.add(number)
-    assert different == JUSTIFIED
+    assert not different
 
 
 def test_pictures_are_those_windows_draws():
     different = {number for number, case in enumerate(CASES) if case in NATIVE and drawn(case) != NATIVE[case]["drawn"]}
-    assert different == DRAWN | JUSTIFIED
+    assert different == DRAWN
 
 
 def test_every_state_call_is_in_the_random_sequences():

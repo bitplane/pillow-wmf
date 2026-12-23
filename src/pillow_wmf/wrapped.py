@@ -40,10 +40,14 @@ CLIPBOARD_FILES = {
     0xC352: (struct.Struct("<III"), 172),
 }
 
-OLE1_PRESENTATION = 5
+LENGTH = struct.Struct("<I")
+OLE1_LINK, OLE1_EMBEDDING, OLE1_PRESENTATION = 1, 2, 5
 OLE1_CLASS = b"METAFILEPICT\0"
 # Say that the number of a standard clipboard format follows, rather than the name of another one.
 OLE2_MARKERS = (0xFFFFFFFF, 0xFFFFFFFE)
+OLE2_NAMES = range(1, 0x202)  # The lengths that such a name may have.
+# A format with a name, which programs choose as they like, so only the data tells what it is.
+NAMED = None
 
 HEADER_BYTES = wmf_loader.PLACEABLE_SIZE + emf_loader.HEADER_BYTES
 
@@ -73,19 +77,26 @@ class _Source:
         return layout.unpack(data) if len(data) == layout.size else None
 
 
+def _may_be_text(length: int, start: bytes) -> bool:
+    """Whether an ANSI text of OLE, the length of which counts the zero at its end, may start with these bytes."""
+    return start[:length].find(b"\0") == (length - 1 if length <= len(start) else -1)
+
+
 def accepts(prefix: bytes) -> bool:
     """Whether the first 16 bytes of a file may be those of a wrapper; only ``read`` finds out what is inside."""
     if compressed.accepts(prefix) or prefix.startswith(wmf_loader.PLACEABLE_KEY):
         return True
     if len(prefix) < 16:
         return False
-    first, second = struct.unpack_from("<II", prefix)
+    first, second, third = struct.unpack_from("<III", prefix)
     return (
         first & 0xFFFF in CLIPBOARD_FILES
         or first in MODES
         or (first & 0xFFFF in MODES and wmf_loader.accepts(prefix[8:]))
         or second == OLE1_PRESENTATION
+        or (second in (OLE1_LINK, OLE1_EMBEDDING) and _may_be_text(third, prefix[12:]))
         or (first in OLE2_MARKERS and second in (CF_METAFILEPICT, CF_ENHMETAFILE))
+        or (first in OLE2_NAMES and _may_be_text(first, prefix[4:]))
     )
 
 
@@ -151,38 +162,72 @@ def _in_clipboard_file(source: _Source) -> _Found | None:
     return None
 
 
-def _presented(source: _Source, format: int, offset: int, size: int, extent=(0, 0)) -> _Found | None:
+def _presented(source: _Source, format: int | None, offset: int, size: int, extent=(0, 0)) -> _Found | None:
     """The data of an OLE presentation of a clipboard format. Its extent is in 0.01 mm, and upside down in OLE 1."""
+    pict = MetafilePict(MM_ANISOTROPIC, *map(abs, extent))
     if format == CF_ENHMETAFILE:
         return _emf(source, offset, size)
     if format == CF_METAFILEPICT:
-        return _wmf(source, offset, size, MetafilePict(MM_ANISOTROPIC, *map(abs, extent)))
+        return _wmf(source, offset, size, pict)
+    if format is NAMED:
+        return _emf(source, offset, size) or _wmf(source, offset, size, pict) or _wmf_with_pict(source, offset, size)
     return None
 
 
 def _in_ole1(source: _Source) -> _Found | None:
-    """A presentation object, MS-OLEDS 2.2.2.1 and 2.2.3.2."""
-    _, kind, length = source.fields(struct.Struct("<III"), 0) or (0, 0, 0)
+    """A linked or embedded object, MS-OLEDS 2.2.4 to 2.2.6, or its presentation alone."""
+    _, kind = source.fields(struct.Struct("<II"), 0) or (0, 0)
+    if kind == OLE1_PRESENTATION:
+        return _in_ole1_presentation(source, 0)
+    if kind not in (OLE1_LINK, OLE1_EMBEDDING):
+        return None
+    offset = 8
+    # The names of the class, the topic and the item, then that on the network or the data of the document.
+    for _ in range(4):
+        (length,) = source.fields(LENGTH, offset) or (0,)
+        offset += LENGTH.size + length
+    # A link also has a reserved field and says when to update it.
+    return _in_ole1_presentation(source, offset + 8 if kind == OLE1_LINK else offset)
+
+
+def _in_ole1_presentation(source: _Source, offset: int) -> _Found | None:
+    """MS-OLEDS 2.2.2.1, 2.2.3.2 and 2.2.3.3."""
+    _, kind, length = source.fields(struct.Struct("<III"), offset) or (0, 0, 0)
     if kind != OLE1_PRESENTATION:
         return None
-    offset = 12 + length
-    if length == len(OLE1_CLASS) and source.at(12, length) == OLE1_CLASS:
+    name, offset = offset + 12, offset + 12 + length
+    if length == len(OLE1_CLASS) and source.at(name, length) == OLE1_CLASS:
         width, height, size = source.fields(struct.Struct("<iiI"), offset) or (0, 0, 0)
         # The size counts METAFILEPICT, the values of which are to be ignored.
         return _presented(source, CF_METAFILEPICT, offset + 20, size - 8, (width, height))
     format, size = source.fields(struct.Struct("<II"), offset) or (0, 0)
-    return _presented(source, format, offset + 8, size)
+    if format:
+        return _presented(source, format, offset + 8, size)
+    # That was the size of the name of the format instead or, as that may be left out, the length which the name
+    # starts with. The two end at the same place, unless the length is that of a Unicode name, in characters.
+    named = size
+    for start in (offset + 8 + named, offset + 8 + 2 * named):
+        (size,) = source.fields(LENGTH, start) or (0,)
+        if found := _presented(source, NAMED, start + LENGTH.size, size):
+            return found
+    return None
 
 
 def _in_ole2(source: _Source) -> _Found | None:
     """A presentation stream, MS-OLEDS 2.3.4."""
-    marker, format, device = source.fields(struct.Struct("<III"), 0) or (0, 0, 0)
-    if marker not in OLE2_MARKERS or device < 4:
+    marker, format = source.fields(struct.Struct("<II"), 0) or (0, 0)
+    offset = 8
+    if marker in OLE2_NAMES and _may_be_text(marker, source.at(4, marker)):
+        format, offset = NAMED, 4 + marker
+    elif marker not in OLE2_MARKERS:
+        return None
+    (device,) = source.fields(LENGTH, offset) or (0,)
+    if device < 4:
         return None
     # The size is 4 without a device, so it counts itself, but with one it is said to be that of the device alone.
-    for offset in (8 + device, 12 + device):
-        *_, width, height, size = source.fields(struct.Struct("<4I2iI"), offset) or (0, 0, 0)
-        if found := _presented(source, format, offset + 28, size, (width, height)):
+    for start in (offset + device, offset + 4 + device):
+        *_, width, height, size = source.fields(struct.Struct("<4I2iI"), start) or (0, 0, 0)
+        if found := _presented(source, format, start + 28, size, (width, height)):
             return found
     return None
 

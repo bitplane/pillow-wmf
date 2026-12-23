@@ -143,7 +143,7 @@ def test_size_stays_within_pillows_limit(monkeypatch):
     assert opened(recorded(window(100, 100), viewport(32767, 32767), DRAW))[0] == (100, 100)
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", None)
     assert opened(recorded(window(400, 100), DRAW))[0] == (1024, 256)
-    assert opened(recorded(window(1, 1), viewport(32767, 32767), DRAW))[0] == (1024, 1024)
+    assert opened(recorded(window(1, 1), viewport(32767, 32767), DRAW))[0] == (32767, 32767)
 
 
 def test_unusable_placeable_bounds_leave_the_page():

@@ -18,7 +18,7 @@ def test_bitmap_device_escapes_do_not_suppress_or_clip_drawing(code):
 
 @pytest.mark.parametrize("data", [b"", b"MrEd", b"WMFC\x01\x00\x00\x00", b"\xff" * 24])
 def test_comment_payload_is_opaque_to_bitmap_device(data):
-    context = RasterContext(8, 8)
+    context = RasterContext(8, 8, trace_calls=True)
     before = context.image.tobytes()
     context.escape(0x000F, data)
     assert context.image.tobytes() == before
@@ -99,7 +99,7 @@ def test_logical_fonts_are_selected_lazily_and_saved_independently_of_brushes():
 
 
 def test_font_creation_validation_does_not_allocate_a_handle():
-    context = RasterContext(8, 8)
+    context = RasterContext(8, 8, trace_calls=True)
     with pytest.raises(ValueError):
         context.create_font(Font(face_name=b"x" * 33))
     assert not context.calls

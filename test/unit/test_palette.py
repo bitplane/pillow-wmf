@@ -223,7 +223,7 @@ def test_packed_brush_aligns_table_without_changing_transfer_layout(top_down):
 
 
 def test_malformed_palette_call_is_atomic():
-    dc = RasterContext(1, 1)
+    dc = RasterContext(1, 1, trace_calls=True)
     with pytest.raises(ValueError):
         dc.create_palette(Palette(entries=((256, 0, 0, 0),)))
     assert dc.calls == []

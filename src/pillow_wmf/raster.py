@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
+from PIL import Image
+
 from .bitmap import RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
 from .bitmap16 import read_bitmap16
 from .blit import EdgeStretchAxis, StretchAxis
@@ -289,9 +291,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         width: int,
         height: int,
         *,
-        background=(255, 255, 255),
+        background: str | tuple[int, ...] = (255, 255, 255),
         limits: Limits | None = None,
-        trace_calls: bool = True,
+        trace_calls: bool = False,
         fonts: FontCollection | None = None,
     ):
         limits = limits if limits is not None else DEFAULT_LIMITS
@@ -352,7 +354,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         return self._geometry_budget
 
     @property
-    def image(self):
+    def image(self) -> Image.Image:
         """The live canvas owned by ``surface``."""
         return self.surface.image
 
@@ -751,13 +753,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         them, but otherwise the box keeps its corners' order, so a
         reflecting transform reports left beyond right.
         """
-        region = self._state.clip.within(self._bounds)
-        if not region.bands:
+        box = self._state.clip.box(self._bounds)
+        if box is None:
             return None
         self._state.invert_transform()
-        left = min(endpoints[0] for _, _, endpoints in region.bands)
-        right = max(endpoints[-1] for _, _, endpoints in region.bands)
-        top, bottom = region.bands[0][0], region.bands[-1][1]
+        left, top, right, bottom = box
         point = self.mapping.device_logical_point
         if self.mapping.rotated:
             corners = [point(x, y) for x in (left, right) for y in (top, bottom)]

@@ -62,11 +62,13 @@ class WmfImageFile(ImageFile.ImageFile):
             data, *_ = wrapped.read(self.fp, wmf_loader.PAGE_BYTES)
             self._natural = NaturalSize.paged(data, pict)
         self._size = self._natural.pixels
-        self._set_dpi(PlaybackMode.GDI)
+        self._describe_size(PlaybackMode.GDI)
         self._mode = "RGB"
 
-    def _set_dpi(self, playback):
-        self.info.pop("dpi", None)
+    def _describe_size(self, playback):
+        for key in ("dpi", "wmf_full_size"):
+            self.info.pop(key, None)
+        self.info.update(self._natural.info(self.size))
         dpi = self._natural.dpi(self.size, playback)
         if dpi is not None:
             self.info["dpi"] = dpi
@@ -95,6 +97,11 @@ class WmfImageFile(ImageFile.ImageFile):
         shape is known, and are 128 pixels square if they set none. Records
         can override the initial mapping.
 
+        If that is more pixels than Pillow opens, twice ``Image.MAX_IMAGE_PIXELS``,
+        the size is the largest of the same shape that is within that limit
+        itself, and ``info["wmf_full_size"]`` is the size in pixels that it would
+        have been. ``size`` and ``dpi`` can ask for any that Pillow allows.
+
         ``info["dpi"]`` is the pair of the horizontal and vertical resolution,
         before loading and after, where the file has a real size.
         ``info["wmf_bbox"]`` holds the bounds of a placeable header in its own
@@ -121,7 +128,7 @@ class WmfImageFile(ImageFile.ImageFile):
             if any(option is not None for option in options):
                 raise ValueError(f"{self.format} is already loaded; reopen it to change rendering options")
             return Image.Image.load(self)
-        target = chosen_size(size, dpi, lambda: self._natural)
+        target = chosen_size(size, dpi, self._natural)
         Image._decompression_bomb_check(target)
         fonts = SystemFontCollection() if fonts is None else fonts
         playback = None if playback is None else PlaybackMode(playback)
@@ -147,7 +154,7 @@ class WmfImageFile(ImageFile.ImageFile):
         self._mode = image.mode
         self._size = target
         self.info.update(image.info)
-        self._set_dpi(self.info["wmf_playback"])
+        self._describe_size(self.info["wmf_playback"])
         if self._exclusive_fp:
             self.fp.close()
         self.fp = None

@@ -17,6 +17,7 @@ from .halftone import (
     classify_content,
     fixup_candidate,
     halftone_bitmap,
+    output_bounds,
 )
 from .halftone_fixup import fixup_bitmap
 from .mapping import Mapping
@@ -270,6 +271,7 @@ class TransferPreparation:
             # Ternary RLE blits realize a cleared RGB bitmap, not a cleared
             # indexed bitmap: unwritten source pixels are black, not index 0.
             gap_color=None if copy else (0, 0, 0),
+            whole_bytes=copy,
         )
         return self._prepare_bitmap_transfer(
             a,
@@ -298,11 +300,11 @@ class TransferPreparation:
 
         Enlargements map source scans as they are read, each read advancing
         the dither one row; reductions map the reduced destination pixels.
-        Dithering starts at the first visible destination column modulo 65
+        Dithering starts at the first column of ``output_bounds`` modulo 65
         (each dither row holds 64 thresholds and a copy of its first) and at
-        the first visible row, or the last for a vertically flipped transfer,
-        which counts down. Scans start at the first source column and row a
-        visible pixel samples (by the stretch's centre-phase step), and:
+        its first row, or the last for a vertically flipped transfer, which
+        counts down. Scans start at the first source column and row a pixel
+        in there samples (by the stretch's centre-phase step), and:
 
         - replication reads from there;
         - the fast enlargement filter first reads two more scans, re-reading
@@ -314,17 +316,10 @@ class TransferPreparation:
         """
         width, height = abs(dw), abs(dh)
         left, top = hx.destination, hy.destination
-        bounds = (
-            max(0, left),
-            max(0, top),
-            min(self.surface.width, left + width),
-            min(self.surface.height, top + height),
-        )
-        visible = list(self.clip.within(bounds).rectangles()) if bounds[0] < bounds[2] and bounds[1] < bounds[3] else []
-        if not visible:
+        bounds = output_bounds(self.clip, self.surface, (left, top, left + width, top + height))
+        if bounds is None:
             return bitmap, None
-        x0, y0 = min(r[0] for r in visible), min(r[1] for r in visible)
-        x1, y1 = max(r[2] for r in visible), max(r[3] for r in visible)
+        x0, y0, x1, y1 = bounds
         adjustment = self.color_adjustment
         lookup = colour_lookup(adjustment.colorfulness, adjustment.tint, adjustment.illuminant)
         mode = halftone_bitmap(bitmap, hx.source, hy.source, abs(sw), abs(sh), width, height, content=content)

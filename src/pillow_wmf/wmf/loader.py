@@ -1,7 +1,6 @@
 """Load WMF data for rendering: identify it from its headers, then play it."""
 
 import struct
-from dataclasses import replace
 
 from ..binary import FormatError, Limits, Reader, ResourceLimitError, check_size
 from ..constants import MM_ISOTROPIC
@@ -11,7 +10,7 @@ from ..placement import Placement as Placement
 from .constants import RecordType
 from .embedded import enhanced_metafile, first_chunk
 from .file import Header, Metafile
-from .page import PREFIX_BYTES, MetafilePict, Page, find_page, records, shaped
+from .page import PREFIX_BYTES, MetafilePict, Page, find_page, records
 from .player import play
 from .records import decode_record
 
@@ -50,7 +49,7 @@ def placement(header: bytes) -> Placement | None:
     return None
 
 
-def page(prefix: bytes, max_pixels: int, pict: MetafilePict | None = None) -> Placement | Page | None:
+def page(prefix: bytes, pict: MetafilePict | None = None) -> Placement | Page | None:
     """What a file without a ``placement`` says about its size in its first ``PAGE_BYTES``.
 
     That is the size that the clipboard gives with it, the frame of an
@@ -58,7 +57,7 @@ def page(prefix: bytes, max_pixels: int, pict: MetafilePict | None = None) -> Pl
     EMF is not checked, which would take the whole file: if it is damaged,
     the records are the same picture.
     """
-    given = pict.page(max_pixels) if pict is not None else None
+    given = pict.page() if pict is not None else None
     if given is not None:
         return given
     source = prefix[PLACEABLE_SIZE:] if prefix.startswith(PLACEABLE_KEY) else prefix
@@ -66,13 +65,10 @@ def page(prefix: bytes, max_pixels: int, pict: MetafilePict | None = None) -> Pl
     embedded = first_chunk(decode_record(function, payload, Limits())) if kind == RecordType.ESCAPE else None
     if embedded is not None and emf_loader.accepts(embedded):
         try:
-            frame = emf_loader.placement(embedded)
+            return emf_loader.placement(embedded)
         except FormatError:
             pass
-        else:
-            width, height = frame.size
-            return frame if width * height <= max_pixels else replace(frame, size=shaped(width, height, max_pixels))
-    return find_page(source, max_pixels, pict and pict.mode)
+    return find_page(source, pict and pict.mode)
 
 
 def read(data: bytes, limits: Limits | None = None) -> Metafile:

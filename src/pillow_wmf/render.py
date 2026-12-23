@@ -1,6 +1,8 @@
 """Draw a WMF or an EMF completely; ``play`` draws what can be drawn and says what cannot."""
 
 import logging
+import os
+from typing import BinaryIO
 
 from PIL import Image
 
@@ -82,7 +84,7 @@ def draw(
             else:
                 play_wmf(data, target, strict=True, limits=limits, map_mode=map_mode)
             return target.surface, target.alpha
-        target = RasterContext(*size, fonts=fonts, trace_calls=False, background=page, limits=limits)
+        target = RasterContext(*size, fonts=fonts, background=page, limits=limits)
         if metafile is not None:
             emf_loader.fit(metafile, target, limits)
         else:
@@ -138,14 +140,14 @@ def draw(
 
 
 def render(
-    source,
+    source: str | os.PathLike[str] | bytes | BinaryIO,
     size: tuple[int, int] | None = None,
     *,
     dpi: float | tuple[float, float] | None = None,
     playback: PlaybackMode | str | None = None,
     gdiplus_version: int = 1,
     fonts: FontCollection | None = None,
-    background=None,
+    background: str | tuple[int, ...] | None = None,
     transparent: bool = False,
     limits: Limits | None = None,
 ) -> Image.Image:
@@ -160,7 +162,9 @@ def render(
     ``max_painted_pixels`` of ``limits``. ``dpi``, one number or a pair, asks
     instead for the size of the picture at that resolution, which the file must
     say how large it really is for. Without either it is the size at which
-    ``Image.open`` opens the file, and the picture is the same as from there. The
+    ``Image.open`` opens the file, and the picture is the same as from there. If
+    that is smaller than the file asks for, because Pillow doesn't allow as many
+    pixels, ``info["wmf_full_size"]`` is the size it would have been. The
     bounds of a placeable WMF fill the canvas until its records set a window of
     their own; ``play`` it into a new ``RasterContext`` to have a unit for each
     pixel instead, as PlayMetaFile does. EMF playback fits the picture frame to
@@ -228,16 +232,15 @@ def render(
         data, limits, pict = read_file(stream, limits)
     loader = emf_loader if emf_loader.accepts(data[: emf_loader.HEADER_BYTES]) else wmf_loader
     placement = loader.placement(data)
-
-    def natural() -> NaturalSize:
-        return NaturalSize.placed(placement) if placement else NaturalSize.paged(data[: wmf_loader.PAGE_BYTES], pict)
-
+    natural = None
+    if size is None:
+        natural = NaturalSize.placed(placement) if placement else NaturalSize.paged(data[: wmf_loader.PAGE_BYTES], pict)
     width, height = size = chosen_size(size, dpi, natural)
     if width * height > limits.max_painted_pixels:
         # Before anything is allocated.
         allowed = limits.max_painted_pixels
         raise ResourceLimitError(f"A picture of {width}x{height} pixels exceeds the limit of {allowed}")
-    return draw(
+    image = draw(
         loader,
         data,
         size,
@@ -250,3 +253,6 @@ def render(
         transparent=transparent,
         gdiplus_version=gdiplus_version,
     )
+    if natural is not None:
+        image.info.update(natural.info(size))
+    return image

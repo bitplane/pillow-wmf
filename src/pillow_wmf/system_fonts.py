@@ -6,6 +6,7 @@ import sys
 import unicodedata
 from array import array
 from bisect import bisect_right
+from collections.abc import Iterable
 from copy import copy
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
@@ -20,6 +21,7 @@ from .font import FontFace
 from .font_tables import NumberedFont, character_ranges, has_symbol_map, post_header, reading_font
 from .font_weight import simulates_bold, weight_cost
 from .gdi import UnsupportedOperation
+from .objects import FontRequest, FormatFont
 from .text import (
     OUTLINE_PRECISIONS,
     FontCollection,
@@ -331,7 +333,15 @@ class SystemFontCollection(FontCollection):
     Existing jobs retain their inventory snapshot.
     """
 
-    def __init__(self, *, paths=None, ansi_codepage=1252, oem_codepage=437, mac_codepage=None, default_font=None):
+    def __init__(
+        self,
+        *,
+        paths: Iterable[str | os.PathLike[str]] | None = None,
+        ansi_codepage: int = 1252,
+        oem_codepage: int = 437,
+        mac_codepage: int | None = None,
+        default_font: FontRequest | FormatFont | None = None,
+    ):
         super().__init__(
             ansi_codepage=ansi_codepage,
             oem_codepage=oem_codepage,
@@ -364,7 +374,7 @@ class SystemFontCollection(FontCollection):
         return {name: tuple(entries) for name, entries in families.items()}
 
     @staticmethod
-    def clear_cache():
+    def clear_cache() -> None:
         """Refresh discovery/catalogues for future jobs; live jobs stay unchanged.
 
         FreeType handles and substitution reports are never shared.

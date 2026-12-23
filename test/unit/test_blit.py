@@ -143,7 +143,7 @@ def test_replication_prepares_a_source_transfer_not_a_noop():
 
 
 def test_source_noop_does_not_fall_through_to_pattern_renderer(monkeypatch):
-    context = RasterContext(3, 3)
+    context = RasterContext(3, 3, trace_calls=True)
 
     def unexpected_pattern(*args, **kwargs):
         pytest.fail("Source no-op dispatched to PatBlt")
@@ -193,7 +193,7 @@ def test_band_decoder_checks_requested_buffer_and_header_budget():
 def test_truncated_header_fails_natively_without_drawing(operation):
     source = encode_dib24(RGBBitmap(1, 1, bytes((1, 2, 3))))
     source = BitmapData("dib", source.data[:39])
-    context = RasterContext(2, 2)
+    context = RasterContext(2, 2, trace_calls=True)
     if operation == "dib_bit_blt":
         context.dib_bit_blt(0, 0, 1, 1, 0, 0, 0xCC0020, source)
     else:
@@ -342,14 +342,14 @@ def test_damaged_pattern_brush_is_a_null_object(create):
 
 def test_wmf_device_transfer_rejects_short_packed_image_even_with_complete_band():
     source = encode_dib24(RGBBitmap(1, 4, bytes(range(12))))
-    context = RasterContext(1, 4)
+    context = RasterContext(1, 4, trace_calls=True)
     context.set_dib_to_device(0, 0, 1, 4, 0, 0, 1, 1, 0, BitmapData("dib", source.data[:44]))
     assert len(context.calls) == 1  # Failed native drawing still appears in the trace.
     assert set(context.image.get_flattened_data()) == {(255, 255, 255)}
 
 
 def test_fully_unavailable_halftone_source_is_a_recorded_noop():
-    context = RasterContext(8, 8)
+    context = RasterContext(8, 8, trace_calls=True)
     context.set_window_extent(2, 2)
     context.set_viewport_extent(1, 1)
     context.set_stretch_mode(4)
