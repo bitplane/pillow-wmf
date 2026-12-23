@@ -17,7 +17,7 @@ action, and whether the character is taken or read again in the next state.
 
 from enum import IntEnum
 
-from .marks import CIRCLE
+from .shaping import CIRCLE
 
 
 class Kind(IntEnum):

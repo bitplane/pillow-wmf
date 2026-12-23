@@ -45,6 +45,8 @@ SYRIAC_GLYPHS = {
     "stop": (0x700, 250, 800),
     "zwnj": (0x200C, 0, None),
     "zwj": (0x200D, 0, None),
+    "waw": (0x718, 470, 850),
+    "waw.fina": (None, 430, 900),
 }
 SYRIAC_FEATURES = """
 languagesystem DFLT dflt;
@@ -56,7 +58,7 @@ feature med2 { script syrc; sub alaph by alaph.med2; } med2;
 feature fina {
     script syrc;
     sub alaph by alaph.fina; sub beth by beth.fina; sub dalath by dalath.fina; sub rish by rish.fina;
-    sub lamadh by lamadh.fina;
+    sub lamadh by lamadh.fina; sub waw by waw.fina;
 } fina;
 feature fin2 { script syrc; sub alaph by alaph.fin2; } fin2;
 feature fin3 { script syrc; sub alaph by alaph.fin3; } fin3;
@@ -64,7 +66,7 @@ feature rlig { script syrc; sub lamadh.init alaph.fina by lamadhalaph; } rlig;
 table GDEF {
     GlyphClassDef [space A one alaph alaph.fina alaph.fin2 alaph.fin3 alaph.med2 beth beth.isol beth.init beth.medi
         beth.fina dalath dalath.fina rish rish.fina lamadh lamadh.init lamadh.medi lamadh.fina abbreviation stop zwnj
-        zwj], [lamadhalaph], [pthaha], ;
+        zwj waw waw.fina], [lamadhalaph], [pthaha], ;
 } GDEF;
 """
 NKO_GLYPHS = {
