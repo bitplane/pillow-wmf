@@ -1098,6 +1098,35 @@ def dashes_carry_on(d):
             d.add(place) if step is origin else step()
 
 
+def dashes_start_again(d):
+    """Which mapping records start a dashed pen's style again: those by which playback sets the transform."""
+    cases = (
+        (),
+        (fixed.SetWindowOrgEx(0, 0),),
+        (fixed.SetWindowExtEx(2, 2),),
+        (fixed.SetWindowExtEx(0, 2),),
+        (fixed.SetViewportExtEx(0, 2),),
+        (fixed.SetMapMode(8),),
+        (fixed.SetMapMode(1), fixed.SetMapMode(1)),
+        (fixed.ScaleWindowExtEx(1, 1, 1, 1),),
+        (fixed.ScaleWindowExtEx(1, 0, 1, 1),),
+        (fixed.SetLayout(0),),
+        (fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2),),
+        (fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 9),),
+        (fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0),),
+        (fixed.SetBkMode(TRANSPARENT), fixed.SetROP2(13), fixed.SetTextColor(0)),
+        (fixed.SetMapMode(1), fixed.SetWindowExtEx(3, 3)),
+        (fixed.IntersectClipRect(0, 0, 64, 64),),
+    )
+    d.add(fixed.SetBkMode(TRANSPARENT))
+    d.pen(PS_DASH, 1, 0x000080)
+    for index, records in enumerate(cases):
+        d.add(fixed.SaveDC(), fixed.SetMapMode(8), fixed.SetWindowExtEx(2, 2), fixed.SetViewportExtEx(2, 2))
+        d.add(fixed.SetViewportOrgEx(32 * (index % 4), 32 * (index // 4)))
+        d.add(fixed.MoveToEx(3, 4), fixed.LineTo(13, 22), *records)
+        d.add(fixed.LineTo(20, 5), fixed.LineTo(28, 24), fixed.RestoreDC(-1))
+
+
 def comments(d):
     embedded = Metafile.build([fixed.Rectangle(0, 0, 100, 100)], frame=(0, 0, 2000, 2000)).to_bytes()
     multiformats = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 100, 100, 1)
@@ -2629,6 +2658,7 @@ FEATURES = (
     ("text-metric-pages", text_metric_pages, (128,)),
     ("after-arc", after_arc, (128,)),
     ("dashes-carry-on", dashes_carry_on, (128,)),
+    ("dashes-start-again", dashes_start_again, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )

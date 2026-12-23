@@ -435,7 +435,6 @@ def test_frame_fit_and_saved_transforms():
         "save_dc",
         "set_world_transform",
         "restore_dc",
-        "set_world_transform",
     ]
     assert trace.calls[1] == transform(**fit)
     assert after_reset(trace.calls[2:])[1] == transform(

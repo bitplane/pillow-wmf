@@ -245,16 +245,21 @@ class PlaybackTransform:
             page.set_layout(record.layout & 9)
             return True
         if isinstance(record, fixed.SetMapMode):
+            if record.mode == page.mode != MM_ISOTROPIC:
+                return False
             page.set_mode(record.mode)
         elif isinstance(record, fixed.SetWindowOrgEx):
             page.window_origin = (record.x, record.y)
         elif isinstance(record, fixed.SetViewportOrgEx):
             page.viewport_origin = (record.x, record.y)
         elif isinstance(record, (fixed.SetWindowExtEx, fixed.SetViewportExtEx)):
-            page.set_extent(window=isinstance(record, fixed.SetWindowExtEx), x=record.cx, y=record.cy)
+            window = isinstance(record, fixed.SetWindowExtEx)
+            if page.mode not in (MM_ISOTROPIC, MM_ANISOTROPIC) or window and not (record.cx and record.cy):
+                return False
+            page.set_extent(window=window, x=record.cx, y=record.cy)
         elif isinstance(record, (fixed.ScaleWindowExtEx, fixed.ScaleViewportExtEx)):
-            if page.mode not in (MM_ISOTROPIC, MM_ANISOTROPIC):
-                return False  # Native playback skips the record.
+            if page.mode not in (MM_ISOTROPIC, MM_ANISOTROPIC) or not (record.x_denom and record.y_denom):
+                return False  # Native playback skips the record, or fails it.
             page.scale_extent(
                 window=isinstance(record, fixed.ScaleWindowExtEx),
                 xn=record.x_num,
