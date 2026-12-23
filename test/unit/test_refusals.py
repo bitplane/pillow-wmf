@@ -62,7 +62,7 @@ REFUSALS = {
     ("emfplus/inks.py", "Ink._image", "Texture brushes with {}"): WRAPPED,
     (
         "emfplus/jpeg_files.py",
-        "load_jpeg",
+        "read_jpeg",
         "JPEG images that Pillow reads as {}",
     ): "structural: Pillow reads JPEG as grey, RGB or CMYK",
     (

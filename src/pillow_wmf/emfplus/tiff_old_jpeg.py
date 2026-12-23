@@ -16,10 +16,10 @@ from ..budget import charge_bitmap_work
 from ..gdi import UnsupportedOperation
 from ..limits import FILTERED_PIXEL_WORK
 from . import tiff_files
-from .decoding import check_convertible, decoded, open_image, profiled, rgba
-from .jpeg_files import JPEG_END, JPEG_MARKER, JPEG_RESTART, JPEG_RESTARTS, load_jpeg
+from .decoding import PROFILED_WORK, EncodedImage, Rows, check_convertible, decoded, open_image, profiled, rgba
+from .jpeg_files import JPEG_END, JPEG_MARKER, JPEG_RESTART, JPEG_RESTARTS, read_jpeg
 from .jpeg_read_ahead import END, MOST_AHEAD, Codes, huffman_codes, marker_ahead
-from .pixels import StoredPixels, UnreadableImage
+from .pixels import UnreadableImage
 
 # Windows ignores the offset of the first strip: it reads on after the header of the file, or after the directory if
 # that is there, and so draws tables or other bytes as pixels in files that begin with those. It counts restart
@@ -70,6 +70,13 @@ class Headers:
         return self.sampling[0] * self.sampling[1] + self.samples - 1
 
     @property
+    def work(self) -> int:
+        """Of a pixel; one with chroma that is read apart is of three pictures, one of which is twice as large."""
+        if self.samples == 4:
+            return PROFILED_WORK
+        return FILTERED_PIXEL_WORK * (4 if self.sampling in HALVES else 1)
+
+    @property
     def codes_of_blocks(self) -> list[tuple[Codes, Codes]]:
         others = self.samples - 1
         return self.codes[:1] * (self.blocks - others) + self.codes[-1:] * others
@@ -92,30 +99,31 @@ class Headers:
         return out + _segment(0xDA, scan + b"\0\x3f\0") + pixels + JPEG_END
 
 
-def load_old_jpeg(data: bytes, found: tiff_files.Directory, limit: int) -> StoredPixels:
+def read_old_jpeg(data: bytes, found: tiff_files.Directory, limit: int) -> EncodedImage:
     if found.ignored.get(tiff_files.JPEG_FORMAT) == tiff_files.IFD:
         raise UnreadableImage("Windows does not open a TIFF image whose JPEG file is the place of a directory")
-    dpi = tiff_files.dots_per_inch(data, found)  # Not that of the JPEG file.
+    dots = tiff_files.dots(data, found)  # Not that of the JPEG file.
     start, size = found.value(data, tiff_files.JPEG_FORMAT), found.value(data, tiff_files.JPEG_LENGTH)
     if start:
-        picture = load_jpeg(data[start : start + size] if size is not None else data[start:], limit)
-        picture.without_alpha = False  # The decoder of TIFF gives alpha for a table to change.
-        picture.dpi = dpi
-        return picture
-    image, exact = _described(data, found, limit)
-    if image.mode == "CMYK":
-        check_convertible(image.mode, "TIFF")
-        picture = profiled(image, dpi)
-    else:
-        picture = rgba(image, dpi)
-    if not exact:
-        picture.approximation = REBUILT_JPEG
-    return picture
-
-
-def _described(data: bytes, found: tiff_files.Directory, limit: int) -> tuple[Image.Image, bool]:
-    """The picture that the tags describe, and whether Windows draws the same."""
+        picture = read_jpeg(data[start : start + size] if size is not None else data[start:], limit)
+        # The decoder of TIFF gives alpha for a table to change.
+        return replace(picture, dots=dots, without_alpha=False)
     headers = _headers(data, found)
+
+    def rows() -> Rows:
+        image, exact = _described(data, found, headers, limit)
+        if image.mode == "CMYK":
+            check_convertible(image.mode, "TIFF")
+            drawn = profiled(image)
+        else:
+            drawn = rgba(image)
+        return drawn if exact else drawn._replace(approximation=REBUILT_JPEG)
+
+    return EncodedImage(tiff_files.picture_size(data, found), rows, dots, work=headers.work)
+
+
+def _described(data: bytes, found: tiff_files.Directory, headers: Headers, limit: int) -> tuple[Image.Image, bool]:
+    """The picture that the tags describe, and whether Windows draws the same."""
     tiff_files.check_decoded(data, found, limit)
     tiled = tiff_files.TILE_WIDTH in found.entries
     if tiled and tiff_files.TILE_LENGTH in found.entries:
@@ -123,7 +131,7 @@ def _described(data: bytes, found: tiff_files.Directory, limit: int) -> tuple[Im
         rows = {tiff_files.ROWS_PER_STRIP: found.entries[tiff_files.TILE_LENGTH]}
         found = replace(found, entries=found.entries | rows)
     offsets = tiff_files.layout(data, found).offsets
-    width, height = found.value(data, tiff_files.WIDTH), found.value(data, tiff_files.HEIGHT)
+    width, height = tiff_files.picture_size(data, found)
     rows, each = tiff_files.rows_per_strip(data, found), found.value(data, tiff_files.TILE_WIDTH) or width
     if max(each, height) > 0xFFFF:
         raise UnreadableImage("Windows does not draw JPEG of the old kind in TIFF of sizes that JPEG does not have")
@@ -288,7 +296,7 @@ def _decoded_strip(headers: Headers, width: int, height: int, pixels: bytes) -> 
     there is a quarter. So it is read from a file with twice the columns or rows, in which another sample, that is
     not in the pixels, has twice the blocks of the first.
     """
-    image = _opened(headers.file(width, height, pixels))
+    image = open_image(headers.file(width, height, pixels), "JPEG")
     across, down = headers.sampling
     if headers.sampling not in HALVES:
         return decoded(image), True
@@ -299,16 +307,10 @@ def _decoded_strip(headers: Headers, width: int, height: int, pixels: bytes) -> 
     else:
         return decoded(image), False
     image.draft("L", None)
-    larger = decoded(_opened(headers.file(*size, pixels, beyond)))
+    larger = decoded(open_image(headers.file(*size, pixels, beyond), "JPEG"))
     # Pillow takes four samples as inks and inverts them.
     _, blue, red, _ = ImageChops.invert(larger.resize((width, height), Image.Resampling.NEAREST)).split()
-    charge_bitmap_work(width * height * FILTERED_PIXEL_WORK)
     return Image.merge("RGB", [_with_chroma(decoded(image), blue, red, parts) for parts in CHROMA_PARTS]), True
-
-
-def _opened(data: bytes) -> Image.Image:
-    # The sizes of the picture were checked, of which this may have twice as many pixels.
-    return open_image(data, "JPEG", LARGEST_SIDE**2)
 
 
 def _with_chroma(level: Image.Image, blue: Image.Image, red: Image.Image, parts: tuple[int, int]) -> Image.Image:

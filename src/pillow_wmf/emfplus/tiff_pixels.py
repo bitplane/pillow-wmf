@@ -1,6 +1,7 @@
 """The pixels of TIFF files as Windows decodes them. ``tiff_files`` reads what Pillow cannot, or reads otherwise."""
 
 from array import array
+from functools import partial
 
 from PIL import Image
 
@@ -9,11 +10,22 @@ from ..gdi import UnsupportedOperation
 from ..limits import FILTERED_PIXEL_WORK
 from . import tiff_files, tiff_samples
 from .constants import PixelFormat
-from .decoding import GREY_WORK, DamagedImage, check_convertible, decoded, open_image, profiled, rgba
+from .decoding import (
+    PROFILED_WORK,
+    SAMPLE_WORK,
+    DamagedImage,
+    EncodedImage,
+    Rows,
+    check_convertible,
+    decoded,
+    open_image,
+    profiled,
+    rgba,
+)
 from .jpeg_files import frame_marker, with_component
 from .light import COLOR_STEPS, GREY_STEPS
-from .pixels import StoredPixels, UnreadableImage, check_size
-from .tiff_old_jpeg import load_old_jpeg
+from .pixels import UnreadableImage
+from .tiff_old_jpeg import read_old_jpeg
 from .tiff_samples import PREMULTIPLIED, PROFILED, STRAIGHT
 
 # How Pillow reads JPEG of so many samples without changing them.
@@ -26,7 +38,7 @@ JPEG_BYTE_WORK = 2  # Of finding the scans of a sample.
 TIFF_JPEG_FRAMES = (0xC0, 0xC1, 0xC2, None)  # Baseline, extended and progressive; the decoder fails without any.
 
 
-def load_tiff(data: bytes, limit: int) -> StoredPixels:
+def read_tiff(data: bytes, limit: int) -> EncodedImage:
     found = _directory(data)
     if found.ignored.get(tiff_files.COMPRESSION) == tiff_files.IFD:
         raise UnreadableImage("Windows does not open a TIFF image whose compression is the place of a directory")
@@ -41,11 +53,12 @@ def load_tiff(data: bytes, limit: int) -> StoredPixels:
         raise UnreadableImage("Windows does not open a TIFF image of indexes without colours for them")
     compression = found.value(data, tiff_files.COMPRESSION, tiff_files.RAW)
     if compression == tiff_files.OLD_JPEG:
-        return load_old_jpeg(data, found, limit)
+        return read_old_jpeg(data, found, limit)
     tiff_samples.check_samples(data, found)
-    size = tiff_files.unknown_compression(data, found)
-    if size is not None:
-        return _tiff_zeros(data, found, size, limit)
+    work = PROFILED_WORK if tiff_samples.colour_space(data, found) in PROFILED else FILTERED_PIXEL_WORK
+    size, dots = tiff_files.picture_size(data, found), tiff_files.dots(data, found)
+    if tiff_files.unknown_compression(data, found) is not None:
+        return EncodedImage(size, partial(_tiff_zeros, data, found, size), dots, work=work)
     bits = found.values(data, tiff_files.BITS, [1])[0]
     predictor = tiff_files.predictor(data, found)
     sample_format = found.value(data, tiff_files.SAMPLE_FORMAT, 1)
@@ -61,18 +74,22 @@ def load_tiff(data: bytes, limit: int) -> StoredPixels:
     tiff_files.check_decoded(data, found, limit)
     if compression == tiff_files.JPEG:
         _check_frames(data, found)
+    return EncodedImage(size, partial(_decoded, data, found), dots, work=work)
+
+
+def _decoded(data: bytes, found: tiff_files.Directory) -> Rows:
     data, found = _changed(data, found, tiff_files.decoded(data, found))
     try:
-        return _tiff_pixels(data, found, limit)
+        return _tiff_pixels(data, found)
     except DamagedImage:
-        if compression == tiff_files.JPEG:
+        if found.value(data, tiff_files.COMPRESSION) == tiff_files.JPEG:
             # Pillow fails where the decoder refuses the header of a strip, and Windows draws nothing.
             raise UnreadableImage("Windows does not draw a TIFF image in JPEG whose decoder fails") from None
         # Windows draws what the decoder wrote before it stopped, and zeros after it.
         zeroed = tiff_files.decoded(data, found, damaged=True)
         if zeroed is None:
             raise
-        return _tiff_pixels(*_changed(data, found, zeroed), limit)
+        return _tiff_pixels(*_changed(data, found, zeroed))
 
 
 def _directory(data: bytes) -> tiff_files.Directory:
@@ -96,15 +113,15 @@ def _check_frames(data: bytes, found: tiff_files.Directory) -> None:
             raise UnreadableImage("Windows opens no TIFF images in lossless JPEG or that of arithmetic codes")
 
 
-def _opened(data: bytes, limit: int) -> Image.Image:
+def _opened(data: bytes) -> Image.Image:
     try:
-        return open_image(data, "TIFF", limit)
+        return open_image(data, "TIFF")
     except UnreadableImage as error:
         # What Windows does not open was refused before, by its tags.
         raise UnsupportedOperation(f"TIFF images that Pillow does not open: {error}") from None
 
 
-def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> StoredPixels:
+def _tiff_pixels(data: bytes, found: tiff_files.Directory) -> Rows:
     """The pixels of a file whose tags and strips are as Windows reads them."""
     space = tiff_samples.colour_space(data, found)
     samples, bits = found.value(data, tiff_files.SAMPLES, 1), found.values(data, tiff_files.BITS, [1])[0]
@@ -118,14 +135,14 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
         # Alpha is declared as straight, or Pillow would take premultiplied colours apart.
         extra = [STRAIGHT] if alpha is not None else None
         changes = {tiff_files.PHOTOMETRIC: [space], tiff_files.SAMPLE_FORMAT: None, tiff_files.EXTRA_SAMPLES: extra}
-        image = _opened(tiff_files.rewritten(data, found, changes), limit)
+        image = _opened(tiff_files.rewritten(data, found, changes))
         if space in PROFILED:
             check_convertible(PROFILED[space], "TIFF")
         return _stored(data, found, image)
     if space in PROFILED:
         check_convertible(PROFILED[space], "TIFF")
     size = found.value(data, tiff_files.WIDTH, 0), found.value(data, tiff_files.HEIGHT, 0)
-    return _stored(data, found, _colours(data, found, _tiff_samples(data, found, _needed(space, alpha), limit), size))
+    return _stored(data, found, _colours(data, found, _tiff_samples(data, found, _needed(space, alpha)), size))
 
 
 def _needed(space: int | None, alpha: int | None) -> int:
@@ -140,12 +157,11 @@ def _halves(data: bytes, found: tiff_files.Directory) -> bool:
     return space == tiff_files.RGB and bits in (12, 16) and sample_format == tiff_files.FLOAT
 
 
-def _stored(data: bytes, found: tiff_files.Directory, image: Image.Image) -> StoredPixels:
-    dpi = tiff_files.dots_per_inch(data, found)
+def _stored(data: bytes, found: tiff_files.Directory, image: Image.Image) -> Rows:
     if image.mode in PROFILED.values():
-        return profiled(image, dpi)
+        return profiled(image)
     premultiplied = tiff_samples.alpha(data, found) == PREMULTIPLIED and image.mode in ("LA", "RGBA")
-    return rgba(image, dpi, PixelFormat.PARGB_32BPP if premultiplied else PixelFormat.ARGB_32BPP)
+    return rgba(image, PixelFormat.PARGB_32BPP if premultiplied else PixelFormat.ARGB_32BPP)
 
 
 def _colours(
@@ -184,10 +200,8 @@ def _merged(planes: list[bytes], size: tuple[int, int]) -> Image.Image:
     return Image.merge(mode, [Image.frombytes("L", size, bytes(plane)) for plane in planes])
 
 
-def _tiff_zeros(data: bytes, found: tiff_files.Directory, size: tuple[int, int], limit: int) -> StoredPixels:
+def _tiff_zeros(data: bytes, found: tiff_files.Directory, size: tuple[int, int]) -> Rows:
     """The picture of samples of zero, which Windows draws for a compression that it does not know."""
-    check_size(*size, limit)
-    charge_bitmap_work(size[0] * size[1])
     space, bits = tiff_samples.colour_space(data, found), found.values(data, tiff_files.BITS, [1])[0]
     if space in PROFILED:
         check_convertible(PROFILED[space], "TIFF")
@@ -196,18 +210,18 @@ def _tiff_zeros(data: bytes, found: tiff_files.Directory, size: tuple[int, int],
     return _stored(data, found, Image.new(pixel.mode, size, pixel.getpixel((0, 0))))
 
 
-def _tiff_samples(data: bytes, found: tiff_files.Directory, count: int, limit: int) -> list[bytes | array]:
+def _tiff_samples(data: bytes, found: tiff_files.Directory, count: int) -> list[bytes | array]:
     """The numbers of the first ``count`` samples of each pixel, read as greys, from planes or not."""
     samples, bits = found.value(data, tiff_files.SAMPLES, 1), found.values(data, tiff_files.BITS, [1])[0]
     width, tile_width = found.value(data, tiff_files.WIDTH, 0), found.value(data, tiff_files.TILE_WIDTH)
     planar = found.value(data, tiff_files.PLANAR, 1) == 2 and samples > 1
     in_jpeg = found.value(data, tiff_files.COMPRESSION) == tiff_files.JPEG and samples > 1
     if in_jpeg and samples > max(TIFF_JPEG_SAMPLES):
-        return _jpeg_apart(data, found, count, limit)
+        return _jpeg_apart(data, found, count)
     if in_jpeg:
         space, extra = TIFF_JPEG_SAMPLES[samples]
         changes = {tiff_files.PHOTOMETRIC: [space], tiff_files.EXTRA_SAMPLES: extra, tiff_files.SAMPLE_FORMAT: None}
-        image = decoded(_opened(tiff_files.rewritten(data, found, changes), limit))
+        image = decoded(_opened(tiff_files.rewritten(data, found, changes)))
         return [band.tobytes() for band in image.split()[:count]]
     pieces = tiff_files.layout(data, found)
     across, each = width * pieces.stride, (tile_width or width) * pieces.stride
@@ -233,10 +247,9 @@ def _tiff_samples(data: bytes, found: tiff_files.Directory, count: int, limit: i
             strips = len(pieces.offsets) // samples
             part = slice(plane * strips, (plane + 1) * strips)
             grey |= {pieces.places: pieces.offsets[part], pieces.sizes_tag: pieces.counts[part]}
-        # The samples of all pixels are more than the pixels that are limited.
-        image = decoded(_opened(tiff_files.rewritten(data, found, grey), limit * samples))
-        work = GREY_WORK if packed or predicted or bits > 8 else FILTERED_PIXEL_WORK
-        charge_bitmap_work(across * image.height * work)
+        image = decoded(_opened(tiff_files.rewritten(data, found, grey)))
+        if packed or predicted or bits > 8:
+            charge_bitmap_work(across * image.height * SAMPLE_WORK)
         if packed:
             planes = samples if planar else 1
             values = tiff_samples.unpacked(
@@ -250,7 +263,7 @@ def _tiff_samples(data: bytes, found: tiff_files.Directory, count: int, limit: i
     return read if planar else [read[0][sample::samples] for sample in range(count)]
 
 
-def _jpeg_apart(data: bytes, found: tiff_files.Directory, count: int, limit: int) -> list[bytes | array]:
+def _jpeg_apart(data: bytes, found: tiff_files.Directory, count: int) -> list[bytes | array]:
     """As ``_tiff_samples``, of more samples than Pillow's decoder takes: each from a file with only its own, which is
     that of the last scan that has it, and grey where none has."""
     pieces, samples = tiff_files.layout(data, found), found.value(data, tiff_files.SAMPLES, 1)
@@ -262,7 +275,7 @@ def _jpeg_apart(data: bytes, found: tiff_files.Directory, count: int, limit: int
     for sample in range(count):
         parts = with_component(strips, tables, sample, samples)
         apart = _changed(data, found, tiff_files.with_strips(data, found, pieces, parts, changes))
-        planes.append(_tiff_samples(*apart, 4, limit)[-1])
+        planes.append(_tiff_samples(*apart, 4)[-1])
     return planes
 
 

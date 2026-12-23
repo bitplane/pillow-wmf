@@ -34,7 +34,7 @@ from fractions import Fraction
 from ..binary import ResourceLimitError
 from ..budget import charge_bitmap_work
 from . import fax_files
-from .decoding import inflated, per_centimetre, resolution
+from .decoding import inflated, per_centimetre
 from .pixels import UnreadableImage, check_size
 
 BYTE, SHORT, LONG, RATIONAL, UNDEFINED = 1, 3, 4, 5, 7
@@ -172,11 +172,14 @@ def _readable(tag: int, kind: int, count: int, place: int, end: int) -> bool:
     return count * SIZES[kind] <= 4 or place + count * SIZES[kind] <= end
 
 
-def dots_per_inch(data: bytes, found: Directory) -> tuple[float, float]:
+def picture_size(data: bytes, found: Directory) -> tuple[int, int]:
+    return found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
+
+
+def dots(data: bytes, found: Directory) -> tuple:
     """The resolution that the tags declare. Any unit but centimetres is an inch."""
     centimetres = found.value(data, RESOLUTION_UNIT) == CENTIMETRE
-    across, down = found.fraction(data, ACROSS), found.fraction(data, DOWN)
-    return resolution(across, down, per_centimetre if centimetres else float)
+    return found.fraction(data, ACROSS), found.fraction(data, DOWN), per_centimetre if centimetres else float
 
 
 def rewritten(data: bytes, found: Directory, changes: dict) -> bytes:
