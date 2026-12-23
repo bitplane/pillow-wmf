@@ -78,6 +78,13 @@ class RegionMask:
     def tops(self):
         return tuple(top for top, _, _ in self.bands)
 
+    @cached_property
+    def bounds(self) -> Rectangle:
+        """The smallest rectangle around a region that has any pixels."""
+        rows = [endpoints for _, _, endpoints in self.bands if endpoints]
+        tops = [(top, bottom) for top, bottom, endpoints in self.bands if endpoints]
+        return min(row[0] for row in rows), tops[0][0], max(row[-1] for row in rows), tops[-1][1]
+
     def contains(self, x, y):
         index = bisect_right(self.tops, y) - 1
         if index < 0:

@@ -74,6 +74,20 @@ def mono_dib(width, height, bit, colours=((0, 0, 128), (255, 255, 0))):
     return header + table, b"".join(rows)
 
 
+def indexed_dib(width, height, depth, index, colours):
+    """A bottom-up 4 or 8-bit DIB split into (BitmapInfo, bits)."""
+    stride = (width * depth + 31) // 32 * 4
+    header = struct.pack("<IiiHHIIiiII", 40, width, height, 1, depth, 0, stride * height, 0, 0, len(colours), 0)
+    table = b"".join(bytes((b, g, r, 0)) for r, g, b in colours)
+    rows = []
+    for y in range(height - 1, -1, -1):
+        value = 0
+        for x in range(width):
+            value |= index(x, y) << (stride * 8 - depth * (x + 1))
+        rows.append(value.to_bytes(stride, "big"))
+    return header + table, b"".join(rows)
+
+
 def region_data(rectangles):
     left = min(r[0] for r in rectangles)
     top = min(r[1] for r in rectangles)
@@ -503,10 +517,10 @@ SCATTERED = mono_dib(
 )
 
 
-def _brush_through_mask(d, world, place, mask_x=2, mask_y=1):
+def _brush_through_mask(d, world, place, mask_x=2, mask_y=1, *, rop=0x55F00021):
     """A MaskBlt without a source: the brush where the mask is 1, the destination inverted elsewhere."""
     fields, data = source_fields(bitmaps.MaskBlt, (b"", b"", *SCATTERED))
-    fields |= {"bitmap_offset": 0, "bits_offset": 0, "rop": 0x55F00021, "mask_x": mask_x, "mask_y": mask_y}
+    fields |= {"bitmap_offset": 0, "bits_offset": 0, "rop": rop, "mask_x": mask_x, "mask_y": mask_y}
     fields |= dict(zip(("x", "y", "width", "height"), place, strict=True))
     d.add(fixed.SetWorldTransform(*world), bitmaps.MaskBlt(**fields, data=data))
 
@@ -542,6 +556,143 @@ def scaled_brush_masks(d):
         x, y = 2 + 32 * (index % 4), 2 + 32 * (index // 4)
         corner = x + 28 * (across < 0), y + 28 * (down < 0)
         _brush_through_mask(d, (across, 0.0, 0.0, down, *map(float, corner)), place, *offset)
+
+
+def turned_brush_masks(d):
+    """MaskBlts without a source under rotations and shears, and partly outside their mask."""
+    transfer_background(d)
+    whole, beyond = (0, 0, 13, 9), (0, 0, 20, 16)
+    cells = (
+        ((0.96, 0.28, -0.28, 0.96, 6.0, 4.0), whole),
+        ((0.0, 1.0, -1.0, 0.0, 30.0, 6.0), whole),
+        ((1.0, 0.0, 0.5, 1.0, 6.0, 6.0), whole),
+        ((1.92, 0.56, -0.56, 1.92, 10.0, 4.0), whole),
+        ((0.96, 0.28, -0.28, 0.96, 10.0, 4.0), beyond, 5, 3),
+        ((-0.96, 0.28, 0.28, 0.96, 24.0, 6.0), whole),
+        ((0.96, 0.28, -0.28, 0.96, 6.0, 4.0), (13, 0, -13, 9)),
+        ((0.48, 0.14, -0.14, 0.48, 6.0, 4.0), (0, 0, 14, 10)),
+        ((0.96, 0.28, -0.28, 0.96, 10.0, 4.0), beyond, -3, -2),
+    )
+    d.brush(BS_SOLID, 0x4040FF)
+    for index, ((*turn, x, y), place, *offset) in enumerate(cells):
+        _brush_through_mask(d, (*turn, x + 42 * (index % 3), y + 42 * (index // 3)), place, *offset)
+
+
+_TILTED = (0.96, 0.28, -0.28, 0.96)
+_TILTED_LARGE = (1.92, 0.56, -0.56, 1.92)
+_UPRIGHT = (1.0, 0.0, 0.0, 1.0)
+
+
+def brush_masks_by_mode(d):
+    """MaskBlts without a source: turned, in each stretch mode, with part of the mask, all of it and mirrored."""
+    transfer_background(d)
+    d.brush(BS_SOLID, 0x4040FF)
+    for index in range(16):
+        row, column = divmod(index, 4)
+        x, y = 5.0 + 32 * column, 2.0 + 32 * row
+        d.add(fixed.SetStretchBltMode(column + 1 if row < 2 else 1))
+        if row == 0:
+            _brush_through_mask(d, (*(1.3 * value for value in _TILTED), x, y), (0, 0, 13, 9))
+        elif row == 1:
+            _brush_through_mask(d, (*(1.2 * value for value in _TILTED), x, y), (0, 0, 16, 12), 0, 0)
+        elif row == 2:
+            world = _TILTED_LARGE if column < 3 else _UPRIGHT
+            place, offset = (
+                ((12, 0, -12, 9), (14, 1)),
+                ((0, 9, 12, -9), (2, 10)),
+                ((12, 9, -12, -9), (14, 10)),
+                ((12, 9, -12, -9), (14, 10)),
+            )[column]
+            _brush_through_mask(d, (*world, x, y), place, *offset)
+        else:
+            # The same operation on both sides needs no mask, nor one large enough.
+            world, place, rop = (
+                (_TILTED, (0, 0, 20, 16), 0x55550009),
+                (_UPRIGHT, (0, 0, 20, 16), 0x55550009),
+                (_TILTED_LARGE, (12, 0, -12, 5), 0x55F00021),
+                (_UPRIGHT, (0, 9, 12, -9), 0x55F00021),
+            )[column]
+            _brush_through_mask(d, (*world, x, y), place, *((14, 1), (2, 1), (14, 1), (2, 10))[column], rop=rop)
+
+
+def clipped_brush_masks(d):
+    """MaskBlts without a source, upright and turned, cut off by clips and by the edges of the page."""
+    transfer_background(d)
+    d.brush(BS_SOLID, 0x4040FF)
+    for index in range(16):
+        row, column = divmod(index, 4)
+        world = (_UPRIGHT, _TILTED, (2.0, 0.0, 0.0, 2.0), _TILTED_LARGE)[column]
+        x, y = 32 * column + (6 if column == 3 else 2), 32 * row + 2
+        d.add(fixed.SaveDC())
+        if row == 0:
+            y -= 7
+        elif row == 1:
+            d.add(fixed.IntersectClipRect(x + 5, y + 3, x + 30, y + 30))
+        elif row == 2:
+            d.add(fixed.IntersectClipRect(x + 3, y + 2, x + 9, y + 10))
+        else:
+            d.add(fixed.IntersectClipRect(x + 1, y + 1, x + 24, y + 24))
+            d.add(fixed.ExcludeClipRect(x + 1, y + 1, x + 24, y + 6), fixed.ExcludeClipRect(x + 1, y + 6, x + 7, y + 9))
+        if row == 0 and column == 0:
+            x -= 6
+        _brush_through_mask(d, (*world, float(x), float(y)), (0, 0, 13, 9))
+        d.add(fixed.RestoreDC(-1))
+
+
+def turned_masks_by_mode(d):
+    """Turned MaskBlts whose operations are not a plain masked copy, and two-colour DIBs, in each stretch mode."""
+    transfer_background(d)
+    d.brush(BS_SOLID, 0x4040FF)
+    offset = 8 + struct.calcsize("<" + bitmaps.StretchDIBits.wire_layout)
+    info, bits = mono_dib(16, 12, lambda x, y: (73 * x + 41 * y * y + 29 * x * y ^ x * x) % 7 < 3)
+    for index in range(16):
+        row, column = divmod(index, 4)
+        d.add(fixed.SetStretchBltMode(column + 1))
+        world = (*(1.2 * value for value in _TILTED), 6.0 + 32 * column, 2.0 + 32 * row)
+        d.add(fixed.SetWorldTransform(*world))
+        if row == 3:
+            placement = 0, 0, 1, 1, 14, 10, offset, len(info), offset + len(info), len(bits)
+            d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *placement, 0, SRCCOPY, 14, 10, info + bits))
+            continue
+        fields, data = source_fields(bitmaps.MaskBlt, (*SOURCE, *SCATTERED))
+        fields |= {"rop": (0xCCAA0029, 0xF0660046, 0xAACC0020)[row], "width": 13, "height": 9, "src_x": 1, "src_y": 2}
+        beyond = row == 2 and column > 1
+        d.add(bitmaps.MaskBlt(**fields | {"mask_x": 2, "mask_y": 4 if beyond else 1}, data=data))
+
+
+def turned_halftone(d):
+    """DIBs of 1, 4, 8 and 24 bits a pixel, turned in HALFTONE. Below, a BitBlt, a MaskBlt, another ROP and a clip."""
+    transfer_background(d)
+    d.add(fixed.SetStretchBltMode(HALFTONE))
+    bit = lambda x, y: (73 * x + 41 * y * y + 29 * x * y ^ x * x) % 7 < 3  # noqa: E731
+    colours = tuple((40 * (n % 7), 60 * (n % 5), 85 * (n % 4)) for n in range(16))
+    pictures = (
+        mono_dib(16, 12, bit),
+        indexed_dib(16, 12, 4, lambda x, y: (x * y + bit(x, y)) % 16, colours),
+        indexed_dib(16, 12, 8, lambda x, y: (x * y + bit(x, y)) % 16, colours),
+        rgb_dib(16, 12, lambda x, y: colours[(x * y + bit(x, y)) % 16]),
+    )
+    offset = 8 + struct.calcsize("<" + bitmaps.StretchDIBits.wire_layout)
+    for row, (tilt, size) in enumerate((((1.0, 1.0), (16, 12)), ((1.7, 1.7), (14, 10)), ((0.7, 0.8), (16, 12)))):
+        for column, (info, bits) in enumerate(pictures):
+            world = (tilt[0] * 0.96, tilt[0] * 0.28, -tilt[1] * 0.28, tilt[1] * 0.96)
+            d.add(fixed.SetWorldTransform(*world, 7.0 + 32 * column, 1.0 + 32 * row))
+            placement = 0, 0, 0, 0, 16, 12, offset, len(info), offset + len(info), len(bits)
+            d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *placement, 0, SRCCOPY, *size, info + bits))
+    for column in range(4):
+        d.add(fixed.SetWorldTransform(1.2, 0.35, -0.35, 1.2, 7.0 + 32 * column, 97.0))
+        if column == 3:
+            d.add(fixed.IntersectClipRect(4, 3, 13, 10))
+        if column >= 2:
+            info, bits = pictures[0]
+            placement = 0, 0, 0, 0, 16, 12, offset, len(info), offset + len(info), len(bits)
+            rop = SRCCOPY if column == 3 else SRCINVERT
+            d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *placement, 0, rop, 16, 12, info + bits))
+            continue
+        cls = bitmaps.MaskBlt if column else bitmaps.BitBlt
+        fields, data = source_fields(cls, (*pictures[3], *SCATTERED) if column else pictures[3])
+        fields |= {"width": 16, "height": 12, "rop": 0xAACC0020 if column else SRCCOPY}
+        d.add(cls(**fields, data=data))
 
 
 def turned_partial_masks(d):
@@ -2636,6 +2787,11 @@ FEATURES = (
     ("maskblt-partial", partial_mask_blts, (128,)),
     ("masks-turned", turned_partial_masks, (128,)),
     ("maskblt-brush-scaled", scaled_brush_masks, (128,)),
+    ("maskblt-brush-turned", turned_brush_masks, (128,)),
+    ("maskblt-brush-modes", brush_masks_by_mode, (128,)),
+    ("maskblt-brush-clipped", clipped_brush_masks, (128,)),
+    ("maskblt-turned-modes", turned_masks_by_mode, (128,)),
+    ("turned-halftone", turned_halftone, (128,)),
     ("plgblt", plg_blt(False), (128, 51)),
     ("plgblt-masked", plg_blt(True), (128,)),
     ("alphablend", alpha_blend(True), (128, 51)),

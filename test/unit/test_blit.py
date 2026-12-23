@@ -6,6 +6,7 @@ from pillow_wmf import FormatError, RasterContext
 from pillow_wmf.bitmap import RGBBitmap, encode_dib, encode_dib24, read_dib
 from pillow_wmf.bitmap16 import encode_bitmap16
 from pillow_wmf.blit import BlitAxis, StretchAxis
+from pillow_wmf.constants import BLACKONWHITE, WHITEONBLACK
 from pillow_wmf.raster import SourceTransfer, TransferAction
 from pillow_wmf.wmf.objects import BitmapData
 
@@ -272,6 +273,56 @@ def test_a_brush_drawn_through_a_mask_stays_within_it_or_draws_nothing(world, x,
     mask = encode_dib(16, 12, (1,) * 192, depth=1, colors=((0, 0, 0), (255, 255, 255)))
     context.mask_blt(x, 0, width, height, 0, 0, 0x55F00021, None, mask, mask_x, mask_y, 0)
     assert (set(context.image.get_flattened_data()) != {(255, 255, 255)}) is draws
+
+
+def _masked_brush(world, bits, *, rop=0xAAF00021, clip=None):
+    context = RasterContext(32, 32)
+    context.set_graphics_mode(2)
+    context.set_world_transform(*world)
+    context.select_object(context.create_brush(0, 0, 0))
+    if clip is not None:
+        context.intersect_clip_rect(*clip)
+    if bits is None:
+        context.pat_blt(0, 0, 16, 12, PATCOPY)
+    else:
+        mask = encode_dib(16, 12, bits, depth=1, colors=((0, 0, 0), (255, 255, 255)))
+        context.mask_blt(0, 0, 16, 12, 0, 0, rop, None, mask, 0, 0, 0)
+    return {(x, y) for x, y in product(range(32), range(32)) if context.image.getpixel((x, y)) == (0, 0, 0)}
+
+
+@pytest.mark.parametrize("world", ((1.0, 0.0, 0.0, 1.0, 0.0, 0.0), (0.96, 0.28, -0.28, 0.96, 6.0, 4.0)))
+def test_a_mask_that_chooses_between_equal_operations_is_ignored(world):
+    checks = [(x + y) % 2 for y, x in product(range(12), range(16))]
+    assert _masked_brush(world, checks, rop=0xF0F00021) == _masked_brush(world, None)
+
+
+def test_a_clip_moves_the_mask_of_a_brush_a_second_time():
+    """What the clip takes off the left and the top is left out of the mask twice, and the mask starts again."""
+    bits = [x in (3, 6) for _, x in product(range(12), range(16))]
+    world = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    assert {x for x, _ in _masked_brush(world, bits)} == {3, 6}
+    assert {x for x, _ in _masked_brush(world, bits, clip=(2, 0, 16, 12))} == {4}
+    assert {x for x, _ in _masked_brush(world, bits, clip=(12, 0, 16, 12))} == set()
+    assert {x for x, _ in _masked_brush(world, bits, clip=(8, 0, 16, 12))} == {11, 14}
+
+
+def test_a_turned_two_colour_picture_keeps_thin_lines_of_the_winning_colour():
+    """At a third of its size a one pixel line survives in the mode that favours it, and not in the other."""
+    line = encode_dib(
+        24, 24, [x == 12 for _, x in product(range(24), range(24))], depth=1, colors=((0,) * 3, (255,) * 3)
+    )
+
+    def white(mode):
+        context = RasterContext(32, 32)
+        context.set_graphics_mode(2)
+        context.set_world_transform(0.32, 0.09, -0.09, 0.32, 12.0, 8.0)
+        context.pat_blt(-40, -40, 200, 200, 0x42)
+        context.set_stretch_mode(mode)
+        context.stretch_dib(0, 0, 24, 24, 0, 0, 24, 24, SRCCOPY, 0, line)
+        return sum(pixel == (255, 255, 255) for pixel in context.image.get_flattened_data())
+
+    outside = white(BLACKONWHITE)
+    assert white(WHITEONBLACK) >= outside + 8
 
 
 @pytest.mark.parametrize(
