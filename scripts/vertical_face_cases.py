@@ -1,0 +1,185 @@
+"""Text in the vertical faces of outline fonts, whose names begin with an @, level and turned."""
+
+import math
+import struct
+
+from emf_feature_fixtures import ext_text_w
+from vertical_font import BARE, VERTICAL
+
+from pillow_wmf import Font, Recorder
+from pillow_wmf.emf import Metafile, fixed, variable
+from pillow_wmf.emf.objects import LogFont
+
+COMPATIBLE, ADVANCED = 1, 2
+BASELINE = 24
+FRAME = (0, 0, 3387, 3383)
+PAPER = 0xC0E0F0, 0xF0D0C0
+IDEOGRAPH, TEXT = "\u4e00", "\u4e00A"
+
+
+def _font(slot, family, height, width=0, *, charset=1, weight=400, quality=3, **style):
+    name = f"@{family}".encode("utf-16-le").ljust(64, b"\0")
+    logfont = LogFont(
+        height=height, width=width, weight=weight, charset=charset, quality=quality, face_name=name, **style
+    )
+    extension = bytes(256) + struct.pack("<II", 0x08007664, 0)
+    return variable.ExtCreateFontIndirectW(slot, logfont, extension), fixed.SelectObject(slot)
+
+
+# The place, family, height, width and style of each font, the text and its advances.
+LEVEL = (
+    (0, 0, VERTICAL, -20, 0, {"weight": 700}, TEXT, ()),
+    (32, 0, VERTICAL, -20, 0, {"italic": 1}, TEXT, ()),
+    (64, 0, BARE, -20, 0, {"weight": 700, "italic": 1}, TEXT, ()),
+    (96, 0, VERTICAL, -20, 0, {"underline": 1, "strikeout": 1}, TEXT, ()),
+    (0, 32, VERTICAL, -20, 15, {}, IDEOGRAPH, ()),
+    (32, 32, VERTICAL, -20, 0, {}, TEXT, (14, 16)),
+    (64, 32, VERTICAL, -20, 0, {"quality": 4}, TEXT, ()),
+)
+
+
+def _level():
+    records = [fixed.SetBkMode(2)]
+    for number, (x, y, family, height, width, style, text, advances) in enumerate(LEVEL):
+        records += [
+            *_font(1, family, height, width, **style),
+            fixed.SetBkColor(PAPER[number % 2]),
+            fixed.SetTextAlign(0),
+            ext_text_w(None, x, y, text, advances=advances),
+            fixed.SelectObject(0x8000000D),
+            fixed.DeleteObject(1),
+        ]
+    # The same outlines in a path.
+    path = 97, 40
+    records += [
+        *_font(1, VERTICAL, -10),
+        fixed.SetTextAlign(0),
+        fixed.SetBkMode(1),
+        fixed.BeginPath(),
+        ext_text_w(None, *path, TEXT),
+        fixed.EndPath(),
+        fixed.SelectObject(0x80000004),
+        fixed.FillPath(*path, path[0] + 31, path[1] + 11),
+    ]
+    return records
+
+
+# Where in its cell a text has room that is turned by an angle, and world transforms, with room for theirs.
+ROOM = {0: (3, 2), 900: (2, 28), 2700: (30, 4)}
+LEVELLED, SLANTED, STRETCHED = (1, 0, 0, 1), (1, 0, -0.4, 1), (2, 0, 0, 1.5)
+TURNED = (
+    (0, 2700, 2700, {}, COMPATIBLE, LEVELLED, ()),
+    (0, 900, 900, {}, COMPATIBLE, LEVELLED, ()),
+    (0, 2700, 2700, {}, COMPATIBLE, LEVELLED, (15, 9)),
+    (0, 2700, 2700, {"weight": 700, "underline": 1, "strikeout": 1}, COMPATIBLE, LEVELLED, ()),
+    (0, 2700, 2700, {"italic": 1}, COMPATIBLE, LEVELLED, ()),
+    (10, 2700, 2700, {}, COMPATIBLE, LEVELLED, ()),
+    (0, 2700, 0, {}, ADVANCED, LEVELLED, ()),
+    (0, 0, 0, {}, ADVANCED, STRETCHED, ()),
+)
+
+
+def _turned():
+    records = [fixed.SetBkMode(2)]
+    for cell, (width, escapement, orientation, style, mode, world, advances) in enumerate(TURNED, 8):
+        row, column = divmod(cell, 4)
+        x, y = ROOM[escapement]
+        if orientation != escapement:
+            x = 14
+        height = -9 if world == STRETCHED else -14
+        records += [
+            *_font(1, VERTICAL, height, width, escapement=escapement, orientation=orientation, **style),
+            fixed.SetWorldTransform(*map(float, world), float(32 * column + x), float(32 * row + y)),
+            fixed.SetBkColor(PAPER[(row + column) % 2]),
+            fixed.SetTextAlign(0),
+            ext_text_w(None, 0, 0, TEXT, mode=mode, advances=advances),
+            fixed.SelectObject(0x8000000D),
+            fixed.DeleteObject(1),
+        ]
+    return records
+
+
+def _styles():
+    return _level() + _turned()
+
+
+# The family, height, angle or world transform and character of each cell. The middle of its ink is in the middle of
+# the cell.
+OBLIQUE = (
+    *((VERTICAL, -20, angle, IDEOGRAPH) for angle in (150, 300, 450, 600, 1200, 2100, 3300)),
+    (VERTICAL, -14, 450, IDEOGRAPH),
+    (VERTICAL, -17, 3300, IDEOGRAPH),
+    *((BARE, -20, angle, IDEOGRAPH) for angle in (300, 450, 3300)),
+    (VERTICAL, -20, 3300, "\u3042"),
+    *((VERTICAL, -20, world, IDEOGRAPH) for world in (SLANTED, (1, 0.25, 0, 1), (1, 0, 0.3, 1))),
+)
+
+
+def _oblique():
+    records = [fixed.SetBkMode(1), fixed.SetTextAlign(BASELINE)]
+    for cell, (family, height, turn, text) in enumerate(OBLIQUE):
+        world, angle = (LEVELLED, turn) if isinstance(turn, int) else (turn, 0)
+        cosine, sine = math.cos(math.radians(angle / 10)), math.sin(math.radians(angle / 10))
+        along, up = -height * 0.55, -height * 0.1
+        x, y = along * cosine - up * sine, -along * sine - up * cosine
+        x, y = x * world[0] + y * world[2], x * world[1] + y * world[3]
+        row, column = divmod(cell, 4)
+        origin = float(32 * column + 16 - round(x)), float(32 * row + 16 - round(y))
+        records += [
+            *_font(1, family, height, escapement=angle, orientation=angle),
+            fixed.SetWorldTransform(*map(float, world), *origin),
+            ext_text_w(None, 0, 0, text, mode=ADVANCED if angle == 0 else COMPATIBLE),
+            fixed.SelectObject(0x8000000D),
+            fixed.DeleteObject(1),
+        ]
+    return records
+
+
+def emf_cases():
+    for name, records in {"styles": _styles, "oblique": _oblique}.items():
+        yield f"emf-vertical-{name}", Metafile.build(records(), frame=FRAME)
+
+
+# Two characters of two bytes and one of one, and a kana of one byte before a letter.
+MIXED, KANA = "\u4e00\u3042A".encode("cp932"), b"\xb1A"
+# The place, escapement, charset, text and advances of each run, whether it is underlined, and its page's scale.
+BYTES = (
+    (1, 1, 0, 128, MIXED, (), 0, (1, 1)),
+    (56, 1, 0, 128, KANA, (), 0, (1, 1)),
+    (90, 1, 0, 0, b"AA", (), 1, (1, 1)),
+    (1, 25, 0, 128, MIXED, (10, 9, 13, 5, 12), 0, (1, 1)),
+    (56, 25, 0, 128, MIXED, (), 1, (1, 1)),
+    (24, 50, 2700, 128, MIXED, (), 0, (1, 1)),
+    (48, 50, 2700, 128, MIXED, (10, 9, 13, 5, 12), 0, (1, 1)),
+    (72, 50, 2700, 128, MIXED, (), 1, (1, 1)),
+    (80, 98, 900, 128, MIXED, (), 0, (1, 1)),
+    (105, 98, 2700, 128, MIXED, (), 0, (1, -1)),
+    (1, 102, 0, 128, MIXED, (), 0, (2, 1)),
+)
+
+
+def wmf_cases():
+    r = Recorder()
+    r.set_map_mode(8)
+    r.set_window_extent(128, 128)
+    r.set_background_mode(2)
+    for number, (x, y, escapement, charset, text, advances, underline, scale) in enumerate(BYTES):
+        r.set_viewport_extent(*(128 * value for value in scale))
+        r.set_viewport_origin(x, y)
+        font = Font(
+            height=-20,
+            escapement=escapement,
+            orientation=escapement,
+            weight=400,
+            underline=underline,
+            charset=charset,
+            quality=3,
+            face_name=f"@{VERTICAL}".encode().ljust(32, b"\0"),
+        )
+        r.select_object(r.create_font(font))
+        r.set_background_color(PAPER[number % 2])
+        if advances:
+            r.ext_text_out(0, 0, text, advances=advances)
+        else:
+            r.text_out(0, 0, text)
+    yield "text-vertical-faces", r

@@ -9,7 +9,7 @@ from its exact place. An em of 32768 pixels or more wraps.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from math import floor, isqrt
 
@@ -103,6 +103,18 @@ class Scaler:
 
     def __call__(self, u, v):
         return self.place(self.across(u), self.up(v))
+
+    def sideways(self) -> "Scaler":
+        """The scaler of an outline that is turned a quarter anticlockwise before all else."""
+        xx, xy, yx, yy = self.turn
+        return replace(
+            self,
+            across=self.up,
+            up=self.across,
+            turn=(yx, yy, -xx, -xy),
+            pixels_across=self.pixels_per_em,
+            pixels_per_em=self.pixels_across,
+        )
 
 
 def _diagonal(xx, xy, yx, yy) -> bool:

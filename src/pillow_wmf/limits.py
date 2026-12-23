@@ -21,7 +21,8 @@ class Limits:
 
     ``max_bytes`` is how large the file may be, once it is unpacked if it is
     compressed. Reading one takes up to about thirty times its size in memory.
-    Give a larger number to read a larger file.
+    Give a larger number to read a larger file. Of a spool file it is how large
+    each page may be, and how much memory its fonts may take together.
 
     The others are what a small file may use on a small picture, and grow with
     the sizes of both, that of a compressed file as it is stored.
@@ -121,6 +122,6 @@ SLOT_BYTES = 8
 MAX_OUTLINE_CELLS = 1 << 20
 # Pixel rows a recording DC scans to find the box of a clip path's region.
 MAX_CLIP_PATH_ROWS = 1 << 20
-# The clip region of an EMF that is played turned is kept this many pixels beyond
-# the surface, for later offsets to move into view.
-CLIP_MARGIN = 4096
+# An outline in the clip that has no more rows than this becomes pixels, all of
+# them, once the clip moves. Taller ones are scanned again for each move.
+MOVED_OUTLINE_ROWS = 10_000

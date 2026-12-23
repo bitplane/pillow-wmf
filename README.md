@@ -18,6 +18,10 @@ with Image.open("drawing.wmf") as image:
 Compressed files, `.wmz` and `.emz`, open in the same way. So do clipboard files,
 `.clp`, and metafiles that still have their clipboard or OLE header.
 
+The pages of a print spool file, `.spl`, are the frames of its image, as in a
+TIFF: `image.seek(1)` goes to the second. They are drawn with the TrueType and
+OpenType fonts that the file carries.
+
 Omit `load()` to draw at the file's own size. A WMF without a placeable header
 has none, so it takes the shape of the window it sets, 1024 pixels on the longer
 side, or is 128 pixels square if it sets none. `image.info["dpi"]` is the

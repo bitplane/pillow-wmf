@@ -2,12 +2,15 @@
 
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from PIL import Image
 
 from ._values import freeze_fields
 from .binary import pack
+
+if TYPE_CHECKING:
+    from .clip import PolygonRegion
 
 # The bits of a pixel and Pillow's name for its layout in a DIB, for each image mode that fits one unchanged.
 IMAGE_MODES = {"1": (1, "1"), "L": (8, "L"), "P": (8, "P"), "RGB": (24, "BGR")}
@@ -159,6 +162,21 @@ class RegionGeometry:
         bound = min(lefts), min(tops), max(rights), max(bottoms)
         header = pack("4I4i", 32, 1, len(rectangles), 16 * len(rectangles), *bound)
         return header + b"".join(pack("4i", *rectangle) for rectangle in rectangles)
+
+
+@dataclass(frozen=True)
+class RegionOutline:
+    """A ``RegionGeometry`` given by polygons, which can be huge: its rectangles are found once they are asked for."""
+
+    polygons: "PolygonRegion"
+
+    @cached_property
+    def rectangles(self) -> tuple[tuple[int, int, int, int], ...]:
+        return tuple(self.polygons.whole().rectangles())
+
+    @cached_property
+    def data(self) -> bytes:
+        return RegionGeometry(self.rectangles).data
 
 
 @dataclass(frozen=True)

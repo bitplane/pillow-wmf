@@ -99,7 +99,8 @@ def test_the_bounds_of_a_placeable_file_are_its_window_unless_it_is_played():
 
 def test_render_and_load_take_the_same_options():
     options = [set(inspect.signature(function).parameters) for function in (render, WmfImageFile.load)]
-    assert options[0] - {"source"} == options[1] - {"self"}
+    # An image has a page already, by ``seek``.
+    assert options[0] - {"source", "page"} == options[1] - {"self"}
 
 
 def test_render_never_silently_returns_partial_output():

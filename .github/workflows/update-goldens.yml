@@ -116,6 +116,7 @@ on:
           - font-links-large
           - clip-box
           - recorded-clips
+          - tall-clips
           - arabic
           - arabic-layout
           - arabic-unrealized

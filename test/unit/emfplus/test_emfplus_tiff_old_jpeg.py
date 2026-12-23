@@ -1,16 +1,17 @@
 """JPEG of the old kind in TIFF beyond the sheets of scripts/emfplus_old_jpeg_fixtures.py: pictures that are others on
 Windows, as told above ``REBUILT_JPEG``, and more of what its decoder loses by reading ahead."""
 
+import io
 import runpy
 from pathlib import Path
 
 import pytest
 from image_rows import rows, undrawn
+from PIL import Image
 
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.tiff_old_jpeg import REBUILT_JPEG
-from pillow_wmf.gdi import UnsupportedOperation
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -162,11 +163,90 @@ def test_several_tiles(files):
         assert approximation(data) == REBUILT_JPEG
 
 
-def test_a_picture_too_wide_to_repeat_its_chroma(files):
-    """Its chroma is blended, for want of a header with twice its columns."""
-    narrow, wide = (files["drawn"](sampling=(2, 1), size=(width, 8)) for width in (32750, 32752))
-    assert approximation(narrow) is None
-    assert approximation(wide) == REBUILT_JPEG
+@pytest.mark.parametrize("sampling", [(1, 1), (2, 1)])
+@pytest.mark.parametrize("tile", [(32, 32), (4096, 16), (65504, 16), (32, 65488)])
+def test_a_tile_wider_than_the_picture(files, sampling, tile):
+    """Its rows of blocks are read as if they were no longer than those of the picture, as Windows drew these."""
+    entropy, whole, size = files["entropy"], files["whole"], (16, 16)
+    data = entropy(whole(files["drawing"](3, sampling, (tile[0], 16))[:4]))
+    drawn = files["tiled"](size, tile, data, sampling=sampling)
+    assert rows(drawn) == rows(files["old_jpeg"]([data], sampling=sampling, size=size))
+    assert approximation(drawn) is None
+
+
+def test_tiles_wider_than_a_jpeg_image(files):
+    """Windows draws several tiles as something else, and these are wider than what libjpeg reads."""
+    entropy, whole, drawing = files["entropy"], files["whole"], files["drawing"]
+    long, size = files["LONG"], (24, 32)
+    units = [row + [[(0, 0)]] * (8192 - len(row)) for row in drawing(1, size=size)]
+    tiles = [entropy(whole(units[at : at + 2])) for at in (0, 2)]
+    changes = {files[tag]: None for tag in ("STRIP_OFFSETS", "STRIP_COUNTS", "ROWS_PER_STRIP")}
+    changes |= {files["TILE_WIDTH"]: (long, [65536]), files["TILE_LENGTH"]: (long, [16])}
+    changes |= {files["TILE_OFFSETS"]: (long, [0, 0]), files["TILE_COUNTS"]: (long, list(map(len, tiles)))}
+    data = files["old_jpeg"](tiles, files["GREY_TABLES"], size=size, changes=changes)
+    assert rows(data) == rows(files["drawn"](1, size=size))
+    assert approximation(data) == REBUILT_JPEG
+
+
+def damaged_block(files, bits):
+    """A picture of three blocks, of which the second has ``bits`` in its codes and the third follows them."""
+    before = files["code"](40) + files["code"](0)
+    digits = before + bits + files["code"](-90) + files["code"](0)
+    digits += "1" * (-len(digits) % 8)
+    data = int(digits, 2).to_bytes(len(digits) // 8).replace(b"\xff", b"\xff\0")
+    picture = files["old_jpeg"]([data], files["GREY_TABLES"], size=(24, 8))
+    return [rows(picture)[0][at] for at in (0, 32, 64)]
+
+
+def test_bits_that_are_no_code(files):
+    """Windows' decoder passes 32 of them, and takes them for an unchanged level or the end of a block. Libjpeg passes
+    17."""
+    none, code = "1111" + "0" * 28, files["code"]
+    whole = damaged_block(files, code(16) + code(0))
+    assert len(set(whole)) == 3
+    assert damaged_block(files, code(16) + none) == whole
+    first, second, third = damaged_block(files, none + code(0))
+    assert first == second == whole[0] and third == whole[2] - 16
+
+
+def test_restart_markers_that_are_not_there_or_not_due(files):
+    """As libjpeg finds its way after them."""
+    size, stream = (64, 40), io.BytesIO()
+    levels = bytes((x * 5 + y * 3 + x * y) % 256 for y in range(size[1]) for x in range(size[0]))
+    Image.frombytes("L", size, levels).save(stream, "JPEG", restart_marker_blocks=2)
+    jpeg, markers = stream.getvalue(), files["MARKERS"]
+    *_, data = files["jpeg_parts"](jpeg)
+    before = jpeg[: jpeg.index(data)]
+    first, second, third = (data.index(marker) for marker in markers[:3])
+    seen = set()
+    for damaged in (
+        data,
+        data[:second],
+        data[:first] + data[second:],
+        data[:first] + data[third:],
+        data[:first] + data[data.index(markers[5]) :],
+        data[:first] + markers[0] + data[first:],
+        data[:first] + markers[2] + data[first + 2 :],
+        data[:first] + markers[4] + data[first + 2 :],
+        data[:first] + markers[7] + data[first + 2 :],
+        data.replace(markers[0], b""),
+        data.replace(markers[0], b"").replace(markers[1], markers[2]),
+    ):
+        with Image.open(io.BytesIO(before + damaged + files["END"])) as image:
+            expected = image.convert("RGBA").tobytes()
+        together = {"x": before + damaged + files["END"]}
+        assert b"".join(rows(files["photograph"]("x", files=together, sampling=None, size=size, restart=2))) == expected
+        seen.add(expected)
+    assert len(seen) > 6
+
+
+def test_damaged_tables(files):
+    """Of more codes than their lengths allow, and of levels that JPEG doesn't have."""
+    levels, slopes = files["HUFFMAN"]
+    for lengths, symbols in ((b"\3" + levels[1:16], levels[16:]), (levels[:16], levels[16:-1] + b"\x10")):
+        damaged = lengths + symbols.ljust(sum(lengths), b"\0")
+        tables = files["STEPS"], files["OTHER_STEPS"], damaged, levels, slopes, slopes
+        assert undrawn(files["drawn"](tables=tables))
 
 
 def test_samples_that_windows_does_not_draw(files):
@@ -178,17 +258,6 @@ def test_samples_that_windows_does_not_draw(files):
             assert undrawn(drawn(4, components=files["GREY_TABLES"] * 4, kind=files[kind], changes=changes))
     assert undrawn(drawn(changes={planar: (short, [2])}))
     assert rows(drawn(1, changes={planar: (short, [2])})) == rows(drawn(1))
-
-
-def test_what_libjpeg_does_not_read_is_refused(files):
-    """Windows draws units of 18 blocks. It draws no picture larger than JPEG can be, but these are smaller."""
-    entropy, units = files["entropy"], files["drawing"](1)
-    large = [
-        files["old_jpeg"]([entropy(units[0])], files["GREY_TABLES"], size=size) for size in ((65501, 8), (8, 65501))
-    ]
-    for data in (files["drawn"](sampling=(4, 4)), *large):
-        with pytest.raises(UnsupportedOperation, match="JPEG of the old kind in TIFF"):
-            load_image(Bitmap.from_file(data))
 
 
 def test_inks(files):

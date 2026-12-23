@@ -13,6 +13,7 @@ from io import BytesIO
 from itertools import pairwise
 from threading import Lock
 
+from fontTools.misc.psCharStrings import T2OutlineExtractor
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont, TTLibError
 from fontTools.ttLib.tables.otBase import BaseTable
@@ -277,6 +278,22 @@ class TrueTypeBoxes(_Boxes):
         return Composites(self._glyph, count)
 
 
+class _Outline(T2OutlineExtractor):
+    """Draws a PostScript outline, but not one whose subroutines call others until there is no end to it."""
+
+    CALLS = 1 << 16
+
+    def reset(self):
+        super().reset()
+        self._calls = 0
+
+    def execute(self, charString):
+        self._calls += 1
+        if self._calls > self.CALLS:
+            raise TTLibError("An outline of too many subroutines")
+        super().execute(charString)
+
+
 class OutlineBoxes(_Boxes):
     """The bounds of PostScript outlines, which have to be drawn for it.
 
@@ -322,7 +339,9 @@ class OutlineBoxes(_Boxes):
             if not 0 <= index < len(names):
                 return None
             name, pen = names[index], BoundsPen(glyphs)
-            glyphs[name].draw(pen)
+            outline = glyphs.charStrings[name]
+            outline.outlineExtractor = _Outline
+            outline.draw(pen)
             return None if pen.bounds is None else (metrics[name][1], tuple(round(value) for value in pen.bounds))
 
 

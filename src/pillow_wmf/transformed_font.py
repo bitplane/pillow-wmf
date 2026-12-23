@@ -6,7 +6,7 @@ world-to-device transform together.
 
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from math import floor, isfinite, sqrt
+from math import ceil, floor, hypot, isfinite, sqrt
 
 import freetype as ft
 from PIL import Image
@@ -67,6 +67,13 @@ def fills_outlines(box, quality) -> bool:
     """
     limit = 800 if quality == 3 else 400
     return box[1] > limit or box[0] > 2 * limit
+
+
+def most_pixels(quality) -> int:
+    """The pixels of the largest glyph that is drawn as a bitmap: the most that ``fills_outlines`` leaves, and a quarter
+    more for a slant. The box that a damaged font states can be far smaller than its glyphs, and each of their pixels
+    takes kilobytes."""
+    return 1600 * 1000 if quality == 3 else 800 * 500
 
 
 def realizes(bounds, matrix) -> bool:
@@ -274,8 +281,8 @@ class TransformedFont(OutlineFont):
         return self._scan(index, max_pixels) if self.quality == 3 else self._sampled(index, max_pixels)
 
     def _scan(self, index, max_pixels):
-        glyph = super()._scan(index, max_pixels)
-        if self.matrix[0] < 0 and self._smeared() and not self.postscript:
+        glyph = super()._scan(index, min(max_pixels, most_pixels(3)))
+        if self._glyph_matrix(index)[0] < 0 and self._smeared() and not self.postscript:
             first, last = self._columns(index)
             if first == last:
                 # Simulated bold loses ink that spans no pixel centre when it smears to the left.
@@ -292,21 +299,22 @@ class TransformedFont(OutlineFont):
         if not contours:
             return empty
         xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
-        if ((max(xs) - min(xs)) // 64 + 3) * ((max(ys) - min(ys)) // 64 + 1) > max_pixels:
+        most = min(max_pixels, most_pixels(self.quality))
+        if ((max(xs) - min(xs)) // 64 + 3) * ((max(ys) - min(ys)) // 64 + 1) > most:
             raise ResourceLimitError("Glyph pixel limit exceeded")
-        scale = self._scaler()
+        scale = self._glyph_scaler(index)
         if scale.diagonal:
             # ClearType's scan moves the overscaled outline, so by a 64th of a sample; gray moves by a pixel's.
             shift = 1 if gray else Fraction(1, samples)
             contours = [[(x + shift, *rest) for x, *rest in contour] for contour in contours]
         bold = (0, 0)
         if self._smeared() and not self.postscript:
-            bold = sampled_bold(self._strength(), self.matrix)
+            bold = sampled_bold(self._strength(), self._glyph_matrix(index))
         a, b, c, d = self.matrix
         across = down = None
         if self.bounds is not None and (b or c):
             # The font-wide bitmap cuts the columns before they are filtered, as ``_cropped`` cuts pixels.
-            across, down = self.bitmap_box()
+            across, down = self.bitmap_box(index)
         (width, height), (left, top), pixels, _ = smoothed_mask(
             contours,
             self.quality,
@@ -356,10 +364,10 @@ class TransformedFont(OutlineFont):
         # PostScript outlines are bold as bitmaps only.
         return contours if self.postscript else super()._bolder(contours)
 
-    def _finished(self, pixels):
+    def _finished(self, pixels, index):
         if not self.postscript:
-            return self._cropped(super()._finished(pixels))
-        pixels = self._cropped(pixels)
+            return self._cropped(super()._finished(pixels, index), index)
+        pixels = self._cropped(pixels, index)
         return spread(pixels, (1, 0), self._repeats()) if self._smeared() else pixels
 
     def _repeats(self) -> int:
@@ -424,10 +432,28 @@ class TransformedFont(OutlineFont):
             whole=self.whole_pixels,
         )
 
+    def _shift(self, index) -> tuple:
+        """By the height of the glyph's cell above its baseline, and the font's descent across the run.
+
+        Off the axes every glyph starts at the font's ascent, further on the narrower the angle between the axes is, and
+        the sum is rounded instead of its parts. PostScript outlines are not moved by whole pixels.
+        """
+        a, b, c, d = map(Fraction, self.matrix)
+        descent = self.turned.descent
+        if self.postscript:
+            top = self.turned.ascent
+            return a * top - b * descent, c * top - d * descent
+        if not (b or c) or not (a or d):
+            _, top = self.turned.cell(index)
+            return tuple(half_away(along * top) - half_away(up * descent) for along, up in ((a, b), (c, d)))
+        area = abs(a * d - b * c)
+        top = self.turned.ascent * (hypot(a, c) * hypot(b, d) / float(area) if area else 1)
+        return tuple(half_away(float(along) * top - float(up * descent)) for along, up in ((a, b), (c, d)))
+
     def _cleartype(self) -> bool:
         return self.quality not in (3, 4)
 
-    def _cropped(self, pixels):
+    def _cropped(self, pixels, index):
         """The pixels within the font-wide bitmap, which leaves no room for simulated bold.
 
         It is the box of the font's bounds (sheared for italic), widened by
@@ -437,7 +463,7 @@ class TransformedFont(OutlineFont):
         if not pixels or self.bounds is None or not (self.matrix[1] or self.matrix[2]):
             return pixels
         limits = []
-        for axis, (low, high, most) in enumerate(self.bitmap_box()):
+        for axis, (low, high, most) in enumerate(self.bitmap_box(index)):
             values = [pixel[axis] for pixel in pixels]
             if low - min(values) > most or max(values) + 1 - high > most:
                 return set()
@@ -445,12 +471,17 @@ class TransformedFont(OutlineFont):
         (x0, x1), (y0, y1) = limits
         return {(x, y) for x, y in pixels if x0 <= x < x1 and y0 <= y < y1}
 
-    def bitmap_box(self):
+    def bitmap_box(self, index):
         """The font-wide bitmap's first and past-last pixels across and down, and how far beyond them a glyph may
         reach before it is dropped. See ``_cropped``."""
         em = pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
         box = []
-        extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em, oblique=self.oblique)
+        if self._sideways(index):
+            extent = bitmap_extent(self.bounds, self._glyph_matrix(index), self.units_per_em)
+            shifts = self._shift(index)
+            extent = [(floor(low + by), ceil(high + by)) for (low, high), by in zip(extent, shifts, strict=True)]
+        else:
+            extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em, oblique=self.oblique)
         for axis, (low, high) in enumerate(extent):
             size = high - low + (max(0, 2 * em - 1) // 100 + 1 if self.embolden else 0)
             box.append((low, high, max(10, em if axis else ((size + 7) & ~7) >> 2)))
@@ -649,6 +680,9 @@ class TransformedFont(OutlineFont):
         top = half_away(float32(float32(-(self.ascent + margin)) * side_length))
         bottom = half_away(float32(float32(self.descent + margin) * side_length))
         ascent, descent = ((15 - top) >> 4) * 16, ((bottom + 15) >> 4) * 16
+        if self.turned is not None and self.postscript:
+            # The vertical face keeps its upright cell, cut down to whole pixels.
+            ascent, descent = (int(units * side_length / 16) * 16 for units in (self.ascent, self.descent))
         return Frame(
             base,
             side,
@@ -696,7 +730,11 @@ class TransformedFont(OutlineFont):
         face = self._ft_face()
         face.load_glyph(index if 0 <= index < face.num_glyphs else 0, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
         shear = SLANT if self.oblique else 0
-        xs = [x + shear * y for x, y in face.glyph.outline.points] or [0]
+        points = face.glyph.outline.points
+        if self._sideways(index):
+            _, top = self.turned.cell(index)
+            points = [(top - y, x - self.turned.descent) for x, y in points]
+        xs = [x + shear * y for x, y in points] or [0]
         length = self.frame().base_length
         if self.matrix[0]:
             return min(xs) * Fraction(length) / 16, max(xs) * Fraction(length) / 16

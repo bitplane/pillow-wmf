@@ -103,6 +103,13 @@ class UprightMetrics:
     # The glyphs of other forms for vertical text.
     variants: dict[int, int]
 
+    def cell(self, index: int, ink_top: int) -> tuple[int, int]:
+        """The height of a glyph's cell, and how far its top is above the baseline."""
+        if index not in self.cells:
+            return self.ascent + self.descent, self.ascent
+        height, free = self.cells[index]
+        return height, free + ink_top
+
     @classmethod
     def read(cls, font: NumberedFont) -> "UprightMetrics":
         os2, cells = font["OS/2"], {}

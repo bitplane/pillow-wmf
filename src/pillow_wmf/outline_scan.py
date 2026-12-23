@@ -548,16 +548,17 @@ def covered_runs(contours, *, closed, dropout, stubs=True, scale=(1, 1)):
     that a large glyph costs its rows and not its pixels.
     """
     if dropout or not closed:
-        covered = sorted(
-            scan_outline(contours, closed=closed, dropout=dropout, stubs=stubs, scale=scale),
-            key=lambda pixel: pixel[::-1],
-        )
+        # Sorting the pixels themselves would take most of the time of a large glyph.
+        columns = defaultdict(list)
+        for column, row in scan_outline(contours, closed=closed, dropout=dropout, stubs=stubs, scale=scale):
+            columns[row].append(column)
         runs = []
-        for column, row in covered:
-            if runs and runs[-1][0] == row and runs[-1][2] == column:
-                runs[-1][2] += 1
-            else:
-                runs.append([row, column, column + 1])
+        for row in sorted(columns):
+            for column in sorted(columns[row]):
+                if runs and runs[-1][0] == row and runs[-1][2] == column:
+                    runs[-1][2] += 1
+                else:
+                    runs.append([row, column, column + 1])
         return [tuple(run) for run in runs]
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
