@@ -14,7 +14,8 @@ FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/stubs.ttf"
 SIZED_PATH = FONT_PATH.with_name("stubs-sized.ttf")
 FAMILIES = {FONT_PATH: "Pillow WMF Stubs", SIZED_PATH: "Pillow WMF Stubs Sized"}
 GRIDFIT, DOGRAY = 1, 2
-EM, ADVANCE, ASCENT, DESCENT = 1000, 700, 800, 200
+# Widths asked of GDI are in fractions of the average width: those of 800 give ems of whole 64ths of a pixel.
+EM, ADVANCE, AVERAGE, ASCENT, DESCENT = 1000, 700, 800, 800, 200
 # Contours of (x, y) corners, y up; a third value of 0 marks the control point of an arc.
 LETTERS = {
     # A stem with a curved flag, as a 1 has.
@@ -194,6 +195,7 @@ def font_bytes(path=FONT_PATH):
         }
     )
     builder.setupOS2(
+        xAvgCharWidth=AVERAGE,
         sTypoAscender=ASCENT,
         sTypoDescender=-DESCENT,
         usWinAscent=ASCENT,

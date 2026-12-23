@@ -403,7 +403,7 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
     glyph bitmap. A stretch beside a pixel
     already covered is left alone; rows go first, then each column from the
     top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
-    stretches at a tip of the glyph (see ``draws_stubs``). ``scale`` multiplies
+    stretches at a tip of the glyph (see ``dropout_control``). ``scale`` multiplies
     the points across and down first.
     """
     contours, unit = _integral(contours, scale)
@@ -485,8 +485,8 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
 
     def crossings_between(axis, line, pixel):
         """How often the outline crosses the centre ``line`` of ``axis`` between the centres of a pixel and the one
-        before it."""
-        return sum((pixel - 1) * whole + half < position <= pixel * whole + half for position in crossed(axis, line))
+        before it, or on one of them."""
+        return sum((pixel - 1) * whole + half <= position <= pixel * whole + half for position in crossed(axis, line))
 
     def stub(axis, line, pixel):
         """Whether the glyph ends beside a stretch on ``line``: of the square between its two pixel centres and those
