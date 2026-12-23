@@ -8,17 +8,28 @@ tile holds the pixels of a JPEG file of its own, without a header.
 import re
 import struct
 from dataclasses import dataclass, replace
-from functools import cached_property
+from functools import cached_property, partial
 from itertools import islice
 
-from PIL import Image, ImageChops, ImageMath
+from PIL import Image, ImageChops
 
 from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from . import jpeg_blocks, tiff_files
 from .decoding import PROFILED_WORK, EncodedImage, Rows, check_convertible, decoded, open_image, profiled, rgba
 from .jpeg_blocks import BLOCK_WORK, READING_WORK, SIDE, Plane, restart, segment
-from .jpeg_files import JPEG_END, JPEG_MARKER, JPEG_RESTARTS, in_one_scan, in_ycbcr, read_jpeg, samples_of, samplings
+from .jpeg_files import (
+    JPEG_END,
+    JPEG_MARKER,
+    JPEG_RESTARTS,
+    first_sample,
+    in_one_scan,
+    in_ycbcr,
+    in_ycck,
+    read_jpeg,
+    samples_of,
+    samplings,
+)
 from .jpeg_read_ahead import END, MOST_AHEAD, Codes, huffman_codes, marker_ahead
 from .pixels import UnreadableImage
 
@@ -36,8 +47,15 @@ LARGEST_SIDE = 65500  # Of the pictures that Windows' decoder reads, and Pillow'
 STRIP_WORK = 8000  # Of a strip or tile as a JPEG file, whatever its size.
 ANY_MARKER = re.compile(rb"\xff[^\0]")
 FIRST_INTERVAL, EVERYTHING = 1, 2  # What Windows' decoder loses of a strip.
-# What blue and red chroma add to red, green and blue, in units of 1/65536, as in Windows' decoder.
-CHROMA_PARTS = (0, 91881), (-22554, -46802), (116130, 0)
+# To red, green and blue from a level, blue and red chroma, as in Windows' decoder; Pillow's is up to one level off. The
+# single precision that Pillow uses is exact for these.
+FROM_YCBCR = [
+    part / 65536
+    for level, *chroma in ((65536, 0, 91881), (65536, -22554, -46802), (65536, 116130, 0))
+    for part in (level, *chroma, -128 * sum(chroma))
+]
+# How many blocks the first sample has for each one of the others where libjpeg blends those, across and down.
+BLENDED = {(2, 1), (1, 2), (2, 2)}
 
 
 @dataclass
@@ -125,16 +143,17 @@ def _from_file(file: bytes, limit: int, photometric: int, samples: int) -> Encod
     kinds of files, and the tags say what the samples mean."""
     if photometric == tiff_files.YCBCR:
         file = in_ycbcr(file)
-    # It gives alpha for a table to change.
-    picture = replace(read_jpeg(file, limit), without_alpha=False)
     sampled = samplings(file)
+    blended = len(sampled) > 1 and sampled[0] in BLENDED
+    # It gives alpha for a table to change.
+    picture = replace(read_jpeg(file, limit, partial(_repeated, photometric) if blended else None), without_alpha=False)
     if len(sampled) != samples or 3 in sampled[0] or {*sampled[1:]} - {(1, 1)}:
         raise UnreadableImage("Windows does not open JPEG of the old kind in TIFF whose samples are not like that")
     if not in_one_scan(file):  # The decoder leaves nothing but zeros.
         zeros = Image.new({1: "L", 3: "RGB", 4: "CMYK"}[samples], picture.size)
         return replace(picture, decode=lambda: (profiled if zeros.mode == "CMYK" else rgba)(zeros))
     rgb, (across, down) = photometric == tiff_files.RGB, sampled[0]
-    if not rgb and across * down + samples - 1 <= jpeg_blocks.MOST_TOGETHER:
+    if blended or not rgb and across * down + samples - 1 <= jpeg_blocks.MOST_TOGETHER:
         return picture
 
     def rows() -> Rows:
@@ -142,6 +161,14 @@ def _from_file(file: bytes, limit: int, photometric: int, samples: int) -> Encod
         return rgba(samples_of(apart, converted=False)) if rgb else read_jpeg(apart, limit).decode()
 
     return replace(picture, decode=rows)
+
+
+def _repeated(photometric: int, file: bytes) -> Rows:
+    """The picture of a file with the samples after the first repeated, where libjpeg blends them."""
+    first, others = first_sample(file), jpeg_blocks.reduced_samples(file)
+    ycbcr = photometric == tiff_files.YCBCR or photometric != tiff_files.RGB and in_ycck(file)
+    image = _picture([first, *others], first.size, samplings(file)[0], ycbcr=ycbcr)
+    return profiled(image) if image.mode == "CMYK" else rgba(image)
 
 
 def _described(data: bytes, found: tiff_files.Directory, headers: Headers, limit: int) -> tuple[Image.Image, bool]:
@@ -317,32 +344,29 @@ def _decoded_strip(headers: Headers, size: tuple[int, int], in_row: int, pixels:
     sorts = [Plane(across, down, seen * across)] + [Plane(1, 1, seen)] * (headers.samples - 1)
     blocks = jpeg_blocks.read_units(pixels, headers.steps_of_blocks, units, interval)
     lines = jpeg_blocks.read_lines(blocks, in_row, sorts, jpeg_blocks.with_levels)
-    planes = []
-    for sample in range(headers.samples):
-        wide, high = (1, 1) if sample else headers.sampling
-        plane = decoded(open_image(headers.file_of_sample(sample, lines[sample], seen * wide), "JPEG"))
-        box = 0, 0, width * wide / across, height * high / down
-        planes.append(plane.resize((width, height), Image.Resampling.NEAREST, box))
+    planes = [
+        decoded(open_image(headers.file_of_sample(sample, lines[sample], sort.columns), "JPEG"))
+        for sample, sort in enumerate(sorts)
+    ]
+    # Those of blue and red chroma have other tables.
+    return _picture(planes, size, headers.sampling, ycbcr=headers.second_tables)
+
+
+def _picture(
+    planes: list[Image.Image], size: tuple[int, int], sampling: tuple[int, int], *, ycbcr: bool
+) -> Image.Image:
+    """The picture of the first sample and of others that are repeated so often across and down. Inks may be in YCbCr,
+    too, and are the other way round, as Pillow has them."""
+    (width, height), (across, down) = size, sampling
+    box = 0, 0, width / across, height / down
+    first, *others = planes
+    planes = [first.crop((0, 0, *size)), *(plane.resize(size, Image.Resampling.NEAREST, box) for plane in others)]
     if len(planes) == 1:
         return planes[0]
-    if headers.second_tables:  # Of blue and red chroma.
-        return _in_colour(*planes)
-    # Inks are the other way round, as Pillow has them.
-    return Image.merge("RGB", planes) if len(planes) == 3 else Image.merge("CMYK", list(map(ImageChops.invert, planes)))
-
-
-def _in_colour(level: Image.Image, blue: Image.Image, red: Image.Image) -> Image.Image:
-    return Image.merge("RGB", [_with_chroma(level, blue, red, parts) for parts in CHROMA_PARTS])
-
-
-def _with_chroma(level: Image.Image, blue: Image.Image, red: Image.Image, parts: tuple[int, int]) -> Image.Image:
-    """Red, green or blue, in the arithmetic of Windows' decoder; that of Pillow is up to one level off."""
-    of_blue, of_red = parts
-    return ImageMath.lambda_eval(
-        lambda of: of["convert"](
-            of["level"] + (((of["blue"] - 128) * of_blue + (of["red"] - 128) * of_red + 0x8000) >> 16), "L"
-        ),
-        level=level,
-        blue=blue,
-        red=red,
-    )
+    *black, colours = *planes[3:], Image.merge("RGB", planes[:3])
+    if ycbcr:
+        colours = colours.convert("RGB", FROM_YCBCR)
+    if not black:
+        return colours
+    inks = colours if ycbcr else ImageChops.invert(colours)
+    return Image.merge("CMYK", [*inks.split(), *map(ImageChops.invert, black)])

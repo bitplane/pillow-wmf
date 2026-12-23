@@ -1,7 +1,7 @@
 """JPEG files as Windows decodes them: Pillow's pixels, but of files that Pillow does not read to their end too."""
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from itertools import pairwise
 
 from PIL import Image, ImageChops
@@ -37,7 +37,8 @@ EXIF, EXIF_STARTS = b"Exif\0\0", (b"II*\0", b"MM\0*")
 JFIF_UNITS, EXIF_UNITS = {1: float, 2: per_centimetre}, {2: float, 3: per_centimetre}
 
 
-def read_jpeg(data: bytes, limit: int) -> EncodedImage:
+def read_jpeg(data: bytes, limit: int, read: Callable[[bytes], Rows] | None = None) -> EncodedImage:
+    """The picture as Pillow has it, unless ``read`` makes it of the file."""
     data, exif = _exif_apart(data)
     data = _closed(data)
     image = open_image(data, "JPEG")
@@ -47,10 +48,11 @@ def read_jpeg(data: bytes, limit: int) -> EncodedImage:
         raise UnsupportedOperation(f"JPEG images that Pillow reads as {image.mode}")
     # YCCK is CMYK here too, into which the decoder turns it.
     convert, work = (profiled, PROFILED_WORK) if image.mode == "CMYK" else (rgba, FILTERED_PIXEL_WORK)
+    read = read or (lambda data: convert(open_image(data, "JPEG")))
 
     def rows() -> Rows:
         try:
-            return convert(image)
+            return read(data)
         except DamagedImage:
             # The scans that are there make a progressive picture, unless the decoder stops in one.
             if image.info.get("progressive"):
@@ -59,7 +61,7 @@ def read_jpeg(data: bytes, limit: int) -> EncodedImage:
             end = _stray_marker(data)
             if end is not None:
                 try:
-                    return convert(open_image(data[:end] + JPEG_END, "JPEG"))
+                    return read(data[:end] + JPEG_END)
                 except DamagedImage:
                     pass
             raise UnreadableImage("Windows does not draw a JPEG image whose decoder fails before its pixels") from None
@@ -144,14 +146,30 @@ def in_ycbcr(data: bytes) -> bytes:
     return data[:2] + JFIF + headers + data[_after_headers(data) :]
 
 
-def samples_of(data: bytes, *, converted: bool) -> Image.Image:
-    """The picture of a file in YCbCr ``converted`` to RGB, or its samples as they are, whatever it says they mean."""
+def in_ycck(data: bytes) -> bool:
+    """Whether the file says that its four samples are inks turned into YCbCr and black."""
+    marks = [data[start + 4 : end] for marker, start, end in header_segments(data) if marker == JPEG_ADOBE]
+    return any(mark.startswith(b"Adobe") and mark[11:12] == b"\2" for mark in marks)
+
+
+def samples_of(data: bytes, *, converted: bool, halved: bool = False) -> Image.Image:
+    """The picture of a file in YCbCr ``converted`` to RGB, or its samples as they are, whatever it says they mean.
+
+    In a picture ``halved`` both ways, samples that are stored in half the size are those that are stored.
+    """
     image = open_image(_closed(in_ycbcr(data)), "JPEG")
     if not converted:
-        image.draft("YCbCr", None)
+        image.draft("YCbCr", (image.width / 2, image.height / 2) if halved else None)
     if decoded(image).mode == "YCbCr":
         return Image.frombytes("RGB", image.size, image.tobytes())
     return ImageChops.invert(image) if image.mode == "CMYK" else image  # Pillow takes inks to be stored inverted.
+
+
+def first_sample(data: bytes) -> Image.Image:
+    """That of a file, without the work for the others if they are colours."""
+    image = open_image(_closed(in_ycbcr(data)), "JPEG")
+    image.draft("L", None)
+    return ImageChops.invert(image.getchannel(0)) if decoded(image).mode == "CMYK" else image
 
 
 def parts_of(data: bytes) -> list[tuple[int, int, int]]:
@@ -216,7 +234,7 @@ def _with_component(data: bytes, index: int, count: int, codes: dict[int, tuple[
                 # Without data it leaves the first three grey. After it the decoder expects further scans, which it
                 # does not after one of all four. Refining the mean levels takes no tables, which may not be there yet.
                 spectrum = b"\0\0\x10" if progressive else b"\0\x3f\0"
-                out += _scan_header([(name, part[6]) for name in range(MOST_IN_SCAN - 1)], spectrum)
+                out += scan_header([(name, part[6]) for name in range(MOST_IN_SCAN - 1)], spectrum)
                 begun = True
             if names[index] not in scan:
                 continue
@@ -227,7 +245,7 @@ def _with_component(data: bytes, index: int, count: int, codes: dict[int, tuple[
     return bytes(out + JPEG_END)
 
 
-def _scan_header(components: Iterable[tuple[int, int]], spectrum: bytes) -> bytes:
+def scan_header(components: Iterable[tuple[int, int]], spectrum: bytes) -> bytes:
     listed = b"".join(map(bytes, components))
     return bytes([0xFF, JPEG_SCAN]) + (6 + len(listed)).to_bytes(2) + bytes([len(listed) // 2]) + listed + spectrum
 
@@ -239,7 +257,7 @@ def _with_last(part: bytes, at: int, progressive: bool, codes: dict[int, tuple[i
     spectrum, pixels = part[header : header + 3], part[header + 3 :]
     if len(tables) < MOST_IN_SCAN:
         names = [last if index == at else index for index in range(len(tables))]
-        return _scan_header(zip(names, tables, strict=True), spectrum) + pixels
+        return scan_header(zip(names, tables, strict=True), spectrum) + pixels
     # The decoder takes four only in the order of the frame. With other blocks before the first, those of this one
     # get to the end of each four.
     before = tables[at + 1 :]
@@ -247,7 +265,7 @@ def _with_last(part: bytes, at: int, progressive: bool, codes: dict[int, tuple[i
         bits = len(before)  # One bit refines a block.
     else:
         bits = sum(_bits_of_block(codes, table, progressive) for table in before)
-    return _scan_header(enumerate(before + tables[: at + 1]), spectrum) + _with_zero_bits(pixels, bits)
+    return scan_header(enumerate(before + tables[: at + 1]), spectrum) + _with_zero_bits(pixels, bits)
 
 
 def _first_codes(part: bytes) -> dict[int, tuple[int, int]]:

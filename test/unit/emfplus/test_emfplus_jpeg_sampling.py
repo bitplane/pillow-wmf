@@ -9,7 +9,7 @@ import random
 import runpy
 import struct
 from contextlib import suppress
-from itertools import product
+from itertools import chain, product
 from pathlib import Path
 
 import pytest
@@ -17,11 +17,13 @@ from image_rows import rows, undrawn
 
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.budget import GeometryBudget
+from pillow_wmf.emfplus.decoding import decoded, open_image
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
-from pillow_wmf.emfplus.jpeg_blocks import with_samples, with_scans_apart
-from pillow_wmf.emfplus.jpeg_files import samples_of, samplings
+from pillow_wmf.emfplus.jpeg_blocks import reduced_samples, with_samples, with_scans_apart
+from pillow_wmf.emfplus.jpeg_files import first_sample, samples_of, samplings
 from pillow_wmf.emfplus.pixels import UnreadableImage
+from pillow_wmf.emfplus.tiff_old_jpeg import _picture
 from pillow_wmf.gdi import UnsupportedOperation
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -65,6 +67,61 @@ def test_some_samples_of_a_file(files, refined):
     for chosen in ((0,), (0, 1), (0, 2), (0, 1, 2)):
         seen = samples_of(with_samples(data, chosen), converted=False).split()[: len(chosen)]
         assert [plane.tobytes() for plane in seen] == [planes[sample].tobytes() for sample in chosen]
+
+
+def in_colour(level, blue, red):
+    blue, red = blue - 128, red - 128
+    parts = 91881 * red, -22554 * blue - 46802 * red, 116130 * blue
+    return [min(max(level + (part + 0x8000 >> 16), 0), 255) for part in parts]
+
+
+@pytest.mark.parametrize("sampling", [(2, 1), (1, 2), (2, 2)])
+@pytest.mark.parametrize("size", [(1, 1), (5, 20), (40, 1), (37, 19), (65, 70)])
+def test_reduced_samples_of_a_jpeg_file_in_tiff_are_repeated(files, sampling, size):
+    pointed, (across, down) = files["pointed"], sampling
+    for restart in (0, 1, 3):
+        data = files["jpeg"](files["by"](*sampling), size=size, restart=restart)
+        # Each in a file of its own, where there is nothing to blend.
+        planes = [samples_of(with_samples(data, (sample,)), converted=False) for sample in range(3)]
+        assert [plane.size for plane in planes[1:]] == [(-(-size[0] // across), -(-size[1] // down))] * 2
+        assert [plane.tobytes() for plane in reduced_samples(data)] == [plane.tobytes() for plane in planes[1:]]
+        level, blue, red = (plane.load() for plane in planes)
+        for kind, colour in ((YCBCR, in_colour), (RGB, lambda *samples: samples)):
+            expected = [
+                bytes(
+                    chain.from_iterable(
+                        (*reversed(colour(level[x, y], blue[at], red[at])), 255)
+                        for x in range(size[0])
+                        for at in ((x // across, y // down),)
+                    )
+                )
+                for y in range(size[1])
+            ]
+            assert rows(pointed(data, kind, size=size)) == expected
+
+
+@pytest.mark.parametrize("sampling", [(2, 1), (1, 2), (2, 2)])
+def test_reduced_inks_of_a_jpeg_file_in_tiff(files, sampling):
+    """Windows repeats them, too, in colours of its own."""
+    data = files["jpeg"]((sampling, *((1, 1),) * 3), ((0, 1, 2, 3),), size=(37, 19))
+    planes = [samples_of(with_samples(data, (sample,)), converted=False) for sample in range(4)]
+    assert first_sample(data).tobytes() == planes[0].tobytes()
+    assert [plane.tobytes() for plane in reduced_samples(data)] == [plane.tobytes() for plane in planes[1:]]
+    seen = {}
+    for transform in (None, 0, 2):
+        file = data if transform is None else adobe(data, transform)
+        seen[transform] = rows(files["pointed"](file, SEPARATED, 4, size=(37, 19)))
+    assert seen[None] == seen[0] != seen[2]
+
+
+@pytest.mark.parametrize("samples", [3, 4])
+@pytest.mark.parametrize("ycbcr", [False, True])
+def test_samples_come_to_the_same_colours_as_in_libjpeg(files, samples, ycbcr):
+    data = files["jpeg"](((1, 1),) * samples, (tuple(range(samples)),), (65, 70))
+    planes = [samples_of(with_samples(data, (sample,)), converted=False) for sample in range(samples)]
+    image = _picture(planes, (65, 70), (1, 1), ycbcr=ycbcr)
+    transform = 0 if not ycbcr else 1 if samples == 3 else 2
+    assert image.tobytes() == decoded(open_image(adobe(data, transform), "JPEG")).tobytes()
 
 
 def test_the_tags_say_what_the_samples_of_a_jpeg_file_mean(files):
@@ -178,8 +235,9 @@ def test_every_strip_is_work(files):
 
 @pytest.mark.parametrize("place", ["strip", "pointed"])
 @pytest.mark.parametrize("refined", [None, ALL])
-def test_damaged_files_are_drawn_or_told(files, place, refined):
-    data, source = files["jpeg"](restart=1, refined=refined), random.Random(567)
+@pytest.mark.parametrize("sampling", [(4, 4), (2, 1), (2, 2)])
+def test_damaged_files_are_drawn_or_told(files, place, refined, sampling):
+    data, source = files["jpeg"](files["by"](*sampling), restart=1, refined=refined), random.Random(567)
     damaged = [data[:end] for end in range(2, len(data), 7)]
     for _ in range(150):
         other = bytearray(data)
