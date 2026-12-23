@@ -8,7 +8,7 @@ import pytest
 from pillow_wmf.emf import Header, fixed
 from pillow_wmf.emf.transform import PlaybackTransform, frame_fit, multiply, natural_size
 from pillow_wmf.mapping import REFERENCE_DEVICE, ReferenceDevice
-from pillow_wmf.numeric import float32
+from pillow_wmf.numeric import float32, float32_down
 from pillow_wmf.playback import PlaybackError
 
 FULL = (0, 0, 128, 128)
@@ -43,6 +43,23 @@ def header(frame, device=REFERENCE_DEVICE):
 def test_frame_fit_matches_native_float32_results(frame, rect, device, expected):
     m11, _, _, m22, dx, dy = frame_fit(header(frame, device), rect)
     assert (bits(m11), bits(m22), bits(dx), bits(dy)) == expected
+
+
+@pytest.mark.parametrize(
+    "frame, rect, expected",
+    [
+        ((0, 0, 27100, 20300), (0, 0, 127, 127), (0.1240234300494194, 0.1653645634651184, 0.0, 0.0)),
+        ((0, 0, 27100, 20300), (3, 5, 102, 81), (0.0966796800494194, 0.098958320915699, 3.0, 5.0)),
+        (
+            (-5914496, -5191884, -5911796, -5188738),
+            (0, 0, 127, 127),
+            (1.2448277473449707, 1.0670377016067505, 278200.375, 209589.71875),
+        ),
+    ],
+)
+def test_the_fit_that_gdiplus_has_gdi_make_is_rounded_down(frame, rect, expected):
+    m11, _, _, m22, dx, dy = frame_fit(header(frame), rect, rounded=float32_down)
+    assert (m11, m22, dx, dy) == expected
 
 
 @pytest.mark.parametrize("right", [3385, 3386])

@@ -548,6 +548,21 @@ def test_set_dib_to_device_bands():
     ]
 
 
+def test_the_page_places_a_set_dib_to_device_and_does_not_scale_it():
+    device = bitmaps.SetDIBitsToDevice(0, 0, 0, 0, 10, 20, 0, 0, 1, 1, 76, 40, 116, 4, 0, 0, 1, DIB + PIXEL)
+    page = (fixed.SetMapMode(8), fixed.SetWindowExtEx(1, 1), fixed.SetViewportExtEx(3, 2))
+    calls, _ = run([*page, device, fixed.Rectangle(0, 0, 1, 1)], strict=True)
+    unit, scaled, drawn = calls[-4], calls[-2], calls[-3]
+    assert (unit.kwargs["m11"], unit.kwargs["m22"], scaled.kwargs["m11"], scaled.kwargs["m22"]) == (1, 1, 3, 2)
+    assert [drawn.kwargs[key] for key in ("x", "y", "width", "height")] == [30, 40, 1, 1]
+
+
+@pytest.mark.parametrize("rop, names", [(0x00F00021, ["pat_blt"]), (0x00CC0020, [])])
+def test_a_stretch_without_a_bitmap_draws_what_needs_none(rop, names):
+    record = bitmaps.StretchDIBits(0, 0, 0, 0, 1, 2, 0, 0, 1, 1, 0, 0, 0, 0, 0, rop, 3, 4, b"")
+    assert [call.name for call in run([record], strict=True)[0]] == names
+
+
 def test_offsets_outside_the_record_fail_without_effect():
     stretch = bitmaps.StretchDIBits(0, 0, 0, 0, 1, 2, 0, 0, 1, 1, 80, 40, 200, 4, 0, 0x00CC0020, 3, 4, DIB + PIXEL)
     calls, omissions = run([stretch, fixed.Rectangle(0, 0, 1, 1)], strict=True)

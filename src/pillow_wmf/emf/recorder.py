@@ -817,14 +817,14 @@ class Recorder(TraceContext):
         )
 
     def _record_create_dib_pattern_brush(self, a, state, records):
-        if read_dib(a["bitmap"], color_usage=a["color_usage"]).compression in (1, 2):
-            # Native creation from an RLE DIB fails, leaving nothing to record.
-            self._created(state, _Object("brush", null=True))
-            return
         if a["style"] == BS_PATTERN:
             pattern = monochrome_pattern(read_pattern_dib(a["bitmap"]))
             entry = _Object("brush", null=True) if pattern is None else self._device_brush(monochrome_layout(pattern))
             self._created(state, entry)
+            return
+        if read_dib(a["bitmap"], color_usage=a["color_usage"]).compression in (1, 2):
+            # Native creation from an RLE DIB fails, leaving nothing to record.
+            self._created(state, _Object("brush", null=True))
             return
         usage = a["color_usage"]
         block = packed_bitmap(a["bitmap"], usage)
@@ -1173,7 +1173,7 @@ class Recorder(TraceContext):
         if self._turned_over(state, inner):
             return
         records.append(record_type(*inner, *extra))
-        rectangle = record_type is fixed.Rectangle
+        rectangle = record_type is fixed.Rectangle or 0 in extra  # Without round corners it is a rectangle.
         advanced = state.mapping.graphics_mode == GM_ADVANCED
         if advanced and not rectangle and state.pen_object.style not in (PS_NULL, PS_INSIDEFRAME):
             name = "ellipse" if record_type is fixed.Ellipse else "round_rect"

@@ -12,7 +12,6 @@ reference device's width through the window origin, as a DC does. The frame fit 
 extents from the header's millimetre size, not from a display's DPI.
 """
 
-import math
 from copy import copy
 from fractions import Fraction
 
@@ -56,11 +55,6 @@ def frame_fit(
 
     def divide(numerator, denominator):
         return f(Fraction(f(numerator)) / Fraction(f(denominator)))
-
-    def total(first, second):
-        return f(
-            Fraction(first) + Fraction(second) if math.isfinite(first) and math.isfinite(second) else first + second
-        )
 
     for axis in range(2):
         low, high = frame[axis], frame[axis + 2]

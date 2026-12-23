@@ -1059,10 +1059,11 @@ class Playback(Player):
             for call in arguments:
                 self.invoke(index, kind, "ext_text_out", call)
         else:
-            # Only the frame fit scales a SetDIBitsToDevice, whose place is in pixels of the reference device.
-            unit = self.transform.fit == self.transform.device == IDENTITY_TRANSFORM
-            fitted = isinstance(record, bitmaps.SetDIBitsToDevice) and not unit
+            fitted = isinstance(record, bitmaps.SetDIBitsToDevice) and not (
+                self.transform.fit == self.transform.device == IDENTITY_TRANSFORM
+            )
             if fitted:
+                # The page and the world transform give its place, in pixels of the reference device, but not its size.
                 arguments |= zip(("x", "y"), self.transform.reference_pixel(record.x, record.y), strict=True)
                 self.set_transform(index, kind, self.transform.fit)
             ok, result = self.invoke(index, kind, name, arguments)
