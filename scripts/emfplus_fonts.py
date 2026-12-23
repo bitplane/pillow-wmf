@@ -89,6 +89,7 @@ STRING_FONTS = [
         "nko.ttf",
         "universal.ttf",
         "khmer-myanmar.ttf",
+        "conjuncts.ttf",
         "syllabics.ttf",
         "thaana.ttf",
         "plain-thaana.ttf",

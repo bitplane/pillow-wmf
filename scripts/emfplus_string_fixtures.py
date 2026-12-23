@@ -45,6 +45,7 @@ from indic_font import (
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
 from kerning_font import (
     ASTRAL,
+    CONJUNCTS,
     CONTROLS,
     DELETION,
     FALLBACK,
@@ -1135,6 +1136,33 @@ def universal(sheet):
         sheet.string("\u0f40\u0f72\u0f0b\u0f41\u0f74\u0f0b\u0f40", (x, 94, 20, 32), 7.6, family=UNIVERSAL, flags=flags)
 
 
+def conjuncts(sheet):
+    """Sinhala letters that a zero width joiner joins, where a line ends or is cut within them.
+
+    Ra becomes a mark below the letter before it, ya a glyph after it, and ssa one glyph with it. The boxes are as
+    wide as two letters, a little wider than one and a little narrower than one. Above, lines break; below, they are
+    cut, without and with an ellipsis.
+    """
+    ka, pa, ra, ya, ssa = "\u0d9a\u0db4\u0dbb\u0dba\u0dc2"
+    join, flags = "\u0dca" + ZWJ, Flag.NO_FONT_FALLBACK
+    texts = pa + ka + join + ya + pa, pa + ka + join + ra + pa, ka + join + ya + ka, pa + ka + join + ssa + pa
+    margins = {"family": CONJUNCTS, "leading_margin": 0.0, "trailing_margin": 0.0, "tracking": 1.0}
+    for row, hint in enumerate(HINTS):
+        sheet.hint(hint)
+        x = 2
+        for text in texts:
+            for width in (10, 6, 4):
+                sheet.string(text, (x, 2 + 41 * row, width, 38), 8.3, flags=flags, trimming=0, **margins)
+                x += width + 3.7
+        for line, trimming in enumerate((StringTrimming.CHARACTER, StringTrimming.ELLIPSIS_CHARACTER)):
+            x = 2
+            for text in texts:
+                for width in (13, 9, 6) if line else (10, 6, 4):
+                    rect = (x, 85 + 22 * row + 11 * line, width, 9)
+                    sheet.string(text, rect, 8.3, flags=flags | Flag.NO_WRAP, trimming=trimming, **margins)
+                    x += width + (1 if line else 3.7)
+
+
 def khmer_myanmar(sheet):
     """Khmer and Myanmar, each in an engine of its own.
 
@@ -2160,6 +2188,7 @@ SHEETS = {
     "fallback": fallback,
     "universal": universal,
     "khmer-myanmar": khmer_myanmar,
+    "conjuncts": conjuncts,
     "syllabics": syllabics,
     "thaana": thaana,
     "astral": astral,

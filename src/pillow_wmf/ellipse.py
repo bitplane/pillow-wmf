@@ -16,30 +16,9 @@ from .gdi_math import (
     sincos_degrees,
 )
 from .geometry import DevicePath, Point
-from .mapping import GM_COMPATIBLE
 from .numeric import round_away
 
 _SCALE = 16
-
-
-def inside_frame_bounds(logical_bounds, device_bounds, width, scale):
-    """Return full coverage and the 28.4 centreline for an inside-frame pen.
-
-    Logical equality retains a degenerate centreline, even when quantized
-    device bounds invert. Half-width rounding keeps the native asymmetry.
-    """
-    x0, y0, x1, y1 = logical_bounds
-    left, top, right, bottom = device_bounds
-    covered = width > min(abs(x1 - x0), abs(y1 - y0))
-    if covered:
-        return True, (left * 16, top * 16, right * 16, bottom * 16)
-    dx, dy = (floor(width * abs(value) * 16 + 0.5) for value in scale)
-    return False, (
-        left * 16 + (dx + 1) // 2,
-        top * 16 + (dy + 1) // 2,
-        right * 16 - dx // 2,
-        bottom * 16 - (dy + 1) // 2,
-    )
 
 
 # GDI's 0.32 circle-inset constant; see gdi_math.circle_control.
@@ -63,17 +42,6 @@ def box_axes(bounds):
         a + (b - a + 1) // 2 + (d - a + 1) // 2 for a, b, d in zip(top_right, top_left, bottom_right, strict=False)
     )
     return centre, horizontal, north
-
-
-def advanced_box_axes(bounds):
-    """Centre and half-axis vectors of a GM_ADVANCED box, as its ellipse uses them."""
-    return corner_axes(box_parallelogram(bounds))
-
-
-def box_parallelogram(bounds):
-    """The (left-top, right-top, right-bottom, left-bottom) corners of an oriented box."""
-    left, top, right, bottom = bounds
-    return (left, top), (right, top), (right, bottom), (left, bottom)
 
 
 def _half(vector, *, up=False):
@@ -108,16 +76,17 @@ def corner_axes(corners):
     return _sub(right, _half(_sub(rt, lt))), horizontal, tuple(-value for value in _half(_sub(lb, lt)))
 
 
-def null_pen_corners(lt, rt, lb):
-    """Three corners of a transformed GM_ADVANCED box for a null pen: a quarter pixel further out.
+def null_pen_corners(corners):
+    """The corners of a transformed box for a null pen: a quarter pixel further out.
 
     Only a box whose corners are all whole pixels grows.
     """
+    lt, rt, rb, lb = corners
     if any(value & 15 for value in (*rt, *lb)):
-        return lt, rt, lb
+        return corners
     x = 4 if rt[0] > lb[0] else -4
     y = 4 if lb[1] > rt[1] else -4
-    return (lt[0] - x, lt[1] - y), (rt[0] + x, rt[1] - y), (lb[0] - x, lb[1] + y)
+    return (lt[0] - x, lt[1] - y), (rt[0] + x, rt[1] - y), (rb[0] + x, rb[1] + y), (lb[0] - x, lb[1] + y)
 
 
 def _ellipse_bounds(left, top, right, bottom, *, null_pen=False):
@@ -133,12 +102,10 @@ def _ellipse_bounds(left, top, right, bottom, *, null_pen=False):
 
 
 def ellipse_cubics(
-    left: int, top: int, right: int, bottom: int, *, null_pen=False, drawing_bounds=None, clockwise=False
+    left: int, top: int, right: int, bottom: int, *, null_pen=False, clockwise=False
 ) -> tuple[tuple[Point, Point, Point, Point], ...]:
     """Four GDI-style cubics, with orientation applied before quantization."""
-    left_fixed, top_fixed, right_fixed, bottom_fixed = drawing_bounds or _ellipse_bounds(
-        left, top, right, bottom, null_pen=null_pen
-    )
+    left_fixed, top_fixed, right_fixed, bottom_fixed = _ellipse_bounds(left, top, right, bottom, null_pen=null_pen)
     cx, cy = (left_fixed + right_fixed) // 2, (top_fixed + bottom_fixed) // 2
     rx, lx, ry = right_fixed - cx, cx - left_fixed, cy - top_fixed
     if clockwise:
@@ -153,17 +120,6 @@ def ellipse_cubics(
     )
     curves = (*upper, *(tuple((-x, -y) for x, y in curve) for curve in upper))
     return tuple(tuple((cx + x, cy + y) for x, y in curve) for curve in curves)
-
-
-def advanced_ellipse_cubics(
-    left: int, top: int, right: int, bottom: int
-) -> tuple[tuple[Point, Point, Point, Point], ...]:
-    """GM_ADVANCED ellipse cubics from a transformed, lower-right-inclusive 28.4 box.
-
-    Edges keep their world orientation, so a mirrored transform gives
-    ``right < left``. See ``corner_ellipse_cubics``.
-    """
-    return corner_ellipse_cubics(box_parallelogram((left, top, right, bottom)))
 
 
 def corner_ellipse_cubics(corners) -> tuple[tuple[Point, Point, Point, Point], ...]:
@@ -200,23 +156,19 @@ def round_rect_figure(
     ellipse_height,
     *,
     null_pen=False,
-    drawing_bounds=None,
     clockwise=False,
-    advanced=False,
     corners=None,
 ) -> DevicePath:
     """Place canonical ellipse quarters at four centres and connect the edges.
 
-    ``advanced`` reflects the upper half through the exact centre of the
-    inclusive GM_ADVANCED box, as its ellipse does. ``corners`` gives the
-    transformed box of a rotating or shearing transform instead.
+    ``corners`` gives the box by its 28.4 corners instead.
     """
     if corners is not None:
         return corner_round_rect_figure(corners, ellipse_width, ellipse_height, right - left, bottom - top)
     if not ellipse_width or not ellipse_height:
-        bounds = drawing_bounds or (left * 16, top * 16, (right - 1) * 16, (bottom - 1) * 16)
+        bounds = left * 16, top * 16, (right - 1) * 16, (bottom - 1) * 16
         return DevicePath.polyline(box_corners(bounds), closed=True)
-    x0, y0, x1, y1 = drawing_bounds or _ellipse_bounds(left, top, right, bottom, null_pen=null_pen)
+    x0, y0, x1, y1 = _ellipse_bounds(left, top, right, bottom, null_pen=null_pen)
     # Corner diameters are fractions of the original logical box. Quantize
     # the adjusted box axes first, then scale them by those proportions.
     top_right, top_left, _, _ = box_corners((x0, y0, x1, y1))
@@ -248,8 +200,7 @@ def round_rect_figure(
     ):
         upper.append((start, control(start, corner), control(end, corner), end))
     cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
-    sum_x, sum_y = (x0 + x1, y0 + y1) if advanced else (2 * cx, 2 * cy)
-    curves = (*upper, *(tuple((sum_x - x, sum_y - y) for x, y in curve) for curve in upper))
+    curves = (*upper, *(tuple((2 * cx - x, 2 * cy - y) for x, y in curve) for curve in upper))
     if clockwise:
         curves = tuple(tuple((x, 2 * cy - y) for x, y in curve) for curve in curves)
     commands = tuple(
@@ -307,10 +258,8 @@ def arc_cubics(
     end: tuple[int, int],
     *,
     null_pen=False,
-    drawing_bounds=None,
     radial_bounds=None,
     clockwise=False,
-    advanced=False,
     corners=None,
     sweep=None,
 ) -> tuple[tuple[Point, Point, Point, Point], ...]:
@@ -318,15 +267,12 @@ def arc_cubics(
 
     Normalize radials in the inclusive device box, then construct cubics in
     the exclusive-bound drawing box. WMF stores points on the radials, not
-    points required to lie on the ellipse. ``advanced`` takes the
-    GM_ADVANCED ellipse from the inclusive 28.4 ``drawing_bounds``, or from
-    the transformed box ``corners`` under a rotating or shearing transform.
+    points required to lie on the ellipse. ``corners`` gives the box by its
+    28.4 corners instead.
     ``sweep`` is one of AngleArc's arcs instead; see ``angle_arc``.
     """
-    x0, y0, x1, y1 = drawing_bounds or _ellipse_bounds(left, top, right, bottom, null_pen=null_pen)
-    if advanced and corners is None:
-        corners = box_parallelogram((x0, y0, x1, y1))
-    centre, horizontal, north = corner_axes(corners) if advanced else box_axes((x0, y0, x1, y1))
+    x0, y0, x1, y1 = _ellipse_bounds(left, top, right, bottom, null_pen=null_pen)
+    centre, horizontal, north = corner_axes(corners) if corners else box_axes((x0, y0, x1, y1))
     radial_left, radial_top, radial_right, radial_bottom = radial_bounds or (left, top, right, bottom)
     radial_cx = (radial_left + radial_right) / 2
     radial_cy = (radial_top + radial_bottom) / 2
@@ -384,12 +330,10 @@ def arc_cubics(
         return tuple(result)
 
     cubics = []
-    if advanced:
+    if corners:
         quadrants = corner_ellipse_cubics(corners)
     else:
-        quadrants = ellipse_cubics(
-            left, top, right, bottom, null_pen=null_pen, drawing_bounds=drawing_bounds, clockwise=clockwise
-        )
+        quadrants = ellipse_cubics(left, top, right, bottom, null_pen=null_pen, clockwise=clockwise)
     for index, (a, b) in enumerate(pairwise(boundaries)):
         if 0 < index < len(boundaries) - 2:
             cubic = quadrants[round(a / 90) % 4]
@@ -421,10 +365,8 @@ def arc_figure(
     *,
     closure: Literal["open", "chord", "pie"] = "open",
     null_pen=False,
-    drawing_bounds=None,
     radial_bounds=None,
     clockwise=False,
-    advanced=False,
     corners=None,
     sweep=None,
 ) -> DevicePath:
@@ -437,10 +379,8 @@ def arc_figure(
         start,
         end,
         null_pen=null_pen,
-        drawing_bounds=drawing_bounds,
         radial_bounds=radial_bounds,
         clockwise=clockwise,
-        advanced=advanced,
         corners=corners,
         sweep=sweep,
     )
@@ -449,11 +389,8 @@ def arc_figure(
     if closure == "chord":
         closing = ((curves[-1][-1], curves[0][0]),)
     elif closure == "pie":
-        x0, y0, x1, y1 = drawing_bounds or _ellipse_bounds(left, top, right, bottom, null_pen=null_pen)
-        if corners is not None:
-            centre, _, _ = corner_axes(corners)
-        else:
-            centre, _, _ = (advanced_box_axes if advanced else box_axes)((x0, y0, x1, y1))
+        bounds = _ellipse_bounds(left, top, right, bottom, null_pen=null_pen)
+        centre, _, _ = corner_axes(corners) if corners else box_axes(bounds)
         # Native Pie appends the centre after the cubics and closes there,
         # including full revolutions. Preserve that order for styled pens.
         closing = ((curves[-1][-1], centre), (centre, curves[0][0]))
@@ -474,9 +411,8 @@ def advanced_arc(
     sweep=None,
     inside_frame=0,
     radial_box=None,
-    whole_pixels=False,
 ):
-    """A GM_ADVANCED arc figure in world orientation, from a logical box.
+    """An arc figure on the corners of a logical box, as GM_ADVANCED and inside-frame pens draw it.
 
     A clockwise arc is the y-mirror image of a counterclockwise one, as a
     mirroring transform gives. ``sweep`` gives one of AngleArc's arcs, as the
@@ -484,45 +420,25 @@ def advanced_arc(
     a wide inside-frame pen, which insets the box at its corners; a box
     narrower than the pen gives None, as the native call then does nothing.
     ``radial_box`` normalizes the radials when it differs from the drawn box.
-    ``whole_pixels`` rounds the box's corners to pixels.
     """
-    left, right = sorted(box[0::2])
-    top, bottom = sorted(box[1::2])
-    radial_left, radial_right = sorted((radial_box or box)[0::2])
-    radial_top, radial_bottom = sorted((radial_box or box)[1::2])
-    if inside_frame and inside_frame > min(right - left, bottom - top):
+    if inside_frame and inside_frame > min(abs(box[2] - box[0]), abs(box[3] - box[1])):
         return None
-    lt, rt, lb = ((left, top), (right, top), (left, bottom))
-    if whole_pixels:
-        lt, rt, lb = (tuple(16 * value for value in mapping.device_point(*point)) for point in (lt, rt, lb))
-    else:
-        lt, rt, lb = (mapping.fixed_point(*point) for point in (lt, rt, lb))
-    if inside_frame:
-        lt, rt, lb = mapping.inside_frame_corners(lt, rt, lb, inside_frame)
+    clockwise = direction == 2
+    radials = mapping.shape_box(*(radial_box or box), clockwise=clockwise)
+    if sweep is None:
+        box = mapping.shape_box(*box, clockwise=clockwise)
+    elif clockwise:
+        box = box[0], box[3], box[2], box[1]
+    corners = mapping.shape_corners(box, inside_frame=inside_frame)
     if null_pen and sweep is None:
-        lt, rt, lb = null_pen_corners(lt, rt, lb)
-    rb = (rt[0] + lb[0] - lt[0], rt[1] + lb[1] - lt[1])
-    if direction == 2:
-        # The mirror image swaps the box's top and bottom corners.
-        lt, rt, lb, rb = lb, rb, lt, rt
-        mirror = radial_top + radial_bottom
-        if sweep is None:
-            start, end = (start[0], mirror - start[1]), (end[0], mirror - end[1])
-    corners = (lt, rt, rb, lb) if mapping.rotated else None
-    (x0, y0), (x1, y1) = lt, rb
-    xs, ys = (lt[0], rt[0], rb[0], lb[0]), (lt[1], rt[1], rb[1], lb[1])
-    ceil = [(value + 15) // 16 for value in (min(xs), min(ys), max(xs), max(ys))]
+        corners = null_pen_corners(corners)
     return arc_figure(
-        *ceil[:2],
-        ceil[2] + 1,
-        ceil[3] + 1,
+        *(value >> 4 for value in (*corners[0], *corners[2])),
         start,
         end,
         closure=closure,
         null_pen=null_pen,
-        drawing_bounds=(x0, y0, x1, y1),
-        radial_bounds=(radial_left, radial_top, radial_right, radial_bottom),
-        advanced=True,
+        radial_bounds=radials,
         corners=corners,
         sweep=sweep,
     )
@@ -548,6 +464,5 @@ def angle_arc_figure(mapping, box, start, sweep, *, null_pen=False) -> DevicePat
             direction=2 if mirror < 0 else 1,
             null_pen=null_pen,
             sweep=arc,
-            whole_pixels=mapping.graphics_mode == GM_COMPATIBLE,
         ).commands
     return DevicePath(commands)
