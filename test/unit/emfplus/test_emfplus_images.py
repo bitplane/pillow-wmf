@@ -28,7 +28,13 @@ from pillow_wmf.emfplus.image_geometry import Extent, source_to_world
 from pillow_wmf.emfplus.images import Bitmap, Palette
 from pillow_wmf.emfplus.light import color_level, grey_level
 from pillow_wmf.emfplus.objects import ImageAttributes
-from pillow_wmf.emfplus.pixels import StoredPixels, UnreadableImage, indexed_rows, premultiplied
+from pillow_wmf.emfplus.pixels import (
+    StoredPixels,
+    UnreadableImage,
+    indexed_rows,
+    premultiplied,
+    premultiply,
+)
 from pillow_wmf.emfplus.png_files import complete_png
 from pillow_wmf.emfplus.reduction import ReducedRows
 from pillow_wmf.emfplus.sampling import SHARP_CUBIC, TENT, Tiles, wrapped
@@ -119,6 +125,16 @@ def test_pixel_formats(pixel_format):
         expected = int.from_bytes(bgra(expected[0]), "little"), int.from_bytes(expected[1], "little")
     image = load_image(Bitmap.create(2, 1, pixel_format, data.ljust(8, b"\0"), palette))
     assert image.row(0) == bgra(*expected)
+
+
+def test_every_colour_at_every_alpha_is_premultiplied_as_gdiplus_does():
+    """Pillow does it for whole images, so this shows if it ever rounds in another way."""
+    pairs = b"".join(bytes((color, 255 - color, color ^ 0x55, alpha)) for alpha in range(256) for color in range(256))
+    expected = b"".join(premultiplied(pairs[at : at + 4]) for at in range(0, len(pairs), 4))
+    assert premultiply(pairs) == expected
+    assert b"".join(premultiply(pairs[at : at + 1024]) for at in range(0, len(pairs), 1024)) == expected
+    assert [premultiply(pairs[at : at + 4]) for at in range(0, 1024, 4)] == [bytes(4)] * 256
+    assert premultiply(b"") == b""
 
 
 @pytest.mark.parametrize("pixel_format", (PixelFormat.GRAYSCALE_16BPP, PixelFormat.CMYK_32BPP))

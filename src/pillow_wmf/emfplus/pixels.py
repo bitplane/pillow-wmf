@@ -11,6 +11,8 @@ from collections.abc import Callable, Sequence
 from functools import cached_property, lru_cache, partial
 from typing import Protocol
 
+from PIL import Image
+
 from ..binary import FormatError, ResourceLimitError
 from ..budget import charge_bitmap_work
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS
@@ -58,11 +60,13 @@ unpremultiplied = lru_cache(maxsize=65536)(compositing.unpremultiplied)
 
 
 def premultiply(row: bytes) -> bytes:
-    """A row of straight BGRA pixels, premultiplied."""
+    """Straight BGRA pixels, premultiplied: a row, or a whole image at once."""
     alphas = row[3::4]
     if alphas.count(OPAQUE) == len(alphas):
         return bytes(row)
-    return b"".join(premultiplied(row[at : at + 4]) for at in range(0, len(row), 4))
+    # Pillow rounds as GDI+ does, and treats all three colours alike, whatever their order.
+    pixels = Image.frombuffer("RGBA", (len(alphas), 1), row, "raw", "RGBA", 0, 1)
+    return pixels.convert("RGBa").tobytes()
 
 
 def color_bytes(color: int) -> bytes:
