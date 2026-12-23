@@ -475,7 +475,7 @@ def strips(found: Directory, pieces: Layout, *, damaged: bool = False) -> list[b
     if compression in CCITT:
         return _fax_strips(found, pieces, compression)
     damaged = damaged or undone == FLOATING and bits != 32  # Pillow does not undo it for other numbers.
-    if compression == JPEG or compression == LZW and not damaged:
+    if compression == LZW and not damaged:
         return None
     if compression in (LZW, PACKBITS):
         charge_bitmap_work(sum(pieces.counts) * CODE_WORK)

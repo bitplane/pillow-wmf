@@ -1,16 +1,30 @@
 """The blocks of a JPEG scan, taken apart by their samples.
 
-Windows' decoder takes more blocks that are coded together than the 10 of libjpeg, and goes on elsewhere after bits
-that are no code. The blocks of one sample make a grey picture that libjpeg reads alike, for which only the code of
-each mean level changes: it is of the difference from the block before.
+Windows' decoder of TIFF takes more blocks that are coded together than the 10 of libjpeg, and in JPEG of the old kind
+goes on elsewhere after bits that are no code. The blocks of one sample make a grey picture or a scan of their own
+that libjpeg reads alike, for which only the code of each mean level changes: it is of the difference from the block
+before.
 """
 
 import re
-from collections.abc import Callable, Iterator, Sequence
+import struct
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from itertools import batched, chain, islice
+from typing import NamedTuple
 
+from ..budget import charge_bitmap_work
 from .decoding import DamagedImage
-from .jpeg_files import JPEG_RESTARTS
-from .jpeg_read_ahead import LONGEST_CODE, MOST_LEVELS, Codes
+from .jpeg_files import (
+    JPEG_END,
+    JPEG_PROGRESSIVE,
+    JPEG_RESTART,
+    JPEG_RESTARTS,
+    JPEG_SCAN,
+    JPEG_TABLES,
+    components_of,
+    parts_of,
+)
+from .jpeg_read_ahead import LONGEST_CODE, MOST_LEVELS, Codes, huffman_codes
 
 Block = tuple[int, str]  # Its mean level, and the codes of its slopes as digits of 0 and 1.
 Steps = list[tuple[int, int]]  # The bits to pass, and a number, for each value of the next 16 bits.
@@ -18,7 +32,13 @@ STUFFED = re.compile(rb"\xff+\0")
 NO_CODE = 32  # The bits that Windows' decoder passes where they are none of the codes. It goes on with symbol 0.
 LONGEST_LEVEL = 15  # The bits of the largest number that a code of a mean level has.
 MOST_BITS = MOST_LEVELS * 2 * LONGEST_CODE  # Of a block.
-# The table for the mean levels of ``coded``, whose codes all have five bits.
+SIDE = 8  # The columns and rows of a block.
+READING_WORK = 200  # Of each byte whose codes are read here, where all of them have one bit; most take a third.
+BLOCK_WORK = 300  # Of each block, besides its bytes.
+TABLE_WORK = 16000  # Of the steps for a table of codes.
+MOST_TOGETHER, LARGEST_SAMPLING = 10, 4  # Of the blocks of a scan, and of those of a sample across or down.
+JPEG_INTERVAL, HUFFMAN_FRAMES = 0xDD, (0xC0, 0xC1, JPEG_PROGRESSIVE)
+# The table for the mean levels of ``with_levels``, whose codes all have five bits.
 LEVEL_TABLE = bytes((0, 0, 0, 0, LONGEST_LEVEL + 1) + (0,) * 11) + bytes(range(LONGEST_LEVEL + 1))
 # A block without data. No table has a code of ones only, and for want of one the block ends.
 NO_SLOPES = "1" * (LONGEST_CODE + 1)
@@ -42,6 +62,7 @@ def slope_steps(codes: Codes) -> Steps:
 
 
 def _steps(codes: Codes, meaning: Callable[[int], tuple[int, int]]) -> Steps:
+    charge_bitmap_work(TABLE_WORK)
     bits, number = meaning(0)
     found = [(NO_CODE + bits, number)] * (1 << LONGEST_CODE)
     for (length, code), symbol in codes.items():
@@ -73,11 +94,15 @@ def _intervals(pixels: bytes, count: int) -> Iterator[bytes | None]:
 
 
 def read_units(
-    pixels: bytes, blocks: Sequence[tuple[int, Steps, Steps]], units: int, interval: int = 0
+    pixels: bytes,
+    blocks: Sequence[tuple[int, Steps, Steps]],
+    units: int,
+    interval: int = 0,
+    flat: Block = (0, NO_SLOPES),
 ) -> Iterator[list[Block]]:
     """The blocks of each unit, which has ``blocks``: the number of the sample of each, and the steps for its codes.
 
-    Without more data, a decoder reads zeros to the end of the unit, and leaves those after it flat up to the next
+    Without more data, a decoder reads zeros to the end of the unit, and leaves those after it ``flat`` up to the next
     marker.
     """
     interval, ended = interval or units, False
@@ -89,7 +114,7 @@ def read_units(
         at, levels = 0, dict.fromkeys((sample for sample, _, _ in blocks), 0)
         for _ in range(min(interval, units - index * interval)):
             if ended:
-                yield [(0, NO_SLOPES)] * len(blocks)
+                yield [flat] * len(blocks)
                 continue
             unit = []
             for sample, first, others in blocks:
@@ -110,8 +135,31 @@ def read_units(
             yield unit
 
 
-def coded(blocks: Iterator[Block]) -> bytes:
-    """The data of a scan of one sample, with ``LEVEL_TABLE`` for the mean levels and the same table for the others."""
+class Plane(NamedTuple):
+    """How the blocks of a sample are in a unit, and how many in a line are seen."""
+
+    across: int
+    down: int
+    columns: int
+
+
+def read_lines(
+    units: Iterator[list[Block]], in_row: int, planes: Sequence[Plane], code: Callable[[Iterable[Block]], bytes]
+) -> list[list[bytes]]:
+    """The data of each line of the blocks of each sample, for a scan where it is a restart interval."""
+    lines: list[list[bytes]] = [[] for _ in planes]
+    for row in batched(units, in_row, strict=True):
+        at = 0
+        for found, (across, down, columns) in zip(lines, planes, strict=True):
+            for _ in range(down):
+                blocks = chain.from_iterable(unit[at : at + across] for unit in row)
+                found.append(code(islice(blocks, columns)))
+                at += across
+    return lines
+
+
+def with_levels(blocks: Iterable[Block]) -> bytes:
+    """The data of blocks of one sample, with ``LEVEL_TABLE`` for the mean levels and the same table for the others."""
     digits, before = [], 0
     for level, slopes in blocks:
         # Levels are kept in 16 bits. Only damaged data gets as far as that.
@@ -123,6 +171,124 @@ def coded(blocks: Iterator[Block]) -> bytes:
         if size:
             digits.append(f"{change if change > 0 else change - 1 + (1 << size):0{size}b}")
         digits.append(slopes)
-    data = "".join(digits)
-    data += "1" * (-len(data) % 8)
-    return int(data, 2).to_bytes(len(data) // 8).replace(b"\xff", b"\xff\0")
+    return _packed("".join(digits))
+
+
+def without_levels(blocks: Iterable[Block]) -> bytes:
+    """The data of a scan that has none, but refines them."""
+    return _packed("".join(slopes for _, slopes in blocks))
+
+
+def _packed(digits: str) -> bytes:
+    digits += "1" * (-len(digits) % 8)
+    return int(digits, 2).to_bytes(len(digits) // 8).replace(b"\xff", b"\xff\0")
+
+
+def intervals(lines: Iterable[bytes]) -> bytes:
+    """The data of a scan with a restart marker between these."""
+    return b"".join(line + restart(index) for index, line in enumerate(lines))[:-2]
+
+
+def restart(number: int) -> bytes:
+    return bytes((0xFF, JPEG_RESTART + number % 8))
+
+
+def segment(marker: int, body: bytes) -> bytes:
+    return bytes((0xFF, marker)) + struct.pack(">H", len(body) + 2) + body
+
+
+def with_scans_apart(data: bytes, most: int = MOST_TOGETHER) -> bytes:
+    """A JPEG file with a scan for each sample, in place of one that has more blocks together, which are too many for
+    libjpeg."""
+    out, frame, tables, interval = bytearray(data[:2]), b"", {}, 0
+    for marker, start, end in parts_of(data):
+        part = data[start:end]
+        if marker in HUFFMAN_FRAMES:
+            frame = part
+        elif marker == JPEG_TABLES:
+            tables |= _huffman_tables(part)
+        elif marker == JPEG_INTERVAL:
+            interval = int.from_bytes(part[4:6])
+        elif marker == JPEG_SCAN and frame:
+            part = _scans_apart(frame, part, tables, interval, most)
+        out += part
+    return bytes(out + JPEG_END)
+
+
+def with_samples(data: bytes, chosen: Sequence[int]) -> bytes:
+    """The file with only these samples, each in scans of its own, and a third one without any if they are two."""
+    data = with_scans_apart(data, 1)
+    out, names = bytearray(data[:2]), []
+    for marker, start, end in parts_of(data):
+        part = data[start:end]
+        if marker in HUFFMAN_FRAMES:
+            samples = [components_of(part)[index] for index in chosen]
+            names = [name for name, _, _ in samples]
+            if len(samples) == 2:
+                samples.append(bytes((min({*range(3)} - {*names}), 0x11, samples[0][2])))
+            part = segment(marker, part[4:9] + bytes([len(samples)]) + b"".join(samples))
+        if marker != JPEG_SCAN or any(name in names for name, _ in components_of(part)):
+            out += part
+    return bytes(out + JPEG_END)
+
+
+def _huffman_tables(part: bytes) -> Iterator[tuple[int, bytes]]:
+    """The kind and number of each table in a segment, and the table."""
+    at = 4
+    while at + 1 + LONGEST_CODE <= len(part):
+        end = at + 1 + LONGEST_CODE + sum(part[at + 1 : at + 1 + LONGEST_CODE])
+        yield part[at], part[at + 1 : end]
+        at = end
+
+
+def _scans_apart(frame: bytes, part: bytes, tables: dict[int, bytes], interval: int, most: int) -> bytes:
+    """The scan as it is, or one for each of its samples."""
+    sampling = {name: divmod(factors, 16) for name, factors, _ in components_of(frame)}
+    scan = components_of(part)
+    header = 5 + 2 * len(scan)
+    spectrum, pixels = part[header : header + 3], part[header + 3 :]
+    height, width = struct.unpack_from(">HH", frame, 5)
+    if len(scan) < 2 or any(name not in sampling for name, _ in scan):
+        return part
+    if sum(across * down for across, down in (sampling[name] for name, _ in scan)) <= most:
+        return part
+    factors = [factor for found in sampling.values() for factor in found]
+    progressive = frame[1] == JPEG_PROGRESSIVE
+    if min(factors) < 1 or max(factors) > LARGEST_SAMPLING or not width or not height or len(spectrum) < 3:
+        return part  # Which no decoder reads.
+    if progressive and spectrum[1]:
+        return part  # Which no decoder reads.
+    refining = progressive and spectrum[2] >= 0x10
+    # A progressive scan of several samples has only their levels, or another bit for each.
+    flat = (0, "0" if refining else "" if progressive else NO_SLOPES)
+    try:
+        steps = {numbers: _steps_of_sample(tables, numbers, flat) for numbers in {numbers for _, numbers in scan}}
+    except KeyError:
+        raise DamagedImage("a JPEG image without the tables of a scan") from None
+    most_across, most_down = (max(found) for found in zip(*sampling.values(), strict=True))
+    in_row, rows = -(-width // (SIDE * most_across)), -(-height // (SIDE * most_down))
+    planes, blocks = [], []
+    for name, numbers in scan:
+        across, down = sampling[name]
+        planes.append(Plane(across, down, -(-width * across // (SIDE * most_across))))
+        blocks += [(name, *steps[numbers])] * (across * down)
+    charge_bitmap_work(len(pixels) * READING_WORK + in_row * rows * len(blocks) * BLOCK_WORK)
+    units = read_units(pixels, blocks, in_row * rows, interval, flat)
+    lines = read_lines(units, in_row, planes, without_levels if refining else with_levels)
+    out = segment(JPEG_TABLES, b"\0" + LEVEL_TABLE)
+    for (name, numbers), (_, down, columns), found in zip(scan, planes, lines, strict=True):
+        seen = found[: -(-height * down // (SIDE * most_down))]
+        out += segment(JPEG_INTERVAL, struct.pack(">H", columns))
+        out += segment(JPEG_SCAN, bytes((1, name, numbers & 15)) + spectrum) + intervals(seen)
+    # Further scans may count on what was there before.
+    out += segment(JPEG_TABLES, b"\0" + tables[0]) if 0 in tables else b""
+    return out + segment(JPEG_INTERVAL, struct.pack(">H", interval))
+
+
+def _steps_of_sample(tables: dict[int, bytes], numbers: int, flat: Block) -> tuple[Steps, Steps]:
+    """How the codes of a sample are read, by the numbers of its tables and what a block without data has."""
+    _, slopes = flat
+    levels = [(0, 0)] * (1 << LONGEST_CODE) if slopes == "0" else level_steps(huffman_codes(tables[numbers >> 4]))
+    if slopes == NO_SLOPES:
+        return levels, slope_steps(huffman_codes(tables[0x10 | numbers & 15]))
+    return levels, [(len(slopes), MOST_LEVELS)] * (1 << LONGEST_CODE)
