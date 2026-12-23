@@ -10,9 +10,10 @@ from ..limits import FILTERED_PIXEL_WORK
 from . import tiff_files, tiff_samples
 from .constants import PixelFormat
 from .decoding import GREY_WORK, DamagedImage, check_convertible, decoded, open_image, profiled, rgba
-from .jpeg_files import frame_marker, load_jpeg, with_component
+from .jpeg_files import frame_marker, with_component
 from .light import COLOR_STEPS, GREY_STEPS
 from .pixels import StoredPixels, UnreadableImage, check_size
+from .tiff_old_jpeg import load_old_jpeg
 from .tiff_samples import PREMULTIPLIED, PROFILED, STRAIGHT
 
 # How Pillow reads JPEG of so many samples without changing them.
@@ -40,13 +41,7 @@ def load_tiff(data: bytes, limit: int) -> StoredPixels:
         raise UnreadableImage("Windows does not open a TIFF image of indexes without colours for them")
     compression = found.value(data, tiff_files.COMPRESSION, tiff_files.RAW)
     if compression == tiff_files.OLD_JPEG:
-        jpeg, rebuilt = tiff_files.old_jpeg(data, found)
-        picture = load_jpeg(jpeg, limit)
-        picture.without_alpha = False  # The decoder of TIFF gives alpha for a table to change.
-        picture.dpi = tiff_files.dots_per_inch(data, found)  # Not that of the JPEG file.
-        if rebuilt:
-            picture.approximation = tiff_files.REBUILT_JPEG
-        return picture
+        return load_old_jpeg(data, found, limit)
     tiff_samples.check_samples(data, found)
     size = tiff_files.unknown_compression(data, found)
     if size is not None:
