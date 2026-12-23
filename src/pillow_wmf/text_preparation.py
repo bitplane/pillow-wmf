@@ -28,6 +28,7 @@ from .gdi import InvalidOperation
 from .language_pack_text import LanguagePackText, blank_positions, script_runs, with_blanks, without_blanks
 from .objects import EncodedText, GlyphIndices, UnicodeText
 from .text_layout import TextLayout
+from .vector_font import keeps_axes
 
 
 class TurnedRectangle(tuple):
@@ -334,10 +335,10 @@ class TextPreparation(LanguagePackText):
             ys = [y for _, y in layout.background]
             request = self._current_font()
             vector = self._resolve_font(request).vector
-            # A vector run under a turning or shearing transform counts as
-            # a parallelogram even where its box lies square on the device.
+            # A vector run under a transform that turns or shears off the
+            # axes counts as a parallelogram even where its box lies square.
             square = len(set(xs)) <= 2 and len(set(ys)) <= 2
-            parallelogram = not square or (vector and self.mapping.rotated)
+            parallelogram = not square or (vector and not keeps_axes(self._linear_transform()))
             if layout.glyphs and parallelogram:
                 # A parallelogram counts its 28.4 bounds widened by two pixels.
                 box = (

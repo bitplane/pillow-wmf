@@ -407,6 +407,34 @@ def _position_cases(add):
                     add(f"position-{face}-{place}-{state}", font, [text], **common, **position, **states[state])
 
 
+def _stroke_cases(add):
+    """Stroke fonts whose points or baseline fall next to the middle of a pixel: heights on pages that scale them,
+    some of which round on the device, and ascents that are no whole number of logical units."""
+    for (numerator, denominator), heights in (
+        ((5, 4), (26, 53, -53)),
+        ((3, 2), (24, 43, 53, 58, -43)),
+        ((3, 4), (24, 48)),
+        ((6, 5), (25,)),
+    ):
+        page = [numerator / denominator] * 2
+        for height in heights:
+            name = f"stroke-page-{numerator}-{denominator}-height-{height}"
+            add(name, {"face": "PWE Vector", "height": height}, ["ABCDXZ019"], size=[600, 160], page=page)
+    for scale in (1.5, 2.5):
+        for place, world, turn in (
+            ("scaled", [scale, 0, 0, scale], 0),
+            ("180", [-scale, 0, 0, -scale], 0),
+            ("mirrored-y", [scale, 0, 0, -scale], 0),
+            ("mirrored-x-quarter", [-scale, 0, 0, scale], 900),
+            ("270-quarter", [0, -scale, scale, 0], 900),
+        ):
+            for height in (21, 22, 23):
+                font = {"face": "PWE Vector", "height": height, "escapement": turn, "orientation": turn}
+                for state, align in (("top", 0), ("bottom", 8)):
+                    name = f"stroke-world-{place}-{scale}-height-{height}-{state}"
+                    add(name, font, ["AB"], size=[200, 200], world=world, align=align)
+
+
 def cases():
     result = {}
 
@@ -423,6 +451,7 @@ def cases():
         _paired_cases,
         _spacing_cases,
         _position_cases,
+        _stroke_cases,
     ):
         section(add)
     return result

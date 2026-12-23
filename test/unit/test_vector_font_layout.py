@@ -407,9 +407,14 @@ def test_realized_metrics(fonts):
     assert italic.overhang == 19
     with pytest.raises(ValueError, match="world-to-device transform"):
         face.realize(Font(height=40, face_name=b""), (1, 1), advanced=True)
-    # GM_ADVANCED lays the run out in logical units, without the font's aspect.
-    logical = face.realize(Font(height=40, face_name=b""), (1, 1), advanced=(2.0, 0.0, 0.0, 1.0))
-    assert (logical.horizontal, logical.placement, logical.fractional_advances) == (1, (2.0, 0.0, 0.0, 1.0), True)
+    # GM_ADVANCED lays the run out in logical units, without the font's aspect,
+    logical = face.realize(Font(height=40, face_name=b""), (1, 1), advanced=(2.0, 0.0, 0.5, 1.0))
+    assert (logical.horizontal, logical.placement, logical.fractional_advances) == (1, (2.0, 0.0, 0.5, 1.0), True)
+    # but along an axis in device pixels, whole ones where that is the device's x axis.
+    level = face.realize(Font(height=40, face_name=b""), (1, 1), advanced=(2.0, 0.0, 0.0, -1.0))
+    assert (level.horizontal, level.placement, level.fractional_advances) == (2, (1, 0, 0, -1), False)
+    steep = face.realize(Font(height=40, face_name=b""), (1, 1), advanced=(0.0, 2.0, -1.0, 0.0))
+    assert (steep.horizontal, steep.placement, steep.fractional_advances) == (2, (0, 1, -1, 0), True)
     turned = face.realize(Font(height=40, escapement=900, orientation=900, face_name=b""), (1, 1))
     assert (turned.matrix, turned.placement, turned.advance(26)) == ((0, -1, 1, 0), None, Fraction(277, 16))
     apart = face.realize(Font(height=40, escapement=900, face_name=b""), (1, 1))

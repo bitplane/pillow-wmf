@@ -136,14 +136,11 @@ class VectorFontFace(BitmapFontFace):
         character = font.pixel_height - font.internal_leading
 
         def height_scale(axis):
-            # The requested height mapped along one device axis.
-            if request.height > 0:
-                if (request.escapement - request.orientation) % 3600 and request.height * axis >= 1:
-                    return Fraction(request.height * axis) / font.pixel_height
-                return Fraction(max(1, rounded(request.height * axis)), font.pixel_height)
-            if request.height < 0:
-                return Fraction(max(1, rounded(-request.height * axis)), character)
-            return Fraction(DEFAULT_HEIGHT, character)
+            # The requested height mapped along one device axis, at least a pixel.
+            height, cell = abs(request.height), font.pixel_height if request.height > 0 else character
+            if not height:
+                return Fraction(DEFAULT_HEIGHT, character)
+            return max(Fraction(1), height * axis) / cell
 
         vertical = height_scale(sy)
         if advanced:
@@ -170,20 +167,29 @@ class VectorFontFace(BitmapFontFace):
         if not request.width and not advanced:
             across = height_scale(sx)
             horizontal = across * Fraction(font.vertical_resolution, font.horizontal_resolution)
-            # Single precision, then one double-precision scaling by the aspect.
-            single = float32(across) * font.vertical_resolution / font.horizontal_resolution
-            advance_scale = Fraction(float32(single))
-            # The font transform's x scale: the aspect applied in single precision.
-            # A page scale divides out of it and multiplies back in.
-            stroke_scale = float32(float32(float32(across) * font.vertical_resolution) / font.horizontal_resolution)
-            if sx != 1:
-                page = float32(float(sx))
-                stroke_scale = float32(float32(stroke_scale / page) * page)
+            # GDI takes the height's logical scale by the page's, in single precision.
+            page = float32(float(sx))
+            single = float32(float32(float(across / sx)) * page)
+            # For the advances, one double-precision scaling by the font's aspect.
+            advance_scale = Fraction(float32(single * font.vertical_resolution / font.horizontal_resolution))
+            # For the font transform's x scale, a single-precision one, which the
+            # page's scale then divides out of and multiplies back into.
+            stroke_scale = float32(float32(single * font.vertical_resolution) / font.horizontal_resolution)
+            stroke_scale = float32(float32(stroke_scale / page) * page)
         bold = simulates_bold(self.weight, request.weight, outline=False)
         italic = bool(request.italic) and not self.italic
         decorated = bool(request.underline), bool(request.strikeout)
         escapement = request.escapement % 3600
         orientation = request.orientation % 3600
+        scales = axis_scales(request, advanced) if advanced and not compatible else None
+        if scales is not None:
+            # Laid out in device pixels, for the transform only to turn or reflect.
+            vertical, horizontal, advance_scale = (
+                vertical * scales[1],
+                horizontal * scales[0],
+                advance_scale * scales[0],
+            )
+            advanced = tuple((value > 0) - (value < 0) for value in advanced)
         oriented = None
         if escapement != orientation:
             oriented = (escapement, orientation, bool(advanced))
@@ -237,7 +243,11 @@ class VectorFontFace(BitmapFontFace):
         if codepage is None:
             codepage = font_codepage(self.charset)
         metrics = None
-        if advanced and oriented is None and not _isotropic(advanced):
+        # Glyphs advance by whole pixels where the baseline is level on the device.
+        fractional = bool(advanced) or bool(escapement % 1800) or oriented is not None
+        if scales is not None:
+            fractional = bool(matrix[1])
+        elif advanced and oriented is None and not _isotropic(advanced):
             metrics = _transformed_metrics(font, vertical, escapement, advanced)
         key = (
             id(font),
@@ -255,6 +265,7 @@ class VectorFontFace(BitmapFontFace):
             reflect,
             stroke_scale,
             advanced and tuple(advanced),
+            scales is not None,
         )
         realized = self._sizes.get(key)
         if realized is None:
@@ -274,7 +285,8 @@ class VectorFontFace(BitmapFontFace):
                 missing_glyph=missing_glyph,
                 matrix=matrix,
                 stroke_scale=stroke_scale,
-                fractional=bool(advanced) or bool(escapement % 1800) or oriented is not None,
+                device_layout=scales is not None,
+                fractional=fractional,
                 transform=advanced or None,
                 oriented=oriented,
                 slant=slant,
@@ -344,6 +356,8 @@ class VectorStrike(CodedGlyphs):
     # The font transform's single-precision x scale, where it differs from
     # the horizontal scale's.
     stroke_scale: float | None = None
+    # Whether a run through a transform is laid out in device pixels (``axis_scales``).
+    device_layout: bool = False
     codepage: int = 1252
     scripted: bool = False
     # The signs (x, y) of the font transform of an upright run its font
@@ -374,6 +388,7 @@ class VectorStrike(CodedGlyphs):
         slant=None,
         metrics=None,
         stroke_scale=None,
+        device_layout=False,
         scripted=False,
         reflection=None,
     ):
@@ -418,6 +433,7 @@ class VectorStrike(CodedGlyphs):
             slant,
             _rule_positions(font, underline, strikeout),
             stroke_scale,
+            device_layout,
             codepage=codepage,
             scripted=scripted,
             reflection=reflection,
@@ -426,6 +442,15 @@ class VectorStrike(CodedGlyphs):
     @property
     def background_cell(self):
         return self.opaque_cell
+
+    @property
+    def alignment_cell(self):
+        """The ascent and descent that place the baseline, if to a sixteenth of a pixel: those of a GM_ADVANCED run
+        laid out in device pixels."""
+        if not self.device_layout:
+            return None
+        lengths = self.font.ascent, self.font.pixel_height - self.font.ascent
+        return tuple(Fraction(int(length * self.vertical * 16), 16) for length in lengths)
 
     @property
     def italic_overhang(self):
@@ -627,7 +652,7 @@ class VectorStrike(CodedGlyphs):
 
     @property
     def fractional_advances(self):
-        """Whether glyphs advance by their 28.4 widths: a run off the horizontal axis, or under GM_ADVANCED."""
+        """Whether glyphs advance by their 28.4 widths: a run off the horizontal axis, or laid out in logical units."""
         return self.fractional
 
     @property
@@ -1362,6 +1387,25 @@ def _transformed_metrics(font, vertical, escapement, transform):
         floor(int(float32(float(design * vertical) * norm) * 16) / 16 / norm + 0.5)
         for design in (font.ascent, font.pixel_height - font.ascent)
     )
+
+
+def axis_scales(request, transform):
+    """The device pixels to a logical unit along and across a GM_ADVANCED run that ``transform`` keeps along an axis.
+
+    Such a run is laid out in device pixels, for the signs of ``transform``
+    to place. None for any other, laid out in logical units.
+    """
+    if request.escapement % 900 or (request.escapement - request.orientation) % 3600 or not keeps_axes(transform):
+        return None
+    m11, m12, m21, m22 = transform
+    x, y = abs(Fraction(m11 or m12)), abs(Fraction(m21 or m22))
+    return (y, x) if request.escapement % 1800 else (x, y)
+
+
+def keeps_axes(transform):
+    """Whether a transform maps the axes to the axes: a scale, reflection or quarter turn."""
+    m11, m12, m21, m22 = transform
+    return bool(m11 and m22 and not (m12 or m21) or m12 and m21 and not (m11 or m22))
 
 
 def similarity(transform):

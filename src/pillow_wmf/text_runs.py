@@ -47,7 +47,7 @@ from .text_transform import (
     turned_advances,
 )
 from .turned_runs import paired_turn, reflected_run, transformed_run
-from .vector_font import similarity
+from .vector_font import axis_scales, similarity
 
 
 def _spaceless(face):
@@ -156,12 +156,15 @@ class TextRuns(TextRealization):
         """
         sx, sy = self.mapping.linear_scale
         # A GM_ADVANCED vector run is laid out in logical units and placed
-        # through the world-to-device transform.
+        # through the world-to-device transform, but in device pixels where
+        # it lies along an axis.
         transform, compatible = self.vector_transform() if face.vector else (None, False)
         reference = None
         if transform is not None:
             sx = sy = 1
             reference, precise_origin = precise_origin, None
+            if not compatible:
+                sx, sy = axis_scales(request, transform) or (1, 1)
         reflection = self._vector_reflection(request, face) if transform is None else None
         font = self.fonts.layout_font(
             request,
