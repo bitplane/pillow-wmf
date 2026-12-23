@@ -140,7 +140,7 @@ class FontFace:
                 if maxp.tableVersion >= 0x10000:
                     self.overflowing = boxes.exceeding(maxp.maxPoints, maxp.maxContours)
             else:
-                boxes = OutlineBoxes(self.data, index)
+                boxes = OutlineBoxes(self.data, index, self.family, outlines)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
             # Black boxes along the baseline: the left side bearing to it plus the box width.

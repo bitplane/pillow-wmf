@@ -1,4 +1,4 @@
-"""A font whose layout tables cannot be read is refused by name, and one whose damage a text does not meet draws."""
+"""A font whose tables cannot be read is refused by name, and one whose damage a text does not meet draws."""
 
 import struct
 from concurrent.futures import ThreadPoolExecutor
@@ -7,6 +7,7 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
+from fontTools.misc.psCharStrings import T2CharString
 from fontTools.ttLib import TTFont
 from fontTools.ttLib.tables import otTables
 from fontTools.ttLib.tables.DefaultTable import DefaultTable
@@ -276,3 +277,37 @@ def test_glyphs_that_a_lookup_took_away_are_passed_over():
     entries = [Entry(glyph, index, frozenset({"calt"}), 1, (index,)) for index, glyph in enumerate((1, 2, 3, 4))]
     layout.apply(entries, 0, frozenset({"calt"}))
     assert [entry.glyph for entry in entries] == [5]
+
+
+def overwritten(tag, at, byte):
+    """The test font with PostScript outlines, one byte of a table changed."""
+    data = bytearray((FONTS / "cff.otf").read_bytes())
+    with TTFont(FONTS / "cff.otf") as font:
+        data[font.reader.tables[tag].offset + at] = byte
+    return FontFace(bytes(data))
+
+
+# fontTools raises an error of another type for each.
+@pytest.mark.parametrize(
+    ("at", "byte"), [(0, 0), (6, 0), (33, 255), (34, 0), (34, 255), (52, 0), (80, 255)], ids=lambda value: str(value)
+)
+@pytest.mark.parametrize("draw", [gdiplus, upright])
+def test_unreadable_postscript_outlines_are_named(at, byte, draw):
+    face = overwritten("CFF ", at, byte)
+    for data in (draw(face, "AB"), draw(face, "AB", dual=True)):
+        found = {refusal(data, again) for again in (face, face, copy(face), overwritten("CFF ", at, byte))}
+        assert found == {"The font 'Pillow WMF CFF' has a damaged CFF table"}
+
+
+def test_a_postscript_glyph_that_calls_itself_harms_no_other():
+    with TTFont(FONTS / "cff.otf", recalcBBoxes=False) as font:
+        top = font["CFF "].cff.topDictIndex[0]
+        endless = T2CharString(program=[-107, "callgsubr", "endchar"])  # The first subroutine.
+        top.GlobalSubrs.append(endless)
+        top.CharStrings["A"].setProgram(endless.program)
+        stream = BytesIO()
+        font.save(stream)
+    sound, face = FontFace.from_path(FONTS / "cff.otf"), FontFace(stream.getvalue())
+    assert picture(gdiplus(face, "BD"), face) == picture(gdiplus(sound, "BD"), sound)
+    assert refusal(gdiplus(face, "AB"), face) == "The font 'Pillow WMF CFF' has a damaged CFF table"
+    assert picture(gdiplus(face, "BD"), face) == picture(gdiplus(sound, "BD"), sound)
