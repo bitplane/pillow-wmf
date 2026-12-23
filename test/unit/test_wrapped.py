@@ -84,9 +84,40 @@ def ole1_format(data, format, name=b"Other\0"):
     return pack("<3I", 0, 5, len(name)) + name + pack("<2I", format, len(data)) + data
 
 
+def ansi(string):
+    """MS-OLEDS 2.1.4: the length counts the zero, and an empty one has neither."""
+    return pack("<I", len(string) + 1) + string + b"\0" if string else bytes(4)
+
+
+def wide(string):
+    """MS-OLEDS 2.1.5, which counts characters."""
+    return pack("<I", len(string) + 1) + string.encode("utf-16-le") + bytes(2)
+
+
+NAME = ansi(b"OleExternalPicture")
+
+
+def ole1_named(data, name=NAME, sized=True):
+    """MS-OLEDS 2.2.3.3, where the size of the name with its length is optional."""
+    size = pack("<I", len(name)) if sized else b""
+    return pack("<2I", 0x501, 5) + ansi(b"Other") + bytes(4) + size + name + pack("<I", len(data)) + data
+
+
+def embedding(presentation, native=b"BM" + bytes(range(60)), names=(b"PBrush", b"", b"")):
+    """MS-OLEDS 2.2.5: a document in OLE 1, with the names of its class, topic and item."""
+    return pack("<2I", 0x501, 2) + b"".join(map(ansi, names)) + pack("<I", len(native)) + native + presentation
+
+
+def linking(presentation, network=b"", names=(b"ExcelWorksheet", b"C:\\BOOKS\\A.XLS", b"R1C1:R9C9")):
+    """MS-OLEDS 2.2.6: the same for a link to a file, which isn't in it."""
+    return pack("<2I", 0x501, 1) + b"".join(map(ansi, (*names, network))) + pack("<2I", 0, 2) + presentation
+
+
 def ole2(data, format=METAFILEPICT, device=b"", counted=True, width=2540, height=1270, marker=0xFFFFFFFF):
+    """MS-OLEDS 2.3.4, with the number of the format or, in bytes, its name."""
     size = len(device) + (4 if counted or not device else 0)
-    head = pack("<3I", marker, format, size) + device + pack("<4I", 1, 0xFFFFFFFF, 0, 0)
+    head = ansi(format) if isinstance(format, bytes) else pack("<2I", marker, format)
+    head += pack("<I", size) + device + pack("<4I", 1, 0xFFFFFFFF, 0, 0)
     after = bytes(18) + pack("<2I", 0x494E414E, 0) if format == METAFILEPICT else b""
     return head + pack("<2iI", width, height, len(data)) + data + after
 
@@ -102,6 +133,8 @@ IN_WMF = {
     "OLE 2 of the other marker": lambda data: ole2(data, marker=0xFFFFFFFE),
     "OLE 2 for a device": lambda data: ole2(data, device=DEVICE),
     "OLE 2 for a device alone in the size": lambda data: ole2(data, device=DEVICE, counted=False),
+    "METAFILEPICT in OLE 1 by name": lambda data: ole1_named(pict16(data)),
+    "METAFILEPICT in OLE 2 by name": lambda data: ole2(pict32(data), b"OleExternalPicture"),
 }
 IN_EMF = {
     "a placeable header": lambda data: PLACEABLE[:22] + data,
@@ -109,6 +142,34 @@ IN_EMF = {
     "OLE 2": lambda data: ole2(data, ENHMETAFILE),
     "OLE 2 for a device": lambda data: ole2(data, ENHMETAFILE, DEVICE),
 }
+BY_NAME = {
+    "OLE 1 by name": ole1_named,
+    "OLE 1 by name without its size": lambda data: ole1_named(data, sized=False),
+    "OLE 1 by Unicode name": lambda data: ole1_named(data, wide("OleExternal\u20ac")),
+    "OLE 1 by Unicode name without its size": lambda data: ole1_named(data, wide("OleExternal\u20ac"), sized=False),
+    "OLE 2 by name": lambda data: ole2(data, b"OleExternalPicture"),
+    "OLE 2 by short name": lambda data: ole2(data, b"EMF"),
+    "OLE 2 by the longest name": lambda data: ole2(data, b"\x80" * 0x200),
+    "OLE 2 by name for a device": lambda data: ole2(data, b"OleExternalPicture", DEVICE),
+    "OLE 2 by name for a device alone in the size": lambda data: ole2(data, b"A name", DEVICE, counted=False),
+}
+IN_WMF |= BY_NAME
+IN_EMF |= BY_NAME
+OBJECTS = {
+    "embedded": embedding,
+    "embedded without data": lambda data: embedding(data, b""),
+    "embedded with all names": lambda data: embedding(data, names=(b"MSGraph", b"C:\\A", b"!")),
+    "embedded without a name": lambda data: embedding(data, names=(b"", b"", b"")),
+    "linked": linking,
+    "linked on a network": lambda data: linking(data, b"\\\\SERVER\\BOOKS\\A.XLS"),
+    "linked with a short name": lambda data: linking(data, names=(b"A", b"C:\\A.TXT", b"")),
+}
+for _name, _object in OBJECTS.items():
+    IN_WMF[f"OLE 1 {_name}"] = lambda data, object=_object: object(ole1(data))
+for _object in ("embedded", "linked"):
+    for _wraps in (IN_WMF, IN_EMF):
+        for _name in ("OLE 1 by number", "OLE 1 by name"):
+            _wraps[f"{_name}, {_object}"] = lambda data, object=OBJECTS[_object], wrap=_wraps[_name]: object(wrap(data))
 for _kind, _name in ((W3, "Windows 3"), (NT, "Windows NT"), (CLIPBOOK, "ClipBook")):
     for _pict in (pict16, pict32, bytes):
         IN_WMF[f"clipboard file of {_name}, {_pict.__name__}"] = lambda data, kind=_kind, pict=_pict: clp(
@@ -179,8 +240,15 @@ def test_the_clipboard_gives_the_size(wrap, mode, width, height, size, dpi):
         assert (image.size, image.info.get("dpi")) == (size, dpi)
 
 
+def test_a_presentation_by_name_may_have_its_own_size():
+    for wrap in (BY_NAME["OLE 1 by name"], BY_NAME["OLE 2 by name"]):
+        with Image.open(BytesIO(wrap(pict16(WMF, 1, 300, 200)))) as image:
+            assert image.size == (300, 200)
+
+
 def test_a_size_in_real_units_draws_at_any_resolution():
-    for wrap in (pict16, pict32, ole1, ole2):
+    objects = [lambda data, wrap=wrap: wrap(ole1(data)) for wrap in (embedding, linking)]
+    for wrap in (pict16, pict32, ole1, ole2, BY_NAME["OLE 2 by name"], *objects):
         with Image.open(BytesIO(wrap(WMF))) as image:
             image.load(dpi=(300, 150))
             assert (image.size, image.info["dpi"]) == ((300, 75), (300, 150))
@@ -325,7 +393,24 @@ OTHERS = {
     "a header cut short": pict16(WMF[:17]),
     "a header of type 0 with sizes that lie": pict16(TYPE_0[:6] + bytes(4) + TYPE_0[10:]),
     "OLE 1 with a bitmap": ole1_format(bytes(60), 8),
-    "OLE 1 linking or embedding": pack("<3I", 0x501, 2, 6) + b"Paint\0" + WMF,
+    "OLE 1 of a kind that doesn't exist": pack("<2I", 0x501, 3) + embedding(ole1(WMF))[8:],
+    "OLE 1 embedding with a bitmap": embedding(
+        pack("<2I", 0x501, 5) + ansi(b"DIB") + pack("<2iI", 9, 9, 60) + bytes(60)
+    ),
+    "OLE 1 linking with a bitmap by number": linking(ole1_format(bytes(60), 8)),
+    "OLE 1 embedding without a presentation": embedding(pack("<2I", 0x501, 0)),
+    "OLE 1 linking without a presentation": linking(pack("<2I", 0x501, 0)),
+    "OLE 1 embedding a metafile without a presentation": embedding(pack("<2I", 0x501, 0), WMF),
+    "OLE 1 embedding a metafile with a bitmap": embedding(ole1_format(bytes(60), 8), EMF),
+    "OLE 1 embedding with a metafile alone": embedding(WMF),
+    "OLE 1 embedding with an object": embedding(embedding(ole1(WMF))),
+    "OLE 1 by name with a bitmap": ole1_named(b"BM" + bytes(60)),
+    "OLE 2 by name with a bitmap": ole2(b"BM" + bytes(60), b"OleExternalPicture"),
+    "OLE 2 by a name that is too long": ole2(WMF, b"A" * 0x201),
+    "OLE 2 by a name that ends before": ole2(WMF, b"A\0name"),
+    "OLE 2 by a name without its end": pack("<I", 4) + b"Name" + ole2(WMF)[8:],
+    "OLE 2 without a format": bytes(4) + ole2(WMF)[8:],
+    "OLE 2 of format 0": ole2(WMF, 0),
     "OLE 1 with a format that lies": ole1_format(WMF, ENHMETAFILE),
     "OLE 2 with a bitmap": ole2(bytes(60), 8),
     "OLE 2 without a size for the device": pack("<3I", 0xFFFFFFFF, METAFILEPICT, 0) + ole2(WMF)[12:],
@@ -410,6 +495,14 @@ def test_nothing_is_allocated_by_a_size_that_lies():
         pack("<3I13s2iI8s", 0, 5, 13, b"METAFILEPICT\0", 1, 1, 0xFFFFFFFF, b"") + WMF,
         pack("<3I", 0, 5, 0xFFFFFFFF) + WMF,
         pack("<3I", 0xFFFFFFFF, METAFILEPICT, 0xFFFFFFFF) + WMF,
+        pack("<3I", 0x501, 2, 0xFFFFFFFF) + b"PBrush\0" + WMF,
+        embedding(b"")[:-66] + pack("<I", 0xFFFFFFFF) + WMF,
+        embedding(ole1(b"")[:-12] + pack("<I", 0xFFFFFFFF) + bytes(8) + WMF),
+        linking(b"")[:-12] + pack("<I", 0xFFFFFFFF) + ole1(WMF),
+        ole1_named(b"")[:22] + pack("<I", 0xFFFFFFFF) + WMF,
+        ole1_named(b"")[:-4] + pack("<I", 0xFFFFFFFF) + WMF,
+        ansi(b"Picture") + pack("<I", 0xFFFFFFFF) + WMF,
+        ole2(b"", b"Picture")[:-4] + pack("<I", 0xFFFFFFFF) + WMF,
         pack("<2H", NT, 0xFFFF) + pack("<3I", ENHMETAFILE, 0xFFFFFFFF, 0xFFFFFFFF) + EMF,
         pict32(WMF, MM_ANISOTROPIC, 0x7FFFFFFF, 0x7FFFFFFF),
         pict32(WMF, 1, 0x7FFFFFFF, 0x7FFFFFFF),
@@ -445,8 +538,29 @@ def test_opening_reads_only_what_it_needs(name):
             assert stream.total < bare.total + 2000
 
 
+def test_the_data_of_the_document_is_not_read():
+    stream = Counted(embedding(ole1(PLACEABLE), bytes(1 << 20)))
+    Image.open(stream).close()
+    assert stream.total < 2000
+
+
+def test_other_files_are_turned_down_after_a_few_bytes():
+    """``Image.open`` asks for every file, whatever its first bytes happen to be."""
+    noise = random.Random(535)
+    starts = [
+        b"",
+        *(wrap(b"")[:size] for wrap in (*IN_WMF.values(), *IN_EMF.values()) for size in (8, 16, 40, 1000)),
+        *(pack("<3I", number, kind, length) for number in (0, 5, 0x501) for kind in (1, 2, 5) for length in (0, 3, 99)),
+    ]
+    for start in starts:
+        stream = Counted(start + noise.randbytes(1 << 16))
+        with pytest.raises(SyntaxError):
+            WmfImageFile(stream)
+        assert stream.total < 3000
+
+
 def test_only_the_stated_bytes_belong_to_the_metafile():
-    for wrap in (ole1, ole2):
+    for wrap in (ole1, ole2, *BY_NAME.values(), lambda data: embedding(ole1(data)), lambda data: linking(ole1(data))):
         assert Metafile.from_bytes(wrap(WMF) + b"more").to_bytes() == WMF
     longer = clp(W3, (METAFILEPICT, pict16(WMF)), (1, bytes(500)))
     limits = Limits(max_bytes=len(WMF))

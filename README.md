@@ -23,6 +23,10 @@ has none, so it takes the shape of the window it sets, 1024 pixels on the longer
 side, or is 128 pixels square if it sets none. `image.info["dpi"]` is the
 resolution, where the file says how big the picture really is.
 
+A picture too large for Pillow's `Image.MAX_IMAGE_PIXELS` opens smaller instead,
+in the same shape, and `image.info["wmf_full_size"]` is the size it would have
+been. `load` still draws any size that Pillow allows.
+
 An EMF's picture frame is fitted to the requested size, as `PlayEnhMetaFile`
 does. A WMF that carries an embedded EMF draws that EMF. Anything that can't be
 drawn exactly raises, rather than giving a partial picture.
