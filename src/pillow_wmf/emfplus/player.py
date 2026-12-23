@@ -369,7 +369,7 @@ class Player:
                 for paint, spans in painted:
                     paint(spans, grid=stage.grid, compositing=compositing)
             except UnsupportedOperation as error:
-                return f"{error} are not yet supported"
+                return str(error)
         return None
 
     def ink(self, brush: Brush, matrix: Matrix) -> Ink:

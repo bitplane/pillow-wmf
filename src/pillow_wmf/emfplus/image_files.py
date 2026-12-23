@@ -1,10 +1,8 @@
 """Image files inside EMF+ objects, decoded to the pixels that GDI+ draws.
 
-GDI+ reads them with Windows' own codecs. Only kinds of file whose decoding is
-known to give the same pixels are accepted. The others raise
-``UnsupportedOperation``, because a picture that is nearly right would not be
-noticed. CMYK, YCCK and CIELab are the exception: their colours are converted by
-free profiles, and the pixels say that they are approximate.
+GDI+ reads them with Windows' own codecs, and the pixels here are meant to be the
+same. Where they are not known to be, the pixels say that they are approximate:
+free profiles convert the colours of CMYK, YCCK and CIELab, for example.
 """
 
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS
@@ -21,8 +19,8 @@ def load_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> Stored
     """The pixels of a ``Bitmap`` object, whether raw or a file.
 
     Raises ``UnreadableImage`` where GDI+ draws nothing, ``UnsupportedOperation``
-    where the pixels it would draw are not known, and ``ResourceLimitError``
-    before it decodes an image of more pixels than ``limit``.
+    for colours that only Pillow's ImageCms converts where Pillow lacks it, and
+    ``ResourceLimitError`` before it decodes an image of more pixels than ``limit``.
     """
     if not bitmap.compressed:
         return StoredPixels.from_bitmap(bitmap, limit)

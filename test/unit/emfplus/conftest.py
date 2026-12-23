@@ -8,7 +8,7 @@ from pillow_wmf.gdi import UnsupportedOperation
 
 @pytest.fixture
 def refusing(monkeypatch):
-    """GDI+ mode refuses BMP files, as it refuses an image whose pixels are not known."""
+    """GDI+ mode refuses BMP files, as it does images in CMYK without Pillow's ImageCms."""
 
     def refuse(*_):
         raise UnsupportedOperation("images whose pixels are not known")

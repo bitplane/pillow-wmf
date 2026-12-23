@@ -2,7 +2,7 @@
 
 The encoders write only what the fixtures need, without compression, so that
 the bytes do not depend on a library's version. ``codecs`` has the files for
-probe-windows-emfplus-codecs.py, some of which the library refuses.
+probe-windows-emfplus-codecs.py, some of which the library refused at first.
 """
 
 import struct

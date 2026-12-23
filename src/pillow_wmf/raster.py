@@ -363,10 +363,10 @@ STYLE_RESTARTING_CALLS = frozenset(
 
 
 class RasterContext(ExecutionContext[DrawingState]):
-    """Draw the currently supported GDI calls into an RGB Pillow image.
+    """Draw GDI calls into an RGB Pillow image.
 
-    Unsupported modes and primitives raise rather than silently draw an
-    approximate image. Playback with ``strict=True`` exposes that boundary.
+    What cannot be drawn raises ``UnsupportedOperation``. Playback leaves the
+    record out and reports it, or raises with ``strict=True``.
     """
 
     def __init__(

@@ -38,9 +38,8 @@ background. A case names its face, the LOGFONT fields set on top of weight
 
 ``image`` names an entry of ``images``: the opaque ``cell`` rectangle, or
 ``grey`` runs ``[y, x0, x1]`` where it is not one, and runs of each ``ink``
-colour; elsewhere white. Runs this renderer refuses have no image, except
-some whose glyphs turn apart from their escapement: their image holds only
-the ink, which this renderer draws over a transparent background.
+colour; elsewhere white. Runs that Windows drew partly in a system fallback face
+have no image.
 ``position`` is the logical current position a TA_UPDATECP run left.
 
 ``recordings`` holds runs drawn instead into an enhanced metafile on an

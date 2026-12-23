@@ -456,7 +456,7 @@ def decompile_files():
     beyond = _replaced(plain, fields)
     yield _pointed_beyond(beyond, BITS)
     yield _pointed_beyond(beyond, ROWS_PER_STRIP, kind=LONG, count=3)
-    # Damage that is still refused: LZW of the old kind, and the floating point predictor, cut short.
+    # LZW of the old kind, and the floating point predictor, cut short.
     yield tiff([page(3, 8, RGB, compression=LZW, strips=[old_lzw(rgb)[:150]])])
     predicted_floats = float_predicted(floats, WIDTH)
     float_predictor = {PREDICTOR: (SHORT, [3]), SAMPLE_FORMAT: (SHORT, [3])}

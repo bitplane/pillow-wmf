@@ -9,9 +9,9 @@ they do not distribute the difference in the same way.
 
 Positions, lines and the choice of glyphs follow GDI+ exactly, with ligatures and
 kerning in a block. Parts of a line that run the other way are placed as a whole
-first, and then what is in them (``_Part``). Text whose layout GDI+ is not known to
-match raises ``UnsupportedOperation``, but for lines that end inside Thai or Lao
-words: ICU's dictionary chooses those words, and ``TextEngine.approximate`` says so.
+first, and then what is in them (``_Part``). Lines that end inside Thai or Lao words
+are the exception: ICU's dictionary chooses those words, and
+``TextEngine.approximate`` says so.
 """
 
 from bisect import bisect_left, bisect_right
