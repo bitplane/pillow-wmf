@@ -6,21 +6,36 @@ Each colour stands for one question, so that a picture answers all of them.
 from math import cos, pi, sin
 
 from emfplus_fixtures import COLORREF_BLUE, picture
-from emfplus_image_fixtures import argb
+from emfplus_image_fixtures import argb, packed
 from emfplus_shape_fixtures import BEZIER, BLACK, BLUE, CLOSE, GREEN, HALF_BLUE, HALF_RED, LINE, RED, START, Sheet, star
+from test_font import FAMILY
 
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emfplus import Points
 from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
 from pillow_wmf.emfplus.constants import (
     CombineMode,
+    CompositingMode,
+    CompositingQuality,
+    DriverStringOption,
     HatchStyle,
+    InterpolationMode,
+    PixelFormat,
     PixelOffsetMode,
     RecordType,
     SmoothingMode,
+    TextRenderingHint,
     UnitType,
 )
-from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillPolygon, FillRects
+from pillow_wmf.emfplus.drawing import (
+    DrawDriverString,
+    DrawImage,
+    DrawImagePoints,
+    DrawLines,
+    FillEllipse,
+    FillPolygon,
+    FillRects,
+)
 from pillow_wmf.emfplus.encodings import ClipRects, PathTypes, PointEncoding, pack_delta
 from pillow_wmf.emfplus.fixed import (
     DrawPath,
@@ -31,11 +46,17 @@ from pillow_wmf.emfplus.fixed import (
     ResetWorldTransform,
     Restore,
     Save,
+    SetAntiAliasMode,
     SetClipRect,
+    SetCompositingMode,
+    SetCompositingQuality,
+    SetInterpolationMode,
     SetPixelOffsetMode,
     SetRenderingOrigin,
+    SetTextRenderingHint,
     TranslateWorldTransform,
 )
+from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.records import UnknownRecord
@@ -159,6 +180,64 @@ def terminal_origins(sheet):
         sheet.add(Restore(1), FillRects(brush, ((x + 1, y + 40, 26, 16),)))
 
 
+def unknown_modes(sheet):
+    """Numbers that are no mode, right after a mode that shows: from its own record, and from ``SetTSGraphics``."""
+    small, large = sheet.define(41, argb(5, 4)), sheet.define(42, packed(440, 6, PixelFormat.INDEXED_4BPP))
+    font, pen = sheet.define(43, Font(14.0, UnitType.WORLD, 0, FAMILY)), sheet.pen(1.0, BLACK)
+    whole, turned = (0.0, 0.0, 5.0, 4.0), Points.floats([(14.2, 0.8), (22.3, 5.1), (11.4, 9.6)])
+    enlarged = DrawImage(NO_ATTRIBUTES, UnitType.PIXEL, whole, (0.6, 0.7, 10.4, 14.2), image=small)
+    images = [
+        enlarged,
+        DrawImagePoints(NO_ATTRIBUTES, UnitType.PIXEL, whole, turned, image=small),
+        # So much smaller that it can be reduced first.
+        DrawImage(NO_ATTRIBUTES, UnitType.PIXEL, (0.0, 0.0, 440.0, 6.0), (23.4, 1.2, 7.9, 13.5), image=large),
+    ]
+    blended = [
+        FillRects(GREEN, ((2, 2, 14, 12),), compressed=True, color_brush=True),
+        FillRects(HALF_RED, ((8, 5, 20, 6),), compressed=True, color_brush=True),
+    ]
+    edges = [
+        FillEllipse(HALF_RED, (14.3, 1.4, 10.2, 12.7), color_brush=True),
+        DrawLines(Points.floats([(16.2, 2.3), (30.4, 7.1), (21.7, 14.6)]), pen=pen),
+    ]
+    flag = FillPolygon(BLUE, Points.floats(star(8, 8, 7)), color_brush=True, winding=True)
+    places = Points.floats([(2, 13), (16, 13)])
+    text = [DrawDriverString(BLACK, DriverStringOption.CMAP_LOOKUP, tuple(b"AB"), places, font=font, color_brush=True)]
+    # The record and its field, the other record's field, the mode, the first number beyond the modes, and what shows it.
+    rows = [
+        (SetInterpolationMode, "mode", "filter_type", InterpolationMode.NEAREST_NEIGHBOR, 8, images),
+        (SetInterpolationMode, "mode", "filter_type", InterpolationMode.BICUBIC, 8, images),
+        (SetPixelOffsetMode, "mode", "pixel_offset_mode", PixelOffsetMode.HALF, 5, [enlarged, *edges]),
+        (SetCompositingMode, "mode", "compositing_mode", CompositingMode.SOURCE_COPY, 2, blended),
+        (SetCompositingQuality, "quality", "compositing_quality", CompositingQuality.GAMMA_CORRECTED, 5, blended),
+        (SetTextRenderingHint, "hint", "text_rendering_hint", TextRenderingHint.ANTIALIAS, 6, text),
+        (SetTextRenderingHint, "hint", "text_rendering_hint", TextRenderingHint.CLEAR_TYPE_GRID_FIT, 6, text),
+        (SetAntiAliasMode, "mode", "smoothing_mode", SmoothingMode.ANTI_ALIAS_8X8, 6, [flag, *edges]),
+    ]
+    plain = {
+        "smoothing_mode": SmoothingMode.DEFAULT,
+        "text_rendering_hint": TextRenderingHint.SYSTEM_DEFAULT,
+        "compositing_mode": CompositingMode.SOURCE_OVER,
+        "compositing_quality": CompositingQuality.DEFAULT,
+        "origin": (0, 0),
+        "text_contrast": 4,
+        "filter_type": InterpolationMode.BILINEAR,
+        "pixel_offset_mode": PixelOffsetMode.DEFAULT,
+    }
+    columns = [(terminal, last) for terminal in (False, True) for last in (False, True)]
+    for x, y, (terminal, last), (change, name, field, mode, beyond, shapes) in sheet.cells(columns, rows):
+        number = 255 if last else beyond
+        sheet.add(Save(1), change(**{name: mode}))
+        if terminal:
+            sheet.add(SetTSGraphics(**plain | {field: number}, matrix=(1.0, 0.0, 0.0, 1.0, x, y)))
+        else:
+            # The record for smoothing has four bits for its mode.
+            sheet.add(
+                TranslateWorldTransform(x, y), change(**{name: number & (15 if change is SetAntiAliasMode else 255)})
+            )
+        sheet.add(*shapes, Restore(1))
+
+
 SHEETS = {
     "comments": (comments, (1, 1)),
     "multi-format": (formats((0xDBC01003, 0xDBC01002, 0xDBC01001)), (1, 1)),
@@ -166,6 +245,7 @@ SHEETS = {
     "terminal-clips": (terminal_clips, (4, 2)),
     "terminal-graphics": (terminal_graphics, (3, 2)),
     "terminal-origins": (terminal_origins, (4, 2)),
+    "unknown-modes": (unknown_modes, (4, 8)),
 }
 
 
