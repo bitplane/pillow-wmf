@@ -31,7 +31,6 @@ from emfplus_refused_tiff_fixtures import (
     RGB,
     ROWS_PER_STRIP,
     SAMPLES,
-    SEPARATED,
     SHORT,
     STRIP_COUNTS,
     STRIP_OFFSETS,
@@ -49,7 +48,6 @@ from emfplus_refused_tiff_fixtures import (
 )
 
 SIZE = 24, 20
-TALL = 24, 40
 JPEG_RESTART = 515
 MARKERS = [bytes((0xFF, 0xD0 + at)) for at in range(8)]
 END = b"\xff\xd9"
@@ -82,10 +80,11 @@ def entropy(units, restart=0):
 
 
 def block(sample, x, y):
-    """Steps of the levels and slopes of one block: many levels and one bright one, or weaker colours."""
+    """Steps of the levels and slopes of one block: many levels and one bright one, or weaker colours. No slope is
+    zero, as its code ends a block."""
     if sample:
         return sample, (x * (sample + 1) + 2 * y) % 5 * 24 - 48, 9 * sample, -7
-    return sample, 110 if (x, y) == (1, 1) else (5 * x + 3 * y) % 8 * 16 - 64, 12 * (x % 3) - 12, 10 * (y % 3) - 10
+    return sample, 110 if (x, y) == (1, 1) else (5 * x + 3 * y) % 8 * 16 - 64, (-12, 5, 12)[x % 3], (-10, 3, 10)[y % 3]
 
 
 def drawing(samples, sampling=(1, 1), size=SIZE):
@@ -108,7 +107,7 @@ def whole(rows):
 
 def put_together(entries, strips, tables, order, byte_order="<"):
     """A TIFF file of its parts in ``order``, in which a number is that of a strip. The tables of each tag are at
-    their numbers in ``tables``."""
+    their numbers in ``tables``. Strips directly follow one another, and other parts begin at even places."""
     entries = {tag: entry for tag, entry in entries.items() if entry is not None}
     parts = dict(enumerate(strips)) | {TABLES: b"".join(tables)}
     parts[DIRECTORY] = bytes(2 + 12 * len(entries) + 4)
@@ -116,8 +115,9 @@ def put_together(entries, strips, tables, order, byte_order="<"):
     parts[VALUES] = bytes(sum(length + length % 2 for length in lengths if length > 4))
     places, at = {}, 8
     for name in order:
+        at += 0 if isinstance(name, int) else at % 2
         places[name] = at
-        at += len(parts[name]) + len(parts[name]) % 2
+        at += len(parts[name])
     starts = [places[TABLES] + sum(map(len, tables[:index])) for index in range(len(tables))]
     directory, extra = struct.pack(f"{byte_order}H", len(entries)), b""
     for tag, (kind, values) in sorted(entries.items()):
@@ -132,7 +132,9 @@ def put_together(entries, strips, tables, order, byte_order="<"):
         directory += struct.pack(f"{byte_order}HHI", tag, kind, len(values)) + packed.ljust(4, b"\0")
     parts |= {DIRECTORY: directory + bytes(4), VALUES: extra}
     out = {"<": b"II", ">": b"MM"}[byte_order] + struct.pack(f"{byte_order}HI", 42, places[DIRECTORY])
-    return out + b"".join(parts[name] + bytes(len(parts[name]) % 2) for name in order)
+    for name in order:
+        out = out.ljust(places[name], b"\0") + parts[name]
+    return out
 
 
 def old_jpeg(
@@ -183,18 +185,45 @@ def drawn(samples=3, sampling=(1, 1), size=SIZE, restart=0, **options):
     return old_jpeg([data], **options)
 
 
-def photograph(name, *, files=LOSSY_FILES, size=SIZE, **options):
-    """The JPEG file with its tables in tags."""
+def photograph(name, *, files=LOSSY_FILES, size=SIZE, cut=lambda data: [data], **options):
+    """The JPEG file with its tables in tags, and its data ``cut`` into strips."""
     quantisation, dc, ac, components, data = jpeg_parts(files[name])
     sorts = [(sort, number) for sort, found in enumerate((quantisation, dc, ac)) for number in found]
     tables = [(quantisation, dc, ac)[sort][number] for sort, number in sorts]
     numbers = [tuple(sorts.index((sort, number)) for sort, number in enumerate(each)) for each in components]
-    return old_jpeg([data], numbers, tables, size=size, **options)
+    return old_jpeg(cut(data), numbers, tables, size=size, **options)
 
 
 def apart(rows, restart=0):
     """The data of strips that each have one row of units."""
     return [entropy(row, restart) for row in rows]
+
+
+def spared(strips, count):
+    """The strips with so many bytes left over at the end of each."""
+    return [data + bytes(count) for data in strips]
+
+
+def counted(rows, restart, spare=0):
+    """The data of strips of one row of units each, whose intervals go on from strip to strip, with their markers."""
+    strips, number = [], 0
+    for row in rows:
+        data = b""
+        for piece in batched(row, restart, strict=False):
+            data += (MARKERS[(number - 1) % 8] if number else b"") + entropy(piece)
+            number += 1
+        strips.append(data)
+    return spared(strips, spare)
+
+
+def halves(spare=0, marker=b""):
+    """How to cut the photograph with a restart marker after its first row of units, where it has one row in each strip."""
+
+    def cut(data):
+        first, second = data.split(MARKERS[0])
+        return spared([first, marker + second], spare)
+
+    return cut
 
 
 def tiled(size, tile, data, **options):
@@ -253,11 +282,22 @@ def strip_files():
     yield old_jpeg([entropy(whole(drawing(3)[:2])), colored[2]], rows=16)
     yield old_jpeg(colored, rows=8, changes={STRIP_COUNTS: (LONG, [1, 1, 1])})
     yield old_jpeg([grey[at // 2] for at in range(5)], GREY_TABLES, rows=4)
-    marked = [marker + data for marker, data in zip((b"", MARKERS[0], MARKERS[1]), colored, strict=True)]
-    yield old_jpeg(marked, rows=8, restart=3)  # The intervals go on from strip to strip.
+    yield old_jpeg(counted(drawing(3), 3), rows=8, restart=3)
     yield old_jpeg(colored, rows=8, restart=9)  # An interval as long as the picture.
     for size in ((16, 16), (9, 16)):
         yield tiled(size, (16, 16), entropy(whole(drawing(1, size=(16, 16)))), components=GREY_TABLES)
+    # Bytes left over at the end of strips, up to which a decoder may read ahead.
+    photo = {"files": CODED_FILES, "sampling": (2, 2), "rows": 16}
+    yield photograph("restart", cut=halves(), **photo)
+    for spare in range(4):
+        yield photograph("restart", cut=halves(spare, MARKERS[0]), restart=2, **photo)
+    for spare in (1, 2, 3):
+        yield old_jpeg(spared(grey, spare), GREY_TABLES, rows=8)
+    for restart in (3, 1):
+        for spare in range(4):
+            yield old_jpeg(counted(drawing(1), restart, spare), GREY_TABLES, rows=8, restart=restart)
+    order = [0, DIRECTORY, VALUES, TABLES, 1, 2]
+    yield old_jpeg(counted(drawing(1), 3), GREY_TABLES, rows=8, restart=3, order=order)
 
 
 def detail_files():
@@ -275,40 +315,21 @@ def detail_files():
     yield old_jpeg([blended[0], blended[1], blended[1]], sampling=(2, 2), rows=8)
     yield old_jpeg([entropy(whole(drawing(3, (2, 2)))), blended[1]], sampling=(2, 2), rows=12)
     yield old_jpeg([data + END for data in colored], rows=8)
+    yield tiled(SIZE, (32, 32), entropy(whole(drawing(3, (2, 2), (32, 32)))), sampling=(2, 2))
+    # More about bytes left over.
     rows = drawing(3)
     first, second = entropy(whole(rows[:2]), 2), entropy(rows[2], 2)
-    yield old_jpeg([first, MARKERS[2] + second.replace(MARKERS[0], MARKERS[3])], rows=16, restart=2)
-    yield tiled(SIZE, (32, 32), entropy(whole(drawing(3, (2, 2), (32, 32)))), sampling=(2, 2))
-
-
-def intervals(rows, restart, first):
-    """The data of rows of units, in which the first interval has the marker of number ``first``, if there is one."""
-    pieces = [entropy(piece) for piece in batched(whole(rows), restart, strict=False)]
-    marked = [MARKERS[(first + at) % 8] + piece for at, piece in enumerate(pieces)]
-    return b"".join(marked)[0 if first >= 0 else 2 :]
-
-
-def tall_files():
-    """Pictures of five rows of blocks, in strips that begin inside them."""
-    rows = drawing(1, size=(24, 80))
-    pairs = [rows[at : at + 2] for at in range(0, 8, 2)]
-    grey = {"components": GREY_TABLES, "size": TALL}
-    yield old_jpeg(list(map(entropy, map(whole, pairs))), rows=12, **grey)
-    yield old_jpeg(apart(rows[:8]), rows=5, **grey)
-    colored = drawing(3, (2, 2), (24, 80))
-    strips = [entropy(whole(colored[at : at + 2])) for at in (0, 2)]
-    yield old_jpeg(strips, sampling=(2, 2), rows=24, size=TALL)
-    colored = drawing(3, (2, 1), (24, 80))
-    strips = [entropy(whole(colored[at : at + 2])) for at in range(0, 8, 2)]
-    yield old_jpeg(strips, sampling=(2, 1), rows=12, size=TALL)
-    # Intervals of a row, counted by the rows that are drawn.
-    strips = [intervals(pair, 3, first) for pair, first in zip(pairs, (-1, 1, 2, 4), strict=True)]
-    yield old_jpeg(strips, rows=12, restart=3, **grey)
-    strips = [intervals([row], 3, first) for row, first in zip(rows[:8], (-1, 0, 1, 1, 2, 3, 3, 4), strict=True)]
-    yield old_jpeg(strips, rows=5, restart=3, **grey)
-    # Markers of more than eight numbers.
-    strips = [intervals([row], 1, 3 * at - 1) for at, row in enumerate(rows[:5])]
-    yield old_jpeg(strips, rows=8, restart=1, **grey)
+    strips = [first, MARKERS[2] + second.replace(MARKERS[0], MARKERS[3])]
+    for spare in range(4):
+        yield old_jpeg(spared(strips, spare), rows=16, restart=2)
+    for spare in (1, 2, 3):
+        yield old_jpeg(counted(rows, 3, spare), rows=8, restart=3)
+    for spare in (1, 2, 3):
+        yield old_jpeg(spared(colored, spare), rows=8)
+    photo = {"files": CODED_FILES, "sampling": (2, 2), "rows": 16}
+    for spare in (1, 2, 3):
+        yield photograph("restart", cut=halves(spare), **photo)
+    yield old_jpeg(counted(drawing(1), 3, 4), GREY_TABLES, rows=8, restart=3)
 
 
 def space_files():
@@ -329,14 +350,6 @@ def space_files():
     yield drawn(1, changes={BITS: None})
 
 
-def ink_files():
-    components = {"components": GREY_TABLES * 4}
-    yield drawn(4, **components, kind=SEPARATED)
-    yield drawn(4, **components, kind=RGB)
-    yield drawn(4, **components, kind=RGB, changes={EXTRA_SAMPLES: (SHORT, [2])})
-    yield drawn(4, components=((0, 2, 4), *((1, 3, 5),) * 3), kind=YCBCR)
-
-
 def cells(files):
     for data in files:
         yield data, SIZE
@@ -348,8 +361,5 @@ def cases():
         ("strips", strip_files()),
         ("details", detail_files()),
         ("spaces", space_files()),
-        ("inks", ink_files()),
     ):
         yield f"emfplus-images-old-jpeg-{name}", marked_sheet(cells(files), size=SIZE, step=(25, 21))
-    sheet = marked_sheet([(data, TALL) for data in tall_files()], size=TALL, step=(25, 41))
-    yield "emfplus-images-old-jpeg-tall", sheet

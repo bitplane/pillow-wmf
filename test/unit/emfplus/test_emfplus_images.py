@@ -17,7 +17,7 @@ from PIL import Image
 from pillow_wmf.binary import FormatError, ResourceLimitError
 from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emf import Metafile
-from pillow_wmf.emfplus import Graphics, dib_scaling, image_drawing, play, sampling, tiff_files
+from pillow_wmf.emfplus import Graphics, dib_scaling, image_drawing, play, sampling, tiff_old_jpeg
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.bmp_files import bmp_run_pixels
 from pillow_wmf.emfplus.compositing import SOURCE_OVER, over, unpremultiplied
@@ -988,10 +988,10 @@ def test_tiff_images_in_jpeg_of_the_old_kind(tiffs):
     for undrawn in (whole_strip, with_length):
         with pytest.raises(UnreadableImage):
             load(undrawn)
-    # Windows draws something unexplained for tables in tags; here the picture that they describe, said to differ.
+    # Windows draws the tables that this file begins with as pixels; here it has its picture, said to differ.
     image, rows = load(tiffs["old_jpeg_tables"](tiffs["LOSSY_FILES"]["jpeg-444"], (24, 20)))
     assert rows == whole and not image.without_alpha
-    assert image.approximation == tiff_files.REBUILT_JPEG
+    assert image.approximation == tiff_old_jpeg.REBUILT_JPEG
 
 
 def test_other_tiff_samples(tiffs):
