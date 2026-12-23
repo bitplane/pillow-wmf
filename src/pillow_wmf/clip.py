@@ -10,11 +10,30 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import pairwise
 from math import ceil, floor
+from operator import and_, gt, or_, xor
 
 from .binary import ResourceLimitError
 from .limits import MAX_OUTLINE_CELLS
 
 type Rectangle = tuple[int, int, int, int]
+
+
+def _combined_row(first, second, keep) -> tuple[int, ...]:
+    """The endpoints of what ``keep`` chooses from two rows. Each endpoint changes whether its row has what follows."""
+    endpoints = []
+    i = j = 0
+    inside = False
+    while i < len(first) or j < len(second):
+        if j == len(second) or (i < len(first) and first[i] <= second[j]):
+            x = first[i]
+        else:
+            x = second[j]
+        i += i < len(first) and first[i] == x
+        j += j < len(second) and second[j] == x
+        if keep(i % 2 == 1, j % 2 == 1) != inside:
+            endpoints.append(x)
+            inside = not inside
+    return tuple(endpoints)
 
 
 @dataclass(frozen=True)
@@ -90,35 +109,47 @@ class RegionMask:
         )
 
     def difference(self, other):
-        """Subtract bands without introducing pixel-sized storage."""
-        rectangles = []
-        for top, bottom, endpoints in self.bands:
-            boundaries = sorted({top, bottom} | {y for band in other.bands for y in band[:2] if top < y < bottom})
-            for y0, y1 in pairwise(boundaries):
-                index = bisect_right(other.tops, y0) - 1
-                cuts = other.bands[index][2] if index >= 0 and y0 < other.bands[index][1] else ()
-                for left, right in zip(endpoints[::2], endpoints[1::2], strict=True):
-                    cursor = left
-                    for start, end in zip(cuts[::2], cuts[1::2], strict=True):
-                        if end <= cursor:
-                            continue
-                        if start >= right:
-                            break
-                        if cursor < start:
-                            rectangles.append((cursor, y0, start, y1))
-                        cursor = max(cursor, end)
-                    if cursor < right:
-                        rectangles.append((cursor, y0, right, y1))
-        return RegionMask.from_rectangles(rectangles)
+        return self._combined(other, gt)  # True > False: only this region has the pixel.
 
     def intersection(self, other):
-        return self.difference(self.difference(other))
+        return self._combined(other, and_)
 
     def union(self, other):
-        return RegionMask.from_rectangles((*self.rectangles(), *other.rectangles()))
+        return self._combined(other, or_)
 
     def symmetric_difference(self, other):
-        return self.union(other).difference(self.intersection(other))
+        return self._combined(other, xor)
+
+    def _combined(self, other, keep):
+        """The pixels that ``keep`` chooses by whether each region has them. It must not choose those in neither.
+
+        One walk down both lists of bands, whose result has ``from_rectangles``'
+        canonical form: no empty bands and no equal adjacent bands.
+        """
+        alone, other_alone = keep(True, False), keep(False, True)
+        first, second = iter(self.bands), iter(other.bands)
+        upper, lower = next(first, None), next(second, None)
+        bands = []
+        for top, bottom in pairwise(sorted({y for region in (self, other) for band in region.bands for y in band[:2]})):
+            while upper and upper[1] <= top:
+                upper = next(first, None)
+            while lower and lower[1] <= top:
+                lower = next(second, None)
+            ours = upper[2] if upper and upper[0] <= top else ()
+            theirs = lower[2] if lower and lower[0] <= top else ()
+            if ours and theirs:
+                endpoints = _combined_row(ours, theirs, keep)
+            elif ours:
+                endpoints = ours if alone else ()
+            else:
+                endpoints = theirs if other_alone else ()
+            if not endpoints:
+                continue
+            if bands and bands[-1][1] == top and bands[-1][2] == endpoints:
+                bands[-1] = (bands[-1][0], bottom, endpoints)
+            else:
+                bands.append((top, bottom, endpoints))
+        return RegionMask(tuple(bands))
 
     def _edit_rows(self, top, bottom, edit, fill=None):
         """Apply ``edit`` to each row's endpoints in ``[top, bottom)``.
@@ -271,14 +302,8 @@ class ClipRegion:
 
     def within(self, bounds: Rectangle) -> RegionMask:
         """Resolve the effective clip, meta region included, inside device bounds."""
-        region = RegionMask.from_rectangles((bounds,))
-        if self.mask is not None:
-            region = region.intersection(self.mask)
-        if self.excluded.bands:
-            region = region.difference(self.excluded)
-        if self.meta is not None:
-            region = region.intersection(self.meta)
-        return region
+        region = self.intersect(bounds).mask
+        return region if self.meta is None else region.intersection(self.meta)
 
     def contains(self, x: int, y: int) -> bool:
         if self.meta is not None and not self.meta.contains(x, y):

@@ -1,15 +1,20 @@
 """AlphaBlend through the HALFTONE engine (BlendFlags bit 0 with a stretched source)."""
 
+import random
 import struct
 
 import pytest
+from PIL import Image
 
 from pillow_wmf.bitmap import RGBBitmap
+from pillow_wmf.blit import BlitAxis, StretchAxis
 from pillow_wmf.clip import ClipRegion
-from pillow_wmf.constants import MM_ANISOTROPIC
+from pillow_wmf.constants import COLORONCOLOR, MM_ANISOTROPIC
 from pillow_wmf.halftone_alpha import (
     HalftoneAlpha,
+    alpha_image,
     alpha_mix,
+    alpha_pixel,
     alpha_scans,
     constant_blend,
     output_bounds,
@@ -17,7 +22,9 @@ from pillow_wmf.halftone_alpha import (
 )
 from pillow_wmf.objects import BitmapData
 from pillow_wmf.raster import RasterContext
+from pillow_wmf.raster_paint import RasterPainter
 from pillow_wmf.surface import Surface
+from pillow_wmf.transfer import AlphaTransfer
 
 SIZE = 64
 
@@ -54,6 +61,76 @@ def test_alpha_mix_rounds_once():
     assert alpha_mix((10, 20, 30), (200, 100, 0), 0) == (200, 100, 0)
     assert alpha_mix((10, 20, 30), (200, 100, 0), 255) == (10, 20, 30)
     assert alpha_mix((255, 0, 128), (0, 255, 128), 128) == (128, 127, 128)
+
+
+def test_a_channel_past_255_carries_into_the_next():
+    # Blue comes to 200 + div255(100 * 155) = 261, and red's own carry is lost.
+    assert alpha_pixel((250, 10, 200), (100, 0, 100), 100, 255) == (55, 11, 5)
+
+
+@pytest.mark.parametrize("constant", (0, 1, 127, 128, 254, 255))
+@pytest.mark.parametrize("opacities", (None, (0, 255), range(1, 255), range(256)))
+def test_pictures_blend_as_their_pixels_do(opacities, constant):
+    chosen, size = random.Random(constant), (64, 40)
+    source, under = (chosen.randbytes(3 * size[0] * size[1]) for _ in range(2))
+    alpha = None if opacities is None else bytes(chosen.choices(opacities, k=size[0] * size[1]))
+    expected = [
+        alpha_pixel(tuple(source[3 * i : 3 * i + 3]), tuple(under[3 * i : 3 * i + 3]), alpha and alpha[i], constant)
+        for i in range(size[0] * size[1])
+    ]
+    result = alpha_image(source, Image.frombytes("RGB", size, under), alpha, constant)
+    assert result.tobytes() == b"".join(map(bytes, expected))
+
+
+def _random_axis(chosen, limit):
+    destination, length = chosen.randrange(-20, 40), chosen.choice((1, 30, 90))
+    if chosen.random() < 0.5:
+        return BlitAxis(destination, chosen.randrange(-8, limit + 8), length, chosen.choice((-1, 1)))
+    source, source_length = chosen.randrange(-8, 6), chosen.randrange(8, 30)
+    return StretchAxis(destination, source, length, source_length, chosen.random() < 0.5, limit)
+
+
+def _blend_by_pixel(painter, transfer):
+    pixels, bitmap = painter.surface.pixels(), transfer.bitmap
+    for y in range(SIZE):
+        for x in range(SIZE):
+            covered = all(
+                axis.destination <= at < axis.destination + axis.length
+                for axis, at in ((transfer.horizontal, x), (transfer.vertical, y))
+            )
+            if not covered or not painter.state.clip.contains(x, y):
+                continue
+            for sx in transfer.horizontal.samples(x, COLORONCOLOR):
+                for sy in transfer.vertical.samples(y, COLORONCOLOR):
+                    if 0 <= sx < bitmap.width and 0 <= sy < bitmap.height:
+                        alpha = transfer.alpha and transfer.alpha[sy * bitmap.width + sx]
+                        pixels[x, y] = alpha_pixel(bitmap.pixel(sx, sy), pixels[x, y], alpha, transfer.constant)
+
+
+@pytest.mark.parametrize("blended_pixels", (1, 100, 1 << 16))
+def test_scaled_and_clipped_blends_match_their_pixels(monkeypatch, blended_pixels):
+    monkeypatch.setattr("pillow_wmf.raster_paint.BLENDED_PIXELS", blended_pixels)
+    chosen = random.Random(426)
+    drawn = 0
+    for _ in range(200):
+        width, height = chosen.randrange(6, 24), chosen.randrange(6, 24)
+        bitmap = RGBBitmap(width, height, chosen.randbytes(3 * width * height))
+        alpha = chosen.choice((None, bytes(chosen.choices((0, 90, 180, 255), k=width * height))))
+        axes = _random_axis(chosen, width), _random_axis(chosen, height)
+        transfer = AlphaTransfer(bitmap, alpha, *axes, chosen.choice((1, 100, 255)))
+        clips = [(chosen.random() < 0.8, *(chosen.randrange(70) for _ in range(4))) for _ in range(chosen.randrange(4))]
+        images = []
+        background = chosen.randbytes(3 * SIZE * SIZE)
+        for paint in (RasterPainter.alpha_blt, _blend_by_pixel):
+            dc = RasterContext(SIZE, SIZE, trace_calls=False)
+            dc.image.paste(Image.frombytes("RGB", (SIZE, SIZE), background))
+            for excluded, left, top, right, bottom in clips:
+                (dc.exclude_clip_rect if excluded else dc.intersect_clip_rect)(left, top, right, bottom)
+            paint(RasterPainter(dc.surface, dc._state), transfer)
+            images.append(dc.image.tobytes())
+        assert images[0] == images[1]
+        drawn += images[0] != background
+    assert drawn > 40
 
 
 def test_constant_blend_truncates_the_sum_of_two_tables():

@@ -61,7 +61,7 @@ from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import BitmapData, FontRequest, RegionGeometry
 from ..raster import RasterContext, brush_created, ext_pen_created, text_path_figures
-from ..raster_state import DrawingState, Pen
+from ..raster_state import DrawingState, Pen, RecordedPath
 from ..stroke import realize_pen
 from ..trace import TraceContext
 from ..world import in_range as in_world_range
@@ -1348,7 +1348,7 @@ class Recorder(TraceContext):
 
     def _record_begin_path(self, a, state, records):
         records.append(fixed.BeginPath())
-        state.recording_path, state.path = True, ()
+        state.recording_path, state.path = True, RecordedPath()
 
     def _path_context(self, state: _State) -> RasterContext:
         """A raster DC that holds the path of the recording DC, to add to it or widen it as raster does."""
@@ -1407,7 +1407,7 @@ class Recorder(TraceContext):
         except InvalidOperation:
             return  # The call failed before changing the path, as natively.
         for figure in text_path_figures(layout, rectangle, call.kwargs.get("options", 0), outlines=False) or ():
-            state.path = (*state.path, (figure.commands, figure.closed))
+            state.path = state.path.added(figure.commands, figure.closed)
 
     def _record_close_figure(self, a, state, records):
         records.append(fixed.CloseFigure())

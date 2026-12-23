@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 
-from .bitmap import read_dib, valid_masks
+from .bitmap import RGBBitmap, read_dib, valid_masks
 from .bitmap16 import read_bitmap16
 from .blit import BlitAxis, StretchAxis
 from .clip import ClipRegion, RegionMask
@@ -59,7 +59,7 @@ class SourceTransfer:
 class AlphaTransfer:
     """A source to mix with the destination. ``alpha`` is a byte per pixel, or None for ``constant`` only."""
 
-    bitmap: Source
+    bitmap: RGBBitmap
     alpha: bytes | None
     horizontal: BlitAxis | StretchAxis
     vertical: BlitAxis | StretchAxis

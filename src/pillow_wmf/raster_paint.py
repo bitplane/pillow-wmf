@@ -10,7 +10,7 @@ from struct import iter_unpack
 from PIL import Image, ImageChops, ImageMath
 
 from .bitmap import DIBLayout, RGBBitmap
-from .blit import BlitAxis, SampleReducer, clipped_samples
+from .blit import BlitAxis, SampleReducer, StretchAxis, clipped_samples
 from .budget import charge_painting
 from .constants import (
     ALTERNATE,
@@ -34,7 +34,7 @@ from .constants import (
 from .flood import flood_spans
 from .geometry import Box, DevicePath, Polygon, coverage_spans, sides
 from .gradient import triangle_spans
-from .halftone_alpha import alpha_pixel
+from .halftone_alpha import alpha_image
 from .limits import FILTERED_PAINT, MAX_GATHERED_SAMPLES, SOLID_RUN
 from .numeric import int32
 from .paint import pattern_rop2, rop2, rop2_row, rop3, rop3_row
@@ -56,6 +56,34 @@ from .widener import segments as widener_segments
 # From this many pixels, a glyph bitmap is painted with whole-image operations. They take longer for smaller ones,
 # up to five times for gray text.
 BULK_GLYPH_PIXELS = 64
+
+
+# AlphaBlend holds copies of about this many pixels at a time.
+BLENDED_PIXELS = 1 << 16
+
+
+def _sampled(axis: BlitAxis | StretchAxis, limit: int, size: int) -> tuple[int, int, list[int]]:
+    """How many pixels an axis covers before ``limit``, the first with a sample in the source, and those samples.
+
+    The pixels that have a sample there lie next to each other.
+    """
+    positions = range(max(0, axis.destination), min(limit, axis.destination + axis.length))
+    found = [(at, xs[0]) for at in positions if (xs := clipped_samples(axis.samples(at, COLORONCOLOR), size))]
+    return len(positions), found[0][0] if found else 0, [sample for _, sample in found]
+
+
+def _row_reader(data: bytes, stride: int, columns: list[int], size: int):
+    """A function from a row of ``stride`` pixels of ``size`` bytes to the bytes of those in some columns."""
+    first = columns[0]
+    if columns == list(range(first, first + len(columns))):
+        return lambda y: data[(y * stride + first) * size : (y * stride + first + len(columns)) * size]
+    gather = itemgetter(*(size * column + part for column in columns for part in range(size)))
+
+    @lru_cache(maxsize=1)  # An enlargement repeats its rows.
+    def read(y):
+        return bytes(gather(data[y * stride * size : (y + 1) * stride * size]))
+
+    return read
 
 
 def _covered(coverage: Image.Image, under: Image.Image, foreground: int) -> Image.Image:
@@ -391,28 +419,34 @@ class RasterPainter:
 
     def alpha_blt(self, transfer: AlphaTransfer):
         """Composite a stretched source."""
-        bitmap, alpha, constant = transfer.bitmap, transfer.alpha, transfer.constant
-        horizontal, vertical = transfer.horizontal, transfer.vertical
-        width, height = bitmap.width, bitmap.height
-        pixels, clip = self._pixels, self.state.clip
-        left, right = horizontal.destination, horizontal.destination + horizontal.length
-        top, bottom = vertical.destination, vertical.destination + vertical.length
-        columns = range(max(0, left), min(self._width, right))
-        column_samples = [
-            next((sx for sx in horizontal.samples(x, COLORONCOLOR) if 0 <= sx < width), None) for x in columns
-        ]
-        for y in range(max(0, top), min(self._height, bottom)):
-            sy = next((sy for sy in vertical.samples(y, COLORONCOLOR) if 0 <= sy < height), None)
-            if sy is None:
-                continue
-            charge_painting(len(columns))
-            for x, sx in zip(columns, column_samples, strict=True):
-                if sx is None or not clip.contains(x, y):
-                    continue
-                source = bitmap.pixel(sx, sy)
-                source_alpha = alpha[sy * width + sx] if alpha is not None else None
-                destination = pixels[x, y]
-                pixels[x, y] = alpha_pixel(source, destination, source_alpha, constant)
+        bitmap, alpha, stride = transfer.bitmap, transfer.alpha, transfer.bitmap.width
+        across, x, columns = _sampled(transfer.horizontal, self._width, stride)
+        _, y, rows = _sampled(transfer.vertical, self._height, bitmap.height)
+        charge_painting(across * len(rows))
+        if not columns or not rows:
+            return
+        region = self.state.clip.within((x, y, x + len(columns), y + len(rows)))
+        if not region.bands:
+            return
+        left, right = min(ends[0] for _, _, ends in region.bands), max(ends[-1] for _, _, ends in region.bands)
+        chosen = columns[left - x : right - x]
+        color_row = _row_reader(bitmap.pixels, stride, chosen, 3)
+        alpha_row = _row_reader(alpha, stride, chosen, 1) if alpha is not None else None
+        image = self.surface.image
+        height = max(1, BLENDED_PIXELS // (right - left))
+        for top in range(region.bands[0][0], region.bands[-1][1], height):
+            box = left, top, right, min(top + height, region.bands[-1][1])
+            samples = rows[top - y : box[3] - y]
+            blended = alpha_image(
+                b"".join(map(color_row, samples)),
+                image.crop(box),
+                b"".join(map(alpha_row, samples)) if alpha_row is not None else None,
+                transfer.constant,
+            )
+            for part in region.clipped(box).rectangles():
+                x0, y0, x1, y1 = part
+                inside = blended if part == box else blended.crop((x0 - left, y0 - top, x1 - left, y1 - top))
+                image.paste(inside, (x0, y0))
 
     def pat_blt(self, x, y, width, height, rop):
         operation = pattern_rop2(rop)
