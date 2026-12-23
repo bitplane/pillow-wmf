@@ -971,9 +971,7 @@ class Playback(Player):
                 self.invoke(index, kind, "delete_object", {"handle": handle})
             return True
         if isinstance(record, PlaybackTransform.MAPPING_RECORDS):
-            before = self.transform.device
-            self.transform.apply(record)
-            if self.transform.device != before:
+            if self.transform.apply(record):
                 self.set_transform(index, kind)
             return True
         if isinstance(record, variable.ExtSelectClipRgn):

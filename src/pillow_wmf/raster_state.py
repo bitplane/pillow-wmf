@@ -79,6 +79,10 @@ class DrawingState:
     # the next such run continues from the device point while the logical
     # position is unchanged.
     text_position: tuple[tuple, tuple[int, int]] | None = None
+    # The pen lines were last drawn with and how far, in pixels, they have
+    # come along its style, from where the next LineTo or other *To call
+    # carries on. Another pen, MoveTo or a new scale starts the style again.
+    dash: tuple[Pen | None, int] = (None, 0)
     clip: ClipRegion = field(default_factory=ClipRegion)
     polygon_fill_mode: int = ALTERNATE
     rop2: int = R2_COPYPEN
@@ -106,6 +110,15 @@ class DrawingState:
                 commands = (*commands, (end, start))
             result.append(DevicePath(commands, closed=close or closed))
         return tuple(result)
+
+    def use_pen(self):
+        """Start the pen's style again if lines were last drawn with another; the way along it so far."""
+        if self.dash[0] is not self.pen:
+            self.dash = (self.pen, 0)
+        return self.dash[1]
+
+    def restart_style(self):
+        self.dash = (self.dash[0], 0)
 
     def snapshot(self):
         return replace(self, mapping=replace(self.mapping))

@@ -1030,6 +1030,74 @@ def after_arc(d):
             d.add(fixed.MoveToEx(2, 20), arc, call)
 
 
+def dashes_carry_on(d):
+    """Which calls carry a dashed one-pixel pen's style on from the last line, and which start it again."""
+
+    def ext_pen(style, *entries):
+        return lambda: d.select(lambda slot: bitmaps.ExtCreatePen(slot, 0, 0, 0, 0, style, 1, 0, 0x000080, 0, entries))
+
+    def line(x, y):
+        return lambda: d.add(fixed.LineTo(x, y))
+
+    def add(*records):
+        return lambda: d.add(*records)
+
+    def other_pen():
+        d.add(fixed.SelectObject(STOCK | 7))
+
+    def back():
+        d.add(fixed.SelectObject(d.slot))
+
+    zigzag = line(13, 22), line(20, 5), line(28, 24)
+    dashed, dotted = (lambda: d.pen(PS_DASH, 1, 0x000080)), (lambda: d.pen(PS_DOT, 1, 0x000080))
+    box = (0, 0, 0, 0)
+    origin = object()
+    cells = (
+        (dashed, *zigzag),
+        (dashed, add(fixed.AngleArc(12, 13, 9, 30.0, 200.0)), line(28, 19), line(20, 28)),
+        (dashed, add(fixed.ArcTo(4, 3, 24, 17, 20, 3, 5, 18)), line(28, 19), line(20, 28)),
+        (
+            dashed,
+            line(9, 20),
+            add(variable.PolylineTo(box, ((14, 6), (17, 17)))),
+            add(variable.PolyBezierTo(box, ((22, 30), (30, 20), (24, 4)))),
+            line(29, 21),
+        ),
+        (dashed, line(13, 22), add(fixed.MoveToEx(13, 22)), line(20, 5), line(28, 24)),
+        (dashed, line(13, 22), other_pen, back, line(20, 5), line(28, 24)),
+        (dashed, line(13, 22), other_pen, line(20, 5), back, line(28, 24)),
+        (dashed, line(13, 22), add(variable.Polyline(box, ((4, 28), (17, 28)))), line(20, 5), line(28, 24)),
+        (dashed, line(13, 22), add(fixed.Rectangle(3, 24, 14, 30)), line(20, 5), line(28, 24)),
+        (dashed, line(13, 22), origin, line(20, 5), line(28, 24)),
+        (dashed, line(13, 22), add(fixed.SaveDC()), line(20, 5), add(fixed.RestoreDC(-1)), line(28, 24)),
+        (
+            dashed,
+            line(13, 22),
+            add(variable.PolyDraw(box, ((20, 5), (24, 13), (6, 28), (17, 28)), bytes((2, 2, 6, 2)))),
+            line(28, 24),
+        ),
+        (
+            dashed,
+            line(13, 22),
+            add(fixed.BeginPath(), fixed.LineTo(20, 5), fixed.LineTo(24, 13), fixed.EndPath()),
+            add(fixed.StrokePath(0, 0, 0, 0)),
+            line(28, 24),
+        ),
+        (ext_pen(PS_USERSTYLE, 7, 3, 2, 3), *zigzag),
+        (ext_pen(PS_ALTERNATE), *zigzag),
+        (lambda: (dotted(), d.add(fixed.SetBkMode(OPAQUE))), *zigzag),
+    )
+    d.add(fixed.SetMapMode(8), fixed.SetWindowExtEx(1, 1), fixed.SetViewportExtEx(1, 1))
+    d.add(fixed.SetBkMode(TRANSPARENT), fixed.SetBkColor(0x80E0FF))
+    for index, (pen, *steps) in enumerate(cells):
+        place = fixed.SetViewportOrgEx(32 * (index % 4), 32 * (index // 4))
+        d.add(place)
+        pen()
+        d.add(fixed.MoveToEx(3, 4))
+        for step in steps:
+            d.add(place) if step is origin else step()
+
+
 def comments(d):
     embedded = Metafile.build([fixed.Rectangle(0, 0, 100, 100)], frame=(0, 0, 2000, 2000)).to_bytes()
     multiformats = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 100, 100, 1)
@@ -2560,6 +2628,7 @@ FEATURES = (
     ("angle-arc-mirrored", angle_arc_mirrored, (128,)),
     ("text-metric-pages", text_metric_pages, (128,)),
     ("after-arc", after_arc, (128,)),
+    ("dashes-carry-on", dashes_carry_on, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )

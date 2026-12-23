@@ -220,17 +220,21 @@ class PlaybackTransform:
         self.page, self.world, self.device = self._saved[level]
         del self._saved[level:]
 
-    def apply(self, record) -> None:
+    def apply(self, record) -> bool:
+        """Follow a mapping record; whether playback sets the target's transform, be it to what it was."""
         if isinstance(record, fixed.ModifyWorldTransform) and record.mode == MWT_LEFTMULTIPLY:
             matrix = _record_matrix(record)
             if self._modify_world(MWT_LEFTMULTIPLY, matrix):
                 self.device = _modified(self.device, MWT_LEFTMULTIPLY, matrix) or self.device
-            return
+                return True
+            return False
         if not self._apply_page(record):
-            return
+            return False
         candidate = self.matrix()
-        if candidate is not None and (candidate == IDENTITY_TRANSFORM or in_range(candidate)):
-            self.device = candidate
+        if candidate is None or not (candidate == IDENTITY_TRANSFORM or in_range(candidate)):
+            return False
+        self.device = candidate
+        return True
 
     def _apply_page(self, record) -> bool:
         """Update the hidden DC; whether native playback goes on to set the target's transform."""

@@ -681,6 +681,7 @@ class RasterPainter:
 
     def hairline_rectangle(self, left, top, right, bottom):
         """Copy a solid one-pixel frame and optional fill inside half-open device bounds."""
+        self.state.use_pen()
         bounds = max(left, 0), max(top, 0), min(right, self._width), min(bottom, self._height)
         if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
             return
@@ -705,7 +706,9 @@ class RasterPainter:
         rows = range(max(0, top), min(self._height, bottom))
         self.brush_spans(((y, left, right) for y in rows), brush)
 
-    def stroke_path(self, path: DevicePath, *, miter=False) -> None:
+    def stroke_path(self, path: DevicePath, *, miter=False, extend=False) -> None:
+        """Stroke a figure. One that ``extend``s the last line carries its pen's style on; others start it again."""
+        travelled = self.state.use_pen()
         path = self._near_surface(path, miter=miter)
         if self.realized_pen.cosmetic:
             # Opaque style gaps are painted beneath foreground marks, even
@@ -715,7 +718,7 @@ class RasterPainter:
                 if (self.state.pen.style in range(1, 5) or self.state.pen.pattern) and self._opaque_gaps
                 else (True,)
             )
-            fragments = self._cosmetic_fragments((path,))
+            fragments = self._cosmetic_fragments(path, travelled if extend else 0)
             if len(passes) > 1:
                 fragments = list(fragments)
             for foreground in passes:
@@ -871,38 +874,38 @@ class RasterPainter:
         """Whether the gaps of a style get the background colour. Those of an ExtCreatePen pen never do."""
         return self.state.background_mode == OPAQUE and not self.state.pen.cosmetic
 
-    def _cosmetic_fragments(self, paths):
+    def _cosmetic_fragments(self, path, position):
+        """The pixels of a one-pixel line and whether each is in a dash, from ``position`` pixels along its style."""
         if self.state.pen.style == PS_NULL:
             return
         opaque_gaps = self._opaque_gaps
-        for path in paths:
-            # A figure starts at phase zero on its first emitted GIQ pixel,
-            # not at the floor of its fractional geometric starting point.
-            # Advance through unclipped spans so clipping never resets style.
-            position = 0
-            segments = zip(path.vertices, path.vertices[1:], strict=False)
-            plain = not self.state.pen.pattern and self.state.pen.style in (0, 6)
-            width, height = 16 * self._width + 16, 16 * self._height + 16
-            for start, end in segments:
-                if plain and (
-                    (start[0] < -16 and end[0] < -16)
-                    or (start[1] < -16 and end[1] < -16)
-                    or (start[0] > width and end[0] > width)
-                    or (start[1] > height and end[1] > height)
-                ):
-                    continue  # Wholly off the surface, and no style to advance.
-                span = cosmetic_span(start, end)
-                major = 1 if abs(end[1] - start[1]) > abs(end[0] - start[0]) else 0
-                if not span:
-                    continue
-                charge_painting(min(len(span), self._width + self._height))
-                for pixel in cosmetic_line(start, end, self._width, self._height, span=span):
-                    phase = position + span.step * (pixel[major] - span.start)
-                    if self._cosmetic_mark(phase):
-                        yield pixel, True
-                    elif opaque_gaps:
-                        yield pixel, False
-                position += len(span)
+        # The style counts from the first emitted GIQ pixel, not from the
+        # floor of the figure's fractional geometric starting point.
+        # Advance through unclipped spans so clipping never resets style.
+        segments = zip(path.vertices, path.vertices[1:], strict=False)
+        plain = not self.state.pen.pattern and self.state.pen.style in (0, 6)
+        width, height = 16 * self._width + 16, 16 * self._height + 16
+        for start, end in segments:
+            if plain and (
+                (start[0] < -16 and end[0] < -16)
+                or (start[1] < -16 and end[1] < -16)
+                or (start[0] > width and end[0] > width)
+                or (start[1] > height and end[1] > height)
+            ):
+                continue  # Wholly off the surface, and no style to advance.
+            span = cosmetic_span(start, end)
+            major = 1 if abs(end[1] - start[1]) > abs(end[0] - start[0]) else 0
+            if not span:
+                continue
+            charge_painting(min(len(span), self._width + self._height))
+            for pixel in cosmetic_line(start, end, self._width, self._height, span=span):
+                phase = position + span.step * (pixel[major] - span.start)
+                if self._cosmetic_mark(phase):
+                    yield pixel, True
+                elif opaque_gaps:
+                    yield pixel, False
+            position += len(span)
+        self.state.dash = (self.state.pen, position)
 
     def _cosmetic_mark(self, phase: int) -> bool:
         pen = self.state.pen
@@ -1045,6 +1048,7 @@ class RasterPainter:
                 yield x, y
 
     def paint_polygons(self, paths: tuple[DevicePath, ...], *, miter=False, reserve_outline=False, brush=None) -> None:
+        self.state.use_pen()
         brush = self.state.brush if brush is None else brush
         paths = tuple(self._near_surface(path, miter=miter) for path in paths)
         paths = tuple(path for path in paths if path.segments)
