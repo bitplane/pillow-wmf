@@ -4,8 +4,10 @@ import struct
 
 import pytest
 
+from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, variable
 from pillow_wmf.emf.constants import RecordType
+from pillow_wmf.emfplus import dib_scaling
 from pillow_wmf.emfplus.dib import table_size
 from pillow_wmf.emfplus.gdi_records import GdiRecords
 from pillow_wmf.emfplus.shared_records import uses_source
@@ -19,10 +21,12 @@ STOCK = 0x80000000
 HALFTONE, COLORONCOLOR = 4, 3
 
 
-def play(*records, strict=True):
+def play(*records, strict=True, limit=None):
     """The calls for ``records`` alone, at one pixel to the unit, with the omissions."""
     metafile = Metafile.build(records, bounds=(0, 0, 100, 100), frame=(0, 0, 2500, 2500), device=DEVICE)
     context = TraceContext()
+    if limit is not None:
+        context.max_bitmap_pixels = limit
     playback = GdiRecords(metafile, context, strict=strict, rect=(0, 0, 100, 100))
     assert playback.begin()
     start = len(context.calls)
@@ -323,3 +327,17 @@ def test_source_points_out_of_range():
 def test_short_records_that_gdi_plus_reads_are_passed_over():
     for kind in (RecordType.RECTANGLE, RecordType.CREATEPEN, RecordType.BITBLT, RecordType.SELECTOBJECT):
         assert calls(UnknownRecord(int(kind), b"")) == []
+
+
+def test_runs_of_more_pixels_than_the_limit_are_not_unpacked(monkeypatch):
+    """A few bytes of runs can declare any number of pixels."""
+
+    def runs(side):
+        info = struct.pack("<IiiHHIIiiII", 40, side, side, 1, 8, 1, 4, 0, 0, 4, 0) + bytes(16)
+        return stretch_dib((info, b"\1\1\0\1"), (0, 0, 10, 10), size=(20, 20))
+
+    play(runs(10), limit=100)
+    monkeypatch.setattr(dib_scaling, "_unpacked_runs", lambda *_: pytest.fail("Rows were made"))
+    for side, limit in ((11, 100), (30000, None)):
+        with pytest.raises(ResourceLimitError, match=f"{side}x{side}"):
+            play(runs(side), limit=limit)

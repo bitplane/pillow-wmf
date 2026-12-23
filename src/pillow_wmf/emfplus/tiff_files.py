@@ -99,6 +99,7 @@ KNOWN = {1, 2, 3, 4, 5, 6, 7, 8, 32773, 32946}
 CCITT = (2, 3, 4)
 MODIFIED_HUFFMAN = 2
 DEFAULT_SAMPLES = {RGB: 3, SEPARATED: 4}
+DEEPEST = 64  # Bits of a pixel of four samples of 16 bits.
 # Of a stored byte of LZW or PackBits, and of a byte and a row of fax codes.
 CODE_WORK, FAX_CODE_WORK, FAX_ROW_WORK = 30, 100, 200
 
@@ -172,6 +173,8 @@ def rewritten(data: bytes, found: Directory, changes: dict) -> bytes:
             or max(values, default=0) > 0xFFFF
             else SHORT
         )
+        if max(values, default=0) > 0xFFFFFFFF:
+            raise ResourceLimitError(f"A TIFF image whose tag {tag} needs more than 32 bits")
         packed = struct.pack(f"{order}{len(values)}{FORMS[kind]}", *values)
         if len(packed) > 4:
             placed[tag] = len(later)
@@ -296,13 +299,18 @@ def check_decoded(data: bytes, found: Directory, limit: int) -> None:
     """Refuse an image of more pixels than ``limit`` before its strips or tiles are decoded.
 
     Tiles reach beyond the image, so all of them together may have twice as
-    many; a tile can be any size, also for an image of a single pixel.
+    many; a tile can be any size, also for an image of a single pixel. Many
+    deep samples may not take more than ``limit`` pixels of ``DEEPEST`` bits.
     """
     width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
     check_size(width, height, limit)
     across, down = found.value(data, TILE_WIDTH), found.value(data, TILE_LENGTH)
     if across and down:
-        check_size(-(-width // across) * across, -(-height // down) * down, 2 * limit)
+        width, height = -(-width // across) * across, -(-height // down) * down
+        check_size(width, height, 2 * limit)
+    bits = found.values(data, BITS, [1])[0] * found.value(data, SAMPLES, 1)
+    if width * height * bits > limit * DEEPEST:
+        raise ResourceLimitError(f"A TIFF image of {width}x{height} pixels of {bits} bits exceeds the limit of {limit}")
 
 
 def _charge_strips(pieces: Layout, work: int) -> None:

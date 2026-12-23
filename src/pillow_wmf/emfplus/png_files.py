@@ -14,12 +14,13 @@ from PIL import Image
 from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from .decoding import decoded, dots_per_metre, grey_image, inflated, open_image, rgba
-from .pixels import REFERENCE_DPI, StoredPixels, UnreadableImage
+from .pixels import REFERENCE_DPI, StoredPixels, UnreadableImage, check_size
 
 PNG = b"\x89PNG\r\n\x1a\n"
 # Seven passes of left, top, and steps across and down.
 PNG_PASSES = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
 PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+PNG_DEPTHS = 1, 2, 4, 8, 16
 PNG_GREY, PNG_RGB, PNG_PALETTE = 0, 2, 3  # Colour types.
 PNG_RGB_KEY = 6  # The size of a transparent colour.
 PNG_PIECE = 0xFE00  # Longer rows are inflated in pieces of this size.
@@ -41,6 +42,10 @@ def load_png(data: bytes, limit: int) -> StoredPixels:
     image = open_image(data, "PNG", limit)
     if header is None or len(header) < 13:
         raise UnreadableImage("PNG image without a header")
+    # Pillow reads the last of several headers, and the rows are those of the first.
+    width, height = struct.unpack_from(">II", header)
+    if width * height > limit:
+        check_size(width, height, limit)
     charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK)  # To see whether all rows are there.
     complete = complete_png(data, header)
     if complete is not data:
@@ -184,7 +189,7 @@ def complete_png(data: bytes, header: bytes) -> bytes:
     bytes; of an interlaced file none. A filter it does not know counts as none.
     """
     width, height, depth, kind, _, _, interlaced = struct.unpack(">IIBBBBB", header[:13])
-    bits = depth * PNG_CHANNELS.get(kind, 0)
+    bits = depth * PNG_CHANNELS.get(kind, 0) if depth in PNG_DEPTHS else 0
 
     def row_size(columns: int) -> int:
         return 1 + (columns * bits + 7) // 8 if columns > 0 else 0

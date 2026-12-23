@@ -8,6 +8,7 @@ from ..bitmap import encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import encode_bitmap16
 from ..dib_rle import truncate_rle
 from ..gdi import UnsupportedOperation
+from ..limits import DEFAULT_MAX_BITMAP_PIXELS
 from ..objects import BitmapData
 from ..palette import DEFAULT_COLORS
 
@@ -17,6 +18,8 @@ DIB_PAL_INDICES = 2
 # Native recording marks bitmap brushes with this DWORD before their
 # BitmapInfo; a DIB pattern pen carries it in place of the header size.
 BRUSH_MARKER = struct.pack("<I", 0x20000000)
+ANY_SIZE = 1 << 62  # For reading a header alone, whose width and height have 31 bits.
+MOST_BITMAP16 = 0x7FFF  # Pixels each way.
 
 
 class Fails(Exception):
@@ -32,10 +35,10 @@ def dib_header(width, height, depth, compression=0, image_size=0) -> bytes:
 
 
 def _layout(bitmap: BitmapData, usage: int):
-    """The bitmap's layout, or None where it cannot be read."""
+    """The bitmap's layout, whatever its size, or None where it cannot be read."""
     try:
-        return read_dib(bitmap, color_usage=usage if usage in (0, 1, 2) else 0)
-    except (FormatError, UnsupportedOperation, ResourceLimitError):
+        return read_dib(bitmap, color_usage=usage if usage in (0, 1, 2) else 0, max_pixels=ANY_SIZE)
+    except (FormatError, UnsupportedOperation):
         return None
 
 
@@ -134,16 +137,17 @@ def mask_dib(record) -> BitmapData | None:
     return BitmapData("dib", record.mask_info + record.mask_bits)
 
 
-def complete_dib(bitmap: BitmapData, usage: int) -> BitmapData:
+def complete_dib(bitmap: BitmapData, usage: int, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> BitmapData:
     """StretchDIBits playback copies short bits into a zero-filled buffer of the full size.
 
     That size counts every plane, so a plane count above one also draws; a
     size past 32 bits fails. Only the zeros that decoding can read are added:
     the first plane's scan lines, or an end of line for every row of a
-    compressed stream, whose last command they may also complete.
+    compressed stream, whose last command they may also complete. A bitmap of
+    more than ``limit`` pixels stays as it is, for the backend to refuse.
     """
     layout = _layout(bitmap, usage)
-    if layout is None or layout.complete:
+    if layout is None or layout.complete or layout.width * layout.height > limit:
         return bitmap
     if layout.bits_size >= 2**32 - 1:
         raise Fails  # The largest 32-bit value is the size function's error.
@@ -194,7 +198,7 @@ def scan_band(record) -> tuple[BitmapData, int, int] | None:
     return BitmapData("dib", header + band), rows, record.start_scan + count
 
 
-def mono_pattern(record) -> BitmapData:
+def mono_pattern(record, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> BitmapData:
     """The monochrome bitmap of a CreateMonoBrush, in the native pattern storage that a WMF pattern brush uses.
 
     Its colours come from the text and background colours when drawn, so the
@@ -211,6 +215,10 @@ def mono_pattern(record) -> BitmapData:
     rows = abs(height)
     if len(bits) < stride * rows:
         raise Fails
+    if width * rows > limit:
+        raise ResourceLimitError(f"A pattern of {width}x{rows} pixels exceeds the limit of {limit}")
+    if max(width, rows) > MOST_BITMAP16:
+        raise ResourceLimitError(f"A pattern of {width}x{rows} pixels, which may have {MOST_BITMAP16} each way")
     order = range(rows) if height < 0 else range(rows - 1, -1, -1)
     samples = [bits[y * stride + x // 8] >> (7 - x % 8) & 1 for y in order for x in range(width)]
     return encode_bitmap16(width, rows, samples, pattern=True, native_pattern=True)
