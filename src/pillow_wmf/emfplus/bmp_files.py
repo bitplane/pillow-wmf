@@ -4,6 +4,8 @@ import struct
 from collections.abc import Sequence
 from operator import mul
 
+from PIL import Image
+
 from ..bitmap import bitfield_planes, scan_lines
 from ..budget import charge_bitmap_work
 from ..dib_rle import decode_rle
@@ -243,14 +245,11 @@ def _icon_dib(picture: bytes, width: int, height: int, limit: int) -> EncodedIma
         head = struct.pack("<IiiHHIIiiII", size, width, height, 1, bits, compression, 0, 0, 0, used, 0)
         file = b"BM" + struct.pack("<IHHI", 14 + len(pixels), 0, 0, 14 + start) + head + pixels[size:]
         found = read_bmp(file, limit).decode()
-        convert, result = found.straight or found.convert, bytearray()
-        for y in range(height):
-            row = bytearray(convert(found.data[y * found.stride : (y + 1) * found.stride], width))
-            bits_of_mask = int.from_bytes(mask[(height - 1 - y) * mask_stride : (height - y) * mask_stride], "big")
-            for x in range(width):
-                if bits_of_mask >> (8 * mask_stride - 1 - x) & 1:
-                    row[4 * x : 4 * x + 4] = bytes(4)
-            result += row
-        return stored(width, bytes(result))
+        convert = found.straight or found.convert
+        starts = range(0, height * found.stride, found.stride)
+        shown = b"".join(convert(found.data[at : at + found.stride], width) for at in starts)
+        result = Image.frombytes("RGBA", (width, height), shown)
+        result.paste((0, 0, 0, 0), mask=Image.frombytes("1", (width, height), mask, "raw", "1", mask_stride, -1))
+        return stored(width, result.tobytes())
 
     return EncodedImage((width, height), rows)

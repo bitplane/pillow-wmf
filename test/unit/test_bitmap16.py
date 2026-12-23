@@ -5,8 +5,8 @@ from time import process_time
 import pytest
 
 from pillow_wmf import FormatError, Limits, Metafile, PlaceableHeader, RasterContext, Recorder, play
-from pillow_wmf.bitmap import RejectedBitmap
-from pillow_wmf.bitmap16 import encode_bitmap16, read_bitmap16
+from pillow_wmf.bitmap import RejectedBitmap, RGBBitmap
+from pillow_wmf.bitmap16 import encode_bitmap16, monochrome_layout, read_bitmap16
 from pillow_wmf.wmf.objects import BitmapData
 
 
@@ -16,6 +16,14 @@ def test_known_monochrome_bytes_and_top_down_word_rows(pattern):
     source = encode_bitmap16(3, 2, values, pattern=pattern)
     assert source.data == pack("<hhhhBB", 0, 3, 2, 2, 1, 1) + (bytes(22) if pattern else b"") + b"\xa0\0\x40\0"
     assert read_bitmap16(source).decode().pixels == bytes(c for v in values for c in (255 * v,) * 3)
+
+
+@pytest.mark.parametrize("width", (1, 7, 8, 9, 16, 17, 33))
+def test_black_and_white_packs_into_one_bit(width):
+    values = Random(width).choices((0, 1), k=3 * width)
+    layout = monochrome_layout(RGBBitmap(width, 3, bytes(255 * value for value in values for _ in range(3))))
+    source = read_bitmap16(encode_bitmap16(width, 3, values))
+    assert (layout.stride, layout.data) == (source.stride, source.data[source.offset :])
 
 
 @pytest.mark.parametrize("depth", (1, 4, 8, 24, 32))
