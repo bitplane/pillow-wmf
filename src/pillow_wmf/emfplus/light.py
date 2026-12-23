@@ -29,7 +29,8 @@ def value_of_light(light: float) -> int:
 def light_level(light: float, steps: int) -> int:
     """The 8-bit level of linear light, which counts in whole steps."""
     step = light * steps
-    # Half a step is not enough for the next, but Windows takes 127.5 for 128.
+    # Half a step is not enough for the next. Windows took 127.5 for 128 all the same, alone of the 99 whose level tells;
+    # this was seen, and is not explained.
     light = (128 if step == 127.5 else ceil(step - 0.5)) / steps
     return int(255 * (12.92 * light if light <= 0.0031308 else 1.055 * light ** (1 / 2.4) - 0.055) + 0.5)
 

@@ -7,7 +7,7 @@ Each sheet begins with a plain file of greys, as a sign that the others were tri
 import random
 import struct
 
-from emfplus_image_fixtures import HEIGHT, WIDTH, stored
+from emfplus_image_fixtures import HEIGHT, WIDTH, Sheet, stored
 from emfplus_image_rule_fixtures import flat_jpeg, lzw_tiff, predicted_rows, reversed_bits
 from emfplus_refused_tiff_fixtures import (
     BITS,
@@ -43,6 +43,10 @@ from emfplus_refused_tiff_fixtures import (
     tiff,
 )
 from emfplus_tiff_tag_fixtures import FILL_ORDER, cells, sheet_of
+
+from pillow_wmf.emfplus.constants import InterpolationMode as Mode
+from pillow_wmf.emfplus.constants import UnitType
+from pillow_wmf.emfplus.images import Bitmap
 
 LZW, JPEG, PACKBITS, SGI_LOG = 5, 7, 32773, 34676
 UNSPECIFIED, PREMULTIPLIED, STRAIGHT = 0, 1, 2
@@ -157,14 +161,22 @@ def layout(
 
     ``pack`` compresses its strips; ``colors`` is the size of its colour table, by default as many as the indexes
     can name, up to 256."""
-    width, height = (TILE, TILE) if tiled else size
+    width, height = size
+    across, down = (-(-width // TILE) * TILE, -(-height // TILE) * TILE) if tiled else size
     pixels = [
-        [values(min(x, WIDTH - 1), min(y, HEIGHT - 1), channels, bits) for x in range(width)] for y in range(height)
+        [values(min(x, WIDTH - 1), min(y, HEIGHT - 1), channels, bits) for x in range(across)] for y in range(down)
     ]
-    if planes:
-        lines = [[[pixel[channel] for pixel in row] for row in pixels] for channel in range(channels)]
+    if tiled:
+        corners = [(x, y) for y in range(0, down, TILE) for x in range(0, across, TILE)]
+        pieces = [[row[x : x + TILE] for row in pixels[y : y + TILE]] for x, y in corners]
     else:
-        lines = [[[value for pixel in row for value in pixel] for row in pixels]]
+        pieces = [pixels]
+    if planes:
+        lines = [
+            [[pixel[channel] for pixel in row] for row in piece] for channel in range(channels) for piece in pieces
+        ]
+    else:
+        lines = [[[value for pixel in row for value in pixel] for row in piece] for piece in pieces]
     strips = [pack(b"".join(packed(line, bits, order) for line in strip)) for strip in lines]
     entries = dict(entries)
     if planes:
@@ -173,7 +185,7 @@ def layout(
         entries[SAMPLE_FORMAT] = SHORT, [sample_format] * channels
     if tiled:
         entries |= {TILE_WIDTH: (SHORT, [TILE]), TILE_LENGTH: (SHORT, [TILE])}
-    elif size != (WIDTH, HEIGHT):
+    if size != (WIDTH, HEIGHT):
         entries |= {WIDTH_TAG: (SHORT, [width]), HEIGHT_TAG: (SHORT, [height]), ROWS_PER_STRIP: (SHORT, [height])}
     if kind == PALETTE:
         entries.setdefault(COLORMAP, (SHORT, color_table(colors or min(1 << bits, 256))))
@@ -485,6 +497,39 @@ def jpeg_files():
             yield jpeg_page(kind, channels, extras(channels - own, STRAIGHT), planes, {PLANAR: (SHORT, [2])})
 
 
+def rescanned(count, *scans, seed=0):
+    """A JPEG file whose scans each have levels of their own, also of samples that an earlier one had."""
+    source = random.Random(f"{count} {scans} {seed}")
+    parts = [
+        flat_jpeg([[source.randrange(40, 256) for _ in "ab"] for _ in range(count)], scans=[scan]) for scan in scans
+    ]
+    first = parts[0].index(b"\xff\xda")
+    return parts[0][:first] + b"".join(part[first:-2] for part in parts) + parts[0][-2:]
+
+
+def jpeg_scan_cells():
+    """JPEG files of many samples, some of which are in several scans, or in other scans in the second strip or tile;
+    and of these the part that has both."""
+    whole, both = (0, 0, WIDTH, HEIGHT), (0, HEIGHT // 2, WIDTH, HEIGHT)
+    for count, *scans in (
+        (5, [0, 1, 2], [2, 3, 4]),
+        (5, [2, 3, 4], [0, 1, 2]),
+        (5, [0, 1, 2, 3], [3, 4]),
+        (5, [0, 1], [1, 2], [2, 3, 4]),
+        (5, [4], [0, 1, 2, 3], [0, 1, 2, 4]),
+        (5, [0, 1, 2, 3], [4], [1]),
+        (6, [0, 1, 2, 3], [2, 3, 4, 5]),
+        (8, [0, 1, 2, 3], [4, 5, 6, 7], [0, 2, 4, 6], [1, 3, 5, 7]),
+    ):
+        yield jpeg_page(RGB, count, extras(count - 3, STRAIGHT), [rescanned(count, *scans)]), whole, UnitType.PIXEL
+    parts, halves = ([0, 1, 2, 3], [4]), ([0], [1, 2, 3, 4])
+    for kind in (RGB, GREY):
+        for scans in (halves, ([0, 1], [2, 3, 4]), ([0, 2], [3, 4]), ([4],), ([0, 1, 2], [2, 3, 4])):
+            strips = [rescanned(5, *parts), rescanned(5, *scans, seed=1)]
+            extra = extras(4 if kind == GREY else 2, STRAIGHT)
+            yield jpeg_page(kind, 5, extra, strips, {HEIGHT_TAG: (SHORT, [2 * HEIGHT])}), both, UnitType.PIXEL
+
+
 def jpeg_page(kind, channels, extra, strips, entries=()):
     fields, _ = page(channels, 8, GREY if kind is None else kind, compression=JPEG, extra=extra, entries=entries)
     if kind is None:
@@ -492,6 +537,61 @@ def jpeg_page(kind, channels, extra, strips, entries=()):
     if kind == PALETTE:
         fields[COLORMAP] = SHORT, color_table(256)
     return tiff([(fields, strips)])
+
+
+def planes_sheet():
+    """On the left, rows of 1 to 8 pixels in samples of 6 bits, of which Windows loses the last in some. On the right,
+    tiles of samples in planes and of single ones, each tile wider than the picture; and the light of half steps."""
+    sheet = Sheet()
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+    kinds = [(GREY, channels, UNSPECIFIED, True) for channels in (2, 3, 4, 5)]
+    kinds += [(GREY, channels, STRAIGHT, True) for channels in (2, 3, 4)]
+    kinds += [(GREY, 2, None, True), (GREY, 2, STRAIGHT, False)]
+    kinds += [(PALETTE, channels, STRAIGHT, True) for channels in (2, 3, 5, 6)]
+    kinds += [(RGB, channels, STRAIGHT, True) for channels in (3, 4, 5, 6)]
+    kinds += [(RGB, 4, STRAIGHT, False)]
+    for row, (kind, channels, first, planes) in enumerate(kinds):
+        x = 0
+        for width in range(1, 9):
+            data = beside(kind, 6, channels, first, planes=planes, size=(width, 6))
+            sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, width, 6), (x, row * 7 + 1, width, 6))
+            x += width + 1
+    for index, data in enumerate(tile_files()):
+        x, y = index % 7 * (WIDTH + 1) + 45, index // 7 * (HEIGHT + 1) + 1
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, WIDTH, HEIGHT), (x, y, WIDTH, HEIGHT))
+    return sheet.finished()
+
+
+def tile_files():
+    for bits in (3, 5, 6, 7, 12):
+        yield beside(GREY, bits, 1, None, tiled=True)
+        if bits != 12:
+            yield beside(PALETTE, bits, 1, None, tiled=True)
+    yield beside(WHITE_IS_ZERO, 6, 1, None, tiled=True)
+    for bits in (5, 6, 7, 8, 12, 16):
+        for first in FIRST_EXTRA:
+            yield beside(GREY, bits, 2, first, planes=True, tiled=True)
+        for channels, first in ((3, STRAIGHT), (4, PREMULTIPLIED), (5, UNSPECIFIED)):
+            yield beside(GREY, bits, channels, first, planes=True, tiled=True)
+        yield beside(WHITE_IS_ZERO, bits, 2, PREMULTIPLIED, planes=True, tiled=True)
+        yield beside(GREY, bits, 2, PREMULTIPLIED, tiled=True)
+        for first in (PREMULTIPLIED, STRAIGHT):
+            yield beside(RGB, bits, 4, first, planes=True, tiled=True)
+    yield half_steps()
+
+
+# Where Windows' levels of light change between two of its 8192 steps, half a step that a sample can hold exactly.
+HALF_STEPS = (121, 127, 134, 219, 364, 376, 886)
+
+
+def half_steps():
+    lights = [step + 0.5 for step in HALF_STEPS] + [127.3125, 127.375, 127.4375, 127.5625]
+
+    def values(x, y, channels, _):
+        light = [lights[(x + (sample + 1) * y) % len(lights)] for sample in range(channels)]
+        return [struct.unpack("<H", struct.pack("<e", number / 8192))[0] for number in light]
+
+    return layout(RGB, 16, 3, values=values, sample_format=FLOATS)
 
 
 def cases():
@@ -508,4 +608,6 @@ def cases():
         ("float-predictor", float_predictor_files),
         ("jpeg-samples", jpeg_files),
     ):
-        yield f"emfplus-images-tiff-{name}", sheet_of(cells([tiff([page(1, 8, GREY)]), *files()]))
+        further = jpeg_scan_cells() if files is jpeg_files else ()
+        yield f"emfplus-images-tiff-{name}", sheet_of([*cells([tiff([page(1, 8, GREY)]), *files()]), *further])
+    yield "emfplus-images-tiff-planes", planes_sheet()

@@ -10,10 +10,10 @@ from ..limits import FILTERED_PIXEL_WORK
 from . import tiff_files, tiff_samples
 from .constants import PixelFormat
 from .decoding import GREY_WORK, DamagedImage, check_convertible, decoded, open_image, profiled, rgba
-from .jpeg_files import frame_marker, load_jpeg, scanned_components, with_components
+from .jpeg_files import frame_marker, load_jpeg, with_component
 from .light import COLOR_STEPS, GREY_STEPS
 from .pixels import StoredPixels, UnreadableImage, check_size
-from .tiff_samples import PREMULTIPLIED, PROFILED, STRAIGHT, UNSPECIFIED
+from .tiff_samples import PREMULTIPLIED, PROFILED, STRAIGHT
 
 # How Pillow reads JPEG of so many samples without changing them.
 TIFF_JPEG_SAMPLES = {
@@ -158,7 +158,7 @@ def _colours(
 ) -> Image.Image:
     """The picture of the samples that ``_needed`` counts, in their colour space."""
     space, alpha = tiff_samples.colour_space(data, found), tiff_samples.alpha(data, found)
-    samples, bits = tiff_files.sample_count(data, found), found.values(data, tiff_files.BITS, [1])[0]
+    bits = found.values(data, tiff_files.BITS, [1])[0]
     if space in PROFILED:
         return _profiled_samples(PROFILED[space], planes, bits, size)
     if space == tiff_files.PALETTE:
@@ -179,9 +179,7 @@ def _colours(
         steps = GREY_STEPS if bits == 32 else COLOR_STEPS
         levels = [tiff_samples.float_levels(plane, steps) for plane in planes]
     else:
-        # A grey beside samples that are declared to mean nothing is taken as one alone, unless they are many.
-        meaningless = found.values(data, tiff_files.EXTRA_SAMPLES, [])[:1] == [UNSPECIFIED] and samples < 4
-        grey = space != tiff_files.RGB and (samples == 1 or meaningless or bits == 3)
+        grey = space != tiff_files.RGB and (tiff_samples.lone_grey(data, found) or bits == 3)
         levels = [tiff_samples.levels(plane, bits, grey=grey) for plane in planes]
     return _merged(levels, size)
 
@@ -258,32 +256,18 @@ def _tiff_samples(data: bytes, found: tiff_files.Directory, count: int, limit: i
 
 
 def _jpeg_apart(data: bytes, found: tiff_files.Directory, count: int, limit: int) -> list[bytes | array]:
-    """As ``_tiff_samples``, of more samples than Pillow's decoder takes: each from a file with only those that are
-    coded together with it. One in no scan is grey."""
+    """As ``_tiff_samples``, of more samples than Pillow's decoder takes: each from a file with only its own, which is
+    that of the last scan that has it, and grey where none has."""
     pieces, samples = tiff_files.layout(data, found), found.value(data, tiff_files.SAMPLES, 1)
-    charge_bitmap_work(sum(pieces.counts) * samples * JPEG_BYTE_WORK)
+    charge_bitmap_work(sum(pieces.counts) * count * JPEG_BYTE_WORK)
     strips = [data[at : at + size] for at, size in zip(pieces.offsets, pieces.counts, strict=True)]
-    scans = [scanned_components(strip, samples) for strip in strips]
-    read: dict[frozenset, dict] = {}
+    tables = bytes(found.values(data, tiff_files.JPEG_TABLES, b""))
+    changes = {tiff_files.SAMPLES: [4], tiff_files.BITS: [8] * 4}
     planes = []
     for sample in range(count):
-        found_together = {frozenset().union(*(scan for scan in strip if sample in scan)) for strip in scans}
-        together = found_together.pop()
-        if found_together or len(together) > max(TIFF_JPEG_SAMPLES):
-            raise UnsupportedOperation(
-                "TIFF images in JPEG of over four samples whose scans overlap or differ by strip"
-            )
-        if not together:
-            size = found.value(data, tiff_files.WIDTH, 0) * found.value(data, tiff_files.HEIGHT, 0)
-            planes.append(bytes([128]) * size)
-            continue
-        if together not in read:
-            parts = [with_components(strip, together) for strip in strips]
-            changes = {tiff_files.SAMPLES: [len(together)], tiff_files.BITS: [8] * len(together)}
-            fewer = _changed(data, found, tiff_files.with_strips(data, found, pieces, parts, changes))
-            numbers = _tiff_samples(*fewer, len(together), limit)
-            read[together] = dict(zip(sorted(together), numbers, strict=True))
-        planes.append(read[together][sample])
+        parts = with_component(strips, tables, sample, samples)
+        apart = _changed(data, found, tiff_files.with_strips(data, found, pieces, parts, changes))
+        planes.append(_tiff_samples(*apart, 4, limit)[-1])
     return planes
 
 

@@ -72,14 +72,9 @@ REFUSALS = {
     ): "structural: what Windows does not open is refused before, and the rest is rewritten for Pillow",
     # Windows draws these, or it is not known whether it does.
     (
-        "emfplus/tiff_pixels.py",
-        "_jpeg_apart",
-        "TIFF images in JPEG of over four samples whose scans overlap or differ by strip",
-    ): "#504",
-    (
         "emfplus/tiff_samples.py",
-        "check_samples",
-        "TIFF images of {}-bit greys with alpha in planes of tiles",
+        "_check_tiles_beside",
+        "TIFF images of {}x{} {}-bit greys with alpha in such tiles",
     ): "#504",
     (
         "emfplus/wmf_picture.py",

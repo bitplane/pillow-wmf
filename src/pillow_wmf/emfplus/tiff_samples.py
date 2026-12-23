@@ -81,11 +81,18 @@ def check_samples(data: bytes, found: tiff_files.Directory) -> None:
     if not opens:
         name = f"{COLOUR_SPACES[photometric]} of {samples} samples of {bits} bits"
         raise UnreadableImage(f"Windows does not open TIFF images in {name}")
-    grey_alpha = photometric in GREYS and alpha(data, found) is not None
-    if grey_alpha and bits in PACKED and planar and found.value(data, tiff_files.TILE_WIDTH):
-        if bits == 6:
-            raise UnreadableImage("Windows does not draw TIFF images of 6-bit greys with alpha in planes of tiles")
-        raise UnsupportedOperation(f"TIFF images of {bits}-bit greys with alpha in planes of tiles")
+    if photometric in GREYS and found.value(data, tiff_files.TILE_WIDTH) and not lone_grey(data, found):
+        _check_tiles_beside(data, found, bits, planar, in_jpeg)
+
+
+def _check_tiles_beside(data: bytes, found: tiff_files.Directory, bits: int, planar: bool, in_jpeg: bool) -> None:
+    """Refuse greys with alpha, or a sample in its place, in tiles. Windows draws a picture that is one whole tile."""
+    width, height = found.value(data, tiff_files.WIDTH, 0), found.value(data, tiff_files.HEIGHT, 0)
+    tile = found.value(data, tiff_files.TILE_WIDTH), found.value(data, tiff_files.TILE_LENGTH)
+    if width != tile[0] and bits > 3 and not in_jpeg:
+        raise UnreadableImage("Windows does not draw TIFF images of greys with alpha in tiles of another width")
+    if (width, height) != tile or bits <= 3 or bits in PACKED and not planar:
+        raise UnsupportedOperation(f"TIFF images of {width}x{height} {bits}-bit greys with alpha in such tiles")
 
 
 def _own_samples(space: int | None) -> int:
@@ -123,6 +130,12 @@ def _opens_grey(samples: int, bits: int, planar: bool, extra: list, in_jpeg: boo
     return _opens_beside(samples, bits, planar)
 
 
+def lone_grey(data: bytes, found: tiff_files.Directory) -> bool:
+    """Whether Windows takes a grey as one alone: those beside it are declared to mean nothing, and are not many."""
+    samples = tiff_files.sample_count(data, found)
+    return samples == 1 or samples < 4 and found.values(data, tiff_files.EXTRA_SAMPLES, [])[:1] == [UNSPECIFIED]
+
+
 def alpha(data: bytes, found: tiff_files.Directory) -> int | None:
     """What the sample is declared as that Windows takes as alpha, straight unless premultiplied; None without one."""
     space, samples = colour_space(data, found), tiff_files.sample_count(data, found)
@@ -130,10 +143,10 @@ def alpha(data: bytes, found: tiff_files.Directory) -> int | None:
     declared = [*found.values(data, tiff_files.EXTRA_SAMPLES, []), STRAIGHT][0]
     if space == RGB:
         counts = samples > 3 and (bits <= 8 or declared == PREMULTIPLIED)
-    elif space in GREYS and samples > 1:
-        if declared == UNSPECIFIED and samples > 3:
-            declared = STRAIGHT  # The second of many samples is alpha even where it is declared to mean nothing.
-        counts = 5 <= bits <= 8 and declared != UNSPECIFIED or bits in (12, 16) and declared == PREMULTIPLIED
+    elif space in GREYS and not lone_grey(data, found):
+        # The second of many samples is alpha even where it is declared to mean nothing.
+        declared = declared or STRAIGHT
+        counts = 5 <= bits <= 8 or bits in (12, 16) and declared == PREMULTIPLIED
     else:
         counts = False
     return declared if counts else None

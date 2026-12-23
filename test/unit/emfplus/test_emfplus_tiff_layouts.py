@@ -4,12 +4,15 @@ scripts/emfplus_jpeg_kind_fixtures.py, because the file is large or a picture be
 Windows drew each of them, or nothing, as these tests say.
 """
 
+import random
 import runpy
 import struct
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from image_rows import rows, undrawn
+from PIL import Image, ImageChops
 
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
@@ -221,11 +224,54 @@ def test_progressive_jpeg_of_five_samples_whose_scans_have_others_together(layou
         assert set(rows(data)) == {bytes((levels[2], levels[1], levels[0], 255)) * 32}
 
 
-def test_jpeg_of_five_samples_whose_strips_differ_is_reported(layouts):
-    blocks = [(255, 255)] * 5
-    strips = [layouts["flat_jpeg"](blocks, scans=scans) for scans in ([[0, 1, 2, 3], [4]], [[0], [1, 2, 3, 4]])]
-    height = {257: (SHORT, [2 * layouts["HEIGHT"]]), layouts["ROWS_PER_STRIP"]: (SHORT, [layouts["HEIGHT"]])}
-    assert unsupported(layouts["jpeg_page"](layouts["RGB"], 5, (2, 0), strips, height))
+def segments(jpeg):
+    """The segments of a JPEG file with one scan by their markers, that of the scan with its pixels."""
+    found, at = {}, 2
+    while at < len(jpeg) - 2:
+        marker = jpeg[at + 1]
+        end = len(jpeg) - 2 if marker == 0xDA else at + 2 + int.from_bytes(jpeg[at + 2 : at + 4])
+        found[marker] = found.get(marker, b"") + jpeg[at:end]
+        at = end
+    return found
+
+
+@pytest.mark.parametrize("restart", [0, 3])
+@pytest.mark.parametrize("alone", range(5))
+@pytest.mark.parametrize("beside", [False, True])
+def test_jpeg_of_four_samples_together_and_one_alone(layouts, alone, restart, beside):
+    """As Pillow reads the two files whose scans these are, with codes of their own."""
+    source, size = random.Random(alone), (40, 24)
+    colors = [Image.frombytes("L", (5, 3), source.randbytes(15)).resize(size, Image.Resampling.BICUBIC) for _ in "rgb"]
+    planes = [*colors, Image.new("L", size, 255), Image.new("L", size, 90)]  # Opaque, and one without a meaning.
+    # Pillow takes CMYK in JPEG as inverted.
+    order = [index for index in range(5) if index != alone]
+    pictures = Image.merge("CMYK", [ImageChops.invert(planes[index]) for index in order]), planes[alone]
+    files = [BytesIO(), BytesIO()]
+    for picture, file in zip(pictures, files, strict=True):
+        picture.save(file, "JPEG", optimize=True, restart_marker_blocks=restart)
+    four, one = (segments(file.getvalue()) for file in files)
+    frame = four[0xC0][:2] + (23).to_bytes(2) + four[0xC0][4:9] + b"\5"
+    frame += b"".join(bytes((name, 0x11, 0)) for name in range(5))
+    together = four[0xDA][:5] + b"".join(bytes((name, 0)) for name in order) + four[0xDA][13:]
+    single = one[0xDA][:5] + bytes((alone, 0)) + one[0xDA][7:]
+    tables = four[0xDB] + four[0xC4]
+    strip = (b"" if beside else tables) + frame + four.get(0xDD, b"") + together + one[0xC4] + single
+    tags = {256: (SHORT, [size[0]]), 257: (SHORT, [size[1]]), layouts["ROWS_PER_STRIP"]: (SHORT, [size[1]])}
+    if beside:
+        tags[347] = UNDEFINED, b"\xff\xd8" + tables + b"\xff\xd9"
+    page = layouts["jpeg_page"](layouts["RGB"], 5, (2, 0), [b"\xff\xd8" + strip + b"\xff\xd9"], tags)
+    data = b"".join(rows(page))
+    read = [ImageChops.invert(band).tobytes() for band in Image.open(files[0]).split()]
+    read.insert(alone, Image.open(files[1]).tobytes())
+    assert [data[2::4], data[1::4], data[::4], data[3::4]] == read[:4]
+
+
+@pytest.mark.parametrize("missing", ["tables", "scans"])
+def test_jpeg_of_five_samples_without_tables_or_scans_draws_nothing(layouts, missing):
+    strip = layouts["flat_jpeg"]([(255, 255)] * 5, scans=[[0, 1, 2, 3], [4]])
+    tables, scan = strip.index(b"\xff\xc4"), strip.index(b"\xff\xda")
+    strip = strip[:tables] + strip[scan:] if missing == "tables" else strip[:scan] + b"\xff\xd9"
+    assert undrawn(layouts["jpeg_page"](layouts["RGB"], 5, (2, 0), [strip]))
 
 
 # How many of the last samples of a row are zero: by the number of planes, and of samples after the last four.
@@ -268,8 +314,7 @@ def test_the_last_samples_of_rows_of_6_bits_in_planes(layouts, space, channels, 
 
 @pytest.mark.parametrize("bits", [5, 6, 7, 12])
 def test_few_bits_in_planes_of_tiles(layouts, bits):
-    """Windows drew greys, indexes and colours of 6 bits whole, whose last ones it changes in strips, but no greys
-    with alpha. Those of other numbers of bits were not seen."""
+    """Windows draws them whole, also those of 6 bits, whose last ones in a row it changes in strips."""
     layout, space = layouts["layout"], {name: layouts[name] for name in ("GREY", "RGB", "PALETTE")}
 
     def plain(kind, channels, **options):
@@ -279,12 +324,56 @@ def test_few_bits_in_planes_of_tiles(layouts, bits):
     for kind, channels, extra in ((space["GREY"], 2, (0,)), (space["RGB"], 3, ()), (space["RGB"], 4, (2,))):
         options = {"extra": extra, "planes": True}
         assert rows(layout(kind, bits, channels, tiled=True, **options)) == plain(kind, channels, **options)
-    alpha = layout(space["GREY"], bits, 2, extra=(1 if bits == 12 else 2,), planes=True, tiled=True)
-    assert undrawn(alpha) if bits == 6 else unsupported(alpha)
+
+
+@pytest.mark.parametrize("bits", [5, 6, 7, 8, 12, 16])
+@pytest.mark.parametrize("channels, first", [(2, None), (2, 1), (2, 2), (3, 2), (4, 1), (4, 2), (5, 0)])
+def test_greys_with_alpha_in_tiles(layouts, bits, channels, first):
+    """Windows drew them where one tile was the whole picture, and of other widths none. What it does with those of
+    another height alone, and with some others, was not seen."""
+    layout, grey, tile = layouts["layout"], layouts["GREY"], layouts["TILE"]
+    extra = () if first is None else (first,) + (0,) * (channels - 2)
+    if (channels, bits) == (3, 8):
+        return  # Not opened in strips, either.
+    for size in ((11, 8), (20, 18), (32, 16), (5, 18), (33, 5)):
+        assert undrawn(layout(grey, bits, channels, extra=extra, planes=True, tiled=True, size=size))
+    whole = {"extra": extra, "planes": True, "size": (tile, tile)}
+    assert rows(layout(grey, bits, channels, tiled=True, **whole)) == rows(layout(grey, bits, channels, **whole))
+    for size in ((tile, 2 * tile), (tile, 5)):
+        assert unsupported(layout(grey, bits, channels, extra=extra, planes=True, tiled=True, size=size))
+    if channels == 2:
+        assert undrawn(layout(grey, bits, 2, extra=extra, tiled=True))
+        pixels = layout(grey, bits, 2, extra=extra, tiled=True, size=(tile, tile))
+        strips = layout(grey, bits, 2, extra=extra, size=(tile, tile))
+        assert rows(pixels) == rows(strips) if bits in (8, 16) else unsupported(pixels)
+
+
+@pytest.mark.parametrize("bits", [2, 3])
+def test_greys_of_2_or_3_bits_beside_others_in_tiles(layouts, bits):
+    layout, grey = layouts["layout"], layouts["GREY"]
+    assert unsupported(layout(grey, bits, 2, extra=(2,), planes=True, tiled=True))
+    plain = {"extra": (0,), "planes": True}
+    assert rows(layout(grey, bits, 2, tiled=True, **plain)) == rows(layout(grey, bits, 2, **plain))
+
+
+def test_greys_with_alpha_in_tiles_of_jpeg(layouts):
+    """What Windows does with those that are not one whole tile was not seen."""
+    tile, blocks = layouts["TILE"], [(40, 200), (255, 255)]
+    strip = layouts["flat_jpeg"](blocks, (tile, tile))
+    tags = {layouts["TILE_WIDTH"]: (SHORT, [tile]), layouts["TILE_LENGTH"]: (SHORT, [tile])}
+
+    def page(width, height):
+        size = {256: (SHORT, [width]), 257: (SHORT, [height])}
+        return layouts["jpeg_page"](layouts["GREY"], 2, (2,), [strip], tags | size)
+
+    assert rows(page(tile, tile))[0] == b"".join(
+        bytes((*[level] * 3, alpha)) * 8 for level, alpha in zip(*blocks, strict=True)
+    )
+    assert unsupported(page(11, 8))
 
 
 def test_half_a_step_of_light():
-    """Windows drew 88 of the 8192 steps with a half as the lower one, but not 127.5."""
+    """Windows drew 98 of the 8192 steps with a half as the lower one, but not 127.5."""
     for step in (1, 127, 128, 254, 1023):
         assert light_level((step + 0.5) / 8192, 8192) == light_level((step + (step == 127)) / 8192, 8192)
     assert light_level(127.5 / 8192, 8192) > light_level(127 / 8192, 8192)
