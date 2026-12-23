@@ -67,7 +67,7 @@ REFUSALS = {
     ): "structural: Pillow reads JPEG as grey, RGB or CMYK",
     (
         "emfplus/tiff_pixels.py",
-        "_opened",
+        "_by_pillow",
         "TIFF images that Pillow does not open: {}",
     ): "structural: what Windows does not open is refused before, and the rest is rewritten for Pillow",
     # Windows draws these, or it is not known whether it does.

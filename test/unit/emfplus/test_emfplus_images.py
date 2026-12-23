@@ -9,7 +9,7 @@ from pathlib import Path
 from struct import pack
 from time import monotonic
 from types import SimpleNamespace
-from zlib import compressobj, decompress
+from zlib import compress, compressobj, decompress
 
 import pytest
 from PIL import Image
@@ -993,6 +993,29 @@ def test_tiff_images_in_jpeg_of_the_old_kind(tiffs):
     image, rows = load(tiffs["old_jpeg_tables"](tiffs["LOSSY_FILES"]["jpeg-444"], (24, 20)))
     assert rows == whole and not image.without_alpha
     assert image.approximation == tiff_old_jpeg.REBUILT_JPEG
+
+
+@pytest.mark.parametrize("compression, predictor", [(1, 1), (8, 1), (8, 3), (32773, 1)])
+def test_floating_point_numbers_are_the_same_in_either_byte_order(tiffs, compression, predictor):
+    def picture(order):
+        lines = [pack(f"{order}8f", *(at / 63 for at in range(first, first + 8))) for first in range(0, 64, 8)]
+        if predictor == 3:  # The bytes of the numbers in planes, the highest first in any file.
+            planes = [
+                bytes(line[4 * at + (byte if order == ">" else 3 - byte)] for byte in range(4) for at in range(8))
+                for line in lines
+            ]
+            lines = [
+                bytes((byte - before) % 256 for byte, before in zip(line, b"\0" + line, strict=False))
+                for line in planes
+            ]
+        strip = b"".join(lines)
+        packed = {1: strip, 8: compress(strip), 32773: b"".join(b"\x1f" + line for line in lines)}[compression]
+        size = {256: (3, [8]), 257: (3, [8]), 278: (3, [8])}
+        entries = size | {317: (3, [predictor]), 339: (3, [3])}
+        page = tiffs["page"](1, 32, tiffs["GREY"], compression=compression, strips=[packed], entries=entries)
+        return load(tiffs["tiff"]([page], order))[1]
+
+    assert picture(">") == picture("<") and len({bytes(row) for row in picture("<")}) == 8
 
 
 def test_other_tiff_samples(tiffs):

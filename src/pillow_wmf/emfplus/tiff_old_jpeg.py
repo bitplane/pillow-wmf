@@ -124,14 +124,15 @@ def read_old_jpeg(data: bytes, found: tiff_files.Directory, limit: int) -> Encod
 
 def _described(data: bytes, found: tiff_files.Directory, headers: Headers, limit: int) -> tuple[Image.Image, bool]:
     """The picture that the tags describe, and whether Windows draws the same."""
-    tiff_files.check_decoded(data, found, limit)
+    width, height = tiff_files.picture_size(data, found)
+    tile = found.value(data, tiff_files.TILE_WIDTH), found.value(data, tiff_files.TILE_LENGTH)
+    tiff_files.check_decoded((width, height), tile if all(tile) else None, 8 * headers.samples, limit)
     tiled = tiff_files.TILE_WIDTH in found.entries
     if tiled and tiff_files.TILE_LENGTH in found.entries:
         # Tiles as wide as the picture are read like strips, and have as many rows here.
         rows = {tiff_files.ROWS_PER_STRIP: found.entries[tiff_files.TILE_LENGTH]}
         found = replace(found, entries=found.entries | rows)
     offsets = tiff_files.layout(data, found).offsets
-    width, height = tiff_files.picture_size(data, found)
     rows, each = tiff_files.rows_per_strip(data, found), found.value(data, tiff_files.TILE_WIDTH) or width
     if max(each, height) > 0xFFFF:
         raise UnreadableImage("Windows does not draw JPEG of the old kind in TIFF of sizes that JPEG does not have")
