@@ -50,7 +50,7 @@ def fonts(script):
         loaded = BitmapFontFace.from_bytes(data)
         assert sum(len(face.strikes) for face in loaded) == count
         faces += loaded
-    return FontCollection(faces)
+    return FontCollection([*faces, FontFace.from_path(ROOT / "test/fonts" / script.OUTLINE_FACE[1])])
 
 
 def draw(fonts, case):
@@ -77,6 +77,7 @@ def draw(fonts, case):
     dc.set_background_color(0xC0C0C0)
     dc.set_background_mode(2 if case.get("opaque", True) else 1)
     dc.set_text_character_extra(case.get("extra", 0))
+    dc.set_text_justification(*case.get("justify", (0, 0)))
     update = case.get("update", False)
     dc.set_text_alignment(case.get("align", 0) | update)
     positions = []

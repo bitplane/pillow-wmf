@@ -29,7 +29,17 @@ import sys
 from ctypes import wintypes
 from pathlib import Path
 
-from font_edge_cases import AVERAGELESS_FACES, LINKS, SIZE, cases, link_cases, link_modules, metafiles, modules
+from font_edge_cases import (
+    AVERAGELESS_FACES,
+    LINKS,
+    OUTLINE_FACE,
+    SIZE,
+    cases,
+    link_cases,
+    link_modules,
+    metafiles,
+    modules,
+)
 from windows_wmf_render import bind, check, reference_surface, render_emf
 
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
@@ -157,6 +167,9 @@ def draw(api, dc, case, size):
         api.SetBkColor(dc, 0xC0C0C0)
         api.SetBkMode(dc, 2 if case.get("opaque", True) else 1)
         api.SetTextCharacterExtra(dc, case.get("extra", 0))
+        if justify := case.get("justify"):
+            breaks, extra = justify
+            check(api.SetTextJustification(dc, extra, breaks), "SetTextJustification")
         update = case.get("update", False)
         api.SetTextAlign(dc, case.get("align", 0) | (TA_UPDATECP if update else 0))
         returned, positions, extents = [], [], []
@@ -332,6 +345,8 @@ def main():
             path.write_bytes(data)
             digest = hashlib.sha256(data).hexdigest()
             results.data["modules"][name] = [add_font(path, FR_PRIVATE), digest]
+        if not args.links:
+            add_font(FONTS / OUTLINE_FACE[1], FR_PRIVATE)
         for name, case in () if args.links else cases().items():
             try:
                 run(results, name, case)

@@ -33,6 +33,8 @@ from vector_font import DESCRIPTION, LOADABLE, vector_fnt_bytes
 
 SIZE, SMALL = (640, 240), (200, 60)
 CODE_HEIGHT, CODE_ASCENT, CODE_WIDTH = 12, 10, 9
+# The outline face of the spacing cases: (family, file in test/fonts).
+OUTLINE_FACE = ("Pillow WMF Test Advances", "layout-advances.ttf")
 # A byte code font's charsets: OEM, Macintosh, undefined, DEFAULT, SYMBOL,
 # East Asian, Thai, Cyrillic, Greek and UTF-8.
 CHARSETS = (0, 255, 77, 5, 1, 2, 128, 129, 130, 134, 136, 222, 204, 161, 254)
@@ -293,6 +295,46 @@ def _paired_cases(add):
         add(f"paired-{name}-extra", font, text, advances=advances, options=0x2000, extra=3, **place)
 
 
+def _spacing_cases(add):
+    """Character extra and justification, with and without explicit advances, for characters and for the
+    same run as glyph indices, wherever GDI lays a run out in its own way: each face upright, scaled, turned
+    and with its glyphs turned apart from the run."""
+    faces = {
+        "raster": ({"face": FAMILY, "height": 14}, [65, 32, 66, 32, 65]),
+        "vector": ({"face": "PWE Vector", "height": 24}, [65, 32, 66, 32, 65]),
+        "outline": ({"face": OUTLINE_FACE[0], "height": 20, "quality": 3}, [2, 1, 3, 1, 2]),
+    }
+    advanced = {"world": [1, 0, 0, 1]}
+    places = {
+        "compatible": ({}, {}),
+        "advanced": ({}, advanced),
+        "scaled": ({}, {"world": [1.5, 0, 0, 1.5]}),
+        "quarter": ({}, {"world": [0, 1, -1, 0]}),
+        "slanted": ({}, {"world": [0.8, 0.6, -0.6, 0.8]}),
+        "escapement": ({"escapement": 900, "orientation": 900}, advanced),
+        "apart": ({"escapement": 900}, advanced),
+        "apart-compatible": ({"escapement": 900}, {}),
+    }
+    advances = [14, 9, 15, 8, 13]
+    states = {
+        "advances": {"advances": advances},
+        "advances-extra": {"advances": advances, "extra": 4},
+        "advances-justified": {"advances": advances, "justify": [2, 12]},
+        "plain": {},
+        "extra": {"extra": 4},
+        "justified": {"justify": [2, 12]},
+    }
+    for face, (font, glyphs) in faces.items():
+        for place, (turn, position) in places.items():
+            if face == "raster" and (turn or place == "slanted"):
+                # A raster face turns only with the page, by quarter turns.
+                continue
+            for state, settings in states.items():
+                for kind, line in (("text", "A B A"), ("glyphs", {"glyphs": glyphs})):
+                    name = f"spacing-{face}-{place}-{state}-{kind}"
+                    add(name, {**font, **turn}, [line], size=[200, 200], update=True, **position, **settings)
+
+
 def cases():
     result = {}
 
@@ -301,7 +343,7 @@ def cases():
             raise ValueError(f"Repeated case {name}")
         result[name] = {"font": font, "lines": lines, **state}
 
-    for section in (_strike_cases, _charset_cases, _control_cases, _vector_cases, _paired_cases):
+    for section in (_strike_cases, _charset_cases, _control_cases, _vector_cases, _paired_cases, _spacing_cases):
         section(add)
     return result
 
