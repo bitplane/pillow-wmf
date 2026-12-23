@@ -108,3 +108,36 @@ def cases():
             r.records.append(RestoreDC(level))
         r.rectangle(2 * index, 3 * index, 2 * index + 8, 3 * index + 3)
     yield "state-review-unknown-modes", r
+
+    # A layout after another one, and calls that fail under one. Each cell draws at every place that may be left of it:
+    # turned over or not, its origin too or not, or from the picture's other edge. The brush says which one it is.
+    r = Recorder()
+    brushes = [
+        r.create_brush(0, color, 0)
+        for color in (0x0000FF, 0x00C000, 0xFF4000, 0x00C0FF, 0xFF00FF, 0xC0C000, 0x808080, 0x004080)
+    ]
+    turns = [
+        (("set_layout", first), ("set_layout", second))
+        for first, second in product((0, 1, 2, 3, 4, 8, 9), repeat=2)
+        if first != second
+    ]
+    turns += [(("set_layout", layout), ("set_map_mode", mode)) for layout in (1, 2, 3, 8, 9) for mode in (99, 1)]
+    turns += [(("set_layout", layout), ("set_window_extent", -16, 16)) for layout in (1, 2)]
+    for index, calls in enumerate(turns):
+        x, y = 16 * (index % 8) + 1, 16 * (index // 8) + 1
+        r.save_dc()
+        r.intersect_clip_rect(x, y, x + 14, y + 15)
+        r.set_map_mode(8)
+        r.set_window_extent(16, 16)
+        r.set_viewport_extent(16, 16)
+        r.set_viewport_origin(x, y)
+        for name, *arguments in calls:
+            getattr(r, name)(*arguments)
+        rightward, leftward = (0, 2 * x, 2 * x - 127, -127), (0, -2 * x, 127 - 2 * x, 127)
+        places = [(left, 1) for left in rightward] + [(left, -1) for left in leftward]
+        for brush, (left, step) in zip(brushes, places, strict=True):
+            r.select_object(brush)
+            r.polygon(((left, 0), (left + 11 * step, 2), (left + 3 * step, 6)))
+            r.chord(min(left, left + 12 * step), 7, max(left, left + 12 * step), 14, left + 12, 10, left, 7)
+        r.restore_dc(-1)
+    yield "state-review-layout-turns", r
