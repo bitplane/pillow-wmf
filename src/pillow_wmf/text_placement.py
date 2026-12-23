@@ -41,6 +41,13 @@ def layout_text(font, characters, x, y, alignment, advances, *, glyph_indices=No
     return kind(font, characters, glyph_indices, x, y, alignment, advances, vertical_advances, **settings).layout()
 
 
+def break_places(font, characters, glyph_indices):
+    """Whether justification widens each glyph of a run, of characters or else of glyph indices."""
+    if glyph_indices is not None:
+        return [font.is_break(index) for index in glyph_indices]
+    return [ord(character) == font.break_character for character in characters]
+
+
 def _kind(font, escapement, advances, vertical_advances):
     """The way GDI places a run."""
     if _vector(font) is None:
@@ -159,9 +166,7 @@ class _Run:
     @cached_property
     def breaks(self):
         """Whether each glyph is a break character."""
-        if self.glyph_indices is not None:
-            return [False] * len(self.glyph_indices)
-        return [ord(character) == self.font.break_character for character in self.characters]
+        return break_places(self.font, self.characters, self.glyph_indices)
 
     @cached_property
     def widths(self):

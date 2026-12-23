@@ -139,6 +139,10 @@ class RasterFont:
     def glyph(self, character, max_pixels):
         return self.glyph_index(character_glyph(self, character, self.missing_glyph), max_pixels)
 
+    def is_break(self, index):
+        """Whether a glyph index is the break character's."""
+        return bool(index) and index == self.cmap.get(self.break_character)
+
     def glyph_index(self, index, max_pixels):
         """Realize a physical glyph without character mapping or font linking."""
         try:

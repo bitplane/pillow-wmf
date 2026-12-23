@@ -877,6 +877,9 @@ class FontRun:
     def break_character(self):
         return self.primary.break_character
 
+    def is_break(self, index):
+        return self.primary.is_break(index)
+
     @property
     def decorations(self):
         return self.primary.decorations

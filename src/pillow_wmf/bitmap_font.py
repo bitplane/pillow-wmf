@@ -581,6 +581,10 @@ class CodedGlyphs:
         """A glyph index is a byte code; one that stands for no character draws the default character."""
         return index if index - self.font.first_char + 1 in self._slots else self.default_code
 
+    def is_break(self, index):
+        """Whether a glyph index is the break character's."""
+        return index - self.font.first_char + 1 == self.cmap.get(self.break_character)
+
     def glyph_index(self, index, max_pixels):
         return self._code_glyph(self.index_code(index), max_pixels)
 

@@ -32,7 +32,7 @@ from .text import StockFont
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
 from .text_layout import TextLayout, shown_within
 from .text_math import text_rotation
-from .text_placement import layout_text
+from .text_placement import break_places, layout_text
 from .text_realization import TextRealization
 from .text_transform import (
     baseline_vector,
@@ -117,9 +117,11 @@ class TextRuns(TextRealization):
             return True, reading != self.mapping.rtl
         return False, False
 
-    def _character_extra(self, advances):
-        """The character extra a run takes: GM_ADVANCED adds none to explicit advances."""
-        return 0 if advances and not self._compatible_text() else self.state.text_state.character_extra
+    def _character_extra(self, face, advances):
+        """The character extra a run takes: explicit advances take it in GM_COMPATIBLE only, and never a vector font's."""
+        if advances and (face.vector or not self._compatible_text()):
+            return 0
+        return self.state.text_state.character_extra
 
     def _vector_reflection(self, request, face):
         """The signs (x, y) of an upright compatible vector run's font transform on the device; None if upright.
@@ -192,7 +194,7 @@ class TextRuns(TextRealization):
             opaque=self.state.background_mode == OPAQUE or bounded,
             max_pixels=self.max_bitmap_pixels,
             scale=abs(sx),
-            extra=self._character_extra(advances),
+            extra=self._character_extra(face, advances),
             justification=self.state.text_state.justification,
             escapement=request.escapement,
             vertical_advances=vertical_advances,
@@ -311,7 +313,7 @@ class TextRuns(TextRealization):
             opaque=self.state.background_mode == OPAQUE,
             max_pixels=self.max_bitmap_pixels,
             scale=scale[0],
-            extra=self.state.text_state.character_extra,
+            extra=self._character_extra(face, advances),
             justification=self.state.text_state.justification,
             language_pack=language_pack,
             # So does a run turned to read down the device.
@@ -367,7 +369,7 @@ class TextRuns(TextRealization):
         if similar is not None:
             # A run laid out at the device scale spaces by it too.
             scale = similar[0]
-        extra = text_state.character_extra
+        extra = self._character_extra(face, advances)
         count = len(glyphs)
         if advances and len(advances) != count:
             raise InvalidOperation("Text advance count must match the byte count")
@@ -378,11 +380,8 @@ class TextRuns(TextRealization):
             break_count, break_extra = text_state.justification
             step = int(Fraction(break_extra * scale * 65536, break_count)) if break_count > 0 else 0
             spacing = []
-            for index in range(count):
-                added = int(extra * scale * 65536)
-                if glyph_indices is None and ord(characters[index]) == font.break_character:
-                    added += step
-                spacing.append(Fraction(added, 4096))
+            for is_break in break_places(font, characters, glyph_indices):
+                spacing.append(Fraction(int(extra * scale * 65536) + step * is_break, 4096))
         rises = [value * scale * 16 for value in vertical_advances] if vertical_advances else None
         widths = strike.design_widths(characters, glyph_indices, raw=raw)
         frame = []
@@ -483,7 +482,7 @@ class TextRuns(TextRealization):
         )
         side = baseline_vector((matrix[1], 0, matrix[3], 0), world_side)
         scale = baseline[2]
-        extra = round_half_away(float32(self._character_extra(advances) * scale))
+        extra = round_half_away(float32(self._character_extra(face, advances) * scale))
         # Explicit advances take no break extra.
         break_count, break_total = (0, 0) if explicit_advances else text_state.justification
         break_extra = int(round_half_away(float32(break_total * scale)) / break_count) if break_count > 0 else 0

@@ -111,11 +111,30 @@ def test_drawn_surface_matches_native(fonts, cases, name):
     assert positions == native.get("positions", [])
 
 
+@pytest.mark.parametrize("placement", ["compatible", "advanced", "scaled", "quarter", "slanted", "escapement", "apart"])
+@pytest.mark.parametrize("face", ["raster", "vector", "outline"])
+def test_justification_widens_the_break_among_glyph_indices(fonts, cases, face, placement):
+    """As native GDI does in each of these cases, though it may put an outline a pixel from where it is drawn here."""
+    name = f"spacing-{face}-{placement}-justified"
+    if f"{name}-text" not in cases:
+        pytest.skip("A raster font does not turn so")
+    text, glyphs, plain = (
+        draw(fonts, cases[case])[1]
+        for case in (f"{name}-text", f"{name}-glyphs", f"{name}-glyphs".replace("justified", "plain"))
+    )
+    assert text == glyphs != plain
+
+
 def falls_back(fonts, case):
     """Whether a case's run has a character the language pack looks for in another face."""
     request = Font(face_name=case["font"]["face"].encode(), height=case["font"]["height"])
     face = fonts._faces.get((case["font"]["face"].casefold(), 400, False))
-    if face is None or not face.scripted or case.get("options", 0) & 0x3000 or case.get("extra"):
+    if (
+        not isinstance(face, BitmapFontFace)
+        or not face.scripted
+        or case.get("options", 0) & 0x3000
+        or case.get("extra")
+    ):
         return False
     strike = face.realize(request, (1, 1), codepage=1252 if face.charset == 0 else None)
     for line in case["lines"]:
