@@ -164,6 +164,18 @@ def test_taking_blocks_apart_is_work(files):
             load_image(Bitmap.from_file(file))
 
 
+def test_every_strip_is_work(files):
+    """That of a strip of a single pixel is mostly its tables and opening it."""
+    size = {files["WIDTH_TAG"]: (3, [1]), files["HEIGHT_TAG"]: (3, [50]), files["ROWS_PER_STRIP"]: (3, [1])}
+    for sampling, kind, least in ((QUARTERS, YCBCR, 4 * 16000), (HALVES, RGB, 5000)):
+        strips = [files["jpeg"](sampling, size=(1, 1))] * 50
+        file = files["tiff"]([files["page"](3, 8, kind, compression=7, strips=strips, entries=size)])
+        budget = GeometryBudget(0, bitmap_work=1 << 40)
+        with budget.activate():
+            load_image(Bitmap.from_file(file))
+        assert (1 << 40) - budget.bitmap_work > 50 * least
+
+
 @pytest.mark.parametrize("place", ["strip", "pointed"])
 @pytest.mark.parametrize("refined", [None, ALL])
 def test_damaged_files_are_drawn_or_told(files, place, refined):

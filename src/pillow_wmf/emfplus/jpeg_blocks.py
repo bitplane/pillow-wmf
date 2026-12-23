@@ -35,6 +35,7 @@ MOST_BITS = MOST_LEVELS * 2 * LONGEST_CODE  # Of a block.
 SIDE = 8  # The columns and rows of a block.
 READING_WORK = 200  # Of each byte whose codes are read here, where all of them have one bit; most take a third.
 BLOCK_WORK = 300  # Of each block, besides its bytes.
+TABLE_WORK = 16000  # Of the steps for a table of codes.
 MOST_TOGETHER, LARGEST_SAMPLING = 10, 4  # Of the blocks of a scan, and of those of a sample across or down.
 JPEG_INTERVAL, HUFFMAN_FRAMES = 0xDD, (0xC0, 0xC1, JPEG_PROGRESSIVE)
 # The table for the mean levels of ``with_levels``, whose codes all have five bits.
@@ -61,6 +62,7 @@ def slope_steps(codes: Codes) -> Steps:
 
 
 def _steps(codes: Codes, meaning: Callable[[int], tuple[int, int]]) -> Steps:
+    charge_bitmap_work(TABLE_WORK)
     bits, number = meaning(0)
     found = [(NO_CODE + bits, number)] * (1 << LONGEST_CODE)
     for (length, code), symbol in codes.items():
@@ -260,16 +262,16 @@ def _scans_apart(frame: bytes, part: bytes, tables: dict[int, bytes], interval: 
     # A progressive scan of several samples has only their levels, or another bit for each.
     flat = (0, "0" if refining else "" if progressive else NO_SLOPES)
     try:
-        steps = [_steps_of_sample(tables, numbers, flat) for _, numbers in scan]
+        steps = {numbers: _steps_of_sample(tables, numbers, flat) for numbers in {numbers for _, numbers in scan}}
     except KeyError:
         raise DamagedImage("a JPEG image without the tables of a scan") from None
     most_across, most_down = (max(found) for found in zip(*sampling.values(), strict=True))
     in_row, rows = -(-width // (SIDE * most_across)), -(-height // (SIDE * most_down))
     planes, blocks = [], []
-    for (name, _), found in zip(scan, steps, strict=True):
+    for name, numbers in scan:
         across, down = sampling[name]
         planes.append(Plane(across, down, -(-width * across // (SIDE * most_across))))
-        blocks += [(name, *found)] * (across * down)
+        blocks += [(name, *steps[numbers])] * (across * down)
     charge_bitmap_work(len(pixels) * READING_WORK + in_row * rows * len(blocks) * BLOCK_WORK)
     units = read_units(pixels, blocks, in_row * rows, interval, flat)
     lines = read_lines(units, in_row, planes, without_levels if refining else with_levels)
@@ -286,8 +288,7 @@ def _scans_apart(frame: bytes, part: bytes, tables: dict[int, bytes], interval: 
 def _steps_of_sample(tables: dict[int, bytes], numbers: int, flat: Block) -> tuple[Steps, Steps]:
     """How the codes of a sample are read, by the numbers of its tables and what a block without data has."""
     _, slopes = flat
-    nothing_else = [(len(slopes), MOST_LEVELS)] * (1 << LONGEST_CODE)
-    if slopes == "0":
-        return [(0, 0)] * (1 << LONGEST_CODE), nothing_else
-    levels = level_steps(huffman_codes(tables[numbers >> 4]))
-    return levels, slope_steps(huffman_codes(tables[0x10 | numbers & 15])) if slopes else nothing_else
+    levels = [(0, 0)] * (1 << LONGEST_CODE) if slopes == "0" else level_steps(huffman_codes(tables[numbers >> 4]))
+    if slopes == NO_SLOPES:
+        return levels, slope_steps(huffman_codes(tables[0x10 | numbers & 15]))
+    return levels, [(len(slopes), MOST_LEVELS)] * (1 << LONGEST_CODE)

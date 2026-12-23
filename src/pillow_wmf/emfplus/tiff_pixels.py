@@ -40,6 +40,7 @@ UNCHANGED = {
     4: (tiff_files.SEPARATED, None),
 }
 JPEG_BYTE_WORK = 2  # Of finding the scans of a sample.
+JPEG_FILE_WORK = 5000  # Of a strip or tile as a file of its own, whatever its size.
 TIFF_JPEG_FRAMES = (0xC0, 0xC1, 0xC2, None)  # Baseline, extended and progressive; the decoder fails without any.
 
 
@@ -166,6 +167,7 @@ def _strips(found: Directory, kind: Samples, pieces: Layout) -> list[bytes] | No
     if not _sampled_otherwise(found, kind, pieces):
         return None
     tables = _jpeg_tables(found, pieces)
+    charge_bitmap_work((len(pieces.counts) * JPEG_FILE_WORK + sum(pieces.counts) * JPEG_BYTE_WORK) * kind.count)
     tables = b"".join(tables[start:end] for _, start, end in parts_of(tables))
     strips = []
     for part, size in zip(pieces.stored, pieces.sizes, strict=True):
