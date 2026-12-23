@@ -39,7 +39,6 @@ from ..gdi import GDI, Handle, UnsupportedOperation
 from ..geometry import coverage_spans
 from ..limits import (
     CLIP_MARGIN,
-    DEFAULT_MAX_BITMAP_PIXELS,
     MAX_EMBEDDED_BYTES,
     METAFILE_BYTE_WORK,
     METAFILE_RECORD_WORK,
@@ -789,8 +788,7 @@ class Playback(Player):
         self.selected_palette = None  # None is the stock default palette the DC starts with.
         self.saved_palettes = []  # The palette selected at each save level.
         self.cull = None  # The culling box, once ``begin`` knows the clip.
-        # Recording backends have no limit of their own.
-        self.max_bitmap_pixels = getattr(backend, "max_bitmap_pixels", DEFAULT_MAX_BITMAP_PIXELS)
+        self.max_bitmap_pixels = backend.limits.max_bitmap_pixels
 
     def lookup(self, index, kind, object_index):
         """The backend object for a file reference, or None.

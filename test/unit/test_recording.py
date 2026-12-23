@@ -11,6 +11,7 @@ from pillow_wmf import (
     FontFace,
     FontRequest,
     InvalidOperation,
+    Limits,
     Metafile,
     RasterContext,
     RecordingContext,
@@ -90,7 +91,7 @@ def test_unrepresentable_wmf_command_does_not_draw():
 
 
 def test_work_besides_drawing_counts_towards_the_limits_of_the_drawing():
-    context = RecordingContext(RasterContext(16, 16, max_bitmap_pixels=1), Recorder())
+    context = RecordingContext(RasterContext(16, 16, limits=Limits(max_bitmap_pixels=1)), Recorder())
     with pytest.raises(ResourceLimitError, match="work"):
         context.charge_work(1 << 40)
 

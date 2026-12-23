@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from pillow_wmf import UnsupportedOperation
+from pillow_wmf import Limits, UnsupportedOperation
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, image_records, play
 from pillow_wmf.emfplus.constants import (
@@ -284,18 +284,18 @@ def test_images_are_decoded_once(monkeypatch):
     drawn(writer)
     assert decoded == [SQUARE, other]
     decoded.clear()
-    drawn(writer, max_bitmap_pixels=7)  # Room for one of them at a time.
+    drawn(writer, limits=Limits(max_bitmap_pixels=7))  # Room for one of them at a time.
     assert decoded == [SQUARE, other, SQUARE]
 
 
 def test_work_is_limited():
     wide = draw(rect=(0.0, 0.0, 16.0, 16.0))
     with pytest.raises(ResourceLimitError, match="Painted"):
-        picture(*(wide,) * 5, max_painted_pixels=16 * 16 * 4)
+        picture(*(wide,) * 5, limits=Limits(max_painted_pixels=16 * 16 * 4))
     with pytest.raises(ResourceLimitError, match="Bitmap work|Work limit"):
-        picture(*(wide,) * 200, max_bitmap_pixels=64)
+        picture(*(wide,) * 200, limits=Limits(max_bitmap_pixels=64))
     with pytest.raises(ResourceLimitError):
-        picture(draw(), max_bitmap_pixels=3)
+        picture(draw(), limits=Limits(max_bitmap_pixels=3))
 
 
 def test_strict_playback_raises(monkeypatch):

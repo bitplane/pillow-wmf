@@ -91,4 +91,4 @@ def test_the_size_is_checked_before_anything_is_allocated(playback):
     with pytest.raises(ResourceLimitError, match="1000000x1000000"):
         render(source, (1_000_000, 1_000_000), playback=playback)
     with pytest.raises(ResourceLimitError, match="3x2"):
-        render(source, (3, 2), playback=playback, max_painted_pixels=5)
+        render(source, (3, 2), playback=playback, limits=Limits(max_painted_pixels=5))

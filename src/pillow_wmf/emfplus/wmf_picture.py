@@ -211,7 +211,8 @@ def play_wmf(
     """
     limits = limits if limits is not None else Limits()
     if isinstance(data, Metafile):
-        limits = replace(limits, stored_bytes=data.byte_count or None)
+        if data.byte_count:
+            limits = limits.compressed(data.byte_count)
         data = data.to_bytes()
     if not isinstance(data, bytes):
         raise TypeError(f"Expected the bytes of a WMF file or a wmf.Metafile, not {type(data).__name__}")

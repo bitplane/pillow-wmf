@@ -271,7 +271,7 @@ def test_a_small_file_does_not_get_the_allowance_of_the_large_one_inside():
     for _ in range(2000):
         recorder.pat_blt(0, 0, 100, 100, rop=0x00550009)
     plain = recorder.to_bytes()
-    size, options = (100, 100), {"max_painted_pixels": 2_000_000}
+    size, options = (100, 100), {"limits": Limits(max_painted_pixels=2_000_000)}
     render(plain, size, **options)
     for playback in ("gdi", "gdi+"):
         with pytest.raises(ResourceLimitError, match="Painted pixel limit"):

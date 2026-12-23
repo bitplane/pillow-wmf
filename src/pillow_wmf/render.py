@@ -5,18 +5,16 @@ import logging
 from PIL import Image
 
 from .binary import ResourceLimitError
-from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
 from .emf.records import record_type
 from .gdi import UnsupportedOperation
-from .limits import DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
+from .limits import Limits
 from .playback import PlaybackMode, checked_gdiplus_version
 from .raster import RasterContext
 from .system_fonts import SystemFontCollection
 from .text import FontCollection, substitutions_drawn
 from .transparency import ROUNDED, WHITE, see_through
-from .wmf import Limits
 from .wmf import loader as wmf_loader
 from .wrapped import unwrapped
 
@@ -47,12 +45,11 @@ def draw(
     *,
     placement=None,
     map_mode=None,
-    limits=None,
+    limits: Limits,
     fonts,
     background=None,
     transparent=False,
     gdiplus_version=1,
-    **options,
 ):
     """The complete picture of a file that ``loader`` accepts, for ``render`` and the Pillow plugin.
 
@@ -74,7 +71,7 @@ def draw(
             from . import emfplus
 
             surface = emfplus.WindowGraphics if playback is PlaybackMode.GDI_PLUS_WINDOW else emfplus.Graphics
-            target = surface(*size, fonts=fonts, background=page, gdiplus_version=gdiplus_version, **options)
+            target = surface(*size, fonts=fonts, background=page, gdiplus_version=gdiplus_version, limits=limits)
             # Drawings of one picture share the list, so that each approximation is logged once.
             target.approximations = approximations
             if metafile is not None:
@@ -82,7 +79,7 @@ def draw(
             else:
                 emfplus.play_wmf(data, target, strict=True, limits=limits, map_mode=map_mode)
             return target.surface, target.alpha
-        target = RasterContext(*size, fonts=fonts, trace_calls=False, background=page, **options)
+        target = RasterContext(*size, fonts=fonts, trace_calls=False, background=page, limits=limits)
         if metafile is not None:
             emf_loader.fit(metafile, target, limits)
         else:
@@ -147,9 +144,6 @@ def render(
     background=None,
     transparent: bool = False,
     limits: Limits | None = None,
-    max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
-    max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
-    max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
 ) -> Image.Image:
     """Render to an RGB image, or RGBA if ``transparent``, raising if any record cannot be rendered.
 
@@ -157,8 +151,8 @@ def render(
     or with the header that the clipboard or OLE puts before it, or a clipboard
     file (.clp) that has one. A WMF starts in the mapping mode of such a header.
 
-    Size is the output canvas in pixels, of which there may be no more than
-    ``max_painted_pixels``. WMF playback uses the file's mapping
+    Size is the output canvas in pixels, of which there may be no more than the
+    ``max_painted_pixels`` of ``limits``. WMF playback uses the file's mapping
     calls; neither placeable bounds nor drawing bounds implicitly fit the
     image. EMF playback fits the picture frame to the whole canvas, as
     PlayEnhMetaFile does with that rectangle. A WMF that carries an intact
@@ -209,11 +203,8 @@ def render(
     what reads the page, as raster operations that invert or mask it do, which
     looks as it does on white.
 
-    ``limits`` has the most bytes that a file may have once it is unpacked, 64 MiB
-    by default. A file of any size may also decode bitmaps of ``max_bitmap_pixels``, have
-    ``max_geometry_points`` generated from its curves and wide lines, and visit
-    ``max_painted_pixels``. Those three are what a small file may use on a small
-    canvas, and grow with both: with the size of a compressed file as it is stored.
+    ``limits`` is what the file may cost to read and to draw, by default up to
+    64 MiB of it once it is unpacked: see ``Limits``.
 
     What cannot be drawn exactly raises ``UnsupportedOperation``, a malformed
     file ``FormatError`` or ``PlaybackError``, and one that needs more than the
@@ -223,12 +214,14 @@ def render(
     ``play(metafile, context, strict=False)`` and inspect its omissions instead,
     or ``emfplus.play`` to do the same as GDI+.
     """
+    limits = limits if limits is not None else Limits()
     width, height = size
-    if width > 0 and height > 0 and width * height > max_painted_pixels:
+    if width > 0 and height > 0 and width * height > limits.max_painted_pixels:
         # Before anything is allocated.
-        raise ResourceLimitError(f"A picture of {width}x{height} pixels exceeds the limit of {max_painted_pixels}")
+        allowed = limits.max_painted_pixels
+        raise ResourceLimitError(f"A picture of {width}x{height} pixels exceeds the limit of {allowed}")
     fonts = fonts if fonts is not None else SystemFontCollection()
-    data, limits, pict = unwrapped(data, limits if limits is not None else Limits())
+    data, limits, pict = unwrapped(data, limits)
     loader = emf_loader if emf_loader.accepts(data[: emf_loader.HEADER_BYTES]) else wmf_loader
     return draw(
         loader,
@@ -241,7 +234,4 @@ def render(
         background=background,
         transparent=transparent,
         gdiplus_version=gdiplus_version,
-        max_bitmap_pixels=max_bitmap_pixels,
-        max_geometry_points=max_geometry_points,
-        max_painted_pixels=max_painted_pixels,
     )

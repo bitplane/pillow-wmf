@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageChops
 
-from pillow_wmf import FontCollection, FontFace, Recorder, UnsupportedOperation, render
+from pillow_wmf import FontCollection, FontFace, Limits, Recorder, UnsupportedOperation, render
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emfplus import Writer, fixed
@@ -221,7 +221,7 @@ def test_the_limits_hold_for_each_drawing():
 
     def fits(limit, **options):
         try:
-            render(data, (SIZE, SIZE), max_painted_pixels=limit, **options)
+            render(data, (SIZE, SIZE), limits=Limits(max_painted_pixels=limit), **options)
         except (ResourceLimitError, UnsupportedOperation):
             return False
         return True

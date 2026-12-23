@@ -142,7 +142,8 @@ class WmfImageFile(ImageFile.ImageFile):
         by default. ``transparent=True`` leaves the page out, which gives an image
         in mode RGBA instead of RGB. ``gdiplus_version`` is 1, the default, or 2,
         and has no effect on a file that GDI draws. ``limits`` is needed for a file
-        of more than 64 MiB. All are as in ``render``.
+        of more than 64 MiB, or one that takes unusually long to draw. All are as
+        in ``render``.
 
         Once it is drawn, the picture stays as it is: ``load`` without options
         does nothing more, and with any raises ValueError. After an error it can

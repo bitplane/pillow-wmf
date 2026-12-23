@@ -10,6 +10,7 @@ from PIL import Image
 from pillow_wmf import (
     FontCollection,
     FontFace,
+    Limits,
     Recorder,
     SystemFontCollection,
     UnsupportedOperation,
@@ -481,7 +482,7 @@ def test_generated_points_are_limited_over_the_whole_file():
     metafile = finish(writer)
     assert not play(metafile, Graphics(16, 16))
     with pytest.raises(ResourceLimitError):
-        play(metafile, Graphics(16, 16, max_geometry_points=60))
+        play(metafile, Graphics(16, 16, limits=Limits(max_geometry_points=60)))
 
 
 def test_a_wrong_record_size_ends_the_playback():
@@ -606,7 +607,7 @@ def test_painting_the_picture_again_and_again_is_limited(smooth):
     mode = SmoothingMode.ANTI_ALIAS_8X8 if smooth else SmoothingMode.NONE
     writer.add(fixed.SetAntiAliasMode(anti_alias=smooth, mode=mode))
     writer.add(*[fill((-1, -1, 20, 20))] * 5)
-    graphics = Graphics(16, 16, max_painted_pixels=4 * 16 * 18)
+    graphics = Graphics(16, 16, limits=Limits(max_painted_pixels=4 * 16 * 18))
     with pytest.raises(ResourceLimitError, match="Painted pixel limit"):
         play(finish(writer), graphics)
 

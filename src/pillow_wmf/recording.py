@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from .execution import CREATED_KINDS, REFERENCES, STOCK_OBJECT_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, PreparedCall
+from .limits import Limits
 
 
 def _published_kind(call: Call) -> str | None:
@@ -75,6 +76,11 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
         """The live image; mutating it directly bypasses recording."""
         self._check_usable()
         return self.drawing.image
+
+    @property
+    def limits(self) -> Limits:
+        """Those of the drawing."""
+        return self.drawing.limits
 
     def extend_limits(self, size: int) -> None:
         self.drawing.extend_limits(size)

@@ -10,7 +10,7 @@ format to refuse.
 
 import struct
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from io import BytesIO
 
 from . import compressed
@@ -218,7 +218,7 @@ def read_file(stream, limits: Limits) -> tuple[bytes, Limits, MetafilePict | Non
     If it is longer than they allow, that is a byte more, for reading to refuse.
     """
     data, stored, pict = read(stream, limits.max_bytes + 1)
-    return data, limits if stored is None else replace(limits, stored_bytes=stored), pict
+    return data, limits if stored is None else limits.compressed(stored), pict
 
 
 def unwrapped(data: bytes, limits: Limits) -> tuple[bytes, Limits, MetafilePict | None]:

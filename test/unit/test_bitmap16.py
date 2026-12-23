@@ -4,7 +4,7 @@ from time import process_time
 
 import pytest
 
-from pillow_wmf import FormatError, Metafile, PlaceableHeader, RasterContext, Recorder, play
+from pillow_wmf import FormatError, Limits, Metafile, PlaceableHeader, RasterContext, Recorder, play
 from pillow_wmf.bitmap import RejectedBitmap
 from pillow_wmf.bitmap16 import encode_bitmap16, read_bitmap16
 from pillow_wmf.wmf.objects import BitmapData
@@ -195,7 +195,7 @@ def test_overlapping_source_free_copy_reads_original_pixels():
 
 
 def test_bitmap_limit_failure_does_not_allocate_a_brush():
-    dc = RasterContext(8, 8, max_bitmap_pixels=3)
+    dc = RasterContext(8, 8, limits=Limits(max_bitmap_pixels=3))
     source = encode_bitmap16(2, 2, (0,) * 4, pattern=True, native_pattern=True)
     with pytest.raises(FormatError, match="limit"):
         dc.create_pattern_brush(source)

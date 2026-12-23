@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from pillow_wmf import PlaceableHeader, Recorder, emf, wmf
+from pillow_wmf import Limits, PlaceableHeader, Recorder, emf, wmf
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf import variable
@@ -457,7 +457,7 @@ def test_the_work_of_all_metafiles_is_limited():
         metafile = repeated(metafile, 10)
     assert metafile.byte_count < 10_000
     with pytest.raises(ResourceLimitError, match="work|Work"):
-        play(metafile, Graphics(SIZE, SIZE, max_bitmap_pixels=1))
+        play(metafile, Graphics(SIZE, SIZE, limits=Limits(max_bitmap_pixels=1)))
 
 
 def repeated(metafile, count):
