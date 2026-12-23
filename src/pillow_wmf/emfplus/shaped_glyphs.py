@@ -153,13 +153,8 @@ class _Positions(Positions):
     FEATURES = frozenset(("kern", "mark", "mkmk", "dist"))
 
 
-# The basic features of Indic scripts, each for its own glyphs and one after the other, and those for all after.
-INDIC_STAGES = ("nukt", "akhn", "rphf", "rkrf", "pref", "blwf", "abvf", "half", "pstf", "vatu", "cjct")
-INDIC_PRESENTATION = ("init", "pres", "abvs", "blws", "psts", "haln", "calt", "clig", "liga", "rlig", "locl", "ccmp")
-
-
 class _IndicSubstitutions(Substitutions):
-    FEATURES = frozenset(INDIC_STAGES + INDIC_PRESENTATION)
+    FEATURES = frozenset(indic.BASIC + indic.PRESENTATION)
 
 
 class _IndicPositions(Positions):

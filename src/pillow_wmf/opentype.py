@@ -26,6 +26,8 @@ class Entry:
     features: frozenset
     mark_class: int
     members: tuple
+    # What the engine for the scripts of India takes it for in its syllable. A glyph that a feature adds has none.
+    role: str | None = None
 
     def renumbered(self, place: Callable[[int], int]) -> Entry:
         """The same with other numbers for its characters."""
