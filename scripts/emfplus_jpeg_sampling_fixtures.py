@@ -43,6 +43,9 @@ def by(across, down):
     return (across, down), (1, 1), (1, 1)
 
 
+WIDE, HIGH = by(2, 1), by(1, 2)
+
+
 def segment(marker, body):
     return bytes((0xFF, marker)) + struct.pack(">H", len(body) + 2) + body
 
@@ -215,6 +218,19 @@ def pointed_files():
     yield pointed(jpeg(FULL), RGB)
 
 
+def colour_files():
+    """Each colour sample is repeated, whatever the size of the picture, and so are samples that are RGB."""
+    for size in (SIZE, (37, 19)):
+        for sampling in (WIDE, HIGH, HALVES):
+            yield pointed(jpeg(sampling, size=size), size=size), size
+    for sampling in (WIDE, HIGH, HALVES):
+        yield pointed(jpeg(sampling), RGB), SIZE
+    for sampling, size in ((WIDE, (5, 20)), (HIGH, (40, 1)), (HALVES, (1, 20)), (HALVES, (40, 1)), (HALVES, (1, 1))):
+        yield pointed(jpeg(sampling, size=size), size=size), size
+    for sampling in (by(4, 1), by(1, 4), by(4, 2), by(2, 4)):
+        yield pointed(jpeg(sampling)), SIZE
+
+
 def strip_files():
     yield strip(jpeg())
     yield strip(jpeg(restart=1))
@@ -258,5 +274,6 @@ def cases():
             f"emfplus-images-{name}",
             marked_sheet(((data, SIZE) for data in files), columns=3, size=SIZE, step=(42, 21)),
         )
+    yield "emfplus-images-old-jpeg-file-colour", marked_sheet(colour_files(), columns=3, size=SIZE, step=(42, 21))
     cells = ((data, LARGE) for data in piece_files())
     yield "emfplus-images-tiff-jpeg-pieces", marked_sheet(cells, columns=3, size=LARGE, step=(42, 42))
