@@ -53,6 +53,6 @@ def emf_bytes(image, dpi=DEFAULT_DPI) -> bytes:
     device = ReferenceDevice(tuple(100 * pixels for pixels in image.size), frame, dpi=None)
     if max(*device.pixels, *(1000 * value for value in frame)) > 0x7FFFFFFF:
         raise ValueError(f"An image of {image.width}x{image.height} pixels at this DPI is too large for an EMF")
-    recorder = EmfRecorder(device=device, micrometres=None)
+    recorder = EmfRecorder(device=device)
     _draw(recorder, image, source, image.size)
     return recorder.to_bytes(frame=(0, 0, *frame))

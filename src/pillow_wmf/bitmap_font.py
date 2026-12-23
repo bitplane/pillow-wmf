@@ -19,6 +19,8 @@ turns does: see :mod:`pillow_wmf.turned_runs`.
 
 from __future__ import annotations
 
+import os
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import cached_property
@@ -214,7 +216,7 @@ class BitmapFontFace:
     arabic_shaper = None
     substituted_scripts = frozenset()
 
-    def __init__(self, fonts):
+    def __init__(self, fonts: Iterable[FntFont]):
         fonts = tuple(fonts)
         if not fonts:
             raise ValueError("A raster face needs at least one strike")
@@ -250,7 +252,7 @@ class BitmapFontFace:
         self._sizes = {}
 
     @classmethod
-    def from_bytes(cls, data):
+    def from_bytes(cls, data: bytes) -> tuple[BitmapFontFace, ...]:
         """Every raster and vector face that Windows loads from a ``.fon`` module or ``.fnt`` file, in resource order.
 
         A raster face of an East Asian charset also loads as ``@`` and its name. Raises ``FormatError`` for a file that
@@ -269,7 +271,7 @@ class BitmapFontFace:
         return tuple(faces)
 
     @classmethod
-    def from_path(cls, path):
+    def from_path(cls, path: str | os.PathLike[str]) -> tuple[BitmapFontFace, ...]:
         """The faces of a file, as ``from_bytes`` gives them. ``OSError`` only for a file that cannot be read."""
         return cls.from_bytes(Path(path).read_bytes())
 

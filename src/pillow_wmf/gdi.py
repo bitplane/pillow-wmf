@@ -6,6 +6,7 @@ claim to implement rasterization or the complete Windows device-context state.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -15,7 +16,7 @@ from .limits import DEFAULT_LIMITS, Limits
 from .objects import EncodedText, GlyphIndices, UnicodeText
 
 if TYPE_CHECKING:
-    from .objects import BitmapData, FontRequest, PaletteEntries, PaletteUpdate, RegionGeometry
+    from .objects import BitmapData, FontRequest, FormatFont, PaletteEntries, PaletteUpdate, RegionGeometry
 
 
 class UnsupportedOperation(NotImplementedError):
@@ -39,7 +40,7 @@ class Call:
     arguments: tuple[tuple[str, object], ...] = ()
 
     @classmethod
-    def make(cls, name: str, **arguments):
+    def make(cls, name: str, **arguments: object) -> Call:
         # Legacy wire objects adapt themselves; backends only see GDI values.
         arguments = {key: value.to_gdi(name) if hasattr(value, "to_gdi") else value for key, value in arguments.items()}
         if name in ("text_out", "ext_text_out"):
@@ -205,7 +206,7 @@ class GDI:
         """Combine the clip with the path's interior: RGN_AND, OR, XOR, DIFF or COPY (1-5)."""
         return self.invoke(Call.make("select_clip_path", mode=mode))
 
-    def gradient_fill(self, mode: int, vertices, meshes) -> None:
+    def gradient_fill(self, mode: int, vertices: Iterable[Iterable[int]], meshes: Iterable[Iterable[int]]) -> None:
         """GradientFill: TRIVERTEX ``(x, y, red, green, blue, alpha)`` tuples with
         16-bit channels, and index pairs (rectangle modes 0 and 1) or triples
         (triangle mode 2)."""
@@ -578,7 +579,7 @@ class GDI:
             Call.make("ext_text_out", x=x, y=y, text=text, options=options, rectangle=rectangle, advances=advances)
         )
 
-    def create_font(self, font: FontRequest) -> Handle:
+    def create_font(self, font: FontRequest | FormatFont) -> Handle:
         return self.invoke(Call.make("create_font", font=font))
 
     def create_palette(self, palette: PaletteEntries | None) -> Handle:

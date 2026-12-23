@@ -762,7 +762,7 @@ RECTANGLE = fixed.Rectangle(0, 0, 1, 1)
     ],
 )
 def test_playback_continues_after_records_gdi_ignores_or_fails(record):
-    dc = RasterContext(8, 8)
+    dc = RasterContext(8, 8, trace_calls=True)
     assert play(Metafile.build([record, RECTANGLE], frame=UNIT_FRAME), dc, strict=True, rect=(0, 0, 8, 8)) == ()
     assert dc.calls[-1].name == "rectangle"
 

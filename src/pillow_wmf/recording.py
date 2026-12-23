@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 
+from PIL import Image
+
 from .execution import CREATED_KINDS, REFERENCES, STOCK_OBJECT_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, PreparedCall
 from .limits import Limits
@@ -55,7 +57,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     makes.
     """
 
-    def __init__(self, drawing: ExecutionContext, recorder: ExecutionContext, *, trace_calls: bool = True):
+    def __init__(self, drawing: ExecutionContext, recorder: ExecutionContext, *, trace_calls: bool = False):
         if drawing is recorder:
             raise ValueError("Drawing and recording require distinct contexts")
         for backend in (drawing, recorder):
@@ -72,7 +74,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
         self._handles = {}
 
     @property
-    def image(self):
+    def image(self) -> Image.Image:
         """The live image; mutating it directly bypasses recording."""
         self._check_usable()
         return self.drawing.image

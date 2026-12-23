@@ -23,7 +23,7 @@ class Recorder(TraceContext):
     def __init__(
         self,
         *,
-        trace_calls: bool = True,
+        trace_calls: bool = False,
     ):
         super().__init__(trace_calls=trace_calls)
         self.records: list[Record] = []

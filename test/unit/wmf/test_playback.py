@@ -10,7 +10,7 @@ from pillow_wmf.wmf.objects import BitmapData, Font, Palette, Region, Scan
 
 
 def test_utf8_extension_is_normalized_only_at_wmf_playback():
-    source = Recorder()
+    source = Recorder(trace_calls=True)
     request = Font(face_name=b"Example".ljust(32, b"\0"), charset=254)
     source.create_font(request)
     data = source.to_bytes()
@@ -139,7 +139,7 @@ def test_handle_ownership_and_type():
 
 
 def test_failed_recording_does_not_change_context():
-    recorder = Recorder()
+    recorder = Recorder(trace_calls=True)
     with pytest.raises(ValueError):
         recorder.create_pen(0, 100_000, 0)
     assert recorder.records == []
@@ -255,7 +255,7 @@ def test_backend_creation_must_return_a_handle():
 
 def test_bitmap_envelope_arguments_survive_playback():
     source = encode_dib24(RGBBitmap(1, 1, bytes(3)))
-    recorder = Recorder()
+    recorder = Recorder(trace_calls=True)
     recorder.create_pattern_brush(BitmapData("pattern16", bytes(34)))
     recorder.create_dib_pattern_brush(5, 0, source)
     legacy = BitmapData("bitmap16", bytes(12))
@@ -384,7 +384,7 @@ def test_malformed_bitmap_fails_natively_and_playback_continues():
     recorder = Recorder()
     recorder.dib_stretch_blt(0, 0, 2, 2, 0, 0, 2, 2, 0x00CC0020, BitmapData("dib", b"\x28" + bytes(47)))
     recorder.set_pixel(1, 1, 255)
-    context = RasterContext(3, 3)
+    context = RasterContext(3, 3, trace_calls=True)
     assert play(recorder.metafile(), context, strict=True) == ()
     assert [call.name for call in context.calls] == ["set_pixel"]
     assert context.image.getpixel((0, 0)) == (255, 255, 255)
