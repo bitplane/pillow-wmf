@@ -17,6 +17,7 @@ from .gdi_math import (
 )
 from .geometry import DevicePath, Point
 from .mapping import GM_COMPATIBLE
+from .numeric import round_away
 
 _SCALE = 16
 
@@ -379,8 +380,7 @@ def arc_cubics(
             offset = float32(horizontal_offset + vertical_offset)
             # EBOX rounds the relative vector away from zero at ties, then
             # adds its integer centre. Translation must not change tie sense.
-            rounded_offset = (1 if offset >= 0 else -1) * floor(abs(offset) + 0.5)
-            result.append(origin + rounded_offset)
+            result.append(origin + round_away(offset))
         return tuple(result)
 
     cubics = []

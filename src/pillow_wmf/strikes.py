@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import floor
 
-from .numeric import signed_round
+from .numeric import half_away
 
 
 @dataclass(frozen=True)
@@ -110,15 +110,15 @@ def scaled(bitmap: Bitmap, across: Fraction, down: Fraction, *, bold=False) -> B
     where ``bold``; see the module."""
     if across == down == 1:
         return bitmap
-    width, height = signed_round(bitmap.width * across), signed_round(bitmap.height * down)
-    left = signed_round(bitmap.left * across)
+    width, height = half_away(bitmap.width * across), half_away(bitmap.height * down)
+    left = half_away(bitmap.left * across)
     if bold:
         width, left = _bolder(width), _bolder(left)
     columns = [floor((column + Fraction(1, 2)) * bitmap.width / width) for column in range(width)]
     lines = [floor((line + Fraction(1, 2)) * bitmap.height / height) for line in range(height)]
     rows = (bitmap.row(line) for line in lines)
     pixels = b"".join(bytes(row[column] for column in columns) for row in rows)
-    return Bitmap(width, height, left, signed_round(bitmap.top * down), pixels)
+    return Bitmap(width, height, left, half_away(bitmap.top * down), pixels)
 
 
 def emboldened(bitmap: Bitmap, across: int = 1, down: int = 0) -> Bitmap:

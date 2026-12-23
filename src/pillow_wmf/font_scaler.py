@@ -14,7 +14,7 @@ from fractions import Fraction
 from math import floor, isqrt
 
 from .mapping import rounded
-from .numeric import efloat_sqrt, float32, int32, signed_round
+from .numeric import efloat_sqrt, float32, half_away, int32
 
 DPI = 96
 # The 16.16 share of y that a simulated italic shears x by.
@@ -45,8 +45,7 @@ def fix(value):
     value = Fraction(value)
     if abs(value) * 65536 < 1:
         return 0
-    magnitude = int(abs(value) * 65536 + Fraction(1, 2))
-    return -magnitude if value < 0 else magnitude
+    return half_away(value * 65536)
 
 
 def hypotenuse(a, b):
@@ -256,13 +255,13 @@ def driver_matrix(matrix, units_per_em) -> tuple[tuple, Fraction, bool]:
         return matrix, enlargement, True  # Nothing is left to enlarge.
     if (height + 0x8000) >> 16 < 2:
         if b or c:
-            enlargement = Fraction(signed_round(Fraction(2 << 32, height)), 65536)
-            a, b, c, d = (signed_round(value * enlargement) for value in (a, b, c, d))
+            enlargement = Fraction(half_away(Fraction(2 << 32, height)), 65536)
+            a, b, c, d = (half_away(value * enlargement) for value in (a, b, c, d))
         else:
             # A scale keeps the exact ratio of its axes.
-            vertical = signed_round(Fraction(2 << 16, units_per_em))
+            vertical = half_away(Fraction(2 << 16, units_per_em))
             enlargement = Fraction(vertical, abs(d))
-            a, d = signed_round(a * enlargement), vertical if d > 0 else -vertical
+            a, d = half_away(a * enlargement), vertical if d > 0 else -vertical
         matrix = tuple(Fraction(value, 65536) for value in (a, b, c, d))
     return matrix, enlargement, em(a, c) <= 0x8000
 
