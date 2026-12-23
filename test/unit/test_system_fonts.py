@@ -17,8 +17,10 @@ from pillow_wmf import (
     SystemFontCollection,
     render,
 )
-from pillow_wmf.system_fonts import font_paths
-from pillow_wmf.text import STOCK_FONTS, _drawn_substitutions, keeps_family
+from pillow_wmf.font import FontFace
+from pillow_wmf.system_fonts import UNBUNDLED_LETTERS, font_paths
+from pillow_wmf.text import STOCK_FONTS, TEXT_CHARSETS, _drawn_substitutions, keeps_family
+from pillow_wmf.text_encoding import decode_codepage
 from pillow_wmf.wingdings import FALLBACK_FAMILY
 
 SOURCE = Path(__file__).parents[1] / "fonts/layout.ttf"
@@ -148,6 +150,32 @@ def test_directory_discovery_without_fontconfig(monkeypatch, platform, expected)
     monkeypatch.setenv("XDG_DATA_HOME", "/xdg")
     assert font_paths() == [Path("/fonts/a.TTF"), Path("/fonts/b.ttc"), Path("/fonts/c.otf"), Path("/fonts/d.otc")]
     assert visited == expected
+    # A user without a home folder has the shared fonts. Only the desktop's own variable replaces one.
+    visited.clear()
+    monkeypatch.setattr(Path, "home", no_home)
+    assert len(font_paths()) == 4
+    assert visited == [root for root in expected if not root.startswith("/user")]
+    visited.clear()
+    monkeypatch.delenv("XDG_DATA_HOME")
+    font_paths()
+    assert visited == [root for root in expected if not root.startswith(("/user", "/xdg"))]
+
+
+def no_home():
+    raise RuntimeError("Could not determine home directory.")
+
+
+def test_a_picture_is_drawn_without_a_home_folder_or_fontconfig(monkeypatch):
+    def absent(*args, **kwargs):
+        raise FileNotFoundError("fc-list")
+
+    monkeypatch.setattr("pillow_wmf.system_fonts.subprocess.run", absent)
+    monkeypatch.setattr(Path, "home", no_home)
+    monkeypatch.setattr(Path, "rglob", lambda *args: iter(()))
+    recorder = Recorder()
+    recorder.text_out(4, 4, b"AB")
+    image = render(recorder.to_bytes(), (64, 32), fonts=SystemFontCollection())
+    assert image.getextrema() != ((255, 255),) * 3
 
 
 @pytest.mark.parametrize(
@@ -257,10 +285,126 @@ def test_variable_pitch_overrides_the_modern_family(installed):
 
 def test_face_without_letters_stands_in_for_no_other_family(installed):
     fonts = SystemFontCollection(paths=[installed("Icons", keep={66}), installed("Letters")])
-    assert fonts.resolve(request("Unavailable")).family == "Letters"
+    serif = request("Unavailable", pitch_and_family=0x12)
+    assert fonts.resolve(serif).family == "Letters"
     assert fonts.resolve(request("Icons")).family == "Icons"
     icons = SystemFontCollection(paths=[installed("Icons", keep={66})])
-    assert icons.resolve(request("Unavailable")).family == "Liberation Sans"
+    assert icons.resolve(serif).family == "Liberation Sans"
+
+
+def installed_families(installed, *families):
+    return SystemFontCollection(paths=[installed(family) for family in families])
+
+
+@pytest.mark.parametrize("name", ["Arial", "Helvetica", "Calibri", "System", "MS Sans Serif", "MS Shell Dlg", ""])
+def test_the_bundled_sans_comes_before_unrelated_families(installed, name):
+    fonts = installed_families(installed, "C059", "DejaVu Sans", "Zeta")
+    face = fonts.resolve(request(name))
+    assert face.data == FontFace.bundled_sans().data
+    assert fonts.substitutions == [FontSubstitution(name, "Liberation Sans", "bundled font")]
+
+
+@pytest.mark.parametrize("nearer", ["Liberation Sans", "Arial", "Arimo"])
+@pytest.mark.parametrize("name", ["Helvetica", "Calibri", "MS Shell Dlg"])
+def test_installed_faces_like_arial_come_before_the_bundled_sans(installed, nearer, name):
+    fonts = installed_families(installed, "C059", "DejaVu Sans", "Nimbus Sans", nearer)
+    assert fonts.resolve(request(name)).family == nearer
+    assert fonts.substitutions == [FontSubstitution(name, nearer, "family")]
+
+
+def test_an_installed_family_is_drawn_whatever_is_bundled(installed):
+    fonts = installed_families(installed, "Calibri")
+    assert fonts.resolve(request("Calibri", weight=700)).family == "Calibri"
+
+
+@pytest.mark.parametrize(
+    "name,hint,target",
+    [
+        ("Times New Roman", 0, "Nimbus Roman"),
+        ("Times", 0x12, "Nimbus Roman"),
+        ("Courier New", 0, "Nimbus Mono PS"),
+        ("Courier", 0x31, "Nimbus Mono PS"),
+        ("Helvetica", 0x22, "Nimbus Sans"),
+        ("Georgia", 0x12, "DejaVu Serif"),
+    ],
+)
+def test_nimbus_families_stand_in_for_the_families_they_match(installed, name, hint, target):
+    fonts = installed_families(
+        installed, "C059", "DejaVu Sans", "DejaVu Serif", "Nimbus Mono PS", "Nimbus Roman", "Nimbus Sans"
+    )
+    assert fonts.resolve(request(name, pitch_and_family=hint)).family == target
+
+
+@pytest.mark.parametrize("hint", [0x12, 0x31])
+def test_the_bundled_sans_replaces_no_installed_face_for_serif_or_fixed_pitch_text(installed, hint):
+    fonts = installed_families(installed, "C059")
+    assert fonts.resolve(request("Unavailable", pitch_and_family=hint)).family == "C059"
+
+
+@pytest.mark.parametrize("italic", [0, 1])
+@pytest.mark.parametrize("weight,target", [(400, "Liberation Sans"), (700, "Nimbus Sans"), (900, "Nimbus Sans")])
+def test_bold_arial_prefers_a_real_bold_of_its_widths(installed, weight, italic, target):
+    regular, bold, other = (
+        installed("Nimbus Sans"),
+        installed("Nimbus Sans", weight=700),
+        installed("DejaVu Sans", weight=700),
+    )
+    fonts = SystemFontCollection(paths=[regular, bold, other])
+    assert fonts.resolve(request(weight=weight, italic=italic)).family == target
+    # A bold that has to be simulated is no better than the bundled one's.
+    assert SystemFontCollection(paths=[regular, other]).resolve(request(weight=weight)).family == "Liberation Sans"
+
+
+def test_characters_the_bundled_sans_lacks_are_drawn_with_an_installed_face(installed):
+    fonts = SystemFontCollection(paths=[SOURCE.with_name("cp932.ttf"), installed("C059")])
+    assert not FontFace.bundled_sans().cmap.get(0x4E00)
+    face = fonts.resolve(request())
+    assert face.data == FontFace.bundled_sans().data
+    run = fonts.layout_font(request(), face, (1, 1), characters="A\u4e00")
+    assert [bool(each.cmap.get(0x4E00)) for each in run.fallbacks] == [True]
+    (japanese,) = {entry.family for entry in fonts.inventory} - {"C059"}
+    assert fonts.substitutions == [
+        FontSubstitution("Arial", "Liberation Sans", "bundled font"),
+        FontSubstitution("Arial", japanese, "glyph coverage"),
+    ]
+
+
+def test_a_face_for_the_charset_comes_before_the_bundled_sans_that_lacks_it(installed):
+    """Text in an East Asian charset keeps an installed face for it; one without it is still no match for Arial."""
+    japanese = installed("Mincho", source=SOURCE.with_name("cp932.ttf"))
+    others = [installed("C059"), installed("Nimbus Sans", weight=700)]
+    fonts = SystemFontCollection(paths=[japanese, *others])
+    for weight in (400, 700):
+        assert fonts.resolve(request("Unavailable", charset=128, weight=weight)).family == "Mincho"
+        assert fonts.resolve(request("Unavailable", charset=129, weight=weight)).family == "Liberation Sans"
+    assert fonts.resolve(request("Unavailable", charset=0)).family == "Liberation Sans"
+    assert SystemFontCollection(paths=others).resolve(request(charset=128)).family == "Liberation Sans"
+
+
+def test_the_bundled_sans_has_letters_for_every_other_code_page():
+    cmap = FontFace.bundled_sans().cmap
+    assert not any(cmap.get(letter) for letter in UNBUNDLED_LETTERS.values())
+    for page in {page for page, _ in TEXT_CHARSETS.values()} - set(UNBUNDLED_LETTERS):
+        assert cmap.get(ord(decode_codepage(b"\xe0", page).text)), page
+
+
+def test_a_symbol_request_still_takes_a_symbol_face(installed):
+    fonts = installed_families(installed, "C059", "Nimbus Sans")
+    for family, target in (("Wingdings", FALLBACK_FAMILY), ("Symbol", "Symbol"), ("Unavailable", FALLBACK_FAMILY)):
+        assert fonts.resolve(request(family, charset=2)).family == target
+
+
+@pytest.mark.parametrize("clone,other", [("Nimbus Roman", "DejaVu Serif"), ("Nimbus Sans", "DejaVu Sans")])
+def test_beside_a_nearer_face_the_clones_do_not_lend_their_symbols_first(installed, clone, other):
+    """Where Liberation is installed, a character it lacks comes from the face it came from before."""
+    name = "Times" if clone == "Nimbus Roman" else "Helvetica"
+    nearer = "Liberation Serif" if clone == "Nimbus Roman" else "Liberation Sans"
+    fonts = SystemFontCollection(paths=[installed(nearer, keep={65}), installed(clone), installed(other)])
+    fonts.layout_font(request(name), fonts.resolve(request(name)), (1, 1), characters="AB")
+    assert fonts.substitutions == [
+        FontSubstitution(name, nearer, "family"),
+        FontSubstitution(name, other, "glyph coverage"),
+    ]
 
 
 @pytest.mark.parametrize(
