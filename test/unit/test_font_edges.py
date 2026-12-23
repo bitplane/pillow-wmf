@@ -111,18 +111,27 @@ def test_drawn_surface_matches_native(fonts, cases, name):
     assert positions == native.get("positions", [])
 
 
-@pytest.mark.parametrize("placement", ["compatible", "advanced", "scaled", "quarter", "slanted", "escapement", "apart"])
-@pytest.mark.parametrize("face", ["raster", "vector", "outline"])
-def test_justification_widens_the_break_among_glyph_indices(fonts, cases, face, placement):
-    """As native GDI does in each of these cases, though it may put an outline a pixel from where it is drawn here."""
-    name = f"spacing-{face}-{placement}-justified"
-    if f"{name}-text" not in cases:
-        pytest.skip("A raster font does not turn so")
-    text, glyphs, plain = (
-        draw(fonts, cases[case])[1]
-        for case in (f"{name}-text", f"{name}-glyphs", f"{name}-glyphs".replace("justified", "plain"))
-    )
-    assert text == glyphs != plain
+@pytest.mark.parametrize(
+    "face,placements",
+    (
+        ("raster", ("compatible", "advanced", "scaled", "quarter")),
+        ("vector", ("compatible", "advanced", "scaled", "quarter", "slanted", "escapement", "apart")),
+        ("outline", ("compatible", "advanced", "scaled", "quarter", "slanted", "escapement", "apart")),
+    ),
+)
+def test_justification_widens_the_break_among_glyph_indices(fonts, cases, face, placements):
+    """Native GDI widens each of these runs by as much as the same run of characters.
+
+    Positions are compared with one another here, since it may leave an outline run a pixel from where it ends
+    here, and turned glyph indices a pixel from the characters, justified or not.
+    """
+    for placement in placements:
+        name = f"spacing-{face}-{placement}-justified"
+        text, glyphs, plain = (
+            draw(fonts, cases[case])[1]
+            for case in (f"{name}-text", f"{name}-glyphs", f"spacing-{face}-{placement}-plain-glyphs")
+        )
+        assert text == glyphs != plain, name
 
 
 def falls_back(fonts, case):
