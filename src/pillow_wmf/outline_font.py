@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from fractions import Fraction
-from threading import Lock
+from threading import RLock
 
 import freetype as ft
 
@@ -39,7 +39,9 @@ class OutlineFont:
     embolden: bool = field(default=False, kw_only=True)
     # Where the components of composite glyphs go, for a TrueType face that has any.
     composites: object = field(default=None, kw_only=True)
-    _lock: Lock = field(default_factory=Lock, repr=False, compare=False, kw_only=True)
+    # One FreeType face has one glyph slot: it is loaded and read under the lock, which a caller may hold already.
+    # Copies made with dataclasses.replace share the face and the lock.
+    _lock: RLock = field(default_factory=RLock, repr=False, compare=False, kw_only=True)
     _face: object = field(default=None, repr=False, kw_only=True)
 
     # What GDI and GDI+ answer differently
@@ -80,25 +82,27 @@ class OutlineFont:
         """The glyph drawn, its contours of (point, on-curve) pairs in 26.6 device units, and whether they keep
         the font's orientation. With ``arcs`` they are to be filled as an outline, not scanned.
         """
-        face = self._ft_face()
-        if not 0 <= index < face.num_glyphs:
-            index = 0
-        try:
-            face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-        except ft.FT_Exception as error:
-            raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
-        outline = face.glyph.outline
         scale = self._scaler()
-        if scale is None or not outline.n_contours:
-            return index, [], True
-        raw = raw_contours(outline, 64 if arcs else 8)
+        with self._lock:
+            face = self._ft_face()
+            if not 0 <= index < face.num_glyphs:
+                index = 0
+            try:
+                face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+            except ft.FT_Exception as error:
+                raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
+            outline = face.glyph.outline
+            if scale is None or not outline.n_contours:
+                return index, [], True
+            raw = list(raw_contours(outline, 64 if arcs else 8))
+            reverse = bool(outline.flags & ft.FT_OUTLINE_REVERSE_FILL)
         stage = offset_contours(raw, scale, self._component_offsets(index, scale))
         if self.embolden:
             # The points are emboldened between the two steps of their scaling.
             # The strength is 20 per mille of the em on both axes: the
             # horizontal one keeps a minimum pixel, the vertical one does not.
             strength = self._strength()
-            if arcs and outline.flags & ft.FT_OUTLINE_REVERSE_FILL:
+            if arcs and reverse:
                 # PostScript outlines run the other way round, and would thin.
                 stage = [contour[::-1] for contour in stage]
             # A glyph filled as an outline has no bitmap to embolden.

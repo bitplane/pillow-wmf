@@ -7,7 +7,6 @@ world-to-device transform together.
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import floor, isfinite, sqrt
-from threading import Lock
 
 import freetype as ft
 
@@ -184,7 +183,6 @@ class TransformedFont(OutlineFont):
                     strike=None,
                     _frame=None,
                     _glyphs={},
-                    _lock=Lock(),
                     _reflections={},
                     _plain=None,
                 )
@@ -203,7 +201,6 @@ class TransformedFont(OutlineFont):
                     strike=None,
                     _frame=None,
                     _glyphs={},
-                    _lock=Lock(),
                     _reflections={},
                 )
             return self._plain
