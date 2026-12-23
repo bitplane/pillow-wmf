@@ -960,6 +960,38 @@ def save_levels(d):
     d.add(fixed.RestoreDC(-1), fixed.Rectangle(*d.rect(44, 44, 80, 80)))
 
 
+def text_metric_pages(d):
+    """GM_ADVANCED text on the pages in metric units, which run upward: plain, aligned, turned and under transforms."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE))
+    # A map mode, its units to a pixel roughly, and a world transform.
+    pages = (
+        (2, 2.6, None),
+        (3, 26, None),
+        (4, 1.04, None),
+        (6, 15, None),
+        (2, 2.6, (1.0, 0.0, 0.0, -1.0)),
+        (2, 2.6, (-1.0, 0.0, 0.0, 1.0)),
+        (3, 26, (0.866, 0.5, -0.5, 0.866)),
+    )
+    styles = (
+        dict(alignment=0),
+        dict(alignment=0x18, underline=1),
+        dict(alignment=0, escapement=300, orientation=300),
+        dict(alignment=8, escapement=900, orientation=900),
+    )
+    for column, (mode, unit, world) in enumerate(pages):
+        d.add(fixed.SaveDC(), fixed.SetMapMode(mode))
+        for row, style in enumerate(styles):
+            fields = dict(style)
+            d.add(fixed.SetTextAlign(fields.pop("alignment")))
+            text_font(d, -round(8 * unit), **fields)
+            d.add(fixed.SetViewportOrgEx(18 * column + 4, 32 * row + 14))
+            if world:
+                d.add(fixed.SetWorldTransform(*world, 0.0, 0.0))
+            d.add(ext_text_w(d, 0, 0, "AB", mode=2, scales=(0.0, 0.0)))
+        d.add(fixed.RestoreDC(-1))
+
+
 def angle_arc_mirrored(d):
     """AngleArc sweeping both ways, thin at 1:1 and wide on a larger page: upright, leftward, upward and both."""
     d.add(fixed.SetMapMode(8), fixed.SetViewportExtEx(100, 100))
@@ -2416,6 +2448,7 @@ FEATURES = (
     ("background-mode-values", background_mode_values, (128,)),
     ("pen-gaps", pen_gaps, (128,)),
     ("angle-arc-mirrored", angle_arc_mirrored, (128,)),
+    ("text-metric-pages", text_metric_pages, (128,)),
     ("after-arc", after_arc, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
