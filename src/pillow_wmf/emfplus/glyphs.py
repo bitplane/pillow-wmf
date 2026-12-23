@@ -139,6 +139,7 @@ class GlyphSource(OutlineFont):
     """Glyphs of a face for one em."""
 
     design_advances: dict = field(default_factory=dict)
+    ink_spans: dict = field(default_factory=dict)
     em: Em = (0, 0, 0, 0)
     # Whole pixels per em if both axes have the same, else 0.
     pixels: int = 0
@@ -162,6 +163,7 @@ class GlyphSource(OutlineFont):
             (xx, yx, -xy, -yy),
             units,
             face.design_advances,
+            face.ink_spans,
             em=em,
             pixels=pixels,
             hinted=options.pop("hinted", face.hinted),
@@ -171,6 +173,13 @@ class GlyphSource(OutlineFont):
         )
 
     # The differences from GDI's text
+
+    def _ft_face(self):
+        try:
+            return super()._ft_face()
+        except UnsupportedOperation:
+            self.ink_spans.get(0)  # Reading PostScript outlines names their table, if that is what is damaged.
+            raise
 
     def _leaned(self) -> Em:
         """The em as the glyphs are drawn, with the lean of a simulated italic."""

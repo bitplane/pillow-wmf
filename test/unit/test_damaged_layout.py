@@ -18,6 +18,7 @@ from pillow_wmf.emfplus import objects as plus
 from pillow_wmf.emfplus.constants import DriverStringOption, StringFormatFlag
 from pillow_wmf.emfplus.drawing import DrawDriverString, DrawString
 from pillow_wmf.font_tables import NumberedFont
+from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.opentype import Entry, _Lookup
 from pillow_wmf.playback import PlaybackError
 from pillow_wmf.substitution import Substitutions
@@ -297,6 +298,14 @@ def test_unreadable_postscript_outlines_are_named(at, byte, draw):
     for data in (draw(face, "AB"), draw(face, "AB", dual=True)):
         found = {refusal(data, again) for again in (face, face, copy(face), overwritten("CFF ", at, byte))}
         assert found == {"The font 'Pillow WMF CFF' has a damaged CFF table"}
+
+
+@pytest.mark.parametrize("draw", [gdiplus, upright])
+def test_a_font_that_freetype_refuses_is_not_left_out_in_silence(draw):
+    face = FontFace.from_path(FONTS / "kerning.ttf")
+    face.data = face.data.replace(b"loca", b"locb", 1)
+    with pytest.raises(UnsupportedOperation, match="FreeType cannot read the font"):
+        picture(draw(face, "AB"), face)
 
 
 def test_a_postscript_glyph_that_calls_itself_harms_no_other():
