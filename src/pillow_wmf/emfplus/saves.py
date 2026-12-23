@@ -1,6 +1,7 @@
 """The graphics states that EMF+ records save, and find again by index."""
 
-from ..binary import Limits
+from bisect import bisect_left
+from operator import itemgetter
 
 TABLE = 16  # The indexes that a new table has room for, and by how many it grows.
 
@@ -13,16 +14,15 @@ class SavedStates[T]:
     their indexes stand for nothing.
     """
 
-    def __init__(self, limits: Limits):
-        self._limit = limits.max_saved_states
+    def __init__(self):
         self._stack: list[tuple[int, bool, T]] = []
         self._table: dict[int, int] = {}
         self._room = TABLE
         self._made = 0
 
     @property
-    def full(self) -> bool:
-        return len(self._stack) >= self._limit
+    def last(self) -> T | None:
+        return self._stack[-1][2] if self._stack else None
 
     def save(self, index: int, state: T, *, container: bool) -> None:
         self._made += 1
@@ -43,9 +43,9 @@ class SavedStates[T]:
     def restore(self, index: int, *, container: bool) -> T | None:
         """The state saved under an index, if it was saved in this way and is not discarded."""
         name = self._table.pop(index, 0)
-        for position in reversed(range(len(self._stack))):
-            if self._stack[position][:2] == (name, container):
-                state = self._stack[position][2]
-                del self._stack[position:]
-                return state
-        return None
+        position = bisect_left(self._stack, name, key=itemgetter(0))
+        if position == len(self._stack) or self._stack[position][:2] != (name, container):
+            return None
+        state = self._stack[position][2]
+        del self._stack[position:]
+        return state

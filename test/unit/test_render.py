@@ -67,14 +67,14 @@ def test_extreme_mapping_wraps_its_extents():
     assert context.mapping.viewport_extent == (1073840127, 1073840127)
 
 
-def test_render_honors_increased_saved_state_limit():
-    source = Recorder(max_saved_states=1025)
-    for _ in range(1025):
+def test_a_file_may_save_as_many_states_as_it_has_records_for():
+    source = Recorder()
+    for _ in range(5000):
         source.save_dc()
     source.set_viewport_origin(1, 1)
     source.restore_dc(1)
     source.set_pixel(0, 0, 255)
-    image = render(source.to_bytes(), (2, 2), limits=Limits(max_saved_states=1025))
+    image = render(source.to_bytes(), (2, 2))
     assert image.getpixel((0, 0)) == (255, 0, 0)
     assert image.getpixel((1, 1)) == (255, 255, 255)
 
@@ -92,39 +92,3 @@ def test_the_size_is_checked_before_anything_is_allocated(playback):
         render(source, (1_000_000, 1_000_000), playback=playback)
     with pytest.raises(ResourceLimitError, match="3x2"):
         render(source, (3, 2), playback=playback, max_painted_pixels=5)
-
-
-@pytest.mark.parametrize("limit", [0, 1, 1024])
-def test_render_rejects_save_beyond_configured_limit(limit):
-    from pillow_wmf import PlaybackError, PlaybackLimitError
-
-    assert issubclass(PlaybackLimitError, PlaybackError) and issubclass(PlaybackLimitError, ResourceLimitError)
-    source = Recorder(max_saved_states=limit + 1)
-    for _ in range(limit + 1):
-        source.save_dc()
-    with pytest.raises(PlaybackLimitError, match="saved-state limit"):
-        render(source.to_bytes(), (1, 1), limits=Limits(max_saved_states=limit))
-
-
-def test_raster_object_limit_rejection_allows_cleanup_and_reuse():
-    from pillow_wmf import RasterContext
-
-    context = RasterContext(4, 4, max_objects=1)
-    pen = context.create_pen(0, 1, 0)
-    with pytest.raises(ResourceLimitError, match="Object limit"):
-        context.create_brush(0, 255, 0)
-    context.delete_object(pen)
-    context.select_object(context.create_brush(0, 255, 0))
-    context.pat_blt(0, 0, 4, 4, 0xF00021)
-    assert context.image.getpixel((1, 1)) == (255, 0, 0)
-
-
-def test_raster_save_limit_rejection_allows_restore_and_reuse():
-    from pillow_wmf import RasterContext
-
-    context = RasterContext(4, 4, max_saved_states=1)
-    saved = context.save_dc()
-    with pytest.raises(ResourceLimitError, match="Saved-state limit"):
-        context.save_dc()
-    context.restore_dc(saved)
-    assert context.save_dc() == 1

@@ -6,7 +6,6 @@ from dataclasses import replace
 from ..constants import MFCOMMENT
 from ..execution import CREATED_KINDS
 from ..gdi import Call, Handle, UnsupportedOperation
-from ..limits import DEFAULT_LIMITS
 from ..trace import TraceContext
 from .adapters import wire_arguments
 from .bindings import BINDINGS
@@ -24,11 +23,9 @@ class Recorder(TraceContext):
     def __init__(
         self,
         *,
-        max_objects: int = DEFAULT_LIMITS.max_objects,
-        max_saved_states: int = DEFAULT_LIMITS.max_saved_states,
         trace_calls: bool = True,
     ):
-        super().__init__(max_objects=max_objects, max_saved_states=max_saved_states, trace_calls=trace_calls)
+        super().__init__(trace_calls=trace_calls)
         self.records: list[Record] = []
         self._indexes: dict[Handle, int] = {}
         self._free: list[int] = []

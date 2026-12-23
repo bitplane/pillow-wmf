@@ -8,7 +8,7 @@ from ..constants import BS_PATTERN, ETO_PDY
 from ..execution import REFERENCES
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
 from ..playback import Omission as Omission
-from ..playback import Omissions, PlaybackError, PlaybackLimitError, Player, SaveLevels
+from ..playback import Omissions, PlaybackError, Player, SaveLevels
 from .binary import Limits, ResourceLimitError
 from .bindings import BY_KIND
 from .constants import RecordType
@@ -52,8 +52,6 @@ class Playback(Player):
 
     def __init__(self, metafile: Metafile, backend: GDI, *, strict: bool = False, limits: Limits | None = None):
         self.limits = limits if limits is not None else Limits()
-        if metafile.header.object_count > self.limits.max_objects or len(metafile.records) > self.limits.max_records:
-            raise PlaybackLimitError("Playback resource limit exceeded")
         self.metafile = metafile
         self.backend = backend
         self.strict = strict
@@ -77,8 +75,6 @@ class Playback(Player):
         if record.kind == RecordType.SETRELABS:
             return True  # Required-ignore, even in strict mode.
         name, binding = BY_KIND[record.kind]
-        if name == "save_dc" and self.levels.depth >= self.limits.max_saved_states:
-            raise PlaybackLimitError(f"Record {index}: saved-state limit exceeded")
         if name == "restore_dc":
             level = record.saved_dc
             native_saved = self.levels.restore(level)
@@ -212,4 +208,5 @@ def play(
     reset, object deletion, or source-byte rewrite is inserted into the trace.
     Unsupported creations occupy their WMF slots to prevent handle aliasing.
     """
+    backend.extend_limits(metafile.byte_count)
     return Playback(metafile, backend, strict=strict, limits=limits).run()

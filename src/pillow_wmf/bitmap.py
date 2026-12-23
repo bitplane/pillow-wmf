@@ -10,6 +10,7 @@ from PIL import Image
 from .binary import FormatError, ResourceLimitError
 from .budget import charge_bitmap_work
 from .limits import DEFAULT_MAX_BITMAP_PIXELS as DEFAULT_MAX_BITMAP_PIXELS
+from .limits import largest_bitmap
 from .objects import BitmapData
 from .sources import Source
 
@@ -508,7 +509,7 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
     ):
         raise RejectedBitmap(f"DIB depth {depth}, compression {compression}")
     height = abs(signed_height)
-    if width * height > max_pixels:
+    if width * height > largest_bitmap(max_pixels, len(data)):
         raise ResourceLimitError("Decoded bitmap pixel limit exceeded")
     offset = header_size
     masks = (0x7C00, 0x03E0, 0x001F) if depth == 16 else (0xFF0000, 0xFF00, 0xFF)

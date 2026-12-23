@@ -1,8 +1,8 @@
-"""Where a metafile plays, by itself or within another one, and what those in a file may cost together."""
+"""Where a metafile plays, by itself or within another one."""
 
 from dataclasses import dataclass
 
-from ..binary import Limits, ResourceLimitError
+from ..binary import ResourceLimitError
 from ..objects import RegionGeometry
 from ..raster import RasterContext
 from .areas import Area
@@ -64,31 +64,13 @@ def confine(context: RasterContext, area: Area) -> None:
     context.set_meta_region()
 
 
-@dataclass
-class _Allowance:
-    bytes: int
-    records: int
-
-
 @dataclass(frozen=True)
 class Nesting:
-    """How deep a metafile lies in a file, and the allowance that the file shares with all metafiles in it."""
+    """How deep a metafile lies in a file."""
 
-    allowance: _Allowance
     depth: int = 0
-
-    @classmethod
-    def of(cls, limits: Limits) -> "Nesting":
-        return cls(_Allowance(limits.max_bytes, limits.max_records))
 
     def deeper(self) -> "Nesting":
         if self.depth >= MAX_NESTED_METAFILES:
             raise ResourceLimitError(f"More than {MAX_NESTED_METAFILES} metafiles within each other")
-        return Nesting(self.allowance, self.depth + 1)
-
-    def charge(self, *, size: int = 0, records: int = 0) -> None:
-        left = self.allowance
-        if size > left.bytes or records > left.records:
-            raise ResourceLimitError("The metafiles in a file exceed its limit of bytes or records")
-        left.bytes -= size
-        left.records -= records
+        return Nesting(self.depth + 1)

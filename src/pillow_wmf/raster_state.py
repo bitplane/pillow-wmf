@@ -144,6 +144,8 @@ class DrawingState:
     # carries on. Another pen, MoveTo or a new scale starts the style again.
     dash: tuple[Pen | None, int] = (None, 0)
     clip: ClipRegion = field(default_factory=ClipRegion)
+    # The bytes that the clips in the saved levels below this one take.
+    saved_clips: int = 0
     polygon_fill_mode: int = ALTERNATE
     rop2: int = R2_COPYPEN
     background_mode: int = OPAQUE

@@ -14,7 +14,6 @@ from pillow_wmf.emfplus import (
     PointEncoding,
     Points,
     RecordType,
-    ResourceLimitError,
     UnknownRecord,
     decode_record,
     drawing,
@@ -281,16 +280,13 @@ COUNTED = [
 
 
 @pytest.mark.parametrize(("kind", "flags", "prefix", "size"), COUNTED)
-def test_counts_must_fit_the_record_and_the_limits(kind, flags, prefix, size):
+def test_counts_must_fit_the_record(kind, flags, prefix, size):
     items = b"\x81" * (4 * size)
-    limits = Limits(max_points=3)
     for count in 5 + 3 // size, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF:
         data = bytes.fromhex(prefix.format(struct.pack("<I", count).hex())) + items
-        assert isinstance(decode_record(kind, flags, data, limits), UnknownRecord), count
+        assert isinstance(decode_record(kind, flags, data, LIMITS), UnknownRecord), count
     data = bytes.fromhex(prefix.format("04000000")) + items
     assert not isinstance(decode_record(kind, flags, data, LIMITS), UnknownRecord)
-    with pytest.raises(ResourceLimitError, match=RecordType(kind).name):
-        decode_record(kind, flags, data, limits)
 
 
 def test_string_lengths_count_code_units_and_cannot_exceed_the_record():

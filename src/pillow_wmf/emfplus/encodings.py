@@ -12,18 +12,16 @@ from functools import cached_property
 from itertools import groupby
 
 from .._values import freeze_fields
-from ..binary import FormatError, Limits, Reader, ResourceLimitError, pack
+from ..binary import FormatError, Limits, Reader, pack
 from .constants import PathPointType, PointFlag
 
 MAX_RUN = 0x3F
 
 
-def check_count(count: int, reader: Reader, size: int, limits: Limits, what: str) -> int:
-    """A count of items of at least ``size`` bytes: the data must hold them, and the limits allow them."""
+def check_count(count: int, reader: Reader, size: int, what: str) -> int:
+    """A count of items of at least ``size`` bytes, which the data must hold."""
     if count > reader.remaining // size:
         raise FormatError(f"Invalid {what} count")
-    if count > limits.max_points:
-        raise ResourceLimitError(f"{what.capitalize()} count limit exceeded")
     return count
 
 
@@ -161,7 +159,7 @@ class Points:
     def read(cls, reader: Reader, count: int, flags: int, limits: Limits) -> "Points":
         encoding = PointEncoding.from_flags(flags)
         size = MINIMUM_POINT_SIZE[encoding]
-        check_count(count, reader, size, limits, "point")
+        check_count(count, reader, size, "point")
         if encoding is not PointEncoding.RELATIVE:
             return cls(encoding, count, reader.take(size * count))
         end = reader.position
@@ -293,7 +291,7 @@ class ClipRects:
 
     @classmethod
     def read(cls, reader: Reader, count: int, compressed: bool, limits: Limits) -> "ClipRects":
-        check_count(count, reader, 4 if compressed else 16, limits, "rectangle")
+        check_count(count, reader, 4 if compressed else 16, "rectangle")
         if not compressed:
             return cls(count, reader.take(16 * count))
         end = reader.position

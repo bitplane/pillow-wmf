@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .binary import ResourceLimitError
 from .gdi import Call, InvalidOperation, UnsupportedOperation
 
 
@@ -24,10 +23,6 @@ def checked_gdiplus_version(version: int) -> int:
 
 class PlaybackError(ValueError):
     """A stream's handle references or backend results are invalid."""
-
-
-class PlaybackLimitError(ResourceLimitError, PlaybackError):
-    """A stream needs more records, objects or saved states than the limits allow."""
 
 
 class DrawingError(PlaybackError, RuntimeError):
@@ -71,11 +66,7 @@ class SaveLevels:
 
     def __init__(self):
         self._file: list[int | None] = []
-        self._backend: list[int] = []
-
-    @property
-    def depth(self) -> int:
-        return max(len(self._file), len(self._backend))
+        self._backend: dict[int, int] = {}  # The position of each identifier, from the outermost level.
 
     def save(self) -> None:
         """Open a file level; it stays unsupported until ``saved`` records a result."""
@@ -91,7 +82,7 @@ class SaveLevels:
         ):
             return False
         self._file[-1] = identifier
-        self._backend.append(identifier)
+        self._backend[identifier] = len(self._backend)
         return True
 
     def restore(self, level: int):
@@ -110,11 +101,12 @@ class SaveLevels:
 
     def backend_level(self, identifier: int, level: int) -> int:
         """The backend's reference for a restore the file addressed as ``level``."""
-        return identifier if level > 0 else self._backend.index(identifier) - len(self._backend)
+        return identifier if level > 0 else self._backend[identifier] - len(self._backend)
 
     def restored(self, identifier: int) -> None:
         """Drop the backend levels a successful restore released."""
-        del self._backend[self._backend.index(identifier) :]
+        while self._backend.popitem()[0] != identifier:
+            pass
 
 
 class Player:

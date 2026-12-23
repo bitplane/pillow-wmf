@@ -22,8 +22,8 @@ from pillow_wmf.emfplus.stream import IDENTIFIER
 
 MAX_SIZE = 64 * 1024 * 1024  # Of one member, stream or expanded metafile.
 MAX_DEPTH = 4  # Containers within containers.
-# The size of a file bounds the work here, so no real file may fail for its counts.
-LIMITS = Limits(max_bytes=1 << 31, max_records=1 << 31, max_points=1 << 31)
+# The size of a file bounds the work here, so no real file may fail for it.
+LIMITS = Limits(max_bytes=1 << 31)
 
 # What the zip module raises for encrypted, damaged or unknown archives and members.
 ZIP_ERRORS = (zipfile.BadZipFile, zlib.error, LZMAError, struct.error, RuntimeError, EOFError, ValueError, OSError)

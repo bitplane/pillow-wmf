@@ -2,19 +2,14 @@
 
 import logging
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from functools import partial
 
 from PIL import Image
 
 from ..bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from ..budget import GeometryBudget, WorkClock, charge_bitmap_work, charge_painting
-from ..limits import (
-    BITMAP_WORK_FACTOR,
-    CANVAS_WORK,
-    DEFAULT_LIMITS,
-    DEFAULT_MAX_GEOMETRY_POINTS,
-    DEFAULT_MAX_PAINTED_PIXELS,
-)
+from ..limits import DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
 from ..playback import checked_gdiplus_version
 from ..raster import RasterContext
 from ..surface import Surface
@@ -78,8 +73,6 @@ class Graphics:
         max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
         max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
         max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
-        max_objects: int = DEFAULT_LIMITS.max_objects,
-        max_saved_states: int = DEFAULT_LIMITS.max_saved_states,
     ):
         self.gdiplus_version = checked_gdiplus_version(gdiplus_version)
         self.surface = Surface(width, height, background)
@@ -89,19 +82,18 @@ class Graphics:
         self.fonts = fonts if fonts is not None else FontCollection()
         self.text = TextEngine(self.fonts, self.approximate)
         self.max_bitmap_pixels = max_bitmap_pixels
-        work = BITMAP_WORK_FACTOR * max_bitmap_pixels + CANVAS_WORK * width * height
+        self.geometry = GeometryBudget.for_picture(
+            width, height, max_geometry_points, max_bitmap_pixels, max_painted_pixels
+        )
         # One time for all that is drawn, EMF+ records and GDI ones alike.
-        clock = WorkClock(work)
-        self.geometry = GeometryBudget(max_geometry_points, work, painting=max_painted_pixels, clock=clock)
+        self.geometry.clock = WorkClock(self.geometry.bitmap_work)
         # What all contexts for GDI share.
-        self._gdi_geometry = GeometryBudget(max_geometry_points, work, painting=max_painted_pixels, clock=clock)
-        self._options = {
-            "max_bitmap_pixels": max_bitmap_pixels,
-            "max_geometry_points": max_geometry_points,
-            "max_painted_pixels": max_painted_pixels,
-            "max_objects": max_objects,
-            "max_saved_states": max_saved_states,
-        }
+        self._gdi_geometry = replace(self.geometry)
+
+    def extend_limits(self, size: int) -> None:
+        """Allow what a file of this many bytes may cost, which is about to play."""
+        for allowance in (self.geometry, self._gdi_geometry, self.geometry.clock):
+            allowance.grow(size)
 
     def approximate(self, approximation: str) -> None:
         """Record that something is drawn other than as GDI+ draws it."""
@@ -141,7 +133,7 @@ class Graphics:
             fonts=self.fonts,
             trace_calls=False,
             geometry=self._gdi_geometry,
-            **self._options,
+            max_bitmap_pixels=self.max_bitmap_pixels,
         )
 
     def _lent(self) -> Surface | None:

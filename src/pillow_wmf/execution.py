@@ -4,7 +4,6 @@ import inspect
 
 from .binary import ResourceLimitError
 from .gdi import GDI, OPERATION_NAMES, Call, Handle, InvalidOperation, PreparedCall, UnsupportedOperation
-from .limits import DEFAULT_LIMITS
 from .playback import DrawingError
 
 CREATED_KINDS = {
@@ -50,15 +49,7 @@ _NO_SNAPSHOT = object()
 class ExecutionContext[SavedState](GDI):
     """Own one typed save stack; diagnostic call retention is optional."""
 
-    def __init__(
-        self,
-        *,
-        max_objects: int = DEFAULT_LIMITS.max_objects,
-        max_saved_states: int = DEFAULT_LIMITS.max_saved_states,
-        trace_calls: bool = False,
-    ):
-        if max_objects < 0 or max_saved_states < 0:
-            raise ValueError("Limits must be nonnegative")
+    def __init__(self, *, trace_calls: bool = False):
         self.calls: list[Call] = []
         self._trace_calls = trace_calls
         self._live: dict[int, Handle] = {}
@@ -66,8 +57,6 @@ class ExecutionContext[SavedState](GDI):
         self._saved: list[SavedState] = []
         self._revision = 0
         self._failed = False
-        self.max_objects = max_objects
-        self.max_saved_states = max_saved_states
 
     @property
     def _save_depth(self):
@@ -116,10 +105,6 @@ class ExecutionContext[SavedState](GDI):
                 raise InvalidOperation(f"Invalid or deleted handle: {name}")
             if handle.kind not in kinds:
                 raise InvalidOperation(f"Wrong object type for {call.name}.{name}")
-        if (call.name in CREATED_KINDS or call.name == "get_stock_object") and len(self._live) >= self.max_objects:
-            raise ResourceLimitError("Object limit exceeded")
-        if call.name == "save_dc" and self._save_depth >= self.max_saved_states:
-            raise ResourceLimitError("Saved-state limit exceeded")
         if call.name == "restore_dc":
             self._saved_index(arguments["saved_dc"])
         if call.name == "get_stock_object" and arguments["index"] not in STOCK_OBJECT_KINDS:
