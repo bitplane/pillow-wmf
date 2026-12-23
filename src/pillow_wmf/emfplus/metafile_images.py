@@ -33,6 +33,9 @@ from .validation import placeable_bounds
 
 PLACEABLE_INCH = slice(14, 16)
 DEFAULT_WMF_INCH = 1440
+# Of a metafile that is read and played, whatever it draws.
+BYTE_WORK = 100
+RECORD_WORK = 2000
 
 
 def resolution(header: Header) -> tuple[float, float]:
@@ -114,10 +117,11 @@ def play_metafile_image(
     from . import player, wmf_picture
 
     nesting = nesting.deeper()
-    nesting.charge(size=len(image.data))
     window = None
+    # A few records can play the same metafile over and over.
+    graphics.charge(BYTE_WORK * len(image.data))
     metafile = image.metafile(limits)
-    nesting.charge(records=len(metafile.records))
+    graphics.charge(RECORD_WORK * len(metafile.records))
     if image.metafile_type == MetafileType.WMF_PLACEABLE:
         window = placeable_bounds(image.placeable)  # Otherwise the object was not accepted.
         inch = int.from_bytes(image.placeable[PLACEABLE_INCH], "little", signed=True)

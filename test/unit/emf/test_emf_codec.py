@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import (
     RECORD_CLASSES,
     FormatError,
@@ -327,19 +328,11 @@ def test_writer_rejects_unrepresentable_fields(record):
         record.to_bytes()
 
 
-@pytest.mark.parametrize(
-    ("limits", "message"),
-    [
-        (Limits(max_bytes=1), "byte limit"),
-        (Limits(max_records=1), "Record count limit"),
-        (Limits(max_objects=0), "capacity"),
-        (Limits(max_points=1), "Point count limit"),
-    ],
-)
-def test_resource_limits(limits, message):
+def test_only_the_size_of_a_file_is_limited():
     data = Metafile.build([variable.Polyline((0, 0, 1, 1), ((0, 0), (1, 1)))]).to_bytes()
-    with pytest.raises(FormatError, match=message):
-        Metafile.from_bytes(data, limits=limits)
+    assert Metafile.from_bytes(data, limits=Limits(max_bytes=len(data))).byte_count == len(data)
+    with pytest.raises(ResourceLimitError, match="byte limit"):
+        Metafile.from_bytes(data, limits=Limits(max_bytes=len(data) - 1))
 
 
 @pytest.mark.parametrize(
@@ -362,11 +355,10 @@ def test_malformed_payloads_stay_opaque(kind, payload):
     assert parsed.to_bytes() == data
 
 
-def test_resource_limits_do_not_hide_behind_malformed_counts():
-    # A count the record cannot hold is malformed, whatever the limits.
+def test_a_count_that_the_record_cannot_hold_is_malformed():
     payload = struct.pack("<4iI", 0, 0, 0, 0, 0xFFFFFFFF) + bytes(16)
     data = BASE_HEADER + struct.pack("<II", RecordType.POLYLINE, 8 + len(payload)) + payload + EOF
-    assert isinstance(Metafile.from_bytes(data, limits=Limits(max_points=1)).records[0], UnknownRecord)
+    assert isinstance(Metafile.from_bytes(data).records[0], UnknownRecord)
 
 
 def test_comment_identifies_emf_plus_without_decoding_it():
@@ -419,7 +411,7 @@ def test_mutated_files_round_trip_or_raise_format_error():
     accepted = 0
     for data in mutations(seed, random.Random(0xE3F), 3000):
         try:
-            parsed = Metafile.from_bytes(data, limits=Limits(max_points=4096, max_records=4096))
+            parsed = Metafile.from_bytes(data)
         except FormatError:
             continue
         accepted += 1

@@ -19,7 +19,7 @@ from ..emf.file import Metafile
 from ..emf.records import ENVELOPE_SIZE
 from ..emf.records import record_type as emf_record_type
 from ..gdi import UnsupportedOperation
-from ..playback import Omission, PlaybackError, PlaybackLimitError
+from ..playback import Omission, PlaybackError
 from ..wmf.file import Metafile as WmfMetafile
 from . import aliased, drawing, fixed, system
 from .antialias import grid_of
@@ -85,7 +85,7 @@ class Player:
         self.limits = limits if limits is not None else Limits()
         self.metafile = metafile
         self.graphics = graphics
-        self.nesting = nesting if nesting is not None else Nesting.of(self.limits)
+        self.nesting = nesting if nesting is not None else Nesting()
         self.header = file_header(metafile)
         if placement is None:
             rect = rect if rect is not None else (0, 0, graphics.surface.width, graphics.surface.height)
@@ -114,7 +114,7 @@ class Player:
         if self.header is not None:
             coordinates = replace(placement.coordinates, device=Device.of(self.header))
             self.state = State(coordinates, clip=placement.clip.contain())
-        self.saved: SavedStates[State] = SavedStates(self.limits)
+        self.saved: SavedStates[State] = SavedStates()
         # Whether GDI records play, and whether one has since the last copy.
         self.lent = self.header is None
         # A bitmap is drawn even if it stays empty, unless EMF+ records choose when.
@@ -189,10 +189,8 @@ class Player:
 
     def play_emf_plus(self, index: int, kind: int, record: Record) -> None:
         if isinstance(record, (fixed.Save, fixed.BeginContainer, fixed.BeginContainerNoParams)):
-            if self.saved.full:
-                raise PlaybackLimitError(f"Record {index}: saved-state limit exceeded")
             if isinstance(record, fixed.Save):
-                self.saved.save(record.stack_index, self.state, container=False)
+                self.save(record.stack_index, container=False)
             else:
                 self.begin_container(record)
         elif isinstance(record, (fixed.Restore, fixed.EndContainer)):
@@ -210,6 +208,13 @@ class Player:
         elif (record.kind in DRAWING or isinstance(record, fixed.StrokeFillPath)) and (reason := self.draw(record)):
             self.omissions.omit(index, kind, f"EMF+ {record.kind.name}: {reason}")
 
+    def save(self, index: int, *, container: bool) -> None:
+        last = self.saved.last
+        clips = self.state.saved_clips + self.state.clip.beyond(State().clip if last is None else last.clip)
+        self.graphics.geometry.keep(clips)
+        self.saved.save(index, self.state, container=container)
+        self.state = replace(self.state, saved_clips=clips)
+
     def begin_container(self, record: fixed.BeginContainer | fixed.BeginContainerNoParams) -> None:
         coordinates = self.state.coordinates
         if isinstance(record, fixed.BeginContainer):
@@ -219,9 +224,10 @@ class Player:
         if inner is None:
             self.saved.forget(record.stack_index)
             return
-        self.saved.save(record.stack_index, self.state, container=True)
+        self.save(record.stack_index, container=True)
         with self.graphics.geometry.activate():
-            self.state = State(inner, clip=self.state.clip.contain(), origin=self.state.origin)
+            clip = self.state.clip.contain()
+        self.state = State(inner, clip=clip, origin=self.state.origin, saved_clips=self.state.saved_clips)
 
     def draw(self, record: Record) -> str | None:
         """Draw a record, or return why it cannot be drawn exactly. One without its objects has no effect."""
@@ -481,4 +487,5 @@ def play(
         return play_wmf(metafile, graphics, strict=strict, limits=limits, rect=rect)
     if not isinstance(metafile, Metafile):
         raise TypeError(f"Expected an emf.Metafile, a wmf.Metafile or bytes, not {type(metafile).__name__}")
+    graphics.extend_limits(metafile.byte_count)
     return Player(metafile, graphics, strict=strict, limits=limits, rect=rect).run()

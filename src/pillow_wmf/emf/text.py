@@ -4,7 +4,7 @@ import struct
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ..binary import FormatError, Limits, Reader, ResourceLimitError, pack
+from ..binary import FormatError, Limits, Reader, pack
 from ..constants import ETO_NO_RECT, ETO_PDY
 from .constants import RecordType
 from .records import ENVELOPE_SIZE, OffsetRecord, Record, register
@@ -75,8 +75,6 @@ class ExtTextOutRecord(OffsetRecord):
     @classmethod
     def read(cls, reader: Reader, limits: Limits):
         *bounds, mode, ex_scale, ey_scale, x, y, chars, string_offset, options = reader.unpack("4iIffiiIII")
-        if limits.max_points < chars <= reader.remaining:
-            raise ResourceLimitError("Character count limit exceeded")
         rectangle = dx_offset = None
         if reader.remaining >= 20:
             *rectangle, dx_offset = reader.unpack("4iI")
@@ -171,8 +169,6 @@ class PolyTextOutRecord(OffsetRecord):
         *bounds, mode, ex_scale, ey_scale, count = reader.unpack("4iIffI")
         if count > reader.remaining // EmrText.SIZE:
             raise FormatError("Invalid string count")
-        if count > limits.max_points:
-            raise ResourceLimitError("String count limit exceeded")
         texts = tuple(EmrText.read(reader) for _ in range(count))
         return cls(tuple(bounds), mode, ex_scale, ey_scale, texts, reader.rest())
 

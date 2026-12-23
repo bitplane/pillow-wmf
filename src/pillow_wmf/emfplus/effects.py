@@ -104,7 +104,7 @@ class RedEyeCorrection(Effect):
 
     @classmethod
     def read(cls, reader: Reader, limits: Limits):
-        count = check_count(reader.unpack("I")[0], reader, 16, limits, "area")
+        count = check_count(reader.unpack("I")[0], reader, 16, "area")
         return cls(tuple(reader.unpack("4i") for _ in range(count)), reader.rest())
 
 

@@ -1,6 +1,6 @@
 import pytest
 
-from pillow_wmf.binary import FormatError, Limits, Reader, ResourceLimitError
+from pillow_wmf.binary import FormatError, Limits, Reader
 from pillow_wmf.emfplus import ClipRects, PathTypes, PointEncoding, Points
 from pillow_wmf.emfplus.encodings import pack_delta, read_delta
 
@@ -68,12 +68,10 @@ def test_compact_chooses_the_smallest_exact_encoding():
         assert Points.compact(points).coordinates == tuple(points)
 
 
-def test_point_limit_is_checked_before_the_points_are_read():
-    with pytest.raises(ResourceLimitError, match="Point count"):
-        Points.read(Reader(bytes(80)), 10, 0, Limits(max_points=9))
-    with pytest.raises(FormatError) as error:
-        Points.read(Reader(bytes(80)), 11, 0, Limits(max_points=9))
-    assert not isinstance(error.value, ResourceLimitError)
+def test_the_count_of_points_must_fit_the_record():
+    assert len(Points.read(Reader(bytes(80)), 10, 0, Limits()).coordinates) == 10
+    with pytest.raises(FormatError):
+        Points.read(Reader(bytes(80)), 11, 0, Limits())
 
 
 def test_run_length_types_by_hand():

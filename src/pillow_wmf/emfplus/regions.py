@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import ClassVar, TypeVar
 
 from .._values import freeze_fields
-from ..binary import FormatError, Limits, Reader, ResourceLimitError, pack
+from ..binary import FormatError, Limits, Reader, pack
 from .constants import REGION_LEAF, CombineMode, ObjectType, RegionNodeType
 from .objects import GraphicsObject, pack_sized_object, read_sized_object, register
 from .paths import Path
@@ -114,8 +114,6 @@ class Region(GraphicsObject):
         children = reader.unpack("I")[0]
         if children >= reader.remaining // 4:
             raise FormatError("Invalid region node count")
-        if children >= limits.max_points:
-            raise ResourceLimitError("Region node count limit exceeded")
         nodes = []
         missing = 1
         while missing:

@@ -10,13 +10,13 @@ from PIL import Image, ImageFile, WmfImagePlugin
 
 from .emf import loader as emf_loader
 from .gdi import UnsupportedOperation
-from .limits import DEFAULT_MAX_PAINTED_PIXELS
+from .limits import DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
 from .placement import Placement
 from .playback import PlaybackError, PlaybackMode
 from .render import draw
 from .saving import DEFAULT_DPI, emf_bytes, wmf_bytes
 from .system_fonts import SystemFontCollection
-from .wmf import FormatError, Limits
+from .wmf import FormatError
 from .wmf import loader as wmf_loader
 
 # Each loader identifies its format from a prefix, reads the declared
@@ -107,6 +107,7 @@ class WmfImageFile(ImageFile.ImageFile):
         background=None,
         transparent=None,
         gdiplus_version=None,
+        limits=None,
     ):
         """Rasterize once; choose size or placement DPI before the first load.
 
@@ -130,14 +131,15 @@ class WmfImageFile(ImageFile.ImageFile):
         other entries of ``info``. ``background`` is the colour of the page, white
         by default. ``transparent=True`` leaves the page out, which gives an image
         in mode RGBA instead of RGB. ``gdiplus_version`` is 1, the default, or 2,
-        and has no effect on a file that GDI draws. All are as in ``render``.
+        and has no effect on a file that GDI draws. ``limits`` is needed for a file
+        of more than 64 MiB. All are as in ``render``.
 
         Once it is drawn, the picture stays as it is: ``load`` without options
         does nothing more, and with any raises ValueError. After an error it can
         be called again, with every option anew.
         """
         if self._im is not None:
-            options = size, dpi, fonts, playback, background, transparent, gdiplus_version
+            options = size, dpi, fonts, playback, background, transparent, gdiplus_version, limits
             if any(option is not None for option in options):
                 raise ValueError(f"{self._loader.FORMAT} is already loaded; reopen it to change rendering options")
             return Image.Image.load(self)
@@ -162,7 +164,7 @@ class WmfImageFile(ImageFile.ImageFile):
         try:
             # Bound the read before parsing; header sizes are only advisory.
             self.fp.seek(0)
-            data = self.fp.read(Limits().max_bytes + 1)
+            data = self.fp.read((limits or DEFAULT_LIMITS).max_bytes + 1)
             image = draw(
                 self._loader,
                 data,
@@ -173,6 +175,7 @@ class WmfImageFile(ImageFile.ImageFile):
                 background=background,
                 transparent=transparent,
                 gdiplus_version=1 if gdiplus_version is None else gdiplus_version,
+                limits=limits,
             )
         except (UnsupportedOperation, PlaybackError, FormatError) as error:
             raise OSError(f"Cannot render {self._loader.FORMAT}: {error}") from error

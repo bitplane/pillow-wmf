@@ -13,6 +13,14 @@ class ResourceLimitError(FormatError):
     """A configured safety limit was exceeded; never a recoverable omission."""
 
 
+def check_size(data: bytes, limits: Limits) -> None:
+    """Refuse a file of more bytes than the caller allows, before anything of it is read."""
+    if len(data) > limits.max_bytes:
+        raise ResourceLimitError(
+            f"File byte limit exceeded: it has more than {limits.max_bytes}, which Limits(max_bytes=...) can raise"
+        )
+
+
 class Reader:
     def __init__(self, data: bytes):
         self.data = data

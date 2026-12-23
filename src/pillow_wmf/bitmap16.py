@@ -5,6 +5,7 @@ from struct import pack, unpack_from
 
 from .binary import ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, RGBBitmap, bitfield_color, validate_masks
+from .limits import largest_bitmap
 from .objects import BitmapData
 
 
@@ -178,7 +179,7 @@ def read_bitmap16(bitmap, *, native_pattern=False, max_pixels=DEFAULT_MAX_BITMAP
         raise RejectedBitmap("Truncated Bitmap16 bits")
     if width < 0 or height < 0:
         raise RejectedBitmap("Negative Bitmap16 dimensions")
-    if width * height > max_pixels:
+    if width * height > largest_bitmap(max_pixels, len(bitmap.data)):
         raise ResourceLimitError("Decoded bitmap pixel limit exceeded")
     zero = not width or not height
     device = 1 if zero else device_depth(planes, depth)
