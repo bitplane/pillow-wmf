@@ -1,23 +1,20 @@
 """TIFF files as GDI+ draws them, where that is not what Pillow reads.
 
 The first directory is read here, and rewritten where Windows takes the file
-otherwise; Pillow then decodes the samples.
+otherwise; Pillow then decodes the samples, whose meaning is in ``tiff_samples``.
 
-- Only the first page counts, and the orientation is ignored, also where it is
-  not a single number.
-- Without a colour space, three samples are RGB.
+- Only the first page counts, and the orientation is ignored.
 - A compression that Windows does not know gives samples of zero: black, the
   first colour of a palette, white where zero is white, no ink in CMYK; no
   picture in other colour spaces, such as YCbCr.
 - JPEG of the old kind is the file where JPEGInterchangeFormat points, with or
-  without its length; there is no picture without it, unless tables in tags
-  describe one, which is drawn although Windows draws something else. Of
-  YCbCr the first sample takes the first table and the others the second;
-  other samples all take the first. Without these tables there is no picture.
+  without its length. Without that place, tables in tags describe a picture,
+  which is drawn although Windows draws something else. Of YCbCr the first
+  sample takes the first table and the others the second; other samples all
+  take the first. Without these tables there is no picture.
 - The first value of bits per sample counts for all samples, and without
-  values that can be read there is one bit; RGB of single bits has levels 0
-  and 255. RGB without
-  samples per pixel has three and CMYK four. Planes of one sample are none.
+  values that can be read there is one bit. RGB without samples per pixel has
+  three and CMYK four. Planes of one sample are none.
   In fill order 2 the bits of each stored byte are turned, except in CCITT and
   JPEG; another fill order counts as 1.
 - Windows reads as many strips or tiles as the image has, and ignores further
@@ -31,47 +28,36 @@ otherwise; Pillow then decodes the samples.
   strip that decodes whole has its predictor undone and, in a big-endian file,
   its samples of 16 bits turned; the others are read as little-endian. JPEG
   whose header the decoder refuses draws nothing.
-- Of RGB with further samples, the fourth is alpha, also where it is not
-  declared, and a first extra sample of 1 declares it premultiplied. Grey takes a second sample as alpha if it
-  is declared alpha, premultiplied or not, or in planes if it is not declared; alpha beside indexes is ignored, as
-  alpha of 16 bits.
-- RGB of 16 bits goes through linear light, in steps of 1/8192, as GDI+'s
-  pixels of 48 bits do, and greys of 16 bits as those of PNG, signed or not.
-  Samples of 4 bits repeat their bits, and have no predictor.
-- Greys of 32 bits are floating point numbers of linear light, also where they
-  are declared integers, and 1 less the number where zero is white. There is
-  no picture of several samples of 32 bits, of JPEG of other than 8 bits, of
-  CMYK with extra samples, or of CIELab of other than 8 bits, whose extra
-  samples are ignored; nor of ten samples or more, indexes without colours, or
-  a predictor other than horizontal differences of 8 or 16 bits or that of
-  floating point numbers.
 """
 
 import struct
 import sys
 from array import array
 from dataclasses import dataclass
-
-from PIL import Image
+from fractions import Fraction
 
 from ..binary import ResourceLimitError
 from ..budget import charge_bitmap_work
 from ..limits import DEFAULT_LIMITS
 from . import fax_files
-from .decoding import inflated
-from .light import GREY_STEPS, color_level, light_level
+from .decoding import inflated, per_centimetre, resolution
 from .pixels import UnreadableImage, check_size
 
-SHORT, LONG = 3, 4
-FORMS = {1: "B", 2: "B", 3: "H", 4: "I", 6: "b", 8: "h", 9: "i"}
-SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8}
+BYTE, SHORT, LONG, RATIONAL, UNDEFINED = 1, 3, 4, 5, 7
+SBYTE, SSHORT, SLONG, SRATIONAL, DOUBLE, IFD = 6, 8, 9, 10, 12, 13
+INTEGERS = {BYTE: "B", SHORT: "H", LONG: "I", SBYTE: "b", SSHORT: "h", SLONG: "i"}
+NUMBERS = INTEGERS | {RATIONAL: "II", SRATIONAL: "ii"}
+FORMS = NUMBERS | {UNDEFINED: "B"}
+SIZES = {kind: struct.calcsize(form) for kind, form in FORMS.items()}
 WIDTH, HEIGHT, BITS, COMPRESSION, PHOTOMETRIC = 256, 257, 258, 259, 262
-STRIP_OFFSETS, ORIENTATION, SAMPLES, ROWS_PER_STRIP, STRIP_COUNTS = 273, 274, 277, 278, 279
+STRIP_OFFSETS, SAMPLES, ROWS_PER_STRIP, STRIP_COUNTS = 273, 277, 278, 279
 TILE_WIDTH, TILE_LENGTH, TILE_OFFSETS, TILE_COUNTS, SAMPLE_FORMAT = 322, 323, 324, 325, 339
 FILL_ORDER, T4_OPTIONS, T6_OPTIONS = 266, 292, 293
-FLOATING, SIGNED, FLOAT = 3, 2, 3  # The predictor of floating point numbers; sample formats.
+FLOATING, FLOAT = 3, 3  # The predictor and the sample format of floating point numbers.
 PLANAR, PREDICTOR, EXTRA_SAMPLES, JPEG_FORMAT, JPEG_LENGTH = 284, 317, 338, 513, 514
-ASCII = 2
+JPEG_TABLES, JPEG_RESTART, JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES, SUBSAMPLING = 347, 515, 519, 520, 521, 530
+ACROSS, DOWN, RESOLUTION_UNIT, CENTIMETRE = 282, 283, 296, 3
+WHITE_IS_ZERO, GREY, RGB, PALETTE, SEPARATED, YCBCR, CIELAB, COLORMAP = 0, 1, 2, 3, 5, 6, 8, 320
 # Tags of one value.
 SINGLE = frozenset(
     (
@@ -86,12 +72,33 @@ SINGLE = frozenset(
         PREDICTOR,
         TILE_WIDTH,
         TILE_LENGTH,
+        ACROSS,
+        DOWN,
+        RESOLUTION_UNIT,
+        JPEG_FORMAT,
+        JPEG_LENGTH,
     )
 )
-JPEG_RESTART, JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES, SUBSAMPLING = 515, 519, 520, 521, 530
+# The types in which Windows reads the tags that matter here.
+READ = {
+    **dict.fromkeys((WIDTH, HEIGHT, COMPRESSION, PHOTOMETRIC, ROWS_PER_STRIP, TILE_WIDTH, TILE_LENGTH), (SHORT, LONG)),
+    **dict.fromkeys((STRIP_OFFSETS, STRIP_COUNTS, TILE_OFFSETS, TILE_COUNTS), (SHORT, LONG)),
+    **dict.fromkeys((SAMPLES, PLANAR, PREDICTOR, FILL_ORDER, COLORMAP, RESOLUTION_UNIT), (SHORT,)),
+    **dict.fromkeys((T4_OPTIONS, T6_OPTIONS, JPEG_FORMAT, JPEG_LENGTH), (LONG,)),
+    **dict.fromkeys((JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES), (LONG,)),
+    BITS: NUMBERS,
+    SAMPLE_FORMAT: NUMBERS,
+    EXTRA_SAMPLES: (BYTE, SHORT),
+    ACROSS: (RATIONAL,),
+    DOWN: (RATIONAL,),
+    JPEG_TABLES: (UNDEFINED,),
+    JPEG_RESTART: (SHORT, LONG),
+    SUBSAMPLING: (SHORT, SSHORT, BYTE, SBYTE),
+}
+COUNTED_AS_MISSING = (SHORT, LONG, IFD)  # Of sizes of strips that are not read; in other types they end it.
+TILE_TAGS = {TILE_WIDTH, TILE_LENGTH, TILE_OFFSETS, TILE_COUNTS}
 # Windows draws something unexplained for these, the same each time; this is the picture the tables describe.
 REBUILT_JPEG = "JPEG of the old kind in TIFF rebuilt from the tables in its tags, where Windows draws something else"
-WHITE_IS_ZERO, GREY, RGB, PALETTE, SEPARATED, YCBCR, CIELAB, COLORMAP = 0, 1, 2, 3, 5, 6, 8, 320
 RAW, LZW, DEFLATE, OLD_DEFLATE, PACKBITS, OLD_JPEG, JPEG = 1, 5, 8, 32946, 32773, 6, 7
 LZW_CLEAR, LZW_END, LZW_FIRST, LZW_LONGEST = 256, 257, 258, 12
 # The compressions of Windows' decoder: none, CCITT, LZW, JPEG, deflate and PackBits.
@@ -102,51 +109,82 @@ DEFAULT_SAMPLES = {RGB: 3, SEPARATED: 4}
 DEEPEST = 64  # Bits of a pixel of four samples of 16 bits.
 # Of a stored byte of LZW or PackBits, and of a byte and a row of fax codes.
 CODE_WORK, FAX_CODE_WORK, FAX_ROW_WORK = 30, 100, 200
+STRIP_WORK = 200  # Of a strip or tile, whatever its size.
+MOST_VALUES = 1 << 16  # Of a tag, unless more are asked for: strips of a row each in JPEG of the old kind.
 
 
 @dataclass
 class Directory:
+    """The tags of a page that Windows reads, all of whose values are there."""
+
     order: str
     entries: dict[int, tuple[int, int, bytes]]  # Tag: type, count, and the 4 bytes of the entry's value.
-    ignored: frozenset[int] = frozenset()  # Tags in the file that Windows does not read, left out of ``entries``.
+    ignored: dict[int, int]  # The types of the other tags, which mostly count as missing.
 
-    def values(self, data: bytes, tag: int, default=None):
+    def values(self, data: bytes, tag: int, default=None, most: int = MOST_VALUES):
+        """The first ``most`` values of a tag; of a fraction, the numerator."""
         if tag not in self.entries:
             return default
+        return self._numbers(data, tag, most)[:: len(FORMS[self.entries[tag][0]])]
+
+    def fraction(self, data: bytes, tag: int) -> Fraction | None:
+        """The value of a tag of one fraction, or None without one, or if it is one of nothing."""
+        above, below = self._numbers(data, tag, 1) if tag in self.entries else (0, 0)
+        return Fraction(above, below) if below else None
+
+    def _numbers(self, data: bytes, tag: int, most: int) -> list[int]:
         kind, count, field = self.entries[tag]
-        if kind not in FORMS or count > 1 << 16:
-            return default
-        size = SIZES[kind] * count
-        raw = field[:size] if size <= 4 else data[struct.unpack(self.order + "I", field)[0] :][:size]
-        if len(raw) < size:
-            return default
-        return list(struct.unpack(f"{self.order}{count}{FORMS[kind]}", raw))
+        form = FORMS[kind]
+        numbers = f"{self.order}{min(count, most) * len(form)}{form[0]}"
+        if count * SIZES[kind] <= 4:
+            return list(struct.unpack_from(numbers, field))
+        return list(struct.unpack_from(numbers, data, struct.unpack(self.order + "I", field)[0]))
+
+    def count(self, tag: int) -> int:
+        return self.entries[tag][1] if tag in self.entries else 0
 
     def value(self, data: bytes, tag: int, default=None):
-        values = self.values(data, tag)
+        values = self.values(data, tag, most=1)
         return values[0] if values else default
 
 
 def directory(data: bytes) -> Directory | None:
     """The first directory, or None where it cannot be read.
 
-    Windows reads no tag stored as text, and a tag of one value only where it
-    has exactly one: others count as missing.
+    Windows reads a tag only in some types, one of a single value only where it
+    has exactly one, and none whose values go beyond the file. Everything else
+    is kept from Pillow, which may read it.
     """
     order = "<" if data[:2] == b"II" else ">"
+    entries: dict[int, tuple[int, int, bytes]] = {}
+    ignored: dict[int, int] = {}
     try:
         (start,) = struct.unpack_from(order + "I", data, 4)
         (count,) = struct.unpack_from(order + "H", data, start)
-        entries = {}
         for at in range(start + 2, start + 2 + 12 * count, 12):
-            tag, kind, length = struct.unpack_from(order + "HHI", data, at)
-            entries.setdefault(tag, (kind, length, data[at + 8 : at + 12]))
-            if len(data[at + 8 : at + 12]) < 4:
-                return None
+            tag, kind, length, field = struct.unpack_from(order + "HHI4s", data, at)
+            if tag in entries or tag in ignored:
+                continue
+            if _readable(tag, kind, length, struct.unpack(order + "I", field)[0], len(data)):
+                entries[tag] = kind, length, field
+            else:
+                ignored[tag] = kind
     except struct.error:
         return None
-    ignored = {tag for tag, (kind, count, _) in entries.items() if kind == ASCII or tag in SINGLE and count != 1}
-    return Directory(order, {tag: entry for tag, entry in entries.items() if tag not in ignored}, frozenset(ignored))
+    return Directory(order, entries, ignored)
+
+
+def _readable(tag: int, kind: int, count: int, place: int, end: int) -> bool:
+    if kind not in READ.get(tag, ()) or tag in SINGLE and count != 1:
+        return False
+    return count * SIZES[kind] <= 4 or place + count * SIZES[kind] <= end
+
+
+def dots_per_inch(data: bytes, found: Directory) -> tuple[float, float]:
+    """The resolution that the tags declare. Any unit but centimetres is an inch."""
+    centimetres = found.value(data, RESOLUTION_UNIT) == CENTIMETRE
+    across, down = found.fraction(data, ACROSS), found.fraction(data, DOWN)
+    return resolution(across, down, per_centimetre if centimetres else float)
 
 
 def rewritten(data: bytes, found: Directory, changes: dict) -> bytes:
@@ -230,6 +268,11 @@ class Layout:
     changes: dict  # What the file's tags need for Pillow to read the same.
 
 
+def sample_count(data: bytes, found: Directory) -> int:
+    """Samples per pixel; none count as not declared."""
+    return found.value(data, SAMPLES) or DEFAULT_SAMPLES.get(found.value(data, PHOTOMETRIC), 1)
+
+
 def _rows_per_strip(data: bytes, found: Directory) -> int:
     height = found.value(data, HEIGHT, 0)
     rows = found.value(data, ROWS_PER_STRIP)
@@ -240,45 +283,51 @@ def layout(data: bytes, found: Directory) -> Layout:
     """The strips or tiles of the first page as Windows reads them.
 
     It needs as many places as the image has strips or tiles, and of sizes if
-    they are given, of 16 or 32 bits; further ones are ignored. Without sizes, those of strips
+    they are given; further ones are ignored. Without sizes, those of strips
     without compression follow from the rows, and a single one of compressed
     data reaches the end of the file. A place at or beyond the end leaves no
-    picture.
+    picture. The places and sizes may be in the tags of strips or of tiles,
+    whichever the image has, and those of tiles count if it has both.
     """
     width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
     bits = found.values(data, BITS, [1])[0]
-    samples = found.value(data, SAMPLES, 1)
+    samples = sample_count(data, found)
     planes = samples if found.value(data, PLANAR, 1) == 2 and samples > 1 else 1
     chunky = 1 if planes > 1 else samples
     tile_width, tile_length = found.value(data, TILE_WIDTH), found.value(data, TILE_LENGTH)
     changes: dict = {}
     if tile_width and not tile_length:
         raise UnreadableImage("Windows does not open a TIFF image with a tile width but no tile length")
-    if TILE_WIDTH in found.entries and tile_width and tile_length:
+    stored_places = TILE_OFFSETS if TILE_OFFSETS in found.entries else STRIP_OFFSETS
+    stored_sizes = TILE_COUNTS if TILE_COUNTS in found.entries else STRIP_COUNTS
+    if tile_width:
         places, sizes_tag = TILE_OFFSETS, TILE_COUNTS
+        changes |= dict.fromkeys({STRIP_OFFSETS, STRIP_COUNTS} & found.entries.keys())
         row = (tile_width * bits * chunky + 7) // 8
         each = -(-width // tile_width) * -(-height // tile_length)
     else:
         places, sizes_tag = STRIP_OFFSETS, STRIP_COUNTS
+        changes |= dict.fromkeys(TILE_TAGS & found.entries.keys())
         rows = _rows_per_strip(data, found)
         if ROWS_PER_STRIP in found.entries and found.value(data, ROWS_PER_STRIP) != rows:
-            changes[ROWS_PER_STRIP] = [rows]  # One strip of all rows, for 0, more rows than the image or none read.
+            changes[ROWS_PER_STRIP] = [rows]  # One strip of all rows, for 0 or more rows than the image.
         row = (width * bits * chunky + 7) // 8
         each = -(-height // rows)
     needed = each * planes
-    if any(tag in found.entries and found.entries[tag][0] not in (SHORT, LONG) for tag in (places, sizes_tag)):
-        raise UnreadableImage("Windows does not open a TIFF image whose strips' places or sizes are not integers")
-    offsets, counts = found.values(data, places) or [], found.values(data, sizes_tag)
-    if len(offsets) < needed:
+    if any(found.ignored.get(tag, IFD) not in COUNTED_AS_MISSING for tag in (STRIP_COUNTS, TILE_COUNTS)):
+        raise UnreadableImage("Windows does not open a TIFF image whose strips' sizes are in a type it does not read")
+    if found.count(stored_places) < needed:
         raise UnreadableImage("Windows does not open a TIFF image with fewer strips or tiles than it needs")
-    if counts is not None and len(counts) < needed:
+    if stored_sizes in found.entries and found.count(stored_sizes) < needed:
         raise UnreadableImage("Windows does not open a TIFF image with fewer sizes of strips or tiles than it needs")
+    charge_bitmap_work(needed * STRIP_WORK)
+    offsets = found.values(data, stored_places, most=needed)
+    counts = found.values(data, stored_sizes, most=needed)
     # Listed only now: a few bytes can declare billions of strips.
     if places == TILE_OFFSETS:
         sizes = [row * tile_length] * needed
     else:
         sizes = [row * min(rows, height - rows * strip) for strip in range(each)] * planes
-    offsets = offsets[:needed]
     if counts is None or needed == 1 and counts[0] == 0:
         if found.value(data, COMPRESSION, RAW) == RAW:
             counts = sizes
@@ -286,10 +335,11 @@ def layout(data: bytes, found: Directory) -> Layout:
             counts = [max(len(data) - offsets[0], 0)]
         else:
             raise UnreadableImage("Windows does not open a TIFF image of compressed strips without their sizes")
-    counts = counts[:needed]
     if any(offset >= len(data) for offset in offsets) or 0 in counts:
         raise UnreadableImage("Windows does not open a TIFF image whose pixels lie beyond it")
-    if offsets != found.values(data, places) or counts != found.values(data, sizes_tag):
+    # A file that is rewritten goes on after its end, with tags that are no pixels.
+    counts = [min(count, len(data) - offset) for offset, count in zip(offsets, counts, strict=True)]
+    if found.count(places) != needed or counts != found.values(data, sizes_tag, most=needed + 1):
         changes |= {places: offsets, sizes_tag: counts}
     stride = samples if planes == 1 else 1
     return Layout(places, sizes_tag, offsets, counts, sizes, row, stride, changes)
@@ -336,38 +386,40 @@ def normalised(data: bytes, found: Directory) -> bytes:
     planes of a single sample, and turns the bits of each byte of strips in fill
     order 2 before decoding them, except for CCITT and JPEG, which read them so
     themselves; another fill order counts as 1. Modified Huffman is read with
-    zero as white, also where the file says zero is black. Tags that Windows
-    does not read are left out.
+    zero as white, also where the file says zero is black.
     """
     bits = found.values(data, BITS, [1])
     compression = found.value(data, COMPRESSION, RAW)
-    changes: dict = dict.fromkeys(found.ignored)
+    # Pillow does not read them in all types that Windows does.
+    changes: dict = {
+        tag: found.values(data, tag)
+        for tag in (BITS, EXTRA_SAMPLES, SAMPLE_FORMAT)
+        if tag in found.entries and found.entries[tag][0] != SHORT
+    }
     if compression == MODIFIED_HUFFMAN and found.value(data, PHOTOMETRIC) == GREY:
         changes[PHOTOMETRIC] = [WHITE_IS_ZERO]
-    samples = found.value(data, SAMPLES)
-    if samples is None:
-        samples = DEFAULT_SAMPLES.get(found.value(data, PHOTOMETRIC), 1)
-        if samples > 1:
-            changes[SAMPLES] = [samples]
+    samples = sample_count(data, found)
+    if samples != found.value(data, SAMPLES, 1):
+        changes[SAMPLES] = [samples]
     if bits != [bits[0]] * samples:
         changes[BITS] = [bits[0]] * samples
     if samples == 1 and PLANAR in found.entries:
         changes[PLANAR] = None
     found_layout = layout(data, found)
     changes |= found_layout.changes
+    if compression == RAW and found_layout.places == STRIP_OFFSETS and len(found_layout.offsets) == 1:
+        # A single strip without compression is read whole from where it begins, whatever its size, but no tile is.
+        whole = min(found_layout.sizes[0], len(data) - found_layout.offsets[0])
+        if found_layout.counts != [whole]:
+            changes |= {found_layout.places: found_layout.offsets, found_layout.sizes_tag: [whole]}
     fill = found.value(data, FILL_ORDER, 1)
-    out = data
     if fill != 1 and not (fill == 2 and compression in CCITT):
         changes[FILL_ORDER] = None
         if fill == 2 and compression not in (OLD_JPEG, JPEG):
-            _charge_strips(found_layout, 1)
-            turned = bytearray(data)
-            for offset, count in zip(found_layout.offsets, found_layout.counts, strict=True):
-                turned[offset : offset + count] = data[offset : offset + count].translate(REVERSED)
-            out = bytes(turned)
-    if not changes:
-        return data
-    return rewritten(out, found, changes)
+            # The strips move to a copy of the file after its end, as they may lie over its tags.
+            changes[found_layout.places] = [len(data) + offset for offset in found_layout.offsets]
+            data += data.translate(REVERSED)
+    return rewritten(data, found, changes) if changes else data
 
 
 def _swapped(values: bytes, bits: int) -> bytes:
@@ -486,9 +538,6 @@ def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | 
     for offset, count, size in zip(pieces.offsets, pieces.counts, pieces.sizes, strict=True):
         part = data[offset : offset + count]
         if compression == RAW:
-            # A single strip of rows without compression is read whole from where it begins, whatever its size.
-            if len(pieces.offsets) == 1:
-                part = data[offset : offset + size]
             out = part[:size] if len(part) >= size else b""
         elif compression == PACKBITS:
             out = _packbits(part, size)
@@ -564,8 +613,10 @@ def old_jpeg(data: bytes, found: Directory) -> tuple[bytes, bool]:
     Without it, the tables in tags and the entropy-coded data of the strips
     make a baseline file.
     """
+    if found.ignored.get(JPEG_FORMAT) == IFD:
+        raise UnreadableImage("Windows does not open a TIFF image whose JPEG file is the place of a directory")
     start, size = found.value(data, JPEG_FORMAT), found.value(data, JPEG_LENGTH)
-    if start is not None:
+    if start:
         return (data[start : start + size] if size is not None else data[start:]), False
     offsets, counts = found.values(data, STRIP_OFFSETS), found.values(data, STRIP_COUNTS)
     if not found.values(data, JPEG_Q_TABLES) or not offsets or not counts:
@@ -574,8 +625,10 @@ def old_jpeg(data: bytes, found: Directory) -> tuple[bytes, bool]:
         )
     # Windows' decoder takes the first table of each kind for the first sample and the second for the others of
     # YCbCr, and the first for all other samples. Without one of these, it draws nothing.
-    samples = found.value(data, SAMPLES, 1)
-    needed = 2 if samples > 1 and found.value(data, PHOTOMETRIC, YCBCR) == YCBCR else 1
+    samples, photometric = found.value(data, SAMPLES, 1), found.value(data, PHOTOMETRIC)
+    if samples == 3 and photometric is None:
+        raise UnreadableImage("Windows does not open a TIFF image in JPEG of the old kind without a colour space")
+    needed = 2 if samples > 1 and photometric in (YCBCR, None) else 1
     tags = (JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES)
     if any(len(found.values(data, tag) or []) < needed for tag in tags):
         raise UnreadableImage("Windows does not open a TIFF image in JPEG of the old kind without the tables it uses")
@@ -598,7 +651,13 @@ def _jpeg_of_tables(data: bytes, found: Directory, entropy: bytes, needed: int) 
         places.append(tables if len(tables) >= samples else tables[:1] + tables[needed - 1 : needed] * (samples - 1))
     quantisation, dc, ac = places
     width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
-    across, down = (found.values(data, SUBSAMPLING) or [2, 2])[:2] if samples == 3 else (1, 1)
+    photometric = found.value(data, PHOTOMETRIC)
+    subsampling = found.values(data, SUBSAMPLING, [])[:2] if samples == 3 and photometric == YCBCR else [1, 1]
+    across, down = subsampling if len(subsampling) == 2 else (2, 2)
+    if not (0 < width <= 0xFFFF and 0 < height <= 0xFFFF and 0 < across <= 0xF and 0 < down <= 0xF):
+        raise UnreadableImage(
+            "Windows does not draw JPEG of the old kind in TIFF whose sizes a JPEG header cannot hold"
+        )
 
     def segment(marker: int, body: bytes) -> bytes:
         return bytes((0xFF, marker)) + struct.pack(">H", len(body) + 2) + body
@@ -608,6 +667,8 @@ def _jpeg_of_tables(data: bytes, found: Directory, entropy: bytes, needed: int) 
         return bytes((kind << 4 | number,)) + counts + data[at + 16 : at + 16 + sum(counts)]
 
     out = b"\xff\xd8"
+    if samples == 3 and photometric != YCBCR:
+        out += segment(0xEE, b"Adobe\0\x64" + bytes(5))  # Or a decoder takes three samples as YCbCr.
     out += b"".join(
         segment(0xDB, bytes((index,)) + data[at : at + 64]) for index, at in enumerate(quantisation[:samples])
     )
@@ -619,7 +680,7 @@ def _jpeg_of_tables(data: bytes, found: Directory, entropy: bytes, needed: int) 
     for index in range(samples):
         out += segment(0xC4, huffman(0, index, dc[index]) + huffman(1, index, ac[index]))
     restart = found.value(data, JPEG_RESTART)
-    if restart:
+    if restart and restart <= 0xFFFF:
         out += segment(0xDD, struct.pack(">H", restart))
     scan = bytes((samples,)) + b"".join(bytes((index + 1, index << 4 | index)) for index in range(samples))
     return out + segment(0xDA, scan + b"\0\x3f\0") + entropy + b"\xff\xd9"
@@ -657,69 +718,16 @@ def _lzw(data: bytes, size: int) -> bytes:
     return bytes(out[:size])
 
 
-LINEAR_LEVELS: list[int] = []
-
-
-def float_levels(image: Image.Image, white_is_zero: bool = False) -> bytes:
-    """8-bit levels of greys of floating point numbers, which hold linear light: Windows takes it in steps of
-    1/3354, as it does for greys of 16 bits. Where zero is white, the light is 1 less the number."""
-    values = array("f", image.tobytes("raw", "F"))
-    if white_is_zero:
-        values = array("f", (1 - value for value in values))
-    levels = bytearray()
-    for value in values:
-        if not value > 0:  # Not a number too.
-            levels.append(0)
-        elif value >= 1:
-            levels.append(255)
-        else:
-            levels.append(light_level(value, GREY_STEPS))
-    return bytes(levels)
-
-
-def little_endian(image: Image.Image) -> Image.Image:
-    """16-bit greys in the order that the rest of the code reads them."""
-    return Image.frombytes("I;16", image.size, image.tobytes("raw", "I;16B"), "raw", "I;16B")
-
-
-def sample_values(image: Image.Image, bits: int) -> bytearray | array:
-    """The samples of a picture read as greys: bytes of 8 or 4 bits, the latter 0 to 15, single bits as 0 or 255,
-    or 16-bit numbers."""
-    if bits == 1:
-        return bytearray(image.convert("L").tobytes())
-    if bits != 16:
-        values = bytearray(image.tobytes())
-        return bytearray(value // 17 for value in values) if bits == 4 else values  # Pillow repeats 4 bits.
-    if image.mode == "I;16B":
-        image = little_endian(image)
-    values = array("H", image.tobytes("raw", "I;16"))
-    if sys.byteorder == "big":
-        values.byteswap()
-    return values
-
-
-def undifferenced(values: bytearray | array, row: int, stride: int, bits: int) -> bytearray | array:
-    """Samples of the horizontal predictor added up: each after the first ``stride`` of a row of ``row`` adds the
-    one ``stride`` before it."""
+def undifferenced(values: bytes | bytearray | array, row: int, stride: int, bits: int, piece: int = 0):
+    """Samples of the horizontal predictor added up: in each ``piece`` of a row of ``row``, which is the whole row
+    unless given, each after the first ``stride`` adds the one ``stride`` before it."""
+    values = bytearray(values) if bits == 8 else values
     mask = (1 << bits) - 1
     for start in range(0, len(values), row):
-        for at in range(start + stride, start + row):
-            values[at] = values[at] + values[at - stride] & mask
+        for first in range(start, start + row, piece or row):
+            for at in range(first + stride, min(first + (piece or row), start + row)):
+                values[at] = values[at] + values[at - stride] & mask
     return values
-
-
-def levels(values: bytearray | array, bits: int, *, linear: bool = True) -> bytes:
-    """8-bit levels of samples: 4 bits repeat their bits, and 16 bits go through linear light, or keep the higher
-    byte without ``linear``. Single bits are 0 or 255 already."""
-    if bits == 4:
-        return bytes(value * 17 for value in values)
-    if bits != 16:
-        return bytes(values)
-    if not linear:
-        return bytes(value >> 8 for value in values)
-    if not LINEAR_LEVELS:
-        LINEAR_LEVELS.extend(map(color_level, range(1 << 16)))
-    return bytes(LINEAR_LEVELS[value] for value in values)
 
 
 def unknown_compression(data: bytes, found: Directory) -> tuple[int, int] | None:
