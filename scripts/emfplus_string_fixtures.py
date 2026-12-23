@@ -1331,6 +1331,28 @@ def turned_deletion(sheet):
             sheet.string(text, rect, 8.3, family=TURNED_DELETION, flags=Flag.NO_FONT_FALLBACK)
 
 
+def leftward_deletion(sheet):
+    """Text from right to left with runs of Arabic whose every letter the font deletes, alone and beside others, then
+    with lines.
+    """
+    texts = (
+        ("\u0751", 0),
+        ("A\u0751", 0),
+        ("\u0751A", 0),
+        ("A\u0751A", 0),
+        ("\u0750A\u0751", 0),
+        ("\u0750\u0751\u0750", 0),
+        ("\u0751", UNDERLINE | STRIKEOUT),
+        ("A\u0751A", UNDERLINE | STRIKEOUT),
+    )
+    flags = Flag.NO_FONT_FALLBACK | LEFTWARD
+    for row, (text, style) in enumerate(texts):
+        for column, hint in enumerate(HINTS):
+            sheet.hint(hint)
+            rect = (2 + 64 * column, 2 + 15 * row, 60, 13)
+            sheet.string(text, rect, 9.3, family=TURNED_DELETION, style=style, flags=flags)
+
+
 def turned_alternate(sheet):
     """The same in a font whose composition replaces noon by a glyph of its own, which takes no joining forms."""
     for row, text in enumerate(TURNED_TEXTS):
@@ -2134,6 +2156,7 @@ SHEETS = {
     "marked": marked,
     "turned-arabic": turned_arabic,
     "turned-deletion": turned_deletion,
+    "leftward-deletion": leftward_deletion,
     "turned-alternate": turned_alternate,
     "backward-paths": backward_paths,
     "hangul": hangul,
