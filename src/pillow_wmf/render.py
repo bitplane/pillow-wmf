@@ -9,9 +9,6 @@ from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
 from .emf.records import record_type
-from .emfplus import Graphics, WindowGraphics, play_wmf
-from .emfplus import play as play_gdi_plus
-from .emfplus.validation import file_header
 from .gdi import UnsupportedOperation
 from .limits import DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
 from .playback import PlaybackMode
@@ -24,7 +21,7 @@ from .wmf import loader as wmf_loader
 
 logger = logging.getLogger("pillow_wmf")
 
-GDI_PLUS_TARGETS = {PlaybackMode.GDI_PLUS: Graphics, PlaybackMode.GDI_PLUS_WINDOW: WindowGraphics}
+GDI_PLUS_MODES = (PlaybackMode.GDI_PLUS, PlaybackMode.GDI_PLUS_WINDOW)
 EMPTY_FALLBACK = "The file says that it has a GDI fallback, but it has no GDI records, so GDI draws nothing"
 NOT_GDI = frozenset({EmfRecordType.HEADER, EmfRecordType.COMMENT, EmfRecordType.EOF})
 
@@ -32,6 +29,12 @@ NOT_GDI = frozenset({EmfRecordType.HEADER, EmfRecordType.COMMENT, EmfRecordType.
 def _gdi_records(metafile) -> bool:
     """Whether an EMF has records besides its header, comments and end, which GDI could draw."""
     return any(record_type(record) not in NOT_GDI for record in metafile.records)
+
+
+def _file_header(metafile):
+    from .emfplus.validation import file_header
+
+    return file_header(metafile)
 
 
 def draw(
@@ -56,18 +59,22 @@ def draw(
     if transparent and background is not None:
         raise ValueError("Specify transparent or background, not both")
     metafile = emf_loader.read(data, limits) if loader is emf_loader else None
-    header = file_header(metafile) if metafile is not None else None
+    header = _file_header(metafile) if metafile is not None else None
 
     def drawn(playback: PlaybackMode, page, approximations: list):
         """The surface after drawing on a page of this colour, and its opacity where drawing has ended that of the page."""
-        if playback in GDI_PLUS_TARGETS:
-            target = GDI_PLUS_TARGETS[playback](*size, fonts=fonts, background=page, **options)
+        if playback in GDI_PLUS_MODES:
+            # A third of the package's import time, which most WMFs have no use for.
+            from . import emfplus
+
+            surface = emfplus.WindowGraphics if playback is PlaybackMode.GDI_PLUS_WINDOW else emfplus.Graphics
+            target = surface(*size, fonts=fonts, background=page, **options)
             # Drawings of one picture share the list, so that each approximation is logged once.
             target.approximations = approximations
             if metafile is not None:
-                play_gdi_plus(metafile, target, strict=True, limits=limits)
+                emfplus.play(metafile, target, strict=True, limits=limits)
             else:
-                play_wmf(data, target, strict=True, limits=limits)
+                emfplus.play_wmf(data, target, strict=True, limits=limits)
             return target.surface, target.alpha
         target = RasterContext(*size, fonts=fonts, trace_calls=False, background=page, **options)
         if metafile is not None:
@@ -103,7 +110,7 @@ def draw(
             image.info["wmf_alpha"] = alpha
         if approximations:
             image.info["wmf_approximations"] = approximations
-        if playback not in GDI_PLUS_TARGETS and header is not None and header.dual and not _gdi_records(metafile):
+        if playback not in GDI_PLUS_MODES and header is not None and header.dual and not _gdi_records(metafile):
             image.info["wmf_warning"] = EMPTY_FALLBACK
         image.info["wmf_playback"] = playback.value
         image.info["wmf_font_substitutions"] = tuple(substitutions)

@@ -27,6 +27,20 @@ from .wmf.objects import Font
 
 _register()
 
+
+def __getattr__(name):
+    """Load ``pillow_wmf.emfplus`` when it is first asked for: it takes a third of the import time."""
+    if name == "emfplus":
+        from importlib import import_module
+
+        return import_module(".emfplus", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted({*globals(), "emfplus"})
+
+
 __all__ = [
     "BitmapData",
     "GDI",

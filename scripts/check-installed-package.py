@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Smoke-test the installed distribution, without repository test resources."""
+"""Smoke-test the installed distribution, and compare its files with the source tree's."""
 
 from importlib.metadata import distribution
 from importlib.resources import files
 from io import BytesIO
+from pathlib import Path
 
 from PIL import Image
 
 from pillow_wmf import FontCollection, FontFace, Recorder, SystemFontCollection
 from pillow_wmf.emfplus.dictionary_breaks import word_breaks
 from pillow_wmf.wmf.objects import Font
+
+SOURCE = Path(__file__).resolve().parents[1] / "src/pillow_wmf"
 
 
 def main():
@@ -49,11 +52,15 @@ def main():
             image.load(fonts=fonts)
             assert image.getextrema() != ((255, 255),) * 3
     assert len(FontFace.bundled_wingdings().data) < 60_000
-    resources = files("pillow_wmf").joinpath("fonts")
-    for name in ("OFL.txt", "liberation/LICENSE", "symbol/COPYING.LIB", "symbol/symbol.sfd", "symbol/genttf.ff"):
-        assert resources.joinpath(name).read_bytes()
+    installed = Path(files("pillow_wmf"))
+    assert installed != SOURCE, "The package must be installed, not run from its source tree"
+    for path in sorted(SOURCE.rglob("*")):
+        if path.is_file() and "__pycache__" not in path.parts:
+            name = path.relative_to(SOURCE)
+            assert (installed / name).is_file(), f"{name} is missing from the installed package"
+            assert (installed / name).read_bytes() == path.read_bytes(), f"{name} differs in the installed package"
     assert sorted(word_breaks("\u0e20\u0e32\u0e29\u0e32\u0e44\u0e17\u0e22")) == [4]  # Thai, from ICU's words.
-    print("Installed package: Pillow loading, bundled fonts, word lists and licence/source resources passed")
+    print("Installed package: Pillow loading, bundled fonts, word lists, licences and every source file passed")
 
 
 if __name__ == "__main__":

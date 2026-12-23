@@ -1,3 +1,12 @@
+import subprocess
+import sys
+
+
+def fresh(code: str) -> None:
+    """Run code in a process of its own, where nothing is loaded yet."""
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
 def test_package_imports() -> None:
     import pillow_wmf
 
@@ -45,3 +54,42 @@ def test_resource_limit_error_is_exported():
     assert pillow_wmf.ResourceLimitError is ResourceLimitError
     assert "ResourceLimitError" in pillow_wmf.__all__
     assert issubclass(pillow_wmf.ResourceLimitError, pillow_wmf.FormatError)
+
+
+def test_emf_plus_is_loaded_when_it_is_first_needed():
+    fresh("""
+import sys
+import pillow_wmf
+
+source = pillow_wmf.Recorder()
+source.rectangle(1, 1, 7, 7)
+data = source.to_bytes()
+pillow_wmf.render(data, (8, 8))
+assert not [name for name in sys.modules if name.startswith("pillow_wmf.emfplus")]
+assert "emfplus" in dir(pillow_wmf)
+assert not hasattr(pillow_wmf, "emfplu")
+assert pillow_wmf.render(data, (8, 8), playback="gdi+").info["wmf_playback"] == "gdi+"
+assert pillow_wmf.emfplus.Graphics is sys.modules["pillow_wmf.emfplus"].Graphics
+""")
+
+
+def test_emf_plus_can_be_first_needed_by_several_threads():
+    fresh("""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+import pillow_wmf
+
+barrier = Barrier(8)
+source = pillow_wmf.Recorder()
+source.rectangle(1, 1, 7, 7)
+data = source.to_bytes()
+
+def use(number):
+    barrier.wait()
+    if number % 2:
+        return pillow_wmf.emfplus.Graphics(8, 8).image.size
+    return pillow_wmf.render(data, (8, 8), playback="gdi+").size
+
+with ThreadPoolExecutor(8) as pool:
+    assert set(pool.map(use, range(8))) == {(8, 8)}
+""")

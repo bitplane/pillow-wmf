@@ -1,7 +1,6 @@
 """Which records GDI+ plays, where, and what is reported as missing."""
 
 import math
-import sys
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path as File
@@ -599,13 +598,11 @@ def test_gdi_notes_a_fallback_without_gdi_records():
 
 
 def test_a_fallback_lists_only_its_own_font_substitutions(monkeypatch):
-    rendering = sys.modules["pillow_wmf.render"]
-
     def missing(metafile, graphics, **options):
         graphics.fonts.substitutions.append("a substitution in the picture that is not shown")
         raise UnsupportedOperation("Record 1: missing")
 
-    monkeypatch.setattr(rendering, "play_gdi_plus", missing)
+    monkeypatch.setattr("pillow_wmf.emfplus.play", missing)
     writer = Writer(dual=True)
     writer.add(fill((0, 0, 4, 4)))
     writer.gdi(*square(6, 0))
