@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from .constants import PixelFormat
-from .decoding import RUN_BYTE_WORK, dots_per_metre
+from .decoding import RUN_BYTE_WORK, per_metre, resolution
 from .pixels import (
     MASKED_FORMATS,
     ROWS,
@@ -97,7 +97,7 @@ def load_bmp(data: bytes, limit: int) -> StoredPixels:
             without_alpha = not masks[3]
     if height > 0:
         pixels = turned_over(pixels, stride, height)
-    dpi = dots_per_metre(across, down)
+    dpi = resolution(across, down, per_metre)
     return StoredPixels(
         width, abs(height), stride, pixels, convert, dpi, straight=straight, without_alpha=without_alpha
     )

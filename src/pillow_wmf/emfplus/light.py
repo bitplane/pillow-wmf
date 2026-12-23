@@ -30,6 +30,7 @@ def grey_level(value: int) -> int:
     return _level_of_16_bits(value, GREY_STEPS)
 
 
+@lru_cache(maxsize=1 << 16)
 def color_level(value: int) -> int:
     """The 8-bit level of a 16-bit sample of RGB, which has finer steps."""
     return _level_of_16_bits(value, COLOR_STEPS)

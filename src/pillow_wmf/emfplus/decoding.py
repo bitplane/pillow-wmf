@@ -1,10 +1,12 @@
 """What the readers of image files share: reading with Pillow, and what it and Windows do with damage."""
 
+import math
 import struct
 import warnings
 import zlib
 from fractions import Fraction
 from io import BytesIO
+from numbers import Real
 
 from PIL import Image
 
@@ -18,7 +20,7 @@ from .light import grey_level
 from .pixels import REFERENCE_DPI, ROWS, STRAIGHT_ROWS, StoredPixels, UnreadableImage, check_size, premultiply
 from .single import double_below
 
-METRES_PER_INCH = 0.0254
+METRES_PER_INCH, CENTIMETRES_PER_INCH = 0.0254, 2.54
 GREY_WORK, RUN_BYTE_WORK = 40, 20  # Of a 16-bit grey, and of a byte of run-length encoding.
 # What Pillow raises for damaged files.
 DAMAGED = (EOFError, IndexError, OSError, OverflowError, SyntaxError, TypeError, ValueError, struct.error)
@@ -97,15 +99,23 @@ def grey_image(image: Image.Image, transparent: bytes | None) -> Image.Image:
     return Image.frombytes("LA", image.size, pixels)
 
 
-def dots_per_metre(across: int, down: int) -> tuple[float, float]:
-    """From pixels per metre, in GDI+'s rounding. A resolution of zero counts as missing."""
-    if across <= 0 or down <= 0:
-        return REFERENCE_DPI
-    return _inches(across), _inches(down)
+def resolution(across, down, to_inches=float) -> tuple[float, float]:
+    """What a file declares, in dots per inch by ``to_inches``; as if it declared none unless both are above zero.
+
+    The values may be of any type that a tag holds, so also text, or a fraction of nothing.
+    """
+    if all(isinstance(value, Real) and math.isfinite(value) and value > 0 for value in (across, down)):
+        return to_inches(across), to_inches(down)
+    return REFERENCE_DPI
 
 
-def _inches(per_metre: int) -> float:
-    return double_below(Fraction(METRES_PER_INCH) * per_metre)
+def per_metre(value: int) -> float:
+    """Dots per inch from dots per metre, in GDI+'s rounding."""
+    return double_below(Fraction(METRES_PER_INCH) * value)
+
+
+def per_centimetre(value) -> float:
+    return float(value) * CENTIMETRES_PER_INCH
 
 
 def inflated(stream: bytes, size: int) -> tuple[bytes, bool, bool]:
