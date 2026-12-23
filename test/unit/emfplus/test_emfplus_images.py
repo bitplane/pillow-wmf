@@ -15,6 +15,7 @@ import pytest
 from PIL import Image
 
 from pillow_wmf.binary import FormatError, ResourceLimitError
+from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emf import Metafile
 from pillow_wmf.emfplus import Graphics, dib_scaling, image_drawing, play, sampling, tiff_files
 from pillow_wmf.emfplus.areas import Area
@@ -857,6 +858,52 @@ def test_bmp_bit_fields(bmps):
     assert load(bmp(24, compression=3, masks=masks[:3]))[1] == load(bmp(24))[1]
     first = pixel(bmp(8, compression=3, masks=(0xE0, 0x1C, 0x03)), 0, 0)
     assert first == bytes((0xE0, 0, 0, 255))
+
+
+def test_bmp_bit_fields_of_any_shape():
+    """Narrow, wide, with gaps, overlapping, beyond the pixel, or none for alpha: each as its own bits say."""
+
+    def level(value, mask):
+        if not mask:
+            return 255
+        lowest = (mask & -mask).bit_length() - 1
+        field = format((value & mask) >> lowest, f"0{mask.bit_length() - lowest}b")
+        return int((field * 8)[:8], 2)
+
+    chance = random.Random(480)
+    for _ in range(400):
+        bits, width, height = chance.choice((16, 32)), chance.randrange(1, 9), chance.randrange(1, 4)
+        masks = []
+        for _ in range(4):
+            run = (1 << chance.randrange(1, 13)) - 1 << chance.randrange(bits)
+            masks.append((run & chance.choice((0xFFFFFFFF, chance.getrandbits(32)))) or 1 << chance.randrange(bits))
+        masks[3] *= chance.randrange(2)
+        size = bits // 8
+        stride = -(-width * size // 4) * 4
+        pixels = chance.randbytes(stride * height)
+        header = pack("<IiiHHIIiiII", 108, width, -height, 1, bits, 3, 0, 0, 0, 0, 0) + pack("<4I", *masks)
+        file = b"BM" + pack("<IHHI", 0, 0, 0, 122) + header.ljust(108, b"\0") + pixels
+        image = load_image(Bitmap.from_file(file))
+        assert image.without_alpha == (not masks[3])
+        red, green, blue, alpha = masks
+        for y in range(height):
+            starts = range(y * stride, y * stride + width * size, size)
+            values = [int.from_bytes(pixels[start : start + size], "little") for start in starts]
+            expected = bytes(level(value, mask) for value in values for mask in (blue, green, red, alpha))
+            assert image.straight_row(y) == expected and image.row(y) == premultiply(expected)
+
+
+@pytest.mark.parametrize("masks", ((0xFF0000, 0xFF00, 0xFF, 0xFF000000), (0xFF, 0xFF00, 0xFF0000, 0xFF000000)))
+def test_large_bmps_of_bit_fields_are_read_in_bulk(masks):
+    size = 2048
+    header = pack("<IiiHHIIiiII", 108, size, size, 1, 32, 3, 0, 0, 0, 0, 0) + pack("<4I", *masks)
+    file = b"BM" + pack("<IHHI", 0, 0, 0, 122) + header.ljust(108, b"\0") + bytes((10, 20, 30, 255)) * size**2
+    budget = GeometryBudget(0)
+    allowance = budget.bitmap_work
+    with budget.activate():
+        image = load_image(Bitmap.from_file(file))
+    assert allowance - budget.bitmap_work <= 4 * size**2
+    assert image.row(0) == bytes((10, 20, 30, 255) if masks[0] > 255 else (30, 20, 10, 255)) * size
 
 
 def test_bmp_runs_that_the_file_cuts_short(bmps):

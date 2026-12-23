@@ -203,18 +203,11 @@ class PlaybackTransform:
         """Update the hidden DC; whether native playback goes on to set the target's transform."""
         page = self.page
         if isinstance(record, fixed.SetLayout):
-            if record.layout & ~9:  # Other layout bits fail natively.
-                return False
-            page.set_layout(record.layout & 9)
-            return True
-        if isinstance(record, fixed.SetMapMode):
-            if record.mode == page.mode != MM_ISOTROPIC:
-                return False
-            page.set_mode(record.mode)
-        elif isinstance(record, fixed.SetWindowOrgEx):
-            page.window_origin = (record.x, record.y)
-        elif isinstance(record, fixed.SetViewportOrgEx):
-            page.viewport_origin = (record.x, record.y)
+            page.set_layout(record.layout)
+        elif isinstance(record, fixed.SetMapMode):
+            return page.set_mode(record.mode) or record.mode == page.mode == MM_ISOTROPIC
+        elif isinstance(record, (fixed.SetWindowOrgEx, fixed.SetViewportOrgEx)):
+            page.set_origin(window=isinstance(record, fixed.SetWindowOrgEx), x=record.x, y=record.y)
         elif isinstance(record, (fixed.SetWindowExtEx, fixed.SetViewportExtEx)):
             window = isinstance(record, fixed.SetWindowExtEx)
             if page.mode not in (MM_ISOTROPIC, MM_ANISOTROPIC) or window and not (record.cx and record.cy):

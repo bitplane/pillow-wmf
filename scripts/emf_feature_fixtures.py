@@ -2894,6 +2894,144 @@ def invalid_modes(d):
     d.add(fixed.SetArcDirection(1))
 
 
+def state_calls(d):
+    """Map modes, layouts, world transforms, miter limits and colour adjustments there are not, each followed by a mark.
+
+    The cells take the left half. A layout from right to left mirrors the reference device, 1024 pixels wide, so that
+    only the second mark is on the picture, in the right half.
+    """
+    after = fixed.SetWindowExtEx(64, 64)
+    world, turn = fixed.SetWorldTransform(2.0, 0.0, 0.0, 2.0, 1.0, 1.0), (0.8, 0.6, -0.6, 0.8, 4.0, 0.0)
+    cells = (
+        *((fixed.SetMapMode(mode), after) for mode in (0, 9, 99, 0x101, 0x108, 0xFFFFFFFF)),
+        (fixed.SetMapMode(3), fixed.SetMapMode(0), after),
+        (fixed.SetLayout(1), fixed.SetMapMode(99), after),
+        *((fixed.SetLayout(layout),) for layout in (2, 3, 4, 5, 8, 9, 0x10, 0x11, 0x80000001, 0xFFFFFFFF)),
+        (fixed.SetLayout(1), fixed.SetLayout(0x10)),
+        (fixed.SetLayout(1), fixed.SetLayout(2)),
+        *((world, fixed.ModifyWorldTransform(*turn, mode)) for mode in (0, 1, 2, 3, 4, 5, 0xFFFFFFFF)),
+        (world, fixed.SetWorldTransform(1.0, 1.0, 1.0, 1.0, 0.0, 0.0)),
+        *((world, fixed.SetWorldTransform(scale, 0.0, 0.0, 1.0, 0.0, 0.0)) for scale in (math.nan, math.inf)),
+    )
+    d.pen(PS_SOLID, 0, 0x000000)
+    for index, records in enumerate(cells):
+        d.add(fixed.SaveDC(), fixed.SetMapMode(8), fixed.SetWindowExtEx(128, 128), fixed.SetViewportExtEx(128, 128))
+        x, y = 16 * (index % 4), 12 * (index // 4)
+        brush = d.brush(BS_SOLID, 0x301000 * (index % 5) + 0x0020FF - 0x18 * (index % 7))
+        mark = fixed.Rectangle(1, 1, 6, 4), fixed.MoveToEx(1, 1), fixed.LineTo(6, 5)
+        d.add(fixed.SetViewportOrgEx(x, y), *records, *mark, fixed.SetViewportOrgEx(1024 - 128 + x, y), *mark)
+        d.add(fixed.RestoreDC(-1), fixed.DeleteObject(brush))
+    d.slot += 1
+    d.add(bitmaps.ExtCreatePen(d.slot, 0, 0, 0, 0, PS_GEOMETRIC | PS_ENDCAP_FLAT | PS_JOIN_MITER, 3, 0, 0x803000, 0))
+    d.add(fixed.SelectObject(d.slot))
+    corner = variable.Polyline((0, 0, 0, 0), ((2, 4), (12, 7), (2, 10)))
+    for index, limit in enumerate((10, 0, 1, 4, 0xFFFFFFFF, 0x3F800000)):
+        d.add(fixed.SetViewportOrgEx(16 * index, 98), fixed.SetMiterLimit(10), fixed.SetMiterLimit(limit), corner)
+    d.add(fixed.SetViewportOrgEx(0, 0), fixed.SetStretchBltMode(HALFTONE))
+    info, bits = rgb_dib(6, 6, gradient)
+    offset = 8 + struct.calcsize("<" + bitmaps.StretchDIBits.wire_layout)
+    # Each field past its bounds, after an adjustment that shows, and with it a contrast that would.
+    changes = {}, {0: 4}, {1: 9}, {2: 2499}, {4: 65001}, {5: 4001}, {6: 5999}, {7: 101}, {8: -101}, {10: 101}
+    for index, change in enumerate(changes):
+        first = 0, 0, 10000, 10000, 10000, 0, 10000, 60, 0, 0, 0
+        second = [change.get(field, -30 if field == 7 else value) for field, value in enumerate(first)]
+        fields = (2 + 12 * index, 115, 0, 0, 6, 6, offset, len(info), offset + len(info), len(bits), 0, SRCCOPY)
+        d.add(fixed.SetColorAdjustment(24, *first), fixed.SetColorAdjustment(24, *second))
+        d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *fields, 10, 10, info + bits))
+
+
+def layout_turns(d):
+    """One layout after another, over a page whose origin is not at an edge.
+
+    Each cell draws a figure at every place that the second layout may leave
+    it: turned over or not, its origin too or not, or from the other edge of
+    the reference device, 1024 pixels wide. The brush says which one it is.
+    """
+    turns = [(first, second) for first in (0, 1, 2, 3, 4, 8, 9) for second in (0, 1, 2, 3, 4, 8, 9)]
+    cells = [(fixed.SetLayout(first), fixed.SetLayout(second)) for first, second in turns if first != second]
+    cells += [(fixed.SetLayout(layout), fixed.SetMapMode(99)) for layout in (2, 3, 8, 9)]
+    cells += [(fixed.SetLayout(layout), fixed.SetMapMode(1)) for layout in (1, 2, 3, 8)]
+    cells += [
+        (fixed.SetLayout(layout), fixed.SetWindowExtEx(-16, 16), fixed.SetViewportExtEx(16, 16)) for layout in (1, 2)
+    ]
+    cells += [(fixed.SetArcDirection(2), fixed.SetLayout(2)), (fixed.SetLayout(2), fixed.SetArcDirection(2))]
+    d.pen(PS_SOLID, 0, 0x000000)
+    colors = 0x0000FF, 0x00C000, 0xFF4000, 0x00C0FF, 0xFF00FF, 0xC0C000, 0x808080, 0x004080
+    brushes = [d.brush(BS_SOLID, color) for color in colors]
+    for index, records in enumerate(cells):
+        x, y = 16 * (index % 8) + 1, 16 * (index // 8) + 1
+        d.add(fixed.SaveDC(), fixed.IntersectClipRect(x, y, x + 14, y + 15))
+        d.add(fixed.SetMapMode(8), fixed.SetWindowExtEx(16, 16), fixed.SetViewportExtEx(16, 16))
+        d.add(fixed.SetViewportOrgEx(x, y), *records)
+        rightward, leftward = (0, 2 * x, 2 * x - 1023, -1023), (0, -2 * x, 1023 - 2 * x, 1023)
+        places = [(left, 1) for left in rightward] + [(left, -1) for left in leftward]
+        for brush, (left, step) in zip(brushes, places, strict=True):
+            d.add(fixed.SelectObject(brush))
+            d.add(variable.Polygon((0, 0, 0, 0), ((left, 0), (left + 11 * step, 2), (left + 3 * step, 6))))
+            box = min(left, left + 12 * step), 7, max(left, left + 12 * step), 14
+            d.add(fixed.Chord(*box, box[2], 10, box[0], 7))
+        d.add(fixed.RestoreDC(-1))
+
+
+def stroke_bounds(d):
+    """Strokes whose bounds are too large for GDI, which then draws nothing, and others that nearly are."""
+    d.brush(BS_SOLID, 0x40C0FF)
+    figure = variable.Polygon((0, 0, 0, 0), ((3, 3), (12, 6), (3, 10)))
+    styles = PS_JOIN_MITER, PS_JOIN_MITER | PS_ENDCAP_SQUARE, PS_JOIN_BEVEL, 0
+    limits = 10, 17895680, 17895690, 26843520, 26843530, 53687000, 0x3F800000, 0xFFFFFFFF
+    for row, style in enumerate(styles):
+        d.slot += 1
+        d.add(bitmaps.ExtCreatePen(d.slot, 0, 0, 0, 0, PS_GEOMETRIC | style, 3, 0, 0x803000, 0))
+        d.add(fixed.SelectObject(d.slot))
+        for column, limit in enumerate(limits):
+            d.add(fixed.SetViewportOrgEx(16 * column, 14 * row), fixed.SetMiterLimit(limit), figure)
+    for row, style in enumerate((PS_SOLID, PS_INSIDEFRAME)):
+        d.pen(style, 3, 0x803000)
+        for column, limit in enumerate(limits):
+            d.add(fixed.SetViewportOrgEx(16 * column, 56 + 14 * row), fixed.SetMiterLimit(limit))
+            d.add(fixed.Rectangle(3, 3, 13, 11))
+    d.add(fixed.SetMiterLimit(10))
+    for column, (width, far) in enumerate(
+        ((3, 67108800), (3, 67108863), (0, 67108863), (130000000, 12), (134217727, 12))
+    ):
+        d.pen(PS_SOLID, width, 0x803000)
+        d.add(fixed.SaveDC(), fixed.SetViewportOrgEx(16 * column, 84), fixed.IntersectClipRect(1, 1, 15, 15))
+        d.add(variable.Polygon((0, 0, 0, 0), ((3, 3), (far, 6), (3, 10))), fixed.RestoreDC(-1))
+
+
+def low_gammas(d):
+    """Gammas below the documented 2500. GDI takes them down to 1344, and else keeps the adjustment it had."""
+    info, bits = rgb_dib(16, 16, lambda x, y: (16 * y + x, 255 - (16 * y + x), (7 * (16 * y + x)) % 256))
+    offset = 8 + struct.calcsize("<" + bitmaps.StretchDIBits.wire_layout)
+    d.add(fixed.SetStretchBltMode(HALFTONE))
+    combos = (
+        (0, 0, 0, 0, 0, 10000, 0, 0),
+        (0, 1, 10, 99, 0, 10000, 0, 0),
+        (0, 100, 500, 1000, 0, 10000, 0, 0),
+        (0, 1500, 2000, 2499, 0, 10000, 0, 0),
+        (1, 50, 700, 2400, 0, 10000, 0, 0),
+        (2, 50, 700, 2400, 0, 10000, 0, 0),
+        (0, 50, 700, 2400, 1000, 8500, 0, 0),
+        (0, 50, 700, 2400, 0, 10000, -40, -30),
+    )
+    for index, (flags, rg, gg, bg, black, white, contrast, brightness) in enumerate(combos):
+        d.add(fixed.SetColorAdjustment(24, flags, 0, rg, gg, bg, black, white, contrast, brightness, 0, 0))
+        fields = (
+            32 * (index % 4),
+            32 * (index // 4),
+            0,
+            0,
+            16,
+            16,
+            offset,
+            len(info),
+            offset + len(info),
+            len(bits),
+            0,
+        )
+        d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *fields, SRCCOPY, 32, 32, info + bits))
+
+
 def color_adjustment_combos(d):
     """Colour adjustment steps in combination, on every channel level.
 
@@ -3109,6 +3247,10 @@ FEATURES = (
     ("plgblt-mirrored-masks", plgblt_mirrored_masks, (128,)),
     ("rle-bands", rle_bands, (128,)),
     ("invalid-modes", invalid_modes, (128,)),
+    ("state-calls", state_calls, (128,)),
+    ("layout-turns", layout_turns, (128,)),
+    ("stroke-bounds", stroke_bounds, (128,)),
+    ("low-gammas", low_gammas, (128,)),
     ("color-adjustment-combos", color_adjustment_combos, (128,)),
     ("background-mode-values", background_mode_values, (128,)),
     ("pen-gaps", pen_gaps, (128,)),

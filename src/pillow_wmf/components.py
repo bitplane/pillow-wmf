@@ -3,8 +3,8 @@
 A composite glyph places each of its components by an offset, or by matching a
 point of the component to one of the glyph. FreeType adds an offset in the
 units it loads the glyph in, and rounds it to whole pixels only for hinted
-glyphs, and then only down the em. GDI's scaler scales the offset to the grid
-that instructions see and, where the component asks for it with
+glyphs: see ``freetype_face.load_placed``. GDI's scaler scales the offset to
+the grid that instructions see and, where the component asks for it with
 ROUND_XY_TO_GRID, rounds it to whole pixels there, with or without
 instructions. A matched point moves its component as far as the point it is
 matched to moved.
@@ -212,12 +212,12 @@ def to_grid(value: int, step: int = WHOLE) -> int:
 
 
 def sized_offsets(
-    x_scale: int, y_scale: int, *, hinted: bool, grids: tuple[int, int] = (WHOLE, WHOLE)
+    x_scale: int, y_scale: int, *, applied: tuple[int, int], grids: tuple[int, int] = (WHOLE, WHOLE)
 ) -> Callable[[Component], Offset]:
     """Where FreeType and GDI put a component, in 26.6, for a glyph that FreeType loads at a size of 16.16 scales.
 
-    Hinted, FreeType rounds the offset down the em to whole pixels, not
-    across it. ``grids`` are GDI's steps, as for ``scaled_offsets``.
+    ``applied`` are the steps that FreeType rounded it to across the em and
+    down it, and ``grids`` GDI's, as for ``scaled_offsets``.
     """
 
     def offset(component: Component) -> Offset:
@@ -225,7 +225,7 @@ def sized_offsets(
         x, y = fix_mul(x, x_scale), fix_mul(y, y_scale)
         if not component.flags & ROUND_XY:
             return x, y, x, y
-        return x, to_grid(y) if hinted else y, to_grid(x, grids[0]), to_grid(y, grids[1])
+        return *map(to_grid, (x, y), applied), *map(to_grid, (x, y), grids)
 
     return offset
 

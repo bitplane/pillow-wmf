@@ -5,7 +5,10 @@ from fractions import Fraction
 from math import floor, hypot, isfinite
 
 from .constants import (
+    GM_ADVANCED,
     GM_COMPATIBLE,
+    LAYOUT_ORIENTATIONMASK,
+    LAYOUT_RTL,
     MM_ANISOTROPIC,
     MM_HIENGLISH,
     MM_HIMETRIC,
@@ -149,7 +152,7 @@ class Mapping:
 
     @property
     def rtl(self):
-        return bool(self.layout & 1)
+        return bool(self.layout & LAYOUT_RTL)
 
     @property
     def rotated(self) -> bool:
@@ -233,11 +236,6 @@ class Mapping:
     def translation_only(self) -> bool:
         """Whether the realized FLOAT transform leaves both axes unchanged."""
         return all(float32(scale) == 1 for scale in self.linear_scale)
-
-    def set_layout(self, layout):
-        self.layout = layout
-        if self.rtl:
-            self.mode = MM_ANISOTROPIC
 
     def _axes(self):
         windows, viewports = self.extents
@@ -336,6 +334,13 @@ class Mapping:
             return self.device_point(x, y)
         x, y = self.fixed_point(x, y)
         return (x + 15) // 16, (y + 15) // 16
+
+    def figure_point(self, x: int, y: int) -> tuple[int, int]:
+        """The 28.4 position of a figure's point, which GM_COMPATIBLE rounds to a whole pixel."""
+        if self.graphics_mode == GM_ADVANCED:
+            return self.fixed_point(x, y)
+        x, y = self.device_point(x, y)
+        return x * 16, y * 16
 
     def fixed_points(self, points) -> list[tuple[int, int]]:
         """Map a figure's points together, as GDI converts them in one call.
@@ -523,17 +528,57 @@ class Mapping:
             result[0] = -result[0]
         return tuple(result)
 
-    def set_mode(self, mode: int) -> None:
-        """SetMapMode, which leaves the extents alone when the mode is the one already set."""
+    def set_mode(self, mode: int) -> bool:
+        """SetMapMode. Returns whether it changed the mode; the one already set leaves the extents alone.
+
+        GDI takes a layout that turns the page over off to change the mode,
+        and does not put it back when there is no such mode.
+        """
         if mode == self.mode:
-            return
-        self.mode = MM_ANISOTROPIC if self.rtl else mode
+            return False
+        layout = self.layout
+        if layout & LAYOUT_ORIENTATIONMASK:
+            self.set_layout(0)
+        if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
+            return False
+        self.mode = mode
         if mode == MM_TEXT:
             self.window_extent = (1, 1)
             self.viewport_extent = (1, 1)
         elif mode in UNITS_PER_INCH:
             self.window_extent, self.viewport_extent = self.device.extents(mode)
             self.unsquared = True
+        self.set_layout(layout)
+        return True
+
+    def set_layout(self, layout: int) -> bool:
+        """SetLayout. Returns whether it turned the page over, as a change of its three orientation bits does.
+
+        LAYOUT_RTL mirrors the page about the surface. The other two bits,
+        which GDI has no drawing for, only turn it over where it is.
+        """
+        turned = (self.layout ^ layout) & LAYOUT_ORIENTATIONMASK
+        if turned and not turned & LAYOUT_RTL:
+            self.window_extent = (-self.window_extent[0], self.window_extent[1])
+            self.viewport_origin = (-self.viewport_origin[0], self.viewport_origin[1])
+        self.layout = layout
+        if self.rtl:
+            self.mode = MM_ANISOTROPIC
+        return bool(turned)
+
+    def set_origin(self, *, window: bool, x: int, y: int) -> bool:
+        """SetWindowOrgEx and SetViewportOrgEx. Returns whether it moved the origin."""
+        moved = (x, y) != (self.window_origin if window else self.viewport_origin)
+        if window:
+            self.window_origin = (x, y)
+        else:
+            self.viewport_origin = (x, y)
+        return moved
+
+    def offset_origin(self, *, window: bool, x: int, y: int) -> bool:
+        """OffsetWindowOrgEx and OffsetViewportOrgEx, whose sums wrap to 32 bits."""
+        old = self.window_origin if window else self.viewport_origin
+        return self.set_origin(window=window, x=int32(old[0] + x), y=int32(old[1] + y))
 
     def set_extent(self, *, window: bool, x: int, y: int) -> bool:
         """SetWindowExtEx and SetViewportExtEx. Returns whether it changed the extent."""

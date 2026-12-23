@@ -112,6 +112,15 @@ bidi-double-byte-natural
 bidi-double-byte-dx
 bidi-vector-turned-natural
 vector-half-turned-mirrored
+text-vertical-aligned
+text-vertical-spaced
+text-vertical-cells
+text-vertical-mirrored
+text-vertical-reading
+text-vertical-arabic
+text-upside-down-spaced
+vector-vertical-spaced
+vector-vertical-cells
 bidi-vector-turned-dx
 reading-scaled-parts-dx
 reading-scaled-parts-natural
@@ -255,6 +264,8 @@ state-review-delete-brush-saved1
 state-review-delete-palette-saved1
 state-review-delete-pen-saved1
 state-review-null-frame_region-core-dib
+state-review-layout-turns
+state-review-unknown-modes
 """
 
 # Layout flags and palette mutations lack adequate real-world corpus coverage.

@@ -24,7 +24,6 @@ from pillow_wmf.emf.dib import Fails, complete_dib
 from pillow_wmf.emf.recorder import Recorder as EMFRecorder
 from pillow_wmf.emf.transform import PlaybackTransform
 from pillow_wmf.font_scaler import scaler
-from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.gdi_math import ArcEnd, angle_arc
 from pillow_wmf.geometry import coverage_spans
 from pillow_wmf.gradient import triangle_spans
@@ -605,8 +604,8 @@ def test_world_transforms_are_judged_in_single_precision_whatever_their_products
     # Products that overflow to infinity leave a determinant of NaN, which GDI takes.
     dc.set_world_transform(2e19, 2e19, 2e19, 2e19, 0.0, 0.0)
     assert dc.mapping.world[0] == float32(2e19)
-    with pytest.raises(InvalidOperation, match="Singular"):
-        dc.set_world_transform(1e-23, 1e-23, -1e-23, 1e-23, 0.0, 0.0)
+    dc.set_world_transform(1e-23, 1e-23, -1e-23, 1e-23, 0.0, 0.0)  # Singular.
+    assert dc.mapping.world[0] == float32(2e19)
     dc.set_world_transform(1e-21, 1e-21, -1e-21, 1e-21, 0.0, 0.0)
     assert dc.mapping.world[0] == float32(1e-21)
 
