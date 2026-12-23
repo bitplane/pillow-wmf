@@ -530,9 +530,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if layout.position is not None:
             self._state.position = layout.position
             self._state.device_position = None
-            self._state.text_position = (
-                None if layout.fixed_position is None else (layout.position, layout.fixed_position)
-            )
+            self._state.fixed_position = layout.fixed_position
 
     def _prepare_ext_text_out(self, a):
         try:
@@ -624,7 +622,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._state.fixed_position = path.commands[-1][-1]
 
     def _start_point(self, *, line=False):
-        """The 28.4 point a *To call starts from: after an arc, the exact one it left.
+        """The 28.4 point a *To call starts from: after an arc or text, the exact one it left.
 
         Only LineTo floors it to a whole pixel, when it draws a solid one-pixel
         ``line`` by itself: not in a path nor on a GM_ADVANCED page that scales.
@@ -2122,9 +2120,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             self._state.position = layout.position
             self._state.device_position = None
             # A position set without its 28.4 point starts the next run afresh.
-            self._state.text_position = (
-                None if layout.fixed_position is None else (layout.position, layout.fixed_position)
-            )
+            self._state.fixed_position = layout.fixed_position
         painter.decorations(layout, rectangle, options)
 
     def _pixel(self, x, y, color, *, operation=None):

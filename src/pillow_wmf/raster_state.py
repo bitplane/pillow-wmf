@@ -124,8 +124,9 @@ class DrawingState:
     pen: Pen = field(default_factory=lambda: Pen((0, 0, 0), width=0))
     brush: Brush = field(default_factory=lambda: Brush((255, 255, 255)))
     position: tuple[int, int] = (0, 0)
-    # The exact 28.4 current point after ArcTo or AngleArc, which the next
-    # LineTo, PolylineTo or PolyBezierTo starts from; None otherwise.
+    # The exact 28.4 current point after ArcTo, AngleArc or text that moved
+    # the current position, which the next *To call or such text starts
+    # from; None otherwise.
     fixed_position: tuple[int, int] | None = None
     # The DC's cached 28.4 device position, which ArcTo starts from: the
     # device origin on a fresh DC and the device end point after LineTo,
@@ -133,10 +134,6 @@ class DrawingState:
     # logical position) after MoveTo, arcs, text and other drawing. A world
     # transform change does not update it.
     device_position: tuple[int, int] | None = (0, 0)
-    # (logical position, 28.4 device position) after current-position text:
-    # the next such run continues from the device point while the logical
-    # position is unchanged.
-    text_position: tuple[tuple, tuple[int, int]] | None = None
     # The pen lines were last drawn with and how far, in pixels, they have
     # come along its style, from where the next LineTo or other *To call
     # carries on. Another pen, MoveTo or a new scale starts the style again.

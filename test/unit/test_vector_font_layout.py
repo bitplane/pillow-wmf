@@ -377,7 +377,7 @@ def test_slanted_layout_matches_native_28_4(fonts):
     strike = face.realize(Font(height=2560, escapement=450, orientation=450, face_name=b""), (Fraction(1, 16),) * 2)
     assert strike.slanted_metrics(450) == (2047, 511)
     widths = strike.design_widths(TEXT.decode("cp1252"))
-    origins, box = strike.slanted_layout(widths, 450, 0)
+    origins, box, _ = strike.slanted_layout(widths, 450, 0)
     windows = [(1447, 1447), (2231, 663), (2955, -61), (3257, -363), None, (4343, -1449), (5188, -2294)]
     for origin, window in zip(origins, windows, strict=True):
         assert window is None or origin == window

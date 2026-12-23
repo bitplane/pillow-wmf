@@ -84,11 +84,7 @@ def surface(image):
 
 
 def current_position(dc):
-    """What GetCurrentPositionEx gives: the pixel a run ends in, mapped back, or a logical point as it is."""
-    position, continued = dc._state.position, dc._state.text_position
-    if continued is not None and any(value != int(value) for value in position):
-        return dc.mapping.device_logical_point(*(value >> 4 for value in continued[1]))
-    return tuple(map(int, position))
+    return dc._state.position
 
 
 def text_records(data):
