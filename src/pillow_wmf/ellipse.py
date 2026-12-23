@@ -494,7 +494,7 @@ def advanced_arc(
         return None
     lt, rt, lb = ((left, top), (right, top), (left, bottom))
     if whole_pixels:
-        lt, rt, lb = (tuple(16 * value for value in mapping.point(*point)) for point in (lt, rt, lb))
+        lt, rt, lb = (tuple(16 * value for value in mapping.device_point(*point)) for point in (lt, rt, lb))
     else:
         lt, rt, lb = (mapping.fixed_point(*point) for point in (lt, rt, lb))
     if inside_frame:
