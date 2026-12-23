@@ -363,7 +363,7 @@ class FontFace:
         if request.height > 0:
             # Cell-to-em conversion retains a fractional size for metrics;
             # the outline grid is realized separately at integer ppem.
-            fitted = self._em_for_cell(height)
+            fitted = None
             if fitted is not None:
                 device_scale = Fraction(fitted * (self.ascent + self.descent), self.units_per_em) / height
                 height = fitted
@@ -650,12 +650,13 @@ class FontFace:
                 f"Cannot realize font {self.family!r} at {size.height} pixels: {error}"
             ) from error
         ascent, descent = self._cell(size)
+        fitted = (across, 0, 0, -down) if self.rounds_scales and not size.escapement else size.fitted_matrix
         scan_masks = plain_masks = strike = None
         if not size.escapement:
             if size.quality == 3 and not self.hinted:
-                scan_masks = self._transformed(size, size.fitted_matrix)
+                scan_masks = self._transformed(size, fitted)
             if stretched and answered is not None:
-                plain_masks = self._transformed(size, size.fitted_matrix)
+                plain_masks = self._transformed(size, fitted)
             if outlines is None:
                 strike = self.strike(size.matrix, quality=size.quality, italic=size.italic, bold=size.bold)
         plain_width = font.size.x_ppem if stretched and self.scaled_widths.whole_pixels else mask_width
@@ -693,7 +694,7 @@ class FontFace:
             ink_window=self._ink_window(size, mask_width),
             overflowing=self.overflowing,
             # The same scaler as the glyphs'.
-            path_outlines=outlines or self._transformed(size, size.fitted_matrix),
+            path_outlines=outlines or self._transformed(size, fitted),
             decorations=self._rules(size, underline, strikeout),
         )
 
@@ -706,14 +707,13 @@ class FontFace:
 
     def _background_cell(self, size, cell):
         """The reach of an opaque run above and below its baseline."""
-        if not size.escapement % 1800:
+        if size.escapement % 1800 != 900:
             return cell
-        # General transforms bound the font's ink with an em/64
-        # safety margin. Quarter turns retain the Windows cell;
-        # oblique transforms use the font-wide outline bounding box.
-        cell = self.outline_cell if size.escapement % 900 else (self.ascent, self.descent)
+        # A quarter turn is a general transform, which bounds the Windows cell with an em/64 safety margin.
         margin, scale = self.units_per_em // 64, float32(size.height / self.units_per_em)
-        return tuple(ceil(Fraction(fixed(float32((units + margin) * scale)), 16)) for units in cell)
+        return tuple(
+            ceil(Fraction(fixed(float32((units + margin) * scale)), 16)) for units in (self.ascent, self.descent)
+        )
 
     def _alignment_cell(self, size):
         """The ascent and descent that align a run turned by a quarter; None for others, which take the cell's.

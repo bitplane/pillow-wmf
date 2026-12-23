@@ -20,6 +20,10 @@ from .constants import (
     ETO_PDY,
     ETO_RTLREADING,
     OPAQUE,
+    TA_BASELINE,
+    TA_BOTTOM,
+    TA_CENTER,
+    TA_RIGHT,
     TA_UPDATECP,
 )
 from .dbcs import DecodedText, collapse_advances
@@ -124,7 +128,7 @@ class TextPreparation(LanguagePackText):
         vector = face.vector
         oriented = vector and (request.escapement - request.orientation) % 3600
         logical_origin, origin, fixed_origin = self._reference_point(args)
-        alignment = self.state.text_state.alignment
+        alignment = self._alignment()
         # RTL layout swaps reference edges, not glyph masks or byte order.
         if self.mapping.rtl and alignment & 6 != 6:
             alignment ^= 2
@@ -195,7 +199,8 @@ class TextPreparation(LanguagePackText):
             pixels = [Fraction(value, 16) for value in fixed_origin] if vertical_advances else origin
             moved = _moved(fixed_origin, pixels, layout.position)
             return replace(layout, position=self.mapping.text_end(moved), fixed_position=moved)
-        general = not vector and self.general_text(request)
+        # GDI places outline text off the axes in one way, in either graphics mode.
+        general = not vector and bool(self.general_text(request) or request.escapement % 900)
         if not vector and (general or request.escapement % 3600) and analysed and runs is None:
             # Left to right, the language pack draws each script's characters in a part of their own,
             # and those of a single script in one call.
@@ -248,6 +253,20 @@ class TextPreparation(LanguagePackText):
         )
         return replace(layout, position=self.mapping.text_end(moved), fixed_position=moved)
 
+    def _alignment(self):
+        """The DC's text alignment, where whatever lays out a run finds TA_RIGHT, TA_CENTER, TA_BOTTOM, TA_BASELINE
+        or neither of a pair.
+
+        TA_CENTER and TA_BASELINE are two bits each. Without the one it shares with TA_BOTTOM, TA_BASELINE stays what
+        it is; without the one it shares with TA_RIGHT, TA_CENTER becomes TA_RIGHT, except in an RTL layout.
+        """
+        alignment = self.state.text_state.alignment
+        if alignment & TA_BASELINE == TA_BASELINE ^ TA_BOTTOM:
+            alignment |= TA_BASELINE
+        if alignment & TA_CENTER == TA_CENTER ^ TA_RIGHT:
+            alignment ^= TA_RIGHT if self.mapping.rtl else TA_CENTER
+        return alignment
+
     def _reference_point(self, args):
         """Where the run starts: the logical point, its pixel, and its 28.4 device position."""
         text_state = self.state.text_state
@@ -288,7 +307,7 @@ class TextPreparation(LanguagePackText):
             characters,
             reversed_reading,
             tuple(map(math.floor, origin)),
-            self.state.text_state.alignment,
+            self._alignment(),
             options,
             advances,
         )
