@@ -191,9 +191,8 @@ def _page_aligned():
     return r
 
 
-# The height, width and escapement of fonts on an unscaled page, and the heights on one that scales up by a half. Of the
-# cells in the face's table, 19, 21, 23 and 29 pixels high, only the third asks for another em than the face's
-# proportions do.
+# The height, width and escapement of fonts on an unscaled page, and the heights on one that scales up by a half. The
+# face's table has cells 19, 21, 23 and 29 pixels high; at 20 and 23 it asks for another em than the face's proportions.
 TABLE_HEIGHTS = (
     ((19, 0, 0), (20, 0, 0), (21, 0, 0), (22, 0, 0)),
     ((23, 0, 0), (24, 0, 0), (25, 0, 0), (26, 0, 0)),

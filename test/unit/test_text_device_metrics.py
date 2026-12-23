@@ -17,12 +17,39 @@ def face():
 
 
 @pytest.mark.parametrize(
-    "height,em,metrics", [(-16, 16, (15, 4)), (21, 17, (16, 5)), (22, 18, (16, 5)), (29, 24, (23, 6))]
+    "height,em,metrics",
+    [
+        (-16, 16, (15, 4)),
+        (20, 16, (15, 4)),
+        (21, 17, (16, 5)),
+        (22, 18, (16, 5)),
+        (23, 20, (17, 6)),
+        (29, 24, (23, 6)),
+        # The table has no em between 20 and 24.
+        (25, 21, (19, 6)),
+        (26, 22, (20, 7)),
+        (28, 23, (21, 7)),
+    ],
 )
 def test_device_cells_choose_outline_size_and_line_metrics(face, height, em, metrics):
     raster = face.realize(Font(height=height, quality=3), (1, 1))
     assert raster.font.size.y_ppem == em
     assert (raster.ascent, raster.descent) == metrics
+
+
+def test_a_scaled_cell_is_looked_up_in_whole_pixels(face):
+    listed, missing = (face.realize(Font(height=height, quality=3), (1.5, 1.5)) for height in (15, 17))
+    assert (listed.pixels_per_em, listed.ascent, listed.descent) == (20, 17, 6)
+    # The line keeps the exact 25.5 pixels where the em is that of 26.
+    assert (missing.pixels_per_em, missing.ascent, missing.descent) == (22, 19, 6)
+
+
+@pytest.mark.parametrize("escapement", [900, 1800, 300])
+def test_turned_text_takes_the_em_from_the_proportions(face, escapement):
+    turned = face.realize(Font(height=23, quality=3, escapement=escapement), (1, 1))
+    exact = face.em_height(23)
+    assert float(exact) == pytest.approx(23 * face.units_per_em / (face.ascent + face.descent), abs=1e-4)
+    assert turned.em_width == exact != face.realize(Font(height=23, quality=3), (1, 1)).em_width == 20
 
 
 @pytest.mark.parametrize("height", [-19, 15, 30])

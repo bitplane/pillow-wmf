@@ -263,9 +263,19 @@ class TextPreparation(LanguagePackText):
         alignment = self.state.text_state.alignment
         if alignment & TA_BASELINE == TA_BASELINE ^ TA_BOTTOM:
             alignment |= TA_BASELINE
-        if alignment & TA_CENTER == TA_CENTER ^ TA_RIGHT:
+        if self.half_centered:
             alignment ^= TA_RIGHT if self.mapping.rtl else TA_CENTER
         return alignment
+
+    @property
+    def half_centered(self) -> bool:
+        """Whether the alignment has TA_CENTER without the bit it shares with TA_RIGHT.
+
+        The language pack knows no such alignment. It places the parts of a run as for TA_LEFT, over the box GDI draws
+        by its own reading, and TA_UPDATECP leaves the current position where it measured the run: at the end of one
+        that starts from the logical origin.
+        """
+        return self.state.text_state.alignment & TA_CENTER == TA_CENTER ^ TA_RIGHT
 
     def _reference_point(self, args):
         """Where the run starts: the logical point, its pixel, and its 28.4 device position."""
