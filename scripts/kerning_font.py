@@ -968,7 +968,13 @@ def marks_font_bytes():
 
 
 def any_marks_font_bytes():
-    return font_bytes(ANY_MARKS, MARKS_GLYPHS, ANY_MARKS_FEATURES, **HEBREW_BITS)
+    """With presentation forms for alef with patah and for shin with dagesh, without and with its dot."""
+    forms = {
+        "alefpatah": (0xFB2E, 600, (40, 100, 520, 420)),
+        "shindagesh": (0xFB49, 700, (40, 0, 660, 200)),
+        "shindageshshindot": (0xFB2C, 700, (40, 200, 660, 500)),
+    }
+    return font_bytes(ANY_MARKS, MARKS_GLYPHS | forms, ANY_MARKS_FEATURES, **HEBREW_BITS)
 
 
 def plain_marks_font_bytes():

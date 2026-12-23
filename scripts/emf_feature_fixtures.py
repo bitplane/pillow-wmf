@@ -2933,12 +2933,12 @@ def script_cells(d, rows):
     for row, columns in enumerate(rows):
         for column, (face, string, *options) in enumerate(columns):
             how = options[0] if options else {}
-            advances = tuple(d.u(8 - index % 3) for index in range(len(string))) if how.get("spaced") else ()
-            turn = how.get("turn", 0)
-            text_font(d, -d.u(10), face, escapement=turn, orientation=turn)
+            steps = how.get("steps") or ([8 - index % 3 for index in range(len(string))] if how.get("spaced") else ())
+            turn, size = how.get("turn", 0), how.get("size", 10)
+            text_font(d, -d.u(size), face, escapement=turn, orientation=turn)
             if spread := how.get("spread", 0):
                 d.add(fixed.SetTextJustification(d.u(spread), string.count(" ")))
-            x, y = d.u(3 + 62 * column), d.u(11 + 14 * row)
+            x, y, advances = d.u(3 + 62 * column), d.u(11 + 14 * row), tuple(map(d.u, steps))
             d.add(ext_text_w(d, x, y, string, options=how.get("options", 0), advances=advances))
             if spread:
                 d.add(fixed.SetTextJustification(0, 0))
@@ -2952,7 +2952,8 @@ def hebrew(d):
     """Hebrew with points, in faces that place them, for the script or for any, and in one without layout.
 
     Points come out of order, without a letter and one too many, with joiners and direction marks. A face without
-    points has a ligature and kerning. The last text has a point that its face lacks.
+    points has a ligature and kerning. The lower rows have presentation forms, typed and in the place of letters with
+    points, and at twice the size points with widths of their own.
     """
     marks, plain, legacy, other = (f"Pillow WMF {name}" for name in ("Marks", "Hebrew", "Legacy Arabic", "Any Marks"))
     alef, bet, gimel, vav, lamed, shin = "\u05d0\u05d1\u05d2\u05d5\u05dc\u05e9"
@@ -2960,10 +2961,11 @@ def hebrew(d):
     zwj, lrm, rlm, forced = "\u200d\u200e\u200f\u202d"
     pointed = f"{shin}{qamats}{dot}{bet}{holam}{dagesh}{alef}{patah}"
     wrong = f"{qamats}{bet} {patah}{alef}{qamats}{patah}{dot}"
-    mixed = f"A {bet}{dagesh}{alef}1{shin}{dot}"
+    mixed = f"A {bet}{dagesh}{alef}){shin}{dot}"
     joiners = f"{bet}{zwj}{dagesh}{alef}{rlm}{patah}{lrm}{shin}"
     joined = f"{alef}{lamed}{bet}{gimel}{vav}{bet}"
     precomposed = f"\ufb2a{qamats}\ufb31{alef}{holam} {bet}{dagesh}"
+    wide = f"{bet}{patah}{holam}{alef}{patah} {qamats}{shin}{dagesh}{dot}"
     script_cells(
         d,
         (
@@ -2974,15 +2976,15 @@ def hebrew(d):
             ((marks, f"{bet}{dagesh} {alef} {shin}{dot}", SPREAD), (marks, pointed, ON_A_SLOPE)),
             ((plain, joined), (plain, joined, SPACED)),
             ((legacy, pointed), (legacy, pointed, SPACED)),
-            ((legacy, wrong), (legacy, precomposed)),
-            ((other, f"{shin}{dot}{alef}{bet}{qamats}"), (plain, f"{alef}{bet}{qamats}{alef}")),
+            ((legacy, wrong, SPACED), (legacy, precomposed)),
+            ((other, wide, {"size": 20}), (other, wide, {"size": 20, "steps": (12, 4, 5, 9, 4, 5, 3, 10, 2, 4)})),
         ),
     )
 
 
 def thaana(d):
-    """Thaana with its vowel signs, in a face with layout for it and, in the lower rows, in one without."""
-    shaped, plain = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
+    """Thaana with its vowel signs, also without a letter, among other scripts and with joiners."""
+    face = "Pillow WMF Thaana"
     haa, shaviyani, noonu, raa, baa, alifu = "\u0780\u0781\u0782\u0783\u0784\u0787"
     aba, aabaa, ibi, eebee, ubu, sukun = "\u07a6\u07a7\u07a8\u07a9\u07aa\u07b0"
     word = f"{haa}{aba}{noonu}{sukun}{raa}{ibi}{baa}{aabaa}"
@@ -2990,46 +2992,49 @@ def thaana(d):
     wrong = f"{aba}{raa} {ibi}{baa}{aba}{ibi}{noonu}"
     mixed = f"A{baa}{ibi}\u060c {raa}{aba}3"
     joiners = f"{haa}\u200d{sukun}{baa}\u200c{aba}\u200f{raa}"
+    after = f"{raa}.{aba}{noonu}3{ibi}{baa}"
     script_cells(
         d,
         (
-            ((shaped, word), (shaped, word, SPACED)),
-            ((shaped, ligature), (shaped, ligature, SPACED)),
-            ((shaped, wrong), (shaped, wrong, SPACED)),
-            ((shaped, mixed), (shaped, mixed, FROM_THE_RIGHT)),
-            ((shaped, joiners), (shaped, f"\u202d{haa}{sukun}{raa}{aba}{baa}")),
-            ((shaped, f"{haa}{aba} {raa} {baa}{ibi}", SPREAD), (shaped, word, ON_A_SLOPE)),
-            ((plain, word), (plain, word, SPACED)),
-            ((plain, wrong), (plain, mixed)),
+            ((face, word), (face, word, SPACED)),
+            ((face, ligature), (face, ligature, SPACED)),
+            ((face, wrong), (face, wrong, SPACED)),
+            ((face, mixed), (face, mixed, FROM_THE_RIGHT)),
+            ((face, joiners), (face, joiners, SPACED)),
+            ((face, f"\u202d{haa}{sukun}{raa}{aba}{baa}"), (face, word, ON_A_SLOPE)),
+            ((face, f"{haa}{aba} {raa} {baa}{ibi}", SPREAD), (face, after)),
+            ((face, after, SPACED), (face, f"\u202d{haa}{sukun}{raa}{aba}{baa}", SPACED)),
         ),
     )
 
 
 def thai(d):
-    """Thai and Lao: sara am, marks on letters and on marks, and letters losing a descender.
+    """Thai and Lao: sara am, marks on letters, on marks and on nothing, and letters losing a descender.
 
-    The lower rows have a face without layout, but with the glyphs for private use that older Thai fonts have.
+    Lao is in a face without layout too.
     """
-    shaped, plain = "Pillow WMF Thai", "Pillow WMF Plain Thai"
+    face, plain = "Pillow WMF Thai", "Pillow WMF Plain Thai"
     ko, yo, po, am, ek, tho, i, u = "\u0e01\u0e0d\u0e1b\u0e33\u0e48\u0e49\u0e34\u0e38"
     lao_ko, lao_kho, lao_am, lao_ek, lao_i, lao_u = "\u0e81\u0e82\u0eb3\u0ec8\u0eb4\u0eb8"
     marked = f"{ko}{ek}{ko}{i}{tho}{yo}{u}{po}{i}{ek}{po}{ek}"
     apart = f"{ko}{am}{ko}{ek}{am}{po}{tho}{am}"
     wrong = f"{ek}{ko}{ek}{ek} {i}{ko}\u200b{tho}"
     mixed = f"A{ko}{ek}3 {po}{am}A"
+    alone = f"{am}{ko}{i} {am}3{i}"
     lao = f"{lao_ko}{lao_i}{lao_ek}{lao_kho}{lao_u}{lao_ko}{lao_ek}{lao_am}"
+    lao_alone = f"{lao_i}{lao_ko} {lao_i}{lao_am}A{lao_i}"
     script_cells(
         d,
         (
-            ((shaped, marked), (shaped, marked[:8], SPACED)),
-            ((shaped, apart), (shaped, apart, SPACED)),
-            ((shaped, wrong), (shaped, mixed)),
-            ((shaped, lao), (shaped, lao, SPACED)),
-            ((shaped, f"{ko}{ek} {po}{am} {ko}", SPREAD), (shaped, marked[:8], ON_A_SLOPE)),
-            ((plain, marked), (plain, marked[:8], SPACED)),
-            ((plain, apart), (plain, apart, SPACED)),
-            ((plain, wrong), (plain, mixed)),
+            ((face, marked), (face, marked[:8], SPACED)),
+            ((face, apart), (face, apart, SPACED)),
+            ((face, wrong), (face, wrong, SPACED)),
+            ((face, mixed), (face, mixed, SPACED)),
+            ((face, f"{ko}{ek} {po}{am} {ko}", SPREAD), (face, marked[:8], ON_A_SLOPE)),
+            ((face, alone), (face, alone, SPACED)),
+            ((face, lao), (face, lao, SPACED)),
             ((plain, lao), (plain, lao, SPACED)),
+            ((face, lao_alone), (face, lao_alone, SPACED)),
         ),
     )
 
@@ -3678,7 +3683,7 @@ FEATURES = (
     ("arabic-numbers", arabic_numbers, (128, 51)),
     ("syriac", syriac, (128, 51)),
     ("hebrew", hebrew, (128, 51)),
-    ("thaana", thaana, (128, 51)),
+    ("thaana", thaana, (128,)),
     ("thai", thai, (128, 51)),
     ("text-minimum-em", text_minimum_em, (128,)),
     ("text-slants", text_slants, (128,)),
