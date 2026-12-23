@@ -25,7 +25,7 @@ from .gdi import InvalidOperation
 from .mapping import fixed, rounded
 from .numeric import float32, unscaled
 from .text_layout import TextLayout
-from .text_math import text_rotation
+from .text_math import glyph_spaces, text_rotation
 from .vector_font import VectorStrike, similarity
 
 
@@ -243,7 +243,7 @@ class _Run:
                 device.append(rounded(spaced[-1]))
                 # Halves round up on the page: down along a run that goes back over it.
                 exact.append(self._logical(device[-1], down=self.quarters == 2) * scale)
-        if len(device) > 1 and not self.part and not self.escapement % 900:
+        if len(device) > 1 and not self.part:
             # The extent of a whole run counts whole pixels alone.
             device[-1] = total // 65536
             exact[-1] = self._logical(device[-1], down=self.quarters == 2) * scale
@@ -255,7 +255,7 @@ class _Run:
 
         Windows does so with characters that the ANSI code page doesn't hold. Only extra can tell.
         """
-        if self.ansi_run or self.part or not self.outline or self.escapement % 900 or not any(self.rounded_spaces):
+        if self.ansi_run or self.part or not self.outline or not any(self.rounded_spaces):
             return ()
         return {indices[-1] + 1 for _, indices in itemize_letters(self.characters, range(len(self.characters)))}
 
@@ -403,9 +403,9 @@ class _Run:
     def rounded_spaces(self):
         """The character and break extra after each glyph, in whole 28.4 units."""
         scale = self.scale * self.device_scale
-        return glyph_spaces(
-            [glyph.advance * 16 for glyph in self.glyphs], self.breaks, self.extra, self.justification, scale
-        )
+        count, justified = self.justification
+        extra, justified = _fixed_steps((self.extra * scale, justified * scale))
+        return glyph_spaces([glyph.advance * 16 for glyph in self.glyphs], self.breaks, extra, count, justified)
 
     def _moved_back(self, total):
         """How far the alignment moves a run of a 28.4 length back."""
@@ -1028,21 +1028,6 @@ class _TurnedRun(_SlantedRun):
         xs, ys = zip(*((dx - sx, dy - sy) for dx, dy in self.placed[1]), strict=True)
         left, right, top, bottom = x + (min(xs) >> 4), x - (-max(xs) >> 4), y + (min(ys) >> 4), y - (-max(ys) >> 4)
         return self._past_far_edge(((left, top), (right, top), (right, bottom), (left, bottom)))
-
-
-def glyph_spaces(advances, breaks, extra, justification, scale):
-    """What character extra and justification add after each glyph, given their advances, in 28.4 units.
-
-    Character extra that would take an advance to zero or below is left out. The breaks share the justification's extra
-    toward zero, each losing at the most what its advance and character extra come to.
-    """
-    count, justified = justification
-    extra, justified = _fixed_steps((extra * scale, justified * scale))
-    share = int(justified / count) if count else 0
-    return [
-        (extra if advance + extra > 0 else 0) + (max(share, -advance - extra) if is_break and justified else 0)
-        for advance, is_break in zip(advances, breaks, strict=True)
-    ]
 
 
 def _fixed_steps(offsets):

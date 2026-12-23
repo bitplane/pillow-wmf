@@ -10,7 +10,8 @@ from PIL import ImageFont
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, Limits, RasterContext, UnsupportedOperation
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.glyph import Glyph
-from pillow_wmf.text_placement import glyph_spaces, layout_text
+from pillow_wmf.text_math import glyph_spaces
+from pillow_wmf.text_placement import layout_text
 from pillow_wmf.wmf.objects import Font
 
 FONT_PATH = Path(__file__).resolve().parents[2] / "test/fonts/layout.ttf"
@@ -210,24 +211,23 @@ def test_device_advances_round_halves_up_before_logical_conversion(text, scale, 
 
 
 @pytest.mark.parametrize(
-    "extra,justification,scale,spaces",
+    "extra,count,justified,spaces",
     [
-        (0, (2, 5), 1, [0, 40, 40]),
-        (0, (-2, 5), 1, [0, -40, -40]),
-        (0, (-2, -5), 1, [0, 40, 40]),
-        # The page's extra is rounded to a sixteenth, and each break's share cut.
-        (0, (3, -5), Fraction(1, 3), [0, -9, -9]),
+        (0, 2, 80, [0, 40, 40]),
+        (0, -2, 80, [0, -40, -40]),
+        (0, -2, -80, [0, 40, 40]),
+        (0, 3, -28, [0, -9, -9]),
         # A break shrinks to nothing, and no further.
-        (0, (1, -9), 1, [0, -64, -48]),
-        (-1, (1, -9), 1, [-16, -64, -48]),
-        (0, (0, -9), 1, [0, 0, 0]),
+        (0, 1, -144, [0, -64, -48]),
+        (-16, 1, -144, [-16, -64, -48]),
+        (0, 0, -144, [0, 0, 0]),
         # Character extra that would leave nothing of a glyph isn't added, but counts in how far a break shrinks.
-        (-3, (0, 0), 1, [-48, -48, 0]),
-        (-3, (1, -9), 1, [-48, -64, 0]),
+        (-48, 0, 0, [-48, -48, 0]),
+        (-48, 1, -144, [-48, -64, 0]),
     ],
 )
-def test_negative_extra_and_counts(extra, justification, scale, spaces):
-    assert glyph_spaces([112, 64, 48], [False, True, True], extra, justification, scale) == spaces
+def test_negative_extra_and_counts(extra, count, justified, spaces):
+    assert glyph_spaces([112, 64, 48], [False, True, True], extra, count, justified) == spaces
 
 
 def test_text_beyond_the_ansi_code_page_is_justified_item_by_item():

@@ -20,6 +20,7 @@ and each origin then rounds to a pixel, ``(p + 8) >> 4``.
 
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import accumulate
 from math import floor, hypot, sqrt
 
 from .freetype_face import UnrealizedFont
@@ -82,18 +83,16 @@ def place_run(
     vertical_advances=(),
     baseline=None,
     side=None,
-    extra=0,
-    break_extra=0,
-    breaks=(),
+    spaces=None,
     max_pixels,
 ):
     """Place glyphs by native general-transform placement; ``origin`` is 28.4.
 
     ``baseline`` gives the unit baseline vector and the logical-to-28.4 scale
     along it; ``side`` the same across it, for paired (ETO_PDY) advances.
-    ``extra`` and ``break_extra`` are 28.4 spacing along the baseline after
-    every glyph and after each glyph whose position is in ``breaks``.
+    ``spaces`` are the 28.4 spacing along the baseline after each glyph.
     """
+    spaces = spaces or (0,) * len(letters)
     horizontal, vertical = alignment & 6, alignment & 24
     origin_x, origin_y = origin
     frame = font.frame()
@@ -108,14 +107,13 @@ def place_run(
     if font.advance_matrix is not None or vertical_advances:
         # Paired advances, too, place each glyph by its centre.
         rises = (vertical_advances, side) if vertical_advances else None
-        positions, bounds = _escapement_positions(font, letters, advances, baseline, extra, break_extra, breaks, rises)
+        positions, bounds = _escapement_positions(font, letters, advances, baseline, spaces, rises)
     elif advances:
         ux, uy, scale = baseline
         total = 0
-        for number, value in enumerate(advances):
+        for value, spaced in zip(advances, accumulate(spaces), strict=True):
             total += value
-            along = half_away(float32(float32(total) * float32(scale)))
-            along += extra * (number + 1) + break_extra * sum(1 for b in breaks if b <= number)
+            along = half_away(float32(float32(total) * float32(scale))) + spaced
             x = half_away(float32(ux * float32(along)))
             y = half_away(float32(uy * float32(along)))
             positions.append((x, y))
@@ -124,12 +122,9 @@ def place_run(
         sx = sy = 0
         base = font.frame().base
         unit = tuple(int(value * (1 << 32)) for value in base)
-        for number, (drawn, index) in enumerate(letters):
+        for (drawn, index), space in zip(letters, spaces, strict=True):
             dx, dy = drawn.advance(index)
-            sx, sy = sx + dx, sy + dy
-            spacing = extra + (break_extra if number in breaks else 0)
-            if spacing:
-                sx, sy = sx + unit[0] * spacing, sy + unit[1] * spacing
+            sx, sy = sx + dx + unit[0] * space, sy + dy + unit[1] * space
             positions.append((sx >> 32, sy >> 32))
     total = positions.pop()
     if horizontal == 2:
@@ -202,7 +197,7 @@ def _escapement_split(font, ux, uy):
     return f(f(f(sx * uy) - f(ux * sy)) / cross), f(f(f(ux * by) - f(bx * uy)) / cross)
 
 
-def _escapement_positions(font, letters, advances, baseline, extra, break_extra, breaks, rises=None):
+def _escapement_positions(font, letters, advances, baseline, spaces, rises=None):
     """28.4 glyph origins along an escapement that differs from the glyph orientation, and the cell they fill.
 
     Each glyph's centre (origin plus half its device advance) lies on the
@@ -249,7 +244,7 @@ def _escapement_positions(font, letters, advances, baseline, extra, break_extra,
             logical += advances[number]
             carry = half_away(float32(float32(logical) * float32(scale)))
         else:
-            carry = carry + back + forward + extra + (break_extra if number in breaks else 0)
+            carry = carry + back + forward + spaces[number]
     if not advances:
         carry = half_away(float32(float32(half_away(float32(carry / scale))) * float32(scale)))
     end = (half_away(float32(carry * ux)), half_away(float32(carry * uy)))
@@ -348,14 +343,14 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
         # length: the run's notional width through the matrix's x column,
         # each component rounded to 28.4, measured, and rounded to logical
         # units of ``recorded_scale`` (28.4 per logical unit), plus the
-        # run's logical character ``spacing``.
+        # run's ``spacing``.
         vector = tuple(
             half_away(
                 sum(own.design_advances.get(i, 0) * Fraction(float32(16 * own.matrix[column])) for own, i in letters)
             )
             for column in (0, 2)
         )
-        logical = half_away(Fraction(along(vector)) / Fraction(recorded_scale)) + spacing
+        logical = half_away(Fraction(along(vector) + spacing) / Fraction(recorded_scale))
         length = half_away(float32(logical * recorded_scale))
     sampled = drawn and bool(run.offsets) and font.turned_samples()
     if drawn and run.offsets:
@@ -487,16 +482,17 @@ def baseline_vector(matrix, world_baseline):
     return ux, uy, scale
 
 
-def turned_advances(letters, scale):
+def turned_advances(letters, spaces, scale):
     """The logical advances of a rotated or sheared run that is given none.
 
-    The 28.4 device advances accumulate, are converted to logical units and
-    rounded half up; simulated bold adds a pixel to each glyph.
+    The 28.4 device advances and the ``spaces`` after them accumulate, are
+    converted to logical units and rounded half up; simulated bold adds a
+    pixel to each glyph.
     """
     logical, previous, bold, device = [], 0, 0, 0
-    for font, index in letters:
+    for (font, index), space in zip(letters, spaces, strict=True):
         bold += 1 if font.embolden and font.design_advances.get(index, 0) else 0
-        device += font.glyph_advance(index, bold=False)[0]
+        device += font.glyph_advance(index, bold=False)[0] + space
         position = half_away(Fraction(device + 16 * bold) / Fraction(scale))
         logical.append(position - previous)
         previous = position

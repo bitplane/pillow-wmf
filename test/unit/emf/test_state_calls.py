@@ -37,7 +37,6 @@ FONTS = FontCollection(
 NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("state_calls.json.gz").read_bytes()))
 
 # What differs from Windows for reasons other than the state, by the number of the case.
-SLANTED = {533, 534, 535}  # The box of an outline run at a slant, a pixel or two too small or large.
 DRAWN = {419}  # One row of a rectangle whose page keeps a shear from GM_ADVANCED.
 
 
@@ -183,12 +182,12 @@ def test_records_are_those_windows_writes():
     for number, case in enumerate(CASES):
         if case in NATIVE and recorded(case) != defined_bytes(bytes.fromhex(NATIVE[case]["records"])):
             different.add(number)
-    assert different == SLANTED
+    assert not different
 
 
 def test_pictures_are_those_windows_draws():
     different = {number for number, case in enumerate(CASES) if case in NATIVE and drawn(case) != NATIVE[case]["drawn"]}
-    assert different == DRAWN | SLANTED
+    assert different == DRAWN
 
 
 def test_every_state_call_is_in_the_random_sequences():
