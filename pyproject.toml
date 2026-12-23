@@ -38,6 +38,7 @@ dev = [
     "pytest",
     "coverage",
     "pytest-cov",
+    "pytest-xdist",
     "pyyaml",
     "build",
     "twine",
