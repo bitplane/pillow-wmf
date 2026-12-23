@@ -214,6 +214,8 @@ class TrueTypeBoxes(_Boxes):
         self._data = font.reader["glyf"]
         self._starts = font["loca"].locations
         self._metrics = font["hmtx"].metrics
+        head = font["head"]
+        self._whole_em = head.unitsPerEm if head.flags & 8 else None
         end = 0
         for start in self._starts:
             if start < end:
@@ -227,6 +229,9 @@ class TrueTypeBoxes(_Boxes):
 
     def _glyph(self, index: int) -> bytes:
         return self._data[self._starts[index] : self._starts[index + 1]]
+
+    def _bearing(self, index: int) -> int:
+        return self._metrics.get(index, (0, 0))[1]
 
     def _measure(self, index):
         if not 0 <= index < min(len(self._starts) - 1, len(self._metrics)):
@@ -261,7 +266,7 @@ class TrueTypeBoxes(_Boxes):
         count = len(self._starts) - 1
         if not any(self._data[start] & 0x80 for start, end in pairwise(self._starts) if end - start >= 10):
             return None
-        return Composites(self._glyph, count)
+        return Composites(self._glyph, self._bearing, count, self._whole_em)
 
 
 class OutlineBoxes(_Boxes):

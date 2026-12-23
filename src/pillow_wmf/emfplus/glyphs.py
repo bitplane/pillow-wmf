@@ -16,10 +16,10 @@ from PIL import Image
 
 from ..binary import ResourceLimitError
 from ..budget import charge_bitmap_work, charge_painting
-from ..components import offset_grids, shift_outline, sized_offsets
+from ..components import offset_grids, shift_outline
 from ..font import FontFace
 from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
-from ..freetype_face import RASTER_OVERFLOW, UnrealizedFont, draw_outline, load_glyph
+from ..freetype_face import RASTER_OVERFLOW, UnrealizedFont, draw_outline, load_placed
 from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
@@ -289,14 +289,9 @@ class GlyphSource(OutlineFont):
             if self.whole:
                 width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
             face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
-            load_glyph(face, index, self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
-            if self.composites is not None:
-                size = face.size
-                grids = offset_grids(scale.turn, cleartype=self._cleartype())
-                offsets = sized_offsets(size.x_scale, size.y_scale, hinted=True, grids=grids)
-                shifts = self.composites.contour_shifts(index, offsets)
-                if shifts is not None:
-                    shift_outline(face.glyph.outline, shifts)
+            flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
+            grids = offset_grids(scale.turn, cleartype=self._cleartype())
+            load_placed(face, index, flags, self.composites, grids)
             xx, xy, yx, yy = scale.turn
         else:
             face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)

@@ -9,10 +9,10 @@ from threading import Lock
 import freetype as ft
 
 from .binary import ResourceLimitError
-from .components import offset_grids, scaled_offsets, shift_outline, sized_offsets
+from .components import offset_grids, scaled_offsets
 from .face_metrics import ScaledWidths, character_glyph
 from .font_scaler import OBLIQUE, scaler
-from .freetype_face import FREETYPE, Face, UnrealizedFont, load_glyph, unpack_bitmap
+from .freetype_face import FREETYPE, Face, UnrealizedFont, load_glyph, load_placed, unpack_bitmap
 from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start, pixel_mask
 from .mapping import rounded
 from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
@@ -239,9 +239,8 @@ class RasterFont:
             sampled_end = self._sampled_end(index, self.hinted and (masks is None or masks is not self.plain_masks))
         if self.quality != 3 and not (bold and italic) and self.pixels_per_em and not self.hinted:
             samples = self._driver_samples(index)
-        load_glyph(self.font, index, self._target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
+        self._load_placed(index, self._target)
         slot = self.font.glyph
-        self._place_components(index, hinted=True)
         # The pixels that the glyph touches before bold is simulated.
         slope = float(SLANT) * italic
         xs = [x + slope * y for x, y in slot.outline.points] or [0]
@@ -367,9 +366,7 @@ class RasterFont:
         The outline is the one that the instructions leave without smoothing,
         which also settles widths.
         """
-        flags = ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
-        load_glyph(self.font, index, flags if hinted else flags | ft.FT_LOAD_NO_HINTING)
-        self._place_components(index, hinted=hinted)
+        self._load_placed(index, ft.FT_LOAD_TARGET_MONO | (0 if hinted else ft.FT_LOAD_NO_HINTING))
         outline = self.font.glyph.outline
         if not outline.points:
             return 0
@@ -378,16 +375,11 @@ class RasterFont:
             ft.FT_Outline_Transform(byref(outline._FT_Outline), byref(shear))
         return cleartype_end(Fraction(self.font.glyph.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS).xMax, 64))
 
-    def _place_components(self, index, *, hinted) -> None:
-        """Move the components of the composite glyph just loaded to where GDI's scaler puts them."""
-        if self.composites is None:
-            return
-        size = self.font.size
+    def _load_placed(self, index, flags) -> None:
+        """Load a glyph with its components where GDI's scaler puts them."""
         grids = offset_grids((1, 0, int(self.synthetic_italic), 1), cleartype=self.quality not in (3, 4))
-        offsets = sized_offsets(size.x_scale, size.y_scale, hinted=hinted, grids=grids)
-        shifts = self.composites.contour_shifts(index, offsets)
-        if shifts is not None:
-            shift_outline(self.font.glyph.outline, shifts)
+        flags |= ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
+        load_placed(self.font, index, flags, self.composites, grids)
 
     def _settled_advance(self, index) -> int | None:
         """The advance of an upright glyph of a TrueType font, or None if its instructions have to tell.

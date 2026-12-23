@@ -9,6 +9,7 @@ import freetype as ft
 from fontTools.ttLib import TTFont
 from PIL import Image
 
+from .components import placed_offsets, shift_outline
 from .gdi import UnsupportedOperation
 
 # freetype-py shares one FT_Library, whose face list is not thread-safe:
@@ -37,15 +38,46 @@ class Face(ft.Face):
         return cls.from_bytes(_without_strikes(data, index))
 
 
-def load_glyph(face, index, flags):
+def load_glyph(face, index, flags) -> int:
     """Load a glyph, without hinting where the font program or the control value program fails: Windows then
-    draws the outlines as they are."""
+    draws the outlines as they are. Return the flags that loaded it."""
     try:
         face.load_glyph(index, flags)
     except ft.FT_Exception as error:
         if flags & ft.FT_LOAD_NO_HINTING or error.errcode not in INSTRUCTION_ERRORS:
             raise
-        face.load_glyph(index, flags | ft.FT_LOAD_NO_HINTING)
+        flags |= ft.FT_LOAD_NO_HINTING
+        face.load_glyph(index, flags)
+    return flags
+
+
+def load_placed(face, index, flags, composites, grids) -> None:
+    """Load a glyph at the face's size as ``load_glyph`` does, with its components where GDI's scaler puts them.
+
+    ``composites`` are the font's, None without any, and ``grids`` what ``offset_grids`` gives.
+    """
+    flags = load_glyph(face, index, flags)
+    if composites is None or not composites.components(index):
+        return
+    loaded = {index: face.glyph.outline.points}
+
+    def points(glyph):
+        if glyph not in loaded:
+            face.load_glyph(glyph, flags)
+            loaded[glyph] = face.glyph.outline.points
+        return loaded[glyph]
+
+    # Without smoothing, the instructions fit the glyph's origin too.
+    hinted, unsmoothed = not flags & ft.FT_LOAD_NO_HINTING, flags >> 16 & 15 == ft.FT_RENDER_MODE_MONO
+    fitted, smoothed = hinted and unsmoothed, hinted and not unsmoothed
+    # Smoothed glyphs are measured at the size's own scales, which are a little off for a font of whole pixels per em.
+    scales = composites.scales(face.size, hinted=fitted)
+    offsets = placed_offsets(composites, points, scales, grids=grids, fitted=fitted, smoothed=smoothed)
+    shifts = composites.contour_shifts(index, offsets)
+    if len(loaded) > 1:
+        face.load_glyph(index, flags)
+    if shifts is not None:
+        shift_outline(face.glyph.outline, shifts)
 
 
 @lru_cache(maxsize=32)
