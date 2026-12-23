@@ -118,11 +118,12 @@ def rows(channels, bits, *, order="<", width=WIDTH, height=HEIGHT, top=0, planes
 
 def tiff(pages, order="<", *, magic=42, tail=b""):
     """A file of ``pages``, each (entries, strips): ``entries`` maps tags to (type, values), and the
-    offsets and sizes of ``strips`` go to the tags of strips, or of tiles with a tile width."""
+    offsets and sizes of ``strips`` go to the tags of strips, or of tiles with a tile width. Tags that are mapped to
+    None are left out."""
     out = bytearray(order.replace("<", "II").replace(">", "MM").encode() + struct.pack(f"{order}HI", magic, 0))
     link = 4
     for entries, strips in pages:
-        entries = dict(entries)
+        entries = {tag: entry for tag, entry in dict(entries).items() if entry is not None}
         offsets = []
         for strip in strips:
             offsets.append(len(out))

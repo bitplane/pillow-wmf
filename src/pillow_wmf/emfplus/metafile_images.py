@@ -13,6 +13,7 @@ play in one of three ways:
 
 from dataclasses import replace
 
+from .. import compressed
 from ..binary import FormatError, Limits
 from ..emf.file import Header
 from ..playback import Omission
@@ -116,6 +117,8 @@ def play_metafile_image(
     # These play the files that have such records.
     from . import player, wmf_picture
 
+    if compressed.accepts(image.data):
+        return ()  # Windows draws none, not even those it would draw if they were not compressed.
     nesting = nesting.deeper()
     window = None
     # A few records can play the same metafile over and over.
