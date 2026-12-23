@@ -6,10 +6,13 @@ character joins the cluster before it as long as the tables of states below
 allow it. Text without a letter to stand on has a circle.
 """
 
+from itertools import accumulate
+
 from .gdi_indic import CIRCLE, IGNORED, JOINERS, ZWJ, ZWNJ, kinds_of, placed_glyphs, walked
 from .opentype import Entry
 from .scripts import KHMER
 from .shaped_glyphs import ENGINES, EVERY, FORMATTING, Shown
+from .uniscribe import CHARACTER
 
 _ZERO_WIDTH_SPACE = "\u200b"
 
@@ -154,7 +157,12 @@ def khmer(strike, shaper, text):
             rest[:] = [*rest[-2:], *rest[:-2]]
             below = True
     shown = [first + rest for first, rest in found]
-    return _shaped(strike, shaper, shown, numbers, across=_KHMER_ENGINE.across, hides=JOINERS)
+    glyphs, starts = _shaped(strike, shaper, shown, numbers, across=_KHMER_ENGINE.across, hides=JOINERS)
+    # Justified text and explicit advances widen the last glyph of each cluster but the last one.
+    ends = {end - 1 for end in accumulate(map(len, shown[:-1]))}
+    for glyph in glyphs:
+        glyph.kind = CHARACTER if glyph.cluster in ends else 0
+    return glyphs, starts
 
 
 def myanmar(strike, shaper, text):
