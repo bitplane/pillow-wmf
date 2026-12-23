@@ -55,7 +55,7 @@ LATER = frozenset(("GDEF", "GSUB", "GPOS", "JSTF", "gasp", "hdmx", "LTSH", "vmtx
 
 
 def damaged_table(family: str, tag: str) -> PlaybackError:
-    return PlaybackError(f"The font {family!r} has a damaged {tag} table")
+    return PlaybackError(f"The font {family!r} has a damaged {tag.strip()} table")
 
 
 class LaterTables(NumberedFont):
@@ -265,11 +265,15 @@ class TrueTypeBoxes(_Boxes):
 
 
 class OutlineBoxes(_Boxes):
-    """The bounds of PostScript outlines, which have to be drawn for it."""
+    """The bounds of PostScript outlines, which have to be drawn for it.
 
-    def __init__(self, data: bytes, index: int):
+    ``family`` and ``tag`` name the font and the outlines' table in the ``PlaybackError`` for a damaged one.
+    """
+
+    def __init__(self, data: bytes, index: int, family: str, tag: str):
         super().__init__()
         self._file, self._index = data, index
+        self._family, self._tag = family, tag
         self._opened = None
         self._lock = Lock()
 
@@ -281,6 +285,20 @@ class OutlineBoxes(_Boxes):
         self._lock = Lock()
 
     def _measure(self, index):
+        try:
+            found = self._drawn(index)
+        except MemoryError:
+            raise
+        except Exception as error:
+            # Only fontTools runs in there, and it raises errors of any kind for what it did not expect in a table.
+            raise damaged_table(self._family, self._tag) from error
+        if found is None:
+            return None
+        bearing, (left, bottom, right, top) = found
+        return (bearing, bearing + right - left), (bottom, top)
+
+    def _drawn(self, index):
+        """The left side bearing and the bounds of a glyph; None without ink."""
         with self._lock:  # Drawing an outline parses it in place.
             if self._opened is None:
                 font = TTFont(BytesIO(self._file), fontNumber=self._index, lazy=True)
@@ -292,11 +310,7 @@ class OutlineBoxes(_Boxes):
                 return None
             name, pen = names[index], BoundsPen(glyphs)
             glyphs[name].draw(pen)
-            bearing = metrics[name][1]
-        if pen.bounds is None:
-            return None
-        left, bottom, right, top = (round(value) for value in pen.bounds)
-        return (bearing, bearing + right - left), (bottom, top)
+            return None if pen.bounds is None else (metrics[name][1], tuple(round(value) for value in pen.bounds))
 
 
 class Extents:
