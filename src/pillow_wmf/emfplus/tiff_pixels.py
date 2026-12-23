@@ -18,9 +18,8 @@ from .decoding import (
     rgba,
 )
 from .jpeg_files import load_jpeg
-from .pixels import REFERENCE_DPI, StoredPixels, UnreadableImage, check_size
+from .pixels import StoredPixels, UnreadableImage, check_size
 
-TIFF_ACROSS, TIFF_DOWN = 282, 283
 TIFF_MOST_SAMPLES = 10  # Windows opens fewer.
 TIFF_DEEPEST_SAMPLE = 32
 UNSPECIFIED, PREMULTIPLIED, STRAIGHT = 0, 1, 2
@@ -31,6 +30,8 @@ INVERTED = bytes(range(255, -1, -1))
 
 def load_tiff(data: bytes, limit: int) -> StoredPixels:
     found = _directory(data)
+    if found.ignored.get(tiff_files.COMPRESSION) == tiff_files.IFD:
+        raise UnreadableImage("Windows does not open a TIFF image whose compression is the place of a directory")
     if min(found.value(data, tiff_files.WIDTH, 0), found.value(data, tiff_files.HEIGHT, 0)) < 1:
         raise UnreadableImage("A TIFF image without pixels")
     if not found.values(data, tiff_files.BITS, [1]):  # Without values that can be read, there is one bit.
@@ -48,6 +49,7 @@ def load_tiff(data: bytes, limit: int) -> StoredPixels:
         jpeg, rebuilt = tiff_files.old_jpeg(data, found)
         picture = load_jpeg(jpeg, limit)
         picture.without_alpha = False  # The decoder of TIFF gives alpha for a table to change.
+        picture.dpi = tiff_files.dots_per_inch(data, found)  # Not that of the JPEG file.
         if rebuilt:
             picture.approximation = tiff_files.REBUILT_JPEG
         return picture
@@ -133,7 +135,8 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
     photometric, extra = found.value(data, tiff_files.PHOTOMETRIC), found.values(data, tiff_files.EXTRA_SAMPLES, [])
     planar = found.value(data, tiff_files.PLANAR, 1) == 2
     width = found.value(data, tiff_files.WIDTH, 0)
-    changes: dict = {tiff_files.ORIENTATION: None}  # GDI+ does not turn the image.
+    dpi = tiff_files.dots_per_inch(data, found)
+    changes: dict = {}
     if photometric is None and samples == 3:
         changes[tiff_files.PHOTOMETRIC] = [tiff_files.RGB]
         photometric = tiff_files.RGB
@@ -180,7 +183,7 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
         raise UnreadableImage(f"Windows does not open TIFF images of several samples of {bits[0]} bits")
     if wide:
         image, values = _tiff_samples(data, found, changes, samples, bits[0], limit)
-        size, dpi = (width, image.height), _tiff_dpi(image, image.tag_v2)
+        size = width, image.height
         if by_profile:
             return _profiled_samples(TIFF_PROFILED[photometric], values, bits[0], size, dpi)
         planes = [tiff_files.levels(plane, bits[0]) for plane in values]
@@ -203,29 +206,30 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
         check_convertible(image.mode, "TIFF")
         if max(tags.get(tiff_files.BITS, (1,))) > 8:
             # Bits per sample are those of the first sample, and 16 bits without JPEG are read as greys before.
-            raise ValueError(f"TIFF images in {PROFILED_NAMES[image.mode]} of more than 8 bits with {compression}")
-        return profiled(image, _tiff_dpi(image, tags))
+            raise UnreadableImage(f"TIFF images in {PROFILED_NAMES[image.mode]} of more than 8 bits with {compression}")
+        return profiled(image, dpi)
     if image.mode == "PA":
         image = decoded(image).convert("RGB")  # Alpha beside indexes is ignored.
     elif image.mode == "F":
         charge_bitmap_work(image.width * image.height * GREY_WORK)
         levels = tiff_files.float_levels(decoded(image), photometric == tiff_files.WHITE_IS_ZERO)
-        return rgba(Image.frombytes("L", image.size, levels), _tiff_dpi(image, tags))
+        return rgba(Image.frombytes("L", image.size, levels), dpi)
     elif image.mode in ("I;16", "I;16B"):
         image = tiff_files.little_endian(decoded(image)) if image.mode == "I;16B" else image
-        return rgba(grey_image(image, None), _tiff_dpi(image, tags))
+        return rgba(grey_image(image, None), dpi)
     # Pillow leaves out extra samples of no meaning in planes, as Windows ignores them beside grey.
     modes = ("RGBA", "LA") if extra and image.mode not in ("RGB", "L") else ("1", "L", "P", "RGB")
     if image.mode not in modes or max(tags.get(tiff_files.BITS, (1,))) > 8:
-        raise ValueError(f"TIFF images in mode {image.mode}, which no sample layout that reaches here gives")
+        raise UnreadableImage(f"TIFF images in mode {image.mode}, which no sample layout that reaches here gives")
     if not lossless and compression != "jpeg":
-        raise ValueError(f"TIFF images with compression {compression}, which Windows does not know")
-    return rgba(image, _tiff_dpi(image, tags), pixel_format)
+        raise UnreadableImage(f"TIFF images with compression {compression}, which Windows does not know")
+    return rgba(image, dpi, pixel_format)
 
 
 def _tiff_zeros(data: bytes, found: tiff_files.Directory, size: tuple[int, int], limit: int) -> StoredPixels:
     """The picture of samples of zero, which Windows draws for a compression that it does not know."""
     photometric = found.value(data, tiff_files.PHOTOMETRIC, tiff_files.RGB)
+    dpi = tiff_files.dots_per_inch(data, found)
     check_size(*size, limit)
     charge_bitmap_work(size[0] * size[1])
     if photometric == tiff_files.YCBCR:
@@ -233,7 +237,7 @@ def _tiff_zeros(data: bytes, found: tiff_files.Directory, size: tuple[int, int],
     if photometric in TIFF_PROFILED:
         mode = TIFF_PROFILED[photometric]
         check_convertible(mode, "TIFF")
-        return profiled(Image.new(mode, size, (0, 128, 128) if mode == "LAB" else 0), REFERENCE_DPI)
+        return profiled(Image.new(mode, size, (0, 128, 128) if mode == "LAB" else 0), dpi)
     if photometric == tiff_files.PALETTE:
         colormap = found.values(data, tiff_files.COLORMAP, [])
         third = len(colormap) // 3
@@ -244,7 +248,7 @@ def _tiff_zeros(data: bytes, found: tiff_files.Directory, size: tuple[int, int],
         raise UnreadableImage(
             f"Windows does not open TIFF images in colour space {photometric} of an unknown compression"
         )
-    return rgba(Image.new("RGB", size, color))
+    return rgba(Image.new("RGB", size, color), dpi)
 
 
 def _tiff_samples(
@@ -300,9 +304,3 @@ def _profiled_samples(mode: str, values: list, bits: int, size: tuple[int, int],
     count = len(mode)
     colours = Image.merge(mode, [Image.frombytes("L", size, plane) for plane in planes[:count]])
     return profiled(colours, dpi)
-
-
-def _tiff_dpi(image: Image.Image, tags) -> tuple[float, float]:
-    if TIFF_ACROSS in tags and TIFF_DOWN in tags:  # Otherwise Pillow takes 1 DPI.
-        return tuple(float(value) for value in image.info.get("dpi", REFERENCE_DPI))
-    return REFERENCE_DPI

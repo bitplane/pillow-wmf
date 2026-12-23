@@ -190,7 +190,7 @@ def plane_page(*, bits=16, offsets=None, counts=None, compression=1, tiles=None)
     fields[places] = (LONG, starts[: offsets or len(starts)]) if offsets != 0 else None
     fields[sizes] = (LONG, lengths[: counts or len(lengths)]) if counts != 0 else None
     fields = {tag: value for tag, value in fields.items() if value is not None}
-    return _replaced(data, fields)
+    return replaced(data, fields)
 
 
 def _entries(data):
@@ -207,7 +207,7 @@ def _entries(data):
     return found
 
 
-def _replaced(data, fields):
+def replaced(data, fields):
     """The file with a new directory of ``fields`` after it, in place of the first."""
     out = bytearray(data)
     out += bytes(len(out) % 2)
@@ -242,7 +242,7 @@ def strip_files():
     yield plane_page(bits=8, offsets=4)
     single = tiff([page(3, 8, RGB, compression=DEFLATE, strips=[stored(rows(3, 8))])])
     found = _entries(single)
-    yield _replaced(
+    yield replaced(
         single,
         {
             tag: (LONG if tag == STRIP_OFFSETS else SHORT, values)
@@ -445,8 +445,8 @@ def decompile_files():
     plain = tiff([page(3, 8, RGB)])
     found = _entries(plain)
     fields = {tag: (LONG if tag in (STRIP_OFFSETS, STRIP_COUNTS) else SHORT, values) for tag, values in found.items()}
-    yield _replaced(plain, fields | {STRIP_OFFSETS: (BYTE, found[STRIP_OFFSETS])})
-    yield _replaced(plain, fields | {STRIP_COUNTS: (RATIONAL, [found[STRIP_COUNTS][0], 1])})
+    yield replaced(plain, fields | {STRIP_OFFSETS: (BYTE, found[STRIP_OFFSETS])})
+    yield replaced(plain, fields | {STRIP_COUNTS: (RATIONAL, [found[STRIP_COUNTS][0], 1])})
     # CMYK and CIELab of too few samples.
     yield tiff([page(3, 8, SEPARATED)])
     yield tiff([page(2, 8, CIELAB)])
@@ -455,9 +455,9 @@ def decompile_files():
     yield tiff([page(5, 2, RGB, extra=(2, 0))])  # RGB and alpha of 2 bits, and a sample of no meaning.
     # Bits per sample and rows per strip whose values lie beyond the file.
     fields = {tag: (LONG if tag in (STRIP_OFFSETS, STRIP_COUNTS) else SHORT, values) for tag, values in found.items()}
-    beyond = _replaced(plain, fields)
-    yield _pointed_beyond(beyond, BITS)
-    yield _pointed_beyond(beyond, ROWS_PER_STRIP, kind=LONG, count=3)
+    beyond = replaced(plain, fields)
+    yield pointed_beyond(beyond, BITS)
+    yield pointed_beyond(beyond, ROWS_PER_STRIP, kind=LONG, count=3)
     # LZW of the old kind, and the floating point predictor, cut short.
     yield tiff([page(3, 8, RGB, compression=LZW, strips=[old_lzw(rgb)[:150]])])
     predicted_floats = float_predicted(floats, WIDTH)
@@ -469,7 +469,7 @@ def decompile_files():
     yield tiff([page(1, 32, GREY, compression=DEFLATE, strips=[stored(predicted_floats)], entries=float_predictor)])
 
 
-def _pointed_beyond(data, tag, *, kind=SHORT, count=None):
+def pointed_beyond(data, tag, *, kind=SHORT, count=None):
     """The file with the entry of ``tag`` pointing at values beyond its end."""
     (start,) = struct.unpack_from("<I", data, 4)
     (entries,) = struct.unpack_from("<H", data, start)

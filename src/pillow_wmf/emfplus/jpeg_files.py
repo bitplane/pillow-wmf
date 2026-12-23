@@ -2,7 +2,7 @@
 
 from PIL import Image
 
-from .decoding import DamagedImage, check_convertible, open_image, profiled, rgba
+from .decoding import DamagedImage, check_convertible, open_image, per_centimetre, profiled, resolution, rgba
 from .pixels import REFERENCE_DPI, StoredPixels, UnreadableImage
 
 JPEG_END = b"\xff\xd9"
@@ -18,15 +18,15 @@ def load_jpeg(data: bytes, limit: int) -> StoredPixels:
     if image.mode == "CMYK":
         check_convertible(image.mode, "JPEG")
     elif image.mode not in ("L", "RGB"):
-        raise ValueError(f"Pillow reads JPEG files only as L, RGB and CMYK, not {image.mode}")
+        raise UnreadableImage(f"Pillow reads JPEG files only as L, RGB and CMYK, not {image.mode}")
     unit, density = image.info.get("jfif_unit"), image.info.get("jfif_density", (0, 0))
     if "jfif" not in image.info:
         # Without a JFIF segment, the resolution of an Exif one counts.
         exif = image.getexif()
         unit, density = {2: 1, 3: 2}.get(exif.get(EXIF_UNIT, 2)), tuple(exif.get(tag, 0) for tag in EXIF_DENSITY)
     dpi = REFERENCE_DPI
-    if unit in (1, 2) and all(_positive(value) for value in density):
-        dpi = tuple(float(value) * (1.0 if unit == 1 else 2.54) for value in density)
+    if unit in (1, 2):
+        dpi = resolution(*density, float if unit == 1 else per_centimetre)
     try:
         return _jpeg_pixels(image, dpi)
     except DamagedImage:
@@ -41,14 +41,6 @@ def load_jpeg(data: bytes, limit: int) -> StoredPixels:
             except DamagedImage:
                 pass
         raise UnreadableImage("Windows does not draw a JPEG image whose decoder fails before its pixels") from None
-
-
-def _positive(value) -> bool:
-    """Whether a value of a tag is a number above zero, not text, several values or a fraction of nothing."""
-    try:
-        return value > 0
-    except TypeError:
-        return False
 
 
 def _jpeg_pixels(image: Image.Image, dpi: tuple[float, float]) -> StoredPixels:
