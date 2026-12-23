@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 from .font_tables import NumberedFont, post_header
 from .gdi import UnsupportedOperation
-from .opentype import check_places
 
 
 def character_glyph(face, character, missing_glyph) -> int:
@@ -139,6 +138,5 @@ class UprightMetrics:
                     subtable = getattr(subtable, "ExtSubTable", subtable)
                     if subtable.LookupType == 1:
                         pairs = subtable.mapping.items()
-                        result.update((font.getGlyphID(old), font.getGlyphID(new)) for old, new in pairs)
-        check_places(result.values(), font.getGlyphOrder())
+                        result.update((old, new) for old, new in pairs if new < font.getGlyphCount())
         return result

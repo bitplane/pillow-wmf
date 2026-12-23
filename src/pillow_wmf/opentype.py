@@ -74,19 +74,14 @@ class OpenTypeLayout:
 
     def __init__(self, font, scripts=None):
         self._family = font.family
-        order = font.getGlyphOrder()
-        self._ids = {name: index for index, name in enumerate(order)}
+        self._count = font.getGlyphCount()
         gdef = font["GDEF"].table if "GDEF" in font else None
         classes = getattr(gdef, "GlyphClassDef", None)
-        self.classes = None if classes is None else self._ids_of(classes.classDefs)
+        self.classes = None if classes is None else dict(classes.classDefs)
         attach = getattr(gdef, "MarkAttachClassDef", None)
-        self.attach = {} if attach is None else self._ids_of(attach.classDefs)
+        self.attach = {} if attach is None else dict(attach.classDefs)
         sets = getattr(gdef, "MarkGlyphSetsDef", None)
-        self.mark_sets = (
-            []
-            if sets is None
-            else [frozenset(self._ids[name] for name in coverage.glyphs) for coverage in sets.Coverage]
-        )
+        self.mark_sets = [] if sets is None else [frozenset(coverage.glyphs) for coverage in sets.Coverage]
         table = font[self.TAG].table
         found = {record.ScriptTag: record.Script for record in reversed(table.ScriptList.ScriptRecord)}
         script = next(found[tag] for tag in scripts or self.SCRIPTS if tag in found)
@@ -116,11 +111,14 @@ class OpenTypeLayout:
         """Whether the face's table has one of the scripts."""
         return not script_tags(font, cls.TAG).isdisjoint(scripts or cls.SCRIPTS)
 
-    def _ids_of(self, mapping):
-        return {self._ids[name]: value for name, value in mapping.items() if name in self._ids}
+    def _has(self, *glyphs):
+        """Whether the font has some glyphs.
 
-    def _glyph(self, name):
-        return self._ids[name]
+        One that was cut down without its layout tables names glyphs that it
+        lost. Those match nothing in a text, and a substitution by one is left
+        out, as tools that cut down a font's tables too leave it out.
+        """
+        return max(glyphs, default=0) < self._count
 
     def _lookup(self, lookup):
         flag = lookup.LookupFlag
@@ -137,7 +135,6 @@ class OpenTypeLayout:
 
     def _context_table(self, chained, table):
         """A contextual subtable as matchers of (backtrack, input after the first, lookahead) and its rules."""
-        ids = self._glyph
         fmt = table.Format
         prefix = "Chain" if chained else ""
 
@@ -147,27 +144,27 @@ class OpenTypeLayout:
             return found
 
         if fmt == 1:
-            coverage = {ids(name): index for index, name in enumerate(table.Coverage.glyphs)}
+            coverage = {glyph: index for index, glyph in enumerate(table.Coverage.glyphs)}
             sets = getattr(table, f"{prefix}{self.RULE}RuleSet")
             rules = []
             for rule_set in sets:
                 group = []
                 for rule in getattr(rule_set, f"{prefix}{self.RULE}Rule") if rule_set else ():
-                    back = tuple(map(ids, rule.Backtrack)) if chained else ()
-                    ahead = tuple(map(ids, rule.LookAhead)) if chained else ()
-                    group.append((back, tuple(map(ids, rule.Input)), ahead, records(rule)))
+                    back = tuple(rule.Backtrack) if chained else ()
+                    ahead = tuple(rule.LookAhead) if chained else ()
+                    group.append((back, tuple(rule.Input), ahead, records(rule)))
                 rules.append(tuple(group))
             check_places(coverage.values(), rules)
             return ("glyphs", coverage, None, tuple(rules))
         if fmt == 2:
-            coverage = {ids(name): 0 for name in table.Coverage.glyphs}
+            coverage = dict.fromkeys(table.Coverage.glyphs, 0)
             if chained:
                 definitions = tuple(
-                    self._ids_of(_class_definition(getattr(table, name)))
+                    _class_definition(getattr(table, name))
                     for name in ("BacktrackClassDef", "InputClassDef", "LookAheadClassDef")
                 )
             else:
-                definitions = (self._ids_of(_class_definition(table.ClassDef)),) * 3
+                definitions = (_class_definition(table.ClassDef),) * 3
             sets = getattr(table, f"{prefix}{self.RULE}ClassSet")
             rules = []
             for rule_set in sets:
@@ -181,7 +178,7 @@ class OpenTypeLayout:
             return ("classes", coverage, definitions, tuple(rules))
 
         def coverages(tables):
-            return tuple(frozenset(map(ids, c.glyphs)) for c in tables)
+            return tuple(frozenset(c.glyphs) for c in tables)
 
         if chained:
             back, inputs, ahead = (

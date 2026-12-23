@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables import otTables
 from fontTools.ttLib.tables.DefaultTable import DefaultTable
 
 from pillow_wmf import Font, FontCollection, FontFace, Recorder, render
@@ -15,8 +16,10 @@ from pillow_wmf.emfplus import Points, Writer
 from pillow_wmf.emfplus import objects as plus
 from pillow_wmf.emfplus.constants import DriverStringOption, StringFormatFlag
 from pillow_wmf.emfplus.drawing import DrawDriverString, DrawString
+from pillow_wmf.font_tables import NumberedFont
 from pillow_wmf.opentype import Entry, _Lookup
 from pillow_wmf.playback import PlaybackError
+from pillow_wmf.substitution import Substitutions
 
 FONTS = Path(__file__).parents[1] / "fonts"
 KSSA, HEHS, COMMA = "\u0915\u094d\u0937", "\u0647" * 3, "\u3001"
@@ -40,6 +43,14 @@ def edited(name, tag, change):
         stream = BytesIO()
         font.save(stream)
     return FontFace(stream.getvalue())
+
+
+def numbered(name, tag, change):
+    """A test font with a table changed by glyph numbers, which may be others than it has."""
+    with NumberedFont(FONTS / name) as font:
+        change(font[tag].table)
+        data = font[tag].compile(font)
+    return damaged(name, tag, lambda _: data)
 
 
 def _drawn(record, format=None):
@@ -104,7 +115,6 @@ def refusal(data, face):
         ("arabic.ttf", "GSUB", word(78, 0x1100), gdi, HEHS),  # A lookup that it does not have.
         ("arabic.ttf", "JSTF", lambda _: b"\0\1", gdi, HEHS),
         ("upright.ttf", "vmtx", cut(9), upright, COMMA),
-        ("upright.ttf", "GSUB", word(84, 0x7000), upright_characters, COMMA),  # Glyphs that it does not have.
     ],
 )
 def test_unreadable_tables_are_named(name, tag, change, draw, text):
@@ -146,6 +156,94 @@ def test_damage_that_a_text_does_not_need_draws(name, tag, change, text, other):
     assert picture(gdiplus(face, text), face) == expected
     refusal(gdiplus(face, other), face)
     assert picture(gdiplus(face, text), face) == expected
+
+
+def _first(table, lookup=0):
+    return table.LookupList.Lookup[lookup].SubTable[0]
+
+
+def _ligatures(glyph):
+    """Another glyph, or none, for a font's first ligature."""
+
+    def change(table):
+        for ligatures in _first(table).ligatures.values():
+            ligatures[0].LigGlyph = glyph
+            if glyph is None:
+                del ligatures[0]
+
+    return change
+
+
+def _verticals(glyph):
+    def change(table):
+        mapping = _first(table).mapping
+        mapping.update(dict.fromkeys(mapping, glyph))
+        if glyph is None:
+            mapping.clear()
+
+    return change
+
+
+def _more_ligatures(table):
+    """Rules that begin with a glyph the font lacks, or need one."""
+    ligatures = _first(table).ligatures
+    first, (sound,) = next(iter(ligatures.items()))
+    lacking = copy(sound)
+    lacking.Component = [LACKED]
+    ligatures[first] = [lacking, sound]
+    ligatures[LACKED] = [sound]
+
+
+def _more_covered(table):
+    context = _first(table, 4)
+    for coverage in context.InputCoverage + context.LookAheadCoverage:
+        coverage.glyphs.append(LACKED)
+
+
+def _more_classes(table):
+    table.GlyphClassDef.classDefs[LACKED] = 3
+
+
+def _unchanged(table):
+    pass
+
+
+LACKED = 0x7000
+
+
+@pytest.mark.parametrize(
+    ("name", "tag", "change", "same", "draw", "text"),
+    [
+        ("devanagari.ttf", "GSUB", _ligatures(LACKED), _ligatures(None), gdiplus, KSSA),
+        ("upright.ttf", "GSUB", _verticals(LACKED), _verticals(None), upright, COMMA),
+        ("upright.ttf", "GSUB", _verticals(LACKED), _verticals(None), upright_characters, COMMA),
+        ("devanagari.ttf", "GSUB", _more_ligatures, _unchanged, gdiplus, KSSA),
+        ("arabic-marks.ttf", "GSUB", _more_covered, _unchanged, gdi, "\u0628\u0647"),
+        ("arabic-marks.ttf", "GDEF", _more_classes, _unchanged, gdi, "\u0628\u0647"),
+    ],
+)
+def test_glyphs_that_a_font_lacks_have_no_effect(name, tag, change, same, draw, text):
+    """As in a font that was cut down without its layout tables."""
+    face, expected = numbered(name, tag, change), numbered(name, tag, same)
+    assert picture(draw(face, text), face) == picture(draw(expected, text), expected)
+
+
+def test_substitutions_by_glyphs_that_a_font_lacks_are_left_out():
+    with FontFace.from_path(FONTS / "arabic-marks.ttf").tables() as font:
+        read = Substitutions(font)._subtable
+    multiple, alternate, reverse = (
+        otTables.MultipleSubst(),
+        otTables.AlternateSubst(),
+        otTables.ReverseChainSingleSubst(),
+    )
+    multiple.mapping = {1: [2, LACKED], 2: [3, 4], 3: []}
+    alternate.alternates = {1: [LACKED, 2], 2: [LACKED], 3: []}
+    reverse.Coverage = otTables.Coverage()
+    reverse.Coverage.glyphs, reverse.Substitute = [1, 2], [LACKED, 3]
+    reverse.BacktrackCoverage = reverse.LookAheadCoverage = []
+    assert read(2, multiple) == {2: (3, 4), 3: ()}
+    assert read(3, alternate) == {1: 2}
+    assert read(8, reverse) == ({2: 3}, (), ())
 
 
 def test_threads_get_the_same_answers():

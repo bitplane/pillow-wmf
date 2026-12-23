@@ -17,30 +17,30 @@ class Substitutions(OpenTypeLayout):
     keeping = False
 
     def _subtable(self, kind, table):
-        ids = self._glyph
         if kind == 1:
-            return {ids(a): ids(b) for a, b in table.mapping.items()}
+            return {a: b for a, b in table.mapping.items() if self._has(b)}
         if kind == 2:
-            return {ids(a): tuple(ids(b) for b in seq) for a, seq in table.mapping.items()}
+            return {a: tuple(seq) for a, seq in table.mapping.items() if self._has(*seq)}
         if kind == 3:
-            return {ids(a): ids(alternates[0]) for a, alternates in table.alternates.items() if alternates}
+            found = {a: next(filter(self._has, alternates), None) for a, alternates in table.alternates.items()}
+            return {a: b for a, b in found.items() if b is not None}
         if kind == 4:
             return {
-                ids(first): tuple(
-                    (tuple(ids(c) for c in ligature.Component), ids(ligature.LigGlyph)) for ligature in ligatures
+                first: tuple(
+                    (tuple(ligature.Component), ligature.LigGlyph)
+                    for ligature in ligatures
+                    if self._has(ligature.LigGlyph)
                 )
                 for first, ligatures in table.ligatures.items()
             }
         if kind in (5, 6):
             return self._context_table(kind == 6, table)
         if kind == 8:
-            coverage = {ids(name): index for index, name in enumerate(table.Coverage.glyphs)}
-            check_places(coverage.values(), table.Substitute)
+            check_places(range(len(table.Coverage.glyphs)), table.Substitute)
             return (
-                coverage,
-                tuple(frozenset(map(ids, c.glyphs)) for c in table.BacktrackCoverage),
-                tuple(frozenset(map(ids, c.glyphs)) for c in table.LookAheadCoverage),
-                tuple(map(ids, table.Substitute)),
+                {a: b for a, b in zip(table.Coverage.glyphs, table.Substitute, strict=False) if self._has(b)},
+                tuple(frozenset(c.glyphs) for c in table.BacktrackCoverage),
+                tuple(frozenset(c.glyphs) for c in table.LookAheadCoverage),
             )
         raise ValueError(f"GSUB lookup type {kind}")
 
@@ -108,11 +108,11 @@ class Substitutions(OpenTypeLayout):
         return None
 
     def _reverse(self, buffer, position, lookup):
-        for coverage, back, ahead, substitutes in lookup.subtables:
+        for substitutes, back, ahead in lookup.subtables:
             glyph = buffer[position].glyph
-            if glyph not in coverage:
+            if glyph not in substitutes:
                 continue
             before, after = ([covered.__contains__ for covered in side] for side in (back, ahead))
             if self._beside(buffer, position, lookup, -1, before) and self._beside(buffer, position, lookup, 1, after):
-                self._set(buffer, position, substitutes[coverage[glyph]])
+                self._set(buffer, position, substitutes[glyph])
                 return

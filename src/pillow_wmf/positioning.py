@@ -38,18 +38,17 @@ class Positions(OpenTypeLayout):
         self.units_per_em = font["head"].unitsPerEm
 
     def _subtable(self, kind, table):
-        ids = self._glyph
         if kind in (7, 8):
             return self._context_table(kind == 8, table)
         if kind == 1:
             values = table.Value if table.Format == 2 else [table.Value] * len(table.Coverage.glyphs)
-            return {ids(name): _value(value) for name, value in zip(table.Coverage.glyphs, values, strict=False)}
+            return {glyph: _value(value) for glyph, value in zip(table.Coverage.glyphs, values, strict=False)}
         if kind == 2:
             return self._pairs(table)
         if kind == 3:
             return {
-                ids(name): (_anchor(record.EntryAnchor), _anchor(record.ExitAnchor))
-                for name, record in zip(table.Coverage.glyphs, table.EntryExitRecord, strict=False)
+                glyph: (_anchor(record.EntryAnchor), _anchor(record.ExitAnchor))
+                for glyph, record in zip(table.Coverage.glyphs, table.EntryExitRecord, strict=False)
             }
         if kind not in (4, 5, 6):
             raise ValueError(f"GPOS lookup type {kind}")
@@ -71,33 +70,32 @@ class Positions(OpenTypeLayout):
         nested = kind == 5
         return (
             {
-                ids(name): (record.Class, _anchor(record.MarkAnchor))
-                for name, record in zip(marks.glyphs, mark_array.MarkRecord, strict=False)
+                glyph: (record.Class, _anchor(record.MarkAnchor))
+                for glyph, record in zip(marks.glyphs, mark_array.MarkRecord, strict=False)
             },
             {
-                ids(name): [list(map(_anchor, part)) for part in anchors] if nested else list(map(_anchor, anchors))
-                for name, anchors in zip(targets.glyphs, bases, strict=False)
+                glyph: [list(map(_anchor, part)) for part in anchors] if nested else list(map(_anchor, anchors))
+                for glyph, anchors in zip(targets.glyphs, bases, strict=False)
             },
         )
 
     def _pairs(self, table):
-        ids = self._glyph
-        covered = [ids(name) for name in table.Coverage.glyphs]
+        covered = table.Coverage.glyphs
         both = bool(table.ValueFormat2)
         if table.Format == 1:
             return (
                 both,
                 {
                     first: {
-                        ids(record.SecondGlyph): (_value(record.Value1), _value(record.Value2))
+                        record.SecondGlyph: (_value(record.Value1), _value(record.Value2))
                         for record in pairs.PairValueRecord
                     }
                     for first, pairs in zip(covered, table.PairSet, strict=False)
                 },
                 None,
             )
-        firsts = self._ids_of(table.ClassDef1.classDefs)
-        seconds = self._ids_of(table.ClassDef2.classDefs)
+        firsts = dict(table.ClassDef1.classDefs)
+        seconds = dict(table.ClassDef2.classDefs)
         rows = [
             [(_value(record.Value1), _value(record.Value2)) for record in row.Class2Record]
             for row in table.Class1Record

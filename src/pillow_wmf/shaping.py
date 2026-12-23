@@ -206,7 +206,7 @@ class ArabicShaper(Substitutions):
             for record in font["JSTF"].table.JstfScriptRecord:
                 if record.JstfScriptTag == "arab" and record.JstfScript.ExtenderGlyph is not None:
                     names = record.JstfScript.ExtenderGlyph.ExtenderGlyph
-                    shaper.extenders = tuple(map(shaper._glyph, names[:10]))
+                    shaper.extenders = tuple(filter(shaper._has, names[:10]))
         return shaper
 
     def shape(self, text, cmap, blank):
