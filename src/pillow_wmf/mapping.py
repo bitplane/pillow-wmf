@@ -501,6 +501,9 @@ class Mapping:
 
     def clip_displacement(self, x: int, y: int) -> tuple[int, int]:
         """OffsetClipRgn rounds transformed distances symmetrically at ties."""
+        if self.rotated:
+            m11, m12, m21, m22 = self.device_world[:4]
+            return round_half_away(x * m11 + y * m21), round_half_away(x * m12 + y * m22)
         if self.world != IDENTITY_TRANSFORM:
             return tuple(half_away(value * scale) for value, scale in zip((x, y), self.linear_scale, strict=True))
         result = []

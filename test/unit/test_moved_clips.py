@@ -126,9 +126,7 @@ def test_clips_of_polygons_match_sets_of_pixels(seed):
                 x, y, mode = generator.randint(-9, 9), generator.randint(-9, 9), generator.choice((RGN_AND, RGN_DIFF))
                 rectangle = (x, y, x + generator.randint(0, 9), y + generator.randint(0, 9))
                 region = RegionMask.from_rectangles((rectangle,))
-                clip = (clip.intersect if mode == RGN_AND else clip.exclude)(rectangle, SURFACE)
-            else:
-                clip = clip.combine(region, mode, SURFACE)
+            clip = clip.combine(region, mode, SURFACE)
             pixels = _pixels(region if isinstance(region, RegionMask) else region.clipped(AROUND))
             if mode == RGN_COPY or (mode == RGN_AND and reference is None):
                 reference = pixels

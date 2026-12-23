@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 from itertools import islice
 
 from .bitmap import DIBLayout, RGBBitmap
-from .clip import ClipRegion
+from .clip import REGION_LIMIT, ClipRegion, PolygonRegion, Region, RegionMask, too_tall
 from .color_adjustment import NEUTRAL, ColorAdjustment
 from .constants import (
     AD_CLOCKWISE,
@@ -310,6 +310,23 @@ class DrawingState:
 
     def snapshot(self):
         return replace(self, mapping=replace(self.mapping))
+
+    def clip_shape(self, name: str, left: int, top: int, right: int, bottom: int) -> Region | None:
+        """What IntersectClipRect or ExcludeClipRect changes the clip by, or None if the call fails."""
+        mapping = self.mapping
+        if not mapping.rotated:
+            return RegionMask.from_rectangles(((*mapping.clip_point(left, top), *mapping.clip_point(right, bottom)),))
+        if any(not -REGION_LIMIT <= edge < REGION_LIMIT for edge in (left, top, right, bottom)):
+            return None
+        # Under rotation the clip rectangle becomes a filled parallelogram:
+        # IntersectClipRect rounds its corners to device pixels first,
+        # ExcludeClipRect keeps them in 28.4.
+        corners = ((left, top), (right, top), (right, bottom), (left, bottom))
+        if name == "intersect_clip_rect":
+            polygon = [tuple(16 * value for value in mapping.device_point(*point)) for point in corners]
+        else:
+            polygon = [mapping.fixed_point(*point) for point in corners]
+        return None if too_tall((polygon,)) else PolygonRegion((polygon,))
 
     # The current position
 
