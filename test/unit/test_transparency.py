@@ -1,7 +1,6 @@
 """Pictures without their page: what RGBA holds of a drawing, and what it says of the rest."""
 
 import logging
-import sys
 from io import BytesIO
 from pathlib import Path
 
@@ -199,7 +198,7 @@ def test_something_missing_in_one_drawing_makes_the_whole_picture_the_fallback(m
         if len(pages) == 2:
             raise UnsupportedOperation("Record 1: missing")
 
-    monkeypatch.setattr(sys.modules["pillow_wmf.render"], "play_gdi_plus", play)
+    monkeypatch.setattr("pillow_wmf.emfplus.play", play)
     writer = Writer(dual=True)
     writer.gdi(gdi.CreateBrushIndirect(1, 0, 0x0000FF, 0), gdi.SelectObject(1), gdi.Rectangle(2, 2, 12, 12))
     picture = render(emfplus(square(0xFF00FF00), writer=writer), (SIZE, SIZE), transparent=True)

@@ -53,7 +53,7 @@ Grayscale (ANTIALIASED_QUALITY)
 """
 
 from collections import defaultdict
-from functools import lru_cache
+from functools import cache, lru_cache
 from itertools import product
 
 CLEARTYPE_SAMPLES = 6
@@ -93,14 +93,27 @@ def _filtered(left, here, right):
     return left[2] + here[0] + here[1], sum(here), here[1] + here[2] + right[0]
 
 
-# The levels filtering across gives, least first, and the nearest of them to each other three.
-_FILTERED = sorted(
-    {_filtered(left, here, right) for left, here, right in product(product(range(3), repeat=3), repeat=3)}
-)
-_NEAREST = {
-    levels: min(_FILTERED, key=lambda kept: sum((a - b) ** 2 for a, b in zip(levels, kept, strict=True)))
-    for levels in product(range(CLEARTYPE_LEVELS + 1), repeat=3)
-}
+@cache
+def _filtered_levels():
+    """The levels filtering across gives, least first."""
+    return sorted(
+        {_filtered(left, here, right) for left, here, right in product(product(range(3), repeat=3), repeat=3)}
+    )
+
+
+@cache
+def _nearest_levels():
+    """The nearest of those to each three levels."""
+    return {
+        levels: min(_filtered_levels(), key=lambda kept: sum((a - b) ** 2 for a, b in zip(levels, kept, strict=True)))
+        for levels in product(range(CLEARTYPE_LEVELS + 1), repeat=3)
+    }
+
+
+@cache
+def _nearest_bytes():
+    """The same as bytes, for the levels that the filter cannot give."""
+    return {bytes(levels): bytes(kept) for levels, kept in _nearest_levels().items() if levels != kept}
 
 
 def _joint_box(glyphs):
@@ -142,22 +155,21 @@ def combined_cleartype(glyphs):
                     merged[here : here + 3] = under
                 elif any(under):
                     total = tuple(min(a + b, CLEARTYPE_LEVELS) for a, b in zip(under, over, strict=True))
-                    merged[here : here + 3] = _NEAREST[total]
+                    merged[here : here + 3] = _nearest_levels()[total]
             out[at : at + 3 * w] = merged
     return left, top, (width, height), bytes(out)
 
 
-# Each weighed sum of five rows' levels over the weights, rounded half up, and the filter's nearest levels to each
-# three that it cannot give.
+# Each weighed sum of five rows' levels over the weights, rounded half up.
 _ROUNDED = bytes((value + sum(_ROW_WEIGHTS) // 2) // sum(_ROW_WEIGHTS) for value in range(256))
-_NEAREST_BYTES = {bytes(levels): bytes(kept) for levels, kept in _NEAREST.items() if levels != kept}
 
 
 def _nearest(levels):
     """A row of levels, three a pixel, with each pixel's the nearest the filter can give."""
+    nearest = _nearest_bytes()
     out = bytearray(levels)
     for at in range((len(levels) - len(levels.lstrip(b"\0"))) // 3 * 3, len(levels.rstrip(b"\0")), 3):
-        if kept := _NEAREST_BYTES.get(levels[at : at + 3]):
+        if kept := nearest.get(levels[at : at + 3]):
             out[at : at + 3] = kept
     return bytes(out)
 
