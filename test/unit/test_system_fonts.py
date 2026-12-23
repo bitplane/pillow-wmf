@@ -500,6 +500,29 @@ def test_coverage_fallback_preserves_primary_and_reports_holes(installed):
     assert {s.reason for s in fonts.substitutions} == {"glyph coverage", "missing glyph"}
 
 
+def test_a_character_for_private_use_has_no_covering_face(installed):
+    fonts = SystemFontCollection(paths=[installed("Arial", keep={65}), SOURCE.with_name("symbols.ttf")])
+    assert fonts.covering_face(request("Other"), 65).family == "Arial"
+    icons = installed("Icons", keep={66})
+    with TTFont(icons) as font:
+        for table in font["cmap"].tables:
+            table.cmap |= dict.fromkeys((0xE000, 0xF090, 0xF8FF), table.cmap[66])
+        font.save(icons)
+    fonts = SystemFontCollection(paths=[icons])
+    assert fonts.covering_face(request(), 66).family == "Icons"
+    assert not any(fonts.covering_face(request(), code) for code in (0xE000, 0xF090, 0xF8FF))
+    # The font itself still draws its own, as a symbol font does.
+    fonts.layout_font(request("Icons"), fonts.resolve(request("Icons")), (1, 1), characters="\uf090")
+    symbols = SystemFontCollection(paths=[SOURCE.with_name("symbols.ttf")])
+    named = request("Pillow WMF Symbols", charset=2)
+    face = symbols.resolve(named)
+    text = symbols.decode(named, face, b"A")
+    assert text == "\uf041"
+    run = symbols.layout_font(named, face, (1, 1), characters=text)
+    assert run.primary.cmap.get(0xF041) and not run.fallbacks
+    assert not fonts.substitutions and not symbols.substitutions
+
+
 def test_substitution_does_not_change_byte_encoding(installed):
     fonts = SystemFontCollection(paths=[installed("Arial", keep={65})])
     req = request(charset=204)

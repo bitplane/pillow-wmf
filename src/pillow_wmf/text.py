@@ -41,6 +41,7 @@ from .text_encoding import (
     UTF8_CODEPAGE,
     blank_control,
     decode_codepage,
+    private_use,
 )
 from .wingdings import decode_wingdings
 
@@ -283,6 +284,10 @@ class FontCollection:
     DEVICE_DEFAULT_FONT, uses ``default_font``; without one it uses the
     System stock font, as a native DC does.
     """
+
+    # Whether whoever supplies the fonts names the faces that fill a face's gaps, so that
+    # characters for private use mean the same in them.
+    named_links = True
 
     def __init__(
         self,
@@ -927,6 +932,8 @@ class FontRun:
     # A raster or vector strike's language pack fallback for text: a call
     # giving its run, or None.
     missing_fallback: "Callable[[], FontRun | None] | None" = field(default=None, compare=False)
+    # As ``FontCollection.named_links``.
+    named_links: bool = True
 
     @property
     def ascent(self):
@@ -1062,7 +1069,7 @@ class FontRun:
     def _language_pack_fallback(self, character):
         """The run drawing a character the language pack does not find in a strike; None for the strike's own."""
         strike = self.primary
-        if not strike.scripted or is_control(character) or "\ue000" <= character < "\uf900":
+        if not strike.scripted or is_control(character) or private_use(ord(character)):
             return None
         if strike.finds(character):
             return None
@@ -1088,7 +1095,7 @@ class FontRun:
         codepoint = ord(character)
         if self.primary.cmap.get(codepoint):
             return self.primary.glyph(character, max_pixels)
-        for fallback in self.fallbacks:
+        for fallback in self.fallbacks if self.named_links or not private_use(codepoint) else ():
             if fallback.cmap.get(codepoint):
                 glyph = fallback.glyph(character, max_pixels)
                 # GDI's linked-font lookup rejects zero-advance candidates,

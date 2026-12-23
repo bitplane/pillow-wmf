@@ -20,6 +20,7 @@ from .mapping import CONVERSION_LIMIT
 from .numeric import float32
 from .raster_state import DrawingState
 from .text import DEFAULT_FONT, FontCollection, StockFont
+from .text_encoding import private_use
 from .text_math import glyph_rotation
 from .transformed_font import (
     font_transform,
@@ -411,7 +412,10 @@ class TextRealization:
         """
         missing = {c for c in characters if not is_control(c) and not character_glyph(face, c, None)}
         found = {}
-        for fallback in self.fonts.fallback_faces(request, face, missing) if missing else ():
+        fallbacks = self.fonts.fallback_faces(request, face, missing) if missing else ()
+        if not self.fonts.named_links:
+            missing = {c for c in missing if not private_use(ord(c))}
+        for fallback in fallbacks:
             asked = request
             if isinstance(fallback, BitmapFontFace):
                 continue
