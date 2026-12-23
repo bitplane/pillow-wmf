@@ -211,7 +211,6 @@ class BitmapFontFace:
     vector = False
     # As ``FontFace`` has them, for a face without OpenType tables.
     whole_advances = False
-    arabic_shaper = None
     substituted_scripts = frozenset()
 
     def __init__(self, fonts):
@@ -248,6 +247,10 @@ class BitmapFontFace:
         else:
             self.codepages = 1 << TEXT_CHARSETS.get(first.charset, (None, 0))[1]
         self._sizes = {}
+
+    def shaper(self, script):
+        """As ``FontFace`` has it, for a face without OpenType tables."""
+        return None
 
     @classmethod
     def from_bytes(cls, data):

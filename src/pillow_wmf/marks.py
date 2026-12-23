@@ -14,7 +14,6 @@ get a dotted circle of their own to stand on.
 import unicodedata
 from dataclasses import dataclass, field
 
-CIRCLE = "◌"
 _MARKS = frozenset(map(chr, (*range(0x300, 0x340), 0x342, 0x343, *range(0x345, 0x34F), 0x360, 0x361, 0x362)))
 _PAIRS = {
     (chr(int(base, 16)), chr(int(mark, 16))): chr(code)

@@ -52,6 +52,7 @@ STAGES = (
 _GLOBAL = frozenset(("ccmp", "locl", "rlig", "rclt", "calt", "liga", "mset"))
 
 
+CIRCLE = "◌"
 _JOINER = "\u034f"
 # Combining marks that modify their letter, by UTR #53.
 _MODIFIERS = frozenset(map(chr, (0x654, 0x655, 0x658, 0x6DC, 0x6E3, 0x6E7, 0x6E8, 0x8CA, 0x8CB, 0x8CD, 0x8CE, 0x8CF)))
@@ -113,27 +114,29 @@ DALATH_RISH = frozenset("\u0715\u0716\u072a\u072f")
 
 
 def syriac_forms(text):
-    """``joining_forms`` as DirectWrite takes it for Syriac.
+    """``joining_forms`` as Uniscribe and DirectWrite take it for Syriac.
 
     No letter takes its isolated form. Alaph, which joins only the letter
     before it, takes forms of its own: med2 where it joins that letter and
     another letter follows, fin3 at the end of a word after Dalath or Rish,
     which do not join it, and fin2 at the end of a word after another letter
-    that does not join it.
+    that does not join it. An Alaph after nothing but others has neither.
     """
     forms = joining_forms(text)
     letters = [index for index, character in enumerate(text) if _joining(character) != "T"]
+    # Whether the word has only had Alaphs so far.
+    alaphs = True
     for place, index in enumerate(letters):
         after = letters[place + 1] if place + 1 < len(letters) else None
         followed = after is not None and _joining(text[after]) != "U"
         if text[index] == ALAPH and forms[index] == "fina":
             forms[index] = "med2" if followed else "fina"
         elif text[index] == ALAPH and forms[index] == "isol":
-            before = letters[place - 1] if place else None
-            previous = text[before] if before is not None and _joining(text[before]) != "U" else None
-            forms[index] = None if previous is None or followed else "fin3" if previous in DALATH_RISH else "fin2"
+            unformed = alaphs or followed
+            forms[index] = None if unformed else "fin3" if text[letters[place - 1]] in DALATH_RISH else "fin2"
         elif forms[index] == "isol":
             forms[index] = None
+        alaphs = _joining(text[index]) == "U" or alaphs and text[index] == ALAPH
     return forms
 
 
@@ -159,6 +162,18 @@ def ordered_text(text):
         characters = list(group)
         result += _ordered_marks(characters) if marked else characters
     return "".join(result)
+
+
+def circled(text):
+    """``text`` with a dotted circle under each mark that begins it. Syriac's abbreviation mark needs none."""
+    marks = list(takewhile(lambda c: attaches(c) and unicodedata.category(c)[0] == "M", text))
+    return "".join(CIRCLE + mark for mark in marks) + text[len(marks) :]
+
+
+def uncircled(starts, shown, text):
+    """Of the clusters of ``shown``, a ``circled`` text, those of the text's own characters."""
+    circles = (len(shown) - len(text)) * 2
+    return [*starts[1:circles:2], *starts[circles:]]
 
 
 def marked_letters(text):
@@ -198,24 +213,24 @@ class ArabicShaper(Substitutions):
     extenders = ()
 
     @classmethod
-    def read(cls, font):
-        """The face's Arabic shaper, or None when its GSUB table has no ``arab`` script."""
-        if not cls.supports(font):
+    def read(cls, font, script):
+        """The face's shaper of a joined script, by its OpenType tag, or None when its GSUB table lacks that."""
+        if not cls.supports(font, (script,)):
             return None
-        shaper = cls(font)
-        if ArabicPositioner.supports(font):
-            shaper.positioner = ArabicPositioner(font)
+        shaper = cls(font, (script,))
+        if ArabicPositioner.supports(font, (script,)):
+            shaper.positioner = ArabicPositioner(font, (script,))
         if "JSTF" in font:
             for record in font["JSTF"].table.JstfScriptRecord:
-                if record.JstfScriptTag == "arab" and record.JstfScript.ExtenderGlyph is not None:
+                if record.JstfScriptTag == script and record.JstfScript.ExtenderGlyph is not None:
                     names = record.JstfScript.ExtenderGlyph.ExtenderGlyph
                     shaper.extenders = tuple(filter(shaper._has, names[:10]))
         return shaper
 
-    def shape(self, text, cmap, blank):
-        """The glyphs of one run of logical ``text`` in logical order."""
+    def shape(self, text, cmap, blank, forms=joining_forms):
+        """The glyphs of one run of logical ``text`` in logical order. ``forms`` gives each character's form feature."""
         text = ordered_text(text)
-        forms = joining_forms(text)
+        forms = forms(text)
         glyphs = [blank if zero_width(character) else cmap.get(ord(character), 0) for character in text]
         return [
             ShapedGlyph(

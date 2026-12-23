@@ -269,7 +269,7 @@ def test_threads_get_the_same_answers():
 def test_glyphs_that_a_lookup_took_away_are_passed_over():
     """A ligature may take glyphs that a later record of the same rule was meant for."""
     face = FontFace.from_path(FONTS / "arabic-marks.ttf")
-    layout = copy(face.arabic_shaper)
+    layout = copy(face.shaper("arab"))
     rule = ((), (frozenset({2}),), (), ((0, 1), (1, 1)))
     layout.lookups = {
         0: _Lookup(6, 0, None, (("coverage", frozenset({1}), None, (rule,)),)),

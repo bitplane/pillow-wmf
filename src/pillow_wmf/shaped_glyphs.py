@@ -35,7 +35,7 @@ from typing import NamedTuple
 from . import hangul, indic
 from .bidi import ZERO_WIDTH
 from .font import FontFace
-from .marks import CIRCLE, composed, ordered_points, pointed
+from .marks import composed, ordered_points, pointed
 from .opentype import MARK, Entry
 from .positioning import ArabicPositioner, Positions
 from .scripts import (
@@ -78,7 +78,18 @@ from .scripts import (
     TIBETAN,
     YI,
 )
-from .shaping import ArabicShaper, attaches, clusters, joining_forms, marked_letters, ordered_text, syriac_forms
+from .shaping import (
+    CIRCLE,
+    ArabicShaper,
+    attaches,
+    circled,
+    clusters,
+    joining_forms,
+    marked_letters,
+    ordered_text,
+    syriac_forms,
+    uncircled,
+)
 from .substitution import Substitutions
 
 JAMO = hangul.FEATURES[1:]
@@ -828,18 +839,6 @@ def _thaana(text: str) -> Iterator[_Shown]:
         yield _Shown(character, at, sign)
 
 
-def _without_circles(run: ShapedRun, shown: Sequence[str], text: str) -> ShapedRun:
-    """The clusters of the text's own characters. A mark has that of the circle before it."""
-    if len(shown) > len(text):
-        result, at = [], 0
-        for character in text:
-            at += shown[at] == CIRCLE != character
-            result.append(run.clusters[at])
-            at += 1
-        run.clusters = result
-    return run
-
-
 def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, forms=joining_forms) -> ShapedRun:
     if not (shaper and shaper.substitutions):
         # Without OpenType forms the letters keep their own glyphs, whatever presentation forms the font has, and
@@ -856,14 +855,14 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
         if run.shaper is None:
             run.restarts = {at: at for at in range(len(text))}
         return run
-    leading = next((at for at, character in enumerate(text) if not attaches(character)), len(text))
     text = ordered_text(text)
-    shown = "".join(CIRCLE + mark for mark in text[:leading]) + text[leading:]
-    reading = shown
+    reading = shown = circled(text)
     if not backward and any(forms(text)):
         # Letters that go from left to right are taken for text that someone has turned around already.
         if any(map(attaches, text)):
-            return _without_circles(_turned(shown, cmap, shaper, forms), shown, text)
+            run = _turned(shown, cmap, shaper, forms)
+            run.clusters = uncircled(run.clusters, shown, text)
+            return run
         reading = shown[::-1]
     buffer = shaper.substitutions.substituted(reading, cmap(reading), forms(reading))
     if reading is not shown:
@@ -872,7 +871,8 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
     run = _joined(buffer, shown, cmap, shaper, backward=backward)
     # Positioned turned around too, as the engine shaped them.
     run.turned = reading is not shown
-    return _without_circles(run, shown, text)
+    run.clusters = uncircled(run.clusters, shown, text)
+    return run
 
 
 def _first_glyphs_of(buffer: list[Entry], group: Sequence[int]) -> list[int]:

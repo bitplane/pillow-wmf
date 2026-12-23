@@ -178,6 +178,7 @@ class FontFace:
                     ):
                         self.device_metrics = dict(sorted(table.groups[ratio["groupIndex"]].items()))
                         break
+        self._shapers = {}
         self._sizes = {}
         self._lock = Lock()
 
@@ -195,11 +196,12 @@ class FontFace:
         # Realized sizes hold FreeType handles; they are rebuilt on demand.
         return {key: value for key, value in vars(self).items() if key not in ("_sizes", "_lock")}
 
-    @cached_property
-    def arabic_shaper(self):
-        """The face's OpenType Arabic shaping, read on first use; None without an ``arab`` GSUB script."""
-        with self.tables() as font:
-            return ArabicShaper.read(font)
+    def shaper(self, script):
+        """The face's OpenType shaping of a joined script, read on first use; None where its GSUB table lacks it."""
+        if script not in self._shapers:
+            with self.tables() as font:
+                self._shapers[script] = ArabicShaper.read(font, script)
+        return self._shapers[script]
 
     def tables(self) -> LaterTables:
         """The font file, to be used in a ``with`` statement, for tables that are read on first use."""
