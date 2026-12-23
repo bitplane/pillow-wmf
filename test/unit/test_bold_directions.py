@@ -1,0 +1,156 @@
+"""Simulated bold of outlines whose contours run the usual way round, the other way, or both."""
+
+from operator import ne
+from pathlib import Path
+from statistics import mean
+
+import pytest
+from PIL import Image
+
+from pillow_wmf import FontCollection, FontFace, RasterContext
+from pillow_wmf.embolden import embolden, postscript_repeats, postscript_turned, repeated, turned_contours
+from pillow_wmf.emfplus.glyphs import GlyphSource, Smoothing
+from pillow_wmf.wmf.objects import Font
+
+FONTS = Path(__file__).resolve().parents[1] / "fonts"
+
+
+@pytest.fixture(params=["direction.ttf", "direction.otf"])
+def face(request):
+    return FontFace.from_path(FONTS / request.param)
+
+
+@pytest.fixture
+def postscript():
+    return FontFace.from_path(FONTS / "direction.otf")
+
+
+def block(left, bottom, right, top, *, turned=False):
+    """A rectangle in whole pixels, clockwise with y up unless ``turned``."""
+    points = [(x * 64, y * 64, 1) for x, y in ((left, bottom), (left, top), (right, top), (right, bottom))]
+    return points[::-1] if turned else points
+
+
+def test_contours_are_turned_by_where_they_lie():
+    outer, hole, island = (10, 10, 90, 90), (20, 20, 80, 80), (30, 30, 70, 70)
+    # A ring with an island in it, whose contours each run both ways.
+    for ways in ((0, 1, 0), (1, 0, 1), (0, 0, 0), (1, 1, 1)):
+        contours = [block(*box, turned=way) for box, way in zip((outer, hole, island), ways, strict=True)]
+        usual = (0, 1, 0)
+        assert turned_contours(contours) == [way != other for way, other in zip(ways, usual, strict=True)]
+    # What only crosses another contour is no hole.
+    assert turned_contours([block(0, 0, 40, 40), block(20, 20, 60, 60, turned=True)]) == [False, True]
+    # What touches the edge around it is one, even if rounding puts it a unit outside.
+    ring = block(0, 0, 40, 40)
+    assert turned_contours([ring, block(0, 10, 20, 30, turned=True)]) == [False, False]
+    assert turned_contours([ring, [(-1, 640, 1), (1280, 640, 1), (1280, 1920, 1)]]) == [False, False]
+    # Contours that coincide aren't within each other.
+    assert turned_contours([ring, ring]) == [False, False]
+    assert turned_contours([]) == turned_contours([[]])[1:] == []
+
+
+def test_a_hole_is_one_though_its_control_points_stick_out():
+    """As in the 0 and the D of common fonts."""
+    corners = ((0, 1000), (1000, 1000), (1000, 0), (1000, -1000), (0, -1000), (-1000, -1000), (-1000, 0), (-1000, 1000))
+    outer = [(x, y, not (x and y)) for x, y in corners]
+    # It reaches 900 from the middle.
+    hole = [(1200, 0, 0), (0, 1200, 0), (-1200, 0, 0), (0, -1200, 0)]
+    assert turned_contours([outer, hole]) == turned_contours([hole, outer]) == [False, False]
+    assert turned_contours([outer[::-1], hole[::-1]]) == [True, True]
+
+
+def test_postscript_glyphs_have_one_direction():
+    usual, other = (block(0, 0, 40, 40, turned=turned) for turned in (True, False))
+    assert postscript_turned([usual]) == [True] and postscript_turned([other]) == [False]
+    far, small = block(50, 0, 60, 10), block(-20, 0, -10, 10)
+    assert postscript_turned([usual, far]) == [True, True]
+    assert postscript_turned([other, block(50, 0, 60, 10, turned=True)]) == [False, False]
+    # The contour furthest to the left and most of the area have to agree that the glyph is clockwise.
+    assert postscript_turned([usual, small]) == [True, True]
+    assert postscript_turned([]) == [] and postscript_turned([[]]) == [True]
+
+
+def test_a_turned_contour_gets_as_bold_and_keeps_its_direction():
+    for strength in (1, 2, 3):
+        [usual] = embolden([block(0, 0, 40, 40)], strength, strength - 1, grid_fitted=True)
+        [turned] = embolden([block(0, 0, 40, 40, turned=True)], strength, strength - 1, grid_fitted=True, turned=[True])
+        assert turned == usual[::-1]
+
+
+def test_copies_of_a_mask_keep_the_darkest():
+    image = Image.frombytes("L", (3, 1), bytes((10, 30, 20)))
+    assert (repeated(image, 2).size, repeated(image, 2).tobytes()) == ((5, 1), bytes((10, 30, 30, 30, 20)))
+    assert repeated(image, -2) == repeated(image, 2)
+    assert repeated(image, 5).tobytes() == bytes((10, *[30] * 6, 20))
+    down = repeated(image, 0, -1)
+    assert (down.size, down.tobytes()) == ((3, 2), image.tobytes() * 2)
+
+
+# How much wider Windows draws PostScript letters on their side.
+WIDER = {1: (10, 16, 20, 24, 25, 26), 2: (27, 28, 40, 60, 61, 62), 3: (64, 66, 74, 90, 94, 98), 4: (102, 110, 120)}
+
+
+@pytest.mark.parametrize(("wider", "em"), [(wider, em) for wider, ems in WIDER.items() for em in ems])
+def test_repeats_of_postscript_bitmaps(wider, em):
+    assert postscript_repeats(em) == wider
+
+
+def gdi(face, letter, *, height, escapement, weight=400, quality=3):
+    dc = RasterContext(200, 200, fonts=FontCollection([face]))
+    font = Font(height=-height, escapement=escapement, weight=weight, quality=quality, face_name=face.family.encode())
+    dc.select_object(dc.create_font(font))
+    dc.text_out(100, 100, letter)
+    return dc.image.convert("L").point(lambda value: 255 - value)
+
+
+@pytest.mark.parametrize("quality", [3, 4, 5])
+@pytest.mark.parametrize("escapement", [100, 450, 900, 1350, 1800, 2700])
+@pytest.mark.parametrize("letter", [b"a", b"b", b"e", b"f", b"h"])
+def test_gdi_repeats_postscript_bitmaps_to_the_right(postscript, letter, escapement, quality):
+    """At every angle, and whichever way the contours run: they are not made bold themselves."""
+    options = {"height": 60, "escapement": escapement, "quality": quality}
+    plain, bold = (gdi(postscript, letter, weight=weight, **options) for weight in (400, 700))
+    left, top, right, bottom = plain.getbbox()
+    expected = Image.new("L", plain.size)
+    expected.paste(repeated(plain.crop((left, top, right, bottom)), 2), (left, top))
+    assert bold == expected
+
+
+def emfplus(face, letter, em, smoothing, *, bold=True, italic=False):
+    size = em << 16
+    options = {"smoothing": smoothing, "embolden": bold, "oblique": italic}
+    return GlyphSource.create(face, (size, 0, 0, size), em, **options).mask(face.cmap[ord(letter)], 0, 0, 1 << 20)
+
+
+def covered(glyph):
+    """How many pixels each row of a glyph covers."""
+    pitch = glyph.size[0] * glyph.channels
+    rows = (glyph.pixels[at : at + pitch] for at in range(0, len(glyph.pixels), pitch))
+    return [sum(row) / 255 / glyph.channels for row in rows]
+
+
+@pytest.mark.parametrize("smoothing", Smoothing)
+@pytest.mark.parametrize("em", [20, 40, 60, 90])
+@pytest.mark.parametrize("pair", ["ab", "cd", "cw"])
+def test_emfplus_letters_get_as_bold_either_way_round(face, pair, em, smoothing):
+    usual, other = (emfplus(face, letter, em, smoothing) for letter in pair)
+    assert (usual.size, usual.bearing) == (other.size, other.bearing)
+    # A contour's first point can round an edge the other way.
+    assert sum(map(ne, usual.pixels, other.pixels)) <= 3
+
+
+@pytest.mark.parametrize("italic", [False, True])
+@pytest.mark.parametrize("smoothing", Smoothing)
+@pytest.mark.parametrize("letter", "ef")
+def test_small_letters_of_disagreeing_contours_get_bold(face, letter, smoothing, italic):
+    """Each of the two parts gets a pixel wider, which in PostScript outlines only repeating the bitmap does."""
+    plain, bold = (emfplus(face, letter, 40, smoothing, bold=bold, italic=italic) for bold in (False, True))
+    assert plain.size[1] == bold.size[1]
+    assert covered(bold)[-3:] == pytest.approx([row + 2 for row in covered(plain)[-3:]], abs=0.1)
+
+
+@pytest.mark.parametrize("smoothing", [Smoothing.GRAY, Smoothing.CLEAR_TYPE])
+def test_smoothed_letters_get_bold_before_they_slant(face, smoothing):
+    """Else rows of slanted letters would get wider by more than those of upright ones do."""
+    upright, slanted = (covered(emfplus(face, "a", 400, smoothing, italic=italic)) for italic in (False, True))
+    assert mean(slanted) == pytest.approx(mean(upright), abs=0.05)

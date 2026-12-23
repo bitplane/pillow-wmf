@@ -82,6 +82,7 @@ CONTROLS = "Pillow WMF Controls"
 SPECIALS = "Pillow WMF Specials"
 TURNED_ARABIC = "Pillow WMF Turned Arabic"
 TURNED_DELETION, TURNED_ALTERNATE = "Pillow WMF Turned Deletion", "Pillow WMF Turned Alternate"
+DELETION = "Pillow WMF Deletion"
 GAPS = "Pillow WMF Gaps"
 RETURNS = "Pillow WMF Returns"
 SEPARATORS = "Pillow WMF Separators"
@@ -1140,6 +1141,20 @@ def turned_deletion_font_bytes():
     )
 
 
+# Latin letters of which the composition deletes B, so that A and o could join over it.
+DELETION_GLYPHS = {name: GLYPHS[name] for name in (".notdef", "space", "A", "B", "o", "ffi")}
+DELETION_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+feature ccmp { sub B by NULL; } ccmp;
+feature liga { sub A o by ffi; } liga;
+"""
+
+
+def deletion_font_bytes():
+    return font_bytes(DELETION, DELETION_GLYPHS, DELETION_FEATURES, unicode=0b1, pages=0b1)
+
+
 def turned_alternate_font_bytes():
     return font_bytes(
         TURNED_ALTERNATE, TURNED_ALTERNATE_GLYPHS, TURNED_ALTERNATE_FEATURES, unicode=0b11 | 1 << 13, pages=0b1000001
@@ -1367,6 +1382,7 @@ FILES = {
     "turned-arabic.ttf": turned_arabic_font_bytes,
     "turned-deletion.ttf": turned_deletion_font_bytes,
     "turned-alternate.ttf": turned_alternate_font_bytes,
+    "deletion.ttf": deletion_font_bytes,
     "hyphens.ttf": hyphens_font_bytes,
     "hyphens-large.ttf": hyphens_large_font_bytes,
     "hyphens-dash.ttf": hyphens_dash_font_bytes,

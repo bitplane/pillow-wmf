@@ -78,11 +78,9 @@ def strike_ems(location: bytes) -> frozenset[tuple[int, int]]:
     if len(location) < 8:
         return frozenset()
     (count,) = struct.unpack_from(">I", location, 4)
-    return frozenset(
-        (location[at], location[at + 1])
-        for at in (8 + 48 * number + 44 for number in range(count))
-        if at + 2 <= len(location)
-    )
+    # A damaged count may be of billions.
+    places = range(8 + 44, min(8 + 48 * count, len(location) - 1), 48)
+    return frozenset((location[at], location[at + 1]) for at in places)
 
 
 def lent_sizes(scaling: bytes) -> dict[tuple[int, int], tuple[int, int]]:

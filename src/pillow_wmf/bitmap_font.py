@@ -248,7 +248,8 @@ class BitmapFontFace:
     def from_bytes(cls, data):
         """Every raster and vector face that Windows loads from a ``.fon`` module or ``.fnt`` file, in resource order.
 
-        A raster face of an East Asian charset also loads as ``@`` and its name.
+        A raster face of an East Asian charset also loads as ``@`` and its name. Raises ``FormatError`` for a file that
+        is damaged or holds no fonts.
         """
         from .vector_font import VectorFontFace
 
@@ -264,6 +265,7 @@ class BitmapFontFace:
 
     @classmethod
     def from_path(cls, path):
+        """The faces of a file, as ``from_bytes`` gives them. ``OSError`` only for a file that cannot be read."""
         return cls.from_bytes(Path(path).read_bytes())
 
     def select(self, height, width=None, *, character=False, scaling=True, pitch_and_family=0):

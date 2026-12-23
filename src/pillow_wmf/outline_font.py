@@ -8,7 +8,7 @@ import freetype as ft
 
 from .binary import ResourceLimitError
 from .components import UNROUNDED, offset_grids, scaled_offsets
-from .embolden import embolden
+from .embolden import embolden, postscript_turned, turned_contours
 from .freetype_face import FREETYPE, Face, UnrealizedFont, dropout_control
 from .glyph import Glyph, pixel_mask
 from .outline_scan import (
@@ -39,6 +39,8 @@ class OutlineFont:
     embolden: bool = field(default=False, kw_only=True)
     # Where the components of composite glyphs go, for a TrueType face that has any.
     composites: object = field(default=None, kw_only=True)
+    # Whether the outlines are PostScript ones, whose contours are anticlockwise outside.
+    postscript: bool = field(default=False, kw_only=True)
     # One FreeType face has one glyph slot: it is loaded and read under the lock, which a caller may hold already.
     # Copies made with dataclasses.replace share the face and the lock.
     _lock: RLock = field(default_factory=RLock, repr=False, compare=False, kw_only=True)
@@ -66,9 +68,24 @@ class OutlineFont:
         """Whether the glyphs are smoothed with ClearType."""
         raise NotImplementedError
 
-    def _cropped(self, pixels):
-        """The pixels of a scanned glyph that are kept: all of them."""
-        return pixels
+    def _bolder(self, contours):
+        """An outline in simulated bold, between the two steps of its scaling.
+
+        The strength is 20 per mille of the em on both axes: the horizontal one keeps a minimum pixel, the vertical
+        one does not.
+        """
+        strength = self._strength()
+        turned = (postscript_turned if self.postscript else turned_contours)(contours)
+        return embolden(contours, strength + 1, max(0, strength), grid_fitted=self._grid_fitted(), turned=turned)
+
+    def _finished(self, pixels):
+        """The pixels a scanned glyph is drawn with, more of them where simulated bold widens the bitmap."""
+        if not self._smeared():
+            return pixels
+        a, b, c, d = self.matrix
+        strength = self._strength()
+        pixels = spread(pixels, (sign(a), sign(c)), strength + 1)
+        return spread(pixels, (sign(b), sign(d)), strength)
 
     # Outlines
 
@@ -95,19 +112,10 @@ class OutlineFont:
             if scale is None or not outline.n_contours:
                 return index, [], True
             raw = list(raw_contours(outline, 64 if arcs else 8))
-            reverse = bool(outline.flags & ft.FT_OUTLINE_REVERSE_FILL)
         stage = offset_contours(raw, scale, self._component_offsets(index, scale))
-        if self.embolden:
-            # The points are emboldened between the two steps of their scaling.
-            # The strength is 20 per mille of the em on both axes: the
-            # horizontal one keeps a minimum pixel, the vertical one does not.
-            strength = self._strength()
-            if arcs and reverse:
-                # PostScript outlines run the other way round, and would thin.
-                stage = [contour[::-1] for contour in stage]
-            # A glyph filled as an outline has no bitmap to embolden.
-            if arcs or not self._smeared():
-                stage = embolden(stage, strength + 1, max(0, strength), grid_fitted=self._grid_fitted())
+        # A glyph filled as an outline has no bitmap to embolden.
+        if self.embolden and (arcs or not self._smeared()):
+            stage = self._bolder(stage)
         mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
         # A mirroring transform reverses the outline's orientation.
         a, b, c, d = (Fraction(value) for value in self.matrix)
@@ -135,14 +143,9 @@ class OutlineFont:
         if (max(xs) - min(xs)) * (max(ys) - min(ys)) > max_pixels << 12:
             # The scan holds every pixel the glyph covers.
             raise ResourceLimitError("Glyph pixel limit exceeded")
-        wa, wb, wc, wd = self.matrix
         scale = self._scaler()
         if scale.diagonal:
             contours = [[(x + 1, *rest) for x, *rest in contour] for contour in contours]
         control = dropout_control(self.data, self.index, index, scale.pixels_across, scale.pixels_per_em)
         pixels = scan_outline(contours, closed=closed, **control)
-        if self._smeared():
-            strength = self._strength()
-            pixels = spread(pixels, (sign(wa), sign(wc)), strength + 1)
-            pixels = spread(pixels, (sign(wb), sign(wd)), strength)
-        return pixel_mask(self._cropped(pixels), index, max_pixels)
+        return pixel_mask(self._finished(pixels), index, max_pixels)

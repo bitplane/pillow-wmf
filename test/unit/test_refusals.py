@@ -82,6 +82,16 @@ REFUSALS = {
         "FontFace._realized",
         "Cannot realize font {} at {} pixels: {}",
     ): "structural: the error of a font file that FreeType cannot open; no size of a file it opens is known to give it",
+    (
+        "freetype_face.py",
+        "Face.from_bytes",
+        "FreeType cannot read the font: {}",
+    ): "structural: a damaged font file, which FreeType cannot open",
+    (
+        "raster_font.py",
+        "Strike.__init__",
+        "FreeType cannot read the font's bitmaps: {}",
+    ): "structural: a damaged font file, whose bitmap strikes FreeType cannot open",
     ("gdi.py", "GDI.apply", "Staged execution"): ABSTRACT,
     ("gdi.py", "GDI.get_clip_box", "get_clip_box"): ABSTRACT,
     ("gdi.py", "GDI.invoke", "{}"): ABSTRACT,

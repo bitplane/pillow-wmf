@@ -2331,6 +2331,51 @@ def arabic_separators(d):
                 )
 
 
+def arabic_deleted(d):
+    """Arabic runs whose only letter the font replaces by no glyph, which GDI leaves, alone and between others.
+
+    On a background, with advances, underlined, turned, aligned, and with the letter after them where they leave the
+    current position.
+    """
+    noon, between, upright = "\u0751", "A\u0751A", (1.0, 0.0, 0.0, 1.0)
+    update, right, centre = 1, 2, 6
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE))
+    # The string, its advances, the alignment beside the baseline's, and what else tells it apart.
+    cells = (
+        (noon, (), 0, {}),
+        (noon, (14,), 0, {}),
+        (between, (), 0, {}),
+        (between, (10, 9, 12), 0, {}),
+        ("A\u0751", (), 0, {}),
+        ("\u0751A", (), 0, {}),
+        (noon, (14,), 0, {"underline": True}),
+        (between, (), 0, {"underline": True}),
+        (noon, (), update, {}),
+        (noon, (14,), update, {}),
+        (between, (), update, {}),
+        (between, (10, 9, 12), update, {}),
+        (noon, (14,), right, {}),
+        (between, (10, 9, 12), centre, {}),
+    )
+    family = "Pillow WMF Turned Deletion"
+    for index, (string, advances, alignment, style) in enumerate(cells):
+        x, y = 4 + 64 * (index % 2), 12 + 15 * (index // 2)
+        x += {right: 40, centre: 26}.get(alignment, 0)
+        d.add(fixed.SetTextAlign(0x18 | alignment), fixed.MoveToEx(0, 0))
+        _placed_text(d, family, 12, string, upright, x, y, advances=advances, **style)
+        if alignment == update:
+            d.add(ext_text_w(d, 0, 0, "A", mode=2, scales=(0.0, 0.0)))
+    d.add(fixed.SetTextAlign(0x18))
+    # Filled rectangles, then text turned with the page.
+    _placed_text(d, family, 12, noon, upright, 4, 117, options=ETO_OPAQUE, rectangle=(2, -9, 20, 3), advances=(14,))
+    down = (0.0, 1.0, -1.0, 0.0)
+    _placed_text(d, family, 12, noon, down, 40, 106, advances=(14,))
+    _placed_text(d, family, 12, noon, down, 56, 106)
+    _placed_text(d, family, 12, between, down, 66, 96, advances=(10, 9, 12))
+    d.add(fixed.SetBkMode(TRANSPARENT))
+    _placed_text(d, family, 12, between, upright, 86, 117, advances=(10, 9, 12))
+
+
 def text_part_widths(d):
     """The widths of Latin parts beside a control character, whose letters' fractions of a pixel add up, mirrored."""
     d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
@@ -3267,6 +3312,7 @@ FEATURES = (
     ("text-separators", text_separators, (128,)),
     ("text-mirrored-edges", text_mirrored_edges, (128,)),
     ("arabic-separators", arabic_separators, (128,)),
+    ("arabic-deleted", arabic_deleted, (128,)),
     ("text-part-widths", text_part_widths, (128,)),
     ("text-control-advances", text_control_advances, (128,)),
     ("text-lone-scripts", text_lone_scripts, (128, 51)),
