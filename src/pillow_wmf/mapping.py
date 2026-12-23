@@ -430,9 +430,9 @@ class Mapping:
         """The 28.4 corners of a box from ``shape_box``: left-top, right-top, right-bottom and left-bottom.
 
         GDI maps three of them, to whole pixels in GM_COMPATIBLE, and reflects
-        the right-bottom one through them. A wide pen of ``inside_frame`` width insets each by a vector of
-        its own, halved and rounded up, so opposite edges can end up a
-        sixteenth out of parallel.
+        the right-bottom one through them. A wide pen of ``inside_frame`` width
+        insets each by a vector of its own, halved and rounded up, so opposite
+        edges can end up a sixteenth out of parallel.
         """
         left, top, right, bottom = box
         # In this order: a coordinate that cannot be converted keeps the last one.
