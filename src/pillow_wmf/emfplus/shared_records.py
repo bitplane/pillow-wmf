@@ -6,7 +6,6 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import fields, replace
 
 from ..constants import COLORONCOLOR, HALFTONE, SRCCOPY
-from ..limits import DEFAULT_MAX_BITMAP_PIXELS
 from ..numeric import float32 as single
 from ..objects import FontRequest
 from ..palette import DEFAULT_COLORS
@@ -211,7 +210,7 @@ class GdiPlusRecords:
         """The bitmap drawn as an image of the size that it has on the device; None if GDI+ leaves it to GDI."""
         # Recording backends have no allowance.
         budget = getattr(self.backend, "geometry", None)
-        limit = getattr(self.backend, "max_bitmap_pixels", DEFAULT_MAX_BITMAP_PIXELS)
+        limit = self.backend.limits.max_bitmap_pixels
         with budget.activate() if budget is not None else nullcontext():
             image = dib_scaling.read(dib.header, dib.table, dib.bits, limit)
             if image is None:

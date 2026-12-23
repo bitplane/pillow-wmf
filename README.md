@@ -103,7 +103,7 @@ recorder.rectangle(0, 0, 90, 60)
 
 metafile = Metafile.from_bytes(recorder.to_bytes())
 canvas = RasterContext(100, 100)
-play(metafile, canvas)
+play(metafile, canvas, rect=(5, 5, 95, 65))  # or on all of it, without rect
 canvas.image.save("drawing.png")
 ```
 

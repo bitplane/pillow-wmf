@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from pillow_wmf import PlaceableHeader, Recorder, UnsupportedOperation, render
+from pillow_wmf import PlaceableHeader, Recorder, UnsupportedOperation, play, render
 from pillow_wmf.binary import Limits
-from pillow_wmf.emfplus import Graphics, WindowGraphics, Writer, play, play_wmf
+from pillow_wmf.emfplus import Graphics, WindowGraphics, Writer
 from pillow_wmf.emfplus.constants import InterpolationMode, MetafileType, PixelFormat, SmoothingMode, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, Points
 from pillow_wmf.emfplus.fixed import SetAntiAliasMode, SetInterpolationMode
@@ -178,7 +178,7 @@ def test_a_stated_window_is_the_frame():
 def test_a_stated_window_places_the_drawing():
     def box(data, version):
         graphics = Graphics(150, 128, gdiplus_version=version)
-        play_wmf(data, graphics)
+        play(data, graphics)
         red = Image.new("L", graphics.image.size)
         red.putdata([255 * (pixel == RED) for pixel in graphics.image.get_flattened_data()])
         return red.getbbox()

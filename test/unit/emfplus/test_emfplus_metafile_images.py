@@ -5,11 +5,11 @@ from dataclasses import replace
 
 import pytest
 
-from pillow_wmf import PlaceableHeader, Recorder, emf, wmf
+from pillow_wmf import Limits, PlaceableHeader, Recorder, emf, play, wmf
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf import variable
-from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, nesting, play, play_wmf
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, nesting
 from pillow_wmf.emfplus.brushes import TextureBrush
 from pillow_wmf.emfplus.constants import MetafileType, PixelOffsetMode, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillEllipse, FillRects
@@ -103,7 +103,7 @@ def test_a_placeable_wmf_fills_the_destination():
     data = dc.to_bytes(placeable=PlaceableHeader(0, 0, 400, 400, inch=100))
     nested, omissions = drawn(holding(MetafileImage.from_placeable(data), (8.0, 4.0, 16.0, 16.0), (0, 0, 400, 400)))
     alone = Graphics(SIZE, SIZE)
-    play_wmf(data, alone, rect=(8, 4, 24, 20))
+    play(data, alone, rect=(8, 4, 24, 20))
     assert not omissions and nested.tobytes() == alone.image.tobytes() and box(nested, BLUE)
     inches = holding(MetafileImage.from_placeable(data), (8.0, 4.0, 16.0, 16.0), (0, 0, 4, 4), unit=UnitType.INCH)
     assert drawn(inches)[0].tobytes() == nested.tobytes()
@@ -119,7 +119,7 @@ def test_a_wmf_without_valid_bounds_is_no_image(change):
     nested, omissions = drawn(holding(MetafileImage.from_placeable(data), (8.0, 4.0, 16.0, 16.0), (0, 0, 400, 400)))
     assert not omissions and set(nested.get_flattened_data()) == {WHITE}
     alone = Graphics(SIZE, SIZE)
-    play_wmf(data, alone)
+    play(data, alone)
     assert box(alone.image, BLUE)
 
 
@@ -457,7 +457,7 @@ def test_the_work_of_all_metafiles_is_limited():
         metafile = repeated(metafile, 10)
     assert metafile.byte_count < 10_000
     with pytest.raises(ResourceLimitError, match="work|Work"):
-        play(metafile, Graphics(SIZE, SIZE, max_bitmap_pixels=1))
+        play(metafile, Graphics(SIZE, SIZE, limits=Limits(max_bitmap_pixels=1)))
 
 
 def repeated(metafile, count):

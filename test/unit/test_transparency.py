@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageChops
 
-from pillow_wmf import FontCollection, FontFace, Recorder, UnsupportedOperation, render
+from pillow_wmf import FontCollection, FontFace, Limits, Recorder, UnsupportedOperation, render
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emfplus import Writer, fixed
@@ -198,7 +198,7 @@ def test_something_missing_in_one_drawing_makes_the_whole_picture_the_fallback(m
         if len(pages) == 2:
             raise UnsupportedOperation("Record 1: missing")
 
-    monkeypatch.setattr("pillow_wmf.emfplus.play", play)
+    monkeypatch.setattr("pillow_wmf.emfplus.player.play", play)
     writer = Writer(dual=True)
     writer.gdi(gdi.CreateBrushIndirect(1, 0, 0x0000FF, 0), gdi.SelectObject(1), gdi.Rectangle(2, 2, 12, 12))
     picture = render(emfplus(square(0xFF00FF00), writer=writer), (SIZE, SIZE), transparent=True)
@@ -221,7 +221,7 @@ def test_the_limits_hold_for_each_drawing():
 
     def fits(limit, **options):
         try:
-            render(data, (SIZE, SIZE), max_painted_pixels=limit, **options)
+            render(data, (SIZE, SIZE), limits=Limits(max_painted_pixels=limit), **options)
         except (ResourceLimitError, UnsupportedOperation):
             return False
         return True

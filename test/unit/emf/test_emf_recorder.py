@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf.emf import Metafile, Recorder, play
+from pillow_wmf import play
+from pillow_wmf.emf import Metafile, Recorder
 from pillow_wmf.font import FontFace
 from pillow_wmf.objects import BitmapData, FontRequest, GlyphIndices, PaletteEntries, PaletteUpdate, RegionGeometry
 from pillow_wmf.raster import RasterContext

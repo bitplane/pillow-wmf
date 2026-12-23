@@ -7,9 +7,8 @@ from functools import partial
 
 from PIL import Image
 
-from ..bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from ..budget import GeometryBudget, WorkClock, charge_bitmap_work, charge_painting
-from ..limits import DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
+from ..limits import DEFAULT_LIMITS, Limits
 from ..playback import checked_gdiplus_version
 from ..raster import RasterContext
 from ..surface import Surface
@@ -70,9 +69,7 @@ class Graphics:
         background=(255, 255, 255),
         fonts: FontCollection | None = None,
         gdiplus_version: int = 1,
-        max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
-        max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
-        max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
+        limits: Limits | None = None,
     ):
         self.gdiplus_version = checked_gdiplus_version(gdiplus_version)
         self.surface = Surface(width, height, background)
@@ -81,10 +78,8 @@ class Graphics:
         self.red_eyes = Memory()
         self.fonts = fonts if fonts is not None else FontCollection()
         self.text = TextEngine(self.fonts, self.approximate)
-        self.max_bitmap_pixels = max_bitmap_pixels
-        self.geometry = GeometryBudget.for_picture(
-            width, height, max_geometry_points, max_bitmap_pixels, max_painted_pixels
-        )
+        self.limits = limits if limits is not None else DEFAULT_LIMITS
+        self.geometry = GeometryBudget.within(self.limits, width, height)
         # One time for all that is drawn, EMF+ records and GDI ones alike.
         self.geometry.clock = WorkClock(self.geometry.bitmap_work)
         # What all contexts for GDI share.
@@ -125,15 +120,11 @@ class Graphics:
         """
         width, height = size or self.image.size
         lent = self._lent() if size is None else None
-        return RasterContext(
-            width,
-            height,
-            background=UNTOUCHED,
-            surface=lent or Surface(width, height, UNTOUCHED, notes=True),
-            fonts=self.fonts,
-            trace_calls=False,
+        return RasterContext.lent(
+            lent or Surface(width, height, UNTOUCHED, notes=True),
+            limits=self.limits,
             geometry=self._gdi_geometry,
-            max_bitmap_pixels=self.max_bitmap_pixels,
+            fonts=self.fonts,
         )
 
     def _lent(self) -> Surface | None:

@@ -1,6 +1,8 @@
 import subprocess
 import sys
 
+import pytest
+
 
 def fresh(code: str) -> None:
     """Run code in a process of its own, where nothing is loaded yet."""
@@ -73,14 +75,17 @@ assert pillow_wmf.emfplus.Graphics is sys.modules["pillow_wmf.emfplus"].Graphics
 """)
 
 
-def test_emf_plus_can_be_first_needed_by_several_threads():
-    fresh("""
+@pytest.mark.parametrize("format", ["wmf", "emf"])
+def test_emf_plus_can_be_first_needed_by_several_threads(format):
+    fresh(
+        f"format = {format!r}"
+        + """
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 import pillow_wmf
 
 barrier = Barrier(8)
-source = pillow_wmf.Recorder()
+source = pillow_wmf.Recorder(format)
 source.rectangle(1, 1, 7, 7)
 data = source.to_bytes()
 
@@ -92,4 +97,5 @@ def use(number):
 
 with ThreadPoolExecutor(8) as pool:
     assert set(pool.map(use, range(8))) == {(8, 8)}
-""")
+"""
+    )

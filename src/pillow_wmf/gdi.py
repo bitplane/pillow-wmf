@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from ._values import freeze
 from .constants import ETO_GLYPH_INDEX, ETO_PDY
+from .limits import DEFAULT_LIMITS, Limits
 from .objects import EncodedText, GlyphIndices, UnicodeText
 
 if TYPE_CHECKING:
@@ -101,7 +102,13 @@ class PreparedCall:
 
 
 class GDI:
-    """Override invoke to implement a backend. Arguments are immutable values."""
+    """Override invoke to implement a backend. Arguments are immutable values.
+
+    ``limits`` is what a file that is played into it may cost. A backend that
+    doesn't draw only has use for how large the file and its bitmaps may be.
+    """
+
+    limits: Limits = DEFAULT_LIMITS
 
     def is_null_object(self, handle: Handle) -> bool:
         """Whether a creation produced a native null object rather than a resource.
