@@ -295,15 +295,17 @@ class LanguagePackText(TextRuns):
         return widths
 
     def _vector_character_widths(self, request, face, characters, blanks=frozenset()):
-        """Each character's logical width, as GetCharWidth reports it: the upright advance over the page scale.
+        """Each character's logical width, as GetCharWidth reports it: the advance over the page scale.
 
-        GM_ADVANCED realizes the font in logical units, whatever the world
-        transform.
+        That is the advance of the turned font where its glyphs turn with
+        the baseline, and of the upright one where they do not. GM_ADVANCED
+        realizes the font in logical units, whatever the world transform.
         """
         upright = replace(request, escapement=0, orientation=0)
         if self._compatible_text():
             sx, sy = self.mapping.linear_scale
-            strike = self.fonts.layout_font(upright, face, (abs(sx), abs(sy)), characters=characters).primary
+            measured = upright if (request.escapement - request.orientation) % 3600 else request
+            strike = self.fonts.layout_font(measured, face, (abs(sx), abs(sy)), characters=characters).primary
             scale = abs(Fraction(sx))
         else:
             strike = self.fonts.layout_font(upright, face, (1, 1), characters=characters, advanced=(1, 0, 0, 1)).primary

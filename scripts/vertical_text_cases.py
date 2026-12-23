@@ -17,7 +17,12 @@ from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf.objects import LogFont
 from pillow_wmf.mapping import REFERENCE_DEVICE
 
-OUTLINE, VECTOR, RASTER = "Pillow WMF Test", "Pillow WMF Several", "Pillow WMF Raster"
+OUTLINE, VECTOR, STROKED, RASTER = (
+    "Pillow WMF Test",
+    "Pillow WMF Several",
+    "Pillow WMF Bidi Vector",
+    "Pillow WMF Raster",
+)
 READING, ARABIC = "Pillow WMF Reading", "Pillow WMF Arabic"
 CODECS = {177: "cp1255", 178: "cp1256"}
 MM_ANISOTROPIC, TRANSPARENT, OPAQUE = 8, 1, 2
@@ -79,7 +84,7 @@ class Run:
     @property
     def fields(self):
         # An outline font's em follows the page's y scale, either way it turns.
-        scale = sqrt(prod(self.scales)) if self.family == VECTOR else self.scales[1]
+        scale = sqrt(prod(self.scales)) if self.family in (VECTOR, STROKED) else self.scales[1]
         turn = {"escapement": self.turn, "orientation": self.turn}
         return {"height": -round(self.size / scale), "weight": 400, "quality": 3} | turn | self.font
 
@@ -222,6 +227,29 @@ def celled(base, turns=TURNS):
     )
 
 
+def shrunk(base, turns=TURNS):
+    """Runs whose spacing takes some letters back past those before them."""
+    words, marked = replace(base, text="A B A"), replace(base, text="AB", length=16, alignment=UPDATE | BASELINE)
+    ended = replace(marked, alignment=UPDATE | RIGHT | BASELINE)
+    return _on_pages(
+        (
+            replace(base, extra=-9),
+            replace(base, extra=-9, alignment=RIGHT | BASELINE),
+            replace(base, extra=-9, alignment=CENTER | BASELINE, opaque=True),
+            replace(words, justification=(2, -5)),
+            replace(words, justification=(2, -5), alignment=CENTER | BASELINE),
+            replace(base, advances=(9, -5, 8, 4), alignment=RIGHT | BASELINE, opaque=True),
+            replace(base, advances=(9, -5, -8, 1), alignment=CENTER | BASELINE, length=19),
+            replace(marked, extra=2),
+            replace(marked, extra=-9),
+            replace(marked, text="A B", justification=(1, 5), length=22),
+            replace(ended, extra=2),
+            replace(ended, advances=(9, 6), rises=(2, -3)),
+        ),
+        turns,
+    )
+
+
 def mirrored():
     """Runs on pages mirrored either way or both, and in a mirrored layout."""
     base = Run(text="ABA", size=7)
@@ -235,6 +263,14 @@ def hebrew():
     """Hebrew among other letters, which the language pack draws in parts."""
     base = Run(text="A\u05d0\u05d1|", family=READING, font={"charset": 177}, length=36, size=16)
     return _on_pages(_aligned(base, (10, 8, 11, 7)))
+
+
+def stroked_hebrew():
+    """The same in a stroke font, at another size on each page."""
+    base = Run(text="A\u05d0\u05d1|", family=STROKED, font={"charset": 177}, length=36)
+    pages = zip((8, 12, 10, 14), product(WINDOWS, TURNS), strict=True)
+    for size, (window, turn) in pages:
+        yield from _aligned(replace(base, size=size, window=window, turn=turn), (10, 8, 11, 7))
 
 
 def arabic():
@@ -265,7 +301,9 @@ def cases():
     yield "vector-vertical-cells", wmf(celled(vector))
     yield "raster-vertical-spaced", wmf(spaced(raster))
     yield "raster-vertical-cells", wmf(celled(raster))
+    yield "vector-vertical-bidi", wmf(stroked_hebrew(), rows=2)
     yield "vector-slanted-spaced", wmf(spaced(vector, SLANTS))
+    yield "vector-slanted-shrunk", wmf(shrunk(vector, SLANTS))
 
 
 def emf_cases():
