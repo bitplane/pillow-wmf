@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from fractions import Fraction
 from itertools import accumulate
 from math import floor
+from struct import pack
 
 from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
@@ -23,30 +24,29 @@ class _Axis:
 
     def __init__(self, size: int, reduced: int, offset: int = 0):
         self.equal = size == reduced
-        self._step = size * ONE // reduced
+        self.step = size * ONE // reduced
         self._scale = reduced * ONE // size
         self._offset = offset
         self.shares = instance_cache(self, _Axis._shares, None if size <= 0x10000 else ROW_CACHE)
 
     def _shares(self, index: int) -> tuple[int, list[int]]:
         """The first source pixel and the shares of it and its successors."""
-        begin = self._offset + index * self._step
-        end = begin + self._step
+        begin = self._offset + index * self.step
+        end = begin + self.step
         first, last = begin // ONE, -(-end // ONE) - 1
         if first == last:
             return first, [end - begin]
         return first, [(first + 1) * ONE - begin, *[ONE] * (last - first - 1), end - last * ONE]
 
-    def ends(self, index: int) -> tuple[int, int, int, int]:
-        """The first source pixel and its share, and the last one and its share: the next one and 0 if there is one."""
-        first, shares = self._shares(index)
-        return first, shares[0], first + max(len(shares) - 1, 1), shares[-1] if len(shares) > 1 else 0
-
-    def average(self, total: int) -> int:
-        return ((total & 0xFFFFFFFF) * self._scale >> 16) + 0x8000 >> 16 & 255
+    def edges(self, count: int) -> Iterator[tuple[int, int]]:
+        """The borders of ``count`` reduced pixels: the source pixel each lies in, and the part of that before it."""
+        return (divmod(self._offset + index * self.step, ONE) for index in range(count + 1))
 
     def averages(self, totals: int, count: int) -> bytes:
-        """``average`` of ``count`` numbers in one, each in 64 bits."""
+        """The averages for ``count`` sums of bytes by share, all in one number with 64 bits for each.
+
+        GDI+ keeps 32 bits of a sum.
+        """
         ones = int.from_bytes(b"\1\0\0\0\0\0\0\0" * count, "little")
         totals = (totals & ones * 0xFFFFFFFF) * self._scale >> 16 & ones * 0xFFFFFFFFFFFF
         totals = totals + ones * 0x8000 >> 16
@@ -68,12 +68,9 @@ class ReducedRows:
         fraction = f32(start - self._top)
         self._lines = _Axis(source.height, height, rounded(f32(fraction * ONE)) if fraction > 0 else 0)
         # A very wide row works them out again each time.
-        self._ends = tuple(self._all_ends()) if width <= 0x10000 and not self._columns.equal else None
+        self._edges = tuple(self._columns.edges(width)) if width <= 0x10000 and not self._columns.equal else None
         self._narrowed = instance_cache(self, ReducedRows._narrow, 2)
         self.row = instance_cache(self, ReducedRows._reduced_row, ROW_CACHE)
-
-    def _all_ends(self) -> Iterator[tuple[int, int, int, int]]:
-        return map(self._columns.ends, range(self.width))
 
     def _narrow(self, line: int) -> bytes:
         row, columns = self._source.row(min(self._top + line, self._source.height - 1)), self._columns
@@ -81,18 +78,22 @@ class ReducedRows:
             return row
         charge_bitmap_work(self._source.width * FILTERED_PIXEL_WORK)
         result = bytearray(4 * self.width)
-        average = columns.average
         for channel in range(4):
-            plane = row[channel::4] + b"\0"  # For a last pixel beyond the row, which has no share then.
-            # The sums of all pixels before each one give that of those with a whole share.
-            before = list(accumulate(plane, initial=0))
-            result[channel::4] = bytes(
-                [
-                    average(near * plane[first] + (before[last] - before[first + 1] << 16) + far * plane[last])
-                    for first, near, last, far in self._ends or self._all_ends()
-                ]
-            )
+            result[channel::4] = self._narrow_plane(row[channel::4])
         return bytes(result)
+
+    def _narrow_plane(self, plane: bytes) -> bytes:
+        count, columns = self.width, self._columns
+        if plane.count(plane[0]) == len(plane):  # As the alpha of an opaque image.
+            return columns.averages(plane[0] * columns.step, 1) * count
+        before = list(accumulate(plane, initial=0))
+        plane += b"\0"  # An edge can lie at the end of the row.
+        # The sum up to each edge. Each pixel has the difference of its two, and they never fall, so all
+        # are subtracted at once as one number. The bytes are packed in the order that ``averages`` reads.
+        edges = self._edges or columns.edges(count)
+        sums = pack(f"<{count + 1}Q", *[(before[at] << 16) + part * plane[at] for at, part in edges])
+        totals = int.from_bytes(sums[8:], "little") - int.from_bytes(sums[:-8], "little")
+        return columns.averages(totals, count)
 
     def _reduced_row(self, y: int) -> bytes:
         lines = self._lines
