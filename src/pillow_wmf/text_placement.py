@@ -95,8 +95,8 @@ class _Pens:
     # The run's advance: in logical units if advances are explicit, else in 65536ths of a pixel.
     total: int
     exact: list
-    # For an outline font without explicit advances: the sums of its device advances and the extra
-    # after each, and those in whole pixels.
+    # Without explicit advances: the sums of the device advances and the extra after each, and
+    # for an outline font those in whole pixels.
     spaced: list | None = None
     device: list | None = None
 
@@ -235,8 +235,8 @@ class _Run:
                 # A turned vector run places glyphs at their 28.4 pen positions.
                 exact.append(Fraction(total, 65536))
             elif self.raster:
-                # A raster run places glyphs at the spaced position rounded half up.
-                exact.append(rounded(Fraction(total, 65536)))
+                spaced.append(Fraction(total, 65536))
+                exact.append(rounded(spaced[-1]))
             else:
                 # The pen rounds to a pixel before it converts to logical units, whose rounding is distinct.
                 spaced.append(Fraction(total, 65536))
@@ -247,7 +247,8 @@ class _Run:
             # The extent of a whole run counts whole pixels alone.
             device[-1] = total // 65536
             exact[-1] = self._logical(device[-1], down=self.quarters == 2) * scale
-        return _Pens(measured if ends else total, exact, *((spaced, device) if self.outline else ()))
+        spaced = None if self.font.fractional_advances else spaced
+        return _Pens(measured if ends else total, exact, spaced, device if self.outline else None)
 
     @cached_property
     def item_ends(self):
@@ -356,8 +357,8 @@ class _Run:
             offsets = exact if self.font.fractional_advances else [rounded(offset) for offset in exact]
         if precise is None:
             return self.aligned_x, offsets, rises
-        turned = self.quarters
-        if not self.advances and not turned:
+        turned, level = self.quarters, self.raster and self.pens.spaced is not None
+        if not self.advances and not turned and not level:
             # Without advances, each glyph rounds from the precise reference point: by its
             # device advances and the extra between them if it has a glyph index, with character
             # extra, or in a face that GDI finds maps a few test characters
@@ -366,11 +367,11 @@ class _Run:
                 exact = self.pens.spaced
             start = precise[0]
             return self.aligned_x, [rounded(start + offset) - rounded(start) for offset in exact], rises
-        if turned and not self.advances:
-            exact = self.turned_pens
+        if not self.advances:
+            exact = self.pens.spaced if level else self.turned_pens
             offsets = [rounded(pen) for pen in exact]
-        # Explicit advances: each glyph's pixel comes of the precise reference
-        # point and its 28.4 offset. Alignment moves the run back by its 28.4
+        # Explicit advances, a turned run or a raster font: each glyph's pixel comes of the
+        # precise reference point and its 28.4 offset. Alignment moves the run back by its 28.4
         # width (half of it toward zero for TA_CENTER): before the pixel is taken
         # of a turned run or through a transform that reflects an axis, otherwise
         # by that width in whole pixels.
@@ -616,8 +617,12 @@ class _Run:
             left = min([left, *inks])
             # A raster run's cells already hold bold's pixel.
             right += 1 - (font.background_overhang[1] if self.raster else 0)
-            top += min(map(rounded, rises[:-1]), default=0)
-            bottom += max(map(rounded, rises[:-1]), default=0)
+            highest, lowest = rounded, rounded
+            if self.raster and self.placement is None:
+                # A raster run's cell covers every pixel that its rises reach into.
+                highest, lowest, rises = floor, ceil, self.rises
+            top += highest(min(rises[:-1], default=0))
+            bottom += lowest(max(rises[:-1], default=0))
         elif not self.raster and font.opaque_cell is None and self.reflected and not self.escapement % 3600:
             # Through a transform that reflects an axis the opaque cell covers its far edge.
             right += 1

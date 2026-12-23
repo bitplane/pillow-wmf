@@ -8,7 +8,7 @@ upside down.
 import struct
 from dataclasses import dataclass, field, replace
 from itertools import product
-from math import prod, sqrt
+from math import cos, prod, radians, sin, sqrt
 
 from emf_feature_fixtures import TEXT_SCALES, ext_text_w
 
@@ -17,7 +17,7 @@ from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf.objects import LogFont
 from pillow_wmf.mapping import REFERENCE_DEVICE
 
-OUTLINE, VECTOR = "Pillow WMF Test", "Pillow WMF Several"
+OUTLINE, VECTOR, RASTER = "Pillow WMF Test", "Pillow WMF Several", "Pillow WMF Raster"
 READING, ARABIC = "Pillow WMF Reading", "Pillow WMF Arabic"
 CODECS = {177: "cp1255", 178: "cp1256"}
 MM_ANISOTROPIC, TRANSPARENT, OPAQUE = 8, 1, 2
@@ -26,6 +26,7 @@ ETO_PDY, ETO_RTLREADING = 0x2000, 0x80
 SIDE, COLUMNS = 128, 12
 TURNS = UP, DOWN = 900, 2700
 OVER = 1800
+SLANTS = 300, 2000
 # Windows of a viewport as wide as high: stretched across, and down.
 WINDOWS = (80, 150), (150, 80)
 ALIGNMENTS = LEFT, RIGHT, CENTER
@@ -64,8 +65,13 @@ class Run:
         return tuple(SIDE / extent for extent in self.window)
 
     @property
+    def level(self):
+        """Whether the run stays level, as those of a raster font do."""
+        return self.family == RASTER
+
+    @property
     def steps(self):
-        steps = tuple(round(value / self.scales[self.turn != OVER]) for value in self.advances)
+        steps = tuple(round(value / self.scales[self.turn != OVER and not self.level]) for value in self.advances)
         if not self.rises:
             return steps
         return tuple(value for pair in zip(steps, self.rises, strict=True) for value in pair)
@@ -84,6 +90,11 @@ class Run:
         side = {LEFT: -1, RIGHT: 1, CENTER: 0}[self.alignment & 6] * length // 2
         down = 1 if self.alignment & 24 == 0 else 8
         middle, across = (2 * row + 1) * SIDE // (2 * rows), column * SIDE // COLUMNS
+        if self.level:
+            return middle + side, across + down
+        if self.turn % 900:
+            angle = radians(self.turn / 10)
+            return round(across + 5 + side * cos(angle)), round(middle - side * sin(angle))
         if self.turn == OVER:
             return middle - side, across + 10 - down
         if self.turn == UP:
@@ -242,7 +253,7 @@ def arabic():
 
 
 def cases():
-    outline, vector = Run(), Run(family=VECTOR, size=7)
+    outline, vector, raster = Run(), Run(family=VECTOR, size=7), Run(family=RASTER)
     yield "text-vertical-aligned", wmf(aligned(outline))
     yield "text-vertical-spaced", wmf(spaced(outline))
     yield "text-vertical-cells", wmf(celled(outline))
@@ -252,6 +263,8 @@ def cases():
     yield "text-upside-down-spaced", wmf((*spaced(outline, (OVER,)), *celled(outline, (OVER,))))
     yield "vector-vertical-spaced", wmf(spaced(vector))
     yield "vector-vertical-cells", wmf(celled(vector))
+    yield "raster-vertical-spaced", wmf(spaced(raster))
+    yield "raster-vertical-cells", wmf(celled(raster))
 
 
 def emf_cases():
