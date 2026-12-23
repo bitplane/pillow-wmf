@@ -160,6 +160,11 @@ class Area:
         return cls.of(bands)
 
     @property
+    def size(self) -> int:
+        """How many bytes the bands take."""
+        return 0 if self.bands is None else 12 * len(self.bands) + 4 * len(self.bands.ends)
+
+    @property
     def empty(self) -> bool:
         return self.box[0] >= self.box[2]
 

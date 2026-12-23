@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from pillow_wmf import PlaceableHeader, Recorder, emf, wmf
-from pillow_wmf.binary import Limits, ResourceLimitError
+from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf import variable
 from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, nesting, play, play_wmf
@@ -437,19 +437,32 @@ def test_nesting_is_limited():
 
 
 def test_the_work_of_all_metafiles_is_limited():
-    """Two images of one object at each level would play the innermost file 2**8 times."""
+    """Ten images of one object at each level would play the innermost file ten million times."""
     metafile = plain(extent=32)
-    for _ in range(8):
-        writer = Writer()
-        writer.define(0, image_of(metafile))
-        writer.add(*(DrawImage(NO_OBJECT, UnitType.PIXEL, (0, 0, 32, 32), (0, 0, 32, 32), image=0),) * 2)
-        metafile = writer.metafile(**frame(SIZE), device=DEVICE)
-    with pytest.raises(ResourceLimitError, match="exceed its limit"):
-        drawn(metafile, limits=Limits(max_records=500))
-    with pytest.raises(ResourceLimitError, match="exceed its limit"):
-        drawn(metafile, limits=Limits(max_bytes=100_000))
-    with pytest.raises(ResourceLimitError, match="Bitmap work"):
-        play(metafile, Graphics(SIZE, SIZE, max_bitmap_pixels=SIZE * SIZE))
+    for _ in range(7):
+        metafile = repeated(metafile, 10)
+    assert metafile.byte_count < 10_000
+    with pytest.raises(ResourceLimitError, match="work|Work"):
+        play(metafile, Graphics(SIZE, SIZE, max_bitmap_pixels=1))
+
+
+def repeated(metafile, count):
+    writer = Writer()
+    writer.define(0, image_of(metafile))
+    writer.add(*(DrawImage(NO_OBJECT, UnitType.PIXEL, (0, 0, 32, 32), (0, 0, 32, 32), image=0),) * count)
+    return writer.metafile(**frame(SIZE), device=DEVICE)
+
+
+def test_a_metafile_costs_its_size_each_time_whatever_it_draws():
+    def work(records, count):
+        graphics = Graphics(SIZE, SIZE)
+        graphics.extend_limits = lambda size: None  # The allowance is then the same for any file.
+        before = graphics.geometry.bitmap_work
+        assert not play(repeated(plain(*[gdi.SetTextAlign(0)] * records, extent=32), count), graphics)
+        return before - graphics.geometry.bitmap_work
+
+    once, long, often = work(0, 1), work(1000, 1), work(1000, 5)
+    assert long - once > 1000 * 2000 and often > 4.9 * (long - once)
 
 
 def test_wmf_objects_hold_the_file_without_its_header():

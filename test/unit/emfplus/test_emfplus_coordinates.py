@@ -5,7 +5,6 @@ from math import inf, isfinite, nan
 
 import pytest
 
-from pillow_wmf.binary import Limits
 from pillow_wmf.emfplus import Graphics, Points, Writer, aliased, fixed, play
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import SolidBrush
@@ -283,7 +282,7 @@ def test_a_container_of_almost_no_effect_has_none():
 
 
 def states():
-    return SavedStates(Limits())
+    return SavedStates()
 
 
 def test_an_index_stands_for_its_last_save_once():

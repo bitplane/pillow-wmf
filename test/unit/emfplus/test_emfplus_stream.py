@@ -122,14 +122,9 @@ def test_sizes_need_not_be_aligned():
     assert payload.to_bytes() == data
 
 
-def test_comment_limits():
-    with pytest.raises(ResourceLimitError, match="Record count"):
-        Payload.from_bytes(COMMENT, limits=Limits(max_records=2))
+def test_the_size_of_a_comment_is_limited():
     with pytest.raises(ResourceLimitError, match="byte limit"):
         Payload.from_bytes(COMMENT, limits=Limits(max_bytes=len(COMMENT) - 1))
-    lines = bytes.fromhex("454d462b 0d40 0040 18000000 0c000000 02000000") + bytes(8)
-    with pytest.raises(ResourceLimitError, match="record at byte 4: DRAWLINES: Point count"):
-        Payload.from_bytes(lines, limits=Limits(max_points=1))
 
 
 def test_split_object_as_gdiplus_writes_it():

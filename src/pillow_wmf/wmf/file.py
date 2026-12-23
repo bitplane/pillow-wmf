@@ -1,11 +1,11 @@
 """WMF file framing and preserving/canonical serialization."""
 
 import heapq
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import reduce
 from operator import xor
 
-from .binary import FormatError, Limits, Reader, ResourceLimitError, pack
+from ..binary import FormatError, Limits, Reader, ResourceLimitError, check_size, pack
 from .constants import RecordType
 from .fixed import Eof
 from .records import Record, UnknownRecord, decode_record
@@ -39,8 +39,6 @@ class Header:
         header = cls(*reader.unpack("HHHIHIH"))
         if header.type not in (1, 2) or header.version not in (0x0100, 0x0300) or header.header_size != 9:
             raise FormatError("Unsupported WMF header type, version or size")
-        if header.object_count > limits.max_objects:
-            raise ResourceLimitError("Object capacity limit exceeded")
         return header
 
     def to_bytes(self) -> bytes:
@@ -119,10 +117,13 @@ def object_capacity(records: tuple[Record | UnknownRecord, ...]) -> int:
 
 @dataclass(frozen=True)
 class Metafile:
+    """Headers and records; ``byte_count`` is how many bytes they were read from, or were built to take."""
+
     header: Header
     records: tuple[Record | UnknownRecord, ...]
     placeable: PlaceableHeader | None = None
     trailing: bytes = b""
+    byte_count: int = field(default=0, compare=False, repr=False)
 
     @classmethod
     def build(cls, records, *, placeable: PlaceableHeader | None = None, version: int = 0x0300):
@@ -137,7 +138,8 @@ class Metafile:
         if not records or not isinstance(records[-1], Eof):
             records += (Eof(),)
         result = cls(Header(version=version), records, placeable)
-        return replace(result, header=result._canonical_header())
+        header = result._canonical_header()
+        return replace(result, header=header, byte_count=2 * header.size)
 
     def _encoded_records(self, canonical: bool) -> tuple[bytes, ...]:
         if not self.records or not isinstance(self.records[-1], Eof):
@@ -172,8 +174,7 @@ class Metafile:
         limits = limits if limits is not None else Limits()
         if not isinstance(data, bytes):
             raise TypeError("Input must be immutable bytes")
-        if len(data) > limits.max_bytes:
-            raise ResourceLimitError("File byte limit exceeded")
+        check_size(data, limits)
         reader = Reader(data)
         placeable = PlaceableHeader.read(reader, validate_checksum) if data[:4] == b"\xd7\xcd\xc6\x9a" else None
         header = Header.read(reader, limits)
@@ -183,8 +184,6 @@ class Metafile:
         end = len(data)
         records = []
         while reader.position < end:
-            if len(records) >= limits.max_records:
-                raise ResourceLimitError("Record count limit exceeded")
             offset = reader.position
             if end - offset < 6:
                 raise FormatError(f"Truncated record header at byte {offset}")
@@ -198,5 +197,6 @@ class Metafile:
                 raise ResourceLimitError(f"Record at byte {offset}: {error}") from error
             records.append(record)
             if isinstance(record, Eof):
-                return cls(header, tuple(records), placeable, reader.rest())
+                size = reader.position
+                return cls(header, tuple(records), placeable, reader.rest(), size)
         raise FormatError("Missing EOF record")

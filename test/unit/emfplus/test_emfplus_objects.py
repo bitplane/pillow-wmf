@@ -14,7 +14,6 @@ from pillow_wmf.emfplus import (
     PathTypes,
     PointEncoding,
     Points,
-    ResourceLimitError,
     UnknownObject,
     decode_object,
     interpret_object,
@@ -382,8 +381,6 @@ def test_deep_region_is_decoded_compared_and_evaluated_without_recursion():
     decoded = decode_object(ObjectType.REGION, data, LIMITS)
     assert decoded == region
     assert decoded.evaluate(lambda node: 1, lambda mode, left, right: left + right) == depth + 1
-    with pytest.raises(ResourceLimitError, match="Region node"):
-        decode_object(ObjectType.REGION, data, Limits(max_points=2 * depth))
 
 
 def test_region_evaluation_keeps_the_sides_apart():
@@ -428,7 +425,7 @@ def test_region_nodes_must_form_one_tree():
         Region.combined(CombineMode.REPLACE, Region.empty(), Region.empty())
 
 
-def test_object_counts_must_fit_the_data_and_the_limits():
+def test_object_counts_must_fit_the_data():
     string_format = bytes.fromhex(VERSION + "00000000" * 12)
     cases = [
         (ObjectType.PATH, bytes.fromhex(VERSION), bytes(4), b"\0" * 100, 12),
@@ -440,11 +437,9 @@ def test_object_counts_must_fit_the_data_and_the_limits():
     for kind, head, tail, items, size in cases:
         for count in 200 // size, 0x80000000, 0xFFFFFFFF:
             data = head + struct.pack("<I", count) + tail + items
-            assert isinstance(decode_object(kind, data, Limits(max_points=3)), UnknownObject)
+            assert isinstance(decode_object(kind, data, LIMITS), UnknownObject)
         data = head + struct.pack("<I", 4) + tail + items
         assert not isinstance(decode_object(kind, data, LIMITS), UnknownObject)
-        with pytest.raises(ResourceLimitError):
-            decode_object(kind, data, Limits(max_points=3))
 
 
 def test_bitmap_palette_belongs_to_uncompressed_indexed_formats():

@@ -18,9 +18,18 @@ from .constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR
 from .geometry import Polygon, coverage_spans
 from .limits import MAX_OUTLINE_CELLS
 
-# What scanning a row of polygons and combining a region of a clip again take, in painted pixels.
+# What making a band of a region, making an end of a span in one, moving one through a
+# mapping, painting up to one, only visiting a band, scanning a row of polygons and
+# combining a region of a clip again take, in painted pixels.
+BAND_WORK = 12
+END_WORK = 4
+MAPPED_END_WORK = 50
+PAINTED_END_WORK = 16
+VISIT_WORK = 4
 ROW_WORK = 32
 PART_WORK = 128
+# The memory of a region for what copying it takes, in bytes.
+WORK_BYTES = 44
 
 type Rectangle = tuple[int, int, int, int]
 
@@ -43,6 +52,18 @@ def _combined_row(first, second, keep) -> tuple[int, ...]:
     return tuple(endpoints)
 
 
+def _runs(region: "RegionMask | None", y: int, start: int, end: int):
+    """The half-open runs of ``[start, end)`` in a region on one scan line, none of them empty."""
+    if region is None:
+        if start < end:
+            yield start, end
+        return
+    for left, right in region.spans(y, start, end):
+        left, right = max(left, start), min(right, end)
+        if left < right:
+            yield left, right
+
+
 @dataclass(frozen=True)
 class RegionMask:
     """Finite union of half-open rectangles, indexed as disjoint y bands."""
@@ -62,6 +83,7 @@ class RegionMask:
         bands = []
         previous = None
         for y in sorted(events):
+            charge_painting(BAND_WORK + END_WORK * len(events[y]) + len(active))
             if active and previous is not None:
                 endpoints = []
                 for left, right in sorted(active):
@@ -86,6 +108,11 @@ class RegionMask:
         return tuple(top for top, _, _ in self.bands)
 
     @cached_property
+    def work(self) -> int:
+        """What copying the region takes, in painted pixels."""
+        return sum(VISIT_WORK + len(endpoints) for _, _, endpoints in self.bands)
+
+    @cached_property
     def bounds(self) -> Rectangle:
         """The smallest rectangle around a region that has any pixels."""
         rows = [endpoints for _, _, endpoints in self.bands if endpoints]
@@ -99,15 +126,20 @@ class RegionMask:
         _, bottom, endpoints = self.bands[index]
         return y < bottom and bisect_right(endpoints, x) % 2 == 1
 
-    def spans(self, y):
-        """Disjoint half-open intervals on a scan line."""
+    def spans(self, y, start=None, end=None):
+        """Disjoint half-open intervals on a scan line, or only those that reach into ``[start, end)``."""
         index = bisect_right(self.tops, y) - 1
         if index >= 0:
             _, bottom, endpoints = self.bands[index]
             if y < bottom:
-                yield from zip(endpoints[::2], endpoints[1::2], strict=True)
+                first = 0 if start is None else bisect_right(endpoints, start) & ~1
+                last = len(endpoints) if end is None else (bisect_left(endpoints, end) + 1) & ~1
+                if last - first > 2:  # The caller's own charge is for a whole run.
+                    charge_painting(PAINTED_END_WORK * (last - first))
+                yield from zip(endpoints[first:last:2], endpoints[first + 1 : last : 2], strict=True)
 
     def offset(self, dx, dy):
+        charge_painting(self.work)
         return RegionMask(
             tuple((top + dy, bottom + dy, tuple(x + dx for x in endpoints)) for top, bottom, endpoints in self.bands)
         )
@@ -118,6 +150,7 @@ class RegionMask:
                 yield left, top, right, bottom
 
     def transformed(self, point):
+        charge_painting(MAPPED_END_WORK * sum(len(endpoints) for _, _, endpoints in self.bands))
         return RegionMask.from_rectangles(
             (*point(left, top), *point(right, bottom)) for left, top, right, bottom in self.rectangles()
         )
@@ -151,7 +184,9 @@ class RegionMask:
                 lower = next(second, None)
             ours = upper[2] if upper and upper[0] <= top else ()
             theirs = lower[2] if lower and lower[0] <= top else ()
+            charge_painting(BAND_WORK)
             if ours and theirs:
+                charge_painting(END_WORK * (len(ours) + len(theirs)))
                 endpoints = _combined_row(ours, theirs, keep)
             elif ours:
                 endpoints = ours if alone else ()
@@ -187,6 +222,8 @@ class RegionMask:
             if band_bottom > bottom:
                 edited.append((bottom, band_bottom, endpoints))
             end += 1
+        # The other bands are copied at once, which takes far less than looking at each.
+        charge_painting(BAND_WORK * len(edited) + len(bands) // 2)
         # Re-merge with one unchanged neighbour on each side.
         head, tail = bands[: max(0, start - 1)], bands[end + 1 :]
         merged = []
@@ -219,6 +256,7 @@ class RegionMask:
     def clipped(self, rectangle: Rectangle):
         """Intersection with one ordered, non-empty half-open rectangle."""
         left, top, right, bottom = rectangle
+        charge_painting(VISIT_WORK * len(self.bands))
         merged = []
         for band_top, band_bottom, endpoints in self.bands:
             band_top, band_bottom = max(band_top, top), min(band_bottom, bottom)
@@ -255,6 +293,7 @@ class RegionMask:
         rectangles = []
         for left, top, right, bottom in complement.rectangles():
             if point is not None:
+                charge_painting(2 * MAPPED_END_WORK)
                 left, top = point(left, top)
                 right, bottom = point(right, bottom)
                 left, right = sorted((left, right))
@@ -348,25 +387,25 @@ class ClipRegion:
         region = RegionMask.from_rectangles((bounds,)) if self.mask is None else self.mask.clipped(bounds)
         return region if self.meta is None else region.intersection(self.meta)
 
+    def beyond(self, other: "ClipRegion") -> int:
+        """About how many bytes the regions take that are not those of another clip."""
+        pairs = (self.mask, other.mask), (self.meta, other.meta)
+        work = sum(region.work for region, theirs in pairs if region is not None and region is not theirs)
+        history = self.history
+        while history is not None and history is not other.history:
+            charge_painting(VISIT_WORK)
+            history, _, region = history
+            work += region.work if isinstance(region, RegionMask) else END_WORK
+        return WORK_BYTES * work
+
     def contains(self, x: int, y: int) -> bool:
         return all(region is None or region.contains(x, y) for region in (self.meta, self.mask))
 
     def spans(self, y: int, start: int, end: int):
         """Visible half-open runs of ``[start, end)`` on one scan line, none of them empty."""
-        if start >= end:
-            return
-        if self.meta is not None:
-            for left, right in self.meta.spans(y):
-                left, right = max(left, start), min(right, end)
-                if left < right:
-                    yield from replace(self, meta=None).spans(y, left, right)
-        elif self.mask is not None:
-            for left, right in self.mask.spans(y):
-                left, right = max(left, start), min(right, end)
-                if left < right:
-                    yield left, right
-        else:
-            yield start, end
+        if self.meta is None:
+            return _runs(self.mask, y, start, end)
+        return (run for within in _runs(self.meta, y, start, end) for run in _runs(self.mask, y, *within))
 
     def select(self, region: RegionMask | None) -> "ClipRegion":
         """Replace the clip, keeping the meta region; None selects no clip."""

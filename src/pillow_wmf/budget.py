@@ -7,11 +7,16 @@ from dataclasses import dataclass
 from .binary import ResourceLimitError
 from .limits import (
     BITMAP_WORK_FACTOR,
+    CANVAS_WORK,
     DEFAULT_MAX_BITMAP_PIXELS,
     DEFAULT_MAX_GEOMETRY_POINTS,
     DEFAULT_MAX_PAINTED_PIXELS,
+    FILE_SHARE,
+    KEPT_BYTES,
     PAINTED_PIXEL_WORK,
+    PICTURE_SHARE,
     POINT_WORK,
+    RECORD_SHARE,
 )
 
 _active_budget = ContextVar("geometry_budget", default=None)
@@ -28,6 +33,13 @@ class WorkClock:
 
     left: int
 
+    def __post_init__(self):
+        self._allowance = self.left
+
+    def grow(self, size: int) -> None:
+        """Allow the time that a file of this many bytes may take besides."""
+        self.left += self._allowance * size // FILE_SHARE
+
     def spend(self, units: int) -> None:
         if units > self.left:
             raise ResourceLimitError("Work limit exceeded")
@@ -36,26 +48,71 @@ class WorkClock:
 
 @dataclass
 class GeometryBudget:
-    """Cumulative allowances owned by one raster context: generated points, source pixels read and pixels painted."""
+    """Cumulative allowances owned by one raster context: generated points, source pixels read and pixels painted.
+
+    ``at_once`` is how many points one operation may generate, or None for as many as there are.
+    """
 
     remaining: int
     bitmap_work: int = BITMAP_WORK_FACTOR * DEFAULT_MAX_BITMAP_PIXELS
     painting: int = DEFAULT_MAX_PAINTED_PIXELS
     clock: WorkClock | None = None
+    at_once: int | None = None
 
     def __post_init__(self):
         if self.remaining < 0:
             raise ValueError("Geometry point limit must be nonnegative")
         if self.painting < 0:
             raise ValueError("Painted pixel limit must be nonnegative")
+        self._allowances = self.remaining, self.bitmap_work, self.painting, self.at_once
+        self._generated = 0
+
+    @classmethod
+    def for_picture(cls, width: int, height: int, points: int, bitmap_pixels: int, painted: int) -> "GeometryBudget":
+        """What drawing a picture of this size may cost, by the limits for a small one.
+
+        A larger one may cost more, except for the memory that one operation takes.
+        """
+        size = width * height
+        return cls(
+            points + points * size // PICTURE_SHARE,
+            BITMAP_WORK_FACTOR * bitmap_pixels + CANVAS_WORK * size,
+            painted + painted * size // PICTURE_SHARE,
+            at_once=points,
+        )
+
+    def grow(self, size: int) -> None:
+        """Allow what a file of this many bytes may cost besides. The clock, which others may share, grows by itself."""
+        points, work, painting, at_once = self._allowances
+        self.remaining += points * size // FILE_SHARE
+        self.bitmap_work += work * size // FILE_SHARE
+        self.painting += painting * size // FILE_SHARE
+        if at_once is not None:
+            self.at_once += at_once * size // RECORD_SHARE
 
     @contextmanager
     def activate(self):
+        if _active_budget.get() is not self:
+            self._generated = 0
         token = _active_budget.set(self)
         try:
             yield
         finally:
             _active_budget.reset(token)
+
+    def keep(self, size: int) -> None:
+        """Check how many bytes the clips in saved states take.
+
+        A few bytes of a file could otherwise keep another copy of a large region for each level.
+        """
+        if self.at_once is not None and size > KEPT_BYTES * self.at_once:
+            raise ResourceLimitError("Saved clip limit exceeded")
+
+    def generate(self, points: int) -> None:
+        self._generated += points
+        if points > self.remaining or (self.at_once is not None and self._generated > self.at_once):
+            raise ResourceLimitError("Generated geometry point limit exceeded")
+        self.remaining -= points
 
 
 def charge_geometry_points(count=1):
@@ -67,9 +124,7 @@ def charge_geometry_points(count=1):
     """
     budget = _active_budget.get()
     if budget is not None:
-        if count > budget.remaining:
-            raise ResourceLimitError("Generated geometry point limit exceeded")
-        budget.remaining -= count
+        budget.generate(count)
         if budget.clock is not None:
             budget.clock.spend(count * POINT_WORK)
 

@@ -26,14 +26,13 @@ def test_restore_addresses_file_levels_absolutely_or_relatively():
     for identifier in (11, 12, 13):
         levels.save()
         assert levels.saved(identifier)
-    assert levels.depth == 3
     assert levels.restore(-1) == 13
     assert levels.backend_level(13, -1) == -1
     levels.restored(13)
     assert levels.restore(1) == 11
     assert levels.backend_level(11, 1) == 11
     levels.restored(11)
-    assert levels.depth == 0
+    assert levels.restore(-1) is SaveLevels.MISSING
 
 
 @pytest.mark.parametrize("level", [0, 3, -3])
@@ -59,7 +58,7 @@ def test_omitted_save_occupies_a_file_level_only():
     # The frame left behind by the unrestorable levels still counts against the backend.
     assert levels.backend_level(7, -1) == -2
     levels.restored(7)
-    assert levels.depth == 0
+    assert levels.restore(-1) is SaveLevels.MISSING
 
 
 @pytest.mark.parametrize("identifier", [0, -1, True, None, "1", 5])

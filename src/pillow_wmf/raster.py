@@ -10,7 +10,7 @@ from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, rea
 from .bitmap16 import read_bitmap16
 from .blit import EdgeStretchAxis, StretchAxis
 from .budget import GeometryBudget, charge_geometry_points, charge_painting
-from .clip import ClipRegion, PolygonRegion, RegionMask, region_outlines
+from .clip import PAINTED_END_WORK, ClipRegion, PolygonRegion, RegionMask, region_outlines
 from .color_adjustment import ColorAdjustment
 from .constants import (
     ALTERNATE,
@@ -66,8 +66,6 @@ from .geometry import DevicePath, Polygon
 from .gradient import mesh_triangles
 from .halftone_alpha import alpha_blend, alpha_pixel, constant_blend, unpremultiplied
 from .limits import (
-    BITMAP_WORK_FACTOR,
-    DEFAULT_LIMITS,
     DEFAULT_MAX_GEOMETRY_POINTS,
     DEFAULT_MAX_PAINTED_PIXELS,
 )
@@ -382,20 +380,18 @@ class RasterContext(ExecutionContext[DrawingState]):
         max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
         max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
         max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
-        max_objects: int = DEFAULT_LIMITS.max_objects,
-        max_saved_states: int = DEFAULT_LIMITS.max_saved_states,
         trace_calls: bool = True,
         fonts: FontCollection | None = None,
         geometry: GeometryBudget | None = None,
         surface: Surface | None = None,
     ):
         """``surface`` is a canvas to draw on that exists already, of this size, in place of one in ``background``."""
-        super().__init__(max_objects=max_objects, max_saved_states=max_saved_states, trace_calls=trace_calls)
+        super().__init__(trace_calls=trace_calls)
         if max_bitmap_pixels < 0:
             raise ValueError("Bitmap pixel limit must be nonnegative")
         # Contexts of one picture can share an allowance, which then replaces the limits given here.
-        self._geometry_budget = geometry or GeometryBudget(
-            max_geometry_points, BITMAP_WORK_FACTOR * max_bitmap_pixels, max_painted_pixels
+        self._geometry_budget = geometry or GeometryBudget.for_picture(
+            width, height, max_geometry_points, max_bitmap_pixels, max_painted_pixels
         )
         self.surface = surface if surface is not None else Surface(width, height, background)
         self.max_bitmap_pixels = max_bitmap_pixels
@@ -414,6 +410,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         context = cls(1, 1, trace_calls=False, fonts=fonts)
         context._state = state
         return context
+
+    def extend_limits(self, size: int) -> None:
+        self._geometry_budget.grow(size)
 
     @property
     def state(self) -> DrawingState:
@@ -1725,7 +1724,10 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _capture_saved_state(self):
         self._state.use_pen()
-        return self._state.snapshot()
+        saved = self._state.snapshot()
+        self._state.saved_clips += saved.clip.beyond(self._saved[-1].clip if self._saved else ClipRegion())
+        self._geometry_budget.keep(self._state.saved_clips)
+        return saved
 
     def _restore_saved_state(self, state):
         self._state = state
@@ -1812,6 +1814,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 region = region.transformed(self.mapping.region_point)
         brush = self._region_brush(a["brush"]) if "brush" in a else self._state.brush
         for left, top, right, bottom in region.rectangles():
+            # A few bytes can draw a large region again, so what each of its spans takes counts.
+            charge_painting(2 * PAINTED_END_WORK * max(0, min(self.surface.height, bottom) - max(0, top)))
             if name == "invert_region":
                 for y in range(max(0, top), min(self.surface.height, bottom)):
                     painter.span(y, left, right, (0, 0, 0), operation=R2_NOT)

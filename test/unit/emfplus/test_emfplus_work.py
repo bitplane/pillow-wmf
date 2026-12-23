@@ -53,9 +53,16 @@ def png(size):
 REFUSED = Bitmap.from_file(b"BM" + bytes(66))
 
 
+class Measured(Graphics):
+    """With the same allowances for a file of any size."""
+
+    def extend_limits(self, size):
+        pass
+
+
 def work(metafile, **options):
     """What a file takes of the allowance for work, less that of an empty one."""
-    graphics = Graphics(SIZE, SIZE, **options)
+    graphics = Measured(SIZE, SIZE, **options)
     before = graphics.geometry.bitmap_work
     omissions = play(metafile, graphics)
     return before - graphics.geometry.bitmap_work, omissions
@@ -221,16 +228,17 @@ def test_round_caps_of_large_pens_count():
     """A dotted line of a thousand dots, each with two half turns around a pen of 400 pixels."""
     records = gdi.CreatePen(1, 2, 400, 0, 0), gdi.SelectObject(1), gdi.SetWorldTransform(1.0, 0.0, 0.0, 3.0, 0.0, 0.0)
     line = gdi.MoveToEx(-200_000, 10), gdi.LineTo(200_000, 12)
-    graphics = Graphics(SIZE, SIZE)
+    graphics = Measured(SIZE, SIZE)
+    before = graphics._gdi_geometry.remaining
     play(Metafile.build((*records, *line), **BOX), graphics)
-    assert graphics._gdi_geometry.remaining < 1_000_000
+    assert graphics._gdi_geometry.remaining < before
     with pytest.raises(ResourceLimitError, match="geometry point"):
         play(Metafile.build((*records, *line), **BOX), Graphics(SIZE, SIZE, max_geometry_points=100))
 
 
 def test_every_allowance_takes_its_time_from_one_clock():
     """Fills well within the allowance of painted pixels, but whose time is more than that of the picture."""
-    graphics = Graphics(SIZE, SIZE, max_bitmap_pixels=1000)
+    graphics = Measured(SIZE, SIZE, max_bitmap_pixels=1000)
     assert graphics.geometry.clock is graphics._gdi_geometry.clock
     fill = FillRects(0xFF0000FF, ((0, 0, 60, 60),), color_brush=True)
     allowance = graphics.geometry.clock.left
@@ -239,7 +247,7 @@ def test_every_allowance_takes_its_time_from_one_clock():
     with pytest.raises(ResourceLimitError, match="Work limit"):
         play(picture(*[fill] * count), graphics)
     # GDI records spend the same time.
-    graphics = Graphics(SIZE, SIZE, max_bitmap_pixels=1000)
+    graphics = Measured(SIZE, SIZE, max_bitmap_pixels=1000)
     writer = Writer()
     writer.add(*[fill] * (count // 2))
     writer.get_dc(
@@ -261,7 +269,7 @@ def test_switching_to_gdi_costs_what_gdi_draws(size):
         metafiles.append(writer.metafile(**BOX))
     costs = []
     for metafile in metafiles:
-        graphics = Graphics(size, size)
+        graphics = Measured(size, size)
         before = graphics.geometry.bitmap_work
         assert not play(metafile, graphics)
         costs.append(before - graphics.geometry.bitmap_work)

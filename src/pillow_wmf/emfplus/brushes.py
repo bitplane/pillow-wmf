@@ -40,7 +40,7 @@ class BlendColors:
 
     @classmethod
     def read(cls, reader: Reader, limits: Limits) -> "BlendColors":
-        count = check_count(reader.unpack("I")[0], reader, 8, limits, "blend colour")
+        count = check_count(reader.unpack("I")[0], reader, 8, "blend colour")
         return cls(reader.unpack(f"{count}f"), reader.unpack(f"{count}I"))
 
 
@@ -62,7 +62,7 @@ class BlendFactors:
 
     @classmethod
     def read(cls, reader: Reader, limits: Limits) -> "BlendFactors":
-        count = check_count(reader.unpack("I")[0], reader, 8, limits, "blend factor")
+        count = check_count(reader.unpack("I")[0], reader, 8, "blend factor")
         return cls(reader.unpack(f"{count}f"), reader.unpack(f"{count}f"))
 
 
@@ -283,7 +283,7 @@ class PathGradientBrush(Brush):
     @classmethod
     def read_payload(cls, reader: Reader, limits: Limits) -> dict:
         flags, wrap_mode, center_color, *center = reader.unpack("IiI2f")
-        count = check_count(reader.unpack("I")[0], reader, 4, limits, "surround colour")
+        count = check_count(reader.unpack("I")[0], reader, 4, "surround colour")
         colors = reader.unpack(f"{count}I")
         if flags & BrushFlag.PATH:
             boundary = read_sized_object(ObjectType.PATH, reader, limits)

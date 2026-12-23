@@ -50,7 +50,7 @@ from ..objects import (
     UnicodeText,
 )
 from ..paint import uses_source
-from ..playback import DrawingError, Omissions, PlaybackError, PlaybackLimitError, Player, SaveLevels
+from ..playback import DrawingError, Omissions, PlaybackError, Player, SaveLevels
 from ..playback import Omission as Omission
 from . import bitmaps, fixed, system, text, variable
 from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, RecordType
@@ -754,8 +754,6 @@ class Playback(Player):
         depth: int = 0,
     ):
         self.limits = limits if limits is not None else Limits()
-        if metafile.header.handle_count > self.limits.max_objects or len(metafile.records) > self.limits.max_records:
-            raise PlaybackLimitError("Playback resource limit exceeded")
         self.metafile = metafile
         self.backend = backend
         self.strict = strict
@@ -944,8 +942,6 @@ class Playback(Player):
                 self.play_embedded(index, kind, *embedded)
             return True
         if isinstance(record, fixed.SaveDC):
-            if self.levels.depth >= self.limits.max_saved_states:
-                raise PlaybackLimitError(f"Record {index}: saved-state limit exceeded")
             self.levels.save()
             self.transform.save()
             self.saved_palettes.append(self.selected_palette)
@@ -1121,6 +1117,8 @@ def play(
     rectangle in this metafile's logical units, under the current world
     transform (``parent``), inside a saved DC.
     """
+    if depth == 0:  # An embedded file is part of the one that holds it.
+        backend.extend_limits(metafile.byte_count)
     return Playback(
         metafile,
         backend,

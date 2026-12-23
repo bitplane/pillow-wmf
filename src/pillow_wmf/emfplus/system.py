@@ -93,7 +93,7 @@ class MultiFormatStart(Record):
 
     @classmethod
     def read(cls, flags: int, reader: Reader, limits: Limits):
-        count = check_count(reader.unpack("I")[0], reader, 4, limits, "version")
+        count = check_count(reader.unpack("I")[0], reader, 4, "version")
         return cls(reader.unpack(f"{count}I"), **cls.split_flags(flags), trailing=reader.rest())
 
 

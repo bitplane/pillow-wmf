@@ -17,7 +17,7 @@ from pillow_wmf import (
     UnsupportedOperation,
 )
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.emf import FormatError, Limits, LogFont, Metafile, UnknownRecord, bitmaps, fixed, text, variable
+from pillow_wmf.emf import FormatError, LogFont, Metafile, UnknownRecord, bitmaps, fixed, text, variable
 from pillow_wmf.emf.player import embedded_metafile, fitted_rectangles, play, turned_rectangles
 from pillow_wmf.numeric import float32
 from pillow_wmf.objects import (
@@ -727,14 +727,6 @@ def test_figures_may_leave_points_unused():
     assert calls == [Call.make("poly_polyline", polylines=(((0, 0), (5, 5)),))]
 
 
-def test_playback_stops_at_eof_and_enforces_limits():
-    file = Metafile.build([fixed.CreatePen(5, 0, 1, 0, 0)], frame=UNIT_FRAME)
-    with pytest.raises(PlaybackError, match="resource limit"):
-        play(file, TraceContext(), limits=Limits(max_objects=5))
-    with pytest.raises(PlaybackError, match="saved-state"):
-        play(Metafile.build([fixed.SaveDC()] * 3, frame=UNIT_FRAME), TraceContext(), limits=Limits(max_saved_states=2))
-
-
 def test_mutated_files_play_or_raise_playback_error():
     from test_emf_codec import CASES, mutations
 
@@ -743,7 +735,7 @@ def test_mutated_files_play_or_raise_playback_error():
     played = 0
     for data in mutations(seed, random.Random(0x91A7), 1500):
         try:
-            metafile = Metafile.from_bytes(data, limits=Limits(max_points=4096, max_records=4096))
+            metafile = Metafile.from_bytes(data)
         except FormatError:
             continue
         try:
@@ -1049,8 +1041,9 @@ def test_short_bitmaps_are_completed_up_to_the_limit_of_the_backend():
 
     whole, short = stretched(5000, 4000, 4000), stretched(5000, 4000, 2000)
     assert len(source(short, 10**8)) == len(source(whole, 10**8))
-    # Beyond the limit nothing is made of the declared size; the backend refuses it.
-    assert len(source(short, None)) < len(source(whole, None))
+    # A bitmap is never too large for being stored, but beyond the limit nothing is
+    # made of a size that is only declared; the backend refuses it.
+    assert len(source(stretched(5000, 4000, 20), None)) < len(source(short, None)) == len(source(whole, None))
     context = RasterContext(8, 8, trace_calls=False, max_bitmap_pixels=1000)
     for rows in (20, 40):
         with pytest.raises(ResourceLimitError, match="pixel limit"):

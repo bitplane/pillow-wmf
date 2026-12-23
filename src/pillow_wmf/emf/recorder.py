@@ -57,7 +57,7 @@ from ..ellipse import advanced_arc, angle_arc_figure
 from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
 from ..gdi import Call, Handle, InvalidOperation
 from ..geometry import coverage_spans
-from ..limits import DEFAULT_LIMITS, MAX_CLIP_PATH_ROWS
+from ..limits import MAX_CLIP_PATH_ROWS
 from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
@@ -101,22 +101,6 @@ REFERENCE_MICROMETRES = (270933, 203200)
 
 Rect = tuple[int, int, int, int]
 EMPTY_BOX: Rect = (0, 0, -1, -1)
-
-
-def region_data(rectangles) -> bytes:
-    """A RegionData object (MS-EMF 2.2.24) holding ``rectangles`` as given."""
-    rectangles = tuple(tuple(rectangle) for rectangle in rectangles)
-    if rectangles:
-        bound = (
-            min(r[0] for r in rectangles),
-            min(r[1] for r in rectangles),
-            max(r[2] for r in rectangles),
-            max(r[3] for r in rectangles),
-        )
-    else:
-        bound = (0, 0, 0, 0)
-    header = struct.pack("<4I4i", 32, 1, len(rectangles), 16 * len(rectangles), *bound)
-    return header + b"".join(struct.pack("<4i", *rectangle) for rectangle in rectangles)
 
 
 def _source_background(bitmap, state) -> int:
@@ -377,12 +361,10 @@ class Recorder(TraceContext):
         *,
         device: ReferenceDevice = REFERENCE_DEVICE,
         micrometres: tuple[int, int] | None = REFERENCE_MICROMETRES,
-        max_objects: int = DEFAULT_LIMITS.max_objects,
-        max_saved_states: int = DEFAULT_LIMITS.max_saved_states,
         trace_calls: bool = True,
         fonts=None,
     ):
-        super().__init__(max_objects=max_objects, max_saved_states=max_saved_states, trace_calls=trace_calls)
+        super().__init__(trace_calls=trace_calls)
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts
         self.device = device
@@ -1606,7 +1588,7 @@ class Recorder(TraceContext):
                 state.clip_box = None
             return
         geometry = self._region(state, a["region"])
-        records.append(variable.ExtSelectClipRgn(a["mode"], region_data(geometry.rectangles)))
+        records.append(variable.ExtSelectClipRgn(a["mode"], geometry.data))
         bounds = self._region_bounds(geometry)
         self._combine_clip(state, bounds if bounds[0] <= bounds[2] else EMPTY_BOX, a["mode"])
 
@@ -1614,9 +1596,7 @@ class Recorder(TraceContext):
         geometry = self._region(state, a["region"])
         brush = self._written(state, a["brush"], records)[0]
         bounds = self._clipped(state, self._drawn_region(state, geometry))
-        records.append(
-            variable.FillRgn(bounds=bounds or EMPTY_BOX, brush=brush, region=region_data(geometry.rectangles))
-        )
+        records.append(variable.FillRgn(bounds=bounds or EMPTY_BOX, brush=brush, region=geometry.data))
         self._draw(state, bounds)
 
     def _record_frame_region(self, a, state, records):
@@ -1629,7 +1609,7 @@ class Recorder(TraceContext):
                 brush=brush,
                 width=a["width"],
                 height=a["height"],
-                region=region_data(geometry.rectangles),
+                region=geometry.data,
             )
         )
         self._draw(state, bounds)
@@ -1637,13 +1617,13 @@ class Recorder(TraceContext):
     def _record_paint_region(self, a, state, records):
         geometry = self._region(state, a["region"])
         bounds = self._clipped(state, self._drawn_region(state, geometry))
-        records.append(variable.PaintRgn(bounds=bounds or EMPTY_BOX, region=region_data(geometry.rectangles)))
+        records.append(variable.PaintRgn(bounds=bounds or EMPTY_BOX, region=geometry.data))
         self._draw(state, bounds)
 
     def _record_invert_region(self, a, state, records):
         geometry = self._region(state, a["region"])
         bounds = self._clipped(state, self._drawn_region(state, geometry))
-        records.append(variable.InvertRgn(bounds=bounds or EMPTY_BOX, region=region_data(geometry.rectangles)))
+        records.append(variable.InvertRgn(bounds=bounds or EMPTY_BOX, region=geometry.data))
         self._draw(state, bounds)
 
     # Transfers
