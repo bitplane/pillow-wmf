@@ -247,3 +247,22 @@ def test_every_allowance_takes_its_time_from_one_clock():
     )
     with pytest.raises(ResourceLimitError, match="Work limit"):
         play(writer.metafile(**BOX), graphics)
+
+
+@pytest.mark.parametrize("size", [64, 2048])
+def test_switching_to_gdi_costs_what_gdi_draws(size):
+    """Not the whole picture, which a file may switch to and from hundreds of times."""
+    metafiles = []
+    for switches in (1, 101):
+        writer = Writer()
+        for x in range(switches):
+            writer.get_dc(gdi.SetPixelV(x % SIZE, 9, 255))
+            writer.add(fixed.SetTextContrast(contrast=0))
+        metafiles.append(writer.metafile(**BOX))
+    costs = []
+    for metafile in metafiles:
+        graphics = Graphics(size, size)
+        before = graphics.geometry.bitmap_work
+        assert not play(metafile, graphics)
+        costs.append(before - graphics.geometry.bitmap_work)
+    assert costs[1] - costs[0] < 100 * 10_000

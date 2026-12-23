@@ -432,21 +432,20 @@ class RasterPainter:
         chosen = columns[left - x : right - x]
         color_row = _row_reader(bitmap.pixels, stride, chosen, 3)
         alpha_row = _row_reader(alpha, stride, chosen, 1) if alpha is not None else None
-        image = self.surface.image
         height = max(1, BLENDED_PIXELS // (right - left))
         for top in range(region.bands[0][0], region.bands[-1][1], height):
             box = left, top, right, min(top + height, region.bands[-1][1])
             samples = rows[top - y : box[3] - y]
             blended = alpha_image(
                 b"".join(map(color_row, samples)),
-                image.crop(box),
+                self.surface.crop(box),
                 b"".join(map(alpha_row, samples)) if alpha_row is not None else None,
                 transfer.constant,
             )
             for part in region.clipped(box).rectangles():
                 x0, y0, x1, y1 = part
                 inside = blended if part == box else blended.crop((x0 - left, y0 - top, x1 - left, y1 - top))
-                image.paste(inside, (x0, y0))
+                self.surface.paste(inside, part)
 
     def pat_blt(self, x, y, width, height, rop):
         operation = pattern_rop2(rop)
@@ -618,22 +617,22 @@ class RasterPainter:
                 visible[at + start : at + end] = b"\xff" * (end - start)
         visible = Image.frombytes("L", (width, height), bytes(visible))
         foreground = self.state.palette.colorref(self.state.text_color)
-        image = self.surface.image
+        surface = self.surface
         if glyph.smoothing is not None:
-            under = image.crop(box)
-            image.paste(_smoothed(coverage, under, foreground, glyph.smoothing), box, visible)
+            under = surface.crop(box)
+            surface.paste(_smoothed(coverage, under, foreground, glyph.smoothing), box, visible)
             return
         if glyph.channels == 1:
             plane = ImageChops.darker(coverage, visible)
             if not any(plane.histogram()[1:255]):
-                image.paste(foreground, box, plane)
+                surface.paste(foreground, box, plane)
                 return
             planes = (plane,) * 3
         else:
             planes = tuple(ImageChops.darker(plane, visible) for plane in coverage.split())
-        under = image.crop(box).split()
+        under = surface.crop(box).split()
         bands = [_covered(plane, band, f) for plane, band, f in zip(planes, under, foreground, strict=True)]
-        image.paste(Image.merge("RGB", bands), box)
+        surface.paste(Image.merge("RGB", bands), box)
 
     def decorations(self, layout, rectangle, options):
         for contour in layout.decorations:
@@ -698,7 +697,6 @@ class RasterPainter:
 
     def _rop2_pieces(self, pieces, operation, color) -> None:
         table = _rop2_table(operation, tuple(channel & 255 for channel in color))
-        image = self.surface.image
         rows = max(1, BATCHED_PIXELS // self._width)
         bands: dict[int, list[tuple[int, int, int]]] = {}
         for piece in pieces:
@@ -712,7 +710,8 @@ class RasterPainter:
                 at = (y - top) * width - left
                 mask[at + start : at + end] = b"\xff" * (end - start)
             box = (left, top, right, bottom)
-            image.paste(image.crop(box).point(table), box, Image.frombytes("L", (width, bottom - top), bytes(mask)))
+            shown = Image.frombytes("L", (width, bottom - top), bytes(mask))
+            self.surface.paste(self.surface.crop(box).point(table), box, shown)
 
     def hairline_rectangle(self, left, top, right, bottom):
         """Copy a solid one-pixel frame and optional fill inside half-open device bounds."""
@@ -722,7 +721,7 @@ class RasterPainter:
             return
         fill = self._solid_color(self.state.brush)
         pen = self.state.palette.colorref(self.state.pen.color)
-        paste = self.surface.image.paste
+        paste = self.surface.paste
         for x0, y0, x1, y1 in self.state.clip.within(bounds).rectangles():
             if fill is not None:
                 paste(fill, (x0, y0, x1, y1))
@@ -1165,7 +1164,6 @@ class RasterPainter:
         if not 0 <= y < self._height:
             return
         colorref = self.state.palette.colorref
-        image = self.surface.image
         for left, right in self.state.clip.spans(y, start, end):
             count = right - left
             colors = [sample(x, y) for x in range(left, left + min(period, count))]
@@ -1179,11 +1177,7 @@ class RasterPainter:
             if operation != R2_COPYPEN:
                 data = rop2_row(operation, data, self.surface.row(y, left, right))
             whole = mask.count(255) == count
-            image.paste(
-                Image.frombytes("RGB", (count, 1), data),
-                (left, y),
-                None if whole else Image.frombytes("L", (count, 1), mask),
-            )
+            self.surface.put_row(y, left, data, None if whole else Image.frombytes("L", (count, 1), mask))
 
     def _solid_color(self, brush: Brush | None) -> tuple[int, int, int] | None:
         """The constant colour of a solid brush; otherwise None."""

@@ -3,6 +3,7 @@
 import random
 
 import pytest
+from PIL import Image
 
 from pillow_wmf import RasterContext
 from pillow_wmf.clip import ClipRegion, RegionMask
@@ -86,3 +87,72 @@ def test_two_painters_share_one_surface():
     first.span(0, 0, 4, (5, 5, 5))
     second.span(0, 0, 4, (9, 9, 9))
     assert list(surface.image.get_flattened_data()) == [(5, 5, 5), (5, 5, 5), (9, 9, 9), (9, 9, 9)]
+
+
+def _set_pixel(surface):
+    surface.pixels()[3, 5] = (9, 8, 7)
+
+
+PAINTING = {
+    "pixel": (_set_pixel, 5, 6),
+    "run": (lambda surface: surface.fill_span(5, 2, 4, (9, 8, 7)), 5, 6),
+    "row": (lambda surface: surface.put_row(5, 2, bytes((9, 8, 7) * 2)), 5, 6),
+    "colour": (lambda surface: surface.paste((9, 8, 7), (1, 4, 3, 7)), 4, 7),
+    "picture": (lambda surface: surface.paste(Image.new("RGB", (2, 3), (9, 8, 7)), (1, 4, 3, 7)), 4, 7),
+    "over the top": (lambda surface: surface.paste((9, 8, 7), (0, -3, 2, 2)), 0, 2),
+    "over the bottom": (lambda surface: surface.paste((9, 8, 7), (0, 198, 2, 210)), 198, 200),
+    "outside": (lambda surface: surface.paste((9, 8, 7), (0, 200, 2, 210)), 0, 0),
+}
+
+
+@pytest.mark.parametrize("paint,top,bottom", PAINTING.values(), ids=PAINTING)
+def test_painting_is_noted_and_taken(paint, top, bottom):
+    surface = Surface(8, 200, background=(1, 2, 3), notes=True)
+    blank = surface.snapshot()
+    paint(surface)
+    painted = surface.snapshot()
+    assert surface.painted_rows == range(top, bottom)
+    assert _taken(surface) == painted
+    assert surface.painted_rows == range(0) and surface.snapshot() == blank
+    assert list(surface.take()) == []
+
+
+def _taken(surface):
+    """What ``take`` gives, on a canvas with the same background."""
+    other = Surface(surface.width, surface.height, surface.background)
+    for box, pixels, mask in surface.take():
+        other.paste(pixels, box, mask)
+    return other.snapshot()
+
+
+def test_rows_far_apart_are_taken_in_parts():
+    surface = Surface(8, 1000, notes=True)
+    for y in (0, 1, 63, 64, 500, 999):
+        surface.fill_span(y, y % 5, y % 5 + 2, (y % 256, 0, 0))
+    surface.fill_span(700, 0, 8, surface.background)
+    painted = surface.snapshot()
+    parts = list(surface.take())
+    assert [(box[1], box[3]) for box, _, _ in parts] == [(0, 64), (64, 65), (500, 501), (999, 1000)]
+    assert surface.snapshot() == Surface(8, 1000).snapshot()
+    other = Surface(8, 1000)
+    for box, pixels, mask in parts:
+        other.paste(pixels, box, mask)
+    assert other.snapshot() == painted
+
+
+@pytest.mark.parametrize("notes", [True, False])
+def test_a_canvas_that_was_handed_out_counts_as_painted_for_good(notes):
+    surface = Surface(8, 200, notes=notes)
+    held = surface.image
+    for _ in range(2):
+        assert surface.painted_rows == range(200)
+        held.putpixel((7, 150), (9, 8, 7))
+        assert [box for box, _, _ in surface.take()] == [(7, 150, 8, 151)]
+        assert held.getpixel((7, 150)) == (255, 255, 255)
+
+
+def test_without_notes_every_row_counts_as_painted():
+    surface = Surface(8, 200)
+    _set_pixel(surface)
+    assert surface.painted_rows == range(200)
+    assert [box for box, _, _ in surface.take()] == [(3, 5, 4, 6)]
