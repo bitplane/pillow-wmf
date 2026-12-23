@@ -7,8 +7,8 @@ import pytest
 
 from pillow_wmf import Limits, Recorder
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.clip import ClipRegion, PolygonRegion, RegionMask
-from pillow_wmf.constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR, WINDING
+from pillow_wmf.clip import ClipRegion, PolygonRegion, RegionMask, too_tall
+from pillow_wmf.constants import ALTERNATE, BS_SOLID, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR, WINDING
 from pillow_wmf.emf import fixed, variable
 from pillow_wmf.emf.file import Metafile, ReferenceDevice
 from pillow_wmf.emf.player import play
@@ -277,6 +277,52 @@ def test_an_outline_is_used_as_the_region_of_its_pixels(use):
         drawn.append((dc.image.tobytes(), box))
     assert drawn[0] == drawn[1]
     assert len(set(drawn[0][0])) > 1
+
+
+def _outlines(*figures, rows):
+    """Closed 28.4 outlines from (x, y), where y goes from -1 to 1 over so many rows."""
+    return tuple([(16 * x, round(8 * rows * y)) for x, y in figure] for figure in figures)
+
+
+SLANTED = (0, -1), (8, -1), (24, 1), (16, 1)
+TWO_SIDED = SLANTED, ((0, -1), (16, 0), (0, 1), (4, 0)), ((0, -1), (16, -0.5), (8, 0), (16, 0.5), (0, 1))
+FORKED = ((0, -1), (4, 0), (8, -1), (8, 1)), ((0, -1), (4, -1), (4, 0), (12, 0), (12, -1), (16, -1), (16, 1), (0, 1))
+
+
+@pytest.mark.parametrize(
+    "figures, most",
+    (
+        *(((figure,), 107_374_182) for figure in TWO_SIDED),
+        *(((figure,), 14_913_070) for figure in FORKED),
+        ((SLANTED, SLANTED), 14_913_070),
+        ((((0, -1), (8, -1), (8, -0.5)), ((0, 0.5), (8, 0.5), (8, 1))), 14_913_070),
+    ),
+)
+def test_the_most_rows_of_a_region_of_outlines(figures, most):
+    """As the probe ``tall-clips`` found them on Windows, for paths, turned rectangles and turned regions."""
+    assert not too_tall(_outlines(*figures, rows=most))
+    assert too_tall(_outlines(*figures, rows=most + 2))
+
+
+@pytest.mark.parametrize("sides, made", ((3, True), (4, False)))
+def test_a_path_that_is_too_tall_leaves_the_clip(sides, made):
+    dc = RasterContext(SIZE, SIZE, trace_calls=False)
+    dc.intersect_clip_rect(4, 4, 40, 40)
+    dc.begin_path()
+    dc.polygon([(20, -10_000_000), (10, 10_000_000), (50, 0), (90, 10_000_000)][:sides])
+    dc.end_path()
+    dc.select_clip_path(RGN_COPY)
+    assert (dc._state.clip.mask.rectangle != (4, 4, 40, 40)) == made
+
+
+def test_an_upright_region_fills_nothing_only_if_its_outlines_are_too_tall():
+    for rectangles, drawn in (((0, -9, 1, 9),), True), (((0, -9, 1, 9), (2, -9, 3, 9)), False):
+        dc = RasterContext(SIZE, SIZE, trace_calls=False)
+        dc.set_map_mode(8)
+        dc.set_window_extent(1, 1)
+        dc.set_viewport_extent(10, 1_000_000)
+        dc.fill_region(dc.create_region(RegionGeometry(rectangles)), dc.create_brush(BS_SOLID, 0, 0))
+        assert (dc.image.getpixel((5, 5)) == (0, 0, 0)) == drawn
 
 
 def _played_turned(dc, height, slope):

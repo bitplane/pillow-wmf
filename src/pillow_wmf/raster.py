@@ -1494,10 +1494,14 @@ class RasterContext(ExecutionContext[DrawingState]):
         if region is None:
             return
         region = region.whole()
+
+        def outlines():
+            loops = region_outlines(region.rectangles())
+            return tuple([self.mapping.figure_point(*point) for point in loop] for loop in loops)
+
         if self.mapping.rotated:
             # The region's outline is transformed and filled as a polygon.
-            loops = region_outlines(region.rectangles())
-            contours = tuple([self.mapping.figure_point(*point) for point in loop] for loop in loops)
+            contours = outlines()
             if too_tall(contours):
                 return
             region = PolygonRegion(contours).clipped(self._bounds)
@@ -1506,7 +1510,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         else:
             edges = (region.bands[0][0], region.bands[-1][1]) if region.bands else ()
             unmapped = self.mapping.linear_scale == (1, 1) and self.mapping.fixed_point(0, 0) == (0, 0)
-            if not unmapped and too_tall(([self.mapping.fixed_point(0, y) for y in edges],)):
+            ends = [self.mapping.fixed_point(0, y) for y in edges]
+            # The outlines are only found where it depends on them.
+            if not unmapped and too_tall((ends, ends)) and too_tall(outlines()):
                 return  # An unmapped region is drawn as it is, without a path.
             if name == "frame_region":
                 footprint = frame_footprint(a["width"], a["height"], *self.mapping.linear_scale)
@@ -1937,5 +1943,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         if not figures:
             return  # A path without figures makes no region; the clip is kept.
         contours = tuple(figure.flattened().vertices for figure in figures)
-        region = PolygonRegion(contours, self._state.polygon_fill_mode)
-        self._state.clip = self._state.clip.combine(region, call.kwargs["mode"], self._bounds)
+        if not too_tall(contours):  # Or the call fails.
+            region = PolygonRegion(contours, self._state.polygon_fill_mode)
+            self._state.clip = self._state.clip.combine(region, call.kwargs["mode"], self._bounds)

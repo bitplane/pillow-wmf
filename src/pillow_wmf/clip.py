@@ -31,18 +31,26 @@ PART_WORK = 128
 # The memory of a region for what copying it takes, in bytes.
 WORK_BYTES = 44
 
-# A region's coordinates are 27-bit, and GDI stores one made from a path in
-# less than 2 GB: 24 bytes a row for a single convex outline, at least 32 for others.
+# A region's coordinates are 27-bit. The most rows that GDI makes one of outlines with, where that is a single
+# outline that has two sides in every row, and otherwise, however many sides there are.
 REGION_LIMIT = 1 << 27
+MOST_ROWS_OF_TWO_SIDES, MOST_ROWS = 107_374_182, 14_913_070
 
 type Rectangle = tuple[int, int, int, int]
 
 
 def too_tall(contours) -> bool:
-    """Whether GDI fails to make a region of 28.4 ``contours``, each taken to be convex."""
+    """Whether GDI fails to make a region of 28.4 ``contours``."""
     ys = [y for contour in contours for _, y in contour]
     rows = (max(ys) - min(ys) + 15) >> 4 if ys else 0
-    return rows * (24 if len(contours) == 1 else 32) >= 2**31 - 32
+    return rows > MOST_ROWS and (rows > MOST_ROWS_OF_TWO_SIDES or len(contours) > 1 or not _two_sided(contours[0]))
+
+
+def _two_sided(contour) -> bool:
+    """Whether an outline goes down once and up once."""
+    ys = [y for _, y in contour]
+    ways = [end > start for start, end in zip(ys, ys[1:] + ys[:1], strict=True) if start != end]
+    return sum(way != other for way, other in zip(ways, ways[1:] + ways[:1], strict=True)) <= 2
 
 
 def too_far(edges) -> bool:

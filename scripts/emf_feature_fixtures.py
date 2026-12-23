@@ -1731,6 +1731,20 @@ def embedded_emf(records, **header):
     return variable.Comment(header + struct.pack("<4I", 0x464D4520, 0x00010000, len(data), 44) + data)
 
 
+def clips_of_tall_paths(d):
+    """Clips of one and of two outlines that are 100 and 132 million rows tall, each after a clip that they replace."""
+    d.pen(PS_NULL, 0, 0)
+    for index in range(4):
+        x, y, height = 32 + 64 * (index % 2), 32 + 64 * (index // 2), (50_000_000, 66_000_000)[index // 2]
+        d.brush(BS_SOLID, (0x2060C0, 0xA06020)[index in (1, 2)])
+        d.add(fixed.SaveDC(), fixed.IntersectClipRect(*d.rect(x - 28, y - 28, x + 28, y + 4)), fixed.BeginPath())
+        for left in (-20, 4)[: 1 + index % 2]:
+            outline = ((left, -height), (left + 16, -height), (left + 16, height))
+            d.add(variable.Polygon((0, 0, 0, 0), tuple((d.u(x + dx), d.u(dy)) for dx, dy in outline)))
+        d.add(fixed.EndPath(), fixed.SelectClipPath(RGN_COPY))
+        d.add(fixed.Rectangle(*d.rect(x - 30, y - 30, x + 31, y + 31)), fixed.RestoreDC(-1))
+
+
 def turned_regions_moved_in(d):
     """Clip regions of files that play turned within this one, made far outside the picture and moved into the cell.
 
@@ -3532,6 +3546,7 @@ FEATURES = (
     ("clip-regions", clip_regions, (128, 51)),
     ("clips-moved-in", clips_moved_in, (128, 51)),
     ("clips-moved-in-turned", turned_regions_moved_in, (128,)),
+    ("clips-of-tall-paths", clips_of_tall_paths, (128,)),
     ("regions", regions, (128, 51)),
     ("flat-frames", flat_frames, (128,)),
     ("maskblt", mask_blt(True), (128, 51)),
