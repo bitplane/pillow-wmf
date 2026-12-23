@@ -250,7 +250,7 @@ class _Strike:
             (abs(sx), abs(sy)),
             characters="",
             advanced=transform or (self.context.mapping.graphics_mode == GM_ADVANCED and not vector),
-            aspect=self.context.font_aspect(),
+            aspect=self.context.font_aspect(self.request, self.face),
             compatible=compatible,
         )
 
