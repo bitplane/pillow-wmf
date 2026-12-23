@@ -6,13 +6,14 @@ import math
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
-from .bitmap_font import BitmapFontFace
+from .bitmap_font import BitmapFontFace, is_control
 from .constants import (
     ASPECT_FILTERING,
     GM_ADVANCED,
     MM_LOMETRIC,
     MM_TWIPS,
 )
+from .face_metrics import character_glyph
 from .font_scaler import default_em_height, fix
 from .freetype_face import UnrealizedFont
 from .mapping import CONVERSION_LIMIT
@@ -365,6 +366,35 @@ class TextRealization:
         # GM_ADVANCED rotates glyphs by the orientation and lays the baseline
         # along the escapement; compatible records use the escapement for both.
         return request, (m11, m12, m21, m22), em_width, notional_matrix
+
+    def _stand_ins(self, request, face, characters):
+        """The face drawing each character that an outline ``face`` lacks under a transform, and its font request.
+
+        They are the ones upright text takes; see ``FontRun``. A character is
+        left out where none has it, as are control characters, for ``face``
+        to draw its missing glyph. No vector face stands in, as its strokes
+        have no ``TransformedFont``.
+        """
+        missing = {c for c in characters if not is_control(c) and not character_glyph(face, c, None)}
+        found = {}
+        for fallback in self.fonts.fallback_faces(request, face, missing) if missing else ():
+            asked = request
+            if isinstance(fallback, BitmapFontFace):
+                continue
+            if fallback.symbol:
+                # A linked symbol face's cell is as high as the run's em.
+                asked = replace(request, height=self._logical_em(request, face)[0], width=0)
+            elif not fallback.average_width:
+                asked = replace(request, width=0)
+            if not self._font_realizes(asked, fallback):
+                continue
+            for character in tuple(missing):
+                index = fallback.cmap.get(ord(character))
+                # GDI links no glyph without an advance.
+                if index and fallback.design_advances.get(index):
+                    found[character] = fallback, asked
+                    missing.remove(character)
+        return found
 
     def _driver_transform(self, request, face, orientation):
         """The float32 notional-to-device matrix GDI hands the font driver; see ``font_transform``.
