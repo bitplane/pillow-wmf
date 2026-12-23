@@ -12,6 +12,7 @@ import argparse
 import struct
 from pathlib import Path
 
+import accent_fixtures
 import aligned_extent_fixtures
 import alpha_bitfields_cases
 import alpha_flag_cases
@@ -454,6 +455,7 @@ def drawings():
     yield from upright_cell_fixtures.cases()
     yield from cleartype_reach_fixtures.cases()
     yield from aligned_extent_fixtures.cases()
+    yield from accent_fixtures.cases()
     yield from vertical_text_cases.emf_cases()
     yield from composite_fixtures.cases()
     yield from text_path_fixtures.cases(Drawing)
