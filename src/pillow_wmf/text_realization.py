@@ -105,12 +105,12 @@ class TextRealization:
     def general_text(self, request):
         """GM_ADVANCED text whose transform is not a positive scale, page included, takes general placement.
 
-        So does escaped GM_COMPATIBLE text under a world transform left from
+        So does GM_COMPATIBLE text under a world transform left from
         GM_ADVANCED, which the mode switch keeps, and every escaped part of a
         run the language pack has laid out.
         """
-        if self.mapping.graphics_mode != GM_ADVANCED:
-            return bool(request.escapement % 3600 and (self.plain_face is not None or not self._world_identity()))
+        if self.mapping.graphics_mode != GM_ADVANCED and self._world_identity():
+            return bool(request.escapement % 3600 and self.plain_face is not None)
         m11, m12, m21, m22 = self._linear_transform()
         turned = request.escapement % 3600 or request.orientation % 3600
         return bool(m12 or m21 or m11 < 0 or m22 < 0 or turned or self._upward_page())
@@ -178,15 +178,27 @@ class TextRealization:
         turns = None
         if isinstance(face, BitmapFontFace):
             face, turns = self._raster_face(request, face)
-            if isinstance(face, BitmapFontFace) and not face.vector:
-                # Raster text is never rotated by escapement or orientation.
+            if isinstance(face, BitmapFontFace) and not face.vector and not turns:
+                # Upright raster text has no escapement or orientation.
                 request = replace(request, escapement=0, orientation=0)
             elif not self._font_realizes(request, face):
                 raise UnrealizedFont("GDI cannot realize the outline face standing in for a raster one")
+        elif self._stands_upright(face):
+            turns = 0
         if sx * sy < 0 and self._compatible_text():
             # GM_ADVANCED angles follow the page through its transform instead.
             request = replace(request, escapement=-request.escapement)
         return request, face, turns
+
+    def _stands_upright(self, face):
+        """Whether an outline face stands in for a stock raster font where a world transform turns or shears the page,
+        which GM_COMPATIBLE leaves upright."""
+        stock = self._current_font()
+        if not self.mapping.rotated or not self._compatible_text() or not isinstance(stock, StockFont):
+            return False
+        if face.family.casefold() == self.fonts.face_name(stock).casefold():
+            return False
+        return self.mapping.graphics_mode != GM_ADVANCED or bool(quarter_turns(*self._linear_transform()))
 
     def _reflected_request(self, request):
         """A vector font's request as a page that reflects its text turns it, and 0 for a run that then lies level."""
@@ -216,17 +228,22 @@ class TextRealization:
         quarter turns of the run; see ``_selected``."""
         scale, turns = tuple(map(abs, self.mapping.linear_scale)), None
         if self.mapping.graphics_mode == GM_ADVANCED:
-            turns = quarter_turns(*self._linear_transform())
-            if turns is None:
+            m11, m12, m21, m22 = self._linear_transform()
+            turned = quarter_turns(m11, m12, m21, m22)
+            # The run turns by its escapement too, except a GM_COMPATIBLE record's, which nothing turns.
+            compatible = self._compatible_text()
+            angle, rest = (0, 0) if compatible else divmod(request.escapement % 3600, 900)
+            if turned is None or rest:
                 # GDI realizes an outline face where a raster one cannot follow.
                 face = self.fonts.resolve(request, outline=True)
                 if not isinstance(face, BitmapFontFace) or face.vector:
                     return face, None
-            elif turns:
-                m11, m12, m21, m22 = self._linear_transform()
-                scale = abs(m11 or m12), abs(m21 or m22)
-            turns = turns or None
-        elif min(self.mapping.linear_scale) < 0:
+            else:
+                turns = (turned + angle) % 4 or None
+                if turned:
+                    scale = abs(m11 or m12), abs(m21 or m22)
+                    turns = 0 if compatible else turns
+        elif self.mapping.rotated or min(self.mapping.linear_scale) < 0:
             turns = 0
         square = bool(self.state.text_state.mapper_flags & ASPECT_FILTERING)
         strikes = self.fonts.nearest_strikes(request, face, scale, square=square)
@@ -347,10 +364,15 @@ class TextRealization:
         compatible = self._compatible_text()
         upem = face.units_per_em
         m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
-        if self.mapping.graphics_mode != GM_ADVANCED and self._world_identity():
+        if self.mapping.graphics_mode != GM_ADVANCED:
             # A reflected page or a mirrored DC turns a GM_COMPATIBLE run the
-            # other way, which its escapement already allows for.
-            m11, m22 = abs(m11), abs(m22)
+            # other way, which its escapement already allows for, but does not
+            # mirror it. A world transform left from GM_ADVANCED does.
+            across, down = self.mapping.page_scale
+            if across < 0:
+                m11, m12 = -m11, -m12
+            if down < 0:
+                m21, m22 = -m21, -m22
         em_height, em_width = self._logical_em(request, face)
         signs = self._font_signs()
         em_width, em_height = em_width * signs[0], em_height * signs[1]

@@ -231,7 +231,7 @@ class TextRuns(TextRealization):
             layout = _opened_by_space(layout, lay, font, characters, advances, along)
         if turns == 0:
             # A reflected page draws raster text upright, but its cell as a turned run's.
-            layout = transformed_run(layout, font.primary.bold, 0, *origin)
+            layout = transformed_run(layout, getattr(font.primary, "bold", False), 0, *origin)
             if reflection is not None:
                 layout = reflected_run(layout, reflection, *origin)
         if reflection is not None:
@@ -276,6 +276,8 @@ class TextRuns(TextRealization):
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""
         m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
         scale = (abs(m11 or m12), abs(m21 or m22))
+        # The run advances along its escapement, but the strike is that of upright text.
+        along, across_run = scale if request.escapement % 1800 == 0 else scale[::-1]
         font = self.fonts.layout_font(
             request,
             face,
@@ -292,9 +294,7 @@ class TextRuns(TextRealization):
             if not len(advances) == len(vertical_advances) == len(glyphs):
                 raise InvalidOperation("Text advance count must match the glyph count")
             across, down = (accumulate(values, initial=0) for values in (advances, vertical_advances))
-            pens = [
-                (rounded(u * scale[0] * 16), rounded(-v * scale[1] * 16)) for u, v in zip(across, down, strict=True)
-            ]
+            pens = [(rounded(u * along * 16), rounded(-v * across_run * 16)) for u, v in zip(across, down, strict=True)]
             opaque = self.state.background_mode == OPAQUE
             layout, end = paired_turn(font.primary, glyphs, pens, turns, fixed_origin, alignment, opaque)
             if not alignment & TA_UPDATECP or alignment & 6 == 6:
@@ -323,7 +323,7 @@ class TextRuns(TextRealization):
             precise_origin=precise_origin,
             reflected=True,
             max_pixels=self.max_bitmap_pixels,
-            scale=scale[0],
+            scale=along,
             extra=self._character_extra(face, advances),
             justification=self.state.text_state.justification,
             language_pack=language_pack,
@@ -336,7 +336,7 @@ class TextRuns(TextRealization):
             glyph_indices=glyph_indices,
         )
         if language_pack and glyph_indices is None:
-            layout = _opened_by_space(layout, lay, font, characters, advances, scale[0])
+            layout = _opened_by_space(layout, lay, font, characters, advances, along)
         return transformed_run(layout, font.primary.bold, turns, *origin)
 
     def _oriented_vector_text(

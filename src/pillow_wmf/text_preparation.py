@@ -161,7 +161,7 @@ class TextPreparation(LanguagePackText):
                 request, face, characters, runs, blanks, logical_origin, fixed_origin, alignment, advances, explicit
             )
         if parted:
-            general = not turns and not vector and (self.mapping.rotated or self.general_text(request))
+            general = turns is None and not vector and (self.mapping.rotated or self.general_text(request))
             return self._multi_part_text(
                 request, face, characters, runs, blanks, logical_origin, alignment, advances, options, turns, general
             )
@@ -203,7 +203,7 @@ class TextPreparation(LanguagePackText):
             moved = _moved(fixed_origin, pixels, layout.position)
             return replace(layout, position=self.mapping.text_end(moved), fixed_position=moved)
         # GDI places outline text off the axes in one way, in either graphics mode.
-        general = not vector and bool(self.general_text(request) or request.escapement % 900)
+        general = turns is None and not vector and bool(self.general_text(request) or request.escapement % 900)
         parted = general or request.escapement % 3600 or face.turned is not None
         if not vector and parted and analysed and runs is None:
             # Left to right, the language pack draws each script's characters in a part of their own,

@@ -744,7 +744,9 @@ class _Run:
                 # An edge between pixels rounds up on the page, whichever way the run goes.
                 length = ceil(self.turned_end) if self.quarters == 3 else floor(self.turned_end)
                 return [(start, self.baseline, length)]
-            return [(start, self.baseline, rounded(self.width))]
+            # A turned raster run with explicit advances has its rules end at the pixel where it does.
+            whole = self.raster and self.advances and self.reflected and self.precise_origin is not None
+            return [(start, self.baseline, offsets[-1] if whole else rounded(self.width))]
         overhang = self.font.background_overhang[0] if self.raster else 0
         return [
             (start + dx + left, self.baseline + rounded(dy), right - left + overhang)
