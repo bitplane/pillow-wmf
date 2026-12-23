@@ -67,13 +67,22 @@ class PlaceableHeader:
     reserved: int = 0
     checksum: int | None = None
 
-    def to_bytes(self, *, canonical: bool = False) -> bytes:
-        if self.inch == 0:
-            raise ValueError("Placeable units per inch must be nonzero")
+    def _summed(self) -> tuple[bytes, int]:
+        """The bytes before the checksum, and the checksum they should have."""
         prefix = pack(
             "IH4hHI", 0x9AC6CDD7, self.handle, self.left, self.top, self.right, self.bottom, self.inch, self.reserved
         )
-        checksum = reduce(xor, Reader(prefix).unpack("10H"), 0)
+        return prefix, reduce(xor, Reader(prefix).unpack("10H"), 0)
+
+    @property
+    def checksum_valid(self) -> bool:
+        """Whether the checksum fits the rest. None does, as writing works it out."""
+        return self.checksum is None or self.checksum == self._summed()[1]
+
+    def to_bytes(self, *, canonical: bool = False) -> bytes:
+        if self.inch == 0:
+            raise ValueError("Placeable units per inch must be nonzero")
+        prefix, checksum = self._summed()
         return prefix + pack("H", checksum if canonical or self.checksum is None else self.checksum)
 
     @classmethod
@@ -82,9 +91,10 @@ class PlaceableHeader:
         key, handle, left, top, right, bottom, inch, reserved, checksum = Reader(raw).unpack("IH4hHIH")
         if key != 0x9AC6CDD7 or inch == 0:
             raise FormatError("Invalid placeable header")
-        if validate_checksum and reduce(xor, Reader(raw).unpack("11H"), 0):
-            raise FormatError("Invalid placeable checksum")
-        return cls(left, top, right, bottom, inch, handle, reserved, checksum)
+        header = cls(left, top, right, bottom, inch, handle, reserved, checksum)
+        if validate_checksum and not header.checksum_valid:
+            raise FormatError("Invalid placeable checksum (validate_checksum=False accepts it)")
+        return header
 
 
 def object_capacity(records: tuple[Record | UnknownRecord, ...]) -> int:
