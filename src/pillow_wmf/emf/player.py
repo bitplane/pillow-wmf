@@ -14,7 +14,6 @@ import struct
 from collections import deque
 from collections.abc import Callable
 from dataclasses import replace
-from functools import partial
 
 from ..binary import FormatError, Limits, ResourceLimitError
 from ..clip import PolygonRegion, region_outlines, too_tall
@@ -112,22 +111,25 @@ NO_OP_RECORDS = (
 )
 
 
-class Unsupported(Exception):
-    """A record with no equivalent GDI call yet; becomes an omission."""
+# The translations of records give the calls that each stands for, as names and
+# arguments. They give none for a record that fails natively without drawing.
 
 
-def _rect(record):
-    return {"left": record.left, "top": record.top, "right": record.right, "bottom": record.bottom}
+def _direct(name, *fields, **renamed):
+    parameters = dict(zip(fields, fields, strict=True)) | renamed
+
+    def translate(record):
+        yield name, {parameter: getattr(record, field) for parameter, field in parameters.items()}
+
+    return translate
 
 
-def _box_points(record):
-    points = {"start_x": record.start_x, "start_y": record.start_y, "end_x": record.end_x, "end_y": record.end_y}
-    return _rect(record) | points
+_pat_blt = _direct("pat_blt", "x", "y", "width", "height", "rop")
 
 
-def _font(record):
+def _create_font(record):
     font = record.font
-    return {
+    arguments = {
         "font": FontRequest(
             font.height,
             font.width,
@@ -145,24 +147,20 @@ def _font(record):
             font.face,
         )
     }
+    yield "create_font", arguments
 
 
 def _source_blit(record):
     if not record.bitmap_size:
         # A recorded PatBlt is a BitBlt without a source bitmap.
         # As a BitBlt, a source-less StretchBlt fills with the brush.
-        return "pat_blt", {
-            "x": record.x,
-            "y": record.y,
-            "width": record.width,
-            "height": record.height,
-            "rop": record.rop,
-        }
+        yield from _pat_blt(record)
+        return
     stretch = isinstance(record, bitmaps.StretchBlt)
     width, height = (record.src_width, record.src_height) if stretch else (record.width, record.height)
     source = _source_rectangle(record, record.src_x, record.src_y, width, height)
     if source is None:
-        return None, None
+        return
     arguments = {
         "x": record.x,
         "y": record.y,
@@ -174,8 +172,9 @@ def _source_blit(record):
         "source": source_dib(record),
     }
     if stretch or source[2:] != (record.width, record.height):
-        return "dib_stretch_blt", arguments | {"src_width": source[2], "src_height": source[3]}
-    return "dib_bit_blt", arguments
+        yield "dib_stretch_blt", arguments | {"src_width": source[2], "src_height": source[3]}
+    else:
+        yield "dib_bit_blt", arguments
 
 
 def _source_rectangle(record, x, y, width, height):
@@ -205,8 +204,8 @@ def _source_edge(scale, value, offset):
 def _transparent_blt(record):
     source = _source_rectangle(record, record.src_x, record.src_y, record.src_width, record.src_height)
     if source is None:
-        return None, None
-    return "transparent_blt", {
+        return
+    arguments = {
         "x": record.x,
         "y": record.y,
         "width": record.width,
@@ -215,16 +214,17 @@ def _transparent_blt(record):
         "transparent": record.transparent,
         "source": source_dib(record),
     }
+    yield "transparent_blt", arguments
 
 
 def _gradient_fill(record):
-    return "gradient_fill", {"mode": record.mode, "vertices": record.vertices, "meshes": record.shapes}
+    yield "gradient_fill", {"mode": record.mode, "vertices": record.vertices, "meshes": record.shapes}
 
 
 def _alpha_blend(record):
     source = _source_rectangle(record, record.src_x, record.src_y, record.src_width, record.src_height)
     if source is None:
-        return None, None
+        return
     bitmap = source_dib(record)
     height = dib_height(record.bitmap_info)
     if not (source[2] and source[3]) and record.src_width and record.src_height and height is not None:
@@ -234,10 +234,10 @@ def _alpha_blend(record):
         (width,) = struct.unpack_from("<i", info_header(record.bitmap_info), 4)
         inside = 0 <= source[0] <= width and 0 <= source[1] <= abs(height)
         if record.blend & 0x100 or not inside or (constant == 255 and not alpha):
-            return None, None
+            return
         source = 0, 0, 1, 1
         bitmap = BitmapData("dib", dib_header(1, 1, 32) + bytes(4))
-    return "alpha_blend", {
+    arguments = {
         "x": record.x,
         "y": record.y,
         "width": record.width,
@@ -246,6 +246,7 @@ def _alpha_blend(record):
         "blend": record.blend,
         "source": bitmap,
     }
+    yield "alpha_blend", arguments
 
 
 def _mask_blt(record):
@@ -253,10 +254,10 @@ def _mask_blt(record):
     if record.bitmap_size:
         source = _source_rectangle(record, *source)
         if source is None:
-            return None, None
+            return
     # The mask covers the mapped source rectangle and stretches with it.
     sized = {} if source[2:] == (record.width, record.height) else {"src_size": source[2:]}
-    return "mask_blt", {
+    arguments = {
         "x": record.x,
         "y": record.y,
         "width": record.width,
@@ -271,12 +272,13 @@ def _mask_blt(record):
         "mask_usage": record.mask_usage,
         **sized,
     }
+    yield "mask_blt", arguments
 
 
 def _color_adjustment(record):
     if record.size != 24:
         raise Fails
-    return "set_color_adjustment", {
+    arguments = {
         "flags": record.values,
         "illuminant": record.illuminant_index,
         "red_gamma": record.red_gamma,
@@ -289,6 +291,7 @@ def _color_adjustment(record):
         "colorfulness": record.colorfulness,
         "tint": record.red_green_tint,
     }
+    yield "set_color_adjustment", arguments
 
 
 def _plg_blt(record):
@@ -297,8 +300,8 @@ def _plg_blt(record):
     rectangle = (record.src_x, record.src_y, record.src_width, record.src_height)
     source = _source_rectangle(record, *rectangle)
     if source is None:
-        return None, None
-    return "plg_blt", {
+        return
+    arguments = {
         "points": ((record.x0, record.y0), (record.x1, record.y1), (record.x2, record.y2)),
         **dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)),
         "source": source_dib(record),
@@ -307,14 +310,16 @@ def _plg_blt(record):
         "mask_y": record.mask_y,
         "mask_usage": record.mask_usage,
     }
+    yield "plg_blt", arguments
 
 
 def _stretch_dib(record, limit):
     if not record.bitmap_size:
         if uses_source(record.rop):
             raise Fails
-        return "pat_blt", {key: getattr(record, key) for key in ("x", "y", "width", "height", "rop")}
-    return "stretch_dib", {
+        yield from _pat_blt(record)
+        return
+    arguments = {
         "x": record.x,
         "y": record.y,
         "width": record.width,
@@ -327,11 +332,12 @@ def _stretch_dib(record, limit):
         "color_usage": record.usage,
         "source": complete_dib(record_dib(record, info_header(record.bitmap_info, record.usage)), record.usage, limit),
     }
+    yield "stretch_dib", arguments
 
 
 def _create_mono_brush(record, limit):
     """CreateMonoBrush is CreatePatternBrush on a monochrome bitmap."""
-    return "create_pattern_brush", {"bitmap": mono_pattern(record, limit)}
+    yield "create_pattern_brush", {"bitmap": mono_pattern(record, limit)}
 
 
 def _set_dib_to_device(record):
@@ -356,14 +362,14 @@ def _set_dib_to_device(record):
     else:
         band = scan_band(record)
         if band is None:
-            return None, None
+            return
         source, rows, end = band
         # The band's row that the bottom of the source rectangle lies on.
         offset = end - record.src_y - record.src_height
         if not (-record.src_height < offset < rows):
-            return None, None
+            return
         src_y = rows - offset - record.src_height
-    return "stretch_dib", {
+    arguments = {
         "x": record.x,
         "y": record.y,
         "width": record.src_width,
@@ -376,6 +382,7 @@ def _set_dib_to_device(record):
         "color_usage": record.usage,
         "source": source,
     }
+    yield "stretch_dib", arguments
 
 
 def _ext_create_pen(record):
@@ -386,7 +393,7 @@ def _ext_create_pen(record):
     pattern = record.brush_style in (BS_DIBPATTERN, BS_DIBPATTERN + 1)
     if pattern and record.color == DIB_PAL_INDICES:
         raise Fails
-    return "ext_create_pen", {
+    arguments = {
         "style": record.style,
         "width": record.width,
         "color": record.color,
@@ -395,10 +402,21 @@ def _ext_create_pen(record):
         "entries": tuple(record.style_entries),
         "bitmap": pen_dib(record) if pattern and record.bitmap_size else None,
     }
+    yield "ext_create_pen", arguments
 
 
-# Text records carrying a graphics mode and font transform scales.
-TEXT_RECORDS = (text.ExtTextOutA, text.ExtTextOutW, text.PolyTextOutA, text.PolyTextOutW, text.SmallTextOut)
+def _texts(record, *texts):
+    """Draw each of ``texts``, given as arguments.
+
+    Native playback sizes a GM_COMPATIBLE record's font by the scales it was recorded with, then clears them.
+    """
+    compatible = record.graphics_mode != GM_ADVANCED
+    if compatible:
+        yield "set_font_xform", {"x_scale": record.ex_scale, "y_scale": record.ey_scale}
+    for arguments in texts:
+        yield "ext_text_out", arguments
+    if compatible:
+        yield "set_font_xform", {"x_scale": None, "y_scale": None}
 
 
 def _text_arguments(x, y, value, options, rectangle, advances):
@@ -435,7 +453,7 @@ def _ext_text_out(record):
         advances = advances[: count * (2 if options & ETO_PDY else 1)]
     else:
         value = EncodedText(record.text)
-    return "ext_text_out", _text_arguments(record.x, record.y, value, options, record.rectangle, advances)
+    return _texts(record, _text_arguments(record.x, record.y, value, options, record.rectangle, advances))
 
 
 # Options GDI neither interprets nor ignores fail text output; ExtTextOut
@@ -445,7 +463,7 @@ POLY_TEXT_FAILING_OPTIONS = ~(ETO_OPAQUE | ETO_CLIPPED | 0x3C90) & 0xFFFFFFFF
 
 def _poly_text_out(record):
     """PolyTextOut draws each entry as ExtTextOut, always with its advances."""
-    calls = []
+    texts = []
     for index, entry in enumerate(record.texts):
         if entry.options & POLY_TEXT_FAILING_OPTIONS:
             break  # GDI rejects the entry and draws none after it.
@@ -457,8 +475,8 @@ def _poly_text_out(record):
         else:
             value = EncodedText(data)
         advances = record.advances(index) if entry.chars else ()
-        calls.append(_text_arguments(entry.x, entry.y, value, entry.options, entry.rectangle, advances))
-    return "poly_text_out", calls
+        texts.append(_text_arguments(entry.x, entry.y, value, entry.options, entry.rectangle, advances))
+    return _texts(record, *texts)
 
 
 def _small_text_out(record):
@@ -473,18 +491,31 @@ def _small_text_out(record):
     options = record.options & ~(ETO_NO_RECT | text.SMALLTEXT_TYPE_ANSI)
     if record.bounds is None:
         options &= ~(ETO_OPAQUE | ETO_CLIPPED)
-    return "ext_text_out", _text_arguments(record.x, record.y, value, options, record.bounds, ())
+    return _texts(record, _text_arguments(record.x, record.y, value, options, record.bounds, ()))
 
 
-def _direct(name, *fields, **renamed):
-    def translate(record):
-        return name, {field: getattr(record, field) for field in fields} | {
-            key: getattr(record, value) for key, value in renamed.items()
-        }
-
-    return translate
+def _create_palette(record):
+    yield "create_palette", {"palette": PaletteEntries(record.entries) if record.entries else None}
 
 
+def _create_dib_pattern_brush(record):
+    """The brush reads one packed DIB from the BitmapInfo block onwards."""
+    bitmap = BitmapData("dib", info_header(record.bitmap_info, record.usage) + record.bits)
+    yield "create_dib_pattern_brush", {"style": BS_DIBPATTERN, "color_usage": record.usage, "bitmap": bitmap}
+
+
+def _set_arc_direction(record):
+    if record.direction in (1, 2):  # The native function fails for other values.
+        yield "set_arc_direction", {"direction": record.direction}
+
+
+def _set_miter_limit(record):
+    """Native recording truncates the limit to an integer; playback reads it back."""
+    yield "set_miter_limit", {"limit": float(record.limit)}
+
+
+RECTANGLE = ("left", "top", "right", "bottom")
+RADIALS = ("start_x", "start_y", "end_x", "end_y")
 TRANSLATIONS: dict[type, Callable] = {
     fixed.SetPixelV: _direct("set_pixel", "x", "y", "color"),
     fixed.SetMapperFlags: _direct("set_mapper_flags", "flags"),
@@ -498,19 +529,16 @@ TRANSLATIONS: dict[type, Callable] = {
     fixed.OffsetClipRgn: _direct("offset_clip_region", "x", "y"),
     fixed.MoveToEx: _direct("move_to", "x", "y"),
     fixed.LineTo: _direct("line_to", "x", "y"),
-    fixed.ExcludeClipRect: lambda r: ("exclude_clip_rect", _rect(r)),
-    fixed.IntersectClipRect: lambda r: ("intersect_clip_rect", _rect(r)),
+    fixed.ExcludeClipRect: _direct("exclude_clip_rect", *RECTANGLE),
+    fixed.IntersectClipRect: _direct("intersect_clip_rect", *RECTANGLE),
     fixed.CreatePen: _direct("create_pen", "style", "width", "color"),
     fixed.CreateBrushIndirect: _direct("create_brush", "style", "color", "hatch"),
-    fixed.Ellipse: lambda r: ("ellipse", _rect(r)),
-    fixed.Rectangle: lambda r: ("rectangle", _rect(r)),
-    fixed.RoundRect: lambda r: (
-        "round_rect",
-        _rect(r) | {"ellipse_width": r.corner_width, "ellipse_height": r.corner_height},
-    ),
-    fixed.Arc: lambda r: ("arc", _box_points(r)),
-    fixed.Chord: lambda r: ("chord", _box_points(r)),
-    fixed.Pie: lambda r: ("pie", _box_points(r)),
+    fixed.Ellipse: _direct("ellipse", *RECTANGLE),
+    fixed.Rectangle: _direct("rectangle", *RECTANGLE),
+    fixed.RoundRect: _direct("round_rect", *RECTANGLE, ellipse_width="corner_width", ellipse_height="corner_height"),
+    fixed.Arc: _direct("arc", *RECTANGLE, *RADIALS),
+    fixed.Chord: _direct("chord", *RECTANGLE, *RADIALS),
+    fixed.Pie: _direct("pie", *RECTANGLE, *RADIALS),
     fixed.RealizePalette: _direct("realize_palette"),
     fixed.BeginPath: _direct("begin_path"),
     fixed.EndPath: _direct("end_path"),
@@ -522,19 +550,12 @@ TRANSLATIONS: dict[type, Callable] = {
     fixed.FlattenPath: _direct("flatten_path"),
     fixed.WidenPath: _direct("widen_path"),
     fixed.SelectClipPath: _direct("select_clip_path", "mode"),
-    # Native SetArcDirection fails for other values.
-    fixed.SetArcDirection: lambda r: (
-        ("set_arc_direction", {"direction": r.direction}) if r.direction in (1, 2) else (None, None)
-    ),
-    fixed.ArcTo: lambda r: ("arc_to", _box_points(r)),
-    fixed.AngleArc: lambda r: (
-        "angle_arc",
-        {"x": r.x, "y": r.y, "radius": r.radius, "start": r.start_angle, "sweep": r.sweep_angle},
-    ),
+    fixed.SetArcDirection: _set_arc_direction,
+    fixed.ArcTo: _direct("arc_to", *RECTANGLE, *RADIALS),
+    fixed.AngleArc: _direct("angle_arc", "x", "y", "radius", start="start_angle", sweep="sweep_angle"),
     fixed.SetMetaRgn: _direct("set_meta_region"),
     fixed.SetBrushOrgEx: _direct("set_brush_origin", "x", "y"),
-    # Native recording truncates the limit to an integer; playback reads it back.
-    fixed.SetMiterLimit: lambda r: ("set_miter_limit", {"limit": float(r.limit)}),
+    fixed.SetMiterLimit: _set_miter_limit,
     fixed.SetTextJustification: _direct("set_text_justification", "break_count", "break_extra"),
     variable.Polygon: _direct("polygon", "points"),
     variable.Polygon16: _direct("polygon", "points"),
@@ -552,8 +573,8 @@ TRANSLATIONS: dict[type, Callable] = {
     variable.PolyDraw: _direct("poly_draw", "points", "types"),
     variable.PolyDraw16: _direct("poly_draw", "points", "types"),
     variable.PolyPolygon16: _direct("poly_polygon", polygons="figures"),
-    variable.CreatePalette: lambda r: ("create_palette", {"palette": PaletteEntries(r.entries) if r.entries else None}),
-    variable.ExtCreateFontIndirectW: lambda r: ("create_font", _font(r)),
+    variable.CreatePalette: _create_palette,
+    variable.ExtCreateFontIndirectW: _create_font,
     bitmaps.BitBlt: _source_blit,
     bitmaps.StretchBlt: _source_blit,
     bitmaps.SetDIBitsToDevice: _set_dib_to_device,
@@ -563,15 +584,9 @@ TRANSLATIONS: dict[type, Callable] = {
     fixed.SetColorAdjustment: _color_adjustment,
     bitmaps.AlphaBlend: _alpha_blend,
     variable.GradientFill: _gradient_fill,
-    bitmaps.CreateDIBPatternBrushPt: lambda r: (
-        "create_dib_pattern_brush",
-        # The brush reads one packed DIB from the BitmapInfo block onwards.
-        {
-            "style": BS_DIBPATTERN,
-            "color_usage": r.usage,
-            "bitmap": BitmapData("dib", info_header(r.bitmap_info, r.usage) + r.bits),
-        },
-    ),
+    bitmaps.StretchDIBits: _stretch_dib,
+    bitmaps.CreateMonoBrush: _create_mono_brush,
+    bitmaps.CreateDIBPatternBrushPt: _create_dib_pattern_brush,
     bitmaps.ExtCreatePen: _ext_create_pen,
     text.ExtTextOutA: _ext_text_out,
     text.ExtTextOutW: _ext_text_out,
@@ -579,13 +594,17 @@ TRANSLATIONS: dict[type, Callable] = {
     text.PolyTextOutW: _poly_text_out,
     text.SmallTextOut: _small_text_out,
 }
-# Those that make a bitmap of the size that the record declares, which take the pixels it may have.
-SIZED_TRANSLATIONS: dict[type, Callable] = {
-    bitmaps.StretchDIBits: _stretch_dib,
-    bitmaps.CreateMonoBrush: _create_mono_brush,
+# Those whose translations make a bitmap of the size that the record declares, and take the pixels it may have.
+SIZED_RECORDS = (bitmaps.StretchDIBits, bitmaps.CreateMonoBrush)
+
+
+# The records that paint a region of their own.
+REGION_CALLS = {
+    variable.FillRgn: "fill_region",
+    variable.FrameRgn: "frame_region",
+    variable.InvertRgn: "invert_region",
+    variable.PaintRgn: "paint_region",
 }
-
-
 # Records native playback skips when their bounds miss the clip box it reads
 # before the first record.
 CULLED_RECORDS = (
@@ -597,10 +616,7 @@ CULLED_RECORDS = (
     bitmaps.StretchBlt,
     bitmaps.StretchDIBits,
     bitmaps.TransparentBlt,
-    variable.FillRgn,
-    variable.FrameRgn,
-    variable.InvertRgn,
-    variable.PaintRgn,
+    *REGION_CALLS,
 )
 # The reference display's resolution in pixels per millimetre.
 REFERENCE_DENSITY = (float32(1024 / 271), float32(768 / 203))
@@ -696,13 +712,6 @@ def turned_region(rectangles, fit) -> RegionOutline | None:
         for loop in region_outlines(rectangles)
     )
     return None if too_tall(contours) else RegionOutline(PolygonRegion(contours, loose=False))
-
-
-def record_name(kind: int) -> str:
-    try:
-        return RecordType(kind).name
-    except ValueError:
-        return f"Record type 0x{kind:X}"
 
 
 def emf_plus_only(metafile) -> bool:
@@ -806,64 +815,6 @@ class Playback(Player):
         names = ("m11", "m12", "m21", "m22", "dx", "dy")
         self.invoke(index, kind, "set_world_transform", dict(zip(names, matrix, strict=True)))
 
-    def edit_palette(self, index, kind, record):
-        """EMF names the palette to edit; the shared calls edit the selected one."""
-        target = self.lookup(index, kind, record.object_index)
-        if target is None or target.kind != "palette":
-            return  # Native palette functions fail on other objects.
-        if isinstance(record, variable.SetPaletteEntries):
-            name, arguments = "set_palette_entries", {"palette": PaletteUpdate(record.start, record.entries)}
-        else:
-            name, arguments = "resize_palette", {"count": record.count}
-        previous = self.selected_palette
-        if target is not previous:
-            self.invoke(index, kind, "select_palette", {"handle": target})
-        self.invoke(index, kind, name, arguments)
-        if target is not previous:
-            if previous is None:
-                previous = self.lookup(index, kind, STOCK_OBJECT | 15)
-            self.invoke(index, kind, "select_palette", {"handle": previous})
-
-    def paint_region(self, index, kind, record):
-        """Region painting records carry their region; the brush is a file slot."""
-        try:
-            geometry = RegionGeometry(region_rectangles(record.region))
-        except FormatError:
-            return  # GDI cannot create the region.
-        arguments = {}
-        if isinstance(record, (variable.FillRgn, variable.FrameRgn)):
-            brush = self.lookup(index, kind, record.brush)
-            if brush is None:
-                return
-            arguments["brush"] = brush
-        if isinstance(record, variable.FrameRgn):
-            arguments |= {"width": record.width, "height": record.height}
-        name = {
-            variable.FillRgn: "fill_region",
-            variable.FrameRgn: "frame_region",
-            variable.InvertRgn: "invert_region",
-            variable.PaintRgn: "paint_region",
-        }[type(record)]
-        ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
-        if ok:
-            self.invoke(index, kind, name, {"region": region, **arguments})
-            self.invoke(index, kind, "delete_object", {"handle": region})
-
-    def flood_fill(self, index, kind, record):
-        """A flood stays within the metafile's picture frame."""
-        ok, _ = self.invoke(index, kind, "save_dc", {})
-        if not ok:
-            return
-        names = ("m11", "m12", "m21", "m22", "dx", "dy")
-        self.invoke(index, kind, "set_world_transform", dict(zip(names, self.transform.fit, strict=True)))
-        left, top, right, bottom = frame_pixels(self.metafile.header)
-        box = {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
-        self.invoke(index, kind, "intersect_clip_rect", box)
-        self.set_transform(index, kind)
-        fields = ("x", "y", "color", "mode")
-        self.invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
-        self.invoke(index, kind, "restore_dc", {"saved_dc": -1})
-
     def play_embedded(self, index, kind, output, data):
         """Play a metafile that a comment holds, and in turn those within it.
 
@@ -965,148 +916,184 @@ class Playback(Player):
             record = interpret_record(kind, record.data, self.limits)
             if record is None:
                 return True
-        if isinstance(record, NO_OP_RECORDS):
-            return True
-        if isinstance(record, variable.Comment):
-            if index == 0 and self.plus_only:
-                self.omissions.omit(index, kind, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
-            embedded = embedded_metafile(record)
-            if embedded is not None:
-                self.play_embedded(index, kind, *embedded)
-            return True
-        if isinstance(record, fixed.SaveDC):
-            self.levels.save()
-            self.transform.save()
-            self.saved_palettes.append(self.selected_palette)
-            ok, result = self.invoke(index, kind, "save_dc", {})
-            if ok and not self.levels.saved(result):
-                raise PlaybackError(f"Record {index}: save did not return a valid saved DC identifier")
-            return True
-        if isinstance(record, fixed.RestoreDC):
-            level = record.saved_dc
-            if level >= 0:
-                return True  # Native playback ignores absolute levels.
-            native_saved = self.levels.restore(level)
-            if native_saved is SaveLevels.MISSING:
-                return True  # A failed native restore leaves the DC unchanged.
-            self.transform.restore(level)
-            palette = self.saved_palettes[level]
-            del self.saved_palettes[level:]
-            if native_saved is None:
-                self.omissions.omit(index, kind, "Saved DC was unsupported")
-                return True
-            ok, _ = self.invoke(index, kind, "restore_dc", {"saved_dc": self.levels.backend_level(native_saved, level)})
-            if ok:
-                self.levels.restored(native_saved)
-                self.selected_palette = palette
-            return True
-        if isinstance(record, (fixed.SelectObject, fixed.SelectPalette)):
-            handle = self.lookup(index, kind, record.object_index)
-            if handle is None:
-                return True
-            name = "select_palette" if isinstance(record, fixed.SelectPalette) else "select_object"
-            ok, _ = self.invoke(index, kind, name, {"handle": handle})
-            if ok and name == "select_palette":
-                self.selected_palette = handle
-            return True
-        if isinstance(record, (variable.SetPaletteEntries, fixed.ResizePalette)):
-            self.edit_palette(index, kind, record)
-            return True
-        if isinstance(record, fixed.DeleteObject):
-            if record.object_index & STOCK_OBJECT or not 0 < record.object_index < len(self.slots):
-                return True  # Stock objects are never deleted; bad slots fail natively.
-            handle = self.slots[record.object_index]
-            self.slots[record.object_index] = None
-            if isinstance(handle, Handle):
-                self.invoke(index, kind, "delete_object", {"handle": handle})
-            return True
-        if isinstance(record, PlaybackTransform.MAPPING_RECORDS):
-            before = self.transform.device
-            # Set again to what it was, a transform still starts a pen's dashes again, unless it is the identity.
-            if self.transform.apply(record) and not before == self.transform.device == IDENTITY_TRANSFORM:
-                self.set_transform(index, kind)
-            return True
-        if isinstance(record, variable.ExtSelectClipRgn):
-            if not record.region:
-                if record.mode == RGN_COPY:
-                    self.invoke(index, kind, "ext_select_clip_region", {"region": None, "mode": RGN_COPY})
-                return True  # Native playback rejects other modes without a region.
-            try:
-                rectangles, fit = region_rectangles(record.region, transformed=True), self.transform.fit
-            except FormatError:
-                return True  # GDI cannot create the region.
-            if fit[1] or fit[2]:
-                geometry = turned_region(rectangles, fit)
-                if geometry is None:
-                    return True
-            else:
-                geometry = RegionGeometry(fitted_rectangles(rectangles, fit))
-            # ExtSelectClipRgn copies the region, so a temporary one suffices.
-            ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
-            if ok:
-                self.invoke(index, kind, "ext_select_clip_region", {"region": region, "mode": record.mode})
-                self.invoke(index, kind, "delete_object", {"handle": region})
-            return True
         if self.cull is not None and isinstance(record, CULLED_RECORDS) and culled(record, self.cull):
             return True
-        if isinstance(record, variable.RegionRecord):
-            self.paint_region(index, kind, record)
-            return True
-        if isinstance(record, fixed.ExtFloodFill):
-            self.flood_fill(index, kind, record)
-            return True
-        translate = TRANSLATIONS.get(type(record))
-        if type(record) in SIZED_TRANSLATIONS:
-            translate = partial(SIZED_TRANSLATIONS[type(record)], limit=self.max_bitmap_pixels)
-        creation = kind in CREATION_TYPES
-        if creation and not 0 < record.object_index < len(self.slots):
-            return True  # Native playback cannot store the object.
+        HANDLERS[type(record)](self, index, kind, record)
+        return True
+
+    # The methods that play a type of record, by ``HANDLERS``
+
+    def ignore(self, index, kind, record):
+        pass
+
+    def make_calls(self, index, kind, record):
+        for name, arguments in self.translate(record):
+            self.invoke(index, kind, name, arguments)
+
+    def translate(self, record) -> list[tuple[str, dict[str, object]]]:
+        """The calls that a record stands for. If its data is no good for one of them there are none."""
+        limit = (self.max_bitmap_pixels,) if isinstance(record, SIZED_RECORDS) else ()
         try:
-            if translate is None:
-                raise Unsupported(f"{record_name(kind)} is not yet supported")
-            name, arguments = translate(record)
+            return list(TRANSLATIONS[type(record)](record, *limit))
         except ResourceLimitError:
             raise
         except (Fails, FormatError):
-            # FormatError: offset-addressed data lies outside the record.
-            if creation:
-                self.slots[record.object_index] = None
-            return True
-        except Unsupported as reason:
-            if creation:
-                self.slots[record.object_index] = self.UNAVAILABLE
-            self.omissions.omit(index, kind, str(reason))
-            return True
-        if name is None:
-            return True  # The record fails natively without drawing.
-        font_xform = isinstance(record, TEXT_RECORDS) and record.graphics_mode != GM_ADVANCED
-        if font_xform:
-            # Native playback sizes a GM_COMPATIBLE record's font by the
-            # scales it was recorded with, then clears them.
-            self.invoke(index, kind, "set_font_xform", {"x_scale": record.ex_scale, "y_scale": record.ey_scale})
-        if name == "poly_text_out":
-            ok, result = True, None
-            for call in arguments:
-                self.invoke(index, kind, "ext_text_out", call)
-        else:
-            fitted = isinstance(record, bitmaps.SetDIBitsToDevice) and not (
-                self.transform.fit == self.transform.device == IDENTITY_TRANSFORM
-            )
-            if fitted:
-                # The page and the world transform give its place, in pixels of the reference device, but not its size.
-                arguments |= zip(("x", "y"), self.transform.reference_pixel(record.x, record.y), strict=True)
-                self.set_transform(index, kind, self.transform.fit)
+            return []  # FormatError: offset-addressed data lies outside the record.
+
+    def create_object(self, index, kind, record):
+        if not 0 < record.object_index < len(self.slots):
+            return  # Native playback cannot store the object.
+        result = None
+        for name, arguments in self.translate(record):
             ok, result = self.invoke(index, kind, name, arguments)
-            if fitted:
-                self.set_transform(index, kind)
-        if font_xform:
-            self.invoke(index, kind, "set_font_xform", {"x_scale": None, "y_scale": None})
-        if creation:
             if ok and not isinstance(result, Handle):
                 raise PlaybackError(f"Record {index}: object creation did not return a handle")
-            # Replacing an occupied slot leaves the earlier object alive, as natively.
-            self.slots[record.object_index] = result
-        return True
+        # Replacing an occupied slot leaves the earlier object alive, as natively.
+        self.slots[record.object_index] = result
+
+    def use_object(self, index, kind, record):
+        handle = self.lookup(index, kind, record.object_index)
+        if handle is not None:
+            self.invoke(index, kind, "select_object", {"handle": handle})
+
+    def use_palette(self, index, kind, record):
+        handle = self.lookup(index, kind, record.object_index)
+        if handle is None:
+            return
+        ok, _ = self.invoke(index, kind, "select_palette", {"handle": handle})
+        if ok:
+            self.selected_palette = handle
+
+    def edit_palette(self, index, kind, record):
+        """EMF names the palette to edit; the shared calls edit the selected one."""
+        target = self.lookup(index, kind, record.object_index)
+        if target is None or target.kind != "palette":
+            return  # Native palette functions fail on other objects.
+        if isinstance(record, variable.SetPaletteEntries):
+            name, arguments = "set_palette_entries", {"palette": PaletteUpdate(record.start, record.entries)}
+        else:
+            name, arguments = "resize_palette", {"count": record.count}
+        previous = self.selected_palette
+        if target is not previous:
+            self.invoke(index, kind, "select_palette", {"handle": target})
+        self.invoke(index, kind, name, arguments)
+        if target is not previous:
+            if previous is None:
+                previous = self.lookup(index, kind, STOCK_OBJECT | 15)
+            self.invoke(index, kind, "select_palette", {"handle": previous})
+
+    def free_object(self, index, kind, record):
+        if record.object_index & STOCK_OBJECT or not 0 < record.object_index < len(self.slots):
+            return  # Stock objects are never deleted; bad slots fail natively.
+        handle = self.slots[record.object_index]
+        self.slots[record.object_index] = None
+        if isinstance(handle, Handle):
+            self.invoke(index, kind, "delete_object", {"handle": handle})
+
+    def save_level(self, index, kind, record):
+        self.levels.save()
+        self.transform.save()
+        self.saved_palettes.append(self.selected_palette)
+        ok, result = self.invoke(index, kind, "save_dc", {})
+        if ok and not self.levels.saved(result):
+            raise PlaybackError(f"Record {index}: save did not return a valid saved DC identifier")
+
+    def restore_level(self, index, kind, record):
+        level = record.saved_dc
+        if level >= 0:
+            return  # Native playback ignores absolute levels.
+        native_saved = self.levels.restore(level)
+        if native_saved is SaveLevels.MISSING:
+            return  # A failed native restore leaves the DC unchanged.
+        self.transform.restore(level)
+        palette = self.saved_palettes[level]
+        del self.saved_palettes[level:]
+        if native_saved is None:
+            self.omissions.omit(index, kind, "Saved DC was unsupported")
+            return
+        ok, _ = self.invoke(index, kind, "restore_dc", {"saved_dc": self.levels.backend_level(native_saved, level)})
+        if ok:
+            self.levels.restored(native_saved)
+            self.selected_palette = palette
+
+    def change_mapping(self, index, kind, record):
+        before = self.transform.device
+        # Set again to what it was, a transform still starts a pen's dashes again, unless it is the identity.
+        if self.transform.apply(record) and not before == self.transform.device == IDENTITY_TRANSFORM:
+            self.set_transform(index, kind)
+
+    def clip_region(self, index, kind, record):
+        if not record.region:
+            if record.mode == RGN_COPY:
+                self.invoke(index, kind, "ext_select_clip_region", {"region": None, "mode": RGN_COPY})
+            return  # Native playback rejects other modes without a region.
+        try:
+            rectangles, fit = region_rectangles(record.region, transformed=True), self.transform.fit
+        except FormatError:
+            return  # GDI cannot create the region.
+        if fit[1] or fit[2]:
+            geometry = turned_region(rectangles, fit)
+            if geometry is None:
+                return
+        else:
+            geometry = RegionGeometry(fitted_rectangles(rectangles, fit))
+        # ExtSelectClipRgn copies the region, so a temporary one suffices.
+        ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
+        if ok:
+            self.invoke(index, kind, "ext_select_clip_region", {"region": region, "mode": record.mode})
+            self.invoke(index, kind, "delete_object", {"handle": region})
+
+    def paint_region(self, index, kind, record):
+        """Region painting records carry their region; the brush is a file slot."""
+        try:
+            geometry = RegionGeometry(region_rectangles(record.region))
+        except FormatError:
+            return  # GDI cannot create the region.
+        arguments = {}
+        if isinstance(record, (variable.FillRgn, variable.FrameRgn)):
+            brush = self.lookup(index, kind, record.brush)
+            if brush is None:
+                return
+            arguments["brush"] = brush
+        if isinstance(record, variable.FrameRgn):
+            arguments |= {"width": record.width, "height": record.height}
+        ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
+        if ok:
+            self.invoke(index, kind, REGION_CALLS[type(record)], {"region": region, **arguments})
+            self.invoke(index, kind, "delete_object", {"handle": region})
+
+    def flood_fill(self, index, kind, record):
+        """A flood stays within the metafile's picture frame."""
+        ok, _ = self.invoke(index, kind, "save_dc", {})
+        if not ok:
+            return
+        names = ("m11", "m12", "m21", "m22", "dx", "dy")
+        self.invoke(index, kind, "set_world_transform", dict(zip(names, self.transform.fit, strict=True)))
+        left, top, right, bottom = frame_pixels(self.metafile.header)
+        box = {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
+        self.invoke(index, kind, "intersect_clip_rect", box)
+        self.set_transform(index, kind)
+        fields = ("x", "y", "color", "mode")
+        self.invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
+        self.invoke(index, kind, "restore_dc", {"saved_dc": -1})
+
+    def set_dib_to_device(self, index, kind, record):
+        """The page and the world transform give the bitmap's place, in pixels of the reference device, not its size."""
+        fitted = not self.transform.fit == self.transform.device == IDENTITY_TRANSFORM
+        for name, arguments in self.translate(record):
+            if fitted:
+                arguments |= zip(("x", "y"), self.transform.reference_pixel(record.x, record.y), strict=True)
+                self.set_transform(index, kind, self.transform.fit)
+            self.invoke(index, kind, name, arguments)
+            if fitted:
+                self.set_transform(index, kind)
+
+    def comment(self, index, kind, record):
+        if index == 0 and self.plus_only:
+            self.omissions.omit(index, kind, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
+        embedded = embedded_metafile(record)
+        if embedded is not None:
+            self.play_embedded(index, kind, *embedded)
 
     def run(self) -> tuple[Omission, ...]:
         """Play every record; return diagnostics for unsupported work."""
@@ -1120,6 +1107,27 @@ class Playback(Player):
         if self.metafile.stopped_at is not None:
             message = f"Invalid record size at byte {self.metafile.stopped_at}; playback stops"
             self.omissions.omit(index, 0, message)
+
+
+# What plays each type of record, all but EOF.
+HANDLERS: dict[type, Callable] = {
+    **dict.fromkeys(NO_OP_RECORDS, Playback.ignore),
+    **dict.fromkeys(TRANSLATIONS, Playback.make_calls),
+    **{record: Playback.create_object for record in TRANSLATIONS if record.kind in CREATION_TYPES},
+    **dict.fromkeys(PlaybackTransform.MAPPING_RECORDS, Playback.change_mapping),
+    **dict.fromkeys(REGION_CALLS, Playback.paint_region),
+    fixed.SaveDC: Playback.save_level,
+    fixed.RestoreDC: Playback.restore_level,
+    fixed.SelectObject: Playback.use_object,
+    fixed.SelectPalette: Playback.use_palette,
+    fixed.ResizePalette: Playback.edit_palette,
+    variable.SetPaletteEntries: Playback.edit_palette,
+    fixed.DeleteObject: Playback.free_object,
+    fixed.ExtFloodFill: Playback.flood_fill,
+    variable.ExtSelectClipRgn: Playback.clip_region,
+    bitmaps.SetDIBitsToDevice: Playback.set_dib_to_device,
+    variable.Comment: Playback.comment,
+}
 
 
 class EmbeddedPlayback(Playback):
