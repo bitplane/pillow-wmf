@@ -173,6 +173,8 @@ def run_cases():
     parse = runpy.run_path(str(Path(__file__).with_name("state_call_cases.py")))["parse"]
     recording = runpy.run_path(str(Path(__file__).with_name("probe-windows-emf-recording.py")))
     calls, surface, fonts = recording["native_calls"](), recording["reference_surface"], recording["private_fonts"]
+    lines = calls["polyline"]
+    calls["polyline"] = lambda dc, *values: lines(dc, list(zip(values[::2], values[1::2], strict=True)))
     gdi = ctypes.WinDLL("gdi32", use_last_error=True)
     ptr, integer, uint, boolean = ctypes.c_void_p, ctypes.c_int, wintypes.UINT, wintypes.BOOL
     rectangle = ctypes.POINTER(wintypes.RECT)
@@ -204,8 +206,10 @@ def run_cases():
         calls["save_dc"](dc)
         calls["set_graphics_mode"](dc, 2)
         modify_world(dc, None, 1)  # MWT_IDENTITY
-        for name, *arguments in (("set_map_mode", 8), ("set_window_origin", 0, 0), ("set_viewport_origin", 0, 0)):
-            calls[name](dc, *arguments)
+        calls["set_layout"](dc, 0)
+        calls["set_map_mode"](dc, 8)
+        calls["set_window_origin"](dc, 0, 0)
+        calls["set_viewport_origin"](dc, 0, 0)
         calls["set_window_extent"](dc, 16, 16)
         calls["set_viewport_extent"](dc, 1, 1)
         count = get_path(dc, None, None, 0)
@@ -236,35 +240,37 @@ def run_cases():
         return paths[0]
 
     seen = {}
-    with fonts(recording["FONTS"]):
-        for case in cases["CASES"]:
-            steps = list(parse(case))
-            bracketed = cases["bracketed"](steps)
-            result = seen[case] = {}
-            with surface(128, 128) as (_, dc, bits):
-                perform(dc, steps)
-                result["position"] = position(dc)
-                gdi.GdiFlush()
-                result["drawn"] = recording["drawn_spans"](bits)
-            with surface(128, 128) as (_, dc, _bits):
-                perform(dc, bracketed)
-                result["path"] = exact_path(dc)
-            with surface(128, 128) as (_, dc, bits):
-                metafile, result["recording position"] = record(dc, steps)
-                buffer = ctypes.create_string_buffer(read_bits(metafile, 0, None))
-                read_bits(metafile, len(buffer), buffer)
-                result["records"] = buffer.raw.hex()
-                play(dc, metafile, ctypes.byref(wintypes.RECT(0, 0, 128, 128)))
-                gdi.GdiFlush()
-                result["played"] = recording["drawn_spans"](bits)
-                delete(metafile)
-                metafile, _ = record(dc, bracketed)
-            for size in ((128, 128), (90, 77)):
-                result[f"played path {size[0]}"] = played_path(metafile, size)
-            delete(metafile)
     output = Path("current-position")
     output.mkdir(exist_ok=True)
-    (output / "cases.json.gz").write_bytes(gzip.compress(json.dumps(seen).encode(), mtime=0))
+    try:
+        with fonts(recording["FONTS"]):
+            for case in cases["CASES"]:
+                steps = list(parse(case))
+                bracketed = cases["bracketed"](steps)
+                result = seen[case] = {}
+                with surface(128, 128) as (_, dc, bits):
+                    perform(dc, steps)
+                    result["position"] = position(dc)
+                    gdi.GdiFlush()
+                    result["drawn"] = recording["drawn_spans"](bits)
+                with surface(128, 128) as (_, dc, _bits):
+                    perform(dc, bracketed)
+                    result["path"] = exact_path(dc)
+                with surface(128, 128) as (_, dc, bits):
+                    metafile, result["recording position"] = record(dc, steps)
+                    buffer = ctypes.create_string_buffer(read_bits(metafile, 0, None))
+                    read_bits(metafile, len(buffer), buffer)
+                    result["records"] = buffer.raw.hex()
+                    play(dc, metafile, ctypes.byref(wintypes.RECT(0, 0, 128, 128)))
+                    gdi.GdiFlush()
+                    result["played"] = recording["drawn_spans"](bits)
+                    delete(metafile)
+                    metafile, _ = record(dc, bracketed)
+                for size in ((128, 128), (90, 77)):
+                    result[f"played path {size[0]}"] = played_path(metafile, size)
+                delete(metafile)
+    finally:
+        (output / "cases.json.gz").write_bytes(gzip.compress(json.dumps(seen).encode(), mtime=0))
     print(f"{len(seen)} cases drawn, recorded and played")
 
 

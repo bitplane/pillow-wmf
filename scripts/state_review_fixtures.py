@@ -6,7 +6,7 @@ from pillow_wmf import Recorder
 from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.bitmap16 import encode_bitmap16
 from pillow_wmf.wmf.fixed import RestoreDC
-from pillow_wmf.wmf.objects import Palette, Region, Scan
+from pillow_wmf.wmf.objects import Font, Palette, Region, Scan
 
 
 def cases():
@@ -141,3 +141,44 @@ def cases():
             r.chord(min(left, left + 12 * step), 7, max(left, left + 12 * step), 14, left + 12, 10, left, 7)
         r.restore_dc(-1)
     yield "state-review-layout-turns", r
+
+    # Lines from where text that isn't seen left the position, once the page has changed: in the corner, or where
+    # sixteenths of a pixel taken for whole ones put them.
+    r = Recorder()
+    colors = 0x000080, 0x800000, 0x008000, 0x800080
+    pens = [r.create_pen(0, 1, color) for color in colors]
+    r.select_object(r.create_font(Font(height=-12, width=0, weight=400, quality=3, face_name=b"Pillow WMF Test")))
+    r.set_text_alignment(1)
+    r.set_background_mode(1)
+    r.set_map_mode(8)
+    r.set_window_extent(128, 128)
+    r.set_viewport_extent(128, 128)
+    spaces = "ext_text_out", 0, 0, b"  "
+    small = ("set_window_extent", 100, 100), ("set_viewport_extent", 150, 125)
+    outside = "rectangle", -9, -9, -5, -5
+    for index, (before, (x, y), changes, end) in enumerate(
+        (
+            ((), (1, 2), (("set_window_origin", 4, -6),), (30, 4)),
+            ((), (3, 1), (("set_viewport_origin", -5, 4),), (62, 4)),
+            ((), (5, 2), (("offset_window_origin", 3, -8),), (92, 6)),
+            ((), (7, 1), (("offset_viewport_origin", 6, 10),), (118, 2)),
+            (small, (1, 3), (("set_viewport_extent", 120, 60),), (16, 60)),
+            (small, (3, 4), (("set_window_extent", 80, 160),), (52, 60)),
+            (small, (5, 3), (("scale_viewport_extent", 3, 4, 3, 2),), (90, 26)),
+            (small, (6, 4), (("scale_window_extent", 3, 2, 2, 3),), (150, 34)),
+            ((("set_viewport_origin", 0, 9),), (1, 6), (("set_map_mode", 1),), (30, 70)),
+            ((("set_viewport_origin", 9, 0),), (3, 5), (("set_map_mode", 2),), (190, -170)),
+            ((), (5, 5), (outside, ("set_viewport_origin", 3, 5)), (92, 64)),
+            ((), (7, 5), (("set_viewport_origin", 3, 5), outside), (118, 62)),
+            ((), (1, 7), (("set_viewport_origin", 3, 5), spaces), (30, 100)),
+            ((), (3, 7), (("save_dc",), ("set_viewport_origin", 3, 5), ("restore_dc", -1)), (62, 100)),
+            ((), (5, 7), (("set_pixel", -9, -9, 0), ("set_window_origin", 0, 3)), (92, 102)),
+            ((("set_window_origin", 0, 3),), (6, 9), (("line_to", 118, 90), ("set_window_origin", 9, 0)), (118, 100)),
+        )
+    ):
+        r.save_dc()
+        r.select_object(pens[index % 4])
+        for name, *arguments in (*before, ("move_to", x, y), spaces, *changes, ("line_to", *end)):
+            getattr(r, name)(*arguments, **({"advances": (1, 1)} if name == "ext_text_out" else {}))
+        r.restore_dc(-1)
+    yield "state-review-lines-after-text", r
