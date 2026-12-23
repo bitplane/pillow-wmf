@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from struct import pack, unpack_from
 
 from .binary import ResourceLimitError
-from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, RGBBitmap, bitfield_color, validate_masks
+from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, DIBLayout, RejectedBitmap, RGBBitmap
 from .objects import BitmapData
 
 
@@ -66,43 +66,28 @@ class Bitmap16Layout:
         """Whether the bitmap selects into a memory DC compatible with the 32-bit reference DC."""
         return self.device in (1, 32)
 
-    def decode(self, *, colors=None, masks=None, replicate_channels=True):
-        """The pixels, from ``colors`` for indexed depths and ``masks`` for 16 bits.
+    def _rows(self, used):
+        """The first ``used`` bytes of each row."""
+        starts = range(self.offset, self.offset + self.stride * self.height, self.stride)
+        return (self.data[start : start + used] for start in starts)
 
-        Only the monochrome table and the 24- and 32-bit masks are implied.
-        Playback decodes only 1-, 8- and 32-bit device bitmaps and gives 8
-        bits its colours, so a missing table or masks is a caller's error.
+    def decode(self, *, colors=None):
+        """The pixels, from ``colors`` for indexed depths.
+
+        Only the monochrome table and the masks of 24 and 32 bits are implied. The RGB device
+        shows no bitmap of 16 bits, whose masks would be the device's.
         """
+        if colors is None and self.depth == 1:
+            colors = ((0, 0, 0), (255, 255, 255))
         if not self.complete:
             raise ValueError("Bitmap16 layout without its bits")
-        if self.depth <= 8 and colors is None:
-            if self.depth != 1:
-                raise ValueError("Indexed Bitmap16 needs the caller's device colour table")
-            colors = ((0, 0, 0), (255, 255, 255))
-        if self.depth == 16:
-            if masks is None:
-                raise ValueError("16-bit Bitmap16 needs the caller's device channel masks")
-            if len(masks) != 3:
-                raise ValueError("Three device channel masks required")
-            validate_masks(masks, self.depth)
-        elif self.depth > 16:
-            masks = (0xFF0000, 0xFF00, 0xFF)
-        pixels = bytearray()
-        for y in range(self.height):
-            start = self.offset + y * self.stride
-            for x in range(self.width):
-                if self.depth <= 8:
-                    value = (self.data[start + x * self.depth // 8] >> (8 - self.depth - x * self.depth % 8)) & (
-                        (1 << self.depth) - 1
-                    )
-                    if value >= len(colors):
-                        raise ValueError("Bitmap16 pixel outside the device colour table")
-                    pixels.extend(colors[value])
-                else:
-                    size = self.depth // 8
-                    value = int.from_bytes(self.data[start + x * size : start + (x + 1) * size], "little")
-                    pixels.extend(bitfield_color(value, masks, replicate=replicate_channels))
-        return RGBBitmap(self.width, self.height, bytes(pixels))
+        if self.depth not in (1, 4, 8, 24, 32) or self.depth <= 8 and colors is None:
+            raise ValueError(f"Bitmap16 of {self.depth} bits needs the device's colours")
+        used = _word_stride(self.width * self.depth)
+        padding = bytes(-used % 4)  # The rows of a DIB are DWORD-aligned.
+        data = b"".join(row + padding for row in self._rows(used))
+        masks = (0xFF0000, 0xFF00, 0xFF)
+        return DIBLayout(self.width, self.height, True, data, 0, self.depth, 0, 0, colors, masks, 40).decode()
 
     def device_bitmap(self):
         """The bitmap CreateBitmap makes, as a layout in its device format.
@@ -117,9 +102,8 @@ class Bitmap16Layout:
         if not self.width or not self.height:
             return Bitmap16Layout(1, 1, 1, 2, bytes(2), 0, device=1, complete=True)
         used = _word_stride(self.width * self.planes * self.depth)
-        rows = (self.data[self.offset + y * self.stride :][:used] for y in range(self.height))
         stride = _word_stride(self.width * self.device)
-        data = b"".join(rows).ljust(stride * self.height, b"\0")[: stride * self.height]
+        data = b"".join(self._rows(used)).ljust(stride * self.height, b"\0")[: stride * self.height]
         return Bitmap16Layout(self.width, self.height, self.device, stride, data, 0, device=self.device, complete=True)
 
 
