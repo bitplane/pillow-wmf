@@ -84,6 +84,7 @@ def cases():
     yield "text-turned-curves", turned_curves()
     yield "text-device-widths", device_widths()
     yield "text-aligned-extents", aligned_extent_fixtures.wmf()
+    yield "text-stubs", stubs()
 
     promoted = {
         "layout-cell21-PillowWMFTest": "text-cell-height",
@@ -123,6 +124,50 @@ def cases():
         recorder.text_out(5, 18 + row * 40, b"A" + control + b"B")
         recorder.ext_text_out(5, 35 + row * 40, b"A" + control + b"B", advances=(17, 19, 23))
     yield "text-blank-controls", recorder
+
+
+def stubs():
+    """Letters of ``stub_font.py`` with strokes thinner than a pixel, whose fonts say whether their tips are filled.
+
+    The font without tips at 9 to 15 pixels high and 3 to 7 to the em across, then the one that asks for them by size
+    at 9, 12 and 15; beside that, both smoothed, and below, turned.
+    """
+    plain, sized = b"Stubs", b"Stubs Sized"
+    baselines = ((9, 8), (10, 17), (11, 26), (12, 36), (13, 46), (14, 57), (15, 69))
+    runs = [
+        (x, y, plain, height, width, 3, 0)
+        for height, y in baselines
+        for width, x in ((2, 2), (3, 20), (4, 46), (5, 80))
+    ]
+    runs += [
+        (x, y, sized, height, width, 3, 0)
+        for height, y in ((9, 78), (12, 88), (15, 100))
+        for width, x in ((3, 2), (5, 28))
+    ]
+    for quality, y in ((4, 80), (5, 90)):
+        runs += [(72, y, plain, 9, 2, quality, 0), (92, y, plain, 12, 4, quality, 0)]
+    runs += [(72, 102, sized, 15, 3, 4, 0), (100, 102, sized, 15, 3, 5, 0)]
+    runs += [
+        (x, 127, face, height, 3, 3, 900)
+        for x, face, height in ((8, plain, 9), (19, plain, 13), (28, sized, 9), (39, sized, 13))
+    ]
+    runs += [(76, 106, plain, 9, 4, 3, 1800), (76, 116, plain, 13, 4, 3, 1800), (88, 126, plain, 13, 4, 3, 300)]
+    recorder = Recorder()
+    recorder.set_background_mode(1)
+    recorder.set_text_alignment(24)
+    for x, y, face, height, width, quality, turn in runs:
+        font = Font(
+            height=-height,
+            width=width,
+            weight=400,
+            quality=quality,
+            escapement=turn,
+            orientation=turn,
+            face_name=(b"Pillow WMF " + face).ljust(32, b"\0"),
+        )
+        recorder.select_object(recorder.create_font(font))
+        recorder.text_out(x, y, b"ABCDEFGH")
+    return recorder
 
 
 def minimum_em():

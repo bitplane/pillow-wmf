@@ -367,22 +367,6 @@ def _spans(crossings):
     return out
 
 
-def _tips_by_line(contours, axis, unit):
-    """The pairs of crossings of the centre lines of ``axis`` that a contour joins without crossing another line, by
-    the line's pixel index: past the line there, the glyph ends."""
-    found = defaultdict(set)
-    for contour in contours:
-        crossed = []
-        for segment in _segments((contour,)):
-            lines = _crossings_by_line((segment,), axis, unit)
-            falling = segment[-1][axis] < segment[0][axis]
-            crossed += ((line, lines[line][0][0]) for line in sorted(lines, reverse=falling))
-        for (line, start), (following, end) in zip(crossed, crossed[1:] + crossed[:1], strict=True):
-            if line == following:
-                found[line].add((min(start, end), max(start, end)))
-    return found
-
-
 def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
     """Pixels a TrueType outline of 26.6 device points covers, y down; its contours are as in ``turning_arcs``.
 
@@ -448,7 +432,6 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
         )
         for axis in (0, 1)
     }
-    tips = {}
 
     def after(start, end):
         """The pixel after a stretch that holds no pixel centre; None if it holds one.
@@ -461,24 +444,33 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
         pixel = -((half - start) // whole)
         return None if pixel * whole + half <= end else pixel
 
-    def skipped(axis, line, start, end):
-        if stubs:
-            return False
-        if axis not in tips:
-            tips[axis] = _tips_by_line(contours, axis, unit)
-        return start == end or (start, end) in tips[axis][line]
+    def crossings_between(axis, line, pixel):
+        """How often the outline crosses the centre ``line`` of ``axis`` between the centres of a pixel and the one
+        before it."""
+        found = lines[axis][0].get(line, ())
+        return sum((pixel - 1) * whole + half < position <= pixel * whole + half for position, _ in found)
+
+    def stub(axis, line, pixel):
+        """Whether the glyph ends beside a stretch on ``line``: of the square between its two pixel centres and those
+        of the next line either way, the outline crosses the other three sides less than twice."""
+        return any(
+            crossings_between(axis, beside, pixel)
+            + sum(crossings_between(1 - axis, side, max(line, beside)) for side in (pixel - 1, pixel))
+            < 2
+            for beside in (line - 1, line + 1)
+        )
 
     for row in rows:
         for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
             first = after(start, end)
-            if first is None or skipped(1, row, start, end):
+            if first is None or not stubs and stub(1, row, first):
                 continue
             if not covered & {(first - 1, row), (first, row)}:
                 covered.add((first - 1 if first - 1 >= left else first, row))  # the pixel to the left
     for column in columns:
         for start, end in sorted(_dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed)):
             first = after(start, end)
-            if first is None or skipped(0, column, start, end):
+            if first is None or not stubs and stub(0, column, first):
                 continue
             if not covered & {(column, first - 1), (column, first)}:
                 covered.add((column, first if first <= bottom else first - 1))  # the pixel below

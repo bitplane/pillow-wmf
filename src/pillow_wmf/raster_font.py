@@ -12,7 +12,7 @@ from .binary import ResourceLimitError
 from .components import offset_grids, scaled_offsets
 from .face_metrics import ScaledWidths, character_glyph
 from .font_scaler import OBLIQUE, scaler
-from .freetype_face import FREETYPE, Face, UnrealizedFont, load_glyph, load_placed, unpack_bitmap
+from .freetype_face import FREETYPE, Face, UnrealizedFont, dropout_control, load_glyph, load_placed, unpack_bitmap
 from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start, pixel_mask
 from .mapping import rounded
 from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
@@ -317,9 +317,10 @@ class RasterFont:
         if self.quality == 3 and masks is not None:
             styled = masks.glyph(index, max_pixels)
             return styled.size, styled.bearing, styled.pixels, None
+        control = dropout_control(self.path_outlines.data, self.path_outlines.index, ppem)
         if self.quality == 3:
             contours = device_contours(slot.outline, cleartype=False)
-            mask = pixel_mask(scan_outline(contours, closed=True, dropout=ppem <= 32), index, max_pixels)
+            mask = pixel_mask(scan_outline(contours, closed=True, **control), index, max_pixels)
             return mask.size, mask.bearing, mask.pixels, None
         # Smoothed ink is sampled as GDI samples it.
         contours, bold = samples or (device_contours(slot.outline, cleartype=self.quality != 4), (0, 0))
@@ -327,7 +328,7 @@ class RasterFont:
             contours,
             self.quality,
             closed=True,
-            dropout=ppem <= 32,
+            **control,
             rows=self.cleartype_rows,
             bold=bold,
             # ClearType's columns are cut before they are filtered.

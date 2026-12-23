@@ -12,7 +12,7 @@ import freetype as ft
 
 from .binary import ResourceLimitError
 from .font_scaler import OBLIQUE, driver_matrix, fix, fix_mul, scaler, whole_em
-from .freetype_face import draws_stubs
+from .freetype_face import dropout_control
 from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start
 from .numeric import efloat_sqrt, float32, half_away
 from .outline_font import OutlineFont
@@ -308,8 +308,7 @@ class TransformedFont(OutlineFont):
             contours,
             self.quality,
             closed=closed,
-            dropout=scale.pixels_per_em <= 32,
-            stubs=draws_stubs(self.data, self.index),
+            **dropout_control(self.data, self.index, scale.pixels_per_em),
             rows=rows,
             bold=bold,
             window=across,

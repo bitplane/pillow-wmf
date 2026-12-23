@@ -18,6 +18,7 @@ text-gray-positions
 text-cleartype-alignment
 text-device-widths
 text-aligned-extents
+text-stubs
 escape-rgb-device
 embedded-emf-multiple-chunks
 embedded-emf-drawing-then-comments

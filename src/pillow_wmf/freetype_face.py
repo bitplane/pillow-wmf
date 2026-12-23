@@ -131,13 +131,20 @@ def _rounded_across(face, index, flags, composites, scales, plain) -> bool:
     return rounded
 
 
-@lru_cache(maxsize=32)
-def draws_stubs(data, index) -> bool:
-    """Whether dropout control fills the tips of a face's glyphs: unless the face's own programs, read here at 16
-    pixels per em, turn dropout control on without them (``SCANTYPE`` 1 and 5)."""
+def dropout_control(data, index, ppem) -> dict[str, bool]:
+    """Whether a face's glyphs at ``ppem`` pixels per em have dropout control, and whether it fills their tips: the
+    arguments of ``scan_outline`` and ``smoothed_mask``. The rasterizer's default keeps it to 32 pixels and below."""
+    dropout = ppem <= 32
+    return {"dropout": dropout, "stubs": not dropout or draws_stubs(data, index, ppem)}
+
+
+@lru_cache(maxsize=128)
+def draws_stubs(data, index, ppem) -> bool:
+    """Whether dropout control fills the tips of a face's glyphs at ``ppem`` pixels per em: unless the face's own
+    programs turn dropout control on without them (``SCANTYPE`` 1 and 5)."""
     with FREETYPE:
         face = Face.outlines(data, index)
-        face.set_char_size(16 * 64)
+        face.set_char_size(max(1, ppem) * 64)
         try:
             face.load_glyph(0, ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
         except ft.FT_Exception:

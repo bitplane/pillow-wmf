@@ -9,7 +9,7 @@ import freetype as ft
 from .binary import ResourceLimitError
 from .components import UNROUNDED, offset_grids, scaled_offsets
 from .embolden import embolden
-from .freetype_face import FREETYPE, Face, UnrealizedFont, draws_stubs
+from .freetype_face import FREETYPE, Face, UnrealizedFont, dropout_control
 from .glyph import Glyph, pixel_mask
 from .outline_scan import (
     offset_contours,
@@ -135,15 +135,12 @@ class OutlineFont:
         if (max(xs) - min(xs)) * (max(ys) - min(ys)) > max_pixels << 12:
             # The scan holds every pixel the glyph covers.
             raise ResourceLimitError("Glyph pixel limit exceeded")
-        # The rasterizer's default scan control keeps dropout control to 32
-        # pixels per em and below.
         wa, wb, wc, wd = self.matrix
         scale = self._scaler()
         if scale.diagonal:
             contours = [[(x + 1, *rest) for x, *rest in contour] for contour in contours]
-        pixels = scan_outline(
-            contours, closed=closed, dropout=scale.pixels_per_em <= 32, stubs=draws_stubs(self.data, self.index)
-        )
+        control = dropout_control(self.data, self.index, scale.pixels_per_em)
+        pixels = scan_outline(contours, closed=closed, **control)
         if self._smeared():
             strength = self._strength()
             pixels = spread(pixels, (sign(wa), sign(wc)), strength + 1)
