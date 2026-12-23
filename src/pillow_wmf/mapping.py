@@ -203,7 +203,9 @@ class Mapping:
     def extents(self) -> tuple[tuple[int, int], tuple[int, int]]:
         """The window and viewport extents the page is drawn with: MM_ISOTROPIC units are made square by now."""
         if self.unsquared:
-            self.square()
+            self.unsquared = False
+            if self.mode == MM_ISOTROPIC:
+                self.viewport_extent = self.isotropic_viewport()
         return self.window_extent, self.viewport_extent
 
     @property
@@ -254,7 +256,8 @@ class Mapping:
                 # GDI's MirrorWindowOrg converts the last device pixel to a
                 # logical integer with signed truncation before mapping back.
                 # At 3/2 scale the reflection origin is 126, not 127.
-                last = scaled(self.surface_width - 1, window, viewport)
+                # A collapsed page has no such unit.
+                last = scaled(self.surface_width - 1, window, viewport) if viewport else 0
                 window_origin += last
                 viewport = -viewport
                 viewport_origin = -viewport_origin
@@ -595,7 +598,7 @@ class Mapping:
         """The viewport extent reduced on one axis to give the window square units, in GDI's FLOAT arithmetic.
 
         The height follows from the width unless it is too small for that.
-        The reduced axis can round to zero; callers decide how to treat that.
+        The reduced axis can round to zero, and then maps everything to one place.
         """
         (wx, wy), (vx, vy) = self.window_extent, self.viewport_extent
         f, shape = float32, self.device.pixel_shape
@@ -604,13 +607,3 @@ class Mapping:
             return vx, height if vy > 0 else -height
         width = abs(round_half_away(f(f(f(f(vy) * f(wx)) / f(wy)) / shape)))
         return width if vx > 0 else -width, vy
-
-    def square(self) -> None:
-        """Make MM_ISOTROPIC units square, if the extents were set since the page was last used."""
-        if self.unsquared and self.mode == MM_ISOTROPIC:
-            # A collapsed axis keeps one unit in its original direction.
-            self.viewport_extent = tuple(
-                value or (1 if original > 0 else -1)
-                for value, original in zip(self.isotropic_viewport(), self.viewport_extent, strict=True)
-            )
-        self.unsquared = False
