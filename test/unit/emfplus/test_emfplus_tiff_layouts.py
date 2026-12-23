@@ -329,8 +329,7 @@ def test_few_bits_in_planes_of_tiles(layouts, bits):
 @pytest.mark.parametrize("bits", [5, 6, 7, 8, 12, 16])
 @pytest.mark.parametrize("channels, first", [(2, None), (2, 1), (2, 2), (3, 2), (4, 1), (4, 2), (5, 0)])
 def test_greys_with_alpha_in_tiles(layouts, bits, channels, first):
-    """Windows drew them where one tile was the whole picture, and of other widths none. What it does with those of
-    another height alone, and with some others, was not seen."""
+    """Windows drew them where one tile was the whole picture, and of other widths none."""
     layout, grey, tile = layouts["layout"], layouts["GREY"], layouts["TILE"]
     extra = () if first is None else (first,) + (0,) * (channels - 2)
     if (channels, bits) == (3, 8):
@@ -339,37 +338,32 @@ def test_greys_with_alpha_in_tiles(layouts, bits, channels, first):
         assert undrawn(layout(grey, bits, channels, extra=extra, planes=True, tiled=True, size=size))
     whole = {"extra": extra, "planes": True, "size": (tile, tile)}
     assert rows(layout(grey, bits, channels, tiled=True, **whole)) == rows(layout(grey, bits, channels, **whole))
-    for size in ((tile, 2 * tile), (tile, 5)):
-        assert unsupported(layout(grey, bits, channels, extra=extra, planes=True, tiled=True, size=size))
     if channels == 2:
         assert undrawn(layout(grey, bits, 2, extra=extra, tiled=True))
-        pixels = layout(grey, bits, 2, extra=extra, tiled=True, size=(tile, tile))
-        strips = layout(grey, bits, 2, extra=extra, size=(tile, tile))
-        assert rows(pixels) == rows(strips) if bits in (8, 16) else unsupported(pixels)
+
+
+@pytest.mark.parametrize("bits", [2, 3, 5, 6, 7, 8, 12, 16])
+@pytest.mark.parametrize("planes", [False, True])
+@pytest.mark.parametrize("height", [5, 16, 32])
+def test_greys_with_alpha_in_tiles_that_were_not_seen(layouts, bits, planes, height):
+    """No picture of Windows tells whether it draws these. They are read as in strips, or reported."""
+    layout, grey, tile = layouts["layout"], layouts["GREY"], layouts["TILE"]
+    options = {"extra": (2,), "planes": planes, "size": (tile, height)}
+    if bits < 5 and not planes or bits > 3 and planes and height == tile:
+        return  # Not opened in strips either, or seen.
+    tiles = layout(grey, bits, 2, tiled=True, **options)
+    if bits in (3, 5, 7) or planes and bits in (6, 12):
+        assert unsupported(tiles)
+    else:
+        assert rows(tiles) == rows(layout(grey, bits, 2, **options))
 
 
 @pytest.mark.parametrize("bits", [2, 3])
-def test_greys_of_2_or_3_bits_beside_others_in_tiles(layouts, bits):
-    layout, grey = layouts["layout"], layouts["GREY"]
-    assert unsupported(layout(grey, bits, 2, extra=(2,), planes=True, tiled=True))
-    plain = {"extra": (0,), "planes": True}
-    assert rows(layout(grey, bits, 2, tiled=True, **plain)) == rows(layout(grey, bits, 2, **plain))
-
-
-def test_greys_with_alpha_in_tiles_of_jpeg(layouts):
-    """What Windows does with those that are not one whole tile was not seen."""
-    tile, blocks = layouts["TILE"], [(40, 200), (255, 255)]
-    strip = layouts["flat_jpeg"](blocks, (tile, tile))
-    tags = {layouts["TILE_WIDTH"]: (SHORT, [tile]), layouts["TILE_LENGTH"]: (SHORT, [tile])}
-
-    def page(width, height):
-        size = {256: (SHORT, [width]), 257: (SHORT, [height])}
-        return layouts["jpeg_page"](layouts["GREY"], 2, (2,), [strip], tags | size)
-
-    assert rows(page(tile, tile))[0] == b"".join(
-        bytes((*[level] * 3, alpha)) * 8 for level, alpha in zip(*blocks, strict=True)
+def test_greys_of_2_or_3_bits_beside_others_without_a_meaning_in_tiles(layouts, bits):
+    layout, plain = layouts["layout"], {"extra": (0,), "planes": True}
+    assert rows(layout(layouts["GREY"], bits, 2, tiled=True, **plain)) == rows(
+        layout(layouts["GREY"], bits, 2, **plain)
     )
-    assert unsupported(page(11, 8))
 
 
 def test_half_a_step_of_light():

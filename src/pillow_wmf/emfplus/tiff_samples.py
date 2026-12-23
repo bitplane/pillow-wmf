@@ -91,7 +91,10 @@ def _check_tiles_beside(data: bytes, found: tiff_files.Directory, bits: int, pla
     tile = found.value(data, tiff_files.TILE_WIDTH), found.value(data, tiff_files.TILE_LENGTH)
     if width != tile[0] and bits > 3 and not in_jpeg:
         raise UnreadableImage("Windows does not draw TIFF images of greys with alpha in tiles of another width")
-    if (width, height) != tile or bits <= 3 or bits in PACKED and not planar:
+    whole = planar and bits > 3 and (width, height) == tile
+    # What Windows does with the others is not known. Those of 2, 8 and 16 bits, and of 6 and 12 bits in one plane, are
+    # read as they are in strips.
+    if bits in PACKED and not whole and (planar or bits not in (6, 12)):
         raise UnsupportedOperation(f"TIFF images of {width}x{height} {bits}-bit greys with alpha in such tiles")
 
 
