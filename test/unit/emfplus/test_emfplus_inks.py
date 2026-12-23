@@ -23,7 +23,7 @@ from pillow_wmf.emfplus.constants import HatchStyle, PixelFormat, PixelOffsetMod
 from pillow_wmf.emfplus.drawing import DrawLines, FillEllipse, FillRects
 from pillow_wmf.emfplus.hatches import PATTERNS, Hatch
 from pillow_wmf.emfplus.images import Bitmap, Palette
-from pillow_wmf.emfplus.inks import Ink, is_opaque, paint, shrinking
+from pillow_wmf.emfplus.inks import PatternInk, is_opaque, paint, shrinking
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.single import IDENTITY, Matrix
 from pillow_wmf.mapping import ReferenceDevice
@@ -154,7 +154,7 @@ class Recorder:
 
 def test_coverage_reduces_the_buffer_from_its_first_pixel():
     """As in GDI+, which neither moves the coverage with a late start nor forgets the buffer of the row before."""
-    ink, source, blended = Ink(SolidBrush(0), IDENTITY), Recorder(), []
+    ink, source, blended = PatternInk(SolidBrush(0), IDENTITY), Recorder(), []
     ink.source = source
     spans = [(4, 10, 11, 16, 1), (4, 11, 13, 32, 1), (5, 10, 13, 16, 2), (6, 10, 12, 32, 3), (6, 12, 13, 8, 4)]
     paint(iter(spans), ink, EIGHT_BY_FOUR, lambda x, y, pixels, copy: blended.append((x, y, list(pixels[3::4]))))

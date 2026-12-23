@@ -32,7 +32,7 @@ from .gdi_records import GdiRecords
 from .graphics import Graphics
 from .image_records import IMAGES, ImagePainter
 from .images import Image, MetafileImage
-from .inks import Ink
+from .inks import Ink, PatternInk, SolidInk
 from .metafile_images import play_metafile_image
 from .nesting import Nesting, Placement
 from .objects import Font, ImageAttributes, StringFormat
@@ -54,10 +54,6 @@ from .writer import DRAWING
 
 VERSION_1_1_REVISION = 0xDBC01002  # Older files store whether to anti-alias, not the mode.
 NOTHING = system.SetTSClip(ClipRects.integers(()))  # What GDI+ makes of one with too little data.
-
-
-def opaque(argb: int) -> bool:
-    return argb >> 24 == 255
 
 
 class Player:
@@ -230,9 +226,8 @@ class Player:
     def draw(self, record: Record) -> str | None:
         """Draw a record, or return why it cannot be drawn exactly. One without its objects has no effect."""
         if isinstance(record, fixed.Clear):
-            return self.paint(
-                replace(self.stage(), grid=None), [(aliased.clear, SolidBrush(record.color))], SOURCE_COPY
-            )
+            stage = replace(self.stage(SolidBrush(record.color)), grid=None)
+            return self.paint([(aliased.clear, stage)], SOURCE_COPY)
         if isinstance(record, (drawing.DrawDriverString, drawing.DrawString)):
             return self.draw_text(record)
         if isinstance(record, IMAGES):
@@ -246,12 +241,10 @@ class Player:
             return None
         work = []
         if fills and (brush := self.brush(record)) is not None:
-            work.append((partial(aliased.fill, record, path=path, region=region), brush))
+            work.append((partial(aliased.fill, record, path=path, region=region), self.stage(brush)))
         if strokes and (pen := self.objects.get(record.pen, Pen)) is not None:
-            is_opaque = isinstance(pen.brush, SolidBrush) and opaque(pen.brush.color)
-            work.append((partial(aliased.stroke, record, pen, opaque=is_opaque, path=path), pen.brush))
-        compositing = self.state.blend
-        return self.paint(self.stage(), work, compositing)
+            work.append((partial(aliased.stroke, record, pen, path=path), self.stage(pen.brush)))
+        return self.paint(work, self.state.blend)
 
     def draw_text(self, record: drawing.DrawDriverString | drawing.DrawString) -> str | None:
         brush, font = self.brush(record), self.objects.get(record.font, Font)
@@ -262,19 +255,16 @@ class Player:
         coordinates = self.state.coordinates
         page, _ = coordinates.device.page(coordinates.unit, coordinates.scale)
         with self.graphics.geometry.activate():
-            engine, stage = self.graphics.text, self.stage()
-            solid = isinstance(brush, SolidBrush)
-            color, ink = (brush.color, None) if solid else (0, self.ink(brush, stage.matrix))
-            how = {"page": page, "copy": compositing.copy, "ink": ink}
+            engine, stage = self.graphics.text, self.stage(brush)
+            how = {"page": page, "copy": compositing.copy}
             try:
-                if ink is not None:
-                    ink.begin(None)  # Here a texture is refused, before anything is painted.
+                stage.ink.begin(None)  # Here a texture is refused, before anything is painted.
                 if isinstance(record, drawing.DrawString):
                     format = self.objects.get(record.format, StringFormat)
-                    how["clipped"] = self.stage_within
-                    layers = string_layers(engine, record, format, font, color, stage, mode, **how)
+                    how["clipped"] = self.area_within
+                    layers = string_layers(engine, record, format, font, stage, mode, **how)
                 else:
-                    layers = driver_string_layers(engine, record, font, color, stage, mode, **how)
+                    layers = driver_string_layers(engine, record, font, stage, mode, **how)
             except UnsupportedOperation as error:
                 return str(error)
             self.graphics.paint_text(layers, compositing)
@@ -332,49 +322,44 @@ class Player:
         self.graphics.restore(before)
         return missing if isinstance(missing, str) else f"in its metafile, {missing[0].reason}"
 
-    def stage(self) -> aliased.Stage:
-        """Where and how shapes draw in the current state."""
+    def stage(self, brush: Brush) -> aliased.Stage:
+        """Where and how shapes draw with a brush in the current state."""
         coordinates = self.state.coordinates
         device = coordinates.device
         return aliased.Stage(
             coordinates.matrix,
             self.state.clip.area,
+            self.ink(brush),
             device.dpi_x,
             grid=grid_of(self.state.smoothing),
             dpi_y=device.dpi_y,
         )
 
-    def stage_within(self, rect: RectF) -> aliased.Stage:
-        """The same with a clip that is also limited to a rectangle in the record's coordinates."""
-        clip = self.state.clip.set_rectangle(rect, CombineMode.INTERSECT, self.state.coordinates.matrix)
-        return replace(self.stage(), area=clip.area)
+    def area_within(self, rect: RectF) -> Area:
+        """The clip, also limited to a rectangle in the record's coordinates."""
+        return self.state.clip.set_rectangle(rect, CombineMode.INTERSECT, self.state.coordinates.matrix).area
 
-    def paint(self, stage: aliased.Stage, work, compositing: Compositing) -> str | None:
-        """Paint (pixels of a stage, brush) pairs, all or none of them."""
-        left, top, right, bottom = stage.clip
+    def paint(self, work, compositing: Compositing) -> str | None:
+        """Paint (pixels of a stage, stage) pairs, all or none of them."""
+        left, top, right, bottom = self.state.clip.area.box
         if left >= right or top >= bottom:
             return None
         with self.graphics.geometry.activate():
             try:
-                painted = []
-                for pixels, brush in work:
-                    if isinstance(brush, SolidBrush):
-                        paint = partial(self.graphics.paint, color=brush.color)
-                        painted.append((paint, pixels(stage)))
-                    else:
-                        ink = self.ink(brush, stage.matrix)
-                        painted.append((partial(self.graphics.paint_ink, ink=ink), pixels(replace(stage, ink=ink))))
-                for paint, spans in painted:
-                    paint(spans, grid=stage.grid, compositing=compositing)
+                painted = [(pixels(stage), stage) for pixels, stage in work]
+                for spans, stage in painted:
+                    self.graphics.paint(spans, stage.ink, stage.grid, compositing)
             except UnsupportedOperation as error:
                 return str(error)
         return None
 
-    def ink(self, brush: Brush, matrix: Matrix) -> Ink:
+    def ink(self, brush: Brush) -> Ink:
+        if isinstance(brush, SolidBrush):
+            return SolidInk(brush.color)
         coordinates = self.state.coordinates
-        return Ink(
+        return PatternInk(
             brush,
-            matrix,
+            coordinates.matrix,
             self.state.origin,
             centered=coordinates.pixel_offset in SHIFTED,
             dpi=(coordinates.device.dpi_x, coordinates.device.dpi_y),

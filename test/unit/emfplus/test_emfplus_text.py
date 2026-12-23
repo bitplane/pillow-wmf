@@ -38,6 +38,7 @@ from pillow_wmf.emfplus.glyphs import (
     upright_cell,
 )
 from pillow_wmf.emfplus.images import Bitmap
+from pillow_wmf.emfplus.inks import SolidInk
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.emfplus.system import SetTSGraphics
@@ -636,10 +637,10 @@ def test_clear_type_is_not_copied(fonts):
         at = composited(fonts, COPIES, hint=hint, color=0xFF0000FF)
         assert at(STROKE) == at(NOTCH) == 0xFFFFFFFF
     # That does not even need a font.
-    stage = aliased.Stage(Matrix(), Area((0, 0, 32, 32)))
+    stage = aliased.Stage(Matrix(), Area((0, 0, 32, 32)), SolidInk(0xFF000000))
     missing = Font(20.0, 0, 0, "No such font")
     engine = TextEngine(FontCollection([]))
-    assert driver_string_layers(engine, string("A", (0, 0), 0), missing, 0xFF000000, stage, TextMode(), copy=True) == []
+    assert driver_string_layers(engine, string("A", (0, 0), 0), missing, stage, TextMode(), copy=True) == []
 
 
 def test_clear_type_makes_pixels_opaque(fonts):

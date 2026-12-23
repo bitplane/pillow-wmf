@@ -10,13 +10,14 @@ from pillow_wmf.emfplus import Points, aliased, drawing, fixed
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import LineCap, LineJoin, LineStyle, UnitType
+from pillow_wmf.emfplus.inks import SolidInk
 from pillow_wmf.emfplus.linecaps import CapShape, reversed_outline
 from pillow_wmf.emfplus.outline import Outline
 from pillow_wmf.emfplus.paths import AdjustableArrowCap, CustomLineCap, Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.single import Matrix
 
-PLACE = aliased.Stage(Matrix(), Area((0, 0, 64, 64)))
+PLACE = aliased.Stage(Matrix(), Area((0, 0, 64, 64)), SolidInk(0xFF000000))
 # Across the line, and along it towards its end.
 BOX = [(-2, 0), (-2, -3), (2, -3), (2, 0)]
 ACROSS = [(0, 20), (40, 20)]
@@ -43,7 +44,7 @@ def pen(width, end=None, start=None, **fields):
 
 def lines(points, pen, stage=PLACE, closed=False):
     record = drawing.DrawLines(Points.floats(points), pen=0, closed=closed)
-    return {(x, y) for y, start, end in aliased.stroke(record, pen, stage, opaque=True) for x in range(start, end)}
+    return {(x, y) for y, start, end in aliased.stroke(record, pen, stage) for x in range(start, end)}
 
 
 def block(left, top, right, bottom):
@@ -206,4 +207,4 @@ def test_many_ends_with_large_caps_are_limited():
     record = fixed.DrawPath(0, path=0)
     figures = Path.create(points, (0, 1) * count)
     with GeometryBudget(100_000).activate(), pytest.raises(ResourceLimitError, match="point limit"):
-        list(aliased.stroke(record, pen(2.0, many, many), PLACE, opaque=True, path=figures))
+        list(aliased.stroke(record, pen(2.0, many, many), PLACE, path=figures))

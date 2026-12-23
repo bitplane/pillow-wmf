@@ -21,7 +21,6 @@ from .constants import DriverStringOption, FontStyle
 from .drawing import DrawDriverString
 from .east_asia import UPRIGHT
 from .glyphs import Realization, Smoothing, compatible_advances, design_advance
-from .inks import Ink
 from .objects import Font
 from .single import Matrix, PointF, add, f32, sub
 from .text_engine import NO_GLYPH, Text, TextEngine, TextMode, font_scale, resolve, vector
@@ -138,20 +137,17 @@ def driver_string_layers(
     engine: TextEngine,
     record: DrawDriverString,
     font: Font,
-    color: int,
     stage: aliased.Stage,
     mode: TextMode = TextMode(),  # noqa: B008 - it cannot change
     *,
     page: float = 1.0,
     copy: bool = False,
-    ink: Ink | None = None,
 ) -> list[Layer]:
     """What a record paints, or ``UnsupportedOperation`` for text that cannot be drawn.
 
-    ``stage`` gives the transform in force, the clip and the horizontal
-    resolution; ``mode`` and not its grid decides about anti-aliasing.
-    ``page`` is the pixels to a page unit, across. ``copy`` is for the mode ``SourceCopy``,
-    and ``ink`` a brush that takes the place of the colour.
+    ``stage`` gives the transform in force, the clip, the horizontal resolution
+    and the brush; ``mode`` and not its grid decides about anti-aliasing.
+    ``page`` is the pixels to a page unit, across. ``copy`` is for the mode ``SourceCopy``.
     """
     if copy and mode.smoothing is Smoothing.CLEAR_TYPE:
         return []  # GDI+ refuses the record, whatever the font.
@@ -178,7 +174,7 @@ def driver_string_layers(
         realization = engine.realize(text, mode)
         if realization is None:
             return layers
-        layers += engine.draw(text, realization, color, mode.contrast, copy=copy, ink=ink)
+        layers += engine.draw(text, realization, mode.contrast, copy=copy)
         if spans and record.options & DriverStringOption.REALIZED_ADVANCE:
             begin = text.following(realization)
     return layers

@@ -17,8 +17,8 @@ from .aliased import Drawn
 from .antialias import WHOLE_PIXELS, Grid, grid_of
 from .blending import SAMPLES, blend_run, covered, mixed_channel, paint, paint_channels, premultiplied
 from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing, divide_255, over, unpremultiplied
-from .inks import Ink
-from .inks import paint as paint_ink
+from .inks import Ink, PatternInk, SolidInk
+from .inks import paint as paint_pattern
 from .red_eye import Memory
 from .text_engine import TextEngine
 from .text_layers import ClearTypeRun, Layer
@@ -186,21 +186,29 @@ class Graphics:
     def paint(
         self,
         spans: Iterable[Drawn],
-        color: int,
+        ink: Ink,
         grid: Grid | None = None,
         compositing: Compositing = SOURCE_OVER,
     ) -> None:
-        """Draw a colour, 0xAARRGGBB, on the pixels of each span in turn.
+        """Draw with a brush on the pixels of each span in turn.
 
         This is where EMF+ shapes reach the bitmap, and ``blend`` where images
-        do. ``grid`` is that of the stage which the spans come from.
+        do. ``ink`` and ``grid`` are those of the stage which the spans come from.
         """
-        if grid is None:
-            spans, grid = ((*span, 1) for span in spans), WHOLE_PIXELS
-        whole = premultiplied(color)
         with self.geometry.activate():
+            if isinstance(ink, PatternInk):
+                paint_pattern(
+                    spans,
+                    ink,
+                    grid,
+                    lambda x, y, pixels, copy: self.blend(x, y, pixels, SOURCE_COPY if copy else compositing),
+                )
+                return
+            if grid is None:
+                spans, grid = ((*span, 1) for span in spans), WHOLE_PIXELS
+            whole = premultiplied(ink.color)
             if self.alpha is None and (not compositing.copy or (whole[0] == OPAQUE and grid == WHOLE_PIXELS)):
-                paint(self.image, spans, color, grid, SOURCE_OVER if compositing.copy else compositing)
+                paint(self.image, spans, ink.color, grid, SOURCE_OVER if compositing.copy else compositing)
                 return
             for y, start, end, coverage in spans:
                 alpha, red, green, blue = covered(whole, coverage, grid)
@@ -212,18 +220,6 @@ class Graphics:
                     self._fill((start, y, end, y + 1), pixel)
                 else:
                     self.blend(start, y, pixel * (end - start), compositing)
-
-    def paint_ink(
-        self, spans: Iterable[Drawn], ink: Ink, grid: Grid | None = None, compositing: Compositing = SOURCE_OVER
-    ) -> None:
-        """Draw with a brush that is not a solid one. It must be that of the stage which the spans come from."""
-        with self.geometry.activate():
-            paint_ink(
-                spans,
-                ink,
-                grid,
-                lambda x, y, pixels, copy: self.blend(x, y, pixels, SOURCE_COPY if copy else compositing),
-            )
 
     def _fill(self, box: tuple[int, int, int, int], pixel: bytes) -> None:
         """Replace what is in a box by a premultiplied BGRA pixel."""
@@ -279,22 +275,19 @@ class Graphics:
         """Draw the layers of a text over the picture in turn."""
         with self.geometry.activate():
             for layer in layers:
-                if layer.ink is not None:
-                    if layer.contrast is None:
-                        self.paint_ink(layer.runs, layer.ink, layer.grid, compositing)
-                    else:
-                        self._paint_ink_channels(layer.runs, layer.ink, layer.contrast)
-                    continue
-                if self.alpha is None and not compositing.copy and not layer.color >> 24:
+                ink = layer.ink
+                if isinstance(ink, SolidInk) and self.alpha is None and not compositing.copy and not ink.color >> 24:
                     continue  # Nothing changes an opaque pixel that nothing is drawn on.
                 if layer.contrast is None:
-                    self.paint(layer.runs, layer.color, layer.grid, compositing)
+                    self.paint(layer.runs, ink, layer.grid, compositing)
+                elif isinstance(ink, PatternInk):
+                    self._paint_pattern_channels(layer.runs, ink, layer.contrast)
                 elif self.alpha is None:
-                    paint_channels(self.image, layer.runs, layer.color, layer.contrast)
+                    paint_channels(self.image, layer.runs, ink.color, layer.contrast)
                 else:
-                    self._paint_channels(list(layer.runs), layer.color, layer.contrast)
+                    self._paint_channels(list(layer.runs), ink, layer.contrast)
 
-    def _paint_ink_channels(self, runs: Iterable[ClearTypeRun], ink: Ink, contrast: int) -> None:
+    def _paint_pattern_channels(self, runs: Iterable[ClearTypeRun], ink: PatternInk, contrast: int) -> None:
         """ClearType text in the pixels of a brush, whose colours keep their alpha multiplied in.
 
         What the brush leaves out moves the coverage, as in ``inks.paint``.
@@ -334,10 +327,10 @@ class Graphics:
             else:
                 image[place] = tuple(map(partial(mixed_channel, contrast, alpha), (red, green, blue), samples, under))
 
-    def _paint_channels(self, runs: list[ClearTypeRun], color: int, contrast: int) -> None:
+    def _paint_channels(self, runs: list[ClearTypeRun], ink: SolidInk, contrast: int) -> None:
         """ClearType text makes every pixel that it touches opaque, as if the picture were on black."""
-        if not color >> 24:
-            self.paint((run[:3] for run in runs), color)
+        if not ink.color >> 24:
+            self.paint((run[:3] for run in runs), ink)
             return
         for y, start, end, _ in runs:
             charge_painting(end - start)
@@ -346,7 +339,7 @@ class Graphics:
             # This rounds like GDI+'s multiplication by the alpha, where ``ImageChops.multiply`` cuts.
             self.image.paste(Image.composite(self.image.crop(box), black, self.alpha.crop(box)), box)
             self.alpha.paste(OPAQUE, box)
-        paint_channels(self.image, runs, color, contrast)
+        paint_channels(self.image, runs, ink.color, contrast)
 
 
 class WindowGraphics(Graphics):
