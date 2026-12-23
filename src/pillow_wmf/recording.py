@@ -15,16 +15,26 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     Unexpected execution failures invalidate the pair; no pixel rollback is
     attempted.
 
-    Replaying the recording draws the live image, with three exceptions, all
-    as on Windows. A WMF plays a charset 254 (UTF-8) font as DEFAULT_CHARSET,
-    so its text may replay differently. A brush of GDI's internal hatches 8
-    to 11, which paints in the text or background colour, is recorded as a
-    solid brush of its own colour. A DIB_PAL_INDICES pattern pen is created
-    live, but EMF playback creates none, so its lines replay in the pen
-    selected before it. A creation that fails natively returns a
-    null handle and, as on Windows, records nothing; neither do the calls that
-    fail on that null object. Selecting it as the clip region records the
-    reset that a NULL region makes.
+    Replaying the recording draws the live image except where Windows parts
+    the two as well. A WMF plays a charset 254 (UTF-8) font as
+    DEFAULT_CHARSET, so its text may replay differently. A brush of GDI's
+    internal hatches 8 to 11, which paints in the text or background colour,
+    is recorded as a solid brush of its own colour. A DIB_PAL_INDICES pattern
+    pen is created live, but EMF playback creates none, so its lines replay
+    in the pen selected before it.
+
+    An EMF also plays every page as one transform over its own. An arc_to
+    that no move_to came before starts at the old origin live and at the new
+    one in a replay; dashes carry on live across a change of mapping and
+    start again in a replay; an MM_ISOTROPIC page is made square when it is
+    used live and after each record in a replay; and the metric modes measure
+    by the resolution live and by the header's millimetres in a replay, which
+    can put a line a pixel aside.
+
+    A creation that fails natively returns a null handle and, as on Windows,
+    records nothing; neither do the calls that fail on that null object.
+    Selecting it as the clip region records the reset that a NULL region
+    makes.
     """
 
     def __init__(self, drawing: ExecutionContext, recorder: ExecutionContext, *, trace_calls: bool = True):
