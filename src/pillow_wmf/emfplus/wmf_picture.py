@@ -112,7 +112,7 @@ def stated_window(metafile: Metafile) -> tuple[tuple[int, int], tuple[int, int]]
     return values.get(RecordType.SETWINDOWORG, (0, 0)), (abs(width), abs(height))
 
 
-def converted(metafile: Metafile, graphics: Graphics, limits: Limits, strict: bool):
+def converted(metafile: Metafile, graphics: Graphics, limits: Limits, strict: bool, map_mode: int = MM_ANISOTROPIC):
     """GDI's recording of a WMF on the display, and the omissions of making it.
 
     A unit is a pixel of the display until the file sets a window, which then
@@ -121,6 +121,8 @@ def converted(metafile: Metafile, graphics: Graphics, limits: Limits, strict: bo
 
     GDI+ version 2 looks for the ``stated_window`` first. If there is one, its
     units are pixels of the display, and it is the frame.
+
+    ``map_mode`` is the one to start in, which only the clipboard gives.
     """
     window = stated_window(metafile) if graphics.gdiplus_version == 2 else None
     origin, extent = window or ((0, 0), REFERENCE_DEVICE.pixels)
@@ -129,7 +131,7 @@ def converted(metafile: Metafile, graphics: Graphics, limits: Limits, strict: bo
         trace_calls=False,
         fonts=graphics.fonts,
     )
-    recorder.set_map_mode(MM_ANISOTROPIC)
+    recorder.set_map_mode(map_mode)
     recorder.set_viewport_origin(*origin)
     recorder.set_viewport_extent(*extent)
     recorder.set_window_origin(*origin)
@@ -196,13 +198,16 @@ def play_wmf(
     strict: bool = False,
     limits: Limits | None = None,
     rect: Rect | None = None,
+    map_mode: int | None = None,
 ) -> tuple[Omission, ...]:
     """Draw a WMF file as ``Graphics::DrawImage`` does; return diagnostics for unsupported work.
 
     ``data`` is the file, or a ``wmf.Metafile`` with its placeable header if
     it has one. ``rect``, in pixels of ``graphics``, defaults to all of it. If
     the file becomes an EMF first, omissions of drawing that name a record of
-    the EMF.
+    the EMF. ``map_mode`` is that of METAFILEPICT, if the clipboard gave one
+    with the file: GDI+ has no way to get it, so the records start in it as GDI
+    plays them.
     """
     limits = limits if limits is not None else Limits()
     if isinstance(data, Metafile):
@@ -222,5 +227,5 @@ def play_wmf(
     omissions = ()
     picture = _embedded(source, metafile, limits)
     if picture is None:
-        picture, omissions = converted(metafile, graphics, limits, strict)
+        picture, omissions = converted(metafile, graphics, limits, strict, map_mode or MM_ANISOTROPIC)
     return omissions + Player(picture, graphics, strict=strict, limits=limits, rect=rect).run()

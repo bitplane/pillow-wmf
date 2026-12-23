@@ -6,7 +6,6 @@ from PIL import Image
 
 from .binary import ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
-from .compressed import unpacked
 from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
 from .emf.records import record_type
@@ -19,6 +18,7 @@ from .text import FontCollection, substitutions_drawn
 from .transparency import ROUNDED, WHITE, see_through
 from .wmf import Limits
 from .wmf import loader as wmf_loader
+from .wrapped import unwrapped
 
 logger = logging.getLogger("pillow_wmf")
 
@@ -45,6 +45,7 @@ def draw(
     playback: PlaybackMode | None,
     *,
     placement=None,
+    map_mode=None,
     limits=None,
     fonts,
     background=None,
@@ -57,6 +58,7 @@ def draw(
     Without a ``playback`` mode, an EMF with an EMF+ header plays as GDI+ draws it
     on a bitmap, unless something in it is missing and it has a GDI fallback.
     Other files play as GDI draws them. Without a ``background`` the page is white.
+    A WMF starts in ``map_mode`` if the clipboard has given it one.
     """
     if transparent and background is not None:
         raise ValueError("Specify transparent or background, not both")
@@ -77,13 +79,13 @@ def draw(
             if metafile is not None:
                 emfplus.play(metafile, target, strict=True, limits=limits)
             else:
-                emfplus.play_wmf(data, target, strict=True, limits=limits)
+                emfplus.play_wmf(data, target, strict=True, limits=limits, map_mode=map_mode)
             return target.surface, target.alpha
         target = RasterContext(*size, fonts=fonts, trace_calls=False, background=page, **options)
         if metafile is not None:
             emf_loader.fit(metafile, target, limits)
         else:
-            loader.play_into(target, data, placement, limits)
+            loader.play_into(target, data, placement, limits, map_mode)
         return target.surface, None
 
     def picture(playback: PlaybackMode) -> Image.Image:
@@ -148,7 +150,9 @@ def render(
 ) -> Image.Image:
     """Render to an RGB image, or RGBA if ``transparent``, raising if any record cannot be rendered.
 
-    ``data`` is a WMF or an EMF, or either compressed, as .wmz and .emz files are.
+    ``data`` is a WMF or an EMF, or either compressed, as .wmz and .emz files are,
+    or with the header that the clipboard or OLE puts before it, or a clipboard
+    file (.clp) that has one. A WMF starts in the mapping mode of such a header.
 
     Size is the output canvas in pixels, of which there may be no more than
     ``max_painted_pixels``. WMF playback uses the file's mapping
@@ -219,13 +223,14 @@ def render(
         # Before anything is allocated.
         raise ResourceLimitError(f"A picture of {width}x{height} pixels exceeds the limit of {max_painted_pixels}")
     fonts = fonts if fonts is not None else SystemFontCollection()
-    data, limits = unpacked(data, limits if limits is not None else Limits())
+    data, limits, pict = unwrapped(data, limits if limits is not None else Limits())
     loader = emf_loader if emf_loader.accepts(data[: emf_loader.HEADER_BYTES]) else wmf_loader
     return draw(
         loader,
         data,
         size,
         None if playback is None else PlaybackMode(playback),
+        map_mode=pict and pict.mode,
         limits=limits,
         fonts=fonts,
         background=background,

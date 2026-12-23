@@ -1,7 +1,8 @@
 """The page that a WMF without usable placeable bounds draws on, read from its first records.
 
-Such a file has no size, but its window extent says what shape it is. Nothing
-here raises: damaged records end the search, and are reported when they play.
+Such a file has no size, but its window extent says what shape it is, or the
+clipboard gives a size with it. Nothing here raises: damaged records end the
+search, and are reported when they play.
 """
 
 import struct
@@ -9,8 +10,9 @@ from copy import copy
 from dataclasses import dataclass, field
 from math import sqrt
 
-from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC
+from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT
 from ..mapping import REFERENCE_DEVICE, UNITS_PER_INCH, Mapping
+from ..placement import Placement
 from .binary import Limits
 from .constants import RecordType
 from .fixed import (
@@ -87,6 +89,39 @@ class Page:
 
     size: tuple[int, int]
     dpi: tuple[int, int] | None = None
+
+
+@dataclass(frozen=True)
+class MetafilePict:
+    """METAFILEPICT: the mapping mode that a program is to set before it plays a WMF, and the size of the picture.
+
+    The size is in the units of the mode. MM_ISOTROPIC and MM_ANISOTROPIC have
+    none, so there it is a suggestion in 0.01 mm, or if negative only a shape.
+    """
+
+    mode: int
+    width: int
+    height: int
+
+    def page(self, max_pixels: int) -> Placement | Page | None:
+        """The real size of the picture, or its size in pixels; None if a side is zero, which suggests nothing."""
+        width, height = abs(self.width), abs(self.height)
+        if not (width and height):
+            return None
+        if self.mode in (MM_ISOTROPIC, MM_ANISOTROPIC):
+            if self.width < 0 or self.height < 0:
+                return Page(shaped(width, height, max_pixels))
+            size = max(1, width * 72 // 2540), max(1, height * 72 // 2540)
+            if size[0] * size[1] > max_pixels:
+                size = shaped(width, height, max_pixels)
+            return Placement((0, 0, width, height), 2540, size)
+        if self.mode == MM_TEXT:
+            size, dpi = (width, height), None
+        else:
+            dpi = REFERENCE_DEVICE.dpi
+            units = UNITS_PER_INCH[self.mode]
+            size = max(1, round(width * dpi[0] / units)), max(1, round(height * dpi[1] / units))
+        return Page(size, dpi) if size[0] * size[1] <= max_pixels else Page(shaped(width, height, max_pixels))
 
 
 @dataclass
@@ -178,8 +213,10 @@ def records(source: bytes):
         offset = end
 
 
-def find_page(source: bytes, max_pixels: int) -> Page | None:
+def find_page(source: bytes, max_pixels: int, map_mode: int | None = None) -> Page | None:
     """The page that the start of a WMF sets for its picture, or None if it sets no window extent.
+
+    The clipboard can give the ``map_mode`` that it starts in.
 
     It is the one in force when drawing starts, or else the first one that
     something is drawn on. A page set after SaveDC counts only if none is set
@@ -187,6 +224,9 @@ def find_page(source: bytes, max_pixels: int) -> Page | None:
     """
     limits = Limits()
     state, levels = _State(), []
+    if map_mode not in (None, MM_ISOTROPIC):
+        # MM_ISOTROPIC starts with all of the canvas, which has the shape of the window then.
+        state.apply(SetMapMode(map_mode))
     # The outermost save level with a window extent.
     outermost = None
     for kind, function, payload in records(source):
