@@ -19,8 +19,6 @@ from .pixels import PixelSource, UnreadableImage
 from .red_eye import RED_EYE_MEMORY
 from .single import Matrix
 
-IMAGES = (DrawImage, DrawImagePoints)
-
 
 def destination(record: DrawImage | DrawImagePoints):
     """The rectangle or the three points of a record."""

@@ -1,6 +1,7 @@
 """Which records GDI+ plays, where, and what is reported as missing."""
 
 import math
+from dataclasses import fields
 from io import BytesIO
 from pathlib import Path as File
 
@@ -22,7 +23,8 @@ from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf.text import ExtTextOutW
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW
-from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, fixed
+from pillow_wmf.emfplus import RECORD_CLASSES, Graphics, Payload, Points, RecordType, Writer, fixed
+from pillow_wmf.emfplus.aliased import SHAPES
 from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush, TextureBrush
 from pillow_wmf.emfplus.constants import (
     ObjectType,
@@ -37,10 +39,12 @@ from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.placement import emf_plus_transform
+from pillow_wmf.emfplus.player import DRAWINGS
 from pillow_wmf.emfplus.records import UnknownRecord
 from pillow_wmf.emfplus.system import Comment as PrivateComment
 from pillow_wmf.emfplus.system import Header, MultiFormatStart, Object, SetTSClip, SetTSGraphics
 from pillow_wmf.emfplus.validation import DEFAULT_OBJECT, NO_OBJECT
+from pillow_wmf.emfplus.writer import DRAWING
 from pillow_wmf.mapping import ReferenceDevice
 
 DEVICE = ReferenceDevice((1280, 1024), (320, 256))  # Four pixels, or 25 frame units each, to the millimetre.
@@ -600,6 +604,15 @@ def test_a_fallback_lists_only_its_own_font_substitutions(monkeypatch):
     writer.gdi(*square(6, 0))
     image = render(finish(writer).to_bytes(), (16, 16), fonts=SystemFontCollection())
     assert image.info["wmf_fallback"] == "Record 1: missing" and image.info["wmf_font_substitutions"] == ()
+
+
+def test_every_drawing_record_is_in_the_table():
+    assert set(DRAWINGS) == {RECORD_CLASSES[kind] for kind in DRAWING | {RecordType.STROKEFILLPATH}}
+    for record, shape in SHAPES.items():
+        names = {field.name for field in fields(record)}
+        objects = {shape.names[0]} if shape.names else set()
+        assert (shape.fill is not None, shape.stroke is not None) == ("brush" in names, "pen" in names)
+        assert names & {"path", "region"} == objects
 
 
 @pytest.mark.parametrize("smooth", (False, True))

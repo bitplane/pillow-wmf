@@ -30,7 +30,7 @@ from .driver_strings import driver_string_layers
 from .encodings import ClipRects
 from .gdi_records import GdiRecords
 from .graphics import Graphics
-from .image_records import IMAGES, ImagePainter
+from .image_records import ImagePainter
 from .images import Image, MetafileImage
 from .inks import Ink, PatternInk, SolidInk
 from .metafile_images import play_metafile_image
@@ -50,7 +50,6 @@ from .table import ObjectTable
 from .text_engine import TextMode
 from .validation import accepted, file_header
 from .waiting_effect import WaitingEffect
-from .writer import DRAWING
 
 VERSION_1_1_REVISION = 0xDBC01002  # Older files store whether to anti-alias, not the mode.
 NOTHING = system.SetTSClip(ClipRects.integers(()))  # What GDI+ makes of one with too little data.
@@ -199,7 +198,7 @@ class Player:
             self.lent = True
         elif isinstance(record, system.MultiFormatStart):
             self.choosing = True
-        elif (record.kind in DRAWING or isinstance(record, fixed.StrokeFillPath)) and (reason := self.draw(record)):
+        elif (draw := DRAWINGS.get(type(record))) is not None and (reason := draw(self, record)):
             self.omissions.omit(index, kind, f"EMF+ {record.kind.name}: {reason}")
 
     def save(self, index: int, *, container: bool) -> None:
@@ -223,27 +222,23 @@ class Player:
             clip = self.state.clip.contain()
         self.state = State(inner, clip=clip, origin=self.state.origin, saved_clips=self.state.saved_clips)
 
-    def draw(self, record: Record) -> str | None:
-        """Draw a record, or return why it cannot be drawn exactly. One without its objects has no effect."""
-        if isinstance(record, fixed.Clear):
-            stage = replace(self.stage(SolidBrush(record.color)), grid=None)
-            return self.paint([(aliased.clear, stage)], SOURCE_COPY)
-        if isinstance(record, (drawing.DrawDriverString, drawing.DrawString)):
-            return self.draw_text(record)
-        if isinstance(record, IMAGES):
-            return self.draw_image(record)
-        fills = isinstance(record, (*aliased.FILLS, fixed.StrokeFillPath))
-        strokes = isinstance(record, (*aliased.STROKES, fixed.StrokeFillPath))
-        path = region = None
-        if hasattr(record, "path") and (path := self.objects.get(record.path, Path)) is None:
-            return None
-        if hasattr(record, "region") and (region := self.objects.get(record.region, Region)) is None:
-            return None
+    # Drawing records. They return why one cannot be drawn exactly. One without its objects has no effect.
+
+    def clear(self, record: fixed.Clear) -> str | None:
+        stage = replace(self.stage(SolidBrush(record.color)), grid=None)
+        return self.paint([(aliased.clear, stage)], SOURCE_COPY)
+
+    def draw_shape(self, record: Record) -> str | None:
+        shape, named = aliased.SHAPES[type(record)], None
+        if shape.names is not None:
+            field, kind = shape.names
+            if (named := self.objects.get(getattr(record, field), kind)) is None:
+                return None
         work = []
-        if fills and (brush := self.brush(record)) is not None:
-            work.append((partial(aliased.fill, record, path=path, region=region), self.stage(brush)))
-        if strokes and (pen := self.objects.get(record.pen, Pen)) is not None:
-            work.append((partial(aliased.stroke, record, pen, path=path), self.stage(pen.brush)))
+        if shape.fill is not None and (brush := self.brush(record)) is not None:
+            work.append((partial(aliased.fill, record, named=named), self.stage(brush)))
+        if shape.stroke is not None and (pen := self.objects.get(record.pen, Pen)) is not None:
+            work.append((partial(aliased.stroke, record, pen, named=named), self.stage(pen.brush)))
         return self.paint(work, self.state.blend)
 
     def draw_text(self, record: drawing.DrawDriverString | drawing.DrawString) -> str | None:
@@ -443,6 +438,14 @@ STATE_CHANGES = {
     fixed.SetTextContrast: lambda player, record: {"text": player.state.text.with_contrast(record.contrast)},
     system.SetTSGraphics: Player.terminal_graphics,
     system.SetTSClip: Player.terminal_clip,
+}
+DRAWINGS = {
+    fixed.Clear: Player.clear,
+    **dict.fromkeys(aliased.SHAPES, Player.draw_shape),
+    drawing.DrawImage: Player.draw_image,
+    drawing.DrawImagePoints: Player.draw_image,
+    drawing.DrawString: Player.draw_text,
+    drawing.DrawDriverString: Player.draw_text,
 }
 
 

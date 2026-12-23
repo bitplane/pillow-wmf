@@ -15,8 +15,10 @@ but that of rectangles is done when a function returns, errors included; the
 pixels are found as the spans are read.
 """
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
+from operator import attrgetter
+from typing import NamedTuple
 
 from ..budget import bounded_geometry, charge_geometry_points
 from ..geometry import Polygon
@@ -101,59 +103,6 @@ class Stage:
     def visible(self, spans: Iterator[Drawn]) -> Iterator[Drawn]:
         """The parts that are in the clip of spans within its box."""
         return spans if self.area.bands is None else self.area.clip(spans)
-
-
-FILLS = (
-    drawing.FillRects,
-    drawing.FillPolygon,
-    drawing.FillEllipse,
-    drawing.FillPie,
-    drawing.FillClosedCurve,
-    fixed.FillPath,
-    fixed.FillRegion,
-)
-STROKES = (
-    drawing.DrawRects,
-    drawing.DrawLines,
-    drawing.DrawEllipse,
-    drawing.DrawPie,
-    drawing.DrawArc,
-    drawing.DrawClosedCurve,
-    drawing.DrawCurve,
-    drawing.DrawBeziers,
-    fixed.DrawPath,
-)
-
-
-def shape(record: Record) -> Outline:
-    """The figures of any shape record but those with a path object or a list of rectangles.
-
-    An empty outline stands for parameters that GDI+ refuses.
-    """
-    match record:
-        case drawing.FillEllipse() | drawing.DrawEllipse():
-            return outline.ellipse(record.rect)
-        case drawing.FillPie() | drawing.DrawPie():
-            return outline.pie(record.rect, record.start, record.sweep)
-        case drawing.DrawArc():
-            return outline.arc(record.rect, record.start, record.sweep)
-    points = record.points.coordinates
-    count = len(points)
-    match record:
-        case drawing.FillPolygon():
-            return polyline(points, winding=record.winding)
-        case drawing.DrawLines():
-            # GDI+ makes this path for the winding rule, which shows where an inset pen is cut off.
-            return polyline(points, closed=record.closed, winding=True) if count > 1 else Outline()
-        case drawing.DrawBeziers():
-            return beziers(points)
-        case drawing.FillClosedCurve():
-            return replace(spline(points, record.tension, 0, count, closed=True), winding=record.winding)
-        case drawing.DrawClosedCurve():
-            return spline(points, record.tension, 0, count, closed=True)
-        case drawing.DrawCurve():
-            return spline(points, record.tension, record.offset, record.segments, closed=False)
-    raise TypeError(f"{type(record).__name__} has no shape")
 
 
 def _within(box: RectF) -> bool:
@@ -437,27 +386,85 @@ def fill_region(region: Region, stage: Stage) -> Iterator[Drawn]:
     return stage.visible((*span, stage.grid.full) for span in area)
 
 
-def fill(record: Record, stage: Stage, path: Path | None = None, region: Region | None = None) -> Iterator[Drawn]:
-    """The pixels that a filling record paints with its brush. ``path`` or ``region`` is the object that it names."""
-    match record:
-        case fixed.FillRegion():
-            return fill_region(region, stage)
-        case fixed.FillPath() | fixed.StrokeFillPath():
-            return fill_shape(path_outline(path), stage)
-        case drawing.FillRects():
-            return fill_rectangles(record.rects, stage)
-    return fill_shape(shape(record), stage)
+# Records
 
 
-def stroke(record: Record, pen: Pen, stage: Stage, path: Path | None = None) -> Iterator[Drawn]:
+class Shape(NamedTuple):
+    """How a record draws: its figures, and what fills and strokes them.
+
+    ``figures`` takes the record or, if it ``names`` one, the object in that
+    field. An empty outline stands for parameters that GDI+ refuses.
+    """
+
+    figures: Callable
+    fill: Callable[..., Iterator[Drawn]] | None = None
+    stroke: Callable[..., Iterator[Drawn]] | None = None
+    names: tuple[str, type[Path] | type[Region]] | None = None
+
+
+PATH = ("path", Path)
+
+
+def _ellipse(record: Record) -> Outline:
+    return outline.ellipse(record.rect)
+
+
+def _pie(record: Record) -> Outline:
+    return outline.pie(record.rect, record.start, record.sweep)
+
+
+def _polygon(record: Record) -> Outline:
+    return polyline(record.points.coordinates, winding=record.winding)
+
+
+def _lines(record: Record) -> Outline:
+    points = record.points.coordinates
+    # GDI+ makes this path for the winding rule, which shows where an inset pen is cut off.
+    return polyline(points, closed=record.closed, winding=True) if len(points) > 1 else Outline()
+
+
+def _closed_curve(record: Record) -> Outline:
+    points = record.points.coordinates
+    return spline(points, record.tension, 0, len(points), closed=True)
+
+
+def _curve(record: Record) -> Outline:
+    return spline(record.points.coordinates, record.tension, record.offset, record.segments, closed=False)
+
+
+SHAPES = {
+    drawing.FillRects: Shape(attrgetter("rects"), fill=fill_rectangles),
+    drawing.DrawRects: Shape(attrgetter("rects"), stroke=stroke_rectangles),
+    drawing.FillPolygon: Shape(_polygon, fill=fill_shape),
+    drawing.DrawLines: Shape(_lines, stroke=stroke_shape),
+    drawing.FillEllipse: Shape(_ellipse, fill=fill_shape),
+    drawing.DrawEllipse: Shape(_ellipse, stroke=stroke_shape),
+    drawing.FillPie: Shape(_pie, fill=fill_shape),
+    drawing.DrawPie: Shape(_pie, stroke=stroke_shape),
+    drawing.DrawArc: Shape(lambda record: outline.arc(record.rect, record.start, record.sweep), stroke=stroke_shape),
+    drawing.FillClosedCurve: Shape(
+        lambda record: replace(_closed_curve(record), winding=record.winding), fill=fill_shape
+    ),
+    drawing.DrawClosedCurve: Shape(_closed_curve, stroke=stroke_shape),
+    drawing.DrawCurve: Shape(_curve, stroke=stroke_shape),
+    drawing.DrawBeziers: Shape(lambda record: beziers(record.points.coordinates), stroke=stroke_shape),
+    fixed.FillPath: Shape(path_outline, fill=fill_shape, names=PATH),
+    fixed.DrawPath: Shape(path_outline, stroke=stroke_shape, names=PATH),
+    fixed.StrokeFillPath: Shape(path_outline, fill=fill_shape, stroke=stroke_shape, names=PATH),
+    fixed.FillRegion: Shape(lambda region: region, fill=fill_region, names=("region", Region)),
+}
+
+
+def fill(record: Record, stage: Stage, named: Path | Region | None = None) -> Iterator[Drawn]:
+    """The pixels that a filling record paints with its brush. ``named`` is the object that it names, if any."""
+    shape = SHAPES[type(record)]
+    return shape.fill(shape.figures(record if named is None else named), stage)
+
+
+def stroke(record: Record, pen: Pen, stage: Stage, named: Path | None = None) -> Iterator[Drawn]:
     """The pixels that a drawing record paints with the brush of its pen, which is that of the stage."""
-    style = PenStyle.of(pen)
-    match record:
-        case fixed.DrawPath() | fixed.StrokeFillPath():
-            return stroke_shape(path_outline(path), style, stage)
-        case drawing.DrawRects():
-            return stroke_rectangles(record.rects, style, stage)
-    return stroke_shape(shape(record), style, stage)
+    shape, style = SHAPES[type(record)], PenStyle.of(pen)
+    return shape.stroke(shape.figures(record if named is None else named), style, stage)
 
 
 def clear(stage: Stage) -> Iterator[Span]:
