@@ -84,6 +84,28 @@ FIGURES = (
     "begin_path; rectangle 25 20 65 70; end_path; stroke_path",
     "text 45 50",
 )
+# A rectangle that a path makes or a quarter turn leaves, around the figures that cancel out, and one that only just is.
+AROUND = "begin_path; polygon 5 5 120 5 120 120 5 120; end_path"
+QUARTER = "set_graphics_mode 2; set_world_transform 0 1 -1 0 125 0"
+AROUNDS = (
+    f"{AROUND}; select_clip_path 1",
+    f"{AROUND[:-10]}; polygon 200 200 210 200 210 210 200 210; end_path; select_clip_path 1",
+    f"{QUARTER}; intersect_clip_rect 5 5 120 120",
+    *(f"combine_clip 1 {box}" for box in ("20 25 50 85", "20 25 50 84", "20 26 50 85", "21 25 50 85", "20 25 49 85")),
+)
+# Modes there are not, clips too large for a region and very tall ones, on a turned page too.
+LIMITS = (
+    *(f"combine_clip {mode} 30 20 60 120" for mode in (0, 6)),
+    *(f"{TRIANGLE}; select_clip_path {mode}" for mode in (0, 6)),
+    *(
+        f"{page}{name}_clip_rect -200000000 -200000000 40 40"
+        for page in ("", f"{TURN}; ")
+        for name in ("intersect", "exclude")
+    ),
+    *(f"{page}offset_clip_region {dx} 0" for page in ("", f"{TURN}; ") for dx in (130000000, 150000000)),
+    f"{TURN}; intersect_clip_rect -32768 -32768 32767 32767; exclude_clip_rect 0 -32768 60 32767",
+    f"{TURN}; intersect_clip_rect -2000000 -2000000 50 2000000; intersect_clip_rect 0 0 90 40",
+)
 
 
 def join(*calls):
@@ -110,6 +132,12 @@ CASES = list(
             ),
             *(join(STARTS[start], figure) for start in ("rectangle", "corner", "two", "empty") for figure in FIGURES),
             *sequences(200),
+            *(join(STARTS["cancelled"], change, DRAWS) for change in AROUNDS),
+            *(
+                join(change, STARTS["cancelled"][:-1] + "1", DRAWS)
+                for change in (f"{AROUND}; select_clip_path 5", AROUNDS[2])
+            ),
+            *(join(STARTS[start], change, DRAWS) for start in ("none", "rectangle", "corner") for change in LIMITS),
         )
     )
 )
