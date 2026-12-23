@@ -24,6 +24,7 @@ import precision_fixtures
 import real_text_cases
 import saved_image_fixtures
 import state_review_fixtures
+import stock_font_cases
 import text_encoding_cases
 import text_fixtures
 import text_layout_cases
@@ -62,6 +63,7 @@ def cases(*, corpus=False):
 
 def all_cases():
     yield from vector_page_cases.cases()
+    yield from stock_font_cases.wmf_cases()
     yield from vertical_text_cases.cases()
     yield from pen_integration_fixtures.cases()
     short = Recorder()
