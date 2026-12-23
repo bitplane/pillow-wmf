@@ -1,6 +1,7 @@
 """Selected drawing objects and the state retained by SaveDC."""
 
 from dataclasses import dataclass, field, replace
+from itertools import islice
 
 from .bitmap import DIBLayout, RGBBitmap
 from .clip import ClipRegion
@@ -52,6 +53,63 @@ class TextState:
     font: FontRequest | None = None  # None uses the caller's configured default, if any.
 
 
+class RecordedPath:
+    """The figures of a DC path, each its device commands and whether it is closed.
+
+    A path never changes: adding to it makes another. The two share one list
+    of pieces and each reads only as many as it has, so a long path grows
+    without copying it, and one that SaveDC kept stays as it was.
+    """
+
+    def __init__(self, figures=()):
+        # The last item of a piece is whether it continues the figure of the piece before.
+        self._pieces = [(tuple(commands), closed, False) for commands, closed in figures]
+        self._length = len(self._pieces)
+
+    def __bool__(self):
+        return self._length > 0
+
+    def __eq__(self, other):
+        return tuple(self) == tuple(other) if isinstance(other, RecordedPath) else NotImplemented
+
+    def __iter__(self):
+        figure, closed = [], False
+        for commands, piece_closed, continues in islice(self._pieces, self._length):
+            if figure and not continues:
+                yield tuple(figure), closed
+                figure = []
+            figure += commands
+            closed = piece_closed
+        if figure:
+            yield tuple(figure), closed
+
+    def added(self, commands, closed, *, extend=False):
+        """With a figure, which ``extend`` joins to an open one that ends where it starts."""
+        if not commands:
+            return self
+        last, last_closed, _ = self._pieces[self._length - 1] if self else ((), True, False)
+        return self._with(commands, closed, extend and not last_closed and last[-1][-1] == commands[0][0])
+
+    def with_closed_figure(self):
+        """With the open figure closed, by a line if it does not end where it starts."""
+        if not self or self._pieces[self._length - 1][1]:
+            return self
+        first = self._length - 1
+        end = self._pieces[first][0][-1][-1]
+        while self._pieces[first][2]:
+            first -= 1
+        start = self._pieces[first][0][0][0]
+        return self._with(((end, start),) if start != end else (), True, True)
+
+    def _with(self, *piece):
+        path = RecordedPath()
+        # Another path may have gone on from this one, after RestoreDC: then the rest of the list is not ours.
+        path._pieces = self._pieces if len(self._pieces) == self._length else self._pieces[: self._length]
+        path._pieces.append(piece)
+        path._length = self._length + 1
+        return path
+
+
 @dataclass
 class DrawingState:
     """Live DC state, also used for snapshots of its selected objects.
@@ -94,9 +152,9 @@ class DrawingState:
     miter_limit: float = 10.0
     brush_origin: tuple[int, int] = (0, 0)
     arc_direction: int = 1  # AD_COUNTERCLOCKWISE
-    # The DC path: figures of (device commands, closed), and whether drawing
-    # calls are being recorded into it rather than painted.
-    path: tuple | None = None
+    # The DC path, and whether drawing calls are being recorded into it
+    # rather than painted.
+    path: RecordedPath | None = None
     recording_path: bool = False
     palette: LogicalPalette = field(default_factory=LogicalPalette.default)
     text_state: TextState = field(default_factory=TextState)

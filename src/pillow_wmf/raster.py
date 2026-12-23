@@ -76,7 +76,7 @@ from .paint import pattern_rop2
 from .palette import DEFAULT_COLORS, LogicalPalette, PaletteIndex
 from .raster_paint import RasterPainter
 from .raster_state import Brush as Brush
-from .raster_state import DrawingState
+from .raster_state import DrawingState, RecordedPath
 from .raster_state import Pen as Pen
 from .raster_state import TextState as TextState
 from .sources import Source
@@ -2127,14 +2127,7 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _record_figure(self, path, *, extend=False):
         self._state.use_pen()
-        if not path.commands:
-            return
-        figures = list(self._state.path or ())
-        if extend and figures and not figures[-1][1] and figures[-1][0][-1][-1] == path.commands[0][0]:
-            figures[-1] = (figures[-1][0] + path.commands, path.closed)
-        else:
-            figures.append((path.commands, path.closed))
-        self._state.path = tuple(figures)
+        self._state.path = self._state.path.added(path.commands, path.closed, extend=extend)
 
     def _paint_polygons(self, paths, *, miter=False, reserve_outline=False, brush=None):
         if self._state.recording_path:
@@ -2146,7 +2139,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._painter().paint_polygons(paths, miter=miter, reserve_outline=reserve_outline, brush=brush)
 
     def _apply_begin_path(self, call, prepared, result):
-        self._state.path, self._state.recording_path = (), True
+        self._state.path, self._state.recording_path = RecordedPath(), True
 
     def _apply_end_path(self, call, prepared, result):
         self._state.recording_path = False
@@ -2155,12 +2148,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._state.path, self._state.recording_path = None, False
 
     def _apply_close_figure(self, call, prepared, result):
-        figures = list(self._state.path or ())
-        if self._state.recording_path and figures and not figures[-1][1]:
-            commands, _ = figures[-1]
-            start, end = commands[0][0], commands[-1][-1]
-            figures[-1] = ((*commands, (end, start)) if start != end else commands, True)
-            self._state.path = tuple(figures)
+        if self._state.recording_path:
+            self._state.path = self._state.path.with_closed_figure()
 
     def _completed_path(self):
         """Path operations fail natively, drawing nothing, without a completed path."""
@@ -2197,7 +2186,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         for commands, closed in self._state.path:
             flat = DevicePath(commands).flattened()
             figures.append((flat.commands, closed))
-        self._state.path = tuple(figures)
+        self._state.path = RecordedPath(figures)
 
     def _apply_widen_path(self, call, prepared, result):
         # A cosmetic ExtCreatePen pen fails, keeping the path. CreatePen
@@ -2207,7 +2196,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         # Each figure, flattened, becomes the closed outlines its pen strokes.
         outlines = self._painter().widened_outlines(self._state.path_figures(close=False))
         charge_geometry_points(sum(map(len, outlines)))
-        self._state.path = tuple(
+        self._state.path = RecordedPath(
             (DevicePath.polyline(outline, closed=True).commands, True) for outline in outlines if outline
         )
 
