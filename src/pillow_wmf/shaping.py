@@ -112,7 +112,7 @@ def joining_forms(text):
         if kind == "T":
             continue
         if kind in ("D", "R", "L"):
-            after = next((other for other in types[index + 1 :] if other != "T"), None)
+            after = next((types[at] for at in range(index + 1, len(types)) if types[at] != "T"), None)
             before = previous in ("D", "L", "C") and kind in ("D", "R")
             ahead = after in ("D", "R", "C") and kind in ("D", "L")
             forms[index] = "medi" if before and ahead else "fina" if before else "init" if ahead else "isol"
