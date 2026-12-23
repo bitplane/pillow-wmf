@@ -2396,6 +2396,21 @@ def native_calls():
             if name in ("transfers", "transfers-all"):
                 draw(dc)
 
+    def flat(function):
+        return lambda dc, *values: function(dc, *points(*zip(values[::2], values[1::2], strict=True)))
+
+    def poly_draw(dc, kinds, *values):
+        """PolyDraw with the type of each point as a digit."""
+        vertices, count = points(*zip(values[::2], values[1::2], strict=True))
+        draw = api("PolyDraw", boolean, ptr, ctypes.POINTER(wintypes.POINT), ctypes.c_char_p, integer)
+        return draw(dc, vertices, bytes(map(int, str(kinds))), count)
+
+    def advance(dc, x, y, *advances):
+        """Spaces of these widths, which move the current position and draw nothing."""
+        text_font(dc)
+        set_bk_mode(dc, 1)
+        return wide(dc, x, y, " " * len(advances), dx=advances)
+
     def region(function, *arguments):
         def call(dc, *rectangle):
             handle = create_rect_rgn(*rectangle)
@@ -2446,12 +2461,16 @@ def native_calls():
         "pie": pie,
         "chord": chord,
         "polyline": lambda dc, vertices: polyline(dc, *points(*vertices)),
-        "polygon": lambda dc, *flat: polygon(dc, *points(*zip(flat[::2], flat[1::2], strict=True))),
-        "poly_bezier": lambda dc, *flat: poly_bezier(dc, *points(*zip(flat[::2], flat[1::2], strict=True))),
+        "polyline_to": flat(api("PolylineTo", boolean, ptr, ctypes.POINTER(wintypes.POINT), dword)),
+        "polygon": flat(polygon),
+        "poly_bezier": flat(poly_bezier),
+        "poly_bezier_to": flat(api("PolyBezierTo", boolean, ptr, ctypes.POINTER(wintypes.POINT), dword)),
+        "poly_draw": poly_draw,
         "poly_polyline": figures(poly_polyline, dword),
         "poly_polygon": figures(poly_polygon, integer),
         "set_pixel": set_pixel,
         "text": text,
+        "advance": advance,
         "words": lambda dc, x, y: text(dc, x, y, "A B"),
         "pat_blt": pat_blt,
         "transfers": transfers,
@@ -2474,6 +2493,7 @@ def native_calls():
         "clip_twice": clip_twice,
         "begin_path": begin_path,
         "end_path": end_path,
+        "close_figure": api("CloseFigure", boolean, ptr),
         "fill_path": fill_path,
         "stroke_path": stroke_path,
         "stroke_and_fill_path": stroke_and_fill_path,

@@ -25,12 +25,19 @@ probe-windows-emf-recording.py:
 
     [NAME] frame=None result=R
       type=T size=S payload=HEX
+
+And, in cases.json.gz beside the output, what became of each case in
+current_position_cases.py: see ``run_cases``.
 """
 
 import ctypes
+import gzip
+import json
 import platform
+import runpy
 import struct
 from ctypes import wintypes
+from pathlib import Path
 
 from windows_wmf_render import bind, module_versions, reference_surface
 
@@ -156,7 +163,113 @@ def path_case(api, dc, types, tail):
     return result, (point.x, point.y)
 
 
+def run_cases():
+    """Draw, record and play each case, with its last call as it is and in a path bracket.
+
+    Drawing gives the position it ends at and what is seen of it; recording gives the position and the records. The
+    brackets give the path in sixteenths of a pixel: of drawing, and of playing the record at its size and scaled.
+    """
+    cases = runpy.run_path(str(Path(__file__).with_name("current_position_cases.py")))
+    parse = runpy.run_path(str(Path(__file__).with_name("state_call_cases.py")))["parse"]
+    recording = runpy.run_path(str(Path(__file__).with_name("probe-windows-emf-recording.py")))
+    calls, surface, fonts = recording["native_calls"](), recording["reference_surface"], recording["private_fonts"]
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    ptr, integer, uint, boolean = ctypes.c_void_p, ctypes.c_int, wintypes.UINT, wintypes.BOOL
+    rectangle = ctypes.POINTER(wintypes.RECT)
+    create = bind(gdi, "CreateEnhMetaFileW", ptr, ptr, ctypes.c_wchar_p, rectangle, ctypes.c_wchar_p)
+    close = bind(gdi, "CloseEnhMetaFile", ptr, ptr)
+    delete = bind(gdi, "DeleteEnhMetaFile", boolean, ptr)
+    read_bits = bind(gdi, "GetEnhMetaFileBits", uint, ptr, uint, ptr)
+    play = bind(gdi, "PlayEnhMetaFile", boolean, ptr, ptr, rectangle)
+    play_record = bind(gdi, "PlayEnhMetaFileRecord", boolean, ptr, ptr, ptr, uint)
+    callback_type = ctypes.WINFUNCTYPE(integer, ptr, ptr, ctypes.POINTER(ctypes.c_uint32), integer, ptr)
+    enumerate_records = bind(gdi, "EnumEnhMetaFile", boolean, ptr, ptr, callback_type, ptr, rectangle)
+    get_position = bind(gdi, "GetCurrentPositionEx", boolean, ptr, ctypes.POINTER(wintypes.POINT))
+    modify_world = bind(gdi, "ModifyWorldTransform", boolean, ptr, ptr, wintypes.DWORD)
+    get_path = functions(gdi)["GetPath"]
+    frame = wintypes.RECT(0, 0, 3388, 3383)  # 128 pixels.
+
+    def perform(dc, steps):
+        calls["set_map_mode"](dc, 1)  # As a DC that records has it.
+        for name, arguments in steps:
+            calls[name](dc, *arguments)
+
+    def position(dc):
+        point = wintypes.POINT()
+        get_position(dc, ctypes.byref(point))
+        return point.x, point.y
+
+    def exact_path(dc):
+        """The DC's path in sixteenths of a pixel."""
+        calls["save_dc"](dc)
+        calls["set_graphics_mode"](dc, 2)
+        modify_world(dc, None, 1)  # MWT_IDENTITY
+        for name, *arguments in (("set_map_mode", 8), ("set_window_origin", 0, 0), ("set_viewport_origin", 0, 0)):
+            calls[name](dc, *arguments)
+        calls["set_window_extent"](dc, 16, 16)
+        calls["set_viewport_extent"](dc, 1, 1)
+        count = get_path(dc, None, None, 0)
+        size = max(count, 1)
+        points, kinds = (wintypes.POINT * size)(), ctypes.create_string_buffer(size)
+        get_path(dc, points, kinds, count)
+        calls["restore_dc"](dc, -1)
+        return [(kinds.raw[i], points[i].x, points[i].y) for i in range(max(count, 0))]
+
+    def record(reference, steps):
+        dc = create(reference, None, ctypes.byref(frame), None)
+        perform(dc, steps)
+        at = position(dc)
+        return close(dc), at
+
+    def played_path(metafile, size):
+        """The path that playing leaves, before the end of the file restores the DC."""
+        paths = []
+
+        def played(dc, table, entry, handles, _):
+            if entry[0] == 14:  # EMR_EOF
+                paths.append(exact_path(dc))
+            play_record(dc, table, entry, handles)
+            return 1
+
+        with surface(128, 128) as (_, dc, _bits):
+            enumerate_records(dc, metafile, callback_type(played), None, ctypes.byref(wintypes.RECT(0, 0, *size)))
+        return paths[0]
+
+    seen = {}
+    with fonts(recording["FONTS"]):
+        for case in cases["CASES"]:
+            steps = list(parse(case))
+            bracketed = cases["bracketed"](steps)
+            result = seen[case] = {}
+            with surface(128, 128) as (_, dc, bits):
+                perform(dc, steps)
+                result["position"] = position(dc)
+                gdi.GdiFlush()
+                result["drawn"] = recording["drawn_spans"](bits)
+            with surface(128, 128) as (_, dc, _bits):
+                perform(dc, bracketed)
+                result["path"] = exact_path(dc)
+            with surface(128, 128) as (_, dc, bits):
+                metafile, result["recording position"] = record(dc, steps)
+                buffer = ctypes.create_string_buffer(read_bits(metafile, 0, None))
+                read_bits(metafile, len(buffer), buffer)
+                result["records"] = buffer.raw.hex()
+                play(dc, metafile, ctypes.byref(wintypes.RECT(0, 0, 128, 128)))
+                gdi.GdiFlush()
+                result["played"] = recording["drawn_spans"](bits)
+                delete(metafile)
+                metafile, _ = record(dc, bracketed)
+            for size in ((128, 128), (90, 77)):
+                result[f"played path {size[0]}"] = played_path(metafile, size)
+            delete(metafile)
+    output = Path("current-position")
+    output.mkdir(exist_ok=True)
+    (output / "cases.json.gz").write_bytes(gzip.compress(json.dumps(seen).encode(), mtime=0))
+    print(f"{len(seen)} cases drawn, recorded and played")
+
+
 def main():
+    run_cases()
     print(f"Windows current position probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
     for name, start, transform, draw in POSITION_CASES:
