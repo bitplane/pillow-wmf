@@ -125,6 +125,8 @@ def _described(data: bytes, found: tiff_files.Directory, limit: int) -> tuple[Im
     offsets = tiff_files.layout(data, found).offsets
     width, height = found.value(data, tiff_files.WIDTH), found.value(data, tiff_files.HEIGHT)
     rows, each = tiff_files.rows_per_strip(data, found), found.value(data, tiff_files.TILE_WIDTH) or width
+    if max(each, height) > 0xFFFF:
+        raise UnreadableImage("Windows does not draw JPEG of the old kind in TIFF of sizes that JPEG does not have")
     if max(each, height) > LARGEST_SIDE:
         raise UnsupportedOperation(f"JPEG of the old kind in TIFF of more than {LARGEST_SIDE} columns or rows")
     charge_bitmap_work(len(offsets) * STRIP_WORK)

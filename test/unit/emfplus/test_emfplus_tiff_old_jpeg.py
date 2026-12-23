@@ -181,7 +181,7 @@ def test_samples_that_windows_does_not_draw(files):
 
 
 def test_what_libjpeg_does_not_read_is_refused(files):
-    """Windows draws units of 18 blocks. Whether it draws pictures as large as these was not seen."""
+    """Windows draws units of 18 blocks. It draws no picture larger than JPEG can be, but these are smaller."""
     entropy, units = files["entropy"], files["drawing"](1)
     large = [
         files["old_jpeg"]([entropy(units[0])], files["GREY_TABLES"], size=size) for size in ((65501, 8), (8, 65501))
