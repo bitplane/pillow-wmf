@@ -130,6 +130,20 @@ def test_committed_reach_shapes_font_is_reproducible(load_script):
             assert (font["glyf"][name].xMax > pen.bounds[2]) == (shape == "bulge")
 
 
+def test_committed_accent_fonts_are_reproducible(load_script):
+    factory = load_script("accent_font.py")
+    for path, family, whole in (("FONT_PATH", "FAMILY", False), ("WHOLE_PATH", "WHOLE_FAMILY", True)):
+        data = factory["font_bytes"](whole)
+        assert data == factory["font_bytes"](whole) == factory[path].read_bytes()
+        with TTFont(BytesIO(data)) as font:
+            assert font["name"].getDebugName(1) == factory[family]
+            assert bool(font["head"].flags & 8) == whole
+            glyf, cmap = font["glyf"], font.getBestCmap()
+            for letters in factory["LETTERS"].values():
+                assert len(letters) == len(factory["SPOTS"])
+                assert all(glyf[cmap[ord(letter)]].isComposite() for letter in letters)
+
+
 def test_committed_composite_font_is_reproducible(load_script):
     factory = load_script("composite_font.py")
     data = factory["font_bytes"]()

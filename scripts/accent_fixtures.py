@@ -1,0 +1,125 @@
+"""Text in ``test/fonts/accent.ttf`` and ``accent-whole.ttf``, whose letters' own instructions move their accents.
+
+GDI draws it without smoothing, in gray and in ClearType: at 20 pixels to the
+em, at 16, at 18, where the fonts turn their instructions off, and at uneven
+sizes. ``DrawDriverString`` draws it fitted to the grid, in the same three.
+"""
+
+import struct
+import sys
+from pathlib import Path
+
+# Generators run by path; the scripts beside this one are imported by name.
+if str(Path(__file__).parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).parent))
+
+from accent_font import ADVANCE, AVERAGE, FAMILY, FAR, LETTERS, WHOLE_FAMILY
+from composite_fixtures import ANTIALIASED, CLEARTYPE, EQUAL, NONANTIALIASED, SQUARE, ink
+from emf_feature_fixtures import ext_text_w
+from emfplus_fixtures import picture
+from emfplus_text_fixtures import CLEAR, FITTED, Sheet
+
+from pillow_wmf.emf import Metafile, fixed, variable
+from pillow_wmf.emf.objects import LogFont
+from pillow_wmf.emfplus.constants import TextRenderingHint
+
+GRAY_FITTED = TextRenderingHint.ANTIALIAS_GRID_FIT
+FARS = [kind for kind in LETTERS if kind.startswith("far")]
+NEAR = [kind for kind in LETTERS if kind not in FARS]
+# Kinds for the size without instructions.
+OFFS = ["none", "whole", "quarter", "nested", "scaled", "metrics"]
+
+
+def run(kinds):
+    return "".join(LETTERS[kind] for kind in kinds)
+
+
+def rows(em, kinds, *, top, width=None, left=1):
+    """(x, baseline, text) for each row of letters, ``width`` pixels to the em wide."""
+    width, pitch = width or em, (em * 3 + 9) // 10 + 1
+    letters, per_row = run(kinds), int((127 - left) / (width * ADVANCE / 1000))
+    # Letters whose ink is far to the right begin as far to the left.
+    x = left - round(width * FAR / 1000) if kinds == FARS else left
+    for number, at in enumerate(range(0, len(letters), per_row)):
+        yield x, top + pitch * (number + 1), letters[at : at + per_row]
+
+
+def gdi_text(quality, plan, y=1):
+    """Rows for each (family, pixels to the em, width requested, sets of kinds), and where they end."""
+    records = []
+    for slot, (family, em, wide, sets) in enumerate(plan, quality * 10):
+        face = family.encode("utf-16-le").ljust(64, b"\0")
+        logfont = LogFont(height=-em, width=wide, weight=400, quality=quality, face_name=face)
+        extension = bytes(256) + struct.pack("<II", 0x08007664, 0)
+        records += variable.ExtCreateFontIndirectW(slot, logfont, extension), fixed.SelectObject(slot)
+        for kinds in sets:
+            for x, baseline, letters in rows(em, kinds, top=y, width=wide * 1000 / AVERAGE):
+                records.append(ext_text_w(None, x, baseline, letters, mode=1, scales=EQUAL))
+            y = baseline
+    return records, y
+
+
+def bilevel():
+    plan = (
+        (FAMILY, 20, 0, (NEAR, FARS)),
+        (FAMILY, 16, 0, (NEAR, FARS)),
+        (FAMILY, 18, 0, (OFFS,)),
+        (WHOLE_FAMILY, 20, 9, (FARS,)),
+        (WHOLE_FAMILY, 20, 8, (FARS,)),
+        (FAMILY, 20, 8, (FARS,)),
+    )
+    return ink(*gdi_text(NONANTIALIASED, plan)[0])
+
+
+def smoothed():
+    plan = (
+        (FAMILY, 18, 0, (OFFS,)),
+        (FAMILY, 20, 0, (OFFS,)),
+        (WHOLE_FAMILY, 20, 9, (FARS,)),
+        (WHOLE_FAMILY, 20, 8, (FARS,)),
+        (FAMILY, 20, 8, (FARS,)),
+    )
+    gray, y = gdi_text(ANTIALIASED, plan)
+    return ink(*gray, *gdi_text(CLEARTYPE, plan, y + 4)[0])
+
+
+def emfplus_text(sheet, plan, y=1):
+    for family, em, sets in plan:
+        for kinds in sets:
+            for x, baseline, letters in rows(round(em), kinds, top=y):
+                sheet.text(letters, (x, baseline), float(em), family=family)
+            y = baseline
+    return y
+
+
+def emfplus():
+    sheet = Sheet(FITTED)
+    plan = (
+        (FAMILY, 20, (NEAR, FARS)),
+        (FAMILY, 16, (NEAR, FARS)),
+        (FAMILY, 18, (OFFS,)),
+        (WHOLE_FAMILY, 19.6, (FARS,)),
+        (FAMILY, 19.6, (FARS,)),
+    )
+    emfplus_text(sheet, plan)
+    return picture(sheet)
+
+
+def emfplus_smoothed():
+    sheet, y = Sheet(GRAY_FITTED), 1
+    plan = (
+        (FAMILY, 18, (OFFS,)),
+        (FAMILY, 20, (OFFS, FARS)),
+        (WHOLE_FAMILY, 19.6, (FARS,)),
+    )
+    for hint in (GRAY_FITTED, CLEAR):
+        sheet.hint(hint)
+        y = emfplus_text(sheet, plan, y) + 4
+    return picture(sheet)
+
+
+def cases():
+    for name, records in (("bilevel", bilevel()), ("smoothed", smoothed())):
+        yield f"emf-accents-{name}", Metafile.build(records, frame=(0, 0, 3200, 3200), device=SQUARE)
+    yield "emfplus-accents-bilevel", emfplus()
+    yield "emfplus-accents-smoothed", emfplus_smoothed()
