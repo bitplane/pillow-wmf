@@ -147,7 +147,8 @@ def cases():
     r = Recorder()
     colors = 0x000080, 0x800000, 0x008000, 0x800080
     pens = [r.create_pen(0, 1, color) for color in colors]
-    r.select_object(r.create_font(Font(height=-12, width=0, weight=400, quality=3, face_name=b"Pillow WMF Test")))
+    face = b"Pillow WMF Test".ljust(32, b"\0")
+    r.select_object(r.create_font(Font(height=-12, width=0, weight=400, quality=3, face_name=face)))
     r.set_text_alignment(1)
     r.set_background_mode(1)
     r.set_map_mode(8)

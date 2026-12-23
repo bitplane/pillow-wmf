@@ -37,7 +37,7 @@ from .numeric import float32
 from .objects import FontRequest
 from .palette import LogicalPalette, PaletteIndex, logical_color
 from .position import CurrentPosition
-from .stroke import realize_pen
+from .stroke import is_hairline
 from .world import MWT_SET, modified
 
 
@@ -402,7 +402,7 @@ class DrawingState:
         """Whether lines reach past their figure."""
         if self.pen.style == PS_NULL:
             return False
-        return not realize_pen(self.pen.width, *self.mapping.linear_scale, geometric=self.pen.geometric).cosmetic
+        return self.pen.geometric or not is_hairline(self.pen.width, self.mapping.linear_scale[0])
 
     # The page and the world
 
