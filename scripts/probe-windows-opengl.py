@@ -5,9 +5,10 @@ the file, and one that crashes ends nothing else. ``opengl/`` then holds:
 
 * ``setup-*.emf``: a triangle, for each way to give the recording DC a pixel
   format that let a rendering context be made.
-* ``record-*.emf``: the cases of ``CASES``, with the first of these ways.
-* ``direct-*.png``: the same calls on a bitmap, without a metafile.
-* ``play-*.png``: the files, played in several ways onto white.
+* ``direct-*.png``: OpenGL on each of ``SURFACES``, without a metafile. Nothing
+  can be said about playing on one that shows nothing here.
+* ``play-*.png``: files played in several ways onto white.
+* ``record-*.emf``: the cases of ``CASES``, played where the triangle was drawn.
 """
 
 import argparse
@@ -28,7 +29,6 @@ from windows_wmf_render import (
     check,
     gdiplus_metafile,
     gdiplus_render,
-    gdiplus_render_window,
     gdiplus_session,
     module_versions,
     reference_surface,
@@ -235,6 +235,8 @@ CASES = {
 }
 REFERENCES = ("bitmap", "window", "display", "none")
 ORDERS = ("metafile", "reference", "both")
+SURFACES = ("bottom-up", "24-bit", "compatible", "top-down", "window")
+FORMATS = ("plain", "formatted")  # Whether the surface has a pixel format before the file is played.
 
 
 def pixel_format(window, double=False):
@@ -347,7 +349,7 @@ class Native:
     @contextmanager
     def reference(self, name):
         if name == "bitmap":
-            with bitmap() as (dc, _):
+            with self.surface("top-down") as (dc, _):
                 yield dc
         elif name == "window":
             with self.window() as dc:
@@ -359,20 +361,44 @@ class Native:
         else:
             yield None
 
+    @contextmanager
+    def surface(self, name):
+        """The DC of a white surface in MM_TEXT, and a function that reads its picture."""
+        from PIL import Image
 
-@contextmanager
-def bitmap():
-    """A white bitmap's DC in MM_TEXT, and a function that reads its picture."""
-    from PIL import Image
+        with reference_surface(SIZE, SIZE) as (gdi, own, bits):
+            bind(gdi, "SetMapMode", INT, PTR, INT)(own, 1)
+            copy = bind(gdi, "BitBlt", BOOL, PTR, *(INT,) * 4, PTR, INT, INT, DWORD)
 
-    with reference_surface(SIZE, SIZE) as (gdi, dc, bits):
-        bind(gdi, "SetMapMode", INT, PTR, INT)(dc, 1)
+            def picture(dc):
+                self.flush()
+                if dc != own:
+                    check(copy(own, 0, 0, SIZE, SIZE, dc, 0, 0, 0x00CC0020), "BitBlt")
+                    self.flush()
+                return Image.frombytes("RGB", (SIZE, SIZE), ctypes.string_at(bits, SIZE * SIZE * 4), "raw", "BGRX")
 
-        def picture():
-            gdi.GdiFlush()
-            return Image.frombytes("RGB", (SIZE, SIZE), ctypes.string_at(bits, SIZE * SIZE * 4), "raw", "BGRX")
-
-        yield dc, picture
+            if name == "top-down":
+                yield own, lambda: picture(own)
+            elif name == "window":
+                with self.window() as dc:
+                    yield dc, lambda: picture(dc)
+            else:
+                select = bind(gdi, "SelectObject", PTR, PTR, PTR)
+                dc = check(bind(gdi, "CreateCompatibleDC", PTR, PTR)(None), "CreateCompatibleDC")
+                if name == "compatible":
+                    screen = bind(self.user, "GetDC", PTR, PTR)(None)
+                    bitmap = bind(gdi, "CreateCompatibleBitmap", PTR, PTR, INT, INT)(screen, SIZE, SIZE)
+                    bind(self.user, "ReleaseDC", INT, PTR, PTR)(None, screen)
+                else:
+                    header = struct.pack("<IiiHH6I", 40, SIZE, SIZE, 1, 24 if name == "24-bit" else 32, *(0,) * 6)
+                    create = bind(gdi, "CreateDIBSection", PTR, PTR, PTR, wintypes.UINT, PTR, PTR, DWORD)
+                    bitmap = create(dc, header, 0, ctypes.byref(PTR()), None, 0)
+                previous = check(select(dc, check(bitmap, name)), "SelectObject")
+                self.fill(dc, 0, 0, SIZE, SIZE, 0xFFFFFF)
+                yield dc, lambda: picture(dc)
+                select(dc, previous)
+                bind(gdi, "DeleteObject", BOOL, PTR)(bitmap)
+                bind(gdi, "DeleteDC", BOOL, PTR)(dc)
 
 
 def report(name, image):
@@ -439,13 +465,13 @@ def show(data):
     sys.stdout.flush()
 
 
-def direct(name, calls):
-    """What the calls draw on a bitmap without a metafile."""
+def direct(name, surface):
+    """What the calls draw on a surface without a metafile."""
     native = Native()
-    with bitmap() as (dc, picture):
-        native.give_format("bitmap", dc, pixel_format(False, "double" in name))
-        native.draw(dc, calls)
-        report(f"direct-{name}", picture())
+    with native.surface(surface) as (dc, picture):
+        native.give_format(surface, dc, pixel_format(surface == "window", "double" in name))
+        native.draw(dc, CASES[name])
+        report(f"direct-{name}-{surface}", picture())
 
 
 OPENGL = (102, 103)
@@ -486,68 +512,70 @@ EDITS = {
     "no-format": header_fields(size=0),
     "neither": header_fields(opengl=0, size=0),
 }
-TARGETS = ("bitmap", "twice", "small", "clipped", "formatted", "window", "enumerated", "gdi+", "gdi+window")
+WAYS = ("whole", "twice", "small", "clipped", "enumerated", "gdi+")
 
 
-def play(name, edit, target):
+def play(name, edit, surface, form, way="whole"):
+    """Play a file on a surface; one that is ``image`` is a bitmap of GDI+'s own."""
     data = rebuilt((OUTPUT / f"{name}.emf").read_bytes(), EDITS[edit])
-    label = f"play-{name}-{edit}-{target}"
-    if target.startswith("gdi+"):
+    label = f"play-{name}-{edit}-{surface}-{form}-{way}"
+    if surface == "image":
         with gdiplus_session() as gdiplus, gdiplus_metafile(gdiplus, data) as image:
-            render = gdiplus_render if target == "gdi+" else gdiplus_render_window
-
-            def draw(graphics):
-                gdiplus("GdipDrawImageRectI", graphics, image, 0, 0, SIZE, SIZE)
-
-            report(label, render(gdiplus, SIZE, SIZE, draw))
+            report(label, gdiplus_render(gdiplus, SIZE, SIZE, lambda graphics: draw_image(gdiplus, graphics, image)))
         loaded()
         return
-    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    native = Native()
+    gdi = native.gdi
     metafile = bind(gdi, "SetEnhMetaFileBits", PTR, wintypes.UINT, PTR)(len(data), data)
-    print(f"  SetEnhMetaFileBits: {bool(metafile)} error={ctypes.get_last_error()}")
     play_file = bind(gdi, "PlayEnhMetaFile", BOOL, PTR, PTR, PTR)
+    with native.surface(surface) as (dc, picture):
+        if form == "formatted":
+            native.give_format(surface, dc, pixel_format(surface == "window"))
 
-    def played(dc, right=SIZE, bottom=SIZE, left=0, top=0):
-        rectangle = wintypes.RECT(left, top, right, bottom)
-        ctypes.set_last_error(0)
-        result = play_file(dc, metafile, ctypes.byref(rectangle))
-        print(f"  PlayEnhMetaFile: {result} error={ctypes.get_last_error()}", flush=True)
+        def played(left, top, right, bottom):
+            rectangle = wintypes.RECT(left, top, right, bottom)
+            native.step("PlayEnhMetaFile", play_file, dc, metafile, ctypes.byref(rectangle))
 
-    with bitmap() as (dc, picture):
-        if target == "window":
-            native = Native()
-            with native.window() as window:
-                played(window)
-                gdi.GdiFlush()
-                copy = bind(gdi, "BitBlt", BOOL, PTR, *(INT,) * 4, PTR, INT, INT, DWORD)
-                copy(dc, 0, 0, SIZE, SIZE, window, 0, 0, 0x00CC0020)
-        elif target == "small":
-            played(dc, 90, 60, 10, 20)
-        elif target == "twice":
-            played(dc, 64, 64)
-            played(dc, 128, 128, 64, 64)
-        elif target == "enumerated":
-            results = []
-            function = ctypes.WINFUNCTYPE(INT, PTR, PTR, PTR, INT, ctypes.c_ssize_t)
-            play_record = bind(gdi, "PlayEnhMetaFileRecord", BOOL, PTR, PTR, PTR, wintypes.UINT)
-
-            def each(dc, table, record, count, _):
-                kind = ctypes.cast(record, ctypes.POINTER(DWORD))[0]
-                results.append((kind, play_record(dc, table, record, count)))
-                return 1
-
-            enumerate_file = bind(gdi, "EnumEnhMetaFile", BOOL, PTR, PTR, function, PTR, PTR)
-            rectangle = wintypes.RECT(0, 0, SIZE, SIZE)
-            result = enumerate_file(dc, metafile, function(each), None, ctypes.byref(rectangle))
-            print(f"  EnumEnhMetaFile: {result} records {results}")
+        if way == "gdi+":
+            with (
+                gdiplus_session() as gdiplus,
+                gdiplus_metafile(gdiplus, data) as image,
+                gdiplus.created("GdipCreateFromHDC", dc, delete="GdipDeleteGraphics") as graphics,
+            ):
+                draw_image(gdiplus, graphics, image)
+        elif way == "small":
+            played(10, 20, 90, 60)
+        elif way == "twice":
+            played(0, 0, 64, 64)
+            played(64, 64, 128, 128)
+        elif way == "enumerated":
+            enumerate_records(native, dc, metafile)
         else:
-            if target == "clipped":
+            if way == "clipped":
                 bind(gdi, "IntersectClipRect", INT, PTR, *(INT,) * 4)(dc, 40, 40, 100, 70)
-            elif target == "formatted":
-                Native().give_format("bitmap", dc, pixel_format(False))
-            played(dc)
+            played(0, 0, SIZE, SIZE)
+        native.step(f"GetPixelFormat({surface})", native.get_format, dc)
         report(label, picture())
     loaded()
+
+
+def draw_image(gdiplus, graphics, image):
+    gdiplus("GdipDrawImageRectI", graphics, image, 0, 0, SIZE, SIZE)
+
+
+def enumerate_records(native, dc, metafile):
+    results = []
+    function = ctypes.WINFUNCTYPE(INT, PTR, PTR, PTR, INT, ctypes.c_ssize_t)
+    play_record = bind(native.gdi, "PlayEnhMetaFileRecord", BOOL, PTR, PTR, PTR, wintypes.UINT)
+
+    def each(dc, table, record, count, _):
+        results.append((ctypes.cast(record, ctypes.POINTER(DWORD))[0], play_record(dc, table, record, count)))
+        return 1
+
+    enumerate_file = bind(native.gdi, "EnumEnhMetaFile", BOOL, PTR, PTR, function, PTR, PTR)
+    rectangle = wintypes.RECT(0, 0, SIZE, SIZE)
+    native.step("EnumEnhMetaFile", enumerate_file, dc, metafile, function(each), None, ctypes.byref(rectangle))
+    print(f"  records {results}")
 
 
 def loaded():
@@ -555,41 +583,31 @@ def loaded():
     print("  loaded:", [name for name in ("opengl32", "glmf32", "glu32") if module(name)], flush=True)
 
 
-def child(python, *arguments):
-    """Run one step in a process of its own."""
-    label = " ".join(arguments)
-    print(f"{'32-bit ' if python != sys.executable else ''}{label}", flush=True)
+def child(*arguments):
+    """Run one step in a process of its own; what it printed."""
+    print(" ".join(arguments), flush=True)
+    command = (sys.executable, __file__, "--output", str(OUTPUT), "--step", *arguments)
     try:
-        done = subprocess.run(
-            (python, __file__, "--output", str(OUTPUT), "--step", *arguments),
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        done = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
     except subprocess.TimeoutExpired as error:
         print(f"  took over 30 seconds: {error.stdout}", flush=True)
-        return
+        return ""
     print(done.stdout, end="")
     if done.returncode:
         print(f"  ended with 0x{done.returncode & 0xFFFFFFFF:08x} {done.stderr.strip().splitlines()[-4:]}")
     sys.stdout.flush()
+    return done.stdout
+
+
+def drew(output):
+    """Whether the picture of a step holds the triangle, whose colours blend."""
+    count = re.search(r"picture \S+ (\d+) colours", output)
+    return bool(count) and int(count[1]) > 100
 
 
 def has_opengl(name):
     path = OUTPUT / f"{name}.emf"
     return path.exists() and any(kind in OPENGL for kind, _ in records(path.read_bytes()))
-
-
-def python_32():
-    """A 32-bit Python of the runner's, with Pillow, or none."""
-    for path in sorted(Path("C:/hostedtoolcache/windows/Python").glob("3.1*/x86/python.exe"), reverse=True):
-        command = (str(path), "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "pillow")
-        done = subprocess.run(command, capture_output=True, text=True, check=False)
-        print(f"32-bit Python: {path.parent.parent.name}, Pillow installed: {done.returncode}")
-        if not done.returncode:
-            return str(path)
-    return None
 
 
 def main():
@@ -605,7 +623,7 @@ def main():
             name, case, reference, order = rest
             record(name, CASES[case], reference, order)
         elif step == "direct":
-            direct(rest[0], CASES[rest[0]])
+            direct(*rest)
         else:
             play(*rest)
         return
@@ -616,33 +634,38 @@ def main():
     if library.exists():
         names = sorted(set(re.findall(rb"\0((?:__gls|gls|Glmf)\w+)(?=\0)", library.read_bytes())))
         print(f"Names in glmf32.dll: {b' '.join(names).decode()}")
-    for python, bits in ((sys.executable, ""), (python_32(), "-32")):
-        if python is None:
+    recorded = []
+    for reference, order in product(REFERENCES, ORDERS):
+        if reference == "none" and order != "metafile":
             continue
-        working = []
-        for reference, order in product(REFERENCES, ORDERS):
-            if reference == "none" and order != "metafile":
-                continue
-            name = f"setup{bits}-{reference}-{order}"
-            child(python, "record", name, "triangle", reference, order)
-            if has_opengl(name):
-                working.append((reference, order))
-                child(python, "play", name, "whole", "bitmap")
-        print(f"Setups that recorded OpenGL: {working}", flush=True)
-        if not working:
-            continue
-        names = list(CASES) if not bits else ["triangle", "gdi"]
-        for case in names:
-            name = f"record{bits}-{case}"
-            child(python, "record", name, case, *working[0])
-            if not bits:
-                child(python, "direct", case)
-            child(python, "play", name, "whole", "bitmap")
-        for case in ("triangle", "gdi"):
-            name = f"record{bits}-{case}"
-            for edit, target in [*((edit, "bitmap") for edit in EDITS), *(("whole", target) for target in TARGETS)]:
-                if (edit, target) != ("whole", "bitmap"):
-                    child(python, "play", name, edit, target)
+        name = f"setup-{reference}-{order}"
+        child("record", name, "triangle", reference, order)
+        if has_opengl(name):
+            recorded.append((reference, order))
+    print(f"Setups that recorded OpenGL: {recorded}", flush=True)
+    able = [surface for surface in SURFACES if drew(child("direct", "triangle", surface))]
+    print(f"Surfaces that OpenGL draws on: {able}", flush=True)
+    files = [f"setup-{setup}" for setup in ("bitmap-metafile", "window-metafile", "bitmap-reference")]
+    playing = [
+        (name, surface, form)
+        for name, surface, form in product(filter(has_opengl, files), SURFACES, FORMATS)
+        if drew(child("play", name, "whole", surface, form))
+    ]
+    print(f"Files, surfaces and formats that played OpenGL: {playing}", flush=True)
+    # The first surface of each kind that showed a triangle, or one that OpenGL draws on.
+    targets = {surface == "window": (surface, "plain") for surface in reversed(able)}
+    targets |= {surface == "window": (surface, form) for _, surface, form in reversed(playing)}
+    for case, (window, (surface, form)) in product(CASES, sorted(targets.items())):
+        name = f"record-{'window' if window else 'bitmap'}-{case}"
+        child("record", name, case, "window" if window else "bitmap", "metafile")
+        child("direct", case, surface)
+        child("play", name, "whole", surface, form)
+        if case in ("triangle", "gdi"):
+            for edit in list(EDITS)[1:]:
+                child("play", name, edit, surface, form)
+            for way in WAYS[1:]:
+                child("play", name, "whole", surface, form, way)
+            child("play", name, "whole", "image", "plain", "gdi+")
 
 
 if __name__ == "__main__":
