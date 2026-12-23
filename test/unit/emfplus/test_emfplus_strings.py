@@ -16,9 +16,9 @@ from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables import otTables
 from PIL import Image, ImageChops
 
-from pillow_wmf import FontCollection, FontFace, render, substitution
+from pillow_wmf import FontCollection, FontFace, play, render, substitution
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, indic, play
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, indic
 from pillow_wmf.emfplus.brushes import HatchBrush, PathGradientBrush
 from pillow_wmf.emfplus.constants import (
     DigitSubstitution,

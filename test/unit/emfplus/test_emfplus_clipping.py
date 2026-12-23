@@ -8,9 +8,10 @@ from random import Random
 
 import pytest
 
+from pillow_wmf import play
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.budget import GeometryBudget
-from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, aliased, fixed, hairline, play
+from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, aliased, fixed, hairline
 from pillow_wmf.emfplus.antialias import EIGHT_BY_FOUR
 from pillow_wmf.emfplus.areas import EMPTY, REACH, UNLIMITED, Area
 from pillow_wmf.emfplus.brushes import SolidBrush

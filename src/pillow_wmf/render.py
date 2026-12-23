@@ -1,24 +1,23 @@
-"""Complete WMF or EMF rendering; use ``play`` when collecting omissions is required."""
+"""Draw a WMF or an EMF completely; ``play`` draws what can be drawn and says what cannot."""
 
 import logging
 
 from PIL import Image
 
 from .binary import ResourceLimitError
-from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
 from .emf.records import record_type
 from .gdi import UnsupportedOperation
-from .limits import DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
+from .limits import Limits
+from .picture_size import NaturalSize, chosen_size
 from .playback import PlaybackMode, checked_gdiplus_version
 from .raster import RasterContext
 from .system_fonts import SystemFontCollection
 from .text import FontCollection, substitutions_drawn
 from .transparency import ROUNDED, WHITE, see_through
-from .wmf import Limits
 from .wmf import loader as wmf_loader
-from .wrapped import unwrapped
+from .wrapped import opened, read_file
 
 logger = logging.getLogger("pillow_wmf")
 
@@ -34,9 +33,9 @@ def _gdi_records(metafile) -> bool:
 
 
 def _file_header(metafile):
-    from .emfplus.validation import file_header
+    from . import emfplus  # Never a module of it first: a thread that loads the whole then waits for this one.
 
-    return file_header(metafile)
+    return emfplus.validation.file_header(metafile)
 
 
 def draw(
@@ -47,12 +46,11 @@ def draw(
     *,
     placement=None,
     map_mode=None,
-    limits=None,
+    limits: Limits,
     fonts,
     background=None,
     transparent=False,
     gdiplus_version=1,
-    **options,
 ):
     """The complete picture of a file that ``loader`` accepts, for ``render`` and the Pillow plugin.
 
@@ -72,17 +70,19 @@ def draw(
         if playback in GDI_PLUS_MODES:
             # A third of the package's import time, which most WMFs have no use for.
             from . import emfplus
+            from .emfplus.player import play
+            from .emfplus.wmf_picture import play_wmf
 
             surface = emfplus.WindowGraphics if playback is PlaybackMode.GDI_PLUS_WINDOW else emfplus.Graphics
-            target = surface(*size, fonts=fonts, background=page, gdiplus_version=gdiplus_version, **options)
+            target = surface(*size, fonts=fonts, background=page, gdiplus_version=gdiplus_version, limits=limits)
             # Drawings of one picture share the list, so that each approximation is logged once.
             target.approximations = approximations
             if metafile is not None:
-                emfplus.play(metafile, target, strict=True, limits=limits)
+                play(metafile, target, strict=True, limits=limits)
             else:
-                emfplus.play_wmf(data, target, strict=True, limits=limits, map_mode=map_mode)
+                play_wmf(data, target, strict=True, limits=limits, map_mode=map_mode)
             return target.surface, target.alpha
-        target = RasterContext(*size, fonts=fonts, trace_calls=False, background=page, **options)
+        target = RasterContext(*size, fonts=fonts, trace_calls=False, background=page, limits=limits)
         if metafile is not None:
             emf_loader.fit(metafile, target, limits)
         else:
@@ -138,32 +138,35 @@ def draw(
 
 
 def render(
-    data: bytes,
-    size: tuple[int, int],
+    source,
+    size: tuple[int, int] | None = None,
     *,
+    dpi: float | tuple[float, float] | None = None,
     playback: PlaybackMode | str | None = None,
     gdiplus_version: int = 1,
     fonts: FontCollection | None = None,
     background=None,
     transparent: bool = False,
     limits: Limits | None = None,
-    max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
-    max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
-    max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
 ) -> Image.Image:
     """Render to an RGB image, or RGBA if ``transparent``, raising if any record cannot be rendered.
 
-    ``data`` is a WMF or an EMF, or either compressed, as .wmz and .emz files are,
-    or with the header that the clipboard or OLE puts before it, or a clipboard
-    file (.clp) that has one. A WMF starts in the mapping mode of such a header.
+    ``source`` is a WMF or an EMF, given as its path, as a file open for reading
+    or as its bytes. Either may be compressed, as .wmz and .emz files are, or have
+    the header that the clipboard or OLE puts before it, or be in a clipboard file
+    (.clp). A WMF starts in the mapping mode of such a header.
 
-    Size is the output canvas in pixels, of which there may be no more than
-    ``max_painted_pixels``. WMF playback uses the file's mapping
-    calls; neither placeable bounds nor drawing bounds implicitly fit the
-    image. EMF playback fits the picture frame to the whole canvas, as
-    PlayEnhMetaFile does with that rectangle. A WMF that carries an intact
-    embedded EMF, as GetWinMetaFileBits writes it, renders that EMF instead
-    of its records, as SetWinMetaFileBits would return it.
+    ``size`` is the output canvas in pixels, of which there may be no more than the
+    ``max_painted_pixels`` of ``limits``. ``dpi``, one number or a pair, asks
+    instead for the size of the picture at that resolution, which the file must
+    say how large it really is for. Without either it is the size at which
+    ``Image.open`` opens the file, and the picture is the same as from there. The
+    bounds of a placeable WMF fill the canvas until its records set a window of
+    their own; ``play`` it into a new ``RasterContext`` to have a unit for each
+    pixel instead, as PlayMetaFile does. EMF playback fits the picture frame to
+    the whole canvas, as PlayEnhMetaFile does with that rectangle. A WMF that
+    carries an intact embedded EMF, as GetWinMetaFileBits writes it, renders that
+    EMF instead of its records, as SetWinMetaFileBits would return it.
 
     ``fonts`` defaults to the host's, a new ``SystemFontCollection``. A
     ``FontCollection`` draws with the supplied faces. Text in a missing font
@@ -209,39 +212,41 @@ def render(
     what reads the page, as raster operations that invert or mask it do, which
     looks as it does on white.
 
-    ``limits`` has the most bytes that a file may have once it is unpacked, 64 MiB
-    by default. A file of any size may also decode bitmaps of ``max_bitmap_pixels``, have
-    ``max_geometry_points`` generated from its curves and wide lines, and visit
-    ``max_painted_pixels``. Those three are what a small file may use on a small
-    canvas, and grow with both: with the size of a compressed file as it is stored.
+    ``limits`` is what the file may cost to read and to draw, by default up to
+    64 MiB of it once it is unpacked: see ``Limits``.
 
     What cannot be drawn exactly raises ``UnsupportedOperation``, a malformed
     file ``FormatError`` or ``PlaybackError``, and one that needs more than the
     limits allow ``ResourceLimitError``, which is a ``FormatError``.
 
-    For partial rendering with diagnostics, use
-    ``play(metafile, context, strict=False)`` and inspect its omissions instead,
-    or ``emfplus.play`` to do the same as GDI+.
+    To draw what can be drawn of a file and be told of the rest, ``play`` it into
+    a ``RasterContext``, or into an ``emfplus.Graphics`` to do the same as GDI+.
     """
-    width, height = size
-    if width > 0 and height > 0 and width * height > max_painted_pixels:
-        # Before anything is allocated.
-        raise ResourceLimitError(f"A picture of {width}x{height} pixels exceeds the limit of {max_painted_pixels}")
+    limits = limits if limits is not None else Limits()
     fonts = fonts if fonts is not None else SystemFontCollection()
-    data, limits, pict = unwrapped(data, limits if limits is not None else Limits())
+    with opened(source) as stream:
+        data, limits, pict = read_file(stream, limits)
     loader = emf_loader if emf_loader.accepts(data[: emf_loader.HEADER_BYTES]) else wmf_loader
+    placement = loader.placement(data)
+
+    def natural() -> NaturalSize:
+        return NaturalSize.placed(placement) if placement else NaturalSize.paged(data[: wmf_loader.PAGE_BYTES], pict)
+
+    width, height = size = chosen_size(size, dpi, natural)
+    if width * height > limits.max_painted_pixels:
+        # Before anything is allocated.
+        allowed = limits.max_painted_pixels
+        raise ResourceLimitError(f"A picture of {width}x{height} pixels exceeds the limit of {allowed}")
     return draw(
         loader,
         data,
         size,
         None if playback is None else PlaybackMode(playback),
+        placement=placement,
         map_mode=pict and pict.mode,
         limits=limits,
         fonts=fonts,
         background=background,
         transparent=transparent,
         gdiplus_version=gdiplus_version,
-        max_bitmap_pixels=max_bitmap_pixels,
-        max_geometry_points=max_geometry_points,
-        max_painted_pixels=max_painted_pixels,
     )

@@ -1,5 +1,6 @@
 """A file is never refused for how much it holds, and a small one is never let do more than its size is worth."""
 
+import inspect
 import struct
 from io import BytesIO
 
@@ -86,8 +87,8 @@ def test_a_large_file_may_generate_as_much_as_small_ones_could():
             source.ellipse(0, 0, 500, 500)
         return source.to_bytes()
 
-    render(ellipses(1500), (50, 50), max_geometry_points=60_000)
-    context = RasterContext(50, 50, max_geometry_points=60_000)
+    render(ellipses(1500), (50, 50), limits=Limits(max_geometry_points=60_000))
+    context = RasterContext(50, 50, limits=Limits(max_geometry_points=60_000))
     with pytest.raises(ResourceLimitError, match="point limit"):
         for _ in range(1500):  # Nothing says how large a file these are from.
             context.ellipse(0, 0, 500, 500)
@@ -123,7 +124,7 @@ def test_a_bitmap_that_is_all_there_is_never_too_large():
 
 def test_a_file_without_bitmaps_draws_when_none_may_be_decoded():
     data = many_records("emf+", 1)
-    assert render(data, (100, 100), max_bitmap_pixels=0).getpixel((0, 0)) == (255, 0, 0)
+    assert render(data, (100, 100), limits=Limits(max_bitmap_pixels=0)).getpixel((0, 0)) == (255, 0, 0)
 
 
 def test_the_points_in_memory_at_once_grow_less_than_all_points():
@@ -169,7 +170,7 @@ def saved_clips(kind: str, levels: int, *, change: bool = True) -> bytes:
 
 @pytest.mark.parametrize("kind", ["emf", "emf+"])
 def test_the_clips_of_saved_states_are_limited(kind):
-    options = {"size": (100, 400), "max_geometry_points": 4000}
+    options = {"size": (100, 400), "limits": Limits(max_geometry_points=4000)}
     render(saved_clips(kind, 2), **options)
     render(saved_clips(kind, 1000, change=False), **options)  # All levels share one.
     with pytest.raises(ResourceLimitError, match="Saved clip limit"):
@@ -177,7 +178,7 @@ def test_the_clips_of_saved_states_are_limited(kind):
 
 
 def test_a_meta_region_that_saved_states_share_counts_once():
-    render(saved_clips("emf, meta", 1000, change=False), (100, 400), max_geometry_points=1000)
+    render(saved_clips("emf, meta", 1000, change=False), (100, 400), limits=Limits(max_geometry_points=1000))
 
 
 @pytest.mark.parametrize("playback", ["gdi", "gdi+"])
@@ -203,7 +204,7 @@ def test_drawing_with_one_large_region_again_and_again_is_limited(what, playback
                     source.rectangle(0, 0, 100, 100)
         return source.to_bytes()
 
-    options = {"size": (100, 100), "playback": playback, "max_painted_pixels": 3_000_000}
+    options = {"size": (100, 100), "playback": playback, "limits": Limits(max_painted_pixels=3_000_000)}
     render(drawn(1), **options)
     with pytest.raises(ResourceLimitError, match="limit exceeded"):
         render(drawn(200), **options)
@@ -228,3 +229,28 @@ def test_the_spans_of_a_row_can_be_limited_to_some_pixels():
         for end in range(start + 1, 43):
             reached = [(left, right) for left, right in everything if right > start and left < end]
             assert list(mask.spans(0, start, end)) == reached
+
+
+@pytest.mark.parametrize("name", ["max_bytes", "max_bitmap_pixels", "max_geometry_points", "max_painted_pixels"])
+def test_every_limit_is_one_of_limits(name):
+    assert getattr(Limits(**{name: 0}), name) == 0
+    with pytest.raises(ValueError, match="nonnegative"):
+        Limits(**{name: -1})
+    assert name in inspect.signature(Limits).parameters
+    assert len(inspect.signature(Limits).parameters) == 4  # And none that only the package has a use for.
+
+
+@pytest.mark.parametrize("limits", [{"max_bitmap_pixels": 3}, {"max_geometry_points": 10}, {"max_painted_pixels": 50}])
+def test_pillow_takes_the_same_limits_as_render(limits):
+    source = Recorder("emf")
+    picture = BitmapData.from_image(Image.new("RGB", (2, 2)))
+    source.stretch_dib(0, 0, 4, 4, 0, 0, 2, 2, 0xCC0020, 0, picture)
+    for _ in range(20):
+        source.ellipse(0, 0, 8, 8)
+    data = source.to_bytes()
+    limits = Limits(**limits)
+    with pytest.raises(ResourceLimitError):
+        render(data, (8, 8), limits=limits)
+    with Image.open(BytesIO(data)) as image, pytest.raises(OSError, match="limit"):
+        image.load(size=(8, 8), limits=limits)
+    assert render(data, (8, 8), limits=Limits()).getpixel((0, 0)) == (0, 0, 0)

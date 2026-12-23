@@ -21,11 +21,9 @@ def test_a_file_of_either_format_is_recorded_read_and_played(name):
     assert type(recorder) is FORMATS[name].Recorder and isinstance(recorder, Recorder)
     assert type(metafile) is FORMATS[name].Metafile and isinstance(metafile, Metafile)
     assert metafile.to_bytes() == recorder.to_bytes()
-    canvas, own = RasterContext(8, 8), RasterContext(8, 8)
+    canvas = RasterContext(8, 8)
     assert play(metafile, canvas, strict=True) == ()
-    FORMATS[name].play(metafile, own)
     assert canvas.image.getextrema()[0] == (0, 255)
-    assert canvas.image.tobytes() == own.image.tobytes()
 
 
 @pytest.mark.parametrize("name", FORMATS)
@@ -41,13 +39,15 @@ def test_a_wmf_is_the_default():
     assert Metafile.build([], placeable=placeable) == wmf.Metafile.build([], placeable=placeable)
 
 
-def test_only_an_emf_is_fitted_to_a_rectangle():
-    canvas = RasterContext(20, 20)
-    play(recording("emf").metafile(), canvas, rect=(10, 10, 20, 20))
-    left, top, right, bottom = ImageChops.invert(canvas.image).getbbox()
+def test_the_frame_of_an_emf_and_the_units_of_a_wmf_are_fitted_to_a_rectangle():
+    boxes = {}
+    for name in FORMATS:
+        canvas = RasterContext(20, 20)
+        play(recording(name).metafile(), canvas, rect=(10, 10, 20, 20))
+        boxes[name] = ImageChops.invert(canvas.image).getbbox()
+    left, top, right, bottom = boxes["emf"]
     assert left in (10, 11) and top in (10, 11) and right in (19, 20) and bottom in (19, 20)
-    with pytest.raises(TypeError, match="Only an EMF"):
-        play(recording("wmf").metafile(), RasterContext(20, 20), rect=(0, 0, 20, 20))
+    assert boxes["wmf"] == (11, 11, 17, 17)
 
 
 def test_what_is_neither_format_is_refused():
