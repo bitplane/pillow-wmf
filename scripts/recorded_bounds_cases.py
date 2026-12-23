@@ -6,15 +6,22 @@ path's figures in sixteenths of a pixel.
 """
 
 RADIAL = (20, 20, 40, 34, 40, 27, 20, 20)
+MIRRORED = (("set_map_mode", 8), ("set_viewport_extent", 96, 96))
 STEPS = {
     "advanced": (("set_graphics_mode", 2),),
     "compatible": (("set_graphics_mode", 1),),
     "page": (("set_map_mode", 8), ("set_window_extent", 100, 100), ("set_viewport_extent", 150, 125)),
     "isotropic": (("set_map_mode", 7), ("set_window_extent", 100, 100), ("set_viewport_extent", 150, 125)),
+    # Pages that run leftward, upward or both, and one that shrinks a shape to a line.
+    "leftward": (*MIRRORED, ("set_window_extent", -64, 48), ("set_viewport_origin", 90, 0)),
+    "upward": (*MIRRORED, ("set_window_extent", 64, -48), ("set_viewport_origin", 0, 90)),
+    "backward": (*MIRRORED, ("set_window_extent", -64, -48), ("set_viewport_origin", 90, 90)),
+    "tiny-page": (("set_map_mode", 8), ("set_window_extent", 2000, 2000), ("set_viewport_extent", 100, 100)),
     # Draw from the current position.
     "line-to": (("line_to", 40, 30),),
     "arc-to": (("arc_to", *RADIAL),),
     "angle-arc": (("angle_arc", 30, 30, 8, 30.0, 120.0),),
+    "angle-arc-back": (("angle_arc", 30, 30, 8, 30.0, -120.0),),
     # Move far off, the bounds clipped away.
     "far-line": (("intersect_clip_rect", 2, 2, 5, 5), ("line_to", 700, 450), ("select_clip_region", None)),
     "far-arc": (
@@ -44,13 +51,26 @@ STEPS = {
     "poly-polygon": (("poly_polygon", (((30, 30), (35, 35), (30, 40)), ((40, 30), (45, 35), (40, 40)))),),
     "pixel": (("set_pixel", 33, 30, 0),),
     "text": (("text", 30, 30),),
+    "pat-blt": (("pat_blt", 30, 30, 5, 5, 0x00F00021),),
+    "transfers": (("transfers",),),
+    "fill-region": (("fill_region", 30, 30, 35, 35),),
+    "regions": (("frame_region", 30, 30, 37, 38), ("paint_region", 40, 30, 47, 35), ("invert_region", 30, 40, 33, 46)),
     "wide-pen": (("pen", 10),),
+    "no-pen": (("no_pen",),),
+    "clockwise": (("set_arc_direction", 2),),
+    "save": (("save_dc",),),
+    "restore": (("restore_dc", -1),),
+    "restore-first": (("restore_dc", 1),),
+    "restore-second": (("restore_dc", 2),),
     "wide-lines": (("polyline", ((-5000, -5000), (5000, 5000))),),
     "exclude-clip": (("exclude_clip_rect", 90, 90, 95, 95),),
     "empty-clip": (("intersect_clip_rect", 2, 2, 5, 5), ("intersect_clip_rect", 7, 7, 9, 9)),
+    "small-clip": (("intersect_clip_rect", 20, 20, 36, 34),),
     "begin": (("begin_path",),),
     "end": (("end_path",),),
     "fill-path": (("fill_path",),),
+    "stroke-path": (("stroke_path",),),
+    "stroke-fill-path": (("stroke_and_fill_path",),),
     "clip-path": (("select_clip_path", 5),),
     "add-path": (("select_clip_path", 2),),
 }
@@ -120,6 +140,52 @@ POSITIONS = (
     "advanced turn pixel",
     "advanced exclude-clip wide-lines",
     "advanced empty-clip begin rectangle end add-path wide-lines",
+    # Drawing a path's outline reaches as far as the pen, filling it does not.
+    "advanced wide-pen begin ellipse arc end stroke-path",
+    "advanced wide-pen begin rectangle end stroke-fill-path",
+    "advanced turn wide-pen begin angle-arc-back arc-to end stroke-path",
+    "advanced turn small-clip begin angle-arc end fill-path",
+    "advanced no-pen begin rectangle end stroke-path",
+    "compatible begin rectangle end wide-pen stroke-path",
+    "compatible tiny-page wide-pen begin rectangle end stroke-fill-path",
+    # Rectangles whose corners fall between pixels.
+    "advanced page begin rectangle end stroke-fill-path",
+    "advanced page wide-pen rectangle",
+    "advanced page turn wide-pen rectangle",
+    "advanced upward turn wide-pen ellipse",
+    "advanced tiny-page ellipse",
+    "advanced metric-mode rectangle shift arc-to",
+    # Regions, text and transfers that scale, mirror and turn.
+    "advanced page pat-blt",
+    "advanced turn pat-blt",
+    "advanced turn fill-region",
+    "advanced upward turn pat-blt",
+    "compatible leftward pat-blt",
+    "advanced page regions",
+    "advanced page turn regions",
+    "advanced turn small-clip regions",
+    "compatible upward regions",
+    "advanced metric-mode text shift arc-to",
+    "advanced upward turn small-clip text",
+    "advanced page transfers",
+    "advanced upward turn transfers",
+    "advanced leftward transfers",
+    "compatible upward transfers",
+    # AngleArc ignores the arc direction, and a page that is mirrored mirrors it.
+    "advanced clockwise angle-arc line-to",
+    "compatible clockwise angle-arc-back line-to",
+    "compatible tiny-page clockwise ellipse line-to",
+    "compatible leftward angle-arc line-to",
+    "compatible upward wide-pen angle-arc line-to",
+    "compatible upward angle-arc-back line-to",
+    "compatible backward clockwise angle-arc line-to",
+    # The end restores what is still saved.
+    "advanced save",
+    "compatible save save restore",
+    "compatible save save restore-first",
+    "advanced save save save restore-second line-to",
+    "advanced save shift save turn restore-second line-to",
+    "advanced begin rectangle save end stroke-path",
 )
 
 MAIN = "320,640 800,640 800,960 320,960"

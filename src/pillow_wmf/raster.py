@@ -418,12 +418,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             return region.transformed(lambda x, y: (self.surface.width - x, y))
         return region
 
-    def _region_point(self, x: int, y: int) -> tuple[int, int]:
-        """Region corners: GM_ADVANCED takes the ceiling of each 28.4 coordinate."""
-        if self.mapping.graphics_mode == GM_ADVANCED:
-            return tuple((value + 15) // 16 for value in self.mapping.fixed_point(x, y))
-        return self._point(x, y)
-
     def _path_point(self, x: int, y: int) -> tuple[int, int]:
         """A 28.4 path vertex: whole pixels in GM_COMPATIBLE, sixteenths in GM_ADVANCED.
 
@@ -616,18 +610,19 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._state.device_position = None
         self._state.fixed_position = path.commands[-1][-1]
 
-    def _start_point(self):
-        """The 28.4 point a *To call starts from.
+    def _start_point(self, *, line=False):
+        """The 28.4 point a *To call starts from: after an arc, the exact one it left.
 
-        After an arc the current position is the exact 28.4 point it left. A
-        GM_ADVANCED DC with a page or world transform draws from it as it is;
-        otherwise drawing starts from it floored to a whole device pixel.
+        Only LineTo floors it to a whole pixel, when it draws a solid one-pixel
+        ``line`` by itself: not in a path nor on a GM_ADVANCED page that scales.
         """
         exact = self._state.fixed_position
         if exact is None:
             return self._path_point(*self._state.position)
-        transformed = not self.mapping.identity
-        if self.mapping.graphics_mode == GM_ADVANCED and transformed:
+        pen, mapping = self._state.pen, self.mapping
+        solid = not (pen.geometric or pen.pattern or pen.style in range(1, 5))
+        scaled = mapping.graphics_mode == GM_ADVANCED and (mapping.rotated or not mapping.translation_only)
+        if not line or scaled or self._state.recording_path or not (solid and self._painter().realized_pen.cosmetic):
             return exact
         return exact[0] & ~15, exact[1] & ~15
 
@@ -1064,7 +1059,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if prepared is NATIVE_FAILURE:
             return
         a = call.kwargs
-        start = self._start_point()
+        start = self._start_point(line=True)
         self._stroke_path(DevicePath.polyline((start, self._path_point(a["x"], a["y"]))), extend=True)
         self._state.position = a["x"], a["y"]
         self._state.device_position = self._path_point(*self._state.position)
@@ -1738,9 +1733,9 @@ class RasterContext(ExecutionContext[DrawingState]):
                 return  # An unmapped region is drawn as it is, without a path.
             if name == "frame_region":
                 footprint = frame_footprint(a["width"], a["height"], *self.mapping.linear_scale)
-                region = region.frame(*footprint, point=self._region_point)
+                region = region.frame(*footprint, point=self.mapping.region_point)
             else:
-                region = region.transformed(self._region_point)
+                region = region.transformed(self.mapping.region_point)
         brush = self._region_brush(a["brush"]) if "brush" in a else self._state.brush
         for left, top, right, bottom in region.rectangles():
             if name == "invert_region":

@@ -960,6 +960,76 @@ def save_levels(d):
     d.add(fixed.RestoreDC(-1), fixed.Rectangle(*d.rect(44, 44, 80, 80)))
 
 
+def text_metric_pages(d):
+    """GM_ADVANCED text on the pages in metric units, which run upward: plain, aligned, turned and under transforms."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE))
+    # A map mode, its units to a pixel roughly, and a world transform.
+    pages = (
+        (2, 2.6, None),
+        (3, 26, None),
+        (4, 1.04, None),
+        (6, 15, None),
+        (2, 2.6, (1.0, 0.0, 0.0, -1.0)),
+        (2, 2.6, (-1.0, 0.0, 0.0, 1.0)),
+        (3, 26, (0.866, 0.5, -0.5, 0.866)),
+    )
+    styles = (
+        dict(alignment=0),
+        dict(alignment=0x18, underline=1),
+        dict(alignment=0, escapement=300, orientation=300),
+        dict(alignment=8, escapement=900, orientation=900),
+    )
+    for column, (mode, unit, world) in enumerate(pages):
+        d.add(fixed.SaveDC(), fixed.SetMapMode(mode))
+        for row, style in enumerate(styles):
+            fields = dict(style)
+            d.add(fixed.SetTextAlign(fields.pop("alignment")))
+            text_font(d, -round(8 * unit), **fields)
+            d.add(fixed.SetViewportOrgEx(18 * column + 4, 32 * row + 14))
+            if world:
+                d.add(fixed.SetWorldTransform(*world, 0.0, 0.0))
+            d.add(ext_text_w(d, 0, 0, "AB", mode=2, scales=(0.0, 0.0)))
+        d.add(fixed.RestoreDC(-1))
+
+
+def angle_arc_mirrored(d):
+    """AngleArc sweeping both ways, thin at 1:1 and wide on a larger page: upright, leftward, upward and both."""
+    d.add(fixed.SetMapMode(8), fixed.SetViewportExtEx(100, 100))
+    for row, (sweep, width, extent) in enumerate(((200.0, 1, 100), (-200.0, 1, 100), (200.0, 4, 80), (-200.0, 4, 80))):
+        d.pen(PS_SOLID, width, 0x800000)
+        for column, (x, y) in enumerate(((1, 1), (-1, 1), (1, -1), (-1, -1))):
+            left, top = 32 * column + (1 if x > 0 else 30), 32 * row + (1 if y > 0 else 30)
+            d.add(fixed.SetWindowExtEx(x * extent, y * extent), fixed.SetViewportOrgEx(left, top))
+            d.add(fixed.MoveToEx(2, 20), fixed.AngleArc(12, 10, 7, 30.0, sweep), fixed.LineTo(20, 21))
+
+
+def after_arc(d):
+    """What draws on from the end of an arc, between pixels, where a unit is a pixel. The dashes' gaps are filled in."""
+
+    def ext_pen(style, width):
+        d.select(lambda slot: bitmaps.ExtCreatePen(slot, 0, 0, 0, 0, style, width, 0, 0x000080, 0))
+
+    d.add(fixed.SetMapMode(8), fixed.SetWindowExtEx(1, 1), fixed.SetViewportExtEx(1, 1))
+    d.add(fixed.SetBkColor(0x000080), fixed.SetBkMode(OPAQUE))
+    line = fixed.LineTo(28, 19)
+    solid, dashed = (lambda: d.pen(PS_SOLID, 1, 0x000080)), (lambda: d.pen(PS_DASH, 1, 0x000080))
+    cells = (
+        (solid, line),
+        (dashed, line),
+        (lambda: ext_pen(0, 1), line),
+        (lambda: ext_pen(PS_GEOMETRIC, 1), line),
+        (lambda: d.pen(PS_SOLID, 3, 0x000080), line),
+        (solid, variable.PolylineTo((0, 0, 0, 0), ((28, 19), (20, 27)))),
+        (solid, variable.PolyBezierTo((0, 0, 0, 0), ((28, 19), (28, 27), (14, 27)))),
+        (solid, fixed.ArcTo(16, 14, 29, 27, 29, 18, 16, 24)),
+    )
+    for index, (pen, call) in enumerate(cells):
+        pen()
+        for turn, arc in enumerate((fixed.AngleArc(12, 10, 7, 30.0, 200.0), fixed.ArcTo(4, 3, 20, 17, 16, 3, 5, 18))):
+            d.add(fixed.SetViewportOrgEx(32 * (index % 4), 32 * (index // 4 * 2 + turn)))
+            d.add(fixed.MoveToEx(2, 20), arc, call)
+
+
 def comments(d):
     embedded = Metafile.build([fixed.Rectangle(0, 0, 100, 100)], frame=(0, 0, 2000, 2000)).to_bytes()
     multiformats = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 100, 100, 1)
@@ -2377,6 +2447,9 @@ FEATURES = (
     ("color-adjustment-combos", color_adjustment_combos, (128,)),
     ("background-mode-values", background_mode_values, (128,)),
     ("pen-gaps", pen_gaps, (128,)),
+    ("angle-arc-mirrored", angle_arc_mirrored, (128,)),
+    ("text-metric-pages", text_metric_pages, (128,)),
+    ("after-arc", after_arc, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )

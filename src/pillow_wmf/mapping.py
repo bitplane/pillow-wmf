@@ -316,6 +316,13 @@ class Mapping:
             return _sixteenths(x) + fixed(origin_x), _sixteenths(y) + fixed(origin_y)
         return fixed(float32(x * scale_x)) + fixed(origin_x), fixed(float32(y * scale_y)) + fixed(origin_y)
 
+    def region_point(self, x: int, y: int) -> tuple[int, int]:
+        """The pixel a corner of a region that is drawn falls on: GM_ADVANCED takes the ceiling of its 28.4 position."""
+        if self.graphics_mode == GM_COMPATIBLE:
+            return self.device_point(x, y)
+        x, y = self.fixed_point(x, y)
+        return (x + 15) // 16, (y + 15) // 16
+
     def fixed_points(self, points) -> list[tuple[int, int]]:
         """Map a figure's points together, as GDI converts them in one call.
 

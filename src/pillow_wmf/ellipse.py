@@ -16,7 +16,7 @@ from .gdi_math import (
     sincos_degrees,
 )
 from .geometry import DevicePath, Point
-from .mapping import GM_COMPATIBLE, Mapping
+from .mapping import GM_COMPATIBLE
 
 _SCALE = 16
 
@@ -474,6 +474,7 @@ def advanced_arc(
     sweep=None,
     inside_frame=0,
     radial_box=None,
+    whole_pixels=False,
 ):
     """A GM_ADVANCED arc figure in world orientation, from a logical box.
 
@@ -483,6 +484,7 @@ def advanced_arc(
     a wide inside-frame pen, which insets the box at its corners; a box
     narrower than the pen gives None, as the native call then does nothing.
     ``radial_box`` normalizes the radials when it differs from the drawn box.
+    ``whole_pixels`` rounds the box's corners to pixels.
     """
     left, right = sorted(box[0::2])
     top, bottom = sorted(box[1::2])
@@ -490,7 +492,11 @@ def advanced_arc(
     radial_top, radial_bottom = sorted((radial_box or box)[1::2])
     if inside_frame and inside_frame > min(right - left, bottom - top):
         return None
-    lt, rt, lb = (mapping.fixed_point(*point) for point in ((left, top), (right, top), (left, bottom)))
+    lt, rt, lb = ((left, top), (right, top), (left, bottom))
+    if whole_pixels:
+        lt, rt, lb = (tuple(16 * value for value in mapping.point(*point)) for point in (lt, rt, lb))
+    else:
+        lt, rt, lb = (mapping.fixed_point(*point) for point in (lt, rt, lb))
     if inside_frame:
         lt, rt, lb = mapping.inside_frame_corners(lt, rt, lb, inside_frame)
     if null_pen and sweep is None:
@@ -526,18 +532,23 @@ def angle_arc_figure(mapping, box, start, sweep, *, null_pen=False) -> tuple[Dev
     """What AngleArc draws of the circle in a logical box, and the direction of its end from the centre.
 
     It sweeps counterclockwise for positive angles, whatever the arc
-    direction; a negative sweep is the mirror image of its opposite. In
-    GM_COMPATIBLE the box maps to whole pixels first, and the arc is built on
-    the device about that box's centre.
+    direction; a negative sweep is the mirror image of its opposite. A
+    mirrored page mirrors the arc. In GM_COMPATIBLE the box's corners map to
+    whole pixels.
     """
-    if mapping.graphics_mode == GM_COMPATIBLE:
-        mapping, box = Mapping(), (*mapping.point(*box[:2]), *mapping.point(*box[2:]))
     mirror = -1 if sweep < 0 else 1
     arcs = angle_arc(mirror * start, mirror * sweep)
     commands = ()
     for arc in arcs:
         commands += advanced_arc(
-            mapping, box, None, None, direction=2 if mirror < 0 else 1, null_pen=null_pen, sweep=arc
+            mapping,
+            box,
+            None,
+            None,
+            direction=2 if mirror < 0 else 1,
+            null_pen=null_pen,
+            sweep=arc,
+            whole_pixels=mapping.graphics_mode == GM_COMPATIBLE,
         ).commands
     cosine, sine = arcs[0][1].normal
     return DevicePath(commands), (cosine, -mirror * sine)

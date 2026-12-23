@@ -12,6 +12,9 @@ with baseline alignment:
     text LABEL [align=A]       (baseline alignment unless given)
     row Y X0 MASK              (one per changed row)
 
+``metric`` blocks draw "AB" on the pages in metric units, which run upward,
+in both graphics modes, with the text (#) and its opaque background (+).
+
 Then three sweeps: ``box`` lines give the bounds GetBoundsRect accumulates
 for runs of a rotated font (identity world, so device pixels), without and
 with explicit advances; ``sweep`` blocks draw upright glyphs along a
@@ -127,6 +130,15 @@ def cases():
         yield f"upright-{name}-300-small", -8, TRANSFORMS[name], 300, 0
 
 
+def metric_cases():
+    """(map mode, graphics mode, world transform, alignment, angle, underline) of text on the pages in metric units."""
+    for mode in (2, 3, 6):
+        yield mode, 1, "identity", 0, 0, 0
+        for matrix in ("identity", "mirror-y", "mirror-x", "rotate"):
+            for alignment, angle, underline in ((0, 0, 0), (24, 0, 1), (8, 0, 0), (24, 300, 0), (0, 900, 0)):
+                yield mode, 2, matrix, alignment, angle, underline
+
+
 def main():
     print(f"Windows glyph transform probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
@@ -224,6 +236,47 @@ def main():
                     first = row.index(True)
                     last = SIZE - 1 - row[::-1].index(True)
                     print(f"row {y} {first} " + "".join("#" if value else "." for value in row[first : last + 1]))
+
+        set_map = bind(gdi, "SetMapMode", ctypes.c_int, ptr, ctypes.c_int)
+        set_origin = bind(gdi, "SetViewportOrgEx", wintypes.BOOL, ptr, ctypes.c_int, ctypes.c_int, ptr)
+        window_extent = bind(gdi, "GetWindowExtEx", wintypes.BOOL, ptr, ctypes.POINTER(wintypes.SIZE))
+        viewport_extent = bind(gdi, "GetViewportExtEx", wintypes.BOOL, ptr, ctypes.POINTER(wintypes.SIZE))
+        background = bind(gdi, "SetBkColor", wintypes.COLORREF, ptr, wintypes.COLORREF)
+        save, restore = (
+            bind(gdi, name, ctypes.c_int, ptr, *more) for name, more in (("SaveDC", ()), ("RestoreDC", (ctypes.c_int,)))
+        )
+        for mode, graphics, name, alignment, angle, underline in metric_cases():
+            save(dc)
+            check(set_world(dc, ctypes.byref(XForm(1.0, 0.0, 0.0, 1.0, 0.0, 0.0))), "SetWorldTransform")
+            check(set_mode(dc, graphics), "SetGraphicsMode")
+            check(set_map(dc, mode), "SetMapMode")
+            check(set_origin(dc, 48, 48, None), "SetViewportOrgEx")
+            if graphics == 2:
+                check(set_world(dc, ctypes.byref(XForm(*TRANSFORMS[name], 0.0, 0.0))), "SetWorldTransform")
+            window, viewport = wintypes.SIZE(), wintypes.SIZE()
+            window_extent(dc, ctypes.byref(window))
+            viewport_extent(dc, ctypes.byref(viewport))
+            height = -round(12 * abs(window.cy / viewport.cy))
+            logfont = LogFont(height, 0, angle, angle, 400, 0, underline, 0, 0, 0, 0, 3, 0, FAMILY)
+            font = check(create_font(ctypes.byref(logfont)), "CreateFontIndirectW")
+            previous = select(dc, font)
+            set_align(dc, alignment)
+            set_bk(dc, 2)
+            background(dc, 0x00FF00)
+            ctypes.memset(bits, 0xFF, SIZE * SIZE * 4)
+            text_out(dc, 0, 0, 0, None, "AB", 2, None)
+            print(
+                f"metric mode={mode} graphics={graphics} world={name} align={alignment} angle={angle} "
+                f"underline={underline} height={height} window={window.cx},{window.cy} viewport={viewport.cx},{viewport.cy}"
+            )
+            for y in range(SIZE):
+                row = "".join({0: "#", 0xFFFFFF: " "}.get(pixels[y * SIZE + x] & 0xFFFFFF, "+") for x in range(SIZE))
+                if row.strip():
+                    print(f"row {y} {len(row) - len(row.lstrip())} {row.strip()}")
+            select(dc, previous)
+            delete(font)
+            restore(dc, -1)
+        print("metric end")
 
         # Accumulated bounds of single runs under a rotated font and an identity
         # world (device = logical), without and with explicit advances.

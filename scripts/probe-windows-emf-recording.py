@@ -62,6 +62,7 @@ restore_dc = api("RestoreDC", boolean, ptr, integer)
 begin_path = api("BeginPath", boolean, ptr)
 end_path = api("EndPath", boolean, ptr)
 stroke_path = api("StrokePath", boolean, ptr)
+stroke_and_fill_path = api("StrokeAndFillPath", boolean, ptr)
 fill_path = api("FillPath", boolean, ptr)
 intersect_clip = api("IntersectClipRect", integer, ptr, integer, integer, integer, integer)
 create_rect_rgn = api("CreateRectRgn", ptr, integer, integer, integer, integer)
@@ -1277,7 +1278,7 @@ def completion_scenarios():
         begin_path(dc)
         rectangle(dc, 10, 10, 40, 30)
         end_path(dc)
-        api("StrokeAndFillPath", boolean, ptr)(dc)
+        stroke_and_fill_path(dc)
         metafile = api("SetMetaFileBitsEx", ptr, wintypes.UINT, ctypes.c_char_p)(len(LEGACY_BLITS), LEGACY_BLITS)
         api("PlayMetaFile", boolean, ptr, ptr)(dc, metafile)
         api("DeleteMetaFile", boolean, ptr)(metafile)
@@ -2363,7 +2364,7 @@ RECORDED_BOUNDS = runpy.run_path(str(Path(__file__).with_name("recorded_bounds_c
 
 
 def recorded_bounds_scenarios():
-    """The current position across transform changes, and the clip box of paths whose figures cancel out."""
+    """What a call's bounds take from the DC's state, and the clip box of paths whose figures cancel out."""
 
     def text(dc, x, y):
         text_font(dc)
@@ -2376,6 +2377,19 @@ def recorded_bounds_scenarios():
         def call(dc, all_points):
             sizes = (count * len(all_points))(*map(len, all_points))
             function(dc, points(*(point for figure in all_points for point in figure))[0], sizes, len(sizes))
+
+        return call
+
+    def transfers(dc):
+        for name, _, draw in (*scenarios(), *more_scenarios()):
+            if name in ("transfers", "transfers-all"):
+                draw(dc)
+
+    def region(function, *arguments):
+        def call(dc, *rectangle):
+            handle = create_rect_rgn(*rectangle)
+            function(dc, handle, *arguments)
+            delete(handle)
 
         return call
 
@@ -2393,6 +2407,9 @@ def recorded_bounds_scenarios():
         "line_to": line_to,
         "arc_to": arc_to,
         "angle_arc": angle_arc,
+        "set_arc_direction": set_arc_direction,
+        "save_dc": save_dc,
+        "restore_dc": restore_dc,
         "rectangle": rectangle,
         "ellipse": ellipse,
         "arc": arc,
@@ -2401,13 +2418,22 @@ def recorded_bounds_scenarios():
         "poly_polygon": figures(poly_polygon, integer),
         "set_pixel": set_pixel,
         "text": text,
+        "pat_blt": pat_blt,
+        "transfers": transfers,
+        "fill_region": region(fill_rgn, stock(4)),
+        "frame_region": region(frame_rgn, stock(4), 2, 1),
+        "paint_region": region(paint_rgn),
+        "invert_region": region(invert_rgn),
         "intersect_clip_rect": intersect_clip,
         "exclude_clip_rect": exclude_clip,
         "select_clip_region": lambda dc, clip: ext_select_clip_rgn(dc, clip, 5),
         "pen": lambda dc, width: select(dc, create_pen(0, width, 0xFF)),
+        "no_pen": lambda dc: select(dc, stock(8)),
         "begin_path": begin_path,
         "end_path": end_path,
         "fill_path": fill_path,
+        "stroke_path": stroke_path,
+        "stroke_and_fill_path": stroke_and_fill_path,
         "select_clip_path": select_clip_path,
     }
 

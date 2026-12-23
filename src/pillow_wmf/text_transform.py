@@ -450,10 +450,15 @@ def opaque_area(
     )
 
 
-def decoration_areas(font: TransformedFont, run: TransformedRun, metrics):
-    """28.4 parallelograms for each (position, thickness) decoration, from the pixel origin along the run."""
+def decoration_areas(font: TransformedFont, run: TransformedRun, metrics, *, whole=False):
+    """28.4 parallelograms for each (position, thickness) decoration, from the pixel origin along the run.
+
+    ``whole`` ends them on whole pixels.
+    """
     ox, oy = ((value + 8) & ~15 for value in run.origin)
     ax, ay = run.advance
+    if whole:
+        ax, ay = (ax + 8) & ~15, (ay + 8) & ~15
     areas = []
     for position, thickness in metrics:
         px, py = font.offset(position)

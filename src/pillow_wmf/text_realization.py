@@ -10,6 +10,8 @@ from .bitmap_font import BitmapFontFace
 from .constants import (
     ASPECT_FILTERING,
     GM_ADVANCED,
+    MM_LOMETRIC,
+    MM_TWIPS,
 )
 from .font_scaler import default_em_height, fix
 from .freetype_face import UnrealizedFont
@@ -63,11 +65,21 @@ class TextRealization:
         return tuple(-1 if scale < 0 else 1 for scale in self.font_xform)
 
     def _linear_transform(self):
-        """The world-to-device linear part (m11, m12, m21, m22), page scaling included."""
+        """The world-to-device linear part (m11, m12, m21, m22), page scaling included.
+
+        GM_ADVANCED keeps letters upright on the pages in metric units, which run upward.
+        """
         if self.mapping.rotated:
-            return self.mapping.device_world[:4]
-        (sx, _), (sy, _) = self.mapping._transform()
-        return (sx, 0.0, 0.0, sy)
+            m11, m12, m21, m22 = self.mapping.device_world[:4]
+        else:
+            (m11, _), (m22, _) = self.mapping._transform()
+            m12 = m21 = 0.0
+        if self._upward_page():
+            m21, m22 = -m21, -m22
+        return m11, m12, m21, m22
+
+    def _upward_page(self):
+        return not self._compatible_text() and MM_LOMETRIC <= self.mapping.mode <= MM_TWIPS
 
     def _world_identity(self):
         return tuple(self.mapping.world[:4]) == (1, 0, 0, 1)
@@ -90,7 +102,7 @@ class TextRealization:
         return None, False
 
     def general_text(self, request):
-        """GM_ADVANCED text whose font transform is not a positive scale takes general placement.
+        """GM_ADVANCED text whose transform is not a positive scale, page included, takes general placement.
 
         So does escaped GM_COMPATIBLE text under a world transform left from
         GM_ADVANCED, which the mode switch keeps, and every escaped part of a
@@ -99,7 +111,8 @@ class TextRealization:
         if self.mapping.graphics_mode != GM_ADVANCED:
             return bool(request.escapement % 3600 and (self.plain_face is not None or not self._world_identity()))
         m11, m12, m21, m22 = self._linear_transform()
-        return bool(m12 or m21 or m11 < 0 or m22 < 0 or request.escapement % 3600 or request.orientation % 3600)
+        turned = request.escapement % 3600 or request.orientation % 3600
+        return bool(m12 or m21 or m11 < 0 or m22 < 0 or turned or self._upward_page())
 
     def _current_font(self):
         """The selected font; a collection's configured default, or System, stands in for none."""
@@ -118,6 +131,9 @@ class TextRealization:
         face = self.plain_face or self.fonts.resolve(request, scale=(abs(sx), abs(sy)))
         if self._ignores_width(request, face):
             request = replace(request, width=0)
+        if self._upward_page():
+            # The letters stay upright, but angles run the way the page does.
+            request = replace(request, escapement=-request.escapement, orientation=-request.orientation)
         if not (self.mapping.identity or self.mapping.inverts) or not self._font_realizes(request, face):
             # Not even the opaque rectangle is drawn, nor any other part of the
             # run. Realizing any font takes the device-to-world matrix unless
@@ -134,7 +150,8 @@ class TextRealization:
                 request = replace(request, escapement=0, orientation=0)
             elif not self._font_realizes(request, face):
                 raise UnrealizedFont("GDI cannot realize the outline face standing in for a raster one")
-        if sx * sy < 0:
+        if sx * sy < 0 and self._compatible_text():
+            # GM_ADVANCED angles follow the page through its transform instead.
             request = replace(request, escapement=-request.escapement)
         return request, face, turns
 
@@ -347,10 +364,6 @@ class TextRealization:
 
         # GM_ADVANCED rotates glyphs by the orientation and lays the baseline
         # along the escapement; compatible records use the escapement for both.
-        if not compatible and m11 * m22 - m12 * m21 < 0:
-            # The world transform mirrors GM_ADVANCED angles itself; undo the
-            # compatible-mode reflection of the escapement.
-            request = replace(request, escapement=-request.escapement)
         return request, (m11, m12, m21, m22), em_width, notional_matrix
 
     def _driver_transform(self, request, face, orientation):
