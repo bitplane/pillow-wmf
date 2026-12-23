@@ -2,8 +2,15 @@
 
 from dataclasses import replace
 
-from .execution import CREATED_KINDS, REFERENCES, ExecutionContext
+from .execution import CREATED_KINDS, REFERENCES, STOCK_OBJECT_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, PreparedCall
+
+
+def _published_kind(call: Call) -> str | None:
+    """The kind of object the call returns a handle to, if it does."""
+    if call.name == "get_stock_object":
+        return STOCK_OBJECT_KINDS[call.kwargs["index"]]
+    return CREATED_KINDS.get(call.name)
 
 
 class RecordingContext(ExecutionContext[tuple[int, int]]):
@@ -22,6 +29,10 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     is recorded as a solid brush of its own colour. A DIB_PAL_INDICES pattern
     pen is created live, but EMF playback creates none, so its lines replay
     in the pen selected before it.
+
+    An EMF played into the pair is drawn whole, so that the recording holds it
+    whole. Played into a drawing alone, it leaves out the records whose bounds
+    lie outside the clip.
 
     An EMF plays in GM_ADVANCED, while a new context starts in GM_COMPATIBLE,
     whose curves, rounded corners and inside-frame pens can differ by some
@@ -71,6 +82,10 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     def charge_work(self, units: int) -> None:
         self.drawing.charge_work(units)
 
+    def is_null_object(self, handle: Handle) -> bool:
+        known = handle.owner is self and handle in self._handles
+        return known and self.drawing.is_null_object(self._handles[handle][0])
+
     def _check_usable(self):
         super()._check_usable()
         if any(backend._failed for backend in self._backends) or self._backend_revisions != tuple(
@@ -91,7 +106,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
                     return None  # Natively, the call fails and records nothing.
                 if call.name == "ext_select_clip_region" and arguments["mode"] != 5:  # RGN_COPY
                     raise InvalidOperation("Only RGN_COPY accepts a null region")
-        if call.name == "restore_dc":
+        if call.name == "restore_dc" and arguments["saved_dc"] > 0:  # A relative level is the same for both.
             index = self._saved_index(arguments["saved_dc"])
             arguments["saved_dc"] = self._saved[index][side]
         return arguments
@@ -120,16 +135,13 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
             None if operation is None else backend.apply(operation)
             for backend, operation in zip(self._backends, prepared.payload, strict=True)
         )
-        if call.name in CREATED_KINDS:
+        kind = _published_kind(call)
+        if kind is not None:
             null = prepared.payload[0].null_object
             for backend, result in zip(self._backends, results, strict=True):
                 if result is None and null and backend is self.recorder:
                     continue  # A failed creation, which the recorder never sees.
-                if (
-                    not isinstance(result, Handle)
-                    or result.owner is not backend
-                    or result.kind != CREATED_KINDS[call.name]
-                ):
+                if not isinstance(result, Handle) or result.owner is not backend or result.kind != kind:
                     raise RuntimeError("Backend creation did not return its own correctly typed handle")
                 if backend.is_null_object(result) != null:
                     raise RuntimeError("Backend creation did not fail as prepared")
@@ -138,9 +150,11 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
                 if type(result) is not int or result <= 0 or any(frame[side] == result for frame in self._saved):
                     raise RuntimeError("Backend returned an invalid saved-state identifier")
         result = self._commit(call, saved_state=results)
-        if call.name in CREATED_KINDS:
+        if kind is not None:
             self._handles[result] = results
         elif call.name == "delete_object":
-            del self._handles[call.kwargs["handle"]]
+            handle = call.kwargs["handle"]
+            del self._handles[handle]
+            self._live.pop(handle.serial, None)  # A null object's handle is this context's own, unlike a backend's.
         self._backend_revisions = tuple(backend._revision for backend in self._backends)
         return result
