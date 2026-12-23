@@ -63,7 +63,8 @@ from .numeric import float32, mul_div
 from .objects import GlyphIndices, UnicodeText
 from .opentype import MARK
 from .shaping import attaches, clusters
-from .text import LANGUAGE_PACK_FACE, StockFont, blank_control
+from .text import LANGUAGE_PACK_FACE, StockFont
+from .text_encoding import blank_control
 from .text_layout import TextLayout, carried_space
 from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kashidas, space_item
 
@@ -518,7 +519,7 @@ class ArabicRun:
         before it, and has a width unless the face's GDEF table makes it a
         mark; an Arabic one stands alone without a width.
         """
-        blanks = [zero_width(c) or (control and blank_control(c)) for c in text]
+        blanks = [zero_width(c) or (control and blank_control(c, strike.cmap)) for c in text]
         glyphs = [strike.blank if blank else strike.cmap.get(ord(c), 0) for c, blank in zip(text, blanks, strict=True)]
         marks = [unicodedata.category(character) == "Mn" for character in text]
         widths = strike.units(strike.pixels([strike.width(glyph) for glyph in glyphs]))

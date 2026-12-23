@@ -25,7 +25,7 @@ from .constants import (
 from .dbcs import DecodedText, collapse_advances
 from .freetype_face import UnrealizedFont
 from .gdi import InvalidOperation
-from .language_pack_text import LanguagePackText, script_runs, without_blanks
+from .language_pack_text import LanguagePackText, blank_positions, script_runs, with_blanks, without_blanks
 from .objects import EncodedText, GlyphIndices, UnicodeText
 from .text_layout import TextLayout
 
@@ -198,6 +198,8 @@ class TextPreparation(LanguagePackText):
                 # Left to right, the language pack draws each script's characters in a part of their own,
                 # and those of a single script in one call.
                 runs = script_runs(face, characters)
+                blanks = blank_positions(face, characters)
+                characters = with_blanks(characters, blanks)
                 if len(runs) > 1:
                     return self._multi_part_text(
                         request,
@@ -212,7 +214,7 @@ class TextPreparation(LanguagePackText):
                         turns,
                         True,
                     )
-                if not advances and any(run.glyphs for run in runs):
+                if not advances and (blanks or any(run.glyphs for run in runs)):
                     advances = tuple(self._transformed_widths(request, face, characters, runs, blanks, options)[0])
             return self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances

@@ -1602,10 +1602,12 @@ def text_script_parts_bold(d):
             d.add(ext_text_w(d, 0, 0, string, advances=steps, mode=2, scales=(0.0, 0.0)))
 
 
-def _placed_text(d, family, size, string, world, x, y, *, options=0, rectangle=None, **style):
+def _placed_text(d, family, size, string, world, x, y, *, options=0, rectangle=None, advances=(), **style):
     text_font(d, -size, family, **style)
     d.add(fixed.SetWorldTransform(*world, float(x), float(y)))
-    d.add(ext_text_w(d, 0, 0, string, options=options, rectangle=rectangle, mode=2, scales=(0.0, 0.0)))
+    d.add(
+        ext_text_w(d, 0, 0, string, advances=advances, options=options, rectangle=rectangle, mode=2, scales=(0.0, 0.0))
+    )
 
 
 def text_mirrored_bold(d):
@@ -1657,6 +1659,108 @@ def text_mixed_parts(d):
     )
     for family, string, world, x, y, style in cells:
         _placed_text(d, family, style.pop("size", 18), string, world, x, y, quality=4, **style)
+
+
+def text_control_characters(d):
+    """Control characters that the face draws, beside Hebrew and Latin letters, under world transforms."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    bidi, controls, returns, alef = "Pillow WMF Bidi", "Pillow WMF Controls", "Pillow WMF Returns", "\u05d0"
+    strings = (
+        (bidi, "A\x1f" + alef, ()),
+        (bidi, alef + "\x1f" + alef, ()),
+        (bidi, "A\x1f" + alef, (8, 6, 7)),
+        (controls, "A\x1f" + alef, ()),
+        (controls, "A\x0b" + alef, ()),
+        (controls, "A\x01" + alef, ()),
+        (controls, "A\x7f" + alef, ()),
+        (controls, "A\x85" + alef, ()),
+        (controls, "A\x1fB", ()),
+        (returns, "A\r" + alef, ()),
+    )
+    worlds = (
+        ((1.0, 0.0, 0.0, 1.0), 2, 0),
+        ((1.0, 0.0, 0.0, 1.25), 34, 0),
+        ((-1.0, 0.0, 0.0, 1.0), 92, 0),
+        (TURNED, 98, -4),
+    )
+    for world, x, up in worlds:
+        for row, (family, string, advances) in enumerate(strings):
+            _placed_text(d, family, 9, string, world, x, 12 + 12 * row + up, advances=advances)
+
+
+def text_separators(d):
+    """Control characters in a face that has glyphs for them, beside Hebrew or among Latin letters alone."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    upright, mirror = (1.0, 0.0, 0.0, 1.0), (-1.0, 0.0, 0.0, 1.0)
+    columns = (
+        (upright, 2, "\u05d0", ()),
+        (upright, 28, "B", ()),
+        (upright, 54, "\u05d0", (9, 7, 8)),
+        (mirror, 124, "\u05d0", ()),
+    )
+    for world, x, last, advances in columns:
+        for row, character in enumerate("\t\n\r\x1c\x1d\x1e\x1f\x80\x90\x9f"):
+            string = "A" + character + last
+            _placed_text(d, "Pillow WMF Separators", 10, string, world, x, 10 + 12 * row, advances=advances)
+
+
+def text_control_advances(d):
+    """Explicit advances of Hebrew letters after a control character, drawn or not, and mirrored across."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    bidi, controls, alef, bet = "Pillow WMF Bidi", "Pillow WMF Controls", "\u05d0", "\u05d1"
+    strings = (
+        (bidi, "A" + alef, (9, 10)),
+        (bidi, "A\x1f" + alef + bet, (9, 6, 10, 11)),
+        (bidi, alef + "\x1f" + bet, (9, 6, 10)),
+        (bidi, "\x1f" + alef, (6, 10)),
+        (bidi, "A\x1fB" + alef, (9, 6, 10, 11)),
+        (controls, "A\x1f" + alef, (9, 6, 10)),
+        (controls, "A\x0b" + alef, (9, 6, 10)),
+        (controls, "A\x01" + alef + bet, (9, 6, 10, 11)),
+        (controls, alef + "\x7f" + bet, (9, 6, 10)),
+        ("Pillow WMF Returns", "A\r" + alef, (9, 6, 10)),
+    )
+    for world, x in (((1.0, 0.0, 0.0, 1.0), 4), ((-1.0, 0.0, 0.0, 1.0), 124)):
+        for row, (family, string, advances) in enumerate(strings):
+            _placed_text(d, family, 10, string, world, x, 10 + 12 * row, advances=advances)
+
+
+def arabic_separators(d):
+    """Separators and other control characters among Arabic letters, in a face that has glyphs for them."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    first, second, upright = "\u0750", "\u0751", (1.0, 0.0, 0.0, 1.0)
+    columns = ((upright, 2, ()), (upright, 36, (9, 7, 10)), ((-1.0, 0.0, 0.0, 1.0), 122, (9, 7, 10)))
+    for world, x, advances in columns:
+        for row, character in enumerate("\x1f\x85\x01\x0b"):
+            for pair, (left, right) in enumerate(((first, second), ("A", first))):
+                string = left + character + right
+                _placed_text(
+                    d, "Pillow WMF Controls", 10, string, world, x, 12 + 15 * row + 60 * pair, advances=advances
+                )
+
+
+def text_part_widths(d):
+    """The widths of Latin parts beside a control character, whose letters' fractions of a pixel add up, mirrored."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    strings = ("\x01BBBB", "\x01AAAA", "\x01ABAB", "BBBB\x01", "A\x1fBBB", "\u05d0BBBB", "BBBB", "AAAA")
+    for size, scale, x in ((8, -1.0, 30), (12, -1.0, 68), (12, -1.25, 124)):
+        for row, string in enumerate(strings):
+            _placed_text(d, "Pillow WMF Controls", size, string, (scale, 0.0, 0.0, 1.0), x, 13 + 15 * row)
+
+
+def text_mirrored_edges(d):
+    """Strokes thinner than a pixel with an edge on a line of pixel centres, mirrored each way."""
+    d.add(fixed.SetBkColor(0xC0E0F0), fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(0x18))
+    worlds = (
+        ((-1.0, 0.0, 0.0, 1.0), 30, 8),
+        ((1.0, 0.0, 0.0, -1.0), 34, 0),
+        ((0.0, 1.0, 1.0, 0.0), 68, 0),
+        ((0.0, -1.0, -1.0, 0.0), 108, 14),
+    )
+    for world, x, down in worlds:
+        for row, character in enumerate("\x01\x0b\x0c\x7f"):
+            for size, below in ((9, 0), (5, 64)):
+                _placed_text(d, "Pillow WMF Controls", size, character + "AB", world, x, 2 + 16 * row + down + below)
 
 
 def text_slants(d):
@@ -2421,6 +2525,12 @@ FEATURES = (
     ("text-script-parts-bold", text_script_parts_bold, (128, 51)),
     ("text-mirrored-bold", text_mirrored_bold, (128,)),
     ("text-mixed-parts", text_mixed_parts, (128,)),
+    ("text-control-characters", text_control_characters, (128,)),
+    ("text-separators", text_separators, (128,)),
+    ("text-mirrored-edges", text_mirrored_edges, (128,)),
+    ("arabic-separators", arabic_separators, (128,)),
+    ("text-part-widths", text_part_widths, (128,)),
+    ("text-control-advances", text_control_advances, (128,)),
     ("text-lone-scripts", text_lone_scripts, (128, 51)),
     ("text-apart-boxes", text_apart_boxes, (128, 51)),
     ("text-apart-ink", text_apart_ink, (128,)),
