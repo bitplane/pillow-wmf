@@ -13,7 +13,7 @@ from math import floor, hypot
 from .budget import charge_geometry_points
 from .gdi_math import circle_control
 from .geometry import Point, flatten_cubic
-from .mapping import CONVERSION_LIMIT, fixed
+from .mapping import CONVERSION_LIMIT, fixed, round_half_away
 from .numeric import float32, int32
 
 # Native circular pen silhouettes, in half-pixel units. Only one half is
@@ -27,6 +27,9 @@ _SMALL_PENS = {
     5: ((5, -1), (4, -3), (3, -4), (1, -5), (-1, -5), (-3, -4), (-4, -3), (-5, -1)),
     6: ((6, -1), (5, -3), (3, -5), (1, -6), (-1, -6), (-3, -5), (-5, -3), (-6, -1)),
 }
+
+# The largest 28.4 coordinate of a wide stroke's bounds, just short of a quarter of the 32-bit range.
+_MOST_FIXED = 0x3FFFFFFE
 
 # Cosmetic CreatePen styles, in device pixels: alternating foreground and gap.
 _DASHES = {
@@ -139,25 +142,59 @@ def turns_left(first: Point, second: Point) -> bool:
     return first[0] * second[1] < second[0] * first[1]
 
 
-def _vectors(width: int, matrix) -> tuple[list[int], list[int]] | None:
-    """The pen's diameters (width, 0) and (0, -width) in 28.4, where a component cannot convert.
+def _vectors(logical, matrix) -> tuple[list[list[int]], bool]:
+    """Logical vectors in 28.4, and whether every component converts.
 
     Each component is the float32 sum of its two float32 products through
     the 28.4 matrix. One that is infinite, NaN or too large keeps its logical
     value, read as 28.4: through an infinite entry, a zero component is NaN.
-    None where every component converts.
     """
     m11, m12, m21, m22 = (float32(16 * value) for value in matrix)
-    vectors, failed = [], False
-    for x, y in ((width, 0), (0, -width)):
+    vectors, converted = [], True
+    for x, y in logical:
         vector = []
-        for logical, a, b in ((x, m11, m21), (y, m12, m22)):
+        for kept, a, b in ((x, m11, m21), (y, m12, m22)):
             value = float32(float32(y * b) + float32(x * a))
             converts = abs(value) < CONVERSION_LIMIT
-            failed |= not converts
-            vector.append(fixed(value / 16) if converts else logical)
+            converted &= converts
+            vector.append(fixed(value / 16) if converts else kept)
         vectors.append(vector)
-    return tuple(vectors) if failed else None
+    return vectors, converted
+
+
+def stroke_reach(width: int, mapping, *, square=False, miter_limit: float | None = None) -> tuple[int, int] | None:
+    """How far a wide stroke reaches past its figure, per axis in 28.4, as GDI estimates it for its bounds.
+
+    The pen width's (w, w) and (w, -w) vectors are mapped to the device; each
+    axis takes the larger magnitude, halved, plus one pixel. Square caps add
+    half of that again, and mitred joins take it times the miter limit. None
+    where that is too large for GDI, which then fails to stroke at all.
+    """
+    if mapping.rotated:
+        matrix = mapping.device_world[:4]
+    else:
+        (across, _), (down, _) = mapping._transform()
+        matrix = across, 0.0, 0.0, down
+    vectors, _ = _vectors(((width, width), (width, -width)), matrix)
+    reach = [(max(map(abs, components)) >> 1) + 16 for components in zip(*vectors, strict=True)]
+    if square:
+        reach = [value + (value >> 1) for value in reach]
+    if miter_limit is not None:
+        mitred = [round_half_away(float32(float32(value) * float32(miter_limit))) for value in reach]
+        if any(most < least for most, least in zip(mitred, reach, strict=True)):
+            return None  # Too large for single precision, infinite or not a number.
+        reach = mitred
+    return (reach[0], reach[1]) if max(reach) <= _MOST_FIXED else None
+
+
+def widened_box(box, reach: tuple[int, int] | None):
+    """A figure's 28.4 box with the reach of its stroke, or None where GDI fails to stroke it."""
+    if reach is None:
+        return None
+    left, top, right, bottom = box
+    across, down = reach
+    wide = left - across, top - down, right + across, bottom + down
+    return wide if all(-_MOST_FIXED - 1 <= value <= _MOST_FIXED for value in (*box, *wide)) else None
 
 
 def _thickened(first, second) -> PenGeometry | None:
@@ -210,8 +247,8 @@ def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> 
     # The diameters (width, 0) and (0, -width) in 28.4. A component that
     # cannot convert, as through an infinite or NaN entry, keeps its logical
     # value, read as 28.4, for GDI converts them in place.
-    vectors = _vectors(width, (m11, m12, m21, m22))
-    if vectors is not None:
+    vectors, converted = _vectors(((width, 0), (0, -width)), (m11, m12, m21, m22))
+    if not converted:
         across, (x, y) = vectors
         down = [-x, -y]
         scale = tuple(Fraction(floor(hypot(*pair)), 16 * width) for pair in zip(across, down, strict=True))
@@ -235,7 +272,7 @@ def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> 
     def halve(value):
         return (value + (value >= 0)) >> 1
 
-    if vectors is not None:
+    if not converted:
         first = halve(across[0]), halve(across[1])
         second = halve(-down[0]), halve(-down[1])
     else:

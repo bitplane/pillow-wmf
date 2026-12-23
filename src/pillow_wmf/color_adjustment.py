@@ -61,6 +61,17 @@ class ColorAdjustment:
     tint: int = 0
 
     @property
+    def valid(self) -> bool:
+        """Whether SetColorAdjustment accepts the fields. Gammas have no lower bound, whatever its documentation says."""
+        return (
+            max(self.gamma) <= 65000
+            and 0 <= self.black <= 4000
+            and 6000 <= self.white <= 10000
+            and all(-100 <= value <= 100 for value in (self.contrast, self.brightness, self.colorfulness, self.tint))
+            and self.illuminant <= 8
+        )
+
+    @property
     def neutral_tables(self) -> bool:
         return self.tables == NEUTRAL.tables
 

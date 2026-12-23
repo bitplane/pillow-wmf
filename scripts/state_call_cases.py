@@ -1,9 +1,10 @@
 """Calls that change the DC's state, valid and not, for the EMF recording probe and the tests of its results.
 
 Each case is written as its calls, separated by semicolons, with their arguments. Both readers of this file have
-``pen``, ``no_pen``, ``brush``, ``words`` and ``clip_twice``, which stand for more than one call.
+``pen``, ``geometric_pen``, ``no_pen``, ``brush``, ``words`` and ``clip_twice``, which stand for more than one call.
 """
 
+import itertools
 import math
 
 PAGE = "set_map_mode 8; set_window_extent 64 48; set_viewport_extent 96 96; set_window_origin 4 6; "
@@ -19,6 +20,64 @@ FIGURES = (
     "polygon 4 4 24 8 10 20; move_to 30 4; line_to 52 16; move_to 30 30; arc_to 34 22 54 36 54 29 34 25; "
     "move_to 6 50; angle_arc 14 44 8 20 200; poly_bezier 30 40 40 60 50 30 56 56",
 )
+
+# A figure where it may be after a layout: turned over or not, with its origin or not, or from the other edge.
+TURNED = "; ".join(
+    f"polygon {x} {y} {x + 14} {y + 3} {x + 4} {y + 9}; arc {x + 16} {y} {x + 30} {y + 10} {x + 30} {y + 6} {x + 16} {y}"
+    for y, x in enumerate((0, -120, 120, 67, 127, -67, -127))
+    for y in (2 + 14 * y,)
+)
+# What a sequence draws the arguments of each call from, those that fail among them: "|" is between arguments.
+ARGUMENTS = {
+    "set_map_mode": "0,1,2,3,5,7,8,8,8,99",
+    "set_window_extent": "0,1,64,-64,100|0,48,-48,100",
+    "set_viewport_extent": "0,1,96,-96,60|0,96,-60,50",
+    "scale_window_extent": "1,2,-1,0|1,2,3,0|1,3,-2|1,2",
+    "scale_viewport_extent": "1,2,-1,0|1,2,3,0|1,3,-2|1,2",
+    "set_window_origin": "0,5,-7|0,6",
+    "offset_window_origin": "3,-4|0,2",
+    "set_viewport_origin": "0,20,-30,60|0,10",
+    "offset_viewport_origin": "12,-5|0,4",
+    "set_graphics_mode": "0,1,2,2,2,3",
+    "set_world_transform": ",".join((*MATRICES.values(), "1 0 0 1 0 0", "2 0 0 2 1 1", "1 1 1 1 0 0", "0 0 0 0 0 0")),
+    "modify_world_transform": ",".join((*MATRICES.values(), "1 0 0 1 0 0", "1 0 0 0 5 5")) + "|0,1,2,2,3,3,4,5",
+    "set_layout": "0,0,1,1,2,3,4,8,9,2147483649",
+    "set_rop2": "0,1,7,13,16,17,263",
+    "set_polygon_fill_mode": "0,1,2,3",
+    "set_stretch_mode": "0,1,3,4,5",
+    "set_background_mode": "0,1,2,3",
+    "set_background_color": "0,255,16777471,4294967295",
+    "set_text_color": "0,255,16777471,4294967295",
+    "set_text_alignment": "0,6,24,1023",
+    "set_text_justification": "0,5,-5|0,1,-2",
+    "set_text_character_extra": "0,3,-3,-2147483648",
+    "set_mapper_flags": "0,1,2",
+    "set_arc_direction": "0,1,2,2,3",
+    "set_miter_limit": "0,0.5,1,4,nan",
+    "set_brush_origin": "0,3,-5|0,9",
+    "set_color_adjustment": "0 0 10000 10000 10000 0 10000 9 0 0 0,1 8 99 1 0 4000 6000 0 0 0 0,0 9 0 0 0 0 0 0 0 0 0",
+    "save_dc": "",
+    "restore_dc": "-1,-1,1,-2,0,3",
+}
+
+
+# Those that decide where the page is, and which way round.
+PAGE_CALLS = (*itertools.takewhile(lambda name: name != "set_rop2", ARGUMENTS), "set_arc_direction", "restore_dc")
+
+
+def sequence(seed, length, names=tuple(ARGUMENTS)):
+    """A case of random calls, the same ones for a seed wherever it is made."""
+
+    def pick(values):
+        nonlocal seed
+        seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+        return values[(seed >> 12) % len(values)]
+
+    names = [pick(names) for _ in range(length)]
+    return "; ".join(
+        " ".join((name, *(pick(argument.split(",")) for argument in ARGUMENTS[name].split("|")))).strip()
+        for name in names
+    )
 
 
 def parse(case):
@@ -147,4 +206,57 @@ CASES = [
         for matrix in ("1 0 0 1 nan 0", "nan 0 0 1 0 0", "1 0 0 1 inf 0", "inf 0 0 1 0 0")
     ),
     *_each("set_miter_limit 3; ", "set_miter_limit", (math.nan, math.inf, -math.inf)),
+    # One layout after another, and what the page is after each.
+    *(
+        "set_map_mode 8; set_window_extent 64 48; set_viewport_extent 64 48; set_viewport_origin 60 0; "
+        f"set_layout {first}; set_layout {second}; {TURNED}"
+        for first, second in itertools.permutations((0, 1, 2, 3, 4, 8), 2)
+    ),
+    *(
+        f"{PAGE}set_viewport_origin 60 0; set_layout {layout}; {call}; {TURNED}"
+        for layout in (2, 3, 8, 9)
+        for call in ("set_map_mode 99", "set_map_mode 1", "set_map_mode 3; set_window_extent 32 -48", "set_layout 0")
+    ),
+    # Figures on a page that a layout turned over, or its extents did.
+    *(
+        f"{PAGE}set_graphics_mode {graphics}; set_layout {layout}; set_viewport_origin {origin} 0; pen {pen}; {figures}"
+        for layout, origin in ((1, 0), (2, 100), (3, 0))
+        for graphics in (1, 2)
+        for pen in (1, 4)
+        for figures in FIGURES
+    ),
+    *(
+        f"{PAGE}set_window_extent -64 48; set_viewport_origin {origin} 0; set_layout {layout}; "
+        f"set_arc_direction {direction}; {FIGURES[0]}; move_to 10 50; arc_to 34 40 54 56 54 49 34 45"
+        for layout, origin in ((0, 100), (1, 30), (2, 0))
+        for direction in (1, 2)
+    ),
+    # Miter limits, pens and points that take a stroke's bounds past what GDI holds.
+    *(
+        f"brush 255; geometric_pen 3 {style}; set_miter_limit {limit}; polygon 10 10 60 20 10 30"
+        for style in (0x2000, 0x2100, 0)
+        for limit in (10, 17895680, 17895682, 26843520, 26843522, 1e10, math.nan, math.inf)
+    ),
+    *(
+        f"brush 255; pen 5; set_miter_limit {limit}; rectangle 10 10 60 30; polygon 10 40 60 50 10 60"
+        for limit in (1, 2, 1e8, math.nan)
+    ),
+    *(
+        f"brush 255; {pen}; polygon 10 10 60 20 10 30; pen 1; line_to 90 90"
+        for pen in ("pen 130000000", "pen 134217727", "geometric_pen 80000000 256", "geometric_pen 90000000 256")
+    ),
+    *(
+        f"brush 255; {pen}; polygon 10 10 {far} 20 10 30; move_to 5 40; line_to {far} 50"
+        for pen in ("pen 1", "pen 3")
+        for far in (67108800, 67108863)
+    ),
+    "geometric_pen 3 8192; set_miter_limit 1e10; brush 255; begin_path; polygon 10 10 60 20 10 30; end_path; "
+    "stroke_and_fill_path; begin_path; polygon 10 40 60 50 10 60; end_path; stroke_path; begin_path; "
+    "polygon 10 70 60 80 10 90; end_path; fill_path",
+    # Any calls after each other.
+    *(
+        f"{calls}; pen 1; rectangle 5 5 40 25; arc 5 30 45 60 45 45 5 45; pen 4; polygon 50 5 80 20 55 40"
+        for seed in range(1, 31)
+        for calls in (sequence(seed, 24), sequence(-seed, 16, PAGE_CALLS))
+    ),
 ]

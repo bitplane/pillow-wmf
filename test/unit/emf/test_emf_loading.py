@@ -3,8 +3,9 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
-from pillow_wmf import GDI, InvalidOperation, RasterContext, render
+from pillow_wmf import GDI, RasterContext, render
 from pillow_wmf.emf import Metafile, fixed, loader
+from pillow_wmf.mapping import IDENTITY_TRANSFORM
 from pillow_wmf.plugin import WmfImageFile
 
 UNIT_FRAME = (0, 0, 3388, 3383)  # 128 reference pixels square.
@@ -59,11 +60,11 @@ def test_pillow_reports_unrenderable_emf_as_oserror():
 
 def test_raster_world_transform_contract():
     context = RasterContext(16, 16)
-    with pytest.raises(InvalidOperation, match="GM_ADVANCED"):
-        context.set_world_transform(2.0, 0.0, 0.0, 2.0, 0.0, 0.0)
+    context.set_world_transform(2.0, 0.0, 0.0, 2.0, 0.0, 0.0)
+    assert context.mapping.world == IDENTITY_TRANSFORM  # It takes GM_ADVANCED to set one.
     context.set_graphics_mode(2)
-    with pytest.raises(InvalidOperation, match="Singular"):
-        context.set_world_transform(1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    context.set_world_transform(1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    assert context.mapping.world == IDENTITY_TRANSFORM  # A singular one fails.
     context.set_world_transform(0.0, 1.0, -1.0, 0.0, 8.0, 0.0)
     assert context.mapping.rotated and context.mapping.device_point(2, 3) == (5, 2)
     # Rotated text draws through its full transform; without a System face, a bundled one stands in.
@@ -72,12 +73,13 @@ def test_raster_world_transform_contract():
     context.set_world_transform(2.0, 0.0, 0.0, 3.0, 1.0, 0.5)
     assert context.mapping.world == (2.0, 0.0, 0.0, 3.0, 1.0, 0.5)
     assert context.mapping.device_point(2, 2) == (5, 7)
-    with pytest.raises(InvalidOperation, match="identity"):
-        context.set_graphics_mode(1)
     # Scaled text draws in GM_ADVANCED.
     context.ext_text_out(0, 0, b"x")
-    with pytest.raises(InvalidOperation, match="Graphics mode"):
-        context.set_graphics_mode(3)
+    context.set_graphics_mode(3)
+    assert context.mapping.graphics_mode == 2
+    context.set_graphics_mode(1)
+    context.set_world_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    assert context.mapping.world == (2.0, 0.0, 0.0, 3.0, 1.0, 0.5)  # It stays, and cannot be changed.
 
 
 def test_gdi_vocabulary_names_the_new_calls():

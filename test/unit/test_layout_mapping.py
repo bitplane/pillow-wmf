@@ -144,10 +144,18 @@ def test_layout_is_saved_with_mapping_not_baked_into_extents():
     assert dc.mapping.viewport_extent == (20, 12)
 
 
-def test_layout_bits_without_drawing_effect_are_ignored():
+def test_layout_bits_without_a_drawing_turn_the_page_over_where_it_is():
     dc = RasterContext(20, 12)
-    dc.set_layout(2 | 1)
-    assert dc.mapping.layout == 1
+    dc.set_viewport_origin(5, 0)
+    dc.set_layout(0x18)
+    assert dc.mapping.layout == 0x18 and dc.mapping.point(2, 3) == (7, 3)
+    for layout in (2, 4, 6):
+        dc.set_layout(layout)
+        assert dc.mapping.point(2, 3) == (-7, 3)
+        assert dc.state.arc_direction == 2
+        dc.set_layout(0)
+        assert dc.mapping.point(2, 3) == (7, 3)
+        assert dc.state.arc_direction == 1
 
 
 def test_points_clip_edges_and_displacements_have_distinct_contracts():

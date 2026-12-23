@@ -48,11 +48,13 @@ from .stroke import (
     dash_is_foreground,
     realize_pen,
     realize_transformed_pen,
+    stroke_reach,
+    widened_box,
 )
 from .surface import Surface
 from .transfer import AlphaTransfer, ParallelogramTransfer, SourceTransfer
 from .turned_bits import parallelogram
-from .widen import CAP_FLAT, CAP_ROUND, JOIN_MITER, JOIN_ROUND, PenShape
+from .widen import CAP_FLAT, CAP_ROUND, CAP_SQUARE, JOIN_MITER, JOIN_ROUND, PenShape
 from .widener import dashes, widen, widen_dashes
 from .widener import segments as widener_segments
 
@@ -746,6 +748,8 @@ class RasterPainter:
     def stroke_path(self, path: DevicePath, *, miter=False, extend=False) -> None:
         """Stroke a figure. One that ``extend``s the last line carries its pen's style on; others start it again."""
         travelled = self.state.use_pen()
+        if not self.strokes((path,), miter=miter):
+            return
         path = self._near_surface(path, miter=miter)
         if self.realized_pen.cosmetic:
             # Opaque style gaps are painted beneath foreground marks, even
@@ -1009,6 +1013,17 @@ class RasterPainter:
             return False
         return not pen.styled or dash_is_foreground(pen.style, phase)
 
+    def strokes(self, paths: tuple[DevicePath, ...], *, miter=False) -> bool:
+        """Whether GDI strokes the figures: with a wide pen it draws nothing, not even their fill, past its bounds."""
+        points = [point for path in paths for command in path.commands for point in command]
+        if self.state.pen.style == PS_NULL or self.realized_pen.cosmetic or not points:
+            return True
+        shape = self.widen_shape
+        miter_limit = shape.miter_limit if miter or shape.join == JOIN_MITER else None
+        reach = stroke_reach(shape.width, self.state.mapping, square=shape.cap == CAP_SQUARE, miter_limit=miter_limit)
+        xs, ys = zip(*points, strict=True)
+        return widened_box((min(xs), min(ys), max(xs), max(ys)), reach) is not None
+
     def _stroke_pixels(self, paths: tuple[DevicePath, ...], *, miter=False) -> set[tuple[int, int]]:
         if self.state.pen.style == PS_NULL:
             return set()
@@ -1023,7 +1038,8 @@ class RasterPainter:
     def _dash_reach(self):
         """How far a dash can mark pixels beyond its line, for its width, caps and miters."""
         reach = max(abs(value) for vertex in self.realized_pen.vertices for value in vertex)
-        return reach * max(2, self.state.miter_limit) + 64
+        limit = self.state.miter_limit
+        return reach * (limit if 2 < limit < float("inf") else 2) + 64
 
     def _surface_box(self, miter=False) -> Box:
         """Beyond this box nothing that a stroke or fill of a figure marks reaches the surface.
@@ -1138,6 +1154,8 @@ class RasterPainter:
 
     def paint_polygons(self, paths: tuple[DevicePath, ...], *, miter=False, reserve_outline=False, brush=None) -> None:
         self.state.use_pen()
+        if not self.strokes(paths, miter=miter):
+            return
         brush = self.state.brush if brush is None else brush
         paths = tuple(self._near_surface(path, miter=miter) for path in paths)
         paths = tuple(path for path in paths if path.segments)

@@ -97,11 +97,14 @@ def cases():
         r.polygon(((1, 1), (9, 1), (9, 8), (4, 8), (4, 3), (12, 3), (12, 10), (1, 10)))
         r.restore_dc(-1)
         r.delete_object(brush)
-    # Saved states there are not.
+    # Saved states there are not, around the one there is.
     r.set_viewport_origin(4, 100)
     r.save_dc()
     r.set_viewport_origin(24, 100)
     for index, level in enumerate((0, 2, -2, 5, -5, 1, 1, -1)):
-        r.records.append(RestoreDC(level))
+        if index == 5:
+            r.restore_dc(level)
+        else:  # The recorder has no such state to go back to.
+            r.records.append(RestoreDC(level))
         r.rectangle(2 * index, 3 * index, 2 * index + 8, 3 * index + 3)
     yield "state-review-unknown-modes", r

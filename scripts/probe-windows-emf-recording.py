@@ -2466,6 +2466,9 @@ def native_calls():
         "offset_clip_region": offset_clip_rgn,
         "set_meta_region": set_meta_rgn,
         "pen": lambda dc, width: select(dc, create_pen(0, width, 0xFF)),
+        "geometric_pen": lambda dc, width, style: select(
+            dc, ext_create_pen(0x00010000 | style, width, ctypes.byref(LogBrush(0, 0, 0)), 0, None)
+        ),
         "no_pen": lambda dc: select(dc, stock(8)),
         "brush": lambda dc, color: select(dc, solid_brush(color)),
         "clip_twice": clip_twice,

@@ -27,7 +27,7 @@ import struct
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import batched
-from math import copysign, floor
+from math import copysign, floor, isfinite
 
 from ..binary import ResourceLimitError
 from ..bitmap import read_dib, read_pattern_dib
@@ -58,18 +58,17 @@ from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
 from ..gdi import Call, Handle, InvalidOperation
 from ..geometry import coverage_spans
 from ..limits import DEFAULT_LIMITS, MAX_CLIP_PATH_ROWS
-from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
+from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import BitmapData, FontRequest, RegionGeometry
 from ..paint import uses_source
 from ..raster import RasterContext, brush_created, ext_pen_created, text_path_figures
-from ..raster_state import DrawingState, Pen, RecordedPath
-from ..stroke import realize_pen
+from ..raster_state import STATE_CALLS, DrawingState, Pen, RecordedPath
+from ..stroke import realize_pen, stroke_reach, widened_box
 from ..trace import TraceContext
 from ..transfer import monochrome_pattern
-from ..world import in_range as in_world_range
-from ..world import modified as modified_world
+from ..world import MWT_IDENTITY, MWT_SET
 from . import bitmaps, fixed, text, variable
 from .dib import (
     BRUSH_MARKER,
@@ -169,6 +168,11 @@ def _union(first: Rect | None, second: Rect | None) -> Rect | None:
 def _intersection(first: Rect, second: Rect) -> Rect | None:
     box = (max(first[0], second[0]), max(first[1], second[1]), min(first[2], second[2]), min(first[3], second[3]))
     return box if box[0] <= box[2] and box[1] <= box[3] else None
+
+
+def _world_left(mapping) -> bool:
+    """Whether a DC back in GM_COMPATIBLE still has a world transform, which its round shapes take as in GM_ADVANCED."""
+    return mapping.graphics_mode == GM_COMPATIBLE and mapping.world != IDENTITY_TRANSFORM
 
 
 def _across(points) -> Rect | None:
@@ -331,23 +335,20 @@ class _File:
 class _State(DrawingState):
     """A recording DC: all of it but ``file`` is what SaveDC saves.
 
-    Of raster's state it keeps the mapping, the current position, the fill
-    mode, the miter limit, the arc direction, the background mode, the text
-    state and the path. On a recording DC drawing refreshes the cached device
-    position under the current transform.
+    Its pen, brush, palette and clip region are its own. On a recording DC
+    drawing refreshes the cached device position under the current transform.
     """
 
     file: _File = field(default_factory=_File)
     pen_object: _Object = field(default_factory=lambda: _Object("pen"))
     palette_object: _Object | None = None
     brush_null: bool = False
+    # The background colour as given, which transfers record.
     background: int = 0xFFFFFF
     # The clip region's inclusive device bounding box; None when unclipped.
     clip_box: Rect | None = None
     # The meta region's, which clips as well and which nothing but RestoreDC widens.
     meta_box: Rect | None = None
-    # The DC layout (SetLayout); the recorder does not mirror its mapping.
-    layout: int = 0
     # Where the last figure of the path ended (position, device_position and
     # fixed_position), from which raster continues it across curves.
     path_position: tuple = ((0, 0), (0, 0), None)
@@ -365,6 +366,14 @@ class _State(DrawingState):
 
     def __post_init__(self):
         self.drawn_pen = self.drawn_pen or self.pen_object
+
+    def _transform(self, changed, *, scale=True):
+        self.transform_changed |= changed
+        return super()._transform(changed, scale=scale)
+
+    def set_background_color(self, color):
+        self.background = color
+        return super().set_background_color(color)
 
 
 class Recorder(TraceContext):
@@ -459,13 +468,6 @@ class Recorder(TraceContext):
             return _across(state.mapping.fixed_point(x, y) for x, y in points)
         return _box(self._device(state, x, y) for x, y in points)
 
-    def _device_point(self, state: _State, x: int, y: int) -> tuple[int, int]:
-        """The 28.4 device point drawing leaves the position at: in GM_COMPATIBLE, a whole pixel."""
-        if state.mapping.graphics_mode == GM_ADVANCED:
-            return state.mapping.fixed_point(x, y)
-        x, y = self._device(state, x, y)
-        return x * 16, y * 16
-
     def _path_box(self, state: _State, points) -> Rect | None:
         """The pixels of lines through logical points, which GM_ADVANCED never rounds to whole ones."""
         if state.mapping.graphics_mode == GM_ADVANCED:
@@ -486,21 +488,29 @@ class Recorder(TraceContext):
         """
         if state.mapping.rotated:
             corners = ((left, top), (right, top), (right, bottom), (left, bottom))
-            exact = [state.mapping.fixed_point(x, y) for x, y in corners]
+            exact = [state.mapping.figure_point(x, y) for x, y in corners]
             xs, ys = [x for x, _ in exact], [y for _, y in exact]
             inset = 0 if closed else 1
             return min(xs) >> 4, min(ys) >> 4, ((max(xs) + 15) >> 4) - inset, ((max(ys) + 15) >> 4) - inset
         place = state.mapping.region_point if closed else state.mapping.device_point
         (x0, y0), (x1, y1) = place(left, top), place(right, bottom)
         if state.mapping.graphics_mode == GM_COMPATIBLE and not (curved and state.file.world_transformed):
-            x1, y1 = x1 - 1, y1 - 1
+            # A page mirrored by its layout leaves out the edge on the other side.
+            shift = int(state.mapping.rtl)
+            x0, x1, y1 = x0 + shift, x1 - 1 + shift, y1 - 1
         return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
 
     @staticmethod
     def _mirrored(state: _State) -> tuple[bool, bool]:
         """Whether the page runs leftward, and whether it runs upward, on the device."""
         mapping = state.mapping
-        return tuple((w < 0) != (v < 0) for w, v in zip(*mapping.extents, strict=True))
+        across, down = ((w < 0) != (v < 0) for w, v in zip(*mapping.extents, strict=True))
+        return across != mapping.rtl, down
+
+    def _reversed(self, state: _State) -> tuple[bool, bool]:
+        """Whether logical x runs leftward, and logical y upward, on the device: through the world, then the page."""
+        across, down = self._mirrored(state)
+        return across != (state.mapping.world[0] < 0), down != (state.mapping.world[3] < 0)
 
     def _shape_box(self, state: _State, a) -> tuple[Rect, Rect]:
         """A shape's logical box, and the box its record holds.
@@ -511,7 +521,7 @@ class Recorder(TraceContext):
         left, top, right, bottom = (a[key] for key in ("left", "top", "right", "bottom"))
         if state.mapping.graphics_mode != GM_COMPATIBLE:
             return (left, top, right, bottom), (left, top, right, bottom)
-        across, down = self._mirrored(state)
+        across, down = self._reversed(state)
         left, right = sorted((left, right), reverse=across)
         top, bottom = sorted((top, bottom), reverse=down)
         near, far = state.mapping.fixed_points(((left, top), (right, bottom)))
@@ -519,15 +529,12 @@ class Recorder(TraceContext):
         far = state.mapping.fixed_logical_point(far[0] - 16, far[1] - 16)
         return (left, top, right, bottom), (*near, *far)
 
-    def _extent(self, state: _State, *, frame: bool = False) -> tuple[int, int]:
-        """How far a wide stroke reaches past its figure, per axis in 28.4.
+    def _extent(self, state: _State, *, frame: bool = False) -> tuple[int, int] | None:
+        """How far a stroke reaches past its figure, as ``stroke_reach`` says for a wide one.
 
-        The pen width's (w, w) and (w, -w) vectors are mapped to the device;
-        each axis takes the larger magnitude, halved, plus one pixel. Square
-        caps add half of that again; mitred strokes (CreatePen Rectangle frames,
-        and geometric pens with miter joins) take it times the miter limit. Null
-        and one-pixel pens reach nothing, but a zero-width geometric pen reaches
-        its one pixel.
+        CreatePen's Rectangle frames are mitred, as geometric pens with miter
+        joins are. Null and one-pixel pens reach nothing, but a zero-width
+        geometric pen reaches its one pixel.
         """
         pen = state.pen_object
         geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
@@ -537,42 +544,29 @@ class Recorder(TraceContext):
         thin = 0 < width <= 1 if geometric else to_fixed(width) < 24
         if pen.style == PS_NULL or thin:
             return (0, 0)
-        mapping, width = state.mapping, pen.width
-        if mapping.rotated:
-            m11, m12, m21, m22 = mapping.device_world[:4]
-        else:
-            (m11, _), (m22, _) = mapping._transform()
-            m12 = m21 = 0.0
-        vectors = [
-            tuple(to_fixed(float32(float32(x * a) + float32(y * b))) for a, b in ((m11, m21), (m12, m22)))
-            for x, y in ((width, width), (width, -width))
-        ]
-        extent = [(max(abs(vector[axis]) for vector in vectors) >> 1) + 16 for axis in (0, 1)]
-        if pen.square:
-            extent = [value + (value >> 1) for value in extent]
-        if pen.miter or (frame and not geometric):
-            extent = [round_half_away(float32(float32(value) * float32(state.miter_limit))) for value in extent]
-        return extent[0], extent[1]
+        miter_limit = state.miter_limit if pen.miter or (frame and not geometric) else None
+        return stroke_reach(pen.width, state.mapping, square=pen.square, miter_limit=miter_limit)
 
     def _stroked(self, state: _State, box: Rect | None, *, frame: bool = False, fixed_points=()) -> Rect | None:
         """A figure's device box, as a stroke reaches past it.
 
         A wide stroke reaches its 28.4 extent past the figure, here the device
         box with any exact 28.4 points; the low edges round down and the high
-        edges up. A figure that only joins the open path has no box yet.
+        edges up. A figure that only joins the open path has no box yet, and
+        one that GDI fails to stroke has none at all.
         """
         if (box is None and not fixed_points) or state.recording_path:
             return None
-        ex, ey = self._extent(state, frame=frame)
+        reach = self._extent(state, frame=frame)
         corners = [*(point for point in fixed_points)]
         if box is not None:
             corners += [(box[0] * 16, box[1] * 16), (box[2] * 16, box[3] * 16)]
-        if not (ex or ey):
+        if reach == (0, 0):
             if not fixed_points:
                 return box
             return _union(box, _box((x >> 4, y >> 4) for x, y in fixed_points))
-        xs, ys = [x for x, _ in corners], [y for _, y in corners]
-        return ((min(xs) - ex) >> 4, (min(ys) - ey) >> 4, -((-(max(xs) + ex)) >> 4), -((-(max(ys) + ey)) >> 4))
+        wide = widened_box(_box(corners), reach)
+        return wide and (wide[0] >> 4, wide[1] >> 4, -(-wide[2] >> 4), -(-wide[3] >> 4))
 
     def _wide(self, state: _State) -> bool:
         """Whether lines reach past their figure. A path's are measured before the pen strokes them."""
@@ -627,10 +621,10 @@ class Recorder(TraceContext):
     def _record(self, call: Call, state: _State) -> list:
         name, a = call.name, call.kwargs
         records: list = []
-        simple = _SIMPLE.get(name)
-        if simple is not None:
-            records.append(simple(a))
-            return records
+        if name == "save_dc":
+            return [fixed.SaveDC()]
+        if name in STATE_CALLS:
+            return self._change_state(name, a, state)
         handler = getattr(self, f"_record_{name}", None)
         if handler is None:
             # Every GDI operation has a recording; preparation rejects other names.
@@ -647,6 +641,17 @@ class Recorder(TraceContext):
         if name == "arc_to":
             state.transform_changed = False  # Used once the line to the arc has its start.
         return records
+
+    @staticmethod
+    def _change_state(name: str, a: dict, state: _State) -> list:
+        """Change the DC, and record that as GDI does: also a call that fails, with its arguments as given."""
+        if name == "set_map_mode" and a["mode"] == state.mapping.mode != MM_ISOTROPIC:
+            return []  # Nothing changes, and only MM_ISOTROPIC is written again.
+        getattr(state, name)(**a)
+        if state.mapping.world != IDENTITY_TRANSFORM and not state.file.world_transformed:
+            state.file = replace(state.file, world_transformed=True)
+        record = _STATE_RECORDS.get(name)
+        return record(a, state) if record is not None else []
 
     def _use_transform(self, state: _State, name: str) -> None:
         """Bring the current position up to date with a changed transform, as calls that use it do first.
@@ -670,7 +675,7 @@ class Recorder(TraceContext):
             state.path_position = self._moved(state, *state.path_position)
         state.transform_changed = False
         if state.device_position is None and state.fixed_position is None and self._draws_path(state, name):
-            state.device_position = self._device_point(state, *state.position)
+            state.device_position = state.mapping.figure_point(*state.position)
         if inverts:
             state.inverted = replace(state.mapping)
 
@@ -867,36 +872,12 @@ class Recorder(TraceContext):
         elif entry.kind == "font":
             state.text_state = replace(state.text_state, font=entry.request)
 
-    def _record_set_text_justification(self, a, state, records):
-        justification = (a["break_count"], a["break_extra"])
-        state.text_state = replace(state.text_state, justification=justification)  # Not recorded; advances include it.
-
-    def _record_set_text_character_extra(self, a, state, records):
-        # EMF has no record; recorded advances include it.
-        state.text_state = replace(state.text_state, character_extra=a["extra"])
-
-    def _record_set_text_alignment(self, a, state, records):
-        records.append(fixed.SetTextAlign(a["alignment"]))
-        state.text_state = replace(state.text_state, alignment=a["alignment"])
-
-    def _record_set_background_mode(self, a, state, records):
-        records.append(fixed.SetBkMode(a["mode"]))
-        state.background_mode = a["mode"]
-
-    def _record_set_layout(self, a, state, records):
-        records.append(fixed.SetLayout(a["layout"]))
-        state.layout = a["layout"]
-
     def _record_text_out(self, a, state, records):
         self._record_ext_text_out({**a, "options": 0, "rectangle": None, "advances": ()}, state, records)
 
     def _text_context(self, state: _State) -> RasterContext:
         """A raster DC in the recording DC's text state, to lay out text."""
-        own = replace(state.snapshot(), path=None, recording_path=False)
-        if state.layout & 1:
-            # Text records the box it covers on the mirrored reference device.
-            own.mapping.set_layout(state.layout & 9)
-        return RasterContext.measuring(own, fonts=self.fonts)
+        return RasterContext.measuring(replace(state.snapshot(), path=None, recording_path=False), fonts=self.fonts)
 
     def _text_scales(self, state: _State) -> tuple[float, float]:
         """A GM_COMPATIBLE record's font transform: 0.01 mm per logical unit on the reference device."""
@@ -907,7 +888,7 @@ class Recorder(TraceContext):
         mapping = state.mapping
         rounded = self.scale_rounding
         sx, sy = (rounded(Fraction(v, w)) for w, v in zip(*mapping.extents, strict=True))
-        if state.layout & 1:
+        if mapping.rtl:
             sx = -sx  # A mirrored DC's page runs leftward.
         (px, py), (mx, my) = self.device.pixels, self.device.millimetres
         # GDI multiplies by the 100 last across and first down.
@@ -1010,89 +991,19 @@ class Recorder(TraceContext):
             heapq.heappush(free, entry.slot)
         state.file = replace(state.file, objects=objects, free=tuple(free))
 
-    # Mapping
-
-    def _record_set_map_mode(self, a, state, records):
-        if a["mode"] == state.mapping.mode != MM_ISOTROPIC:
-            return  # Nothing changes, and only MM_ISOTROPIC is written again.
-        state.transform_changed |= a["mode"] not in (state.mapping.mode, MM_ANISOTROPIC)
-        state.mapping.set_mode(a["mode"])
-        records.append(fixed.SetMapMode(a["mode"]))
-
-    def _record_set_window_origin(self, a, state, records):
-        state.transform_changed |= state.mapping.window_origin != (a["x"], a["y"])
-        state.mapping.window_origin = (a["x"], a["y"])
-        records.append(fixed.SetWindowOrgEx(a["x"], a["y"]))
-
-    def _record_set_viewport_origin(self, a, state, records):
-        state.transform_changed |= state.mapping.viewport_origin != (a["x"], a["y"])
-        state.mapping.viewport_origin = (a["x"], a["y"])
-        records.append(fixed.SetViewportOrgEx(a["x"], a["y"]))
-
-    def _record_offset_window_origin(self, a, state, records):
-        x, y = state.mapping.window_origin
-        self._record_set_window_origin({"x": x + a["x"], "y": y + a["y"]}, state, records)
-
-    def _record_offset_viewport_origin(self, a, state, records):
-        x, y = state.mapping.viewport_origin
-        self._record_set_viewport_origin({"x": x + a["x"], "y": y + a["y"]}, state, records)
-
-    def _set_extent(self, a, state, *, window):
-        mapping, extent = state.mapping, (a["x"], a["y"])
-        old = mapping.window_extent if window else mapping.viewport_extent
-        if mapping.mode in (MM_ISOTROPIC, MM_ANISOTROPIC) and all(extent):
-            state.transform_changed |= extent != old
-        mapping.set_extent(window=window, x=a["x"], y=a["y"])
-
-    def _record_set_window_extent(self, a, state, records):
-        self._set_extent(a, state, window=True)
-        records.append(fixed.SetWindowExtEx(a["x"], a["y"]))
-
-    def _record_set_viewport_extent(self, a, state, records):
-        self._set_extent(a, state, window=False)
-        records.append(fixed.SetViewportExtEx(a["x"], a["y"]))
-
-    def _scale(self, a, state, records, *, window):
-        values = (a["x_numerator"], a["x_denominator"], a["y_numerator"], a["y_denominator"])
-        scales = state.mapping.scale_extent(window=window, xn=values[0], xd=values[1], yn=values[2], yd=values[3])
-        state.transform_changed |= scales  # Even to the extents it had.
-        records.append((fixed.ScaleWindowExtEx if window else fixed.ScaleViewportExtEx)(*values))
-
-    def _record_scale_window_extent(self, a, state, records):
-        self._scale(a, state, records, window=True)
-
-    def _record_scale_viewport_extent(self, a, state, records):
-        self._scale(a, state, records, window=False)
-
-    def _record_set_graphics_mode(self, a, state, records):
-        # There is no EMF record; playback is always in GM_ADVANCED.
-        if a["mode"] not in (GM_COMPATIBLE, GM_ADVANCED):
-            raise InvalidOperation(f"Graphics mode {a['mode']}")
-        state.mapping.graphics_mode = a["mode"]
-
-    def _record_set_polygon_fill_mode(self, a, state, records):
-        records.append(fixed.SetPolyFillMode(a["mode"]))
-        state.polygon_fill_mode = a["mode"]
-
-    def _record_set_background_color(self, a, state, records):
-        records.append(fixed.SetBkColor(a["color"]))
-        state.background = a["color"]
-
     def _record_restore_dc(self, a, state, records):
         # A save named by its number is recorded counted back from the last one.
         records.append(fixed.RestoreDC(self._saved_index(a["saved_dc"]) - len(self._saved)))
-
-    def _record_set_arc_direction(self, a, state, records):
-        # Recorded lazily, before the next arc that depends on it.
-        state.arc_direction = a["direction"]
 
     def _world_direction(self, state) -> int:
         """The arc direction in world space, where playback takes it.
 
         GM_COMPATIBLE has it in device space, so a page mirrored along one
-        axis reverses it.
+        axis reverses it. A layout that turns the page over without mirroring
+        it has turned the direction as well.
         """
         across, down = self._mirrored(state)
+        across ^= state.mapping.turned
         reversed_ = state.mapping.graphics_mode == GM_COMPATIBLE and across != down
         return 3 - state.arc_direction if reversed_ else state.arc_direction
 
@@ -1101,37 +1012,6 @@ class Recorder(TraceContext):
         if direction != state.file.arc_direction:
             records.append(fixed.SetArcDirection(direction))
             state.file = replace(state.file, arc_direction=direction)
-
-    def _record_set_miter_limit(self, a, state, records):
-        # Native recording truncates the float limit to the record's integer.
-        if not a["limit"] >= 1:
-            raise InvalidOperation("Miter limits are at least 1")
-        records.append(fixed.SetMiterLimit(int(a["limit"])))
-        state.miter_limit = float(a["limit"])
-
-    def _record_set_world_transform(self, a, state, records):
-        values = tuple(a[key] for key in ("m11", "m12", "m21", "m22", "dx", "dy"))
-        # Native recording follows SetWorldTransform with MWT_SET of the same
-        # matrix, even in GM_COMPATIBLE, where the call itself then fails.
-        records.append(fixed.SetWorldTransform(*values))
-        records.append(fixed.ModifyWorldTransform(*values, 4))
-        world = tuple(map(float32, values))
-        if state.mapping.graphics_mode == GM_ADVANCED and in_world_range(world):
-            self._transform_world(state, world)
-
-    def _record_modify_world_transform(self, a, state, records):
-        values = tuple(a[key] for key in ("m11", "m12", "m21", "m22", "dx", "dy"))
-        records.append(fixed.ModifyWorldTransform(*values, a["mode"]))
-        if state.mapping.graphics_mode == GM_ADVANCED:
-            world = modified_world(state.mapping.world, a["mode"], tuple(float32(v) for v in values))
-            if world is not None:
-                self._transform_world(state, world)
-
-    def _transform_world(self, state, world):
-        state.transform_changed |= not world == state.mapping.world == IDENTITY_TRANSFORM
-        state.mapping.world = world
-        if world != IDENTITY_TRANSFORM:
-            state.file = replace(state.file, world_transformed=True)
 
     # Drawing
 
@@ -1144,13 +1024,16 @@ class Recorder(TraceContext):
         if state.mapping.graphics_mode != GM_COMPATIBLE:
             return False
         left, top, right, bottom = box
-        across, down = self._mirrored(state)
+        across, down = self._reversed(state)
         return (right > left if across else right < left) or (bottom > top if down else bottom < top)
 
     @staticmethod
     def _shape_context(state: _State) -> RasterContext:
         """A raster DC with the recording DC's transform and arc direction, to build shapes as they are drawn."""
-        return RasterContext.measuring(DrawingState(replace(state.mapping), arc_direction=state.arc_direction))
+        drawn = DrawingState(replace(state.mapping), arc_direction=state.arc_direction)
+        if state.pen_object.style == PS_NULL and _world_left(state.mapping):
+            drawn.pen = replace(drawn.pen, style=PS_NULL)  # The shape is then a little larger.
+        return RasterContext.measuring(drawn)
 
     def _draw_figure(self, state, call) -> None:
         """Account a curved shape by the points of its figure, control points included.
@@ -1175,14 +1058,23 @@ class Recorder(TraceContext):
         records.append(record_type(*inner, *extra))
         rectangle = record_type is fixed.Rectangle or 0 in extra  # Without round corners it is a rectangle.
         advanced = state.mapping.graphics_mode == GM_ADVANCED
-        if advanced and not rectangle and state.pen_object.style not in (PS_NULL, PS_INSIDEFRAME):
+        style = state.pen_object.style
+        if not rectangle and (
+            advanced
+            and style not in (PS_NULL, PS_INSIDEFRAME)
+            or style == PS_NULL
+            and _world_left(state.mapping)
+            and not state.brush_null
+        ):
             name = "ellipse" if record_type is fixed.Ellipse else "round_rect"
             arguments = {k: a[k] for k in ("left", "top", "right", "bottom")}
             if extra:
                 arguments |= {"ellipse_width": extra[0], "ellipse_height": extra[1]}
             self._draw_figure(state, Call.make(name, **arguments))
             return
-        box = self._device_rect(state, *outer, closed=rectangle, curved=not rectangle)
+        # A wide pen's rectangle takes a world transform that is left as the round shapes do.
+        wide = _world_left(state.mapping) and self._extent(state) != (0, 0)
+        box = self._device_rect(state, *outer, closed=rectangle, curved=not rectangle or wide)
         if state.pen_object.style == PS_NULL:
             if state.brush_null:
                 return  # Neither outline nor interior is drawn.
@@ -1296,7 +1188,7 @@ class Recorder(TraceContext):
         records.append(fixed.LineTo(a["x"], a["y"]))
         self._draw(state, self._line_box(state, ((a["x"], a["y"]),), self._start(state)))
         state.position, state.fixed_position = (a["x"], a["y"]), None
-        state.device_position = self._device_point(state, a["x"], a["y"])
+        state.device_position = state.mapping.figure_point(a["x"], a["y"])
 
     def _points(self, a, state, records, wide, narrow, *, key="points", to=False):
         points = tuple(tuple(point) for point in a[key])
@@ -1316,7 +1208,7 @@ class Recorder(TraceContext):
         if to and points and ("types" not in a or _poly_draw_valid(a["types"], len(points))):
             # A PolyDraw that fails validation is recorded but moves nothing.
             state.position, state.fixed_position = points[-1], None
-            state.device_position = self._device_point(state, *points[-1])
+            state.device_position = state.mapping.figure_point(*points[-1])
 
     def _record_polyline(self, a, state, records):
         self._points(a, state, records, variable.Polyline, variable.Polyline16)
@@ -1480,10 +1372,11 @@ class Recorder(TraceContext):
             points = [
                 point for path in state.path_figures(close=False) for command in path.commands for point in command
             ]
-            ex, ey = self._extent(state) if stroke else (0, 0)
-            bounds = self._clipped(
-                state, _across((x + dx, y + dy) for x, y in points for dx, dy in ((-ex, -ey), (ex, ey)))
-            )
+            reach = self._extent(state) if stroke else (0, 0)
+            box = _box(points)
+            if box and reach != (0, 0):
+                box = widened_box(box, reach)
+            bounds = self._clipped(state, box and _across((box[:2], box[2:])))
             state.path = None
         records.append(record_type(*(bounds or EMPTY_BOX)))
         self._draw(state, bounds)
@@ -1522,7 +1415,7 @@ class Recorder(TraceContext):
         mapping = state.mapping
         if mapping.rotated:
             loops = region_outlines(geometry.rectangles)
-            return _turned_box([[mapping.fixed_point(*point) for point in loop] for loop in loops])
+            return _turned_box([[mapping.figure_point(*point) for point in loop] for loop in loops])
         box = None
         for left, top, right, bottom in geometry.rectangles:
             x0, y0, x1, y1 = _box((mapping.region_point(left, top), mapping.region_point(right, bottom)))
@@ -1940,24 +1833,74 @@ def _legacy_source(bitmap: BitmapData) -> BitmapData | None:
     return DEFAULT_MEMORY_BITMAP
 
 
-_SIMPLE = {
-    "save_dc": lambda a: fixed.SaveDC(),
-    "set_rop2": lambda a: fixed.SetROP2(a["mode"]),
-    "set_stretch_mode": lambda a: fixed.SetStretchBltMode(a["mode"]),
-    "set_text_color": lambda a: fixed.SetTextColor(a["color"]),
-    "set_brush_origin": lambda a: fixed.SetBrushOrgEx(a["x"], a["y"]),
-    "set_color_adjustment": lambda a: fixed.SetColorAdjustment(
-        24,
-        a["flags"],
-        a["illuminant"],
-        a["red_gamma"],
-        a["green_gamma"],
-        a["blue_gamma"],
-        a["black"],
-        a["white"],
-        a["contrast"],
-        a["brightness"],
-        a["colorfulness"],
-        a["tint"],
-    ),
+def _dword(value: int) -> int:
+    """A mode as its record holds it, in 32 bits without a sign."""
+    return value & 0xFFFFFFFF
+
+
+def _matrix(a) -> tuple[float, ...]:
+    return tuple(float32(a[key]) for key in ("m11", "m12", "m21", "m22", "dx", "dy"))
+
+
+def _record_world(a, state) -> list:
+    """SetWorldTransform, and MWT_SET as well, are written both ways, one after the other."""
+    return [fixed.SetWorldTransform(*_matrix(a)), fixed.ModifyWorldTransform(*_matrix(a), MWT_SET)]
+
+
+def _record_modified_world(a, state) -> list:
+    if a["mode"] == MWT_SET:
+        return _record_world(a, state)
+    matrix = IDENTITY_TRANSFORM if a["mode"] == MWT_IDENTITY else _matrix(a)
+    return [fixed.ModifyWorldTransform(*matrix, _dword(a["mode"]))]
+
+
+# What a recording DC writes for the calls that change its state. The others
+# have no record: of the text settings, the advances of recorded text hold
+# the effect; the arc direction is written before the next arc that depends
+# on it; and playback is always in GM_ADVANCED.
+_STATE_RECORDS = {
+    "set_map_mode": lambda a, state: [fixed.SetMapMode(_dword(a["mode"]))],
+    "set_window_origin": lambda a, state: [fixed.SetWindowOrgEx(*state.mapping.window_origin)],
+    "offset_window_origin": lambda a, state: [fixed.SetWindowOrgEx(*state.mapping.window_origin)],
+    "set_viewport_origin": lambda a, state: [fixed.SetViewportOrgEx(*state.mapping.viewport_origin)],
+    "offset_viewport_origin": lambda a, state: [fixed.SetViewportOrgEx(*state.mapping.viewport_origin)],
+    "set_window_extent": lambda a, state: [fixed.SetWindowExtEx(a["x"], a["y"])],
+    "set_viewport_extent": lambda a, state: [fixed.SetViewportExtEx(a["x"], a["y"])],
+    "scale_window_extent": lambda a, state: [
+        fixed.ScaleWindowExtEx(a["x_numerator"], a["x_denominator"], a["y_numerator"], a["y_denominator"])
+    ],
+    "scale_viewport_extent": lambda a, state: [
+        fixed.ScaleViewportExtEx(a["x_numerator"], a["x_denominator"], a["y_numerator"], a["y_denominator"])
+    ],
+    "set_layout": lambda a, state: [fixed.SetLayout(_dword(a["layout"]))],
+    "set_world_transform": _record_world,
+    "modify_world_transform": _record_modified_world,
+    "set_polygon_fill_mode": lambda a, state: [fixed.SetPolyFillMode(_dword(a["mode"]))],
+    "set_rop2": lambda a, state: [fixed.SetROP2(_dword(a["mode"]))],
+    "set_stretch_mode": lambda a, state: [fixed.SetStretchBltMode(_dword(a["mode"]))],
+    "set_background_mode": lambda a, state: [fixed.SetBkMode(_dword(a["mode"]))],
+    "set_background_color": lambda a, state: [fixed.SetBkColor(_dword(a["color"]))],
+    "set_text_color": lambda a, state: [fixed.SetTextColor(_dword(a["color"]))],
+    "set_text_alignment": lambda a, state: [fixed.SetTextAlign(_dword(a["alignment"]))],
+    # The limit's whole part, in 32 bits; one that is not finite leaves none.
+    "set_miter_limit": lambda a, state: [
+        fixed.SetMiterLimit(_dword(int(limit)) if isfinite(limit := float32(a["limit"])) else 0)
+    ],
+    "set_brush_origin": lambda a, state: [fixed.SetBrushOrgEx(a["x"], a["y"])],
+    "set_color_adjustment": lambda a, state: [
+        fixed.SetColorAdjustment(
+            24,
+            a["flags"],
+            a["illuminant"],
+            a["red_gamma"],
+            a["green_gamma"],
+            a["blue_gamma"],
+            a["black"],
+            a["white"],
+            a["contrast"],
+            a["brightness"],
+            a["colorfulness"],
+            a["tint"],
+        )
+    ],
 }

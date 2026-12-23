@@ -1887,12 +1887,11 @@ def test_recordings_play_back():
 
 def test_every_call_playback_draws_is_recorded():
     """Every GDI operation has a recording; preparation rejects any other name first."""
-    from pillow_wmf.emf.recorder import _SIMPLE
     from pillow_wmf.gdi import OPERATION_NAMES, Call, UnsupportedOperation
+    from pillow_wmf.raster_state import STATE_CALLS
 
-    drawn = {name.removeprefix("_apply_") for name in dir(RasterContext) if name.startswith("_apply_")}
     recorded = {name.removeprefix("_record_") for name in dir(Recorder) if name.startswith("_record_")}
-    assert drawn | OPERATION_NAMES <= recorded | set(_SIMPLE)
+    assert recorded | STATE_CALLS | {"save_dc"} >= OPERATION_NAMES
     recorder = Recorder()
     with pytest.raises(UnsupportedOperation, match="^draw_unicorn$"):
         recorder.invoke(Call.make("draw_unicorn"))
